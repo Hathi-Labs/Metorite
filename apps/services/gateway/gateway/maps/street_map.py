@@ -171,10 +171,10 @@ class StreetMapMissing(RuntimeError):
 
 class LeafBudgetSpent(RuntimeError):
     """The leaf parses of this second are spent (MAPS-CAP): the budget of the
-    process (``kind`` ``leaf``) or the share of the org (``kind`` ``share``). No
+    process (``kind`` ``leaf``) or the share of the org (``kind`` ``leaf_share``). No
     leaf was parsed, and the leaf is not marked bad. The route answers 429."""
 
-    def __init__(self, retry_after: int, kind: str = process_cap.LEAF) -> None:
+    def __init__(self, retry_after: int, kind: str = process_cap.REFUSED_LEAF) -> None:
         super().__init__("the leaf budget is spent")
         self.retry_after = retry_after
         self.kind = kind

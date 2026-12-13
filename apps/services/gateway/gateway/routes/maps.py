@@ -31,9 +31,12 @@ two paths through it.
    second holds at the parse (MAPS-CAP, task 6292). Each org has a share of
    ``process_cap.LEAF_SHARE`` (6) of those 25, charged to the org of the
    session. Past any of them: the same 429 ``maps_busy``. They count in process
-   memory. Only the share holds org ids, the orgs of one second only. The
-   refusals of each kind give one line ``maps.process_busy`` with the kind and
-   the count, at most once a second, with no org and no member.
+   memory. Each org also has a share of ``process_cap.CEILING_SHARE`` (100) of
+   the 300 calls, because the fixed windows of ``door_limiter`` let one member
+   send its minute in one burst. Only the shares hold org ids, the orgs of one
+   second only. The refusals of each kind (``calls``, ``call_share``, ``leaf``,
+   ``leaf_share``) give one line ``maps.process_busy`` with the kind and the
+   count, at most once a second, with no org and no member.
 5. The file. A tile that the file does not hold gets 204 with no body. No
    file gets 503 ``street_map_missing``. A tile past 512 KiB gets 500
    ``tile_too_large``.
@@ -151,9 +154,9 @@ async def take_call(organization_id: str, member: str) -> JSONResponse | None:
         return _refusal(503, STORE_BUSY, STORE_BUSY_TEXT)
     if not verdict.allowed:
         return _refusal(429, BUSY, BUSY_TEXT, {"Retry-After": str(verdict.retry_after)})
-    wait = process_cap.take()
+    wait, kind = process_cap.take(organization_id)
     if wait:
-        return _process_busy(process_cap.CALLS, wait)
+        return _process_busy(kind, wait)
     return None
 
 

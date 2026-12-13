@@ -34,6 +34,15 @@ Fix round 1 (the Opus review of PR 4579):
   ``test_a_process_refusal_logs_one_line_a_second_with_no_org``.
 * the clock is read before the lock -> ``test_the_clock_is_monotonic_and_read_inside_the_lock``.
 * a clock that goes back resets the window -> ``test_a_window_never_moves_back``.
+
+Fix round 2 (the Opus re-review of PR 4579):
+
+* ``take`` passes ``CEILING`` as the share (no call share) ->
+  ``test_one_org_takes_at_most_its_share_of_the_ceiling`` and
+  ``test_a_burst_of_one_org_leaves_the_other_orgs_their_calls``.
+* ``_spend`` has no share check -> the same two cases and the two leaf share cases.
+* ``get()`` catches ``LeafBudgetSpent`` and returns None (a blank 204) ->
+  ``test_a_spent_leaf_budget_is_429_through_the_real_get``.
 """
 
 from __future__ import annotations
@@ -140,10 +149,13 @@ def _run(target: Any, count: int) -> list[Any]:
 
 def test_the_numbers() -> None:
     assert process_cap.CEILING == 300
+    assert process_cap.CEILING_SHARE == 100
     assert process_cap.LEAF_BUDGET == 25
     assert process_cap.LEAF_SHARE == 6
     # The docs say: four orgs at their share leave 1 parse, and five take all 25.
     assert 4 * process_cap.LEAF_SHARE < process_cap.LEAF_BUDGET <= 5 * process_cap.LEAF_SHARE
+    # Two orgs at their call share leave 100 calls, and three take all 300.
+    assert 2 * process_cap.CEILING_SHARE < process_cap.CEILING <= 3 * process_cap.CEILING_SHARE
 
 
 def test_past_the_total_ceiling_the_route_answers_429_with_a_wait(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -161,10 +173,10 @@ def test_a_new_second_starts_a_new_count(seen: _Stub, monkeypatch: pytest.Monkey
     monkeypatch.setattr(process_cap, "CEILING", 1)
     clock = [T0]
     monkeypatch.setattr(process_cap, "_clock", lambda: clock[0])
-    assert process_cap.take() == 0
-    assert process_cap.take() == 1
+    assert process_cap.take("org-a") == (0, "")
+    assert process_cap.take("org-a") == (1, process_cap.REFUSED_CALLS)
     clock[0] = T0 + 1
-    assert process_cap.take() == 0
+    assert process_cap.take("org-a") == (0, "")
 
 
 def test_the_member_and_org_caps_run_first_and_in_order(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -196,9 +208,9 @@ def test_a_call_that_a_cap_refuses_does_not_spend_the_ceiling(seen: _Stub, monke
     assert c.get(HELD).status_code == 200
 
 
-def test_the_ceiling_count_is_global_and_holds_no_tenant_data(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The ceiling is one count for all orgs. Only the leaf share holds org ids
-    (``test_the_share_holds_at_most_the_budget_and_only_one_second``)."""
+def test_the_ceiling_is_one_count_for_all_orgs(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ceiling is one count for all orgs. Only the shares hold org ids, for one
+    second (``test_the_call_share_holds_at_most_the_ceiling_and_only_one_second``)."""
     monkeypatch.setattr(process_cap, "CEILING", 2)
     assert _client("org-a", "ana@alpha.example").get(HELD).status_code == 200
     assert _client("org-b", "bob@beta.example").get(HELD).status_code == 200
@@ -208,7 +220,8 @@ def test_the_ceiling_count_is_global_and_holds_no_tenant_data(seen: _Stub, monke
     for secret in ("org-a", "org-b", "org-c", "ana@", "bob@", "cy@"):
         assert secret not in body
     assert all(isinstance(v, int) for v in process_cap._state.values()), "numbers only"
-    assert process_cap._shares == {}, "the fixture tile has no leaf, so no share moved"
+    assert process_cap._call_shares == {"org-a": 1, "org-b": 1}, "a refused call is not kept"
+    assert process_cap._leaf_shares == {}, "the fixture tile has no leaf, so no leaf share moved"
 
 
 def test_the_ceiling_uses_no_redis_and_no_tenant() -> None:
@@ -240,7 +253,7 @@ def test_a_spent_leaf_budget_parses_nothing(monkeypatch: pytest.MonkeyPatch) -> 
         with pytest.raises(street_map.LeafBudgetSpent) as spent:
             sm._leaf_entries(400, 10, "org-b")
         assert spent.value.retry_after == 1
-        assert spent.value.kind == process_cap.LEAF
+        assert spent.value.kind == process_cap.REFUSED_LEAF
         assert len(parsed) == 2, "the third leaf was not parsed"
         assert (400, 10) not in sm._bad_leaves, "a spent budget does not mark the leaf bad"
         process_cap.reset()
@@ -258,7 +271,7 @@ def test_a_burst_of_cache_hits_above_the_leaf_budget_passes(monkeypatch: pytest.
             sm._leaf_entries(200, 10, "org-a")
         assert len(parsed) == 1
         for _ in range(100):
-            assert process_cap.take() == 0, "200 hits in a second stay under the total of 300"
+            assert process_cap.take("org-a") == (0, ""), "200 hits in a second stay under the total of 300"
     finally:
         sm.close()
 
@@ -279,7 +292,7 @@ def test_a_spent_leaf_budget_is_429_with_a_wait(seen: _Stub, monkeypatch: pytest
 def test_the_order_is_member_then_org_then_process(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
     order: list[str] = []
     real = process_cap.take
-    monkeypatch.setattr(process_cap, "take", lambda: (order.append("process"), real())[1])
+    monkeypatch.setattr(process_cap, "take", lambda org: (order.append("process"), real(org))[1])
 
     async def fake(org: str, door: str, action: str, addr: str, windows: Any, **kw: Any) -> Any:
         order.append(action)
@@ -296,13 +309,13 @@ def test_the_order_is_member_then_org_then_process(seen: _Stub, monkeypatch: pyt
 def test_one_org_takes_at_most_its_share_of_the_leaf_budget() -> None:
     for _ in range(6):
         assert process_cap.take_leaf("org-a") == (0, "")
-    assert process_cap.take_leaf("org-a") == (1, process_cap.SHARE)
+    assert process_cap.take_leaf("org-a") == (1, process_cap.REFUSED_LEAF_SHARE)
     assert process_cap._state["leaves"] == 6, "a share refusal spends no unit of the process"
     for org in ("org-b", "org-c", "org-d"):
         for _ in range(6):
             assert process_cap.take_leaf(org) == (0, "")
     assert process_cap.take_leaf("org-e") == (0, ""), "four orgs at their share leave 1"
-    assert process_cap.take_leaf("org-f") == (1, process_cap.LEAF)
+    assert process_cap.take_leaf("org-f") == (1, process_cap.REFUSED_LEAF)
     assert process_cap._state["leaves"] == 25
 
 
@@ -316,7 +329,7 @@ def test_a_flood_of_one_org_leaves_the_other_orgs_their_parses(monkeypatch: pyte
             try:
                 sm._leaf_entries(1_000 + i * 10, 10, "org-flood")
             except street_map.LeafBudgetSpent as busy:
-                assert busy.kind == process_cap.SHARE
+                assert busy.kind == process_cap.REFUSED_LEAF_SHARE
                 refused += 1
         assert (len(parsed), refused) == (6, 54)
         for i in range(3):
@@ -331,10 +344,10 @@ def test_the_share_holds_at_most_the_budget_and_only_one_second(monkeypatch: pyt
     monkeypatch.setattr(process_cap, "_clock", lambda: clock[0])
     for i in range(1_000):
         process_cap.take_leaf(f"org-{i}")
-    assert len(process_cap._shares) == process_cap.LEAF_BUDGET, "only an org that parsed is kept"
+    assert len(process_cap._leaf_shares) == process_cap.LEAF_BUDGET, "only an org that parsed is kept"
     clock[0] = T0 + 1
     assert process_cap.take_leaf("org-late") == (0, "")
-    assert process_cap._shares == {"org-late": 1}, "a new second empties the share"
+    assert process_cap._leaf_shares == {"org-late": 1}, "a new second empties the share"
 
 
 def test_the_route_charges_the_parse_to_the_org_of_the_session(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -345,10 +358,25 @@ def test_the_route_charges_the_parse_to_the_org_of_the_session(seen: _Stub, monk
     parsed: list[int] = []
     monkeypatch.setattr(street_map, "deserialize_directory", lambda raw: (parsed.append(1), [])[1])
     assert _client("org-a", "ana@alpha.example").get(HELD).status_code == 204
-    assert process_cap._shares == {"org-a": 1}
+    assert process_cap._leaf_shares == {"org-a": 1}
     assert _client("org-b", "bob@beta.example").get(HELD).status_code == 204
-    assert process_cap._shares == {"org-a": 1}, "a hit of the LRU spends nothing"
+    assert process_cap._leaf_shares == {"org-a": 1}, "a hit of the LRU spends nothing"
     assert len(parsed) == 1
+
+
+def test_a_spent_leaf_budget_is_429_through_the_real_get(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same path through the real ``get()``. A change that caught the spent
+    budget inside the reader and drew nothing (a blank 204) fails here."""
+    monkeypatch.setattr(process_cap, "LEAF_BUDGET", 0)
+    opened = street_map._open()
+    opened._root = [Entry(tile_id=0, offset=0, length=10, run_length=0)]
+    parsed: list[int] = []
+    monkeypatch.setattr(street_map, "deserialize_directory", lambda raw: (parsed.append(1), [])[1])
+    res = _client("org-a", "ana@alpha.example").get(HELD)
+    assert res.status_code == 429
+    assert res.json()["detail"]["code"] == "maps_busy"
+    assert res.headers["retry-after"] == "1"
+    assert parsed == []
 
 
 # ── Fix round 1, P2: one parse for the concurrent misses of one leaf ────────
@@ -380,7 +408,7 @@ def test_concurrent_misses_of_one_leaf_parse_once_and_spend_once(monkeypatch: py
         assert len(parsed) == 1, "one parse serves each caller"
         assert all(isinstance(o, list) and o and o[0].tile_id == 7 for o in out), out
         assert process_cap._state["leaves"] == 1
-        assert sum(process_cap._shares.values()) == 1, "one unit, charged to one org"
+        assert sum(process_cap._leaf_shares.values()) == 1, "one unit, charged to one org"
         assert sm._leaf_locks == {}, "the lock of the leaf goes when no caller holds it"
     finally:
         release.set()
@@ -392,10 +420,11 @@ def test_a_spent_budget_refuses_each_waiter_and_marks_nothing(monkeypatch: pytes
     sm, parsed = _reader(monkeypatch)
     try:
         out = _run(lambda i: sm._leaf_entries(200, 10, f"org-{i}"), 6)
-        assert all(isinstance(o, street_map.LeafBudgetSpent) and o.kind == process_cap.LEAF for o in out), out
+        assert all(isinstance(o, street_map.LeafBudgetSpent) and o.kind == process_cap.REFUSED_LEAF for o in out), out
         assert parsed == []
         assert (200, 10) not in sm._bad_leaves
         assert sm._leaf.cache_info().currsize == 0, "the LRU keeps no raise"
+        assert sm._leaf_locks == {}, "a refusal leaves no lock behind"
         monkeypatch.setattr(process_cap, "LEAF_BUDGET", 25)
         sm._leaf_entries(200, 10, "org-0")
         assert len(parsed) == 1
@@ -438,7 +467,7 @@ def test_a_share_refusal_never_passes_to_a_waiter_of_another_org(monkeypatch: py
         first.join(WAIT_S)
         second.join(WAIT_S)
         assert isinstance(out["org-a"], street_map.LeafBudgetSpent)
-        assert out["org-a"].kind == process_cap.SHARE
+        assert out["org-a"].kind == process_cap.REFUSED_LEAF_SHARE
         assert out["org-b"] == [], "org B parsed with its own share"
         assert len(parsed) == 1
     finally:
@@ -469,6 +498,7 @@ def test_the_waiters_of_a_broken_leaf_do_not_parse_it_again(monkeypatch: pytest.
         assert all(isinstance(o, street_map.StreetMapMissing) for o in out), out
         assert len(parsed) == 1, "the first caller marks the leaf bad, and the others read the mark"
         assert (200, 10) in sm._bad_leaves
+        assert sm._leaf_locks == {}, "a broken leaf leaves no lock behind"
     finally:
         release.set()
         sm.close()
@@ -494,17 +524,18 @@ def test_a_process_refusal_logs_one_line_a_second_with_no_org(seen: _Stub, monke
     monkeypatch.setattr(process_cap, "CEILING", 300)
 
     def spent(self: Any, *a: Any, **k: Any) -> Any:
-        raise street_map.LeafBudgetSpent(1, process_cap.SHARE)
+        raise street_map.LeafBudgetSpent(1, process_cap.REFUSED_LEAF_SHARE)
 
     monkeypatch.setattr(street_map.StreetMap, "get", spent)
     assert c.get(HELD).status_code == 429
-    assert log.lines[2:] == [("maps.process_busy", {"kind": "share", "refused": 1})]
+    assert log.lines[2:] == [("maps.process_busy", {"kind": "leaf_share", "refused": 1})]
     text = repr(log.lines)
     for secret in ("org-secret-77", "zed@", "secret.example"):
         assert secret not in text
 
 
-def test_a_refusal_kind_is_one_of_three() -> None:
+def test_a_refusal_kind_is_one_of_four() -> None:
+    assert {"calls", "call_share", "leaf", "leaf_share"} == process_cap._KINDS
     with pytest.raises(ValueError):
         process_cap.refused("org-a")
 
@@ -533,9 +564,9 @@ def test_the_clock_is_monotonic_and_read_inside_the_lock(monkeypatch: pytest.Mon
     reads: list[bool] = []
     monkeypatch.setattr(process_cap, "_lock", spy)
     monkeypatch.setattr(process_cap, "_clock", lambda: (reads.append(spy.held), T0)[1])
-    process_cap.take()
+    process_cap.take("org-a")
     process_cap.take_leaf("org-a")
-    process_cap.refused(process_cap.CALLS)
+    process_cap.refused(process_cap.REFUSED_CALLS)
     assert reads == [True, True, True]
 
 
@@ -544,10 +575,10 @@ def test_a_window_never_moves_back(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(process_cap, "LEAF_BUDGET", 1)
     clock = [T0 + 1]
     monkeypatch.setattr(process_cap, "_clock", lambda: clock[0])
-    assert process_cap.take() == 0
+    assert process_cap.take("org-a") == (0, "")
     assert process_cap.take_leaf("org-a") == (0, "")
     clock[0] = T0
-    assert process_cap.take() >= 1, "a clock that goes back stays in the newer window"
+    assert process_cap.take("org-b")[0] >= 1, "a clock that goes back stays in the newer window"
     assert process_cap.take_leaf("org-b")[0] >= 1
     assert process_cap._state["call_s"] == process_cap._state["leaf_s"] == int(T0) + 1
 
@@ -557,12 +588,56 @@ def test_a_window_never_moves_back(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_the_gateway_runs_one_uvicorn_process() -> None:
     """The budgets are the bound of the whole gateway only with one worker. The
-    docstring says so, and names the unit file that starts it."""
+    docstring says so. It names the unit file, the fence that reads each unit
+    file for ``--workers`` and ``WEB_CONCURRENCY``, and the gap of the box
+    ``.env``. This case does not read the units again: one reader is enough."""
     doc = process_cap.__doc__ or ""
-    assert "--workers" in doc and "deploy/hostinger/acb-gateway.service" in doc
-    units = [ROOT / "deploy/hostinger/acb-gateway.service",
-             ROOT / "deploy/hostinger/acb-gateway.service.d/50-hardening.conf"]
-    starts = [line for unit in units for line in unit.read_text(encoding="utf-8").splitlines()
-              if line.startswith("ExecStart=") and "uvicorn" in line]
-    assert starts, "a unit starts uvicorn"
-    assert not [line for line in starts if "--workers" in line]
+    for word in ("--workers", "WEB_CONCURRENCY", "deploy/hostinger/acb-gateway.service",
+                 "/opt/acb/app/.env", "test_the_gateway_unit_runs_one_process_for_the_hello_rule"):
+        assert word in doc, word
+    fence = (ROOT / "tests/unit/test_sandbox_broker_socket.py").read_text(encoding="utf-8")
+    assert "def test_the_gateway_unit_runs_one_process_for_the_hello_rule(" in fence
+    assert "WEB_CONCURRENCY=" in fence and "--workers" in fence
+
+
+# ── Fix round 2: a share of the ceiling for each org ────────────────────────
+
+
+def test_one_org_takes_at_most_its_share_of_the_ceiling() -> None:
+    for _ in range(100):
+        assert process_cap.take("org-a") == (0, "")
+    assert process_cap.take("org-a") == (1, process_cap.REFUSED_CALL_SHARE)
+    assert process_cap._state["calls"] == 100, "a share refusal spends no call of the process"
+    for org in ("org-b", "org-c"):
+        for _ in range(100):
+            assert process_cap.take(org) == (0, "")
+    assert process_cap.take("org-d") == (1, process_cap.REFUSED_CALLS), "three orgs take all 300"
+    assert process_cap._state["calls"] == 300
+
+
+def test_a_burst_of_one_org_leaves_the_other_orgs_their_calls(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The failure of the re-review, on a small scale (30 calls, a share of 10):
+    one member sends its minute in one burst. The member and org caps let it
+    pass, because their windows are fixed. Another org still gets each call."""
+    monkeypatch.setattr(process_cap, "CEILING", 30)
+    monkeypatch.setattr(process_cap, "CEILING_SHARE", 10)
+    log = _Log()
+    monkeypatch.setattr(maps_routes, "_log", log)
+    burst = _client("org-burst", "bo@burst.example")
+    codes = [burst.get(HELD).status_code for _ in range(40)]
+    assert codes.count(200) == 10 and codes.count(429) == 30
+    assert log.lines[0] == ("maps.process_busy", {"kind": "call_share", "refused": 1})
+    calm = _client("org-calm", "cy@calm.example")
+    assert [calm.get(HELD).status_code for _ in range(10)] == [200] * 10
+    assert process_cap._state["calls"] == 20
+
+
+def test_the_call_share_holds_at_most_the_ceiling_and_only_one_second(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [T0]
+    monkeypatch.setattr(process_cap, "_clock", lambda: clock[0])
+    for i in range(1_000):
+        process_cap.take(f"org-{i}")
+    assert len(process_cap._call_shares) == process_cap.CEILING, "only an org that passed is kept"
+    clock[0] = T0 + 1
+    assert process_cap.take("org-late") == (0, "")
+    assert process_cap._call_shares == {"org-late": 1}, "a new second empties the share"
