@@ -43,7 +43,7 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | M24 | ``_GROUP`` drops the status of the linker | ``test_tc9a_no_linker_means_no_call`` |
 | M25 | ``_GROUP`` drops ``unlinked_at IS NULL`` | ``test_tc9a_no_linker_means_no_call`` |
 | M26 | the linker pays before an active importer | ``test_tc9a_an_active_importer_pays_first_and_the_import_zone_wins`` |
-| M27 | ``_GROUP`` drops the org of the linker | ``test_tc9a_a_member_of_another_org_never_pays`` |
+| M27 | ``_GROUP`` drops the org of the linker | ``test_each_join_of_the_payer_names_the_org_of_the_group`` in ``test_team_chats_structure.py`` (RLS on ``app_user`` hides it here) |
 | M28 | the cap moves the cursor of a live group | ``test_tc9a_at_the_cap_the_cursor_of_a_live_group_stays`` |
 
 Run (real Postgres)::
