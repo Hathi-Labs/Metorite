@@ -25,6 +25,8 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | M7 | the window has no cap | ``test_a_window_needs_both_ends_their_zones_and_48_hours_at_most`` |
 | M8 | the tool skips the mark | ``test_the_tool_marks_the_chat_and_gives_the_day`` |
 | M9 | the tool runs in a room or a delegated run | ``test_the_tool_reads_nothing_outside_the_members_own_chat`` |
+| M10 | ``_day_sql`` drops the dedupe of two sources | ``test_a_message_of_two_sources_counts_once`` |
+| M11 | ``people`` drops the phone of a person with no name | ``test_a_message_of_two_sources_counts_once`` |
 
 Run (real Postgres)::
 
@@ -135,6 +137,24 @@ async def _dispatch(w: Any, *readers: str, title: str = "Dispatch",
 
 
 # ── Item 2: the route ───────────────────────────────────────────────────────
+
+async def test_a_message_of_two_sources_counts_once(ns) -> None:  # noqa: F811
+    """A group gets a file and the live link (TC-9a). The same message of both
+    counts once, and shows once. A person with no name counts by the phone."""
+    chat = await _group(ns, "asha")
+    same = [_msg("f1", _at(9), "the box is late"), _msg("f2", _at(10), "ok bhej do")]
+    await _fill(ns, chat, same)
+    await _fill(ns, chat, [
+        _msg("l1", _at(9), "the box is late"), _msg("l2", _at(10), "ok bhej do"),
+        _msg("l3", _at(11), "only live", sender_label=None, sender_address="+911234500001"),
+        _msg("l4", _at(12), "only live too", sender_label=None,
+             sender_address="+911234500002"),
+    ], source="trial")
+    (row,) = await _chats(ns, "asha", messages=True)
+    assert row["message_count"] == 4, "two of the six rows are the same message"
+    assert [m["body"] for m in row["messages"]].count("the box is late") == 1
+    assert row["people"] == 3, "Arun, and two phones with no name"
+
 
 async def test_the_day_holds_the_window_and_nothing_else(ns) -> None:  # noqa: F811
     chat = await _dispatch(ns, "asha")

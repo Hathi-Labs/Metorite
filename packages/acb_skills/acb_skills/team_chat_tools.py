@@ -56,7 +56,7 @@ import asyncio
 import re
 import unicodedata
 import uuid
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -311,15 +311,18 @@ def _groups(body: dict[str, Any]) -> tuple[_Group, ...]:
     return tuple(out)
 
 
-async def _begin(member: str) -> _Ask:
+async def _begin(member: str, check: Callable[[ZoneInfo], object] | None = None) -> _Ask:
     """The zone and the groups of *member*, the answer of :func:`_own_chat`.
 
     It marks the chat (§6.1): each answer after this one, a refusal too, says
-    something of the groups that the member reads."""
+    something of the groups that the member reads. *check* takes the zone
+    and refuses BEFORE the mark, so a bad request leaves the chat as it was."""
     (status, body), zone = await asyncio.gather(_pin._send("GET", LIST_PATH, member), _zone())
     groups = _groups(_checked(status, body))
     if not groups:
         raise _Stop("no_group")
+    if check is not None:
+        check(zone)
     await _marked()
     return _Ask(member, zone, groups)
 
@@ -739,6 +742,10 @@ def _page_answer(page: dict[str, Any], rows: list[dict[str, Any]], kept: list[di
 
 #: How far back a day may be, in days of the member.
 DAY_BACK = 365
+#: A model reads the items of the last 30 days only (``insights.RECENT``).
+ITEM_DAYS = 30
+_OLD_ITEMS = (f"This day is more than {ITEM_DAYS} days back, so the answer holds no items: "
+              "read the messages, and do not say that the group decided or promised nothing.")
 #: The heading of each kind of item (§6.2).
 _HEADINGS = {"decision": "Decided", "promise": "Promised", "question": "No answer yet",
              "problem": "Problem"}
@@ -837,13 +844,26 @@ def _shares(sizes: Sequence[int], room: int) -> list[int]:
     return out
 
 
+#: The room of the line that counts the groups that do not fit.
+_DROP_NOTE = 200
+
+
 def _day_blocks(chats: Sequence[dict[str, Any]], zone: ZoneInfo, day: date) -> list[str]:
     """One block for each group, inside :data:`ROOM` together. Each group gets
     a fair share, with its items before its messages. A group that does not
     fit says what it left out, and how to read it. The newest messages stay."""
     parts = [_group_parts(c, zone) for c in chats]
-    # The head and the note of what is left out always show.
-    fixed = [len(head) + 200 for head, *_ in parts]
+    # The head, the two headings and the notes of what is left out always
+    # show. The groups come busiest first. When the heads alone fill the
+    # room, the last groups go, and a line counts them.
+    notes = 300 + len(day.isoformat())
+    fixed = [len(head) + notes for head, *_ in parts]
+    fits, used_room = 0, _DROP_NOTE
+    while fits < len(parts) and used_room + fixed[fits] <= ROOM:
+        used_room += fixed[fits]
+        fits += 1
+    dropped = len(parts) - fits
+    parts, fixed, chats = parts[:fits], fixed[:fits], chats[:fits]
     wanted = [sum(len(x) + 1 for x in (*items, *blocks)) for _h, items, blocks, _l in parts]
     shares = _shares(wanted, max(ROOM - sum(fixed), 0))
     out: list[str] = []
@@ -875,12 +895,15 @@ def _day_blocks(chats: Sequence[dict[str, Any]], zone: ZoneInfo, day: date) -> l
                          f"read_team_chat with chat={gid} and since={day.isoformat()} "
                          "reads them]")
         out.append("\n".join(lines))
+    if dropped:
+        out.append(f"[{dropped} more groups are left out, because the answer is full. "
+                   "read_team_chat with chat and since reads one of them]")
     return out
 
 
 async def _day_of_groups(asked_day: str) -> str:
     asked = _day_asked(asked_day)
-    ask = await _begin(_own_chat())
+    ask = await _begin(_own_chat(), lambda zone: _day_window(asked, zone))
     day, start, end = _day_window(asked, ask.zone)
     query = (f"start={quote(start.isoformat(), safe='')}&end={quote(end.isoformat(), safe='')}"
              "&messages=true")
@@ -900,8 +923,10 @@ async def _day_of_groups(asked_day: str) -> str:
     head = (f"The day {when} in the {len(chats)} team chat{'' if len(chats) == 1 else 's'} "
             f"of the member: {total:,} message{'' if total == 1 else 's'}. "
             f"{quiet} of them had no message.")
+    old = day < datetime.now(ask.zone).date() - timedelta(days=ITEM_DAYS)
     return _answer(head, _day_blocks(chats, ask.zone, day),
-                   [_covers(shown, ask.zone), _times(ask.zone), _DAY_HOW, _HOW])
+                   [_OLD_ITEMS if old else "", _covers(shown, ask.zone), _times(ask.zone),
+                    _DAY_HOW, _HOW])
 
 
 # ── The tools ───────────────────────────────────────────────────────────────

@@ -247,7 +247,7 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     # PAR-9b (task 4816): the install POST of the consent screen.
     # STU-G16c-2 (task 5162): the files read and save of G8c, paid by the tools of G16a.
     "P-9": ("AI Studio", ("studio",), (3115, 4129, 4816, 4787, 5162)),
-    # TC-3b (task 6037, team_chats.md section 6): the pack team-chats. Its three tools read,
+    # TC-3b (task 6037, team_chats.md section 6): the pack team-chats. Its first three tools read,
     # so they cover three of the six rows. No task pays the change and the remove of a group, and
     # no task pays the read of What happened (TC-5b). TC-WA-3b (task 6231) pays the groups, the
     # link and the unlink of Connect WhatsApp (TC-WA-3, task 6218). TC-9b (task 6321) adds
@@ -338,7 +338,7 @@ TOOL_SOURCES: tuple[str, ...] = (
     # SW-31c (task 1531): the read and the save of the agent guidance, in the settings pack.
     "packages/acb_skills/acb_skills/guidance_tools.py",
     "packages/acb_skills/acb_skills/studio_tools.py",
-    # TC-3b (task 6037): the team-chats pack sends the three reads of the page Team chats.
+    # TC-3b (task 6037) and TC-9b (task 6321): the team-chats pack sends the four reads of the page Team chats.
     "packages/acb_skills/acb_skills/team_chat_tools.py",
     # STU-MAPS MAPS-1b-i (task 6256): the maps pack reads the points of named CRM records.
     "packages/acb_skills/acb_skills/map_tools.py",
@@ -348,7 +348,7 @@ TOOL_SOURCES: tuple[str, ...] = (
 #: gives the gateway route too, as ``"VERB /path"``, where the BFF route does
 #: not name it in a form the fence can read.
 COVERED: dict[str, str | tuple[str, str]] = {
-    # ── Team chats ── TC-3b (task 6037): the three reads of the page (TC-4, task 6038).
+    # ── Team chats ── TC-3b (task 6037): the reads of the page (TC-4, task 6038, and TC-9b, task 6321).
     "GET /api/team-chats": ("list_team_chats", "GET /team-chats"),
     "GET /api/team-chats/{}/messages": ("read_team_chat", "GET /team-chats/{}/messages"),
     "POST /api/team-chats/search": ("search_team_chats", "POST /team-chats/search"),

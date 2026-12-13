@@ -803,6 +803,7 @@ async def test_a_day_past_the_range_reads_no_day(door, mark) -> None:
         with _run():
             assert await tc.team_chats_day(day.isoformat()) == tc.refusal("bad_day")
     assert "/team-chats/day" not in "".join(door.paths())
+    assert mark.asked == 0, "a day out of range leaves the chat as it was"
     with _run():
         text = await tc.team_chats_day((today - timedelta(days=365)).isoformat())
     assert "Not read" not in text
@@ -885,6 +886,29 @@ async def test_a_full_day_shares_the_room_fairly(door, mark) -> None:
                      rf"with chat={DISPATCH} and since=(\S+) reads them\]", shown)
     assert left and int(left.group(1)) >= 40 + 1
     assert "Will send the bill" in shown, "the items come before the messages"
+
+
+async def test_many_groups_stay_inside_the_cap(door, mark) -> None:
+    """Item 6, with no limit on the groups of an org: the answer holds
+    MAX_CHARS at most, and a line counts the groups that do not fit."""
+    chats = [_day_chat(_id(5_000 + n), f"Group number {n} " + "w" * 60,
+                       [_row(n * 10 + k, "y" * 400) for k in range(5)]) for n in range(400)]
+    door.day = {"start": "x", "end": "y", "chats": chats}
+    with _run():
+        text = await tc.team_chats_day("today")
+    assert len(text) <= tc.MAX_CHARS
+    left = re.search(r"\[(\d+) more groups are left out, because the answer is full", text)
+    assert left and 0 < int(left.group(1)) < 400
+    assert "Group number 0 " in text, "the busiest group stays"
+
+
+async def test_an_old_day_says_that_it_holds_no_items(door, mark) -> None:
+    """Items come for the last 30 days only, so an older day says so."""
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    with _run():
+        old = await tc.team_chats_day((today - timedelta(days=40)).isoformat())
+        new = await tc.team_chats_day("yesterday")
+    assert tc._OLD_ITEMS in old and tc._OLD_ITEMS not in new
 
 
 async def test_the_route_decides_the_groups(door, mark) -> None:
