@@ -41,8 +41,9 @@ The dates inside a payload (a leave start, a needed-by day) count from
 ``ctx.anchor``. So a reset stays fresh.
 
 Fence (R7): ``tests/unit/test_aroh_mfg_knowledge_approvals.py``. It checks
-the action allowlist against every ``register_action_handler`` name in
-``apps/`` and ``packages/``.
+the action allowlist against every ``register_action_handler`` name in the
+fixed file list ``HANDLER_SITES`` of that test. Add a new registration site
+there.
 """
 
 from __future__ import annotations

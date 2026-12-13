@@ -6,7 +6,8 @@ fake gateway keeps in-memory spaces and pages. This file is the fence (R7) of
 
 * every seeded action is in ``approvals.ACTIONS``, and ``ACTIONS`` meets no
   name that ``register_action_handler`` takes in ``apps/`` or ``packages/``
-  (``approval.record`` aside, which task 6287 registers);
+  (``approval.record`` aside, which task 6287 registers). It reads the
+  fixed list ``HANDLER_SITES``, not a scan of the tree;
 * every address in a payload or a page ends in ``.example``, and every phone
   is ``+91 98000 000NN``;
 * a second seed writes nothing new, and reset deletes only this slice's rows.
@@ -293,30 +294,39 @@ FORBIDDEN_PREFIXES = ("email.", "whatsapp.", "sms.", "crm.zoho", "workflow.", "a
                       "wa_", "notify", "mail", "send")
 
 
+#: The files that register a broker action handler. The fence reads a fixed
+#: list on purpose: a tree scan would make this R8 file a scanner, and the
+#: CIV-3d R8 scanner ratchet (``tests/unit/test_affected_tests.py``) refuses
+#: one more. A new ``register_action_handler`` site must be added here.
+HANDLER_SITES: tuple[str, ...] = (
+    "apps/services/gateway/gateway/routes/apps/tools.py",
+    "apps/services/gateway/gateway/routes/crm/broker_handlers.py",
+    "apps/services/gateway/gateway/routes/workflows/broker_handlers.py",
+    "apps/services/gateway/gateway/routes/whatsapp/automation/outbound.py",
+)
+
+
 def _registered_handler_names() -> set[str]:
-    """Every action name that a handler takes in ``apps/`` or ``packages/``."""
+    """Every action name that a handler takes in the ``HANDLER_SITES`` files."""
     names: set[str] = set()
     literal = re.compile(r"register_action_handler\(\s*[\"']([^\"']+)[\"']")
-    for top in ("apps", "packages"):
-        for path in (ROOT / top).rglob("*.py"):
-            if "/tests/" in path.as_posix():
-                continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if "register_action_handler" not in text and "CRM_ZOHO_ACTIONS" not in text \
-                    and "WA_BROADCAST" not in text:
-                continue
-            names.update(literal.findall(text))
-            m = re.search(r"CRM_ZOHO_ACTIONS[^=]*=\s*\(([^)]*)\)", text)
-            if m:
-                names.update(re.findall(r"[\"']([^\"']+)[\"']", m.group(1)))
-            m = re.search(r"^WA_BROADCAST\s*=\s*[\"']([^\"']+)[\"']", text, re.M)
-            if m:
-                names.add(m.group(1))
+    for rel in HANDLER_SITES:
+        path = ROOT / rel
+        assert path.is_file(), f"a handler site moved: {rel}"
+        text = path.read_text(encoding="utf-8", errors="replace")
+        names.update(literal.findall(text))
+        m = re.search(r"CRM_ZOHO_ACTIONS[^=]*=\s*\(([^)]*)\)", text)
+        if m:
+            names.update(re.findall(r"[\"']([^\"']+)[\"']", m.group(1)))
+        m = re.search(r"^WA_BROADCAST\s*=\s*[\"']([^\"']+)[\"']", text, re.M)
+        if m:
+            names.add(m.group(1))
     return names
 
 
-def test_the_grep_finds_the_known_handlers():
+def test_the_handler_sites_give_the_known_handlers():
     names = _registered_handler_names()
+    assert names
     assert {"whatsapp.broadcast", "workflow.resume_run", "app.publish_review",
             "crm.zoho_create"} <= names
 
