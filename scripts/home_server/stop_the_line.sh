@@ -32,6 +32,9 @@
 # pr-check still gates each PR.
 # On STOP the stdout line is `STOP <run id> <sha> <failed jobs>`. The caller opens the
 # red-on-main task, and bisect_poll.sh (CIV-5) names the PR that broke main.
+# A STOP from a red "Workbench type check" alone names no culprit. bisect_poll.sh
+# follows only the unit verdict. Find the breaking PR by hand from the merges since
+# the last green type check.
 # Test hooks: STL_RUNS_JSON replaces the run list, and STL_FAILED_JOBS the failed job
 # names. The jobs read goes through gh. Fence: tests/unit/test_stop_the_line.py.
 set -euo pipefail
