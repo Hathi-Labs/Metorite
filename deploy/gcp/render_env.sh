@@ -136,8 +136,8 @@ if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; then email_sync
 # none, the render reads only the key aroh-demo-playground-prod, never the
 # test key. Exactly `on`, on the VM aroh-prod-1 in the project aroh-prod
 # with ACB_ENV=prod, turns on the same Kaveri lines. The demo AI is never
-# read there. ARTIFACT_REGISTRY_ENABLED and CALENDAR_EVENTS have no org
-# list, so on production they reach every org of the box (Dewin too).
+# read there. ARTIFACT_REGISTRY_ENABLED and CALENDAR_EVENTS stay off there
+# unless the key aroh-demo-prod-boxwide is `on` too (below).
 demo_org=""
 demo_where=""
 if [ "$seed" = none ]; then
@@ -175,7 +175,22 @@ if [ "$seed" = demo ]; then
     fi
   fi
 fi
-if [ -n "$demo_org" ]; then demo_on=true; else demo_on=false; fi
+# The two box switches ARTIFACT_REGISTRY_ENABLED and CALENDAR_EVENTS have no
+# org list. The test path turns them on with the Kaveri flags. On production
+# they would reach the live org Dewin too, so the production path turns them
+# on only when a SECOND key, aroh-demo-prod-boxwide, is exactly `on`. The key
+# is read only inside the open production path. infra.sh never writes it.
+demo_on=false
+if [ "$demo_where" = test ]; then
+  demo_on=true
+elif [ "$demo_where" = prod ]; then
+  boxwide="$(md_key instance/attributes/aroh-demo-prod-boxwide && printf x)" || exit 1
+  boxwide="${boxwide%x}"
+  if [ "$boxwide" = on ]; then
+    demo_on=true
+    note "aroh-demo-prod-boxwide is on: the artifact registry and the calendar events reach every org of the box, Dewin too"
+  fi
+fi
 # with_org LIST ORG: the comma LIST with ORG added once. An empty ORG keeps LIST.
 with_org() {
   [ -n "$2" ] || { printf '%s' "$1"; return 0; }

@@ -279,6 +279,7 @@ Step 8e and `render_env.sh` open the production path only when ALL of these hold
 | The VM name | exactly `aroh-prod-1` |
 | The project | exactly `aroh-prod` |
 | `ACB_ENV` | `prod` |
+| The metadata key `aroh-demo-prod-boxwide` | optional. Exactly `on` turns on the two box switches (see "The flags"). Only Ishaan sets it. |
 | The metadata key `aroh-demo-prod-owner` | an address. `infra.sh configure` writes it from `AROH_DEMO_PROD_OWNER` of `gcp.prod.conf`, and only when that line is set. |
 
 The production path never reads the test key `aroh-demo-playground`. The
@@ -319,8 +320,15 @@ The production path renders the same Kaveri lines as the test path.
 `TEAM_CHATS_ORGS`, `STUDIO_ORGS` and `COMPANY_MAP_ORGS` hold Kaveri only.
 
 ⚠️ `ARTIFACT_REGISTRY_ENABLED` and `CALENDAR_EVENTS` have no org list in
-`settings.py`. On production they turn on for every org of the box,
-Dewin too.
+`settings.py`. So the production path keeps both as they are today (off).
+A second metadata key, `aroh-demo-prod-boxwide`, turns them on. The render
+reads it only inside the open production path, and only the exact value
+`on` counts. `infra.sh` never writes it.
+
+Without the boxwide key, the production demo shows no calendar meetings
+and no Files page. With it, both switches change the live Dewin org too.
+So only Ishaan sets that key:
+`gcloud compute instances add-metadata aroh-prod-1 --project aroh-prod --metadata aroh-demo-prod-boxwide=on`.
 
 The demo AI is never read on production. No AI list names Kaveri, and
 Kaveri is never in `ASSISTANT_CHAT_SUMMARY_ORGS` or `EMAIL_INSIGHTS_ORGS`.
