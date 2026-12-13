@@ -56,46 +56,13 @@ import {
 } from "./guide";
 import { assistantState, closeAssistant, onChatLink, openAssistant, setAssistantMode } from "./assistant";
 import { chatFirstOn } from "./chatFlag";
-import GuideSpotlight, { GuideDim, TourCard, bindEscape, findAnchor, type Rect } from "./GuideSpotlight";
+import GuideSpotlight, { GuideDim, TourCard, bindEscape, type Rect } from "./GuideSpotlight";
+import { useAnchorDialogRect, useDockRect } from "./guideDock";
 import { starrableHeld } from "./presets";
 import { markTourSeen } from "./shellPrefs";
 
 /** The phone stop that opens the Menu drawer for its app list. */
 const DRAWER_ANCHOR = "home.app-list";
-
-/** The desktop width from which the assistant dock sits beside the page (Tailwind `lg`). */
-export const DOCK_BESIDE_MIN = 1024;
-
-/**
- * The box of the assistant dock, for a step that points at the page, so the
- * dim leaves the dock clear (GD-10b-2). Null on a phone, below the desktop
- * width, for a `chat.*` anchor, and while the dock is shut. A short poll
- * reads it again, because the dock opens and slides with no DOM event.
- */
-export function useDockRect(enabled: boolean): Rect | null {
-  const [rect, setRect] = useState<Rect | null>(null);
-  useEffect(() => {
-    if (!enabled) {
-      setRect(null);
-      return;
-    }
-    const read = () => {
-      const el = window.innerWidth >= DOCK_BESIDE_MIN ? findAnchor("chat.panel") : null;
-      const r = el ? el.getBoundingClientRect() : null;
-      setRect((v) =>
-        v && r && v.left === r.left && v.top === r.top && v.width === r.width && v.height === r.height ? v : r,
-      );
-    };
-    read();
-    const t = window.setInterval(read, 250);
-    window.addEventListener("resize", read);
-    return () => {
-      window.clearInterval(t);
-      window.removeEventListener("resize", read);
-    };
-  }, [enabled]);
-  return rect;
-}
 
 /** Whether the anchor sits inside the assistant. */
 export const isChatAnchor = (anchor: string | null): boolean => !!anchor && anchor.startsWith("chat.");
@@ -256,12 +223,7 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
   // GD-10b-2: an anchor inside a dialog (a field of the create form). The card
   // sits beside or below the whole dialog, so it never covers a field that the
   // member is about to fill. The ring still sits on the anchor.
-  const [dialogRect, setDialogRect] = useState<Rect | null>(null);
-  useEffect(() => {
-    const el = view?.anchor && rect ? findAnchor(view.anchor) : null;
-    const d = el?.closest('[role="dialog"]') ?? null;
-    setDialogRect(d ? d.getBoundingClientRect() : null);
-  }, [view?.anchor, rect]);
+  const dialogRect = useAnchorDialogRect(view?.anchor ?? null, rect);
   const dockRect = useDockRect(!phone && !!view && !!view.anchor && !isChatAnchor(view.anchor));
   const dim =
     view && view.anchor && (missing || (g.phase === "pointing" && rect)) ? (

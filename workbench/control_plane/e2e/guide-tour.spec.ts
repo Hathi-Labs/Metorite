@@ -267,10 +267,13 @@ test.describe("desktop", () => {
     // The chat shows no tour line and no card.
     await expect(page.locator("[data-assistant]").getByText("Your day starts here")).toHaveCount(0);
     await expect(page.locator("[data-assistant] [data-guide-card]")).toHaveCount(0);
-    // ONE hole, the ring's box. A dimmed corner lies outside it.
+    // The ring is a hole, and a dimmed corner lies outside it.
     await expect(dim(page)).toHaveCount(1);
     const rb = (await ring(page).boundingBox())!;
-    await expect.poll(async () => (await holes(page)).length).toBe(1);
+    // GD-10b-2: the dock is open at this stop, so the dim leaves it clear: the ring and the dock are the two holes.
+    await expect.poll(async () => (await holes(page)).length).toBe(2);
+    const dockBox = (await page.locator('[data-guide="chat.panel"]').boundingBox())!;
+    await expect.poll(async () => (await holes(page)).some((h) => near(h.x, dockBox.x) && near(h.w, dockBox.width))).toBe(true);
     await expect.poll(async () => (await holes(page)).some((h) => near(h.x, rb.x) && near(h.y, rb.y) && near(h.w, rb.width) && near(h.h, rb.height))).toBe(true);
     // The dim layer's fill is the scrim token: it is not empty, and not black.
     const fill = await dim(page).locator("rect[mask]").evaluate((e) => getComputedStyle(e).fill);
