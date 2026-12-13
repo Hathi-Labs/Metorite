@@ -1,21 +1,23 @@
-"""AROH-DEMO S9 (task 6295): the Studio apps of the Kaveri demo.
+"""AROH-DEMO S9 (task 6295) and S9b (task 6302): the Studio apps of the Kaveri demo.
 
 Code: ``scripts/demo_seed/aroh_mfg/studio.py``.
 
 Two halves:
 
-* **Hermetic.** The pure builder: 3 to 5 apps, each on a storyline of
+* **Hermetic.** The pure builders: 3 to 5 apps, each on a storyline of
   ``world.STORYLINES``, the same output on each call, no repeated id, each
   manifest valid by ``validate_manifest``, no key that reaches outside the
-  draft, and no URL or real address. A recording Api proves that ``seed`` and
-  ``reset`` call only the four package routes, and never a publish, an
-  install or a share.
+  app, and no URL or real address. 10 to 30 records for each app, each valid
+  for its object, each on the storyline of its app. A recording Api proves
+  that ``seed`` and ``reset`` call only the five routes of ``studio.ROUTES``,
+  publish each app once, and never call an install, a share or the door.
 * **R8.** The seed runs against the REAL route handlers of
   ``gateway/routes/studio/packages.py`` on a phase-4-promoted database, as the
   app role under FORCE RLS. ``seed`` -> ``verify`` -> ``seed`` -> ``verify``
-  -> ``reset`` -> ``verify``. Another package of the OWNER, and a row of
-  another org with the same manifest id, stay after the reset. It skips with
-  no ``TENANT_LADDER_DATABASE_URL``.
+  -> ``reset`` -> ``verify``. The real action door lists the records of each
+  app for the OWNER. Another package of the OWNER, and a row of another org
+  with the same manifest id, stay after the reset. It skips with no
+  ``TENANT_LADDER_DATABASE_URL``.
 
 Run::
 
@@ -136,6 +138,109 @@ def test_run_lists_studio_last() -> None:
 
 
 # ==========================================================================
+# Hermetic: the records
+# ==========================================================================
+
+def _manifest_fields(item: Any) -> list[Any]:
+    from acb_common.studio_fields import parse_field_spec
+
+    return [parse_field_spec(f) for f in item.manifest["objects"][0]["fields"]]
+
+
+def test_each_app_holds_10_to_30_records_and_the_counts_differ() -> None:
+    records = studio.build_records(TODAY)
+    assert set(records) == {i.key for i in studio.build_items()}
+    counts = [len(r) for r in records.values()]
+    assert all(12 <= n <= 26 for n in counts), counts
+    assert len(set(counts)) == len(counts), counts
+
+
+def test_the_records_are_deterministic_and_their_ids_unique() -> None:
+    assert studio.build_records(TODAY) == studio.build_records(TODAY)
+    keys = [r.key for recs in studio.build_records(TODAY).values() for r in recs]
+    assert len(set(keys)) == len(keys)
+    ids = {studio.sid("studio-record", k) for k in keys}
+    assert len(ids) == len(keys)
+    for item in studio.build_items():
+        for r in studio.build_records(TODAY)[item.key]:
+            assert r.key.startswith(item.manifest["id"] + ":")
+
+
+def test_each_record_fits_the_fields_of_its_object() -> None:
+    from acb_common.studio_fields import validate_record
+
+    for item in studio.build_items():
+        fields = _manifest_fields(item)
+        for r in studio.build_records(TODAY)[item.key]:
+            assert validate_record(fields, r.data), r.key
+            # The encoder of the seed takes the same record.
+            data, hot, changes = studio.encode(fields, r.data)
+            assert json.loads(data) == validate_record(fields, r.data)
+            assert set(json.loads(changes)) == set(json.loads(data))
+            assert json.loads(hot) == []  # no manifest field is hot
+
+
+def test_a_record_that_misses_a_required_field_is_refused() -> None:
+    from acb_common.studio_fields import FieldError
+
+    item = studio.build_items()[0]
+    data = dict(studio.build_records(TODAY)[item.key][0].data)
+    del data["customer"]
+    with pytest.raises(FieldError):
+        studio.encode(_manifest_fields(item), data)
+
+
+def test_each_record_is_on_the_storyline_of_its_app() -> None:
+    stories = {s.key for s in world.STORYLINES}
+    for item in studio.build_items():
+        recs = studio.build_records(TODAY)[item.key]
+        assert {r.storyline for r in recs} <= stories
+        assert any(r.storyline == item.storyline and r.hero for r in recs), item.key
+        for r in recs:
+            assert r.author == "owner" or world.person(r.author)
+
+
+def test_the_hero_records_name_the_facts_of_the_other_slices() -> None:
+    recs = studio.build_records(TODAY)
+    text = {k: json.dumps([r.data for r in v if r.hero], ensure_ascii=False)
+            for k, v in recs.items()}
+    raghav = world.customer("nilgiri").contacts[0].name
+    assert raghav in text["rfq-intake"] and "Q-2431" in text["rfq-intake"]
+    assert "S-0412" in text["ncr-tracker"] and "deburring" in text["ncr-tracker"]
+    assert "PO-7731" in text["dispatch-checklist"]
+    assert world.supplier("orbit-bearings").name in text["dispatch-checklist"]
+    assert "Spindle 4" in text["spindle-pilot"] and "belt" in text["spindle-pilot"]
+    dl44 = world.deal("DL-2044")
+    assert dl44.value_inr == 13_92_000
+    tbw = [r.data for r in recs["po-followup"] if r.hero]
+    assert tbw[0]["deal_ref"] == "DL-2044"
+    assert tbw[0]["po_value"] == {"minor": 13_92_000 * 100, "currency": "INR"}
+    assert tbw[0]["credit_days"] == 60
+    # 12 machines in the Sahyadri pilot, one record each.
+    assert len(recs["spindle-pilot"]) == 12
+
+
+def test_the_record_dates_are_relative_to_the_run_day() -> None:
+    later = date.fromordinal(TODAY.toordinal() + 7)
+    a, b = studio.build_records(TODAY), studio.build_records(later)
+    for key in a:
+        for x, y in zip(a[key], b[key], strict=True):
+            for k, v in x.data.items():
+                if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+                    assert date.fromisoformat(y.data[k]).toordinal() - \
+                        date.fromisoformat(v).toordinal() == 7, (x.key, k)
+
+
+def test_no_url_and_no_real_address_in_the_records() -> None:
+    text = json.dumps({k: [r.data for r in v]
+                       for k, v in studio.build_records(TODAY).items()}, ensure_ascii=False)
+    assert not LINK.search(text)
+    assert not EMAIL.findall(text)
+    for host in ("aroh.si", "metorite.com", "dewin.in", "fracktal.in", "hathilabs"):
+        assert host not in text.lower()
+
+
+# ==========================================================================
 # Hermetic: the calls (a recording Api)
 # ==========================================================================
 
@@ -181,10 +286,17 @@ class _Api:
         if (method, path) == ("POST", "/studio/packages"):
             self.n += 1
             pid = f"p{self.n}"
-            self.packages[pid] = {"id": pid, "manifest_id": kw["json"]["id"]}
+            self.packages[pid] = {"id": pid, "manifest_id": kw["json"]["id"],
+                                  "live_version": None}
             return {"package": {"id": pid}}
         if (method, path) == ("GET", "/studio/packages"):
             return {"packages": list(self.packages.values())}
+        m = re.fullmatch(r"/studio/packages/([^/]+)/versions", path)
+        if method == "POST" and m:
+            assert kw["json"] == {"notes": studio.RELEASE_NOTES}
+            p = self.packages[m.group(1)]
+            p["live_version"] = (p["live_version"] or 0) + 1
+            return {"version": {"version": p["live_version"]}}
         m = re.fullmatch(r"/studio/packages/([^/]+)/delete-preview", path)
         if method == "GET" and m:
             return {"confirm": "c" * 64}
@@ -193,7 +305,7 @@ class _Api:
             assert kw["json"] == {"confirm": "c" * 64}
             del self.packages[m.group(1)]
             return {"deleted": True}
-        raise AssertionError(f"a call outside the four routes: {method} {path}")
+        raise AssertionError(f"a call outside the five routes: {method} {path}")
 
 
 def _route(method: str, path: str) -> tuple[str, str]:
@@ -206,18 +318,71 @@ def _ctx(api: _Api, conn: _Conn | None = None) -> Ctx:
                today=TODAY)
 
 
-def test_seed_calls_only_the_four_routes_and_makes_each_app_once() -> None:
+@pytest.fixture(autouse=True)
+def _stored_fields_of_the_manifest(request, monkeypatch) -> None:
+    """Hermetic: the stored object is the object of the manifest. The R8 test
+    reads the real ``studio_object_fields`` rows."""
+    if "r8" in request.node.name:
+        return
+    by_name = {i.manifest["objects"][0]["name"]: i for i in studio.build_items()}
+    monkeypatch.setattr(studio, "stored_object",
+                        lambda ctx, pid, name: (f"o-{pid}", _manifest_fields(by_name[name])))
+
+
+def test_seed_calls_only_the_five_routes_and_makes_each_app_once() -> None:
     api = _Api()
     ctx = _ctx(api)
     studio.seed(ctx)
     studio.seed(ctx)
     assert {_route(m, p) for m, p, _ in api.calls} <= set(studio.ROUTES)
     for _m, p, _ in api.calls:
-        for word in ("versions", "install", "share", "template", "keep", "approval",
-                     "actions", "chat", "assistant", "logo"):
+        for word in ("install", "share", "template", "keep", "approval", "rollback",
+                     "actions", "import", "chat", "assistant", "logo", "pin"):
             assert word not in p, p
     mids = sorted(p["manifest_id"] for p in api.packages.values())
     assert mids == sorted(studio.MANIFEST_IDS)
+
+
+def test_seed_publishes_each_app_once() -> None:
+    api = _Api()
+    studio.seed(_ctx(api))
+    published = [p for m, p, _ in api.calls if m == "POST" and p.endswith("/versions")]
+    assert sorted(published) == sorted(f"/studio/packages/{pid}/versions"
+                                       for pid in api.packages)
+    assert {p["live_version"] for p in api.packages.values()} == {1}
+
+
+def test_a_publish_that_is_not_version_1_stops_the_seed() -> None:
+    class _Twice(_Api):
+        def call(self, method: str, path: str, **kw: Any) -> Any:
+            out = super().call(method, path, **kw)
+            return {"version": {"version": 2}} if path.endswith("/versions") else out
+
+    with pytest.raises(RuntimeError, match="not 1"):
+        studio.seed(_ctx(_Twice()))
+
+
+def test_seed_writes_each_record_once_under_the_org_lock() -> None:
+    api, conn = _Api(), _Conn()
+    studio.seed(_ctx(api, conn))
+    sqls = [(s, p) for s, p in conn.sql if "studio_" in s or "pg_advisory" in s]
+    inserts = [p for s, p in sqls if s.startswith("WITH r AS (INSERT INTO studio_records")]
+    want = [r for recs in studio.build_records(TODAY).values() for r in recs]
+    assert [p["id"] for p in inserts] == [str(studio.sid("studio-record", r.key)) for r in want]
+    # One lock for each app, before the records of that app.
+    locks = [i for i, (s, _) in enumerate(sqls) if "pg_advisory_xact_lock" in s]
+    assert len(locks) == len(studio.build_items())
+    first = next(i for i, (s, _) in enumerate(sqls) if s.startswith("WITH r AS"))
+    assert locks[0] < first
+    for p in inserts:
+        assert p["who"] == p["who"].lower() and p["who"].endswith(
+            ("@kaveri.example", world.OWNER.email.lower()))
+        assert p["at"].date() < TODAY
+    # A record never comes before its app.
+    ages = {i.manifest["id"]: i.days_ago for i in studio.build_items()}
+    for p, r in zip(inserts, want, strict=True):
+        made = date.fromordinal(TODAY.toordinal() - ages[r.key.split(":")[0]])
+        assert p["at"].date() >= made
 
 
 def test_reset_deletes_only_the_seeded_manifest_ids() -> None:
@@ -239,6 +404,11 @@ def test_seed_dates_each_draft_before_the_run_day() -> None:
     for params, item in zip(stamps, studio.build_items(), strict=True):
         assert params[0].date() == date.fromordinal(TODAY.toordinal() - item.days_ago)
         assert params[3] == ORG and params[5] == item.manifest["id"]
+    versions = [params for sql, params in conn.sql if sql.startswith("UPDATE app_versions")]
+    assert len(versions) == len(studio.build_items())
+    for params, item in zip(versions, studio.build_items(), strict=True):
+        assert params[0].date() == date.fromordinal(TODAY.toordinal() - item.days_ago)
+        assert params[2] == ORG
 
 
 def test_a_dark_gateway_names_the_flag() -> None:
@@ -302,12 +472,15 @@ class _HandlerApi:
         user = UserContext(email=as_, role=UserRole.EXECUTIVE,
                            access=build_access(["feature:studio"]), organization_id=self.org)
         pid = None
-        m = re.fullmatch(r"/studio/packages/([^/]+)(/delete-preview)?", path)
+        m = re.fullmatch(r"/studio/packages/([^/]+)(/delete-preview|/versions)?", path)
         if (method, path) == ("POST", "/studio/packages"):
             handler, kwargs = packages.create_package, {"request": _Request(kw.get("json"))}
         elif (method, path) == ("GET", "/studio/packages"):
             handler, kwargs = packages.list_packages, {"scope": None}
-        elif method == "GET" and m and m.group(2):
+        elif method == "POST" and m and m.group(2) == "/versions":
+            pid = m.group(1)
+            handler, kwargs = packages.publish, {"request": _Request(kw.get("json"))}
+        elif method == "GET" and m and m.group(2) == "/delete-preview":
             pid = m.group(1)
             handler, kwargs = packages.delete_preview, {}
         elif method == "DELETE" and m and not m.group(2):
@@ -315,7 +488,7 @@ class _HandlerApi:
             handler, kwargs = packages.delete_package, {
                 "request": _Request(kw.get("json")), "response": Response()}
         else:
-            raise AssertionError(f"a call outside the four routes: {method} {path}")
+            raise AssertionError(f"a call outside the five routes: {method} {path}")
         if pid is not None:
             kwargs["package_id"] = pid
 
@@ -331,6 +504,37 @@ class _HandlerApi:
             return asyncio.run(go())
         except HTTPException as exc:
             raise RuntimeError(f"{method} {path} -> {exc.status_code}: {exc.detail}") from None
+
+    def door_list(self, pid: str, as_: str = world.OWNER.email) -> Any:
+        """The records of the app *pid*, as its page reads them: the action
+        ``find`` (``object:<name>.list``) of the REAL action door, with no proof."""
+        import asyncio
+        from types import SimpleNamespace
+
+        from acb_auth import UserContext, UserRole, build_access
+        from acb_common.db import bind_tenant, release_tenant
+        from fastapi import HTTPException
+        from gateway.routes.studio import invoke
+
+        from tests.unit._tenant_ladder import tenant_engine_scope
+
+        user = UserContext(email=as_, role=UserRole.EXECUTIVE,
+                           access=build_access(["feature:studio"]), organization_id=self.org)
+        request = _Request({"limit": 100})
+        request.url = SimpleNamespace(path=f"/studio/apps/{pid}/actions/find")
+
+        async def go() -> Any:
+            async with tenant_engine_scope(self.app_url):
+                token = bind_tenant(self.org)
+                try:
+                    return await invoke.invoke_action(pid, "find", request=request, user=user)
+                finally:
+                    release_tenant(token)
+
+        try:
+            return asyncio.run(go())
+        except HTTPException as exc:
+            return {"status": exc.status_code, "detail": exc.detail}
 
 
 @pytest.fixture(scope="module")
@@ -392,12 +596,24 @@ def _exists(promoted, pid: str) -> bool:  # noqa: F811
                          {"p": pid}).scalar_one() == 1
 
 
+def _expected(n: int, records: int, installs: int) -> dict[str, int]:
+    return {"studio_packages": n, "studio_live_private": n, "studio_public_outside": 0,
+            "studio_revisions": n, "studio_versions": n, "studio_grants": 0,
+            "studio_installs": installs, "studio_installs_outside": 0,
+            "studio_records": records, "studio_record_history": records,
+            "studio_records_by_sid": records}
+
+
 @_DB_GATE
 def test_r8_seed_twice_then_reset(kaveri, promoted, monkeypatch) -> None:  # noqa: F811
     from acb_common import get_settings
 
     monkeypatch.setattr(get_settings(), "studio_orgs", ORG)
+    # The private install of the OWNER follows each publish while this flag holds the org.
+    monkeypatch.setattr(get_settings(), "package_host_orgs", ORG)
     n = len(studio.build_items())
+    want = studio.build_records(TODAY)
+    total = sum(len(v) for v in want.values())
 
     # Another package of the OWNER, through the same route, before the seed.
     own = kaveri.api.call("POST", "/studio/packages", json={
@@ -409,9 +625,7 @@ def test_r8_seed_twice_then_reset(kaveri, promoted, monkeypatch) -> None:  # noq
     studio.seed(kaveri)
     first = studio.verify(kaveri)
     print(f"\nverify after seed: {first}")
-    assert first == {"studio_packages": n, "studio_private_drafts": n,
-                     "studio_revisions": n, "studio_versions": 0, "studio_installs": 0,
-                     "studio_grants": 0}
+    assert first == _expected(n, total, n)
 
     # The OWNER's list, as /studio reads it, holds the five apps and his own app.
     listed = kaveri.api.call("GET", "/studio/packages")["packages"]
@@ -419,9 +633,26 @@ def test_r8_seed_twice_then_reset(kaveri, promoted, monkeypatch) -> None:  # noq
     assert set(studio.MANIFEST_IDS) | {"owner-own-app"} == set(names)
     for item in studio.build_items():
         p = names[item.manifest["id"]]
-        assert p["name"] == item.manifest["name"] and p["live_version"] is None
-        assert p["status"] == "draft"
+        assert p["name"] == item.manifest["name"] and p["live_version"] == 1
+        assert p["status"] == "live"
         assert p["updated_at"].date() == date.fromordinal(TODAY.toordinal() - item.days_ago)
+        # The page of the app reads its records through the real door, as the OWNER.
+        got = kaveri.api.door_list(p["id"])
+        rows = got.get("records")
+        assert rows is not None, got
+        assert len(rows) == len(want[item.key]), item.key
+        assert {r["id"] for r in rows} == {
+            str(studio.sid("studio-record", r.key)) for r in want[item.key]}
+        by_id = {str(studio.sid("studio-record", r.key)): r for r in want[item.key]}
+        for row in rows:
+            assert {k: v for k, v in row["data"].items()} == by_id[row["id"]].data
+        # Another member of Kaveri does not own the app, and no share or install
+        # names them, so the door answers 404.
+        other = kaveri.api.door_list(p["id"], as_=world.person("kavya").email)
+        assert other.get("status") == 404, other
+
+    # The OWNER's own package stays a draft.
+    assert names["owner-own-app"]["live_version"] is None
 
     studio.seed(kaveri)
     second = studio.verify(kaveri)
