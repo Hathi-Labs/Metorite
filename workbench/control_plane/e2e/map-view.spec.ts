@@ -155,6 +155,20 @@ test("a click off each point gives its place to onMapClick, and a click on a poi
   onlyOurHost(served);
 });
 
+// STU-MAPS MAPS-2 D8, fix round 1 (P2). Mutation run on 2026-12-13: drop the `dblclick` handler of MapView -> red.
+test("a double-click off each point zooms the map and gives onMapClick no place", async ({ page }) => {
+  const served = await open(page, "case=single");
+  await ready(page);
+  const box = (await page.locator("canvas.maplibregl-canvas").boundingBox())!;
+  const before = await withMap<number>(page, "(map) => map.getZoom()");
+  await page.mouse.dblclick(box.x + 40, box.y + box.height - 60);
+  await page.waitForTimeout(800);
+  const clicks = await page.evaluate(() => window.__log.filter((l) => l.kind === "mapclick").length);
+  expect(clicks, "a double-click places no point").toBe(0);
+  await expect.poll(() => withMap<number>(page, "(map) => map.getZoom()")).toBeGreaterThan(before + 0.5);
+  onlyOurHost(served);
+});
+
 test("regions fill by feature state, and a controlled view reports its moves and bounds", async ({ page }) => {
   const served = await open(page, "case=regions");
   await ready(page);

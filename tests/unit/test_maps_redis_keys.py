@@ -198,7 +198,9 @@ async def test_the_route_keys_have_the_prefix_of_the_org_and_no_coordinate(monke
         return outbound_guard.Answer(status_code=200, body=json.dumps(body).encode(), headers=httpx.Headers())
 
     import acb_audit
+    from gateway.maps import openrouteservice as ors
 
+    ors.key_guard().reset()
     monkeypatch.setattr(acb_audit, "record", lambda _event: None)
     monkeypatch.setattr(tr, "get_tenant_redis", lambda **_: TenantRedis(_Client()))
     monkeypatch.setattr(outbound_guard, "request_https", wire)

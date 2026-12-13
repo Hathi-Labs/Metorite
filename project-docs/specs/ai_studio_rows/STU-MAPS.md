@@ -711,7 +711,13 @@ The gateway makes the line simpler (Douglas-Peucker) until it fits in 16,000 cha
   6. the provider.
 - The cache is a key `maps-route:<sha256>` through `tenant_redis`, for 24 hours. The hash covers the profile and each point at 6 decimals. Only a route goes into the cache.
 - **The cap of a member.** Each member makes at most 20 lookups a minute, through the one limiter `acb_common.door_limiter.take` (door `maps`, action `route`). Past it, the answer is 429 `maps_busy` with `Retry-After`. 20 is half of the 40 a minute of the key.
-- **The cap of the org.** Each org makes at most 2,000 lookups a day (owner). The counter is `api_egress.spend_day`, with the namespace `maps`, the counter `lookups` and the code `maps_daily_cap`. It adds no second counter. Past the cap, the answer is 429 `maps_daily_cap` with `Retry-After`.
+- **The cap of the org.** Each org makes at most 400 lookups a day (fix round 1). The owner's 2,000 is the ceiling, but one key serves every org with 2,000 a day. So one org may take a fifth of the key, and no org can empty it for the others. The counter is `api_egress.spend_day`, with the namespace `maps`, the counter `lookups` and the code `maps_daily_cap`. It adds no second counter. Past the cap, the answer is 429 `maps_daily_cap` with `Retry-After`.
+- **The guard of the one key (fix round 1).** `openrouteservice.KeyGuard` holds the whole gateway process under the plan, before any call:
+  - at most 40 calls in any 60 seconds, and at most 1,900 calls in a UTC day. The day of the plan starts at its first request, so the margin covers the drift.
+  - past either, the answer is 429 `maps_provider_busy`, and no call goes. The day refusal says that the routes are used up for today.
+  - after a 401 of the service, a breaker stops each call for 15 minutes. After a 403 (the daily quota), it stops each call until the next UTC day, and at least 15 minutes.
+  - the guard holds counts and times only. It holds no tenant data, so it needs no Redis key across the orgs.
+  - ⚠️ The gateway runs one process (`deploy/hostinger/acb-gateway.service.d/50-hardening.conf`). N workers would each hold a guard, and multiply its limits by N.
 - **What a lookup costs.** A cache hit spends no lookup: no lookup of the day and no lookup of the member cap. It still counts against the call cap of `/maps`. A call that reaches the provider counts.
   - `api_egress.refund_day` gives the count of the day back when the provider gave no route for a reason of its own.
   - These reasons are a 429, a 5xx, a 401 or a 403, a timeout and a transport fault.
@@ -725,7 +731,10 @@ The gateway makes the line simpler (Douglas-Peucker) until it fits in 16,000 cha
 | The route flag does not hold the org | the one 404 body |
 | A body outside the grammar | 400 `bad_map_request` |
 | A sum of the legs past 6,000 km, the code 2004 of the provider, a 413, or an answer past 2 MiB | 422 `route_too_long` |
-| No `MAPS_ORS_API_KEY`, or a 401 or a 403 of the provider (a refused key, or the day of the key is spent) | 503 `maps_route_unavailable` |
+| No `MAPS_ORS_API_KEY`, a 401 of the provider, or its breaker | 503 `maps_route_unavailable`: "Road routes are not available right now. Try again later." |
+| A 403 of the provider (the day of the key is spent), or its breaker | 503 `maps_route_unavailable`: "Road routes are not available right now. Try again tomorrow." |
+| Past 40 calls of the key in a minute, for the whole process | 429 `maps_provider_busy`, with `Retry-After` |
+| Past 1,900 calls of the key in a UTC day, for the whole process | 429 `maps_provider_busy`: "Road routes are used up for today. Try again tomorrow." |
 | Past the cap of the member | 429 `maps_busy`, with `Retry-After` |
 | Past the cap of the org | 429 `maps_daily_cap`, with `Retry-After` |
 | A Redis fault | 503 `store_busy` |
@@ -743,9 +752,12 @@ The gateway makes the line simpler (Douglas-Peucker) until it fits in 16,000 cha
 - The parent checks each part of the request before any call: 2 to 25 points in range, and a profile of D3. A bad part gets `door_refused`, and nothing goes out.
 - The lane `maps.route` branches before the shared bucket, as `maps.tile` does. It has its own small limits:
   - a bucket of 2 calls a second.
-  - one route at a time for each frame.
+  - one route at a time for each frame, and ONE waiting slot (fix round 1).
   - 100 routes for each mount.
-  - The next call gets `runtime_busy`.
+  - a time limit of 45 s for each route, in the SDK and in the parent, because a route can wait for the running one.
+- **The waiting slot (fix round 1).** While a route runs, the newest request waits in the slot, and it runs when the running one ends. So two maps on one screen, or a new profile or stop during a lookup, each get an answer.
+  - A newer request replaces the waiter. The older waiter gets `door_refused` with the plain words "A newer route of this screen took its place." It spends nothing.
+  - `useRoute` asks again after that answer, at most 5 times, 1 s apart. Then it shows that the routes are busy.
 - The parent asks the door of the page (`door.route`). Only the real door of a live app (`createRealDoor`) posts to the BFF. A door with no `route` refuses with plain words.
 - The BFF adds `POST /api/maps/route`, with the same-origin check and a body of at most 4 KiB. It sends the JSON body to the gateway and passes back the status, the body and `Retry-After`.
 - **The preview spends no lookup.** The two preview doors answer a straight line between the points, with `provider: "sample"`. They are `makeSampleDoor` (`sampleDoor.ts`) and the test door of the IDE pane (`makeTestDoor` in `sampleRows.ts`). The live preview door (`createLivePreviewDoor`) passes the route of its base door. No preview door reaches the BFF, as STU-RUN refuses an outside call in the preview.
@@ -779,6 +791,7 @@ await cc.door.run("object:fibre_route.update", {
 **D8. The kit.**
 
 - `MapView` gets `onMapClick?: (point: {lat: number; lng: number}) => void`, for a screen that picks points. It joins the one API of 11c. A click on a point or a cluster is not a map click.
+- A map click waits 250 ms (`MAP_CLICK_MS`, fix round 1). The `dblclick` of a double-click cancels both of its clicks, so a double-click zooms and places no point.
 - `useRoute(points, profile?)` calls `cc.maps.route` and gives `{result, error, busy}`. With fewer than 2 points it asks nothing.
 - `RouteSummary({result})` shows the distance, the time and the attribution.
 - `formatDistance(m)` and `formatDuration(s)` live in `src/lib/maps/format.ts`. They use the number format of the kit (`numberFormat.mjs`, Indian by default).
@@ -807,7 +820,7 @@ await cc.door.run("object:fibre_route.update", {
 8. The preview gives a straight sample route and calls no provider. Fence: `src/lib/studio/sampleDoor.test.ts` (new), for `makeSampleDoor` and for the test door of the IDE pane.
 9. `map_route` gives the numbers, at most 20 steps and a short line, and the card draws the route. The tool declares read only, idempotent and open world. A golden trajectory holds the route question (advisory). Fence: `test_map_tools.py`, `test_chat_parity.py` and `chatCardConformance.test.ts`. Slice B.
 10. The rule names the route and the save shape. Fence: `test_studio_code_tools.py`. Slice B, after MAPS-1b makes `_STUDIO_MAP_RULES`.
-11. After the key, a live call gives a route between two points in Bengaluru. It checks the host, the header and the field names of the adapter. Fence: advisory. The owner, or the verifier with the key, runs `tests/live/live_maps_route.py` (new) by hand.
+11. After the key, a live call gives a route between two points in Bengaluru. It checks the host, the header and the field names of the adapter. Fence: advisory. The owner, or the verifier with the key, runs `tests/live/live_maps_route.py` (new) by hand. ⚠️ This run is a gate before the flip of `MAPS_ROUTE_ORGS`. The fakes of the tests come from the docs. Only the live run proves the host, the path, the header and the fields.
 12. The `app-env` entry of `deploy/secrets/manifest.json` takes `MAPS_ORS_API_KEY`, with the validator `non_empty`. Fence: `tests/unit/test_secrets_drop.py` (the exact list of `allowed_keys` and `validators`).
 13. The member sees who made the route. The route summary of a screen shows "Route by openrouteservice (HeiGIT), OpenStreetMap contributors". The card of slice B shows it too. Fence: `test_maps_route.py` (the constant of the gateway) and `e2e/studio-map-route.spec.ts` (the words on the screen). Before the flip, the privacy notice names openrouteservice (HeiGIT) as a processor of the route points. That line is an OWNER-GATE act, and its fence is advisory.
 14. `MAPS_ROUTE_ORGS` is in `flag_registry.py`, `OWNER_ONLY_FLAGS`, `env_guard` and `docs/flag_reload.md`, and the shell read answers `studio_maps_route`. Fence: `tests/unit/test_flag_registry.py`, `tests/unit/test_flag_flip.py`, `tests/unit/test_flag_reload.py` and `tests/unit/test_auth_me_shell.py`.
@@ -815,7 +828,7 @@ await cc.door.run("object:fibre_route.update", {
 ### Risks (MAPS-2)
 
 - **The yes can be withdrawn.** Then rung 1 waits for MAPS-6, and the buy of the server needs its own yes.
-- **One key for all orgs.** The free quota of the key serves every org: 2,000 a day and 40 a minute. One org can use it all before its own cap. The cache helps, and the cap of 20 a minute for each member helps. No counter spans the orgs, because each Redis key has the prefix of one org. A 429 or a 403 of the provider gives the count back. MAPS-6 removes the limit, or a paid plan does (Q-MAPS-3).
+- **One key for all orgs.** The free quota of the key serves every org: 2,000 a day and 40 a minute. The guard of the process holds the gateway under both (fix round 1). The breaker stops each call after a 401 or a 403, and the cap of an org is 400 a day. Five orgs at their caps still fill the day of the key. MAPS-6 removes the limit, or a paid plan does (Q-MAPS-3).
 - **Coordinates leave Metorite.** The privacy notice names openrouteservice (HeiGIT) as a processor before the flip (done-when 13).
 - **The CPU of a long route.** The simplification runs in a thread. On 2026-12-13 a line of 50,000 points took about 0.2 s, and a line of 75,000 points about 0.3 s.
 - **Roads in India.** OpenStreetMap roads can be thin in rural areas. The owner checks the demo route against a known length.
@@ -858,7 +871,7 @@ Slice A is BUILT on the branch `maps-2a-mt-0b2e1ef4` (task 6250), dark behind `M
 - **Open.**
   - The owner puts `MAPS_ORS_API_KEY` in the drop folder and pushes `app-env`. Then the owner, or the verifier with the key, runs done-when 11: `tests/live/live_maps_route.py`. With no key, the script exits 2 and sends nothing.
   - The privacy notice names openrouteservice (HeiGIT) before the flip (done-when 13, OWNER-GATE).
-  - No counter spans the orgs, so the 40 a minute of the key can run out before a cap of ours. A 429 of the service then gives the count back.
+  - Fix round 1 added the guard of the key in the process, the breaker and the org cap of 400. It also added the waiting slot of the bridge and the wait of a map click.
 
 ### Rung 1 demo (11c, MAPS-1a, MAPS-1b and MAPS-2)
 

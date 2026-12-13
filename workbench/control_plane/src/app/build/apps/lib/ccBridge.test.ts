@@ -20,6 +20,7 @@ import type { RouteDoor } from "@/lib/maps/route";
 import type { MapRequest, MapTransport, RouteRequest } from "@/lib/maps/types";
 import { MAP_CREDITS } from "@/lib/maps/words";
 import {
+  ROUTE_REPLACED_REASON,
   CREDIT_CLICK_REASON,
   CREDIT_REASON,
   MAP_CACHE_BYTES,
@@ -2308,6 +2309,8 @@ describe("cc.maps.route in the screen SDK (MAPS-2 D6)", () => {
     const maps = (on.win.cc as { maps: Record<string, (...a: unknown[]) => Promise<unknown>> }).maps;
     expect(Object.keys(maps).sort()).toEqual(["openCredit", "route", "tile"]);
     void maps.route({ points: [{ lat: 1, lng: 2 }], profile: "bike", url: "https://evil.example" }).catch(() => undefined);
+    // Fix round 1: a route may wait in the slot of the parent, so its call has the longer limit.
+    expect(on.timeouts[on.timeouts.length - 1].ms).toBe(SCREEN_CALL_LIMITS.route_seconds * 1000);
     const sent = on.posted[on.posted.length - 1] as { method: string; args: Record<string, unknown>[] };
     expect(sent.method).toBe("maps.route");
     expect(Object.keys(sent.args[0]).sort()).toEqual(["points", "profile"]);
@@ -2377,19 +2380,59 @@ describe("the route lane of the screen dispatcher (MAPS-2 D6)", () => {
     await expect(d(routeCall({ points: [A, B] }))).rejects.toMatchObject({ code: "door_refused", reason: words });
   });
 
-  it("runs one route at a time, and at most 100 for each mount", async () => {
-    let release: () => void = () => undefined;
-    const { door } = routeDoor(() => new Promise((resolve) => { release = () => resolve(RESULT); }));
-    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true, limits: { route_calls_per_second: 1e6, routes_per_mount: 3 } });
-    const first = d(routeCall({ points: [A, B] }));
-    expect(await codeOf(d(routeCall({ points: [B, A] })))).toBe("runtime_busy");
-    release();
+  // Fix round 1 (P1). Mutations run on 2026-12-13: refuse a call while a route runs (`runtime_busy`) -> "two quick
+  // asks give two answers". Keep the older waiter -> "a third ask replaces the waiter".
+  /** A door whose routes end only when the test releases them, in order. */
+  function heldDoor() {
+    const asked: unknown[] = [];
+    const releases: (() => void)[] = [];
+    const door: StudioDataDoor & RouteDoor = {
+      ...quickDoor(async () => []),
+      route: (r: RouteRequest) => new Promise((resolve) => {
+        asked.push(r);
+        releases.push(() => resolve({ ...RESULT, profile: r.profile } as never));
+      }),
+    };
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+    return { door, asked, releases, settle };
+  }
+
+  it("two quick asks give two answers: the second waits in the slot and runs next", async () => {
+    const { door, asked, releases, settle } = heldDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true, limits: { route_calls_per_second: 1e6 } });
+    const car = d(routeCall({ points: [A, B], profile: "car" }));
+    const walk = d(routeCall({ points: [A, B], profile: "walk" }));
+    await settle();
+    expect(asked).toHaveLength(1);
+    releases[0]();
+    await expect(car).resolves.toMatchObject({ profile: "car" });
+    await settle();
+    expect(asked).toHaveLength(2);
+    releases[1]();
+    await expect(walk).resolves.toMatchObject({ profile: "walk" });
+  });
+
+  it("a third ask replaces the waiter, which gets plain words and spends nothing", async () => {
+    const { door, asked, releases, settle } = heldDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true, limits: { route_calls_per_second: 1e6 } });
+    const first = d(routeCall({ points: [A, B], profile: "car" }));
+    const older = d(routeCall({ points: [A, B], profile: "bike" }));
+    const newer = d(routeCall({ points: [A, B], profile: "walk" }));
+    await expect(older).rejects.toMatchObject({ code: "door_refused", reason: ROUTE_REPLACED_REASON });
+    expect(ROUTE_REPLACED_REASON).not.toMatch(/\b(actions?|args?|sources?|calls?|door|bridge|method|manifest|schema|sdk|handler|nonce)\b/i);
+    releases[0]();
     await first;
-    for (let i = 0; i < 2; i++) {
-      const p = d(routeCall({ points: [A, B] }));
-      release();
-      await p;
-    }
+    await settle();
+    releases[1]();
+    await expect(newer).resolves.toMatchObject({ profile: "walk" });
+    expect((asked as { profile: string }[]).map((r) => r.profile)).toEqual(["car", "walk"]);
+  });
+
+  it("runs at most 100 routes for each mount, and gives each its own time limit", async () => {
+    expect(SCREEN_CALL_LIMITS.route_seconds).toBe(45);
+    const { door } = routeDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true, limits: { route_calls_per_second: 1e6, routes_per_mount: 3 } });
+    for (let i = 0; i < 3; i++) expect(await codeOf(d(routeCall({ points: [A, B] })))).toBe("ok");
     expect(await codeOf(d(routeCall({ points: [A, B] })))).toBe("runtime_busy");
   });
 

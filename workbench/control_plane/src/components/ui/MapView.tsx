@@ -62,7 +62,8 @@ export interface MapViewProps {
   onMarkerClick?: (id: string) => void;
   /**
    * A click on the map, off each point and each cluster, with its place (STU-MAPS MAPS-2 D8). A screen that picks the
-   * points of a route reads it. The place has 6 decimals, and its longitude is in -180 to 180.
+   * points of a route reads it. The place has 6 decimals, and its longitude is in -180 to 180. It comes
+   * `MAP_CLICK_MS` after the click, and a double-click (which zooms) gives no place.
    */
   onMapClick?: (point: { lat: number; lng: number }) => void;
   /** The card of the clicked point, drawn in a slot of the map. */
@@ -108,6 +109,12 @@ export interface MapViewProps {
 }
 
 type Engine = typeof MapLibre;
+
+/**
+ * The wait of a map click before `onMapClick`, in ms (STU-MAPS MAPS-2 D8, fix round 1). The `dblclick` of a double-click
+ * comes right after its second click, so it cancels both clicks: a double-click zooms, and places no point.
+ */
+export const MAP_CLICK_MS = 250;
 type Phase = "loading" | "ready" | "failed";
 /** Why the map failed: the load, a street map that is down, or a company with no map flag. */
 type FailKind = "load" | "tiles" | "off" | "busy" | "auth";
@@ -361,6 +368,8 @@ export default function MapView({
     let gone = false;
     let failed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    /** MAPS-2 D8 (fix round 1): the map clicks that wait, so a double-click places no point. */
+    const clickTimers = new Set<ReturnType<typeof setTimeout>>();
     /** The tile requests that failed since the last tile that drew. */
     let failedInRow = 0;
     /** True once the map drew (its `load` event). Then the rule of `OUTAGE_MS` holds. */
@@ -514,9 +523,21 @@ export default function MapView({
           const layers = [LAYERS.points, LAYERS.clusters].filter((l) => map.getLayer(l));
           if (layers.length === 0 || map.queryRenderedFeatures(e.point, { layers }).length === 0) {
             setOpenId(null);
-            // MAPS-2 D8: a click off each point is a place on the map.
-            latest.current.onMapClick?.(clickPoint(e.lngLat.lng, e.lngLat.lat));
+            // MAPS-2 D8: a click off each point is a place on the map. Fix round 1: it waits MAP_CLICK_MS, and the
+            // `dblclick` of a double-click (which zooms) cancels both of its clicks, so a double-click places no point.
+            // Two quick clicks far apart are no double-click, and each gives its place.
+            if (!latest.current.onMapClick) return;
+            const at = clickPoint(e.lngLat.lng, e.lngLat.lat);
+            const wait = setTimeout(() => {
+              clickTimers.delete(wait);
+              if (!gone) latest.current.onMapClick?.(at);
+            }, MAP_CLICK_MS);
+            clickTimers.add(wait);
           }
+        });
+        map.on("dblclick", () => {
+          for (const wait of clickTimers) clearTimeout(wait);
+          clickTimers.clear();
         });
         for (const layer of [LAYERS.clusters, LAYERS.points, ...REGION_LAYERS]) {
           map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
@@ -528,6 +549,7 @@ export default function MapView({
       gone = true;
       refusedListeners.delete(refused);
       clearTimeout(timer);
+      for (const wait of clickTimers) clearTimeout(wait);
       clearTimeout(outage);
       probing?.abort();
       if (mapRef.current && drew) lastCamera.current = viewOf(mapRef.current);

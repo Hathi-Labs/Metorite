@@ -28,7 +28,7 @@ import { MAP_TOKENS, type MapRequest } from "@/lib/maps/types";
 import { FRAME_COLOUR_ALIASES, refusedIn } from "@/lib/studio/frameRuntime";
 
 import { ROUTE_WORDS } from "@/lib/maps/route";
-import { FRAME_MAP_TOKENS, LANE_BUSY_RETRY_MS, RouteSummary, laneBytes, laneError, laneTransport, mapLane, routeLane, useRoute, type RouteState } from "./maps";
+import { FRAME_MAP_TOKENS, LANE_BUSY_RETRY_MS, REPLACED_RETRIES, RouteSummary, askAgain, laneBytes, laneError, laneTransport, mapLane, routeLane, useRoute, type RouteState } from "./maps";
 
 const TILE: MapRequest = { kind: "tile", z: 1, x: 0, y: 0 };
 
@@ -185,5 +185,16 @@ describe("the road route of a screen (MAPS-2 D8)", () => {
     vi.stubGlobal("window", { cc: { maps: { tile: async () => ({ status: 204 }), openCredit: async () => true, route } } });
     await expect(routeLane()!({ points: [A, B] })).resolves.toEqual(RESULT);
     expect(route).toHaveBeenCalledWith({ points: [A, B] });
+  });
+
+  // Fix round 1 (P1). Mutation run on 2026-12-13: `askAgain` gives false -> red.
+  it("asks again when a newer route of the screen took its place, and only a few times", () => {
+    const replaced = new Error(ROUTE_WORDS.replaced);
+    expect(askAgain(replaced, 0)).toBe(true);
+    expect(askAgain(replaced, REPLACED_RETRIES - 1)).toBe(true);
+    expect(askAgain(replaced, REPLACED_RETRIES)).toBe(false);
+    expect(askAgain(new Error(ROUTE_WORDS.busy), 0)).toBe(false);
+    expect(askAgain(new Error("This company has used all of its road routes for today. Try again tomorrow."), 0)).toBe(false);
+    expect(askAgain(null, 0)).toBe(false);
   });
 });

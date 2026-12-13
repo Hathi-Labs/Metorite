@@ -202,13 +202,28 @@ const BAD_KEY = "!";
 /** The words of a failed route: the plain sentence of the parent, or the words of a route that did not come. */
 function failureWords(err: unknown): string {
   const message = (err as { message?: unknown } | null)?.message;
+  if (message === ROUTE_WORDS.replaced) return ROUTE_WORDS.busy;
   return typeof message === "string" && message.trim() && message.length <= 200 ? message : ROUTE_WORDS.failed;
+}
+
+/** How often a route that a newer route of the screen replaced asks again, and the wait before each ask. */
+export const REPLACED_RETRIES = 5;
+export const REPLACED_RETRY_MS = 1_000;
+
+/**
+ * True when a failed ask should ask again (fix round 1): the parent keeps one waiting route for each screen, and a
+ * newer route of the screen took the place of this one. With three maps on one screen, the one in the middle waits
+ * and asks again, at most {@link REPLACED_RETRIES} times.
+ */
+export function askAgain(err: unknown, tries: number): boolean {
+  return (err as { message?: unknown } | null)?.message === ROUTE_WORDS.replaced && tries < REPLACED_RETRIES;
 }
 
 /**
  * One road route between the points (MAPS-2 D8). With fewer than 2 points it asks nothing. A new set of points, or a
  * new profile, asks again, and an answer that comes after a newer ask is dropped. Each lookup goes through the parent,
- * which keeps only the two numbers of each point, and the gateway caps each member and each org.
+ * which keeps only the two numbers of each point, and the gateway caps each member and each org. While a route of the
+ * screen runs, the parent keeps the newest ask in one slot and runs it next (fix round 1).
  */
 export function useRoute(points: readonly RoutePoint[] | null | undefined, profile: RouteProfile = "car"): RouteState {
   const list = points ?? [];
@@ -221,16 +236,28 @@ export function useRoute(points: readonly RoutePoint[] | null | undefined, profi
     const route = routeLane();
     if (!route) return;
     let live = true;
-    route(JSON.parse(key) as RouteRequest).then(
-      (result) => {
-        if (live) setAnswer({ key, result, error: null });
-      },
-      (err: unknown) => {
-        if (live) setAnswer({ key, result: null, error: failureWords(err) });
-      },
-    );
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = () => {
+      route(JSON.parse(key) as RouteRequest).then(
+        (result) => {
+          if (live) setAnswer({ key, result, error: null });
+        },
+        (err: unknown) => {
+          if (!live) return;
+          if (askAgain(err, tries)) {
+            tries += 1;
+            timer = setTimeout(ask, REPLACED_RETRY_MS);
+            return;
+          }
+          setAnswer({ key, result: null, error: failureWords(err) });
+        },
+      );
+    };
+    ask();
     return () => {
       live = false;
+      clearTimeout(timer);
     };
   }, [key]);
   if (key === "") return IDLE;

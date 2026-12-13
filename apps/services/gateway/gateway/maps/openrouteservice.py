@@ -19,6 +19,15 @@ serves the routes until our own router (MAPS-6).
   back (``refund``). It goes back for a 429, a 5xx, a 401 or a 403, a timeout and a
   transport fault: the provider gave no route for a reason of its own.
 
+**The guard of the one key (fix round 1).** One key serves every org: 2,000 directions a day
+and 40 a minute. :class:`KeyGuard` holds the whole gateway process under :data:`KEY_MINUTE_CAP`
+and :data:`KEY_DAY_CAP` (a little under the plan), and refuses past them with no call. After a
+401 or a 403 of the service it opens a breaker: no call for :data:`BREAKER_S`, or until the next
+UTC day for a 403 (the daily quota). The guard holds counts and times only, no tenant data, so
+it needs no Redis key across orgs. ⚠️ The gateway runs ONE process
+(``deploy/hostinger/acb-gateway.service.d/50-hardening.conf``, no ``--workers``). N workers
+would each hold a guard, and multiply its limits by N.
+
 The module reads one setting, ``MAPS_ORS_API_KEY`` (:func:`api_key`). The fence replaces
 :func:`gateway.outbound_guard.request_https` with a fake, so no test calls the service.
 
@@ -30,8 +39,10 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import time
 import unicodedata
-from datetime import UTC, datetime
+from collections import deque
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -42,15 +53,20 @@ from gateway.maps import line as route_line
 
 __all__ = [
     "ATTRIBUTION",
+    "BREAKER_S",
     "HOST",
+    "KEY_DAY_CAP",
+    "KEY_MINUTE_CAP",
     "MAX_ANSWER_BYTES",
     "MAX_STEPS",
     "MAX_TEXT",
     "PROFILES",
     "PROVIDER",
     "TIMEOUT_S",
+    "KeyGuard",
     "RouteFailed",
     "api_key",
+    "key_guard",
     "lookup",
     "parse",
     "request_body",
@@ -83,12 +99,20 @@ DEFAULT_RETRY_S = 60
 NO_ROUTE_CODES = frozenset({2009, 2010})
 #: The error code of the service for a request past its limits, such as 6,000 km.
 TOO_LONG_CODE = 2004
+#: The calls of the whole process to the key in any 60 seconds: the 40 a minute of the plan.
+KEY_MINUTE_CAP = 40
+#: The calls of the whole process to the key in one UTC day, a little under the 2,000 of the
+#: plan. The day of the plan is 24 hours from its first request, so the margin covers the drift.
+KEY_DAY_CAP = 1_900
+#: The time of the breaker after a 401 of the service (a refused key), in seconds.
+BREAKER_S = 15 * 60
 
 
 class RouteFailed(Exception):
     """A lookup that gave no route.
 
-    ``kind`` is one of ``no_route``, ``too_long``, ``busy``, ``unavailable`` and ``upstream``.
+    ``kind`` is one of ``no_route``, ``too_long``, ``busy``, ``used_up``, ``unavailable``,
+    ``unavailable_today`` and ``upstream``.
     ``refund`` is True when the count of the day goes back. ``retry_after`` is the wait of a
     429, in seconds. ``status`` is the HTTP status of the provider, when it answered. No field
     holds a coordinate or text of the provider."""
@@ -100,6 +124,70 @@ class RouteFailed(Exception):
         self.refund = refund
         self.retry_after = retry_after
         self.status = status
+
+
+def _clock() -> float:
+    """Now, in seconds. A test replaces it."""
+    return time.time()
+
+
+def _seconds_to_next_day(now_s: float) -> int:
+    moment = datetime.fromtimestamp(now_s, UTC)
+    midnight = (moment + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(1, math.ceil((midnight - moment).total_seconds()))
+
+
+class KeyGuard:
+    """The guard of the one key for this process: the minute cap, the day cap and the breaker.
+
+    :meth:`take` counts one call, or gives the :class:`RouteFailed` of a refusal and counts
+    nothing. :meth:`trip` opens the breaker after a 401 or a 403 of the service."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.minute: deque[float] = deque()
+        self.day = ""
+        self.day_count = 0
+        self.open_until = 0.0
+        self.open_kind = ""
+
+    def take(self, now_s: float) -> RouteFailed | None:
+        if now_s < self.open_until:
+            return RouteFailed(self.open_kind, refund=True, retry_after=max(1, math.ceil(self.open_until - now_s)))
+        day = datetime.fromtimestamp(now_s, UTC).strftime("%Y-%m-%d")
+        if day != self.day:
+            self.day, self.day_count = day, 0
+        while self.minute and self.minute[0] <= now_s - 60:
+            self.minute.popleft()
+        if self.day_count >= KEY_DAY_CAP:
+            return RouteFailed("used_up", refund=True, retry_after=_seconds_to_next_day(now_s))
+        if len(self.minute) >= KEY_MINUTE_CAP:
+            return RouteFailed("busy", refund=True, retry_after=max(1, math.ceil(self.minute[0] + 60 - now_s)))
+        self.minute.append(now_s)
+        self.day_count += 1
+        return None
+
+    def trip(self, status: int, now_s: float) -> str:
+        """Open the breaker, and give the kind of its refusal. A 403 is the daily quota of the
+        key, so the breaker stays open until the next UTC day, and at least :data:`BREAKER_S`."""
+        if status == 403:
+            self.open_until = now_s + max(BREAKER_S, _seconds_to_next_day(now_s))
+            self.open_kind = "unavailable_today"
+        else:
+            self.open_until = now_s + BREAKER_S
+            self.open_kind = "unavailable"
+        return self.open_kind
+
+
+#: The one guard of the key in this process.
+_GUARD = KeyGuard()
+
+
+def key_guard() -> KeyGuard:
+    """The guard of the key in this process."""
+    return _GUARD
 
 
 def api_key() -> str:
@@ -236,7 +324,12 @@ async def lookup(points: list[tuple[float, float]], profile: str, key: str, now:
     """One route from the service. *points* are ``(lat, lng)`` at 6 decimals, 2 to 25 of them,
     checked by the route. *key* is :func:`api_key`, never empty here.
 
-    Raises :class:`RouteFailed` for each answer that is not a route. Logs the status only."""
+    Raises :class:`RouteFailed` for each answer that is not a route. Logs the status only.
+    The guard of the key runs first: past its caps, or with its breaker open, no call goes."""
+    refused = _GUARD.take(_clock())
+    if refused is not None:
+        _log.warning("maps.route_key_guard", kind=refused.kind)
+        raise refused
     try:
         answer = await outbound_guard.request_https(
             "POST", url_for(profile),
@@ -259,7 +352,8 @@ async def lookup(points: list[tuple[float, float]], profile: str, key: str, now:
     if status == 429:
         raise RouteFailed("busy", refund=True, retry_after=_retry_after(answer.headers), status=status)
     if status in (401, 403):
-        raise RouteFailed("unavailable", refund=True, status=status)
+        # A refused key, or the day of the key is spent: no call goes until the breaker closes.
+        raise RouteFailed(_GUARD.trip(status, _clock()), refund=True, status=status)
     if status >= 500:
         raise RouteFailed("upstream", refund=True, status=status)
     if status == 413:

@@ -70,7 +70,8 @@ const ROUTE_SCREEN = {
     "  const [points, setPoints] = useState<P[]>([]);",
     "  const [saved, setSaved] = useState<Saved | null>(null);",
     '  const [note, setNote] = useState("");',
-    "  const { result, error, busy } = useRoute(points);",
+    '  const [profile, setProfile] = useState<"car" | "walk">("car");',
+    "  const { result, error, busy } = useRoute(points, profile);",
     "  useEffect(() => {",
     '    door.read({ action: "object:fibre_route.list" }).then((rows) => setSaved((rows[0] as Saved) ?? null), () => setSaved(null));',
     "  }, [door]);",
@@ -87,6 +88,10 @@ const ROUTE_SCREEN = {
     '    <div className="flex flex-col gap-3 p-3">',
     '      <p className="text-sm text-muted-foreground">Click a start and an end on the map.</p>',
     '      <MapView markers={markers} routes={line ? [{ id: "route", line }] : []} onMapClick={pick} view={VIEW} fit="none" cluster={false} height={380} emptyText="Click two points to see the road route." label="Fibre route" />',
+    '      <div className="flex gap-2">',
+    '        <Button data-car="" size="sm" variant={profile === "car" ? "primary" : "secondary"} onClick={() => setProfile("car")}>By car</Button>',
+    '        <Button data-walk="" size="sm" variant={profile === "walk" ? "primary" : "secondary"} onClick={() => setProfile("walk")}>On foot</Button>',
+    "      </div>",
     "      <RouteSummary result={result} />",
     '      {busy ? <p data-route-busy="" className="text-sm text-muted-foreground">Finding the road route…</p> : null}',
     '      {error ? <p data-route-error="" className="text-sm text-foreground">{error}</p> : null}',
@@ -206,15 +211,18 @@ interface Store {
   rows: Record<string, unknown>[];
   writes: { action: string; args: Record<string, unknown> }[];
   routes: unknown[];
+  /** Fix round 1: the wait of the first route answer, in ms, so a second ask comes during a lookup. */
+  delayFirstMs?: number;
 }
 
 /** The fake provider: a road line from the first point to the last, with a bend, as the gateway answers. */
-function routeAnswer(body: { points: { lat: number; lng: number }[] }): Record<string, unknown> {
+function routeAnswer(body: { points: { lat: number; lng: number }[]; profile?: string }): Record<string, unknown> {
+  const walk = body.profile === "walk";
   const [a, b] = [body.points[0], body.points[body.points.length - 1]];
   const bend: [number, number] = [b.lng, a.lat];
   const pairs: [number, number][] = [[a.lng, a.lat], [(a.lng + bend[0]) / 2, a.lat + 0.0004], bend, [b.lng, b.lat]];
   return {
-    distance_m: 4301, duration_s: 603, line: encodeLine(pairs),
+    distance_m: walk ? 3_900 : 4_301, duration_s: walk ? 2_820 : 603, line: encodeLine(pairs),
     bbox: [Math.min(a.lng, b.lng), Math.min(a.lat, b.lat), Math.max(a.lng, b.lng), Math.max(a.lat, b.lat)],
     legs: [{ distance_m: 4301, duration_s: 603 }],
     steps: [{ text: "Head east on MG Road", road: "MG Road", distance_m: 2100, duration_s: 300 }],
@@ -239,8 +247,9 @@ async function open(page: Page, store: Store, opts: { mode?: "light" | "dark"; w
       return r.fulfill({ status: 200, contentType: "text/html", body: html });
     }
     if (u.pathname === "/api/maps/route" && r.request().method() === "POST") {
-      const body = r.request().postDataJSON() as { points: { lat: number; lng: number }[] };
+      const body = r.request().postDataJSON() as { points: { lat: number; lng: number }[]; profile?: string };
       store.routes.push(body);
+      if (store.delayFirstMs && store.routes.length === 1) await new Promise((w) => setTimeout(w, store.delayFirstMs));
       return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(routeAnswer(body)) });
     }
     if (await answerMap(r, u)) return;
@@ -366,6 +375,23 @@ test("7, 13: pick two points, see the road route and its distance, save it throu
   await expect.poll(() => routeFeatures(frame), { timeout: 20_000 }).toBeGreaterThan(0);
   expect(store.routes).toHaveLength(1);
   if (SHOTS) await page.locator("#c-route").screenshot({ path: path.join(SHOTS, "route-saved-light.png") });
+});
+
+// Fix round 1 (P1). Mutation run on 2026-12-13: refuse a route while one runs (`runtime_busy`) -> red.
+test("a new profile during a lookup waits in the slot of the parent, and the screen gets its route", async ({ page }) => {
+  test.setTimeout(180_000);
+  const store: Store = { rows: [{ id: "f1" }], writes: [], routes: [], delayFirstMs: 2_500 };
+  await open(page, store);
+  const frame = await screenFrame(page);
+  await ready(frame);
+  await pickTwo(frame);
+  await expect(frame.locator("[data-route-busy]")).toBeVisible({ timeout: 20_000 });
+  await frame.getByRole("button", { name: "On foot" }).click();
+  const summary = frame.locator("[data-route-summary]");
+  await expect(summary.locator("[data-route-distance]")).toHaveText("3.9 km", { timeout: 20_000 });
+  await expect(summary.locator("[data-route-time]")).toHaveText("47 min");
+  await expect(frame.locator("[data-route-error]")).toHaveCount(0);
+  expect((store.routes as { profile: string }[]).map((r) => r.profile)).toEqual(["car", "walk"]);
 });
 
 test("the route draws in dark too", async ({ page }) => {

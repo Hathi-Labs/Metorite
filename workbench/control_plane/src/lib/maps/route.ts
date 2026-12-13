@@ -32,6 +32,7 @@ export const ROUTE_WORDS = {
   bad: "A route needs 2 to 25 points on the map, each with a latitude and a longitude.",
   noRoute: "This page gets no road route.",
   busy: "Routes are busy. Wait a moment, then try again.",
+  replaced: "A newer route of this screen took its place.",
 } as const;
 
 /**

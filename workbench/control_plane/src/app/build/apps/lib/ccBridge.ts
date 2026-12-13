@@ -74,6 +74,7 @@ import { MAP_FETCH_REASON, MAP_REQUEST_REASON, MapRequestError, requestPath, val
 import type { BoundaryName, MapRequest, MapTransport } from "@/lib/maps/types";
 import { MAP_CREDITS } from "@/lib/maps/words";
 import { ROUTE_WORDS, routeRequestOf, type RouteDoor } from "@/lib/maps/route";
+import type { RouteRequest } from "@/lib/maps/types";
 
 // ─── In-frame SDK ─────────────────────────────────────────────────────────
 
@@ -577,7 +578,7 @@ const MAPS_SDK = `,
  * point and keeps only its two numbers.
  */
 const MAPS_ROUTE_SDK = `,
-        route: function (q) { q = q || {}; return call("maps.route", [{ points: q.points, profile: q.profile }]); }`;
+        route: function (q) { q = q || {}; return call("maps.route", [{ points: q.points, profile: q.profile }], __ROUTE_TIMEOUT__); }`;
 
 /**
  * STU-LAND (task 5554). The four parts of the SDK that STU-CF-R3 and R4 added, for an org on
@@ -661,6 +662,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
     TIMEOUT: String(SCREEN_CALL_LIMITS.call_seconds * 1000),
     APPROVAL_TIMEOUT: String(runSeconds(SCREEN_CALL_LIMITS) * 1000),
     PICK_TIMEOUT: String(SCREEN_CALL_LIMITS.pick_seconds * 1000),
+    ROUTE_TIMEOUT: String(SCREEN_CALL_LIMITS.route_seconds * 1000),
     BEAT_MS: String(BEAT_EVERY_MS),
     TIMEOUT_TEXT: safeScriptJson(STUDIO_CODE_ERRORS.timeout),
     MEMBER_WORDS: safeScriptJson(memberWordsByCode()),
@@ -668,7 +670,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
     ME: safeScriptJson(cleanMe(opts.me)),
     WALK: opts.walk === true ? "true" : "false",
   };
-  return template.replace(/__(SLUG|NONCE|TIMEOUT|APPROVAL_TIMEOUT|PICK_TIMEOUT|BEAT_MS|TIMEOUT_TEXT|MEMBER_WORDS|DEV_REASON|ME|WALK)__/g, (_m, k: string) => values[k]);
+  return template.replace(/__(SLUG|NONCE|TIMEOUT|APPROVAL_TIMEOUT|PICK_TIMEOUT|ROUTE_TIMEOUT|BEAT_MS|TIMEOUT_TEXT|MEMBER_WORDS|DEV_REASON|ME|WALK)__/g, (_m, k: string) => values[k]);
 }
 
 // SandboxedHtml's `icons` prop pre-resolves Lucide icons into inline SVG
@@ -849,6 +851,11 @@ export const SCREEN_CALL_LIMITS = Object.freeze({
   route_calls_per_second: 2,
   /** At most 100 routes for each mount. The next one gets `runtime_busy`. The gateway caps each member and each org. */
   routes_per_mount: 100,
+  /**
+   * The limit of one `maps.route`, in the SDK and the dispatcher (fix round 1). A route may wait in the one slot for
+   * the running route: 15 s at the gateway for each, and a margin.
+   */
+  route_seconds: 45,
 });
 
 /**
@@ -1179,6 +1186,8 @@ export const CREDIT_CLICK_REASON = "A credit link opens only from a click in the
 export const ROUTE_REQUEST_REASON = ROUTE_WORDS.bad;
 /** MAPS-2 D6. The reason of a route on a page whose door gives no route. */
 export const NO_ROUTE_REASON = ROUTE_WORDS.noRoute;
+/** MAPS-2 D6 (fix round 1). The answer of a waiting route that a newer route of the frame replaced. */
+export const ROUTE_REPLACED_REASON = ROUTE_WORDS.replaced;
 
 /**
  * MAPS-1a D4. One map request from a frame, checked part by part before any fetch. The kind names the keys that it
@@ -1404,22 +1413,24 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       return new TransferAnswer({ status: 200, bytes }, [bytes]);
     }, gone);
   };
-  // STU-MAPS MAPS-2 D6. The route lane: its own bucket, one route at a time, and a count for the mount.
+  // STU-MAPS MAPS-2 D6. The route lane: its own bucket, one route at a time with ONE waiting slot (fix round 1),
+  // and a count for the mount.
   const mapsRoute = maps && opts.mapsRoute === true;
   const routeTake = tokenBucket(lim.route_calls_per_second, now);
   let routing = false;
   let routes = 0;
-  /**
-   * One `maps.route`. The request is checked before any call, and only the two numbers of each point go on
-   * (`routeRequestOf`). The door of the page answers it: the real door asks the BFF, and a preview door answers a
-   * straight sample line. A refusal keeps the plain sentence of the gateway as its reason.
-   */
-  const mapRoute = async (args: unknown[], gone: AbortSignal): Promise<unknown> => {
-    const request = args.length === 1 ? routeRequestOf(args[0]) : null;
-    if (!request) throw new BridgeCallError("door_refused", ROUTE_REQUEST_REASON);
+  /** The newest route request that waits for the running one. An older waiter gets {@link ROUTE_REPLACED_REASON}. */
+  let routeWaiter: {
+    request: RouteRequest;
+    gone: AbortSignal;
+    resolve: (value: unknown) => void;
+    reject: (err: unknown) => void;
+  } | null = null;
+  /** Run one route on the door. When it ends, the waiter of the slot runs next. */
+  const runRoute = async (request: RouteRequest, gone: AbortSignal): Promise<unknown> => {
     const ask = opts.door.route;
     if (!ask) throw new BridgeCallError("door_refused", NO_ROUTE_REASON);
-    if (routing || routes >= lim.routes_per_mount) throw new BridgeCallError("runtime_busy");
+    if (routes >= lim.routes_per_mount) throw new BridgeCallError("runtime_busy");
     routing = true;
     routes += 1;
     try {
@@ -1433,7 +1444,35 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       return result;
     } finally {
       routing = false;
+      const next = routeWaiter;
+      routeWaiter = null;
+      if (next) runRoute(next.request, next.gone).then(next.resolve, next.reject);
     }
+  };
+  /**
+   * One `maps.route`. The request is checked before any call, and only the two numbers of each point go on
+   * (`routeRequestOf`). The door of the page answers it: the real door asks the BFF, and a preview door answers a
+   * straight sample line. A refusal keeps the plain sentence of the gateway as its reason.
+   *
+   * Fix round 1: while a route runs, the newest request waits in the one slot and runs next. So two maps on one
+   * screen, or a new profile or stop during a lookup, each get their answer. An older waiter gets the plain answer
+   * {@link ROUTE_REPLACED_REASON}, never `runtime_busy`, and it spends nothing.
+   */
+  const mapRoute = (args: unknown[], gone: AbortSignal): Promise<unknown> => {
+    const request = args.length === 1 ? routeRequestOf(args[0]) : null;
+    if (!request) throw new BridgeCallError("door_refused", ROUTE_REQUEST_REASON);
+    if (!opts.door.route) throw new BridgeCallError("door_refused", NO_ROUTE_REASON);
+    if (!routing) return runRoute(request, gone);
+    if (routes >= lim.routes_per_mount) throw new BridgeCallError("runtime_busy");
+    routeWaiter?.reject(new BridgeCallError("door_refused", ROUTE_REPLACED_REASON));
+    return new Promise((resolve, reject) => {
+      const entry = { request, gone, resolve, reject };
+      routeWaiter = entry;
+      gone.addEventListener("abort", () => {
+        if (routeWaiter === entry) routeWaiter = null;
+        reject(gone.reason);
+      }, { once: true });
+    });
   };
   const methods: Readonly<Record<string, (args: unknown[], gone: AbortSignal) => Promise<unknown>>> = {
     // STU-MAPS MAPS-1a D2. The frame names a credit, never a URL. The parent opens the fixed `href` of that credit
@@ -1624,7 +1663,9 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     let timer: ReturnType<typeof setTimeout> | undefined;
     // STU-L1c D5 (audit H3): a `door.run` waits for the member, so it has its own limit.
     // STU-FILE Q6: a pick waits for the member and the upload, so it has its own limit too.
-    const seconds = call.method === "door.run" ? runSeconds(lim) : call.method === "door.pickFile" ? lim.pick_seconds : lim.call_seconds;
+    // STU-MAPS MAPS-2 D6 (fix round 1): a route may wait for the running one, so it has a limit of its own too.
+    const seconds = call.method === "door.run" ? runSeconds(lim) : call.method === "door.pickFile" ? lim.pick_seconds
+      : call.method === "maps.route" ? lim.route_seconds : lim.call_seconds;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const err = new BridgeCallError("timeout");

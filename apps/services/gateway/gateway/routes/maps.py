@@ -231,8 +231,10 @@ async def outside(rest: str, user: UserContext = Depends(get_current_user)) -> R
 _ROUTE_ACTION = "route"
 #: The cap of one member: 20 lookups a minute, half of the 40 a minute of the key (D5).
 ROUTE_WINDOWS: tuple[door_limiter.Window, ...] = (door_limiter.Window("minute", 60, 20),)
-#: The cap of one org: 2,000 lookups a day (owner, D5), through ``api_egress.spend_day``.
-ROUTE_DAY_CAP = 2_000
+#: The cap of one org: 400 lookups a day (D5, fix round 1), through ``api_egress.spend_day``.
+#: The owner's 2,000 is the ceiling, but one key serves every org with 2,000 a day. So one org
+#: may take a fifth of it, and no org can empty the key for the others.
+ROUTE_DAY_CAP = 400
 _DAY_NAMESPACE = "maps"
 _DAY_COUNTER = "lookups"
 #: The cache of a route: ``cc:<org>:maps-route:<sha256>``, for 24 hours (D5).
@@ -252,7 +254,11 @@ TOO_LONG_TEXT = ("The route is too long for the road map. Pick points that are l
 NO_ROUTE = "no_route"
 NO_ROUTE_TEXT = ("No road route joins these points. Move each point nearer to a road, then try again.")
 UNAVAILABLE = "maps_route_unavailable"
-UNAVAILABLE_TEXT = "Road routes are not available now. Ask an admin to check the route service."
+UNAVAILABLE_TEXT = "Road routes are not available right now. Try again later."
+#: A 403 of the service, or its breaker: the day of the one key is spent.
+UNAVAILABLE_TODAY_TEXT = "Road routes are not available right now. Try again tomorrow."
+#: The day cap of the one key in this process (``openrouteservice.KEY_DAY_CAP``).
+USED_UP_TEXT = "Road routes are used up for today. Try again tomorrow."
 DAY_CAP = "maps_daily_cap"
 DAY_CAP_TEXT = "This company has used all of its road routes for today. Try again tomorrow."
 PROVIDER_BUSY = "maps_provider_busy"
@@ -268,7 +274,9 @@ _FAILED: dict[str, tuple[int, str, str]] = {
     "no_route": (422, NO_ROUTE, NO_ROUTE_TEXT),
     "too_long": (422, TOO_LONG, TOO_LONG_TEXT),
     "busy": (429, PROVIDER_BUSY, PROVIDER_BUSY_TEXT),
+    "used_up": (429, PROVIDER_BUSY, USED_UP_TEXT),
     "unavailable": (503, UNAVAILABLE, UNAVAILABLE_TEXT),
+    "unavailable_today": (503, UNAVAILABLE, UNAVAILABLE_TODAY_TEXT),
     "upstream": (502, UPSTREAM, UPSTREAM_TEXT),
 }
 

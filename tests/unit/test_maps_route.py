@@ -210,6 +210,17 @@ def wire(monkeypatch: pytest.MonkeyPatch) -> _Wire:
 
 
 @pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
+    """The clock of the guard of the key, at :data:`NOW`, and a fresh guard for each case. A case
+    moves time with ``clock["t"] += seconds``."""
+    now = {"t": NOW.timestamp()}
+    monkeypatch.setattr(ors, "_clock", lambda: now["t"])
+    ors.key_guard().reset()
+    yield now
+    ors.key_guard().reset()
+
+
+@pytest.fixture(autouse=True)
 def audits(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """Each audit event of the route, in place of a database write."""
     import acb_audit
@@ -328,7 +339,8 @@ def test_no_key_is_503_maps_route_unavailable_and_no_call(flags: Any, raw: _Raw,
     flags(key="  ")
     res = _post({"points": [A, B]})
     assert res.status_code == 503 and _code(res) == "maps_route_unavailable"
-    assert "admin" in res.json()["detail"]["message"]
+    # The key serves all of Metorite, so an admin of the org cannot repair it (fix round 1).
+    assert res.json()["detail"]["message"] == "Road routes are not available right now. Try again later."
     assert wire.calls == []
 
 
@@ -525,16 +537,20 @@ def test_the_second_call_hits_the_cache_and_spends_nothing(flags: Any, raw: _Raw
     assert len(wire.calls) == 2
 
 
-def test_call_2001_of_a_day_is_429_and_the_count_goes_back(flags: Any, raw: _Raw, wire: _Wire) -> None:
-    """Done-when 4: past 2,000 lookups of the org in a UTC day, the answer is 429 `maps_daily_cap`
-    with `Retry-After`, no lookup runs, and the count goes back to 2,000."""
+def test_call_401_of_a_day_is_429_and_the_count_goes_back(flags: Any, raw: _Raw, wire: _Wire) -> None:
+    """Done-when 4 and D5 (fix round 1): past 400 lookups of the org in a UTC day, the answer is
+    429 `maps_daily_cap` with `Retry-After`, no lookup runs, and the count goes back to 400. One
+    key serves every org with 2,000 a day, so no org may take more than a fifth of it.
+    Mutation run on 2026-12-13: `ROUTE_DAY_CAP = 2_000` -> red."""
+    assert maps_routes.ROUTE_DAY_CAP == 400
     day = f"cc:{ORG}:maps:lookups:2026-12-13"
-    raw.data[day] = 2_000
-    res = _post({"points": [A, B]})
+    raw.data[day] = 399
+    assert _post({"points": [A, B]}).status_code == 200
+    res = _post({"points": [A, C]})
     assert res.status_code == 429 and _code(res) == "maps_daily_cap"
     assert int(res.headers["retry-after"]) == 14 * 3600
-    assert wire.calls == []
-    assert raw.data[day] == 2_000
+    assert len(wire.calls) == 1
+    assert raw.data[day] == 400
 
 
 def test_the_cap_of_the_member_refuses_past_20_a_minute(flags: Any, raw: _Raw, wire: _Wire, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -595,11 +611,87 @@ def test_a_provider_429_is_busy_and_gives_the_count_back(flags: Any, raw: _Raw, 
 ])
 def test_a_provider_5xx_401_or_403_gives_the_count_back(flags: Any, raw: _Raw, wire: _Wire, status: int, code: str) -> None:
     """D5: a 5xx gets 502 `maps_upstream`. A 401 or a 403 (a refused key, or the day of the key is
-    spent) gets 503 `maps_route_unavailable`. Each gives the count of the day back."""
+    spent) gets 503 `maps_route_unavailable`, in words that are true for a key of all Metorite.
+    Each gives the count of the day back."""
     wire.answer = _answer(status, {"error": "Quota exceeded"})
     res = _post({"points": [A, B]})
     assert (res.status_code, _code(res)) == ({500: 502, 503: 502}.get(status, 503), code)
     assert raw.count(":maps:lookups:") == 0
+    words = {401: "Try again later.", 403: "Try again tomorrow."}.get(status)
+    if words:
+        assert res.json()["detail"]["message"] == f"Road routes are not available right now. {words}"
+        assert "admin" not in res.text
+
+
+# ── The guard of the one key, for the whole process (fix round 1) ─────────────────────────────
+
+
+def test_the_key_guard_refuses_past_40_a_minute_with_no_call(
+        flags: Any, raw: _Raw, wire: _Wire, clock: dict[str, float], monkeypatch: pytest.MonkeyPatch) -> None:
+    """D5: the key takes 40 directions in any 60 seconds for all of Metorite. The guard of the
+    process stops call 41 with 429 `maps_provider_busy` and no call, and gives the count back.
+    Mutation run on 2026-12-13: drop the `_GUARD.take` of `lookup` -> red."""
+    monkeypatch.setattr(maps_routes, "ROUTE_WINDOWS", (door_limiter.Window("minute", 60, 1_000),))
+    monkeypatch.setattr(door_limiter.time, "time", lambda: 1_800_000_030.0)
+    for i in range(ors.KEY_MINUTE_CAP):
+        assert _post({"points": [A, {"lat": 12.9 + i / 1000, "lng": 77.6}]}).status_code == 200
+    res = _post({"points": [A, {"lat": 12.8, "lng": 77.6}]})
+    assert res.status_code == 429 and _code(res) == "maps_provider_busy"
+    assert 1 <= int(res.headers["retry-after"]) <= 60
+    assert len(wire.calls) == 40
+    assert raw.count(":maps:lookups:") == 40, "the refused call gave its count back"
+    clock["t"] += 61
+    assert _post({"points": [A, {"lat": 12.8, "lng": 77.6}]}).status_code == 200
+    assert len(wire.calls) == 41
+
+
+def test_the_key_guard_stops_the_day_a_little_under_the_plan(
+        flags: Any, raw: _Raw, wire: _Wire, clock: dict[str, float]) -> None:
+    """D5: past 1,900 calls of the process in a UTC day, the answer is 429 `maps_provider_busy`
+    in the words of a spent day, with no call, until the next UTC day."""
+    guard = ors.key_guard()
+    guard.take(clock["t"])
+    guard.day_count = ors.KEY_DAY_CAP
+    res = _post({"points": [A, B]})
+    assert res.status_code == 429 and _code(res) == "maps_provider_busy"
+    assert res.json()["detail"]["message"] == "Road routes are used up for today. Try again tomorrow."
+    assert int(res.headers["retry-after"]) == 14 * 3600
+    assert wire.calls == []
+    clock["t"] += 14 * 3600 + 1
+    assert _post({"points": [A, B]}).status_code == 200
+
+
+def test_a_403_opens_the_breaker_until_the_next_utc_day(
+        flags: Any, raw: _Raw, wire: _Wire, clock: dict[str, float]) -> None:
+    """D5: a 403 of the service is the spent day of the key. The breaker stops every call of the
+    process until the next UTC day, so no org keeps calling a key that answers 403.
+    Mutation run on 2026-12-13: make `trip` open nothing -> red."""
+    wire.answer = _answer(403, {"error": "Quota exceeded"})
+    assert _post({"points": [A, B]}).status_code == 503
+    wire.answer = _answer(200, _ors(_bengaluru_line()))
+    clock["t"] += 3 * 3600
+    res = _post({"points": [A, C]})
+    assert res.status_code == 503 and _code(res) == "maps_route_unavailable"
+    assert res.json()["detail"]["message"] == "Road routes are not available right now. Try again tomorrow."
+    assert len(wire.calls) == 1, "no call while the breaker is open"
+    assert raw.count(":maps:lookups:") == 0
+    clock["t"] += 11 * 3600 + 1
+    assert _post({"points": [A, C]}).status_code == 200
+    assert len(wire.calls) == 2
+
+
+def test_a_401_opens_the_breaker_for_15_minutes(
+        flags: Any, raw: _Raw, wire: _Wire, clock: dict[str, float]) -> None:
+    wire.answer = _answer(401, {"error": "Access denied"})
+    assert _post({"points": [A, B]}).status_code == 503
+    wire.answer = _answer(200, _ors(_bengaluru_line()))
+    clock["t"] += 14 * 60
+    res = _post({"points": [A, C]})
+    assert res.status_code == 503 and res.json()["detail"]["message"].endswith("Try again later.")
+    assert len(wire.calls) == 1
+    clock["t"] += 61
+    assert _post({"points": [A, C]}).status_code == 200
+    assert len(wire.calls) == 2
 
 
 @pytest.mark.parametrize("fault", [httpx.ConnectError("boom"), outbound_guard.OutboundRefused("api.heigit.org", "timeout")])
