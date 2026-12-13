@@ -48,6 +48,24 @@ class SetLabelColorRequest(BaseModel):
     color: str = Field(pattern=r"^preset(2[0-4]|1[0-9]|[0-9])$")
 
 
+def _stored_credentials(store: Any, blob: Any, account_id: str, route: str) -> dict[str, Any] | None:
+    """The decrypted credential of a mailbox, or None when it holds none.
+
+    Task 6315. A seeded demo mailbox (``scripts/demo_seed/aroh_mfg/email.py``,
+    point 3) stores a placeholder that is not a Fernet token, so ``decrypt``
+    raises. The folder and label lists then have nothing live to show, and they
+    answer an empty list, not a 500. The UI keeps its default folders. The
+    warning names the account, so a real mailbox whose key no longer decrypts
+    is still visible in the log.
+    """
+    try:
+        creds = json.loads(store.decrypt(blob))
+    except Exception as exc:  # InvalidToken, a bad blob, bad JSON
+        _log.warning(f"{route}.no_credential", account_id=account_id, error=type(exc).__name__)
+        return None
+    return creds if isinstance(creds, dict) else None
+
+
 class EmailFolderModel(BaseModel):
     provider_folder_id: str
     name: str
@@ -86,7 +104,9 @@ async def list_folders(
             # Decrypt credentials
             from acb_llm.key_store import get_key_store
             store = get_key_store()
-            creds = json.loads(store.decrypt(row.credentials_encrypted))
+            creds = _stored_credentials(store, row.credentials_encrypted, account_id, "list_folders")
+            if creds is None:
+                return []
 
             # Instantiate provider
             provider = _instantiate_provider(row.provider, creds)
@@ -254,7 +274,9 @@ async def list_labels(
 
             from acb_llm.key_store import get_key_store
             store = get_key_store()
-            creds = json.loads(store.decrypt(row.credentials_encrypted))
+            creds = _stored_credentials(store, row.credentials_encrypted, account_id, "list_labels")
+            if creds is None:
+                return []
 
             try:
                 provider = _instantiate_provider(row.provider, creds)
