@@ -71,6 +71,8 @@ const CHAT_CARDS: Record<string, { seam: true } | { exempt: string }> = {
   "components/studio/StudioConnectCard.tsx": { seam: true },
   // STU-F6a: the skill offer of a finished turn. It draws RollupHeader.
   "components/studio/SkillOfferCard.tsx": { seam: true },
+  // STU-MAPS MAPS-1b-i: the map card of show_map. It draws RollupHeader over the one MapView.
+  "components/maps/MapToolCard.tsx": { seam: true },
   "components/ChatErrorCard.tsx": { seam: true },
   "components/ToolCardShell.tsx": { seam: true },
   "components/GenerativeUINode.tsx": { seam: true },

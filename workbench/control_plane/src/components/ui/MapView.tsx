@@ -19,6 +19,9 @@
  * - The part draws its own controls, card and states with the `ui/` primitives, so they take the
  *   one look: the zoom buttons, the credit, the card of the clicked point, and the states of
  *   loading, empty and failed with Try again (CRX rule 9).
+ * - `basemap="outline"` (MAPS-1b-i) draws the boundary files with no street map. It asks for no
+ *   tile and sends no probe of the street map. A boundary file that answers 404 means, as a tile
+ *   404 does, that the company has no map flag.
  */
 import "maplibre-gl/dist/maplibre-gl.css";
 
@@ -27,13 +30,20 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { boundsOf, clampHeight, clickPoint, INDIA_VIEW, placeCard as cardPlace, splitMarkers, splitNote, ViewEchoes } from "@/lib/maps/geo";
-import { composeStyle, LAYERS, SOURCES } from "@/lib/maps/layers";
+import {
+  boundsOf, clampHeight, clickPoint, INDIA_VIEW, placeCard as cardPlace, regionsBounds, splitMarkers, splitNote, ViewEchoes,
+} from "@/lib/maps/geo";
+import {
+  composeStyle, LAYERS, pointsFitPadding, POINTS_FIT_MAX_ZOOM, regionLegend, REGIONS_FIT_MAX_ZOOM, regionsFitPadding, SOURCES,
+  STREET_SOURCE,
+} from "@/lib/maps/layers";
+import { compactNumber } from "@/lib/numberFormat.mjs";
 import { canvasResolver, mapPalette, type MapPalette } from "@/lib/maps/paint";
 import { MAP_SCHEME, PAGE_WORKER_PATH, parseMapUrl } from "@/lib/maps/requests";
 import { createTileLoader, probeVerdict, withRetry } from "@/lib/maps/tileLoader";
 import { mapStyle } from "@/lib/maps/styles";
 import type {
+  MapBasemap,
   MapBounds,
   MapBubble,
   MapColorBy,
@@ -105,6 +115,11 @@ export interface MapViewProps {
   height?: number;
   /** The words of the "nothing to show" state. */
   emptyText?: string;
+  /**
+   * `street` (the default) draws our own street map. `outline` draws the land, the countries, the
+   * states and the official outline of India only, and asks for no tile (MAPS-1b-i).
+   */
+  basemap?: MapBasemap;
   /** The accessible name of the map. */
   label: string;
   /**
@@ -113,6 +128,13 @@ export interface MapViewProps {
    * (MAPS-1a D2). A page passes nothing, and each credit is a plain link.
    */
   openCredit?: (name: string) => void;
+  /**
+   * A map inside a scrolling page, such as a chat card (MAPS-1b-i fix round 1). A wheel scrolls the
+   * page, and only Ctrl or ⌘ with the wheel zooms the map (MapLibre `cooperativeGestures`). On a
+   * phone, one finger scrolls the page and two move the map. A full pane, such as the CRM map, keeps
+   * the wheel.
+   */
+  cooperative?: boolean;
 }
 
 type Engine = typeof MapLibre;
@@ -159,11 +181,22 @@ async function loadTile(request: Extract<MapRequest, { kind: "tile" }>, signal: 
   }
 }
 
-/** One request of another kind, with the retry of `retryDelay` that a tile gets too. */
+/**
+ * One request of another kind, with the retry of `retryDelay` that a tile gets too. A boundary file
+ * that answers 404 means that the org has neither map flag (MAPS-1a D10), as a tile 404 does. An
+ * outline map asks for no tile, so this is how it learns it (MAPS-1b-i).
+ */
 async function loadOnce(request: MapRequest, signal: AbortSignal): Promise<ArrayBuffer | null> {
   const transport = documentTransport;
   if (!transport) throw new Error("MapView has no transport");
-  return withRetry(() => transport(request, signal), signal);
+  try {
+    return await withRetry(() => transport(request, signal), signal);
+  } catch (err) {
+    if (request.kind === "boundary" && (err as { status?: unknown } | null)?.status === 404) {
+      for (const listener of refusedListeners) listener();
+    }
+    throw err;
+  }
 }
 
 async function protocolLoad(params: MapLibre.RequestParameters, abort: AbortController) {
@@ -213,13 +246,15 @@ function viewOf(map: MapLibre.Map): MapViewState {
   return { lat: c.lat, lng: c.lng, zoom: map.getZoom() };
 }
 
+/** True when two cameras are one: a new size keeps the centre and the zoom of the map. */
+function sameView(a: MapViewState, b: MapViewState): boolean {
+  return Math.abs(a.lat - b.lat) < 1e-7 && Math.abs(a.lng - b.lng) < 1e-7 && Math.abs(a.zoom - b.zoom) < 1e-7;
+}
+
 function boundsOfMap(map: MapLibre.Map): MapBounds {
   const b = map.getBounds();
   return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
 }
-
-/** The source of the street map in the styles of `lib/maps/styles/`. */
-const STREET_SOURCE = "protomaps";
 
 /** An error of one tile of the street map. One tile that fails is not a failed map. */
 function isTileError(e: { tile?: unknown; sourceId?: string }): boolean {
@@ -288,13 +323,22 @@ export default function MapView({
   height,
   emptyText,
   label,
+  basemap = "street",
   openCredit,
+  cooperative = false,
 }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  /** The legend of the regions, so a fit of regions keeps them clear of it (fix round 2). */
+  const legendRef = useRef<HTMLDivElement>(null);
   /** True once the map fitted its markers. Each new map (Try again) fits again. */
   const fitted = useRef(false);
+  /**
+   * The fit, and the camera that it gave (fix round 2, P2-5). A card can settle its width after the
+   * fit, so a new size fits again, until the member or the page moves the map.
+   */
+  const autoFit = useRef<{ go: () => void; at: MapViewState } | null>(null);
   const mapRef = useRef<MapLibre.Map | null>(null);
   /** The reports that the page may echo, and the last prop it sent (`ViewEchoes`). */
   const [echoes] = useState(() => new ViewEchoes());
@@ -313,7 +357,9 @@ export default function MapView({
   const themeTick = useThemeTick();
 
   // The latest props, for the handlers that MapLibre holds. The sync effect below fills them.
-  const latest = useRef({ onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard });
+  const latest = useRef({ onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard, basemap, cooperative });
+  /** The region that the member pressed, with its value: the readout of the legend (fix round 1). */
+  const [picked, setPicked] = useState<{ key: string; name: string } | null>(null);
 
   const split = useMemo(() => splitMarkers(markers, cluster), [markers, cluster]);
   useEffect(() => {
@@ -326,6 +372,12 @@ export default function MapView({
   const ringId = selectedId ?? openId;
   const ring = useMemo(() => split.drawn.find((m) => m.id === ringId) ?? null, [split, ringId]);
   const regionMax = regions ? Math.max(0, ...Object.values(regions.values).filter(Number.isFinite)) : null;
+  const regionKeys = regions ? Object.keys(regions.values) : [];
+  // Fix round 2 (P2-3): values under 1 (a win rate) have a legend too.
+  const legend = regionMax !== null && regionMax > 0 ? regionLegend(palette, regionMax) : null;
+  const formatValue = regions?.format ?? ((v: number) => compactNumber(v));
+  const pickedValue = picked ? regions?.values[picked.key] : undefined;
+  const statesOnly = regionKeys.length > 0 && regionKeys.every((k) => k.startsWith("IN-"));
 
   const style: StyleSpec = useMemo(
     () =>
@@ -338,8 +390,10 @@ export default function MapView({
         routes: routes ?? [],
         regionMax,
         bubbles,
+        basemap,
+        statesOnly,
       }),
-    [palette, split, cluster, colorBy, ring, routes, regionMax, bubbles],
+    [palette, split, cluster, colorBy, ring, routes, regionMax, bubbles, basemap, statesOnly],
   );
   const styleRef = useRef(style);
 
@@ -367,7 +421,7 @@ export default function MapView({
   // before the one that makes the map, so the map starts with the newest of each.
   useEffect(() => {
     documentTransport = transport;
-    latest.current = { onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard };
+    latest.current = { onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard, basemap, cooperative };
     styleRef.current = style;
     placeCardRef.current = placeCard;
     openRef.current = openId;
@@ -397,7 +451,8 @@ export default function MapView({
      */
     const probe = async (map: MapLibre.Map, tile: TileId | undefined) => {
       outage = undefined;
-      if (gone || failed) return;
+      // An outline map draws no street map, so it never asks the street map server (MAPS-1b-i).
+      if (gone || failed || latest.current.basemap === "outline") return;
       const ask = tile ?? { z: 0, x: 0, y: 0 };
       const controller = new AbortController();
       probing = controller;
@@ -429,6 +484,7 @@ export default function MapView({
     // Try again keeps the camera of the map that failed, so it never fits or jumps again.
     const resume = lastCamera.current;
     fitted.current = resume !== null;
+    autoFit.current = null;
     // A new map starts at its first view, so no report of the old map is an echo.
     echoes.reset();
     const fail = (why: unknown, kind: FailKind = "load") => {
@@ -455,6 +511,12 @@ export default function MapView({
           dragRotate: false,
           pitchWithRotate: false,
           touchPitch: false,
+          cooperativeGestures: latest.current.cooperative,
+          locale: {
+            "CooperativeGesturesHandler.WindowsHelpText": MAP_WORDS.wheelHelp,
+            "CooperativeGesturesHandler.MacHelpText": MAP_WORDS.wheelHelpMac,
+            "CooperativeGesturesHandler.MobileHelpText": MAP_WORDS.touchHelp,
+          },
         });
         map.touchZoomRotate.disableRotation();
         map.keyboard.disableRotation();
@@ -506,6 +568,19 @@ export default function MapView({
           placeCardRef.current(map, openRef.current);
         });
         map.on("moveend", () => latest.current.onMoveEnd?.({ view: viewOf(map), bounds: boundsOfMap(map) }));
+        // Fix round 2 (P2-5): a new size keeps the camera, so the fit runs again while the camera is
+        // the one of the fit. A fit that found no room (a canvas of no width yet) runs again too.
+        map.on("resize", () => {
+          const auto = autoFit.current;
+          if (!auto || !sameView(viewOf(map), auto.at)) return;
+          selfMoving.current = true;
+          try {
+            auto.go();
+          } finally {
+            selfMoving.current = false;
+          }
+          auto.at = viewOf(map);
+        });
 
         map.on("click", LAYERS.clusters, (e) => {
           const f = e.features?.[0];
@@ -529,8 +604,12 @@ export default function MapView({
           if (id) latest.current.onBubbleClick?.(id);
         });
         map.on("click", REGION_LAYERS, (e) => {
-          const key = e.features?.[0]?.properties?.key as string | undefined;
-          if (key) latest.current.regions?.onRegionClick?.(key);
+          const props = e.features?.[0]?.properties;
+          const key = props?.key as string | undefined;
+          if (!key) return;
+          // The readout of the legend names the region and its value (fix round 1).
+          if (latest.current.regions?.values[key] !== undefined) setPicked({ key, name: String(props?.name ?? key) });
+          latest.current.regions?.onRegionClick?.(key);
         });
         map.on("click", (e) => {
           // A layer that the style does not hold (no clusters) would make the query fail.
@@ -601,19 +680,57 @@ export default function MapView({
     }
   }, [view, viewKey, phase, echoes, moveSelf]);
 
+  // A view that the page commands ends the fit, so a new size never fits again.
+  useEffect(() => {
+    if (view) autoFit.current = null;
+  }, [view]);
+
   // The fit, once the map is ready, when no view is set.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || phase !== "ready" || view || fitted.current || fit === "none") return;
+    const h = clampHeight(height);
+    // Fix round 2: a map that fills regions stops under BORDER_MAX_ZOOM (P1-2). A fit of points keeps
+    // room for each name and for the credit strip (P2-5), and a fit of regions clears the legend and
+    // the credit strip. The legend can wrap at a new size, so each fit reads it again.
+    const fills = fit === "regions" || Object.keys(latest.current.regions?.values ?? {}).length > 0;
+    const maxZoom = fills ? REGIONS_FIT_MAX_ZOOM : POINTS_FIT_MAX_ZOOM;
+    const paddingNow = () => {
+      const legendEl = legendRef.current;
+      return fit === "regions" ? regionsFitPadding(h, legendEl ? legendEl.offsetTop + legendEl.offsetHeight : 0) : pointsFitPadding(h);
+    };
+    const apply = (box2: MapBounds) => {
+      fitted.current = true;
+      const [w, s, e, n] = box2;
+      const go = () => {
+        if (w === e && s === n) map.jumpTo({ center: [w, s], zoom: Math.min(11, maxZoom) });
+        else map.fitBounds([[w, s], [e, n]], { padding: paddingNow(), maxZoom, duration: 0 });
+      };
+      moveSelf(map, go);
+      autoFit.current = { go, at: viewOf(map) };
+    };
+    if (fit === "regions") {
+      // Fix round 1: the box of the regions that hold a value, from their boundary file. The states
+      // file holds a state of India, and the countries file a country.
+      const keys = new Set(Object.keys(latest.current.regions?.values ?? {}));
+      let cancelled = false;
+      void Promise.all([SOURCES.states, SOURCES.countries].map(async (id) => {
+        const source = map.getSource(id) as { getData?: () => Promise<unknown> } | undefined;
+        const data = (await source?.getData?.().catch(() => null)) as { features?: unknown[] } | null;
+        return (data?.features ?? []) as Parameters<typeof regionsBounds>[0];
+      })).then(([states, countries]) => {
+        if (cancelled || fitted.current) return;
+        // P2-2: a country fits its main land, so France and Germany never fit the whole world.
+        const box2 = regionsBounds(states, keys) ?? regionsBounds(countries, keys, true);
+        if (box2) apply(box2);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     const box2: MapBounds | null = Array.isArray(fit) ? fit : boundsOf(split.drawn.map((m) => [m.lng, m.lat]));
-    if (!box2) return;
-    fitted.current = true;
-    const [w, s, e, n] = box2;
-    moveSelf(map, () => {
-      if (w === e && s === n) map.jumpTo({ center: [w, s], zoom: 11 });
-      else map.fitBounds([[w, s], [e, n]], { padding: 48, maxZoom: 12, duration: 0 });
-    });
-  }, [phase, view, fit, split, moveSelf]);
+    if (box2) apply(box2);
+  }, [phase, view, fit, split, moveSelf, height]);
 
   // The card follows its point, and closes on Escape.
   useEffect(() => {
@@ -673,6 +790,35 @@ export default function MapView({
     >
       {/* MapLibre makes this box `position: relative`, so it takes its size from the full height. */}
       <div ref={box} className="absolute inset-0 h-full w-full" />
+
+      {phase === "ready" && legend && (
+        // The legend of the regions (fix round 1): each step of the ramp with its lowest value, and
+        // the readout of the region that the member pressed. Colour is never the only signal.
+        <div
+          ref={legendRef}
+          className="absolute left-2 top-2 z-10 max-w-[calc(100%-4rem)] rounded-lg border border-border bg-card px-2 py-1 text-xs text-foreground shadow-sm"
+          data-map-legend=""
+        >
+          <p className="text-muted-foreground">{MAP_WORDS.legend}</p>
+          <ul className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5" aria-label={MAP_WORDS.legend}>
+            {legend.map((step) => (
+              <li key={step.from} className="flex items-center gap-1">
+                <span aria-hidden="true" className="inline-block h-2.5 w-3 rounded-sm border border-border" style={{ backgroundColor: step.color }} />
+                <span>{formatValue(step.from)}+</span>
+              </li>
+            ))}
+          </ul>
+          <p role="status" className="mt-0.5 text-muted-foreground" data-map-readout="">
+            {picked && pickedValue !== undefined ? (
+              <span className="text-foreground">
+                {picked.name}: {formatValue(pickedValue)}
+              </span>
+            ) : (
+              MAP_WORDS.pressRegion
+            )}
+          </p>
+        </div>
+      )}
 
       {phase === "ready" && (
         <div className="absolute right-2 top-2 z-10 flex flex-col gap-0.5 rounded-lg border border-border bg-card p-0.5 shadow-sm">

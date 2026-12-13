@@ -25,6 +25,7 @@ import { Input } from "@/components/ui/Input";
 import MapView from "@/components/ui/MapView";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { fetchTransport, shellTokens } from "@/lib/maps/host";
+import { colorOf, isApproximate } from "@/lib/maps/records";
 import type { MapBounds, MapBubble, MapTokens, MapTransport, MapViewState } from "@/lib/maps/types";
 
 import { MAX_TICKED } from "../lib/bulkEdit";
@@ -36,9 +37,7 @@ import {
   boundsOfView,
   cardActs,
   cardPlaceLine,
-  colorOf,
   fromWords,
-  isApproximate,
   mapMoney,
   placeAsk,
   pointsInView,

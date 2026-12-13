@@ -6,7 +6,12 @@
  * feature state. The React part draws in a real browser (`e2e/map-view.spec.ts`), because vitest
  * runs in node with no DOM and no WebGL.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
+
+import { compactNumber } from "@/lib/numberFormat.mjs";
 
 import { hashSlot } from "@/lib/categorical";
 import { resolveHue } from "@/lib/statusAccent";
@@ -33,10 +38,12 @@ import {
   markerSource,
   regionFill,
   regionLayers,
+  regionLegend,
   regionStops,
   ringData,
   SOURCES,
   STATES_MIN_ZOOM,
+  STREET_SOURCE,
 } from "./layers";
 import { HUE_TOKENS, hueOf, isStatusHue, mapPalette, parseColor, toHex, type MapPalette } from "./paint";
 import { FONT_STACKS } from "./requests";
@@ -241,6 +248,7 @@ describe("item 5: regions by feature state", () => {
       expect(s.length).toBeLessThanOrEqual(5);
     }
     expect(regionStops(0)).toEqual([1]);
+    expect(regionStops(-4)).toEqual([1]);
     const fill = regionFill(palette(), 50);
     expect(fill[0]).toBe("step");
     for (const c of palette().regionRamp) expect(isStatusHue(parseColor(c)!)).toBe(false);
@@ -301,5 +309,106 @@ describe("one style", () => {
   it("the mode follows the background token", () => {
     expect(palette("dark").mode).toBe("dark");
     expect(palette("light").mode).toBe("light");
+  });
+});
+
+describe("the outline basemap asks for no tile (STU-MAPS MAPS-1b-i done-when 11)", () => {
+  const input = (basemap?: "street" | "outline", regionMax: number | null = 7) => ({
+    palette: palette(), markers: MARKERS, cluster: true, ring: null, routes: [], regionMax, basemap,
+  });
+
+  it("drops the street source and each of its layers, and names no tile URL", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const style = composeStyle(mapStyle(mode), input("outline"));
+      expect(style.sources[STREET_SOURCE], mode).toBeUndefined();
+      expect(style.layers.filter((l) => l.source === STREET_SOURCE), mode).toEqual([]);
+      expect(Object.values(style.sources).some((s) => s.type === "vector"), mode).toBe(false);
+      expect(JSON.stringify(style), mode).not.toContain("cc-map://tiles");
+    }
+  });
+
+  it("keeps the water, and draws the land, the countries, the states and the official outline", () => {
+    const base = mapStyle("light");
+    const style = composeStyle(base, input("outline", null));
+    const ids = style.layers.map((l) => l.id);
+    expect(ids[0]).toBe("background");
+    for (const id of [LAYERS.land, LAYERS.countriesLine, LAYERS.statesLine, LAYERS.outline]) expect(ids, id).toContain(id);
+    expect(style.sources[SOURCES.countries]).toMatchObject({ data: "cc-map://boundary/countries" });
+    expect(style.sources[SOURCES.outline]).toMatchObject({ data: "cc-map://boundary/india-outline" });
+    const land = style.layers.find((l) => l.id === LAYERS.land)!;
+    expect(land.paint?.["fill-color"]).toBe(base.layers.find((l) => l.id === "earth")!.paint!["fill-color"]);
+    // India takes its line from the official outline, and each line stops at a regional zoom.
+    const lines = style.layers.find((l) => l.id === LAYERS.countriesLine)!;
+    expect(lines.filter).toEqual(["!=", ["get", "key"], "IN"]);
+    expect(lines.maxzoom).toBe(BORDER_MAX_ZOOM);
+  });
+
+  it("puts the region fills over the land, and the lines over the fills", () => {
+    const ids = composeStyle(mapStyle("light"), input("outline")).layers.map((l) => l.id);
+    expect(ids.indexOf(LAYERS.land)).toBeLessThan(ids.indexOf(LAYERS.countriesFill));
+    expect(ids.indexOf(LAYERS.statesFill)).toBeLessThan(ids.indexOf(LAYERS.countriesLine));
+    expect(ids.indexOf(LAYERS.countriesLine)).toBeLessThan(ids.indexOf(LAYERS.outline));
+    expect(ids.slice(-1)).toEqual([LAYERS.ring]);
+  });
+
+  it("the street basemap is the style of before, byte for byte", () => {
+    const base = mapStyle("dark");
+    expect(composeStyle(base, input("street"))).toEqual(composeStyle(base, input(undefined)));
+    expect(composeStyle(base, input("street")).sources[STREET_SOURCE]).toBeDefined();
+    expect(composeStyle(base, input("street")).layers.some((l) => l.id === LAYERS.land)).toBe(false);
+  });
+});
+
+describe("states of India fill at each zoom when they are the only regions (MAPS-1b-i)", () => {
+  it("a chat card of figures by state shows its fills at the zoom that fits India", () => {
+    const fill = (statesOnly: boolean) =>
+      regionLayers(palette(), 9, statesOnly).find((l) => l.id === LAYERS.statesFill)!;
+    expect(fill(true).minzoom).toBe(0);
+    expect(fill(true).maxzoom).toBe(BORDER_MAX_ZOOM);
+    expect(fill(false).minzoom).toBe(STATES_MIN_ZOOM);
+    const style = composeStyle(mapStyle("light"), {
+      palette: palette(), markers: [], cluster: true, ring: null, routes: [], regionMax: 9, basemap: "outline", statesOnly: true,
+    });
+    expect(style.layers.find((l) => l.id === LAYERS.statesFill)!.minzoom).toBe(0);
+  });
+});
+
+describe("the legend of the regions reads the ramp of the fill (MAPS-1b-i fix round 1)", () => {
+  it("each step of the legend is a step of regionFill, with its colour and its lowest value", () => {
+    for (const max of [1, 9, 120, 5000]) {
+      const p = palette();
+      const legend = regionLegend(p, max);
+      const fill = regionFill(p, max);
+      expect(legend.map((s) => s.from)).toEqual(regionStops(max));
+      // regionFill is ["step", value, ramp[0], stop0, ramp[0], stop1, ramp[1], ...].
+      const pairs = fill.slice(3);
+      expect(legend.map((s) => [s.from, s.color])).toEqual(
+        Array.from({ length: pairs.length / 2 }, (_, i) => [pairs[2 * i], pairs[2 * i + 1]]));
+    }
+  });
+});
+
+describe("values under 1 have a ramp and a legend (MAPS-1b-i fix round 2, P2-3)", () => {
+  it("the stops scale to the largest value, rise strictly, and stay above 0", () => {
+    expect(regionStops(0.42)).toEqual([0.01, 0.07, 0.15, 0.26, 0.36]);
+    for (const max of [0.9, 0.42, 0.05, 0.004]) {
+      const s = regionStops(max);
+      expect(s.length, String(max)).toBeGreaterThan(2);
+      expect(s[0]).toBeGreaterThan(0);
+      expect(s[s.length - 1]).toBeLessThanOrEqual(max);
+      for (let i = 1; i < s.length; i++) expect(s[i]).toBeGreaterThan(s[i - 1]);
+    }
+  });
+
+  it("each step of the legend reads as its own number", () => {
+    for (const max of [0.42, 0.05]) {
+      const labels = regionLegend(palette(), max).map((step) => compactNumber(step.from));
+      expect(new Set(labels).size, labels.join(" ")).toBe(labels.length);
+    }
+  });
+
+  it("MapView shows the legend for any value above 0", () => {
+    const view = readFileSync(fileURLToPath(new URL("../../components/ui/MapView.tsx", import.meta.url)), "utf8");
+    expect(view).toContain("regionMax !== null && regionMax > 0 ? regionLegend(palette, regionMax) : null");
   });
 });

@@ -82,6 +82,8 @@ DRAW_A_CARD = [
     "studio_plan",
     # WF-6a (task 5905): the open Forms tab of the CRM shows a new web form
     "crm_create_form",
+    # STU-MAPS MAPS-1b-i (task 6256): the map card of the chat
+    "show_map",
 ]
 SPECIALISTS = [
     "apis_config", "app_builder", "crm_assistant", "email_assistant",
