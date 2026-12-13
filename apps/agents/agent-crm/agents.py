@@ -3315,6 +3315,26 @@ def _record_diff(
     return changed, changed_custom, shown
 
 
+async def _place_asked(value: Any) -> tuple[dict[str, str | None], str]:
+    """The place of an edit, or the refusal in words (CRX 11a-c)."""
+    if not await _places_on():
+        return {}, _PLACES_OFF
+    body, why_not = _place_body(value)
+    return body, (f"{why_not} Nothing was changed." if why_not else "")
+
+
+def _place_changed(
+    asked: dict[str, str | None], current: dict[str, Any], shown: dict[str, tuple[str, str]],
+) -> dict[str, str | None]:
+    """The parts of *asked* that differ from the stored place. Adds the old and
+    new words of the place to *shown*, for the card."""
+    held = current.get("place") if isinstance(current.get("place"), dict) else {}
+    changed = {k: v for k, v in asked.items() if _shown(held.get(k)) != _shown(v)}
+    if changed:
+        shown["place"] = (_place_words(held), _place_words({**held, **changed}))
+    return changed
+
+
 @_annotate_risk(destructive=True, idempotent=False, open_world=True, card_write=True)
 async def crm_update_record(
     entity: str, record_id: str, fields: dict[str, Any],
@@ -3346,11 +3366,9 @@ async def crm_update_record(
         name = str(key).strip()
         if name == "place" and slug != "deals":
             # CRX 11a-c: the place of a lead, a contact or a company.
-            if not await _places_on():
-                return _PLACES_OFF
-            place_asked, why_not = _place_body(value)
-            if why_not:
-                return f"{why_not} Nothing was changed."
+            place_asked, refusal = await _place_asked(value)
+            if refusal:
+                return refusal
         elif name:
             (asked if name in columns else asked_custom)[name] = value
 
@@ -3361,14 +3379,7 @@ async def crm_update_record(
     # card, from the same read, so a change while the card waits is a 412.
     version = _card_version(slug, current)
     changed, changed_custom, shown = _record_diff(asked, asked_custom, current)
-    place_changed: dict[str, str | None] = {}
-    if place_asked:
-        held_place = current.get("place") if isinstance(current.get("place"), dict) else {}
-        place_changed = {k: v for k, v in place_asked.items()
-                         if _shown(held_place.get(k)) != _shown(v)}
-        if place_changed:
-            after = {**held_place, **place_changed}
-            shown["place"] = (_place_words(held_place), _place_words(after))
+    place_changed = _place_changed(place_asked, current, shown)
     if not shown:
         return "Those fields already hold those values, so nothing was changed."
     if "company_id" in shown:

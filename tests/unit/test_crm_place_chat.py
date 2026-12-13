@@ -49,7 +49,7 @@ def _gateway(monkeypatch, *, places: bool, stored: dict | None = None) -> list[d
 async def test_a_place_search_sends_the_filters_of_the_list(monkeypatch) -> None:
     calls = _gateway(monkeypatch, places=True)
     out = await _M.search_crm(place_state="Karnataka", entity="leads")
-    sent = [c for c in calls if c["path"] == "/crm/leads"][0]["params"]
+    sent = next(c for c in calls if c["path"] == "/crm/leads")["params"]
     assert sent["place.state"] == "Karnataka" and "q" not in sent
     assert "(41" in out and "that place" in out
 
@@ -57,7 +57,7 @@ async def test_a_place_search_sends_the_filters_of_the_list(monkeypatch) -> None
 async def test_no_place_is_place_none(monkeypatch) -> None:
     calls = _gateway(monkeypatch, places=True)
     await _M.search_crm(no_place=True, entity="leads")
-    assert [c for c in calls if c["path"] == "/crm/leads"][0]["params"]["place"] == "none"
+    assert next(c for c in calls if c["path"] == "/crm/leads")["params"]["place"] == "none"
 
 
 async def test_off_the_flag_a_place_search_is_one_plain_answer(monkeypatch) -> None:
@@ -71,7 +71,7 @@ async def test_a_text_search_off_the_flag_is_the_search_of_before(monkeypatch) -
     calls = _gateway(monkeypatch, places=False)
     await _M.search_crm("Ravi", entity="leads")
     assert all(c["path"] != "/crm/mode" for c in calls)
-    assert [c for c in calls if c["path"] == "/crm/leads"][0]["params"]["q"] == "Ravi"
+    assert next(c for c in calls if c["path"] == "/crm/leads")["params"]["q"] == "Ravi"
 
 
 async def test_an_empty_search_asks_for_words(monkeypatch) -> None:

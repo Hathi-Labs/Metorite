@@ -379,7 +379,8 @@ async def test_r8_the_list_export_gets_a_place_column_on_the_flag_only(
     # An org off the flag gets the file of before.
     _flag(monkeypatch, "")
     off = await _call(pl, _member(pl.org_a), "GET", "/crm/export/leads.csv")
-    assert "Place" not in list(csv.reader(io.StringIO(off.text.lstrip("\ufeff"))))[0]
+    off_header = next(csv.reader(io.StringIO(off.text.lstrip("\ufeff"))))
+    assert "Place" not in off_header
 
 
 async def test_r8_a_bad_filter_is_a_422(pl, app_engine) -> None:
