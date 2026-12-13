@@ -11,7 +11,7 @@
  * The search waits 200 ms after the last key (M17), and an older answer never shows. A search that
  * fails shows one muted line and the box keeps working. It sends the country when one is picked.
  */
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { Input } from "@/components/ui/Input";
 import OptionList, { optionId, type OptionRow } from "@/components/ui/OptionList";
@@ -21,6 +21,7 @@ import * as api from "../lib/api";
 import { cityHint, wantsCityLookup, type CityHit } from "../lib/places";
 
 export const CITY_LIST_FAILED = "The city list did not load. Type the city.";
+export const CITY_LIST_LOADING = "Looking up cities…";
 export const CITY_LIST_EMPTY = "No city of that name. Keep what you typed.";
 
 export default function CityInput({
@@ -39,54 +40,60 @@ export default function CityInput({
 }) {
   const listId = useId();
   const [box, setBox] = useState<HTMLDivElement | null>(null);
-  const [asking, setAsking] = useState(false);
-  const [hits, setHits] = useState<CityHit[]>([]);
-  const [failed, setFailed] = useState(false);
+  // "loading" from the first key until the answer, so the list never says "no city" too early.
+  // The newest answer, with the key (text and country) that it answers. An answer of another
+  // key is stale, so the list shows "Looking up" and never the hits of the earlier text.
+  const [answer, setAnswer] = useState<{ key: string; hits: CityHit[]; failed: boolean } | null>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   // Only a key of the member opens the list, so a stored city draws none on mount.
-  const typedRef = useRef(false);
+  const [touched, setTouched] = useState(false);
+
+  const key = `${country}|${value.trim()}`;
+  const asks = touched && wantsCityLookup(value);
 
   useEffect(() => {
-    if (!typedRef.current || !wantsCityLookup(value)) {
-      setHits([]);
-      setFailed(false);
-      return;
-    }
+    if (!asks) return;
     const stop = new AbortController();
     const timer = setTimeout(() => {
       api
         .lookupPlace({ q: value.trim(), country: country || undefined }, stop.signal)
-        .then((answer) => {
+        .then((got) => {
           if (stop.signal.aborted) return;
-          setHits(answer.cities ?? []);
-          setFailed(false);
+          setAnswer({ key, hits: got.cities ?? [], failed: false });
           setActive(-1);
         })
         .catch(() => {
           if (stop.signal.aborted) return;
-          setHits([]);
-          setFailed(true);
+          setAnswer({ key, hits: [], failed: true });
         });
     }, SEARCH_WAIT_MS);
     return () => {
       stop.abort();
       clearTimeout(timer);
     };
-  }, [value, country]);
+    // `key` holds the text and the country.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asks, key]);
 
+  const current = asks && answer?.key === key ? answer : null;
+  const loading = asks && current === null;
+  const failed = current?.failed ?? false;
+  const hits = current?.hits ?? [];
   const rows: OptionRow[] = hits.map((h, i) => ({
     id: `${i}:${h.name}:${h.country_code}`,
     label: h.name,
     description: cityHint(h),
   }));
-  const listOpen = open && !disabled && typedRef.current && wantsCityLookup(value);
+  const listOpen = open && !disabled && asks;
 
   function pick(index: number) {
     const hit = hits[index];
     if (!hit) return;
     setOpen(false);
     setActive(-1);
+    // The pick changes `value`, and that must not ask the lookup again.
+    setTouched(false);
     onPick(hit);
   }
 
@@ -105,7 +112,7 @@ export default function CityInput({
         autoComplete="off"
         disabled={disabled}
         onChange={(event) => {
-          typedRef.current = true;
+          setTouched(true);
           setOpen(true);
           onType(event.target.value);
         }}
@@ -138,8 +145,8 @@ export default function CityInput({
         active={active}
         onPick={pick}
         onHover={setActive}
-        status={failed ? CITY_LIST_FAILED : null}
-        emptyText={CITY_LIST_EMPTY}
+        status={failed ? CITY_LIST_FAILED : loading ? CITY_LIST_LOADING : null}
+        emptyText={loading ? "" : CITY_LIST_EMPTY}
         maxHeight={208}
       />
     </div>

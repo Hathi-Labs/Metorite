@@ -109,7 +109,7 @@ async def test_a_place_edit_shows_the_before_and_after_and_sends_the_change(monk
     out = await _M.crm_update_record(
         "leads", _ID, {"place": {"city": "Mumbai", "state": "Maharashtra"}})
     assert len(asked) == 1
-    assert "Pune, Maharashtra, IN → Mumbai, Maharashtra, IN" in asked[0]["context"]
+    assert "Pune, Maharashtra → Mumbai, Maharashtra" in asked[0]["context"]
     assert writes(calls)[0]["json"] == {"place": {"city": "Mumbai"}}
     assert "Changed" in out
 
@@ -135,3 +135,28 @@ async def test_a_place_edit_off_the_flag_writes_nothing(monkeypatch, slug: str) 
     calls = _gateway(monkeypatch, places=False)
     out = await _M.crm_update_record(slug, _ID, {"place": {"city": "Pune"}})
     assert "Places are not open" in out and asked == [] and writes(calls) == []
+
+
+async def test_a_deal_has_no_place_of_its_own(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    calls = _gateway(monkeypatch, places=True)
+    out = await _M.crm_update_record("deals", _ID, {"place": {"city": "Pune"}})
+    assert "place of its company" in out and asked == [] and writes(calls) == []
+
+
+async def test_a_new_pin_sends_every_part_so_a_typed_city_wins(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    stored = {"city": "Pune", "state_name": "Maharashtra", "country_code": "IN", "pin": "411001"}
+    calls = _gateway(monkeypatch, places=True, stored=stored)
+    await _M.crm_update_record(
+        "leads", _ID, {"place": {"city": "Pune", "state": "Maharashtra", "pin": "560066"}})
+    assert writes(calls)[0]["json"] == {"place": {
+        "city": "Pune", "state_name": "Maharashtra", "pin": "560066"}}
+    assert "the PIN fills" in asked[0]["context"]
+
+
+def test_the_words_of_a_place_match_the_screen() -> None:
+    assert _M._place_words({"city": "Bengaluru", "state_name": "Karnataka",
+                            "country_code": "IN", "pin": "560066"}) == "Bengaluru, Karnataka 560066"
+    assert _M._place_words({"country_code": "IN"}) == "India"
+    assert _M._place_words({"city": "Dubai", "country_code": "AE"}) == "Dubai, AE"

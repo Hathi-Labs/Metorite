@@ -429,11 +429,13 @@ describe("the city lookup of the form (CRX 11a-c)", () => {
     expect(next).toEqual({ country_code: "IN", state_name: "Maharashtra", city: "Pune", pin: "411001" });
   });
 
-  it("a city with no state keeps the state that the form holds", () => {
-    const form = { ...EMPTY_FORM, state_name: "Bavaria" };
-    const next = pickCity(form, { name: "Munich", state_name: null, country_code: "DE" });
-    expect(next.state_name).toBe("Bavaria");
-    expect(next.country_code).toBe("DE");
+  it("a city with no state keeps the state only in the same country", () => {
+    const form = { ...EMPTY_FORM, country_code: "DE", state_name: "Bavaria" };
+    expect(pickCity(form, { name: "Munich", state_name: null, country_code: "DE" }).state_name).toBe("Bavaria");
+    const india = { ...EMPTY_FORM, country_code: "IN", state_name: "Karnataka" };
+    const dubai = pickCity(india, { name: "Dubai", state_name: null, country_code: "AE" });
+    expect(dubai.state_name).toBe("");
+    expect(dubai.country_code).toBe("AE");
   });
 
   it("the hint names the state and the country", () => {

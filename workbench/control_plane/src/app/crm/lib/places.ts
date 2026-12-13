@@ -461,6 +461,7 @@ export function pickCity(form: PlaceForm, hit: CityHit): PlaceForm {
     ...form,
     city: hit.name,
     country_code: hit.country_code,
-    state_name: hit.state_name ?? form.state_name,
+    // A city with no state (any outside India) keeps the state only in the same country.
+    state_name: hit.state_name ?? (hit.country_code === form.country_code ? form.state_name : ""),
   };
 }

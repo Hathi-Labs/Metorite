@@ -786,14 +786,24 @@ def _place_body(raw: Any) -> tuple[dict[str, str | None], str]:
 
 
 def _place_words(place: Any) -> str:
-    """One place as the card and the answer say it: "Bengaluru, Karnataka 560066"."""
+    """One place as the card and the answer say it: "Bengaluru, Karnataka 560066".
+    India is named only when nothing finer is known, and another country by its
+    code. The twin of ``lib/places.ts::placeCell``, with the PIN after it."""
     if not isinstance(place, dict):
         return "(none)"
-    parts = [str(place[k]) for k in ("city", "state_name", "country_code") if place.get(k)]
+    parts = [str(place[k]) for k in ("city", "state_name") if place.get(k)]
+    country = place.get("country_code")
+    if country and (country != "IN" or not parts):
+        parts.append("India" if country == "IN" else str(country))
     line = ", ".join(parts)
     if place.get("pin"):
         line = f"{line} {place['pin']}".strip()
     return line or "(none)"
+
+
+#: Said on the card when a PIN is in the new place: the gateway fills what the
+#: member did not type from the PIN (``places.plan_place``).
+_PIN_FILLS = " (the PIN fills a city or state that is not given)"
 
 
 def _place_filters(state: str, city: str, country: str, no_place: bool) -> dict[str, str]:
@@ -3315,8 +3325,11 @@ def _record_diff(
     return changed, changed_custom, shown
 
 
-async def _place_asked(value: Any) -> tuple[dict[str, str | None], str]:
+async def _place_asked(slug: str, value: Any) -> tuple[dict[str, str | None], str]:
     """The place of an edit, or the refusal in words (CRX 11a-c)."""
+    if slug == "deals":
+        return {}, ("A deal has no place of its own. It shows the place of its company, "
+                    "so change the place of the company. Nothing was changed.")
     if not await _places_on():
         return {}, _PLACES_OFF
     body, why_not = _place_body(value)
@@ -3326,12 +3339,20 @@ async def _place_asked(value: Any) -> tuple[dict[str, str | None], str]:
 def _place_changed(
     asked: dict[str, str | None], current: dict[str, Any], shown: dict[str, tuple[str, str]],
 ) -> dict[str, str | None]:
-    """The parts of *asked* that differ from the stored place. Adds the old and
-    new words of the place to *shown*, for the card."""
+    """What the edit sends of a place, or nothing when no part differs from the
+    stored place. Adds the old and new words of the place to *shown*.
+
+    With a PIN in the change, every asked part goes, so a typed city or state
+    beats the fill of the PIN, as on the record form. Without one, only the
+    parts that differ go."""
     held = current.get("place") if isinstance(current.get("place"), dict) else {}
     changed = {k: v for k, v in asked.items() if _shown(held.get(k)) != _shown(v)}
-    if changed:
-        shown["place"] = (_place_words(held), _place_words({**held, **changed}))
+    if not changed:
+        return {}
+    if "pin" in changed:
+        changed = dict(asked)
+    new = _place_words({**held, **changed}) + (_PIN_FILLS if "pin" in changed else "")
+    shown["place"] = (_place_words(held), new)
     return changed
 
 
@@ -3364,9 +3385,9 @@ async def crm_update_record(
     place_asked: dict[str, str | None] = {}
     for key, value in fields.items():
         name = str(key).strip()
-        if name == "place" and slug != "deals":
+        if name == "place":
             # CRX 11a-c: the place of a lead, a contact or a company.
-            place_asked, refusal = await _place_asked(value)
+            place_asked, refusal = await _place_asked(slug, value)
             if refusal:
                 return refusal
         elif name:
@@ -3425,7 +3446,8 @@ async def crm_update_record(
     except _PreconditionFailed as stale:
         # HRD-10c: a 412 wrote nothing. Each other refusal keeps its own path.
         return await _changed_since_card(
-            slug, record, target, current, list(changed), list(changed_custom),
+            slug, record, target, current,
+            [*changed, *(['place'] if place_changed else [])], list(changed_custom),
             stale.current,
         )
     return f"Changed {target}: " + "; ".join(

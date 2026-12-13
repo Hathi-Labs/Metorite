@@ -207,7 +207,7 @@ export default function PlaceGroup({
             />
           )}
         </div>
-        <div className="block min-w-0">
+        <label className="block min-w-0">
           <span className={LABEL}>City</span>
           <CityInput
             value={value.city}
@@ -219,7 +219,7 @@ export default function PlaceGroup({
               onChange(pickCity(latest.current, hit));
             }}
           />
-        </div>
+        </label>
         <label className="block min-w-0">
           <span className={LABEL}>{india ? "PIN code" : "Postal code"}</span>
           <Input
