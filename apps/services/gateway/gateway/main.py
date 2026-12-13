@@ -2864,6 +2864,16 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # Task 6287 (AROH-DEMO S4b): `approval.record`, the plain human approval.
+    # It records the decision and calls nothing outside. Its OWN try, so a
+    # failed workflows import does not drop it.
+    from gateway.routes.approval_record import register_handlers as _register_approval_record
+
+    _register_approval_record()
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # AI Studio (project-docs/specs/ai_studio.md): STU-B1, the read-only
     # action catalog (prefix /studio). Dark behind STUDIO_ORGS.
     from gateway.routes.studio import router as _studio_router
