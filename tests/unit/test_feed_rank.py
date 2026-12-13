@@ -61,6 +61,9 @@ class TestTheTable:
             # LCJ-5: a connection that needs an admin, right after
             # `connection_broken` as in KIND_ORDER. It ties at 56.
             "connection_attention": 56,
+            # CSY-12: a server that stopped answering, after
+            # `connection_attention` as in KIND_ORDER. It ties at 56.
+            "server_down": 56,
             "overdue": 63, "approval": 59, "due_today": 55, "notification": 51,
             # CRM-FORMS S8: a form record, between `notification` and
             # `needs_reply` as in KIND_ORDER.

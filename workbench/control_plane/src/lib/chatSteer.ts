@@ -413,12 +413,16 @@ export function touchKeyboard(): boolean {
 /**
  * Should the hook ask for the follow-up now? Once, after the run it steered
  * has ended: no stream, no recovery, no update outage, and the gateway path.
+ * A Stop that waits on the server's answer holds it (task 6228). The run can
+ * end before that answer comes, and a confirmed Stop then owes nothing. A
+ * failed Stop clears `stopping`, and the follow-up is due again.
  */
 export function followUpDue(st: {
   steerOwed?: boolean;
   isLoading: boolean;
   recovering: boolean;
   outage: boolean;
+  stopping?: boolean;
 }, mode: "copilot" | "litellm"): boolean {
-  return !!st.steerOwed && !st.isLoading && !st.recovering && !st.outage && mode === "copilot";
+  return !!st.steerOwed && !st.isLoading && !st.recovering && !st.outage && !st.stopping && mode === "copilot";
 }

@@ -113,9 +113,9 @@ export function appBarIcon(pathname: string | null): string | null {
 /**
  * The heading element of an app: the one place that writes it
  * (`pageHeading.test.ts`). The bar below draws the name with it. A page with
- * no bar draws its own first heading with it, and passes its own class: the
- * Home of an Aroh build, whose banner holds the heading (`ArohHome.tsx`).
- * A page takes one of these, never two, and never one beside a bar.
+ * no bar may draw its own first heading with it, and pass its own class. No
+ * page does so now. A page takes one of these, never two, and never one
+ * beside a bar.
  */
 export function AppHeading({ className, children }: { className: string; children: ReactNode }) {
   return <h1 className={className}>{children}</h1>;

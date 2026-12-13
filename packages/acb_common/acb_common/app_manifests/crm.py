@@ -211,6 +211,13 @@ _COHORTS = (
     "source pays (crm_complete.md §7a). The screen opens it. The chat tool crm_funnel says "
     "the numbers of the two reports and reads no record of them."
 )
+#: MAP-3 (task 5812): the sales stretch of the Company map, behind COMPANY_MAP_ORGS.
+_COMPANY_MAP = (
+    "MAP-3: the dark sales stretch of the Company map and the records behind one leak "
+    "(proactive_agent.md §13.10). The Company map page reads it. It adds no chat tool: "
+    "'Ask Mira about this' opens the chat with the leak named, and the chat reads the same "
+    "deals and leads through crm_funnel and crm_aggregate."
+)
 #: CRX 2b (task 6056): the value groups of a field, behind CRM_VALUE_GROUPS_ORGS.
 #: An approved group changes each count of the company, so an admin sets it up
 #: on the screen. The chat reads the approved groups in ``crm_aggregate``,
@@ -255,6 +262,12 @@ _RECYCLE = (
     "CRX 6d: a CRM admin lists the deleted records, puts one back, or removes it for good in "
     "CRM settings. Each act is of one person on the screen, so the chat has no tool for it, "
     "and no door reaches this route."
+)
+#: CRX 9c (task 6151): the targets, behind CRM_TARGETS_ORGS. A CRM admin sets one in CRM
+#: settings, and a member reads the line on the CRM Home and in the Owners report.
+_TARGETS = (
+    "CRX 9c: a CRM admin sets a target in CRM settings, and a member reads it on the CRM Home "
+    "and in the Owners report. The slice builds no chat tool, so no door reaches this route."
 )
 #: CRX 6b (task 6131): duplicates and merge, behind CRM_MERGE_ORGS. An admin reads the
 #: two records side by side first, so it is an act on the screen.
@@ -486,6 +499,9 @@ CRM = App(
         Route("GET", "/crm/reports/cohorts/records", "", "X", reason=_COHORTS),
         Route("GET", "/crm/reports/sources", "crm_funnel", "A", off_door=_DOOR_READ),
         Route("GET", "/crm/reports/sources/records", "", "X", reason=_COHORTS),
+        # MAP-3 (task 5812), dark behind COMPANY_MAP_ORGS. No chat tool.
+        Route("GET", "/crm/reports/company-map", "", "X", reason=_COMPANY_MAP),
+        Route("GET", "/crm/reports/company-map/records", "", "X", reason=_COMPANY_MAP),
         # AH-4 (task 5135, navigation_shell.md §4.6.9a rule 10): the CRM Home
         # read. The chat reads it through the `home` kind of crm_report.
         Route("GET", "/crm/home", "crm_report", "A", off_door=_DOOR_READ),
@@ -543,6 +559,10 @@ CRM = App(
         Route("GET", "/crm/recycle", "", "X", reason=_RECYCLE),
         Route("POST", "/crm/recycle/{entry_id}/restore", "", "X", reason=_RECYCLE),
         Route("DELETE", "/crm/recycle/{entry_id}", "", "X", reason=_RECYCLE),
+        # ── targets.py (CRX 9c, dark behind CRM_TARGETS_ORGS) ──
+        Route("GET", "/crm/targets", "", "X", reason=_TARGETS),
+        Route("PUT", "/crm/targets", "", "X", reason=_TARGETS),
+        Route("POST", "/crm/targets/{change_id}/undo", "", "X", reason=_TARGETS),
         # ── merge.py (CRX 6b, dark behind CRM_MERGE_ORGS) ──
         Route("GET", "/crm/duplicates/{entity}", "", "X", reason=_MERGE),
         Route("GET", "/crm/duplicates/{entity}/compare", "", "X", reason=_MERGE),
@@ -663,6 +683,11 @@ CRM = App(
         Route("DELETE", "/crm/forms/{form_id}", "crm_delete_form", "C", off_door=_DOOR_WRITE),
         Route("GET", "/crm/forms/{form_id}/submissions", "crm_form_submissions", "A",
               off_door=_DOOR_READ),
+        # CRM-M10-UX-7b (task 5017): a CRM admin deletes one submission. The
+        # owner answer D5 gives the chat a tool with a card, in a later slice of
+        # the chat tools. The UX-7 build notes record the raise of the ceiling.
+        Route("DELETE", "/crm/forms/{form_id}/submissions/{submission_id}", "", "C",
+              planned="CRM-M10 S10", off_door=_DOOR_WRITE),
         # CRM-FORMS S3 (task 4937): the preview page of a form, from the renderer
         # of the hosted page. S10b (task 5352) makes it class X: crm_get_form
         # gives its link.

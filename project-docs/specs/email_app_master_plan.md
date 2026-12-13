@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Built on branch `chatfix-6226-parked-approve`, not merged. It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
+
 > **Dated 2026-12-11, no read shows or stores the text of another IMAP mail (task 6066, Rung 0, §10.4.12).** Built on branch `imap-uid-6066`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_checked_read.py`.
 
 > **Dated 2026-12-11, a forward from an IMAP mailbox carries its files, and never another mail (task 6029, Rung 0, §15.1).** Built on branch `imap-forward-2`, not merged. No flag and no migration. Fence: `tests/unit/test_email_forward_imap.py`.
@@ -22239,6 +22241,130 @@ press sent nothing, and the old card read "Approved". The RESUME path of
 
 **Fences.** `tests/unit/test_late_card_send.py`, its R8 half
 `tests/unit/test_late_card_send_r8.py`, and `src/lib/cardSend.test.ts`.
+
+**2026-12-12, task 6226, owner answer cc21dfca: the plain card of a send, too.**
+**Status:** 🔨 BUILT on branch `chatfix-6226-parked-approve`, not merged (Metorite task 6226).
+It adds no migration.
+
+**Dark.** `CHAT_LATE_PLAIN_SEND_ORGS` is a per-org flag, and its default is empty, which is
+off. With the flag off, the tool makes no record call and the card takes no `request_id`.
+A bare `APPROVE` then takes the old path with no read. A SIGHUP applies a change
+(`docs/flag_reload.md`).
+
+The defect. An org off `EMAIL_EDIT_CARD_ORGS` gets the plain card "Send this email?" of
+`send_email` for a new mail. That card parked, and the member pressed Approve nine minutes
+later. No late path took a plain card, so the browser sent APPROVE as a message. The model
+drew a second card, and no mail went. The owner decided: "the plain card records its mail,
+and a late Approve sends that exact mail once, through the same act as 5642".
+
+11. **The record.** Before the card, `send_email` posts the exact mail of a new mail to
+    `POST /email/new-card/plain`: the mailbox, To, Cc, Bcc, the subject, the text and the
+    files with their digests. The gateway checks the mailbox (`_assert_account_owner`,
+    level send), and takes the org and the member from the session. It writes the record in
+    the `new-mail-card` namespace with `plain: true` and the life of the ask row. The card
+    takes the minted id as its `request_id`, so the ask row and the record share one key.
+    The record holds the exact text and subject that the card showed and that the live
+    send sends. The route never cleans them. It refuses a text with a tag or bidi
+    character, and a subject with extra spaces, with a 422. The tool records nothing when
+    the card clips a field: the text, the subject or a person. A run with no chat card or
+    no chat thread records nothing. A fault draws the card of before, with no late path.
+    The tool waits 2 seconds at most for the record, and a slower answer counts as a
+    fault. A record that the gateway writes after that has an id that no ask row takes.
+    It never sends. The route answers 404 when `CHAT_LATE_PLAIN_SEND_ORGS` leaves the
+    session's org out, or `CHAT_DURABLE_ASKS` is off.
+12. **The late Approve.** A bare `APPROVE` on a parked card reads the mark first, then the
+    plain record of the session's member in the request's thread (`peek_plain`). The record
+    turns the answer into its own new-mail answer (`plain_answer`), and each rule above runs
+    unchanged: the checks, the newer-card checks, THE claim, the mark, then `GETDEL` of the
+    record in `act_new_mail(plain=True)`. The act sends the record whole, or nothing. A
+    plain record takes no form answer, and a form record takes no bare `APPROVE`. A REJECT,
+    and an `APPROVE` with no record, keep the old path. A fault of Redis there keeps the old
+    path too, because it sends nothing.
+13. **The live Approve.** The tool still sends its own payload. After the card returns
+    with any answer, the tool spends the record (`DELETE /email/new-card/plain/{id}`), and
+    its ask row moved to `answered`. So a later press claims nothing. The route reads the
+    record first, and spends only a plain record of the session's member in the card's
+    thread. On an Approve it first writes the live mark of the card
+    (`card_sent.note_live`): the digests of the subject and of each person of To and Cc.
+    The mark holds no address and no text. The tool waits 2 seconds at most for the spend,
+    and then sends. Each Redis step of the route waits 0.5 seconds at most, and a slower
+    step answers `spent: false`. The record can then stay, but the row no longer waits, so
+    no press can claim the card.
+14. **The sent-mail mark, at the send seam.** No card row can say that a mail went: a row
+    can hold a bare `APPROVE`, stay `open` when its settle failed, or live in another
+    chat. So each outbound send of the email app writes the member's sent-mail mark first
+    (`transport/sent_mark.note_send`). It writes the mark as soon as it knows the mail,
+    before the file reads, the signature read and the provider sign-in. The send paths are
+    `POST /email/send`, `POST /email/drafts/send`, `POST /email/drafts/schedule` (at the
+    time of the schedule), `POST /email/forward`, and the two job sends of
+    `send_plain_as_owner`. The chat tools, `act_new_mail`, the reply card, the held card
+    and the send-later sweep all send through one of them. The key is
+    `cc:<org>:email-sent-mail:<member digest>:<subject digest>`, a hash of one field per
+    person of To, Cc and Bcc. Each value is the time of the send. The mark holds no
+    address, no subject and no text, and it lives as long as a card record. Only an org
+    that `CHAT_LATE_PLAIN_SEND_ORGS` names writes it. With the flag off, no send path
+    touches it. A fault of the write never stops a live send: the send goes, and the
+    gateway logs `email.sent_mark_failed` with the error class only. A write that takes
+    longer than 0.5 seconds counts as a fault, so a Redis that hangs never holds a send.
+15. **The late act reads the mark.** Before THE claim, a mark of the same subject and a
+    shared person, written at or after the time the card was asked, refuses with
+    `NEWER_SENT` and closes the row. A fault is a 503, and the row stays parked. After THE
+    claim and the `sending` mark, the act reads the mark again. It then takes the one late
+    send of the mail with `SET NX` (`email-late-claim`). A mark, a lost claim and a fault
+    each settle `not_sent`, and nothing goes. A lost claim answers `not_sent` with its own
+    words, because the card that holds the claim can still fail before its send. The late
+    send goes through
+    `POST /email/send`, so it writes the mark of its own send.
+
+    The claim covers the race of two presses only. Its value holds the time of the claim
+    and the card id, and it lives 15 minutes. A claim older than the time this card asked,
+    less 30 seconds, is no claim, and the act takes it over in one atomic step. So a late
+    send on Monday never locks out the card of Tuesday. A late act that took the claim and
+    then failed locks out no later card.
+16. **Each newer approved card of the chat.** The second fence reads each card of the
+    member in the thread approved after this card was asked, with a bare `APPROVE` or an
+    `APPROVE <payload>`, whatever its title (`pending_ask.approvals_since`). Each one
+    refuses with `NEWER_ANSWERED`, unless its live mark or its parsed form answer proves
+    another mail: a reply, or a new mail with another subject or no shared person. A row
+    cannot name the tool that drew its card, so a newer approved card of another app
+    refuses too. A fault is a 503, and the row stays parked.
+
+Limits of the plain card. A plain REPLY card records nothing, because it threads and
+checks the head of its thread. A card with a workspace file records nothing, because a
+workspace path carries no digest, so a late send cannot prove the file unchanged. A card
+that clips its text, its subject or its people records nothing, because the member did not
+see the whole mail.
+
+The record keeps the text as the tool wrote it. A hard break or a blank line in a fenced
+block stays, and the late act sends the text so. A record that Redis lost before the press
+keeps the old path. A live mark that Redis lost makes rule 16 refuse. So a lost mark can
+cost a send, and it never doubles one.
+
+Known gaps. Each one stays open, and the first one waits for an owner decision.
+
+1. A late send of card A, then a live Approve of card B of the same mail, sends twice. The
+   live path sends its own payload, and it never reads the sent-mail mark. Task 5642 has
+   the same gap on main. This change does not touch the live path.
+2. One race stays. A live send in another chat can write its mark just after the second
+   read of rule 15. Then the late send and the live send can both go. Each send path
+   writes its mark first. On `POST /email/send`, the window is some milliseconds. On a
+   draft send or a forward, it also holds the database read of the draft or of the mail.
+3. A failed write of the sent-mail mark hides that send from the late act. Only rule 16
+   can then see its card, and only in the same chat.
+4. A send outside Metorite, such as in Gmail itself, writes no mark.
+5. A mail that went in the 30 seconds before the card asked counts as newer. The clocks
+   of the gateway and of Postgres can differ.
+6. A draft that the member scheduled BEFORE card A asked can send twice. Its mark has
+   the time of the schedule, which is older than the floor of the card. So a late press
+   of the card sends, and then the sweep sends the draft. This is the class of gap 1.
+7. Some provider sends of the gateway write no mark, because no plain card can record
+   their mail. The first is the inbox digest to the member's own address
+   (`email/digest.py`). The second is an RFC 2369 unsubscribe to a list (`senders.py`).
+   The third is the follow-up of a meeting in Notes (`notes/dispatch.py`). It has its
+   own one-send claim. The last is an iCalendar reply to an invite
+   (`tasks/invite_reply.py`). The fence `test_email_sent_mark.py` lists each one with
+   its reason. A new provider send fails the fence until it writes the mark or gets
+   a line there.
 
 ### 18.10 One email card for a new mail (2026-11-03, owner)
 

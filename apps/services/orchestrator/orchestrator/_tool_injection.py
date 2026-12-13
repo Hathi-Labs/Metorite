@@ -1173,7 +1173,9 @@ def _permission_gate(
     ``facts`` are fields that the CALLER knows and the arguments do not
     carry. The MCP gate passes ``mcp_tool``, the server's
     ``mcp_annotations`` (H-299) and ``mcp_member_present`` (MCP-NC1), so
-    ``decide()`` applies its MCP rule. They are set after the argument
+    ``decide()`` applies its MCP rule. Task 6229: it also passes
+    ``mcp_op_class``, which ``decide()`` reads only as the exact string
+    ``"read"``. They are set after the argument
     mapping, so a tool argument cannot write them. A caller that needs a
     fail-closed answer must not trust ``gate_error``: the MCP gate shows a
     card for every code but ``mcp_read_only``, ``mcp_read_only_key`` (MCP-C2),
@@ -8455,6 +8457,8 @@ async def _inject_mcp_servers(
         if maf_servers:
             reserved = _reserved_tool_names(agent)
             failures: dict[str, str] = {}
+            # CSY-12: the first failed turn of each server whose breaker is open.
+            breaker: dict[str, int] = {}
             attached = await _maf_mcp.attach_mcp_tools(
                 agent, maf_servers, opened if opened is not None else [],
                 member_present=member_present,
@@ -8466,6 +8470,7 @@ async def _inject_mcp_servers(
                 skill_pins=skill_pins,  # B1b-6 S4
                 # CSY-11: the run's org reads MCP_CONNECT_RETRY_ORGS.
                 organization_id=str(org),
+                breaker=breaker,
                 session_ctx=session_ctx,  # LNK-OPEN-k: the session a link row marks
             )
             # CSY-10: only a server that attached (after the grant check and
@@ -8495,7 +8500,8 @@ async def _inject_mcp_servers(
         _TALLY_OFFER.set(offer)
         if maf_servers or parked or stale or offer:
             models = await _mcp_models(str(org), servers, attached)
-            _note_mcp_briefs([*servers, *parked, *stale], attached, tools, reasons, models)
+            _note_mcp_briefs([*servers, *parked, *stale], attached, tools, reasons, models,
+                             since=breaker if maf_servers else None)
             await _count_left_out(str(org), reasons)
         return
 
@@ -9164,7 +9170,8 @@ async def _mcp_models(org: str, servers: list[Any], attached: Any) -> dict[str, 
 
 
 def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dict[str, str] | None = None,
-                     models: dict[str, dict[str, Any]] | None = None) -> None:
+                     models: dict[str, dict[str, Any]] | None = None,
+                     since: dict[str, int] | None = None) -> None:
     """CSY-1: record the brief of each server that attached (*attached* is what
     ``attach_mcp_tools`` returned), for the per-turn "Connected systems" block
     (``acb_skills.server_brief``). It reuses the rows that the read gave. The
@@ -9172,8 +9179,10 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
     fixed line for a server that is out of reach or asks a card. CSY-6: the
     server's own ``instructions`` come from the tool that THIS run connected
     (``_maf_mcp.server_instructions``), never from the row. SEM-14b: *models*
-    holds the approved model body of a server (:func:`_mcp_models`). A fault
-    never blocks the run."""
+    holds the approved model body of a server (:func:`_mcp_models`). CSY-12:
+    *since* holds the first failed turn of each server whose breaker is open,
+    so its line says since when it has not answered. A fault never blocks the
+    run."""
     try:
         from acb_skills import server_brief
 
@@ -9209,7 +9218,8 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
         notes = [
             (str(s.name), server_brief.reason_line(str(s.label or s.name), str(s.name), reasons[str(s.name)],
                                                    unanswered.get(str(s.name)), reads_granted=granted,
-                                                   link=link_notes.get(str(s.name))))
+                                                   link=link_notes.get(str(s.name)),
+                                                   since=(since or {}).get(str(s.name))))
             for s in servers if s.name and reasons and str(s.name) in reasons
         ]
         # LCJ-1f: the offer of Connect Tally stands as the last reason line.

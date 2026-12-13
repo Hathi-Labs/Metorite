@@ -108,6 +108,74 @@ describe("the app kinds", () => {
     }
     expect(() => chartOption({ ...flow, nodes: [{ ...flow.nodes[0], slot: 99 }, flow.nodes[2]] })).toThrow(/palette/);
   });
+  // MAP-2 (task 5811): the value flow of the Company map.
+  const valueflow = {
+    type: "valueflow", labels: ["Medical · 1.4 L", "None · 30K"],
+    stages: [
+      { label: "Enquiries", lines: ["₹1.7 L a year"], value: 170000 },
+      { label: "Quotes", lines: ["₹1.7 L a year"], value: 170000 },
+      { label: "Orders won", lines: ["₹1 L a year"], value: 100000 },
+      { label: "Invoiced", lines: ["Comes when the books are connected"], value: 0, grey: true },
+    ],
+    bands: [{ from: 0, parts: [{ value: 140000, slot: 2 }, { value: 30000 }] }, { from: 1, parts: [{ value: 100000, slot: 2 }] }],
+    leaks: [
+      { at: 0, label: "Not answered", lines: ["2 enquiries"], count: true },
+      { at: 1, label: "Lost", lines: ["₹50K a year"], parts: [{ value: 50000, slot: 2 }], estimate: true },
+    ],
+  };
+  it("draws a value flow, and the AI is not told about it", () => {
+    expect(Object.keys(KINDS)).not.toContain("valueflow");
+    const png = renderPng(valueflow) as Uint8Array;
+    expect(png.length).toBeGreaterThan(1000);
+    const { option } = chartOption(valueflow);
+    const marks = option.series[0].data.map((_d: unknown, i: number) => option.series[0].renderItem({ dataIndex: i }).children);
+    // One mark for each stage, the grey one too, and one for each leak.
+    expect(marks).toHaveLength(6);
+    // The leak with money keeps the colour of its part, and it has a hatch and a dashed edge.
+    const lost = marks[5];
+    expect(lost.some((e: { style: { decal?: unknown; fill?: string } }) => e.style.decal && e.style.fill?.startsWith("rgba"))).toBe(true);
+    expect(lost.some((e: { style: { lineDash?: number[] } }) => Array.isArray(e.style.lineDash))).toBe(true);
+    // A leak of a count has no band: a dashed tick and a dot, and no hatch.
+    const count = marks[4];
+    expect(count.some((e: { style: { decal?: unknown } }) => e.style.decal)).toBe(false);
+    expect(count.filter((e: { type: string }) => e.type === "path")).toHaveLength(1);
+    // A grey stage has a dashed outline and no fill.
+    expect(marks[3][0].style).toMatchObject({ fill: "none" });
+  });
+  it("refuses a band into a grey stage, and a leak of a grey stage", () => {
+    expect(() => chartOption({ ...valueflow, bands: [{ from: 2, parts: [{ value: 1 }] }] })).toThrow(/not grey/);
+    expect(() => chartOption({ ...valueflow, leaks: [{ at: 3, label: "x", parts: [] }] })).toThrow(/not grey/);
+    expect(() => chartOption({ ...valueflow, labels: ["only one"] })).toThrow(/one label per part/);
+  });
+  it("caps each head line to its room, so two heads never touch", () => {
+    // 656 px: a 1280 window with the sidebar open. The tip still holds each whole line.
+    const spec = { ...valueflow, stages: [...valueflow.stages, { label: "Cash in", lines: [], value: 0, grey: true }] };
+    const { option } = chartOption(spec, { width: 656 });
+    type Text = { type: string; x: number; y: number; style: { align: string; overflow?: string; width?: number; ellipsis?: string; text: string } };
+    // The head of a stage: its left-aligned words. The part names stand right-aligned at its left.
+    const heads = (i: number) => (option.series[0].renderItem({ dataIndex: i }).children as Text[])
+      .filter((e) => e.type === "text" && e.style.align === "left");
+    for (let i = 0; i < spec.stages.length; i++) {
+      for (const t of heads(i)) {
+        expect(t.style).toMatchObject({ overflow: "truncate", ellipsis: "…" });
+        // Each later head with a row at the same height starts after this row ends.
+        for (let n = i + 1; n < spec.stages.length; n++) {
+          const same = heads(n).find((u) => u.y === t.y);
+          if (same) expect(t.x + (t.style.width ?? Infinity)).toBeLessThan(same.x);
+        }
+      }
+    }
+    // The one line of the books runs on past "Cash in", a grey stage with no line of its own.
+    const books = heads(3).find((t) => t.style.text.startsWith("Comes when"))!;
+    expect(books.style.width).toBeGreaterThan(heads(3)[0].style.width!);
+    expect(books.x + books.style.width!).toBeGreaterThan(heads(4)[0].x);
+  });
+  it("gives a stage with a fourth line a taller head, and refuses a fifth line", () => {
+    const four = { ...valueflow, stages: valueflow.stages.map((s, i) => (i === 0 ? { ...s, lines: ["a", "b", "c", "median 3 days here"] } : s)) };
+    expect(chartOption(four, { width: 1080 }).height).toBeGreaterThan(chartOption(valueflow, { width: 1080 }).height);
+    const five = { ...valueflow, stages: valueflow.stages.map((s, i) => (i === 0 ? { ...s, lines: ["a", "b", "c", "d", "e"] } : s)) };
+    expect(() => chartOption(five)).toThrow();
+  });
   it("draws an area with the colours of its screen, straight, with no legend of its own", () => {
     const { option } = chartOption({ type: "area", labels: ["a", "b"], slots: [2, 0], series: [{ name: "x", values: [1, 2] }, { name: "y", values: [0, 1] }] });
     expect(option.series.map((s: { itemStyle: { color: string } }) => s.itemStyle.color)).toEqual([theme("dark").series[2], theme("dark").series[0]]);

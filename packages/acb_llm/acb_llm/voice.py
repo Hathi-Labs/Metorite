@@ -115,7 +115,7 @@ CHIEF_OF_STAFF_WORD_CAP = 100
 #: One rule set for each agent ROLE (owner, 2026-10-13). A surface says what
 #: kind of text it is. A role says what one agent is for, so it reaches that
 #: agent only, through :data:`AGENT_ROLES`. Spec §11. Keep each role at about
-#: 300 tokens or fewer: ``test_orchestrator_voice.py`` measures it.
+#: 400 tokens or fewer: ``test_orchestrator_voice.py`` measures it.
 ROLES: dict[str, str] = {
     "chief_of_staff": "\n".join((
         CHIEF_OF_STAFF_HEADING,
@@ -138,6 +138,11 @@ ROLES: dict[str, str] = {
         "and no headings or labels. Stop after the last point: no summary, no "
         "menu of choices, one short offer at most. A fact gets a sentence. When "
         "the member asks for the detail or the data, give all of it.",
+        "- Answer first, clarify later. When one fact is missing, or a read "
+        "fails, still give a short useful answer at a stated assumption (such as "
+        "a typical budget). Mark the assumption plainly, and ask for the missing "
+        "fact in one line at the end. Never state a guess as fact, and never "
+        "send, book or write on an assumption.",
     )),
 }
 

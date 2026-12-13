@@ -186,28 +186,38 @@ async def _door(data: bytes, suffix: str) -> Any:
 class TestTheBombs:
     """Each one ends the child at a limit, and the gateway never grows."""
 
-    @pytest.mark.parametrize(("make", "suffix", "cap_mb"), [
+    @pytest.mark.parametrize(("make", "suffix", "cap_mb", "may_stop"), [
         # A smaller child than production has (512 MB), so that a slow runner
         # reaches the cap long before the deadline. It is the same RLIMIT_AS.
-        (_font_bomb, ".pdf", 200),
-        (_stream_bomb, ".pdf", 200),
-        (_mail_bomb, ".eml", 72),
-        (_office_bomb, ".xlsx", 72),
-    ], ids=["pdf-fonts", "pdf-streams", "nested-mail", "office-zip"])
+        (_font_bomb, ".pdf", 200, False),
+        (_stream_bomb, ".pdf", 200, False),
+        # A mail that nests 15 deep: the reader stops at MAX_MAIL_DEPTH. A host
+        # with less address space in the child reaches the memory cap first, and
+        # a host with more reaches the depth stop first (task 6225). Both are a
+        # safe end, so this case takes either one.
+        (_mail_bomb, ".eml", 72, True),
+        (_mail_bomb, ".eml", 512, True),
+        (_office_bomb, ".xlsx", 72, False),
+    ], ids=["pdf-fonts", "pdf-streams", "nested-mail", "nested-mail-roomy", "office-zip"])
     async def test_a_bomb_ends_the_child_and_not_the_gateway(
-        self, monkeypatch, make, suffix, cap_mb,
+        self, monkeypatch, make, suffix, cap_mb, may_stop,
     ) -> None:
         monkeypatch.setattr(ac, "MEMORY_BYTES", cap_mb * MB)
         data = make()
         await _door(b"warm", ".txt")
         with _Growth() as grown, capture_logs() as logs:
             got = await _door(data, suffix)
-        assert got == ac._MEMORY, got if isinstance(got, str) else got.text[:200]
-        assert "Attach a shorter file" in got
+        memory_stop = got == ac._MEMORY
+        if may_stop and not memory_stop:
+            # The reader ended at its own limit, with no memory blow-up.
+            assert isinstance(got, at.Extracted) and got.stopped, got
+        else:
+            assert memory_stop, got if isinstance(got, str) else got.text[:200]
+            assert "Attach a shorter file" in got
         assert grown.peak < 50 * MB, grown.peak / MB
         assert _live_children() == []
-        assert [(e["why"], e["kind"]) for e in logs if e["event"] == "attachment.reader_ended"
-                ] == [("memory", suffix)]
+        ended = [(e["why"], e["kind"]) for e in logs if e["event"] == "attachment.reader_ended"]
+        assert ended == ([("memory", suffix)] if memory_stop else [])
 
     @pytest.mark.parametrize(("make", "suffix"), [
         (_mail_bomb, ".eml"), (_office_bomb, ".xlsx"),

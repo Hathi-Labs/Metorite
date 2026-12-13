@@ -345,6 +345,9 @@ UPDATE message SET organization_id = (SELECT id FROM organization WHERE slug = '
 UPDATE notes_glossary SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
+UPDATE org_group SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
 UPDATE org_group_member SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
@@ -841,6 +844,9 @@ UPDATE pm_agent_run_notices SET organization_id = (SELECT id FROM organization W
  WHERE organization_id IS NULL;
 
 UPDATE pm_agent_run_starts SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
+UPDATE pm_agent_run_seen SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
 UPDATE studio_draft_revisions SET organization_id = (SELECT id FROM organization WHERE slug = 'default')

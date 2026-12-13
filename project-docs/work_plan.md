@@ -5849,6 +5849,8 @@ Fence: none new. The fences of `project_alignment.md` §13 and `proactive_agent.
 
 ⚠️ *Amended by D240 (2026-11-30): point 5 holds for tier S and People Review only where D240.4 says so.*
 
+⚠️ *Amended for usage counts by D273 (2026-12-12): point 5 does not stop the usage report of `specs/launch_surface.md` §12.*
+
 ### D193 — AI Studio builds in a full-page IDE: "Build it" opens it, and Mira works on that one app (2026-11-06)
 
 The owner tried Studio → "Build it" on production on 2026-11-06. The owner expected a contained build experience, like VS Code or the old Command Center App Workshop, and not a chat in the side panel. The old Workshop agent no longer runs (D84, D92), so the IDE is built on the manifest packages of D146.1. Owner spec: `specs/ai_studio.md` §6.3 and rows G3a, G3b, G3c and G5. Metorite: task 1188.
@@ -7361,15 +7363,45 @@ D272 (2026-12-12, owner, in chat, recorded on task 6218). Owning spec: **`specs/
 "but i should be doing this via the metorite app no?"
 "make it live to conenct the whatsapp number"
 "everyone gets the connect button"
+"turn it on for all customers"
 ```
 
 1. **Every company.** An admin of any org presses **Connect WhatsApp** in Team chats, scans a QR with the phone, and picks the groups. The pairing in a server terminal ends. TR1 of `specs/front_office_apps.md` §2.7 no longer binds the service to one org.
 2. **One device for each org.** The service holds one linked device for each org that connects. Each device belongs to one org, and its messages reach that org only (R5, R8).
-3. **A new per-org flag.** `TEAM_CHATS_CONNECT_ORGS` gates the button and the routes. It ships empty and goes to `*` after the release, on the words above. The flip is an owner act (§6 D4). A customer org waits for the lawyer review of the notice (task 6166). Hathi Labs does not wait.
+3. **A new per-org flag.** `TEAM_CHATS_CONNECT_ORGS` gates the button and the routes. It ships empty and goes to `*` after the release, on the words above. The flip is an owner act (§6 D4), and the owner asked for `*` with no pilot: "turn it on for all customers". The lawyer review of the notice (task 6166) does not hold the flip.
 4. **The risk stays plain.** This is not the official WhatsApp connection, and WhatsApp can block a number that uses it. The page says so before the first scan, and it asks for a company number in normal use for one to two weeks.
 5. **What stays.** D271: only the people named on a group's list read it. The service listens only, and it sends nothing. The tag and the answer in a group (FO-71b) stay for Hathi Labs only, under TR4 and TR8, until the owner decides again. The lawyer review of the notice (task 6166) stays open.
 
 Fence: `tests/unit/test_wa_connect_r8.py` (R8, two orgs). **Re-check this number at merge.**
+
+### D273 — An admin sees a usage report that counts each member and never shows content. It amends D192.5 for usage counts (DECIDED, owner, 2026-12-12)
+
+D273 (2026-12-12, owner, in chat, recorded on task 6237). Owning spec: **`specs/launch_surface.md` §12** (ORG-USAGE).
+
+```text
+"In the organization app, I want to be able to generate a report of how many queries and how much AI everybody in a particular organization is using. This is so that admins can understand the usage levels of all the people within their organization for an entire day or week and be able to know how many people are actually using the app at what level. They can reprimand people who are not using the platform."
+"yes, build the usage report with your recommendations"
+```
+
+The owner accepted six recommendations:
+
+1. **Who sees it.** Company admins only, and not managers. The gate is the capability `admin:audit:read`, which exists today. The spec says why in §12.4.
+2. **Numbers only.** For each person, the report shows days active, questions asked, AI used, apps used and last active. It never shows a message text, a chat title or a tool text.
+3. **Sort, and no score.** An admin can sort by any column to find the least active. One filter, "Not active this week", shows the members with 0 days active, because the accepted recommendation named it ("It has a company total and a 'not active this week' filter"). The report has no overall score, no rank number, no rank column and no league table.
+4. **Each person sees their own numbers.** Their Settings page says "Admins can see your usage counts, never your messages."
+5. **AI in credits.** The rupee value shows only on the company total.
+6. **The amendment.** D192.5 (ALN-Q5, "No report ranks people") no longer stops a report of usage counts for each member. It still binds each other surface. D273 builds on D66(b), the read of AI use for each member by an admin (`specs/customer_console.md`, "The admin's per-member read").
+
+**What does not change.**
+
+- D240 and `specs/people_intelligence.md` §5.2. People intelligence still refuses message counts and app use as evidence of work. No PPL slice reads the usage report.
+- `specs/company_model.md` §1.2 item 4. The report gives no score for a person.
+- D12. A member never sees the numbers of another member.
+- D66. The report shows no model.
+
+**What stays open.** Q-USAGE-1 to Q-USAGE-3 of the spec (§12.9). Each flip of `MEMBER_USAGE_ORGS` stays an owner act.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D273 entries exist. Each slice of §12.8 names its own fences. **Re-check this number at merge.** Four open `wa-*` branches held D272 on 2026-12-12.
 
 ## 4. Single-owner registry (who owns duplicated work)
 
@@ -7699,6 +7731,15 @@ and one thing that cannot be written until a second person exists.
 > approves it after a preview (D218 step 4). `specs/metorite_forge.md` §11.5 is
 > the authority. No plan-guard rule names this flag, so this text is the only
 > fence.
+>
+> **Forge — `AGENT_READY_ORGS`, Ready on a board card.**
+> *(Registered 2026-12-12 with FORGE-W8, task 6065. Gate id `enforcement-flip`.)*
+> With the flag on, a list row says Ready when the newest run of its task
+> completed and the viewer has not seen it. `POST /projects/agent-runs/{run_id}/seen`
+> marks the run seen for the caller only. Off, the default, no row gets the key
+> and the route answers 404.
+> The flip changes what each member of the org sees on the board, so it is an
+> owner act under `specs/metorite_forge.md` §11.6a, fenced by `tests/unit/test_agent_ready_r8.py`.
 >
 > **WS-MCP — `MCP_FILE_UPLOAD_ORGS`, an agent attaches a file to a task.**
 > *(Registered 2026-12-10 with FORGE-W6, task 5995. Gate id `enforcement-flip`.)*
