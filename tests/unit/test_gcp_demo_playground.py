@@ -428,3 +428,61 @@ def test_the_log_pipe_is_unbuffered():
     assert "PYTHONUNBUFFERED=1" in body
     doc = _read(GCP / "DEMO_PLAYGROUND.md")
     assert "--metadata aroh-demo-playground=off" in doc and "The recovery." in doc
+
+
+# ── CRM_ENABLED from the render, with the real org_ids of lib.sh ────────────
+
+
+def _render_crm(tmp_path: Path, *, seed: str, play: str, vm: str, crm: str) -> dict[str, str]:
+    """The playground block of render_env.sh, with lib.sh's own org_ids. Only
+    md_key is a stub: it answers the metadata keys."""
+    script = tmp_path / "render_crm.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f"AROH_RUN='{tmp_path.as_posix()}'\n"
+        f". '{(GCP / 'lib.sh').as_posix()}'\n"
+        f". '{(GCP / 'gcp.conf').as_posix()}'\n"
+        "note() { printf 'NOTE %s\\n' \"$*\" >&2; }\n"
+        "md_key() { case \"$1\" in\n"
+        "  instance/name) printf '%s' \"$VM\" ;;\n"
+        "  instance/attributes/aroh-demo-playground) printf '%s' \"$PLAY\" ;;\n"
+        "  instance/attributes/aroh-crm-orgs) printf '%s' \"$CRM\" ;;\n"
+        "  instance/attributes/aroh-knowledge-orgs) printf none ;;\n"
+        "  esac; }\n"
+        f"seed='{seed}'\n"
+        + _render_block()
+        + "printf 'CRM_ENABLED=%s\\nCRM_ORGS=%s\\nKNOWLEDGE_ENABLED=%s\\nKNOWLEDGE_ORGS=%s\\n' "
+          "\"$crm_enabled\" \"$crm_orgs\" \"$knowledge_enabled\" \"$knowledge_orgs\"\n",
+        encoding="utf-8", newline="\n",
+    )
+    r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "PLAY": play, "VM": vm, "CRM": crm}, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return dict(line.split("=", 1) for line in r.stdout.splitlines())
+
+
+@needs_bash
+def test_crm_enabled_with_the_playground_and_no_crm_list(tmp_path: Path):
+    out = _render_crm(tmp_path, seed="demo", play="on", vm="aroh-app-test", crm="none")
+    assert out["CRM_ENABLED"] == "true" and out["CRM_ORGS"] == KAVERI_ORG
+    assert out["KNOWLEDGE_ENABLED"] == "true" and out["KNOWLEDGE_ORGS"] == KAVERI_ORG
+
+
+@needs_bash
+def test_crm_enabled_keeps_the_listed_org_and_adds_kaveri_once(tmp_path: Path):
+    out = _render_crm(tmp_path, seed="demo", play="on", vm="aroh-app-test", crm=OTHER_ORG)
+    assert out["CRM_ENABLED"] == "true"
+    orgs = out["CRM_ORGS"].split(",")
+    assert orgs == [OTHER_ORG, KAVERI_ORG] and orgs.count(KAVERI_ORG) == 1
+
+
+@needs_bash
+@pytest.mark.parametrize(("seed", "play", "vm"), [
+    ("demo", "off", "aroh-app-test"),
+    ("demo", "on", "aroh-app-test-2"),
+    ("none", "on", "aroh-app-test"),
+])
+def test_crm_stays_off_without_the_playground(tmp_path: Path, seed: str, play: str, vm: str):
+    out = _render_crm(tmp_path, seed=seed, play=play, vm=vm, crm="none")
+    assert out["CRM_ENABLED"] == "false" and out["CRM_ORGS"] == ""
+    assert out["KNOWLEDGE_ENABLED"] == "false" and out["KNOWLEDGE_ORGS"] == ""
