@@ -1445,6 +1445,7 @@ GENUI_TEMPLATES: frozenset[str] = frozenset({
     "progressTracker", "recipeCard", "flightStatus", "trainStatus", "formCard",
     "optionPicker", "timeline", "taskBoard", "dataGrid", "reportCard",
     "planCard", "chart", "report", "reminderCard", "buddyHello", "formPreview",
+    "crmSetupUnderstood", "crmSetupPath",
 })
 
 #: The renderer drops a node deeper than this (``Node``'s depth guard).
@@ -1732,11 +1733,14 @@ GENUI_TEMPLATE_SHAPES: Mapping[str, str] = MappingProxyType({
     "reminderCard": "{ reminderId, title, when?, zone?, state('scheduled'|'due'|'unconfirmed'|'done'|'dropped'|'cancelled'), resolution?, kind?('action'|'notice'), link? }",
     "buddyHello": "{ chips:[{ id('tour'|'ask'|'look'), label }] }",
     "formPreview": "{ form_id }",
+    "crmSetupUnderstood": "{ title?, facts:[{ text, source? }] }",
+    "crmSetupPath": "{ title?, question?, pipelines:[{ name, kind?('deal'|'lead'), stages:[{ name, type?('open'|'ongoing'|'on_hold'|'won'|'lost'), win_chance? }] }] }",
 })
 
 #: The templates that collect the member's input. Each one pairs with
 #: ``"hitl": true``.
-_GENUI_ASKS = frozenset({"formCard", "optionPicker", "planCard"})
+_GENUI_ASKS = frozenset(
+    {"formCard", "optionPicker", "planCard", "crmSetupUnderstood", "crmSetupPath"})
 
 #: The rules of the two code modes, returned on demand (:func:`genui_guide`).
 #: Moved from the tool's docstring on 2026-10-09, word for word.
@@ -1937,7 +1941,7 @@ async def emit_generative_ui(ui: str) -> dict:
        statDashboard, barChart, sparkTrend, comparison, progressTracker,
        recipeCard, flightStatus, trainStatus, formCard, optionPicker,
        timeline, taskBoard, dataGrid, reportCard, planCard, chart, report,
-       reminderCard, buddyHello, formPreview. To get
+       reminderCard, buddyHello, formPreview, crmSetupUnderstood, crmSetupPath. To get
        the data shape of a template, call with its name and no ``data``. Nothing is
        drawn. An empty or unknown name returns the shape of each template.
 
