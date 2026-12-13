@@ -48,6 +48,13 @@ session, at the park. A record that the owner cannot read then refuses the
 park with :data:`RECORD_GONE`, and the gate fails the run with no card. The
 title never enters the digest.
 
+**The post (CH-TEAM-2b).** A ``channel_post`` node directly after the gate
+parks on every run, attended or not, when ``TEAM_CHANNELS_ORGS`` opens the
+org (``routes/workflows/channel_post.py``). The caller passes a
+:class:`PostPark`. Its question names the channel and the text, and the
+decision payload binds :data:`POST_DIGEST`. The step reads it again with
+:func:`approved_post_digest` before the send.
+
 **No score for any person (ALN-Q5).** Nothing here counts, groups or ranks a
 person.
 
@@ -61,6 +68,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
@@ -97,6 +105,16 @@ SUBJECT_TEXT = (
 )
 #: The comment that tells the member that the question expired.
 EXPIRED_TEXT = "Nobody answered this question in time, so the workflow run stopped."
+
+
+@dataclass(frozen=True)
+class PostPark:
+    """The card of a gate that clears a channel post (CH-TEAM-2b). The step
+    module builds it from the pinned graph and the channel row."""
+
+    question: str
+    description: str
+    digest: str
 
 
 class ParkRefused(Exception):
@@ -165,6 +183,8 @@ WRITE_UNRESOLVED = "write_unresolved"
 RECORD_GONE = "record_gone"
 #: The key of the write digest in the decision payload (fix round 1).
 WRITE_DIGEST = "write_digest"
+#: The key of the post digest in the decision payload (CH-TEAM-2b).
+POST_DIGEST = "post_digest"
 _PACKAGE_MAX = 32
 _OBJECT_MAX = 24
 _VALUE_MAX = 40
@@ -346,6 +366,7 @@ async def park_with_decision(
     node_id: str,
     node_label: str,
     snapshot: dict[str, Any],
+    post: PostPark | None = None,
 ) -> dict[str, str]:
     """Make the subject task, ask the owner and write the pause, on *db*.
 
@@ -353,6 +374,10 @@ async def park_with_decision(
     for :func:`decisions.ask_decision`. Nothing here commits. Raises
     :class:`ParkRefused` or :class:`decisions.DecisionRefused` when a fact is
     missing, and the caller's rollback then removes each row.
+
+    *post* (CH-TEAM-2b) is the card of a gate that clears a channel post. Its
+    question and description replace the plain ones, and the payload binds
+    its digest under :data:`POST_DIGEST`.
     """
     from gateway.routes.projects.core import load_default_status
     from gateway.routes.projects.decisions import ask_decision
@@ -372,7 +397,9 @@ async def park_with_decision(
 
     question, description, write_digest = park_question(workflow_name, node_label), \
         SUBJECT_TEXT, None
-    block = _write_below(snapshot.get("serialized"), node_id)
+    block = None if post is not None else _write_below(snapshot.get("serialized"), node_id)
+    if post is not None:
+        question, description = post.question[:QUESTION_MAX], post.description
     if block is not None:
         # STU-B2c-2d fix round 1: the gate clears a Studio write, so the
         # question names it, and the decision binds its digest.
@@ -423,6 +450,7 @@ async def park_with_decision(
             "node_id": node_id,
             "workflow_id": workflow_id,
             **({WRITE_DIGEST: write_digest} if write_digest else {}),
+            **({POST_DIGEST: post.digest} if post is not None else {}),
         },
         expires_in=PARK_LIFE,
     )
@@ -534,6 +562,41 @@ async def approved_write_digest(
     snapshot, the trigger payload and a node output never decide. The door
     then writes only when the write it would run has the same digest.
     """
+    return await _approved_value(
+        db, WRITE_DIGEST, organization_id=organization_id, owner=owner,
+        decision_id=decision_id, run_id=run_id, pause_id=pause_id)
+
+
+async def approved_post_digest(
+    db: Any,
+    *,
+    organization_id: str,
+    owner: str,
+    decision_id: str,
+    run_id: str,
+    pause_id: str,
+) -> str | None:
+    """The post digest that the parked decision approved, or None
+    (CH-TEAM-2b). The same rule as :func:`approved_write_digest`, for the
+    payload key :data:`POST_DIGEST`. The step sends only when the post that
+    it would send has the same digest."""
+    return await _approved_value(
+        db, POST_DIGEST, organization_id=organization_id, owner=owner,
+        decision_id=decision_id, run_id=run_id, pause_id=pause_id)
+
+
+async def _approved_value(
+    db: Any,
+    key: str,
+    *,
+    organization_id: str,
+    owner: str,
+    decision_id: str,
+    run_id: str,
+    pause_id: str,
+) -> str | None:
+    """The payload value *key* of a decision that the owner approved, or
+    None. The rule of :func:`approved_write_digest`."""
     org = str(organization_id or "").strip().lower()
     who = str(owner or "").strip().lower()
     if not org or "@" not in who:
@@ -548,7 +611,7 @@ async def approved_write_digest(
     payload = decision.payload
     if isinstance(payload, str):
         payload = json.loads(payload)
-    digest = payload.get(WRITE_DIGEST) if isinstance(payload, dict) else None
+    digest = payload.get(key) if isinstance(payload, dict) else None
     return str(digest) if digest else None
 
 

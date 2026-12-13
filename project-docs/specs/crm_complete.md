@@ -1298,7 +1298,7 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 | 11a. A place on each record (task 6240) | HIGH, migration, R8 | `CRM_PLACES_ORGS` | No |
 | 11b. Fill and tidy the places (task 6241) | STANDARD | `CRM_PLACES_ORGS` | No |
 | 11c. The map part and our street map (task 6242) | HIGH (new dependency, deploy path) | none: its callers carry `CRM_MAP_ORGS` or `MAPS_ORGS` | No |
-| 11d. The Map layout (task 6243) | STANDARD, BUILT 2026-12-13 (draft PR, dark, stacked on 11a) | `CRM_MAP_ORGS` | The flip, after a preview |
+| 11d. The Map layout (task 6243) | STANDARD, BUILT 2026-12-13 (draft PR, dark, stacked on 11a) | `CRM_MAP_ORGS` | The flip, after a preview. `*` is safe only with MAPS-CAP live (`STU-MAPS.md` D6, task 6292) |
 | 11e. The place on a record page (task 6244) | STANDARD | `CRM_MAP_ORGS` | No |
 | 11f. States and countries (task 6245) | STANDARD | `CRM_MAP_ORGS` | No |
 | 11g. Places that need you (task 6246) | STANDARD | `CRM_MAP_ORGS` | Territories: who covers what |

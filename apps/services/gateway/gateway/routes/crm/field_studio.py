@@ -57,7 +57,8 @@ from datetime import date, datetime
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user, require_permission
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
+from gateway.routes.crm import change_log
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
     ENTITIES,
@@ -942,13 +943,31 @@ async def _next_position(db: Any, slug: str) -> int:
     return max(int(top) if top is not None else -1, floor) + 1
 
 
-@router.post(
-    "/fields/{entity}", response_model=FieldDef, status_code=201, dependencies=_GUARDS,
-)
-async def create_field(
-    entity: str, payload: FieldIn, user: UserContext = Depends(get_current_user),
-) -> FieldDef:
-    """A new custom field of *entity*, with ``source = 'metorite'``."""
+#: The area of a field in Change history (CRM-SET SET-1c).
+FIELD_AREA = "field"
+
+
+def _field_log(slug: str, row: Any) -> dict[str, Any]:
+    """What the Change history row of a field create holds. The Undo reads
+    ``entity`` and ``key`` to find the field again."""
+    return {
+        "entity": slug, "key": str(row.key), "label": str(row.label),
+        "type": str(row.type),
+    }
+
+
+async def create_field_in(
+    db: Any, user: Any, entity: str, payload: FieldIn, *, via: str,
+) -> Any:
+    """Make one custom field of *entity* in the caller's transaction, and log
+    its Change history row there too. Returns the new field row.
+
+    The one create path of a field (CRM-SET SET-1c, ``crm_conversational.md``
+    §15.4). ``POST /crm/fields/{entity}`` calls it, and so does
+    ``POST /crm/setup/apply``, inside its change set. A refusal is a 422, or
+    409 in Mirror mode, and it writes nothing. A key that another write took at
+    the same moment raises the unique violation of the driver: the caller maps
+    it."""
     stored = checked_slug(entity)
     label = _clean_label(payload.label, "A field label", LABEL_MAX)
     _check_options_type(payload.type, payload.options)
@@ -957,51 +976,125 @@ async def create_field(
         apply_options([], payload.options or [])
         if payload.type in ("select", "multiselect") else None
     )
+    await assert_writable(db, current_tenant(), "crm_field_defs", None)
+    section = await _section_id(db, entity, payload.section_id)
+    taken = {
+        r.key for r in (await db.execute(
+            text("SELECT key FROM crm_field_defs WHERE entity = :entity"),
+            {"entity": stored},
+        )).fetchall()
+    } | await _undone_keys(db, entity)
+    key = validate_key(entity, make_key(entity, label, taken))
+    probe = CustomField(
+        key=key, label=label, type=payload.type, options=tuple(options or ()),
+        required=payload.required, default_value=None,
+        lookup_target=target, retired=False,
+    )
+    default = await _check_default(db, probe, payload.default_value)
+    check_fillable(
+        label=label, kind=payload.type, required=payload.required,
+        visible=payload.visible, default=default, options=options,
+    )
+    await db.execute(text(
+        "INSERT INTO crm_field_defs (entity, key, label, type, options, "
+        "source, position, visible, section_id, required, help_text, "
+        "default_value, lookup_target) VALUES (:entity, :key, :label, :type, "
+        "CAST(:options AS jsonb), :source, :position, :visible, "
+        "CAST(:section_id AS uuid), :required, :help_text, "
+        "CAST(:default_value AS jsonb), :lookup_target)"
+    ), {
+        "entity": stored, "key": key, "label": label, "type": payload.type,
+        "options": json.dumps(options) if options is not None else None,
+        "source": SOURCE, "position": await _next_position(db, entity),
+        "visible": payload.visible, "section_id": section,
+        "required": payload.required,
+        "help_text": (payload.help_text or "").strip() or None,
+        "default_value": json.dumps(default) if default is not None else None,
+        "lookup_target": target,
+    })
+    row = await _field_row(db, entity, key)
+    await change_log.log_change(db, user, change_log.Change(
+        area=FIELD_AREA, action=change_log.CREATE,
+        summary=f"Made the field {change_log.quoted(label)} on {entity}",
+        ladder=change_log.COMPANY, entity_id=str(row.id),
+        after=_field_log(entity, row),
+    ), via=via)
+    return row
+
+
+#: The keys of the fields that an Undo deleted (SET-1c review round 1). A key
+#: never comes back: a record write that read the definitions before the Undo
+#: may still commit a value under it, and a new field of another type must
+#: never show that value. So the key stays taken, as a retired key does.
+_UNDONE_KEYS_SQL = (
+    "SELECT before ->> 'key' AS key FROM crm_change_log "
+    "WHERE organization_id = CAST(:organization_id AS uuid) AND area = :area "
+    "AND action = :action AND undoes_id IS NOT NULL AND before ->> 'entity' = :slug"
+)
+
+
+async def _undone_keys(db: Any, slug: str) -> set[str]:
+    org = current_tenant()
+    rows = (await db.execute(text(_UNDONE_KEYS_SQL), {
+        "organization_id": str(org) if org else None, "area": FIELD_AREA,
+        "action": change_log.DELETE, "slug": slug,
+    })).fetchall()
+    return {str(r.key) for r in rows if r.key}
+
+
+#: The unique key of ``crm_field_defs`` (migration 244).
+_FIELD_KEY_CONSTRAINT = "crm_field_defs_organization_id_entity_key_key"
+
+
+def _constraint_of(exc: BaseException) -> str | None:
+    """The constraint name of a driver error, along its chain, or None."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        name = getattr(seen, "constraint_name", None)
+        diag = getattr(seen, "diag", None)
+        name = name or getattr(diag, "constraint_name", None)
+        if isinstance(name, str) and name:
+            return name
+        seen = getattr(seen, "orig", None) or seen.__cause__
+    return None
+
+
+def key_taken(exc: DBAPIError, *, strict: bool = False) -> HTTPException | None:
+    """The 409 of a key that another write took at the same moment, or None.
+
+    *strict*: only when the driver names the unique key of ``crm_field_defs``.
+    The setup apply writes stages too, and a clash of a stage name is not a
+    clash of a field key (review round 1)."""
+    if not _unique_violation(exc):
+        return None
+    name = _constraint_of(exc)
+    if (strict or name is not None) and name != _FIELD_KEY_CONSTRAINT:
+        return None
+    return HTTPException(status_code=409, detail={
+        "code": "field_key_taken",
+        "message": "Another field took that key. Try again.",
+    })
+
+
+@router.post(
+    "/fields/{entity}", response_model=FieldDef, status_code=201, dependencies=_GUARDS,
+)
+async def create_field(
+    entity: str, payload: FieldIn, request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> FieldDef:
+    """A new custom field of *entity*, with ``source = 'metorite'``. Change
+    history logs it, and its Undo deletes the field while no record holds a
+    value in it (CRM-SET SET-1c)."""
+    checked_slug(entity)
+    via = await change_log.via_of(request)
     try:
         async with _tenant_session() as db:
-            await assert_writable(db, current_tenant(), "crm_field_defs", None)
-            section = await _section_id(db, entity, payload.section_id)
-            taken = {
-                r.key for r in (await db.execute(
-                    text("SELECT key FROM crm_field_defs WHERE entity = :entity"),
-                    {"entity": stored},
-                )).fetchall()
-            }
-            key = validate_key(entity, make_key(entity, label, taken))
-            probe = CustomField(
-                key=key, label=label, type=payload.type, options=tuple(options or ()),
-                required=payload.required, default_value=None,
-                lookup_target=target, retired=False,
-            )
-            default = await _check_default(db, probe, payload.default_value)
-            check_fillable(
-                label=label, kind=payload.type, required=payload.required,
-                visible=payload.visible, default=default, options=options,
-            )
-            await db.execute(text(
-                "INSERT INTO crm_field_defs (entity, key, label, type, options, "
-                "source, position, visible, section_id, required, help_text, "
-                "default_value, lookup_target) VALUES (:entity, :key, :label, :type, "
-                "CAST(:options AS jsonb), :source, :position, :visible, "
-                "CAST(:section_id AS uuid), :required, :help_text, "
-                "CAST(:default_value AS jsonb), :lookup_target)"
-            ), {
-                "entity": stored, "key": key, "label": label, "type": payload.type,
-                "options": json.dumps(options) if options is not None else None,
-                "source": SOURCE, "position": await _next_position(db, entity),
-                "visible": payload.visible, "section_id": section,
-                "required": payload.required,
-                "help_text": (payload.help_text or "").strip() or None,
-                "default_value": json.dumps(default) if default is not None else None,
-                "lookup_target": target,
-            })
-            row = await _field_row(db, entity, key)
+            row = await create_field_in(db, user, entity, payload, via=via)
     except DBAPIError as exc:
-        if _unique_violation(exc):
-            raise HTTPException(status_code=409, detail={
-                "code": "field_key_taken",
-                "message": "Another field took that key. Try again.",
-            }) from exc
+        taken = key_taken(exc)
+        if taken is not None:
+            raise taken from exc
         raise
     return _wire(entity, row)
 
@@ -1430,7 +1523,128 @@ _LAYOUT_ROWS_SQL = (
 )
 
 
+
+# ── The Undo of a field create (CRM-SET SET-1c) ─────────────────────────────
+
+#: The value groups of one field (CRX 2b). Their ``entity`` is the API slug.
+_VALUE_GROUPS_SQL = (
+    "SELECT count(*) FROM crm_value_groups WHERE entity = :slug AND field_key = :key"
+)
+
+#: The rows of the lead conversion map that name one field (CRM-C4c).
+_CONVERT_MAP_SQL = (
+    "SELECT count(*) FROM crm_convert_mappings WHERE "
+    "(CAST(:stored AS text) = 'lead' AND source_key = :key) "
+    "OR (target_entity = :stored AND target_key = :key)"
+)
+
+#: The form key of a custom field, by the form target that fills it
+#: (``form_targets.lead_fields`` and ``deal_fields``). Contacts and companies
+#: have no form target.
+_FORM_KEY_PREFIX: dict[str, tuple[str, str]] = {
+    "leads": ("lead", "custom."),
+    "deals": ("deal", "deal.custom."),
+}
+
+#: The web form questions that fill one custom field: through ``field_key``, or
+#: through ``also`` (WF-2d). Review round 1: a form stores the key with its
+#: prefix, such as ``custom.<key>``, never the bare key.
+_FORMS_SQL = (
+    "SELECT count(*) FROM crm_forms f, jsonb_array_elements("
+    "CASE WHEN jsonb_typeof(f.fields) = 'array' THEN f.fields ELSE '[]'::jsonb END) q "
+    "WHERE f.target = :target AND (q -> 'maps_to' ->> 'field_key' = :form_key "
+    "OR q -> 'maps_to' ->> 'also' = :form_key)"
+)
+
+
+async def field_holders(db: Any, slug: str, key: str) -> tuple[int, list[str]]:
+    """The records that hold a value of the field *key* of *slug*, and the
+    other things that name the field: value groups, the conversion map and web
+    forms. RLS binds each read to the org of the session (R5)."""
+    stored = ENTITY_BY_SLUG[slug]
+    table = ENTITIES[slug].table
+    records = int((await db.execute(
+        text(f"SELECT count(*) FROM {table} WHERE jsonb_exists(custom, CAST(:key AS text))"),
+        {"key": key},
+    )).scalar() or 0)
+    named: list[str] = []
+    checks: list[tuple[str, dict[str, Any], str, str]] = [
+        (_VALUE_GROUPS_SQL, {"slug": slug, "key": key}, "value group", "value groups"),
+        (_CONVERT_MAP_SQL, {"stored": stored, "key": key},
+         "line of the lead conversion map", "lines of the lead conversion map"),
+    ]
+    if slug in _FORM_KEY_PREFIX:
+        target, prefix = _FORM_KEY_PREFIX[slug]
+        checks.append((_FORMS_SQL, {"target": target, "form_key": f"{prefix}{key}"},
+                       "web form question", "web form questions"))
+    for sql, params, one, many in checks:
+        n = int((await db.execute(text(sql), params)).scalar() or 0)
+        if n:
+            named.append(f"{n} {one if n == 1 else many}")
+    return records, named
+
+
+@change_log.undoes(FIELD_AREA)
+async def _undo_field(db: Any, user: Any, logged: change_log.Logged) -> None:
+    """The Undo of a field create: the definition goes, while no record holds
+    a value in it and nothing else names it. Else 409 ``in_use``, with the
+    reason, and nothing changes (``crm_conversational.md`` §15.4).
+
+    The field row is locked first. A label or a type that changed since does
+    not refuse the Undo: the studio logs no PATCH yet, so no newer row could be
+    undone first, and the delete takes the field as it is now. A field that
+    is gone, or whose key is not the key of the create, is 409 ``gone``.
+
+    A record write reads the definitions with no lock. So a value that a
+    record write commits after the check below stays in ``custom`` with no
+    definition, as a value of a retired field does. No reader shows it."""
+    if logged.action != change_log.CREATE:
+        raise HTTPException(status_code=409, detail={
+            "code": "not_reversible", "message": "This change cannot be undone.",
+        })
+    after = logged.after or {}
+    slug = str(after.get("entity") or "")
+    key = str(after.get("key") or "")
+    if slug not in ENTITY_BY_SLUG or not key or not logged.entity_id:
+        raise change_log.gone(FIELD_AREA)
+    await assert_writable(db, current_tenant(), "crm_field_defs", None)
+    # The field row FOR UPDATE first, so each check below holds until the delete.
+    row = (await db.execute(text(
+        f"SELECT id, entity, {DEF_COLUMNS} FROM crm_field_defs "
+        "WHERE id = CAST(:id AS uuid) AND source IS DISTINCT FROM 'salesforce' FOR UPDATE"
+    ), {
+        "id": checked_uuid(str(logged.entity_id), "entity_id"),
+    })).first()
+    if (row is None or str(row.key) != key or str(row.entity) != ENTITY_BY_SLUG[slug]
+            or bool(getattr(row, "is_system", False))):
+        raise change_log.gone(FIELD_AREA)
+    label = change_log.quoted(row.label)
+    records, named = await field_holders(db, slug, key)
+    if records:
+        raise change_log.in_use(
+            f"The field {label} now holds a value in {records} record(s), so it "
+            "cannot be removed. Clear those values first, or retire the field in "
+            "CRM settings."
+        )
+    if named:
+        raise change_log.in_use(
+            f"The field {label} is in use: {', '.join(named)} name it. Take it out "
+            "of them first, and then undo this change."
+        )
+    await db.execute(text(
+        "DELETE FROM crm_field_defs WHERE id = CAST(:id AS uuid) AND NOT is_system "
+        "AND source IS DISTINCT FROM 'salesforce'"
+    ), {"id": str(row.id)})
+    await change_log.log_change(db, user, change_log.Change(
+        area=FIELD_AREA, action=change_log.DELETE,
+        summary=f"Removed the field {label} from {slug}",
+        ladder=change_log.COMPANY, entity_id=str(row.id),
+        before=_field_log(slug, row),
+    ), undoes=logged.id)
+
+
 __all__ = [
+    "FIELD_AREA",
     "FIELD_TYPES",
     "NATIVE_LOOKUP_TARGETS",
     "ROUTE_WORDS",
@@ -1439,9 +1653,12 @@ __all__ = [
     "apply_options",
     "check_fillable",
     "check_value",
+    "create_field_in",
     "custom_for_create",
     "custom_for_patch",
+    "field_holders",
     "key_problem",
+    "key_taken",
     "load_custom_fields",
     "make_key",
     "option_choices",

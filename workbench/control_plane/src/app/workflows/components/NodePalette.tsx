@@ -74,7 +74,8 @@ export function dropForResult(r: SearchResult, catalog: Catalog | null): Palette
     if (type === "human_step") return humanStepDrop(r.label);
   }
   // Integrations without actions, the trigger, and a node type that the
-  // palette does not offer (pm_task, pm_lifecycle, studio_write): not droppable.
+  // palette does not offer (pm_task, pm_lifecycle, studio_write, channel_post):
+  // not droppable.
   return null;
 }
 

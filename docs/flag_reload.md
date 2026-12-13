@@ -2461,6 +2461,14 @@ Its one reader is `gateway.team_channels.flags.team_channels_allowed`. Each
 request asks it, so a reload applies at once. The flip waits for the owner,
 and it stays OWNER-GATE (`enforcement-flip`).
 
+CH-TEAM-2b (task 6008) adds the workflow step `channel_post`. The step parks,
+runs and posts only when `TEAM_CHANNELS_ORGS`, `DECISIONS_ORGS` and
+`WORKFLOW_UNATTENDED_ORGS` all list the org
+(`gateway.routes.workflows.channel_post.org_allowed`). Off, the catalog lists
+no `channel_post` entry, and a publish, a rollback or a run with the step is
+refused. The pause route `/admin/team-channel-posts/pause` answers 404 off the
+flag. Each call asks the lists again, so a reload applies at once.
+
 `TEAM_CHATS_CONNECT_ORGS` opens Connect WhatsApp for each listed org
 (`team_chats.md` §7.12, D272). It needs `TEAM_CHATS_ORGS` too. On, an admin
 connects the company number from the page Team chats, and the door
