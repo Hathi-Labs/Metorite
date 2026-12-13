@@ -211,12 +211,37 @@ export const REPLACED_RETRIES = 5;
 export const REPLACED_RETRY_MS = 1_000;
 
 /**
- * True when a failed ask should ask again (fix round 1): the parent keeps one waiting route for each screen, and a
- * newer route of the screen took the place of this one. With three maps on one screen, the one in the middle waits
- * and asks again, at most {@link REPLACED_RETRIES} times.
+ * True when a failed ask should ask again, at most {@link REPLACED_RETRIES} times (fix rounds 1 and 2). Two answers of
+ * the parent are not final:
+ * - a newer route of the screen took the place of this one in the one waiting slot;
+ * - `runtime_busy`: the route bucket of the frame (2 a second) is empty, as for a third ask in a burst.
  */
 export function askAgain(err: unknown, tries: number): boolean {
-  return (err as { message?: unknown } | null)?.message === ROUTE_WORDS.replaced && tries < REPLACED_RETRIES;
+  if (tries >= REPLACED_RETRIES) return false;
+  const e = err as { message?: unknown; reason?: unknown; code?: unknown } | null;
+  return e?.code === "runtime_busy" || e?.reason === ROUTE_WORDS.replaced || e?.message === ROUTE_WORDS.replaced;
+}
+
+/**
+ * One route, asked again while {@link askAgain} says so, with a wait of {@link REPLACED_RETRY_MS} before each new ask.
+ * It stops when `live` gives false, and then throws the last error, which `useRoute` drops. So three maps on one
+ * screen, or three asks in a burst, each get their answer.
+ */
+export async function askRoute(
+  route: (request: RouteRequest) => Promise<RouteResult>,
+  request: RouteRequest,
+  live: () => boolean,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<RouteResult> {
+  for (let tries = 0; ; tries += 1) {
+    try {
+      return await route(request);
+    } catch (err) {
+      if (!live() || !askAgain(err, tries)) throw err;
+      await wait(REPLACED_RETRY_MS);
+      if (!live()) throw err;
+    }
+  }
 }
 
 /**
@@ -236,28 +261,16 @@ export function useRoute(points: readonly RoutePoint[] | null | undefined, profi
     const route = routeLane();
     if (!route) return;
     let live = true;
-    let tries = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const ask = () => {
-      route(JSON.parse(key) as RouteRequest).then(
-        (result) => {
-          if (live) setAnswer({ key, result, error: null });
-        },
-        (err: unknown) => {
-          if (!live) return;
-          if (askAgain(err, tries)) {
-            tries += 1;
-            timer = setTimeout(ask, REPLACED_RETRY_MS);
-            return;
-          }
-          setAnswer({ key, result: null, error: failureWords(err) });
-        },
-      );
-    };
-    ask();
+    askRoute(route, JSON.parse(key) as RouteRequest, () => live).then(
+      (result) => {
+        if (live) setAnswer({ key, result, error: null });
+      },
+      (err: unknown) => {
+        if (live) setAnswer({ key, result: null, error: failureWords(err) });
+      },
+    );
     return () => {
       live = false;
-      clearTimeout(timer);
     };
   }, [key]);
   if (key === "") return IDLE;

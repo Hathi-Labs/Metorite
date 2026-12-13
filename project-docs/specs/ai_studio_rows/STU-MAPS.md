@@ -720,6 +720,7 @@ The gateway makes the line simpler (Douglas-Peucker) until it fits in 16,000 cha
   - at most 40 calls in any 60 seconds, and at most 1,900 calls in a UTC day. The day of the plan starts at its first request, so the margin covers the drift.
   - past either, the answer is 429 `maps_provider_busy`, and no call goes. The day refusal says that the routes are used up for today.
   - after a 401 of the service, a breaker stops each call for 15 minutes. After a 403 (the daily quota), it stops each call until the next UTC day, and at least 15 minutes.
+  - the guard counts by the UTC day, but the day of the plan starts at its first request. So a 403 can come before UTC midnight, or the plan can open again before it. The margin of 100 calls and the breaker cover the difference.
   - the guard holds counts and times only. It holds no tenant data, so it needs no Redis key across the orgs.
   - ⚠️ The gateway runs one process (`deploy/hostinger/acb-gateway.service.d/50-hardening.conf`). N workers would each hold a guard, and multiply its limits by N.
 - **What a lookup costs.** A cache hit spends no lookup: no lookup of the day and no lookup of the member cap. It still counts against the call cap of `/maps`. A call that reaches the provider counts.
@@ -761,7 +762,7 @@ The gateway makes the line simpler (Douglas-Peucker) until it fits in 16,000 cha
   - a time limit of 45 s for each route, in the SDK and in the parent, because a route can wait for the running one.
 - **The waiting slot (fix round 1).** While a route runs, the newest request waits in the slot, and it runs when the running one ends. So two maps on one screen, or a new profile or stop during a lookup, each get an answer.
   - A newer request replaces the waiter. The older waiter gets `door_refused` with the plain words "A newer route of this screen took its place." It spends nothing.
-  - `useRoute` asks again after that answer, at most 5 times, 1 s apart. Then it shows that the routes are busy.
+  - `useRoute` asks again after that answer, and after `runtime_busy` of an empty route bucket (fix round 2), at most 5 times, 1 s apart. So three maps on one screen each get a route. Then it shows that the routes are busy.
 - The parent asks the door of the page (`door.route`). Only the real door of a live app (`createRealDoor`) posts to the BFF. A door with no `route` refuses with plain words.
 - The BFF adds `POST /api/maps/route`, with the same-origin check and a body of at most 4 KiB. It sends the JSON body to the gateway and passes back the status, the body and `Retry-After`.
 - **The preview spends no lookup.** The two preview doors answer a straight line between the points, with `provider: "sample"`. They are `makeSampleDoor` (`sampleDoor.ts`) and the test door of the IDE pane (`makeTestDoor` in `sampleRows.ts`). The live preview door (`createLivePreviewDoor`) passes the route of its base door. No preview door reaches the BFF, as STU-RUN refuses an outside call in the preview.

@@ -28,7 +28,11 @@ import { MAP_TOKENS, type MapRequest } from "@/lib/maps/types";
 import { FRAME_COLOUR_ALIASES, refusedIn } from "@/lib/studio/frameRuntime";
 
 import { ROUTE_WORDS } from "@/lib/maps/route";
-import { FRAME_MAP_TOKENS, LANE_BUSY_RETRY_MS, REPLACED_RETRIES, RouteSummary, askAgain, laneBytes, laneError, laneTransport, mapLane, routeLane, useRoute, type RouteState } from "./maps";
+import { screenDispatcher } from "@/app/build/apps/lib/ccBridge";
+import type { RouteDoor } from "@/lib/maps/route";
+import type { RouteRequest, RouteResult } from "@/lib/maps/types";
+import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import { FRAME_MAP_TOKENS, LANE_BUSY_RETRY_MS, REPLACED_RETRIES, REPLACED_RETRY_MS, RouteSummary, askAgain, askRoute, laneBytes, laneError, laneTransport, mapLane, routeLane, useRoute, type RouteState } from "./maps";
 
 const TILE: MapRequest = { kind: "tile", z: 1, x: 0, y: 0 };
 
@@ -196,5 +200,55 @@ describe("the road route of a screen (MAPS-2 D8)", () => {
     expect(askAgain(new Error(ROUTE_WORDS.busy), 0)).toBe(false);
     expect(askAgain(new Error("This company has used all of its road routes for today. Try again tomorrow."), 0)).toBe(false);
     expect(askAgain(null, 0)).toBe(false);
+  });
+
+  it("asks again after runtime_busy too: an empty route bucket of the frame is not final (fix round 2)", () => {
+    expect(askAgain(Object.assign(new Error("Try again in a few seconds."), { code: "runtime_busy" }), 0)).toBe(true);
+    expect(askAgain(Object.assign(new Error("x"), { code: "door_refused", reason: ROUTE_WORDS.replaced }), 0)).toBe(true);
+    expect(askAgain(Object.assign(new Error("x"), { code: "runtime_busy" }), REPLACED_RETRIES)).toBe(false);
+  });
+
+  // Fix round 2 (P2), with the REAL bucket of the lane (2 a second). Mutation run on 2026-12-13: `askAgain` gives
+  // false for `runtime_busy` -> the third ask fails, and this case turns red.
+  it("three asks in a burst each get their answer, through the real slot and the real bucket", async () => {
+    let clock = 1_000_000;
+    const asked: string[] = [];
+    const door: StudioDataDoor & RouteDoor = {
+      scope: "test",
+      read: async () => [],
+      run: async () => ({ ok: false }),
+      route: async (r: RouteRequest) => {
+        asked.push(String(r.profile));
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return { ...RESULT, provider: "openrouteservice", profile: r.profile } as unknown as RouteResult;
+      },
+    };
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true, now: () => clock });
+    const lane = (r: RouteRequest) => d({ method: "maps.route", args: [r] }) as Promise<RouteResult>;
+    // A wait moves the clock of the bucket by its length, and takes a little real time, as the 1 s of `useRoute` does.
+    const wait = async (ms: number) => {
+      clock += ms;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    const live = () => true;
+    const answers = await Promise.all((["car", "walk", "bike"] as const).map((profile) =>
+      askRoute(lane, { points: [A, B], profile }, live, wait)));
+    expect(answers.map((a) => (a as unknown as { profile: string }).profile)).toEqual(["car", "walk", "bike"]);
+    expect([...asked].sort()).toEqual(["bike", "car", "walk"]);
+    expect(REPLACED_RETRY_MS).toBe(1_000);
+  });
+
+  it("stops asking when the map goes, and throws the last answer", async () => {
+    let calls = 0;
+    const busy = async () => {
+      calls += 1;
+      throw Object.assign(new Error("Try again in a few seconds."), { code: "runtime_busy" });
+    };
+    let on = true;
+    const wait = async () => {
+      on = false;
+    };
+    await expect(askRoute(busy, { points: [A, B] }, () => on, wait)).rejects.toMatchObject({ code: "runtime_busy" });
+    expect(calls).toBe(1);
   });
 });
