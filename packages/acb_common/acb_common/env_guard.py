@@ -115,7 +115,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # What the agent import gate does with a spawn off the env allowlist (task 691).
     "AGENT_ENV_GATE",
     # Sign-in and access. EXECUTIVE_EMAILS grants the EXECUTIVE role, and
-    # ALLOWED_EMAIL_DOMAIN decides who may sign in at all.
+    # ALLOWED_EMAIL_DOMAIN says which addresses are the company's. It labels
+    # an address and never refuses a sign-in (acb_auth deps.py, task 6315).
     "ALLOWED_EMAIL_DOMAIN", "EXECUTIVE_EMAILS", "ACCESS_LEGACY_FALLBACK",
     "IDENTITY_CUTOVER", "SELF_MUTATION_DISABLED", "WORKSPACE_BASE_DOMAIN",
     "SHARED_TOKEN",

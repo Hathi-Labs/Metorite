@@ -89,6 +89,12 @@ demo_email="$(md_key instance/attributes/aroh-demo-email)"
 if [ "$seed" = demo ]; then demo_email="${demo_email:-dev@fracktal.in}"; fi
 [ -z "$demo_email" ] || [[ "$demo_email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "aroh-demo-email is not an address"
 case "$AROH_BRAND" in aroh|metorite) ;; *) fail "AROH_BRAND in gcp.conf must be aroh or metorite" ;; esac
+# The company domain of the gateway (task 6315). infra.sh writes the metadata
+# key aroh-org-domain from AROH_ORG_DOMAIN (dewin.in on production). With no
+# key the value is fracktal.in, the default of allowed_email_domain() in
+# packages/acb_auth/acb_auth/deps.py, so the test stack keeps what it has.
+email_domain="$(org_domain)" || exit 1
+email_domain="${email_domain:-fracktal.in}"
 # Each checked value is read into a plain variable first: a `fail` inside a
 # command substitution of `declare -A var=(...)` does not stop the script.
 sql_ip="$(sql_host)"
@@ -261,6 +267,7 @@ declare -A var=(
   [TENANT_DB]="$AROH_SQL_TENANT_DB"
   [CONSOLE_DB]="$AROH_SQL_CONSOLE_DB"
   [DEMO_EMAIL]="$demo_email"
+  [ALLOWED_EMAIL_DOMAIN]="${email_domain:-fracktal.in}"
   [BRAND]="$AROH_BRAND"
   [DEPLOYMENT_LABEL]="$label"
   [EMAIL_OTP_ENABLED]="$email_otp"
