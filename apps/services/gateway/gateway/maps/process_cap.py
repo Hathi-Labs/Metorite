@@ -157,8 +157,8 @@ def _spend(window: str, count: str, shares: dict[str, int], org: str | None,
 
     ``(0, "")`` when it may pass, else the wait and the kind: ``kinds[1]`` when
     the org spent its share, and ``kinds[0]`` when the process spent the budget.
-    A refusal spends nothing, so an org past its share never takes from the
-    budget of the others. The caller passes the numbers at each call, so a test
+    A refusal spends nothing from this budget or this share, so an org past its
+    share never takes from the budget of the others. The caller passes the numbers at each call, so a test
     may change them."""
     key = org or _NO_ORG
     with _lock:
