@@ -102,8 +102,7 @@ BEGIN
         ALTER TABLE workflow_channel_post_levels FORCE  ROW LEVEL SECURITY;
         DROP POLICY IF EXISTS workflow_channel_post_levels_tenant_isolation
             ON workflow_channel_post_levels;
-        CREATE POLICY workflow_channel_post_levels_tenant_isolation
-            ON workflow_channel_post_levels
+        CREATE POLICY workflow_channel_post_levels_tenant_isolation ON workflow_channel_post_levels
             USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
             WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
     END IF;
