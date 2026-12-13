@@ -184,8 +184,8 @@ route, and the render is not such a route.
 box, not of Kaveri. The metadata key `aroh-router-serving=on` had the same
 reach (task 5952).
 
-- Each org on `aroh-app-test` that holds an org key can chat through the
-  Router, at a cost.
+- Each org on `aroh-app-test` can chat through the Router, at a cost. All of
+  them use the one org key of the box (`aroh-test-cc-org-key`).
 - A mailbox that another org connected runs its model hooks after each sync.
 - The job worker runs for every org. That includes the retry of the CRM
   public forms.
