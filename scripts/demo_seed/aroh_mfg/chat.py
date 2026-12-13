@@ -311,7 +311,8 @@ def _collections(w, n: int) -> tuple[str, list[Exchange]]:
         ("Who owes us money for more than 60 days?",
          "These customers are past 60 days:\n\n"
          f"| Customer | Due | Days |\n|---|---|---|\n{rows}\n\n"
-         f"{w.person('anita').name}'s team has called the first three this week."),
+         f"{w.person('anita').name}'s team owns the follow-up calls. I suggest "
+         "they start with the oldest dues."),
         ("Which one should I call myself?",
          f"Call {custs[-1].name}. It is the oldest, and their buyer answers you "
          "faster than the accounts team."),
@@ -402,8 +403,8 @@ def _dispatch(w, n: int) -> tuple[str, list[Exchange]]:
     return "Dispatch plan this week", [
         ("What ships this week?",
          f"| Order | Customer | To | Day |\n|---|---|---|---|\n{rows}\n\n"
-         f"{w.supplier('swift-cargo').name} has two trucks booked. The Saturday "
-         "load still needs a truck."),
+         f"{w.supplier('swift-cargo').name} is the usual transporter. Each of these "
+         "loads needs a truck from them."),
         ("Who books the Saturday truck?",
          f"{w.person('manjunath').name} books the trucks with "
          f"{w.supplier('swift-cargo').name}. I can ask him in the dispatch group, "
@@ -453,7 +454,7 @@ def _email_reply(w, n: int) -> tuple[str, list[Exchange]]:
          f"> Regards,\n> {_owner().name}\n\nI did not send it."),
         ("Make it shorter and less apologetic.",
          f"> Dear {_first(c.name)}, your order leaves our plant on Thursday. We "
-         "added a second machine to recover the lost days. I will share the truck "
+         "now run the job on a second machine to recover the lost days. I will share the truck "
          f"number on dispatch.\n> {_owner().name}"),
     ]
 

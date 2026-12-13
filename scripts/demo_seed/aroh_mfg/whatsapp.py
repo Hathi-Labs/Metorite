@@ -43,7 +43,7 @@ import hashlib
 import json
 import random
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -395,6 +395,24 @@ def _at(now: datetime, days_ago: int, minute: int) -> datetime:
     return at if at < now else now - timedelta(minutes=30)
 
 
+def strictly_before(msgs: list[MessageRow], now: datetime) -> list[MessageRow]:
+    """The messages with each time before *now* and each time later than the
+    one before it.
+
+    The +1 minute chain can step past now. A walk from the newest message
+    back gives each one at most the time of the next one minus a second, and
+    the newest at most *now*. A time only moves back, so the order holds.
+    """
+    out: list[MessageRow] = []
+    limit = now
+    for m in reversed(msgs):
+        at = min(m.at, limit)
+        out.append(m if at == m.at else replace(m, at=at))
+        limit = at - timedelta(seconds=1)
+    out.reverse()
+    return out
+
+
 def build_chats(now: datetime) -> tuple[ChatRow, ...]:
     """Every chat and its messages, from the world and *now*. Pure."""
     accounts = {a.key: a for a in build_accounts()}
@@ -435,8 +453,6 @@ def build_chats(now: datetime) -> tuple[ChatRow, ...]:
                     at = _at(now, days_ago, minute + m * rng.randint(2, 40))
                     if msgs and at <= msgs[-1].at:
                         at = msgs[-1].at + timedelta(minutes=1)
-                    # The chain of +1 minute can step past now. Clamp it.
-                    at = min(at, now)
                     msgs.append(MessageRow(
                         id=_sid("wa_msg", f"{acct_key}:{ckey}:{n}"),
                         wa_message_id="wamid.kpi." + hashlib.sha256(
@@ -447,6 +463,7 @@ def build_chats(now: datetime) -> tuple[ChatRow, ...]:
                         commit=intent == "commit",
                         at=at,
                     ))
+            msgs = strictly_before(msgs, now)
             labels: list[str] = []
             status = None
             if acct.owner_kind == "member":

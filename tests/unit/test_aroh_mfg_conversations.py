@@ -27,6 +27,7 @@ import re
 import uuid
 from collections import Counter
 from datetime import date, datetime, timedelta
+from itertools import pairwise
 
 import pytest
 
@@ -147,7 +148,8 @@ def test_whatsapp_counts_phones_and_statuses() -> None:
     for c in chats:
         assert WA_DIGITS.match(c.digits)
         times = [m.at for m in c.messages]
-        assert times == sorted(times) and times[0] >= START and times[-1] <= NOW
+        assert all(x < y for x, y in pairwise(times))
+        assert times[0] >= START and times[-1] <= NOW
         assert all("{" not in m.text for m in c.messages)
     statuses = Counter(c.status for c in chats if c.account == "owner")
     assert {"NEEDS_REPLY", "AWAITING", "DONE", "FYI"} <= set(statuses)
@@ -165,12 +167,16 @@ def test_whatsapp_ties_every_hero_customer() -> None:
         assert world.customer(s.customer).contact.name in names
 
 
-def test_whatsapp_times_never_pass_now() -> None:
-    """The +1 minute chain of one chat must stop at now, at any hour."""
+def test_whatsapp_times_never_pass_now_and_strictly_rise() -> None:
+    """The +1 minute chain of one chat must stop at now, at any hour, and no
+    two messages of one chat may share a time."""
     for hh, mm in ((9, 1), (9, 40), (12, 0), (15, 20), (18, 45), (20, 59)):
         now = datetime(2026, 12, 14, hh, mm, tzinfo=IST)
         for c in whatsapp.build_chats(now):
-            assert all(m.at <= now for m in c.messages), (hh, mm, c.key)
+            times = [m.at for m in c.messages]
+            assert times[-1] <= now, (hh, mm, c.key)
+            assert all(a < b for a, b in pairwise(times)), (hh, mm, c.key)
+            assert times[0] >= now - timedelta(days=whatsapp.WINDOW_DAYS)
 
 
 def test_a_chat_claims_only_a_file_that_is_in_that_chat() -> None:
@@ -185,12 +191,37 @@ def test_a_chat_claims_only_a_file_that_is_in_that_chat() -> None:
     assert claims > 0
 
 
+#: The words of an answer that claims an act the seed did not do.
+CLAIMS = re.compile(
+    r"\b(?:Noted|Added|Saved|Booked|Created|Done\W|has been|"
+    r"I've|I (?:added|made|asked|prepared|also put|have|created|set|put|sent|"
+    r"shared|told|updated|logged|scheduled|booked|saved))", re.IGNORECASE)
+ALLOWED_SAVE = re.compile(r"I saved it as \*\*[^*]+\*\* in this chat")
+
+
+def test_the_claim_fence_catches_each_phrase() -> None:
+    """Mutation: drop a phrase from CLAIMS and its line here fails."""
+    for bad in ("Noted on DL-2041.", "Added as item 5.", "Saved to your files.",
+                "Booked the truck.", "Created a task.", "Done. It is in.", "Done!",
+                "The task has been made.", "I have told him.", "I've sent it.",
+                "I created a task.", "I set a reminder.", "I put a block.",
+                "I sent the note.", "I shared the chat.", "I told Suresh.",
+                "I updated the deal.", "I logged it.", "I scheduled a call.",
+                "I booked the slot.", "I saved the summary."):
+        assert CLAIMS.search(bad), bad
+    assert CLAIMS.search(ALLOWED_SAVE.sub(
+        "", "I saved it as **price-list-motors.csv** in this chat.")) is None
+
+
 def test_no_answer_claims_an_action_that_the_seed_did_not_do() -> None:
-    claims = re.compile(r"\b(I added|I made|I asked|I prepared|I also put|Done\.)")
+    # "I saved it as **<file>**" is the one allowed claim. The test above
+    # checks that the file is in that chat, so it is cut out first.
     for s in chat.build_sessions(NOW):
         for m in s.messages:
             if m.role == "assistant":
-                assert not claims.search(m.content), (s.key, m.content[:80])
+                text = ALLOWED_SAVE.sub("", m.content)
+                hit = CLAIMS.search(text)
+                assert hit is None, (s.key, hit.group(0) if hit else "", text[:80])
 
 
 def test_registry_on_puts_the_settings_back_after_an_error() -> None:
