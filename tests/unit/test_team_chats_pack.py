@@ -68,11 +68,12 @@ def _row(n: int, body: str = "", at: datetime | None = None, **over: Any) -> dic
 
 
 def _chat(gid: str, title: str, *, reads: bool = True, count: int = 3,
-          first: datetime | None = None, last: datetime | None = None) -> dict[str, Any]:
+          first: datetime | None = None, last: datetime | None = None,
+          live: bool = False) -> dict[str, Any]:
     return {"id": gid, "title": title, "kind": "whatsapp_group", "message_count": count,
             "first_at": (first or _at(1)).isoformat() if count else None,
             "last_at": (last or _at(9, 18, 42)).isoformat() if count else None,
-            "can_read": reads}
+            "can_read": reads, "live": live}
 
 
 class Door:
@@ -667,6 +668,63 @@ async def test_an_answer_says_what_the_history_covers(door, mark) -> None:
     assert "for one of the 2 groups it ends on 3 Dec 2026." in both
 
 
+async def test_a_live_group_never_says_that_it_misses_later_messages(door, mark) -> None:
+    """TC-9a (§7.13.1 item 6). A group with an open link of Connect WhatsApp
+    gets each new message, so the history does not end with a file."""
+    door.rows[DISPATCH] = [_row(1)]
+    door.chats[0]["live"] = True
+    door.chats[1]["live"] = True
+    with _run():
+        one = await tc.read_team_chat(chat="Dispatch")
+        listed = await tc.list_team_chats()
+        both = await tc.search_team_chats(words="box")
+    for text in (one, both, listed):
+        assert tc._LIVE in text
+        assert "does not hold a later message" not in text, text
+        assert "adds a file" not in text
+    assert f"- «Dispatch» /team-chats/{DISPATCH}\n" in listed
+    assert "messages come live from WhatsApp" in _blocks(listed)
+
+
+async def test_a_mix_names_the_live_groups_and_the_file_groups_apart(door, mark) -> None:
+    door.rows[DISPATCH] = [_row(1)]
+    door.chats[0]["live"] = True
+    door.chats[1]["last_at"] = _at(3).isoformat()
+    with _run():
+        live = await tc.read_team_chat(chat="Dispatch")
+        files = await tc.read_team_chat(chat="Site visits")
+        both = await tc.search_team_chats(words="box")
+        listed = await tc.list_team_chats()
+    assert tc._LIVE in live and "adds a file" not in live
+    assert tc._FILE in files and tc._LIVE not in files
+    assert "1 of these groups are linked to WhatsApp" in both
+    assert "The other 1 come from a file" in both and "list_team_chats" in both
+    # The title of a group stays inside the frame of the rows.
+    tail = both.split(">>>")[-1]
+    assert "Dispatch" not in tail and "Site visits" not in tail
+    assert "messages come live from WhatsApp" in _blocks(listed)
+    assert "messages come from files" in _blocks(listed)
+
+
+async def test_a_live_group_with_no_message_yet(door, mark) -> None:
+    door.chats[:] = [_chat(DISPATCH, "Dispatch", count=0, live=True)]
+    with _run():
+        text = await tc.list_team_chats()
+    assert f"The history holds no message yet. {tc._LIVE}" in text
+    assert "adds it from a file" not in text
+
+
+async def test_a_group_with_no_live_field_counts_as_files(door, mark) -> None:
+    """An older gateway sends no ``live``. Only ``true`` is live."""
+    door.rows[DISPATCH] = [_row(1)]
+    for c in door.chats:
+        c.pop("live", None)
+    door.chats[0]["live"] = "yes"
+    with _run():
+        text = await tc.read_team_chat(chat="Dispatch")
+    assert tc._FILE in text and tc._LIVE not in text
+
+
 async def test_the_list_names_the_groups_and_what_each_covers(door, mark) -> None:
     door.chats.append(_chat(SECRET, "New group", count=0))
     with _run():
@@ -674,6 +732,7 @@ async def test_the_list_names_the_groups_and_what_each_covers(door, mark) -> Non
     assert text.startswith("The member reads 3 team chats.")
     assert (f"- «Dispatch» /team-chats/{DISPATCH}\n"
             f"  3 messages, from 1 Dec 2026 to Wed 9 Dec 2026, 18:42\n"
+            f"  messages come from files\n"
             f"  id: {DISPATCH}") in _blocks(text)
     assert f"- «New group» /team-chats/{SECRET}\n  no message yet" in _blocks(text)
     assert mark.asked == 1, "a list of groups says which groups the member reads (D-TCH-3)"

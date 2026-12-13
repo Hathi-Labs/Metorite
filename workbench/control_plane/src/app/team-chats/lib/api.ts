@@ -30,6 +30,9 @@ export interface TeamChat {
   first_at: string | null;
   last_at: string | null;
   can_read: boolean;
+  /** True when the group has an open link of Connect WhatsApp, so new
+   *  messages come in live (TC-9a, `team_chats.md` §7.13.1 item 6). */
+  live: boolean;
   keep_days?: number | null;
   readers?: ChatReader[];
 }

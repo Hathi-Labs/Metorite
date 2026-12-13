@@ -174,6 +174,9 @@ class _Group:
     count: int
     first: datetime | None
     last: datetime | None
+    #: True when the group has an open link of Connect WhatsApp, so new
+    #: messages come in live (TC-9a). False for a group of files only.
+    live: bool = False
 
 
 @dataclass(frozen=True)
@@ -296,7 +299,8 @@ def _groups(body: dict[str, Any]) -> tuple[_Group, ...]:
         out.append(_Group(
             id=gid.lower(), title=_whole_name(row.get("title")) or "Group with no name",
             count=count if isinstance(count, int) else 0,
-            first=_moment(row.get("first_at")), last=_moment(row.get("last_at"))))
+            first=_moment(row.get("first_at")), last=_moment(row.get("last_at")),
+            live=row.get("live") is True))
     return tuple(out)
 
 
@@ -466,18 +470,44 @@ def _times(zone: ZoneInfo) -> str:
     return f"The times are in {zone.key}."
 
 
+#: What a live group holds, and what a group of files holds (TC-9a).
+_LIVE = "New messages come in from WhatsApp as people send them."
+_FILE = ("A message comes in when an admin adds a file of the group, so the history does not "
+         "hold a later message. Say so for a question about a later day.")
+
+
+def _sources(groups: Sequence[_Group]) -> str:
+    """Where the messages of *groups* come from. It names no title, because a
+    line here stands outside the frame of the rows."""
+    live = sum(1 for g in groups if g.live)
+    files = len(groups) - live
+    if not files:
+        return _LIVE
+    if not live:
+        return _FILE
+    return (f"{live} of these groups are linked to WhatsApp: {_LIVE[0].lower()}{_LIVE[1:]} "
+            f"The other {files} come from a file. For those, a message comes in when an admin "
+            "adds a file of the group, so their history does not hold a later message. Say so "
+            "for a question about a later day in one of them. list_team_chats says which group "
+            "is which.")
+
+
 def _covers(groups: Sequence[_Group], zone: ZoneInfo) -> str:
     """What the history of *groups* covers. The chat is marked by now."""
     held = [g for g in groups if g.first and g.last]
     if not held:
-        return "The history holds no message yet. An admin adds it from a file."
+        if not any(g.live for g in groups):
+            return "The history holds no message yet. An admin adds it from a file."
+        return f"The history holds no message yet. {_sources(groups)}"
     first, last = min(g.first for g in held), max(g.last for g in held)
-    oldest = min(g.last for g in held)
-    said = (f"The history covers {_day_of(first, zone)} to {_when(last, zone)}. A message comes "
-            "in when an admin adds a file of the group, so the history does not hold a later "
-            "message. Say so for a question about a later day.")
-    if last - oldest > timedelta(days=1):
-        said += (f" It does not end on one day: for one of the {len(held)} groups it ends on "
+    said = (f"The history covers {_day_of(first, zone)} to {_when(last, zone)}. "
+            f"{_sources(groups)}")
+    # A group of files can end days before another one. A live group that is
+    # quiet ends early too, and that says nothing about what it holds.
+    files = [g for g in held if not g.live]
+    oldest = min((g.last for g in files), default=None)
+    if oldest is not None and last - oldest > timedelta(days=1):
+        said += (f" It does not end on one day: for one of the {len(files)} groups it ends on "
                  f"{_day_of(oldest, zone)}.")
     return said
 
@@ -491,7 +521,9 @@ async def _list() -> str:
     for g in ask.groups:
         about = (f"{g.count:,} messages, from {_day_of(g.first, ask.zone)} to "
                  f"{_when(g.last, ask.zone)}" if g.count else "no message yet")
-        blocks.append(f"- «{_name(g.title)}» /team-chats/{g.id}\n  {about}\n  id: {g.id}")
+        source = "live from WhatsApp" if g.live else "from files"
+        blocks.append(f"- «{_name(g.title)}» /team-chats/{g.id}\n  {about}\n  "
+                      f"messages come {source}\n  id: {g.id}")
     low, high = _fit(blocks, 0)
     count = len(blocks)
     return _answer(
