@@ -1057,25 +1057,22 @@ def places_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
-def crm_map_orgs() -> frozenset[str]:
-    """The organization ids that get the Map layout (CRX 11d). Empty means none."""
-    return _parse_orgs(str(get_settings().crm_map_orgs or ""))
-
-
 def map_allowed(organization_id: str | None) -> bool:
     """True when this org gets the Map layout of the four lists (CRX 11d,
     ``crm_complete.md`` §18).
 
     It needs the places (:func:`places_allowed`, so the CRM switch with the CRM
     list too) AND a place on ``CRM_MAP_ORGS``, or ``*`` there. A map has nothing
-    to draw with no place. It reads the settings on each call, so a SIGHUP
-    reload applies a flip (``docs/flag_reload.md``).
+    to draw with no place. ``acb_common.maps_flag.crm_map_on`` is the one
+    reader of ``CRM_MAP_ORGS``, which the tile routes share (STU-MAPS MAPS-1a).
+    It reads the settings on each call, so a SIGHUP reload applies a flip
+    (``docs/flag_reload.md``).
     """
+    from acb_common.maps_flag import crm_map_on
+
     if not places_allowed(organization_id):
         return False
-    org = str(organization_id).strip().lower()
-    orgs = crm_map_orgs()
-    return ALL_ORGS in orgs or org in orgs
+    return crm_map_on(organization_id)
 
 
 def crm_prices_orgs() -> frozenset[str]:

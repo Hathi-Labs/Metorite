@@ -1457,7 +1457,8 @@ class FlagRegistry(BaseSettings):
     # org needs `crm_places_orgs` too, because a map has nothing to draw with
     # no place. Default empty means NO organization: `GET /crm/mode` leaves out
     # `map`, `GET /crm/map/{entity}` answers 404, and no layout is offered. The
-    # one reader is `gateway.routes.crm.flags.map_allowed`. A `*_ORGS` key, so
+    # one reader of the field is `acb_common.maps_flag.crm_map_on`, and the CRM
+    # asks it through `gateway.routes.crm.flags.map_allowed`. A `*_ORGS` key, so
     # a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list
     # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
     # tests/unit/test_crm_map_points_r8.py. The tile routes of `/maps` also
