@@ -35,7 +35,7 @@ export function MyUsageBody({
     return (
       <div className="mx-auto flex max-w-3xl flex-col gap-4" aria-busy="true" data-testid="my-usage-loading">
         <p className="text-xs text-muted-foreground">Loading your usage counts…</p>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
           {[0, 1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-20 w-full" />
           ))}
@@ -79,10 +79,12 @@ function MyUsageView({ usage }: { usage: MyUsage }) {
 
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-semibold text-foreground">Your usage this week</h2>
-        <span className="text-[11px] text-muted-foreground">{myWindowLabel(usage)}</span>
+        <span className="text-xs text-muted-foreground">{myWindowLabel(usage)}</span>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" role="status">
+      {/* One column on a phone, three from a tablet up: a day and "Not
+          available" keep one line in each tile. */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3" role="status">
         {tiles.map((s) => (
           <StatTile key={String(s.label)} s={s} countUp={false} />
         ))}
@@ -90,7 +92,7 @@ function MyUsageView({ usage }: { usage: MyUsage }) {
 
       <p className="text-xs text-foreground">{appsLine(usage)}</p>
 
-      <div className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+      <div className="flex flex-col gap-1 text-xs text-muted-foreground">
         <p>
           A question is a message that you wrote in a chat, also on WhatsApp. A
           tap on a button is not a question. Days active counts the days with a

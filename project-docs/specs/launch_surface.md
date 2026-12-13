@@ -1064,8 +1064,9 @@ Nothing in 3a writes. The choices that the text below did not record:
   (`useSettingsArea.ts`, AROH-11c) lists nothing.
 - `lib/useMyUsage.ts` holds the read. The menu and the page share one cache
   key, and the menu keeps an answer fresh for 5 minutes.
-- Chat parity: `GET /api/me/usage` is a DEBT row of wave P-8. The `settings`
-  ceiling goes from 0 to 1, and no task pays it yet.
+- Chat parity: `GET /api/me/usage` is a DEBT row of wave P-8, in the app
+  `admin`, beside the admin read of the same counts. The `admin` ceiling goes
+  from 13 to 14, and no task pays it yet.
 - **Cost.** The flag is `*`, so the link read runs for each member at each
   load of the shell, once in 5 minutes at most. The member is fixed in the
   SQL. But the index of ORG-USAGE-2 does not exist yet. So each scan of

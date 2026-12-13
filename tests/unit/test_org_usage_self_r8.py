@@ -24,7 +24,7 @@ is not a pass.
 
 | # | Mutation | Test that fails |
 |---|---|---|
-| M1 | ``my_usage`` passes ``member=None`` to ``_read_counts`` | ``test_a_the_read_reads_no_colleague`` |
+| M1 | ``my_usage`` passes ``member=None`` to ``_read_counts`` | ``test_a_no_statement_of_the_own_read_reads_a_colleague`` |
 | M2 | ``my_usage`` drops ``Depends(require_member_usage_flag)`` | ``test_c_an_org_off_the_flag_gets_404_no_read_and_no_write`` |
 | M3 | ``_own_credits`` sends ``scope="org"`` | ``test_a_the_ai_number_is_the_self_scope_of_the_session_member`` |
 | M4 | ``_own_credits`` drops the check of the echoed member | ``test_the_console_out_shows_the_counts_and_no_credits[org]`` |
@@ -69,6 +69,7 @@ PEOPLE: dict[str, tuple[str, str]] = {
     "colleague": ("member", "active"),
     "idle": ("member", "active"),
     "gone": ("member", "removed"),
+    "paused": ("member", "suspended"),
 }
 
 
@@ -377,6 +378,33 @@ async def test_a_the_read_reads_no_colleague(ns) -> None:
     assert (mine["questions"], mine["apps"]) == (5, ["chat", "projects", "studio"])
 
 
+async def test_a_no_statement_of_the_own_read_reads_a_colleague(ns, monkeypatch) -> None:
+    """The member key is fixed in the SQL, so each statement answers the
+    caller's key only. A filter in Python after the read would pass every
+    HTTP test, so this test reads what the statements answered."""
+    from gateway.routes.admin import usage
+
+    seen: list[tuple[Any, Any]] = []
+    real = usage._read_counts
+
+    async def _spy(db: Any, org_id: str, lo: Any, hi: Any, *, member: Any = None) -> Any:
+        counts = await real(db, org_id, lo, hi, member=member)
+        seen.append((member, counts))
+        return counts
+
+    monkeypatch.setattr(usage, "_read_counts", _spy)
+    r = await _get(ns, _email("member"))
+    assert r.status_code == 200, r.text
+    key = _email("member")
+    [(member, counts)] = seen
+    assert member == key
+    assert [m["email_key"] for m in counts.roster] == [key]
+    # The colleague asked and made tasks in the window. No statement read them.
+    assert set(counts.asked) == {key}
+    assert set(counts.made) == {key}
+    assert set(counts.latest) == {key}
+
+
 async def test_a_the_own_row_is_the_row_of_the_report(ns) -> None:
     """One query serves both routes, so the member reads what an admin reads."""
     ns.console.members = (200, {"windowDays": 7, "rows": [
@@ -408,6 +436,13 @@ async def test_a_two_orgs_never_leak(ns) -> None:
     assert (row_b["email"], row_b["questions"]) == (MEMBER_B, 1)
     # The org B turn that names the org A member counts in no org A row.
     assert (await _get(ns, _email("member"))).json()["row"]["questions"] == 2
+
+
+async def test_a_a_suspended_member_reads_nothing(ns) -> None:
+    """Access that is not active reads nothing, as ``my_integrations``."""
+    r = await _get(ns, _email("paused"))
+    assert r.status_code == 403, r.text
+    assert ns.console.calls == []
 
 
 async def test_a_a_removed_member_reads_no_row(ns) -> None:

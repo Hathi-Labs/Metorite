@@ -25,10 +25,13 @@ load. It has the gates of the report, runs no SQL, and answers
 ``GET /auth/me/usage`` answers the row of the session member, with the same
 five counts over the same 7 days. It runs the same four statements, through
 ``_read_counts``, with the member key fixed in the SQL. So one query serves
-both routes, and the own read reads no colleague's row. It takes no query
-parameter and no body. The member and the org come from the session (R5).
-The flag gate comes first, as above. It needs no admin right, because a
-member reads only their own row.
+both routes, and the four statements read no row of a colleague. The build
+count (``builds_by_member``) still counts each member of the org, and the
+route keeps only the caller's key. It takes no query parameter and no body.
+The member and the org come from the session (R5). The flag gate comes
+first, as above. It needs no admin right, because a member reads only their
+own row. A caller whose access is not active gets 403, as in
+``my_integrations``.
 
 The AI number comes from the ``self`` scope of the Console activity door,
 with the window of the report (``_own_credits``). That door names only the
@@ -136,8 +139,8 @@ _FOUR_PLACES = Decimal("0.0001")
 #
 # Each statement takes ``:member``. NULL reads every member, for the report.
 # A lower-cased email reads that member only, for the own read
-# (ORG-USAGE-3a). So one statement serves both routes, and the own read
-# never reads the row of a colleague.
+# (ORG-USAGE-3a). So one statement serves both routes, and no statement of
+# the own read reads the row of a colleague.
 
 #: The roster that the Members tab reads, each status but ``removed``.
 ROSTER_SQL = """
@@ -558,8 +561,10 @@ async def my_usage(
     also when the roster holds no row for the caller. It writes nothing.
     """
     email = str(user.email or "").strip().lower()
-    if "@" not in email:
-        raise HTTPException(status_code=401, detail="Authentication required")
+    if "@" not in email or not user.access.is_active:
+        # As ``my_integrations``: a caller with no address, or with access
+        # that is not active, reads nothing.
+        raise HTTPException(status_code=403, detail="Sign in to read your usage")
     start, end, lo, hi = report_window()
     async with _tenant_session() as db:
         org_id = await get_org_id(db, user)
