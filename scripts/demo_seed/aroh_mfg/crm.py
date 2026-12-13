@@ -9,8 +9,8 @@ about 330 calls, meetings and notes.
 How it writes. ``seed`` acts through the gateway as the OWNER
 (``ctx.api.call``), on the routes of ``gateway/routes/crm``, in this order:
 
-* ``PATCH /crm/settings`` with ``mode = native`` and ``access = everyone``
-  (``settings.py``). The change from no mode to Native seeds the starting
+* ``GET /crm/settings``, then ``PATCH /crm/settings`` with ``mode = native``
+  and ``access = everyone`` when either differs (``settings.py``). The change from no mode to Native seeds the starting
   stages (``seed.seed_native_pipeline``);
 * ``GET/POST/PATCH /crm/statuses/deal`` (``admin.py``): the 8 stages;
 * ``GET /crm/statuses/lead`` and ``GET /crm/lost-reasons`` (``admin.py``);
@@ -67,7 +67,9 @@ MARK = "aroh_demo_sid"
 PAGE_SIZE = 100
 
 #: The deal stages that a fresh Native CRM starts with (``seed.DEAL_STATUSES``),
-#: and the name each one takes. Won and Lost are new rows first, so each old
+#: and the name each one takes. The renames run only when the CRM holds
+#: exactly these six stages and no deal sits on one of them. Else the seed
+#: POSTs each missing world stage and renames nothing. Won and Lost are new rows first, so each old
 #: closing stage can take an open name. The board then shows the 8 stages in
 #: world order, because the two new rows join the default pipeline last.
 NATIVE_RENAMES: tuple[tuple[str, str], ...] = (
@@ -403,12 +405,33 @@ def _stage_values(index: int, stage: world.Stage) -> dict[str, Any]:
             "type": stage_type(index, stage)}
 
 
+def _stages_hold_deals(ctx: Any, stage_ids: set[str]) -> bool:
+    """True when any deal of the CRM sits on one of *stage_ids*."""
+    return any(str(r.get("status_id")) in stage_ids for r in _rows(ctx, "/crm/deals"))
+
+
+def ensure_settings(ctx: Any, stats: dict[str, int]) -> None:
+    """Native mode, open to everyone. No write when it holds already."""
+    want = {"mode": "native", "access": "everyone"}
+    got = _call(ctx, "GET", "/crm/settings") or {}
+    if any(got.get(k) != v for k, v in want.items()):
+        _call(ctx, "PATCH", "/crm/settings", json=want)
+        stats["settings_updated"] += 1
+
+
 def ensure_stages(ctx: Any, stats: dict[str, int]) -> dict[str, str]:
     """Give the CRM the 8 stages of ``world.STAGES``. Returns name to id."""
     rows = _call(ctx, "GET", "/crm/statuses/deal") or []
     by_name = {r["name"]: r for r in rows}
     targets = [s.name for s in world.STAGES]
-    if not set(targets) <= set(by_name) and set(by_name) == {o for o, _ in NATIVE_RENAMES}:
+    native = {o for o, _ in NATIVE_RENAMES}
+    fresh = not set(targets) <= set(by_name) and set(by_name) == native
+    if fresh and _stages_hold_deals(ctx, {str(by_name[o]["id"]) for o in native}):
+        # A deal sits on a native stage: a rename would move it to another
+        # stage name. POST the missing stages instead.
+        fresh = False
+        stats["stages_rename_skipped"] += 1
+    if fresh:
         # A fresh Native CRM: two new closing stages, then the six renames.
         for index, stage in enumerate(world.STAGES):
             if stage.kind in ("won", "lost"):
@@ -532,7 +555,8 @@ def _lost_reason(ctx: Any) -> str:
 
 
 def _new_stats() -> dict[str, int]:
-    keys = ("stages_created", "stages_renamed", "stages_updated",
+    keys = ("settings_updated", "stages_created", "stages_renamed",
+            "stages_rename_skipped", "stages_updated",
             "organizations_created", "organizations_updated",
             "contacts_created", "contacts_updated", "leads_created", "leads_updated",
             "deals_created", "deals_updated", "deal_contacts_linked",
@@ -545,7 +569,7 @@ def seed(ctx: Any) -> dict[str, int]:
     guard_org(ctx)
     check_world()
     stats = _new_stats()
-    _call(ctx, "PATCH", "/crm/settings", json={"mode": "native", "access": "everyone"})
+    ensure_settings(ctx, stats)
     stage_ids = ensure_stages(ctx, stats)
     lead_status = _lead_statuses(ctx)
     lost_reason = _lost_reason(ctx)

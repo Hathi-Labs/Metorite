@@ -111,6 +111,8 @@ class FakeApi:
         raise AssertionError(f"unexpected call {method} {path}")
 
     def _settings(self, method, path, body, params):
+        if path == "/crm/settings" and method == "GET":
+            return True, {"mode": self.mode, "access": self.access}
         if path != "/crm/settings" or method != "PATCH":
             return False, None
         if self.mode is None and body.get("mode") == "native":
@@ -353,8 +355,9 @@ def test_leads_are_fictional_and_meet_no_world_address():
 
 def test_settings_come_first_and_every_call_is_the_owner(seeded):
     calls = seeded.api.calls
-    assert calls[0][:2] == ("PATCH", "/crm/settings")
-    assert calls[0][3] == {"mode": "native", "access": "everyone"}
+    assert calls[0][:2] == ("GET", "/crm/settings")
+    assert calls[1][:2] == ("PATCH", "/crm/settings")
+    assert calls[1][3] == {"mode": "native", "access": "everyone"}
     assert {as_ for _, _, as_, _, _ in calls} == {world.OWNER.email}
 
 
@@ -435,9 +438,79 @@ def test_a_hero_deal_carries_every_contact_of_its_customer(seeded):
 def test_a_second_seed_writes_nothing(seeded):
     before = len(seeded.api.writes())
     crm.seed(seeded)
-    assert seeded.api.writes()[before:] == [
-        ("PATCH", "/crm/settings", {"mode": "native", "access": "everyone"})]
+    assert seeded.api.writes()[before:] == []
     assert crm.verify(seeded) == EXPECTED
+
+
+def test_settings_patch_only_what_differs():
+    api = FakeApi()
+    api.call("PATCH", "/crm/settings", json={"mode": "native"})
+    ctx = make_ctx(api=api)
+    before = len(api.calls)
+    crm.ensure_settings(ctx, crm._new_stats())
+    assert [(m, p, b) for m, p, _, b, _ in api.calls[before:]] == [
+        ("GET", "/crm/settings", None),
+        ("PATCH", "/crm/settings", {"mode": "native", "access": "everyone"})]
+    before = len(api.calls)
+    crm.ensure_settings(ctx, crm._new_stats())
+    assert [m for m, *_ in api.calls[before:]] == ["GET"]
+
+
+NATIVE_NAMES = {old for old, _ in crm.NATIVE_RENAMES}
+WORLD_NAMES = [s.name for s in world.STAGES]
+
+
+def _stage_writes(api, before):
+    return [(m, p, b) for m, p, _, b, _ in api.calls[before:]
+            if p.startswith("/crm/statuses/deal") and m != "GET"]
+
+
+def _assert_no_rename_and_missing_posted(api, before):
+    writes = _stage_writes(api, before)
+    assert not [b for m, _, b in writes if m == "PATCH" and "name" in b]
+    posted = [b["name"] for m, _, b in writes if m == "POST"]
+    assert posted == [n for n in WORLD_NAMES if n not in NATIVE_NAMES]
+    names = {s["name"] for s in api.stages.values()}
+    assert names >= NATIVE_NAMES
+    assert set(WORLD_NAMES) <= names
+
+
+def test_a_member_stage_beside_the_native_ones_stops_the_renames():
+    api = FakeApi()
+    api.call("PATCH", "/crm/settings", json={"mode": "native", "access": "everyone"})
+    api.call("POST", "/crm/statuses/deal", json={"name": "Site survey", "position": 70,
+                                                   "probability": 30})
+    ctx = make_ctx(api=api)
+    before = len(api.calls)
+    stats = crm.seed(ctx)
+    assert stats["stages_renamed"] == 0
+    _assert_no_rename_and_missing_posted(api, before)
+    assert "Site survey" in {s["name"] for s in api.stages.values()}
+    assert crm.verify(ctx) == EXPECTED
+
+
+def test_a_deal_on_a_native_stage_stops_the_renames():
+    api = FakeApi()
+    api.call("PATCH", "/crm/settings", json={"mode": "native", "access": "everyone"})
+    proposal = next(i for i, s in api.stages.items() if s["name"] == "Proposal")
+    org = api.call("POST", "/crm/organizations", json={"name": "Someone Else Ltd"})["id"]
+    theirs = api.call("POST", "/crm/deals", json={
+        "name": "Not ours", "company_id": org, "status_id": proposal, "amount": 1})["id"]
+    ctx = make_ctx(api=api)
+    before = len(api.calls)
+    stats = crm.seed(ctx)
+    assert stats["stages_renamed"] == 0
+    assert stats["stages_rename_skipped"] == 1
+    _assert_no_rename_and_missing_posted(api, before)
+    deal = api.records["deals"][theirs]
+    assert api.stages[deal["status_id"]]["name"] == "Proposal"
+    assert crm.verify(ctx) == EXPECTED
+
+
+def test_a_fresh_native_crm_renames_the_six_stages(seeded):
+    renames = [b["name"] for m, p, _, b, _ in seeded.api.calls
+               if m == "PATCH" and p.startswith("/crm/statuses/deal/") and "name" in b]
+    assert renames == [new for _, new in crm.NATIVE_RENAMES]
 
 
 def test_a_new_week_moves_dates_and_creates_nothing(seeded):
