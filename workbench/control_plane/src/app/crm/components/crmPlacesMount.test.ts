@@ -305,7 +305,7 @@ describe("the create form sends what it shows (fix round 4)", () => {
     render(element);
     handlers.selects["State"]("Karnataka");
     render(element);
-    handlers.inputs["address-level2"]({ target: { value: "Mysuru" } });
+    handlers.inputs["off"]({ target: { value: "Mysuru" } });
     render(element);
     handlers.buttons["Create"].onClick?.();
     expect(lookupPin).not.toHaveBeenCalled();
@@ -327,7 +327,7 @@ describe("the create form sends what it shows (fix round 4)", () => {
     render(element);
     expect(render(element)).toContain('value="Bengaluru"');
     // The member clears the city that the PIN filled.
-    handlers.inputs["address-level2"]({ target: { value: "" } });
+    handlers.inputs["off"]({ target: { value: "" } });
     render(element);
     render(element);
     expect(handlers.buttons["Create"].disabled).toBeFalsy();

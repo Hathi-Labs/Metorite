@@ -281,11 +281,15 @@ export function getMapPoints(path: string, signal?: AbortSignal): Promise<MapAns
 }
 
 /** The cities that start with `q`, or the place of one PIN (`GET /crm/places/lookup`). */
-export function lookupPlace(query: { pin?: string; q?: string }): Promise<PlaceLookup> {
+export function lookupPlace(
+  query: { pin?: string; q?: string; country?: string },
+  signal?: AbortSignal,
+): Promise<PlaceLookup> {
   const params = new URLSearchParams();
   if (query.pin) params.set("pin", query.pin);
   if (query.q) params.set("q", query.q);
-  return call(`/places/lookup?${params.toString()}`);
+  if (query.country) params.set("country", query.country);
+  return call(`/places/lookup?${params.toString()}`, { signal });
 }
 
 export function deleteRecord(
