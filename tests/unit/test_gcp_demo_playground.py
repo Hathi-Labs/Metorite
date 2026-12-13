@@ -102,10 +102,13 @@ def test_the_demo_org_id_is_in_gcp_conf_only():
 
 
 def test_no_deploy_file_sets_the_chat_summary_list():
-    """ASSISTANT_CHAT_SUMMARY_ORGS spends model credits: never from this path."""
+    """ASSISTANT_CHAT_SUMMARY_ORGS spends model credits. Only the demo AI
+    switch of task 6305 fills it (tests/unit/test_aroh_demo_ai_wiring.py)."""
     for p in sorted(GCP.rglob("*")):
-        if p.is_file() and p.suffix != ".md":
+        if p.is_file() and p.suffix != ".md" and p.name != "app.env.template":
             assert "ASSISTANT_CHAT_SUMMARY" not in _code(_read(p)), p.name
+    app = _names(_read(ENV / "app.env.template"))
+    assert app["ASSISTANT_CHAT_SUMMARY_ORGS"] == "{{var:DEMO_AI_ORGS}}"
 
 
 def test_playground_template_lines():
@@ -114,7 +117,7 @@ def test_playground_template_lines():
         assert app[name] == "{{var:DEMO_ORGS}}", name
     assert app["ARTIFACT_REGISTRY_ENABLED"] == "{{var:DEMO_ON}}"
     assert app["CALENDAR_EVENTS"] == "{{var:DEMO_ON}}"
-    assert "ASSISTANT_CHAT_SUMMARY_ORGS" not in app
+    assert app["ASSISTANT_CHAT_SUMMARY_ORGS"] != "{{var:DEMO_ORGS}}"
     render = _read(GCP / "render_env.sh")
     assert '[DEMO_ORGS]="$demo_org"' in render and '[DEMO_ON]="$demo_on"' in render
     table = render[render.index("\ndeclare -A var=("):render.index(")\n\n# render TEMPLATE")]

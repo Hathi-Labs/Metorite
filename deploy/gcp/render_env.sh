@@ -164,6 +164,48 @@ knowledge_orgs="$(with_org "$knowledge_orgs" "$demo_org")"
 if [ -n "$knowledge_orgs" ]; then knowledge_enabled=true; else knowledge_enabled=false; fi
 label="$(deployment_label)"
 env_name="$(acb_env)"
+# The demo AI of the Kaveri playground (AROH-DEMO S10, task 6305). It works
+# only inside the playground gate above: $demo_org is set only on the test VM
+# of a demo stack whose key aroh-demo-playground is `on`. There, AROH_DEMO_AI
+# of gcp.conf picks the model path of the Console:
+#   off     no change (the default),
+#   vendor  a vendor key that a person connects in the operator console,
+#   vertex  Gemini on Vertex, signed with the identity of the VM.
+# Both `vendor` and `vertex` turn on the Router hop and the AI flags, for the
+# Kaveri org only. `vertex` also names the project in the env of the Console.
+# Another value stops the render. Outside the gate the setting is not read,
+# so the production VM (seed none) renders as before. DEMO_PLAYGROUND.md §5.
+demo_ai=off
+if [ -n "$demo_org" ]; then
+  case "${AROH_DEMO_AI:-off}" in
+    off|vendor|vertex) demo_ai="${AROH_DEMO_AI:-off}" ;;
+    *) fail "AROH_DEMO_AI in gcp.conf must be off, vendor or vertex" ;;
+  esac
+fi
+demo_ai_on=false
+demo_ai_orgs=""
+# The code default of EMAIL_LLM_DAILY_CALLS (acb_common/settings.py). A blank
+# value does not parse as a number, so OFF writes the default.
+email_llm_daily_calls=2000
+vertex_project=""
+vertex_location=""
+if [ "$demo_ai" != off ]; then
+  demo_ai_on=true
+  demo_ai_orgs="$demo_org"
+  router_serving=true
+  # A value under 1 is no cap (settings.py, llm_cap.py, insights_job.py).
+  email_llm_daily_calls=0
+  if [ "$demo_ai" = vertex ]; then
+    vertex_project="$AROH_DEMO_PROJECT"
+    vertex_location=global
+  fi
+  # The hop needs the org key of the Console. With no key, every AI call
+  # fails as it does with the hop off, so say it here.
+  load cc-org-key 1
+  [ -n "${cache[cc-org-key]}" ] \
+    || note "the demo AI is $demo_ai, but the secret $prefix-cc-org-key is missing. Every AI call fails until a person adds it (DEMO_PLAYGROUND.md §5)."
+  note "the demo AI is $demo_ai, for the Kaveri org only"
+fi
 declare -A var=(
   [APP_URL]="https://app.$base"
   [API_URL]="https://api.$base"
@@ -192,6 +234,11 @@ declare -A var=(
   [KNOWLEDGE_ORGS]="$knowledge_orgs"
   [DEMO_ORGS]="$demo_org"
   [DEMO_ON]="$demo_on"
+  [DEMO_AI_ON]="$demo_ai_on"
+  [DEMO_AI_ORGS]="$demo_ai_orgs"
+  [EMAIL_LLM_DAILY_CALLS]="$email_llm_daily_calls"
+  [VERTEX_PROJECT]="$vertex_project"
+  [VERTEX_LOCATION]="$vertex_location"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.
