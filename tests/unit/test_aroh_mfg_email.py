@@ -355,6 +355,42 @@ def test_r8_seed_twice_then_reset(kaveri, promoted) -> None:  # noqa: F811
     before = _other_counts(promoted, kaveri.others)
     assert all(v == (1, 3) for v in before.values()), before
 
+    # A second mailbox in the SAME org (another member, not the seed's own).
+    # The seed and its reset must leave it, and its messages, alone.
+    other_acct = str(uuid.uuid4())
+    kaveri.conn.execute(
+        "INSERT INTO email_accounts (id, organization_id, user_id, provider, "
+        "email_address, credentials_encrypted) VALUES (%s, %s, %s, 'imap', %s, 'x')",
+        (other_acct, str(world.ORG_ID), "member.other@kaveri.example",
+         "member.other@kaveri.example"))
+    for n in range(2):
+        kaveri.conn.execute(
+            "INSERT INTO email_messages (account_id, provider_message_id, thread_id, "
+            "from_address, to_addresses, subject) VALUES (%s, %s, 't', "
+            "'{\"email\": \"x@y.example\"}'::jsonb, '[]'::jsonb, 's')",
+            (other_acct, f"o{n}"))
+
+    def same_org_mailbox() -> tuple[int, int]:
+        return (
+            kaveri.conn.execute(
+                "SELECT count(*) FROM email_accounts WHERE id = %s", (other_acct,)
+            ).fetchone()[0],
+            kaveri.conn.execute(
+                "SELECT count(*) FROM email_messages WHERE account_id = %s", (other_acct,)
+            ).fetchone()[0],
+        )
+
+    assert same_org_mailbox() == (1, 2)
+    try:
+        _r8_seed_and_reset(kaveri, promoted, before)
+        # The reset touched its own mailbox only: the second mailbox of the
+        # same org and the mailboxes of Kite and northwind-demo all survive.
+        assert same_org_mailbox() == (1, 2)
+    finally:
+        kaveri.conn.execute("DELETE FROM email_accounts WHERE id = %s", (other_acct,))
+
+
+def _r8_seed_and_reset(kaveri, promoted, before) -> None:  # noqa: F811
     email.seed(kaveri)
     first = email.verify(kaveri)
     print(f"\nverify after seed: {first}")
