@@ -215,6 +215,9 @@ const TILE_FAILURES_TO_FAIL = 3;
  * the street map answers no probe. So an outage never leaves an empty sea.
  */
 const OUTAGE_MS = 5_000;
+/** The probe of the street map gives up after this long, in ms. A probe that times out has failed. */
+const PROBE_TIMEOUT_MS = 8_000;
+type TileId = { z: number; x: number; y: number };
 
 /** The credit line shows each source in full when the map is at least this wide, in rem. */
 const CREDIT_FULL_REM = 30;
@@ -350,6 +353,45 @@ export default function MapView({
     /** True once the map drew (its `load` event). Then the rule of `OUTAGE_MS` holds. */
     let drew = false;
     let outage: ReturnType<typeof setTimeout> | undefined;
+    /** The tiles that failed and did not load since. MapLibre never asks for them again by itself. */
+    const errored = new Map<string, TileId>();
+    let probing: AbortController | undefined;
+    /**
+     * The failures lasted. Ask the street map for one tile that failed. The map fails only when the
+     * street map is down: the fetch throws (no network, or the probe times out), or the answer is 502,
+     * 503 or 504. A definite answer about this one tile (a 500, a 413) means that the server is up, so
+     * the tile is missing and the map stays (a tile that fails is not a failed map). When the server
+     * is up, the other tiles that failed load again: MapLibre keeps them errored until we ask.
+     */
+    const probe = async (map: MapLibre.Map, tile: TileId | undefined) => {
+      outage = undefined;
+      if (gone || failed) return;
+      const ask = tile ?? { z: 0, x: 0, y: 0 };
+      const controller = new AbortController();
+      probing = controller;
+      const stop = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+      let broken: string | null = null;
+      try {
+        await documentTransport?.({ kind: "tile", ...ask }, controller.signal);
+      } catch (err) {
+        const status = (err as { status?: unknown } | null)?.status;
+        if (status === 404) return;
+        if (status === undefined || status === 502 || status === 503 || status === 504) {
+          if (!gone) fail(err, "tiles");
+          return;
+        }
+        broken = `${ask.z}/${ask.x}/${ask.y}`;
+      } finally {
+        clearTimeout(stop);
+        if (probing === controller) probing = undefined;
+      }
+      if (gone || failed) return;
+      failedInRow = 0;
+      const again = [...errored].filter(([key]) => key !== broken).map(([, id]) => id);
+      errored.clear();
+      // Pass the ids: with none, MapLibre 6.22 reloads each tile and they hang at "loading".
+      if (again.length) map.refreshTiles(STREET_SOURCE, again);
+    };
     // Try again keeps the camera of the map that failed, so it never fits or jumps again.
     const resume = lastCamera.current;
     fitted.current = resume !== null;
@@ -396,24 +438,10 @@ export default function MapView({
             failedInRow++;
             if (!drew) {
               if (failedInRow >= TILE_FAILURES_TO_FAIL) fail(e.error ?? e, "tiles");
-            } else if (outage === undefined) {
-              const tile = (e.tile as { tileID?: { canonical?: { z: number; x: number; y: number } } } | undefined)?.tileID?.canonical;
-              outage = setTimeout(() => {
-                outage = undefined;
-                if (gone || failed) return;
-                // The failures lasted. Ask the street map once: an answer, a missing tile (204)
-                // included, means that the network is back, and a new failure starts a new timer.
-                const ask = tile ?? { z: 0, x: 0, y: 0 };
-                void Promise.resolve(documentTransport?.({ kind: "tile", ...ask }, new AbortController().signal)).then(
-                  () => {
-                    failedInRow = 0;
-                  },
-                  (err: unknown) => {
-                    if ((err as { status?: unknown } | null)?.status === 404) return;
-                    fail(err, "tiles");
-                  },
-                );
-              }, OUTAGE_MS);
+            } else {
+              const tile = (e.tile as { tileID?: { canonical?: TileId } } | undefined)?.tileID?.canonical;
+              if (tile) errored.set(`${tile.z}/${tile.x}/${tile.y}`, tile);
+              if (outage === undefined) outage = setTimeout(() => void probe(map, tile), OUTAGE_MS);
             }
             return;
           }
@@ -430,7 +458,11 @@ export default function MapView({
         map.on("sourcedata", (e: { sourceId?: string; isSourceLoaded?: boolean; tile?: unknown }) => {
           // A tile that drew: the server answered. A tile that failed fires this event too, so the state counts.
           // A tile that drew never clears the outage timer: a tile from the cache draws in an outage too.
-          if (e.sourceId === STREET_SOURCE && (e.tile as { state?: string } | undefined)?.state === "loaded") failedInRow = 0;
+          if (e.sourceId === STREET_SOURCE && (e.tile as { state?: string } | undefined)?.state === "loaded") {
+            failedInRow = 0;
+            const id = (e.tile as { tileID?: { canonical?: TileId } }).tileID?.canonical;
+            if (id) errored.delete(`${id.z}/${id.x}/${id.y}`);
+          }
           if (e.isSourceLoaded && (e.sourceId === SOURCES.states || e.sourceId === SOURCES.countries)) applyRegions(map);
         });
         map.on("move", () => {
@@ -478,6 +510,7 @@ export default function MapView({
       refusedListeners.delete(refused);
       clearTimeout(timer);
       clearTimeout(outage);
+      probing?.abort();
       if (mapRef.current && drew) lastCamera.current = viewOf(mapRef.current);
       mapRef.current?.remove();
       mapRef.current = null;
@@ -630,22 +663,20 @@ export default function MapView({
           <p className="max-w-sm text-sm text-foreground">
             {failKind === "off" ? MAP_WORDS.notOn : failKind === "tiles" ? MAP_WORDS.tilesFailed : MAP_WORDS.failed}
           </p>
-          {/* No flag, no map: Try again would fail the same way, so the part offers none. */}
-          {failKind !== "off" && (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="RotateCw"
-              onClick={() => {
-                // A tile that was missing before may hold data now (a new street map file).
-                tiles.clearMisses();
-                setPhase("loading");
-                setAttempt((a) => a + 1);
-              }}
-            >
-              {MAP_WORDS.retry}
-            </Button>
-          )}
+          {/* No flag, no map: Try again would fail the same way, so the part offers a quiet check. */}
+          <Button
+            variant={failKind === "off" ? "ghost" : "secondary"}
+            size="sm"
+            icon="RotateCw"
+            onClick={() => {
+              // A tile that was missing before may hold data now (a new street map file).
+              tiles.clearMisses();
+              setPhase("loading");
+              setAttempt((a) => a + 1);
+            }}
+          >
+            {failKind === "off" ? MAP_WORDS.checkAgain : MAP_WORDS.retry}
+          </Button>
         </div>
       )}
 

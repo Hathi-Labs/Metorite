@@ -12,6 +12,7 @@ export const MAP_WORDS = {
   zoomOut: "Zoom out",
   closeCard: "Close the card",
   tilesFailed: "The street map did not load. Its server did not answer. Try again in a minute.",
+  checkAgain: "Check again",
   notOn: "Maps are not turned on for this company. An admin can turn them on.",
   moreCredits: "Show all map credits",
   fewerCredits: "Show fewer map credits",

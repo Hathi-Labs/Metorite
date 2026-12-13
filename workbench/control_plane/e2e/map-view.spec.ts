@@ -475,13 +475,21 @@ test("on a small map that asks for few tiles, every tile at 503 still shows the 
   onlyOurHost(served);
 });
 
-test("a tile answer of 404 means no map flag: its own words, no Try again, never a missing tile", async ({ page }) => {
-  const served = await open(page, "case=points", { tileStatus: 404 });
+test("a tile answer of 404 means no map flag: its own words, a quiet Check again, never a missing tile", async ({ page }) => {
+  const opts: ServeOptions = { tileStatus: 404 };
+  const served = await open(page, "case=points", opts);
   const alert = page.getByRole("alert");
   await expect(alert).toContainText("Maps are not turned on for this company. An admin can turn them on.", { timeout: 30_000 });
   await expect(alert).not.toContainText("Check the connection");
-  // Try again would fail the same way, so the part offers none.
   await expect(alert.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  // Still off: Check again shows the same words.
+  await alert.getByRole("button", { name: "Check again" }).click();
+  await expect(alert).toContainText("Maps are not turned on", { timeout: 30_000 });
+  // An admin turns the flag on. Check again loads the map.
+  opts.tileStatus = undefined;
+  await alert.getByRole("button", { name: "Check again" }).click();
+  await ready(page);
+  await expect(alert).toBeHidden();
   onlyOurHost(served);
 });
 
@@ -497,6 +505,44 @@ test("a short loss of the network after the first draw does not fail the map", a
   down = false;
   // Wait past the time that a lasting outage needs, so a late failed state would show here.
   await page.waitForTimeout(7000);
+  await expect(page.locator("[data-map-phase]")).toHaveAttribute("data-map-phase", "ready");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  // The tiles that failed in the loss load again: no hole stays, with no move of the member.
+  await expect
+    .poll(
+      () =>
+        withMap<number>(
+          page,
+          `(map) => { const tm = map.style.tileManagers.protomaps; return tm._inViewTiles.getAllIds().filter((id) => tm._inViewTiles.getTileById(id).state === "errored").length; }`,
+        ),
+      { timeout: 5_000, message: "a tile that failed in the loss stayed errored" },
+    )
+    .toBe(0);
+  expect(served.pageErrors).toEqual([]);
+});
+
+test("a probe that never gets an answer times out, and the map says so", async ({ page }) => {
+  const served = await open(page, "case=dubai");
+  await ready(page);
+  // The tiles fail at once, and then the network hangs: each tile call waits and gets no answer.
+  let phase: "fail" | "hang" = "fail";
+  await page.route(/\/api\/maps\/tiles\//, (route) => (phase === "fail" ? route.abort("failed") : new Promise(() => undefined)));
+  await page.evaluate(() => window.__setView({ lat: 25.3, lng: 55.5, zoom: 11 }));
+  await page.waitForTimeout(1000);
+  phase = "hang";
+  // 5 s of outage, then a probe that waits 8 s: the failed state shows at about 14 s.
+  await expect(page.getByRole("alert")).toContainText("The street map did not load", { timeout: 25_000 });
+  void served;
+});
+
+test("one tile that keeps failing, with the server up, does not fail the map", async ({ page }) => {
+  const opts: ServeOptions = {};
+  const served = await open(page, "case=dubai", opts);
+  await ready(page);
+  // Half of the tiles of the next view answer 500. The rest load.
+  opts.badTile = (_z, x, y) => (x + y) % 2 === 0;
+  await page.evaluate(() => window.__setView({ lat: 25.3, lng: 55.5, zoom: 11 }));
+  await page.waitForTimeout(8000);
   await expect(page.locator("[data-map-phase]")).toHaveAttribute("data-map-phase", "ready");
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect(served.pageErrors).toEqual([]);
