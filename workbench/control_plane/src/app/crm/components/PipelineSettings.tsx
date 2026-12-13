@@ -324,7 +324,14 @@ export default function PipelineSettings({
   // CRM-M3a: "New pipeline", on the Native Deal stages card, for an admin.
   const newPipeline =
     pipelineCreate && !readOnly ? (
-      <Button variant="secondary" size="sm" icon="Plus" disabled={saving} onClick={() => openNew("deal")}>
+      <Button
+        variant="secondary"
+        size="sm"
+        icon="Plus"
+        data-guide="crm.new-pipeline"
+        disabled={saving}
+        onClick={() => openNew("deal")}
+      >
         New pipeline
       </Button>
     ) : undefined;

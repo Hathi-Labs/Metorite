@@ -43,6 +43,7 @@ import {
   guideFromSearch,
   guidePushed,
   guideRouteChanged,
+  guideState,
   guideView,
   isActive,
   nextStep,
@@ -57,6 +58,8 @@ import {
 import { assistantState, closeAssistant, onChatLink, openAssistant, setAssistantMode } from "./assistant";
 import { chatFirstOn } from "./chatFlag";
 import GuideSpotlight, { GuideDim, TourCard, bindEscape, type Rect } from "./GuideSpotlight";
+import { useAnchorDialogRect, useDockRect } from "./guideDock";
+import { bindDialogEscape, dialogOpen, popupOpenInDialog } from "./guideAnchor";
 import { starrableHeld } from "./presets";
 import { markTourSeen } from "./shellPrefs";
 
@@ -103,8 +106,9 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
 
   // The route first, so a start from the address knows where the page is.
   useEffect(() => {
-    guideRouteChanged(pathname ?? "/");
-  }, [pathname]);
+    // The query too (GD-10b-2): `/crm?tab=leads` and `/crm?tab=deals` are two places.
+    guideRouteChanged(pathname ?? "/", searchKey);
+  }, [pathname, searchKey]);
 
   // The two ways in that a member made earlier: the link they followed, or a
   // stored mark of this tab. A mount with neither starts nothing.
@@ -132,9 +136,23 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
     if (active && g.guideId === TOUR_GUIDE_ID && g.source !== "resume") void markTourSeen();
   }, [active, g.guideId, g.source]);
 
+  // While the ring sits in a dialog, the first Escape ends the tour and leaves the form (GD-10b-2).
+  // Bound first, so it runs before the dialog's own key handler.
+  useEffect(
+    () =>
+      bindDialogEscape(
+        document,
+        // Any step kind: a `say` step has no anchor, and its dialog is open all the same.
+        () => isActive(guideState()) && dialogOpen(),
+        () => endGuide("escape"),
+        popupOpenInDialog,
+      ),
+    [],
+  );
+
   // Escape ends the tour, with no timer and no exit move. Bound once, before
   // any spotlight, so the reason is Escape.
-  useEffect(() => bindEscape(document, () => endGuide("escape")), []);
+  useEffect(() => bindEscape(document, () => endGuide("escape"), dialogOpen), []);
 
   // An `open` step pushes its route once.
   useEffect(() => {
@@ -218,8 +236,15 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
   // part. A step with no part to point at gets NO dim, because the member must
   // use the page (a form, a button). A missing anchor dims the whole window
   // under the card. A step that waits for its anchor draws none yet.
+  // GD-10b-2: an anchor inside a dialog (a field of the create form). The card
+  // sits beside or below the whole dialog, so it never covers a field that the
+  // member is about to fill. The ring still sits on the anchor.
+  const dialogRect = useAnchorDialogRect(view?.anchor ?? null, rect);
+  const dockRect = useDockRect(!phone && !!view && !!view.anchor && !isChatAnchor(view.anchor));
   const dim =
-    view && view.anchor && (missing || (g.phase === "pointing" && rect)) ? <GuideDim rect={missing ? null : rect} /> : null;
+    view && view.anchor && (missing || (g.phase === "pointing" && rect)) ? (
+      <GuideDim rect={missing ? null : (dialogRect ?? rect)} keep={dialogRect ? null : dockRect} />
+    ) : null;
   // ONE card for the whole tour, on EVERY active step: pointing (with or
   // without an anchor), opening and missing. It has no per-step key, so the
   // focus of a member who pressed Next with the keyboard stays on the card.
@@ -227,7 +252,7 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
     view && card ? (
       <TourCard
         {...card}
-        rect={missing || !view.anchor ? null : rect}
+        rect={missing || !view.anchor ? null : (dialogRect ?? rect)}
         missing={missing}
         pending={!!view.anchor && !missing && !rect}
       />
