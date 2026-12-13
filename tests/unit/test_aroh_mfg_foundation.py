@@ -351,18 +351,60 @@ def test_prod_host_scan_is_linear(value):
     assert time.perf_counter() - t0 < 2.0
 
 
-# The pattern before S0b, kept here as the reference for the decision.
+# The pipeline before S0b (main 93ceeb767e), kept here as the reference.
 _OLD_PROD_HOST = re.compile(
     r"(?<![a-z0-9-])(?:[a-z0-9-]+\.)*(?:aroh\.si|metorite\.com)(?!\.?[a-z0-9-])")
+_OLD_ONE_EMAIL = re.compile(r"^[^\s:/@]+@[^\s:/@]+$")
 
 
-@pytest.mark.parametrize("value", [
-    *_REFUSE_VALUES, *_PASS_VALUES, "x-app.aroh.si", "..aroh.si", "-aroh.si",
-    "a_aroh.si", "app.aroh.si-", "app.aroh.si.x", "app.aroh.si..", "aroh.si.aroh.si",
-])
+def _old_refuses(value: str) -> bool:
+    import unicodedata
+    from urllib.parse import unquote
+
+    v = unicodedata.normalize("NFKC", value)
+    v = unicodedata.normalize("NFKC", unquote(v))
+    v = v.lower().translate(guard._IDEOGRAPHIC_DOTS)
+    if _OLD_ONE_EMAIL.match(v.strip()):
+        return False
+    return bool(_OLD_PROD_HOST.search(v))
+
+
+def _raw(value):
+    return value if isinstance(value, str) else value.values[0]
+
+
+_CF_JOINED = [
+    pytest.param("x\u2060aroh.si", id="word-joiner-after-letter"),
+    pytest.param("https://evil\u200baroh.si/", id="zero-width-space-after-letter"),
+    pytest.param("a\ufeffmetorite.com", id="bom-after-letter"),
+    pytest.param("x%E2%81%A0aroh.si", id="percent-encoded-word-joiner"),
+]
+
+_EDGE_VALUES = [
+    "x-app.aroh.si", "..aroh.si", "-aroh.si", "a_aroh.si", "app.aroh.si-",
+    "app.aroh.si.x", "app.aroh.si..", "aroh.si.aroh.si", "aroh\u200b.si",
+    "x\u00adaroh.si", "x\u200caroh.si", "x\u200daroh.si",
+]
+
+
+@pytest.mark.parametrize("value", [*_REFUSE_VALUES, *_PASS_VALUES, *_EDGE_VALUES])
 def test_prod_host_decision_matches_the_old_pattern(value):
-    v = guard.normalise(value if isinstance(value, str) else value.values[0])
+    v = guard.normalise(_raw(value))
     assert bool(guard._PROD_HOST.search(v)) == bool(_OLD_PROD_HOST.search(v))
+
+
+@pytest.mark.parametrize("value", [*_REFUSE_VALUES, *_PASS_VALUES, *_EDGE_VALUES, *_CF_JOINED])
+def test_guard_still_refuses_what_the_old_guard_refused(value):
+    value = _raw(value)
+    if _old_refuses(value):
+        with pytest.raises(guard.GuardRefused, match="production host"):
+            guard.check_env_urls({**GOOD_ENV, "SOME_URL": value})
+
+
+@pytest.mark.parametrize("value", [*_CF_JOINED, pytest.param("aroh\u200b.si", id="zws-in-suffix")])
+def test_guard_refuses_a_cf_joined_production_host(value):
+    with pytest.raises(guard.GuardRefused, match="production host"):
+        guard.check_env_urls({**GOOD_ENV, "SOME_URL": value})
 
 
 def test_prod_host_names_the_whole_host():

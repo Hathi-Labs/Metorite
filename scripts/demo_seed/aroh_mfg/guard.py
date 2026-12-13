@@ -188,6 +188,11 @@ def check_no_real_domains(conn: Any) -> None:
 # Then percent-decoding repeats until the value stops changing. A value that
 # needs more than _MAX_DECODE_ROUNDS rounds refuses (fail closed).
 #
+# The scan reads each value in TWO forms, and refuses if either form names a
+# production host. Form (a) deletes each Cf character, so "aro\u200bh.si"
+# refuses. Form (b) puts a space in its place, so "x\u2060aroh.si" still
+# refuses: in form (a) the "x" joins the suffix and the match fails.
+#
 # A value longer than MAX_ENV_VALUE_BYTES refuses before any scan.
 #
 # A value that is exactly one plain email address passes: a plain local part,
@@ -210,18 +215,21 @@ _PROD_HOST = re.compile(r"(?<![a-z0-9-])(?:aroh\.si|metorite\.com)(?!\.?[a-z0-9-
 _ONE_EMAIL = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+")
 
 
-def _clean(value: str) -> str:
+def _clean(value: str, cf: str) -> str:
     v = unicodedata.normalize("NFKC", value)
-    v = "".join(c for c in v if unicodedata.category(c) != "Cf")
+    v = "".join(cf if unicodedata.category(c) == "Cf" else c for c in v)
     return v.lower().translate(_IDEOGRAPHIC_DOTS)
 
 
-def normalise(value: str) -> str:
-    """The value as the scan reads it. Raises GuardRefused if it never settles."""
-    v = _clean(value)
+def normalise(value: str, cf: str = "") -> str:
+    """The value as the scan reads it, with each Cf character made ``cf``.
+
+    Raises GuardRefused if the percent-decoding never settles.
+    """
+    v = _clean(value, cf)
     # One round more than the limit, to see that the value has settled.
     for _ in range(_MAX_DECODE_ROUNDS + 1):
-        decoded = _clean(unquote(v))
+        decoded = _clean(unquote(v), cf)
         if decoded == v:
             return v
         v = decoded
@@ -243,7 +251,11 @@ def prod_hosts(value: str) -> list[str]:
     v = normalise(value)
     if _ONE_EMAIL.fullmatch(v.strip()):
         return []
-    return [_host_at(v, m) for m in _PROD_HOST.finditer(v)]
+    hosts = [_host_at(v, m) for m in _PROD_HOST.finditer(v)]
+    spaced = normalise(value, " ")
+    if spaced != v:
+        hosts += [_host_at(spaced, m) for m in _PROD_HOST.finditer(spaced)]
+    return hosts
 
 
 def check_env_urls(env: Mapping[str, str]) -> None:
