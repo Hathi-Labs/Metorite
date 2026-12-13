@@ -1362,6 +1362,15 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # tenant_session(box org) and never writes. routes/releases.py.
     "/releases/last",
 
+    # D272 TC-WA-1 (task 4485) — the door of the WhatsApp link service
+    # (team_chats.md §7.12.2). Each body is sealed and signed with the keys of
+    # WA_GROUP_TRIAL_SECRET, and the door refuses a peer that is not loopback
+    # or that a proxy forwarded. Caddy routes no `/internal/*` path. The org
+    # comes from the signed header and the device row, never from the body.
+    # With no secret it answers 404. routes/team_chats/wa_door.py.
+    "/internal/team-chats/ingest",
+    "/internal/team-chats/wa-event",
+
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.
     "/agent/webhook/{source}",
@@ -2823,6 +2832,18 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # D272 TC-WA-1 (task 4485): the door of the WhatsApp link service, in
+    # PUBLIC_ROUTES above (team_chats.md §7.12.2). `test_wa_trial_ingest_r8.py`
+    # fails if this mount is lost.
+    from gateway.routes.team_chats.wa_door import check_schemas as _check_wa_schemas
+    from gateway.routes.team_chats.wa_door import door_router as _team_chats_door_router
+
+    app.include_router(_team_chats_door_router)
+    _check_wa_schemas()
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # Custom Apps / App Workshop (docs/app-workshop/README.md) — app CRUD,
     # workspace files, publish/versions, and the App Runtime API (prefix /apps).
     from gateway.routes.apps import router as _apps_router
@@ -2860,6 +2881,16 @@ try:
         register_event_sink(_pm_agent_dispatch)
     except Exception:  # pragma: no cover - ingestion optional in some deploys
         pass
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # Task 6287 (AROH-DEMO S4b): `approval.record`, the plain human approval.
+    # It records the decision and calls nothing outside. Its OWN try, so a
+    # failed workflows import does not drop it.
+    from gateway.routes.approval_record import register_handlers as _register_approval_record
+
+    _register_approval_record()
 except Exception:  # pragma: no cover
     pass
 

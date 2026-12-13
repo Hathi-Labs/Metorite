@@ -2532,3 +2532,42 @@ class TestTheClientKindsOfEachSource:
         kinds = _ts_source_kinds(_CONTROL_PLANE / "lib" / "shell" / "needs.ts")
         assert "studio_connections" not in kinds
         assert all("connection_broken" not in v for v in kinds.values())
+
+
+class TestApprovalRecordTitle:
+    """An ``approval.record`` card shows its payload summary (task 6288)."""
+
+    @staticmethod
+    def _title(action: str, payload: object = None) -> str:
+        row: dict = {"action": action}
+        if payload is not None:
+            row["payload"] = payload
+        return shell._action_title(row)
+
+    @pytest.mark.parametrize("summary", [
+        "PO 4471 to Kaveri Precision Industries for 1,200 bearings",
+        "Leave for Meera Nair, 3 days from 14 Jan",
+        "10 percent discount for ops@kaveri-precision.example",
+    ])
+    def test_the_summary_is_the_title(self, summary):
+        payload = {"kind": "purchase_order", "summary": f"  {summary}  ", "args": {}}
+        assert self._title("approval.record", payload) == summary
+
+    def test_a_blank_summary_falls_back_to_the_kind_in_words(self):
+        payload = {"kind": "leave_request", "summary": "   ", "args": {}}
+        assert self._title("approval.record", payload) == "Leave request"
+
+    def test_no_payload_falls_back_to_the_old_title(self):
+        assert self._title("approval.record") == "Approval record"
+        assert self._title("approval.record", {"summary": 7, "kind": 3}) == "Approval record"
+
+    def test_other_actions_keep_their_titles(self):
+        payload = {"summary": "Not a title", "targets": [{"chat_id": "c1"}]}
+        assert self._title("whatsapp.broadcast", payload) == \
+            "Send a WhatsApp broadcast to 1 chat"
+        assert self._title("app.send_quote", payload) == "Run send quote for an app"
+
+    def test_a_long_summary_is_capped(self):
+        title = self._title("approval.record", {"summary": "x" * 500})
+        assert len(title) == 120
+        assert title.endswith("…")

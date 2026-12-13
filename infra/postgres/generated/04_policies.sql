@@ -820,6 +820,13 @@ CREATE POLICY notes_glossary_tenant_isolation ON notes_glossary
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE org_group ENABLE ROW LEVEL SECURITY;
+ALTER TABLE org_group FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS org_group_tenant_isolation ON org_group;
+CREATE POLICY org_group_tenant_isolation ON org_group
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE org_group_member ENABLE ROW LEVEL SECURITY;
 ALTER TABLE org_group_member FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS org_group_member_tenant_isolation ON org_group_member;
@@ -2196,6 +2203,27 @@ ALTER TABLE team_channel_forgotten_senders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE team_channel_forgotten_senders FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS team_channel_forgotten_senders_tenant_isolation ON team_channel_forgotten_senders;
 CREATE POLICY team_channel_forgotten_senders_tenant_isolation ON team_channel_forgotten_senders
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_chat_wa_devices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_chat_wa_devices FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_chat_wa_devices_tenant_isolation ON team_chat_wa_devices;
+CREATE POLICY team_chat_wa_devices_tenant_isolation ON team_chat_wa_devices
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_chat_wa_links ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_chat_wa_links FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_chat_wa_links_tenant_isolation ON team_chat_wa_links;
+CREATE POLICY team_chat_wa_links_tenant_isolation ON team_chat_wa_links
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE team_channel_gaps ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_channel_gaps FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS team_channel_gaps_tenant_isolation ON team_channel_gaps;
+CREATE POLICY team_channel_gaps_tenant_isolation ON team_channel_gaps
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 

@@ -135,6 +135,8 @@ PANES: tuple[Pane, ...] = (
     # Live since 2026-12-11 (task 6039). `/team-chats/<id>` opens too: the page
     # itself enforces who reads a group.
     Pane("/team-chats", "chat"),
+    # Live since 2026-12-12 (task 5811, MAP-2). The gateway also needs `COMPANY_MAP_ORGS`.
+    Pane("/company-map", "crm"),
     Pane("/chat", "chat"),
     # Live since 2026-11-05 (D179). Gated on `workflows` until slice J1-1 moves it.
     Pane("/studio", "studio"),

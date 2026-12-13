@@ -6,7 +6,7 @@
 //
 // Spec: project-docs/specs/crm_app.md §5 surface 1.
 
-import { resolveHue, statusAccent, type StatusAccent } from "@/lib/statusAccent";
+import { resolveHue, statusAccent, type AccentHue, type StatusAccent } from "@/lib/statusAccent";
 
 import type { CrmMode } from "./connect";
 import { isRetired, visibleLanes } from "./emptyStages";
@@ -24,6 +24,21 @@ import type {
 
 /** A lane as the board renders it: the wire lane. Its colour is `stageAccent`. */
 export type BoardLane = PipelineLane;
+
+/**
+ * The hue name of a stage: the hue that `stageAccent` draws as its dot. The map gives it to a pin
+ * (`colorBy` of scale `status`), so the pin, the dot of a row and the pill of a card agree.
+ */
+export function stageHue(
+  status: Pick<Status, "color" | "type" | "name"> & Pick<Partial<Status>, "ui_color">,
+  mode: CrmMode,
+): AccentHue {
+  return resolveHue({
+    color: mode === "mirror" ? (status.ui_color ?? null) : chosenColor(status.color, status.name),
+    stageType: status.type,
+    name: status.name,
+  });
+}
 
 /**
  * The colour of one CRM stage or status (WS-53 CRM-C2).

@@ -1,0 +1,467 @@
+/**
+ * The layer builders of the map part (STU-MAPS 11c, API items 1, 2, 3 and 5).
+ *
+ * `composeStyle` puts the base style of the street map and the layers of the part into ONE style
+ * object. MapView sets it with `setStyle(…, { diff: true })`, so a new mode, a new accent or new
+ * points change only what moved. Each builder is pure, so `layers.test.ts` holds each rule:
+ *
+ * 1. Points and clusters: one GeoJSON source with clusters. A cluster shows its count, and its
+ *    colour is a step ramp of ONE family (`paint.ts`) that gets darker as the count grows.
+ * 2. The colour of a point comes from `colorBy`, set on each feature as `c` (`pointColor`).
+ * 3. The ring of the selected point is its own source, so it shows when the point is in a cluster.
+ * 5. Regions: the states of India at India zoom and the countries at world zoom. The value of each
+ *    region goes in by feature state (`v`), keyed by the feature property `key` (`promoteId`).
+ *
+ * The India outline is on top of the street map, below the labels, up to BORDER_MAX_ZOOM (CRX
+ * rule 7). The base style draws no border line of its own (`scripts/maps-styles.mjs`).
+ */
+import { routePoints } from "./geo";
+import type { MapPalette } from "./paint";
+import { pointColor } from "./paint";
+import { boundaryUrl } from "./requests";
+import type { Expression, GeoCollection, GeoFeature, LayerSpec, MapBubble, MapColorBy, MapMarker, MapRoute, SourceSpec, StyleSpec } from "./types";
+
+export const SOURCES = {
+  markers: "cc-markers",
+  bubbles: "cc-bubbles",
+  ring: "cc-ring",
+  routes: "cc-routes",
+  outline: "cc-outline",
+  states: "cc-states",
+  countries: "cc-countries",
+} as const;
+
+export const LAYERS = {
+  countriesFill: "cc-countries-fill",
+  countriesFarFill: "cc-countries-far-fill",
+  statesFill: "cc-states-fill",
+  statesLine: "cc-states-line",
+  outline: "cc-outline",
+  routeCasing: "cc-route-casing",
+  route: "cc-route",
+  clusters: "cc-clusters",
+  clusterCount: "cc-cluster-count",
+  bubbles: "cc-bubbles",
+  bubbleCount: "cc-bubble-count",
+  pointLabels: "cc-point-labels",
+  pointBoxes: "cc-point-boxes",
+  points: "cc-points",
+  ring: "cc-ring",
+} as const;
+
+/** The counts where a cluster takes the next step of the ramp. */
+export const CLUSTER_STEPS = [10, 40, 120] as const;
+export const CLUSTER_RADII = [13, 17, 22, 28] as const;
+export const CLUSTER_RADIUS = 46;
+export const CLUSTER_MAX_ZOOM = 11;
+/** One font of a stack of the style, so each glyph range is one local file. */
+export const COUNT_FONT = ["Noto Sans Medium"];
+/** The font of the name of a point: the regular stack of the style. */
+export const LABEL_FONT = ["Noto Sans Regular"];
+/**
+ * The padding of the box of a cluster count, in px. The larger cluster places first and the sort
+ * keys make it draw last (CRX 11d, the overlap of `7-phone-collapsed`). At 14 px a box reached past
+ * its circle and hid the count of a circle that no larger circle touched, so it is 8 px, as 11c had
+ * it. The e2e case "a circle that no larger circle touches keeps its count" holds it.
+ */
+export const COUNT_PADDING = 8;
+/** The gap from a point to the top of its name, in em. The name then clears the ring of its point. */
+export const LABEL_OFFSET_EM = 1.2;
+/** The size of the hidden glyph that keeps a box at each point, in px: about the circle of a point. */
+export const POINT_BOX_SIZE = 14;
+/** At this zoom and past it, the states of India show in place of India the country. */
+export const STATES_MIN_ZOOM = 3.5;
+/**
+ * The borders draw below this zoom, and never at it or past it (CRX rule 7). The boundary files are
+ * simplified at 0.03 degrees, about 3.3 km. At 20 degrees north a pixel is about 575 m at zoom 8,
+ * so below zoom 8 the line stays within about 6 px of the true border, and a state fills the view
+ * at zoom 6 to 7. Past it the line could put a border village on the wrong side. So at a street
+ * zoom no country line and no state line draws: the street map hides its own borders too.
+ */
+export const BORDER_MAX_ZOOM = 8;
+
+const VALUE: Expression = ["coalesce", ["feature-state", "v"], 0];
+
+// ── 1 and 2. Points and clusters ─────────────────────────────────────────────
+
+/** The GeoJSON of the points. `c` is the colour of `colorBy`, and `id` the id of the caller. */
+export function markerData(markers: readonly MapMarker[], colorBy: MapColorBy | undefined, palette: MapPalette): GeoCollection {
+  return {
+    type: "FeatureCollection",
+    features: markers.map(
+      (m): GeoFeature => ({
+        type: "Feature",
+        properties: {
+          id: m.id,
+          c: pointColor(m, colorBy, palette),
+          ...(m.label ? { label: m.label } : {}),
+          ...(m.approximate ? { a: 1 } : {}),
+        },
+        geometry: { type: "Point", coordinates: [m.lng, m.lat] },
+      }),
+    ),
+  };
+}
+
+/** The abbreviated count of a bubble: 950, 1.2k, 20k, 1.5M. */
+export function abbreviate(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1e6) return `${Math.round(n / 100) / 10}k`.replace(".0k", "k");
+  return `${Math.round(n / 1e5) / 10}M`.replace(".0M", "M");
+}
+
+/** The GeoJSON of the server bubbles (CRX 11d). `n` is the count, `t` its short text. */
+export function bubbleData(bubbles: readonly MapBubble[]): GeoCollection {
+  return {
+    type: "FeatureCollection",
+    features: bubbles.map(
+      (b): GeoFeature => ({
+        type: "Feature",
+        properties: { id: b.id, n: b.count, t: abbreviate(b.count) },
+        geometry: { type: "Point", coordinates: [b.lng, b.lat] },
+      }),
+    ),
+  };
+}
+
+/** A step ramp on the count `n` of a bubble, with the steps of a cluster. */
+function bubbleStep(values: readonly (string | number)[]): Expression {
+  const out: Expression = ["step", ["get", "n"], values[0]];
+  CLUSTER_STEPS.forEach((n, i) => out.push(n, values[i + 1]));
+  return out;
+}
+
+export function bubbleLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.bubbles,
+    type: "circle",
+    source: SOURCES.bubbles,
+    layout: { "circle-sort-key": ["get", "n"] },
+    paint: {
+      "circle-color": bubbleStep(p.ramp),
+      "circle-radius": bubbleStep(CLUSTER_RADII),
+      "circle-stroke-color": p.halo,
+      "circle-stroke-width": 2,
+    },
+  };
+}
+
+export function bubbleCountLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.bubbleCount,
+    type: "symbol",
+    source: SOURCES.bubbles,
+    layout: {
+      "text-field": ["get", "t"],
+      "text-font": COUNT_FONT,
+      "text-size": 12,
+      "symbol-sort-key": ["-", 0, ["get", "n"]],
+      "text-allow-overlap": false,
+      "text-ignore-placement": false,
+      "text-padding": COUNT_PADDING,
+    },
+    paint: { "text-color": bubbleStep(p.rampInk) },
+  };
+}
+
+export function markerSource(data: GeoCollection, cluster: boolean): SourceSpec {
+  return cluster
+    ? { type: "geojson", data, cluster: true, clusterRadius: CLUSTER_RADIUS, clusterMaxZoom: CLUSTER_MAX_ZOOM }
+    : { type: "geojson", data };
+}
+
+/** `["step", input, a, 10, b, 40, c, 120, d]`. */
+function countStep(values: readonly (string | number)[]): Expression {
+  const out: Expression = ["step", ["get", "point_count"], values[0]];
+  CLUSTER_STEPS.forEach((n, i) => out.push(n, values[i + 1]));
+  return out;
+}
+
+export function clusterLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.clusters,
+    type: "circle",
+    source: SOURCES.markers,
+    filter: ["has", "point_count"],
+    // A larger cluster draws last, so it covers a smaller one and never the other way round.
+    layout: { "circle-sort-key": ["get", "point_count"] },
+    paint: {
+      "circle-color": countStep(p.ramp),
+      "circle-radius": countStep(CLUSTER_RADII),
+      "circle-stroke-color": p.halo,
+      "circle-stroke-width": 2,
+    },
+  };
+}
+
+export function clusterCountLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.clusterCount,
+    type: "symbol",
+    source: SOURCES.markers,
+    filter: ["has", "point_count"],
+    layout: {
+      "text-field": ["get", "point_count_abbreviated"],
+      "text-font": COUNT_FONT,
+      "text-size": 12,
+      // The largest cluster places first (a lower key places first), and a count whose box meets a
+      // placed one does not draw: it would sit inside the circle of the larger cluster. The box also
+      // keeps the name of a point off a cluster (MapLibre places the higher layer first).
+      "symbol-sort-key": ["-", 0, ["get", "point_count"]],
+      "text-allow-overlap": false,
+      "text-ignore-placement": false,
+      "text-padding": COUNT_PADDING,
+    },
+    paint: { "text-color": countStep(p.rampInk) },
+  };
+}
+
+export function pointLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.points,
+    type: "circle",
+    source: SOURCES.markers,
+    filter: ["!", ["has", "point_count"]],
+    paint: {
+      // An approximate point (`a`) is hollow: the card colour inside, its own colour as the ring.
+      "circle-color": ["case", ["==", ["get", "a"], 1], p.halo, ["get", "c"]],
+      "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, 4, 10, 7],
+      "circle-stroke-color": ["case", ["==", ["get", "a"], 1], ["get", "c"], p.halo],
+      "circle-stroke-width": ["case", ["==", ["get", "a"], 1], 2.5, 1.5],
+    },
+  };
+}
+
+/**
+ * The name of a point (`MapMarker.label`), under the point, with a halo of the card colour. The
+ * names may hide each other: a name that collides with another does not draw, so a crowded view
+ * shows the points and some names, never a pile of text. A cluster draws no name.
+ *
+ * The names draw above the points, so the circle of a near point never covers a letter. The
+ * clusters and the ring draw above the names (`composeStyle`).
+ */
+export function pointLabelLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.pointLabels,
+    type: "symbol",
+    source: SOURCES.markers,
+    filter: ["all", ["!", ["has", "point_count"]], ["has", "label"]],
+    layout: {
+      "text-field": ["get", "label"],
+      "text-font": LABEL_FONT,
+      "text-size": 11,
+      "text-anchor": "top",
+      "text-offset": [0, LABEL_OFFSET_EM],
+      "text-max-width": 10,
+      "text-allow-overlap": false,
+      "text-optional": true,
+    },
+    paint: {
+      "text-color": p.ring,
+      "text-halo-color": p.halo,
+      "text-halo-width": 1.5,
+    },
+  };
+}
+
+/**
+ * A box at each point that no name may cover. It draws nothing (`text-opacity` 0). MapLibre places
+ * the higher layer first, and this layer is above the names. So a name of a point, or a name of the
+ * street map, that would cover another point does not draw. The box of a point clears its own name
+ * (`LABEL_OFFSET_EM`).
+ */
+export function pointBoxLayer(): LayerSpec {
+  return {
+    id: LAYERS.pointBoxes,
+    type: "symbol",
+    source: SOURCES.markers,
+    filter: ["!", ["has", "point_count"]],
+    layout: {
+      "text-field": "\u25CF",
+      "text-font": LABEL_FONT,
+      "text-size": POINT_BOX_SIZE,
+      "text-allow-overlap": true,
+      "text-ignore-placement": false,
+      "text-padding": 1,
+    },
+    paint: { "text-opacity": 0 },
+  };
+}
+
+// ── 3. The ring ──────────────────────────────────────────────────────────────
+
+export function ringData(marker: MapMarker | null): GeoCollection {
+  return {
+    type: "FeatureCollection",
+    features: marker
+      ? [{ type: "Feature", properties: { id: marker.id }, geometry: { type: "Point", coordinates: [marker.lng, marker.lat] } }]
+      : [],
+  };
+}
+
+export function ringLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.ring,
+    type: "circle",
+    source: SOURCES.ring,
+    paint: {
+      "circle-radius": 11,
+      "circle-color": p.ring,
+      "circle-opacity": 0,
+      "circle-stroke-color": p.ring,
+      "circle-stroke-width": 2.2,
+    },
+  };
+}
+
+// ── Routes ───────────────────────────────────────────────────────────────────
+
+export function routeData(routes: readonly MapRoute[]): GeoCollection {
+  return {
+    type: "FeatureCollection",
+    features: routes
+      .map((r) => ({ id: r.id, points: routePoints(r) }))
+      .filter((r) => r.points.length >= 2)
+      .map((r): GeoFeature => ({ type: "Feature", properties: { id: r.id }, geometry: { type: "LineString", coordinates: r.points } })),
+  };
+}
+
+export function routeLayers(p: MapPalette): LayerSpec[] {
+  const layout = { "line-join": "round", "line-cap": "round" };
+  return [
+    { id: LAYERS.routeCasing, type: "line", source: SOURCES.routes, layout, paint: { "line-color": p.halo, "line-width": 7 } },
+    { id: LAYERS.route, type: "line", source: SOURCES.routes, layout, paint: { "line-color": p.route, "line-width": 4 } },
+  ];
+}
+
+// ── 5. Regions, and the official outline ─────────────────────────────────────
+
+export function boundarySource(name: "india-outline" | "india-states" | "countries"): SourceSpec {
+  return { type: "geojson", data: boundaryUrl(name), promoteId: "key" };
+}
+
+/**
+ * The thresholds of the region ramp for the largest value, strictly rising, from 1. A region with
+ * no value, or 0, draws no fill.
+ */
+export function regionStops(max: number): number[] {
+  if (!(max >= 1)) return [1];
+  const out: number[] = [];
+  for (const f of [0, 0.15, 0.35, 0.6, 0.85]) {
+    const t = Math.max(1, Math.ceil(1 + (max - 1) * f));
+    if (out.length === 0 || t > out[out.length - 1]) out.push(t);
+  }
+  return out;
+}
+
+/** The fill colour of a region: the step of its feature state `v` on the region ramp. */
+export function regionFill(p: MapPalette, max: number): Expression {
+  const stops = regionStops(max);
+  // The first stop is 1, so the value below it (0, or none) takes the opacity of 0 anyway.
+  const ramp = p.regionRamp.slice(p.regionRamp.length - stops.length);
+  const out: Expression = ["step", VALUE, ramp[0]];
+  stops.forEach((t, i) => out.push(t, ramp[i]));
+  return out;
+}
+
+export function regionLayers(p: MapPalette, max: number): LayerSpec[] {
+  const paint = {
+    "fill-color": regionFill(p, max),
+    "fill-opacity": ["case", [">", VALUE, 0], 0.85, 0],
+  };
+  return [
+    { id: LAYERS.countriesFill, type: "fill", source: SOURCES.countries, maxzoom: STATES_MIN_ZOOM, paint },
+    {
+      id: LAYERS.countriesFarFill,
+      type: "fill",
+      source: SOURCES.countries,
+      minzoom: STATES_MIN_ZOOM,
+      maxzoom: BORDER_MAX_ZOOM,
+      filter: ["!=", ["get", "key"], "IN"],
+      paint,
+    },
+    { id: LAYERS.statesFill, type: "fill", source: SOURCES.states, minzoom: STATES_MIN_ZOOM, maxzoom: BORDER_MAX_ZOOM, paint },
+  ];
+}
+
+export function statesLineLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.statesLine,
+    type: "line",
+    source: SOURCES.states,
+    minzoom: 2.5,
+    maxzoom: BORDER_MAX_ZOOM,
+    paint: {
+      "line-color": p.stateLine,
+      "line-opacity": 0.45,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 3, 0.4, 7, 1.2],
+    },
+  };
+}
+
+export function outlineLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.outline,
+    type: "line",
+    source: SOURCES.outline,
+    maxzoom: BORDER_MAX_ZOOM,
+    paint: {
+      "line-color": p.outline,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 2, 0.6, 7, 1.6],
+    },
+  };
+}
+
+// ── One style ────────────────────────────────────────────────────────────────
+
+export interface OverlayInput {
+  palette: MapPalette;
+  /** The markers that draw (`splitMarkers`). */
+  markers: readonly MapMarker[];
+  cluster: boolean;
+  colorBy?: MapColorBy;
+  /** The point with the highlight ring, or `null`. */
+  ring: MapMarker | null;
+  routes: readonly MapRoute[];
+  /** The largest region value, or `null` with no regions. */
+  regionMax: number | null;
+  /** The server bubbles (CRX 11d). Absent, the style holds none of their layers. */
+  bubbles?: readonly MapBubble[];
+}
+
+/**
+ * The base style with the layers of the part. The fills and the lines of the part go below the
+ * first label of the base map, so a place name stays readable. The layers of the points go on top
+ * of everything, in this order from the bottom: the points, their names, the hidden boxes of the
+ * points, the clusters with their counts, and the ring. So no circle of a point covers a name, no
+ * name covers another point, and the ring shows on a cluster.
+ */
+export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
+  const p = input.palette;
+  const firstLabel = base.layers.findIndex((l) => l.type === "symbol");
+  const split = firstLabel < 0 ? base.layers.length : firstLabel;
+  const sources: Record<string, SourceSpec> = {
+    ...base.sources,
+    [SOURCES.outline]: boundarySource("india-outline"),
+    [SOURCES.states]: boundarySource("india-states"),
+    [SOURCES.routes]: { type: "geojson", data: routeData(input.routes) },
+    [SOURCES.markers]: markerSource(markerData(input.markers, input.colorBy, p), input.cluster),
+    [SOURCES.ring]: { type: "geojson", data: ringData(input.ring) },
+  };
+  if (input.bubbles) sources[SOURCES.bubbles] = { type: "geojson", data: bubbleData(input.bubbles) };
+  const below: LayerSpec[] = [];
+  if (input.regionMax !== null) {
+    sources[SOURCES.countries] = boundarySource("countries");
+    below.push(...regionLayers(p, input.regionMax));
+  }
+  below.push(statesLineLayer(p), outlineLayer(p));
+  const top: LayerSpec[] = [...routeLayers(p), pointLayer(p), pointLabelLayer(p), pointBoxLayer()];
+  if (input.cluster) top.push(clusterLayer(p), clusterCountLayer(p));
+  if (input.bubbles) top.push(bubbleLayer(p), bubbleCountLayer(p));
+  top.push(ringLayer(p));
+  return {
+    ...base,
+    sources,
+    layers: [...base.layers.slice(0, split), ...below, ...base.layers.slice(split), ...top],
+  };
+}

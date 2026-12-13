@@ -193,6 +193,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # (workbench/control_plane/e2e/touch-targets.spec.ts). A test-only read of
     # the test runner. No integration may write it.
     "TOUCH_OUT",
+    # STU-MAPS 11c (task 6242): the street map file that the map e2e harness
+    # serves in place of the fixture (workbench/control_plane/e2e/maps/
+    # mapHarness.ts). A test-only read of the test runner. No integration may
+    # write it.
+    "MAPS_TILES",
     # WS-FIND FIND-2 (find_engine.md section 8): the orgs whose search hits say
     # how they matched. It changes the order and the text of each answer, so
     # only the owner writes it (work_plan.md section 6 D4).
@@ -264,6 +269,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # §18.10: the orgs whose chat shows a new mail on the card that the member
     # edits. It changes the card of a send, so only the operator writes it.
     "EMAIL_EDIT_CARD_ORGS",
+    # §18.9.2 (task 6226): the orgs where a late Approve of the plain send
+    # card sends its recorded mail. It sends mail, so only the operator writes
+    # it. The `CHAT_` prefix covers it too.
+    "CHAT_LATE_PLAIN_SEND_ORGS",
     # crm_platform.md CRM-Q30c (task 3868): the orgs whose CRM read tools say
     # how old the Zoho mirror of a module is. It changes what the chat reads
     # for the org, so only the operator writes it. The `CRM_` prefix covers it
@@ -545,6 +554,13 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # D271 TC-2a (task 6036): TEAM_CHATS_ORGS opens the history of a work
     # group for an org. A tenant must not open it, so only the owner writes it.
     "TEAM_CHATS_ORGS",
+    # D272 TC-WA-1 (task 4485): TEAM_CHATS_CONNECT_ORGS opens Connect WhatsApp
+    # and the door of the link service for an org. WA_GROUP_TRIAL_SECRET is
+    # the key of the wire, and WA_GROUP_TRIAL_CONTROL is the address of the
+    # service. A tenant must not set one, so only the owner writes them.
+    "TEAM_CHATS_CONNECT_ORGS",
+    "WA_GROUP_TRIAL_SECRET",
+    "WA_GROUP_TRIAL_CONTROL",
     # WS-MCP MCP-P1b-1: APP_REQUESTS_ORGS opens the approval store of the app
     # door for an org. A request waits for a member and can then run, so only
     # the owner writes it.
@@ -603,6 +619,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-AGA AGA-6: AGENTS_VIEW_ORGS opens the member view of agents for an
     # org. The view reads the agent runs of the org, so only the owner writes it.
     "AGENTS_VIEW_ORGS",
+    # ORG-USAGE-1 (D273): MEMBER_USAGE_ORGS opens the usage report of an org.
+    # The report shows the counts of each member to the admins, so only the
+    # owner writes it.
+    "MEMBER_USAGE_ORGS",
     # WS-MCP SW-102: AGENT_MAP_ORGS opens the map read of the agent runs for
     # an org. The map reads the runs of the org, so only the owner writes it.
     "AGENT_MAP_ORGS",
