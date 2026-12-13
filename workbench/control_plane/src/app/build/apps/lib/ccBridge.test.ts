@@ -11,7 +11,21 @@ import { READ_REFUSED_WORDS } from "@/lib/studio/screenMemberWords";
 import MAIN_SDK from "./__fixtures__/mainScreenSdk.json";
 import { createRealDoor } from "@/lib/studio/realDoor";
 import { BYTES_REASON, NOT_A_FILE, PART_REFUSED, type FileBytes, type PickRequest } from "@/lib/studio/fileRef";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+
+import { MapRequestError } from "@/lib/maps/requests";
+import { createTileLoader } from "@/lib/maps/tileLoader";
+import type { MapRequest, MapTransport } from "@/lib/maps/types";
+import { MAP_CREDITS } from "@/lib/maps/words";
 import {
+  CREDIT_CLICK_REASON,
+  CREDIT_REASON,
+  MAP_CACHE_BYTES,
+  MAP_FETCH_REASON,
+  MAP_REQUEST_REASON,
+  createMapCache,
+  openNoOpener,
   APP_METHOD_NAMES,
   ACCEPT_REASON,
   BridgeCallError,
@@ -502,7 +516,7 @@ function nodeOf(El: typeof FakeElement, link: unknown = null, href: string | nul
 
 /** Run the screen SDK in a fake frame, and keep what it posts to its parent. */
 // STU-LAND (task 5554): the cases below run the code-first SDK unless they pass `codeFirst` false.
-function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, codeFirst = true, uploads = false) {
+function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, codeFirst = true, uploads = false, maps = false) {
   // Each run gets its own Element, so a screen that changes the prototype changes only its own run.
   class Element extends FakeElement {}
   const posted: Record<string, unknown>[] = [];
@@ -541,7 +555,7 @@ function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, 
     String,
     Element,
   };
-  const sdk = buildScreenSdk({ slug: "fixture", nonce, me, codeFirst, uploads });
+  const sdk = buildScreenSdk({ slug: "fixture", nonce, me, codeFirst, uploads, maps });
   const code = sdk.replace(/^\s*<script>/, "").replace(/<\/script>\s*$/, "");
   vm.runInNewContext(code, box);
   const reply = (data: Record<string, unknown>) => listeners.message?.forEach((fn) => fn({ source: parent, data }));
@@ -1951,5 +1965,315 @@ describe("door.download is bounded (STU-FILE Q6)", () => {
     expect(freed).toEqual([1]);
     d.dispose();
     expect(freed).toEqual([1, 2, 3]);
+  });
+});
+
+// ── STU-MAPS MAPS-1a D2 and D4 (task 6291): the map lane and the credit opener ────────────────────────────────
+//
+// Mutations, each turns a named case red:
+//   - take from the shared bucket for `maps.tile` -> "never takes from the shared bucket".
+//   - drop a part check of `mapRequestOf` -> "a bad part gets door_refused, and no fetch runs".
+//   - drop the answer cap, or give a boundary file the cap of a tile -> "caps each answer".
+//   - cache a 404 -> "keeps only a 200 in the cache of the page".
+//   - give the kit a rejection for a 429 -> "gives the kit the status".
+//   - accept a URL in `maps.openCredit` -> "opens only the fixed href of one of the 4 credits".
+const MAP_REPO = path.resolve(__dirname, "../../../../../../..");
+const tileCall = (z: number, x: number, y: number) => ({ method: "maps.tile", args: [{ kind: "tile", z, x, y }] });
+const bytesOf = (n: number) => new ArrayBuffer(n);
+
+/** A dispatcher with the lane on, a fake fetch that counts its calls, and a cache of its own. */
+function mapDispatcher(fetch: MapTransport, extra: Parameters<typeof screenDispatcher>[0] extends infer O ? Partial<O> : never = {}) {
+  const calls: MapRequest[] = [];
+  const d = screenDispatcher({
+    door: quickDoor(async () => []),
+    navigate: () => undefined,
+    maps: true,
+    mapCache: createMapCache(MAP_CACHE_BYTES),
+    mapFetch: (r, s) => { calls.push(r); return fetch(r, s); },
+    ...extra,
+  });
+  return { d, calls };
+}
+
+describe("cc.maps in the screen SDK (MAPS-1a D4)", () => {
+  it("is absent off the fact, and the script is main's with the fact and no code-first fact", () => {
+    const { slug, nonce, script } = MAIN_SDK;
+    expect(buildScreenSdk({ slug, nonce, maps: true })).toBe(script);
+    const off = runScreenSdk("n-m", undefined, true, false, false);
+    expect(Object.keys(off.win.cc as object)).not.toContain("maps");
+    expect(off.sdk).not.toMatch(/maps\.tile|openCredit|__SM_MAPS__/);
+  });
+
+  it("on the fact, cc.maps posts only the named keys of one request, and one string for a credit", () => {
+    const on = runScreenSdk("n-m", undefined, true, false, true);
+    const maps = (on.win.cc as { maps: Record<string, (...a: unknown[]) => Promise<unknown>> }).maps;
+    expect(Object.keys(maps).sort()).toEqual(["openCredit", "tile"]);
+    expect(Object.isFrozen(maps)).toBe(true);
+    void maps.tile({ kind: "tile", z: 1, x: 0, y: 1, extra: "x", url: "https://evil.example" }).catch(() => undefined);
+    const sent = on.posted[on.posted.length - 1] as { method: string; args: Record<string, unknown>[]; nonce: string };
+    expect(sent.method).toBe("maps.tile");
+    expect(sent.nonce).toBe("n-m");
+    expect(Object.keys(sent.args[0]).sort()).toEqual(["ext", "kind", "name", "ratio", "stack", "start", "x", "y", "z"]);
+    expect(sent.args[0]).toMatchObject({ kind: "tile", z: 1, x: 0, y: 1 });
+    void maps.openCredit({ toString: () => "DataMeet" }).catch(() => undefined);
+    expect((on.posted[on.posted.length - 1] as { args: unknown[] }).args).toEqual(["DataMeet"]);
+    expect(on.sdk).not.toMatch(/__(SM|SF|CF)_[A-Z]+__/);
+  });
+});
+
+describe("the map lane of the screen dispatcher (MAPS-1a D4)", () => {
+  // D4 as written: the bucket of the lane (60 a second) is above the cap of a member at the gateway (1,200 a minute,
+  // 20 a second). So the 429 of the gateway is the real limit, and the lane passes it to the kit.
+  it("pins its limits as D4 writes them", () => {
+    expect(SCREEN_CALL_LIMITS.map_calls_per_second).toBe(60);
+    expect(SCREEN_CALL_LIMITS.map_calls_at_once).toBe(6);
+    expect(SCREEN_CALL_LIMITS.map_calls_waiting).toBe(64);
+    expect(SCREEN_CALL_LIMITS.map_fetches_per_window).toBe(3_000);
+    expect(SCREEN_CALL_LIMITS.map_window_seconds).toBe(300);
+    expect(SCREEN_CALL_LIMITS.map_tile_bytes).toBe(524_288);
+    expect(SCREEN_CALL_LIMITS.map_boundary_bytes).toBe(1_048_576);
+    expect(MAP_CACHE_BYTES).toBe(32 * 1024 * 1024);
+  });
+
+  it("is no method off the fact, and fetches nothing", async () => {
+    let fetched = 0;
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, mapFetch: async () => { fetched += 1; return bytesOf(1); } });
+    for (const call of [tileCall(0, 0, 0), { method: "maps.openCredit", args: ["DataMeet"] }]) {
+      await expect(d(call)).rejects.toMatchObject({ code: "door_refused", reason: "A screen has no such method." });
+    }
+    expect(fetched).toBe(0);
+  });
+
+  it("never takes from the shared bucket of the door", async () => {
+    const t = 1000;
+    const { d } = mapDispatcher(async () => bytesOf(8), { now: () => t });
+    // 60 map calls in one instant: the bucket of the lane.
+    const map: string[] = [];
+    for (let i = 0; i < 61; i++) map.push(await codeOf(d(tileCall(14, 10000 + i, 7000))));
+    expect(map.filter((c) => c === "ok")).toHaveLength(60);
+    expect(map[60]).toBe("runtime_busy");
+    // The door still has its 20 calls in the same instant.
+    const reads: string[] = [];
+    for (let i = 0; i < 21; i++) reads.push(await codeOf(d(READ)));
+    expect(reads.filter((c) => c === "ok")).toHaveLength(20);
+    expect(reads[20]).toBe("runtime_busy");
+  });
+
+  it("a bad part gets door_refused, and no fetch runs", async () => {
+    const { d, calls } = mapDispatcher(async () => bytesOf(8), { limits: { map_calls_per_second: 1e6, calls_per_second: 1e6 } });
+    const bad: unknown[] = [
+      null, "tile", [1, 2], {}, { kind: "file", name: "x" },
+      { kind: "tile", z: 16, x: 0, y: 0 }, { kind: "tile", z: -1, x: 0, y: 0 }, { kind: "tile", z: 1.5, x: 0, y: 0 },
+      { kind: "tile", z: "1", x: 0, y: 0 }, { kind: "tile", z: 1, x: 2, y: 0 }, { kind: "tile", z: 1, x: 0, y: -1 },
+      { kind: "boundary", name: "../countries" }, { kind: "boundary", name: "districts" },
+      { kind: "glyph", stack: "Comic Sans", start: 0 }, { kind: "glyph", stack: "Noto Sans Regular", start: 100 },
+      { kind: "glyph", stack: "Noto Sans Regular", start: 65536 },
+      { kind: "sprite", name: "evil", ratio: 1, ext: "json" }, { kind: "sprite", name: "light", ratio: 3, ext: "json" },
+      { kind: "sprite", name: "light", ratio: 1, ext: "svg" },
+    ];
+    for (const raw of bad) {
+      await expect(d({ method: "maps.tile", args: [raw] }), JSON.stringify(raw)).rejects.toMatchObject({ code: "door_refused", reason: MAP_REQUEST_REASON });
+    }
+    await expect(d({ method: "maps.tile", args: [{ kind: "tile", z: 0, x: 0, y: 0 }, "more"] })).rejects.toMatchObject({ code: "door_refused" });
+    expect(calls).toEqual([]);
+    // Each kind of the closed set goes through, with only its own keys.
+    for (const ok of [
+      { kind: "tile", z: 15, x: 32767, y: 0 }, { kind: "boundary", name: "india-outline" },
+      { kind: "glyph", stack: "Noto Sans Regular", start: 65280 }, { kind: "sprite", name: "dark", ratio: 2, ext: "png", z: 9 },
+    ]) await expect(d({ method: "maps.tile", args: [ok] })).resolves.toBeInstanceOf(TransferAnswer);
+    expect(calls).toEqual([
+      { kind: "tile", z: 15, x: 32767, y: 0 }, { kind: "boundary", name: "india-outline" },
+      { kind: "glyph", stack: "Noto Sans Regular", start: 65280 }, { kind: "sprite", name: "dark", ratio: 2, ext: "png" },
+    ]);
+  });
+
+  it("gives the kit the status of the BFF: the bytes of a 200 by transfer, a 204, a 404, a 400 and a 429 with its wait", async () => {
+    const answers: Record<string, () => Promise<ArrayBuffer | null>> = {
+      "1/0/0": async () => bytesOf(16),
+      "1/0/1": async () => null,
+      "1/1/0": async () => { throw new MapRequestError(404, "tile"); },
+      "1/1/1": async () => { throw new MapRequestError(400, "tile"); },
+      "2/0/0": async () => { throw new MapRequestError(429, "tile", 2000); },
+      "2/0/1": async () => { throw new MapRequestError(503, "tile"); },
+      "2/1/0": async () => { throw new TypeError("Failed to fetch"); },
+    };
+    const { d } = mapDispatcher(async (r) => answers[r.kind === "tile" ? `${r.z}/${r.x}/${r.y}` : ""]());
+    const ok = (await d(tileCall(1, 0, 0))) as TransferAnswer;
+    expect(ok).toBeInstanceOf(TransferAnswer);
+    expect((ok.value as { status: number }).status).toBe(200);
+    expect(((ok.value as { bytes: ArrayBuffer }).bytes).byteLength).toBe(16);
+    expect(ok.transfer).toEqual([(ok.value as { bytes: ArrayBuffer }).bytes]);
+    await expect(d(tileCall(1, 0, 1))).resolves.toEqual({ status: 204 });
+    await expect(d(tileCall(1, 1, 0))).resolves.toEqual({ status: 404 });
+    await expect(d(tileCall(1, 1, 1))).resolves.toEqual({ status: 400 });
+    await expect(d(tileCall(2, 0, 0))).resolves.toEqual({ status: 429, retryAfterMs: 2000 });
+    await expect(d(tileCall(2, 0, 1))).resolves.toEqual({ status: 503 });
+    await expect(d(tileCall(2, 1, 0))).rejects.toMatchObject({ code: "door_refused", reason: MAP_FETCH_REASON });
+  });
+
+  it("caps each answer: 512 KiB for a tile, a glyph range and a sprite, and 1 MiB for a boundary file", async () => {
+    const size: Record<string, number> = {};
+    const { d } = mapDispatcher(async (r) => bytesOf(size[r.kind]));
+    size.tile = SCREEN_CALL_LIMITS.map_tile_bytes + 1;
+    expect(await codeOf(d(tileCall(3, 1, 1)))).toBe("limit_exceeded");
+    size.glyph = SCREEN_CALL_LIMITS.map_tile_bytes + 1;
+    expect(await codeOf(d({ method: "maps.tile", args: [{ kind: "glyph", stack: "Noto Sans Regular", start: 0 }] }))).toBe("limit_exceeded");
+    size.boundary = 703_308;
+    expect(await codeOf(d({ method: "maps.tile", args: [{ kind: "boundary", name: "countries" }] }))).toBe("ok");
+    size.boundary = SCREEN_CALL_LIMITS.map_boundary_bytes + 1;
+    expect(await codeOf(d({ method: "maps.tile", args: [{ kind: "boundary", name: "india-states" }] }))).toBe("limit_exceeded");
+  });
+
+  // The countries file of 11c is past the cap of a tile, so a boundary file has its own cap. Each built file, glyph
+  // range and sprite of the repo fits its cap.
+  it("each boundary file, glyph range and sprite of the repo fits the cap of its kind", () => {
+    const data = path.join(MAP_REPO, "apps/services/gateway/gateway/maps/data");
+    const sizes = Object.fromEntries(["india-outline", "india-states", "countries"].map((n) => [n, statSync(path.join(data, `${n}.geojson`)).size]));
+    for (const [n, b] of Object.entries(sizes)) expect(b, n).toBeLessThanOrEqual(SCREEN_CALL_LIMITS.map_boundary_bytes);
+    expect(sizes.countries).toBeGreaterThan(SCREEN_CALL_LIMITS.map_tile_bytes);
+    const pub = path.join(MAP_REPO, "workbench/control_plane/public/maps");
+    let largest = 0;
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir)) {
+        const full = path.join(dir, e);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (/\.(pbf|png|json)$/.test(e) && e !== "assets.json") largest = Math.max(largest, statSync(full).size);
+      }
+    };
+    for (const sub of ["glyphs", "sprites"]) walk(path.join(pub, sub));
+    expect(largest).toBeGreaterThan(0);
+    expect(largest).toBeLessThanOrEqual(SCREEN_CALL_LIMITS.map_tile_bytes);
+    expect(readFileSync(path.join(data, "countries.geojson")).byteLength).toBe(sizes.countries);
+  });
+
+  it("runs 6 calls at once, lets 64 wait, and gives the next one runtime_busy", async () => {
+    const gates: (() => void)[] = [];
+    let running = 0;
+    let peak = 0;
+    const { d } = mapDispatcher(
+      () => new Promise((resolve) => {
+        running += 1;
+        peak = Math.max(peak, running);
+        gates.push(() => { running -= 1; resolve(bytesOf(4)); });
+      }),
+      { limits: { map_calls_per_second: 1e6 } },
+    );
+    const all = Array.from({ length: 70 }, (_, i) => d(tileCall(14, i, 0)));
+    expect(await codeOf(d(tileCall(14, 99, 0)))).toBe("runtime_busy");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(gates).toHaveLength(6);
+    while (gates.length) {
+      gates.shift()?.();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    await expect(Promise.all(all)).resolves.toHaveLength(70);
+    expect(peak).toBe(6);
+  });
+
+  // Fix round 1 of the review. Mutations: count a hit of the cache -> the first half fails. Make the window a count for
+  // the life of the frame -> the last line fails, and Try again could never recover the map.
+  it("counts only the fetches, at most 3,000 in 5 minutes, and a frame that reached the cap recovers", async () => {
+    let t = 1_000;
+    const { d, calls } = mapDispatcher(async () => bytesOf(4), { now: () => t, limits: { map_calls_per_second: 1e9 } });
+    // 4,000 asks for one tile: one fetch, and each other ask is a hit of the cache, which counts for nothing.
+    for (let i = 0; i < 4_000; i++) await d(tileCall(0, 0, 0));
+    expect(calls).toHaveLength(1);
+    // 2,999 more fetches fill the window. The next fetch is refused, and a hit still answers.
+    for (let i = 0; i < 2_999; i++) await d(tileCall(14, i, 1));
+    expect(calls).toHaveLength(3_000);
+    expect(await codeOf(d(tileCall(14, 5_000, 1)))).toBe("runtime_busy");
+    expect(await codeOf(d(tileCall(0, 0, 0)))).toBe("ok");
+    // Within the window the cap holds. When the old fetches age out, the frame fetches again.
+    t += 299_000;
+    expect(await codeOf(d(tileCall(14, 5_001, 1)))).toBe("runtime_busy");
+    t += 1_001;
+    expect(await codeOf(d(tileCall(14, 5_002, 1)))).toBe("ok");
+  });
+
+  it("keeps only a 200 in the cache of the page, which the frames of one page share", async () => {
+    const cache = createMapCache(MAP_CACHE_BYTES);
+    let n = 0;
+    const fetch: MapTransport = async (r) => {
+      n += 1;
+      if (r.kind === "tile" && r.z === 2) throw new MapRequestError(404, "tile");
+      return r.kind === "tile" && r.z === 3 ? null : new Uint8Array([1, 2, 3]).buffer;
+    };
+    const a = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, maps: true, mapCache: cache, mapFetch: fetch });
+    const b = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, maps: true, mapCache: cache, mapFetch: fetch });
+    const first = (await a(tileCall(1, 0, 0))) as TransferAnswer;
+    // The frame takes the buffer that moved. The cache keeps its own copy.
+    structuredClone(first.value, { transfer: first.transfer });
+    const second = (await b(tileCall(1, 0, 0))) as TransferAnswer;
+    expect(new Uint8Array((second.value as { bytes: ArrayBuffer }).bytes)).toEqual(new Uint8Array([1, 2, 3]));
+    expect(n).toBe(1);
+    // A 404 of a flag that is off, and a missing tile, go to the BFF each time.
+    for (const dsp of [a, b]) {
+      await dsp(tileCall(2, 0, 0));
+      await dsp(tileCall(3, 0, 0));
+    }
+    expect(n).toBe(5);
+    const small = createMapCache(10);
+    small.set("a", bytesOf(6));
+    small.set("b", bytesOf(6));
+    expect(small.get("a")).toBeUndefined();
+    expect(small.bytes).toBe(6);
+  });
+
+  // The 11c tile loader joins the asks of one page, so the ancestor ladder of a sparse source costs one lane call for
+  // each z/x/y. A view of 12 tiles at zoom 14 over Dubai, where the file holds data at zoom 6 only: each missing tile
+  // asks its ancestors up to 10 levels. With no join, that is 12 + 12 x 8 = 108 calls.
+  it("counts the sparse ladder: each z/x/y of a view of 12 tiles at zoom 14 is one lane call", async () => {
+    const { d } = mapDispatcher(async (r) => (r.kind === "tile" && r.z <= 6 ? bytesOf(8) : null), { limits: { map_calls_per_second: 1e6 } });
+    const lane: MapTransport = async (request) => {
+      const out = (await d({ method: "maps.tile", args: [request] })) as TransferAnswer | { status: number };
+      return out instanceof TransferAnswer ? (out.value as { bytes: ArrayBuffer }).bytes : null;
+    };
+    const loader = createTileLoader((key, signal) => {
+      const [z, x, y] = key.split("/").map(Number);
+      return lane({ kind: "tile", z, x, y }, signal);
+    });
+    // Dubai at zoom 14: x 10708 to 10711, y 7016 to 7018. The four columns share 2 parents at zoom 13.
+    const view: [number, number, number][] = [];
+    for (let x = 10708; x <= 10711; x++) for (let y = 7016; y <= 7018; y++) view.push([14, x, y]);
+    const ancestors = new Set<string>();
+    await Promise.all(view.map(async ([z0, x0, y0]) => {
+      if ((await loader.load(`${z0}/${x0}/${y0}`)) !== null) return;
+      for (let up = 1; up <= 10; up++) {
+        const [z, x, y] = [z0 - up, x0 >> up, y0 >> up];
+        ancestors.add(`${z}/${x}/${y}`);
+        if ((await loader.load(`${z}/${x}/${y}`)) !== null) return;
+      }
+    }));
+    expect(view).toHaveLength(12);
+    expect(loader.calls).toBe(12 + ancestors.size);
+    expect(loader.calls).toBe(23);
+  });
+});
+
+describe("the credit opener of a screen (MAPS-1a D2)", () => {
+  it("opens only the fixed href of one of the 4 credits, with noopener, and only from a click", async () => {
+    const opened: string[] = [];
+    let active = true;
+    const { d } = mapDispatcher(async () => null, { openUrl: (href) => opened.push(href), activation: () => active, limits: { calls_per_second: 1e6 } });
+    expect(MAP_CREDITS.map((c) => c.name)).toEqual(["DataMeet", "Natural Earth", "Protomaps", "© OpenStreetMap"]);
+    for (const c of MAP_CREDITS) await expect(d({ method: "maps.openCredit", args: [c.name] })).resolves.toBe(true);
+    expect(opened).toEqual(MAP_CREDITS.map((c) => c.href));
+    for (const bad of [["https://evil.example"], ["DataMeet "], [3], [], ["DataMeet", "https://evil.example"], [{ name: "DataMeet" }]]) {
+      await expect(d({ method: "maps.openCredit", args: bad }), JSON.stringify(bad)).rejects.toMatchObject({ code: "door_refused", reason: CREDIT_REASON });
+    }
+    active = false;
+    await expect(d({ method: "maps.openCredit", args: ["DataMeet"] })).rejects.toMatchObject({ code: "door_refused", reason: CREDIT_CLICK_REASON });
+    expect(opened).toHaveLength(4);
+  });
+
+  it("the parent opens a new tab with noopener and noreferrer", () => {
+    const open = vi.fn();
+    vi.stubGlobal("window", { open });
+    try {
+      openNoOpener("https://www.openstreetmap.org/copyright");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(open).toHaveBeenCalledWith("https://www.openstreetmap.org/copyright", "_blank", "noopener,noreferrer");
   });
 });

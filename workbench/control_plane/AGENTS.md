@@ -140,6 +140,17 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    Fences: conformance rule 9, `src/lib/maps/layers.test.ts`, `styles.test.ts`,
    `tileLoader.test.ts`, `requests.test.ts`, `e2e/map-view.spec.ts` and
    `src/app/api/maps/[[...path]]/route.test.ts`.
+   A screen frame draws the same part through `@cc/ui/maps`
+   (`src/lib/studio/kit/maps.tsx`, MAPS-1a D3). It is dark behind the fact
+   `studio_maps`. Its transport is the lane `cc.maps.tile` of `ccBridge.ts`,
+   and its colours are the `--cc-*` partners of `FRAME_COLOUR_ALIASES`. The
+   lane takes from its own bucket, never from the bucket of the door. It
+   answers `{status, bytes?, retryAfterMs?}`, so a frame reads 204, 404 and 429
+   as a page does. ⚠️ Only a screen with the fact gets `SCREEN_MAP_CSP`, which is
+   `FRAME_CSP` plus `worker-src blob:`. A credit link of a frame opens through
+   `cc.maps.openCredit`, by the name of the credit, never by a URL. Fences:
+   `ccBridge.test.ts`, `customScreenFrame.test.ts`, `kit/kitMaps.test.ts`,
+   `screenVendors.test.ts` and `e2e/studio-map-frame.spec.ts`.
    **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
    chat templates, the report card and the App Home draw it. Do not add a
    second tile. **`src/components/ui/CardTile.tsx` is the one place tile.**

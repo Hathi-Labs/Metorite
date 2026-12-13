@@ -6,7 +6,7 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-13): CRX 11c MERGED (PR 4545, `29acf62829`), dark. CRX 11c-b (task 6290, the polish of the part) is in build on the branch `maps-11c-b-mt-8c77eed0`.** The part has no flag and no caller yet. The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1a to MAPS-6 are not built.
+**Status (2026-12-13): `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). `main` holds MAPS-1a-i too (PR 4561, task 6249), dark. MAPS-1a-ii is BUILT on the branch `maps-1a-ii-mt-217f0d18` (PR 4570, task 6291), dark, and waits for merge.** The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1b to MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has no task yet. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -342,7 +342,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - `maplibre-gl` joins `SCREEN_VENDOR_IMPORTS` (`src/lib/studio/screenCompile.ts`), with `needs: []`. Its vendor file holds the worker source and the CSS. On load, it calls `setWorkerUrl` with a `blob:` URL of the worker and the suffix `#.cjs`, as the spike did.
 - `@cc/ui/maps` joins the list with `needs: ["maplibre-gl"]`. It is repo source, not an npm package. `src/lib/studio/kit/maps.tsx` (new) exports `MapView.tsx` of 11c with the lane as its transport, and the same style.
   - `ScreenVendor` gets an optional field `source: "kit"`. `scripts/build-screen-runtime.mjs` bundles a kit source from the repo.
-  - `screenAssetBuild.test.ts` pins the sha256 of a kit source, in place of the pin from `package.json`.
+  - `screenVendors.test.ts` pins the sha256 of a kit source, in place of the pin from `package.json`.
 - Both entries carry `dark: "maps"`. `resolveImport` refuses a dark entry with plain words when the fact is off.
 - `scripts/build-studio-kit.mjs` leaves a dark entry out of `screen_imports.json`. So the outside kit does not change here, and MAPS-4 adds the entries.
 - The gateway reads `screen_imports.json` in the import check of the two folder check routes (`gateway/studio/screen_imports.py`). So until MAPS-4, those two routes refuse the map imports. Rung 1 does not use them. Mira checks a screen with `studio_check_screen`, which reads the compile of the browser.
@@ -361,7 +361,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - The lane has its own limits:
   - a bucket of 60 calls a second.
   - 6 calls in flight, and 64 that wait. The next call gets `runtime_busy`.
-  - 3,000 calls for each mount. The next call gets `runtime_busy`.
+  - 3,000 fetches in any 5 minutes for each frame. A hit of the cache of the page does not count. The next fetch gets `runtime_busy` (fix round 1 of the review: a count for the life of a mount kept Try again from working).
   - These limits count the ancestor ladder of a sparse source. Past zoom 6 outside India, MapLibre asks for each missing tile and then for each ancestor, up to 10 levels, for each child. The tile loader of 11c (`lib/maps/tileLoader.ts`) joins the asks in flight and keeps 512 tiles (32 MiB) for each page. So each z/x/y costs one call for each page, and a view of 12 tiles at zoom 14 over Dubai costs about 12 + 8 calls, not 90.
   - 512 KiB for each answer. A larger answer gets `limit_exceeded`.
   - **The 429 of the gateway is the real limit (the audit).** The gateway lets each member make 1,200 calls a minute (D6), which is 20 a second. The lane bucket of 60 a second and the 3,000 calls of a mount do not keep a page under that cap. The lane gives the 429 and its `Retry-After` to the kit as the answer of the call. The tile loader of 11c then waits a `Retry-After` of 5 s or less, or counts a failure.
@@ -473,7 +473,7 @@ Each item names its fence (R7). MAPS-1a has no SQL, so no item is R8.
    - It passes a 429 with its `Retry-After`, and a 503 with its body.
    - It passes the bytes of a 200 with `Content-Type`, `Cache-Control` and `ETag`.
 8. `flag_registry.py` and `docs/flag_reload.md` list `MAPS_ORGS` and `CRM_MAP_ORGS`, and the shell read answers `studio_maps`. Fence: `tests/unit/test_flag_registry.py`, `tests/unit/test_flag_reload.py` and `tests/unit/test_auth_me_shell.py`.
-9. The vendor file of `maplibre-gl` has the version of `package.json`. The sha256 pin of `@cc/ui/maps` holds, and the outside kit does not change. Fence: `screenAssetBuild.test.ts` and `src/lib/studio/outsideKit/kitFiles.test.ts`.
+9. The vendor file of `maplibre-gl` has the version of `package.json`. The sha256 pin of `@cc/ui/maps` holds, and the outside kit does not change. Fence: `src/lib/studio/screenVendors.test.ts`, `src/lib/studio/kit/kitMaps.test.ts` and `src/lib/studio/outsideKit/kitFiles.test.ts`.
 10. The limits match their twins and the golden file. Fence: `tests/unit/test_studio_code_error_codes.py` and `src/lib/studio/codeErrors.test.ts`.
 11. The refusal words of a map import are the same in the browser and in the server port. Fence: `tests/unit/test_studio_screen_imports.py`.
 12. The UI gate of DESIGN_SYSTEM §11 passes, with four captures: light, dark, compact density and a changed accent. One capture is at 390 px, and the PR holds a `Visual review:` line. Fence: advisory (the UI gate).
@@ -503,8 +503,8 @@ Each item names its fence (R7). MAPS-1a has no SQL, so no item is R8.
 
 ```bash
 timeout 900 uv run pytest -q tests/unit/test_maps_routes.py tests/unit/test_maps_redis_keys.py tests/unit/test_tenant_redis.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py tests/unit/test_auth_me_shell.py tests/unit/test_studio_code_error_codes.py tests/unit/test_studio_screen_imports.py
-cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps src/lib/studio/customScreenFrame.test.ts src/lib/studio/frameRuntime.test.ts src/lib/studio/screenCompile.test.ts src/lib/studio/screenAssetBuild.test.ts src/lib/studio/outsideKit/kitFiles.test.ts src/lib/studio/codeErrors.test.ts src/app/build/apps/lib/ccBridge.test.ts src/lib/shell/shellPrefs.test.ts "src/app/api/maps/[[...path]]/route.test.ts"
-cd workbench/control_plane && npx playwright test e2e/studio-map-frame.spec.ts --project=ci && npx playwright test -c e2e/maps-browsers.config.ts
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps src/lib/studio/customScreenFrame.test.ts src/lib/studio/frameRuntime.test.ts src/lib/studio/screenCompile.test.ts src/lib/studio/screenVendors.test.ts src/lib/studio/kit/kitMaps.test.ts src/lib/studio/useScreenCompile.test.ts src/lib/studio/outsideKit/kitFiles.test.ts src/lib/studio/codeErrors.test.ts src/app/build/apps/lib/ccBridge.test.ts src/lib/shell/shellPrefs.test.ts "src/app/api/maps/[[...path]]/route.test.ts"
+cd workbench/control_plane && npx playwright test e2e/studio-map-frame.spec.ts e2e/map-view.spec.ts --project=ci && npx playwright test -c e2e/maps-browsers.config.ts
 cd workbench/control_plane && node scripts/build-studio-kit.mjs --check
 python3 scripts/ai_studio_rows.py check
 ```
@@ -513,7 +513,7 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
 
 ### Built (1a-i), 2026-12-13
 
-1a-i is BUILT on the branch `maps-1a-i-mt-692e08de` (task 6249), dark. 1a-ii (task 6291) is not built.
+1a-i is BUILT on the branch `maps-1a-i-mt-692e08de` (task 6249), dark. "Built (1a-ii)" below holds the frame half.
 
 - **What is built.** D1, D5, D6 and D8 to D10. Done-when 6, 7, 8 and 14, and the fence of 10 (`map_tile_bytes` in the twins and the golden file).
 - **The flags.** `MAPS_ORGS` and `CRM_MAP_ORGS` are in `flag_registry.py`, and `acb_common/maps_flag.py` holds `maps_on` and `tiles_on`. CRX 11d (PR 4560) registered `CRM_MAP_ORGS` first, with its reader `crm.flags.map_allowed`. 1a-i keeps that entry, and `tiles_on` reads the same field. Neither flag is in `OWNER_ONLY_FLAGS`, because a tile spends nothing. The flip of `MAPS_ORGS` stays an `enforcement-flip`, after the owner preview.
@@ -524,6 +524,42 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
   - `dev_up.sh` gives the local gateway the fixture as `MAPS_PMTILES_PATH`, or the file of `DEV_UP_MAPS_PMTILES`.
 - **The local run (2026-12-13, fixture, `DEV_UP_ORGS_ON="MAPS_ORGS"`).** Through the BFF, `0/0/0` gave 200 with 93,230 plain bytes and `12/2930/1899` gave 251,504. `3/0/0` gave 204 with no body, and zoom 16 gave 400. With the flag off, each tile and boundary gave the one 404. The start line gave the sha256 that `sha256sum` gives for the fixture.
 - **Open.** The street map file is not on the box, and `MAPS_PMTILES_PATH` is not set there (`deploy-write`, `env-write`, `docs/street_map.md`).
+
+### Built (1a-ii), 2026-12-13
+
+1a-ii is BUILT on the branch `maps-1a-ii-mt-217f0d18` (task 6291), dark. PR 4570 holds it, on top of 1a-i (PR 4561, merged).
+
+- **What is built.** D2, D3 and D4, and the credit opener of D2. Done-when 1 to 5, 9, 11, 12 and 13. D7 holds by construction, because the lane never reads the door.
+- **Done-when 3 holds in a real browser.** `e2e/studio-map-frame.spec.ts` runs the real `CustomScreen` on the fixture street map, in the `ci` project.
+  - A vector tile, a glyph label, a sprite icon, the India outline, three markers, one route and the credit draw through `cc.maps.tile`.
+  - A fetch from the frame fails, and a fetch from a worker that the screen starts fails too.
+  - The same body passes in Firefox and WebKit (`e2e/maps/studio-map-frame.browsers.ts`, done-when 4).
+- **The CSP.** `SCREEN_MAP_CSP` is `FRAME_CSP` plus `; worker-src blob:`. `buildSrcDoc` gives it to the kind `screen` with the fact only.
+- **The two vendor files.**
+  - The `maplibre-gl` file holds the worker source and the sheet of the engine. It starts the worker from a `blob:` URL with the suffix `#.cjs`.
+  - The `@cc/ui/maps` file is a build of `kit/maps.tsx` over `MapView.tsx`, and it reads the engine from the frame.
+  - Each file puts its sheet first in the head of the frame. So the kit sheet and the screen sheet come later, and they keep the order of their own classes.
+  - The `version` of the kit file is the sha256 of its source files (`kitSourceVersion`). `screenVendors.test.ts` pins it.
+- **The lane.** It branches before the take of the shared bucket. Its limits are the limits of D4: 60 calls a second, 6 at once and 64 waiting. Fix round 1 changed the last limit. It is now 3,000 fetches in any 5 minutes, and a hit of the page cache does not count. The 429 of the gateway is the real limit, and the lane gives it to the kit with its `Retry-After`.
+- **The status crosses as an answer.** The lane answers `{status, bytes?, retryAfterMs?}` from `fetchTransport` of the page. The kit throws the same `MapRequestError` as a page. So 204, 404, 400 and 429 mean the same in a frame.
+- **The file `countries.geojson`.** It is 703,308 bytes. The build gives the kind `boundary` a cap of its own, 1 MiB, in `SCREEN_CALL_LIMITS` only. A split would change the closed set of PR 4561, and a new simplification would change the built data of 11c. A tile, a glyph range and a sprite keep 512 KiB.
+- **The cache.** A page keeps 32 MiB of 200 answers, keyed by the path. It keeps no 204 and no 404.
+- **The credit opener.** `cc.maps.openCredit(name)` takes one of the 4 names of `MAP_CREDITS`. The parent opens the fixed `href` with `noopener`, and only during the activation of a click. MapView takes the new prop `openCredit`.
+- **The sparse ladder.** A view of 12 tiles at zoom 14 over Dubai costs one call for each z/x/y: 23 calls, not 108. Its ancestors are 4 tiles at zoom 13 and one at each zoom from 12 to 6. The number "12 + 8" above takes one chain, and a block of 4 by 3 tiles has 2 parents in each direction.
+  - On the local stack with the full street map, a map of 360 px at zoom 14 over Dubai asked 11 tiles, each one once. These were 2 tiles at zoom 14 and 9 ancestors.
+- **The look (done-when 12).** The captures are in `workbench/control_plane/ux-shots/maps-1a-ii/`, which git ignores. They show light, dark, 390 px, compact density, a changed accent, no record, one record and 320 records in clusters.
+  - A screen frame takes its colours from the theme through `appTokens`, not from the accent or the density of the member. So under a violet accent the map keeps `--cc-primary`, as each screen does today.
+- **Fix round 1 of the review.**
+  - The strip of the IDE compiles with the map fact too (`compileStrip` of `useScreenCompile.ts`). So the strip and the Stage give one verdict and one cache entry for each screen.
+  - The kit reads a refusal of the lane as a page answer (`laneError`): a full lane is a 429, which the probe shows as busy. A lane that cannot send is a fetch that threw, as on a page. `probeVerdict` of `tileLoader.ts` holds the one rule of the probe.
+  - The probes of `e2e/studio-map-frame.spec.ts` are `no-cors` to paths with open CORS, and no probe request may reach the network. So only the CSP can make them pass.
+  - `main` holds 1a-i (squash `9e678ff022`), 11c-b and CRX 11d, and the branch merged `main` on 2026-12-13.
+- **The fences of done-when 1 and 9.** Done-when 1 is also in `screenCompile.test.ts`. The version pins of done-when 9 are in `screenVendors.test.ts`, where the pins of each library are, and not in `screenAssetBuild.test.ts`.
+- **The outside kit.** `screen_imports.json` gains two refusal cases and no library. The bundled check holds the dark list, and it never opens it.
+- **A category colour in a frame.** Each `--cat-N` reads the muted ink in a frame (task 4884). So `colorBy` with `category` draws one colour in a screen.
+- **Open.**
+  - Mira's rule, `show_map` and the chat card are MAPS-1b (task 6256).
+  - The lane has no cancel. A tile that MapLibre no longer needs keeps its slot until its fetch ends.
 
 ---
 
