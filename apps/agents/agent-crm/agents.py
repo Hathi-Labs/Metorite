@@ -2166,6 +2166,43 @@ async def _undo_setup(set_id: str) -> str:
             "Change history keeps each Undo.")
 
 
+def _setup_result_card(made: dict[str, Any], stages: int) -> dict[str, Any]:
+    """The data of the ``reportCard`` that closes a setup (SET-1b): the counts,
+    the end date of the Undo, and the pills that send the next line. The Undo
+    pill sends "Undo this setup", and ``crm_apply_setup`` then shows its own
+    card first."""
+    until = str(made.get("undo_until") or "")[:10]
+    try:
+        day = datetime.strptime(until, "%Y-%m-%d").strftime("%d %b %Y").lstrip("0")
+    except ValueError:
+        day = until
+    pipelines = [p for p in made.get("pipelines") or [] if isinstance(p, dict)]
+    fields = [f for f in made.get("fields") or [] if isinstance(f, dict)]
+    stats: list[dict[str, Any]] = []
+    if pipelines:
+        stats += [{"label": "Pipelines", "value": len(pipelines)}, {"label": "Stages", "value": stages}]
+    if fields:
+        stats.append({"label": "Fields", "value": len(fields)})
+    return {
+        "title": "Your CRM is set up",
+        "stats": stats,
+        "pills": ["Undo this setup", "Add my first lead", "Bring in my old customers",
+                  "Add my products"],
+        "note": f"You can undo this setup until {day}." if day else "",
+    }
+
+
+async def _show_setup_result(made: dict[str, Any], stages: int) -> None:
+    """Draw the result card of a setup in the chat. It never fails the write."""
+    try:
+        from acb_skills.write_artifact import emit_generative_ui
+
+        await emit_generative_ui(json.dumps({"type": "template", "props": {
+            "name": "reportCard", "data": _setup_result_card(made, stages)}}))
+    except Exception:  # the setup is made, so a card that did not draw is no error
+        return
+
+
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
 async def crm_apply_setup(
     pipelines: list[dict[str, Any]] | None = None,
@@ -2267,6 +2304,7 @@ async def crm_apply_setup(
         lines.append(f"{_setup_count(len(made_fields), 'field', 'fields')} ({labels})")
     field_undo = (" A field stays after the Undo when a record holds a value in it."
                   if made_fields else "")
+    await _show_setup_result(made, int(made.get("stages") or count))
     return (
         f"Set up the CRM: {' and '.join(lines) or 'nothing new'}. "
         f"The setup id is {made.get('change_set_id')}.{field_undo} "
