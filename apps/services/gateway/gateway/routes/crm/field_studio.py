@@ -983,7 +983,7 @@ async def create_field_in(
             text("SELECT key FROM crm_field_defs WHERE entity = :entity"),
             {"entity": stored},
         )).fetchall()
-    }
+    } | await _undone_keys(db, entity)
     key = validate_key(entity, make_key(entity, label, taken))
     probe = CustomField(
         key=key, label=label, type=payload.type, options=tuple(options or ()),
@@ -1022,9 +1022,53 @@ async def create_field_in(
     return row
 
 
-def key_taken(exc: DBAPIError) -> HTTPException | None:
-    """The 409 of a key that another write took at the same moment, or None."""
+#: The keys of the fields that an Undo deleted (SET-1c review round 1). A key
+#: never comes back: a record write that read the definitions before the Undo
+#: may still commit a value under it, and a new field of another type must
+#: never show that value. So the key stays taken, as a retired key does.
+_UNDONE_KEYS_SQL = (
+    "SELECT before ->> 'key' AS key FROM crm_change_log "
+    "WHERE organization_id = CAST(:organization_id AS uuid) AND area = :area "
+    "AND action = :action AND undoes_id IS NOT NULL AND before ->> 'entity' = :slug"
+)
+
+
+async def _undone_keys(db: Any, slug: str) -> set[str]:
+    org = current_tenant()
+    rows = (await db.execute(text(_UNDONE_KEYS_SQL), {
+        "organization_id": str(org) if org else None, "area": FIELD_AREA,
+        "action": change_log.DELETE, "slug": slug,
+    })).fetchall()
+    return {str(r.key) for r in rows if r.key}
+
+
+#: The unique key of ``crm_field_defs`` (migration 244).
+_FIELD_KEY_CONSTRAINT = "crm_field_defs_organization_id_entity_key_key"
+
+
+def _constraint_of(exc: BaseException) -> str | None:
+    """The constraint name of a driver error, along its chain, or None."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        name = getattr(seen, "constraint_name", None)
+        diag = getattr(seen, "diag", None)
+        name = name or getattr(diag, "constraint_name", None)
+        if isinstance(name, str) and name:
+            return name
+        seen = getattr(seen, "orig", None) or seen.__cause__
+    return None
+
+
+def key_taken(exc: DBAPIError, *, strict: bool = False) -> HTTPException | None:
+    """The 409 of a key that another write took at the same moment, or None.
+
+    *strict*: only when the driver names the unique key of ``crm_field_defs``.
+    The setup apply writes stages too, and a clash of a stage name is not a
+    clash of a field key (review round 1)."""
     if not _unique_violation(exc):
+        return None
+    name = _constraint_of(exc)
+    if (strict or name is not None) and name != _FIELD_KEY_CONSTRAINT:
         return None
     return HTTPException(status_code=409, detail={
         "code": "field_key_taken",
@@ -1500,13 +1544,22 @@ _CONVERT_MAP_SQL = (
     "OR (target_entity = :stored AND target_key = :key)"
 )
 
-#: The web forms with a question that fills a field of this key. A form names
-#: its target by id, so a key of another entity counts too: the Undo then
-#: refuses where it could go on, and never deletes a field that a form fills.
+#: The form key of a custom field, by the form target that fills it
+#: (``form_targets.lead_fields`` and ``deal_fields``). Contacts and companies
+#: have no form target.
+_FORM_KEY_PREFIX: dict[str, tuple[str, str]] = {
+    "leads": ("lead", "custom."),
+    "deals": ("deal", "deal.custom."),
+}
+
+#: The web form questions that fill one custom field: through ``field_key``, or
+#: through ``also`` (WF-2d). Review round 1: a form stores the key with its
+#: prefix, such as ``custom.<key>``, never the bare key.
 _FORMS_SQL = (
     "SELECT count(*) FROM crm_forms f, jsonb_array_elements("
     "CASE WHEN jsonb_typeof(f.fields) = 'array' THEN f.fields ELSE '[]'::jsonb END) q "
-    "WHERE q -> 'maps_to' ->> 'field_key' = :key"
+    "WHERE f.target = :target AND (q -> 'maps_to' ->> 'field_key' = :form_key "
+    "OR q -> 'maps_to' ->> 'also' = :form_key)"
 )
 
 
@@ -1521,12 +1574,16 @@ async def field_holders(db: Any, slug: str, key: str) -> tuple[int, list[str]]:
         {"key": key},
     )).scalar() or 0)
     named: list[str] = []
-    for sql, params, one, many in (
+    checks: list[tuple[str, dict[str, Any], str, str]] = [
         (_VALUE_GROUPS_SQL, {"slug": slug, "key": key}, "value group", "value groups"),
         (_CONVERT_MAP_SQL, {"stored": stored, "key": key},
          "line of the lead conversion map", "lines of the lead conversion map"),
-        (_FORMS_SQL, {"key": key}, "web form question", "web form questions"),
-    ):
+    ]
+    if slug in _FORM_KEY_PREFIX:
+        target, prefix = _FORM_KEY_PREFIX[slug]
+        checks.append((_FORMS_SQL, {"target": target, "form_key": f"{prefix}{key}"},
+                       "web form question", "web form questions"))
+    for sql, params, one, many in checks:
         n = int((await db.execute(text(sql), params)).scalar() or 0)
         if n:
             named.append(f"{n} {one if n == 1 else many}")

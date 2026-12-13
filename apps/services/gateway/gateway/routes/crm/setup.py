@@ -381,8 +381,8 @@ async def _check_fields(db: Any, plan: SetupPlanIn) -> None:
         if _fold_label(field.label) in held[field.entity]:
             raise HTTPException(status_code=422, detail=(
                 f"{field.entity.capitalize()} have a field named "
-                f"{change_log.quoted(field.label)} already. Use that field, or give "
-                "the new field another name."
+                f"{change_log.quoted(field.label)} already. Use that field (restore it "
+                "in CRM settings when it is retired), or give the new field another name."
             ))
 
 
@@ -488,7 +488,7 @@ class _DryRun(Exception):
 
 
 def _busy(exc: DBAPIError) -> HTTPException:
-    taken = key_taken(exc)
+    taken = key_taken(exc, strict=True)
     if taken is not None:
         return taken
     if not is_transient(exc):
@@ -518,7 +518,10 @@ async def preview_setup(
         payload = SetupPlanIn.model_validate_json(plan)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=(
-            "The plan is a list of pipelines, each with a name, a kind and its stages."
+            "The plan is a list of pipelines, each with a name, a kind and its stages, "
+            f"and a list of at most {MAX_FIELDS} fields. A field has a record type, a "
+            "label of 1 to 80 characters, a type, and at most "
+            f"{MAX_FIELD_OPTIONS} options."
         )) from exc
     _check_shape(payload)
     via = await change_log.via_of(request)
