@@ -24,7 +24,7 @@
  */
 import BaseMapView, { type MapViewProps as BaseMapViewProps } from "@/components/ui/MapView";
 import { decodeLine } from "@/lib/maps/geo";
-import { MapRequestError } from "@/lib/maps/requests";
+import { MAP_FETCH_REASON, MapRequestError } from "@/lib/maps/requests";
 import { mapStyle } from "@/lib/maps/styles";
 import { abortError } from "@/lib/maps/tileLoader";
 import type { MapRequest, MapToken, MapTransport } from "@/lib/maps/types";
@@ -105,16 +105,42 @@ export function laneBytes(request: MapRequest, answer: MapLaneAnswer | null | un
   throw new MapRequestError(status === 200 ? 502 : status, request.kind, wait);
 }
 
+/** The wait that the kit gives a busy lane, in ms. The tile loader asks once more after it (`retryDelay`). */
+export const LANE_BUSY_RETRY_MS = 1_000;
+
+/**
+ * The error of a refusal of the lane, as MapView reads an answer of a page (fix round 1 of the review). The SDK gives
+ * a refusal a `code` and no status, and the probe of MapView would read that as a street map that is down.
+ *
+ * - `runtime_busy` (the bucket, the queue or the window of the lane is full) is a 429 with a short wait. It keeps its
+ *   code, so the tile loader asks once more, and the probe says that the map is busy (`probeVerdict`).
+ * - `limit_exceeded` (one answer past its cap) is a 500: the server answered for this one tile, and the map stays.
+ * - `door_refused` with `MAP_FETCH_REASON` is a fetch that threw: it keeps no status, as on a page. Each other
+ *   `door_refused` is a request outside the closed set, a 400.
+ * - Any other error (a `timeout` of the call) keeps no status, as a probe that timed out on a page.
+ */
+export function laneError(request: MapRequest, err: unknown): unknown {
+  const e = err as { code?: unknown; reason?: unknown } | null;
+  if (e?.code === "runtime_busy") return Object.assign(new MapRequestError(429, request.kind, LANE_BUSY_RETRY_MS), { code: "runtime_busy" });
+  if (e?.code === "limit_exceeded") return new MapRequestError(500, request.kind);
+  if (e?.code === "door_refused" && e.reason !== MAP_FETCH_REASON) return new MapRequestError(400, request.kind);
+  return err;
+}
+
 /**
  * The transport of a frame. With no lane (the fact is off), each request fails with 404, which MapView reads as
- * "Maps are not turned on for this company". A refusal of the lane (`runtime_busy`, `limit_exceeded`,
- * `door_refused`) keeps its `code`, so the tile loader retries a full queue once (`retryDelay`).
+ * "Maps are not turned on for this company". A refusal of the lane becomes the error of `laneError`.
  */
 export const laneTransport: MapTransport = async (request, signal) => {
   if (signal.aborted) throw abortError();
   const lane = mapLane();
   if (!lane) throw new MapRequestError(404, request.kind);
-  const answer = await lane.tile(request);
+  let answer: MapLaneAnswer;
+  try {
+    answer = await lane.tile(request);
+  } catch (err) {
+    throw laneError(request, err);
+  }
   // The lane has no cancel. An answer that no request waits for goes nowhere.
   if (signal.aborted) throw abortError();
   return laneBytes(request, answer);

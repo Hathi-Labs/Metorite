@@ -2028,7 +2028,8 @@ describe("the map lane of the screen dispatcher (MAPS-1a D4)", () => {
     expect(SCREEN_CALL_LIMITS.map_calls_per_second).toBe(60);
     expect(SCREEN_CALL_LIMITS.map_calls_at_once).toBe(6);
     expect(SCREEN_CALL_LIMITS.map_calls_waiting).toBe(64);
-    expect(SCREEN_CALL_LIMITS.map_calls_per_mount).toBe(3_000);
+    expect(SCREEN_CALL_LIMITS.map_fetches_per_window).toBe(3_000);
+    expect(SCREEN_CALL_LIMITS.map_window_seconds).toBe(300);
     expect(SCREEN_CALL_LIMITS.map_tile_bytes).toBe(524_288);
     expect(SCREEN_CALL_LIMITS.map_boundary_bytes).toBe(1_048_576);
     expect(MAP_CACHE_BYTES).toBe(32 * 1024 * 1024);
@@ -2169,12 +2170,24 @@ describe("the map lane of the screen dispatcher (MAPS-1a D4)", () => {
     expect(peak).toBe(6);
   });
 
-  it("gives runtime_busy after 3,000 calls of one mount", async () => {
-    const { d, calls } = mapDispatcher(async () => bytesOf(4), { limits: { map_calls_per_second: 1e6 } });
-    for (let i = 0; i < 3_000; i++) await d(tileCall(0, 0, 0));
-    // One fetch: each later call came from the cache of the page, and each still counts for the mount.
+  // Fix round 1 of the review. Mutations: count a hit of the cache -> the first half fails. Make the window a count for
+  // the life of the frame -> the last line fails, and Try again could never recover the map.
+  it("counts only the fetches, at most 3,000 in 5 minutes, and a frame that reached the cap recovers", async () => {
+    let t = 1_000;
+    const { d, calls } = mapDispatcher(async () => bytesOf(4), { now: () => t, limits: { map_calls_per_second: 1e9 } });
+    // 4,000 asks for one tile: one fetch, and each other ask is a hit of the cache, which counts for nothing.
+    for (let i = 0; i < 4_000; i++) await d(tileCall(0, 0, 0));
     expect(calls).toHaveLength(1);
-    expect(await codeOf(d(tileCall(0, 0, 0)))).toBe("runtime_busy");
+    // 2,999 more fetches fill the window. The next fetch is refused, and a hit still answers.
+    for (let i = 0; i < 2_999; i++) await d(tileCall(14, i, 1));
+    expect(calls).toHaveLength(3_000);
+    expect(await codeOf(d(tileCall(14, 5_000, 1)))).toBe("runtime_busy");
+    expect(await codeOf(d(tileCall(0, 0, 0)))).toBe("ok");
+    // Within the window the cap holds. When the old fetches age out, the frame fetches again.
+    t += 299_000;
+    expect(await codeOf(d(tileCall(14, 5_001, 1)))).toBe("runtime_busy");
+    t += 1_001;
+    expect(await codeOf(d(tileCall(14, 5_002, 1)))).toBe("ok");
   });
 
   it("keeps only a 200 in the cache of the page, which the frames of one page share", async () => {

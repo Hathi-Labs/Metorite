@@ -40,6 +40,10 @@ const ROOT = path.resolve(__dirname, "..", "..");
 const ORIGIN = "http://localhost:3991";
 const SHOTS = process.env.STUDIO_MAP_SHOTS;
 
+/** The two paths that only the probes of the network ask for. The harness answers each one, with CORS open. */
+const PROBE_FRAME = "/csp-probe/frame";
+const PROBE_WORKER = "/csp-probe/worker";
+
 /** The screen: three markers, one route, our street map, and the two probes of the network. */
 export const MAP_SCREEN = {
   "index.tsx": [
@@ -67,10 +71,12 @@ export const MAP_SCREEN = {
     "",
     "async function probes(): Promise<[string, string]> {",
     "  let frame = \"\";",
-    `  try { await fetch("${ORIGIN}/api/maps/tiles/0/0/0"); frame = "resolved"; } catch { frame = "blocked"; }`,
+    // no-cors, on a path that only the probe asks for and that the harness answers with Access-Control-Allow-Origin.
+    // So CORS cannot block it: only connect-src can (review fix round 1).
+    `  try { await fetch("${ORIGIN}${PROBE_FRAME}", { mode: "no-cors" }); frame = "resolved"; } catch { frame = "blocked"; }`,
     "  let worker = \"\";",
     "  try {",
-    `    const src = 'fetch("${ORIGIN}/api/maps/tiles/0/0/0").then(function(){postMessage("resolved")},function(){postMessage("blocked")})';`,
+    `    const src = 'fetch("${ORIGIN}${PROBE_WORKER}", { mode: "no-cors" }).then(function(){postMessage("resolved")},function(){postMessage("blocked")})';`,
     '    const wk = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));',
     "    worker = await new Promise<string>((resolve) => {",
     "      wk.onmessage = (e) => resolve(String(e.data));",
@@ -204,6 +210,10 @@ async function open(page: Page, mode: "light" | "dark", width: number, maps = tr
       return route.fulfill({ status: 200, contentType: "text/html", body: html });
     }
     if (await answerMap(route, u)) return;
+    // A probe that reaches the network gets an answer that any origin may read. So only the CSP can stop it.
+    if (u.pathname.startsWith("/csp-probe/")) {
+      return route.fulfill({ status: 200, contentType: "text/plain", headers: { "Access-Control-Allow-Origin": "*" }, body: "reached" });
+    }
     const a = assets[u.pathname];
     if (a) return route.fulfill({ status: 200, contentType: a.type, body: a.body });
     return route.fulfill({ status: 404, contentType: "text/plain", body: "not here" });
@@ -333,10 +343,14 @@ export function defineStudioMapFrameTests(opts: { webgl: boolean }): void {
     expect(fromFrame, "a request of the frame or of one of its workers").toEqual([]);
     expect(seen.filter((s) => s.path === "OUTSIDE")).toEqual([]);
 
-    // connect-src 'none' holds: a fetch from the frame fails, and so does a fetch from a worker that it starts.
+    // connect-src 'none' holds: a fetch from the frame fails, and so does a fetch from a worker that it starts. Each
+    // probe is no-cors to a path with open CORS, so a refusal can come from the CSP only. And no probe reached the
+    // network. Mutation: open connect-src in SCREEN_MAP_CSP (`connect-src *`) -> red.
     const probe = frame.locator("[data-probe]");
     await expect(probe).toHaveAttribute("data-frame", "blocked", { timeout: 15_000 });
     await expect(probe).toHaveAttribute("data-worker", "blocked", { timeout: 15_000 });
+    await page.waitForTimeout(500);
+    expect(seen.filter((s) => s.path.startsWith("/csp-probe/")), "a probe that reached the network").toEqual([]);
 
     // Done-when 13: a click on a credit link in the frame opens its fixed href in the parent, with noopener. The frame
     // has no allow-popups, so the kit calls cc.maps.openCredit, and the click of the member lets the parent open it.

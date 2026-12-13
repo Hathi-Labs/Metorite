@@ -31,7 +31,7 @@ import { boundsOf, clampHeight, INDIA_VIEW, placeCard as cardPlace, splitMarkers
 import { composeStyle, LAYERS, SOURCES } from "@/lib/maps/layers";
 import { canvasResolver, mapPalette, type MapPalette } from "@/lib/maps/paint";
 import { MAP_SCHEME, PAGE_WORKER_PATH, parseMapUrl } from "@/lib/maps/requests";
-import { createTileLoader, withRetry } from "@/lib/maps/tileLoader";
+import { createTileLoader, probeVerdict, withRetry } from "@/lib/maps/tileLoader";
 import { mapStyle } from "@/lib/maps/styles";
 import type {
   MapBounds,
@@ -381,15 +381,12 @@ export default function MapView({
       try {
         await documentTransport?.({ kind: "tile", ...ask }, controller.signal);
       } catch (err) {
-        const status = (err as { status?: unknown } | null)?.status;
-        if (status === 404) return;
-        // The session ended, access stopped, or the cap is reached: no tile will load, so say it.
-        if (status === 401 || status === 403 || status === 429) {
-          if (!gone) fail(err, status === 429 ? "busy" : "auth");
-          return;
-        }
-        if (status === undefined || status === 502 || status === 503 || status === 504) {
-          if (!gone) fail(err, "tiles");
+        // The one rule of a failed probe (`probeVerdict`), for a page and for a screen frame (MAPS-1a review).
+        const verdict = probeVerdict(err);
+        if (verdict === "off") return;
+        // The session ended, access stopped, the cap is reached, or the street map is down: no tile will load, so say it.
+        if (verdict !== "tile") {
+          if (!gone) fail(err, verdict === "down" ? "tiles" : verdict);
           return;
         }
         broken = `${ask.z}/${ask.x}/${ask.y}`;

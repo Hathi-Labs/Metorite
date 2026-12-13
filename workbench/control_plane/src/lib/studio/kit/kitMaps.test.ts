@@ -4,7 +4,9 @@
  * Mutations, each turns a named case red:
  *   - map a token of the part to a `--cc-*` name that `FRAME_COLOUR_ALIASES` does not give it -> "reads the --cc-* partner".
  *   - read a 204 of the lane as an empty tile -> "reads a lane answer as a page reads a fetch".
- *   - drop the `code` of a lane refusal -> "keeps the code of a lane refusal".
+ *   - drop the `code` of a lane refusal -> "a full lane is a 429 that keeps its code".
+ *   - read every lane refusal as a fetch that threw -> "a full lane is a 429" and "a refusal of the lane reads as a page".
+ *   - give the lane's network failure a status -> "a lane that cannot send reads as a page whose fetch threw".
  *   - fetch in the kit file -> "holds no network call and no second engine".
  */
 import { readFileSync } from "node:fs";
@@ -12,11 +14,12 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { retryDelay } from "@/lib/maps/tileLoader";
+import { MAP_FETCH_REASON, MAP_REQUEST_REASON, MapRequestError } from "@/lib/maps/requests";
+import { probeVerdict, retryDelay } from "@/lib/maps/tileLoader";
 import { MAP_TOKENS, type MapRequest } from "@/lib/maps/types";
 import { FRAME_COLOUR_ALIASES, refusedIn } from "@/lib/studio/frameRuntime";
 
-import { FRAME_MAP_TOKENS, laneBytes, laneTransport, mapLane } from "./maps";
+import { FRAME_MAP_TOKENS, LANE_BUSY_RETRY_MS, laneBytes, laneError, laneTransport, mapLane } from "./maps";
 
 const TILE: MapRequest = { kind: "tile", z: 1, x: 0, y: 0 };
 
@@ -56,16 +59,55 @@ describe("the map part of a screen", () => {
     await expect(laneTransport(TILE, new AbortController().signal)).rejects.toMatchObject({ status: 404 });
   });
 
-  it("keeps the code of a lane refusal, so the tile loader retries a full queue once", async () => {
-    const busy = Object.assign(new Error("busy"), { code: "runtime_busy" });
+  /** A refusal as the SDK of the frame makes it: an Error with a `code`, a `reason` maybe, and no status. */
+  const sdkError = (code: string, reason?: string) => Object.assign(new Error(code), { code, ...(reason ? { reason } : {}) });
+  async function laneFails(err: unknown): Promise<unknown> {
     const tile = vi.fn(async () => {
-      throw busy;
+      throw err;
     });
     vi.stubGlobal("window", { cc: { maps: { tile, openCredit: async () => true } } });
-    const err = await laneTransport(TILE, new AbortController().signal).catch((e: unknown) => e);
-    expect(err).toBe(busy);
-    expect(retryDelay(err)).toBe(400);
+    const out = await laneTransport(TILE, new AbortController().signal).catch((e: unknown) => e);
     expect(tile).toHaveBeenCalledWith(TILE);
+    return out;
+  }
+
+  // Fix round 1 of the review: a full lane read as a street map that is down, "Its server did not answer".
+  it("a full lane is a 429 that keeps its code: the loader asks once more, and the probe says the map is busy", async () => {
+    const err = await laneFails(sdkError("runtime_busy"));
+    expect(err).toBeInstanceOf(MapRequestError);
+    expect(err).toMatchObject({ status: 429, code: "runtime_busy", retryAfterMs: LANE_BUSY_RETRY_MS });
+    expect(retryDelay(err)).toBe(400);
+    expect(probeVerdict(err)).toBe("busy");
+  });
+
+  it("a refusal of the lane reads as the page answer of the same fault", async () => {
+    // One answer past its cap: the server answered for this one tile, so the map stays.
+    expect(probeVerdict(await laneFails(sdkError("limit_exceeded")))).toBe(probeVerdict(new MapRequestError(500, "tile")));
+    expect(probeVerdict(await laneFails(sdkError("limit_exceeded")))).toBe("tile");
+    // A request outside the closed set is a 400, a tile answer, never a down map.
+    const bad = await laneFails(sdkError("door_refused", MAP_REQUEST_REASON));
+    expect(bad).toMatchObject({ status: 400 });
+    expect(probeVerdict(bad)).toBe("tile");
+    expect(laneError(TILE, sdkError("timeout"))).toMatchObject({ code: "timeout" });
+  });
+
+  // The verifier of round 0: a network failure gives `door_refused` in a frame, and a TypeError on a page.
+  it("a lane that cannot send reads as a page whose fetch threw: the map fails with the network words", async () => {
+    const lane = await laneFails(sdkError("door_refused", MAP_FETCH_REASON));
+    expect((lane as { status?: unknown }).status).toBeUndefined();
+    const page = new TypeError("Failed to fetch");
+    expect(probeVerdict(lane)).toBe("down");
+    expect(probeVerdict(lane)).toBe(probeVerdict(page));
+    // A timeout of the call is a probe that timed out on a page.
+    expect(probeVerdict(await laneFails(sdkError("timeout")))).toBe("down");
+  });
+
+  it("the probe verdict follows the rule of 11c-b for each status", () => {
+    const at = (status: number) => probeVerdict(new MapRequestError(status, "tile"));
+    expect([404, 429, 401, 403, 502, 503, 504, 500, 413, 400].map(at)).toEqual(
+      ["off", "busy", "auth", "auth", "down", "down", "down", "tile", "tile", "tile"],
+    );
+    expect(probeVerdict(new Error("abort"))).toBe("down");
   });
 
   it("drops an answer that no request waits for", async () => {

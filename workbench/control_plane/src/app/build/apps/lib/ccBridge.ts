@@ -70,7 +70,7 @@ import {
 import { makeThumbnail } from "@/lib/studio/fileThumb";
 import { acceptsFile } from "@/lib/studio/kit/fileDropModel";
 import { fetchTransport } from "@/lib/maps/host";
-import { MapRequestError, requestPath, validRequest } from "@/lib/maps/requests";
+import { MAP_FETCH_REASON, MAP_REQUEST_REASON, MapRequestError, requestPath, validRequest } from "@/lib/maps/requests";
 import type { BoundaryName, MapRequest, MapTransport } from "@/lib/maps/types";
 import { MAP_CREDITS } from "@/lib/maps/words";
 
@@ -809,8 +809,14 @@ export const SCREEN_CALL_LIMITS = Object.freeze({
   map_calls_at_once: 6,
   /** At most 64 map calls wait for a slot. The next one gets `runtime_busy` at once. */
   map_calls_waiting: 64,
-  /** At most 3,000 map calls for each mount. The next one gets `runtime_busy`. */
-  map_calls_per_mount: 3_000,
+  /**
+   * At most 3,000 map fetches for each frame in any `map_window_seconds` (fix round 1 of the review). A hit of the
+   * cache of the page fetches nothing, so it does not count. The window rolls, so a frame that reached the cap draws
+   * again when its old fetches age out, and Try again works then. The next fetch gets `runtime_busy`.
+   */
+  map_fetches_per_window: 3_000,
+  /** The window of `map_fetches_per_window`, in seconds. */
+  map_window_seconds: 300,
   /** The answer cap of a tile, a glyph range and a sprite: the cap of the gateway (`STUDIO_LIMITS.browser`). */
   map_tile_bytes: STUDIO_LIMITS.browser.map_tile_bytes,
   /**
@@ -1139,10 +1145,8 @@ function refOf(raw: unknown): FileRef {
   }
 }
 
-/** MAPS-1a D4. The reason of a map request outside the closed set of `lib/maps/requests.ts`. */
-export const MAP_REQUEST_REASON = "A map asks for a tile, a boundary file, a glyph range or a sprite of the street map.";
-/** MAPS-1a D4. The reason of a map request that the parent could not send, such as a dropped connection. */
-export const MAP_FETCH_REASON = "The street map did not answer.";
+// MAPS-1a D4. The two reasons of the lane live in `lib/maps/requests.ts`, so the kit of a frame reads them too.
+export { MAP_FETCH_REASON, MAP_REQUEST_REASON };
 /** MAPS-1a D2. The reason of a credit that is not one of the 4 credits of the map part (`MAP_CREDITS`). */
 export const CREDIT_REASON = "A map opens only one of its own credit links.";
 /** MAPS-1a D2. The reason of a credit that no click in the screen asked for. */
@@ -1321,15 +1325,21 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   const maps = opts.maps === true;
   const mapTake = tokenBucket(lim.map_calls_per_second, now);
   const mapQueue = readQueue(lim.map_calls_at_once, lim.map_calls_waiting);
-  let mapCalls = 0;
+  /** The times of the fetches of the window, oldest first (`map_fetches_per_window`). */
+  const fetched: number[] = [];
+  const takeFetch = (): boolean => {
+    const t = now();
+    while (fetched.length && fetched[0] <= t - lim.map_window_seconds * 1000) fetched.shift();
+    if (fetched.length >= lim.map_fetches_per_window) return false;
+    fetched.push(t);
+    return true;
+  };
   /**
    * One `maps.tile`. The request is checked before any fetch. A cached answer goes back at once. The BFF answer goes
    * back as `{status, bytes?, retryAfterMs?}`, so the kit reads 204, 404, 400 and 429 as a page reads them
    * (`fetchTransport`). Only a 200 goes into the cache of the page, so a 404 of a flag that is off never stays.
    */
   const mapTile = (args: unknown[], gone: AbortSignal): Promise<unknown> => {
-    if (mapCalls >= lim.map_calls_per_mount) throw new BridgeCallError("runtime_busy");
-    mapCalls += 1;
     if (args.length !== 1) throw new BridgeCallError("door_refused", MAP_REQUEST_REASON);
     const request = mapRequestOf(args[0]);
     const cap = request.kind === "boundary" ? lim.map_boundary_bytes : lim.map_tile_bytes;
@@ -1337,6 +1347,8 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     const cache = opts.mapCache ?? pageMapCache();
     const hit = cache.get(key);
     if (hit) return Promise.resolve(new TransferAnswer({ status: 200, bytes: hit }, [hit]));
+    // A hit fetches nothing, so only a fetch counts against the window of the frame.
+    if (!takeFetch()) throw new BridgeCallError("runtime_busy");
     return mapQueue.run(async () => {
       let bytes: ArrayBuffer | null;
       try {

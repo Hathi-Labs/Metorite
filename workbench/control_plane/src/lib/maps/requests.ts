@@ -110,6 +110,16 @@ export function boundaryUrl(name: BoundaryName): string {
   return `${MAP_SCHEME}://boundary/${name}`;
 }
 
+/**
+ * The reasons of two refusals of the lane of a screen frame (MAPS-1a D4). They live here, in pure code, so the
+ * dispatcher (`ccBridge.ts`) gives them and the kit (`lib/studio/kit/maps.tsx`) reads them. A frame reads a refusal
+ * by its code and its reason only.
+ */
+/** A request outside the closed set of this file. The kit reads it as a 400. */
+export const MAP_REQUEST_REASON = "A map asks for a tile, a boundary file, a glyph range or a sprite of the street map.";
+/** The parent could not send the request, such as on a dropped connection. The kit reads it as a fetch that threw. */
+export const MAP_FETCH_REASON = "The street map did not answer.";
+
 /** The path of the MapLibre worker of a page (`public/maps/`, written by `scripts/maps-styles.mjs`). */
 export const PAGE_WORKER_PATH = "/maps/maplibre-gl-worker.mjs";
 
