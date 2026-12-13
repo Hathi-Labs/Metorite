@@ -72,7 +72,7 @@ export default function RecordPlaceMap({
         variant="text"
         size="none"
         icon="MapPin"
-        className="text-xs"
+        className="gap-1 text-xs"
         href={href}
         // A plain click changes the view with no server request (`history.ts`).
         onClick={(event) => pushOnPlainClick(event, href)}
