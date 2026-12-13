@@ -32,7 +32,10 @@ gateway, holds no tenant row, and makes no outside call (§18.1 rule 6).
    point.
 5. A GSTIN in a field of the record fills the state when the state is empty
    (source ``gstin``), and a state that a GSTIN filled follows a corrected
-   GSTIN. The order is typed, then a PIN of the same body, then a GSTIN.
+   GSTIN. The order is typed, then a PIN of the same body, then a GSTIN. A
+   state cleared beside a PIN stays empty on a later write too. There is one
+   ``place_source`` for a place, not one for each column, so a state cleared on
+   a place with no PIN can take a GSTIN on a later write that names no state.
    The field is the certified tax id of the companies (SEM-22), or a custom
    field whose key names a tax id. The parse is
    ``kb_entities.graph.tax_id_keys``, the one GSTIN rule of the product.
@@ -288,12 +291,16 @@ def plan_place(
     # GSTIN. So a PIN in the body sets the state, and no GSTIN moves it.
     pin_now = india_pin and "pin" in typed
     follows = stored.get("place_source") == "gstin" and place["state_code"] != gstin_state
-    if (gstin_state and not pin_now and place["country_code"] in (None, pd.INDIA)
+    # A stored PIN of India always fills the state, so an empty state beside it
+    # is one that a person cleared (rule 1). A later write does not fill it.
+    cleared_by_hand = india_pin and stored.get("pin") == pin and not stored.get("state_name")
+    if (gstin_state and not pin_now and not cleared_by_hand
+            and place["country_code"] in (None, pd.INDIA)
             and "state_name" not in typed
             and (not place["state_name"] or follows)):
         # Rule 5: the GSTIN fills an empty state, and a state that an older
         # GSTIN filled follows a corrected one. A typed state never moves, and
-        # a state that this body cleared stays empty (rule 1).
+        # a state that a person cleared stays empty (rule 1).
         place["state_name"] = pd.STATE_NAME[gstin_state]
         place["state_code"] = gstin_state
         place["country_code"] = pd.INDIA

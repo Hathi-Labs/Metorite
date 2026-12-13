@@ -29,7 +29,7 @@ import type { EntitySlug } from "../lib/types";
 import { DEFAULT_VIEW, parseView, selectTab, serializeView } from "../lib/urlState";
 import { applyView, captureFilters, isFiltered, type SavedView } from "../lib/savedViews";
 import { activeCount } from "../lib/filterBar";
-import { PLACES_CREDIT, formOf, placeBodyAll, typedKeys, withPlaces, type PlaceKey } from "../lib/places";
+import { PLACES_CREDIT, editPlace, formOf, placeBodyAll, placeBodyNew, typedKeys, withPlaces, type PlaceKey } from "../lib/places";
 import PlaceGroup, { PlaceNote } from "./PlaceGroup";
 import { withPlaceColumn } from "./RecordList";
 import RecordPlace from "./RecordPlace";
@@ -334,7 +334,8 @@ describe("the record page sends what it shows (fix round 3, B2 gap)", () => {
     });
     // The editor: the stored form, the typed inputs of a typed place, the edits.
     const typed = new Set<PlaceKey>([...typedKeys(stored), ...(Object.keys(c.edits) as PlaceKey[])]);
-    const edited = { ...formOf(stored), ...c.edits };
+    let edited = formOf(stored);
+    for (const [key, value] of Object.entries(c.edits)) edited = editPlace(edited, key as PlaceKey, value);
     const shown = c.lookup ? fillFromPin(edited, typed, c.lookup) : edited;
     expect(shown).toEqual(c.shown);
     // tests/unit/test_crm_places_data.py stores this body, and finds `shown`.
@@ -354,8 +355,9 @@ describe("an approximate point and the credit (fix round 4)", () => {
     expect(district).toMatch(/<span data-place-approx="" class="text-muted-foreground"> · Approximate: Leh district<\/span>/);
     const city = show({ ...BENGALURU, district: "Gurgaon", city: "Gurugram", pin: "122001", precision: "city" });
     expect(city).toContain("Near Gurugram");
-    // A PIN point, and a place with no point, show no hint.
+    // A PIN point, a typed city with no PIN, and a place with no point, show no hint.
     expect(show({ ...BENGALURU, precision: "pin" })).not.toContain("data-place-approx");
+    expect(show({ ...BENGALURU, pin: null, precision: "city" })).not.toContain("data-place-approx");
     expect(show({ ...BENGALURU, lat: null, lng: null, precision: "state" })).not.toContain("data-place-approx");
   });
 
@@ -366,5 +368,18 @@ describe("an approximate point and the credit (fix round 4)", () => {
     const footer = source.slice(source.indexOf("<footer"), source.indexOf("</footer>"));
     expect(footer).toContain("{placesOn ? ` · ${PLACES_CREDIT}` : \"\"}");
     expect(PLACES_CREDIT).toBe("Places: GeoNames (CC BY 4.0)");
+  });
+});
+
+describe("the body of a new record (fix round 4)", () => {
+  it("leaves an empty input out, unless a PIN of India would fill it", () => {
+    expect(placeBodyNew({ ...EMPTY_FORM, country_code: "IN", state_name: "Karnataka", city: "Mysuru" })).toEqual({
+      country_code: "IN", state_name: "Karnataka", city: "Mysuru",
+    });
+    expect(placeBodyNew({ country_code: "IN", state_name: "Karnataka", city: "", pin: "560066" })).toEqual({
+      country_code: "IN", state_name: "Karnataka", city: null, pin: "560066",
+    });
+    expect(editPlace(EMPTY_FORM, "state_name", "Kerala").country_code).toBe("IN");
+    expect(editPlace({ ...EMPTY_FORM, country_code: "NP" }, "state_name", "Bagmati").country_code).toBe("NP");
   });
 });

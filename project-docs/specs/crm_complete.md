@@ -1334,8 +1334,12 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
     `THIRD_PARTY_NOTICES.md` holds the notice. The record page and the list footer show the
     credit.
   - A key that a body names with null is a typed clear. The column stays empty, and the
-    source is `typed`. The order is typed, then a PIN of the same body, then a GSTIN. The
-    record page and the create form send the four inputs as the screen shows them.
+    source is `typed`. The order is typed, then a PIN of the same body, then a GSTIN. A state
+    cleared beside a PIN stays empty on a later write. A place has one `place_source`, not
+    one for each column. So a state cleared on a place with no PIN can take a GSTIN later.
+  - The record page sends the four inputs as the screen shows them. The create form leaves an
+    empty input out, unless a PIN would fill it. A state of India picked with no country
+    sets the country to India on the screen.
   - A city gives a point only from the cities of its own state.
   - A GSTIN in a tax field of a record, or in the certified tax id of a company, fills an empty
     state. The GSTIN map holds the codes 01 to 38.

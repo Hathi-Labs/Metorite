@@ -290,6 +290,38 @@
         "city": "Bengaluru",
         "pin": "560066"
       }
+    },
+    {
+      "name": "a state picked with no country takes India",
+      "stored": {
+        "country_code": null,
+        "state_code": null,
+        "state_name": null,
+        "district": null,
+        "city": null,
+        "pin": null,
+        "lat": null,
+        "lng": null,
+        "place_precision": null,
+        "place_source": null
+      },
+      "edits": {
+        "state_name": "Karnataka",
+        "city": "Mysuru"
+      },
+      "lookup": null,
+      "shown": {
+        "country_code": "IN",
+        "state_name": "Karnataka",
+        "city": "Mysuru",
+        "pin": ""
+      },
+      "body": {
+        "country_code": "IN",
+        "state_name": "Karnataka",
+        "city": "Mysuru",
+        "pin": null
+      }
     }
   ]
 }

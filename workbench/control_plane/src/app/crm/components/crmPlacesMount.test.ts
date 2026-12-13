@@ -44,19 +44,22 @@ vi.mock("react", async (orig) => {
   };
 });
 
+/** The handlers of the inputs, selects and buttons of the last render, by their role. */
+const handlers = vi.hoisted(() => ({
+  inputs: {} as Record<string, (event: { target: { value: string } }) => void>,
+  selects: {} as Record<string, (value: string) => void>,
+  buttons: {} as Record<string, { onClick?: () => void; disabled?: boolean }>,
+}));
+
 vi.mock("@/components/ui/SelectButton", async () => {
   const { createElement: h } = await vi.importActual<typeof import("react")>("react");
   return {
-    default: (props: { label: string; value: string }) =>
-      h("output", { "data-select": props.label }, props.value),
+    default: (props: { label: string; value: string; onChange: (value: string) => void }) => {
+      handlers.selects[props.label] = props.onChange;
+      return h("output", { "data-select": props.label }, props.value);
+    },
   };
 });
-
-/** The handlers of the inputs and buttons of the last render, by their role. */
-const handlers = vi.hoisted(() => ({
-  inputs: {} as Record<string, (event: { target: { value: string } }) => void>,
-  buttons: {} as Record<string, { onClick?: () => void; disabled?: boolean }>,
-}));
 
 vi.mock("@/components/ui/Input", async () => {
   const { createElement: h } = await vi.importActual<typeof import("react")>("react");
@@ -291,6 +294,24 @@ describe("the create form sends what it shows (fix round 4)", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("sends India for a state picked with no country, and leaves the empty PIN out", async () => {
+    const onCreate = vi.fn();
+    hooks.slots = [];
+    const element = createElement(QuickCreateForm, {
+      entity: "leads", saving: false, onClose: vi.fn(), onCreate,
+    });
+    render(element);
+    handlers.selects["State"]("Karnataka");
+    render(element);
+    handlers.inputs["address-level2"]({ target: { value: "Mysuru" } });
+    render(element);
+    handlers.buttons["Create"].onClick?.();
+    expect(lookupPin).not.toHaveBeenCalled();
+    expect(onCreate).toHaveBeenCalledWith({
+      place: { country_code: "IN", state_name: "Karnataka", city: "Mysuru" },
+    });
   });
 
   it("sends a city cleared beside a PIN as null, so the PIN does not fill it", async () => {

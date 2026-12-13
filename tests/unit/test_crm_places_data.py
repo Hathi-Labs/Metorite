@@ -159,17 +159,21 @@ def test_each_row_lies_near_its_district() -> None:
     assert not far, f"{len(far)} PINs lie more than 50 km from their district: {far[:5]}"
 
 
-@pytest.mark.parametrize(("pin", "town", "state"), [
-    ("344703", "Barmer", "RJ"),      # was 487 km away
-    ("517561", "Chittoor", "AP"),    # was 504 km away
-    ("394410", "Surat", "GJ"),       # was 295 km away
-    ("630566", "Sivaganga", "TN"),   # was 293 km away
+@pytest.mark.parametrize(("pin", "town", "state", "exact", "city"), [
+    ("344703", "Barmer", "RJ", True, ""),             # was 487 km away
+    ("517561", "Chittoor", "AP", True, "Chittoor"),   # was 504 km away
+    ("394410", "Surat", "GJ", False, "Surat"),        # was 295 km away
+    ("630566", "Sivaganga", "TN", True, ""),          # was 293 km away
 ])
-def test_a_pin_sits_near_the_town_of_its_district(pin: str, town: str, state: str) -> None:
-    """The town comes from the cities file, not from the PIN file."""
+def test_a_pin_sits_near_the_town_of_its_district(pin: str, town: str, state: str,
+                                                  exact: bool, city: str) -> None:
+    """The town comes from the cities file, not from the PIN file. A town of the
+    same name far away would anchor the PIN, and it would lose its exact point
+    and its city (the build's 50 km limit in ``_city_of``)."""
     found, centre = pd.pins()[pin], pd.find_city("IN", town, state)
     assert centre is not None and found.state_code == state
     assert _km((found.lat, found.lng), (centre.lat, centre.lng)) < 50
+    assert (found.exact, found.city) == (exact, city)
 
 
 @pytest.mark.parametrize(("pin", "place", "within"), [
@@ -504,7 +508,10 @@ def test_a_cleared_input_beside_a_kept_pin_stays_empty(key: str, keeps: dict) ->
 
 def test_a_gstin_does_not_fill_a_state_that_the_body_cleared() -> None:
     body = {"country_code": "IN", "state_name": None, "city": "Bengaluru", "pin": "560066"}
-    assert _plan(body, PIN_PLACE, "KA")["state_name"] is None
+    cleared = _plan(body, PIN_PLACE, "KA")
+    assert cleared["state_name"] is None
+    # A later write that names no place (an edit of the GSTIN field) keeps it empty.
+    assert _plan({}, cleared, "KA") == {}
     assert _plan({"state_name": None}, {**EMPTY, "state_name": "Karnataka", "state_code": "KA",
                                         "country_code": "IN", "place_precision": "state",
                                         "place_source": "gstin"}, "KA")["state_name"] is None

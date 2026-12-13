@@ -707,9 +707,9 @@ async def test_r8_a_gstin_does_not_fill_a_state_that_the_body_cleared(pl, app_en
         "country_code": "IN", "state_name": None, "city": "Bengaluru", "pin": "560066"}})
     row = _row(pl, "crm_companies", company["id"])
     assert (row.state_name, row.pin, row.place_source) == (None, "560066", "typed")
-    # A body that sets the GSTIN and clears the state keeps the state empty too.
+    # A later write of the GSTIN field alone, with no place, keeps it empty too.
     await _ok(pl, pl.org_a, "PATCH", f"/crm/organizations/{company['id']}", {
-        "custom": {"gstin": _gstin("29")}, "place": {"state_name": None}})
+        "custom": {"gstin": _gstin("29")}})
     assert _row(pl, "crm_companies", company["id"]).state_name is None
 
 

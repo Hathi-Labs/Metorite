@@ -223,6 +223,19 @@ export function wantsLookup(form: PlaceForm): boolean {
 }
 
 /**
+ * The form after one edit of the member. A state of India picked with no
+ * country makes the country India on the screen, so the save sends what the
+ * screen shows and the gateway stores the country (`places.plan_place`).
+ */
+export function editPlace(form: PlaceForm, key: PlaceKey, value: string): PlaceForm {
+  const next = { ...form, [key]: value };
+  if (key === "state_name" && form.country_code === "" && INDIA_STATES.includes(value)) {
+    next.country_code = INDIA;
+  }
+  return next;
+}
+
+/**
  * The form after a PIN was found. Each input that the member typed keeps its
  * value, as the gateway keeps it (`places.plan_place`). Each other input takes
  * the value of the PIN.
@@ -253,8 +266,8 @@ export function pinNote(pin: string): string {
 }
 
 /**
- * The `place` of a write (the record page and the create form): each of the
- * four inputs as the screen shows it, with an empty one as null. Each key reads
+ * The `place` of an edit (the record page): each of the four inputs as the
+ * screen shows it, with an empty one as null. Each key reads
  * as typed, and null is a typed clear, so the gateway stores what the screen
  * shows: a typed city beside a new PIN, and an input cleared beside a kept
  * PIN. The gateway fills only the district and the point. Fence:
@@ -266,6 +279,20 @@ export function placeBodyAll(form: PlaceForm): Record<PlaceKey, string | null> {
     const value = key === "pin" ? pinDigits(form[key]) : form[key].trim();
     out[key] = value || null;
   }
+  return out;
+}
+
+/**
+ * The `place` of a new record (the create form). A new record has nothing to
+ * clear, so an empty input stays out, and a GSTIN may still fill the state. An
+ * empty input beside a PIN of India goes as null: the lookup filled it, and the
+ * member cleared it, so the PIN of the gateway must not fill it again.
+ */
+export function placeBodyNew(form: PlaceForm): Partial<Record<PlaceKey, string | null>> {
+  const all = placeBodyAll(form);
+  const beside = wantsLookup(form);
+  const out: Partial<Record<PlaceKey, string | null>> = {};
+  for (const key of PLACE_KEYS) if (all[key] !== null || beside) out[key] = all[key];
   return out;
 }
 
@@ -292,11 +319,12 @@ export const PLACES_CREDIT = "Places: GeoNames (CC BY 4.0)";
 
 /**
  * The hint beside a place whose point is not the point of its PIN: "Near
- * Gurugram", "Approximate: Leh district". null for a PIN point, and for a place
- * with no point. The precision is the one of `places.plan_place`.
+ * Gurugram", "Approximate: Leh district". null for a PIN point, for a place
+ * with no PIN (a typed city is the point of that city), and for a place with no
+ * point. The precision is the one of `places.plan_place`.
  */
 export function approxNote(place: Place | null): string | null {
-  if (!place || place.lat === null || place.lng === null) return null;
+  if (!place || !place.pin || place.lat === null || place.lng === null) return null;
   switch (place.precision) {
     case "pin":
       return null;

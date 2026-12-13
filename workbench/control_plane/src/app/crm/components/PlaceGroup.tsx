@@ -35,6 +35,7 @@ import {
   LOOKUP_FAILED,
   PLACES_CREDIT,
   countryOptions,
+  editPlace,
   fillFromPin,
   lookupRefusal,
   pinDigits,
@@ -142,7 +143,7 @@ export default function PlaceGroup({
   const set = (key: PlaceKey, next: string) => {
     setTyped((was) => new Set(was).add(key));
     if (key === "pin") setPinTyped(true);
-    onChange({ ...latest.current, [key]: next });
+    onChange(editPlace(latest.current, key, next));
   };
 
   const india = value.country_code === "" || value.country_code === INDIA;
