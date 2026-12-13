@@ -84,7 +84,8 @@ describe("arohLook() is skin only (AROH-11, aroh_look.md §1)", () => {
     expect(renamed).toEqual([]);
   });
 
-  it("counts a call, and never a word in a comment or the import line", () => {    expect(usesOf('import { arohLook } from "@/lib/brand";\nconst a = arohLook();')).toBe(1);
+  it("counts a call, and never a word in a comment or the import line", () => {
+    expect(usesOf('import { arohLook } from "@/lib/brand";\nconst a = arohLook();')).toBe(1);
     expect(usesOf("// arohLook() here\n/* arohLook() */\nconst b = 1;")).toBe(0);
     expect(usesOf("const c = arohLook() && arohLook(brand());")).toBe(2);
     expect(usesOf("const pick = arohLook;")).toBe(1);
