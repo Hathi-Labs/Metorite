@@ -335,6 +335,14 @@ function capital(text: string): string {
 /** The first message of the ONE setup thread. Each entry point sends it. */
 export const SETUP_ASK = "Set up my CRM.";
 
+/**
+ * The ask of "Ask Mira to improve my setup". It is a different ask from the first setup:
+ * the CRM already has pipelines, so Mira shows ONE change at a time, before and after
+ * (`crm_conversational.md` §15.2). It must never start the first-setup flow again.
+ */
+export const IMPROVE_ASK =
+  "I want to improve my CRM setup. Look at my pipelines, and suggest one change at a time. Show each change as before and after.";
+
 /** The id of each Next steps card. */
 export type NextStepId = "first-lead" | "old-customers" | "products";
 
@@ -390,9 +398,9 @@ export function nextSteps(names: HelpNames): NextStep[] {
   return [
     {
       id: "first-lead",
-      title: "Add my first lead",
+      title: `Add my first ${lead}`,
       line: `Write down one possible buyer. Then you can see how a ${lead} moves along.`,
-      ask: "Help me add my first lead.",
+      ask: `Help me add my first ${lead}.`,
     },
     {
       id: "old-customers",

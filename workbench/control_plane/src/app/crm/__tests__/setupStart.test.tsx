@@ -12,10 +12,11 @@ const open = vi.fn();
 vi.mock("@/lib/shell/assistant", () => ({ openAssistant: (o: unknown) => open(o) }));
 
 import { SetupStartCard } from "../components/SetupStart";
-import { SETUP_ASK, helpNames, nextSteps, setupWords } from "../lib/moduleHelp";
+import { IMPROVE_ASK, SETUP_ASK, helpNames, nextSteps, setupWords } from "../lib/moduleHelp";
 import {
   awayKey,
   nextStepsShown,
+  openImproveThread,
   openNextStep,
   openSetupThread,
   readAway,
@@ -72,10 +73,16 @@ describe("each entry point opens the same setup thread", () => {
     openSetupThread();
     expect(open).toHaveBeenCalledWith({ text: SETUP_ASK, fresh: true });
   });
+  it("\"improve my setup\" never sends the first-setup ask", () => {
+    openImproveThread();
+    expect(open).toHaveBeenCalledWith({ text: IMPROVE_ASK, fresh: true });
+    expect(IMPROVE_ASK).not.toMatch(/set up my crm/i);
+  });
   it("the panel, CRM Home and the settings all use openSetupThread", () => {
     const start = here("components/SetupStart.tsx");
     // One handler, three places: the panel button, the Home button and the settings row.
     expect(start.match(/openSetupThread\(\)/g)?.length).toBe(2);
+    expect(start).toContain("openImproveThread()");
     expect(start).toContain("SetupStartCard");
     expect(start).toContain("SetupAskButton");
     expect(here("components/CrmHome.tsx")).toMatch(/NextStepsCards[\s\S]*SetupStartPanel|SetupStartPanel[\s\S]*NextStepsCards/);
@@ -90,16 +97,20 @@ describe("each entry point opens the same setup thread", () => {
   it("is dark: each part waits on the setup flag of the mode read", () => {
     const start = here("components/SetupStart.tsx");
     expect(start.match(/useSetupChatFlag\(/g)?.length).toBe(3);
+    expect(start).toContain("shell.fresh");
     expect(here("lib/useCrmMode.ts")).toContain("?.setup_chat === true");
   });
 });
 
 describe("the Next steps cards are optional and show no score", () => {
-  it("shows for an admin of a Native CRM on the flag", () => {
-    expect(nextStepsShown({ flag: true, mode: "native", isAdmin: true })).toBe(true);
-    expect(nextStepsShown({ flag: false, mode: "native", isAdmin: true })).toBe(false);
-    expect(nextStepsShown({ flag: true, mode: "mirror", isAdmin: true })).toBe(false);
-    expect(nextStepsShown({ flag: true, mode: "native", isAdmin: false })).toBe(false);
+  it("shows for an admin of a new Native CRM on the flag", () => {
+    const on = { flag: true, mode: "native", isAdmin: true, records: 3 };
+    expect(nextStepsShown(on)).toBe(true);
+    expect(nextStepsShown({ ...on, flag: false })).toBe(false);
+    expect(nextStepsShown({ ...on, mode: "mirror" })).toBe(false);
+    expect(nextStepsShown({ ...on, isAdmin: false })).toBe(false);
+    expect(nextStepsShown({ ...on, records: null })).toBe(false);
+    expect(nextStepsShown({ ...on, records: 500 })).toBe(false);
   });
   it("has the three cards, and each one asks the assistant", () => {
     const steps = nextSteps(names);

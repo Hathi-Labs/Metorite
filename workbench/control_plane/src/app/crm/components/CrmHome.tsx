@@ -222,7 +222,7 @@ export default function CrmHome() {
   return (
     <>
       <SetupStartPanel mode={mode} isAdmin={isAdmin} quiet />
-      <NextStepsCards mode={mode} isAdmin={isAdmin} labels={labels} memberScope={memberScope} />
+      <NextStepsCards key={memberScope ?? "none"} mode={mode} isAdmin={isAdmin} labels={labels} memberScope={memberScope} />
       <AppHomeFrame {...props} />
     </>
   );

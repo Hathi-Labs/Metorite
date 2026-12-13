@@ -26,6 +26,7 @@ import { closeCrmStart, useShellPrefs } from "@/lib/shell/shellPrefs";
 import { helpNames, nextSteps, setupWords, type NextStepId } from "../lib/moduleHelp";
 import {
   nextStepsShown,
+  openImproveThread,
   openNextStep,
   openSetupThread,
   readAway,
@@ -54,7 +55,8 @@ export function SetupAskButton({
       icon="Sparkles"
       data-testid="setup-ask"
       onClick={() => {
-        openSetupThread();
+        if (improve) openImproveThread();
+        else openSetupThread();
       }}
     >
       {improve ? words.improve : words.setUp}
@@ -98,7 +100,7 @@ export function SetupStartCard({
       aria-label={words.title}
       data-testid="setup-start"
       data-ux="app"
-      className="m-4 rounded-lg border border-border bg-card p-4"
+      className={`${quiet ? "mb-3" : "m-4"} rounded-lg border border-border bg-card p-4`}
     >
       <h2 className="text-sm font-semibold text-foreground">{words.title}</h2>
       <p className="mt-1 max-w-prose text-xs text-muted-foreground">{words.line}</p>
@@ -140,7 +142,8 @@ export function SetupStartPanel({ mode, isAdmin, quiet = false }: { mode: string
     isAdmin,
     records: counts.counts ? counts.counts.total : null,
     closedAt: shell.stored?.crm_start_closed_at,
-    known: !shell.loading && shell.stored !== undefined,
+    // `fresh` is the server's answer. A stale browser copy must not open the panel.
+    known: shell.fresh !== undefined,
   });
   if (!shown) return null;
   return (
@@ -181,21 +184,24 @@ export function NextStepsCards({
   memberScope: string | null;
 }) {
   const flag = useSetupChatFlag(mode === "native" && isAdmin);
+  const counts = useRecordCounts(flag && isAdmin);
   const [away, setAway] = useState<NextStepId[]>(() => readAway(memberScope));
-  if (!nextStepsShown({ flag, mode, isAdmin })) return null;
+  if (!nextStepsShown({ flag, mode, isAdmin, records: counts.counts ? counts.counts.total : null })) return null;
   const names = helpNames(labels);
   const words = setupWords(names);
   const steps = visibleSteps(nextSteps(names), away);
+  // Every card is put away: the region goes too, with its heading.
+  if (steps.length === 0) return null;
   return (
-    <section aria-label={words.nextTitle} data-testid="next-steps" data-ux="app" className="px-4 pb-4">
+    <section aria-label={words.nextTitle} data-testid="next-steps" data-ux="app" className="pb-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold text-foreground">{words.nextTitle}</h2>
           <p className="text-xs text-muted-foreground">{words.nextLine}</p>
         </div>
-        <SetupAskButton labels={labels} variant="text" />
+        <SetupAskButton labels={labels} variant="text" improve />
       </div>
-      {steps.length > 0 ? (
+      {(
         <ul className="mt-2 grid gap-2 sm:grid-cols-3">
           {steps.map((step) => (
             <li key={step.id} data-testid={`next-step-${step.id}`} className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3">
@@ -221,7 +227,7 @@ export function NextStepsCards({
             </li>
           ))}
         </ul>
-      ) : null}
+      )}
     </section>
   );
 }

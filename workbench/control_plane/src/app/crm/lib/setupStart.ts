@@ -7,7 +7,7 @@
 
 import { openAssistant } from "@/lib/shell/assistant";
 
-import { SETUP_ASK, type NextStep, type NextStepId } from "./moduleHelp";
+import { IMPROVE_ASK, SETUP_ASK, type NextStep, type NextStepId } from "./moduleHelp";
 
 /**
  * Does the start panel show? It needs the flag (`setup_chat` of `GET /crm/mode`),
@@ -33,16 +33,31 @@ export function startPanelShown(a: {
 
 /**
  * Does the Next steps region show on CRM Home? It follows the same flag and the
- * same admin rule. It does not need an empty CRM, because a member may still
- * add products later. Each card goes away when the member puts it away.
+ * same admin rule, and it shows while the CRM is still new (under ten records).
+ * Each card goes away when the member puts it away.
  */
-export function nextStepsShown(a: { flag: boolean; mode: string | null; isAdmin: boolean }): boolean {
-  return a.flag && a.mode === "native" && a.isAdmin;
+export function nextStepsShown(a: {
+  flag: boolean;
+  mode: string | null;
+  isAdmin: boolean;
+  /** Total records, or `null` while the count is unread. */
+  records: number | null;
+}): boolean {
+  if (!a.flag || a.mode !== "native" || !a.isAdmin || a.records === null) return false;
+  return a.records < NEXT_STEPS_BELOW;
 }
+
+/** A CRM with this many records or more is no longer new, so "my first lead" would be wrong. */
+export const NEXT_STEPS_BELOW = 10;
 
 /** Open the ONE setup thread: a fresh chat in the assistant dock, with the first message. */
 export function openSetupThread(): number | null {
   return openAssistant({ text: SETUP_ASK, fresh: true });
+}
+
+/** "Ask Mira to improve my setup": a fresh chat with the improve ask, never the first-setup ask. */
+export function openImproveThread(): number | null {
+  return openAssistant({ text: IMPROVE_ASK, fresh: true });
 }
 
 /** Ask the assistant for one next step. It joins the chat that is open. */
