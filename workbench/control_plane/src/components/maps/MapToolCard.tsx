@@ -13,7 +13,7 @@
  * - The title row is `RollupHeader` (`CollapsibleCardHeader`), the one look of a chat card.
  * - A card of CRM records takes the colour rule of the CRM Map layout (`lib/maps/records.ts`).
  * - Outline mode asks for no tile. The DataMeet outline, the states and the countries draw.
- * - Fix round 2: the note under the map names the regions that the tool left out, and the chat
+ * - Fix round 2: the note under the map counts the regions that the tool left out, and the chat
  *   keeps the space of the card while this code loads (`MAP_CARD_SLOT_PX` of `lib/maps/card.ts`).
  * - Fix round 1: the map is `cooperative`, so a wheel scrolls the thread and does not zoom the map.
  *   A map of regions fits the filled regions, shows its legend and a readout of the pressed region
