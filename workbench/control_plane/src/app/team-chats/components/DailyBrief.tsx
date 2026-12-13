@@ -134,6 +134,7 @@ export default function DailyBrief() {
           <h2 className="text-sm font-semibold text-foreground">Daily brief</h2>
           <Tabs
             variant="segmented"
+            chrome="inline"
             tabs={BRIEF_DAYS.map((d) => ({ id: d.id, label: d.label }))}
             activeTab={day}
             panelId={PANEL}
