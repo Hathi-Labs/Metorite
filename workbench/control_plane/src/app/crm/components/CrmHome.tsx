@@ -38,6 +38,7 @@ import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 
 import { useAccess } from "@/components/AccessProvider";
+import { hasCapability } from "@/lib/access";
 import { AppHomeFrame, type AppHomeFrameProps } from "@/components/appHome/AppHomeFrame";
 import { OpenOnControl } from "@/components/appHome/OpenOnControl";
 import { homeGate, regionError, type HomePlace, type RegionRead } from "@/components/appHome/model";
@@ -49,8 +50,9 @@ import { openOnOf, saveOpenOn, useAppHomeOn, useShellPrefs } from "@/lib/shell/s
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import HomeFunnels from "./HomeFunnels";
+import { NextStepsCards, SetupStartPanel } from "./SetupStart";
 import { HomeStageBar } from "./HomeStageBar";
-import type { CrmMode } from "../lib/connect";
+import { ADMIN_CAPABILITY, type CrmMode } from "../lib/connect";
 import { pushView, replaceView } from "../lib/history";
 import {
   ALL_PLACES_HREF,
@@ -107,6 +109,7 @@ export default function CrmHome() {
     settling: accessLoading || status === "loading",
   });
   const on = gate === "on";
+  const isAdmin = hasCapability(access, ADMIN_CAPABILITY);
   const memberScope = chatScope(access.email, access.organization?.id);
   const home = useCachedResource<HomeRead>(on ? crmHomeKey(memberScope) : null, () => fetchCrmHome());
   const labels = useSourceLabels(on);
@@ -214,5 +217,13 @@ export default function CrmHome() {
     },
   };
 
-  return <AppHomeFrame {...props} />;
+  // CRM-SET SET-2: the start panel and the Next steps sit above the Home, and
+  // they draw nothing for an org off `CRM_SETUP_CHAT_ORGS`.
+  return (
+    <>
+      <SetupStartPanel mode={mode} isAdmin={isAdmin} quiet />
+      <NextStepsCards mode={mode} isAdmin={isAdmin} labels={labels} memberScope={memberScope} />
+      <AppHomeFrame {...props} />
+    </>
+  );
 }

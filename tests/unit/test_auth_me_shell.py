@@ -210,13 +210,15 @@ class TestTheNudgeMark:
         res = _client(_user()).put("/auth/me/shell", json=body)
         assert res.status_code == 200, res.text
         [(sql, params)] = _writes(fake)
-        assert ("DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, "
+        assert ("DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, "
                 "ARRAY['chat_first_message_at'], "
                 "COALESCE(user_settings.shell_prefs->'chat_first_message_at', "
                 "CAST('null' AS jsonb)), true), ARRAY['tour_seen_at'], "
                 "COALESCE(user_settings.shell_prefs->'tour_seen_at', "
                 "CAST('null' AS jsonb)), true), ARRAY['buddy_hello_at'], "
                 "COALESCE(user_settings.shell_prefs->'buddy_hello_at', "
+                "CAST('null' AS jsonb)), true), ARRAY['crm_start_closed_at'], "
+                "COALESCE(user_settings.shell_prefs->'crm_start_closed_at', "
                 "CAST('null' AS jsonb)), true)") in sql
         assert sql.endswith("RETURNING shell_prefs")
         assert json.loads(params["shell_prefs"])["preset"] == "engineer"
@@ -246,7 +248,7 @@ class TestTheNudgeMark:
         # The nudge mark is written as named. Only the omitted tour mark is
         # kept (WS-OB GD-5a).
         assert "ARRAY['chat_first_message_at']" not in sql
-        assert "DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, ARRAY['tour_seen_at']" in sql
+        assert "DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, ARRAY['tour_seen_at']" in sql
         assert json.loads(params["shell_prefs"])["chat_first_message_at"] is None
 
     def test_a_member_with_no_row_reads_null(self, fake: _FakeDB) -> None:
@@ -321,9 +323,29 @@ class TestTheTourMark:
         res = _client(_user()).put("/auth/me/shell", json=body)
         assert res.status_code == 200, res.text
         [(sql, _)] = _writes(fake)
-        assert ("DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, "
+        assert ("DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, "
                 "ARRAY['tour_seen_at'], ") in sql
         assert "ARRAY['chat_first_message_at']" not in sql
+
+    def test_the_crm_start_mark_is_a_first_mark_of_the_server_time(self, fake: _FakeDB) -> None:
+        """CRM-SET SET-2 (task 6265): "I'll set it up myself" sends the key alone.
+        The server stamps its own time, and the first write wins."""
+        res = _client(_user()).put("/auth/me/shell", json={"crm_start_closed_at": "2001-01-01T00:00:00Z"})
+        assert res.status_code == 200, res.text
+        [(sql, params)] = _writes(fake)
+        stored = json.loads(params["shell_prefs"])
+        assert set(stored) == {"crm_start_closed_at"}
+        assert stored["crm_start_closed_at"] != "2001-01-01T00:00:00Z"
+        assert "COALESCE(NULLIF(user_settings.shell_prefs->'crm_start_closed_at'" in sql
+
+    def test_a_layout_save_never_writes_the_crm_start_mark(self, fake: _FakeDB) -> None:
+        fake.stored = json.dumps({"answered": "skipped", "crm_start_closed_at": STAMP})
+        body = {"answered": "skipped", "crm_start_closed_at": None}
+        res = _client(_user()).put("/auth/me/shell", json=body)
+        assert res.status_code == 200, res.text
+        [(sql, params)] = _writes(fake)[-1:]
+        assert "ARRAY['crm_start_closed_at'], COALESCE(user_settings.shell_prefs->'crm_start_closed_at'" in sql
+        assert json.loads(params["shell_prefs"])["crm_start_closed_at"] is None
 
     def test_a_client_put_never_writes_the_hello_mark(self, fake: _FakeDB) -> None:
         """BUD-1: the hello route is the ONLY writer of ``buddy_hello_at``.
@@ -1286,7 +1308,7 @@ class TestTheWrite:
         assert params["day_start_hour"] == 8 and params["day_end_hour"] == 19
         # An existing row takes the layout only, never the seed. The body
         # omits the nudge mark, so the stored one is kept in SQL (CF-2).
-        assert "DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs" in sql
+        assert "DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs" in sql
         assert sql.endswith("updated_at = now() RETURNING shell_prefs")
         assert "day_start_hour = EXCLUDED" not in sql
 
@@ -1351,7 +1373,8 @@ class TestTheRead:
         assert body == {"preset": None, "answered": "skipped", "pins": ["/tasks"],
                         "known": None, "cardOrder": None, "newOrder": ["capture"],
                         "chat_first_message_at": None, "tour_seen_at": None,
-                        "buddy_hello_at": None, "openOn": None, "guide": False,
+                        "buddy_hello_at": None, "crm_start_closed_at": None,
+                        "openOn": None, "guide": False,
                         "module_runs": False,
                         "skill_offer": False, "chat_pin": False,
                         "chat_topics": False, "chat_move": False,
