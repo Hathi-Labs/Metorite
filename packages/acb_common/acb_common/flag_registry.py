@@ -3510,3 +3510,26 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_group_readback_orgs
     workflow_unattended_orgs
 """.split())  # noqa: SIM905 (one string on purpose, see above)
+
+
+#: Task 6239. The flags whose reader does NOT take ``*``: it drops the entry,
+#: so a ``*`` lists no org. ``scripts/flag_flip.py`` refuses ``*`` for each.
+#: The names sit in ONE string, as in OWNER_ONLY_FLAGS, so no "only reader"
+#: fence counts them. Fence (R7):
+#: tests/unit/test_flag_flip.py::test_each_reader_that_drops_or_gates_star_is_on_its_list.
+NO_WILDCARD_FLAGS: frozenset[str] = frozenset("""
+    brief_orgs
+    provider_alert_orgs
+    workflow_stop_orgs
+    workflow_unattended_orgs
+""".split())  # noqa: SIM905 (one string on purpose)
+
+#: Task 6239. The flags whose reader takes ``*`` only while
+#: ``SELF_SERVE_SIGNUP_ENABLED`` is not ``true``. While signup is on, a ``*``
+#: reads as empty (off), because a stranger could sign up. ``flag_flip.py``
+#: refuses ``*`` for each while the box env has signup on. Same fence.
+WILDCARD_OFF_UNDER_SIGNUP: frozenset[str] = frozenset("""
+    compute_run_orgs
+    sandbox_door_orgs
+    user_tool_share_orgs
+""".split())  # noqa: SIM905 (one string on purpose)
