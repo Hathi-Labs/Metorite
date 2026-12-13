@@ -153,6 +153,14 @@ gateway reads them.
   ``GET /crm/mode`` leaves out ``lead_points``. :func:`lead_points_allowed` is the
   one check. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_lead_points.py``.
+* ``CRM_MAP_ORGS`` — the organization ids that get the Map layout of the four
+  lists (CRX rung 11d, task 6243, ``crm_complete.md`` §18). The grammar is the one
+  of ``CRM_ORGS``. It acts only where ``CRM_PLACES_ORGS`` names the org too,
+  because a map needs places. An empty list allows no organization:
+  ``GET /crm/map/{entity}`` answers 404, and ``GET /crm/mode`` leaves out
+  ``map``. :func:`map_allowed` is the one check. A name in the list spends
+  nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_map_points_r8.py``.
 * ``CRM_PRICES_ORGS`` — the organization ids whose members read and change the
   prices of the catalog products (CRX rung 10f-1, task 6199, ``crm_complete.md``
   10f). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -1049,6 +1057,27 @@ def places_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_map_orgs() -> frozenset[str]:
+    """The organization ids that get the Map layout (CRX 11d). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_map_orgs or ""))
+
+
+def map_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the Map layout of the four lists (CRX 11d,
+    ``crm_complete.md`` §18).
+
+    It needs the places (:func:`places_allowed`, so the CRM switch with the CRM
+    list too) AND a place on ``CRM_MAP_ORGS``, or ``*`` there. A map has nothing
+    to draw with no place. It reads the settings on each call, so a SIGHUP
+    reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not places_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_map_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_prices_orgs() -> frozenset[str]:
     """The organization ids with the prices of the products (CRX 10f-1). Empty means none."""
     return _parse_orgs(str(get_settings().crm_prices_orgs or ""))
@@ -1866,6 +1895,15 @@ async def require_crm_places(
     11a). It runs before FastAPI checks a query value. It reads
     ``user.organization_id`` and nothing else."""
     if not places_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_map(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization gets the Map layout (CRX 11d). It
+    reads ``user.organization_id`` and nothing else."""
+    if not map_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

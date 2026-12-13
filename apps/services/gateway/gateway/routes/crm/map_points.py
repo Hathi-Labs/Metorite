@@ -1,0 +1,306 @@
+"""CRM · map points: the places of the filtered list (CRX rung 11d).
+
+Spec: ``project-docs/specs/crm_complete.md`` §18, slice 11d (task 6243). Dark
+behind ``CRM_MAP_ORGS`` (one reader, ``flags.map_allowed``), and only for an org
+on ``CRM_PLACES_ORGS`` too.
+
+    GET /crm/map/leads            → the points of the filtered leads
+    GET /crm/map/contacts         → … contacts
+    GET /crm/map/organizations    → … companies
+    GET /crm/map/deals            → … deals
+
+Each route takes the filters of the list (``export.ExportParams``, the same
+names as ``GET /crm/<entity>``) and builds its WHERE with ``records.list_query``,
+the ONE list builder. So the map shows exactly the records that the list shows.
+No filter is copied here.
+
+**A point** is a record with ``lat`` and ``lng`` both set (:data:`HAS_POINT`),
+and that is the only meaning of "has a point". A record with a GSTIN state or an
+unknown city has a place and no point, so it counts in ``no_place`` too.
+
+**A deal has no place column.** It takes its point from its company. When the
+company has none, it takes the point of its primary contact (``is_primary``
+first, then the lowest contact id, so the pick is the same each time). The
+point of a deal says which one it took, in ``from``.
+
+**Points or bubbles.** The answer holds the points of the view when there are
+at most :data:`BUBBLE_ABOVE` of them. Past that it holds bubbles, one for each
+cell of a grid that fits the zoom. The view is ``bbox=west,south,east,north``
+and ``zoom``. With no ``bbox`` the view is the whole world. The same predicate
+(:func:`_view_sql`) picks the points and the bubbles, so the counts of the
+bubbles add up to ``in_view``, and ``in_view`` is the count of the list with
+the same filters inside the box.
+
+**Two currencies are never added.** A bubble of deals holds ``totals`` keyed by
+currency, and a bubble of anything else holds none.
+
+**Tenancy.** The read goes through ``_tenant_session()``, so row level security
+holds the tenant. The tenant and the identity come from the session and the
+token, never from the query.
+
+**Off the flag** each route answers 404, as does a Mirror CRM (Zoho owns its
+records, and 11h brings its places).
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from typing import Any
+
+from acb_auth import UserContext, get_current_user
+from fastapi import Depends, HTTPException, Query
+from gateway.routes.crm import flags
+from gateway.routes.crm.core import (
+    CONTACTS,
+    DEALS,
+    LEADS,
+    ORGANIZATIONS,
+    Entity,
+    _tenant_session,
+    current_tenant,
+    is_mirror_mode,
+    router,
+)
+from gateway.routes.crm.export import ExportParams
+from gateway.routes.crm.records import list_query
+from sqlalchemy import text
+
+#: The most points that one answer holds. Past it, the answer holds bubbles.
+BUBBLE_ABOVE = 20_000
+#: The most records of the "no place" list.
+UNPLACED_LIMIT = 200
+#: The width of one bubble cell, in px of the map at the zoom of the request.
+CELL_PX = 60
+#: The lowest and the highest zoom that a request may name.
+ZOOM_MIN, ZOOM_MAX = 0.0, 22.0
+
+#: A record has a point when both numbers are set. ``p.lat`` and ``p.lng`` are
+#: the columns of the CTE of :func:`_source`.
+HAS_POINT = "p.lat IS NOT NULL AND p.lng IS NOT NULL"
+
+_NAME_SQL = {
+    LEADS.table: "b.lead_name",
+    DEALS.table: "b.name",
+    CONTACTS.table: "trim(concat_ws(' ', b.first_name, b.last_name))",
+    ORGANIZATIONS.table: "b.name",
+}
+_STATUS_TABLE = {LEADS.table: "crm_lead_statuses", DEALS.table: "crm_deal_statuses"}
+
+
+def _refused(message: str) -> HTTPException:
+    return HTTPException(status_code=422, detail={"code": "map_view", "message": message})
+
+
+class MapView:
+    """The box and the zoom of a map request, validated."""
+
+    def __init__(
+        self,
+        bbox: str | None = Query(None, max_length=80),
+        zoom: float | None = Query(None),
+        unplaced: bool = False,
+    ) -> None:
+        self.bbox = parse_bbox(bbox)
+        if zoom is not None and not (ZOOM_MIN <= zoom <= ZOOM_MAX):
+            raise _refused(f"The zoom is a number from {ZOOM_MIN:g} to {ZOOM_MAX:g}.")
+        self.zoom = 3.0 if zoom is None else float(zoom)
+        #: The records with no point, for the chip "N have no place".
+        self.unplaced = unplaced
+
+
+def parse_bbox(raw: str | None) -> tuple[float, float, float, float] | None:
+    """``west,south,east,north`` in degrees, or None. West may be past east, for a
+    box across the antimeridian. Anything else is a 422 in plain words."""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        west, south, east, north = (float(p) for p in raw.split(","))
+    except ValueError:
+        raise _refused("The box is four numbers: west,south,east,north.") from None
+    values = (west, south, east, north)
+    if not all(math.isfinite(v) for v in values):
+        raise _refused("The box is four numbers: west,south,east,north.")
+    if not (-90 <= south <= north <= 90) or not (-180 <= west <= 180 and -180 <= east <= 180):
+        raise _refused("The box is out of range: south to north in -90 to 90, west and east in -180 to 180.")
+    return west, south, east, north
+
+
+def _view_sql(bbox: tuple[float, float, float, float] | None) -> tuple[str, dict[str, Any]]:
+    """The ONE predicate of the view. A bubble and an in-view point both use it."""
+    if bbox is None:
+        return "TRUE", {}
+    west, south, east, north = bbox
+    lng = ("p.lng BETWEEN :v_w AND :v_e" if west <= east
+           else "(p.lng >= :v_w OR p.lng <= :v_e)")
+    return (f"p.lat BETWEEN :v_s AND :v_n AND {lng}",
+            {"v_w": west, "v_s": south, "v_e": east, "v_n": north})
+
+
+def _source(entity: Entity, where: str) -> str:
+    """The CTE ``p``: one row for each record of the list, with its point.
+
+    The WHERE of the list is unqualified, so it runs on the base table inside
+    ``base`` and the joins stay outside (as ``core.project_joined`` does)."""
+    name = _NAME_SQL[entity.table]
+    status = _STATUS_TABLE.get(entity.table)
+    kind = "st.type" if status else "NULL::text"
+    status_join = f" LEFT JOIN {status} st ON st.id = b.status_id" if status else ""
+    status_id = "b.status_id::text" if status else "NULL::text"
+    base = f"base AS (SELECT * FROM {entity.table}{where})"
+    if entity is DEALS:
+        return (
+            f"WITH {base}, p AS (SELECT b.id, {name} AS name, {kind} AS kind, "
+            f"{status_id} AS status_id, b.owner_email AS owner, b.amount, b.currency, "
+            "CASE WHEN co.lat IS NOT NULL AND co.lng IS NOT NULL THEN co.lat ELSE pc.lat END AS lat, "
+            "CASE WHEN co.lat IS NOT NULL AND co.lng IS NOT NULL THEN co.lng ELSE pc.lng END AS lng, "
+            "CASE WHEN co.lat IS NOT NULL AND co.lng IS NOT NULL THEN co.place_precision "
+            "ELSE pc.place_precision END AS prec, "
+            "CASE WHEN co.lat IS NOT NULL AND co.lng IS NOT NULL THEN 'company' "
+            "WHEN pc.lat IS NOT NULL AND pc.lng IS NOT NULL THEN 'contact' END AS source "
+            f"FROM base b{status_join} "
+            "LEFT JOIN crm_companies co ON co.id = b.company_id "
+            "LEFT JOIN LATERAL (SELECT ct.lat, ct.lng, ct.place_precision "
+            "FROM crm_deal_contacts dc JOIN crm_contacts ct ON ct.id = dc.contact_id "
+            "WHERE dc.deal_id = b.id AND ct.lat IS NOT NULL AND ct.lng IS NOT NULL "
+            "ORDER BY dc.is_primary DESC, dc.contact_id LIMIT 1) pc ON TRUE)"
+        )
+    return (
+        f"WITH {base}, p AS (SELECT b.id, {name} AS name, {kind} AS kind, "
+        f"{status_id} AS status_id, b.owner_email AS owner, NULL::numeric AS amount, "
+        "NULL::text AS currency, b.lat, b.lng, b.place_precision AS prec, "
+        "NULL::text AS source "
+        f"FROM base b{status_join})"
+    )
+
+
+def _num(value: Any) -> float | None:
+    return float(value) if value is not None else None
+
+
+def _point(row: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": str(row.id), "name": row.name or "", "lat": _num(row.lat), "lng": _num(row.lng),
+        "precision": row.prec, "kind": row.kind, "status_id": row.status_id,
+        "owner": row.owner,
+    }
+    if row.amount is not None or row.currency:
+        out["amount"] = _num(row.amount)
+        out["currency"] = row.currency
+    if row.source:
+        out["from"] = row.source
+    return out
+
+
+def cell_degrees(zoom: float) -> float:
+    """The width of one bubble cell in degrees at *zoom* (256 px tiles)."""
+    return 360.0 * CELL_PX / (256.0 * 2.0 ** zoom)
+
+
+async def read_points(
+    db: Any, entity: Entity, params: ExportParams, user: Any, view: MapView,
+    *, limit: int | None = None,
+) -> dict[str, Any]:
+    """The answer of one map read. *limit* is the switch to bubbles. The route
+    never takes it from the request: only a test lowers it. It reads
+    :data:`BUBBLE_ABOVE` on each call, so a test lowers the module constant."""
+    limit = BUBBLE_ABOVE if limit is None else limit
+    query = await list_query(db, entity, params, user)
+    source = _source(entity, query.where)
+    shown, shown_params = _view_sql(view.bbox)
+    bound: dict[str, Any] = {**query.params, **shown_params}
+    counts = (await db.execute(text(
+        f"{source} SELECT count(*) AS total, "
+        f"count(*) FILTER (WHERE {HAS_POINT}) AS with_point, "
+        f"count(*) FILTER (WHERE {HAS_POINT} AND {shown}) AS in_view FROM p"), bound,
+    )).one()
+    out: dict[str, Any] = {
+        "entity": entity.slug, "limit": limit, "total": int(counts.total),
+        "with_point": int(counts.with_point), "no_place": int(counts.total - counts.with_point),
+        "in_view": int(counts.in_view), "points": [], "bubbles": [],
+    }
+    if view.unplaced:
+        rows = (await db.execute(text(
+            f"{source} SELECT p.* FROM p WHERE NOT ({HAS_POINT}) "
+            "ORDER BY p.name, p.id LIMIT :cap"), {**bound, "cap": UNPLACED_LIMIT})).fetchall()
+        out.update(mode="unplaced", points=[_point(r) for r in rows])
+        return out
+    if out["in_view"] <= limit:
+        rows = (await db.execute(text(
+            f"{source} SELECT p.* FROM p WHERE {HAS_POINT} AND {shown} ORDER BY p.id LIMIT :cap"),
+            {**bound, "cap": limit})).fetchall()
+        out.update(mode="points", points=[_point(r) for r in rows])
+        return out
+    out.update(mode="bubbles", bubbles=await _bubbles(db, source, shown, bound, view.zoom))
+    return out
+
+
+async def _bubbles(
+    db: Any, source: str, shown: str, bound: Mapping[str, Any], zoom: float,
+) -> list[dict[str, Any]]:
+    """One bubble for each grid cell in view, with the count and, for deals, a total
+    in each currency. Cells with the same index join, whatever the currency."""
+    cell = cell_degrees(zoom)
+    rows = (await db.execute(text(
+        f"{source} SELECT floor(p.lng / :cell)::bigint AS gx, floor(p.lat / :cell)::bigint AS gy, "
+        "p.currency AS currency, count(*) AS n, sum(p.lat) AS sum_lat, sum(p.lng) AS sum_lng, "
+        "sum(p.amount) AS money "
+        f"FROM p WHERE {HAS_POINT} AND {shown} GROUP BY 1, 2, 3 ORDER BY 1, 2, 3"),
+        {**bound, "cell": cell})).fetchall()
+    cells: dict[tuple[int, int], dict[str, Any]] = {}
+    for r in rows:
+        key = (int(r.gx), int(r.gy))
+        one = cells.setdefault(key, {"count": 0, "sum_lat": 0.0, "sum_lng": 0.0, "totals": {}})
+        one["count"] += int(r.n)
+        one["sum_lat"] += float(r.sum_lat)
+        one["sum_lng"] += float(r.sum_lng)
+        if r.currency and r.money is not None:
+            one["totals"][r.currency] = one["totals"].get(r.currency, 0.0) + float(r.money)
+    return [
+        {"id": f"b{gx}:{gy}", "lat": c["sum_lat"] / c["count"], "lng": c["sum_lng"] / c["count"],
+         "count": c["count"], "totals": c["totals"]}
+        for (gx, gy), c in sorted(cells.items())
+    ]
+
+
+async def _route(entity: Entity, params: ExportParams, user: UserContext, view: MapView) -> dict[str, Any]:
+    async with _tenant_session() as db:
+        # Zoho owns a Mirror CRM and holds no place: the route is not there.
+        if await is_mirror_mode(db, current_tenant()):
+            raise HTTPException(status_code=404, detail="Not Found")
+        return await read_points(db, entity, params, user, view)
+
+
+@router.get("/map/leads", dependencies=[Depends(flags.require_crm_map)])
+async def map_leads(
+    params: ExportParams = Depends(), view: MapView = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _route(LEADS, params, user, view)
+
+
+@router.get("/map/deals", dependencies=[Depends(flags.require_crm_map)])
+async def map_deals(
+    params: ExportParams = Depends(), view: MapView = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _route(DEALS, params, user, view)
+
+
+@router.get("/map/contacts", dependencies=[Depends(flags.require_crm_map)])
+async def map_contacts(
+    params: ExportParams = Depends(), view: MapView = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _route(CONTACTS, params, user, view)
+
+
+@router.get("/map/organizations", dependencies=[Depends(flags.require_crm_map)])
+async def map_organizations(
+    params: ExportParams = Depends(), view: MapView = Depends(),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _route(ORGANIZATIONS, params, user, view)
+
+
+__all__ = ["BUBBLE_ABOVE", "cell_degrees", "parse_bbox", "read_points"]

@@ -75,6 +75,10 @@ async function tailwindCss(): Promise<string> {
     "src/components/ui/MapView.tsx",
     "src/components/ui/Button.tsx",
     "src/components/ui/Skeleton.tsx",
+    // CRX 11d: the Map layout and the primitives that it draws.
+    "src/app/crm/components/MapLayout.tsx",
+    "src/components/ui/Badge.tsx",
+    "src/components/ui/Input.tsx",
     "src/components/Icon.tsx",
     "e2e/maps/mapViewHarness.tsx",
   ]

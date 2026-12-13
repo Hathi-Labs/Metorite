@@ -156,6 +156,9 @@ import { exploreHoldsReports, openExplore, reloadReportsTab } from "./lib/explor
 import { pickable, readColumns } from "./lib/fields";
 import { customFilters, pruneFilters } from "./lib/filterBar";
 import { withPlaces } from "./lib/places";
+import { mapPath } from "./lib/map";
+import MapLayout, { type MapIo } from "./components/MapLayout";
+import { fetchTransport } from "@/lib/maps/host";
 import { filterFields } from "./lib/filterFields";
 import {
   clearFilters,
@@ -205,6 +208,7 @@ import {
   selectSection,
   selectTab,
   viewHref,
+  withMap,
   type CrmView,
   type SheetParam,
 } from "./lib/urlState";
@@ -231,6 +235,7 @@ import {
   useMonthTargets,
   useStageTimeFlag,
   useStageRulesFlag,
+  useMapFlagKnown,
   usePlacesFlagKnown,
   useTargetsFlag,
   useTaskLinksFlag,
@@ -294,9 +299,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRX 11a: off the flag a place key of the address is no filter, so an org
   // off `CRM_PLACES_ORGS` sees the list of before and no hidden filter.
   const placesFlag = usePlacesFlagKnown(ctx.mode === "native");
+  // CRX 11d: off `CRM_MAP_ORGS` a `?layout=map` link opens the list.
+  const mapFlag = useMapFlagKnown(ctx.mode === "native");
   const view = useMemo(
-    () => withPlaces(parseView(searchParams.toString()), placesFlag),
-    [searchParams, placesFlag]
+    () => withMap(withPlaces(parseView(searchParams.toString()), placesFlag), mapFlag),
+    [searchParams, placesFlag, mapFlag]
   );
 
   const store = useCrmStore();
@@ -702,6 +709,17 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     ? queryString({ ...exportQuery(listEntity, loadView), sort: undefined, dir: undefined })
     : "";
   const bulkOn = `${listEntity}${bulkQuery}`;
+  // CRX 11d: the reads of the Map layout. The points are read with the filters of the list
+  // (`bulkQuery`), so the map holds the records of the list (`crm_complete.md` §18.1 rule 4).
+  const mapIo = useMemo<MapIo>(
+    () => ({
+      points: (ask, signal) => api.getMapPoints(mapPath(listEntity ?? "leads", bulkQuery, ask), signal),
+      record: (id) => api.getRecord<Record<string, unknown>>(listEntity ?? "leads", id),
+      lookup: api.lookupPlace,
+      states: async () => new TextDecoder().decode((await fetchTransport({ kind: "boundary", name: "india-states" }, new AbortController().signal)) ?? new ArrayBuffer(0)),
+    }),
+    [listEntity, bulkQuery],
+  );
   const picked = bulkFlag && bulkPick.on === bulkOn ? bulkPick.picked : NO_PICK;
   const setPicked = (next: Picked) => setBulkPick({ on: bulkOn, picked: next });
   const anyPicked = picked.all || picked.ids.length > 0;
@@ -1493,11 +1511,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 // removes the chip.
                 picker={onlyList ? null : picker}
                 layout={
-                  !onlyList && hasBoard(view.tab)
+                  (!onlyList && hasBoard(view.tab)) || (mapFlag === true && isEntity(view.tab))
                     ? {
                         mode: view.layout,
                         label: `${viewLabel(view.tab, labels)} layout`,
                         onPick: (next) => go(selectLayout(view, next)),
+                        // CRX 11d: Map beside List and Board. Contacts and Companies have no board.
+                        board: !onlyList && hasBoard(view.tab),
+                        map: mapFlag === true && isEntity(view.tab),
                       }
                     : null
                 }
@@ -1881,6 +1902,29 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   onChanged={reload}
                 />
               )}
+              {view.layout === "map" ? (
+                // CRX 11d: the map of the same filtered list. The ticks and the bulk bar above
+                // are the ones of the list, so "Select in view" uses the bulk edit of 6c.
+                mapFlag === null ? (
+                  <SkeletonRows className="p-4" />
+                ) : (
+                  <MapLayout
+                    entity={listEntity}
+                    filters={bulkQuery}
+                    filtered={isFiltered(view)}
+                    view={view.mapView ?? null}
+                    onView={(next) => replaceView(viewHref({ ...view, mapView: next }))}
+                    io={mapIo}
+                    stageName={(id) => statusesFor(listEntity).find((s) => s.id === id)?.name ?? ""}
+                    onOpen={(id) => {
+                      setCameFrom({ param: PARAM_FOR[listEntity], lane: null });
+                      openInCard(openRecord(view, PARAM_FOR[listEntity], id));
+                    }}
+                    onSelect={bulkFlag ? (ids) => setPicked({ all: false, ids }) : undefined}
+                    mobile={isMobile}
+                  />
+                )
+              ) : (
               <RecordList
                 pick={
                   bulkFlag
@@ -1922,6 +1966,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   openInCard(openRecord(view, PARAM_FOR[listEntity], id));
                 }}
               />
+              )}
               </>
             )
           )}

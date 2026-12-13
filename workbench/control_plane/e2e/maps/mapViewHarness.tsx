@@ -16,6 +16,10 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
+import MapLayout, { type MapIo } from "@/app/crm/components/MapLayout";
+import { cellDegreesFor } from "@/app/crm/lib/map";
+import type { MapAnswer, MapAsk, MapBubbleWire, MapPointWire } from "@/app/crm/lib/map";
+import { inBounds } from "@/app/crm/lib/map";
 import MapView from "@/components/ui/MapView";
 import Button from "@/components/ui/Button";
 import { encodeLine } from "@/lib/maps/geo";
@@ -213,5 +217,97 @@ function Harness() {
   );
 }
 
-if (CASE === "lazy") createRoot(document.getElementById("root")!).render(<Harness />);
+/**
+ * The Map layout of CRX 11d (`?case=layout`), with the made-up deals above and a stub of the reads
+ * of the gateway. `bubbles=1` lowers the limit to 100 so the stub answers bubbles, as the gateway
+ * does past 20,000 points. `mobile=1` draws the sheet of a phone.
+ */
+const WIRE: MapPointWire[] = RECORDS.map((r, i) => ({
+  id: r.id,
+  name: r.label ?? r.id,
+  lat: r.lat,
+  lng: r.lng,
+  precision: i % 7 === 3 ? "city" : "pin",
+  kind: String(r.props?.stage),
+  status_id: String(r.props?.stage),
+  owner: `${r.props?.owner}@example.test`,
+  amount: Number(r.props?.value) * 100000,
+  currency: i % 9 === 4 ? "USD" : "INR",
+  from: "company",
+}));
+const LIMIT = params.get("bubbles") ? 100 : 20000;
+const NO_PLACE = 14;
+const countAnswer = (inView: number): Omit<MapAnswer, "mode" | "points" | "bubbles"> => ({
+  entity: "deals",
+  limit: LIMIT,
+  total: WIRE.length + NO_PLACE,
+  with_point: WIRE.length,
+  no_place: NO_PLACE,
+  in_view: inView,
+});
+const stubIo: MapIo = {
+  points: async (ask: MapAsk) => {
+    if (ask.unplaced) {
+      const rows = Array.from({ length: NO_PLACE }, (_, i) => ({ ...WIRE[i], id: `n${i}`, lat: null, lng: null, precision: null }));
+      return { ...countAnswer(0), mode: "unplaced", points: rows, bubbles: [] };
+    }
+    const seen = ask.bbox ? WIRE.filter((p) => inBounds(p.lat!, p.lng!, ask.bbox!)) : WIRE;
+    if (seen.length <= LIMIT) return { ...countAnswer(seen.length), mode: "points", points: seen, bubbles: [] };
+    const cell = cellDegreesFor(ask.zoom ?? 3);
+    const cells = new Map<string, MapBubbleWire & { sl: number; sg: number }>();
+    for (const p of seen) {
+      const key = `${Math.floor(p.lng! / cell)}:${Math.floor(p.lat! / cell)}`;
+      const c = cells.get(key) ?? { id: `b${key}`, lat: 0, lng: 0, count: 0, totals: {}, sl: 0, sg: 0 };
+      c.count++;
+      c.sl += p.lat!;
+      c.sg += p.lng!;
+      cells.set(key, c);
+    }
+    const bubbles = [...cells.values()].map(({ sl, sg, ...b }) => ({ ...b, lat: sl / b.count, lng: sg / b.count }));
+    return { ...countAnswer(seen.length), mode: "bubbles", points: [], bubbles };
+  },
+  record: async (id) => ({
+    phone: "+91 98000 10151",
+    email: "sales@example.test",
+    status_name: String(WIRE.find((p) => p.id === id)?.kind ?? "open").replace(/^./, (c) => c.toUpperCase()),
+    place: { city: "Pune", state_name: "Maharashtra", country_code: "IN", pin: "411001" },
+  }),
+  lookup: async (q) =>
+    q.pin
+      ? { place: { lat: 18.52, lng: 73.86 } }
+      : { cities: CITIES.filter((c) => c[0].toLowerCase().startsWith((q.q ?? "").toLowerCase())).map((c) => ({ name: c[0], state_name: c[3], country_code: "IN", lat: c[1], lng: c[2] })) },
+  states: async () => new TextDecoder().decode((await fetchTransport({ kind: "boundary", name: "india-states" }, new AbortController().signal)) ?? new ArrayBuffer(0)),
+};
+
+function LayoutHarness() {
+  const [view, setView] = useState<MapViewState | null>(params.get("mv") ? { lat: 19.07, lng: 72.87, zoom: 9 } : null);
+  const [picked, setPicked] = useState<string[]>([]);
+  useEffect(() => {
+    (window as unknown as { __picked: string[] }).__picked = picked;
+  }, [picked]);
+  return (
+    <div style={{ height: Number(params.get("height") ?? 640), display: "flex", flexDirection: "column", position: "relative" }}>
+      <MapLayout
+        entity="deals"
+        filters=""
+        view={view}
+        onView={(v) => {
+          log("view", v);
+          setView(v);
+        }}
+        io={stubIo}
+        stageName={(id) => (id ? id.replace(/^./, (c) => c.toUpperCase()) : "")}
+        onOpen={(id) => log("open", id)}
+        onSelect={(ids) => {
+          log("select", ids.length);
+          setPicked(ids);
+        }}
+        mobile={params.get("mobile") === "1"}
+      />
+    </div>
+  );
+}
+
+if (CASE === "layout") void watchMaps().then(() => createRoot(document.getElementById("root")!).render(<LayoutHarness />));
+else if (CASE === "lazy") createRoot(document.getElementById("root")!).render(<Harness />);
 else void watchMaps().then(() => createRoot(document.getElementById("root")!).render(<Harness />));

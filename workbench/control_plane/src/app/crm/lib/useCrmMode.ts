@@ -470,6 +470,18 @@ export function usePlacesFlagKnown(enabled: boolean): boolean | null {
   return body?.places === true;
 }
 
+/**
+ * CRX 11d (task 6243): `null` while the mode read runs, then true when this Native CRM has the
+ * Map layout (`map` of `GET /crm/mode`, behind `CRM_MAP_ORGS` and `CRM_PLACES_ORGS`). The address
+ * waits for the answer, so a `?layout=map` link is not dropped first. The points read checks the
+ * flag again, so the gateway stays the boundary.
+ */
+export function useMapFlagKnown(enabled: boolean): boolean | null {
+  const { body, loading } = useModeRead(enabled);
+  if (enabled && loading && body === null) return null;
+  return body?.map === true;
+}
+
 export type CoreStatesState = {
   /** `null` with no `entities` block: the rail and `/crm` draw as before. */
   states: CoreStates | null;

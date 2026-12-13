@@ -250,6 +250,13 @@ _PLACES = (
     "start with some letters, while a person types. The record write fills the same place "
     "from the same files, so a chat turn needs no lookup. No door reaches this route."
 )
+#: CRX 11d (task 6243): the points of the Map layout, behind CRM_MAP_ORGS.
+_MAP = (
+    "CRX 11d: the Map layout draws the places of the filtered list as pins and bubbles, and "
+    "the screen needs the points of the view. The chat counts records by place with the "
+    "list and the aggregate, which take the same place filters, so a count in the chat equals "
+    "a bubble. No door reaches this route."
+)
 #: CRX 6e (task 6132): the tags of the records, behind CRM_TAGS_ORGS.
 _TAGS = (
     "CRX 6e: a member tags a record on its page, and an admin renames a tag on the Settings "
@@ -542,6 +549,11 @@ CRM = App(
         Route("PUT", "/crm/lead-assign", "", "X", reason=_LEAD_ASSIGN),
         # ── places.py (CRX 11a, dark behind CRM_PLACES_ORGS) ──
         Route("GET", "/crm/places/lookup", "", "X", reason=_PLACES),
+        # ── map_points.py (CRX 11d, dark behind CRM_MAP_ORGS) ──
+        Route("GET", "/crm/map/leads", "", "X", reason=_MAP),
+        Route("GET", "/crm/map/deals", "", "X", reason=_MAP),
+        Route("GET", "/crm/map/contacts", "", "X", reason=_MAP),
+        Route("GET", "/crm/map/organizations", "", "X", reason=_MAP),
         # ── tags.py (CRX 6e, dark behind CRM_TAGS_ORGS) ──
         Route("GET", "/crm/tags", "", "X", reason=_TAGS),
         Route("POST", "/crm/tags", "", "X", reason=_TAGS),

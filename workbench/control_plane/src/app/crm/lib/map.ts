@@ -1,0 +1,276 @@
+// ── The Map layout (CRX rung 11d, task 6243) ───────────────────────────────
+//
+// `crm_complete.md` section 18. The map is a LAYOUT of the four lists, not an app
+// (rule 1). It takes the filters of the list (rule 2), so its points are the
+// records of the list (rule 4). The gateway gives the points (`GET /crm/map/<entity>`,
+// `routes/crm/map_points.py`), or bubbles past 20,000 points. This file holds the
+// pure rules of the screen, so the vitest setup tests them without a DOM.
+// Fence: `components/crmMap.test.ts`, and `tests/unit/test_crm_map_points_r8.py`.
+
+import type { MapBounds, MapMarker, MapViewState } from "@/lib/maps/types";
+
+import { compactMoney } from "./format";
+import { INDIA_STATES, isPin, pinDigits } from "./places";
+import type { EntitySlug } from "./types";
+
+/** One record with a point, as the gateway gives it. */
+export type MapPointWire = {
+  id: string;
+  name: string;
+  lat: number | null;
+  lng: number | null;
+  /** pin, city, state or country: the finest part of the place known. */
+  precision: string | null;
+  /** The type of the stage: open, won or lost. Contacts and companies have none. */
+  kind: string | null;
+  status_id: string | null;
+  owner: string | null;
+  /** Deals only. */
+  amount?: number | null;
+  currency?: string | null;
+  /** Deals only: which record gave the point. */
+  from?: "company" | "contact";
+};
+
+/** One bubble that the server counted. `totals` is a money total for each currency. */
+export type MapBubbleWire = {
+  id: string;
+  lat: number;
+  lng: number;
+  count: number;
+  totals: Record<string, number>;
+};
+
+export type MapAnswer = {
+  entity: string;
+  mode: "points" | "bubbles" | "unplaced";
+  /** The most points one answer holds. Past it the answer holds bubbles. */
+  limit: number;
+  /** Each record of the filtered list. */
+  total: number;
+  with_point: number;
+  no_place: number;
+  /** The records with a point inside the box of the request. */
+  in_view: number;
+  points: MapPointWire[];
+  bubbles: MapBubbleWire[];
+};
+
+/** The answer of `GET /crm/places/lookup`: one place for a PIN, or the cities of a text. */
+export type PlaceLookup = {
+  place?: { lat: number; lng: number };
+  cities?: { name: string; state_name: string | null; country_code: string; lat: number; lng: number }[];
+};
+
+/** What the browser asks of the gateway besides the filters of the list. */
+export type MapAsk = { bbox?: MapBounds | null; zoom?: number; unplaced?: boolean };
+
+/**
+ * The path of one points read. `filters` is the query string of the list, with a leading `?` or
+ * empty (`queryString(exportQuery(...))`), so the map and the list send the same filters.
+ */
+export function mapPath(entity: EntitySlug, filters: string, ask: MapAsk = {}): string {
+  const params = new URLSearchParams(filters.startsWith("?") ? filters.slice(1) : filters);
+  // The map has no page and no order. The gateway reads none of them.
+  for (const key of ["page", "page_size", "sort", "dir"]) params.delete(key);
+  if (ask.bbox) params.set("bbox", ask.bbox.map((n) => String(Math.round(n * 1e4) / 1e4)).join(","));
+  if (ask.zoom !== undefined) params.set("zoom", String(Math.round(ask.zoom * 100) / 100));
+  if (ask.unplaced) params.set("unplaced", "true");
+  const qs = params.toString();
+  return `/map/${entity}${qs ? `?${qs}` : ""}`;
+}
+
+/**
+ * Is a point exact? Each point of the product is the middle of an area, and a PIN code is the
+ * finest area that we hold (the gateway fills `pin` only from a PIN). A point of a city, a state or
+ * a country is approximate, and so is a point with no stated precision. One rule, here: the pin, the
+ * card and the in-view list all read it.
+ */
+export function isApproximate(precision: string | null | undefined): boolean {
+  return precision !== "pin";
+}
+
+/** "PIN code", "City" and so on, for the card of an approximate point. */
+export function precisionWords(precision: string | null | undefined): string {
+  switch (precision) {
+    case "pin":
+      return "Exact to the PIN code";
+    case "city":
+      return "Approximate: the middle of the city";
+    case "state":
+      return "Approximate: the middle of the state";
+    case "country":
+      return "Approximate: the middle of the country";
+    default:
+      return "Approximate";
+  }
+}
+
+/** The key of `props` that colours a pin, and how: the stage type of leads and deals, else the owner. */
+export function colorOf(entity: EntitySlug): { key: "kind" | "owner"; scale: "status" | "category" } {
+  return entity === "leads" || entity === "deals" ? { key: "kind", scale: "status" } : { key: "owner", scale: "category" };
+}
+
+/** A point as a marker of the map part. The name labels the pin. */
+export function toMarker(point: MapPointWire): MapMarker | null {
+  if (point.lat === null || point.lng === null) return null;
+  return {
+    id: point.id,
+    lat: point.lat,
+    lng: point.lng,
+    label: point.name,
+    props: { kind: point.kind ?? "", owner: point.owner ?? "" },
+    approximate: isApproximate(point.precision),
+  };
+}
+
+export function toMarkers(points: readonly MapPointWire[]): MapMarker[] {
+  return points.map(toMarker).filter((m): m is MapMarker => m !== null);
+}
+
+/** Is the point inside the box? West past east is a box across the antimeridian. */
+export function inBounds(lat: number, lng: number, bounds: MapBounds): boolean {
+  const [west, south, east, north] = bounds;
+  if (lat < south || lat > north) return false;
+  return west <= east ? lng >= west && lng <= east : lng >= west || lng <= east;
+}
+
+/** The points in the box. The list beside the map is this list. */
+export function pointsInView(points: readonly MapPointWire[], bounds: MapBounds | null): MapPointWire[] {
+  if (!bounds) return [...points];
+  return points.filter((p) => p.lat !== null && p.lng !== null && inBounds(p.lat, p.lng, bounds));
+}
+
+/**
+ * The money of a list of deals, one total for each currency. Two currencies are never added
+ * (`crm_complete.md` §18, 11d): the key is the currency code, and a deal with no amount adds none.
+ */
+export function totalsByCurrency(points: readonly Pick<MapPointWire, "amount" | "currency">[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const p of points) {
+    if (p.amount === null || p.amount === undefined || !Number.isFinite(p.amount)) continue;
+    const code = (p.currency || "INR").trim().toUpperCase() || "INR";
+    out[code] = (out[code] ?? 0) + p.amount;
+  }
+  return out;
+}
+
+/** "₹1.4 Cr" and "$7", one text for each currency, the largest first. */
+export function totalsLines(totals: Record<string, number>): string[] {
+  return Object.entries(totals)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([code, amount]) => compactMoney(amount, code, code === "INR" ? "indian" : "international"));
+}
+
+/** "No record has a place yet" and the other words of the screen, in one place. */
+export const MAP_WORDS = {
+  layout: "Map",
+  empty: "No record has a place yet.",
+  failed: "The map did not load the records.",
+  tryAgain: "Try again",
+  noPlace: (n: number) => `${n.toLocaleString("en-IN")} ${n === 1 ? "has" : "have"} no place`,
+  inView: (n: number) => `${n.toLocaleString("en-IN")} in view`,
+  bubbleView: (n: number) => `${n.toLocaleString("en-IN")} records in view.`,
+  selectInView: "Select in view",
+  tooMany: (max: number) => `Zoom in: you can select ${max.toLocaleString("en-IN")} records at a time.`,
+  nothingInView: "No record in this view.",
+  backToMap: "Back to the map",
+  goTo: "Go to a place",
+  goToHint: "A city, a state or a PIN code",
+  goToNone: (text: string) => `We found no place for "${text}". Try a city, a state or a PIN code.`,
+  approximate: "Approximate",
+  open: "Open record",
+  call: "Call",
+  email: "Email",
+  tooManyNote: "Past 20,000 records the map shows bubbles. Zoom in to list them.",
+} as const;
+
+/** The most records that "Select in view" takes, as the bulk edit takes them (`MAX_TICKED`). */
+export const SELECT_MAX = 1000;
+
+// ── Go to a place ──────────────────────────────────────────────────────────
+
+export type PlaceAsk =
+  | { kind: "pin"; pin: string }
+  | { kind: "state"; name: string }
+  | { kind: "city"; q: string }
+  | null;
+
+const squash = (text: string) => text.toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
+
+/** What a member typed: a PIN code, a state of India, or else a city. */
+export function placeAsk(text: string): PlaceAsk {
+  const typed = text.trim();
+  if (!typed) return null;
+  if (isPin(pinDigits(typed))) return { kind: "pin", pin: pinDigits(typed) };
+  const key = squash(typed);
+  const state = INDIA_STATES.find((s) => squash(s) === key);
+  if (state) return { kind: "state", name: state };
+  return typed.length >= 2 ? { kind: "city", q: typed } : null;
+}
+
+/** The width of one bubble cell in degrees at a zoom: the grid of the gateway (`map_points.cell_degrees`). */
+export function cellDegreesFor(zoom: number): number {
+  return (360 * 60) / (256 * 2 ** zoom);
+}
+
+/** The zoom at which a PIN code or a city fills the map. */
+export const PLACE_ZOOM = 12;
+
+const MAX_LAT = 85.0511;
+const mercatorY = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (Math.max(-MAX_LAT, Math.min(MAX_LAT, lat)) * Math.PI) / 360));
+
+/** The view that fits a box in a map of `size` px, with a margin of 12 percent. */
+export function viewForBounds(bounds: MapBounds, size: { width: number; height: number }): MapViewState {
+  const [west, south, east, north] = bounds;
+  const lngSpan = (east >= west ? east - west : east + 360 - west) || 1e-6;
+  const ySpan = Math.abs(mercatorY(north) - mercatorY(south)) || 1e-6;
+  const zoomLng = Math.log2((size.width * 360) / (256 * lngSpan * 1.12));
+  const zoomLat = Math.log2((size.height * 2 * Math.PI) / (256 * ySpan * 1.12));
+  const zoom = Math.max(1, Math.min(14, Math.min(zoomLng, zoomLat)));
+  const lng = east >= west ? (west + east) / 2 : (((west + east + 360) / 2 + 540) % 360) - 180;
+  return { lat: (south + north) / 2, lng, zoom: Math.round(zoom * 100) / 100 };
+}
+
+type Ring = number[][];
+
+/** The box of a polygon or a multi polygon of a boundary file, or null. */
+export function boundsOfGeometry(geometry: { type: string; coordinates: unknown } | null | undefined): MapBounds | null {
+  if (!geometry) return null;
+  let [west, south, east, north] = [180, 90, -180, -90];
+  const walk = (node: unknown): void => {
+    if (!Array.isArray(node)) return;
+    if (typeof node[0] === "number" && typeof node[1] === "number") {
+      west = Math.min(west, node[0]);
+      east = Math.max(east, node[0]);
+      south = Math.min(south, node[1]);
+      north = Math.max(north, node[1]);
+      return;
+    }
+    for (const child of node as Ring[]) walk(child);
+  };
+  walk(geometry.coordinates);
+  return west > east ? null : [west, south, east, north];
+}
+
+/** The box of the state with this name in the text of the states boundary file, or null. */
+export function stateBounds(geojson: string, name: string): MapBounds | null {
+  try {
+    const body = JSON.parse(geojson) as { features?: { properties?: { name?: string }; geometry?: { type: string; coordinates: unknown } }[] };
+    const found = body.features?.find((f) => f.properties?.name === name);
+    return boundsOfGeometry(found?.geometry);
+  } catch {
+    return null;
+  }
+}
+
+/** "Call" and "Email" of a card: a link, or nothing when the record has none. */
+export function actsOf(record: Record<string, unknown> | null | undefined): { call: string | null; email: string | null } {
+  const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const phone = text(record?.phone) ?? text(record?.mobile);
+  const email = text(record?.email);
+  return {
+    call: phone ? `tel:${phone.replace(/[^\d+]/g, "")}` : null,
+    email: email ? `mailto:${email}` : null,
+  };
+}

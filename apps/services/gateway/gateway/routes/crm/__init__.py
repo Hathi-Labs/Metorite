@@ -301,6 +301,11 @@ the one writer, reader and filter of the place of a lead, a contact and a
 company (migration 779). The lookup files are ``gateway/places_data``. An org
 outside ``CRM_PLACES_ORGS`` gets 404, and each other answer is as before.
 
+``map_points.py`` is CRX rung 11d (task 6243) — ``GET /crm/map/{leads,deals,contacts,
+organizations}``. It gives the points of the filtered list, from ``records.list_query``,
+or bubbles past 20,000 points. An org outside ``CRM_MAP_ORGS`` (and ``CRM_PLACES_ORGS``)
+gets 404.
+
 ``form_erase.py`` is CRM-M10-UX-7b (task 5017): ``DELETE
 /crm/forms/{id}/submissions/{id}``. A CRM admin deletes one submission, with
 its consent rows and its mail row, and one Change history row records it.
@@ -347,6 +352,7 @@ from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
 from gateway.routes.crm import imports as _imports  # noqa: F401
 from gateway.routes.crm import journey as _journey  # noqa: F401
 from gateway.routes.crm import lead_points as _lead_points  # noqa: F401
+from gateway.routes.crm import map_points as _map_points  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
 from gateway.routes.crm import merge as _merge  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401
