@@ -463,6 +463,20 @@ def test_a_long_line_fits_and_stays_within_50_m(flags: Any, raw: _Raw, wire: _Wi
     assert _worst_gap(road, kept) <= 50.0 + 1.5
 
 
+def test_a_fitted_line_is_a_valid_long_text_value() -> None:
+    """D7: a route saves its line in a `longText` field. A line of 16,000 characters of the code
+    (each one from `?` to `~`, so a backslash and a backtick too) passes the check of the field."""
+    from acb_common.studio_fields import MAX_LONG_TEXT_CHARS, check_value, parse_field_spec
+
+    road = _winding(1_400, step_m=20.0, seed=11)
+    text, _tol = route_line.fit(road)
+    assert 15_000 < len(text) <= route_line.MAX_LINE_CHARS < MAX_LONG_TEXT_CHARS
+    field = parse_field_spec({"key": "route_line", "type": "longText", "label": "Route line"})
+    assert check_value(field, text) == text
+    odd = ("\\`~?" * 3_200)[: route_line.MAX_LINE_CHARS]
+    assert check_value(field, odd) == odd
+
+
 def test_a_longer_line_takes_a_larger_tolerance_and_still_fits(flags: Any) -> None:
     """D4: a road too long for 50 m keeps fewer points. Its points stay on the provider line."""
     road = _winding(2_500, step_m=40.0, seed=3)
@@ -531,6 +545,24 @@ def test_the_cap_of_the_member_refuses_past_20_a_minute(flags: Any, raw: _Raw, w
     assert res.status_code == 429 and _code(res) == "maps_busy"
     assert int(res.headers["retry-after"]) >= 1
     assert len(wire.calls) == 20
+
+
+def test_a_flood_of_cache_hits_meets_the_call_cap_and_writes_no_audit(
+        flags: Any, raw: _Raw, wire: _Wire, audits: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """D5: a cache hit spends no lookup, but it still counts against the call cap of `/maps`
+    (`take_call`), so a loop of cache hits stops at 429. A cache hit and a refusal before the lookup
+    cap write no audit row. Mutation run on 2026-12-13: drop the `take_call` of `route` -> red."""
+    monkeypatch.setattr(maps_routes, "WINDOWS", (door_limiter.Window("minute", 60, 3),))
+    monkeypatch.setattr(door_limiter.time, "time", lambda: 1_800_000_030.0)
+    assert _post({"points": [A, B]}).status_code == 200
+    assert len(audits) == 1
+    assert _post({"points": [A, B]}).status_code == 200
+    assert _post({"points": [A, {"lat": 51.5, "lng": -0.12}]}).status_code == 422
+    res = _post({"points": [A, B]})
+    assert res.status_code == 429 and _code(res) == "maps_busy"
+    assert "routes" in res.json()["detail"]["message"]
+    assert len(wire.calls) == 1
+    assert len(audits) == 1, "a cache hit and an early refusal write no audit row"
 
 
 @pytest.mark.parametrize("op", ["get", "pipeline"])
@@ -627,10 +659,10 @@ def test_no_log_and_no_answer_holds_a_coordinate_the_key_or_the_error_text(flags
     assert KEY not in answers[0].text
     # The audit holds counts and codes only.
     assert [a.payload for a in audits] == [
-        {"points": 2, "profile": "car", "code": "ok", "cached": False},
-        {"points": 2, "profile": "car", "code": "no_route", "cached": False},
-        {"points": 2, "profile": "car", "code": "maps_upstream", "cached": False},
-        {"points": 2, "profile": "car", "code": "maps_upstream", "cached": False},
+        {"points": 2, "profile": "car", "code": "ok"},
+        {"points": 2, "profile": "car", "code": "no_route"},
+        {"points": 2, "profile": "car", "code": "maps_upstream"},
+        {"points": 2, "profile": "car", "code": "maps_upstream"},
     ]
     assert {a.organization_id for a in audits} == {ORG}
     assert any(event == "maps.route_status" and kw == {"status": 404} for _, event, kw in log.lines)

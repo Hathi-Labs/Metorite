@@ -132,7 +132,8 @@ def _org(user: UserContext) -> str | None:
     return str(org) if org else None
 
 
-async def take_call(organization_id: str, member: str) -> JSONResponse | None:
+async def take_call(organization_id: str, member: str, busy_text: str = BUSY_TEXT,
+                    store_text: str = STORE_BUSY_TEXT) -> JSONResponse | None:
     """Count one call against the cap of the member, then against the cap of
     the org. None when it may pass. A call that the member cap refuses does not
     count for the org.
@@ -146,9 +147,9 @@ async def take_call(organization_id: str, member: str) -> JSONResponse | None:
             verdict = await door_limiter.take(organization_id, DOOR_ID, _ORG_ACTION, _ORG_ADDR, ORG_WINDOWS)
     except door_limiter.LimiterUnavailable:
         _log.warning("maps.cap_unavailable")
-        return _refusal(503, STORE_BUSY, STORE_BUSY_TEXT)
+        return _refusal(503, STORE_BUSY, store_text)
     if not verdict.allowed:
-        return _refusal(429, BUSY, BUSY_TEXT, {"Retry-After": str(verdict.retry_after)})
+        return _refusal(429, BUSY, busy_text, {"Retry-After": str(verdict.retry_after)})
     return None
 
 
@@ -218,10 +219,13 @@ async def outside(rest: str, user: UserContext = Depends(get_current_user)) -> R
 
 # ── POST /maps/route: one road route (STU-MAPS MAPS-2 D3 to D5, task 6250) ──────────────────────
 #
-# The checks run in this order: the session, the flag, the grammar, the longest route, the key,
-# the cache, the cap of the member, the cap of the org, and then the provider. The org is the
-# session's (R5). Each Redis key has the prefix of the org (``tenant_redis``). No log line, no
-# audit row and no answer holds a coordinate or the key.
+# The checks run in this order: the session, the flag, the grammar, the call cap of ``/maps``
+# (``take_call``, the flood cap of the tiles), the longest route, the key, the cache, the lookup
+# cap of the member, the lookup cap of the org, and then the provider. So a cache hit and each
+# early refusal also count against the call cap, and none of them writes an audit row: only a
+# call past the lookup cap of the member writes one. The org is the session's (R5). Each Redis
+# key has the prefix of the org (``tenant_redis``). No log line, no audit row and no answer holds
+# a coordinate or the key.
 
 #: The action of the member cap in ``door_limiter``: ``cc:<org>:door-rl:maps:route:minute:...``.
 _ROUTE_ACTION = "route"
@@ -367,14 +371,16 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _audit(org: str, member: str, points: int, profile: str, code: str, cached: bool) -> None:
-    """One audit row of a lookup: counts and codes only, never a coordinate (D5)."""
+def _audit(org: str, member: str, points: int, profile: str, code: str) -> None:
+    """One audit row of a call past the lookup cap of the member: counts and codes only, never a
+    coordinate (D5). A cache hit and an early refusal write none, so no loop of them fills the
+    audit table."""
     try:
         from acb_audit import AuditEvent, record
 
         record(AuditEvent(
             actor=f"user:{member or '-'}", action="maps.route", target="maps:route",
-            payload={"points": points, "profile": profile, "code": code, "cached": cached},
+            payload={"points": points, "profile": profile, "code": code},
             organization_id=org))
     except Exception as exc:  # an audit fault never fails a route
         _log.warning("maps.route_audit_failed", error=type(exc).__name__)
@@ -397,9 +403,12 @@ async def route(request: Request, user: UserContext = Depends(get_current_user))
         asked = None
     if asked is None:
         return _refusal(400, BAD, ROUTE_BAD_TEXT)
+    # The flood cap of /maps first: a cache hit costs a Redis read, so it counts too.
+    flooded = await take_call(org, member, ROUTE_BUSY_TEXT, ROUTE_STORE_TEXT)
+    if flooded is not None:
+        return flooded
     points, profile = asked
     if _too_far(points):
-        _audit(org, member, len(points), profile, TOO_LONG, False)
         return _refusal(422, TOO_LONG, TOO_LONG_TEXT)
     key = openrouteservice.api_key()
     if not key:
@@ -412,7 +421,6 @@ async def route(request: Request, user: UserContext = Depends(get_current_user))
         _log.warning("maps.route_cache_unavailable", error=type(exc).__name__)
         return _refusal(503, STORE_BUSY, ROUTE_STORE_TEXT)
     if hit is not None:
-        _audit(org, member, len(points), profile, "ok", True)
         return JSONResponse(hit)
     refused = await take_route(org, member)
     if refused is not None:
@@ -424,7 +432,7 @@ async def route(request: Request, user: UserContext = Depends(get_current_user))
     except api_egress.Refused as exc:
         if exc.status == 503:
             return _refusal(503, STORE_BUSY, ROUTE_STORE_TEXT)
-        _audit(org, member, len(points), profile, DAY_CAP, False)
+        _audit(org, member, len(points), profile, DAY_CAP)
         return _refusal(429, DAY_CAP, DAY_CAP_TEXT, {"Retry-After": str(max(1, exc.retry_after or 1))})
     try:
         result = await openrouteservice.lookup(points, profile, key, now)
@@ -432,9 +440,9 @@ async def route(request: Request, user: UserContext = Depends(get_current_user))
         if failed.refund:
             await api_egress.refund_day(org, _redis, now, namespace=_DAY_NAMESPACE, counter=_DAY_COUNTER)
         status, code, text = _FAILED.get(failed.kind, _FAILED["upstream"])
-        _audit(org, member, len(points), profile, code, False)
+        _audit(org, member, len(points), profile, code)
         headers = {"Retry-After": str(failed.retry_after)} if failed.retry_after else None
         return _refusal(status, code, text, headers)
     await _keep(org, digest, result)
-    _audit(org, member, len(points), profile, "ok", False)
+    _audit(org, member, len(points), profile, "ok")
     return JSONResponse(result)

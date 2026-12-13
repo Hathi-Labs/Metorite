@@ -704,14 +704,15 @@ The gateway makes the line simpler (Douglas-Peucker) until it fits in 16,000 cha
 - The route is `POST /maps/route`. It reads the org from the session, and answers the one 404 body when `route_on(org)` is false.
 - The checks run in this order:
   1. the session and the flag.
-  2. the grammar and the longest route.
-  3. the key and the cache.
-  4. the cap of the member and the cap of the org.
-  5. the provider.
+  2. the grammar.
+  3. the call cap of `/maps` (`take_call`), the flood cap of the tiles. It allows 1,200 calls a minute for each member and 3,600 for each org. A cache hit counts here too.
+  4. the longest route, the key and the cache.
+  5. the lookup cap of the member and the lookup cap of the org.
+  6. the provider.
 - The cache is a key `maps-route:<sha256>` through `tenant_redis`, for 24 hours. The hash covers the profile and each point at 6 decimals. Only a route goes into the cache.
 - **The cap of a member.** Each member makes at most 20 lookups a minute, through the one limiter `acb_common.door_limiter.take` (door `maps`, action `route`). Past it, the answer is 429 `maps_busy` with `Retry-After`. 20 is half of the 40 a minute of the key.
 - **The cap of the org.** Each org makes at most 2,000 lookups a day (owner). The counter is `api_egress.spend_day`, with the namespace `maps`, the counter `lookups` and the code `maps_daily_cap`. It adds no second counter. Past the cap, the answer is 429 `maps_daily_cap` with `Retry-After`.
-- **What a lookup costs.** A cache hit spends nothing: no lookup of the day and no call of the member cap. A call that reaches the provider counts.
+- **What a lookup costs.** A cache hit spends no lookup: no lookup of the day and no lookup of the member cap. It still counts against the call cap of `/maps`. A call that reaches the provider counts.
   - `api_egress.refund_day` gives the count of the day back when the provider gave no route for a reason of its own.
   - These reasons are a 429, a 5xx, a 401 or a 403, a timeout and a transport fault.
   - A 200, a 400, a 404 and a 413 keep the count, because the provider did the lookup.
@@ -734,7 +735,7 @@ The gateway makes the line simpler (Douglas-Peucker) until it fits in 16,000 cha
 | A route | 200 with the result of D4 |
 
 - Each refusal holds a code and a sentence in plain words. No answer and no log holds the body of an error of the provider, because that body can hold the coordinates.
-- The audit (`acb_audit.record`) holds the org, the member, the number of points, the profile, the result code and whether the cache answered. It holds no coordinate. No log line holds a coordinate or the key.
+- The audit (`acb_audit.record`) holds the org, the member, the number of points, the profile and the result code. It holds no coordinate. Only a call past the lookup cap of the member writes an audit row. A cache hit and a refusal before that cap write none, so no loop of them fills the audit table. No log line holds a coordinate or the key.
 
 **D6. The bridge and the BFF.**
 
