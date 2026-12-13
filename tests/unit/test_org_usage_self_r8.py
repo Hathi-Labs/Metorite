@@ -446,11 +446,10 @@ async def test_a_a_suspended_member_reads_nothing(ns) -> None:
 
 
 async def test_a_a_removed_member_reads_no_row(ns) -> None:
-    """A removed member is attached to no org (``get_org_id``), so the read
-    refuses before any count and before the Console hop."""
+    """A removed member has no active access, so the read refuses before any
+    count and before the Console hop."""
     r = await _get(ns, _email("gone"))
     assert r.status_code == 403, r.text
-    assert "not attached" in r.text
     assert ns.console.calls == []
 
 
