@@ -36,7 +36,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { sameOrigin } from "@/lib/accountsServer";
 import { GATEWAY_URL, gatewayFetch, gatewayHeaders, requireIdentity } from "@/lib/gateway";
 import { validTile } from "@/lib/maps/requests";
-import { routeRequestOf } from "@/lib/maps/route";
+import { ROUTE_WORDS, routeRequestOf } from "@/lib/maps/route";
 import { BOUNDARY_NAMES } from "@/lib/maps/types";
 
 export const dynamic = "force-dynamic";
@@ -110,6 +110,9 @@ export async function GET(
 /** The largest body of a route (MAPS-2 D6). 25 points need about 1 KiB. */
 const MAX_ROUTE_BODY = 4_096;
 
+/** The refusal of a route outside the grammar of D3, in the words of a route. Never a 404. */
+const BAD_ROUTE = { detail: { code: "bad_map_request", message: ROUTE_WORDS.bad } };
+
 /** The headers of the gateway that pass back for a route. */
 const ROUTE_PASSED = ["Content-Type", "Retry-After"] as const;
 
@@ -126,7 +129,7 @@ export async function POST(
   const me = await requireIdentity();
   if (me instanceof NextResponse) return me;
   const { path = [] } = await ctx.params;
-  if (path.length !== 1 || path[0] !== "route") return NextResponse.json(BAD, { status: 400 });
+  if (path.length !== 1 || path[0] !== "route") return NextResponse.json(BAD_ROUTE, { status: 400 });
   const text = await req.text();
   let asked: ReturnType<typeof routeRequestOf> = null;
   if (new TextEncoder().encode(text).byteLength <= MAX_ROUTE_BODY) {
@@ -136,7 +139,7 @@ export async function POST(
       asked = null;
     }
   }
-  if (!asked) return NextResponse.json(BAD, { status: 400 });
+  if (!asked) return NextResponse.json(BAD_ROUTE, { status: 400 });
   let res: Response;
   try {
     res = await gatewayFetch(`${GATEWAY_URL}/maps/route`, {

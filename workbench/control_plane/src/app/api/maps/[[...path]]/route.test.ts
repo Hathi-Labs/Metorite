@@ -20,6 +20,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { vi } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
 import { TILE_MAX_ZOOM } from "@/lib/maps/requests";
+import { ROUTE_WORDS } from "@/lib/maps/route";
 
 const state: { identity: unknown; fail: boolean } = { identity: { email: "a@example.com" }, fail: false };
 const seen: { url: string; init: RequestInit }[] = [];
@@ -234,7 +235,7 @@ describe("POST /api/maps/route (STU-MAPS MAPS-2 D6)", () => {
     for (const body of bad) {
       const res = await post(["route"], body);
       expect(res.status, JSON.stringify(body).slice(0, 40)).toBe(400);
-      expect((await res.json()).detail.code).toBe("bad_map_request");
+      expect((await res.json()).detail).toEqual({ code: "bad_map_request", message: ROUTE_WORDS.bad });
     }
     for (const path of [[], ["route", "x"], ["tiles"], ["routes"]]) expect((await post(path, { points: [A, B] })).status).toBe(400);
     expect(seen).toEqual([]);
