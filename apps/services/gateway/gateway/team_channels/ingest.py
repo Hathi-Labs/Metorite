@@ -40,7 +40,7 @@ TC-WA-1 (task 4485, D272, §7.10 and §7.12) adds the live source:
   delete applies from that sender, or with ``by_admin``
   (:func:`admin_delete_erases`). A deleted row has the kind ``deleted`` and
   an empty body.
-* This module is the ONE writer of ``team_channel_gaps`` (migration 771):
+* This module is the ONE writer of ``team_channel_gaps`` (migration 780):
   :func:`record_gaps` and :func:`close_gaps`.
 
 Fences: ``tests/unit/test_team_chats_r8.py``,

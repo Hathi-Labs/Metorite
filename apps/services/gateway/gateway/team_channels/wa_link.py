@@ -1,7 +1,7 @@
 """The linked WhatsApp device of an org and the groups that it links
 (TC-WA-1, task 4485, D272).
 
-Spec: ``project-docs/specs/team_chats.md`` §7.12. Migration 771.
+Spec: ``project-docs/specs/team_chats.md`` §7.12. Migration 780.
 
 This module is the ONE writer of ``team_chat_wa_devices`` and of
 ``team_chat_wa_links``. ``store.py`` writes the channel of a group
@@ -53,7 +53,7 @@ from gateway.team_channels.store import (
 
 _log = get_logger("gateway.team_channels.wa_link")
 
-#: The states of a device row (migration 771).
+#: The states of a device row (migration 780).
 STATES: tuple[str, ...] = ("pairing", "connected", "disconnected", "logged_out", "banned")
 #: The events of the service (``contract/v2/event.schema.json``).
 EVENTS: tuple[str, ...] = ("paired", "connected", "disconnected", "logged_out", "banned")

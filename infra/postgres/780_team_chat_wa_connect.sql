@@ -1,5 +1,5 @@
 -- ============================================================================
--- 771_team_chat_wa_connect.sql: Connect WhatsApp from the app, for each org
+-- 780_team_chat_wa_connect.sql: Connect WhatsApp from the app, for each org
 -- (TC-WA-1, task 4485, D272).
 --
 -- What:

@@ -3,7 +3,7 @@
 
 Spec: ``project-docs/specs/team_chats.md`` §7.12.4, items 2 to 14. Code:
 ``gateway/routes/team_chats/wa_door.py``, ``gateway/team_channels/wa_link.py``,
-``wa_control.py``, ``store.py`` and ``ingest.py``. Migration 771.
+``wa_control.py``, ``store.py`` and ``ingest.py``. Migration 780.
 
 Two halves.
 
