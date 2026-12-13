@@ -3,7 +3,8 @@
 //
 // Mutations run on 2026-12-13, each one turned a named case red:
 //  - drop the `sameOrigin` check -> "refuses a request from another site with 403".
-//  - take a leading zero (`/^[0-9]{1,5}$/`) -> "a part outside the closed set gets 404".
+//  - take a leading zero (`/^[0-9]{1,5}$/`) -> "a part outside the closed set gets 400".
+//  - answer a bad part with 404 -> "a part outside the closed set gets 400".
 //  - check the zoom with a number of its own (`z <= 16`) -> "holds the one zoom bound".
 //  - answer a 204 with `res.json()` -> "passes a 204 with no body".
 //  - drop `Retry-After` from the passed headers -> "passes a 429 with its Retry-After".
@@ -72,7 +73,8 @@ describe("/api/maps proxy", () => {
     expect(seen).toEqual([]);
   });
 
-  it("a part outside the closed set gets 404, and no gateway call runs", async () => {
+  // 404 means only "maps are off for this company" (host.ts of 11c-b), so a bad path is a 400.
+  it("a part outside the closed set gets 400, never 404, and no gateway call runs", async () => {
     const bad: string[][] = [
       [], ["tiles"], ["tiles", "0", "0"], ["tiles", "0", "0", "0", "0"], ["tiles", "01", "0", "0"],
       ["tiles", "0", "00", "0"], ["tiles", "-1", "0", "0"], ["tiles", "1e3", "0", "0"], ["tiles", "+1", "0", "0"],
@@ -83,8 +85,8 @@ describe("/api/maps proxy", () => {
     ];
     for (const path of bad) {
       const res = await get(path);
-      expect(res.status, path.join("/")).toBe(404);
-      expect(await res.json()).toEqual({ detail: "Not Found" });
+      expect(res.status, path.join("/")).toBe(400);
+      expect((await res.json()).detail.code).toBe("bad_map_request");
     }
     expect(seen).toEqual([]);
   });
@@ -95,8 +97,8 @@ describe("/api/maps proxy", () => {
     const max = String(2 ** TILE_MAX_ZOOM - 1);
     expect((await get(["tiles", String(TILE_MAX_ZOOM), max, max])).status).toBe(200);
     expect(seen).toHaveLength(2);
-    expect((await get(["tiles", String(TILE_MAX_ZOOM + 1), "0", "0"])).status).toBe(404);
-    expect((await get(["tiles", String(TILE_MAX_ZOOM), String(2 ** TILE_MAX_ZOOM), "0"])).status).toBe(404);
+    expect((await get(["tiles", String(TILE_MAX_ZOOM + 1), "0", "0"])).status).toBe(400);
+    expect((await get(["tiles", String(TILE_MAX_ZOOM), String(2 ** TILE_MAX_ZOOM), "0"])).status).toBe(400);
     expect(seen).toHaveLength(2);
   });
 

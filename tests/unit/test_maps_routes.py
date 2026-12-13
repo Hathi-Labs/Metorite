@@ -8,15 +8,17 @@ The routes run no SQL, so no R8 twin exists. The file is the fixture of 11c,
 
 Mutations run on 2026-12-13, each one turned a named case red:
 
-* ``tile`` reads the file before the flag ->
-  ``test_an_org_off_both_flags_gets_the_one_404_and_no_file_opens``.
+* ``tile`` drops its flag check -> ``test_an_org_off_both_flags_gets_the_one_404_and_no_file_opens``.
 * ``tiles_on`` reads only ``MAPS_ORGS`` -> ``test_either_flag_opens_the_routes[crm]``.
-* ``_PART`` takes a leading zero (``[0-9]{1,5}``) -> ``test_a_part_outside_the_grammar_gets_404_and_no_read``.
+* ``_PART`` takes a leading zero (``[0-9]{1,5}``) -> ``test_a_part_outside_the_grammar_gets_400_never_404``.
+* ``tile`` answers the one 404 for a bad part -> ``test_a_part_outside_the_grammar_gets_400_never_404``.
 * ``tile`` answers 404 for a missing tile -> ``test_a_tile_that_the_file_does_not_hold_is_204_with_no_body``.
 * ``take_call`` drops ``Retry-After`` -> ``test_the_cap_of_the_member_refuses_with_a_wait``.
+* ``take_call`` lets a call pass with no Redis -> ``test_a_redis_fault_fails_closed_with_503_and_no_read``.
 * ``_plain`` drops the cap -> ``test_a_tile_past_the_cap_is_500_tile_too_large``.
 * ``TILE_MAX_ZOOM = 16`` -> ``test_one_zoom_bound``.
-* An empty path opens nothing and answers 204 -> ``test_no_file_is_503_street_map_missing[unset]``.
+* ``tile`` answers 204 when the file is missing -> ``test_no_file_is_503_street_map_missing``.
+* The lifespan does not call ``start`` -> ``test_the_lifespan_starts_the_line_and_the_app_mounts_the_router``.
 """
 
 from __future__ import annotations
@@ -251,8 +253,8 @@ def test_an_org_off_both_flags_gets_the_one_404_and_no_file_opens(
     the flag check turns the case red. The cap counts nothing for an org that is off."""
     flags(maps=ORG_B, crm=ORG_B, path="")
     calls = _no_read(monkeypatch)
-    unknown = _client().get("/maps/nothing")
-    for path in (HELD, NOT_HELD, "/maps/boundary/countries", "/maps/tiles/01/0/0"):
+    unknown = _client().get("/no-such-route")
+    for path in (HELD, NOT_HELD, "/maps/boundary/countries", "/maps/tiles/01/0/0", "/maps/nothing"):
         res = _client().get(path)
         assert res.status_code == 404, path
         assert res.json() == maps_routes.NOT_FOUND == unknown.json()
@@ -295,16 +297,20 @@ def test_the_grammar_takes_each_tile_in_range() -> None:
     "/maps/tiles/1/2/0", "/maps/tiles/0/0/0.pbf", "/maps/tiles/%2e/0/0", "/maps/tiles/%2e%2e/0/0",
     "/maps/tiles/..%2f0/0/0", "/maps/tiles/0/0", "/maps/tiles/0/0/0/0",
     "/maps/boundary/..%2fcountries", "/maps/boundary/COUNTRIES", "/maps/boundary/countries.geojson",
-    "/maps/boundary/india", "/maps/boundary/%2e%2e",
+    "/maps/boundary/india", "/maps/boundary/%2e%2e", "/maps/nothing", "/maps/", "/maps/glyphs/x/0-255.pbf",
 ])
-def test_a_part_outside_the_grammar_gets_404_and_no_read(
+def test_a_part_outside_the_grammar_gets_400_never_404(
     flags: Any, raw: _Raw, monkeypatch: pytest.MonkeyPatch, path: str,
 ) -> None:
+    """404 means only that the org has neither flag (``host.ts`` of 11c-b says that
+    maps are off). So a bad part or a path outside the closed set gets 400
+    ``bad_map_request``, and no file opens."""
     flags(maps=ORG_A)
     calls = _no_read(monkeypatch)
     res = _client().get(path)
-    assert res.status_code == 404, path
-    assert res.json() == maps_routes.NOT_FOUND
+    assert res.status_code == 400, path
+    assert res.json()["detail"]["code"] == "bad_map_request"
+    assert "cache-control" not in res.headers
     assert calls == []
 
 

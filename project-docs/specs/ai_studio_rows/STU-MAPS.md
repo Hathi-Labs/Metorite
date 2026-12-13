@@ -404,7 +404,8 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 
 - `z`, `x` and `y` are plain decimal integers with no sign and no leading zero (`0` or `[1-9][0-9]*`). `z` is at most 15, and `x` and `y` are less than `2^z`.
 - A boundary name is one of the 3 names of D4. A fixed map gives the file of each name, so a name never goes into a path.
-- Any other part gets the one 404 body, and no file opens. The test sends `../`, `%2e`, `1e3`, `-1` and `01`.
+- Any other part, and any other path under `/maps`, gets 400 `bad_map_request` and never 404. No file opens. The test sends `../`, `%2e`, `1e3`, `-1` and `01`.
+- **404 means only that the org has neither map flag (the review of 11c-b, task 6290).** The page transport and MapView read a tile 404 as "Maps are not turned on for this company". So a bad request must never answer 404, in the gateway or in the BFF.
 
 **D10. Each answer, pinned (the audit).** The checks run in this order: the session, the flag, the grammar, the cap, and then the file.
 
@@ -413,7 +414,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 | No session | 401 (the app-wide guard) | 401 |
 | A request from another site | none | 403, and no gateway call |
 | Neither map flag holds the org | the one 404 body, before any file opens | passes the 404 and its body |
-| A part outside the grammar | the one 404 body, and no file opens | 404, and no gateway call |
+| A part or a path outside the grammar, a zoom of 16 included | 400 `bad_map_request`, and no file opens | 400 `bad_map_request`, and no gateway call |
 | Past the cap | 429 `maps_busy`, with `Retry-After` | passes the 429, its body and its `Retry-After` |
 | The limiter has no Redis | 503 `store_busy`. The route fails closed | passes the 503 and its body |
 | The file does not hold the tile | 204 with no body | 204 with no body |
@@ -421,7 +422,8 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 | A tile past 512 KiB when unzipped | 500 `tile_too_large`, with one log line | passes the 500 and its body |
 | A tile or a boundary file | 200 with the bytes | passes the bytes, `Content-Type`, `Cache-Control` and `ETag` |
 
-- 204 means a missing tile, and 404 means that the org has neither flag (`host.ts` of 11c).
+- 204 means a missing tile, and 404 means that the org has neither flag (`host.ts` of 11c). A bad request is 400, never 404.
+- The flag runs before the grammar in the gateway. So an org on neither flag gets 404 for each path, and an org on a flag gets 400 for a bad one.
 - Only a 200 carries `Cache-Control: private, max-age=86400`. So a 404 of a flag that is off never stays in a cache after a flip.
 - The cap counts the tile route and the boundary route together, in one counter for each member. The key is `cc:<org>:door-rl:maps:call:minute:<bucket>:<member hash>`, through `tenant_redis`. A session with no address counts as one member of its org.
 - The unzip stops at the cap (`zlib` with a `max_length`), so a small tile can never grow past it in memory.
@@ -451,11 +453,12 @@ Each item names its fence (R7). MAPS-1a has no SQL, so no item is R8.
 6. The gateway serves the closed set from the file for an org on either flag. Each other org gets the one 404 body. A tile that the file does not hold gets 204, and a missing file gets 503. A member past the cap gets 429 `maps_busy`. No route calls another host. The start writes the one log line of the sha256 of the file. Fence: `tests/unit/test_maps_routes.py` (new), on a fixture file, and `tests/unit/test_tenant_redis.py` (the key of the limiter has the prefix). The audit pins these answers (D10):
    - An org on neither flag gets 404 and not 503, also with no file. The test replaces the reader with one that raises, so it proves that the flag check runs before any file opens.
    - 204 is a missing tile, and 404 is a flag that is off.
+   - A bad part or a path outside the closed set gets 400 `bad_map_request`, never 404.
    - The 429 carries `Retry-After`.
    - A tile past 512 KiB gets 500 `tile_too_large`.
    - An empty `MAPS_PMTILES_PATH` gets 503 `street_map_missing`.
    - A new case in `test_tenant_redis.py` runs the limiter of the route on a fake client. It reads each key that the client gets, and each key has the prefix of the org. A listing of the namespace alone is not enough.
-7. The BFF refuses a request from another site with 403. A part outside the closed set gets 404, and no gateway call runs. Fence: `src/app/api/maps/[[...path]]/route.test.ts` (new). The audit pins these answers (D10):
+7. The BFF refuses a request from another site with 403. A part outside the closed set gets 400 `bad_map_request` and never 404, and no gateway call runs. A zoom of 16 is such a part. Fence: `src/app/api/maps/[[...path]]/route.test.ts` (new). The audit pins these answers (D10):
    - The BFF passes a 204 with no body.
    - It passes the 404 of a flag that is off, with its body.
    - It passes a 429 with its `Retry-After`, and a 503 with its body.

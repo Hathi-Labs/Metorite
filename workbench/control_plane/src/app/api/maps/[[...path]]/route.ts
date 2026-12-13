@@ -8,9 +8,12 @@
  * The checks, in this order (MAPS-1a D10):
  *  1. A request that is not from a page of this origin (`sameOrigin`) gets 403.
  *  2. A request with no session gets 401.
- *  3. A part outside the closed set gets the one 404, and no gateway call runs. A tile part is a plain
- *     decimal integer with no leading zero, and `validTile` of `requests.ts` holds the zoom bound
- *     (`TILE_MAX_ZOOM`, D8). A boundary name is one of `BOUNDARY_NAMES`. The query never goes on.
+ *  3. A path or a part outside the closed set gets 400 `bad_map_request`, never 404, and no gateway call
+ *     runs. A tile part is a plain decimal integer with no leading zero, and `validTile` of `requests.ts`
+ *     holds the zoom bound (`TILE_MAX_ZOOM`, D8), so zoom 16 is a 400. A boundary name is one of
+ *     `BOUNDARY_NAMES`. The query never goes on.
+ *
+ * 404 means only that the org has neither map flag: `host.ts` then shows that maps are off for the company.
  *
  * The answers of the gateway pass back as they are:
  *  - 204, a tile that the file does not hold, with no body.
@@ -29,8 +32,10 @@ import { BOUNDARY_NAMES } from "@/lib/maps/types";
 
 export const dynamic = "force-dynamic";
 
-/** The one 404 body: the same bytes as the 404 of the gateway. */
-const NOT_FOUND = { detail: "Not Found" };
+/** The refusal of a path outside the closed set (MAPS-1a D10). Never a 404, which means "maps are off". */
+const BAD = {
+  detail: { code: "bad_map_request", message: "The map asked for a tile or a file outside its closed set." },
+};
 
 /** One part of a tile path: `0`, or a digit 1 to 9 and at most 4 more digits (MAPS-1a D9). */
 const PART = /^(?:0|[1-9][0-9]{0,4})$/;
@@ -64,7 +69,7 @@ export async function GET(
   if (me instanceof NextResponse) return me;
   const { path = [] } = await ctx.params;
   const rel = gatewayPath(path);
-  if (!rel) return NextResponse.json(NOT_FOUND, { status: 404 });
+  if (!rel) return NextResponse.json(BAD, { status: 400 });
   let res: Response;
   try {
     // A refused connect and a stale socket are retried inside `gatewayFetch` (H-194).
