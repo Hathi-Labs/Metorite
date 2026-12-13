@@ -454,14 +454,14 @@ Each item names its fence (R7). MAPS-1a has no SQL, so no item is R8.
    - a bad kind, zoom, `x`, `y`, font stack, range, sprite or boundary name gets `door_refused`, and no fetch runs.
 
    Fence: `ccBridge.test.ts`.
-6. The gateway serves the closed set from the file for an org on either flag. Each other org gets the one 404 body. A tile that the file does not hold gets 204, and a missing file gets 503. A member past the cap gets 429 `maps_busy`. No route calls another host. The start writes the one log line of the sha256 of the file. Fence: `tests/unit/test_maps_routes.py` (new), on a fixture file, and `tests/unit/test_tenant_redis.py` (the key of the limiter has the prefix). The audit pins these answers (D10):
+6. The gateway serves the closed set from the file for an org on either flag. Each other org gets the one 404 body. A tile that the file does not hold gets 204, and a missing file gets 503. A member past the cap gets 429 `maps_busy`. No route calls another host. The start writes the one log line of the sha256 of the file. Fence: `tests/unit/test_maps_routes.py` (new), on a fixture file, and `tests/unit/test_maps_redis_keys.py` (new, the key of the limiter has the prefix). The audit pins these answers (D10):
    - An org on neither flag gets 404 and not 503, also with no file. The test replaces the reader with one that raises, so it proves that the flag check runs before any file opens.
    - 204 is a missing tile, and 404 is a flag that is off.
    - A bad part or a path outside the closed set gets 400 `bad_map_request`, never 404.
    - The 429 carries `Retry-After`.
    - A tile past 512 KiB gets 500 `tile_too_large`.
    - An empty `MAPS_PMTILES_PATH` gets 503 `street_map_missing`.
-   - A new case in `test_tenant_redis.py` runs the limiter of the route on a fake client. It reads each key that the client gets, and each key has the prefix of the org. A listing of the namespace alone is not enough.
+   - A new case runs the limiter of the route on a fake client. It reads each key that the client gets, and each key has the prefix of the org. A listing of the namespace alone is not enough. The case is in `test_maps_redis_keys.py`, beside `test_tenant_redis.py`: that file is over the scanner budget (`test_scanner_budget.py`), so a pull request that edits it fails.
 7. The BFF refuses a request from another site with 403. A part outside the closed set gets 400 `bad_map_request` and never 404, and no gateway call runs. A zoom of 16 is such a part. Fence: `src/app/api/maps/[[...path]]/route.test.ts` (new). The audit pins these answers (D10):
    - The BFF passes a 204 with no body.
    - It passes the 404 of a flag that is off, with its body.
@@ -497,7 +497,7 @@ Each item names its fence (R7). MAPS-1a has no SQL, so no item is R8.
 ### Verify (MAPS-1a)
 
 ```bash
-timeout 900 uv run pytest -q tests/unit/test_maps_routes.py tests/unit/test_tenant_redis.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py tests/unit/test_auth_me_shell.py tests/unit/test_studio_code_error_codes.py tests/unit/test_studio_screen_imports.py
+timeout 900 uv run pytest -q tests/unit/test_maps_routes.py tests/unit/test_maps_redis_keys.py tests/unit/test_tenant_redis.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py tests/unit/test_auth_me_shell.py tests/unit/test_studio_code_error_codes.py tests/unit/test_studio_screen_imports.py
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps src/lib/studio/customScreenFrame.test.ts src/lib/studio/frameRuntime.test.ts src/lib/studio/screenCompile.test.ts src/lib/studio/screenAssetBuild.test.ts src/lib/studio/outsideKit/kitFiles.test.ts src/lib/studio/codeErrors.test.ts src/app/build/apps/lib/ccBridge.test.ts src/lib/shell/shellPrefs.test.ts "src/app/api/maps/[[...path]]/route.test.ts"
 cd workbench/control_plane && npx playwright test e2e/studio-map-frame.spec.ts --project=ci && npx playwright test -c e2e/maps-browsers.config.ts
 cd workbench/control_plane && node scripts/build-studio-kit.mjs --check

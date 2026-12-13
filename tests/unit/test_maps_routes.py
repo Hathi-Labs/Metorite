@@ -554,15 +554,15 @@ def test_a_matching_if_none_match_gets_304_and_no_read(
     def no_read(*a: Any, **k: Any) -> Any:
         raise AssertionError("a 304 reads no tile")
 
-    monkeypatch.setattr(street_map.StreetMap, "get", no_read)
-    for header in (etag, f"W/{etag}", f'"other", {etag}', "*"):
-        res = _client().get(HELD, headers={"If-None-Match": header})
-        assert res.status_code == 304, header
-        assert res.content == b""
-        assert res.headers["etag"] == etag
-        assert res.headers["cache-control"] == "private, max-age=86400"
-    monkeypatch.undo()
-    flags(maps=ORG_A)
+    # A context of its own: ``monkeypatch.undo()`` would also undo the fake Redis of ``raw``.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(street_map.StreetMap, "get", no_read)
+        for header in (etag, f"W/{etag}", f'"other", {etag}', "*"):
+            res = _client().get(HELD, headers={"If-None-Match": header})
+            assert res.status_code == 304, header
+            assert res.content == b""
+            assert res.headers["etag"] == etag
+            assert res.headers["cache-control"] == "private, max-age=86400"
     assert _client().get(HELD, headers={"If-None-Match": '"sm-other"'}).status_code == 200
 
 

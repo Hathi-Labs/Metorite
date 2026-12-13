@@ -41,7 +41,7 @@ Each key of the cap is ``cc:<org>:door-rl:maps:call:...`` for the member and
 ``cc:<org>:door-rl:maps:org:...:all`` for the org, through
 ``acb_common.tenant_redis``. The routes run no SQL and call no other host.
 
-Fences: ``tests/unit/test_maps_routes.py``, ``tests/unit/test_tenant_redis.py``.
+Fences: ``tests/unit/test_maps_routes.py``, ``tests/unit/test_maps_redis_keys.py``.
 """
 
 from __future__ import annotations
