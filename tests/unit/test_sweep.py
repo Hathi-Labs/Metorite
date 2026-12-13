@@ -1,0 +1,695 @@
+"""Fence for scripts/sweep.py (task 6299, HARNESS-SWEEP).
+
+The sweep deletes worktrees and branches, local and remote. Each rule below
+keeps work that is not safe somewhere else. These tests pin each rule with a
+fake git, gh and claude (a stub of `subprocess.run`), a fixed clock and real
+file times in a temp folder. No network, no real repo.
+
+Each worktree and branch test starts from one baseline that can go, changes
+one fact, and asserts the REASON it stays. A test that asserts only "stays"
+would pass when an earlier rule hides a rule that was removed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+
+import sweep
+
+NOW = 1_790_000_000.0
+H = 3600.0
+MAIN = sweep.ORIGIN_MAIN
+
+
+def _touch(p: Path, when: float) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if not p.exists():
+        p.write_text("x", encoding="utf-8")
+    os.utime(p, (when, when))
+
+
+class Fake:
+    """A fake git, gh, claude and Git Bash. It records every call."""
+
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        self.primary = tmp / "primary"
+        self.primary.mkdir()
+        self.common = tmp / "common"
+        self.common.mkdir()
+        self.top = self.primary
+        self.calls: list[tuple[tuple[str, ...], str | None, dict | None]] = []
+        self.worktrees: list[dict] = [{"path": self.primary, "head": "p0", "branch": "main"}]
+        self.status: dict[str, list[str]] = {}
+        self.ahead: dict[str, str] = {}
+        self.files: dict[str, list[str]] = {}
+        self.ancestors: set[tuple[str, str]] = set()
+        self.objects: set[str] = set()
+        self.prs: list[dict] = []
+        self.gh_code = 0
+        self.local: list[tuple[str, str, float]] = []
+        self.remote: list[tuple[str, str, float]] = []
+        self.remote_tips: dict[str, str] | None = None
+        self.push_codes: list[int] = []
+        self.sessions: list[dict] | None = []
+        self.on_status = None
+        self.worktree_sh = None
+        self.procs: list[str] | None = []
+
+    # -- builders --
+    def worktree(self, name: str, *, age_h: float = 3.0, branch: str | None = None, head: str = "aaa",
+                 in_main: bool = True, **extra) -> Path:
+        path = self.tmp / name
+        gitdir = self.tmp / "gitdirs" / name
+        path.mkdir()
+        (path / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+        when = NOW - age_h * H
+        for f in ("index", "HEAD", "logs/HEAD"):
+            _touch(gitdir / f, when)
+        os.utime(path / ".git", (when, when))
+        os.utime(path, (when, when))
+        self.worktrees.append({"path": path, "head": head, "branch": branch if branch is not None else name, **extra})
+        self.status[sweep.norm(str(path))] = [""]
+        self.ahead[sweep.norm(str(path))] = "0"
+        if in_main:
+            self.ancestors.add((head, MAIN))
+        return path
+
+    def pr(self, number: int, head: str, oid: str, state: str = "MERGED", base: str = "main",
+           updated_h: float = 48.0) -> None:
+        stamp = sweep._dt.datetime.fromtimestamp(NOW - updated_h * H, sweep._dt.UTC)
+        self.prs.append({"number": number, "state": state, "headRefName": head, "headRefOid": oid,
+                         "baseRefName": base, "updatedAt": stamp.isoformat().replace("+00:00", "Z")})
+
+    # -- the stub --
+    def run(self, argv, cwd=None, env=None, **_kw):
+        argv = tuple(str(a) for a in argv)
+        self.calls.append((argv, cwd, env))
+        code, out = self._dispatch(argv, cwd, env)
+        return subprocess.CompletedProcess(argv, code, out, "fake error" if code else "")
+
+    def _dispatch(self, argv, cwd, env):
+        exe = Path(argv[0]).name.lower()
+        if exe == "git":
+            return self._git([a for a in argv[1:] if a != "--no-optional-locks"], cwd)
+        if exe == "gh":
+            return (self.gh_code, json.dumps(self.prs)) if self.gh_code == 0 else (1, "")
+        if exe.startswith("claude"):
+            return (0, json.dumps(self.sessions)) if self.sessions is not None else (1, "")
+        if len(argv) > 1 and argv[1].endswith("worktree.sh"):
+            return self.worktree_sh(argv, env) if self.worktree_sh else (1, "no handler")
+        raise AssertionError(f"unexpected command {argv}")
+
+    def _porcelain(self) -> str:
+        rows = []
+        for w in self.worktrees:
+            rows.append(f"worktree {Path(w['path']).as_posix()}")
+            rows.append(f"HEAD {w['head']}")
+            rows.append(f"branch refs/heads/{w['branch']}" if w["branch"] else "detached")
+            rows += [k for k in ("locked", "prunable") if w.get(k)]
+            rows.append("")
+        return "\n".join(rows)
+
+    def _git(self, args, cwd):  # noqa: C901 - one branch for each git verb the sweep uses
+        key = sweep.norm(cwd) if cwd else ""
+        verb = args[0]
+        if verb == "rev-parse" and "--show-toplevel" in args:
+            return 0, str(self.top)
+        if verb == "rev-parse" and "--git-common-dir" in args:
+            return 0, str(self.common)
+        if verb == "rev-parse" and "--verify" in args:
+            name = args[-1].removeprefix("refs/heads/")
+            sha = next((s for n, s, _ in self.local if n == name), None)
+            return (0, sha) if sha else (1, "")
+        if verb == "worktree" and args[1] == "list":
+            return 0, self._porcelain()
+        if verb == "worktree" and args[1] == "prune":
+            return 0, ""
+        if verb == "status":
+            outs = self.status.get(key, [""])
+            out = outs.pop(0) if len(outs) > 1 else outs[0]
+            if self.on_status:
+                self.on_status(cwd)
+            return 0, out
+        if verb == "rev-list":
+            return 0, self.ahead.get(key, "0")
+        if verb == "ls-files":
+            return 0, "\0".join(self.files.get(key, []))
+        if verb == "merge-base":
+            a, b = args[-2], args[-1]
+            return (0 if a == b or (a, b) in self.ancestors else 1), ""
+        if verb == "cat-file":
+            return (0 if args[-1].removesuffix("^{commit}") in self.objects else 1), ""
+        if verb == "for-each-ref":
+            prefix = args[-1]
+            rows = self.local if prefix == "refs/heads/" else self.remote
+            return 0, "\n".join(f"{prefix}{n} {s} {int(t)}" for n, s, t in rows)
+        if verb == "branch" and args[1] == "-D":
+            self.local = [r for r in self.local if r[0] != args[2]]
+            return 0, ""
+        if verb == "ls-remote":
+            tips = self.remote_tips if self.remote_tips is not None else {n: s for n, s, _ in self.remote}
+            return 0, "\n".join(f"{s}\trefs/heads/{n}" for n, s in tips.items())
+        if verb == "push":
+            return (self.push_codes.pop(0) if self.push_codes else 0), ""
+        raise AssertionError(f"unexpected git {args}")
+
+    def mutating(self) -> list[tuple[str, ...]]:
+        """Every call that changes the repo, a remote or a folder."""
+        out = []
+        for argv, _, _ in self.calls:
+            words = [a for a in argv[1:] if a != "--no-optional-locks"]
+            if (len(argv) > 1 and argv[1].endswith("worktree.sh")) or words[:2] in (
+                ["branch", "-D"], ["worktree", "prune"], ["worktree", "remove"]
+            ) or words[:1] in (["push"], ["fetch"], ["update-ref"]):
+                out.append(argv)
+        return out
+
+
+@pytest.fixture()
+def fake(tmp_path, monkeypatch) -> Fake:
+    f = Fake(tmp_path)
+    monkeypatch.setattr(sweep.subprocess, "run", f.run)
+    monkeypatch.setattr(sweep, "clock", lambda: NOW)
+    monkeypatch.setattr(sweep, "process_scan", lambda: f.procs)
+    monkeypatch.setattr(sweep, "find_bash", lambda: "/fake/git/bin/bash")
+    return f
+
+
+def dry(fake: Fake, scan: bool = True):
+    got = sweep.sweep(str(fake.top), apply=False, scan=scan, log=lambda _m: None)
+    assert got is not None
+    return got
+
+
+def verdict(plan, kind: str, name: str) -> sweep.Verdict:
+    hits = [v for v in plan if v.kind == kind and (v.name == name or Path(v.name).name == name)]
+    assert len(hits) == 1, (kind, name, [(v.kind, v.name) for v in plan])
+    return hits[0]
+
+
+def wt_of(fake: Fake, name: str, scan: bool = True) -> sweep.Verdict:
+    return verdict(dry(fake, scan)[1], "worktree", name)
+
+
+# --- worktrees: the baseline and the merge rules ----------------------------------
+
+
+def test_baseline_worktree_can_go(fake):
+    fake.worktree("wt-done")
+    v = wt_of(fake, "wt-done")
+    assert (v.remove, v.action, v.why) == (True, "remove", "in origin/main")
+
+
+def test_squash_merge_where_head_is_the_pr_head_can_go(fake):
+    fake.worktree("wt-done", in_main=False)
+    fake.pr(7, "wt-done", "aaa")
+    v = wt_of(fake, "wt-done")
+    assert v.remove and v.why == "at the head of PR #7 (merged)"
+
+
+def test_head_inside_the_pr_head_can_go(fake):
+    fake.worktree("wt-done", in_main=False)
+    fake.pr(7, "wt-done", "bbb")
+    fake.objects.add("bbb")
+    fake.ancestors.add(("aaa", "bbb"))
+    v = wt_of(fake, "wt-done")
+    assert v.remove and v.why == "inside the head of PR #7 (merged)"
+
+
+def test_a_closed_pr_counts_like_a_merged_one(fake):
+    fake.worktree("wt-done", in_main=False)
+    fake.pr(7, "wt-done", "aaa", state="CLOSED")
+    assert wt_of(fake, "wt-done").why == "at the head of PR #7 (closed)"
+
+
+def test_commits_after_the_pr_head_stay(fake):
+    fake.worktree("wt-done", in_main=False)
+    fake.pr(7, "wt-done", "bbb")
+    fake.objects.add("bbb")
+    v = wt_of(fake, "wt-done")
+    assert (v.remove, v.why) == (False, "commits after the head of its PR")
+
+
+def test_a_pr_head_that_is_not_local_keeps_the_worktree(fake):
+    fake.worktree("wt-done", in_main=False)
+    fake.pr(7, "wt-done", "bbb")
+    v = wt_of(fake, "wt-done")
+    assert (v.remove, v.why) == (False, "the head of its PR is not local")
+
+
+def test_commits_with_no_pr_stay(fake):
+    fake.worktree("wt-done", in_main=False)
+    v = wt_of(fake, "wt-done")
+    assert (v.remove, v.why) == (False, "commits with no PR")
+
+
+def test_head_or_base_of_an_open_pr_stays(fake):
+    fake.worktree("wt-done")
+    fake.pr(9, "wt-done", "aaa", state="OPEN")
+    assert wt_of(fake, "wt-done").why == "head or base of an open PR"
+    fake.prs.clear()
+    fake.pr(10, "other", "zzz", state="OPEN", base="wt-done")
+    assert wt_of(fake, "wt-done").why == "head or base of an open PR"
+
+
+def test_a_failed_gh_keeps_every_worktree(fake):
+    fake.worktree("wt-done")
+    fake.gh_code = 1
+    v = wt_of(fake, "wt-done")
+    assert (v.remove, v.why) == (False, "PR state not known (gh failed)")
+
+
+def test_a_pr_list_as_long_as_its_limit_counts_as_unknown(fake, monkeypatch):
+    monkeypatch.setattr(sweep, "PR_LIMIT", 2)
+    fake.worktree("wt-done")
+    fake.pr(1, "a", "x1")
+    fake.pr(2, "b", "x2")
+    assert wt_of(fake, "wt-done").why == "PR state not known (gh failed)"
+
+
+# --- worktrees: files, git and processes ------------------------------------------
+
+
+def test_a_dirty_worktree_stays(fake):
+    p = fake.worktree("wt-done")
+    fake.status[sweep.norm(str(p))] = [" M app.py\n?? new.txt"]
+    v = wt_of(fake, "wt-done")
+    assert (v.remove, v.why) == (False, "2 uncommitted or untracked files")
+
+
+def test_unpushed_commits_stay(fake):
+    p = fake.worktree("wt-done")
+    fake.ahead[sweep.norm(str(p))] = "3"
+    v = wt_of(fake, "wt-done")
+    assert (v.remove, v.why) == (False, "3 commits on no remote")
+
+
+def test_a_worktree_active_in_the_last_2_hours_stays(fake):
+    fake.worktree("wt-done", age_h=1.0)
+    v = wt_of(fake, "wt-done")
+    assert (v.remove, v.why) == (False, "active 1.0 h ago (limit 2 h)")
+
+
+def test_a_recent_tracked_file_counts_as_activity(fake):
+    p = fake.worktree("wt-done", age_h=5.0)
+    _touch(p / "src" / "a.py", NOW - 0.5 * H)
+    os.utime(p, (NOW - 5 * H, NOW - 5 * H))
+    fake.files[sweep.norm(str(p))] = ["src/a.py"]
+    assert wt_of(fake, "wt-done").why == "active 0.5 h ago (limit 2 h)"
+
+
+def test_the_idle_time_is_read_before_git_status(fake):
+    """`git status` can write the index. Read after it, every worktree looks active."""
+    fake.worktree("wt-done")
+
+    def status_writes_the_index(cwd):
+        gitdir = Path((Path(cwd) / ".git").read_text(encoding="utf-8").split(":", 1)[1].strip())
+        os.utime(gitdir / "index", (NOW, NOW))
+
+    fake.on_status = status_writes_the_index
+    v = wt_of(fake, "wt-done")
+    assert v.remove, v.why
+    # And status never takes the index lock.
+    status = [a for a, _, _ in fake.calls if "status" in a]
+    assert status and all("--no-optional-locks" in a for a in status)
+
+
+def test_a_process_in_the_worktree_keeps_it(fake):
+    p = fake.worktree("wt-done")
+    fake.procs = [f"python {p}{os.sep}serve.py"]
+    v = wt_of(fake, "wt-done")
+    assert (v.remove, v.why) == (False, "a process runs here")
+
+
+def test_a_process_in_a_longer_sibling_path_is_not_a_hit(fake):
+    p = fake.worktree("wt-done")
+    fake.procs = [f"python {p}-other{os.sep}serve.py"]
+    assert wt_of(fake, "wt-done").remove
+
+
+@pytest.mark.parametrize(("age", "go"), [(11.0, False), (13.0, True)])
+def test_with_no_process_list_the_idle_limit_is_12_hours(fake, age, go):
+    fake.worktree("wt-done", age_h=age)
+    fake.procs = None
+    v = wt_of(fake, "wt-done")
+    assert v.remove is go
+    if not go:
+        assert v.why == f"active {age:.1f} h ago (limit 12 h)"
+
+
+def test_no_process_scan_flag_uses_the_12_hour_limit(fake):
+    fake.worktree("wt-done", age_h=3.0)
+    v = wt_of(fake, "wt-done", scan=False)
+    assert v.why == "active 3.0 h ago (limit 12 h)"
+
+
+# --- worktrees: names and shapes --------------------------------------------------
+
+
+def test_a_lane_worktree_stays(fake):
+    fake.worktree("wt-lane-merge-pc")
+    fake.worktree("wt-other", branch="lane-chat")
+    assert wt_of(fake, "wt-lane-merge-pc").why == "a lane worktree"
+    assert wt_of(fake, "wt-other").why == "a lane worktree"
+
+
+def test_a_locked_worktree_stays(fake):
+    fake.worktree("wt-done", locked=True)
+    assert wt_of(fake, "wt-done").why == "locked"
+
+
+def test_the_primary_checkout_and_this_checkout_stay(fake):
+    p = fake.worktree("wt-done")
+    fake.top = p
+    plan = dry(fake)[1]
+    assert verdict(plan, "worktree", "wt-done").why == "this sweep runs here"
+    assert verdict(plan, "worktree", "primary").why == "the primary checkout"
+
+
+def test_a_path_that_worktree_sh_cannot_name_stays(fake):
+    fake.worktree("scratch-done")
+    assert wt_of(fake, "scratch-done").why == "not a worktree.sh path (<dir>/wt-<slug>)"
+
+
+def test_a_registered_worktree_with_no_folder_is_pruned(fake):
+    fake.worktrees.append({"path": fake.tmp / "wt-gone", "head": "x", "branch": "gone", "prunable": True})
+    v = wt_of(fake, "wt-gone")
+    assert (v.remove, v.action) == (True, "prune")
+
+
+def test_an_open_session_holds_the_worktree_and_looks_done_when_idle(fake):
+    p = fake.worktree("wt-done")
+    fake.sessions = [{"sessionId": "s1234567", "name": "fix", "cwd": str(p), "kind": "interactive", "status": "idle"}]
+    summary, plan = dry(fake)
+    w = verdict(plan, "worktree", "wt-done")
+    assert (w.remove, w.why) == (False, "session fix [s1234567] is open here")
+    s = verdict(plan, "session", "fix [s1234567]")
+    assert s.remove and s.why.startswith("idle in ")
+    assert summary["can_go"] == {"worktrees": 0, "branches": 0, "sessions": 1}
+
+
+# --- sessions ---------------------------------------------------------------------
+
+
+def test_lane_gcp_and_forge_sessions_never_look_done(fake, tmp_path):
+    fake.sessions = [
+        {"id": "a1", "name": "lane-merge", "kind": "background", "state": "stopped", "cwd": str(tmp_path)},
+        {"id": "b2", "name": "gcp-chat", "kind": "background", "state": "stopped", "cwd": str(tmp_path)},
+        {"id": "c3", "name": "chat-search", "kind": "background", "state": "stopped",
+         "cwd": str(tmp_path / "wt-lane-chat-search")},
+        {"id": "d4", "name": "forge-crx-1", "kind": "background", "state": "stopped", "cwd": str(tmp_path)},
+    ]
+    plan = dry(fake)[1]
+    whys = {v.name: v.why for v in plan if v.kind == "session"}
+    assert whys == {
+        "lane-merge [a1]": "a lane session: never end it",
+        "gcp-chat [b2]": "a lane session: never end it",
+        "chat-search [c3]": "a lane session: never end it",
+        "forge-crx-1 [d4]": "a forge job: only `forge stop` ends it",
+    }
+
+
+def test_an_ended_background_session_names_claude_rm(fake, tmp_path):
+    fake.sessions = [
+        {"id": "e5", "name": "fixer", "kind": "background", "state": "stopped", "cwd": str(tmp_path)},
+        {"id": "f6", "name": "busy one", "kind": "interactive", "status": "busy", "cwd": str(tmp_path)},
+    ]
+    plan = dry(fake)[1]
+    assert verdict(plan, "session", "fixer [e5]").why == "it ended: `claude rm e5` clears it"
+    busy = verdict(plan, "session", "busy one [f6]")
+    assert (busy.remove, busy.why) == (False, "busy")
+
+
+# --- branches ---------------------------------------------------------------------
+
+
+def _merged_branch(fake: Fake, name: str = "old", sha: str = "ccc", age_h: float = 48.0, remote: bool = False):
+    (fake.remote if remote else fake.local).append((name, sha, NOW - age_h * H))
+    fake.pr(len(fake.prs) + 1, name, sha)
+
+
+def test_baseline_branches_can_go(fake):
+    _merged_branch(fake)
+    _merged_branch(fake, remote=True)
+    plan = dry(fake)[1]
+    for kind in ("local", "remote"):
+        v = verdict(plan, kind, "old")
+        assert v.remove and v.why.startswith("at the head of PR #"), (kind, v.why)
+
+
+@pytest.mark.parametrize("name", ["main", "release", "staging", "HEAD", "lane-chat"])
+def test_protected_names_stay(fake, name):
+    _merged_branch(fake, name=name)
+    assert verdict(dry(fake)[1], "local", name).why == "a protected name"
+
+
+def test_a_commit_less_than_24_hours_old_stays(fake):
+    _merged_branch(fake, age_h=23.0)
+    _merged_branch(fake, age_h=23.0, remote=True)
+    plan = dry(fake)[1]
+    assert verdict(plan, "local", "old").why == "a commit less than 24 h old"
+    assert verdict(plan, "remote", "old").why == "a commit less than 24 h old"
+
+
+def test_a_recent_local_ref_move_counts_as_new(fake):
+    _merged_branch(fake)
+    _touch(fake.common / "logs" / "refs" / "heads" / "old", NOW - 1 * H)
+    assert verdict(dry(fake)[1], "local", "old").why == "a commit less than 24 h old"
+
+
+def test_a_pr_changed_less_than_24_hours_ago_stays(fake):
+    fake.local.append(("old", "ccc", NOW - 48 * H))
+    fake.pr(5, "old", "ccc", updated_h=2.0)
+    assert verdict(dry(fake)[1], "local", "old").why == "its PR changed less than 24 h ago"
+
+
+def test_head_or_base_of_an_open_pr_branch_stays(fake):
+    _merged_branch(fake)
+    _merged_branch(fake, name="base", sha="ddd")
+    fake.pr(20, "old", "ccc", state="OPEN")
+    fake.pr(21, "feature", "eee", state="OPEN", base="base")
+    plan = dry(fake)[1]
+    assert verdict(plan, "local", "old").why == "head or base of an open PR"
+    assert verdict(plan, "local", "base").why == "head or base of an open PR"
+
+
+def test_a_branch_with_commits_and_no_pr_stays(fake):
+    fake.local.append(("work", "fff", NOW - 48 * H))
+    assert verdict(dry(fake)[1], "local", "work").why == "commits with no PR"
+
+
+def test_no_pr_but_in_main_local_goes_and_remote_stays(fake):
+    fake.local.append(("tidy", "ggg", NOW - 48 * H))
+    fake.remote.append(("tidy", "ggg", NOW - 48 * H))
+    fake.ancestors.add(("ggg", MAIN))
+    plan = dry(fake)[1]
+    assert verdict(plan, "local", "tidy").why == "in origin/main"
+    assert verdict(plan, "local", "tidy").remove
+    assert verdict(plan, "remote", "tidy").why == "no PR (a remote branch with no PR stays)"
+
+
+def test_a_branch_checked_out_in_a_worktree_that_stays_stays(fake):
+    p = fake.worktree("wt-busy", branch="old")
+    fake.status[sweep.norm(str(p))] = [" M x.py"]
+    _merged_branch(fake)
+    _merged_branch(fake, remote=True)
+    plan = dry(fake)[1]
+    assert verdict(plan, "local", "old").why == "checked out in a worktree that stays"
+    assert verdict(plan, "remote", "old").why == "checked out in a worktree that stays"
+
+
+def test_the_branch_of_a_worktree_that_goes_is_free_in_the_plan(fake):
+    fake.worktree("wt-done", branch="old", head="ccc")
+    _merged_branch(fake)
+    plan = dry(fake)[1]
+    assert verdict(plan, "worktree", "wt-done").remove
+    assert verdict(plan, "local", "old").remove
+
+
+def test_a_failed_gh_keeps_every_branch(fake):
+    _merged_branch(fake)
+    fake.gh_code = 1
+    assert verdict(dry(fake)[1], "local", "old").why == "PR state not known (gh failed)"
+
+
+# --- the dry run and the apply ----------------------------------------------------
+
+
+def _full(fake: Fake) -> Path:
+    p = fake.worktree("wt-done")
+    fake.worktrees.append({"path": fake.tmp / "wt-gone", "head": "x", "branch": "gone", "prunable": True})
+    _merged_branch(fake)
+    _merged_branch(fake, remote=True)
+    return p
+
+
+def test_a_dry_run_sends_no_command_that_changes_anything(fake):
+    _full(fake)
+    summary, _ = dry(fake)
+    assert fake.mutating() == []
+    assert summary["can_go"] == {"worktrees": 1, "branches": 2, "sessions": 0}
+    assert (fake.tmp / "wt-done").is_dir()
+
+
+def _remove_like_worktree_sh(fake: Fake, *, keep_folder: bool = False, code: int = 0):
+    def handler(argv, env):
+        assert env["METORITE_WT_ROOT"].endswith("/wt")
+        target = next(w for w in fake.worktrees if Path(w["path"]).name == f"wt-{argv[3]}")
+        if code == 0:
+            fake.worktrees.remove(target)
+            if not keep_folder:
+                shutil.rmtree(target["path"])
+        return code, "done" if code == 0 else "!! refused"
+    return handler
+
+
+def test_apply_removes_through_worktree_sh_and_deletes_the_branches(fake):
+    p = _full(fake)
+    fake.worktree_sh = _remove_like_worktree_sh(fake)
+    summary = sweep.sweep(str(fake.top), apply=True, scan=True, log=lambda _m: None)[0]
+    sh = [(a, e) for a, _, e in fake.calls if len(a) > 1 and a[1].endswith("worktree.sh")]
+    assert len(sh) == 1
+    argv, env = sh[0]
+    assert argv == ("/fake/git/bin/bash", str(sweep.WORKTREE_SH), "remove", "done")
+    assert "--force" not in argv
+    assert env["METORITE_WT_ROOT"] == sweep.bash_path(str(p.parent / "wt"))
+    assert ("git", "branch", "-D", "old") in [a for a, _, _ in fake.calls]
+    assert ("git", "push", "origin", "--delete", "old") in [a for a, _, _ in fake.calls]
+    assert ("git", "worktree", "prune") in [a for a, _, _ in fake.calls]
+    assert summary["removed"] == {"worktrees": 2, "local_branches": 1, "remote_branches": 1}
+    assert summary["can_go"] == {"worktrees": 0, "branches": 0, "sessions": 0}
+
+
+def test_apply_reads_the_worktree_again_just_before_removal(fake):
+    p = fake.worktree("wt-done")
+    fake.status[sweep.norm(str(p))] = ["", "?? started.txt"]  # clean in the plan, dirty at removal
+    fake.worktree_sh = _remove_like_worktree_sh(fake)
+    logs: list[str] = []
+    sweep.sweep(str(fake.top), apply=True, scan=True, log=logs.append)
+    assert p.is_dir()
+    assert not [a for a, _, _ in fake.calls if len(a) > 1 and a[1].endswith("worktree.sh")]
+    assert any("skip" in m and "uncommitted" in m for m in logs), logs
+
+
+def test_a_refused_removal_never_falls_back_to_rmtree(fake):
+    p = fake.worktree("wt-done")
+    fake.worktree_sh = _remove_like_worktree_sh(fake, code=1)
+    logs: list[str] = []
+    sweep.sweep(str(fake.top), apply=True, scan=True, log=logs.append)
+    assert p.is_dir() and (p / ".git").is_file()
+    assert any("FAILED" in m and "refused" in m for m in logs), logs
+
+
+def test_a_long_path_leftover_is_cleared_only_when_git_let_it_go(fake, monkeypatch):
+    p = fake.worktree("wt-done")
+    fake.worktree_sh = _remove_like_worktree_sh(fake, keep_folder=True)
+    sweep.sweep(str(fake.top), apply=True, scan=True, log=lambda _m: None)
+    assert not p.exists()
+    assert ("git", "worktree", "prune") in [a for a, _, _ in fake.calls]
+
+
+def test_a_leftover_with_a_link_inside_is_not_deleted(fake, monkeypatch):
+    p = fake.worktree("wt-done")
+    fake.worktree_sh = _remove_like_worktree_sh(fake, keep_folder=True)
+    monkeypatch.setattr(sweep, "_has_link", lambda _path: True)
+    logs: list[str] = []
+    sweep.sweep(str(fake.top), apply=True, scan=True, log=logs.append)
+    assert p.is_dir()
+    assert any("link" in m for m in logs), logs
+
+
+def test_has_link_sees_a_symlink_and_does_not_follow_it(tmp_path):
+    target = tmp_path / "target"
+    (target / "deep").mkdir(parents=True)
+    tree = tmp_path / "tree" / "a"
+    tree.mkdir(parents=True)
+    assert not sweep._has_link(str(tmp_path / "tree"))
+    try:
+        os.symlink(target, tree / "node_modules", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this host cannot make a symlink")
+    assert sweep._has_link(str(tmp_path / "tree"))
+
+
+def test_a_local_branch_that_moved_after_the_plan_stays(fake):
+    plan = [sweep.Verdict("local", "old", True, "in origin/main", branch="old", sha="ccc")]
+    fake.local.append(("old", "ddd", NOW - 48 * H))
+    done = sweep.apply_local(plan, str(fake.top), log=lambda _m: None)
+    assert done == []
+    assert not [a for a, _, _ in fake.calls if a[1:3] == ("branch", "-D")]
+
+
+def test_a_remote_branch_whose_tip_moved_is_not_deleted(fake):
+    plan = [sweep.Verdict("remote", "old", True, "in origin/main", branch="old", sha="ccc")]
+    fake.remote_tips = {"old": "ddd"}
+    assert sweep.apply_remote(plan, str(fake.top), log=lambda _m: None) == []
+    assert not [a for a, _, _ in fake.calls if "push" in a]
+
+
+def test_remote_deletes_stop_at_the_first_failed_batch(fake):
+    plan = [sweep.Verdict("remote", f"b{i}", True, "x", branch=f"b{i}", sha=f"s{i}") for i in range(250)]
+    fake.remote_tips = {f"b{i}": f"s{i}" for i in range(250)}
+    fake.push_codes = [0, 1, 0]
+    logs: list[str] = []
+    done = sweep.apply_remote(plan, str(fake.top), log=logs.append, batch=100)
+    pushes = [a for a, _, _ in fake.calls if "push" in a]
+    assert len(pushes) == 2
+    assert len(done) == 100
+    assert any(m.startswith("STOP") for m in logs)
+
+
+# --- the stamp and the JSON ---------------------------------------------------------
+
+
+def test_the_stamp_is_in_the_shared_git_folder_with_two_times(fake):
+    _full(fake)
+    (fake.common / sweep.STAMP_NAME).write_text(json.dumps({"swept_at": 123.0}), encoding="utf-8")
+    dry(fake)
+    stamp = json.loads((fake.common / sweep.STAMP_NAME).read_text(encoding="utf-8"))
+    assert stamp["checked_at"] == NOW and stamp["swept_at"] == 123.0 and stamp["applied"] is False
+    assert stamp["can_go"] == {"worktrees": 1, "branches": 2, "sessions": 0}
+    fake.worktree_sh = _remove_like_worktree_sh(fake)
+    sweep.sweep(str(fake.top), apply=True, scan=True, log=lambda _m: None)
+    stamp = json.loads((fake.common / sweep.STAMP_NAME).read_text(encoding="utf-8"))
+    assert stamp["swept_at"] == NOW and stamp["applied"] is True
+
+
+def test_json_flag_prints_a_machine_summary(fake, capsys):
+    _full(fake)
+    assert sweep.main(["--json", "--repo", str(fake.top)]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["can_go"]["worktrees"] == 1
+    assert {i["kind"] for i in data["items"]} >= {"worktree", "local", "remote"}
+
+
+def test_the_report_names_what_goes_and_why_the_rest_stays(fake, capsys):
+    p = fake.worktree("wt-dirty")
+    fake.status[sweep.norm(str(p))] = [" M a.py"]
+    fake.worktree("wt-done")
+    assert sweep.main(["--repo", str(fake.top)]) == 0
+    out = capsys.readouterr().out
+    assert "dry run" in out
+    assert "go    " in out and "in origin/main" in out
+    assert "stay  " in out and "1 uncommitted or untracked files" in out
+    assert "scripts/reaper.py" in out
+
+
+# --- small helpers ----------------------------------------------------------------
+
+
+def test_worktree_sh_args_and_bash_paths():
+    assert sweep.bash_path("C:\\wt") == "/c/wt"
+    assert sweep.bash_path("/home/dev/wt") == "/home/dev/wt"
+    assert sweep.worktree_sh_args("/home/dev/wt-fix-1") == ("/home/dev/wt", "fix-1")
+    assert sweep.worktree_sh_args("/home/dev/scratch") is None
+    assert sweep.worktree_sh_args("/home/dev/wt-") is None
