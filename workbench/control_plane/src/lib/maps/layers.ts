@@ -59,13 +59,12 @@ export const COUNT_FONT = ["Noto Sans Medium"];
 /** The font of the name of a point: the regular stack of the style. */
 export const LABEL_FONT = ["Noto Sans Regular"];
 /**
- * The padding of the box of a cluster count, in px. With the 12 px text the box then covers about
- * the circle of the smallest cluster, so a count never draws inside the circle of a larger cluster
- * that placed first (CRX 11d, the overlap of `7-phone-collapsed`). MapLibre draws every symbol layer
- * above every circle layer, and its collision ignores circles, so the box of the count stands for
- * the circle.
+ * The padding of the box of a cluster count, in px. The larger cluster places first and the sort
+ * keys make it draw last (CRX 11d, the overlap of `7-phone-collapsed`). At 14 px a box reached past
+ * its circle and hid the count of a circle that no larger circle touched, so it is 8 px, as 11c had
+ * it. The e2e case "a circle that no larger circle touches keeps its count" holds it.
  */
-export const COUNT_PADDING = 14;
+export const COUNT_PADDING = 8;
 /** The gap from a point to the top of its name, in em. The name then clears the ring of its point. */
 export const LABEL_OFFSET_EM = 1.2;
 /** The size of the hidden glyph that keeps a box at each point, in px: about the circle of a point. */

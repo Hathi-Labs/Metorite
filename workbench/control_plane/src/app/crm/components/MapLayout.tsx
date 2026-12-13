@@ -275,7 +275,10 @@ export default function MapLayout({
     setUnplaced(null);
     // A move that waits for its read belongs to the old filters: drop it.
     if (moveTimer.current) clearTimeout(moveTimer.current);
-    const first = fullRef.current ? { bbox: currentBounds(), zoom: zoomRef.current } : { zoom: zoomRef.current };
+    // With no box yet, the first read asks at the zoom that fits the world, so past the limit it
+    // gets a few bubbles and never one for each record at a street zoom.
+    const worldZoom = Math.max(0, Math.log2(Math.max(sizeRef.current.width, 256) / 512));
+    const first = fullRef.current ? { bbox: currentBounds(), zoom: zoomRef.current } : { zoom: worldZoom };
     readPoints(
       first,
       (answer) => {

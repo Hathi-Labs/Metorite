@@ -129,6 +129,9 @@ test("past the limit, the first read after a reload counts the box in view, not 
   await expect.poll(async () => (await page.evaluate(() => (window as unknown as { __asks: { bbox?: unknown }[] }).__asks)).some((a) => a.bbox)).toBe(true);
   const heading = await page.getByTestId("map-list").locator("h2").innerText();
   expect(Number(heading.replace(/\D/g, ""))).toBeLessThan(665);
+  // The first read had no box, so it asked at the zoom of the world, not at the street zoom of the view.
+  const first = (await page.evaluate(() => (window as unknown as { __asks: { zoom?: number }[] }).__asks))[0];
+  expect(first.zoom).toBeLessThan(2);
 });
 
 test("a slow older answer never replaces a newer one", async ({ page }) => {
@@ -180,6 +183,40 @@ test("at 390 px a smaller cluster never draws its count inside a larger one", as
     return out;
   });
   expect(bad).toEqual([]);
+});
+
+test("a circle that no larger circle touches keeps its count", async ({ page }) => {
+  const all: string[] = [];
+  // Two counts of each view stay hidden by the name of a point at zoom 9. At a padding of 14 the
+  // same views hide 10, so the limit tells the two apart.
+  const LIMIT = 4;
+  for (const [w, h, extra] of [[1280, 720, ""], [390, 780, "&mobile=1&height=700"]] as const) {
+    await page.setViewportSize({ width: w, height: h });
+    await open(page, `mode=light${extra}`);
+    const hidden = await page.evaluate(async () => {
+      const map = window.__maps.at(-1) as any;
+      const radius = (n: number) => (n < 10 ? 13 : n < 40 ? 17 : n < 120 ? 22 : 28);
+      const out: string[] = [];
+      for (const [lat, lng] of [[22, 79], [19.07, 72.87], [12.97, 77.59]]) {
+        for (let z = 3.5; z <= 9.01; z += 0.5) {
+          map.jumpTo({ center: [lng, lat], zoom: z });
+          await new Promise((r) => map.once("idle", r));
+          const circles = map.queryRenderedFeatures({ layers: ["cc-clusters"] });
+          const labelled = new Set(map.queryRenderedFeatures({ layers: ["cc-cluster-count"] }).map((f: any) => f.properties.cluster_id));
+          const pts = circles.map((c: any) => ({ id: c.properties.cluster_id, n: c.properties.point_count, p: map.project(c.geometry.coordinates) }));
+          const W = map.getCanvas().clientWidth, H = map.getCanvas().clientHeight;
+          for (const c of pts) {
+            if (c.p.x < 40 || c.p.y < 40 || c.p.x > W - 40 || c.p.y > H - 40 || labelled.has(c.id)) continue;
+            const touched = pts.some((o: any) => o.id !== c.id && Math.hypot(o.p.x - c.p.x, o.p.y - c.p.y) < radius(o.n) + radius(c.n));
+            if (!touched) out.push(`${W}px z${z} ${lat},${lng}: ${c.n}`);
+          }
+        }
+      }
+      return out;
+    });
+    all.push(...hidden);
+  }
+  expect(all.length).toBeLessThanOrEqual(LIMIT);
 });
 
 test("the list shows owner names and no address", async ({ page }) => {
@@ -259,8 +296,10 @@ test("light, compact, and a changed accent", async ({ page }) => {
   await shot(page, "6-dark-compact-accent");
 });
 
-test("on a phone the list is a sheet over the map", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 780 });
+test("on a phone the list is a sheet over the map", async ({ browser }) => {
+  // A real phone has a touch screen: no mouse pointer, so no hover ring.
+  const context = await browser.newContext({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
   await open(page, "mode=light&mobile=1&height=700");
   const sheet = page.getByTestId("map-sheet");
   await expect(sheet).toBeVisible();
@@ -270,7 +309,8 @@ test("on a phone the list is a sheet over the map", async ({ page }) => {
   const top = (await sheet.boundingBox())!.y;
   expect(credit!.y + credit!.height).toBeLessThanOrEqual(top + 1);
   await shot(page, "7-phone-collapsed");
-  await sheet.getByRole("button").first().click();
+  await sheet.getByRole("button").first().tap();
   await expect(page.getByTestId("map-list")).toBeVisible();
   await shot(page, "8-phone-sheet");
+  await context.close();
 });

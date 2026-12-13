@@ -89,8 +89,8 @@ describe("item 1: points and clusters", () => {
     // The count of the larger cluster places first, and a count that meets a placed box is dropped.
     expect(counts.layout?.["symbol-sort-key"]).toEqual(["-", 0, ["get", "point_count"]]);
     expect(counts.layout?.["text-allow-overlap"]).toBe(false);
-    // The box of a count covers about the smallest circle: 12 px of text and two paddings.
-    expect(12 + 2 * COUNT_PADDING).toBeGreaterThanOrEqual(CLUSTER_RADII[0] * 2);
+    // The box of a count stays inside the smallest circle plus a hair, so it hides no free count.
+    expect(12 + 2 * COUNT_PADDING).toBeLessThanOrEqual(CLUSTER_RADII[0] * 2 + 4);
     // The same rule for the bubbles of the server.
     expect(bubbleLayer(palette()).layout?.["circle-sort-key"]).toEqual(["get", "n"]);
     expect(bubbleCountLayer(palette()).layout?.["text-allow-overlap"]).toBe(false);

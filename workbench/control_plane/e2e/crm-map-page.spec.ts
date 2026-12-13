@@ -185,16 +185,19 @@ test("Deals: compact density with a violet accent, and dark", async ({ page }) =
   await shot(page, "5-deals-dark");
 });
 
-test("Deals on a phone: the sheet is under the map and opens", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+test("Deals on a phone: the sheet is under the map and opens", async ({ browser }) => {
+  // A real phone has a touch screen: a tap, and no hover ring.
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
   await setup(page);
   await page.goto("/crm?layout=map");
   await ready(page);
   await page.evaluate(() => document.documentElement.classList.add("light"));
   const sheet = page.getByTestId("map-sheet");
   await expect(sheet).toBeVisible();
-  await sheet.getByRole("button").first().click();
+  await sheet.getByRole("button").first().tap();
   await expect(page.getByTestId("map-list")).toBeVisible();
   await page.waitForTimeout(800);
   await shot(page, "6-deals-phone-sheet");
+  await context.close();
 });
