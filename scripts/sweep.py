@@ -11,36 +11,50 @@ part of the harness, so every checkout gets it. `/sweep`
     uv run python scripts/sweep.py --apply            # remove what passes every rule
     uv run python scripts/sweep.py --json             # the summary as JSON
     uv run python scripts/sweep.py --no-process-scan  # no process list: idle limit 12 h
+    uv run python scripts/sweep.py --include-closed   # the owner's choice only, see below
+
+THE MERGED TEST is `reaper.merged_at_head`: a MERGED PR of the branch has the
+tip as its head. `reaper.py` job 2 and `lane_release.py` step 6 use the same
+function, so two rules never act on one tree. A PR that CLOSED without a merge
+does not count: its work is only on GitHub's PR ref. Such a row stays, with the
+reason "closed, not merged". `--include-closed` lets it go. `/sweep` and the
+CLAUDE.md rule never pass that flag.
 
 A WORKTREE goes only when every rule passes:
   1. It is not the primary checkout, not this checkout, not locked, and not a
-     lane (`wt-lane-*`, or a branch `lane-*`). Its path is `<dir>/wt-<slug>`,
-     so `scripts/worktree.sh remove <slug>` can remove it.
-  2. Its files are idle 2 h or more. The script reads the file times BEFORE
+     lane (`wt-lane-*`, `wt-gcp-*`, a branch `lane-*` or `gcp-*`). Its path is
+     `<dir>/wt-<slug>`, so `scripts/worktree.sh remove <slug>` can remove it.
+     No other worktree is inside it (the Agent tool makes them in
+     `.claude/worktrees/`).
+  2. Its `metorite-lane` owner file names no live lane, and no `lane-` or
+     `gcp-` lane. A file that cannot be read keeps the tree.
+  3. Its branch is not the head or base of an open PR. It passes the merged
+     test, or HEAD has no commits of its own (HEAD is in origin/main).
+  4. Its files are idle 2 h or more. The script reads the file times BEFORE
      `git status`, and runs `git status` with `--no-optional-locks`.
-  3. `git status` shows no change, and no commit is on no remote.
-  4. No process runs in it, and no open Claude session has its cwd in it. When
+  5. `git status` shows no change, and no commit is on no remote.
+  6. No process runs in it, and no open Claude session has its cwd in it. When
      the process list or the session list is not available, the idle limit is
      12 h. On Windows the process list has program paths and command lines but
      no cwd, so the session list is what sees an idle session.
-  5. Its branch is not the head or base of an open PR. Its PR is MERGED or
-     CLOSED and HEAD is inside the PR head (safe after a squash merge), or HEAD
-     is in origin/main.
+  `git worktree lock <path>` keeps any tree, at every run.
 
 A BRANCH (local or remote) goes only when:
-  1. Its name is not protected (main, release, staging, `lane-*` and more),
-     and no worktree that stays has it checked out.
+  1. Its name is not protected (main, release, staging, `lane-*`, `gcp-*` and
+     more), and no worktree that stays has it checked out.
   2. Its last commit, and each of its PRs, changed 24 h ago or more.
   3. It is not the head or base of an open PR.
-  4. Its PR is MERGED or CLOSED and the tip is inside the PR head, or the tip
-     is in origin/main. A remote branch with no PR stays. A local branch with
-     no PR goes only when its tip is in origin/main.
+  4. It passes the merged test, or its tip is in origin/main. A remote branch
+     with no PR stays. A local branch with no PR goes only when its tip is in
+     origin/main.
+
+Just before the branch deletes, `--apply` reads the open PRs again. Just before
+each remote batch, it reads the remote tips again, and each batch is atomic.
 
 Every unknown keeps: a failed `gh`, a PR list as long as its limit, a failed
-git call, a PR head that is not local. A dry run changes nothing but the cache.
-The script stops no process: `scripts/reaper.py` owns that job (CIV-16). It
-ends no session: it names the sessions that look done, and `/sweep` tells the
-owner.
+git call. A dry run changes nothing but the cache. The script stops no process:
+`scripts/reaper.py` owns that job (CIV-16). It ends no session: it names the
+sessions that look done, and `/sweep` tells the owner.
 
 Fence: tests/unit/test_sweep.py (a fake git, gh, claude and clock).
 """
@@ -50,7 +64,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as _dt
-import importlib
 import json
 import math
 import os
@@ -60,26 +73,35 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import reaper  # noqa: E402 - the path above first. The merged test and the /proc read live there
 
 HOUR = 3600.0
 IDLE_HOURS = 2.0
 IDLE_HOURS_NO_SCAN = 12.0
 BRANCH_MIN_AGE_HOURS = 24.0
 PR_LIMIT = 20000
+OPEN_PR_LIMIT = 2000
 REMOTE_BATCH = 100
 WORKTREE_SH_TIMEOUT = 600
 STAMP_NAME = "metorite-sweep.json"
+LANE_FILE = "metorite-lane"  # written by `worktree.sh new` (LANE-LIFE-2)
 ORIGIN_MAIN = "refs/remotes/origin/main"
 # Long-lived names. `origin/release` and `origin/staging` exist on this repo.
 PROTECTED = frozenset({"main", "master", "HEAD", "release", "staging", "production", "gh-pages"})
-LANE_BRANCH_PREFIXES = ("lane-", "wt-lane-")
+LANE_BRANCH_PREFIXES = ("lane-", "wt-lane-", "gcp-", "wt-gcp-")
+LANE_TREE_PREFIXES = ("wt-lane-", "wt-gcp-")
 LANE_SESSION_PREFIXES = ("lane-", "gcp-")
 FORGE_PREFIX = "forge-"
 ENDED_STATES = frozenset({"stopped", "done", "completed", "exited", "failed"})
 IDLE_STATES = frozenset({"idle"})
-HERE = Path(__file__).resolve().parent
+CLOSED_WHY = "closed, not merged"
 WORKTREE_SH = HERE / "worktree.sh"
 
 # The clock. The tests swap it.
@@ -205,6 +227,9 @@ class Facts:
     prs: PRs | None  # None: gh failed, so every rule that needs a PR keeps
     procs: list[str] | None  # cwds and command lines. None: no process list (12 h rule)
     sessions: list[dict] | None  # `claude agents --json --all`. None: not known
+    main_tips: set[str] = field(default_factory=set)  # branch tips that are in origin/main
+    worktree_paths: list[str] = field(default_factory=list)  # every registered worktree
+    include_closed: bool = False  # the owner's choice: a closed, unmerged PR counts as done
 
 
 @dataclass
@@ -217,6 +242,7 @@ class Verdict:
     sha: str = ""
     action: str = ""  # worktree: remove | prune
     held_by: str = ""  # worktree: the session that is the only reason it stays
+    closed: bool = False  # the reason is a PR that closed without a merge
 
 
 def list_worktrees(cwd: str) -> list[Worktree] | None:
@@ -253,20 +279,22 @@ def _when(iso: str) -> float:
         return math.inf  # unknown: it counts as new, so the branch stays
 
 
-def load_prs(cwd: str) -> PRs | None:
-    """Every PR of the repo, in one `gh` call. None when gh fails or the list may be cut."""
-    r = run(
-        ["gh", "pr", "list", "--state", "all", "--limit", str(PR_LIMIT),
-         "--json", "number,state,headRefName,headRefOid,baseRefName,updatedAt"],
-        cwd=cwd, timeout=900,
-    )
+def _gh_rows(fields: str, state: str, limit: int, cwd: str) -> list | None:
+    r = run(["gh", "pr", "list", "--state", state, "--limit", str(limit), "--json", fields], cwd=cwd, timeout=900)
     if r.code != 0:
         return None
     try:
         rows = json.loads(r.out or "null")
     except ValueError:
         return None
-    if not isinstance(rows, list) or len(rows) >= PR_LIMIT:
+    # A list as long as its limit may be cut, so it counts as unknown.
+    return rows if isinstance(rows, list) and len(rows) < limit else None
+
+
+def load_prs(cwd: str) -> PRs | None:
+    """Every PR of the repo, in one `gh` call. None when gh fails or the list may be cut."""
+    rows = _gh_rows("number,state,headRefName,headRefOid,baseRefName,updatedAt", "all", PR_LIMIT, cwd)
+    if rows is None:
         return None
     prs = PRs({}, set())
     for row in rows:
@@ -279,6 +307,17 @@ def load_prs(cwd: str) -> PRs | None:
         if p.state == "OPEN":
             prs.open_refs.update((p.head, p.base))
     return prs
+
+
+def load_open_refs(cwd: str) -> set[str] | None:
+    """The heads and bases of the open PRs NOW. `--apply` reads them just before the branch deletes."""
+    rows = _gh_rows("headRefName,baseRefName", "open", OPEN_PR_LIMIT, cwd)
+    if rows is None:
+        return None
+    try:
+        return {str(r[k]) for r in rows for k in ("headRefName", "baseRefName")}
+    except (KeyError, TypeError):
+        return None
 
 
 def load_sessions() -> list[dict] | None:
@@ -304,9 +343,7 @@ def process_scan() -> list[str] | None:
     """
     if os.path.isdir("/proc"):
         try:
-            if str(HERE) not in sys.path:
-                sys.path.insert(0, str(HERE))
-            return sorted(importlib.import_module("reaper")._busy_paths())
+            return sorted(reaper._busy_paths())
         except Exception:
             return None
     if os.name == "nt":
@@ -318,7 +355,14 @@ def process_scan() -> list[str] | None:
     return None
 
 
-def gather(cwd: str, scan: bool = True) -> Facts | None:
+def load_main_tips(cwd: str) -> set[str]:
+    """Every local and remote branch tip that is in origin/main, in ONE git call. Empty on a failure."""
+    r = git("for-each-ref", f"--merged={ORIGIN_MAIN}", "--format=%(objectname)",
+            "refs/heads", "refs/remotes/origin", cwd=cwd, timeout=300)
+    return {ln.strip() for ln in r.out.splitlines() if ln.strip()} if r.code == 0 else set()
+
+
+def gather(cwd: str, scan: bool = True, include_closed: bool = False) -> Facts | None:
     top = git("rev-parse", "--show-toplevel", cwd=cwd)
     common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)
     wts = list_worktrees(cwd)
@@ -328,40 +372,44 @@ def gather(cwd: str, scan: bool = True) -> Facts | None:
         now=clock(), here=norm(top.out.strip()), primary=norm(wts[0].path),
         common_dir=common.out.strip(), prs=load_prs(cwd),
         procs=process_scan() if scan else None, sessions=load_sessions(),
+        main_tips=load_main_tips(cwd), worktree_paths=[w.path for w in wts],
+        include_closed=include_closed,
     )
 
 
-# --- shared checks --------------------------------------------------------------
+# --- the merged test ------------------------------------------------------------
 
 
-def _ancestor(a: str, b: str, cwd: str) -> bool:
-    return git("merge-base", "--is-ancestor", a, b, cwd=cwd).code == 0
+def _in_main(tip: str, facts: Facts, cwd: str, exact: bool) -> bool:
+    """Is `tip` in origin/main? A branch tip is in `main_tips` (exact). A worktree HEAD may need git."""
+    if tip in facts.main_tips:
+        return True
+    return not exact and git("merge-base", "--is-ancestor", tip, ORIGIN_MAIN, cwd=cwd).code == 0
 
 
-def _have(oid: str, cwd: str) -> bool:
-    return git("cat-file", "-e", f"{oid}^{{commit}}", cwd=cwd).code == 0
-
-
-def merged_by(tip: str, branch: str, facts: Facts, cwd: str) -> tuple[bool, str]:
-    """Is the work of `tip` safe elsewhere? In origin/main, or inside the head of a closed PR."""
+def merged_by(tip: str, branch: str, facts: Facts, cwd: str, exact: bool = False) -> tuple[bool, str, bool]:
+    """(safe to remove, why, a closed-unmerged PR decides). One merged test: `reaper.merged_at_head`."""
     if not tip:
-        return False, "no HEAD commit"
-    if _ancestor(tip, ORIGIN_MAIN, cwd):
-        return True, "in origin/main"
+        return False, "no HEAD commit", False
     plist = (facts.prs.by_head.get(branch, []) if facts.prs and branch else [])
+    merged = {p.head_oid: p for p in plist if p.state == "MERGED"}
+    if reaper.merged_at_head(tip, branch, {branch: set(merged)}):
+        return True, f"at the head of merged PR #{merged[tip].number}", False
+    if _in_main(tip, facts, cwd, exact):
+        return True, "no commits of its own (in origin/main)", False
+    closed = next((p for p in plist if p.state == "CLOSED" and p.head_oid == tip), None)
+    if closed is not None:
+        if facts.include_closed:
+            return True, f"at the head of PR #{closed.number} ({CLOSED_WHY}, --include-closed)", True
+        return False, CLOSED_WHY, True
     if not plist:
-        return False, "commits with no PR"
-    missing = False
-    for p in plist:
-        if p.state not in ("MERGED", "CLOSED"):
-            continue
-        if tip == p.head_oid:
-            return True, f"at the head of PR #{p.number} ({p.state.lower()})"
-        if not _have(p.head_oid, cwd):
-            missing = True
-        elif _ancestor(tip, p.head_oid, cwd):
-            return True, f"inside the head of PR #{p.number} ({p.state.lower()})"
-    return False, "the head of its PR is not local" if missing else "commits after the head of its PR"
+        return False, "commits with no PR", False
+    if merged:
+        return False, "HEAD is not the head of its merged PR", False
+    return False, "its PR is not merged", False
+
+
+# --- sessions and lanes -----------------------------------------------------------
 
 
 def _session_key(s: dict) -> str:
@@ -382,6 +430,26 @@ def live_session_in(path: str, sessions: list[dict] | None) -> dict | None:
         if cwd and _session_state(s) not in ENDED_STATES and _inside(str(cwd), path):
             return s
     return None
+
+
+def lane_owner_reason(gitdir: Path, sessions: list[dict] | None) -> str:
+    """Why the `metorite-lane` owner file keeps the tree, or ''. A lane `cd`s into a tree for
+    each command, so no cwd shows it, and a fresh lane tree has no commits of its own."""
+    try:
+        owner = (gitdir / LANE_FILE).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return "its lane owner file cannot be read"
+    if not owner:
+        return ""
+    if owner.startswith(LANE_SESSION_PREFIXES):
+        return f"a lane worktree (owner {owner})"
+    if sessions is None:
+        return f"lane {owner} cannot be checked (no session list)"
+    if any(str(s.get("name") or "") == owner and _session_state(s) not in ENDED_STATES for s in sessions):
+        return f"lane {owner} is live"
+    return ""
 
 
 # --- worktrees --------------------------------------------------------------------
@@ -430,24 +498,32 @@ def last_activity(path: str, gitdir: Path, cutoff: float) -> float | None:
 
 
 def _worktree_shape(wt: Worktree, facts: Facts) -> str:
-    """The reason a worktree stays before any git call, or ''."""
+    """The reason a worktree stays from its name and registration, before any git call, or ''."""
     p, name = norm(wt.path), Path(wt.path).name
     if p == facts.primary:
         return "the primary checkout"
     if p == facts.here:
         return "this sweep runs here"
-    if name.startswith("wt-lane-") or wt.branch.startswith(LANE_BRANCH_PREFIXES):
+    if name.startswith(LANE_TREE_PREFIXES) or wt.branch.startswith(LANE_BRANCH_PREFIXES):
         return "a lane worktree"
     if wt.locked:
         return "locked"
     return ""
 
 
-def _worktree_state(wt: Worktree, facts: Facts, limit: float) -> str:
+def _worktree_place(wt: Worktree, facts: Facts) -> str:
+    """The reason a worktree stays from its path: its shape and what is inside it, or ''."""
+    if worktree_sh_args(wt.path) is None:
+        return "not a worktree.sh path (<dir>/wt-<slug>)"
+    # Removing the outer tree deletes a nested one, and the outer `git status`
+    # does not see the nested work (`.claude/worktrees/` is in .gitignore).
+    if any(norm(o) != norm(wt.path) and _inside(o, wt.path) for o in facts.worktree_paths):
+        return "another worktree is inside it"
+    return ""
+
+
+def _worktree_state(wt: Worktree, gitdir: Path, facts: Facts, limit: float) -> str:
     """The reason a worktree stays from its files, git and processes, or ''."""
-    gitdir = _gitdir(wt.path)
-    if gitdir is None:
-        return "no .git link"
     # The file times first. `git status` comes after it.
     last = last_activity(wt.path, gitdir, facts.now - limit * HOUR)
     st = git("--no-optional-locks", "status", "--porcelain", cwd=wt.path)
@@ -470,7 +546,8 @@ def _worktree_state(wt: Worktree, facts: Facts, limit: float) -> str:
 
 
 def classify_worktree(wt: Worktree, facts: Facts) -> Verdict:
-    def v(remove: bool, why: str, **kw: str) -> Verdict:
+    """The cheap rules first (names, PR state), so `git status` runs only for a candidate."""
+    def v(remove: bool, why: str, **kw) -> Verdict:
         return Verdict("worktree", wt.path, remove, why, branch=wt.branch, sha=wt.head, **kw)
 
     why = _worktree_shape(wt, facts)
@@ -480,26 +557,28 @@ def classify_worktree(wt: Worktree, facts: Facts) -> Verdict:
         return v(True, "its folder is gone (git worktree prune)", action="prune")
     if wt.prunable:
         return v(False, "git marks it prunable, but its folder is here")
-    if worktree_sh_args(wt.path) is None:
-        return v(False, "not a worktree.sh path (<dir>/wt-<slug>)")
-    # With no process list, or no session list, nothing sees an idle session
-    # in the folder (Windows gives no process cwd). So the limit is 12 h.
-    known = facts.procs is not None and facts.sessions is not None
-    limit = IDLE_HOURS if known else IDLE_HOURS_NO_SCAN
-    why = _worktree_state(wt, facts, limit)
+    gitdir = _gitdir(wt.path)
+    why = _worktree_place(wt, facts) or ("no .git link" if gitdir is None else "")
+    why = why or lane_owner_reason(gitdir, facts.sessions)  # type: ignore[arg-type]
     if why:
         return v(False, why)
     if facts.prs is None:
         return v(False, "PR state not known (gh failed)")
     if wt.branch and wt.branch in facts.prs.open_refs:
         return v(False, "head or base of an open PR")
-    ok, why = merged_by(wt.head, wt.branch, facts, wt.path)
+    ok, merged_why, closed = merged_by(wt.head, wt.branch, facts, wt.path)
     if not ok:
+        return v(False, merged_why, closed=closed)
+    # With no process list, or no session list, nothing sees an idle session
+    # in the folder (Windows gives no process cwd). So the limit is 12 h.
+    known = facts.procs is not None and facts.sessions is not None
+    why = _worktree_state(wt, gitdir, facts, IDLE_HOURS if known else IDLE_HOURS_NO_SCAN)  # type: ignore[arg-type]
+    if why:
         return v(False, why)
     s = live_session_in(wt.path, facts.sessions)
     if s is not None:
         return v(False, f"session {_session_label(s)} is open here", held_by=_session_key(s))
-    return v(True, why, action="remove")
+    return v(True, merged_why, action="remove", closed=closed)
 
 
 # --- branches ---------------------------------------------------------------------
@@ -522,8 +601,9 @@ def list_refs(prefix: str, cwd: str) -> list[tuple[str, str, float]] | None:
 
 
 def classify_branch(kind: str, name: str, sha: str, when: float, facts: Facts, held: set[str]) -> Verdict:
-    def v(remove: bool, why: str) -> Verdict:
-        return Verdict(kind, name, remove, why, branch=name, sha=sha)
+    """No git call: the merged test reads the PR list, and `main_tips` came from one call."""
+    def v(remove: bool, why: str, closed: bool = False) -> Verdict:
+        return Verdict(kind, name, remove, why, branch=name, sha=sha, closed=closed)
 
     if name in PROTECTED or name.startswith(LANE_BRANCH_PREFIXES):
         return v(False, "a protected name")
@@ -540,8 +620,8 @@ def classify_branch(kind: str, name: str, sha: str, when: float, facts: Facts, h
         return v(False, "its PR changed less than 24 h ago")
     if kind == "remote" and not plist:
         return v(False, "no PR (a remote branch with no PR stays)")
-    ok, why = merged_by(sha, name, facts, facts.here)
-    return v(ok, why)
+    ok, why, closed = merged_by(sha, name, facts, facts.here, exact=True)
+    return v(ok, why, closed)
 
 
 def plan_branches(facts: Facts, held: set[str]) -> list[Verdict]:
@@ -566,7 +646,7 @@ def classify_session(s: dict, held: dict[str, str]) -> Verdict:
     def v(done: bool, why: str) -> Verdict:
         return Verdict("session", _session_label(s), done, why, sha=key)
 
-    if name.startswith(LANE_SESSION_PREFIXES) or Path(norm(cwd)).name.startswith("wt-lane-"):
+    if name.startswith(LANE_SESSION_PREFIXES) or Path(norm(cwd)).name.startswith(LANE_TREE_PREFIXES):
         return v(False, "a lane session: never end it")
     if name.startswith(FORGE_PREFIX):
         return v(False, "a forge job: only `forge stop` ends it")
@@ -629,13 +709,14 @@ def remove_worktree(v: Verdict, facts: Facts, bash: str) -> tuple[bool, str]:
     # `git worktree remove` drops the registration and still exits non-zero
     # (measured: exit 255, folder left). So the registration decides, not the
     # exit code. A real refusal (a change, a link it cannot unlink) stops
-    # worktree.sh before git runs, so git still lists the worktree.
+    # worktree.sh before git runs, so git still lists the worktree. No
+    # `git worktree prune` here: it would drop every registration whose folder
+    # is gone, a lane's too, and git already dropped this one.
     if _registered(v.name, facts.here) is not False:
         return False, f"worktree.sh did not remove it (exit {r.code}): {tail[0][:200]}"
     if _has_link(v.name):
         return False, "a link is still inside the leftover folder: delete it by hand"
     _rmtree_long(v.name)
-    git("worktree", "prune", cwd=facts.here)
     return (not os.path.exists(v.name)), "removed (long-path leftover cleared)"
 
 
@@ -658,11 +739,13 @@ def apply_worktrees(verdicts: list[Verdict], facts: Facts, scan: bool, log) -> l
             break
         # Read the machine again just before the removal. Another session may
         # have started work in this folder since the plan.
-        wt = next((w for w in list_worktrees(facts.here) or [] if norm(w.path) == norm(v.name)), None)
+        wts = list_worktrees(facts.here) or []
+        wt = next((w for w in wts if norm(w.path) == norm(v.name)), None)
         if wt is None:
             log(f"skip {v.name}: another actor removed it")
             continue
-        fresh = replace(facts, now=clock(), procs=process_scan() if scan else None, sessions=load_sessions())
+        fresh = replace(facts, now=clock(), procs=process_scan() if scan else None, sessions=load_sessions(),
+                        worktree_paths=[w.path for w in wts])
         again = classify_worktree(wt, fresh)
         if not again.remove:
             log(f"skip {v.name}: {again.why}")
@@ -674,10 +757,13 @@ def apply_worktrees(verdicts: list[Verdict], facts: Facts, scan: bool, log) -> l
     return done
 
 
-def apply_local(verdicts: list[Verdict], cwd: str, log) -> list[Verdict]:
+def apply_local(verdicts: list[Verdict], cwd: str, log, open_refs: set[str]) -> list[Verdict]:
     done = []
     for v in verdicts:
         if not (v.kind == "local" and v.remove):
+            continue
+        if v.name in open_refs:
+            log(f"skip branch {v.name}: it became the head or base of an open PR")
             continue
         cur = git("rev-parse", "--verify", "-q", f"refs/heads/{v.name}", cwd=cwd)
         if cur.code != 0 or cur.out.strip() != v.sha:
@@ -691,34 +777,64 @@ def apply_local(verdicts: list[Verdict], cwd: str, log) -> list[Verdict]:
     return done
 
 
-def apply_remote(verdicts: list[Verdict], cwd: str, log, batch: int = REMOTE_BATCH) -> list[Verdict]:
-    """Delete remote branches in batches. Stop at the first failed batch."""
-    todo = [v for v in verdicts if v.kind == "remote" and v.remove]
-    if not todo:
-        return []
-    live = git("ls-remote", "--heads", "origin", cwd=cwd, timeout=300)
-    if live.code != 0:
-        log("ls-remote failed: no remote branch was deleted")
-        return []
+def _remote_tips(names: list[str], cwd: str) -> dict[str, str] | None:
+    """The tips of these branches on the remote now, in one `ls-remote`. None on a failure."""
+    r = git("ls-remote", "--heads", "origin", *[f"refs/heads/{n}" for n in names], cwd=cwd, timeout=300)
+    if r.code != 0:
+        return None
     tips = {}
-    for line in live.out.splitlines():
+    for line in r.out.splitlines():
         sha, _, ref = line.partition("\t")
         tips[ref.strip().removeprefix("refs/heads/")] = sha.strip()
-    ready = []
-    for v in todo:
-        if tips.get(v.name) == v.sha:
-            ready.append(v)
-        else:
-            log(f"skip origin/{v.name}: its tip on the remote moved or is gone")
+    return tips
+
+
+def apply_remote(verdicts: list[Verdict], cwd: str, log, open_refs: set[str],
+                 batch: int = REMOTE_BATCH) -> list[Verdict]:
+    """Delete remote branches in atomic batches. Stop at the first failed batch.
+
+    Just before each batch, read the tips on the remote again, and keep a
+    branch whose tip moved. A push with a lease would close the last gap, but
+    plan-guard refuses every `--force*` push (an owner gate that no grant
+    unlocks), so the batch is short and its re-read comes just before it.
+    """
+    todo = []
+    for v in verdicts:
+        if v.kind == "remote" and v.remove:
+            if v.name in open_refs:
+                log(f"skip origin/{v.name}: it became the head or base of an open PR")
+            else:
+                todo.append(v)
     done: list[Verdict] = []
-    for i in range(0, len(ready), batch):
-        chunk = ready[i:i + batch]
-        r = git("push", "origin", "--delete", *[v.name for v in chunk], cwd=cwd, timeout=600)
+    for i in range(0, len(todo), batch):
+        chunk = todo[i:i + batch]
+        tips = _remote_tips([v.name for v in chunk], cwd)
+        if tips is None:
+            log("STOP: ls-remote failed, so the sweep sent no more batches")
+            break
+        ready = [v for v in chunk if tips.get(v.name) == v.sha]
+        for v in chunk:
+            if v not in ready:
+                log(f"skip origin/{v.name}: its tip on the remote moved or is gone")
+        if not ready:
+            continue
+        r = git("push", "--atomic", "origin", "--delete", *[v.name for v in ready], cwd=cwd, timeout=600)
         if r.code != 0:
             log(f"STOP: push --delete failed, so the sweep sent no more batches: {r.err.strip()[-300:]}")
             break
-        done += chunk
+        done += ready
     return done
+
+
+def apply_branches(branches: list[Verdict], cwd: str, log) -> list[Verdict]:
+    """Read the open PRs again, then delete the local branches, then the remote ones."""
+    if not any(v.remove for v in branches):
+        return []
+    open_refs = load_open_refs(cwd)
+    if open_refs is None:
+        log("the open PRs cannot be read again: no branch was deleted")
+        return []
+    return apply_local(branches, cwd, log, open_refs) + apply_remote(branches, cwd, log, open_refs)
 
 
 # --- the stamp and the report ------------------------------------------------------
@@ -750,6 +866,7 @@ def summarize(facts: Facts, plan: list[Verdict], done: list[Verdict], applied: b
         "checked_at": facts.now,
         "swept_at": facts.now if applied else prev.get("swept_at"),
         "applied": applied,
+        "include_closed": facts.include_closed,
         "process_scan": facts.procs is not None,
         "sessions_known": facts.sessions is not None,
         "pr_state_known": facts.prs is not None,
@@ -757,6 +874,10 @@ def summarize(facts: Facts, plan: list[Verdict], done: list[Verdict], applied: b
             "worktrees": n(("worktree",), [v for v in left if v.action == "remove"]),
             "branches": n(("local", "remote"), left),
             "sessions": n(("session",), left),
+        },
+        "closed_not_merged": {
+            "worktrees": sum(1 for v in plan if v.kind == "worktree" and v.closed),
+            "branches": sum(1 for v in plan if v.kind in ("local", "remote") and v.closed),
         },
         "removed": {
             "worktrees": n(("worktree",), done),
@@ -804,18 +925,24 @@ def report(summary: dict, plan: list[Verdict], log=print) -> None:
     _section("local branches", [v for v in plan if v.kind == "local"], "can go", "stay", 40, log)
     _section("remote branches", [v for v in plan if v.kind == "remote"], "can go", "stay", 40, log)
     _section("sessions", [v for v in plan if v.kind == "session"], "look done", "stay", 60, log)
+    closed = [v for v in plan if v.closed]
+    state = "they can go (--include-closed)" if summary["include_closed"] else "they stay; only --include-closed lets them go"
+    log(f"closed, not merged: {len(closed)} rows, and {state}")
+    for v in closed[:40]:
+        log(f"  {v.kind:8s} {v.name}")
     if summary["applied"]:
         r = summary["removed"]
         log(f"removed: {r['worktrees']} worktrees, {r['local_branches']} local branches, "
             f"{r['remote_branches']} remote branches")
     log("The sweep stops no process and ends no session. scripts/reaper.py stops left processes on a Linux box.")
+    log("To keep a worktree at every run, lock it: git worktree lock --reason \"<why>\" <path>")
 
 
 # --- main -------------------------------------------------------------------------
 
 
-def sweep(cwd: str, apply: bool, scan: bool, log=print) -> tuple[dict, list[Verdict]] | None:
-    facts = gather(cwd, scan=scan)
+def sweep(cwd: str, apply: bool, scan: bool, log=print, include_closed: bool = False) -> tuple[dict, list[Verdict]] | None:
+    facts = gather(cwd, scan=scan, include_closed=include_closed)
     if facts is None:
         return None
     wts = list_worktrees(cwd) or []
@@ -829,8 +956,7 @@ def sweep(cwd: str, apply: bool, scan: bool, log=print) -> tuple[dict, list[Verd
         held = {v.branch for v in wt_plan if v.branch and not v.remove}
     branches = plan_branches(facts, held)
     if apply:
-        done += apply_local(branches, facts.here, log)
-        done += apply_remote(branches, facts.here, log)
+        done += apply_branches(branches, facts.here, log)
     plan = wt_plan + branches + sessions
     summary = summarize(facts, plan, done, apply)
     write_stamp(facts.common_dir, summary)
@@ -842,13 +968,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--apply", action="store_true", help="remove what passes every rule")
     ap.add_argument("--json", action="store_true", help="print the summary as JSON")
     ap.add_argument("--no-process-scan", action="store_true", help="no process list: the idle limit is 12 h")
+    ap.add_argument("--include-closed", action="store_true",
+                    help="the owner's choice: a PR closed without a merge counts as done. /sweep never passes it")
     ap.add_argument("--repo", default=os.getcwd(), help="a checkout of the repo (default: the cwd)")
     args = ap.parse_args(argv)
     with contextlib.suppress(AttributeError, ValueError):
         sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
     lines: list[str] = []
     log = lines.append if args.json else print
-    got = sweep(args.repo, args.apply, not args.no_process_scan, log)
+    got = sweep(args.repo, args.apply, not args.no_process_scan, log, include_closed=args.include_closed)
     if got is None:
         print("sweep: not inside a git checkout")
         return 2

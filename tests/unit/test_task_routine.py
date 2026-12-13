@@ -165,6 +165,20 @@ def test_the_sweep_command_asks_the_peers_and_keeps_the_refusals():
     assert cmd.index("`ListAgents`") < cmd.index("--apply")
 
 
+def test_the_sweep_command_runs_the_dry_run_before_apply_and_never_includes_closed_prs():
+    """Task 6299, review round 1: the steps run the dry run first, and no command of
+    `/sweep` or of the CLAUDE.md rule passes `--include-closed` (an owner choice)."""
+    raw = (ROOT / ".claude" / "commands" / "sweep.md").read_text(encoding="utf-8")
+    steps = _flat(raw[raw.index("## Steps"):raw.index("## The one-line count")])
+    dry = steps.index("**Run the dry run.** Run `timeout 900 uv run python scripts/sweep.py`.")
+    assert dry < steps.index("uv run python scripts/sweep.py --apply")
+    commands = [ln for ln in raw.splitlines() if "uv run python scripts/sweep.py" in ln]
+    assert commands and not [ln for ln in commands if "--include-closed" in ln]
+    start = CLAUDE.index("CLEAN UP AFTER YOURSELF")
+    assert "--include-closed" not in CLAUDE[start:CLAUDE.index("\n- **", start)]
+    assert "git worktree lock" in _flat(raw)
+
+
 def test_the_sweep_nudge_reads_the_cache_the_script_writes():
     """Task 6299: the session-start hook and the script name one cache file, and the
     hook that prints the nudge is wired at SessionStart."""

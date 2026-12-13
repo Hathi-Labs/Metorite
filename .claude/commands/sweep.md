@@ -28,6 +28,15 @@ The script removes a worktree only through `scripts/worktree.sh remove
 does that job on a Linux box. It ends no session. You and the owner do that in
 step 4.
 
+Its merged test is `reaper.merged_at_head`, the one that `reaper.py` and
+`lane_release.py` use. A PR that closed without a merge stays, with the reason
+"closed, not merged". Do not pass `--include-closed`. Only the owner decides on
+such a PR.
+
+**To keep a worktree, lock it** with `git worktree lock --reason "<why>"
+<path>`. The script keeps each locked worktree at every run. The apply run
+sorts the rows again, so a row of the dry run does not keep a tree.
+
 ## Steps
 
 1. **Ask each peer for its close-out status.** Call `ListAgents`. Send one
@@ -48,13 +57,15 @@ step 4.
    Read the go rows and the stay reasons.
    - When a guard refuses the process list, add `--no-process-scan`. A
      worktree must then be idle 12 h, not 2 h.
-   - A peer that said "left" in step 1 keeps its worktree. Its stay reason
-     shows why the script agrees. If the script says go, stop and ask the
-     peer first.
+   - A peer that said "left" in step 1 keeps its worktree. If the script says
+     go for that worktree, lock it with `git worktree lock` before step 3.
+   - A row near a limit, such as "active 1.9 h", can go in step 3. Lock that
+     worktree too if a peer still needs it.
 3. **Apply.** Run `timeout 1800 uv run python scripts/sweep.py --apply`. The
-   script reads each worktree again just before it removes it. Then it
-   deletes the local branches, and then the remote branches in batches. It
-   stops at the first failed batch.
+   script reads each worktree again just before it removes it. Then it reads
+   the open PRs again, deletes the local branches, and then deletes the remote
+   branches in atomic batches. It reads the remote tips again before each
+   batch, and it stops at the first failed batch.
 4. **Report to the owner.** Give the counts: worktrees and branches removed,
    and what stays, by reason. Then name the sessions that can close.
    - A session can close when its peer reply says done, or the script says it

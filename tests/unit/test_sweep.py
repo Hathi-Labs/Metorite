@@ -61,6 +61,8 @@ class Fake:
         self.remote_tips: dict[str, str] | None = None
         self.push_codes: list[int] = []
         self.sessions: list[dict] | None = []
+        self.open_now: list[dict] | None = None  # the open PRs at --apply time. None: from self.prs
+        self.gh_open_code = 0
         self.on_status = None
         self.worktree_sh = None
         self.procs: list[str] | None = []
@@ -102,6 +104,11 @@ class Fake:
         if exe == "git":
             return self._git([a for a in argv[1:] if a != "--no-optional-locks"], cwd)
         if exe == "gh":
+            if "open" in argv:
+                if self.gh_open_code:
+                    return 1, ""
+                rows = self.open_now if self.open_now is not None else [p for p in self.prs if p["state"] == "OPEN"]
+                return 0, json.dumps([{"headRefName": r["headRefName"], "baseRefName": r["baseRefName"]} for r in rows])
             return (self.gh_code, json.dumps(self.prs)) if self.gh_code == 0 else (1, "")
         if exe.startswith("claude"):
             return (0, json.dumps(self.sessions)) if self.sessions is not None else (1, "")
@@ -149,6 +156,9 @@ class Fake:
             return (0 if a == b or (a, b) in self.ancestors else 1), ""
         if verb == "cat-file":
             return (0 if args[-1].removesuffix("^{commit}") in self.objects else 1), ""
+        if verb == "for-each-ref" and any(a.startswith("--merged") for a in args):
+            shas = {sha for _, sha, _ in self.local + self.remote if (sha, MAIN) in self.ancestors}
+            return 0, "\n".join(sorted(shas))
         if verb == "for-each-ref":
             prefix = args[-1]
             rows = self.local if prefix == "refs/heads/" else self.remote
@@ -158,7 +168,8 @@ class Fake:
             return 0, ""
         if verb == "ls-remote":
             tips = self.remote_tips if self.remote_tips is not None else {n: s for n, s, _ in self.remote}
-            return 0, "\n".join(f"{s}\trefs/heads/{n}" for n, s in tips.items())
+            asked = {a.removeprefix("refs/heads/") for a in args[3:]}
+            return 0, "\n".join(f"{s}\trefs/heads/{n}" for n, s in tips.items() if n in asked)
         if verb == "push":
             return (self.push_codes.pop(0) if self.push_codes else 0), ""
         raise AssertionError(f"unexpected git {args}")
@@ -207,44 +218,48 @@ def wt_of(fake: Fake, name: str, scan: bool = True) -> sweep.Verdict:
 def test_baseline_worktree_can_go(fake):
     fake.worktree("wt-done")
     v = wt_of(fake, "wt-done")
-    assert (v.remove, v.action, v.why) == (True, "remove", "in origin/main")
+    assert (v.remove, v.action, v.why) == (True, "remove", "no commits of its own (in origin/main)")
 
 
-def test_squash_merge_where_head_is_the_pr_head_can_go(fake):
+def test_squash_merge_where_head_is_the_merged_pr_head_can_go(fake):
     fake.worktree("wt-done", in_main=False)
     fake.pr(7, "wt-done", "aaa")
     v = wt_of(fake, "wt-done")
-    assert v.remove and v.why == "at the head of PR #7 (merged)"
+    assert v.remove and v.why == "at the head of merged PR #7"
 
 
-def test_head_inside_the_pr_head_can_go(fake):
+def test_head_that_differs_from_the_merged_pr_head_stays(fake):
+    """The shared merged test of reaper.py is strict: HEAD equals the merged head."""
     fake.worktree("wt-done", in_main=False)
     fake.pr(7, "wt-done", "bbb")
-    fake.objects.add("bbb")
     fake.ancestors.add(("aaa", "bbb"))
     v = wt_of(fake, "wt-done")
-    assert v.remove and v.why == "inside the head of PR #7 (merged)"
+    assert (v.remove, v.why) == (False, "HEAD is not the head of its merged PR")
 
 
-def test_a_closed_pr_counts_like_a_merged_one(fake):
+def test_a_pr_closed_without_merge_stays_by_default(fake):
+    """Review P1: only refs/pull/N/head keeps the work of a closed, unmerged PR."""
     fake.worktree("wt-done", in_main=False)
     fake.pr(7, "wt-done", "aaa", state="CLOSED")
-    assert wt_of(fake, "wt-done").why == "at the head of PR #7 (closed)"
-
-
-def test_commits_after_the_pr_head_stay(fake):
-    fake.worktree("wt-done", in_main=False)
-    fake.pr(7, "wt-done", "bbb")
-    fake.objects.add("bbb")
     v = wt_of(fake, "wt-done")
-    assert (v.remove, v.why) == (False, "commits after the head of its PR")
+    assert (v.remove, v.why, v.closed) == (False, "closed, not merged", True)
 
 
-def test_a_pr_head_that_is_not_local_keeps_the_worktree(fake):
+def test_include_closed_lets_a_closed_pr_go_and_says_so(fake):
     fake.worktree("wt-done", in_main=False)
-    fake.pr(7, "wt-done", "bbb")
-    v = wt_of(fake, "wt-done")
-    assert (v.remove, v.why) == (False, "the head of its PR is not local")
+    fake.pr(7, "wt-done", "aaa", state="CLOSED")
+    got = sweep.sweep(str(fake.top), apply=False, scan=True, log=lambda _m: None, include_closed=True)
+    v = verdict(got[1], "worktree", "wt-done")
+    assert v.remove and v.closed and "--include-closed" in v.why
+    assert got[0]["closed_not_merged"]["worktrees"] == 1
+
+
+def test_the_merged_test_is_the_one_in_reaper(fake, monkeypatch):
+    """One seam: sweep.py, reaper.py job 2 and lane_release step 6 share reaper.merged_at_head."""
+    fake.worktree("wt-done", in_main=False)
+    fake.pr(7, "wt-done", "aaa")
+    monkeypatch.setattr(sweep.reaper, "merged_at_head", lambda *_a: False)
+    assert wt_of(fake, "wt-done").why == "HEAD is not the head of its merged PR"
 
 
 def test_commits_with_no_pr_stay(fake):
@@ -278,6 +293,13 @@ def test_a_pr_list_as_long_as_its_limit_counts_as_unknown(fake, monkeypatch):
 
 
 # --- worktrees: files, git and processes ------------------------------------------
+
+
+def test_a_pr_that_is_not_merged_stays(fake):
+    fake.worktree("wt-done", in_main=False)
+    fake.pr(7, "other", "zzz", state="OPEN", base="main")
+    fake.prs.append({**fake.prs[0], "number": 8, "headRefName": "wt-done", "headRefOid": "bbb", "state": "CLOSED"})
+    assert wt_of(fake, "wt-done").why == "its PR is not merged"
 
 
 def test_a_dirty_worktree_stays(fake):
@@ -451,7 +473,7 @@ def test_baseline_branches_can_go(fake):
     plan = dry(fake)[1]
     for kind in ("local", "remote"):
         v = verdict(plan, kind, "old")
-        assert v.remove and v.why.startswith("at the head of PR #"), (kind, v.why)
+        assert v.remove and v.why.startswith("at the head of merged PR #"), (kind, v.why)
 
 
 @pytest.mark.parametrize("name", ["main", "release", "staging", "HEAD", "lane-chat"])
@@ -500,7 +522,7 @@ def test_no_pr_but_in_main_local_goes_and_remote_stays(fake):
     fake.remote.append(("tidy", "ggg", NOW - 48 * H))
     fake.ancestors.add(("ggg", MAIN))
     plan = dry(fake)[1]
-    assert verdict(plan, "local", "tidy").why == "in origin/main"
+    assert verdict(plan, "local", "tidy").why == "no commits of its own (in origin/main)"
     assert verdict(plan, "local", "tidy").remove
     assert verdict(plan, "remote", "tidy").why == "no PR (a remote branch with no PR stays)"
 
@@ -571,7 +593,7 @@ def test_apply_removes_through_worktree_sh_and_deletes_the_branches(fake):
     assert "--force" not in argv
     assert env["METORITE_WT_ROOT"] == sweep.bash_path(str(p.parent / "wt"))
     assert ("git", "branch", "-D", "old") in [a for a, _, _ in fake.calls]
-    assert ("git", "push", "origin", "--delete", "old") in [a for a, _, _ in fake.calls]
+    assert ("git", "push", "--atomic", "origin", "--delete", "old") in [a for a, _, _ in fake.calls]
     assert ("git", "worktree", "prune") in [a for a, _, _ in fake.calls]
     assert summary["removed"] == {"worktrees": 2, "local_branches": 1, "remote_branches": 1}
     assert summary["can_go"] == {"worktrees": 0, "branches": 0, "sessions": 0}
@@ -619,7 +641,7 @@ def test_merged_by_never_counts_an_open_pr(fake):
     fake.pr(3, "wip", "aaa", state="OPEN")
     facts = sweep.Facts(now=NOW, here=sweep.norm(str(fake.top)), primary="", common_dir=str(fake.common),
                         prs=sweep.load_prs(str(fake.top)), procs=[], sessions=[])
-    assert sweep.merged_by("aaa", "wip", facts, str(fake.top)) == (False, "commits after the head of its PR")
+    assert sweep.merged_by("aaa", "wip", facts, str(fake.top)) == (False, "its PR is not merged", False)
 
 
 def test_a_long_path_leftover_is_cleared_only_when_git_let_it_go(fake, monkeypatch):
@@ -627,7 +649,8 @@ def test_a_long_path_leftover_is_cleared_only_when_git_let_it_go(fake, monkeypat
     fake.worktree_sh = _remove_like_worktree_sh(fake, keep_folder=True)
     sweep.sweep(str(fake.top), apply=True, scan=True, log=lambda _m: None)
     assert not p.exists()
-    assert ("git", "worktree", "prune") in [a for a, _, _ in fake.calls]
+    # git already dropped this registration. A prune here would drop a lane's too.
+    assert ("git", "worktree", "prune") not in [a for a, _, _ in fake.calls]
 
 
 def test_a_leftover_that_git_still_lists_is_not_deleted(fake):
@@ -678,7 +701,7 @@ def test_has_link_sees_a_symlink_and_does_not_follow_it(tmp_path):
 def test_a_local_branch_that_moved_after_the_plan_stays(fake):
     plan = [sweep.Verdict("local", "old", True, "in origin/main", branch="old", sha="ccc")]
     fake.local.append(("old", "ddd", NOW - 48 * H))
-    done = sweep.apply_local(plan, str(fake.top), log=lambda _m: None)
+    done = sweep.apply_local(plan, str(fake.top), log=lambda _m: None, open_refs=set())
     assert done == []
     assert not [a for a, _, _ in fake.calls if a[1:3] == ("branch", "-D")]
 
@@ -686,7 +709,7 @@ def test_a_local_branch_that_moved_after_the_plan_stays(fake):
 def test_a_remote_branch_whose_tip_moved_is_not_deleted(fake):
     plan = [sweep.Verdict("remote", "old", True, "in origin/main", branch="old", sha="ccc")]
     fake.remote_tips = {"old": "ddd"}
-    assert sweep.apply_remote(plan, str(fake.top), log=lambda _m: None) == []
+    assert sweep.apply_remote(plan, str(fake.top), log=lambda _m: None, open_refs=set()) == []
     assert not [a for a, _, _ in fake.calls if "push" in a]
 
 
@@ -695,7 +718,7 @@ def test_remote_deletes_stop_at_the_first_failed_batch(fake):
     fake.remote_tips = {f"b{i}": f"s{i}" for i in range(250)}
     fake.push_codes = [0, 1, 0]
     logs: list[str] = []
-    done = sweep.apply_remote(plan, str(fake.top), log=logs.append, batch=100)
+    done = sweep.apply_remote(plan, str(fake.top), log=logs.append, open_refs=set(), batch=100)
     pushes = [a for a, _, _ in fake.calls if "push" in a]
     assert len(pushes) == 2
     assert len(done) == 100
@@ -736,6 +759,127 @@ def test_the_report_names_what_goes_and_why_the_rest_stays(fake, capsys):
     assert "go    " in out and "in origin/main" in out
     assert "stay  " in out and "1 uncommitted or untracked files" in out
     assert "scripts/reaper.py" in out
+
+
+# --- review round 1: lanes, nested trees, links, held branches, fresh PR reads ------
+
+
+def _owner(fake: Fake, path: Path, owner: str) -> None:
+    gitdir = Path((path / ".git").read_text(encoding="utf-8").split(":", 1)[1].strip())
+    (gitdir / sweep.LANE_FILE).write_text(owner + "\n", encoding="utf-8")
+
+
+def test_a_tree_of_a_live_lane_stays_even_with_no_commits_of_its_own(fake):
+    """A lane `cd`s into a tree for each command, and a fresh lane tree is "in origin/main"."""
+    p = fake.worktree("wt-chat-fix")
+    _owner(fake, p, "chat-search")
+    fake.sessions = [{"id": "c1", "name": "chat-search", "kind": "background", "state": "working", "cwd": str(fake.tmp)}]
+    assert wt_of(fake, "wt-chat-fix").why == "lane chat-search is live"
+
+
+def test_a_tree_of_an_ended_lane_follows_the_other_rules(fake):
+    p = fake.worktree("wt-chat-fix")
+    _owner(fake, p, "chat-search")
+    fake.sessions = [{"id": "c1", "name": "chat-search", "kind": "background", "state": "stopped", "cwd": str(fake.tmp)}]
+    assert wt_of(fake, "wt-chat-fix").remove
+
+
+def test_a_lane_owner_that_cannot_be_checked_keeps_the_tree(fake):
+    p = fake.worktree("wt-chat-fix")
+    _owner(fake, p, "chat-search")
+    fake.sessions = None
+    assert wt_of(fake, "wt-chat-fix").why == "lane chat-search cannot be checked (no session list)"
+
+
+def test_a_lane_owner_file_that_cannot_be_read_keeps_the_tree(fake):
+    p = fake.worktree("wt-chat-fix")
+    gitdir = Path((p / ".git").read_text(encoding="utf-8").split(":", 1)[1].strip())
+    (gitdir / sweep.LANE_FILE).mkdir()  # a folder: reading it fails
+    assert wt_of(fake, "wt-chat-fix").why == "its lane owner file cannot be read"
+
+
+def test_a_gcp_lane_protects_its_tree(fake):
+    p = fake.worktree("wt-crm-fix")
+    _owner(fake, p, "gcp-crm")
+    fake.worktree("wt-gcp-mail")
+    assert wt_of(fake, "wt-crm-fix").why == "a lane worktree (owner gcp-crm)"
+    assert wt_of(fake, "wt-gcp-mail").why == "a lane worktree"
+
+
+def test_a_worktree_with_another_worktree_inside_stays(fake):
+    outer = fake.worktree("wt-outer")
+    (outer / ".claude" / "worktrees").mkdir(parents=True)
+    fake.worktree("wt-outer/.claude/worktrees/wt-agent-1")
+    os.utime(outer, (NOW - 3 * H, NOW - 3 * H))
+    assert wt_of(fake, "wt-outer").why == "another worktree is inside it"
+
+
+def test_has_link_sees_a_windows_junction(tmp_path):
+    if os.name != "nt":
+        pytest.skip("a junction exists on Windows only")
+    import _winapi
+
+    target = tmp_path / "target"
+    (target / "deep").mkdir(parents=True)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    _winapi.CreateJunction(str(target), str(tree / "node_modules"))
+    assert not os.path.islink(tree / "node_modules")  # so only the junction clause sees it
+    assert sweep._has_link(str(tree))
+
+
+def test_after_a_refused_removal_the_branch_stays_local_and_remote(fake):
+    fake.worktree("wt-done", branch="old", head="ccc")
+    _merged_branch(fake)
+    _merged_branch(fake, remote=True)
+    fake.worktree_sh = _remove_like_worktree_sh(fake, code=1)
+    plan = sweep.sweep(str(fake.top), apply=True, scan=True, log=lambda _m: None)[1]
+    assert verdict(plan, "local", "old").why == "checked out in a worktree that stays"
+    assert verdict(plan, "remote", "old").why == "checked out in a worktree that stays"
+    assert not [a for a, _, _ in fake.calls if a[1:3] == ("branch", "-D") or "push" in a]
+
+
+def test_apply_reads_the_open_prs_again_before_the_branch_deletes(fake):
+    _merged_branch(fake)
+    _merged_branch(fake, remote=True)
+    _merged_branch(fake, name="other", sha="ooo")
+    fake.open_now = [{"headRefName": "feature", "baseRefName": "old"}]  # opened after the plan
+    logs: list[str] = []
+    sweep.sweep(str(fake.top), apply=True, scan=True, log=logs.append)
+    calls = [a for a, _, _ in fake.calls]
+    assert ("git", "branch", "-D", "old") not in calls
+    assert not [a for a in calls if "push" in a]
+    assert ("git", "branch", "-D", "other") in calls
+    assert any("became the head or base of an open PR" in m for m in logs), logs
+
+
+def test_no_branch_is_deleted_when_the_open_prs_cannot_be_read_again(fake):
+    _merged_branch(fake)
+    _merged_branch(fake, remote=True)
+    fake.gh_open_code = 1
+    logs: list[str] = []
+    sweep.sweep(str(fake.top), apply=True, scan=True, log=logs.append)
+    assert fake.mutating() == []
+    assert any("cannot be read again" in m for m in logs), logs
+
+
+def test_each_remote_batch_reads_the_remote_tips_just_before_its_push(fake):
+    plan = [sweep.Verdict("remote", f"b{i}", True, "x", branch=f"b{i}", sha=f"s{i}") for i in range(150)]
+    fake.remote_tips = {f"b{i}": f"s{i}" for i in range(150)}
+    done = sweep.apply_remote(plan, str(fake.top), log=lambda _m: None, open_refs=set(), batch=100)
+    verbs = [a[1] for a, _, _ in fake.calls]
+    assert verbs == ["ls-remote", "push", "ls-remote", "push"]
+    assert all("--atomic" in a for a, _, _ in fake.calls if a[1] == "push")
+    assert len(done) == 150
+
+
+def test_the_report_lists_closed_unmerged_rows_apart(fake, capsys):
+    fake.worktree("wt-done", in_main=False)
+    fake.pr(7, "wt-done", "aaa", state="CLOSED")
+    assert sweep.main(["--repo", str(fake.top)]) == 0
+    out = capsys.readouterr().out
+    assert "closed, not merged: 1 rows, and they stay; only --include-closed lets them go" in out
+    assert "git worktree lock" in out
 
 
 # --- small helpers ----------------------------------------------------------------
