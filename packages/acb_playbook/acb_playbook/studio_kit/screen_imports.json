@@ -152,6 +152,22 @@
       ],
       "code_first": false,
       "text": "A screen may not import \"left-pad\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client or @cc/ui/blocks."
+    },
+    {
+      "spec": "maplibre-gl",
+      "importer": "index.tsx",
+      "files": [
+        "index.tsx"
+      ],
+      "text": "A screen may not import \"maplibre-gl\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable."
+    },
+    {
+      "spec": "@cc/ui/maps",
+      "importer": "index.tsx",
+      "files": [
+        "index.tsx"
+      ],
+      "text": "A screen may not import \"@cc/ui/maps\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable."
     }
   ],
   "kit": {

@@ -480,7 +480,11 @@ def test_the_pack_rules_carry_the_kit_the_imports_and_the_publish_rule() -> None
 
 
 def _vendor_specs() -> list[str]:
-    """The libraries of the screen compile, from ``SCREEN_VENDOR_IMPORTS`` of ``screenCompile.ts``."""
+    """The libraries of the screen compile, from ``SCREEN_VENDOR_IMPORTS`` of ``screenCompile.ts``.
+
+    A ``dark`` entry is left out (STU-MAPS MAPS-1a D3, task 6291). It is only for an org with its own fact
+    (``studio_maps``), so the rules of every code-first org do not name it. MAPS-1b (task 6256) gives Mira
+    the rule of the map."""
     import re
     from pathlib import Path
 
@@ -488,7 +492,8 @@ def _vendor_specs() -> list[str]:
            / "screenCompile.ts").read_text(encoding="utf-8")
     block = src[src.index("SCREEN_VENDOR_IMPORTS"):]
     block = block[:block.index("].map(")]
-    return re.findall(r'spec: "([^"]+)"', block)
+    return [m.group(1) for line in block.splitlines() if "dark:" not in line
+            for m in [re.search(r'spec: "([^"]+)"', line)] if m]
 
 
 def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop() -> None:

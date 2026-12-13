@@ -456,6 +456,8 @@ const WRITE: readonly string[] = [
   "crm_update_task",
   // WS-CRM CRM-M3a: a new deal pipeline, on one card.
   "crm_create_pipeline",
+  // CRM-SET SET-1a (task 6263): a whole CRM setup on one card, and its Undo.
+  "crm_apply_setup",
   // WS-CRM CRM-M2e (task 3951): a stage, a lead status or a lost reason.
   "crm_edit_status",
   "crm_edit_lost_reason",

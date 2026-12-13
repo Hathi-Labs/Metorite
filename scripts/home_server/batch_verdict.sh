@@ -54,6 +54,13 @@ failed_jobs_of_jobs() {
   python3 -I "$BATCH_VERDICT_PY" --failed -
 }
 
+# red_gates_of_jobs: reads the jobs JSON on stdin. It prints the names of
+# the red gate jobs (GATE_JOBS in batch_verdict.py), joined by ", ". It
+# prints nothing when every gate passed, and fails on JSON that does not parse.
+red_gates_of_jobs() {
+  python3 -I "$BATCH_VERDICT_PY" --gates -
+}
+
 # batch_verdict <run id>: prints success, failure or unknown. It fails when
 # gh cannot read the jobs, so a caller never takes a failed read as a verdict.
 batch_verdict() {

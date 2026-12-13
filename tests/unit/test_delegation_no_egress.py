@@ -132,6 +132,9 @@ EXPECTED_OPEN_WORLD = frozenset({
     # crm-assistant, WS-CRM CRM-M3a: a new pipeline. It never queues for Zoho,
     # but it says open_world as each CRM write does, so a covered run holds it off.
     "crm_create_pipeline",
+    # crm-assistant, CRM-SET SET-1a (task 6263): a whole setup of pipelines and
+    # stages. It never queues for Zoho, and says open_world as each CRM write does.
+    "crm_apply_setup",
     "crm_update_record", "crm_update_task",
     # crm-assistant, CRM-M2e (task 3951): the set-up writes of stages and lost
     # reasons. They never queue for Zoho, and say open_world as each CRM write does.

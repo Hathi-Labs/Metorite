@@ -38,6 +38,16 @@ gateway reads them.
   :func:`pipelines_allowed` too. :func:`require_crm_stage_edit` is the
   dependency. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_stage_edit.py``.
+* ``CRM_SETUP_CHAT_ORGS`` — the organization ids whose admins set up the CRM
+  in a chat with Mira (CRM-SET SET-1a, task 6263, ``crm_conversational.md``
+  §15). The grammar is the one of ``CRM_ORGS``. An empty list allows no
+  organization: ``POST /crm/setup/apply`` and
+  ``POST /crm/change-history/sets/{id}/undo`` answer 404, the read of a
+  change set answers 404, and the chat run drops ``crm_apply_setup``.
+  :func:`setup_chat_allowed` is the one check, and it needs
+  :func:`stage_edit_allowed` too. :func:`require_crm_setup_chat` is the
+  dependency. A name in the list spends nothing, so its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_setup_change_set.py``.
 * ``CRM_PRODUCTS_ORGS`` — the organization ids that get the catalog product
   (WS-OPS OPM-1b, task 4609, ``operations_apps.md`` §5.1). The grammar is
   the one of ``CRM_ORGS``. An empty list allows no organization:
@@ -560,6 +570,27 @@ def stage_edit_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_setup_chat_orgs() -> frozenset[str]:
+    """The organization ids that set up the CRM in a chat (CRM-SET). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_setup_chat_orgs or ""))
+
+
+def setup_chat_allowed(organization_id: str | None) -> bool:
+    """True when an admin of this org may apply a whole CRM setup and undo it as
+    one change set (CRM-SET SET-1a, task 6263).
+
+    It needs :func:`stage_edit_allowed` (and so :func:`pipelines_allowed`) AND a
+    place on ``CRM_SETUP_CHAT_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, so the orchestrator may ask it for the org of a run, and a
+    reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not stage_edit_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_setup_chat_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
 def crm_forms_orgs() -> frozenset[str]:
     """The organization ids that get web forms (CRM-FORMS S2). Empty means none."""
     return _parse_orgs(str(get_settings().crm_forms_orgs or ""))
@@ -1057,25 +1088,22 @@ def places_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
-def crm_map_orgs() -> frozenset[str]:
-    """The organization ids that get the Map layout (CRX 11d). Empty means none."""
-    return _parse_orgs(str(get_settings().crm_map_orgs or ""))
-
-
 def map_allowed(organization_id: str | None) -> bool:
     """True when this org gets the Map layout of the four lists (CRX 11d,
     ``crm_complete.md`` §18).
 
     It needs the places (:func:`places_allowed`, so the CRM switch with the CRM
     list too) AND a place on ``CRM_MAP_ORGS``, or ``*`` there. A map has nothing
-    to draw with no place. It reads the settings on each call, so a SIGHUP
-    reload applies a flip (``docs/flag_reload.md``).
+    to draw with no place. ``acb_common.maps_flag.crm_map_on`` is the one
+    reader of ``CRM_MAP_ORGS``, which the tile routes share (STU-MAPS MAPS-1a).
+    It reads the settings on each call, so a SIGHUP reload applies a flip
+    (``docs/flag_reload.md``).
     """
+    from acb_common.maps_flag import crm_map_on
+
     if not places_allowed(organization_id):
         return False
-    org = str(organization_id).strip().lower()
-    orgs = crm_map_orgs()
-    return ALL_ORGS in orgs or org in orgs
+    return crm_map_on(organization_id)
 
 
 def crm_prices_orgs() -> frozenset[str]:
@@ -1636,6 +1664,15 @@ async def require_crm_stage_edit(
     """404 unless the caller's organization edits the stages of one pipeline
     (CRM-M3c). It runs before the admin floor, so a dark org gets 404."""
     if not stage_edit_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_setup_chat(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization sets up the CRM in a chat (CRM-SET).
+    It runs before the admin floor, so a dark org gets 404 and never 403."""
+    if not setup_chat_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

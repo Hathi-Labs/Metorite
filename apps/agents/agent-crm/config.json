@@ -65,6 +65,7 @@
     "crm_search_notes",
     "crm_change_history",
     "crm_create_pipeline",
+    "crm_apply_setup",
     "crm_edit_status",
     "crm_edit_lost_reason",
     "crm_delete_status",

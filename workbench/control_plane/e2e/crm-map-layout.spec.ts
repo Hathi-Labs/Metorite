@@ -186,6 +186,10 @@ test("at 390 px a smaller cluster never draws its count inside a larger one", as
 });
 
 test("a circle that no larger circle touches keeps its count", async ({ page }) => {
+  // 72 map jumps (2 sizes x 3 places x 12 zooms), each waiting for the map to settle. That takes
+  // about 45 s, the default limit, so the case timed out at random on CI. The sampling stays the
+  // same, because LIMIT below was measured on these exact views (4 at padding 8, 10 at 14).
+  test.setTimeout(150_000);
   const all: string[] = [];
   // Two counts of each view stay hidden by the name of a point at zoom 9. At a padding of 14 the
   // same views hide 10, so the limit tells the two apart.

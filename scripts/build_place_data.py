@@ -84,6 +84,13 @@ DISTRICT_RADIUS_KM = 50.0
 SHARED_MAX = 5
 #: The districts of Ladakh, which GeoNames still puts in Jammu & Kashmir.
 LADAKH_DISTRICTS = frozenset({"leh", "kargil", "leh ladakh"})
+#: The town that carries the name of its district counts only when it lies this
+#: far or less from the postal median of the district (task 6296). A town of the
+#: same name in another part of the state is not the district town.
+DISTRICT_TOWN_KM = 70.0
+#: The two districts whose postal means GeoNames puts 190 km from the town (see
+#: :func:`_district_points`), so they have no limit.
+DISTRICT_TOWN_ANY = frozenset({"leh", "kargil"})
 #: (state, GeoNames district) → the official name of the district. GeoNames
 #: calls Bengaluru Urban "Bengaluru", and Bengaluru Rural by its old name.
 DISTRICT_NAMES: dict[tuple[str, str], str] = {
@@ -204,6 +211,9 @@ def _district_points(tables: ModuleType, offices: dict[str, list[list[str]]],
     nearest to the postal median, when two do). Else the median of the postal
     means of its PINs that no other PIN shares (else of all its PINs).
 
+    The town counts only within :data:`DISTRICT_TOWN_KM` of the median, and
+    Leh and Kargil have no limit.
+
     The town comes first because GeoNames puts whole districts at wrong
     postal means: the PINs of Leh sit 190 km away, in Jammu & Kashmir."""
     loose: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
@@ -222,6 +232,9 @@ def _district_points(tables: ModuleType, offices: dict[str, list[list[str]]],
         wants |= {tables.CITY_ALIASES.get(w, w) for w in wants}
         towns = [c for c in by_state.get(state, ())
                  if wants & {tables.fold(c[0]), tables.fold(c[1] or c[0])}]
+        if not wants & DISTRICT_TOWN_ANY:
+            towns = [c for c in towns
+                     if _km(median[0], median[1], float(c[4]), float(c[5])) <= DISTRICT_TOWN_KM]
         town = min(towns, key=lambda c: (_km(median[0], median[1], float(c[4]), float(c[5])),
                                          -int(c[6])), default=None)
         points[key] = (float(town[4]), float(town[5])) if town else median

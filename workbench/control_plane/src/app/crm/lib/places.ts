@@ -257,7 +257,10 @@ export function fillFromPin(form: PlaceForm, typed: ReadonlySet<PlaceKey>, found
  */
 export function typedKeys(place: Place | null): PlaceKey[] {
   if (!place || place.source !== "typed") return [];
-  return PLACE_KEYS.filter((key) => Boolean(formOf(place)[key].trim()));
+  // Beside a PIN, the country and the state came from the PIN, unless a typed
+  // value differs (task 6296): a new PIN fills them again, as on a PIN place.
+  const filled = place.pin ? ["country_code", "state_name"] : [];
+  return PLACE_KEYS.filter((key) => !filled.includes(key) && Boolean(formOf(place)[key].trim()));
 }
 
 /** The note under a filled group: "Filled from PIN 560066". */
@@ -329,6 +332,9 @@ export function approxNote(place: Place | null): string | null {
     case "pin":
       return null;
     case "city":
+      // A typed city beside a PIN is not the city of the point: say so, and do
+      // not name it ("Near Manesar" for the point of Gurugram would lie).
+      if (place.source === "typed") return "Approximate";
       return place.city ? `Near ${place.city}` : "Approximate: city";
     case "district":
       return place.district ? `Approximate: ${place.district} district` : "Approximate: district";
@@ -337,6 +343,11 @@ export function approxNote(place: Place | null): string | null {
     default:
       return "Approximate";
   }
+}
+
+/** True when `approxNote` already names the district of the place. */
+export function approxNamesDistrict(place: Place | null): boolean {
+  return Boolean(place?.district && approxNote(place)?.includes(`${place.district} district`));
 }
 
 /** The words of a refused lookup: the gateway's own, which name a next step. */

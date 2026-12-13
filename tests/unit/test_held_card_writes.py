@@ -121,6 +121,9 @@ KEPT_CRM = frozenset({
 #: later answer of the AI, and an org rule reaches each member. A view can be
 #: shared with each member, and a delete is class C.
 OFF_CRM = frozenset({
+    # CRM-SET SET-1a (task 6263): a whole setup is a bulk act of many writes
+    # on one card, and D169.3 keeps a bulk act off a held chat.
+    "crm_apply_setup",
     "crm_approve_mapping_plan", "crm_accept_best_guesses", "crm_rerun_analysis",
     "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
     "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",

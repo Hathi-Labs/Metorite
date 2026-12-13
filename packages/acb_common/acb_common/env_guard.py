@@ -657,6 +657,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # machine and sends a bell to the members and the admins of an org, so
     # only the owner writes it.
     "AGENT_LIMIT_ALERTS_ORGS",
+    # FORGE-W10b: AGENT_ACCOUNT_PRIVACY_ORGS hides the accounts of a machine
+    # from each caller who is not the person of that machine. It changes what
+    # an admin of an org sees, so only the owner writes it.
+    "AGENT_ACCOUNT_PRIVACY_ORGS",
     # WS-MCP SW-108b-1: AGENT_DISPATCH_RECORD_ORGS lets an orchestrator write a
     # dispatch record for an org. A tenant must not open it for another org,
     # so only the owner writes it.

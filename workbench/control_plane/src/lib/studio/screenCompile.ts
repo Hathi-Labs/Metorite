@@ -79,10 +79,32 @@ export interface ScreenVendor {
    * frame still names the module `spec`. Absent: the package is `spec`.
    */
   pkg?: string;
-  /** The version in `package.json`. */
+  /** The version in `package.json`. A kit source (`source: "kit"`) has no package, so it reads `kit`. */
   version: string;
   /** The libraries of this list that this one reads from the frame, not from its own file. */
   needs: readonly string[];
+  /**
+   * STU-MAPS MAPS-1a D3. `kit`: the entry is repo source, not an npm package. The vendor build bundles
+   * {@link ScreenVendor.entry} with the kit plugin, and `screenVendors.test.ts` pins the sha256 of its file in
+   * place of a pin of `package.json`.
+   */
+  source?: "kit";
+  /** The repo file of a kit source, relative to `workbench/control_plane`. */
+  entry?: string;
+  /**
+   * STU-MAPS MAPS-1a D3. The fact that opens a dark entry. `maps` is the `studio_maps` fact of the shell read. Off the
+   * fact, `resolveScreenImport` refuses the entry, and its words name only the libraries that the org may import.
+   * `scripts/build-studio-kit.mjs` leaves a dark entry out of `screen_imports.json` (MAPS-4 adds it).
+   */
+  dark?: "maps";
+  /** A stylesheet of the package, relative to the package. The vendor file puts it first in the head of the frame. */
+  css?: string;
+  /**
+   * The worker of the package, relative to the package (MapLibre). The vendor file makes a `blob:` URL of it with the
+   * suffix `#.cjs`, and gives it to `setWorkerUrl`, as the spike of task 6235 did. The frame has `worker-src blob:`
+   * only with the `studio_maps` fact (`SCREEN_MAP_CSP`).
+   */
+  worker?: string;
 }
 
 // STU-LAND (task 5554): no `xlsx`. The npm 0.18.5 has CVE-2023-30533 and CVE-2024-22363, the fixed
@@ -103,10 +125,23 @@ export const SCREEN_VENDOR_IMPORTS: readonly ScreenVendor[] = Object.freeze([
   { spec: "mathjs", version: "15.3.0", needs: [] },
   { spec: "@dnd-kit/core", version: "6.3.1", needs: [] },
   { spec: "@dnd-kit/sortable", version: "10.0.0", needs: ["@dnd-kit/core"] },
+  // STU-MAPS MAPS-1a D3 (task 6291), dark behind the `studio_maps` fact. The engine, with its worker and its CSS, and
+  // the one map part for a screen (`kit/maps.tsx`, a build of `components/ui/MapView.tsx`).
+  { spec: "maplibre-gl", version: "6.22.0", needs: [], dark: "maps" as const, css: "dist/maplibre-gl.css", worker: "dist/maplibre-gl-worker.mjs" },
+  { spec: "@cc/ui/maps", version: "kit", needs: ["maplibre-gl"], dark: "maps" as const, source: "kit" as const, entry: "src/lib/studio/kit/maps.tsx" },
 ].map((v) => Object.freeze(v)));
 
 /** The specifiers of {@link SCREEN_VENDOR_IMPORTS}. */
 export const SCREEN_VENDOR_SPECS: readonly string[] = Object.freeze(SCREEN_VENDOR_IMPORTS.map((v) => v.spec));
+
+/**
+ * The specifiers that an org may import (MAPS-1a D3): each entry with no `dark`, and the `maps` entries only with
+ * the `studio_maps` fact. The refusal of an import names this list, so an org off the fact reads the words of the
+ * server port, which reads `screen_imports.json` with no dark entry.
+ */
+export function vendorSpecsFor(maps: boolean): readonly string[] {
+  return SCREEN_VENDOR_IMPORTS.filter((v) => !v.dark || (v.dark === "maps" && maps)).map((v) => v.spec);
+}
 
 /**
  * The libraries to load for `specs`, each one after the libraries that it needs. A spec that is
@@ -241,7 +276,11 @@ export type ScreenImport =
   | { kind: "vendor"; spec: string }
   | { kind: "refused"; why: string };
 
-export function resolveScreenImport(spec: string, importer: string, files: ScreenFiles, vendors = true): ScreenImport {
+/**
+ * Where one import of a screen goes. `vendors` is the code-first fact (the curated libraries). `maps` is the
+ * `studio_maps` fact (MAPS-1a D3): it opens the dark `maps` entries, and only with `vendors`.
+ */
+export function resolveScreenImport(spec: string, importer: string, files: ScreenFiles, vendors = true, maps = false): ScreenImport {
   if (spec.startsWith("./") || spec.startsWith("../")) {
     const base = joinPath(importer, spec);
     if (base !== null) {
@@ -257,7 +296,8 @@ export function resolveScreenImport(spec: string, importer: string, files: Scree
     return { kind: "refused", why: `The file "${spec}" is not a file of this screen.` };
   }
   if (SCREEN_ALLOWED_IMPORTS.includes(spec)) return { kind: "runtime", spec };
-  if (vendors && SCREEN_VENDOR_SPECS.includes(spec)) return { kind: "vendor", spec };
+  const allowed = vendorSpecsFor(maps);
+  if (vendors && allowed.includes(spec)) return { kind: "vendor", spec };
   const hint = spec === "lucide-react" || spec.startsWith("lucide-react/") ? " Draw icons with Icon from @cc/ui/blocks." : "";
   // STU-LAND (task 5554): off the code-first fact a screen imports what it imported on main, with main's words.
   if (!vendors) return { kind: "refused", why: `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client or @cc/ui/blocks.${hint}` };
@@ -265,7 +305,7 @@ export function resolveScreenImport(spec: string, importer: string, files: Scree
     kind: "refused",
     why:
       `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, ` +
-      `or one of these libraries: ${SCREEN_VENDOR_SPECS.join(", ")}.${hint}`,
+      `or one of these libraries: ${allowed.join(", ")}.${hint}`,
   };
 }
 
@@ -299,7 +339,7 @@ function loaderOf(p: string): "tsx" | "ts" | "jsx" | "js" {
  * disk or a network. The four runtime imports become a read of the frame global.
  */
 export function screenImportPlugin(
-  files: ScreenFiles, entry: string = SCREEN_ENTRY, vendors: Set<string> = new Set(), allowVendors = true,
+  files: ScreenFiles, entry: string = SCREEN_ENTRY, vendors: Set<string> = new Set(), allowVendors = true, maps = false,
 ): Plugin {
   return {
     name: "cc-screen-imports",
@@ -308,7 +348,7 @@ export function screenImportPlugin(
         if (args.kind === "entry-point") return { path: "entry", namespace: ENTRY_NS };
         // The entry stub sits at the root of the map, so its import names the path from the root.
         const importer = args.namespace === FILE_NS ? args.importer : SCREEN_ENTRY;
-        const to = resolveScreenImport(args.path, importer, files, allowVendors);
+        const to = resolveScreenImport(args.path, importer, files, allowVendors, maps);
         if (to.kind === "file") return { path: to.path, namespace: FILE_NS };
         if (to.kind === "runtime") return { path: to.spec, namespace: RUNTIME_NS };
         if (to.kind === "vendor") {
@@ -432,6 +472,8 @@ export async function compileWithEsbuild(
   entry: string = SCREEN_ENTRY,
   tailwind?: { api: TailwindApi; themeCss: string; kitClasses?: ReadonlySet<string> },
   allowVendors = true,
+  /** MAPS-1a D3: the `studio_maps` fact. It opens `maplibre-gl` and `@cc/ui/maps`, with `allowVendors` only. */
+  maps = false,
 ): Promise<CompileResult> {
   const refused = sourceRefusal(files, entry);
   if (refused) return { ok: false, error: refused };
@@ -453,7 +495,7 @@ export async function compileWithEsbuild(
       // Keep each import that has no `type` mark, so an unused import outside the
       // standard set is refused too, and is never left out without a word.
       tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
-      plugins: [screenImportPlugin(files, entry, used, allowVendors)],
+      plugins: [screenImportPlugin(files, entry, used, allowVendors, maps)],
     });
     let css = "";
     if (tailwind) {
@@ -540,6 +582,8 @@ export interface WorkerRequest {
    * own classes. Absent or false: main's compile, with main's import rule and no CSS asset read.
    */
   codeFirst?: boolean;
+  /** MAPS-1a D3. True for an org with the `studio_maps` fact: the two map imports. It does nothing without `codeFirst`. */
+  maps?: boolean;
 }
 export type WorkerAnswer = { id: number } & CompileResult;
 /** The worker posts this once, when the compiler has loaded and started. */
@@ -559,9 +603,10 @@ export interface ScreenCompilerOptions {
 export interface ScreenCompiler {
   /**
    * `entry` is the file whose default export is the screen. Default: {@link SCREEN_ENTRY}. `codeFirst` (STU-LAND):
-   * the curated libraries and the CSS of the screen's own classes. Default: false, main's compile.
+   * the curated libraries and the CSS of the screen's own classes. Default: false, main's compile. `maps` (MAPS-1a D3):
+   * the `studio_maps` fact, which opens the two map imports. Default: false.
    */
-  compile(files: ScreenFiles, runtimeVersion: string, entry?: string, codeFirst?: boolean): Promise<CompileResult>;
+  compile(files: ScreenFiles, runtimeVersion: string, entry?: string, codeFirst?: boolean, maps?: boolean): Promise<CompileResult>;
   /** The jobs that went to a worker, and the hits of the cache. */
   stats(): { jobs: number; hits: number };
   /** Stop the worker. The next compile starts a new one. */
@@ -652,7 +697,7 @@ export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCo
     ready = false;
     return w;
   };
-  const run = (files: ScreenFiles, entry: string, codeFirst: boolean): Promise<CompileResult> =>
+  const run = (files: ScreenFiles, entry: string, codeFirst: boolean, maps: boolean): Promise<CompileResult> =>
     new Promise((resolve) => {
       const id = ++seq;
       pending.set(id, { resolve, timer: null });
@@ -660,11 +705,14 @@ export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCo
       const w = ensureWorker();
       if (ready) armCompile(id);
       else armStart();
-      w.postMessage({ id, files, entry, codeFirst } satisfies WorkerRequest);
+      // MAPS-1a: the message off the fact is the message of main.
+      w.postMessage((maps ? { id, files, entry, codeFirst, maps } : { id, files, entry, codeFirst }) satisfies WorkerRequest);
     });
 
   return {
-    async compile(files, runtimeVersion, entry = SCREEN_ENTRY, codeFirst = false) {
+    async compile(files, runtimeVersion, entry = SCREEN_ENTRY, codeFirst = false, mapsFact = false) {
+      // The map imports need the curated libraries (MAPS-1a D1: `studio_maps` needs the code-first fact).
+      const maps = codeFirst && mapsFact;
       const refused = sourceRefusal(files, entry);
       if (refused) return { ok: false, error: refused };
       // The browser gives SHA-256 only on a secure origin: https, or localhost in development.
@@ -675,13 +723,13 @@ export function createScreenCompiler(opts: ScreenCompilerOptions = {}): ScreenCo
         };
       }
       // The two compiles of one source differ, so the fact is part of the key.
-      const key = await compileKey(files, runtimeVersion, entry) + (codeFirst ? ":cf" : "");
+      const key = await compileKey(files, runtimeVersion, entry) + (codeFirst ? ":cf" : "") + (maps ? ":maps" : "");
       const known = cache.get(key);
       if (known) {
         hits += 1;
         return known;
       }
-      const job = run(files, entry, codeFirst);
+      const job = run(files, entry, codeFirst, maps);
       cache.set(key, job);
       const r = await job;
       // Keep only a fact of the source. A failure of the time or the network is not kept.

@@ -39,6 +39,27 @@ export function retryDelay(err: unknown): number | null {
   return typeof wait === "number" && Number.isFinite(wait) && wait >= 0 && wait <= MAX_RETRY_AFTER_MS ? wait : null;
 }
 
+/**
+ * What a failed probe of the street map means (`probe` of `MapView.tsx`, CRX 11c-b). The rule reads the HTTP status
+ * of the error only, so a page and a screen frame give the same verdict for the same answer:
+ *
+ * - `off`: 404, the org has neither map flag.
+ * - `busy`: 429, the cap of the gateway, or a full lane of a screen frame.
+ * - `auth`: 401 or 403, no session or no access.
+ * - `down`: no status (the fetch threw, the probe timed out, or the lane could not send it), or 502, 503 or 504.
+ * - `tile`: any other answer. The server answered for this one tile, so the map stays.
+ */
+export type ProbeVerdict = "off" | "busy" | "auth" | "down" | "tile";
+
+export function probeVerdict(err: unknown): ProbeVerdict {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (status === 404) return "off";
+  if (status === 429) return "busy";
+  if (status === 401 || status === 403) return "auth";
+  if (status === undefined || status === 502 || status === 503 || status === 504) return "down";
+  return "tile";
+}
+
 /** The error of a request that its caller aborted. MapLibre ignores the answer of an aborted tile. */
 export function abortError(): Error {
   const err = new Error("The map no longer needs this request");

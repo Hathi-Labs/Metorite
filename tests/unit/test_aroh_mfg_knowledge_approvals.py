@@ -97,8 +97,14 @@ class FakeConn:
                 sum(r["status"] == "pending" for r in mine),
                 sum(r["status"] in ("applied", "rejected") for r in mine),
             )])
+        if "FROM kb_pages p JOIN kb_spaces s" in sql and sql.startswith("SELECT count"):
+            cid = self.api.company["id"]
+            return FakeResult([(sum(p["space_id"] == cid
+                                    for p in self.api.pages.values()),)])
         if "FROM kb_pages" in sql and sql.startswith("SELECT count"):
-            pages = list(self.api.pages.values()) if self.api else []
+            cid = self.api.company["id"] if self.api else None
+            pages = [p for p in (self.api.pages.values() if self.api else [])
+                     if p["space_id"] != cid]
             return FakeResult([(len(pages),
                                 sum(p["state"] == "published" for p in pages),
                                 sum(p["parent_id"] is not None for p in pages))])
@@ -114,12 +120,15 @@ class FakeApi:
         self.calls: list[tuple[str, str, str, dict | None]] = []
         self.spaces: dict[str, dict] = {}
         self.pages: dict[str, dict] = {}
+        #: The Company space that GET /knowledge/spaces makes in the real app.
+        self.company = {"id": str(uuid.uuid4()), "slug": "company",
+                        "kind": "company", "name": "Company"}
 
     def call(self, method, path, as_=world.OWNER.email, **kw):
         body = kw.get("json")
         self.calls.append((method, path, as_, body))
         if method == "GET" and path == "/knowledge/spaces":
-            return {"spaces": list(self.spaces.values())}
+            return {"spaces": [self.company, *self.spaces.values()]}
         if method == "POST" and path == "/knowledge/spaces":
             assert body["slug"] not in {s["slug"] for s in self.spaces.values()}
             sp = {"id": str(uuid.uuid4()), **body}
@@ -130,7 +139,7 @@ class FakeApi:
             return {"pages": [{k: v for k, v in p.items() if k != "body_md"}
                               for p in self.pages.values() if p["space_id"] == space]}
         if method == "POST" and path == "/knowledge/pages":
-            assert body["space_id"] in self.spaces
+            assert body["space_id"] in self.spaces or body["space_id"] == self.company["id"]
             if body["parent_id"] is not None:
                 assert self.pages[body["parent_id"]]["space_id"] == body["space_id"]
             pg = {"id": str(uuid.uuid4()), "state": "draft", **body}
@@ -179,12 +188,13 @@ def test_knowledge_seed_creates_every_page_as_the_owner():
     knowledge.seed(ctx)
     api = ctx.api
     assert len(api.spaces) == len(knowledge.SPACES)
-    assert len(api.pages) == knowledge.page_count()
+    assert len(api.pages) == knowledge.page_count() + len(knowledge.COMPANY_PAGES)
     assert all(p["state"] == "published" for p in api.pages.values())
     assert {as_ for _, _, as_, _ in api.calls} == {world.OWNER.email}
     for sp in api.spaces.values():
         assert sp["grants"] == [{"subject": "org", "level": "read"}]
     assert knowledge.verify(ctx) == {
+        "kb_company_pages": len(knowledge.COMPANY_PAGES),
         "kb_spaces": len(knowledge.SPACES),
         "kb_pages": knowledge.page_count(),
         "kb_pages_published": knowledge.page_count(),
@@ -198,7 +208,7 @@ def test_knowledge_second_seed_writes_nothing():
     before = len(ctx.api.writes())
     knowledge.seed(ctx)
     assert ctx.api.writes()[before:] == []
-    assert len(ctx.api.pages) == knowledge.page_count()
+    assert len(ctx.api.pages) == knowledge.page_count() + len(knowledge.COMPANY_PAGES)
 
 
 def test_knowledge_new_week_patches_dated_pages_and_creates_none():
@@ -211,7 +221,7 @@ def test_knowledge_new_week_patches_dated_pages_and_creates_none():
     methods = [(m, p) for m, p, _, _ in ctx.api.calls[before:] if m != "GET"]
     assert methods, "a dated page did not move with the anchor"
     assert all(m == "PATCH" for m, _ in methods)
-    assert len(ctx.api.pages) == knowledge.page_count()
+    assert len(ctx.api.pages) == knowledge.page_count() + len(knowledge.COMPANY_PAGES)
 
 
 def test_knowledge_pages_are_fictional():
@@ -229,6 +239,70 @@ def test_knowledge_pages_are_fictional():
         knowledge.check_fictional("Write to someone@gmail.com")
     with pytest.raises(ValueError):
         knowledge.check_fictional("Call +91 99001 23456")
+
+
+def test_company_pages_are_fictional_and_in_range():
+    ctx = make_ctx()
+    assert 3 <= len(knowledge.COMPANY_PAGES) <= 5
+    assert len(set(knowledge.COMPANY_TITLES)) == len(knowledge.COMPANY_PAGES)
+    for page in knowledge.COMPANY_PAGES:
+        body = knowledge.render(page, ctx)
+        knowledge.check_fictional(body)
+        assert "{{" not in body and "{" not in body.replace("{{", ""), page.title
+        assert world.OWNER.email not in body
+        assert len(body) > 400, page.title
+
+
+def test_org_chart_lists_every_person_under_their_manager():
+    ctx = make_ctx()
+    body = knowledge.render(next(p for p in knowledge.COMPANY_PAGES
+                                 if p.title == "Org chart"), ctx)
+    for p in (world.OWNER, *world.PEOPLE):
+        assert p.name in body, p.name
+    lines = body.splitlines()
+    for p in world.PEOPLE:
+        if p.manager and p.manager != "owner":
+            mgr = world.person(p.manager)
+            mi = next(i for i, ln in enumerate(lines) if f"- {mgr.name}," in ln)
+            pi = next(i for i, ln in enumerate(lines) if f"- {p.name}," in ln)
+            indent = lambda ln: len(ln) - len(ln.lstrip())  # noqa: E731
+            assert pi > mi and indent(lines[pi]) == indent(lines[mi]) + 2, p.name
+
+
+def test_holiday_list_is_the_indian_year_2026_27():
+    body = knowledge.render(next(p for p in knowledge.COMPANY_PAGES
+                                 if p.title.startswith("Holiday list")), make_ctx())
+    assert "Republic Day" in body and "Independence Day" in body and "Diwali" in body
+    for d, _, _ in knowledge._HOLIDAYS:
+        assert date(2026, 4, 1) <= d <= date(2027, 3, 31)
+
+
+def test_company_seed_uses_the_existing_space_and_makes_none():
+    ctx = make_ctx()
+    knowledge.seed(ctx)
+    company_pages = [p for p in ctx.api.pages.values()
+                     if p["space_id"] == ctx.api.company["id"]]
+    assert sorted(p["title"] for p in company_pages) == sorted(knowledge.COMPANY_TITLES)
+    assert all(p["parent_id"] is None for p in company_pages)
+    assert all(b["slug"] != "company" for m, pth, _, b in ctx.api.calls
+               if (m, pth) == ("POST", "/knowledge/spaces"))
+    assert len(ctx.api.spaces) == len(knowledge.SPACES)
+
+
+def test_company_seed_twice_gives_the_same_counts():
+    ctx = make_ctx()
+    knowledge.seed(ctx)
+    first = knowledge.verify(ctx)
+    knowledge.seed(ctx)
+    assert knowledge.verify(ctx) == first
+    assert first["kb_company_pages"] == len(knowledge.COMPANY_PAGES)
+
+
+def test_company_seed_refuses_when_the_company_space_is_missing():
+    ctx = make_ctx()
+    ctx.api.company["kind"] = "team"
+    with pytest.raises(RuntimeError, match="Company space"):
+        knowledge.seed(ctx)
 
 
 def _body(title):
@@ -274,14 +348,23 @@ def test_knowledge_reset_touches_only_our_space_slugs_in_the_bound_org():
     knowledge.reset(ctx)
     deletes = [(s, p) for s, p in ctx.conn.calls if s.startswith("DELETE")]
     assert [s.split()[2] for s, _ in deletes] == [
-        "kb_chunks", "kb_entities", "kb_pages"]
+        "kb_chunks", "kb_entities", "kb_pages"] * 2
     # Each space stays: its creation wrote an audit_event row, and none may go.
     assert not any(s.startswith("DELETE FROM kb_spaces") for s, _ in deletes)
-    for sql, params in deletes:
+    for sql, params in deletes[:3]:
         assert "organization_id = %s" in sql
         assert params[0] == ORG
         assert list(params[-1]) == list(knowledge.SPACE_SLUGS)
         assert "slug = ANY(%s)" in sql
+    # The Company pages: the company space, the OWNER as author, our titles.
+    for sql, params in deletes[3:]:
+        assert "organization_id = %s" in sql
+        assert "s.kind = 'company'" in sql and "p.author_email = %s" in sql
+        assert "p.parent_id IS NULL" in sql and "p.title = ANY(%s)" in sql
+        assert params[0] == params[1] == ORG
+        assert params[2] == world.OWNER.email
+        assert list(params[3]) == list(knowledge.COMPANY_TITLES)
+        assert params[-1] == list(knowledge.COMPANY_TITLES)
 
 
 @pytest.mark.parametrize("mod", [knowledge, approvals])
@@ -538,13 +621,50 @@ def test_r8_approvals_and_knowledge_sql_on_a_real_schema():
         page(ours, page(ours))
         theirs = space("team-someone-else")
         kept = page(theirs)
-        assert knowledge.verify(ctx) == {"kb_spaces": 1, "kb_pages": 2,
-                                         "kb_pages_published": 2, "kb_pages_nested": 1}
+        # The Company space as ensure_company_space makes it, with our four
+        # pages, a member's page, a member's page that has one of our titles,
+        # and a child page of ours.
+        company = conn.execute(
+            "INSERT INTO kb_spaces (organization_id, slug, name, kind) "
+            "VALUES (%s, 'company', 'Company', 'company') RETURNING id",
+            (ORG,)).fetchone()[0]
+
+        def cpage(title, author, parent=None):
+            return conn.execute(
+                "INSERT INTO kb_pages (organization_id, space_id, parent_id, title, "
+                "body_md, state, author_email) VALUES (%s, %s, %s, %s, 'B', "
+                "'published', %s) RETURNING id",
+                (ORG, company, parent, title, author)).fetchone()[0]
+
+        ours_c = [cpage(t, world.OWNER.email) for t in knowledge.COMPANY_TITLES]
+        member_page = cpage("Canteen menu", "member@kaveri.example")
+        same_title = cpage(knowledge.COMPANY_TITLES[0], "member@kaveri.example")
+        child_of_ours = cpage("Sub page", world.OWNER.email, ours_c[0])
+        conn.execute(
+            "INSERT INTO kb_chunks (organization_id, space_id, source_kind, source_id, "
+            "ordinal, raw, content_sha) VALUES (%s, %s, 'page', %s, 0, 'x', 'sha')",
+            (ORG, company, ours_c[0]))
+        assert knowledge.verify(ctx) == {
+            "kb_company_pages": len(knowledge.COMPANY_TITLES),
+            "kb_spaces": 1, "kb_pages": 2,
+            "kb_pages_published": 2, "kb_pages_nested": 1}
         knowledge.reset(ctx)
         knowledge.reset(ctx)  # safe when nothing is left
         # The pages go and the space stays, so a reseed makes no space.
-        assert knowledge.verify(ctx) == {"kb_spaces": 1, "kb_pages": 0,
-                                         "kb_pages_published": 0, "kb_pages_nested": 0}
+        assert knowledge.verify(ctx) == {"kb_company_pages": 0, "kb_spaces": 1,
+                                         "kb_pages": 0, "kb_pages_published": 0,
+                                         "kb_pages_nested": 0}
+        # The Company space and every page that is not ours survive.
+        assert conn.execute("SELECT 1 FROM kb_spaces WHERE id = %s",
+                            (company,)).fetchone()
+        for keep in (member_page, same_title):
+            assert conn.execute("SELECT 1 FROM kb_pages WHERE id = %s",
+                                (keep,)).fetchone()
+        # A child of a deleted root page loses its parent, and stays.
+        assert conn.execute("SELECT parent_id FROM kb_pages WHERE id = %s",
+                            (child_of_ours,)).fetchone() == (None,)
+        assert not conn.execute("SELECT 1 FROM kb_chunks WHERE source_id = %s",
+                                (ours_c[0],)).fetchone()
         assert conn.execute("SELECT 1 FROM kb_space_grants WHERE space_id = %s",
                             (ours,)).fetchone()
         assert conn.execute("SELECT 1 FROM kb_pages WHERE id = %s", (kept,)).fetchone()

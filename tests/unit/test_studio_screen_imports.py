@@ -102,6 +102,10 @@ def test_the_port_words_each_refusal_as_the_browser_does():
     cases = screen_imports()["refusals"]
     assert len(cases) >= 9
     assert {c["spec"] for c in cases if c.get("code_first") is False} >= {"date-fns", "lucide-react"}
+    # STU-MAPS MAPS-1a done-when 11 (task 6291): the two map imports are dark. A code-first org off the
+    # ``studio_maps`` fact reads the same words in the browser and here, and no map import is in the list.
+    assert {c["spec"] for c in cases if c.get("code_first", True)} >= {"maplibre-gl", "@cc/ui/maps"}
+    assert not {"maplibre-gl", "@cc/ui/maps"} & set(load_policy().vendors)
     for case in cases:
         files = dict.fromkeys(case["files"], "")
         got = refusal(case["spec"], case["importer"], files, vendors=case.get("code_first", True))
