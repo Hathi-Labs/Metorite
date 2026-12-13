@@ -518,6 +518,18 @@ test("a short loss of the network after the first draw does not fail the map", a
       { timeout: 5_000, message: "a tile that failed in the loss stayed errored" },
     )
     .toBe(0);
+  // After the refresh settles, each tile in view is loaded: none errored, and none stuck at "loading"
+  // (MapLibre 6.22 leaves the tiles there when `refreshTiles` gets no ids).
+  await expect
+    .poll(
+      () =>
+        withMap<string[]>(
+          page,
+          `(map) => { const tm = map.style.tileManagers.protomaps; return [...new Set(tm._inViewTiles.getAllIds().map((id) => tm._inViewTiles.getTileById(id).state))]; }`,
+        ),
+      { timeout: 5_000, message: "a tile in view is not loaded" },
+    )
+    .toEqual(["loaded"]);
   expect(served.pageErrors).toEqual([]);
 });
 
@@ -532,6 +544,30 @@ test("a probe that never gets an answer times out, and the map says so", async (
   phase = "hang";
   // 5 s of outage, then a probe that waits 8 s: the failed state shows at about 14 s.
   await expect(page.getByRole("alert")).toContainText("The street map did not load", { timeout: 25_000 });
+  void served;
+});
+
+test("every tile answers 429 after the first draw: the failed state says why", async ({ page }) => {
+  const opts: ServeOptions = {};
+  const served = await open(page, "case=dubai", opts);
+  await ready(page);
+  opts.tileStatus = 429;
+  await page.evaluate(() => window.__setView({ lat: 12.97, lng: 77.59, zoom: 9 }));
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("The map is busy. Try again in a minute.", { timeout: 30_000 });
+  await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
+  void served;
+});
+
+test("every tile answers 401 after the first draw: the failed state says why", async ({ page }) => {
+  const opts: ServeOptions = {};
+  const served = await open(page, "case=dubai", opts);
+  await ready(page);
+  opts.tileStatus = 401;
+  await page.evaluate(() => window.__setView({ lat: 12.97, lng: 77.59, zoom: 9 }));
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Your session ended", { timeout: 30_000 });
+  await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
   void served;
 });
 

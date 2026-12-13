@@ -99,7 +99,7 @@ export interface MapViewProps {
 type Engine = typeof MapLibre;
 type Phase = "loading" | "ready" | "failed";
 /** Why the map failed: the load, a street map that is down, or a company with no map flag. */
-type FailKind = "load" | "tiles" | "off";
+type FailKind = "load" | "tiles" | "off" | "busy" | "auth";
 
 /** One transport for each document: the protocol of MapLibre is global. */
 let documentTransport: MapTransport | null = null;
@@ -359,7 +359,7 @@ export default function MapView({
     /**
      * The failures lasted. Ask the street map for one tile that failed. The map fails only when the
      * street map is down: the fetch throws (no network, or the probe times out), or the answer is 502,
-     * 503 or 504. A definite answer about this one tile (a 500, a 413) means that the server is up, so
+     * 503 or 504, or 429, 401 or 403 (the cap, or no session or access). A definite answer about this one tile (a 500, a 413) means that the server is up, so
      * the tile is missing and the map stays (a tile that fails is not a failed map). When the server
      * is up, the other tiles that failed load again: MapLibre keeps them errored until we ask.
      */
@@ -376,6 +376,11 @@ export default function MapView({
       } catch (err) {
         const status = (err as { status?: unknown } | null)?.status;
         if (status === 404) return;
+        // The session ended, access stopped, or the cap is reached: no tile will load, so say it.
+        if (status === 401 || status === 403 || status === 429) {
+          if (!gone) fail(err, status === 429 ? "busy" : "auth");
+          return;
+        }
         if (status === undefined || status === 502 || status === 503 || status === 504) {
           if (!gone) fail(err, "tiles");
           return;
@@ -661,7 +666,15 @@ export default function MapView({
       {phase === "failed" && (
         <div role="alert" className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-muted p-4 text-center">
           <p className="max-w-sm text-sm text-foreground">
-            {failKind === "off" ? MAP_WORDS.notOn : failKind === "tiles" ? MAP_WORDS.tilesFailed : MAP_WORDS.failed}
+            {failKind === "off"
+              ? MAP_WORDS.notOn
+              : failKind === "busy"
+                ? MAP_WORDS.busy
+                : failKind === "auth"
+                  ? MAP_WORDS.signedOut
+                  : failKind === "tiles"
+                    ? MAP_WORDS.tilesFailed
+                    : MAP_WORDS.failed}
           </p>
           {/* No flag, no map: Try again would fail the same way, so the part offers a quiet check. */}
           <Button
