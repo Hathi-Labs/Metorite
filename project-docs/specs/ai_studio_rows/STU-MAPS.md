@@ -541,6 +541,10 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
 - **The cache.** A page keeps 32 MiB of 200 answers, keyed by the path. It keeps no 204 and no 404.
 - **The credit opener.** `cc.maps.openCredit(name)` takes one of the 4 names of `MAP_CREDITS`. The parent opens the fixed `href` with `noopener`, and only during the activation of a click. MapView takes the new prop `openCredit`.
 - **The sparse ladder.** A view of 12 tiles at zoom 14 over Dubai costs one call for each z/x/y: 23 calls, not 108. Its ancestors are 4 tiles at zoom 13 and one at each zoom from 12 to 6. The number "12 + 8" above takes one chain, and a block of 4 by 3 tiles has 2 parents in each direction.
+  - On the local stack with the full street map, a map of 360 px at zoom 14 over Dubai asked 11 tiles, each one once: 2 at zoom 14 and 9 ancestors.
+- **The look (done-when 12).** The captures are in `workbench/control_plane/ux-shots/maps-1a-ii/`, which git ignores. They show light, dark, 390 px, compact density, a changed accent, no record, one record and 320 records in clusters.
+  - A screen frame takes its colours from the theme through `appTokens`, not from the accent or the density of the member. So under a violet accent the map keeps `--cc-primary`, as each screen does today.
+- **The fences of done-when 1 and 9.** Done-when 1 is also in `screenCompile.test.ts`. The version pins of done-when 9 are in `screenVendors.test.ts`, where the pins of each library are, and not in `screenAssetBuild.test.ts`.
 - **The outside kit.** `screen_imports.json` gains two refusal cases and no library. The bundled check holds the dark list, and it never opens it.
 - **A category colour in a frame.** Each `--cat-N` reads the muted ink in a frame (task 4884). So `colorBy` with `category` draws one colour in a screen.
 - **Open.**

@@ -2022,7 +2022,9 @@ describe("cc.maps in the screen SDK (MAPS-1a D4)", () => {
 });
 
 describe("the map lane of the screen dispatcher (MAPS-1a D4)", () => {
-  it("pins its limits, under the caps of the gateway", () => {
+  // D4 as written: the bucket of the lane (60 a second) is above the cap of a member at the gateway (1,200 a minute,
+  // 20 a second). So the 429 of the gateway is the real limit, and the lane passes it to the kit.
+  it("pins its limits as D4 writes them", () => {
     expect(SCREEN_CALL_LIMITS.map_calls_per_second).toBe(60);
     expect(SCREEN_CALL_LIMITS.map_calls_at_once).toBe(6);
     expect(SCREEN_CALL_LIMITS.map_calls_waiting).toBe(64);
@@ -2231,8 +2233,7 @@ describe("the map lane of the screen dispatcher (MAPS-1a D4)", () => {
     }));
     expect(view).toHaveLength(12);
     expect(loader.calls).toBe(12 + ancestors.size);
-    expect(loader.calls).toBeLessThan(30);
-    expect(12 + 12 * 8).toBe(108);
+    expect(loader.calls).toBe(23);
   });
 });
 

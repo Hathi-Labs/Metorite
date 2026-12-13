@@ -12,6 +12,7 @@
  *   - drop the worker or the sheet of the maplibre-gl vendor file -> "the engine file holds its worker and its sheet".
  *   - bundle the engine into the kit file -> "the kit file of the map reads the engine from the frame".
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
@@ -346,10 +347,14 @@ describe("the vendor files of the map", () => {
     // Its sheet: the frame CSS of its own files, first in the head. It holds the classes of MapView.
     expect(kit.js.includes('data-cc-vendor","@cc/ui/maps"')).toBe(true);
     expect(/\.w-72\b/.test(kit.js)).toBe(true);
-    // The pin of a kit source, in place of a pin of package.json: the sha256 of the repo files that went in.
-    const own = kit.inputs.filter((p) => !p.includes("node_modules/") && !p.includes(":") && p.startsWith("src/"));
-    expect(kit.version).toMatch(/^kit-[0-9a-f]{12}$/);
-    expect(kit.version).toBe(kitSourceVersion(ROOT, own));
-    expect(kit.sha256).toMatch(/^[0-9a-f]{64}$/);
+    // The pin of a kit source, in place of a pin of package.json: the sha256 of the repo files that went in, in path
+    // order, each as its path, a zero byte, its bytes and a zero byte. The test hashes them itself.
+    const own = kit.inputs.filter((p) => !p.includes("node_modules/") && !p.includes(":") && p.startsWith("src/")).sort();
+    const hash = createHash("sha256");
+    for (const f of own) hash.update(f).update("\u0000").update(readFileSync(path.join(ROOT, f))).update("\u0000");
+    expect(kit.version).toBe(`kit-${hash.digest("hex").slice(0, 12)}`);
+    // A change of one file of the part is a new version.
+    expect(kitSourceVersion(ROOT, own.filter((f) => f !== "src/components/ui/MapView.tsx"))).not.toBe(kit.version);
+    expect(kit.sha256).toBe(createHash("sha256").update(kit.js).digest("hex"));
   }, 120_000);
 });
