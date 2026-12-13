@@ -868,6 +868,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # LIMIT-1b (task 4703): the same reporter finds machine.env on Windows
     # from the profile folder.
     "USERPROFILE",
+    # HARNESS-SWEEP (task 6299): scripts/sweep.py finds Git Bash on Windows
+    # under the Program Files folder. It runs on a developer's machine.
+    "PROGRAMFILES",
     # STU-C10c (task 3094): the settings of scripts/measure_studio_hot.py, a
     # measure for a scratch database. No tenant or tool may write them.
     "MEASURE_HOTS", "MEASURE_MODE", "MEASURE_ORGS", "MEASURE_OUT", "MEASURE_SAMPLES",
