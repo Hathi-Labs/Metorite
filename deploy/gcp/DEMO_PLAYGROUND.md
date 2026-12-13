@@ -327,6 +327,8 @@ reads it only inside the open production path, and only the exact value
 
 Without the boxwide key, the production demo shows no calendar meetings
 and no Files page. With it, both switches change the live Dewin org too.
+`ARTIFACT_REGISTRY_ENABLED` also changes what a chat delete does in Dewin.
+The files and the uploads of the chat stay (`chat_keep.py`).
 So only Ishaan sets that key:
 `gcloud compute instances add-metadata aroh-prod-1 --project aroh-prod --metadata aroh-demo-prod-boxwide=on`.
 
@@ -354,8 +356,21 @@ Each write of the seed, and what it can send for the Kaveri org:
 
 A redeploy is the reset. Each run deletes the rows of the seed in the
 Kaveri org only, then writes them again. The R8 case
-`test_r8_kaveri_reset_and_foundation_leave_another_org_alone` holds a second
-org unchanged through the foundation and every SQL reset.
+`test_r8_kaveri_reset_and_foundation_leave_another_org_alone` gives a second
+org rows with the same ids and markers as Kaveri's, in each table of a SQL
+reset. It holds them unchanged through the foundation and every SQL reset.
+Each reset of email, chat, team_chats and whatsapp names the bound org.
+
+Two failures to know:
+
+- The production key is `on` and the owner address is not set. The render
+  still turns on the Kaveri-only lists. Then step 8e fails after step 7, so
+  the deploy skips 8c, 8d and the `AROH-DEPLOYED` and `AROH-PROBE` lines.
+  Production stays up on the new commit. To recover, set the owner address
+  or set the key to `off`, then redeploy.
+- A second real org exists on `aroh-prod`. The guard then refuses on every
+  deploy, and each deploy stops at step 8e. A person must set the key to
+  `off` before the next deploy.
 
 To stop it, set the key to `off` and redeploy. The Kaveri rows stay, and
 the Kaveri flags go off. To remove the rows, run the seed with

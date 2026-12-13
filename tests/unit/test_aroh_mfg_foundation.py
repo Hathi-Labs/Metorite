@@ -1065,11 +1065,22 @@ def test_the_owner_elsewhere_stop_binds_the_prod_owner(restore_owner):
 #: gateway, so they need a running stack, and this case has none.
 _SQL_RESET_SLICES = ("people", "work", "email", "knowledge", "approvals", "chat",
                      "team_chats", "whatsapp", "artifacts")
+#: The slices whose seed is SQL only. The case runs each one for the RIVAL org,
+#: so the rival holds rows with the SAME ids and markers as Kaveri's. A reset
+#: that lost its org filter would then delete them.
+_SQL_SEED_SLICES = ("email", "approvals", "chat", "team_chats", "whatsapp", "artifacts")
+
+#: The tables that a SQL reset deletes from (or updates), with the rival rows
+#: that the case writes into each. Each must hold rows before the reset.
+_RESET_TABLES = ("people", "people_skills", "pm_projects", "pm_task_statuses", "pm_tasks",
+                 "kb_spaces", "kb_pages",
+                 "email_accounts", "email_messages", "email_insights", "pending_actions",
+                 "chat_session", "team_channels", "wa_accounts", "artifacts", "agent_blob")
 
 
 def _rival_counts(conn, rival: str, emails: list[str]) -> dict[str, int]:
     """Every row of the rival org: each table with an organization_id column
-    (read with the rival bound), and its identities, by address."""
+    (read with the rival bound), its identities, and its filled skills."""
     conn.execute("SELECT set_config('app.tenant_id', %s, false)", (rival,))
     tables = [r[0] for r in conn.execute(
         "SELECT c.table_name FROM information_schema.columns c "
@@ -1081,9 +1092,52 @@ def _rival_counts(conn, rival: str, emails: list[str]) -> dict[str, int]:
                            (rival,)).fetchone()[0] for t in tables}
     out["user_identity"] = conn.execute(
         "SELECT count(*) FROM user_identity WHERE lower(email) = ANY(%s)", (emails,)).fetchone()[0]
-    out["chat_session(rival)"] = conn.execute(
-        "SELECT count(*) FROM chat_session WHERE user_id = ANY(%s)", (emails,)).fetchone()[0]
+    out["people(skills filled)"] = conn.execute(
+        "SELECT count(*) FROM people WHERE organization_id = %s AND skills <> '{}'",
+        (rival,)).fetchone()[0]
     return out
+
+
+def _rival_rows(conn, rival: str, slug: str) -> None:
+    """The rival's rows in each table of a SQL reset, with Kaveri's markers."""
+    import importlib
+
+    from scripts.demo_seed.aroh_mfg import knowledge, people
+
+    day = date(2026, 12, 14)
+    rc = Ctx(conn=conn, api=None, org_id=rival, anchor=monday_of(day), today=day)
+    for name in _SQL_SEED_SLICES:
+        rc.bind()
+        importlib.import_module(f"scripts.demo_seed.aroh_mfg.{name}").seed(rc)
+    rc.bind()
+    owner = world.OWNER.email
+    # people and people_skills: the marker of the people slice.
+    # The member row already made a people row. Fill it as the people slice does.
+    person = conn.execute(
+        "UPDATE people SET skills = %s, updated_by = %s "
+        "WHERE organization_id = %s AND lower(email) = %s RETURNING id",
+        (["Welding"], people.MARK, rival, f"ann@{slug}.example")).fetchone()[0]
+    conn.execute(
+        "INSERT INTO people_skills (organization_id, person_id, skill, updated_by) "
+        "VALUES (%s, %s, 'Welding', %s)", (rival, person, people.MARK))
+    # pm: a root space of world.SPACES, made by the OWNER, source import, and a task.
+    project = conn.execute(
+        "INSERT INTO pm_projects (organization_id, name, source, created_by, owns_statuses) "
+        "VALUES (%s, %s, 'import', %s, true) RETURNING id", (rival, world.SPACES[0], owner)).fetchone()[0]
+    status = conn.execute(
+        "INSERT INTO pm_task_statuses (organization_id, project_id, name, category) "
+        "VALUES (%s, %s, 'To do', 'todo') RETURNING id", (rival, project)).fetchone()
+    conn.execute(
+        "INSERT INTO pm_tasks (organization_id, project_id, root_project_id, task_number, "
+        "status_id, title, created_by, source) VALUES (%s, %s, %s, 1, %s, 'Rival task', %s, 'import')",
+        (rival, project, project, status[0], owner))
+    # knowledge: a team space with a slug of the slice, and a page in it.
+    space = conn.execute(
+        "INSERT INTO kb_spaces (organization_id, slug, name, kind) VALUES (%s, %s, 'Rival', 'team') "
+        "RETURNING id", (rival, knowledge.SPACE_SLUGS[0])).fetchone()[0]
+    conn.execute(
+        "INSERT INTO kb_pages (organization_id, space_id, title, author_email) "
+        "VALUES (%s, %s, 'Rival page', %s)", (rival, space, owner))
 
 
 @_r8
@@ -1112,15 +1166,11 @@ def test_r8_kaveri_reset_and_foundation_leave_another_org_alone():
             conn.execute(
                 "INSERT INTO org_membership (organization_id, user_id, status, joined_at) "
                 "VALUES (%s, %s, 'active', now()) ON CONFLICT DO NOTHING", (rival, ident))
-        conn.execute("INSERT INTO chat_session (id, user_id) VALUES (%s, %s)",
-                     (f"rival-chat-{uuid.uuid4()}", boss))
-        conn.execute(
-            "INSERT INTO team_channels (organization_id, kind, provider_id, title, created_by) "
-            "VALUES (%s, 'whatsapp_group', %s, 'Rival floor', %s)",
-            (rival, f"import:{uuid.uuid4()}", boss))
+        _rival_rows(conn, rival, slug)
         before = _rival_counts(conn, rival, emails)
         assert before["app_user"] == 3 and before["org_membership"] >= 2
-        assert before["team_channels"] == 1 and before["chat_session(rival)"] == 1
+        empty = [t for t in (*_RESET_TABLES, "people(skills filled)") if not before.get(t)]
+        assert not empty, f"the rival has no rows in {empty}: the case would not bite"
 
         c = Ctx.open(env={}, today=date(2026, 12, 14), conn=conn, api=None)
         run.seed_foundation(c)
