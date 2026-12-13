@@ -31,7 +31,7 @@ two paths through it.
    second holds at the parse (MAPS-CAP, task 6292). Each org has a share of
    ``process_cap.LEAF_SHARE`` (6) of those 25, charged to the org of the
    session. Past any of them: the same 429 ``maps_busy``. They count in process
-   memory. Only the share holds org ids, for the current second only. The
+   memory. Only the share holds org ids, the orgs of one second only. The
    refusals of each kind give one line ``maps.process_busy`` with the kind and
    the count, at most once a second, with no org and no member.
 5. The file. A tile that the file does not hold gets 204 with no body. No

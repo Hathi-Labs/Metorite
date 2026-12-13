@@ -41,9 +41,9 @@ which no other org can spend.
 so the count belongs to that process. A counter in Redis would add a round trip
 to each call, and ``acb_common.tenant_redis`` refuses a key with no tenant (R5).
 The call count and the leaf count are numbers only. The share is a map of org
-id to count, for the current second only. :func:`take_leaf` empties it when a
-new second starts, and adds an org only on a parse that passes, so it holds at
-most :data:`LEAF_BUDGET` keys. It holds no member and no address.
+id to count. :func:`take_leaf` empties it at the first parse of a later second,
+and adds an org only on a parse that passes. So it holds the orgs of one second,
+at most :data:`LEAF_BUDGET` of them. It holds no member and no address.
 
 **The clock.** :data:`_clock` is ``time.monotonic``. Each count reads it inside
 the lock, and a window never moves back.
@@ -159,7 +159,8 @@ def refused(kind: str) -> int:
     """Count one refusal of *kind*. The count to log when a line is due, else 0.
 
     A line is due at most once a second for each kind. Its count holds each
-    refusal since the line before, this one too."""
+    refusal since the line before, this one too. So the first line of a burst
+    says 1, and the rest of the burst goes into the next line, however late."""
     if kind not in _KINDS:
         raise ValueError(kind)
     with _lock:
