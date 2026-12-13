@@ -180,3 +180,12 @@ async def test_a_postal_code_abroad_fills_nothing_and_the_card_keeps_the_city(mo
     context = asked[0]["context"]
     assert "Dubai, AE 12345 → Dubai, AE 54321" in context
     assert "the PIN fills" not in context
+
+
+async def test_a_lowercase_country_reads_as_the_gateway_reads_it(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    stored = {"city": "Dubai", "country_code": "AE", "pin": "12345", "state_name": None}
+    calls = _gateway(monkeypatch, places=True, stored=stored)
+    await _M.crm_update_record("leads", _ID, {"place": {"country": "in", "pin": "560066"}})
+    assert "the PIN fills" in asked[0]["context"]
+    assert writes(calls)[0]["json"]["place"]["country_code"] == "IN"

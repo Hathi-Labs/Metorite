@@ -781,7 +781,8 @@ def _place_body(raw: Any) -> tuple[dict[str, str | None], str]:
             return {}, (f"'{name}' is not a part of a place. Use country, state, city "
                         "or pin.")
         words = " ".join(str(value).split()) if value is not None else ""
-        body[key] = words or None
+        # The gateway reads a country code in capitals, so the card does too.
+        body[key] = (words.upper() if key == "country_code" else words) or None
     return body, ""
 
 

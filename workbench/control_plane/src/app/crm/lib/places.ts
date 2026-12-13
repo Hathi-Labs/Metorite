@@ -454,7 +454,7 @@ export function cityHint(hit: CityHit): string {
 
 /**
  * The form after a city was picked from the list. The city, its state and its
- * country are the member's own choice now, so they count as typed. The PIN stays.
+ * country are the member's own choice now, so they count as typed. The PIN stays in the same country.
  */
 export function pickCity(form: PlaceForm, hit: CityHit): PlaceForm {
   // The form reads an empty country as India (`PlaceGroup`), so the pick does too.
