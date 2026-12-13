@@ -192,6 +192,7 @@ function Harness() {
       colorBy={{ key: "stage", scale: "status" }}
       renderCard={(id) => <Card id={id} />}
       onMarkerClick={(id) => log("marker", id)}
+      onMapClick={(p) => log("mapclick", p)}
       routes={CASE === "route" ? [{ id: "r1", line: encodeLine(ROUTE) }] : undefined}
       regions={CASE === "regions" ? { values: byState, onRegionClick: (k) => log("region", k) } : undefined}
       view={view}

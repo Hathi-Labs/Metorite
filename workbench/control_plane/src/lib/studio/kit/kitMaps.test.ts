@@ -8,9 +8,16 @@
  *   - read every lane refusal as a fetch that threw -> "a full lane is a 429" and "a refusal of the lane reads as a page".
  *   - give the lane's network failure a status -> "a lane that cannot send reads as a page whose fetch threw".
  *   - fetch in the kit file -> "holds no network call and no second engine".
+ *
+ * STU-MAPS MAPS-2 D8 (task 6250), mutations run on 2026-12-13:
+ *   - `RouteSummary` shows text of its own in place of `result.attribution` -> "shows the distance, the time and the credit".
+ *   - `useRoute` asks with one point -> "asks nothing with fewer than 2 points".
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
+
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -19,7 +26,8 @@ import { probeVerdict, retryDelay } from "@/lib/maps/tileLoader";
 import { MAP_TOKENS, type MapRequest } from "@/lib/maps/types";
 import { FRAME_COLOUR_ALIASES, refusedIn } from "@/lib/studio/frameRuntime";
 
-import { FRAME_MAP_TOKENS, LANE_BUSY_RETRY_MS, laneBytes, laneError, laneTransport, mapLane } from "./maps";
+import { ROUTE_WORDS } from "@/lib/maps/route";
+import { FRAME_MAP_TOKENS, LANE_BUSY_RETRY_MS, RouteSummary, laneBytes, laneError, laneTransport, mapLane, routeLane, useRoute, type RouteState } from "./maps";
 
 const TILE: MapRequest = { kind: "tile", z: 1, x: 0, y: 0 };
 
@@ -125,5 +133,56 @@ describe("the map part of a screen", () => {
     expect(refusedIn(src)).toEqual([]);
     expect(src).not.toMatch(/from\s*["']maplibre-gl|import\(\s*["']maplibre-gl|@\/lib\/maps\/host/);
     expect(src).toContain('import BaseMapView, { type MapViewProps as BaseMapViewProps } from "@/components/ui/MapView";');
+  });
+});
+
+describe("the road route of a screen (MAPS-2 D8)", () => {
+  const A = { lat: 12.975601, lng: 77.606543 };
+  const B = { lat: 12.950743, lng: 77.584777 };
+  const RESULT = {
+    distance_m: 12_440, duration_s: 1_080, line: "", bbox: [0, 0, 1, 1] as [number, number, number, number], legs: [], steps: [],
+    provider: "openrouteservice" as const, at: "2026-12-13T10:00:00Z",
+    attribution: "Route by openrouteservice (HeiGIT), OpenStreetMap contributors",
+  };
+
+  /** The first state of `useRoute`, as a server render gives it: the effect does not run there. */
+  function firstState(points: { lat: number; lng: number }[] | null): RouteState {
+    let seen: RouteState | null = null;
+    function Probe() {
+      seen = useRoute(points);
+      return null;
+    }
+    renderToStaticMarkup(h(Probe));
+    return seen as unknown as RouteState;
+  }
+
+  it("shows the distance, the time and the credit of the gateway", () => {
+    const html = renderToStaticMarkup(h(RouteSummary, { result: RESULT }));
+    expect(html).toContain("12.4 km");
+    expect(html).toContain("18 min");
+    expect(html).toContain("Route by openrouteservice (HeiGIT), OpenStreetMap contributors");
+    expect(html).toContain('data-route-provider="openrouteservice"');
+    expect(renderToStaticMarkup(h(RouteSummary, { result: null }))).toBe("");
+  });
+
+  it("asks nothing with fewer than 2 points, and says why a route cannot come", () => {
+    const route = vi.fn(async () => RESULT);
+    vi.stubGlobal("window", { cc: { maps: { tile: async () => ({ status: 204 }), openCredit: async () => true, route } } });
+    expect(firstState(null)).toEqual({ result: null, error: null, busy: false });
+    expect(firstState([A])).toEqual({ result: null, error: null, busy: false });
+    expect(firstState([A, { lat: 99, lng: 0 }])).toEqual({ result: null, error: ROUTE_WORDS.bad, busy: false });
+    expect(firstState([A, B])).toEqual({ result: null, error: null, busy: true });
+    expect(route).not.toHaveBeenCalled();
+    // With no route fact the SDK has no `route`, and the screen reads that routes are off.
+    vi.stubGlobal("window", { cc: { maps: { tile: async () => ({ status: 204 }), openCredit: async () => true } } });
+    expect(routeLane()).toBeNull();
+    expect(firstState([A, B])).toEqual({ result: null, error: ROUTE_WORDS.off, busy: false });
+  });
+
+  it("routeLane calls cc.maps.route of the frame", async () => {
+    const route = vi.fn(async () => RESULT);
+    vi.stubGlobal("window", { cc: { maps: { tile: async () => ({ status: 204 }), openCredit: async () => true, route } } });
+    await expect(routeLane()!({ points: [A, B] })).resolves.toEqual(RESULT);
+    expect(route).toHaveBeenCalledWith({ points: [A, B] });
   });
 });

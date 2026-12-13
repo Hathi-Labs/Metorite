@@ -127,6 +127,34 @@ test("a click on a point opens the card slot and draws the highlight ring", asyn
   onlyOurHost(served);
 });
 
+// STU-MAPS MAPS-2 D8 (task 6250). Mutation run on 2026-12-13: call `onMapClick` on each click -> the first half
+// (a click on a point gives no place) turns red. Drop the call -> the second half turns red.
+test("a click off each point gives its place to onMapClick, and a click on a point does not", async ({ page }) => {
+  const served = await open(page, "case=single");
+  await ready(page);
+  const pt = await withMap<{ x: number; y: number }>(
+    page,
+    `(map) => { const f = map.queryRenderedFeatures({ layers: ["cc-points"] })[0]; const p = map.project(f.geometry.coordinates); return { x: p.x, y: p.y }; }`,
+  );
+  const box = (await page.locator("canvas.maplibregl-canvas").boundingBox())!;
+  await page.mouse.click(box.x + pt.x, box.y + pt.y);
+  await expect(page.locator("[data-map-card]")).toBeVisible();
+  const clicks = () => page.evaluate(() => window.__log.filter((l) => l.kind === "mapclick").map((l) => l.data as { lat: number; lng: number }));
+  expect(await clicks()).toEqual([]);
+  // A corner of the map holds no point at this zoom.
+  const at = { x: 40, y: box.height - 60 };
+  const want = await withMap<{ lat: number; lng: number }>(page, `(map) => { const l = map.unproject([${at.x}, ${at.y}]); return { lat: l.lat, lng: l.lng }; }`);
+  await page.mouse.click(box.x + at.x, box.y + at.y);
+  await expect.poll(async () => (await clicks()).length).toBe(1);
+  const [got] = await clicks();
+  expect(Math.abs(got.lat - want.lat)).toBeLessThan(1e-4);
+  expect(Math.abs(got.lng - want.lng)).toBeLessThan(1e-4);
+  expect(String(got.lat).split(".")[1]?.length ?? 0).toBeLessThanOrEqual(6);
+  // The click off the point closed the card too.
+  await expect(page.locator("[data-map-card]")).toBeHidden();
+  onlyOurHost(served);
+});
+
 test("regions fill by feature state, and a controlled view reports its moves and bounds", async ({ page }) => {
   const served = await open(page, "case=regions");
   await ready(page);

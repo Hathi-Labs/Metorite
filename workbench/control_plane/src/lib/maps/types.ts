@@ -145,3 +145,52 @@ export interface GeoCollection {
   type: "FeatureCollection";
   features: GeoFeature[];
 }
+
+// ── The road route (STU-MAPS MAPS-2 D3 and D4, task 6250) ──────────────────
+
+/** The profiles of a route. The gateway sends `driving-car`, `cycling-regular` or `foot-walking`. */
+export const ROUTE_PROFILES = ["car", "bike", "walk"] as const;
+export type RouteProfile = (typeof ROUTE_PROFILES)[number];
+
+/** One point of a route. Only these two numbers leave the page: no name, no address, no record text. */
+export interface RoutePoint {
+  lat: number;
+  lng: number;
+}
+
+/** The one shape of a route request, for the gateway, the BFF and the lane (D3). */
+export interface RouteRequest {
+  points: RoutePoint[];
+  profile?: RouteProfile;
+}
+
+/** One leg: the part of a route between two points that follow each other. */
+export interface RouteLeg {
+  distance_m: number;
+  duration_s: number;
+}
+
+/** One turn of a route. `text` and `road` are outside text (OpenStreetMap), so a screen draws them as text. */
+export interface RouteStep {
+  text: string;
+  road: string;
+  distance_m: number;
+  duration_s: number;
+}
+
+/** The result of a route (D4): the same for a screen and for the chat. */
+export interface RouteResult {
+  /** Whole metres, along the roads. */
+  distance_m: number;
+  /** Whole seconds. */
+  duration_s: number;
+  /** An encoded polyline, precision 5, at most 16,000 characters. `decodeLine` reads it. */
+  line: string;
+  bbox: MapBounds;
+  legs: RouteLeg[];
+  steps: RouteStep[];
+  provider: "openrouteservice" | "own" | "sample";
+  /** The time of the lookup, ISO 8601, UTC. */
+  at: string;
+  attribution: string;
+}

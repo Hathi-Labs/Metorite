@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { boundsOf, clampHeight, decodeLine, encodeLine, MAX_CLUSTERED, MAX_POINTS, placeCard, sameSpot, sameView, splitMarkers, splitNote, ViewEchoes } from "./geo";
+import { boundsOf, clampHeight, clickPoint, decodeLine, encodeLine, MAX_CLUSTERED, MAX_POINTS, placeCard, sameSpot, sameView, splitMarkers, splitNote, ViewEchoes } from "./geo";
 import { canvasResolver, parseColor, toHex } from "./paint";
 import { parseMapUrl, requestPath, validTile } from "./requests";
 import type { MapRequest } from "./types";
@@ -72,6 +72,16 @@ describe("the geometry of the part", () => {
     expect(decodeLine(encodeLine(pts))).toEqual(pts);
     expect(decodeLine("")).toEqual([]);
     expect(decodeLine("~~~")).toEqual([]);
+  });
+
+  // STU-MAPS MAPS-2 D8 (task 6250): the place of a click that `onMapClick` gives a screen.
+  it("the place of a click has 6 decimals and a longitude in -180 to 180", () => {
+    expect(clickPoint(77.60654321, 12.97560199)).toEqual({ lat: 12.975602, lng: 77.606543 });
+    expect(clickPoint(437.5, 12.5)).toEqual({ lat: 12.5, lng: 77.5 });
+    expect(clickPoint(-282.5, 12.5)).toEqual({ lat: 12.5, lng: 77.5 });
+    expect(clickPoint(180, 0)).toEqual({ lat: 0, lng: 180 });
+    expect(clickPoint(-180, 0)).toEqual({ lat: 0, lng: -180 });
+    expect(clickPoint(10, 95)).toEqual({ lat: 90, lng: 10 });
   });
 
   it("a marker out of range draws no point, and the caps hold", () => {

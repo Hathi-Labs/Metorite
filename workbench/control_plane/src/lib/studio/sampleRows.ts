@@ -7,6 +7,7 @@
  * each write in memory (G4b). No call reaches app data. The pattern is `sampleDoor.ts`, which holds one
  * fixed object for the block preview.
  */
+import { sampleRoute, type RouteDoor } from "@/lib/maps/route";
 import type { ActionResult, Row, StudioDataDoor } from "./dataDoor";
 import type { FieldSpec } from "./fieldCheck";
 import { autonumberText, validateRecord } from "./fieldCheck";
@@ -333,7 +334,7 @@ export function gotObject(action: string): string | null {
  */
 export function makeRefusingDoor(
   scope: string, objects: Readonly<Record<string, readonly FieldSpec[]>>, doorOpts: SampleDoorOptions = {},
-): StudioDataDoor {
+): StudioDataDoor & RouteDoor {
   const rows = new Map<string, Row[]>();
   const rowsOf = (name: string): Row[] => {
     let r = rows.get(name);
@@ -356,6 +357,8 @@ export function makeRefusingDoor(
     scope: `sample-frame:${scope}`,
     sample: true,
     ...codeFirstParts(objects, doorOpts),
+    // STU-MAPS MAPS-2 D6: a straight sample line. A check of a draft asks no route service.
+    route: sampleRoute,
     async read(source) {
       const listed = listedObject(source.action);
       if (listed && objects[listed]) return rowsOf(listed).map((r) => ({ ...r }));
@@ -456,7 +459,7 @@ export const OUTSIDE_REFUSAL = "Not sent. This is the test view.";
 export const TEST_LINE = "Draft · test data. Try anything, nothing is saved.";
 
 /** The door of the test view: a door with memory, and a way to put the sample rows back. */
-export interface TestDoor extends StudioDataDoor {
+export interface TestDoor extends StudioDataDoor, RouteDoor {
   /** Marks a door whose writes run on memory at once, with no card to approve. A screen write goes to `run`. */
   test: true;
   /** Put the sample rows back, for each object. */
@@ -520,6 +523,8 @@ export function makeTestDoor(
     sample: true,
     test: true,
     ...codeFirstParts(objects, doorOpts),
+    // STU-MAPS MAPS-2 D6: a straight sample line. The app pane of the IDE asks no route service.
+    route: sampleRoute,
     async read(source) {
       const listed = listedObject(source.action);
       if (listed && objects[listed]) return storeOf(listed).rows.map((r) => shown(listed, r));

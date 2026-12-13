@@ -14,6 +14,10 @@
  *   because the `--cc-*` contract has no category hue (task 4884).
  * - **A credit link opens through the parent** (MAPS-1a D2). The frame has no `allow-popups`, so the kit passes
  *   `cc.maps.openCredit(name)`. The parent opens only the fixed `href` of one of the 4 credits.
+ * - **A road route comes from the parent** (MAPS-2 D6 and D8, task 6250). `useRoute(points)` calls
+ *   `cc.maps.route({points, profile})`, which the SDK has only with the `studio_maps_route` fact. The parent sends only
+ *   the two numbers of each point. `RouteSummary` shows the road distance, the drive time and who made the route.
+ *   `formatDistance` and `formatDuration` come from `lib/maps/format.ts`, so the chat card reads the same words.
  *
  * The engine itself is the `maplibre-gl` entry of `SCREEN_VENDOR_IMPORTS`. Its vendor file sets the `blob:` worker
  * with the suffix `#.cjs` before this file runs, so MapView keeps that worker. The vendor build of this file reads
@@ -22,14 +26,19 @@
  * A kit part of `@cc/ui/blocks` imports no vendor library (`kit/charts.tsx`). So the map lives here, and never in
  * `@cc/ui/blocks`. This file holds no network call: the kit closure refuses one (`KIT_REFUSED_TEXT`).
  */
+import { useEffect, useState } from "react";
+
 import BaseMapView, { type MapViewProps as BaseMapViewProps } from "@/components/ui/MapView";
+import { formatDistance, formatDuration } from "@/lib/maps/format";
 import { decodeLine } from "@/lib/maps/geo";
 import { MAP_FETCH_REASON, MapRequestError } from "@/lib/maps/requests";
+import { ROUTE_WORDS, routeRequestOf } from "@/lib/maps/route";
 import { mapStyle } from "@/lib/maps/styles";
 import { abortError } from "@/lib/maps/tileLoader";
-import type { MapRequest, MapToken, MapTransport } from "@/lib/maps/types";
+import type { MapRequest, MapToken, MapTransport, RoutePoint, RouteProfile, RouteRequest, RouteResult } from "@/lib/maps/types";
+import { cx } from "./cx";
 
-export { decodeLine, mapStyle };
+export { decodeLine, formatDistance, formatDuration, mapStyle };
 export type {
   MapBounds,
   MapColorBy,
@@ -38,6 +47,12 @@ export type {
   MapRegions,
   MapRoute,
   MapViewState,
+  RouteLeg,
+  RoutePoint,
+  RouteProfile,
+  RouteRequest,
+  RouteResult,
+  RouteStep,
 } from "@/lib/maps/types";
 
 /**
@@ -84,6 +99,8 @@ export interface MapLaneAnswer {
 export interface MapLane {
   tile(request: MapRequest): Promise<MapLaneAnswer>;
   openCredit(name: string): Promise<unknown>;
+  /** MAPS-2 D6. Only with the `studio_maps_route` fact too. */
+  route?(request: RouteRequest): Promise<RouteResult>;
 }
 
 /** The map methods of `window.cc`, or `null` when the org has no `studio_maps` fact. */
@@ -162,6 +179,86 @@ export type MapViewProps = Omit<BaseMapViewProps, "transport" | "tokens" | "open
  */
 export function MapView(props: MapViewProps) {
   return <BaseMapView {...props} transport={laneTransport} tokens={frameTokens} openCredit={openCredit} />;
+}
+
+/** The road route of the SDK (`cc.maps.route`), or `null` when the org has no `studio_maps_route` fact. */
+export function routeLane(): ((request: RouteRequest) => Promise<RouteResult>) | null {
+  const lane = mapLane();
+  const route = lane?.route;
+  return lane && typeof route === "function" ? (request) => route.call(lane, request) : null;
+}
+
+/** The state of one road route of a screen: the result, a plain sentence of a failure, and a busy mark. */
+export interface RouteState {
+  result: RouteResult | null;
+  error: string | null;
+  busy: boolean;
+}
+
+const IDLE: RouteState = { result: null, error: null, busy: false };
+/** The key of a route request that is outside the grammar, so the screen says why. */
+const BAD_KEY = "!";
+
+/** The words of a failed route: the plain sentence of the parent, or the words of a route that did not come. */
+function failureWords(err: unknown): string {
+  const message = (err as { message?: unknown } | null)?.message;
+  return typeof message === "string" && message.trim() && message.length <= 200 ? message : ROUTE_WORDS.failed;
+}
+
+/**
+ * One road route between the points (MAPS-2 D8). With fewer than 2 points it asks nothing. A new set of points, or a
+ * new profile, asks again, and an answer that comes after a newer ask is dropped. Each lookup goes through the parent,
+ * which keeps only the two numbers of each point, and the gateway caps each member and each org.
+ */
+export function useRoute(points: readonly RoutePoint[] | null | undefined, profile: RouteProfile = "car"): RouteState {
+  const list = points ?? [];
+  const checked = list.length >= 2 ? routeRequestOf({ points: list, profile }) : null;
+  const key = checked ? JSON.stringify(checked) : list.length >= 2 ? BAD_KEY : "";
+  // Only the answer of the parent lives in state, keyed by its request. Each other state follows from the key.
+  const [answer, setAnswer] = useState<{ key: string; result: RouteResult | null; error: string | null } | null>(null);
+  useEffect(() => {
+    if (key === "" || key === BAD_KEY) return;
+    const route = routeLane();
+    if (!route) return;
+    let live = true;
+    route(JSON.parse(key) as RouteRequest).then(
+      (result) => {
+        if (live) setAnswer({ key, result, error: null });
+      },
+      (err: unknown) => {
+        if (live) setAnswer({ key, result: null, error: failureWords(err) });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [key]);
+  if (key === "") return IDLE;
+  if (key === BAD_KEY) return { result: null, error: ROUTE_WORDS.bad, busy: false };
+  if (!routeLane()) return { result: null, error: ROUTE_WORDS.off, busy: false };
+  if (answer?.key !== key) return { result: null, error: null, busy: true };
+  return { result: answer.result, error: answer.error, busy: false };
+}
+
+/**
+ * The summary of a route: the road distance, the drive time and who made the route (MAPS-2 D8, done-when 13). The
+ * credit line is the text of the gateway: "Route by openrouteservice (HeiGIT), OpenStreetMap contributors", or the
+ * words of a sample line in a preview.
+ */
+export function RouteSummary({ result, className }: { result: RouteResult | null | undefined; className?: string }) {
+  if (!result) return null;
+  return (
+    <div data-route-summary="" data-route-provider={result.provider} className={cx("flex flex-col gap-0.5", className)}>
+      <p className="text-sm text-foreground">
+        <span data-route-distance="" className="font-semibold">{formatDistance(result.distance_m)}</span>
+        <span className="text-muted-foreground"> by road · </span>
+        <span data-route-time="">{formatDuration(result.duration_s)}</span>
+      </p>
+      <p data-route-credit="" className="text-xs text-muted-foreground">
+        {result.attribution}
+      </p>
+    </div>
+  );
 }
 
 export default MapView;

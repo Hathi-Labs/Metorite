@@ -1,5 +1,6 @@
 /**
- * GET /api/maps/tiles/{z}/{x}/{y} and GET /api/maps/boundary/{name} (STU-MAPS MAPS-1a D5, task 6249).
+ * GET /api/maps/tiles/{z}/{x}/{y} and GET /api/maps/boundary/{name} (STU-MAPS MAPS-1a D5, task 6249), and
+ * POST /api/maps/route (STU-MAPS MAPS-2 D6, task 6250).
  *
  * The one transport of the map. A CRM page and the chat fetch these two paths (`src/lib/maps/host.ts`),
  * and the lane of a screen frame fetches them from its parent page (MAPS-1a D4). The proxy sends each
@@ -25,11 +26,17 @@
  * the browser checks a tile again after `max-age` with no new download.
  *
  * The gateway holds the real checks: the flag, the cap of the member and the org of the session (R5).
+ *
+ * POST /api/maps/route takes one road route `{points, profile}` (MAPS-2). It checks the origin and the session, as GET
+ * does. A body past 4 KiB, or outside the grammar of D3 (`routeRequestOf`), gets 400 `bad_map_request` and no gateway
+ * call. Only the two numbers of each point and the profile go on. The answer of the gateway passes back with its
+ * status, its JSON body, `Content-Type` and `Retry-After`, and with `Cache-Control: no-store`.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { sameOrigin } from "@/lib/accountsServer";
 import { GATEWAY_URL, gatewayFetch, gatewayHeaders, requireIdentity } from "@/lib/gateway";
 import { validTile } from "@/lib/maps/requests";
+import { routeRequestOf } from "@/lib/maps/route";
 import { BOUNDARY_NAMES } from "@/lib/maps/types";
 
 export const dynamic = "force-dynamic";
@@ -98,4 +105,53 @@ export async function GET(
   // A 304 has no body: the browser keeps its own copy of the tile.
   if (res.status === 304) return new NextResponse(null, { status: 304, headers });
   return new NextResponse(await res.arrayBuffer(), { status: res.status, headers });
+}
+
+/** The largest body of a route (MAPS-2 D6). 25 points need about 1 KiB. */
+const MAX_ROUTE_BODY = 4_096;
+
+/** The headers of the gateway that pass back for a route. */
+const ROUTE_PASSED = ["Content-Type", "Retry-After"] as const;
+
+export async function POST(
+  req: NextRequest,
+  ctx: { params: Promise<{ path?: string[] }> },
+): Promise<NextResponse> {
+  if (!sameOrigin(req)) {
+    return NextResponse.json(
+      { detail: { code: "cross_origin", message: "Open the map from a page of this app." } },
+      { status: 403 },
+    );
+  }
+  const me = await requireIdentity();
+  if (me instanceof NextResponse) return me;
+  const { path = [] } = await ctx.params;
+  if (path.length !== 1 || path[0] !== "route") return NextResponse.json(BAD, { status: 400 });
+  const text = await req.text();
+  let asked: ReturnType<typeof routeRequestOf> = null;
+  if (new TextEncoder().encode(text).byteLength <= MAX_ROUTE_BODY) {
+    try {
+      asked = routeRequestOf(JSON.parse(text));
+    } catch {
+      asked = null;
+    }
+  }
+  if (!asked) return NextResponse.json(BAD, { status: 400 });
+  let res: Response;
+  try {
+    res = await gatewayFetch(`${GATEWAY_URL}/maps/route`, {
+      method: "POST",
+      headers: await gatewayHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ points: asked.points, profile: asked.profile }),
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (err) {
+    return NextResponse.json({ error: String(err) }, { status: 502 });
+  }
+  const headers = new Headers({ "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" });
+  for (const name of ROUTE_PASSED) {
+    const value = res.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  return new NextResponse(await res.text(), { status: res.status, headers });
 }

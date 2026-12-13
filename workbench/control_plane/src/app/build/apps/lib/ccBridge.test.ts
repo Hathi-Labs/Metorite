@@ -16,7 +16,8 @@ import path from "node:path";
 
 import { MapRequestError } from "@/lib/maps/requests";
 import { createTileLoader } from "@/lib/maps/tileLoader";
-import type { MapRequest, MapTransport } from "@/lib/maps/types";
+import type { RouteDoor } from "@/lib/maps/route";
+import type { MapRequest, MapTransport, RouteRequest } from "@/lib/maps/types";
 import { MAP_CREDITS } from "@/lib/maps/words";
 import {
   CREDIT_CLICK_REASON,
@@ -24,6 +25,8 @@ import {
   MAP_CACHE_BYTES,
   MAP_FETCH_REASON,
   MAP_REQUEST_REASON,
+  NO_ROUTE_REASON,
+  ROUTE_REQUEST_REASON,
   createMapCache,
   openNoOpener,
   APP_METHOD_NAMES,
@@ -516,7 +519,7 @@ function nodeOf(El: typeof FakeElement, link: unknown = null, href: string | nul
 
 /** Run the screen SDK in a fake frame, and keep what it posts to its parent. */
 // STU-LAND (task 5554): the cases below run the code-first SDK unless they pass `codeFirst` false.
-function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, codeFirst = true, uploads = false, maps = false) {
+function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, codeFirst = true, uploads = false, maps = false, mapsRoute = false) {
   // Each run gets its own Element, so a screen that changes the prototype changes only its own run.
   class Element extends FakeElement {}
   const posted: Record<string, unknown>[] = [];
@@ -555,7 +558,7 @@ function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, 
     String,
     Element,
   };
-  const sdk = buildScreenSdk({ slug: "fixture", nonce, me, codeFirst, uploads, maps });
+  const sdk = buildScreenSdk({ slug: "fixture", nonce, me, codeFirst, uploads, maps, mapsRoute });
   const code = sdk.replace(/^\s*<script>/, "").replace(/<\/script>\s*$/, "");
   vm.runInNewContext(code, box);
   const reply = (data: Record<string, unknown>) => listeners.message?.forEach((fn) => fn({ source: parent, data }));
@@ -2275,5 +2278,142 @@ describe("the credit opener of a screen (MAPS-1a D2)", () => {
       vi.unstubAllGlobals();
     }
     expect(open).toHaveBeenCalledWith("https://www.openstreetmap.org/copyright", "_blank", "noopener,noreferrer");
+  });
+});
+
+// ── STU-MAPS MAPS-2 D6 (task 6250): the road route of a screen ───────────────────────────────────────────────
+//
+// Mutations run on 2026-12-13, each turns a named case red:
+//   - drop the route fact from the marker (`maps ? MAPS_ROUTE_SDK`) -> "is absent off the route fact".
+//   - send the whole point on (`request` -> `args[0]`) -> "sends only the two numbers of each point".
+//   - take from the shared bucket for `maps.route` -> "has its own small bucket".
+//   - drop `routing` -> "runs one route at a time".
+
+describe("cc.maps.route in the screen SDK (MAPS-2 D6)", () => {
+  it("is absent off the route fact, and the script with the maps fact is the script of MAPS-1a", () => {
+    const tilesOnly = buildScreenSdk({ slug: "fixture", nonce: "n-r", codeFirst: true, maps: true });
+    expect(buildScreenSdk({ slug: "fixture", nonce: "n-r", codeFirst: true, maps: true, mapsRoute: false })).toBe(tilesOnly);
+    expect(tilesOnly).not.toMatch(/maps\.route|__SM_ROUTE__/);
+    // The route fact does nothing without the maps fact, or without the code-first fact.
+    expect(buildScreenSdk({ slug: "fixture", nonce: "n-r", codeFirst: true, mapsRoute: true }))
+      .toBe(buildScreenSdk({ slug: "fixture", nonce: "n-r", codeFirst: true }));
+    const { slug, nonce, script } = MAIN_SDK;
+    expect(buildScreenSdk({ slug, nonce, maps: true, mapsRoute: true })).toBe(script);
+    const off = runScreenSdk("n-r", undefined, true, false, true, false);
+    expect(Object.keys((off.win.cc as { maps: object }).maps).sort()).toEqual(["openCredit", "tile"]);
+  });
+
+  it("on the route fact, cc.maps.route posts only points and profile", () => {
+    const on = runScreenSdk("n-r", undefined, true, false, true, true);
+    const maps = (on.win.cc as { maps: Record<string, (...a: unknown[]) => Promise<unknown>> }).maps;
+    expect(Object.keys(maps).sort()).toEqual(["openCredit", "route", "tile"]);
+    void maps.route({ points: [{ lat: 1, lng: 2 }], profile: "bike", url: "https://evil.example" }).catch(() => undefined);
+    const sent = on.posted[on.posted.length - 1] as { method: string; args: Record<string, unknown>[] };
+    expect(sent.method).toBe("maps.route");
+    expect(Object.keys(sent.args[0]).sort()).toEqual(["points", "profile"]);
+    expect(on.sdk).not.toMatch(/__(SM|SF|CF)_[A-Z]+__/);
+  });
+});
+
+describe("the route lane of the screen dispatcher (MAPS-2 D6)", () => {
+  const A = { lat: 12.975601, lng: 77.606543 };
+  const B = { lat: 12.950743, lng: 77.584777 };
+  const RESULT = { distance_m: 4301, duration_s: 603, line: "a", bbox: [0, 0, 1, 1], legs: [], steps: [], provider: "openrouteservice", at: "t", attribution: "x" };
+  const routeCall = (q: unknown) => ({ method: "maps.route", args: [q] });
+  /** A door with a route that records each request and answers with `answer`. */
+  function routeDoor(answer: () => Promise<unknown> = async () => RESULT) {
+    const asked: unknown[] = [];
+    const door: StudioDataDoor & RouteDoor = { ...quickDoor(async () => []), route: async (r: RouteRequest) => { asked.push(r); return (await answer()) as never; } };
+    return { door, asked };
+  }
+
+  it("pins its limits", () => {
+    expect(SCREEN_CALL_LIMITS.route_calls_per_second).toBe(2);
+    expect(SCREEN_CALL_LIMITS.routes_per_mount).toBe(100);
+  });
+
+  it("is no method off the route fact, or with the route fact and no maps fact", async () => {
+    const { door, asked } = routeDoor();
+    for (const opts of [{ maps: true }, { mapsRoute: true }, {}]) {
+      const d = screenDispatcher({ door, navigate: () => undefined, ...opts });
+      await expect(d(routeCall({ points: [A, B] }))).rejects.toMatchObject({ code: "door_refused", reason: "A screen has no such method." });
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it("sends only the two numbers of each point, at 6 decimals, and the profile", async () => {
+    const { door, asked } = routeDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true });
+    const named = { lat: 12.9756014, lng: 77.6065439, id: "r1", label: "Acme site, MG Road" };
+    await expect(d(routeCall({ points: [named, B], profile: "walk" }))).resolves.toEqual(RESULT);
+    expect(asked).toEqual([{ points: [{ lat: 12.975601, lng: 77.606544 }, B], profile: "walk" }]);
+    expect(JSON.stringify(asked)).not.toMatch(/Acme|label|r1/);
+  });
+
+  it("a bad request gets door_refused with plain words, and the door is not asked", async () => {
+    const { door, asked } = routeDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true, limits: { route_calls_per_second: 1e6 } });
+    const bad: unknown[] = [
+      null, "A to B", { points: [A] }, { points: Array(26).fill(A) }, { points: [A, { lat: 91, lng: 0 }] },
+      { points: [A, { lat: "12", lng: 77 }] }, { points: [A, B], profile: "plane" }, { points: [A, null] },
+    ];
+    for (const q of bad) {
+      await expect(d(routeCall(q)), JSON.stringify(q)).rejects.toMatchObject({ code: "door_refused", reason: ROUTE_REQUEST_REASON });
+    }
+    await expect(d({ method: "maps.route", args: [{ points: [A, B] }, "more"] })).rejects.toMatchObject({ code: "door_refused" });
+    expect(asked).toEqual([]);
+    expect(ROUTE_REQUEST_REASON).not.toMatch(/\b(actions?|args?|sources?|calls?|door|bridge|method|manifest|schema|sdk|handler|nonce)\b/i);
+  });
+
+  it("a door with no route refuses with plain words", async () => {
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, maps: true, mapsRoute: true });
+    await expect(d(routeCall({ points: [A, B] }))).rejects.toMatchObject({ code: "door_refused", reason: NO_ROUTE_REASON });
+  });
+
+  it("keeps the plain sentence of a refusal of the gateway", async () => {
+    const words = "This company has used all of its road routes for today. Try again tomorrow.";
+    const { door } = routeDoor(async () => { throw Object.assign(new Error(words), { name: "MapRouteError", status: 429 }); });
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true });
+    await expect(d(routeCall({ points: [A, B] }))).rejects.toMatchObject({ code: "door_refused", reason: words });
+  });
+
+  it("runs one route at a time, and at most 100 for each mount", async () => {
+    let release: () => void = () => undefined;
+    const { door } = routeDoor(() => new Promise((resolve) => { release = () => resolve(RESULT); }));
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true, limits: { route_calls_per_second: 1e6, routes_per_mount: 3 } });
+    const first = d(routeCall({ points: [A, B] }));
+    expect(await codeOf(d(routeCall({ points: [B, A] })))).toBe("runtime_busy");
+    release();
+    await first;
+    for (let i = 0; i < 2; i++) {
+      const p = d(routeCall({ points: [A, B] }));
+      release();
+      await p;
+    }
+    expect(await codeOf(d(routeCall({ points: [A, B] })))).toBe("runtime_busy");
+  });
+
+  it("has its own small bucket, and never takes from the shared bucket of the door", async () => {
+    const t = 1000;
+    const { door } = routeDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true, now: () => t });
+    expect(await codeOf(d(routeCall({ points: [A, B] })))).toBe("ok");
+    expect(await codeOf(d(routeCall({ points: [A, B] })))).toBe("ok");
+    expect(await codeOf(d(routeCall({ points: [A, B] })))).toBe("runtime_busy");
+    const reads: string[] = [];
+    for (let i = 0; i < 21; i++) reads.push(await codeOf(d(READ)));
+    expect(reads.filter((c) => c === "ok")).toHaveLength(20);
+  });
+
+  it("the real door posts the route to the BFF, and the sample door answers a straight line with no fetch", async () => {
+    const posted: { url: string; body: unknown }[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      posted.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      return new Response(JSON.stringify(RESULT), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const real = createRealDoor({ packageId: "123e4567-e89b-12d3-a456-426614174000", actions: [], fetchImpl });
+    const d = screenDispatcher({ door: real, navigate: () => undefined, maps: true, mapsRoute: true });
+    await expect(d(routeCall({ points: [A, B] }))).resolves.toMatchObject({ distance_m: 4301, provider: "openrouteservice" });
+    expect(posted).toEqual([{ url: "/api/maps/route", body: { points: [A, B], profile: "car" } }]);
   });
 });

@@ -119,6 +119,8 @@ onClear(() => {
   setStudioScreenClickWrites(false);
   // A new member: the map of a Studio screen is off until their own read says so (STU-MAPS MAPS-1a).
   setStudioMaps(false);
+  // A new member: the road route of a Studio screen is off until their own read says so (STU-MAPS MAPS-2).
+  setStudioMapsRoute(false);
 });
 
 /** Tests only: start a new page. */
@@ -871,6 +873,50 @@ export function __setStudioMapsForTests(on: boolean): void {
   setStudioMaps(on);
 }
 
+// ── The road route of a Studio screen (STU-MAPS MAPS-2 D1, task 6250) ──
+//
+// `studio_maps_route` is a fact of the server: `MAPS_ROUTE_ORGS` (with the tiles on), `MAPS_ORGS` and
+// `STUDIO_CODE_FIRST_ORGS` hold the member's org. On, the SDK of a screen frame has `cc.maps.route`. Before the read
+// answers, after a member change and after a FAILED read, it reads as off.
+
+let studioMapsRouteHere = false;
+const studioMapsRouteListeners = new Set<() => void>();
+
+function setStudioMapsRoute(on: boolean): void {
+  if (studioMapsRouteHere === on) return;
+  studioMapsRouteHere = on;
+  studioMapsRouteListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `studio_maps_route: true`. A missing field is off. */
+export function studioMapsRouteOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_maps_route?: unknown }).studio_maps_route === true;
+}
+
+/** What the last shell read of this page said about the road route of a screen. */
+export function studioMapsRouteAllowed(): boolean {
+  return studioMapsRouteHere;
+}
+
+/** Live: whether the frame of a Studio screen may ask for a road route (STU-MAPS MAPS-2). */
+export function useStudioMapsRouteOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioMapsRouteListeners.add(l);
+      return () => {
+        studioMapsRouteListeners.delete(l);
+      };
+    },
+    studioMapsRouteAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the road route of a screen. */
+export function __setStudioMapsRouteForTests(on: boolean): void {
+  setStudioMapsRoute(on);
+}
+
 /**
  * "Open on" of one app in a layout (§4.6.5). Home is the default, so a
  * missing layout, a missing map and a missing app all read as Home.
@@ -921,6 +967,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioFileUpload(false);
     setStudioScreenClickWrites(false);
     setStudioMaps(false);
+    setStudioMapsRoute(false);
     throw new Error(`shell layout ${res.status}`);
   }
   const body: unknown = await res.json();
@@ -932,6 +979,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioFileUpload(false);
     setStudioScreenClickWrites(false);
     setStudioMaps(false);
+    setStudioMapsRoute(false);
     throw new Error("shell layout: not a layout");
   }
   confirmed = layout;
@@ -970,6 +1018,8 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setStudioScreenClickWrites(studioScreenClickWritesOn(body));
   // And it tells the frame of a Studio screen whether it may draw a map (STU-MAPS MAPS-1a).
   setStudioMaps(studioMapsOn(body));
+  // And whether it may ask for a road route (STU-MAPS MAPS-2).
+  setStudioMapsRoute(studioMapsRouteOn(body));
   return layout;
 }
 
