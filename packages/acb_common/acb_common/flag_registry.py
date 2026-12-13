@@ -1460,7 +1460,8 @@ class FlagRegistry(BaseSettings):
     # one reader is `gateway.routes.crm.flags.map_allowed`. A `*_ORGS` key, so
     # a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list
     # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
-    # tests/unit/test_crm_map_points_r8.py.
+    # tests/unit/test_crm_map_points_r8.py. The tile routes of `/maps` also
+    # open for a listed org (`acb_common.maps_flag.tiles_on`, STU-MAPS MAPS-1a).
     crm_map_orgs: str = ""
 
     # `crm_meetings_orgs` (CRX rung 8c, task 6175, 2026-12-11) lists the
@@ -2236,6 +2237,18 @@ class FlagRegistry(BaseSettings):
     # applies a change. Fences: tests/unit/test_email_search_windows.py and
     # tests/unit/test_email_search_windows_r8.py.
     mail_search_windows_orgs: str = ""
+
+    # `maps_orgs` (STU-MAPS MAPS-1a D1, task 6249) lists the organization ids
+    # whose Studio screens and chat may draw a map, with a comma between ids,
+    # or `*`. Default empty means NO organization. With it and with
+    # `crm_map_orgs` empty, the tile and boundary routes of `/maps` answer the
+    # one 404 body. The readers are `acb_common.maps_flag.maps_on` and
+    # `tiles_on`. The shell fact `studio_maps` also needs
+    # `studio_code_first_orgs`. A SIGHUP reload applies a change
+    # (`docs/flag_reload.md`). A tile spends nothing, so a flip on a box is
+    # gate `enforcement-flip`. Fences: tests/unit/test_maps_routes.py and
+    # tests/unit/test_auth_me_shell.py.
+    maps_orgs: str = ""
 
     # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
     # the organization ids whose chat connects the MCP servers of a turn at

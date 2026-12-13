@@ -1265,7 +1265,7 @@ class TestTheWrite:
                               "app_home": False, "studio_code_first": False,
                               "studio_logo": False, "studio_file_upload": False,
                               "studio_screen_click_writes": False,
-                              "chat_files_stay": False}
+                              "chat_files_stay": False, "studio_maps": False}
         [(sql, params)] = _writes(fake)
         assert sql.startswith("UPDATE user_settings SET shell_prefs = NULL")
         assert params == {"uid": "ana@alpha.example"}
@@ -1335,7 +1335,7 @@ class TestTheRead:
                               "app_home": False, "studio_code_first": False,
                               "studio_logo": False, "studio_file_upload": False,
                               "studio_screen_click_writes": False,
-                              "chat_files_stay": False}
+                              "chat_files_stay": False, "studio_maps": False}
 
     def test_a_failed_read_is_503_never_the_empty_layout(self, fake: _FakeDB) -> None:
         fake.fail = True
@@ -1359,7 +1359,7 @@ class TestTheRead:
                               "app_home": False, "studio_code_first": False,
                               "studio_logo": False, "studio_file_upload": False,
                               "studio_screen_click_writes": False,
-                              "chat_files_stay": False}
+                              "chat_files_stay": False, "studio_maps": False}
 
     def test_a_stale_known_entry_is_dropped_not_refused(self, fake: _FakeDB) -> None:
         fake.stored = json.dumps({"answered": "answered", "preset": "engineer",
@@ -1569,6 +1569,41 @@ class TestTheStudioFileUploadFact:
         assert "studio_file_upload" in me.READ_ONLY_ANSWER_KEYS
         with pytest.raises(ValidationError, match="studio_file_upload"):
             me.ShellPrefs.model_validate({"studio_file_upload": True})
+
+
+class TestTheStudioMapsFact:
+    """STU-MAPS MAPS-1a D1 (task 6249): the shell read says `studio_maps: true` only for
+    an org on MAPS_ORGS and on STUDIO_CODE_FIRST_ORGS. CRM_MAP_ORGS opens the tile routes,
+    and never the fact. Mutation (2026-12-13): drop `code_first_on(bound)` from the fact
+    in `me._answer`, and the case with code first off turns red."""
+
+    @pytest.mark.parametrize(("maps", "crm", "first", "org", "on"), [
+        ("*", "", "*", "org-a", True),
+        ("org-b, ORG-A", "", "org-a", "org-a", True),
+        ("org-b", "", "*", "org-a", False),
+        ("", "", "*", "org-a", False),
+        ("", "*", "*", "org-a", False),
+        ("*", "", "", "org-a", False),
+        ("*", "", "*", None, False),
+    ])
+    def test_the_read_needs_both_flags(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch, maps: str, crm: str,
+        first: str, org: str | None, on: bool,
+    ) -> None:
+        from acb_common import get_settings
+
+        _code_first_orgs(monkeypatch, first)
+        monkeypatch.setattr(get_settings(), "maps_orgs", maps, raising=False)
+        monkeypatch.setattr(get_settings(), "crm_map_orgs", crm, raising=False)
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["studio_maps"] is on
+
+    def test_the_layout_model_refuses_the_key(self) -> None:
+        from pydantic import ValidationError
+
+        assert "studio_maps" in me.READ_ONLY_ANSWER_KEYS
+        with pytest.raises(ValidationError, match="studio_maps"):
+            me.ShellPrefs.model_validate({"studio_maps": True})
 
 
 def _click_orgs(monkeypatch: pytest.MonkeyPatch, studio: str, click: str) -> None:

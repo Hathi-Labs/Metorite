@@ -1491,6 +1491,14 @@ class Settings(FlagRegistry):
     # gateway.routes.apps.t2_vendor_dir().
     custom_apps_t2_vendor_dir: str = ""
 
+    # STU-MAPS MAPS-1a D6 (task 6249): the path of our own street map, one
+    # PMTiles v3 file (`docs/street_map.md`). On the box it is
+    # `/opt/acb/data/maps/street_map.pmtiles`. Empty (the default) means no
+    # file: each tile of `/maps/tiles` answers 503 `street_map_missing`. The
+    # gateway opens the file once, read only, and a change needs a restart.
+    # `gateway.maps.street_map` is the one reader.
+    maps_pmtiles_path: str = ""
+
     # Task 2464: the HOST build route (`POST /apps/{slug}/build`, `files.py`)
     # runs build_t2.mjs on the gateway box, beside every org's app dir. It
     # ships dark. Off (the default), the route builds nothing and tells the

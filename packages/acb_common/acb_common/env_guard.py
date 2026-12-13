@@ -198,6 +198,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # mapHarness.ts). A test-only read of the test runner. No integration may
     # write it.
     "MAPS_TILES",
+    # STU-MAPS MAPS-1a D1 and D6 (task 6249): the orgs whose Studio screens and
+    # chat draw a map, and the path of the street map file on the box. The
+    # path names a file of the deployment, so only the operator writes them.
+    # The `CRM_` prefix covers CRM_MAP_ORGS.
+    "MAPS_ORGS", "MAPS_PMTILES_PATH",
     # WS-FIND FIND-2 (find_engine.md section 8): the orgs whose search hits say
     # how they matched. It changes the order and the text of each answer, so
     # only the owner writes it (work_plan.md section 6 D4).

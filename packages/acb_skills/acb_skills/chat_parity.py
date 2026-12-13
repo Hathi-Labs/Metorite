@@ -176,7 +176,8 @@ APP_OF: tuple[tuple[str, str], ...] = (
     ("/api/studio", "studio"),
     # TC-4 (task 6038): the page Team chats. The gateway serves `/team-chats`.
     ("/api/team-chats", "team_chats"),
-    # STU-MAPS 11c (task 6242): the one map part of the shell. MAPS-1a serves `/maps`.
+    # STU-MAPS 11c (task 6242): the one map part of the shell. MAPS-1a (task 6249)
+    # serves `/maps` through `src/app/api/maps/[[...path]]/route.ts`.
     ("/api/maps", "shell"),
 )
 
