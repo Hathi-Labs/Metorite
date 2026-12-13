@@ -13,7 +13,8 @@ check below holds. Each check is its own function, so a test can hit each one.
    exist. Production has no Northwind.
 5. No organization has a real domain (``dewin.in``, ``fracktal.in``,
    ``metorite.com``).
-6. No environment value names ``aroh.si`` or ``metorite.com``.
+6. No environment value names ``aroh.si`` or ``metorite.com``, and no value
+   is over 64 KiB.
 7. No HTTP proxy variable is set.
 """
 
@@ -177,35 +178,97 @@ def check_no_real_domains(conn: Any) -> None:
 
 # ── 6. No production URL in the environment ──────────────────────────────
 #
-# Each value is normalised (NFKC, one percent-decode, lower case, the
-# ideographic dots mapped to "."), then the WHOLE value is searched for a
-# production host name, wherever it sits: in quotes, brackets, JSON, after
-# "key=", with userinfo or with a broken scheme. A value that is exactly one
-# email address (no ":" and no "/") is not a URL, so it passes.
+# Each value is normalised, then the WHOLE value is searched for a production
+# host name, wherever it sits: in quotes, brackets, JSON, after "key=", with
+# userinfo or with a broken scheme.
+#
+# Normalising: NFKC, then every format character (Unicode category Cf: soft
+# hyphen, zero-width space, joiner and non-joiner, word joiner, BOM) is
+# deleted, then the value is lower-cased and the ideographic dots map to ".".
+# Then percent-decoding repeats until the value stops changing. A value that
+# needs more than _MAX_DECODE_ROUNDS rounds refuses (fail closed).
+#
+# The scan reads each value in TWO forms, and refuses if either form names a
+# production host. Form (a) deletes each Cf character, so "aro\u200bh.si"
+# refuses. Form (b) puts a space in its place, so "x\u2060aroh.si" still
+# refuses: in form (a) the "x" joins the suffix and the match fails.
+#
+# A value longer than MAX_ENV_VALUE_BYTES refuses before any scan.
+#
+# A value that is exactly one plain email address passes: a plain local part,
+# "@", and a plain dotted host name. Anything else around it (";", ",", "\",
+# ":", "/", a space) makes it a value to scan.
+#
+# _PROD_HOST is linear: each start position costs a fixed amount of work. It
+# makes the same decision as the old "(?<![a-z0-9-])(?:[a-z0-9-]+\.)*suffix"
+# pattern, because "." is not in [a-z0-9-]: the suffix matches exactly when the
+# character before it is not a host character other than ".". The host name in
+# the message is read back from the match position, at most _HOST_MAX chars.
+
+MAX_ENV_VALUE_BYTES = 64 * 1024
+_MAX_DECODE_ROUNDS = 5
+_HOST_MAX = 253
+_HOST_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789.-")
 
 _IDEOGRAPHIC_DOTS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
-_PROD_HOST = re.compile(
-    r"(?<![a-z0-9-])(?:[a-z0-9-]+\.)*(?:aroh\.si|metorite\.com)(?!\.?[a-z0-9-])")
-_ONE_EMAIL = re.compile(r"^[^\s:/@]+@[^\s:/@]+$")
+_PROD_HOST = re.compile(r"(?<![a-z0-9-])(?:aroh\.si|metorite\.com)(?!\.?[a-z0-9-])")
+_ONE_EMAIL = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+")
 
 
-def normalise(value: str) -> str:
+def _clean(value: str, cf: str) -> str:
     v = unicodedata.normalize("NFKC", value)
-    v = unicodedata.normalize("NFKC", unquote(v))
+    v = "".join(cf if unicodedata.category(c) == "Cf" else c for c in v)
     return v.lower().translate(_IDEOGRAPHIC_DOTS)
+
+
+def normalise(value: str, cf: str = "") -> str:
+    """The value as the scan reads it, with each Cf character made ``cf``.
+
+    Raises GuardRefused if the percent-decoding never settles.
+    """
+    v = _clean(value, cf)
+    # One round more than the limit, to see that the value has settled.
+    for _ in range(_MAX_DECODE_ROUNDS + 1):
+        decoded = _clean(unquote(v), cf)
+        if decoded == v:
+            return v
+        v = decoded
+    raise GuardRefused(
+        f"a value needs more than {_MAX_DECODE_ROUNDS} percent-decode rounds")
+
+
+def _host_at(v: str, m: re.Match[str]) -> str:
+    """The dotted host name that ends at the match, read back from its start."""
+    start = m.start()
+    floor = max(0, start - _HOST_MAX)
+    while start > floor and v[start - 1] in _HOST_CHARS:
+        start -= 1
+    return v[start:m.end()].lstrip(".-") or m.group(0)
 
 
 def prod_hosts(value: str) -> list[str]:
     """The production host names that a value names, after normalising it."""
     v = normalise(value)
-    if _ONE_EMAIL.match(v.strip()):
+    if _ONE_EMAIL.fullmatch(v.strip()):
         return []
-    return [m.group(0) for m in _PROD_HOST.finditer(v)]
+    hosts = [_host_at(v, m) for m in _PROD_HOST.finditer(v)]
+    spaced = normalise(value, " ")
+    if spaced != v:
+        hosts += [_host_at(spaced, m) for m in _PROD_HOST.finditer(spaced)]
+    return hosts
 
 
 def check_env_urls(env: Mapping[str, str]) -> None:
     for name, value in env.items():
-        hosts = prod_hosts(str(value))
+        text = str(value)
+        size = len(text.encode("utf-8", "surrogatepass"))
+        if size > MAX_ENV_VALUE_BYTES:
+            raise GuardRefused(
+                f"env {name} is {size} bytes, over the {MAX_ENV_VALUE_BYTES}-byte limit")
+        try:
+            hosts = prod_hosts(text)
+        except GuardRefused as exc:
+            raise GuardRefused(f"env {name}: {exc}") from exc
         if hosts:
             raise GuardRefused(f"env {name} names the production host {hosts[0]}")
 

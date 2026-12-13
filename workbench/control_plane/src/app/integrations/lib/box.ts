@@ -22,8 +22,8 @@
 
 import { OFFLINE_ACCESS, READ_SCOPE, scopeRows, type ScopeRow } from "@/app/connect/authorize/consent";
 
-import { MCP_URL, type AgentConnection } from "./agents";
-import { brand, DEFAULT_BRAND, productName, type Brand } from "@/lib/brand";
+import { type AgentConnection } from "./agents";
+import { brand, mcpUrl, productName, type Brand } from "@/lib/brand";
 import { MACHINE_HEALTH_MAC_LOGS, MACHINE_HEALTH_WIN_DIR, MACHINE_HEALTH_WIN_TASK } from "@/lib/machineHealthNames";
 
 /** The default and the largest lifetime of a box token, in days (§10.9 q. 4). */
@@ -54,13 +54,12 @@ export const BOX_SCRIPT_PATH = "/connect-box.sh";
 /**
  * The MCP address that the connect script of brand `b` writes, or `null`.
  *
- * ⚠️ The brand table holds no MCP host. The app knows one MCP address,
- * `MCP_URL`, and it is the address of the default brand. So another brand has
- * no connect script until somebody gives it an MCP host. Do not guess one: a
- * member of another brand must never connect an agent to our server.
+ * It reads the brand it gets, and not the build-wide `MCP_URL`. A brand with no
+ * app host or no MCP host has no connect script. Do not guess an address: a
+ * member of one brand must never connect an agent to the server of another.
  */
 export function boxMcpUrl(b: Brand = brand()): string | null {
-  return b.key === DEFAULT_BRAND && b.app_host ? MCP_URL : null;
+  return b.app_host ? mcpUrl(b) || null : null;
 }
 
 /**
