@@ -48,6 +48,10 @@ one lower-case letter or digit, never a name or a domain. Mutations (R7):
   state goes too: the same test.
 * ``box_health._no_initial`` keeps the initial of another person, or matches
   an empty address: ``test_the_initial_is_person_only_with_no_flag``.
+* ``_is_mine`` drops ``.lower()`` of the address of the row, or drops it and
+  ``.strip()`` on both sides: ``test_the_person_check_ignores_case_and_padding``.
+* ``_bell`` drops ``.lower()`` of the recipient (the ``who`` side):
+  ``test_agent_limit_alerts_r8.py::test_the_bell_matches_the_person_in_any_case``.
 """
 
 from __future__ import annotations
@@ -375,3 +379,29 @@ def test_the_initial_is_person_only_with_no_flag() -> None:
             k: v for k, v in own.items() if k != "accounts"}
     gone = {**own, "accounts": None}
     assert box_health._no_initial(gone, "x@x.test") is gone
+
+
+@pytest.mark.parametrize("stored", [
+    "M@X.Test", " m@x.test ", "  M@X.TEST\t", "m@x.test",
+])
+def test_the_person_check_ignores_case_and_padding(stored: str) -> None:
+    """A row stored in mixed case or with spaces still counts as the person
+    of the lower-case session address. Each rule keeps the data of the row.
+    Another person stays blanked, and an empty address fails closed."""
+    me = "m@x.test"
+    row = _read(stored)
+    assert box_health._is_mine(row, me) is True
+    assert box_health._person_only(row, me) is row
+    assert box_health._no_initial(row, me) is row
+    assert row["accounts"] and row["accounts"][0]["initial"] == "v"
+    assert row["limits"][0]["account_masked"] == "a***@example.com"
+    # Another person stays blanked, with the same padded row.
+    assert box_health._is_mine(row, "other@x.test") is False
+    assert box_health._person_only(row, "other@x.test")["accounts"] is None
+    assert box_health._no_initial(row, "other@x.test")["accounts"][0]["initial"] is None
+    # An empty session address matches no row.
+    assert box_health._is_mine(row, "") is False
+    assert box_health._person_only(row, "")["accounts"] is None
+    assert box_health._no_initial(row, "")["accounts"][0]["initial"] is None
+    # A row with no address matches no person.
+    assert box_health._is_mine({"member_email": None}, me) is False

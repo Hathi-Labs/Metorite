@@ -44,6 +44,9 @@ Mutations (R7), each turns the named test red. ``B`` is
   text to ``_bell``). ``test_the_flag_on_bell_of_an_admin_names_no_account``.
 * N7. ``B`` ``_bell``: give *unnamed* to each recipient, also the person of
   the machine. ``test_the_flag_on_bell_of_an_admin_names_no_account``.
+* N8. ``B`` ``_bell``: drop ``.lower()`` on the recipient (``who``), or
+  ``box_health._is_mine``: drop ``.lower()`` of the stored address.
+  ``test_the_bell_matches_the_person_in_any_case``.
 
 Run::
 
@@ -309,6 +312,38 @@ def test_the_signed_out_bells_name_the_sign_in_and_no_reset() -> None:
     assert box_health._back_text("signed_out", HOST) == (
         "VJ PC is signed in again. The agents of its lanes can go on.")
     assert "Claude capacity" in box_health._back_text("subscription", HOST)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("member", ["member@x.example", " Member@X.Example "])
+@pytest.mark.parametrize("recipient", ["Member@X.Example", "member@x.example"])
+async def test_the_bell_matches_the_person_in_any_case(
+    monkeypatch: pytest.MonkeyPatch, member: str, recipient: str
+) -> None:
+    """The person of the box gets the NAMED text exactly once, whatever the
+    case of the address in the recipient list or on the box. A different
+    admin gets the unnamed text. An empty person matches nobody."""
+    sent: list[tuple[str, str]] = []
+
+    async def fake_deliverable(db: Any, who: list[str], task_id: str) -> bool:
+        return True
+
+    async def fake_notify(db: Any, *, recipients: list[str], excerpt: str, **kw: Any):
+        sent.append((recipients[0], excerpt))
+        return {"notified": list(recipients)}
+
+    monkeypatch.setattr(box_health, "deliverable", fake_deliverable)
+    monkeypatch.setattr(box_health, "notify", fake_notify)
+    named, unnamed = "NAMED a***@example.com", "UNNAMED"
+    got = await box_health._bell(
+        None, [recipient, "Admin@X.Example"], ["t1"], named,
+        member=member.strip().lower(), unnamed=unnamed)
+    assert got == 2
+    assert [t for who, t in sent if who == recipient] == [named]
+    assert [t for who, t in sent if who == "Admin@X.Example"] == [unnamed]
+    sent.clear()
+    await box_health._bell(None, [recipient], ["t1"], named, member="", unnamed=unnamed)
+    assert [t for _, t in sent] == [unnamed]
 
 
 def test_the_unnamed_bell_texts_hold_no_account_name() -> None:
