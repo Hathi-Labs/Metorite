@@ -16,6 +16,7 @@ import {
   moduleHelp,
   termText,
   withArticle,
+  singularOfPlural,
 } from "./moduleHelp";
 import { ownHelpOf } from "./modules";
 
@@ -54,7 +55,7 @@ describe("the words of each module kind", () => {
   });
 
   it("says in plain words how a lead becomes a deal", () => {
-    expect(moduleHelp("leads", names).what).toContain("convert it into a contact, a company and a deal");
+    expect(moduleHelp("leads", names).what).toContain("you convert it. That can create or link a contact, a company and a deal");
     expect(moduleHelp("deals", names).question).toBe("What is a deal?");
     expect(moduleHelp("leads", names).question).toBe("What is a lead?");
     expect(moduleHelp("deals", names).terms.map((t) => t.id)).toEqual(
@@ -72,9 +73,60 @@ describe("the org's own names", () => {
     expect(deals.what).toContain("opportunity");
     const leads = moduleHelp("leads", renamed);
     expect(leads.question).toBe("What is a prospect?");
-    expect(leads.what).toContain("convert it into a contact, a company and an opportunity");
+    expect(leads.what).toContain("That can create or link a contact, a company and an opportunity");
     expect(termText("weighted", renamed)).toContain("opportunity");
     expect(termText("weighted", renamed)).not.toMatch(/\bdeal\b/);
+  });
+
+  it("builds the singular from a list name alone (singular_label null)", () => {
+    const only = helpNames({ deals: { label: "Opportunities", singular_label: null } });
+    expect(only.deals).toEqual({ plural: "Opportunities", singular: "Opportunity" });
+    const help = moduleHelp("deals", only);
+    expect(help.question).toBe("What is an opportunity?");
+    expect(help.noun).toBe("opportunity");
+    expect(help.question + help.what + help.empty).not.toContain("opportunities?");
+    // A stored singular wins, and no label keeps the default.
+    expect(helpNames({ deals: { label: "Sales", singular_label: "Sale" } }).deals.singular).toBe("Sale");
+    expect(helpNames({ leads: { label: "Prospects" } }).leads.singular).toBe("Prospect");
+    expect(singularOfPlural("Companies")).toBe("Company");
+  });
+
+  it("picks a or an by sound", () => {
+    expect(withArticle("Unit")).toBe("a unit");
+    expect(withArticle("User")).toBe("a user");
+    expect(withArticle("Hour")).toBe("an hour");
+    expect(withArticle("Opportunity")).toBe("an opportunity");
+    expect(withArticle("Umbrella")).toBe("an umbrella");
+  });
+
+  it("gives Mirror its own words: no add, move, convert or form advice", () => {
+    for (const kind of ["leads", "contacts", "organizations", "deals"] as const) {
+      const native = moduleHelp(kind, names);
+      const mirror = moduleHelp(kind, names, null, { mirror: true });
+      const all = `${mirror.purpose} ${mirror.what} ${mirror.empty}`;
+      expect(mirror.purpose).toContain("Zoho");
+      expect(mirror.empty).toContain("Change them in Zoho, and they update here.");
+      expect(all).not.toMatch(/\b(add|convert|qualify|move|web form)\b/i);
+      expect(mirror.terms.map((t) => t.id)).not.toContain("convert");
+      expect(mirror.terms.map((t) => t.id)).not.toContain("qualified");
+      expect(native.empty).not.toBe(mirror.empty);
+    }
+    expect(moduleHelp("deals", names, null, { mirror: true }).empty).toBe(
+      "Your deals come from your Zoho CRM. Change them in Zoho, and they update here.",
+    );
+    expect(moduleHelp("deals", names).empty).toContain("Add a deal");
+  });
+
+  it("fits the stage words to the module", () => {
+    expect(termText("stage", names, "leads")).toContain("qualifying a lead");
+    expect(termText("stage", names, "leads")).not.toContain("sale");
+    expect(termText("stage", names, "module")).not.toMatch(/deal|sale/);
+    expect(termText("stage", names, "deals")).toContain("sale");
+    expect(moduleHelp("leads", names).terms.find((t) => t.id === "stage")?.text).toContain("qualifying");
+  });
+
+  it("says convert can create or link", () => {
+    expect(termText("convert", names)).toContain("can create or link");
   });
 
   it("falls back to the default names with no labels", () => {
@@ -142,11 +194,17 @@ describe("the wiring", () => {
 
   it("shows the line on each module page, and on the list, board and module empty states", () => {
     const page = read("page.tsx");
-    expect(page).toMatch(/\{pageHelp \? <ModuleHelpLine help=\{pageHelp\} \/> : null\}/);
+    expect(page).toMatch(/\{pageHelp && !listIsEmpty \? <ModuleHelpLine help=\{pageHelp\} \/> : null\}/);
+    // Reports, Forms and the dashboard say what they are for too.
+    expect(page).toMatch(/\{pageKindHelp \? <ModuleHelpLine help=\{pageKindHelp\} \/> : null\}/);
+    expect(page).toContain('moduleHelp("reports", helpNameSet)');
+    expect(page).toContain('moduleHelp("forms", helpNameSet)');
+    expect(page).toContain('moduleHelp("dashboard", helpNameSet)');
     expect(page).toContain("help={pageHelp ?? undefined}");
     expect(page).toContain("help={ownModule && pageHelp ? pageHelp : undefined}");
     expect(page).toContain("names={helpNameSet}");
-    expect(read("components/ModuleList.tsx")).toMatch(/\{help \? <ModuleHelpLine help=\{help\} \/> : null\}/);
+    expect(read("components/ModuleList.tsx")).toContain("<ModuleHelpLine help={help} />");
+    expect(read("components/ModuleList.tsx")).toContain("list.loading || searching ||");
     expect(read("components/RecordList.tsx")).toContain("`New ${help.noun}`");
     expect(read("components/RecordList.tsx")).toContain("<HelpLink help={help} />");
     expect(read("components/KanbanBoard.tsx")).toContain("`New ${help.noun}`");
@@ -163,6 +221,10 @@ describe("the wiring", () => {
     const page = read("page.tsx");
     expect(page).toContain('<InfoTip label="In the pipeline"');
     expect(page).toContain('<InfoTip label="Weighted"');
+    // A phone leaves the two tips out of the subtitle, which truncates (they stay in the popover terms).
+    expect(page).toContain('view.tab === "deals" && !isMobile');
+    // The org's plural, never the literal "open deals".
+    expect(page).not.toMatch(/\$\{totals\.count\} open deals/);
     const board = read("components/KanbanBoard.tsx");
     expect(board).toContain('<InfoTip label="Win chance and weighted"');
   });

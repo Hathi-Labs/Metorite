@@ -14,7 +14,7 @@
 // Pure, so `moduleHelp.test.ts` holds each rule without a browser.
 
 import type { EntitySlug } from "./types";
-import { ENTITY_NOUN, sourceSingular, viewLabel, type SourceLabels } from "./views";
+import { ENTITY_NOUN, viewLabel, type SourceLabels } from "./views";
 
 /** Every kind of module page that has words. */
 export type HelpKind =
@@ -59,9 +59,19 @@ export type HelpNames = Record<EntitySlug, HelpName>;
 export function helpNames(labels?: SourceLabels | null): HelpNames {
   const out = {} as HelpNames;
   for (const slug of Object.keys(ENTITY_NOUN) as EntitySlug[]) {
+    const plural = viewLabel(slug, labels);
+    const stored = labels?.[slug]?.singular_label;
+    const hasSingular = typeof stored === "string" && stored.trim() !== "";
+    // A rename with a list name only stores no singular (CRM-Z10b, RecordNamesCard), and
+    // `sourceSingular` then gives the plural. Take the singular from the plural, as a custom module does.
+    const storedPlural = labels?.[slug]?.label;
     out[slug] = {
-      plural: viewLabel(slug, labels),
-      singular: sourceSingular(slug, labels) ?? ENTITY_NOUN[slug],
+      plural,
+      singular: hasSingular
+        ? stored.trim()
+        : typeof storedPlural === "string" && storedPlural.trim() !== ""
+          ? singularOfPlural(plural)
+          : ENTITY_NOUN[slug],
     };
   }
   return out;
@@ -96,14 +106,22 @@ export function inSentence(name: string): string {
   return trimmed === trimmed.toUpperCase() ? trimmed : trimmed.toLowerCase();
 }
 
+/** True when the first word starts with a vowel SOUND: "an hour", "a unit". */
+function takesAn(word: string): boolean {
+  const w = word.trim().toLowerCase();
+  if (/^(hour|honest|honou?r|heir)/.test(w)) return true;
+  if (/^(uni|use|usu|uti|eu|one|once|ubiq|ura|uri|uten)/.test(w)) return false;
+  return /^[aeiou]/.test(w);
+}
+
 /** "a deal", "an opportunity". */
 export function withArticle(name: string): string {
   const word = inSentence(name);
-  return /^[aeiou]/i.test(word) ? `an ${word}` : `a ${word}`;
+  return `${takesAn(word) ? "an" : "a"} ${word}`;
 }
 
 /** The sentence of one term, in the org's names. */
-export function termText(id: TermId, names: HelpNames): string {
+export function termText(id: TermId, names: HelpNames, kind?: HelpKind): string {
   const deal = inSentence(names.deals.singular);
   const lead = inSentence(names.leads.singular);
   const contact = inSentence(names.contacts.singular);
@@ -112,13 +130,19 @@ export function termText(id: TermId, names: HelpNames): string {
     case "pipeline":
       return `A pipeline is the road that ${withArticle(names.deals.singular)} travels, from the first talk to won or lost. It is a row of stages. You can have more than one pipeline, for example one for new customers and one for renewals.`;
     case "stage":
+      if (kind === "leads") {
+        return `A stage is one step in qualifying ${withArticle(names.leads.singular)}, such as Contacted. Leads show it as their status. You move ${withArticle(names.leads.singular)} to the next stage as you learn more.`;
+      }
+      if (kind === "module") {
+        return "A stage is one step of a record in this list. You move a record to the next stage as the work moves forward.";
+      }
       return `A stage is one step on a pipeline, such as Proposal. You move ${withArticle(names.deals.singular)} to the next stage as the sale moves forward.`;
     case "win-chance":
       return `How likely you think ${withArticle(names.deals.singular)} is to close, as a percent. Each stage has its own percent. A stage near the start is low, and a stage near the end is high.`;
     case "weighted":
       return `The amount of ${withArticle(names.deals.singular)} times its win chance. ${capital(withArticle(names.deals.singular))} of 100,000 at 50% counts as 50,000 weighted. The weighted total is a more careful forecast than the plain total.`;
     case "convert":
-      return `Converting ${withArticle(names.leads.singular)} turns it into ${withArticle(names.contacts.singular)}, ${withArticle(names.organizations.singular)} and ${withArticle(names.deals.singular)} in one step. The ${lead} is marked converted, and it keeps a link to what it became.`;
+      return `Converting ${withArticle(names.leads.singular)} can create or link ${withArticle(names.contacts.singular)}, ${withArticle(names.organizations.singular)} and ${withArticle(names.deals.singular)} in one step. The ${lead} is marked converted, and it keeps a link to what it became.`;
     case "qualified":
       return `${capital(withArticle(names.leads.singular))} is qualified when you have checked that it is a good fit: a real need, a budget and a reason to buy soon. Convert ${withArticle(names.leads.singular)} only after you qualify it.`;
     case "owner":
@@ -149,8 +173,8 @@ const KIND_TERMS: Record<HelpKind, readonly TermId[]> = {
 };
 
 /** One term with its label and its words. */
-export function termOf(id: TermId, names: HelpNames): HelpTerm {
-  return { id, term: TERM_LABEL[id], text: termText(id, names) };
+export function termOf(id: TermId, names: HelpNames, kind?: HelpKind): HelpTerm {
+  return { id, term: TERM_LABEL[id], text: termText(id, names, kind) };
 }
 
 /** The whole glossary, in the org's names. */
@@ -162,7 +186,12 @@ export function glossary(names: HelpNames): HelpTerm[] {
  * The words of one module kind. `names` holds the org's record names. A custom
  * module also passes `own`: its label, its singular label and its description.
  */
-export function moduleHelp(kind: HelpKind, names: HelpNames, own?: OwnHelp | null): ModuleHelp {
+export function moduleHelp(
+  kind: HelpKind,
+  names: HelpNames,
+  own?: OwnHelp | null,
+  opts: { mirror?: boolean } = {},
+): ModuleHelp {
   const leads = inSentence(names.leads.plural);
   const lead = inSentence(names.leads.singular);
   const contacts = inSentence(names.contacts.plural);
@@ -180,7 +209,7 @@ export function moduleHelp(kind: HelpKind, names: HelpNames, own?: OwnHelp | nul
   switch (kind) {
     case "leads":
       purpose = `Possible buyers that you have not checked yet. Qualify ${withArticle(names.leads.singular)}, then convert it.`;
-      what = `${capital(withArticle(names.leads.singular))} is someone who might buy. You have not yet checked that they are a good fit. When you qualify ${withArticle(names.leads.singular)}, you convert it into ${withArticle(names.contacts.singular)}, ${withArticle(names.organizations.singular)} and ${withArticle(names.deals.singular)}. ${capital(withArticle(names.leads.singular))} that will not buy is marked lost, so it stays out of your way.`;
+      what = `${capital(withArticle(names.leads.singular))} is someone who might buy. You have not yet checked that they are a good fit. When you qualify ${withArticle(names.leads.singular)}, you convert it. That can create or link ${withArticle(names.contacts.singular)}, ${withArticle(names.organizations.singular)} and ${withArticle(names.deals.singular)}. ${capital(withArticle(names.leads.singular))} that will not buy is marked lost, so it stays out of your way.`;
       question = `What is ${withArticle(names.leads.singular)}?`;
       noun = inSentence(names.leads.singular);
       empty = `Add your first ${lead} by hand, or put a web form on your site and let ${leads} arrive on their own.`;
@@ -242,6 +271,23 @@ export function moduleHelp(kind: HelpKind, names: HelpNames, own?: OwnHelp | nul
       empty = `Add ${withArticle(names.leads.singular)} or ${withArticle(names.deals.singular)} to get started.`;
       break;
   }
+  // Mirror mode: Zoho owns the records, so no advice to add, move, convert or use a form.
+  const core = { leads, contacts, organizations: companies, deals } as const;
+  const mirrorWhat: Partial<Record<HelpKind, string>> = {
+    leads: `${capital(withArticle(names.leads.singular))} is someone who might buy, before you know if they are a good fit.`,
+    contacts: `${capital(withArticle(names.contacts.singular))} is one person, with an email, a phone number and a role. One ${contact} can be on many ${deals}.`,
+    organizations: `${capital(withArticle(names.organizations.singular))} is a business. It holds the ${contacts} who work there and the ${deals} you run with it.`,
+    deals: `${capital(withArticle(names.deals.singular))} is one possible sale, with an amount and a close date. It moves along the stages of a pipeline, from the first talk to won or lost.`,
+  };
+  let hiddenTerms: TermId[] = [];
+  if (opts.mirror && kind in core) {
+    const plural = core[kind as keyof typeof core];
+    const zoho = `${capital(plural)} come from your Zoho CRM.`;
+    purpose = `${zoho} Change them in Zoho, and they update here.`;
+    what = `${mirrorWhat[kind]} These ${plural} come from your Zoho CRM. You read them here. You change them in Zoho, and they update here.`;
+    empty = `Your ${plural} come from your Zoho CRM. Change them in Zoho, and they update here.`;
+    hiddenTerms = ["convert", "qualified"];
+  }
   return {
     kind,
     purpose,
@@ -249,7 +295,7 @@ export function moduleHelp(kind: HelpKind, names: HelpNames, own?: OwnHelp | nul
     question,
     noun,
     empty,
-    terms: KIND_TERMS[kind].map((id) => termOf(id, names)),
+    terms: KIND_TERMS[kind].filter((id) => !hiddenTerms.includes(id)).map((id) => termOf(id, names, kind)),
     ask: `${question.replace(/\?$/, "")} in the CRM, and how do I use it? Explain it in plain words.`,
   };
 }
@@ -263,16 +309,18 @@ export function ownSingular(own?: OwnHelp | null): string {
   const label = own?.label?.trim() || "record";
   const singular = own?.singular?.trim();
   if (singular && singular.toLowerCase() !== label.toLowerCase()) return singular;
+  const guess = singularOfPlural(label);
+  return guess !== label ? guess : singular || label;
+}
+
+/** The singular of a plural list name: "Opportunities" gives "Opportunity". */
+export function singularOfPlural(plural: string): string {
+  const label = plural.trim();
   if (/[^aeiou]ies$/i.test(label)) return label.slice(0, -3) + "y";
   if (/[^s]s$/i.test(label)) return label.slice(0, -1);
-  return singular || label;
+  return label;
 }
 
 function capital(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-/** The words for a record type of the rail (leads, contacts, companies, deals). */
-export function entityHelp(entity: EntitySlug, names: HelpNames): ModuleHelp {
-  return moduleHelp(entity, names);
 }

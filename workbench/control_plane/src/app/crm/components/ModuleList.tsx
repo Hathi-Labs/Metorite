@@ -250,7 +250,9 @@ export default function ModuleList({
             : null
         }
       />
-      {help ? <ModuleHelpLine help={help} /> : null}
+      {help && (list.loading || searching || (board ? list.records.length : list.rows.length) > 0) ? (
+        <ModuleHelpLine help={help} />
+      ) : null}
       <FilterBar
         entity={null}
         noun={label}

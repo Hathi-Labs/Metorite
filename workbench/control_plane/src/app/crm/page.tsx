@@ -107,7 +107,7 @@ import { useCachedResource } from "@/lib/useCachedResource";
 import type { FieldDef } from "./lib/fields";
 import { isOwn, makeModuleOffered } from "./lib/ownModules";
 import { moduleLabel, ownHelpOf, type ModuleLink } from "./lib/modules";
-import { helpNames, moduleHelp, termText } from "./lib/moduleHelp";
+import { helpNames, inSentence, moduleHelp, termText } from "./lib/moduleHelp";
 import ModuleHelpLine from "./components/ModuleHelpLine";
 import InfoTip from "@/components/ui/InfoTip";
 import { openModuleRecord, selectModule } from "./lib/urlState";
@@ -947,11 +947,23 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const pageHelp = useMemo(
     () =>
       filterEntity
-        ? moduleHelp(filterEntity, helpNameSet)
+        ? moduleHelp(filterEntity, helpNameSet, null, { mirror: ctx.mode === "mirror" })
         : view.tab === "module" && ownModule
           ? moduleHelp("module", helpNameSet, ownHelpOf(modules, view.module))
           : null,
-    [filterEntity, helpNameSet, view.tab, view.module, ownModule, modules],
+    [filterEntity, helpNameSet, view.tab, view.module, ownModule, modules, ctx.mode],
+  );
+  // The pages with no list: Reports, Forms and the dashboard say what they are for too.
+  const pageKindHelp = useMemo(
+    () =>
+      showHome
+        ? moduleHelp("dashboard", helpNameSet)
+        : view.tab === "reports"
+          ? moduleHelp("reports", helpNameSet)
+          : view.tab === "forms"
+            ? moduleHelp("forms", helpNameSet)
+            : null,
+    [showHome, view.tab, helpNameSet],
   );
 
   // Empty stages on the Deals board (lib/emptyStages.ts). The member's choice
@@ -977,6 +989,15 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // of them, to drop on (CRM tidy 3a). Off, the saved order rules (D137).
     groupsClosed(boardShape.shape) && ctx.mode !== "mirror",
   );
+
+  // An empty list explains itself in its empty state, with the add button. The line under
+  // the view bar then waits, so one screen holds ONE explanation (and one link).
+  const listIsEmpty =
+    !store.loading &&
+    !isFiltered(view) &&
+    (boardOn
+      ? (view.tab === "leads" ? leadCount === 0 && leadLanes.length > 0 : dealCount === 0 && dealLanes.length > 0)
+      : store.total === 0);
   // AH-6: the dashboard is no board, so its rail follows `rail`, as on a list.
   const dealBoard = !showHome && boardOn && view.tab === "deals";
   // CRM-UX-3: on the Deals board the rail starts folded at every width, and
@@ -1234,7 +1255,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         // "₹4.2Cr in the pipeline" is what is on the table and "₹1.6Cr
         // weighted" is what the forecast believes, and a line that showed
         // only one of them would be answering a different question.
-        `${totals.count} open deals · ${compact(totals.amount, totals.currency)} in the pipeline · ${compact(totals.weighted, totals.currency)} weighted${
+        `${totals.count} open ${inSentence(helpNameSet.deals.plural)} · ${compact(totals.amount, totals.currency)} in the pipeline · ${compact(totals.weighted, totals.currency)} weighted${
           totals.others.length > 0 ? ` · ${plusLabel(totals.others, (o) => o.amount)}` : ""
         }`
       : boardOn
@@ -1257,9 +1278,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRM-X0: the mode part links an admin to the setup hub.
   // CRX-HELP: on the Deals board, "in the pipeline" and "weighted" carry a tip.
   const lineNode: ReactNode =
-    boardOn && view.tab === "deals" ? (
+    boardOn && view.tab === "deals" && !isMobile ? (
       <>
-        {`${totals.count} open deals · ${compact(totals.amount, totals.currency)} in the pipeline`}
+        {`${totals.count} open ${inSentence(helpNameSet.deals.plural)} · ${compact(totals.amount, totals.currency)} in the pipeline`}
         <InfoTip label="In the pipeline" title="In the pipeline">
           <p>{termText("pipeline", helpNameSet)}</p>
           <p>The money is the sum of the open amounts, before any win chance.</p>
@@ -1640,7 +1661,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     : null
                 }
               />
-              {pageHelp ? <ModuleHelpLine help={pageHelp} /> : null}
+              {pageHelp && !listIsEmpty ? <ModuleHelpLine help={pageHelp} /> : null}
               <FilterBar
                 entity={filterEntity}
                 labels={labels}
@@ -1699,6 +1720,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           {/* One boundary around the view. A throw ends on a sentence and a
               Reload button, and the rail stays. The key clears it when the
               member picks another view (CRM-Q3, spec section 18.6). */}
+          {pageKindHelp ? <ModuleHelpLine help={pageKindHelp} /> : null}
           <CrmBoundary key={boundaryKey(withShownSection(view, sectionCtx), listPipelineId)}>
           {showHome ? (
             // AH-6: the CRM dashboard, in the canvas, beside the rail.

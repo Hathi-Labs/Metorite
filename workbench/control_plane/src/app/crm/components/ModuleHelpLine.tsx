@@ -71,7 +71,7 @@ export function HelpLink({ help }: { help: ModuleHelp }) {
           >
             Ask the assistant
           </Button>
-          <p className="border-t border-border pt-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Related terms</p>
+          <p className="border-t border-border pt-2 text-xs font-semibold text-muted-foreground">Related terms</p>
           <dl className="space-y-2">
             {help.terms.map((term) => (
               <div key={term.id}>
