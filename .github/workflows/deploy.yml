@@ -465,8 +465,9 @@ jobs:
   # The box build skips the type check of the workbench (NEXT_SKIP_TYPECHECK=1
   # in scripts/vps_apply.sh), because its second Node process got the build
   # killed. So THIS job type-checks the commit that the run ships. pr-check
-  # checked each PR alone, not the merged commit. `publish-release`,
-  # `publish-staging` and `mark-green` need it, with no `skip_tests` way past.
+  # checked each PR alone, not the merged commit. `publish-release`
+  # and `publish-staging` need it, with no `skip_tests` way past. `mark-green`
+  # does not, and its comment says why.
   # `test` and `r8-suite` do not need it, so a type error stops no suite.
   # `next typegen` writes the route types that `next build` checked.
   # Fence: tests/unit/test_deploy_next_build_swap.py.
@@ -921,16 +922,19 @@ jobs:
   # needs no forward-only test. The release takes the newest one on main.
   # The only job with `statuses: write`. No new secret (CIV-30c).
   # Fence: tests/unit/test_green_pointer.py, tests/unit/test_green_slot.py.
+  # ⚠️ Task 6303: this job does NOT need `workbench-types`. That job checks
+  # GITHUB_SHA, and this job marks the batch tip, which can be a newer
+  # commit. The slot run checks the exact commit it ships in its own
+  # `workbench-types` before `publish-release`, so green/main needs no check.
   mark-green:
     name: "Mark green/main"
     runs-on: ubuntu-latest
-    needs: [lint, workbench-types, test]
+    needs: [lint, test]
     if: >-
       ${{ always()
       && github.event_name == 'push'
       && github.ref == 'refs/heads/main'
       && needs.lint.result == 'success'
-      && needs.workbench-types.result == 'success'
       && needs.test.result == 'success' }}
     timeout-minutes: 10
     permissions:

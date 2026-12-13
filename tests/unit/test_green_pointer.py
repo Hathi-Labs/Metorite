@@ -256,8 +256,7 @@ def test_the_mark_pushes_green_main_only_and_never_by_force(parsed: dict) -> Non
 def test_only_a_green_push_batch_marks(parsed: dict, event: str, ref: str, lint: str, test: str,
                                        moves: bool) -> None:
     ctx = {"github.event_name": event, "github.ref": ref,
-           "needs.lint.result": lint, "needs.test.result": test,
-           "needs.workbench-types.result": "success"}
+           "needs.lint.result": lint, "needs.test.result": test}
     assert bool(_eval(" ".join(str(parsed["jobs"][MARK]["if"]).split()), ctx)) is moves
 
 

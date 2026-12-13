@@ -19,6 +19,9 @@
 #                           batch_verdict.py reads a cancelled aggregate (a timeout)
 #                           as red already. The bisect poller looks past such a run,
 #                           because it names no failed test. The merge line must stop.
+#   suite green, a gate red -> STOP. A gate is a job that every release needs
+#                           (GATE_JOBS in batch_verdict.py, task 6303: the
+#                           workbench type check). A slot cannot ship past it.
 #   no verdict, run green-> the next older run. A run with no verdict is never green.
 #   a fold               -> completed_runs drops it before any jobs read (run
 #                           conclusion `cancelled`). So the list holds 50 runs.
@@ -54,6 +57,12 @@ while read -r rid rsha rconclusion; do
   if [ "$v" = unknown ] && [ "$rconclusion" != success ]; then
     v=failure
   fi
+  # Task 6303: a red gate job (the workbench type check) is red for the
+  # merge line too. Every slot needs it, so a red gate ships nothing.
+  if [ "$v" = success ]; then
+    rgates="$(printf '%s' "$rjobs" | red_gates_of_jobs)" || { echo "UNKNOWN the jobs of run $rid do not parse" >&2; exit 0; }
+    [ -z "$rgates" ] || v=failure
+  fi
   case "$v" in
     success | failure) id="$rid"; sha="${rsha:0:9}"; verdict="$v"; jobs_json="$rjobs"; break ;;
   esac
@@ -65,5 +74,7 @@ case "$title" in
   *"[fixes-main]"*) echo "GO PR $PR is marked [fixes-main], and main is red at $sha (run $id)"; exit 0;;
 esac
 jobs="${STL_FAILED_JOBS:-$(printf '%s' "$jobs_json" | failed_jobs_of_jobs 2>/dev/null || true)}"
+# A cancelled gate is red, and failed_jobs_of_jobs does not list it.
+[ -n "$jobs" ] || jobs="$(printf '%s' "$jobs_json" | red_gates_of_jobs 2>/dev/null || true)"
 echo "STOP $id $sha ${jobs:-unknown jobs}"
 exit 10

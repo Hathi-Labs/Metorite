@@ -74,6 +74,26 @@ def test_the_verdict(jobs, want) -> None:
     assert bv.verdict(jobs) == want
 
 
+def test_the_gate_names_are_the_names_of_the_workflow() -> None:
+    """Task 6303: a renamed gate job must not drop out of the rule."""
+    names = {job.get("name") for job in _load(DEPLOY)["jobs"].values()}
+    for gate in bv.GATE_JOBS:
+        assert gate in names, gate
+
+
+@pytest.mark.parametrize(("conclusion", "red"), [
+    ("failure", True), ("timed_out", True), ("cancelled", True),
+    ("success", False), ("skipped", False),
+])
+def test_a_gate_does_not_change_the_suite_verdict(conclusion: str, red: bool) -> None:
+    """The suite verdict stays about the unit tests (bisect_poll.sh, the
+    metrics). Only red_gates reads the gate jobs."""
+    jobs = [{"name": bv.SUITE_JOB, "conclusion": "success"},
+            {"name": bv.GATE_JOBS[0], "conclusion": conclusion}]
+    assert bv.verdict(jobs) == "success"
+    assert bv.red_gates(jobs) == ([bv.GATE_JOBS[0]] if red else [])
+
+
 def _cli(text: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run([sys.executable, "-I", str(SCRIPT), "-"], input=text,
                           capture_output=True, text=True, encoding="utf-8", timeout=30)
@@ -88,6 +108,11 @@ def test_the_command_line() -> None:
     assert subprocess.run([sys.executable, "-I", str(SCRIPT), "--failed", "-"], input=json.dumps(jobs),
                           capture_output=True, text=True, encoding="utf-8",
                           timeout=30).stdout.strip() == "a, c"
+    gates = {"jobs": [{"name": bv.GATE_JOBS[0], "conclusion": "failure"},
+                      {"name": "a", "conclusion": "failure"}]}
+    assert subprocess.run([sys.executable, "-I", str(SCRIPT), "--gates", "-"], input=json.dumps(gates),
+                          capture_output=True, text=True, encoding="utf-8",
+                          timeout=30).stdout.strip() == bv.GATE_JOBS[0]
     for bad in ("not json", json.dumps({"total_count": 0})):
         proc = _cli(bad)
         assert proc.returncode == 1 and proc.stdout == ""

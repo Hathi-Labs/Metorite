@@ -530,6 +530,28 @@ class TestTheBuildHeapCap:
 _DEPLOY_WF = _ROOT / ".github/workflows/deploy.yml"
 
 
+def _top_level_terms(cond: str) -> list[str]:
+    """The `&&` terms of a job `if:` that sit outside every bracket."""
+    body = " ".join(cond.split()).strip()
+    if body.startswith("${{") and body.endswith("}}"):
+        body = body[3:-2]
+    terms, depth, cur, i = [], 0, "", 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if depth == 0 and body.startswith("&&", i):
+            terms.append(cur.strip())
+            cur, i = "", i + 2
+            continue
+        cur += ch
+        i += 1
+    terms.append(cur.strip())
+    return terms
+
+
 class TestTheBoxBuildRunsOneNodeProcess:
     """Task 6303 (2026-12-13): round 1 of 2 of 5 releases died with SIGKILL.
 
@@ -583,13 +605,18 @@ class TestTheBoxBuildRunsOneNodeProcess:
         assert not any(s.get("continue-on-error") for s in steps), (
             "the type check must gate"
         )
-        for gated in ("publish-release", "publish-staging", "mark-green"):
+        for gated in ("publish-release", "publish-staging"):
             needs = jobs[gated]["needs"]
             assert "workbench-types" in needs, f"{gated} must wait for the type check"
             cond = jobs[gated]["if"]
-            assert "needs.workbench-types.result == 'success'" in cond
-            # No `skip_tests` way past: the job result appears in one clause.
+            # A top-level `&&` term, so no `||` group (a `skip_tests` way
+            # past) can hold it. And it is the only mention of the result.
+            assert "needs.workbench-types.result == 'success'" in _top_level_terms(cond)
             assert cond.count("needs.workbench-types.result") == 1
+        # mark-green marks the batch tip, not the commit this job checked.
+        # The slot checks the commit it ships before publish-release.
+        assert "workbench-types" not in jobs["mark-green"]["needs"]
+        assert "workbench-types" not in jobs["mark-green"]["if"]
 
     def test_a_type_error_stops_no_suite(self) -> None:
         """The unit suite and the R8 suite still run on a type error.

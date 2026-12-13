@@ -467,7 +467,7 @@ def _eval(expr: str, ctx: dict) -> object:
 
 def _ctx(event: str, *, nightly: bool | None = None, skip_tests: bool | None = None,
          hold: str = "", test: str = "success", window_open: str = "",
-         r8: str | None = None) -> dict:
+         r8: str | None = None, types: str = "success") -> dict:
     # CIV-4b: `r8-gate` runs on the same release events as `test`, and a
     # `skip_tests` dispatch skips both. So its result follows `test` here.
     return {
@@ -478,7 +478,7 @@ def _ctx(event: str, *, nightly: bool | None = None, skip_tests: bool | None = N
         "vars.RELEASE_HOLD": hold,
         "needs.lint.result": "success",
         # Task 6303: the type check gates every release, skip_tests too.
-        "needs.workbench-types.result": "success",
+        "needs.workbench-types.result": types,
         "needs.test.result": test,
         "needs.r8-gate.result": test if r8 is None else r8,
         "needs.release-window.outputs.open": window_open,
@@ -534,6 +534,29 @@ def test_the_schedule_still_releases_as_before(deploy: dict) -> None:
     held = _ctx("schedule", hold="1", window_open="true")
     assert _runs(deploy, "release-hold", held)
     assert not _runs(deploy, "publish-release", held)
+
+
+@pytest.mark.parametrize("types", ["failure", "cancelled", "skipped"])
+@pytest.mark.parametrize("kind", ["schedule", "nightly", "plain skip_tests"])
+def test_a_type_check_that_did_not_pass_publishes_nothing(
+        deploy: dict, kind: str, types: str) -> None:
+    """Task 6303: the box build skips the type check, so this job is the
+    check. No release passes it, and `skip_tests` is no way past it."""
+    ctx = {
+        "schedule": _ctx("schedule", window_open="true"),
+        "nightly": _ctx("workflow_dispatch", nightly=True, window_open="true"),
+        "plain skip_tests": _ctx("workflow_dispatch", nightly=False, skip_tests=True,
+                                 test="skipped"),
+    }[kind]
+    assert _runs(deploy, "publish-release", ctx), "the green case must publish"
+    assert not _runs(deploy, "publish-release", {**ctx, "needs.workbench-types.result": types})
+
+
+@pytest.mark.parametrize("types", ["failure", "cancelled", "skipped"])
+def test_a_type_check_that_did_not_pass_stops_staging(deploy: dict, types: str) -> None:
+    ctx = _ctx("push")
+    assert _runs(deploy, "publish-staging", ctx), "the green case must publish"
+    assert not _runs(deploy, "publish-staging", {**ctx, "needs.workbench-types.result": types})
 
 
 def test_a_push_never_releases_or_reads_the_window(deploy: dict) -> None:
