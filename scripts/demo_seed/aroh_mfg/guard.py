@@ -13,15 +13,17 @@ check below holds. Each check is its own function, so a test can hit each one.
    exist. Production has no Northwind.
 5. No organization has a real domain (``dewin.in``, ``fracktal.in``,
    ``metorite.com``).
-6. No URL-like environment value names ``aroh.si`` or ``metorite.com``.
+6. No environment value names ``aroh.si`` or ``metorite.com``.
+7. No HTTP proxy variable is set.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable, Mapping
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 STACK_NAME = "aroh-app-test"
 SEED_ORG_SLUGS = ("default", "northwind-demo")
@@ -67,7 +69,8 @@ def is_loopback(host: str) -> bool:
 
 
 def _elements(value: str) -> list[str]:
-    return [h.strip() for h in value.split(",")]
+    """The comma-split elements, RAW: "localhost " is not "localhost"."""
+    return value.split(",")
 
 
 def _db_hosts(dsn: str) -> list[str]:
@@ -88,8 +91,7 @@ def _db_hosts(dsn: str) -> list[str]:
     return hosts
 
 
-def check_loopback(env: Mapping[str, str], local: bool = False) -> None:
-    """``local`` is accepted for one call shape. It widens nothing here."""
+def check_loopback(env: Mapping[str, str]) -> None:
     if env.get("PGSERVICE"):
         raise GuardRefused("PGSERVICE is set")
     for key in _ENV_HOST_KEYS:
@@ -123,9 +125,11 @@ def check_stack(env: Mapping[str, str], local: bool = False) -> None:
 def fetch_health(gateway_url: str) -> dict[str, Any]:
     import httpx
 
-    r = httpx.get(gateway_url.rstrip("/") + "/health", timeout=10)
-    r.raise_for_status()
-    return r.json()
+    # trust_env=False: no HTTP_PROXY or ALL_PROXY can send this to another box.
+    with httpx.Client(timeout=10, trust_env=False) as client:
+        r = client.get(gateway_url.rstrip("/") + "/health")
+        r.raise_for_status()
+        return r.json()
 
 
 def check_gateway_env(env: Mapping[str, str],
@@ -172,40 +176,50 @@ def check_no_real_domains(conn: Any) -> None:
 
 
 # ── 6. No production URL in the environment ──────────────────────────────
+#
+# Each value is normalised (NFKC, one percent-decode, lower case, the
+# ideographic dots mapped to "."), then the WHOLE value is searched for a
+# production host name, wherever it sits: in quotes, brackets, JSON, after
+# "key=", with userinfo or with a broken scheme. A value that is exactly one
+# email address (no ":" and no "/") is not a URL, so it passes.
 
-_HOSTNAME = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+\.?$", re.IGNORECASE)
+_IDEOGRAPHIC_DOTS = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
+_PROD_HOST = re.compile(
+    r"(?<![a-z0-9-])(?:[a-z0-9-]+\.)*(?:aroh\.si|metorite\.com)(?!\.?[a-z0-9-])")
+_ONE_EMAIL = re.compile(r"^[^\s:/@]+@[^\s:/@]+$")
 
 
-def _url_hosts(value: str) -> list[str]:
-    """The host names in a URL-like value.
+def normalise(value: str) -> str:
+    v = unicodedata.normalize("NFKC", value)
+    v = unicodedata.normalize("NFKC", unquote(v))
+    return v.lower().translate(_IDEOGRAPHIC_DOTS)
 
-    A part is ``scheme://host...``, ``//host...`` or a scheme-less
-    ``host[:port][/path]``. A plain email address (``user@host``, no scheme)
-    is not a URL, so it is skipped.
-    """
-    hosts = []
-    for part in re.split(r"[\s,;]+", value.strip()):
-        if not part:
-            continue
-        if "://" in part or part.startswith("//"):
-            h = _host(part)
-        elif "@" in part:
-            continue
-        else:
-            h = _host("//" + part)
-            if h and not _HOSTNAME.match(h):
-                h = None
-        if h:
-            hosts.append(h.lower().rstrip("."))
-    return hosts
+
+def prod_hosts(value: str) -> list[str]:
+    """The production host names that a value names, after normalising it."""
+    v = normalise(value)
+    if _ONE_EMAIL.match(v.strip()):
+        return []
+    return [m.group(0) for m in _PROD_HOST.finditer(v)]
 
 
 def check_env_urls(env: Mapping[str, str]) -> None:
     for name, value in env.items():
-        for host in _url_hosts(str(value)):
-            for prod in PROD_HOST_SUFFIXES:
-                if host == prod or host.endswith("." + prod):
-                    raise GuardRefused(f"env {name} names the production host {host}")
+        hosts = prod_hosts(str(value))
+        if hosts:
+            raise GuardRefused(f"env {name} names the production host {hosts[0]}")
+
+
+# ── 7. No HTTP proxy ─────────────────────────────────────────────────────
+
+PROXY_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"})
+
+
+def check_no_proxy(env: Mapping[str, str]) -> None:
+    """Refuse when a proxy variable is present, in any case, even when empty."""
+    for name in env:
+        if name.upper() in PROXY_KEYS:
+            raise GuardRefused(f"env {name} is set: a proxy could reach another box")
 
 
 # ── All of them ──────────────────────────────────────────────────────────
@@ -213,7 +227,8 @@ def check_env_urls(env: Mapping[str, str]) -> None:
 def check_env(env: Mapping[str, str], local: bool = False,
               health: Callable[[str], Mapping[str, Any]] = fetch_health) -> None:
     """The checks that need no database. Run them BEFORE connecting."""
-    check_loopback(env, local)
+    check_loopback(env)
+    check_no_proxy(env)
     check_stack(env, local)
     check_env_urls(env)
     check_gateway_env(env, health)
