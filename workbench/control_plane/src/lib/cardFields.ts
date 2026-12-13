@@ -235,6 +235,9 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // CRM-SET SET-1a (task 6263): one row for each pipeline of `crm_apply_setup`,
   // with its stages in order.
   "pipeline N": { label: "Pipeline", plural: "Pipelines" },
+  // CRM-SET SET-1a (task 6263): one row for each change that the Undo of a
+  // setup reverses.
+  "setup change N": { label: "Change", plural: "Changes" },
   "position": { label: "Position" },
   "priority": { label: "Priority" },
   "project": { label: "Project", kind: "project" },

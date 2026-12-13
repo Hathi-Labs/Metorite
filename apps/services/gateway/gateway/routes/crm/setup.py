@@ -2,6 +2,7 @@
 
 Spec: ``project-docs/specs/crm_conversational.md`` §15.4, task 6263.
 
+    GET  /crm/setup/preview  the plan as Apply makes it, and writes nothing
     POST /crm/setup/apply    make the pipelines and the stages of one plan
 
 **What it does.** The chat tool ``crm_apply_setup`` (``apps/agents/agent-crm``)
@@ -12,6 +13,15 @@ reads only while it checks. Then it makes each pipeline through
 ``admin.create_status_in``), and sets each win chance through
 ``pipelines.set_stage_values_in``. All of it runs on ONE session, so a failure
 writes nothing: no pipeline, no stage and no Change history row.
+
+**The preview** (review round 1). ``GET /crm/setup/preview?plan=<json>``
+runs the whole apply in one transaction and then rolls it back. So it sees
+each stage that the apply adds (the won and lost stages of the org) or reuses
+(a stage that the CRM holds, or one that an earlier pipeline of the same plan
+makes), and each refusal of the apply, before the card. It answers each
+stage with its source, and one ``planned`` pin for each pipeline. The card
+sends the pins back, and the apply refuses with 409 ``plan_changed`` when its
+plan differs from the card. Nothing that the preview did stays.
 
 **The change set.** The writes run inside ``change_log.change_set()``, so each
 row that they log holds the same ``change_set_id`` (migration 783). The answer
@@ -39,12 +49,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Query, Request
 from gateway.routes.crm import change_log
 from gateway.routes.crm.core import (
     CLAMPED_PROBABILITY,
     STATUS_TYPES,
     _tenant_session,
+    assert_writable,
+    current_tenant,
     lock_pipeline_creates,
     router,
 )
@@ -63,7 +75,7 @@ from gateway.routes.crm.pipelines import (
     set_stage_values_in,
 )
 from gateway.routes.projects.core import is_transient
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -93,6 +105,10 @@ class SetupPipelineIn(BaseModel):
     #: ``deal`` (the default) or ``lead``.
     kind: str = "deal"
     stages: list[SetupStageIn] = Field(default_factory=list, max_length=MAX_STAGES)
+    #: The pins of the card, as ``GET /crm/setup/preview`` gave them: one for
+    #: each stage of the pipeline as Apply makes it. With them, a plan that
+    #: differs from the card refuses with 409 ``plan_changed``.
+    planned: list[str] | None = Field(default=None, max_length=MAX_STAGES + 2)
 
 
 class SetupPlanIn(BaseModel):
@@ -111,6 +127,29 @@ class SetupPipelineOut(BaseModel):
     #: The stages that the pipeline holds now, the won and lost stages that the
     #: create added too.
     stages: int
+
+
+class SetupStageOut(BaseModel):
+    name: str
+    type: str
+    #: ``new``: this setup makes it. ``existing``: a stage that the CRM holds,
+    #: which the pipeline shares and which stays after the Undo. ``added``: the
+    #: won or lost stage of the org, which the CRM adds so that a deal closes.
+    source: str
+    #: The win chance that the setup sets, or None.
+    probability: int | None = None
+
+
+class SetupPipelinePlanOut(BaseModel):
+    name: str
+    kind: str
+    stages: list[SetupStageOut]
+    #: The pins of this pipeline. The card sends them back with the apply.
+    planned: list[str]
+
+
+class SetupPreviewOut(BaseModel):
+    pipelines: list[SetupPipelinePlanOut]
 
 
 class SetupAppliedOut(BaseModel):
@@ -208,26 +247,56 @@ async def _check_plans(db: Any, plan: SetupPlanIn) -> None:
                 ))
 
 
+def _pin(stage: Any, made_here: set[str]) -> str:
+    """The pin of one planned stage. A stage that this setup makes has no id
+    that lasts (the preview rolls back), so its pin is its name and type. A
+    stage that the CRM held before the setup is pinned by its id."""
+    if stage.source == "new" or (stage.id and str(stage.id) in made_here):
+        return f"new:{stage.type}:{_fold(str(stage.name))}"
+    return f"{stage.source}:{stage.id}"
+
+
+def _plan_changed() -> HTTPException:
+    return _refuse(409, "plan_changed", (
+        "The CRM setup changed after the card was shown, so nothing was made. "
+        "Ask for the setup again to see the new plan."
+    ))
+
+
 async def _apply(
     db: Any, user: Any, plan: SetupPlanIn, *, via: str,
-) -> tuple[list[SetupPipelineOut], int]:
+) -> tuple[list[SetupPipelineOut], int, list[SetupPipelinePlanOut]]:
     """Make each pipeline and set each win chance, in the caller's transaction.
-    Returns the pipelines and the count of the stages that it made."""
+    Returns the pipelines, the count of the stages that it made, and the plan
+    of each pipeline as it was made. A pin that differs is 409 ``plan_changed``."""
     made: list[SetupPipelineOut] = []
+    plans: list[SetupPipelinePlanOut] = []
     new_stages = 0
+    #: The ids of the stages that this setup made, so a later pipeline of the
+    #: plan that reuses one shows it as new, and the Undo removes it.
+    made_here: set[str] = set()
     for pipeline in plan.pipelines:
         kind = _kind_of(pipeline.kind)
         body = _create_body(pipeline)
         planned = await plan_pipeline(db, body, lock=True)
+        pins = [_pin(p, made_here) for p in planned.stages]
+        if pipeline.planned is not None and pins != list(pipeline.planned):
+            raise _plan_changed()
+        before = set(made_here)
         new_stages += sum(1 for p in planned.stages if p.source == "new")
         pipeline_id = await create_pipeline_in(db, user, body, via=via)
         rows = (await db.execute(
             text(_pipeline_stages_sql(kind)), {"p": pipeline_id},
         )).fetchall()
         ids = {_fold(str(r.name)): str(r.id) for r in rows}
+        for p in planned.stages:
+            if p.source == "new" and _fold(str(p.name)) in ids:
+                made_here.add(ids[_fold(str(p.name))])
+        chances: dict[str, int] = {}
         for stage in pipeline.stages:
             if stage.probability is None:
                 continue
+            chances[_fold(stage.name)] = stage.probability
             await set_stage_values_in(
                 db, user, pipeline_id, ids[_fold(stage.name)],
                 {"probability": stage.probability}, via=via,
@@ -236,7 +305,16 @@ async def _apply(
             id=pipeline_id, name=str(planned.name), kind=kind.status_kind,
             stages=len(rows),
         ))
-    return made, new_stages
+        plans.append(SetupPipelinePlanOut(
+            name=str(planned.name), kind=kind.status_kind, planned=pins,
+            stages=[SetupStageOut(
+                name=str(p.name), type=str(p.type),
+                source="new" if (p.source == "new" or (p.id and str(p.id) in before))
+                else str(p.source),
+                probability=chances.get(_fold(str(p.name))),
+            ) for p in planned.stages],
+        ))
+    return made, new_stages, plans
 
 
 #: The count and the first time of the rows of one set.
@@ -244,6 +322,59 @@ _SET_COUNT_SQL = (
     "SELECT count(*) AS n, min(at) AS first FROM crm_change_log "
     "WHERE change_set_id = CAST(:s AS uuid)"
 )
+
+
+class _DryRun(Exception):
+    """Ends the transaction of the preview, so that it rolls back."""
+
+    def __init__(self, out: SetupPreviewOut) -> None:
+        super().__init__("preview")
+        self.out = out
+
+
+def _busy(exc: DBAPIError) -> HTTPException:
+    if not is_transient(exc):
+        raise exc
+    return _refuse(409, "try_again", (
+        "Someone changed the CRM setup at the same moment, so nothing was made. "
+        "Try again."
+    ))
+
+
+#: The longest plan, as JSON, that the preview takes.
+MAX_PLAN_JSON = 64 * 1024
+
+
+@router.get(
+    "/setup/preview", response_model=SetupPreviewOut,
+    dependencies=[Depends(require_crm_setup_chat), *ADMIN_ONLY],
+)
+async def preview_setup(
+    request: Request,
+    plan: str = Query(..., max_length=MAX_PLAN_JSON, description="The plan, as JSON."),
+    user: UserContext = Depends(get_current_user),
+) -> SetupPreviewOut:
+    """The plan as Apply makes it. It runs the apply and rolls it back, so it
+    writes nothing. Each refusal of the apply is its refusal too."""
+    try:
+        payload = SetupPlanIn.model_validate_json(plan)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=(
+            "The plan is a list of pipelines, each with a name, a kind and its stages."
+        )) from exc
+    _check_shape(payload)
+    via = await change_log.via_of(request)
+    try:
+        async with _tenant_session() as db:
+            await lock_pipeline_creates(db)
+            await _check_plans(db, payload)
+            with change_log.change_set():
+                _made, _new, plans = await _apply(db, user, payload, via=via)
+            raise _DryRun(SetupPreviewOut(pipelines=plans))
+    except _DryRun as dry:
+        return dry.out
+    except DBAPIError as exc:
+        raise _busy(exc) from exc
 
 
 @router.post(
@@ -263,17 +394,14 @@ async def apply_setup(
             # The create lock of the org first, as each create takes it. The
             # checks and the writes then read one state.
             await lock_pipeline_creates(db)
+            # The one write guard: Mirror mode answers 409 before any write.
+            await assert_writable(db, current_tenant(), "crm_pipelines", creating=True)
             await _check_plans(db, payload)
             with change_log.change_set() as set_id:
-                made, new_stages = await _apply(db, user, payload, via=via)
+                made, new_stages, _plans = await _apply(db, user, payload, via=via)
             counted = (await db.execute(text(_SET_COUNT_SQL), {"s": set_id})).first()
     except DBAPIError as exc:
-        if not is_transient(exc):
-            raise
-        raise _refuse(409, "try_again", (
-            "Someone changed the CRM setup at the same moment, so nothing was made. "
-            "Try again."
-        )) from exc
+        raise _busy(exc) from exc
     first = counted.first if counted is not None and counted.first else datetime.now(UTC)
     if first.tzinfo is None:
         first = first.replace(tzinfo=UTC)
@@ -293,7 +421,11 @@ __all__ = [
     "SetupAppliedOut",
     "SetupPipelineIn",
     "SetupPipelineOut",
+    "SetupPipelinePlanOut",
     "SetupPlanIn",
+    "SetupPreviewOut",
     "SetupStageIn",
+    "SetupStageOut",
     "apply_setup",
+    "preview_setup",
 ]

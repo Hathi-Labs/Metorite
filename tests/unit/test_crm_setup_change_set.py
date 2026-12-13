@@ -149,7 +149,36 @@ def _agent() -> Any:
 _SET = str(uuid.uuid4())
 
 
+def _preview(call: dict) -> dict[str, Any]:
+    """The answer of ``GET /crm/setup/preview``: each stage as asked, and one
+    added lost stage of the org in the lead pipeline."""
+    import json
+
+    plan = json.loads(call["params"]["plan"])
+    out = []
+    for p in plan["pipelines"]:
+        stages = [{"name": s["name"], "type": s.get("type") or "open", "source": "new",
+                   "probability": s.get("probability")} for s in p["stages"]]
+        if p.get("kind") == "lead":
+            stages.append({"name": "Not interested", "type": "lost", "source": "added"})
+        out.append({"name": p["name"], "kind": p.get("kind", "deal"), "stages": stages,
+                    "planned": [f"pin-{p['name']}-{i}" for i in range(len(stages))]})
+    return {"pipelines": out}
+
+
+_SET_ROWS = [
+    {"id": str(uuid.uuid4()), "summary": "Made the deal pipeline «AMC sales»",
+     "at": "2026-12-12T10:00:01+00:00", "undone_by": None},
+    {"id": str(uuid.uuid4()), "summary": "Made the lead pipeline «Inbound»",
+     "at": "2026-12-12T10:00:02+00:00", "undone_by": None},
+]
+
+
 def _answer(call: dict) -> Any:
+    if call["path"] == "/crm/setup/preview":
+        return _preview(call)
+    if call["path"] == "/crm/change-history":
+        return {"rows": _SET_ROWS, "total": len(_SET_ROWS)}
     if call["path"] == "/crm/setup/apply":
         return {"change_set_id": _SET, "pipelines": [
             {"id": str(uuid.uuid4()), "name": "AMC sales", "kind": "deal", "stages": 6},
@@ -170,7 +199,8 @@ async def test_the_tool_shows_one_card_and_then_posts_the_plan(monkeypatch) -> N
 
     module = _agent()
     order: list[str] = []
-    calls = fake_gateway(module, monkeypatch, lambda call: (order.append("post"), _answer(call))[1])
+    calls = fake_gateway(module, monkeypatch, lambda call: (
+        order.append(call["method"]), _answer(call))[1])
     cards = approve(monkeypatch)
     stub = ask_tools.request_confirmation
 
@@ -184,17 +214,21 @@ async def test_the_tool_shows_one_card_and_then_posts_the_plan(monkeypatch) -> N
             {"name": s["name"], "type": s.get("type"), "win_chance": s.get("probability")}
             for s in p["stages"]]}
         for p in PLAN["pipelines"]])
-    assert order == ["card", "post"], order
+    assert order == ["GET", "card", "POST"], order
     assert len(cards) == 1
     context = str(cards[0]["context"])
     for pipeline in PLAN["pipelines"]:
         assert pipeline["name"] in context
         for stage in pipeline["stages"]:
             assert stage["name"] in context, stage
+    # Review round 1: the card shows a stage that the CRM adds, and that it stays.
+    assert "Not interested" in context and "stays after Undo" in context
     assert [(c["method"], c["path"]) for c in writes(calls)] == [("POST", "/crm/setup/apply")]
     sent = calls[-1]["json"]
     assert [len(p["stages"]) for p in sent["pipelines"]] == [6, 5]
     assert sent["pipelines"][0]["stages"][0] == {"name": "Site visit", "probability": 20}
+    # The pins of the preview go back with the apply.
+    assert sent["pipelines"][1]["planned"] == [f"pin-Inbound-{i}" for i in range(6)]
     assert _SET in out
 
 
@@ -216,6 +250,9 @@ async def test_the_undo_of_a_setup_shows_one_card_and_posts_the_set_undo(monkeyp
     cards = approve(monkeypatch)
     out = await module.crm_apply_setup(undo_change_set=_SET)
     assert len(cards) == 1
+    # Review round 1: the card names what the Undo reverses, read before it.
+    assert calls[0]["method"] == "GET" and calls[0]["params"]["change_set"] == _SET
+    assert "AMC sales" in str(cards[0]["context"]) and "Inbound" in str(cards[0]["context"])
     assert [(c["method"], c["path"]) for c in writes(calls)] == [
         ("POST", f"/crm/change-history/sets/{_SET}/undo")]
     assert "Undid the setup" in out
@@ -520,6 +557,103 @@ async def test_a_refusal_mid_set_undoes_nothing(ns, monkeypatch, app_engine) -> 
     assert _count(ns, "SELECT count(*) FROM crm_change_log WHERE change_set_id = "
                       "CAST(:s AS uuid) AND undone_by IS NULL",
                   s=out["change_set_id"]) == PLAN_ROWS
+
+
+# ── Review round 1: the preview, the pins and a pipeline undone alone ──────
+
+#: A second plan, after PLAN: "Quote sent" and the closing stages are in the CRM.
+RENEWALS: dict[str, Any] = {"pipelines": [
+    {"name": "Renewals", "kind": "deal", "stages": [
+        {"name": "Renewal due"}, {"name": "Quote sent"}]},
+]}
+
+
+async def _preview_call(p: Any, plan: dict[str, Any]) -> Any:
+    import json
+    from urllib.parse import quote
+
+    return await _call(p, _admin(p.org_a), "GET",
+                       f"/crm/setup/preview?plan={quote(json.dumps(plan))}")
+
+
+@_DB_GATE
+async def test_the_preview_shows_each_stage_and_writes_nothing(ns, app_engine) -> None:  # noqa: F811
+    """The card shows what Apply makes: a reused stage and an added closing
+    stage say so. Mutation: commit the dry run -> the counts move -> red."""
+    await _apply(ns)
+    before = _org_counts(ns, ns.org_a)
+    r = await _preview_call(ns, RENEWALS)
+    assert r.status_code == 200, r.text
+    assert _org_counts(ns, ns.org_a) == before
+    (pipeline,) = r.json()["pipelines"]
+    sources = {s["name"]: s["source"] for s in pipeline["stages"]}
+    assert sources["Renewal due"] == "new"
+    assert sources["Quote sent"] == "existing"
+    assert len(pipeline["stages"]) > 2, "the CRM adds a won and a lost stage"
+    assert set(sources.values()) - {"new"}, sources
+    assert len(pipeline["planned"]) == len(pipeline["stages"])
+    # The pins of the card make the apply. It makes what the preview showed.
+    body = {"pipelines": [{**RENEWALS["pipelines"][0], "planned": pipeline["planned"]}]}
+    r = await _call(ns, _admin(ns.org_a), "POST", "/crm/setup/apply", body)
+    assert r.status_code == 201, r.text
+    assert r.json()["pipelines"][0]["stages"] == len(pipeline["stages"])
+
+
+@_DB_GATE
+async def test_a_plan_that_moved_after_the_card_is_a_409_and_writes_nothing(ns, app_engine) -> None:  # noqa: F811
+    """A rename between the card and Apply changes the plan: 409
+    ``plan_changed``. Mutation: drop the pin check -> 201 -> red."""
+    await _apply(ns)
+    r = await _preview_call(ns, RENEWALS)
+    assert r.status_code == 200, r.text
+    pins = r.json()["pipelines"][0]["planned"]
+    stage = _one_id(ns, "SELECT id FROM crm_deal_statuses WHERE organization_id = "
+                        "CAST(:o AS uuid) AND name = 'Quote sent'", o=ns.org_a)
+    r = await _call(ns, _admin(ns.org_a), "PATCH", f"/crm/statuses/deal/{stage}",
+                    {"name": "Proposal sent"})
+    assert r.status_code == 200, r.text
+    before = _org_counts(ns, ns.org_a)
+    body = {"pipelines": [{**RENEWALS["pipelines"][0], "planned": pins}]}
+    r = await _call(ns, _admin(ns.org_a), "POST", "/crm/setup/apply", body)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "plan_changed"
+    assert _org_counts(ns, ns.org_a) == before
+
+
+@_DB_GATE
+async def test_a_clash_between_two_pipelines_of_one_plan_is_refused_before_the_card(
+    ns, app_engine,  # noqa: F811
+) -> None:
+    """Pipeline A makes "Signed" as won, and B names it open. The preview runs
+    the whole apply, so it refuses before any card. Mutation: plan each
+    pipeline against the state before the apply only -> 200 -> red."""
+    clash = {"pipelines": [
+        {"name": "Projects", "stages": [{"name": "Talk"}, {"name": "Signed", "type": "won"}]},
+        {"name": "Service", "stages": [{"name": "Signed", "type": "open"}, {"name": "Visit"}]},
+    ]}
+    before = _org_counts(ns, ns.org_a)
+    r = await _preview_call(ns, clash)
+    assert r.status_code == 422, r.text
+    assert _org_counts(ns, ns.org_a) == before
+
+
+@_DB_GATE
+async def test_a_pipeline_undone_alone_does_not_block_the_set_undo(ns, app_engine) -> None:  # noqa: F811
+    """The member undoes one pipeline of the set in Change history. The set
+    Undo then skips its win chance rows and undoes the rest. Mutation: drop
+    ``_pipeline_undone`` -> 409 ``gone`` -> red."""
+    out = await _apply(ns)
+    set_id = out["change_set_id"]
+    with ns.admin_engine.begin() as c:
+        row = str(c.execute(text(
+            "SELECT id FROM crm_change_log WHERE change_set_id = CAST(:s AS uuid) "
+            "AND area = 'pipeline' ORDER BY at LIMIT 1"), {"s": set_id}).scalar_one())
+    r = await _call(ns, _admin(ns.org_a), "POST", f"/crm/change-history/{row}/undo")
+    assert r.status_code == 200, r.text
+    r = await _call(ns, _admin(ns.org_a), "POST", f"/crm/change-history/sets/{set_id}/undo")
+    assert r.status_code == 200, r.text
+    assert _count(ns, "SELECT count(*) FROM crm_pipelines WHERE organization_id = "
+                      "CAST(:o AS uuid) AND name IN ('AMC sales', 'Inbound')", o=ns.org_a) == 0
 
 
 @_DB_GATE

@@ -1029,6 +1029,19 @@ async def _check_set(db: Any, set_id: str, org: str, rows: list[Any]) -> list[An
     return open_rows
 
 
+async def _pipeline_undone(db: Any, org: str, row: Any, made_by: dict[str, str]) -> bool:
+    """True for a win chance row of the set whose pipeline the member undid
+    alone, in Change history. The Undo of that pipeline removed the pipeline,
+    so its win chances are gone with it, and the set Undo skips the row. Else
+    the row answers 409 ``gone`` at each try, and blocks the set for good."""
+    if str(row.area) != "pipeline_stage" or str(row.entity_id or "") not in made_by:
+        return False
+    owner = (await db.execute(text(_UNDONE_NOW_SQL), {
+        "organization_id": org, "id": made_by[str(row.entity_id)],
+    })).first()
+    return owner is not None and owner.undone_by is not None
+
+
 @router.post(
     "/change-history/sets/{set_id}/undo", response_model=SetUndoOut,
     dependencies=[Depends(require_crm_setup_chat), require_permission(ADMIN_PERMISSION)],
@@ -1049,11 +1062,16 @@ async def undo_change_set(
         await lock_pipeline_creates(db)
         rows = await _set_rows(db, wanted, org, me)
         open_rows = await _check_set(db, wanted, org, rows)
+        # The `pipeline` create row of each pipeline of the set (review round 1).
+        made_by = {str(r.entity_id): str(r.id) for r in rows
+                   if str(r.area) == "pipeline" and r.entity_id}
         for row in open_rows:
             now = (await db.execute(text(_UNDONE_NOW_SQL), {
                 "organization_id": org, "id": str(row.id),
             })).first()
             if now is None or now.undone_by is not None:
+                continue
+            if await _pipeline_undone(db, org, row, made_by):
                 continue
             try:
                 after_commit = await _UNDO[str(row.area)](db, user, _logged(row))

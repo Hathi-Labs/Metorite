@@ -1837,7 +1837,8 @@ def _pipeline_made(row: dict[str, Any], which: str, title: str, planned: dict[st
 #: The first line of the card of a setup. One Undo reverses all of it.
 _SETUP_NOTE = (
     "This makes every pipeline and stage below in one step. Change history keeps "
-    "them as one setup, and one Undo removes all of them for 7 days."
+    "them as one setup, and one Undo removes what it made for 7 days. A stage "
+    "marked 'stays after Undo' was in the CRM before."
 )
 
 #: The first line of the card of the Undo of a setup.
@@ -1909,22 +1910,49 @@ def _setup_plan(pipelines: Any) -> tuple[list[dict[str, Any]], str]:
     return out, ""
 
 
-def _setup_card(plan: list[dict[str, Any]]) -> dict[str, Any]:
-    """One card line for each pipeline: its name, its kind, and each stage in
-    order, with the type of a closing stage and the win chance."""
+#: The words of a stage that the setup does not make (review round 1). The
+#: Undo of the setup keeps such a stage, so the card says so.
+_SETUP_SOURCE_WORDS = {
+    "existing": "already in the CRM, stays after Undo",
+    "added": "the CRM's own closing stage, added so a deal can close, stays after Undo",
+}
+
+
+def _setup_card(planned: list[dict[str, Any]]) -> dict[str, Any]:
+    """One card line for each pipeline of the preview: its name, its kind, and
+    each stage as Apply makes it, in order. A closing stage shows its type, a
+    win chance its percent, and a stage that the setup does not make says so."""
     card: dict[str, Any] = {}
-    for n, pipeline in enumerate(plan, start=1):
-        words = _PIPELINE_WORDS[pipeline["kind"]]
+    for n, pipeline in enumerate(planned, start=1):
+        words = _PIPELINE_WORDS.get(str(pipeline.get("kind")), _PIPELINE_WORDS["deal"])
         stages: list[str] = []
-        for stage in pipeline["stages"]:
-            text = data(stage["name"])
-            if stage.get("type"):
-                text += f" ({_STAGE_TYPE_WORDS.get(stage['type'], data(stage['type']))})"
+        for stage in pipeline.get("stages") or []:
+            if not isinstance(stage, dict):
+                continue
+            text = data(stage.get("name"))
+            kind = str(stage.get("type") or "")
+            if kind in ("won", "lost"):
+                text += f" ({_STAGE_TYPE_WORDS.get(kind, data(kind))})"
             if stage.get("probability") is not None:
                 text += f" {stage['probability']}%"
+            source = _SETUP_SOURCE_WORDS.get(str(stage.get("source")))
+            if source:
+                text += f" [{source}]"
             stages.append(text)
         card[f"pipeline {n}"] = (
-            f"{data(pipeline['name'])} · {words['pipeline']} · {' → '.join(stages)}")
+            f"{data(pipeline.get('name'))} · {words['pipeline']} · {' → '.join(stages)}")
+    return card
+
+
+def _setup_summary(rows: list[Any]) -> dict[str, Any]:
+    """The card lines of the Undo of a setup: what each change of the set made,
+    newest first, as Change history words it (review round 1)."""
+    card: dict[str, Any] = {}
+    shown = [r for r in rows if isinstance(r, dict) and not r.get("undone_by")]
+    for n, row in enumerate(shown[:40], start=1):
+        card[f"setup change {n}"] = data(row.get("summary"))
+    if len(shown) > 40:
+        card["what changes"] = f"{len(shown) - 40} more changes of the same setup go back too"
     return card
 
 
@@ -1948,15 +1976,26 @@ async def _undo_setup(set_id: str) -> str:
     except GatewayRefusal:
         return ("That is not the id of a setup. Use the setup id that the apply gave. "
                 "Nothing was changed.")
+    # Read before asking: the card names each change that the Undo reverses,
+    # so a wrong id shows on the card (review round 1).
+    try:
+        found = await _get("/crm/change-history", {"change_set": record, "page_size": 200})
+    except _MirrorBlocked as blocked:
+        return f"Nothing was changed. {blocked} {_PIPELINE_MIRROR}"
+    except GatewayRefusal as refused:
+        return _setup_refusal(refused)
+    rows = (found or {}).get("rows") if isinstance(found, dict) else None
+    lines = _setup_summary(list(rows or []))
+    if not lines:
+        return "That setup is undone already. Nothing was changed."
+    first = min((str(r.get("at") or "") for r in rows or [] if isinstance(r, dict)), default="")
     from acb_skills.ask_tools import request_confirmation
 
     answer = await request_confirmation(
         close_on_steer=True,
         title="Undo this CRM setup?",
-        detail=f"Setup {record} · every pipeline and stage that it made",
-        context=await _held_fields_block(
-            {"what changes": "The pipelines and stages of the setup go."},
-            note=_SETUP_UNDO_NOTE),
+        detail=f"Setup of {first[:10] or 'unknown date'} · {len(lines)} changes go back",
+        context=await _held_fields_block(lines, note=_SETUP_UNDO_NOTE),
     )
     if not answer:
         return _not_written(answer, unchanged="The setup stays as it is.")
@@ -1998,14 +2037,30 @@ async def crm_apply_setup(
     plan, refusal = _setup_plan(pipelines)
     if refusal:
         return refusal
-    count = sum(len(p["stages"]) for p in plan)
+    # Read before asking: the gateway runs the whole apply and rolls it back,
+    # so the card shows each stage that Apply makes, adds or reuses, and the
+    # pins make Apply refuse (409 `plan_changed`) when that plan moved.
+    try:
+        preview = await _get("/crm/setup/preview", {"plan": json.dumps({"pipelines": plan})})
+    except _MirrorBlocked as blocked:
+        return f"Nothing was changed. {blocked} {_PIPELINE_MIRROR}"
+    except GatewayRefusal as refused:
+        return _setup_refusal(refused)
+    planned = [p for p in ((preview or {}).get("pipelines") or [])
+               if isinstance(p, dict)] if isinstance(preview, dict) else []
+    if len(planned) != len(plan):
+        return "The CRM could not plan this setup. Nothing was changed."
+    for asked, seen in zip(plan, planned, strict=True):
+        asked["planned"] = [str(pin) for pin in seen.get("planned") or []]
+    count = sum(len(p.get("stages") or []) for p in planned)
+    pipelines_word = "pipeline" if len(plan) == 1 else "pipelines"
     from acb_skills.ask_tools import request_confirmation
 
     answer = await request_confirmation(
         close_on_steer=True,
-        title=f"Set up the CRM with {len(plan)} pipelines?",
-        detail=f"{len(plan)} pipelines · {count} stages · one Undo for 7 days",
-        context=await _held_fields_block(_setup_card(plan), note=_SETUP_NOTE),
+        title=f"Set up the CRM with {len(plan)} {pipelines_word}?",
+        detail=f"{len(plan)} {pipelines_word} · {count} stages · one Undo for 7 days",
+        context=await _held_fields_block(_setup_card(planned), note=_SETUP_NOTE),
     )
     if not answer:
         return _not_written(answer, unchanged="No pipeline was made. The CRM stays as it is.")
