@@ -133,7 +133,7 @@ WHEN = {
     # TC-3b (task 6037): the team-chats pack of the same owner.
     "team-chats": (
         "Load for what people said, promised, asked or decided in a WhatsApp group or "
-        "team chat, a message of one, or a daily summary."),
+        "team chat, or for the daily summary of the groups."),
     # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
     # PAR-11 part b (task 4013): and who is in a chat.
     "chat-threads": (

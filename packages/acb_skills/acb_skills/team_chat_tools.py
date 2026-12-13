@@ -744,7 +744,7 @@ def _page_answer(page: dict[str, Any], rows: list[dict[str, Any]], kept: list[di
 DAY_BACK = 365
 #: A model reads the items of the last 30 days only (``insights.RECENT``).
 ITEM_DAYS = 30
-_OLD_ITEMS = (f"This day is more than {ITEM_DAYS} days back, so the answer holds no items: "
+_OLD_ITEMS = (f"This day is {ITEM_DAYS} days back or more, so the answer holds no items: "
               "read the messages, and do not say that the group decided or promised nothing.")
 #: The heading of each kind of item (§6.2).
 _HEADINGS = {"decision": "Decided", "promise": "Promised", "question": "No answer yet",
@@ -857,7 +857,9 @@ def _day_blocks(chats: Sequence[dict[str, Any]], zone: ZoneInfo, day: date) -> l
     # show. The groups come busiest first. When the heads alone fill the
     # room, the last groups go, and a line counts them.
     notes = 300 + len(day.isoformat())
-    fixed = [len(head) + notes for head, *_ in parts]
+    # A quiet group is its head line only, so it reserves no notes.
+    fixed = [len(head) + (notes if items or blocks or left else 1)
+             for head, items, blocks, left in parts]
     fits, used_room = 0, _DROP_NOTE
     while fits < len(parts) and used_room + fixed[fits] <= ROOM:
         used_room += fixed[fits]
@@ -923,7 +925,7 @@ async def _day_of_groups(asked_day: str) -> str:
     head = (f"The day {when} in the {len(chats)} team chat{'' if len(chats) == 1 else 's'} "
             f"of the member: {total:,} message{'' if total == 1 else 's'}. "
             f"{quiet} of them had no message.")
-    old = day < datetime.now(ask.zone).date() - timedelta(days=ITEM_DAYS)
+    old = day <= datetime.now(ask.zone).date() - timedelta(days=ITEM_DAYS)
     return _answer(head, _day_blocks(chats, ask.zone, day),
                    [_OLD_ITEMS if old else "", _covers(shown, ask.zone), _times(ask.zone),
                     _DAY_HOW, _HOW])

@@ -3202,7 +3202,7 @@ PACKS: dict[str, Pack] = {
     "team-chats": Pack(
         slug="team-chats",
         when=("Load for what people said, promised, asked or decided in a WhatsApp group or "
-              "team chat, a message of one, or a daily summary."),
+              "team chat, or for the daily summary of the groups."),
         rules=_TEAM_CHATS_RULES,
         references=(_TEAM_CHAT_LINK,),
         words=_TEAM_CHATS_WORDS,

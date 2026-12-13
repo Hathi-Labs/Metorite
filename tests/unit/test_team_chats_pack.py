@@ -902,13 +902,24 @@ async def test_many_groups_stay_inside_the_cap(door, mark) -> None:
     assert "Group number 0 " in text, "the busiest group stays"
 
 
+async def test_quiet_groups_take_no_room_of_notes(door, mark) -> None:
+    """A quiet group is one line, so 400 of them all show."""
+    chats = [_day_chat(_id(5_000 + n), f"Quiet {n}", []) for n in range(400)]
+    door.day = {"start": "x", "end": "y", "chats": chats}
+    with _run():
+        text = await tc.team_chats_day("today")
+    assert len(text) <= tc.MAX_CHARS and "more groups are left out" not in text
+    assert len(re.findall(r"^- «Quiet \d+» /team-chats/", text, re.M)) == 400
+
+
 async def test_an_old_day_says_that_it_holds_no_items(door, mark) -> None:
     """Items come for the last 30 days only, so an older day says so."""
     today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
     with _run():
-        old = await tc.team_chats_day((today - timedelta(days=40)).isoformat())
-        new = await tc.team_chats_day("yesterday")
-    assert tc._OLD_ITEMS in old and tc._OLD_ITEMS not in new
+        old = await tc.team_chats_day((today - timedelta(days=tc.ITEM_DAYS)).isoformat())
+        new = await tc.team_chats_day((today - timedelta(days=tc.ITEM_DAYS - 1)).isoformat())
+    assert tc._OLD_ITEMS in old, "items of the last 30 days end inside the 30th day back"
+    assert tc._OLD_ITEMS not in new
 
 
 async def test_the_route_decides_the_groups(door, mark) -> None:

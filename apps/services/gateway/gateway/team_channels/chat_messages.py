@@ -462,7 +462,7 @@ _DAY_ROWS_SQL = _day_sql("""
 SELECT *
   FROM (SELECT shown.*,
                row_number() OVER (PARTITION BY shown.channel_id
-                                  ORDER BY shown.sent_at DESC, shown.seq DESC) AS place
+                                  ORDER BY shown.sent_at DESC NULLS LAST, shown.seq DESC) AS place
           FROM shown) r
  WHERE r.place <= CAST(:most AS integer)
  ORDER BY r.channel_id, r.sent_at, r.seq
