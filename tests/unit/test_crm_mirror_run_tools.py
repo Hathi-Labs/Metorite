@@ -130,8 +130,10 @@ async def test_a_native_run_keeps_every_tool(monkeypatch) -> None:
     monkeypatch.setattr(ti, "_crm_funnel_open", lambda: True)  # CRX 4f
     monkeypatch.setattr(ti, "_crm_form_drafts_open", lambda: True)  # WF-3c
     monkeypatch.setattr(ti, "_crm_prices_open", lambda: True)  # CRX 10f-1
+    monkeypatch.setattr(ti, "_crm_setup_chat_open", lambda: True)  # CRM-SET SET-1a
     agents = _M.build_agents()
     before = _names(agents)
+    assert "crm_apply_setup" in before
     assert {"crm_list_products", "crm_list_prices", "crm_add_price", "crm_change_price"} <= before
     await ti._drop_mirror_record_writes(agents)
     assert _names(agents) == before

@@ -1659,6 +1659,19 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_crm_saved_funnels_r8.py.
     crm_saved_funnels_orgs: str = ""
 
+    # `crm_setup_chat_orgs` (CRM-SET SET-1a, task 6263, 2026-12-12) lists the
+    # organization ids whose admins set up the CRM in a chat with Mira
+    # (`crm_conversational.md` §15), in the grammar of `crm_orgs`. Default
+    # empty means NO organization: `POST /crm/setup/apply`, the Undo of a
+    # change set and its read answer 404, and the chat run drops
+    # `crm_apply_setup`. It acts only while `crm_pipelines_orgs` and
+    # `crm_stage_edit_orgs` hold the org too. The one reader is
+    # `gateway.routes.crm.flags.setup_chat_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_setup_change_set.py.
+    crm_setup_chat_orgs: str = ""
+
     # `crm_stage_edit_orgs` (CRM-M3c, task 2042, 2026-12-11) lists the
     # organization ids whose admins edit the stages of each deal pipeline
     # (`crm_conversational.md` §8 "Built as (CRM-M3c)"), in the grammar of
