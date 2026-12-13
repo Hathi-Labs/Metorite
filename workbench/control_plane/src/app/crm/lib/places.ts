@@ -391,6 +391,15 @@ export function placeQuery(filter: PlaceFilter | undefined | null): Record<strin
 }
 
 /**
+ * A stable key of the place filter of a view. The load effect of the list
+ * (`page.tsx`) watches it, so a change of the place filter alone reads the
+ * list again. Fence: `components/crmPlaces.test.ts`.
+ */
+export function placeKey(view: { place?: PlaceFilter }): string {
+  return JSON.stringify(placeQuery(view.place));
+}
+
+/**
  * The view with its place filter only on the flag. Off it, a place key of the
  * address is no filter: the list, the count, the chips and Clear read the view
  * of before the slice.

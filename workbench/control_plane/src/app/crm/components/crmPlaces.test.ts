@@ -29,7 +29,7 @@ import type { EntitySlug } from "../lib/types";
 import { DEFAULT_VIEW, parseView, selectTab, serializeView } from "../lib/urlState";
 import { applyView, captureFilters, isFiltered, type SavedView } from "../lib/savedViews";
 import { activeCount } from "../lib/filterBar";
-import { PLACES_CREDIT, editPlace, formOf, placeBodyAll, placeBodyNew, typedKeys, withPlaces, type PlaceKey } from "../lib/places";
+import { PLACES_CREDIT, editPlace, formOf, placeBodyAll, placeBodyNew, placeKey, typedKeys, withPlaces, type PlaceKey } from "../lib/places";
 import PlaceGroup, { PlaceNote } from "./PlaceGroup";
 import { withPlaceColumn } from "./RecordList";
 import RecordPlace from "./RecordPlace";
@@ -381,5 +381,23 @@ describe("the body of a new record (fix round 4)", () => {
     });
     expect(editPlace(EMPTY_FORM, "state_name", "Kerala").country_code).toBe("IN");
     expect(editPlace({ ...EMPTY_FORM, country_code: "NP" }, "state_name", "Bagmati").country_code).toBe("NP");
+  });
+});
+
+describe("a change of the place filter alone reads the list again (fix round 4)", () => {
+  it("gives a new key for a new place filter, and the load effect watches it", () => {
+    const none = parseView("tab=leads&q=bosch");
+    const state = parseView("tab=leads&q=bosch&place.state=Karnataka");
+    expect(placeKey(none)).not.toBe(placeKey(state));
+    expect(placeKey(state)).not.toBe(placeKey(parseView("tab=leads&q=bosch&place.city=Pune")));
+    expect(placeKey(state)).toBe(placeKey(parseView("tab=leads&q=bosch&place.state=Karnataka")));
+    // The page builds the key from the view it loads, and the effect that
+    // calls `loadList` and `loadBoard` lists it among its dependencies.
+    const source = readFileSync(new URL("../page.tsx", import.meta.url), "utf-8").replace(/\r\n/g, "\n");
+    expect(source).toContain("const placeFilterKey = placeKey(loadView);");
+    const effect = source.slice(source.indexOf("else if (isEntity(view.tab)) store.loadList(view.tab, loadView);"));
+    const deps = effect.slice(effect.indexOf("}, ["), effect.indexOf("]);"));
+    expect(deps).toContain("customKey,");
+    expect(deps).toContain("placeFilterKey,");
   });
 });
