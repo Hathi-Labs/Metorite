@@ -475,11 +475,173 @@ test("on a small map that asks for few tiles, every tile at 503 still shows the 
   onlyOurHost(served);
 });
 
-test("a tile answer of 404 means no map flag: the failed state, never a missing tile", async ({ page }) => {
-  const served = await open(page, "case=points", { tileStatus: 404 });
+test("a tile answer of 404 means no map flag: its own words, a quiet Check again, never a missing tile", async ({ page }) => {
+  const opts: ServeOptions = { tileStatus: 404 };
+  const served = await open(page, "case=points", opts);
   const alert = page.getByRole("alert");
-  await expect(alert).toContainText("The map did not load", { timeout: 30_000 });
+  await expect(alert).toContainText("Maps are not turned on for this company. An admin can turn them on.", { timeout: 30_000 });
+  await expect(alert).not.toContainText("Check the connection");
+  await expect(alert.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  // Still off: Check again shows the same words.
+  await alert.getByRole("button", { name: "Check again" }).click();
+  await expect(alert).toContainText("Maps are not turned on", { timeout: 30_000 });
+  // An admin turns the flag on. Check again loads the map.
+  opts.tileStatus = undefined;
+  await alert.getByRole("button", { name: "Check again" }).click();
+  await ready(page);
+  await expect(alert).toBeHidden();
+  onlyOurHost(served);
+});
+
+test("a short loss of the network after the first draw does not fail the map", async ({ page }) => {
+  const served = await open(page, "case=dubai");
+  await ready(page);
+  let down = false;
+  await page.route(/\/api\/maps\/tiles\//, (route) => (down ? route.abort("failed") : route.fallback()));
+  down = true;
+  // A jump during the loss asks for new tiles, and each of them fails.
+  await page.evaluate(() => window.__setView({ lat: 25.3, lng: 55.5, zoom: 11 }));
+  await page.waitForTimeout(1000);
+  down = false;
+  // Wait past the time that a lasting outage needs, so a late failed state would show here.
+  await page.waitForTimeout(7000);
+  await expect(page.locator("[data-map-phase]")).toHaveAttribute("data-map-phase", "ready");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  // The tiles that failed in the loss load again: no hole stays, with no move of the member.
+  await expect
+    .poll(
+      () =>
+        withMap<number>(
+          page,
+          `(map) => { const tm = map.style.tileManagers.protomaps; return tm._inViewTiles.getAllIds().filter((id) => tm._inViewTiles.getTileById(id).state === "errored").length; }`,
+        ),
+      { timeout: 5_000, message: "a tile that failed in the loss stayed errored" },
+    )
+    .toBe(0);
+  // After the refresh settles, each tile in view is loaded: none errored, and none stuck at "loading"
+  // (MapLibre 6.22 leaves the tiles there when `refreshTiles` gets no ids).
+  await expect
+    .poll(
+      () =>
+        withMap<string[]>(
+          page,
+          `(map) => { const tm = map.style.tileManagers.protomaps; return [...new Set(tm._inViewTiles.getAllIds().map((id) => tm._inViewTiles.getTileById(id).state))]; }`,
+        ),
+      { timeout: 5_000, message: "a tile in view is not loaded" },
+    )
+    .toEqual(["loaded"]);
+  expect(served.pageErrors).toEqual([]);
+});
+
+test("a probe that never gets an answer times out, and the map says so", async ({ page }) => {
+  const served = await open(page, "case=dubai");
+  await ready(page);
+  // The tiles fail at once, and then the network hangs: each tile call waits and gets no answer.
+  let phase: "fail" | "hang" = "fail";
+  await page.route(/\/api\/maps\/tiles\//, (route) => (phase === "fail" ? route.abort("failed") : new Promise(() => undefined)));
+  await page.evaluate(() => window.__setView({ lat: 25.3, lng: 55.5, zoom: 11 }));
+  await page.waitForTimeout(1000);
+  phase = "hang";
+  // 5 s of outage, then a probe that waits 8 s: the failed state shows at about 14 s.
+  await expect(page.getByRole("alert")).toContainText("The street map did not load", { timeout: 25_000 });
+  void served;
+});
+
+test("every tile answers 429 after the first draw: the failed state says why", async ({ page }) => {
+  const opts: ServeOptions = {};
+  const served = await open(page, "case=dubai", opts);
+  await ready(page);
+  opts.tileStatus = 429;
+  await page.evaluate(() => window.__setView({ lat: 12.97, lng: 77.59, zoom: 9 }));
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("The map is busy. Try again in a minute.", { timeout: 30_000 });
   await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
+  void served;
+});
+
+test("every tile answers 401 after the first draw: the failed state says why", async ({ page }) => {
+  const opts: ServeOptions = {};
+  const served = await open(page, "case=dubai", opts);
+  await ready(page);
+  opts.tileStatus = 401;
+  await page.evaluate(() => window.__setView({ lat: 12.97, lng: 77.59, zoom: 9 }));
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Your session ended", { timeout: 30_000 });
+  await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
+  void served;
+});
+
+test("one tile that keeps failing, with the server up, does not fail the map", async ({ page }) => {
+  const opts: ServeOptions = {};
+  const served = await open(page, "case=dubai", opts);
+  await ready(page);
+  // Half of the tiles of the next view answer 500. The rest load.
+  opts.badTile = (_z, x, y) => (x + y) % 2 === 0;
+  await page.evaluate(() => window.__setView({ lat: 25.3, lng: 55.5, zoom: 11 }));
+  await page.waitForTimeout(8000);
+  await expect(page.locator("[data-map-phase]")).toHaveAttribute("data-map-phase", "ready");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(served.pageErrors).toEqual([]);
+});
+
+test("Try again after an outage keeps the camera of the member, and fits no more", async ({ page }) => {
+  const opts: ServeOptions = {};
+  const served = await open(page, "case=fit", opts);
+  await ready(page);
+  await expect.poll(() => withMap<number>(page, "(map) => map.getZoom()")).toBeGreaterThan(9);
+  const zoomOut = page.getByRole("button", { name: "Zoom out" });
+  for (let i = 0; i < 3; i++) {
+    await zoomOut.click();
+    await page.waitForTimeout(500);
+  }
+  await still(page);
+  // A long outage, and a long pan that asks for new tiles: the failed state shows.
+  opts.tileStatus = 503;
+  await drag(page, 500, 150, 10);
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("The street map did not load", { timeout: 30_000 });
+  const before = await viewOfMap(page);
+  expect(before.zoom, "the member zoomed out of the fit").toBeLessThan(9);
+  opts.tileStatus = undefined;
+  await alert.getByRole("button", { name: "Try again" }).click();
+  await ready(page);
+  const after = await viewOfMap(page);
+  expect(Math.abs(after.zoom - before.zoom), "Try again fitted the markers again").toBeLessThan(0.01);
+  expect(Math.abs(after.lng - before.lng)).toBeLessThan(1e-4);
+  expect(Math.abs(after.lat - before.lat)).toBeLessThan(1e-4);
+  onlyOurHost(served);
+});
+
+test("a command 8e-5 degrees away at zoom 18 moves the map", async ({ page }) => {
+  const served = await open(page, "case=single");
+  await ready(page);
+  const X = { lat: 12.97, lng: 77.59, zoom: 18 };
+  await page.evaluate((v) => window.__setView({ ...v }), X);
+  await expect.poll(async () => pxBetween(page, X, await viewOfMap(page))).toBeLessThan(1);
+  const Y = { lat: 12.97, lng: 77.59008, zoom: 18 };
+  expect(await pxBetween(page, X, Y), "the command is about 30 px away").toBeGreaterThan(20);
+  await page.evaluate((v) => window.__setView({ ...v }), Y);
+  await expect.poll(async () => pxBetween(page, Y, await viewOfMap(page)), { timeout: 5_000, message: "the map dropped a command of 8 m" }).toBeLessThan(1);
+  onlyOurHost(served);
+});
+
+test("a page that echoes each move rounded, at a street zoom: a drag and a slow zoom are not stopped", async ({ page }) => {
+  const served = await open(page, "case=mumbai&zoom=16.5&echo=rounded");
+  await ready(page);
+  const before = await viewOfMap(page);
+  expect(before.zoom).toBeGreaterThan(16.4);
+  // MapView calls `jumpTo` for a command only. An echo must never make one.
+  await withMap<void>(page, `(map) => { window.__jumps = 0; const jump = map.jumpTo.bind(map); map.jumpTo = (...a) => { window.__jumps++; return jump(...a); }; }`);
+  await drag(page, -300, 0, 10);
+  await page.waitForTimeout(500);
+  expect(await pxBetween(page, before, await viewOfMap(page)), "the echo stopped the drag at a street zoom").toBeGreaterThan(250);
+  // A slow animation, as a cluster click makes: each frame of it is reported and echoed, rounded.
+  const z0 = (await viewOfMap(page)).zoom;
+  await withMap<void>(page, `(map) => map.easeTo({ zoom: ${z0} + 1, duration: 1500 })`);
+  await page.waitForTimeout(1800);
+  await still(page);
+  expect((await viewOfMap(page)).zoom, "the echo stopped the zoom at a street zoom").toBeGreaterThan(z0 + 0.99);
+  expect(await page.evaluate(() => (window as unknown as { __jumps: number }).__jumps), "a rounded echo was read as a command").toBe(0);
   onlyOurHost(served);
 });
 
@@ -533,6 +695,34 @@ test("the credit links each source, and © OpenStreetMap opens its copyright pag
   expect(await osm.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("auto");
   expect(await credit.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("none");
   await expect(osm).toHaveAttribute("title", /ODbL/);
+  onlyOurHost(served);
+});
+
+test("a credit link takes the house focus ring, as a button does", async ({ page }) => {
+  const served = await open(page, "case=empty");
+  await ready(page);
+  const ring = () =>
+    page.evaluate(() => {
+      const el = document.activeElement as HTMLElement;
+      const cs = getComputedStyle(el);
+      return { tag: el.tagName, text: el.textContent, style: cs.outlineStyle, width: cs.outlineWidth, color: cs.outlineColor, offset: cs.outlineOffset };
+    });
+  // Tab to the first credit link, with the keyboard, so that :focus-visible matches.
+  await page.locator("body").press("Tab");
+  for (let i = 0; i < 6 && (await ring()).tag !== "A"; i++) await page.keyboard.press("Tab");
+  const link = await ring();
+  expect(link.tag).toBe("A");
+  // The house ring of `globals.css`: solid, `--control-focus-ring` wide, in `--ring`, 2px off the box.
+  const house = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--ring)";
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return { width: getComputedStyle(document.documentElement).getPropertyValue("--control-focus-ring").trim(), color };
+  });
+  expect(link.style, "a browser ring (auto), not the house ring").toBe("solid");
+  expect({ width: link.width, color: link.color, offset: link.offset }).toEqual({ width: house.width, color: house.color, offset: "2px" });
   onlyOurHost(served);
 });
 
