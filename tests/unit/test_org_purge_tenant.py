@@ -572,7 +572,8 @@ class TestTheTeamChannelPolicyPurge:
 
 _CHAT_TABLES = ("team_channels", "team_channel_messages", "team_channel_readers",
                 "team_channel_imports", "team_channel_insights",
-                "team_channel_insight_marks", "team_channel_forgotten_senders")
+                "team_channel_insight_marks", "team_channel_forgotten_senders",
+                "team_chat_wa_devices", "team_chat_wa_links", "team_channel_gaps")
 
 
 def _seed_team_chat(conn, org: str) -> None:
@@ -611,6 +612,21 @@ def _seed_team_chat(conn, org: str) -> None:
     conn.execute(text(
         "INSERT INTO team_channel_forgotten_senders (organization_id, channel_id, sender_hash) "
         "VALUES (CAST(:o AS uuid), CAST(:c AS uuid), repeat('a', 64))"), {"o": org, "c": cid})
+    # TC-WA-1 (task 4485): the device of the org, started by the owner, a link
+    # of a group and a hole of the record.
+    conn.execute(text(
+        "INSERT INTO team_chat_wa_devices (organization_id, state, device_jid, started_by) "
+        "SELECT CAST(:o AS uuid), 'connected', '15550000001:1@s.whatsapp.net', id "
+        "FROM app_user WHERE organization_id = CAST(:o AS uuid) LIMIT 1"), {"o": org})
+    conn.execute(text(
+        "INSERT INTO team_chat_wa_links (organization_id, channel_id, group_jid, linked_by, "
+        "notice_confirmed_at) SELECT CAST(:o AS uuid), CAST(:c AS uuid), "
+        "'120363000000000001@g.us', id, now() FROM app_user "
+        "WHERE organization_id = CAST(:o AS uuid) LIMIT 1"), {"o": org, "c": cid})
+    conn.execute(text(
+        "INSERT INTO team_channel_gaps (organization_id, channel_id, reason, from_at, to_at) "
+        "VALUES (CAST(:o AS uuid), CAST(:c AS uuid), 'offline', now(), now())"),
+        {"o": org, "c": cid})
 
 
 def _chat_counts(conn, org: str) -> dict[str, int]:
