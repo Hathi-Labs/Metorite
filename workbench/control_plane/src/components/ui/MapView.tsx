@@ -35,6 +35,7 @@ import { createTileLoader, withRetry } from "@/lib/maps/tileLoader";
 import { mapStyle } from "@/lib/maps/styles";
 import type {
   MapBounds,
+  MapBubble,
   MapColorBy,
   MapFit,
   MapMarker,
@@ -54,6 +55,12 @@ export interface MapViewProps {
   /** Reads a colour token. A page passes `shellTokens` (`lib/maps/host.ts`). */
   tokens: MapTokens;
   markers: readonly MapMarker[];
+  /**
+   * Bubbles that the server counted (CRX 11d, past `MAX_CLUSTERED` points). They draw as clusters
+   * with their count, and never join. A press gives `onBubbleClick` with the id.
+   */
+  bubbles?: readonly MapBubble[];
+  onBubbleClick?: (id: string) => void;
   /** Join near points into a cluster with its count. Default true. */
   cluster?: boolean;
   colorBy?: MapColorBy;
@@ -70,11 +77,11 @@ export interface MapViewProps {
    *
    * - A page may echo each report into `view`, exactly or rounded as an address rounds it: 4
    *   decimals of a degree and 2 of a zoom. An echo moves nothing, so it never stops an animation
-   *   or a drag. An echo on `onMoveEnd` only is an echo too.
+   *   or a drag. An echo on `onMoveEnd` only is an echo too. Only an echo has this rounding.
    * - A page may also not echo. A draw with the same `view` and the same `viewKey` never moves the
    *   map, so the map does not jump back after a drag.
-   * - Any other new `view` is a command, and the map goes there at once. A view that the map showed
-   *   before is a command too (Back).
+   * - Any other new `view` is a command, and the map goes there at once, when it is 1 px or more
+   *   from the map or from the last prop. A view that the map showed before is a command too (Back).
    */
   view?: MapViewState;
   /**
@@ -98,6 +105,8 @@ export interface MapViewProps {
 
 type Engine = typeof MapLibre;
 type Phase = "loading" | "ready" | "failed";
+/** Why the map failed: the load, a street map that is down, or a company with no map flag. */
+type FailKind = "load" | "tiles" | "off" | "busy" | "auth";
 
 /** One transport for each document: the protocol of MapLibre is global. */
 let documentTransport: MapTransport | null = null;
@@ -201,12 +210,21 @@ function isTileError(e: { tile?: unknown; sourceId?: string }): boolean {
 
 
 /**
- * When this many tile requests failed in a row, with no tile drawn between them, the street map is
- * down (a 503, or a refusal that gets no retry), and the map shows the failed state. This holds
- * after the first draw too, so an outage never leaves an empty sea. A small map asks for its parent
- * tiles too, so it reaches this count.
+ * Before the first draw, when this many tile requests failed in a row, with no tile drawn between
+ * them, the street map is down (a 503, or a refusal that gets no retry), and the map shows the
+ * failed state. A small map asks for its parent tiles too, so it reaches this count.
  */
 const TILE_FAILURES_TO_FAIL = 3;
+
+/**
+ * After the first draw, a short loss of the network must not fail the map: a pan during a 1 s loss
+ * fails 3 tiles at once. The failed state shows only when the first failure is this old, in ms, and
+ * the street map answers no probe. So an outage never leaves an empty sea.
+ */
+const OUTAGE_MS = 5_000;
+/** The probe of the street map gives up after this long, in ms. A probe that times out has failed. */
+const PROBE_TIMEOUT_MS = 8_000;
+type TileId = { z: number; x: number; y: number };
 
 /** The credit line shows each source in full when the map is at least this wide, in rem. */
 const CREDIT_FULL_REM = 30;
@@ -234,6 +252,8 @@ export default function MapView({
   transport,
   tokens,
   markers,
+  bubbles,
+  onBubbleClick,
   cluster = true,
   colorBy,
   selectedId = null,
@@ -260,7 +280,9 @@ export default function MapView({
   const [echoes] = useState(() => new ViewEchoes());
   /** True while MapView itself moves the map (a command or the fit): such a move is no report. */
   const selfMoving = useRef(false);
-  const [failKind, setFailKind] = useState<"load" | "tiles">("load");
+  const [failKind, setFailKind] = useState<FailKind>("load");
+  /** The camera of the map that Try again replaces, so the member keeps the place that they chose. */
+  const lastCamera = useRef<MapViewState | null>(null);
   const [phase, setPhase] = useState<Phase>("loading");
   const [attempt, setAttempt] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -271,7 +293,7 @@ export default function MapView({
   const themeTick = useThemeTick();
 
   // The latest props, for the handlers that MapLibre holds. The sync effect below fills them.
-  const latest = useRef({ onMarkerClick, onViewChange, onMoveEnd, regions, renderCard });
+  const latest = useRef({ onMarkerClick, onBubbleClick, onViewChange, onMoveEnd, regions, renderCard });
 
   const split = useMemo(() => splitMarkers(markers, cluster), [markers, cluster]);
   useEffect(() => {
@@ -295,8 +317,9 @@ export default function MapView({
         ring,
         routes: routes ?? [],
         regionMax,
+        bubbles,
       }),
-    [palette, split, cluster, colorBy, ring, routes, regionMax],
+    [palette, split, cluster, colorBy, ring, routes, regionMax, bubbles],
   );
   const styleRef = useRef(style);
 
@@ -324,7 +347,7 @@ export default function MapView({
   // before the one that makes the map, so the map starts with the newest of each.
   useEffect(() => {
     documentTransport = transport;
-    latest.current = { onMarkerClick, onViewChange, onMoveEnd, regions, renderCard };
+    latest.current = { onMarkerClick, onBubbleClick, onViewChange, onMoveEnd, regions, renderCard };
     styleRef.current = style;
     placeCardRef.current = placeCard;
     openRef.current = openId;
@@ -337,22 +360,71 @@ export default function MapView({
     let timer: ReturnType<typeof setTimeout> | undefined;
     /** The tile requests that failed since the last tile that drew. */
     let failedInRow = 0;
-    fitted.current = false;
-    // A new map starts at the view of the prop, so no report of the old map is an echo.
+    /** True once the map drew (its `load` event). Then the rule of `OUTAGE_MS` holds. */
+    let drew = false;
+    let outage: ReturnType<typeof setTimeout> | undefined;
+    /** The tiles that failed and did not load since. MapLibre never asks for them again by itself. */
+    const errored = new Map<string, TileId>();
+    let probing: AbortController | undefined;
+    /**
+     * The failures lasted. Ask the street map for one tile that failed. The map fails only when the
+     * street map is down: the fetch throws (no network, or the probe times out), or the answer is 502,
+     * 503 or 504, or 429, 401 or 403 (the cap, or no session or access). A definite answer about this one tile (a 500, a 413) means that the server is up, so
+     * the tile is missing and the map stays (a tile that fails is not a failed map). When the server
+     * is up, the other tiles that failed load again: MapLibre keeps them errored until we ask.
+     */
+    const probe = async (map: MapLibre.Map, tile: TileId | undefined) => {
+      outage = undefined;
+      if (gone || failed) return;
+      const ask = tile ?? { z: 0, x: 0, y: 0 };
+      const controller = new AbortController();
+      probing = controller;
+      const stop = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+      let broken: string | null = null;
+      try {
+        await documentTransport?.({ kind: "tile", ...ask }, controller.signal);
+      } catch (err) {
+        const status = (err as { status?: unknown } | null)?.status;
+        if (status === 404) return;
+        // The session ended, access stopped, or the cap is reached: no tile will load, so say it.
+        if (status === 401 || status === 403 || status === 429) {
+          if (!gone) fail(err, status === 429 ? "busy" : "auth");
+          return;
+        }
+        if (status === undefined || status === 502 || status === 503 || status === 504) {
+          if (!gone) fail(err, "tiles");
+          return;
+        }
+        broken = `${ask.z}/${ask.x}/${ask.y}`;
+      } finally {
+        clearTimeout(stop);
+        if (probing === controller) probing = undefined;
+      }
+      if (gone || failed) return;
+      failedInRow = 0;
+      const again = [...errored].filter(([key]) => key !== broken).map(([, id]) => id);
+      errored.clear();
+      // Pass the ids: with none, MapLibre 6.22 reloads each tile and they hang at "loading".
+      if (again.length) map.refreshTiles(STREET_SOURCE, again);
+    };
+    // Try again keeps the camera of the map that failed, so it never fits or jumps again.
+    const resume = lastCamera.current;
+    fitted.current = resume !== null;
+    // A new map starts at its first view, so no report of the old map is an echo.
     echoes.reset();
-    const fail = (why: unknown, kind: "load" | "tiles" = "load") => {
+    const fail = (why: unknown, kind: FailKind = "load") => {
       if (gone || failed) return;
       failed = true;
       console.warn("MapView: the map did not load", why);
       setFailKind(kind);
       setPhase("failed");
     };
-    const refused = () => fail("the server refused the tiles (404)");
+    const refused = () => fail("the server refused the tiles (404)", "off");
     refusedListeners.add(refused);
     loadEngine()
       .then((ml) => {
         if (gone || !box.current) return;
-        const start = view ?? INDIA_VIEW;
+        const start = resume ?? view ?? INDIA_VIEW;
         const map = new ml.Map({
           container: box.current,
           style: styleRef.current as unknown as MapLibre.StyleSpecification,
@@ -376,9 +448,16 @@ export default function MapView({
         map.on("error", (event) => {
           const e = event as unknown as { error?: Error; tile?: unknown; sourceId?: string };
           if (isTileError(e)) {
-            // One tile that fails is not a failed map. A row of them is (TILE_FAILURES_TO_FAIL).
+            // One tile that fails is not a failed map. A row of them is (TILE_FAILURES_TO_FAIL). After
+            // the first draw, only an outage that lasts is (OUTAGE_MS).
             failedInRow++;
-            if (failedInRow >= TILE_FAILURES_TO_FAIL) fail(e.error ?? e, "tiles");
+            if (!drew) {
+              if (failedInRow >= TILE_FAILURES_TO_FAIL) fail(e.error ?? e, "tiles");
+            } else {
+              const tile = (e.tile as { tileID?: { canonical?: TileId } } | undefined)?.tileID?.canonical;
+              if (tile) errored.set(`${tile.z}/${tile.x}/${tile.y}`, tile);
+              if (outage === undefined) outage = setTimeout(() => void probe(map, tile), OUTAGE_MS);
+            }
             return;
           }
           if ((e.sourceId && BOUNDARY_SOURCES.includes(e.sourceId)) || !map.loaded()) fail(e.error ?? e);
@@ -387,12 +466,18 @@ export default function MapView({
           // A boundary file that failed stays failed until Try again makes the map again.
           if (gone || failed) return;
           clearTimeout(timer);
+          drew = true;
           setPhase("ready");
           applyRegions(map);
         });
         map.on("sourcedata", (e: { sourceId?: string; isSourceLoaded?: boolean; tile?: unknown }) => {
-          // A tile that drew, or a tile that the file does not hold: the server answered.
-          if (e.sourceId === STREET_SOURCE && e.tile) failedInRow = 0;
+          // A tile that drew: the server answered. A tile that failed fires this event too, so the state counts.
+          // A tile that drew never clears the outage timer: a tile from the cache draws in an outage too.
+          if (e.sourceId === STREET_SOURCE && (e.tile as { state?: string } | undefined)?.state === "loaded") {
+            failedInRow = 0;
+            const id = (e.tile as { tileID?: { canonical?: TileId } }).tileID?.canonical;
+            if (id) errored.delete(`${id.z}/${id.x}/${id.y}`);
+          }
           if (e.isSourceLoaded && (e.sourceId === SOURCES.states || e.sourceId === SOURCES.countries)) applyRegions(map);
         });
         map.on("move", () => {
@@ -420,16 +505,20 @@ export default function MapView({
             placeCardRef.current(map, id);
           }
         });
+        map.on("click", LAYERS.bubbles, (e) => {
+          const id = e.features?.[0]?.properties?.id as string | undefined;
+          if (id) latest.current.onBubbleClick?.(id);
+        });
         map.on("click", REGION_LAYERS, (e) => {
           const key = e.features?.[0]?.properties?.key as string | undefined;
           if (key) latest.current.regions?.onRegionClick?.(key);
         });
         map.on("click", (e) => {
           // A layer that the style does not hold (no clusters) would make the query fail.
-          const layers = [LAYERS.points, LAYERS.clusters].filter((l) => map.getLayer(l));
+          const layers = [LAYERS.points, LAYERS.clusters, LAYERS.bubbles].filter((l) => map.getLayer(l));
           if (layers.length === 0 || map.queryRenderedFeatures(e.point, { layers }).length === 0) setOpenId(null);
         });
-        for (const layer of [LAYERS.clusters, LAYERS.points, ...REGION_LAYERS]) {
+        for (const layer of [LAYERS.clusters, LAYERS.bubbles, LAYERS.points, ...REGION_LAYERS]) {
           map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
           map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
         }
@@ -439,6 +528,9 @@ export default function MapView({
       gone = true;
       refusedListeners.delete(refused);
       clearTimeout(timer);
+      clearTimeout(outage);
+      probing?.abort();
+      if (mapRef.current && drew) lastCamera.current = viewOf(mapRef.current);
       mapRef.current?.remove();
       mapRef.current = null;
     };
@@ -516,7 +608,7 @@ export default function MapView({
     return () => obs.disconnect();
   }, [themeTick]);
 
-  const empty = phase === "ready" && split.drawn.length === 0 && !regions && !(routes && routes.length);
+  const empty = phase === "ready" && split.drawn.length === 0 && !(bubbles && bubbles.length) && !regions && !(routes && routes.length);
   const credits = narrow && !creditOpen ? MAP_CREDITS.filter((c) => c.short) : MAP_CREDITS;
   const card = openId && renderCard && cardAt ? renderCard(openId) : null;
 
@@ -587,9 +679,20 @@ export default function MapView({
 
       {phase === "failed" && (
         <div role="alert" className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-muted p-4 text-center">
-          <p className="max-w-sm text-sm text-foreground">{failKind === "tiles" ? MAP_WORDS.tilesFailed : MAP_WORDS.failed}</p>
+          <p className="max-w-sm text-sm text-foreground">
+            {failKind === "off"
+              ? MAP_WORDS.notOn
+              : failKind === "busy"
+                ? MAP_WORDS.busy
+                : failKind === "auth"
+                  ? MAP_WORDS.signedOut
+                  : failKind === "tiles"
+                    ? MAP_WORDS.tilesFailed
+                    : MAP_WORDS.failed}
+          </p>
+          {/* No flag, no map: Try again would fail the same way, so the part offers a quiet check. */}
           <Button
-            variant="secondary"
+            variant={failKind === "off" ? "ghost" : "secondary"}
             size="sm"
             icon="RotateCw"
             onClick={() => {
@@ -599,7 +702,7 @@ export default function MapView({
               setAttempt((a) => a + 1);
             }}
           >
-            {MAP_WORDS.retry}
+            {failKind === "off" ? MAP_WORDS.checkAgain : MAP_WORDS.retry}
           </Button>
         </div>
       )}
@@ -619,7 +722,7 @@ export default function MapView({
               target="_blank"
               rel="noopener noreferrer"
               title={c.licence}
-              className="pointer-events-auto whitespace-nowrap hover:text-foreground hover:underline"
+              className="cc-link pointer-events-auto whitespace-nowrap hover:text-foreground hover:underline"
             >
               {c.name}
             </a>

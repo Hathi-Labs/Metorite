@@ -15,6 +15,9 @@ import { THEME } from "@/lib/theme/themes";
 import {
   BORDER_MAX_ZOOM,
   CLUSTER_STEPS,
+  bubbleCountLayer,
+  bubbleLayer,
+  CLUSTER_RADII,
   clusterCountLayer,
   LABEL_FONT,
   LABEL_OFFSET_EM,
@@ -73,10 +76,24 @@ describe("item 1: points and clusters", () => {
     expect(layer.layout?.["text-field"]).toEqual(["get", "point_count_abbreviated"]);
     expect(COUNT_FONT).toHaveLength(1);
     expect(FONT_STACKS).toContain(COUNT_FONT[0]);
-    // A count always draws, and it keeps its box, so the name of a point never goes under it.
-    expect(layer.layout?.["text-allow-overlap"]).toBe(true);
+    // A count keeps its box, so the name of a point never goes under it.
     expect(layer.layout?.["text-ignore-placement"]).toBe(false);
     expect(layer.layout?.["text-padding"]).toBe(COUNT_PADDING);
+  });
+
+  it("a larger cluster draws and places last and first, so a smaller count never sits in its circle (CRX 11d)", () => {
+    const circles = clusterLayer(palette());
+    const counts = clusterCountLayer(palette());
+    // The circle of the larger cluster draws on top of a smaller one.
+    expect(circles.layout?.["circle-sort-key"]).toEqual(["get", "point_count"]);
+    // The count of the larger cluster places first, and a count that meets a placed box is dropped.
+    expect(counts.layout?.["symbol-sort-key"]).toEqual(["-", 0, ["get", "point_count"]]);
+    expect(counts.layout?.["text-allow-overlap"]).toBe(false);
+    // The box of a count stays inside the smallest circle plus a hair, so it hides no free count.
+    expect(12 + 2 * COUNT_PADDING).toBeLessThanOrEqual(CLUSTER_RADII[0] * 2 + 4);
+    // The same rule for the bubbles of the server.
+    expect(bubbleLayer(palette()).layout?.["circle-sort-key"]).toEqual(["get", "n"]);
+    expect(bubbleCountLayer(palette()).layout?.["text-allow-overlap"]).toBe(false);
   });
 
   it("the cluster colour is a step ramp on the count", () => {

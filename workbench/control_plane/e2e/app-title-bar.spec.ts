@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { FIXTURE as COMPANY_MAP } from "../src/app/company-map/lib/fixture";
 import { stubApi } from "./visual/harness";
 
 /**
@@ -78,6 +79,9 @@ const CRM: Record<string, unknown> = {
   modules: [],
   "statuses/lead": [],
   "lost-reasons": [],
+  // The Company map reads its report here (MAP-2). The empty page of the
+  // fallback has no stages, so the page would draw its error and no bar.
+  "reports/company-map": COMPANY_MAP,
 };
 
 /** The Knowledge reads: the Company space and one published page in it. */
@@ -191,6 +195,8 @@ const PAGES: Array<[string, string]> = [
   ["Knowledge", "/knowledge"],
   // Live since 2026-12-11 (TC-L1, task 6161). It was preview from TC-4.
   ["Team chats", "/team-chats"],
+  // Live since 2026-12-12 (MAP-2, task 5811). It was preview.
+  ["Company map", "/company-map"],
   ["Teams", "/settings/groups"],
   ["Roles", "/settings/roles"],
   ["Billing", "/settings/billing"],

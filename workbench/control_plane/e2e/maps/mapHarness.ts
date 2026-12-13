@@ -75,6 +75,10 @@ async function tailwindCss(): Promise<string> {
     "src/components/ui/MapView.tsx",
     "src/components/ui/Button.tsx",
     "src/components/ui/Skeleton.tsx",
+    // CRX 11d: the Map layout and the primitives that it draws.
+    "src/app/crm/components/MapLayout.tsx",
+    "src/components/ui/Badge.tsx",
+    "src/components/ui/Input.tsx",
     "src/components/Icon.tsx",
     "e2e/maps/mapViewHarness.tsx",
   ]
@@ -128,6 +132,8 @@ export interface ServeOptions {
   failCountriesOnce?: boolean;
   /** Answer every tile with this status (503: the street map file is missing, 404: no map flag, 204: no tile). */
   tileStatus?: number;
+  /** Answer each tile for which this returns true with 500: a tile that keeps failing while the server is up. */
+  badTile?: (z: number, x: number, y: number) => boolean;
   /** Hold each tile answer this long, in ms: a slow street map. */
   tileDelayMs?: number;
 }
@@ -159,6 +165,7 @@ export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions
       if (opts.tileDelayMs) await new Promise((r) => setTimeout(r, opts.tileDelayMs));
       // The page may have aborted the request while it waited: then the answer goes nowhere.
       const answer = (o: Parameters<Route["fulfill"]>[0]) => route.fulfill(o).catch(() => undefined);
+      if (opts.badTile?.(Number(tile[1]), Number(tile[2]), Number(tile[3]))) return answer({ status: 500, contentType: "application/json", body: '{"error":"bad_tile"}' });
       if (opts.tileStatus === 204) return answer({ status: 204 });
       if (opts.tileStatus) return answer({ status: opts.tileStatus, contentType: "application/json", body: '{"error":"street_map_missing"}' });
       const got = await tiles.getZxy(Number(tile[1]), Number(tile[2]), Number(tile[3]));
@@ -196,3 +203,25 @@ export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions
 
 /** The launch arguments that WebGL needs in a headless Chromium with no GPU (the spike of 7f1ecaa7cd). */
 export const WEBGL_ARGS = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"];
+
+/**
+ * The tiles and the boundary files at the origin of a REAL page (CRX 11d, the captures of the CRM
+ * page). `page.route` answers `/api/maps/tiles/z/x/y` from the fixture street map file and
+ * `/api/maps/boundary/name` from the built files. The static files of `public/maps/` come from the
+ * dev server of the page.
+ */
+export async function serveMapFiles(p: Page): Promise<void> {
+  const tiles = new PMTiles(fileSource(process.env.MAPS_TILES || FIXTURE));
+  await p.route("**/api/maps/tiles/**", async (route) => {
+    const m = /\/api\/maps\/tiles\/(\d+)\/(\d+)\/(\d+)$/.exec(new URL(route.request().url()).pathname);
+    if (!m) return route.fulfill({ status: 404 });
+    const got = await tiles.getZxy(Number(m[1]), Number(m[2]), Number(m[3]));
+    if (!got) return route.fulfill({ status: 204 }).catch(() => undefined);
+    return route.fulfill({ status: 200, contentType: "application/x-protobuf", body: Buffer.from(got.data) }).catch(() => undefined);
+  });
+  await p.route("**/api/maps/boundary/*", (route) => {
+    const name = new URL(route.request().url()).pathname.split("/").pop() ?? "";
+    if (!/^(india-outline|india-states|countries)$/.test(name)) return route.fulfill({ status: 404 });
+    return route.fulfill({ status: 200, contentType: "application/geo+json", body: readFileSync(path.join(BOUNDARIES, `${name}.geojson`)) });
+  });
+}

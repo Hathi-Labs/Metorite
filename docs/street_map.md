@@ -79,6 +79,10 @@ once. So the build stays off it.
 
 4. Copy the file to the box, beside the old one, and move it into place.
 
+   ⚠️ Never `cp` or `rsync` over the live file. The gateway reads the file through `mmap`, so a
+   write in place gives the gateway a SIGBUS, and the gateway stops. Always copy to `.part`, then
+   `mv` it over the old file.
+
    ```bash
    ssh metorite 'mkdir -p /opt/acb/data/maps'
    rsync -P ./street_map.pmtiles metorite:/opt/acb/data/maps/street_map.pmtiles.part

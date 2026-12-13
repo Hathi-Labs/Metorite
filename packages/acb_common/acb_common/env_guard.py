@@ -198,6 +198,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # mapHarness.ts). A test-only read of the test runner. No integration may
     # write it.
     "MAPS_TILES",
+    # STU-MAPS MAPS-1a D1 and D6 (task 6249): the orgs whose Studio screens and
+    # chat draw a map, and the path of the street map file on the box. The
+    # path names a file of the deployment, so only the operator writes them.
+    # The `CRM_` prefix covers CRM_MAP_ORGS.
+    "MAPS_ORGS", "MAPS_PMTILES_PATH",
     # WS-FIND FIND-2 (find_engine.md section 8): the orgs whose search hits say
     # how they matched. It changes the order and the text of each answer, so
     # only the owner writes it (work_plan.md section 6 D4).
@@ -554,6 +559,13 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # D271 TC-2a (task 6036): TEAM_CHATS_ORGS opens the history of a work
     # group for an org. A tenant must not open it, so only the owner writes it.
     "TEAM_CHATS_ORGS",
+    # D272 TC-WA-1 (task 4485): TEAM_CHATS_CONNECT_ORGS opens Connect WhatsApp
+    # and the door of the link service for an org. WA_GROUP_TRIAL_SECRET is
+    # the key of the wire, and WA_GROUP_TRIAL_CONTROL is the address of the
+    # service. A tenant must not set one, so only the owner writes them.
+    "TEAM_CHATS_CONNECT_ORGS",
+    "WA_GROUP_TRIAL_SECRET",
+    "WA_GROUP_TRIAL_CONTROL",
     # WS-MCP MCP-P1b-1: APP_REQUESTS_ORGS opens the approval store of the app
     # door for an org. A request waits for a member and can then run, so only
     # the owner writes it.

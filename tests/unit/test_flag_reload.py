@@ -325,10 +325,12 @@ _READERS = {
     "CRM_JOURNEY_STRIP_ORGS": ("gateway.routes.crm.flags", "journey_strip_allowed"),
     "CRM_LEAD_ASSIGN_ORGS": ("gateway.routes.crm.flags", "lead_assign_allowed"),
     "CRM_LEAD_POINTS_ORGS": ("gateway.routes.crm.flags", "lead_points_allowed"),
+    "CRM_MAP_ORGS": ("gateway.routes.crm.flags", "map_allowed"),
     "CRM_MEETINGS_ORGS": ("gateway.routes.crm.flags", "meetings_allowed"),
     "CRM_MERGE_ORGS": ("gateway.routes.crm.flags", "merge_allowed"),
     "CRM_MIRROR_JOURNEY_ORGS": ("gateway.routes.crm.flags", "mirror_journey_allowed"),
     "CRM_MODULES_ORGS": ("gateway.routes.crm.flags", "modules_allowed"),
+    "CRM_PLACES_ORGS": ("gateway.routes.crm.flags", "places_allowed"),
     "CRM_PRICES_ORGS": ("gateway.routes.crm.flags", "prices_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_RECYCLE_BIN_ORGS": ("gateway.routes.crm.flags", "recycle_bin_allowed"),
@@ -347,6 +349,7 @@ _READERS = {
     "GRAPH_NAME_MATCH_ORGS": ("gateway.kb_entities.graph", "name_match_allowed"),
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
+    "MAPS_ORGS": ("acb_common.maps_flag", "maps_on"),
     "MCP_URL_MASK_ONLY_ORGS": ("gateway.connections.mcp", "mcp_url_mask_only_listed"),
     "MCP_URL_SEALED_ORGS": ("gateway.connections.mcp", "mcp_url_sealed_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
@@ -380,6 +383,9 @@ _READERS = {
     "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TEAM_CHANNELS_ORGS": ("gateway.team_channels.flags", "team_channels_allowed"),
+    "TEAM_CHATS_CONNECT_ORGS": (
+        "gateway.team_channels.flags", "team_chats_connect_allowed",
+    ),
     "TEAM_CHATS_ORGS": ("gateway.team_channels.flags", "team_chats_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
@@ -399,7 +405,12 @@ _READERS = {
 
 
 #: A flag → the flag that its reader needs too.
-_NEEDS = {"CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS", "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS"}
+_NEEDS = {
+    "CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS",
+    "CRM_MAP_ORGS": "CRM_PLACES_ORGS",
+    "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS",
+    "TEAM_CHATS_CONNECT_ORGS": "TEAM_CHATS_ORGS",
+}
 
 
 @pytest.mark.parametrize("flag", sorted(_READERS))

@@ -35,6 +35,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 
 import type { PendingAction } from "@/app/api/actions/pending/route";
 
+import { rowTitle as actionRowTitle } from "./lib/approvalSummary";
 import { ApprovalTabs } from "./components/ApprovalTabs";
 import {
   FULL_LIST_HREF,
@@ -417,8 +418,12 @@ export default function ApprovalsPage() {
                 <span className="shrink-0 rounded border border-primary/20 bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
                   Awaiting review
                 </span>
-                <span className="font-mono text-foreground line-clamp-1 flex-1">
-                  {r.action}
+                <span
+                  className={`${
+                    actionRowTitle(r.action, r.payload).mono ? "font-mono " : ""
+                  }text-foreground line-clamp-1 flex-1`}
+                >
+                  {actionRowTitle(r.action, r.payload).title}
                 </span>
                 {r.destructive && (
                   <span className="shrink-0 rounded border border-warning/20 bg-warning/10 px-1.5 py-0.5 text-[10px] text-warning">

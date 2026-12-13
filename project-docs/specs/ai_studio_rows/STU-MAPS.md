@@ -6,7 +6,7 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-13): CRX 11c BUILT on the branch `stu-maps-11c` (fix round 3), awaiting review, dark.** The part has no flag and no caller yet. The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1a to MAPS-6 are not built.
+**Status (2026-12-13): CRX 11c MERGED (PR 4545, `29acf62829`), dark. CRX 11c-b (task 6290, the polish of the part) is in build on the branch `maps-11c-b-mt-8c77eed0`.** The part has no flag and no caller yet. The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1a to MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has no task yet. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -190,6 +190,10 @@ MapView({
   onViewChange?,  // (view) => void, on each move
   onMoveEnd?,     // ({ view, bounds: [west, south, east, north] }) => void
   fit?,           // "markers" (default) | "none" | [west, south, east, north]
+  // added by CRX 11d: bubbles that the server counted, past MAX_CLUSTERED points
+  bubbles?,       // [{ id, lat, lng, count }], drawn as clusters with their count, never joined
+  onBubbleClick?, // (id) => void
+  // a marker also takes `approximate: true` (CRX 11d): the pin draws hollow, in its own colour
   // the frame
   height?,        // px, default 360, from 160 to 960
   emptyText?,     // the words of the "nothing to show" state
@@ -264,11 +268,11 @@ The branch is `stu-maps-11c`, cut from `stu-maps`. What the build added to the t
 - **The borders stop at zoom 8** (`BORDER_MAX_ZOOM` in `lib/maps/layers.ts`). The outline, the state lines and the region fills draw below zoom 8 only. The files are simplified at 0.03 degrees, about 3.3 km, so a line at a street zoom could put a border village on the wrong side. Below zoom 8 the error stays under 6 px. At a street zoom, no country line and no state line draws, from either source.
 - **A missing tile draws its ancestor.** The style source is `sparse` (MapLibre 6). MapView answers each tile that the file does not hold with a 404, and MapLibre draws the nearest ancestor that exists. So past zoom 6 the land outside India comes from the tiles of zoom 6, and it does not draw as water.
 - **The card stays in the map.** It sits above its point, below it near the top edge, and never past a side edge (`placeCard` in `lib/maps/geo.ts`). A card taller than the map gets the height of the map less the margins, and it scrolls.
-- **The contract of a controlled view (round 3).** `ViewEchoes` in `lib/maps/geo.ts` holds it, and the doc of the `view` prop says it to a caller. `sameView` decides what is the same view. Its step is 4 decimals of a degree or one px of the map, the larger of the two. Its zoom step is 0.01. So a view that a page rounds for its address is the same view. MapView takes each new prop by these rules, in this order:
-  1. The same `view` and the same `viewKey` as the last prop move nothing. So a page that does not echo can draw again. The map then stays where the member dragged it.
+- **The contract of a controlled view (round 3).** `ViewEchoes` in `lib/maps/geo.ts` holds it, and the doc of the `view` prop says it to a caller. `sameView` decides what is an echo of a report. Its step is 4 decimals of a degree or one px of the map, the larger of the two. Its zoom step is 0.01. So a view that a page rounds for its address is an echo. Only an echo (rule 2) has this rounding. Rules 1 and 4 use `sameSpot`, which is 1 px (11c-b), so a command 8 m away at zoom 18 moves the map. MapView takes each new prop by these rules, in this order:
+  1. The same `view` (less than 1 px apart) and the same `viewKey` as the last prop move nothing. So a page that does not echo can draw again. The map then stays where the member dragged it.
   2. A prop with the same `viewKey` can be an echo. It is an echo when its `view` is the same as a report since the last command. It moves nothing, so it never stops an animation or a drag. The echo uses up that report and each report before it. An echo of each move, exact or rounded, and an echo on `onMoveEnd` only, are all echoes.
   3. Any other prop is a command, and the map jumps there. A view that the map showed before is a command too (Back). A new `viewKey` is always a command.
-  4. A command to the view that the map shows now needs no move. A command that moves clears the reports.
+  4. A command to the view that the map shows now (less than 1 px apart) needs no move. A command that moves clears the reports.
   - A page that does not echo sets a new `viewKey` with each command. Then "Go to a place" twice works, and so does Back to a view that the map showed since the last command.
   - MapView reports the moves of the member and of an animation. A move that a command or the fit causes is no report, so a command never comes back as an echo of itself. `onViewChange` still gets it.
   - Fences: `requests.test.ts` (the rules), and `e2e/map-view.spec.ts` with the harness `?echo=each|rounded|moveend|none`.
@@ -276,8 +280,9 @@ The branch is `stu-maps-11c`, cut from `stu-maps`. What the build added to the t
 - **One call for each tile.** The tile loader (`lib/maps/tileLoader.ts`) joins the asks in flight, and keeps 512 tiles in an LRU.
   - Each ask that joins a call is one waiter with its own signal. When every waiter of a call has aborted, the loader aborts the call (round 3). So a quick move stops the tiles of the views that it left.
   - It asks once more after `runtime_busy`, after 400 ms. A 429 comes from `door_limiter`, which counts each refused call in fixed windows. So the loader asks once more after a 429 only after its `Retry-After`, and only when that is 5 s or less. A 429 with no `Retry-After` gets no retry.
-- **The tile answers of MAPS-1a D6 (round 3).** The page transport answers 204 as a missing tile. MapView gives MapLibre a 404 for it, so the parent tile draws, and the loader keeps it. A tile answer of 404 means that the org has neither map flag. Then each map of the page shows the failed state, and the loader keeps nothing. Try again forgets the missing tiles that the loader keeps.
-- **When the street map is down.** When 3 tile requests fail in a row with no tile drawn between them, the map shows the failed state with Try again. This holds after the first draw too, so an outage never leaves an empty sea (round 3). A 503 `street_map_missing` and a 429 that gets no retry both count.
+- **The tile answers of MAPS-1a D6 (round 3).** The page transport answers 204 as a missing tile. MapView gives MapLibre a 404 for it, so the parent tile draws, and the loader keeps it. A tile answer of 404 means that the org has neither map flag. Then each map of the page shows its own words ("Maps are not turned on for this company. An admin can turn them on.") with a quiet "Check again" and no Try again, and the loader keeps nothing (11c-b). Try again forgets the missing tiles that the loader keeps.
+- **When the street map is down.** Before the first draw, when 3 tile requests fail in a row with no tile drawn between them, the map shows the failed state with Try again. A 503 `street_map_missing` and a 429 that gets no retry both count. After the first draw (11c-b), a short loss of the network must not fail the map. A tile error starts a timer of 5 s (`OUTAGE_MS` in `MapView.tsx`). A tile that draws does not clear it, because a cached tile draws in an outage too. At the end, the part probes one tile that failed, with a timeout of 8 s. The probe aborts on Try again and on unmount. The map fails only when the street map is down: the probe fetch throws or times out, or it answers 502, 503 or 504. A definite answer about that one tile (a 500, a 413) means that the server is up, so the tile is missing and the map stays. A probe answer of 429, 401 or 403 fails the map too, with plain words ("The map is busy…", or sign in again), because no tile loads then. A tile that fails is not a failed map. The tile that the probe asked stays a hole while it stays in view when it answered a definite error. It loads again when it re-enters the view, or on Try again. When the probe shows that the server is up, the part asks `map.refreshTiles` for the tiles that failed, with their ids, because MapLibre does not load an errored tile again by itself. Without the ids, MapLibre 6.22 leaves the tiles at "loading". Try again keeps the camera of the member and fits no more. The failed state of a company with no map flag (404) offers a quiet "Check again", which makes the map again.
+- **Known cosmetic (11c-b).** Rule 4 with `sameSpot` adds a second `jumpTo` to a rounded echo at a street zoom: a shift of about 4 px. The echo is read as a command there when the map has moved on. It is cosmetic, and 11d may tighten it.
 - **The credit links.** DataMeet, Natural Earth, Protomaps and "© OpenStreetMap" are links. The last opens the copyright page of OpenStreetMap, as the attribution guidelines of the OSMF ask. The title of each link names its licence.
 - **The credit on a narrow map (round 3).** A map narrower than 30 rem shows "© OpenStreetMap" on one line, and a button "Show all map credits" opens the full line. The band lets a press through to the map, and only a link and the button take the pointer.
 - **The licences.** `gateway/maps/data/README.md` records the DataMeet licences as found. The sprites ship the MIT notice of `tangrams/icons`.
@@ -292,6 +297,11 @@ The branch is `stu-maps-11c`, cut from `stu-maps`. What the build added to the t
 ## MAPS-1a — the map in a screen frame, and the tile routes (HIGH), task 6249
 
 **Depends on 11c.** 11c brings `MapView.tsx`, the style, the glyph and sprite files, the boundary files, the street map file and its fixture. MAPS-1a builds the frame half, the lane and the routes on them.
+
+**Two slices (the audit of 2026-12-13).**
+
+- **1a-i, the server half (task 6249).** D1, D5, D6 and D8 to D10. Done-when 6, 7, 8 and 14, and the fence of 10.
+- **1a-ii, the frame half (task 6291).** D2, D3, D4 and D7. Done-when 1 to 5, 9, 11, 12 and 13.
 
 Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORGS` is OWNER-GATE (`enforcement-flip`), after the owner preview (D145).
 
@@ -321,7 +331,11 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - `buildSrcDoc` uses it only for the kind `screen`, and only when the caller passes the `studio_maps` fact. `CustomScreen.tsx` passes it through `SandboxedHtml`.
 - The artifact frame, and a screen frame with the fact off, keep `FRAME_CSP`.
 - A `blob:` worker takes the CSP of the frame that starts it. So `connect-src 'none'` binds the worker too. The spike measured this.
-- **The credit links need another way to open (found in 11c round 3).** A screen frame has no `allow-popups`, so a credit link with `target="_blank"` opens nothing there. MAPS-1a gives the links a way to open that the frame allows. One way is a bridge call that asks the parent to open the page. The credit stays in view in the frame in each case (CRX rule 7).
+- **The credit links open through the bridge (found in 11c round 3, chosen by the audit).** A screen frame has no `allow-popups`. Both frames of `SandboxedHtml.tsx` set `sandbox="allow-scripts"` only. So a credit link with `target="_blank"` opens nothing there.
+  - The kit calls `cc.maps.openCredit(id)`. The id is the `name` of one of the 4 entries of `MAP_CREDITS` (`lib/maps/words.ts`).
+  - The parent opens the fixed `href` of that entry, with `noopener`. The call takes no URL, so a frame can open no other page.
+  - Any other id gets `door_refused`, and the parent opens nothing.
+  - The credit stays in view in the frame in each case (CRX rule 7).
 
 **D3. The libraries of a screen.**
 
@@ -350,6 +364,9 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
   - 3,000 calls for each mount. The next call gets `runtime_busy`.
   - These limits count the ancestor ladder of a sparse source. Past zoom 6 outside India, MapLibre asks for each missing tile and then for each ancestor, up to 10 levels, for each child. The tile loader of 11c (`lib/maps/tileLoader.ts`) joins the asks in flight and keeps 512 tiles (32 MiB) for each page. So each z/x/y costs one call for each page, and a view of 12 tiles at zoom 14 over Dubai costs about 12 + 8 calls, not 90.
   - 512 KiB for each answer. A larger answer gets `limit_exceeded`.
+  - **The 429 of the gateway is the real limit (the audit).** The gateway lets each member make 1,200 calls a minute (D6), which is 20 a second. The lane bucket of 60 a second and the 3,000 calls of a mount do not keep a page under that cap. The lane gives the 429 and its `Retry-After` to the kit as the answer of the call. The tile loader of 11c then waits a `Retry-After` of 5 s or less, or counts a failure.
+  - The lane test of the sparse ladder is part of 1a-ii (task 6291). A view of 12 tiles at zoom 14 over Dubai costs 12 + 8 = 20 calls, not 90.
+  - 1a-ii also checks the 512 KiB cap against each boundary file. `countries.geojson` of 11c is 703,308 bytes, so the lane cap refuses it as it stands.
 - The dispatcher checks each part of a request before any fetch. A bad part gets `door_refused`, and no fetch runs.
 - The parent replies with the bytes by transfer, as `door.file` does.
 - The parent keeps a memory cache of 32 MiB for each page, keyed by the request. The frames of one page share it.
@@ -361,7 +378,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 
 - It takes GET for `tiles/{z}/{x}/{y}` and `boundary/{name}`. MAPS-2 adds one POST.
 - A request with no `sameOrigin(req)` gets 403.
-- A path part outside the closed set gets 404, and no gateway call runs.
+- A path part outside the closed set gets 400 `bad_map_request`, never 404, and no gateway call runs (D10).
 - It sends the session to the gateway, and passes back `Content-Type`, `Cache-Control` and `ETag`.
 
 **D6. The gateway.**
@@ -379,6 +396,49 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - Each member has a cap of 1,200 tile calls a minute, through the one limiter `acb_common.door_limiter.take`, as L1e uses it. Its key has the tenant prefix. Past the cap, the answer is 429 `maps_busy`, with the `Retry-After` of the limiter. A missing tile is a call too, with the ancestors that the ladder asks for. The tile loader asks for each z/x/y once for each page. After a 429 it asks once more only after a `Retry-After` of 5 s or less, because the limiter counts each refused call.
 
 **D7. The preview pane.** Tiles work in the preview pane of the IDE too. A tile holds no data of the org, so the sample door may serve it.
+
+**D8. One zoom bound (the audit).** `TILE_MAX_ZOOM = 15` in `src/lib/maps/requests.ts` is the one bound of a tile request.
+
+- The BFF imports `validTile` from `requests.ts`, so it has no number of its own.
+- The gateway keeps the twin `TILE_MAX_ZOOM = 15` in `gateway/maps/street_map.py`. The lane of 1a-ii imports `requests.ts`.
+- `MAX_ZOOM` of `scripts/maps-street-map.mjs` builds the file, and it equals the bound.
+- The header of the fixture says `max_zoom` 12, because the fixture holds 8 tiles only. So the fence holds the fixture at or below the bound, not equal to it.
+- Fence: `tests/unit/test_maps_routes.py` fails when the gateway twin, `requests.ts` or `maps-street-map.mjs` differ, or when the fixture header is past the bound. `route.test.ts` of the BFF fails when the BFF takes a zoom past `TILE_MAX_ZOOM`.
+
+**D9. The input grammar of the gateway (the audit).** The routes check each part before any read.
+
+- `z`, `x` and `y` are plain decimal integers with no sign and no leading zero (`0` or `[1-9][0-9]*`). `z` is at most 15, and `x` and `y` are less than `2^z`.
+- A boundary name is one of the 3 names of D4. A fixed map gives the file of each name, so a name never goes into a path.
+- Any other part, and any other path under `/maps`, gets 400 `bad_map_request` and never 404. No file opens. The test sends `../`, `%2e`, `1e3`, `-1` and `01`.
+- **404 means only that the org has neither map flag (the review of 11c-b, task 6290).** The page transport and MapView read a tile 404 as "Maps are not turned on for this company". So a bad request must never answer 404, in the gateway or in the BFF.
+
+**D10. Each answer, pinned (the audit).** The checks run in this order: the session, the flag, the grammar, the cap, and then the file.
+
+| Case | The gateway | The BFF |
+|---|---|---|
+| No session | 401 (the app-wide guard) | 401 |
+| A request from another site | none | 403, and no gateway call |
+| Neither map flag holds the org | the one 404 body, before any file opens | passes the 404 and its body |
+| A part or a path outside the grammar, a zoom of 16 included | 400 `bad_map_request`, and no file opens | 400 `bad_map_request`, and no gateway call |
+| Past the cap of the member or of the org | 429 `maps_busy`, with `Retry-After` | passes the 429, its body and its `Retry-After` |
+| `If-None-Match` holds the `ETag` | 304 with no body, and no read of the tile | forwards the header, and passes the 304 with no body |
+| The limiter has no Redis | 503 `store_busy`. The route fails closed | passes the 503 and its body |
+| The file does not hold the tile | 204 with no body | 204 with no body |
+| No file, an empty `MAPS_PMTILES_PATH`, or a file that is not PMTiles v3 | 503 `street_map_missing`, with one log line | passes the 503 and its body |
+| A tile past 512 KiB when unzipped | 500 `tile_too_large`, with one log line | passes the 500 and its body |
+| A tile or a boundary file | 200 with the bytes | passes the bytes, `Content-Type`, `Cache-Control` and `ETag` |
+
+- 204 means a missing tile, and 404 means that the org has neither flag (`host.ts` of 11c). A bad request is 400, never 404.
+- The flag runs before the grammar in the gateway. So an org on neither flag gets 404 for each path, and an org on a flag gets 400 for a bad one.
+- Only a 200 and a 304 carry `Cache-Control: private, max-age=86400`. So a 404 of a flag that is off never stays in a cache after a flip.
+- The cap counts the tile route and the boundary route together, in one counter for each member. The key is `cc:<org>:door-rl:maps:call:minute:<bucket>:<member hash>`, through `tenant_redis`. A session with no address counts as one member of its org.
+- **The cap of the org (fix round 1).** Each org also has a cap of 3,600 calls a minute, 3 times the cap of a member. Its key is `cc:<org>:door-rl:maps:org:minute:<bucket>:all`. A call that the member cap refuses does not count for the org. The reason: the gateway is one process, and a leaf that the LRU does not hold costs about 10 ms of CPU. With no org cap, a few members of one org could take the process from each tenant.
+- **304 (fix round 1).** The BFF forwards only `If-None-Match` from the browser, up to 512 characters. When it holds the `ETag`, the gateway answers 304 with no body and does not read the tile. The 304 still counts against the cap.
+- The unzip stops at the cap (`zlib` with a `max_length`), so a small tile can never grow past it in memory.
+- The setting `MAPS_PMTILES_PATH` is not a per-org list, so it lives in `settings.py`. A change needs a restart.
+- The reader keeps the header and the root directory in memory. It keeps 64 leaf directories in an LRU, about 45 MB. Measured on 2026-12-13: one leaf holds 4,096 entries, 704 KB as Python objects, and takes about 10 ms to parse. The full file has about 1,160 leaves (817 MB), so the reader cannot keep each one. A view at zoom 15 needs 1 to 3 leaves, so 64 leaves hold the views of about 20 to 30 places.
+- **A cut or broken leaf (fix round 1).** A partial copy or a full disk can cut a leaf while the header and the root still read. Each tile under that leaf then gets 503 `street_map_missing`, with one log line. The reader keeps the leaf as bad for 60 s, so it does not parse the leaf on each request.
+- The sha256 at the start runs in a thread after the start. So the start does not wait for the 4 GB read, and the `ETag` does not use it. The `ETag` is a hash of the size, the change time, the header and the root directory.
 
 ### Done when (MAPS-1a)
 
@@ -399,13 +459,26 @@ Each item names its fence (R7). MAPS-1a has no SQL, so no item is R8.
    - a bad kind, zoom, `x`, `y`, font stack, range, sprite or boundary name gets `door_refused`, and no fetch runs.
 
    Fence: `ccBridge.test.ts`.
-6. The gateway serves the closed set from the file for an org on either flag. Each other org gets the one 404 body. A tile that the file does not hold gets 204, and a missing file gets 503. A member past the cap gets 429 `maps_busy`. No route calls another host. The start writes the one log line of the sha256 of the file. Fence: `tests/unit/test_maps_routes.py` (new), on a fixture file, and `tests/unit/test_tenant_redis.py` (the key of the limiter has the prefix).
-7. The BFF refuses a request from another site with 403. A part outside the closed set gets 404, and no gateway call runs. Fence: `src/app/api/maps/[[...path]]/route.test.ts` (new).
+6. The gateway serves the closed set from the file for an org on either flag. Each other org gets the one 404 body. A tile that the file does not hold gets 204, and a missing file gets 503. A member past the cap gets 429 `maps_busy`. No route calls another host. The start writes the one log line of the sha256 of the file. Fence: `tests/unit/test_maps_routes.py` (new), on a fixture file, and `tests/unit/test_maps_redis_keys.py` (new, the key of the limiter has the prefix). The audit pins these answers (D10):
+   - An org on neither flag gets 404 and not 503, also with no file. The test replaces the reader with one that raises, so it proves that the flag check runs before any file opens.
+   - 204 is a missing tile, and 404 is a flag that is off.
+   - A bad part or a path outside the closed set gets 400 `bad_map_request`, never 404.
+   - The 429 carries `Retry-After`.
+   - A tile past 512 KiB gets 500 `tile_too_large`.
+   - An empty `MAPS_PMTILES_PATH` gets 503 `street_map_missing`.
+   - A new case runs the limiter of the route on a fake client. It reads each key that the client gets, and each key has the prefix of the org. A listing of the namespace alone is not enough. The case is in `test_maps_redis_keys.py`, beside `test_tenant_redis.py`: that file is over the scanner budget (`test_scanner_budget.py`), so a pull request that edits it fails.
+7. The BFF refuses a request from another site with 403. A part outside the closed set gets 400 `bad_map_request` and never 404, and no gateway call runs. A zoom of 16 is such a part. Fence: `src/app/api/maps/[[...path]]/route.test.ts` (new). The audit pins these answers (D10):
+   - The BFF passes a 204 with no body.
+   - It passes the 404 of a flag that is off, with its body.
+   - It passes a 429 with its `Retry-After`, and a 503 with its body.
+   - It passes the bytes of a 200 with `Content-Type`, `Cache-Control` and `ETag`.
 8. `flag_registry.py` and `docs/flag_reload.md` list `MAPS_ORGS` and `CRM_MAP_ORGS`, and the shell read answers `studio_maps`. Fence: `tests/unit/test_flag_registry.py`, `tests/unit/test_flag_reload.py` and `tests/unit/test_auth_me_shell.py`.
 9. The vendor file of `maplibre-gl` has the version of `package.json`. The sha256 pin of `@cc/ui/maps` holds, and the outside kit does not change. Fence: `screenAssetBuild.test.ts` and `src/lib/studio/outsideKit/kitFiles.test.ts`.
 10. The limits match their twins and the golden file. Fence: `tests/unit/test_studio_code_error_codes.py` and `src/lib/studio/codeErrors.test.ts`.
 11. The refusal words of a map import are the same in the browser and in the server port. Fence: `tests/unit/test_studio_screen_imports.py`.
 12. The UI gate of DESIGN_SYSTEM §11 passes, with four captures: light, dark, compact density and a changed accent. One capture is at 390 px, and the PR holds a `Visual review:` line. Fence: advisory (the UI gate).
+13. A credit link in a screen frame opens through `cc.maps.openCredit(id)` (D2). The parent opens only the fixed `href` of one of the 4 credit names. Any other id gets `door_refused`, and the parent opens nothing. Fence: `ccBridge.test.ts` (1a-ii, task 6291).
+14. The BFF, the gateway and the lane use the one zoom bound of `requests.ts` (D8). Fence: `tests/unit/test_maps_routes.py` and `src/app/api/maps/[[...path]]/route.test.ts`.
 
 ### Risks (MAPS-1a)
 
@@ -422,14 +495,14 @@ Each item names its fence (R7). MAPS-1a has no SQL, so no item is R8.
 - `tsconfig.json` and `vitest.config.ts`: the alias `@cc/ui/maps`, beside the alias `@cc/ui/blocks` that each file has (D3).
 - `src/app/build/apps/lib/ccBridge.ts`, `src/lib/studio/limits.ts`, `packages/acb_common/acb_common/studio_limits.py` and the golden file: D4.
 - `src/app/api/maps/[[...path]]/route.ts` (new): D5.
-- `apps/services/gateway/gateway/routes/maps.py` (new), `gateway/maps/street_map.py` (new), `gateway/main.py` and `uv.lock`: D6.
+- `apps/services/gateway/gateway/routes/maps.py` (new), `gateway/maps/street_map.py` (new), `gateway/main.py`, `acb_common/settings.py` (`MAPS_PMTILES_PATH`) and `uv.lock`: D6.
 - `packages/acb_common/acb_common/maps_flag.py` (new), `flag_registry.py`, `routes/admin/me.py`, `src/lib/shell/shellPrefs.ts` and `docs/flag_reload.md`: D1.
 - `e2e/studio-map-frame.spec.ts` (new), and `e2e/maps-browsers.config.ts` (from 11c), which gets the test of done-when 3.
 
 ### Verify (MAPS-1a)
 
 ```bash
-timeout 900 uv run pytest -q tests/unit/test_maps_routes.py tests/unit/test_tenant_redis.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py tests/unit/test_auth_me_shell.py tests/unit/test_studio_code_error_codes.py tests/unit/test_studio_screen_imports.py
+timeout 900 uv run pytest -q tests/unit/test_maps_routes.py tests/unit/test_maps_redis_keys.py tests/unit/test_tenant_redis.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py tests/unit/test_auth_me_shell.py tests/unit/test_studio_code_error_codes.py tests/unit/test_studio_screen_imports.py
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps src/lib/studio/customScreenFrame.test.ts src/lib/studio/frameRuntime.test.ts src/lib/studio/screenCompile.test.ts src/lib/studio/screenAssetBuild.test.ts src/lib/studio/outsideKit/kitFiles.test.ts src/lib/studio/codeErrors.test.ts src/app/build/apps/lib/ccBridge.test.ts src/lib/shell/shellPrefs.test.ts "src/app/api/maps/[[...path]]/route.test.ts"
 cd workbench/control_plane && npx playwright test e2e/studio-map-frame.spec.ts --project=ci && npx playwright test -c e2e/maps-browsers.config.ts
 cd workbench/control_plane && node scripts/build-studio-kit.mjs --check
@@ -437,6 +510,20 @@ python3 scripts/ai_studio_rows.py check
 ```
 
 Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on `MAPS_ORGS` in the local flags, and open a screen with a `MapView`. Check each state: no records, one record, 300 or more records, light and dark.
+
+### Built (1a-i), 2026-12-13
+
+1a-i is BUILT on the branch `maps-1a-i-mt-692e08de` (task 6249), dark. 1a-ii (task 6291) is not built.
+
+- **What is built.** D1, D5, D6 and D8 to D10. Done-when 6, 7, 8 and 14, and the fence of 10 (`map_tile_bytes` in the twins and the golden file).
+- **The flags.** `MAPS_ORGS` and `CRM_MAP_ORGS` are in `flag_registry.py`, and `acb_common/maps_flag.py` holds `maps_on` and `tiles_on`. CRX 11d (PR 4560) registered `CRM_MAP_ORGS` first, with its reader `crm.flags.map_allowed`. 1a-i keeps that entry, and `tiles_on` reads the same field. Neither flag is in `OWNER_ONLY_FLAGS`, because a tile spends nothing. The flip of `MAPS_ORGS` stays an `enforcement-flip`, after the owner preview.
+- **The dependency.** `pmtiles` 3.8.1 of Protomaps (BSD 3-Clause, pure Python). The lock pins 3.8.1, because 3.8.2 is two days old and changes only the writer.
+- **What the build chose.**
+  - The cap counts each member, as D6 says, inside the key space of the org. It counts the tile route and the boundary route together.
+  - The gateway answers each other path under `/maps` with 400 `bad_map_request` for an org on a flag. So no path of `/maps` answers 404 for such an org.
+  - `dev_up.sh` gives the local gateway the fixture as `MAPS_PMTILES_PATH`, or the file of `DEV_UP_MAPS_PMTILES`.
+- **The local run (2026-12-13, fixture, `DEV_UP_ORGS_ON="MAPS_ORGS"`).** Through the BFF, `0/0/0` gave 200 with 93,230 plain bytes and `12/2930/1899` gave 251,504. `3/0/0` gave 204 with no body, and zoom 16 gave 400. With the flag off, each tile and boundary gave the one 404. The start line gave the sha256 that `sha256sum` gives for the fixture.
+- **Open.** The street map file is not on the box, and `MAPS_PMTILES_PATH` is not set there (`deploy-write`, `env-write`, `docs/street_map.md`).
 
 ---
 

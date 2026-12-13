@@ -19,10 +19,11 @@ import { routePoints } from "./geo";
 import type { MapPalette } from "./paint";
 import { pointColor } from "./paint";
 import { boundaryUrl } from "./requests";
-import type { Expression, GeoCollection, GeoFeature, LayerSpec, MapColorBy, MapMarker, MapRoute, SourceSpec, StyleSpec } from "./types";
+import type { Expression, GeoCollection, GeoFeature, LayerSpec, MapBubble, MapColorBy, MapMarker, MapRoute, SourceSpec, StyleSpec } from "./types";
 
 export const SOURCES = {
   markers: "cc-markers",
+  bubbles: "cc-bubbles",
   ring: "cc-ring",
   routes: "cc-routes",
   outline: "cc-outline",
@@ -40,6 +41,8 @@ export const LAYERS = {
   route: "cc-route",
   clusters: "cc-clusters",
   clusterCount: "cc-cluster-count",
+  bubbles: "cc-bubbles",
+  bubbleCount: "cc-bubble-count",
   pointLabels: "cc-point-labels",
   pointBoxes: "cc-point-boxes",
   points: "cc-points",
@@ -55,7 +58,12 @@ export const CLUSTER_MAX_ZOOM = 11;
 export const COUNT_FONT = ["Noto Sans Medium"];
 /** The font of the name of a point: the regular stack of the style. */
 export const LABEL_FONT = ["Noto Sans Regular"];
-/** The padding of the box of a cluster count, in px: the box then covers about the smallest cluster. */
+/**
+ * The padding of the box of a cluster count, in px. The larger cluster places first and the sort
+ * keys make it draw last (CRX 11d, the overlap of `7-phone-collapsed`). At 14 px a box reached past
+ * its circle and hid the count of a circle that no larger circle touched, so it is 8 px, as 11c had
+ * it. The e2e case "a circle that no larger circle touches keeps its count" holds it.
+ */
 export const COUNT_PADDING = 8;
 /** The gap from a point to the top of its name, in em. The name then clears the ring of its point. */
 export const LABEL_OFFSET_EM = 1.2;
@@ -83,10 +91,76 @@ export function markerData(markers: readonly MapMarker[], colorBy: MapColorBy | 
     features: markers.map(
       (m): GeoFeature => ({
         type: "Feature",
-        properties: { id: m.id, c: pointColor(m, colorBy, palette), ...(m.label ? { label: m.label } : {}) },
+        properties: {
+          id: m.id,
+          c: pointColor(m, colorBy, palette),
+          ...(m.label ? { label: m.label } : {}),
+          ...(m.approximate ? { a: 1 } : {}),
+        },
         geometry: { type: "Point", coordinates: [m.lng, m.lat] },
       }),
     ),
+  };
+}
+
+/** The abbreviated count of a bubble: 950, 1.2k, 20k, 1.5M. */
+export function abbreviate(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1e6) return `${Math.round(n / 100) / 10}k`.replace(".0k", "k");
+  return `${Math.round(n / 1e5) / 10}M`.replace(".0M", "M");
+}
+
+/** The GeoJSON of the server bubbles (CRX 11d). `n` is the count, `t` its short text. */
+export function bubbleData(bubbles: readonly MapBubble[]): GeoCollection {
+  return {
+    type: "FeatureCollection",
+    features: bubbles.map(
+      (b): GeoFeature => ({
+        type: "Feature",
+        properties: { id: b.id, n: b.count, t: abbreviate(b.count) },
+        geometry: { type: "Point", coordinates: [b.lng, b.lat] },
+      }),
+    ),
+  };
+}
+
+/** A step ramp on the count `n` of a bubble, with the steps of a cluster. */
+function bubbleStep(values: readonly (string | number)[]): Expression {
+  const out: Expression = ["step", ["get", "n"], values[0]];
+  CLUSTER_STEPS.forEach((n, i) => out.push(n, values[i + 1]));
+  return out;
+}
+
+export function bubbleLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.bubbles,
+    type: "circle",
+    source: SOURCES.bubbles,
+    layout: { "circle-sort-key": ["get", "n"] },
+    paint: {
+      "circle-color": bubbleStep(p.ramp),
+      "circle-radius": bubbleStep(CLUSTER_RADII),
+      "circle-stroke-color": p.halo,
+      "circle-stroke-width": 2,
+    },
+  };
+}
+
+export function bubbleCountLayer(p: MapPalette): LayerSpec {
+  return {
+    id: LAYERS.bubbleCount,
+    type: "symbol",
+    source: SOURCES.bubbles,
+    layout: {
+      "text-field": ["get", "t"],
+      "text-font": COUNT_FONT,
+      "text-size": 12,
+      "symbol-sort-key": ["-", 0, ["get", "n"]],
+      "text-allow-overlap": false,
+      "text-ignore-placement": false,
+      "text-padding": COUNT_PADDING,
+    },
+    paint: { "text-color": bubbleStep(p.rampInk) },
   };
 }
 
@@ -109,6 +183,8 @@ export function clusterLayer(p: MapPalette): LayerSpec {
     type: "circle",
     source: SOURCES.markers,
     filter: ["has", "point_count"],
+    // A larger cluster draws last, so it covers a smaller one and never the other way round.
+    layout: { "circle-sort-key": ["get", "point_count"] },
     paint: {
       "circle-color": countStep(p.ramp),
       "circle-radius": countStep(CLUSTER_RADII),
@@ -128,9 +204,11 @@ export function clusterCountLayer(p: MapPalette): LayerSpec {
       "text-field": ["get", "point_count_abbreviated"],
       "text-font": COUNT_FONT,
       "text-size": 12,
-      // A count always draws. It also keeps a box near the size of the smallest cluster, so the name
-      // of a point never goes under a cluster (MapLibre places the higher layer first).
-      "text-allow-overlap": true,
+      // The largest cluster places first (a lower key places first), and a count whose box meets a
+      // placed one does not draw: it would sit inside the circle of the larger cluster. The box also
+      // keeps the name of a point off a cluster (MapLibre places the higher layer first).
+      "symbol-sort-key": ["-", 0, ["get", "point_count"]],
+      "text-allow-overlap": false,
       "text-ignore-placement": false,
       "text-padding": COUNT_PADDING,
     },
@@ -145,10 +223,11 @@ export function pointLayer(p: MapPalette): LayerSpec {
     source: SOURCES.markers,
     filter: ["!", ["has", "point_count"]],
     paint: {
-      "circle-color": ["get", "c"],
+      // An approximate point (`a`) is hollow: the card colour inside, its own colour as the ring.
+      "circle-color": ["case", ["==", ["get", "a"], 1], p.halo, ["get", "c"]],
       "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, 4, 10, 7],
-      "circle-stroke-color": p.halo,
-      "circle-stroke-width": 1.5,
+      "circle-stroke-color": ["case", ["==", ["get", "a"], 1], ["get", "c"], p.halo],
+      "circle-stroke-width": ["case", ["==", ["get", "a"], 1], 2.5, 1.5],
     },
   };
 }
@@ -346,6 +425,8 @@ export interface OverlayInput {
   routes: readonly MapRoute[];
   /** The largest region value, or `null` with no regions. */
   regionMax: number | null;
+  /** The server bubbles (CRX 11d). Absent, the style holds none of their layers. */
+  bubbles?: readonly MapBubble[];
 }
 
 /**
@@ -367,6 +448,7 @@ export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
     [SOURCES.markers]: markerSource(markerData(input.markers, input.colorBy, p), input.cluster),
     [SOURCES.ring]: { type: "geojson", data: ringData(input.ring) },
   };
+  if (input.bubbles) sources[SOURCES.bubbles] = { type: "geojson", data: bubbleData(input.bubbles) };
   const below: LayerSpec[] = [];
   if (input.regionMax !== null) {
     sources[SOURCES.countries] = boundarySource("countries");
@@ -375,6 +457,7 @@ export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
   below.push(statesLineLayer(p), outlineLayer(p));
   const top: LayerSpec[] = [...routeLayers(p), pointLayer(p), pointLabelLayer(p), pointBoxLayer()];
   if (input.cluster) top.push(clusterLayer(p), clusterCountLayer(p));
+  if (input.bubbles) top.push(bubbleLayer(p), bubbleCountLayer(p));
   top.push(ringLayer(p));
   return {
     ...base,

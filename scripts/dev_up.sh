@@ -311,6 +311,20 @@ gateway_env() {
   tool_build_env
   profile_env root
   model_url_env
+  maps_env
+}
+
+# maps_env: the street map file of the stack (STU-MAPS MAPS-1a D6, task 6249).
+# The default is the fixture of 11c (8 tiles), so a map draws with no build.
+# DEV_UP_MAPS_PMTILES names another file, such as the 22 MB `local` build:
+#   bash scripts/maps/build_street_map.sh local C:/maps-data/street_map_local.pmtiles
+#   DEV_UP_MAPS_PMTILES=C:/maps-data/street_map_local.pmtiles bash scripts/dev_up.sh --restart gateway
+# The map routes stay dark until MAPS_ORGS or CRM_MAP_ORGS holds the org
+# (DEV_UP_ORGS_ON="MAPS_ORGS").
+maps_env() {
+  local f="${DEV_UP_MAPS_PMTILES:-$REPO/tests/fixtures/maps/street_map_fixture.pmtiles}"
+  [ "$WIN" = 1 ] && f="$(cygpath -m "$f" 2>/dev/null || printf '%s' "$f")"
+  printf 'MAPS_PMTILES_PATH=%s\n' "$f"
 }
 
 # DEV_SIGNED_IN_EMAIL: the member that src/lib/gateway.ts signs in as when the

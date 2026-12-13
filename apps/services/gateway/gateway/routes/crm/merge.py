@@ -559,6 +559,12 @@ def _take(kept: Any, other: Any, entity: Entity, offered: Iterable[str],
     shown = set(offered)
     if entity is ORGANIZATIONS and _empty(_value(kept, "address")):
         out["address"] = _value(other, "address")
+    # CRX 11a: the place of the other record when the kept one has none, as the
+    # address. Off the flag, nothing.
+    from gateway.routes.crm import places
+
+    place = places.merge_values(entity, kept, other)
+    out.update(place)
     mine = from_jsonb(kept.custom) or {}
     for key, value in (from_jsonb(other.custom) or {}).items():
         if ip.CUSTOM + key not in shown and _empty(mine.get(key)) and not _empty(value):
@@ -571,7 +577,9 @@ def _take(kept: Any, other: Any, entity: Entity, offered: Iterable[str],
     if other.last_activity_at and (
             kept.last_activity_at is None or other.last_activity_at > kept.last_activity_at):
         out["last_activity_at"] = wire(other.last_activity_at)
-    return {k: v for k, v in out.items() if v != _value(kept, k)}
+    # The ten place columns are one value: each one goes in `after` and so in
+    # `before`, also an empty one, so an Undo puts back all ten or none.
+    return {k: v for k, v in out.items() if k in place or v != _value(kept, k)}
 
 
 def _as_row(values: dict[str, Any], gone: Iterable[str] = ()) -> dict[str, Any]:
@@ -582,7 +590,9 @@ def _as_row(values: dict[str, Any], gone: Iterable[str] = ()) -> dict[str, Any]:
         if key.startswith(ip.CUSTOM):
             put[key.removeprefix(ip.CUSTOM)] = value
         else:
-            out[key] = Decimal(str(value)) if isinstance(value, float) else value
+            # The point of a place (CRX 11a) is a double, never a numeric.
+            out[key] = (Decimal(str(value)) if isinstance(value, float)
+                        and key not in ("lat", "lng") else value)
     drop = tuple(k.removeprefix(ip.CUSTOM) for k in gone)
     if put or drop:
         out["custom"] = CustomMerge(put=put, drop=drop)
@@ -699,11 +709,20 @@ async def _values_back(db: Any, entity: Entity, record: Any, before: dict[str, A
     """Give the kept record its old values. It returns the label of each one that a
     person changed since, or that a merge after this one set (*later*), so it stayed."""
     mine = [k for k in after if k not in later and _value(record, k) == after[k]]
+    # CRX 11a: the ten place columns are one value. All go back, or none when
+    # the record changed its place since the merge.
+    from gateway.routes.crm.places import PLACE_COLUMNS
+
+    placed = [k for k in after if k in PLACE_COLUMNS]
+    place_kept = bool(placed) and not all(k in mine for k in placed)
+    if place_kept:
+        mine = [k for k in mine if k not in PLACE_COLUMNS]
     gone = [k for k in mine if k.startswith(ip.CUSTOM) and before.get(k) is None]
     values = {k: before.get(k) for k in mine if k not in gone}
     await update_row(db, entity.table, str(record.id), _as_row(values, gone))
     labels = await _fields(db, entity)
-    return [labels[k] for k in after if k not in mine and k in labels]
+    kept = [labels[k] for k in after if k not in mine and k in labels]
+    return [*kept, "Place"] if place_kept else kept
 
 
 def _few(labels: list[str]) -> str:

@@ -16,6 +16,13 @@
  * - POST   /api/team-chats/{id}/import     add a later file (multipart)
  * - PATCH  /api/team-chats/{id}            the title, the readers, the period
  * - DELETE /api/team-chats/{id}            remove the group
+ * - GET    /api/team-chats/whatsapp                 the state of the number (TC-WA-3)
+ * - POST   /api/team-chats/whatsapp/connect         start a pairing (JSON)
+ * - POST   /api/team-chats/whatsapp/cancel          end the pairing of this admin
+ * - GET    /api/team-chats/whatsapp/groups          the groups of the number
+ * - POST   /api/team-chats/whatsapp/link            link one group (JSON)
+ * - POST   /api/team-chats/whatsapp/unlink          stop the new messages of one group (JSON)
+ * - POST   /api/team-chats/whatsapp/disconnect      log the number out
  *
  * The gateway decides every rule: the flag, the right, who reads and the size.
  * A refusal is `{ detail: { code, message } }`, and this route passes it on.

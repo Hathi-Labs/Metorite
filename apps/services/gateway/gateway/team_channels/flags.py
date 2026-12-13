@@ -17,6 +17,11 @@ policy whatever the flag says. A flip on a box is gate
 second list of the same form. :func:`team_chats_allowed` is its one reader.
 It opens the history of a group, and the flip is the owner's only
 (``work_plan.md`` §6 D4).
+
+``TEAM_CHATS_CONNECT_ORGS`` (D272, TC-WA-1, ``team_chats.md`` §7.12.1) is a
+third list of the same form. :func:`team_chats_connect_allowed` is its one
+reader, and it also needs ``TEAM_CHATS_ORGS``. It gates Connect WhatsApp, its
+routes and the door of the link service. The flip is the owner's only.
 """
 
 from __future__ import annotations
@@ -49,3 +54,11 @@ def team_channels_allowed(organization_id: str | None) -> bool:
 def team_chats_allowed(organization_id: str | None) -> bool:
     """True when ``TEAM_CHATS_ORGS`` opens the org."""
     return _listed("team_chats_orgs", organization_id)
+
+
+def team_chats_connect_allowed(organization_id: str | None) -> bool:
+    """True when ``TEAM_CHATS_CONNECT_ORGS`` AND ``TEAM_CHATS_ORGS`` open the
+    org. The door of the link service and the routes of Connect WhatsApp ask
+    it (``team_chats.md`` §7.12.1)."""
+    return _listed("team_chats_connect_orgs", organization_id) and team_chats_allowed(
+        organization_id)

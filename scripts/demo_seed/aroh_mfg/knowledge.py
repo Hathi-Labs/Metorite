@@ -27,9 +27,16 @@ date moved with the anchor) gets one PATCH. A draft gets a publish.
 Reset. The API has no delete for a page or a space: archive is the only
 removal, and a space cannot be archived. So ``reset`` deletes by SQL, inside
 the bound tenant, and only the rows of the five ``team-kaveri-*`` space slugs
-of this module: their chunks, their entities, their pages (the versions, links,
-favourites and proposals go by cascade) and the spaces (the grants go by
-cascade). It refuses the orgs ``default`` (Kite) and ``northwind-demo``.
+of this module: their chunks, their entities and their pages (the versions,
+links, favourites and proposals go by cascade). It refuses the orgs
+``default`` (Kite) and ``northwind-demo``.
+
+``reset`` KEEPS the five spaces. ``POST /knowledge/spaces`` writes one
+``audit_event`` row (``knowledge.space_create``), and nobody may delete an
+audit row. A reset that deleted the spaces made ``seed`` create them again, so
+each reset+seed added five audit rows for ever. Now ``seed`` finds each space
+by its slug in ``GET /knowledge/spaces`` (``_ensure_space``) and makes none, so
+a reseed adds no audit row. The pages still go, and ``seed`` writes them again.
 
 The flags. The gateway answers 404 on ``/knowledge`` unless
 ``KNOWLEDGE_ENABLED=true`` and ``KNOWLEDGE_ORGS`` names the org id (or ``*``).
@@ -1095,7 +1102,7 @@ _OUR_SPACES = (
 
 
 def reset(ctx: Any) -> None:
-    """Delete this slice's spaces and pages by SQL (the API has no delete)."""
+    """Delete this slice's pages by SQL (the API has no delete). Keep the spaces."""
     guard_org(ctx)
     org = str(ctx.org_id)
     slugs = list(SPACE_SLUGS)
@@ -1109,9 +1116,6 @@ def reset(ctx: Any) -> None:
         ctx.conn.execute(
             f"DELETE FROM kb_pages WHERE organization_id = %s "
             f"AND space_id IN ({_OUR_SPACES})", (org, org, slugs))
-        ctx.conn.execute(
-            "DELETE FROM kb_spaces WHERE organization_id = %s AND kind = 'team' "
-            "AND slug = ANY(%s)", (org, slugs))
 
 
 def verify(ctx: Any) -> dict[str, int]:

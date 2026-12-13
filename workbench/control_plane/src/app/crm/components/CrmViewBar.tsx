@@ -52,7 +52,7 @@ export type CrmViewBarProps = {
   /** The pipeline picker, when the org has two or more pipelines. */
   picker?: ReactNode;
   /** The List and Board switch, for a list that has a board. */
-  layout?: { mode: CrmLayout; label: string; onPick: (next: CrmLayout) => void } | null;
+  layout?: { mode: CrmLayout; label: string; onPick: (next: CrmLayout) => void; map?: boolean; board?: boolean } | null;
   /** The Deals board toggles. */
   board?: BoardOptions | null;
   /** The member's choices for the board on screen (CRM-X8b). A board only. */
@@ -104,9 +104,12 @@ export default function CrmViewBar({
       {layout ? (
         // The shared control that Projects and My Tasks draw (CRM-Q3).
         <ModeSwitch<CrmLayout>
+          // CRX 11d: Map beside the others, for an org on `CRM_MAP_ORGS`. A tab with no
+          // board draws List and Map only.
           modes={[
             { id: "list", icon: "List" },
-            { id: "board", icon: "Kanban" },
+            ...(layout.board === false ? [] : [{ id: "board" as const, icon: "Kanban" }]),
+            ...(layout.map ? [{ id: "map" as const, icon: "Map" }] : []),
           ]}
           mode={layout.mode}
           onPick={layout.onPick}
