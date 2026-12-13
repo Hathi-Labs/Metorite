@@ -94,6 +94,12 @@ export interface MapViewProps {
   emptyText?: string;
   /** The accessible name of the map. */
   label: string;
+  /**
+   * Opens one credit link by its `name` (`MAP_CREDITS`), in place of the link itself. A screen frame has no
+   * `allow-popups`, so the kit of MAPS-1a passes `cc.maps.openCredit`, and the parent opens the fixed `href`
+   * (MAPS-1a D2). A page passes nothing, and each credit is a plain link.
+   */
+  openCredit?: (name: string) => void;
 }
 
 type Engine = typeof MapLibre;
@@ -249,6 +255,7 @@ export default function MapView({
   height,
   emptyText,
   label,
+  openCredit,
 }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -620,6 +627,15 @@ export default function MapView({
               rel="noopener noreferrer"
               title={c.licence}
               className="pointer-events-auto whitespace-nowrap hover:text-foreground hover:underline"
+              onClick={
+                openCredit
+                  ? (e) => {
+                      // The frame cannot open a page. The parent opens the fixed `href` of this name (MAPS-1a D2).
+                      e.preventDefault();
+                      openCredit(c.name);
+                    }
+                  : undefined
+              }
             >
               {c.name}
             </a>

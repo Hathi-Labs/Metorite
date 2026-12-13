@@ -132,15 +132,69 @@ export interface ServeOptions {
   tileDelayMs?: number;
 }
 
-export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions = {}): Promise<Served> {
+/**
+ * The answers of the map paths of our own host, as MAPS-1a D6 gives them: `/api/maps/tiles/z/x/y` from the fixture
+ * street map file (204 when the file does not hold the tile), `/api/maps/boundary/<name>` from the built files, and
+ * the static files of `public/maps/`. The page of the map part and the frame spec of MAPS-1a share it. The answerer
+ * returns false for each other path.
+ */
+export function mapAnswerer(opts: ServeOptions = {}, gate: Promise<void> = Promise.resolve()): (route: Route, url: URL) => Promise<boolean> {
   const tiles = new PMTiles(fileSource(process.env.MAPS_TILES || FIXTURE));
+  let failed = false;
+  let countriesFailed = false;
+  return async (route, url) => {
+    const tile = /^\/api\/maps\/tiles\/(\d+)\/(\d+)\/(\d+)$/.exec(url.pathname);
+    if (tile) {
+      if (opts.tileDelayMs) await new Promise((r) => setTimeout(r, opts.tileDelayMs));
+      // The page may have aborted the request while it waited: then the answer goes nowhere.
+      const answer = (o: Parameters<Route["fulfill"]>[0]) => route.fulfill(o).catch(() => undefined);
+      if (opts.tileStatus === 204) await answer({ status: 204 });
+      else if (opts.tileStatus) await answer({ status: opts.tileStatus, contentType: "application/json", body: '{"error":"street_map_missing"}' });
+      else {
+        const got = await tiles.getZxy(Number(tile[1]), Number(tile[2]), Number(tile[3]));
+        await answer(got ? { status: 200, contentType: "application/x-protobuf", body: Buffer.from(got.data) } : { status: 204 });
+      }
+      return true;
+    }
+    const boundary = /^\/api\/maps\/boundary\/(india-outline|india-states|countries)$/.exec(url.pathname);
+    if (boundary) {
+      if (boundary[1] === "india-outline") {
+        if (opts.failOnce && !failed) {
+          failed = true;
+          await route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"test"}' });
+          return true;
+        }
+        if (opts.hold) await gate;
+      }
+      if (boundary[1] === "countries" && opts.failCountriesOnce && !countriesFailed) {
+        countriesFailed = true;
+        await route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"test"}' });
+        return true;
+      }
+      await route.fulfill({ status: 200, contentType: "application/geo+json", body: readFileSync(path.join(BOUNDARIES, `${boundary[1]}.geojson`)) });
+      return true;
+    }
+    if (url.pathname.startsWith("/maps/")) {
+      try {
+        const body = readFileSync(path.join(PUBLIC, decodeURIComponent(url.pathname)));
+        const type = url.pathname.endsWith(".mjs") ? "text/javascript" : url.pathname.endsWith(".json") ? "application/json" : url.pathname.endsWith(".png") ? "image/png" : "application/x-protobuf";
+        await route.fulfill({ status: 200, contentType: type, body });
+      } catch {
+        await route.fulfill({ status: 404 });
+      }
+      return true;
+    }
+    return false;
+  };
+}
+
+export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions = {}): Promise<Served> {
   const served: Served = { requests: [], pageErrors: [], outside: [], release: () => undefined };
   p.on("pageerror", (e) => served.pageErrors.push(e.message));
   let released: () => void = () => undefined;
   const gate = new Promise<void>((r) => (released = r));
   served.release = () => released();
-  let failed = false;
-  let countriesFailed = false;
+  const answerMap = mapAnswerer(opts, gate);
   p.on("request", (r: Request) => served.requests.push(r.url()));
 
   await p.route(/.*/, async (route: Route) => {
@@ -154,41 +208,7 @@ export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions
     if (url.pathname === "/fonts/geist.woff2") {
       return route.fulfill({ status: 200, contentType: "font/woff2", body: readFileSync(path.join(ROOT, "node_modules", "geist", "dist", "fonts", "geist-sans", "Geist-Variable.woff2")) });
     }
-    const tile = /^\/api\/maps\/tiles\/(\d+)\/(\d+)\/(\d+)$/.exec(url.pathname);
-    if (tile) {
-      if (opts.tileDelayMs) await new Promise((r) => setTimeout(r, opts.tileDelayMs));
-      // The page may have aborted the request while it waited: then the answer goes nowhere.
-      const answer = (o: Parameters<Route["fulfill"]>[0]) => route.fulfill(o).catch(() => undefined);
-      if (opts.tileStatus === 204) return answer({ status: 204 });
-      if (opts.tileStatus) return answer({ status: opts.tileStatus, contentType: "application/json", body: '{"error":"street_map_missing"}' });
-      const got = await tiles.getZxy(Number(tile[1]), Number(tile[2]), Number(tile[3]));
-      if (!got) return answer({ status: 204 });
-      return answer({ status: 200, contentType: "application/x-protobuf", body: Buffer.from(got.data) });
-    }
-    const boundary = /^\/api\/maps\/boundary\/(india-outline|india-states|countries)$/.exec(url.pathname);
-    if (boundary) {
-      if (boundary[1] === "india-outline") {
-        if (opts.failOnce && !failed) {
-          failed = true;
-          return route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"test"}' });
-        }
-        if (opts.hold) await gate;
-      }
-      if (boundary[1] === "countries" && opts.failCountriesOnce && !countriesFailed) {
-        countriesFailed = true;
-        return route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"test"}' });
-      }
-      return route.fulfill({ status: 200, contentType: "application/geo+json", body: readFileSync(path.join(BOUNDARIES, `${boundary[1]}.geojson`)) });
-    }
-    if (url.pathname.startsWith("/maps/")) {
-      try {
-        const body = readFileSync(path.join(PUBLIC, decodeURIComponent(url.pathname)));
-        const type = url.pathname.endsWith(".mjs") ? "text/javascript" : url.pathname.endsWith(".json") ? "application/json" : url.pathname.endsWith(".png") ? "image/png" : "application/x-protobuf";
-        return route.fulfill({ status: 200, contentType: type, body });
-      } catch {
-        return route.fulfill({ status: 404 });
-      }
-    }
+    if (await answerMap(route, url)) return;
     return route.fulfill({ status: 404 });
   });
   return served;

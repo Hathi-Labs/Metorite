@@ -124,8 +124,10 @@ scope.onmessage = (ev) => {
       // STU-LAND (task 5554): the CSS assets and the curated libraries are for a code-first org. Off, the worker
       // reads no CSS asset and keeps main's import rule.
       const codeFirst = req.codeFirst === true;
+      // MAPS-1a D3: the `studio_maps` fact opens the two map imports, with the code-first fact only.
+      const maps = codeFirst && req.maps === true;
       const tw = codeFirst ? await loadTailwind() : undefined;
-      return compileWithEsbuild(esbuild, req.files, entry, tw, codeFirst).then((r) => answer({ id: req.id, ...r }));
+      return compileWithEsbuild(esbuild, req.files, entry, tw, codeFirst, maps).then((r) => answer({ id: req.id, ...r }));
     },
     (err: unknown) =>
       answer({

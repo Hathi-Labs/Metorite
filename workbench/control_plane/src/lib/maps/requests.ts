@@ -112,3 +112,20 @@ export function boundaryUrl(name: BoundaryName): string {
 
 /** The path of the MapLibre worker of a page (`public/maps/`, written by `scripts/maps-styles.mjs`). */
 export const PAGE_WORKER_PATH = "/maps/maplibre-gl-worker.mjs";
+
+/**
+ * A failed map request. `status` is the HTTP answer. `retryAfterMs` is the `Retry-After` of a 429,
+ * so the tile loader waits that long before its one retry (`retryDelay` of `tileLoader.ts`).
+ *
+ * It lives here, in pure code, so the transport of a page (`host.ts`) and the lane transport of a
+ * screen frame (`lib/studio/kit/maps.tsx`, MAPS-1a D4) throw the same error for the same answer.
+ */
+export class MapRequestError extends Error {
+  constructor(
+    readonly status: number,
+    readonly kind: MapRequest["kind"],
+    readonly retryAfterMs?: number,
+  ) {
+    super(`map ${kind}: HTTP ${status}`);
+  }
+}

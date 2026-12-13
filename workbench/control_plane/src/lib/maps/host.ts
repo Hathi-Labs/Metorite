@@ -2,22 +2,11 @@
  * The host readers of a page (STU-MAPS 11c): the transport and the tokens that a CRM page or the
  * chat passes to `MapView`. A screen frame passes the readers of the kit of MAPS-1a instead.
  */
-import { requestPath } from "./requests";
+import { MapRequestError, requestPath } from "./requests";
 import type { MapRequest, MapToken, MapTransport } from "./types";
 
-/**
- * A failed map request. `status` is the HTTP answer. `retryAfterMs` is the `Retry-After` of a 429,
- * so the tile loader waits that long before its one retry (`retryDelay` of `tileLoader.ts`).
- */
-export class MapRequestError extends Error {
-  constructor(
-    readonly status: number,
-    readonly kind: MapRequest["kind"],
-    readonly retryAfterMs?: number,
-  ) {
-    super(`map ${kind}: HTTP ${status}`);
-  }
-}
+// The one error of a failed map request. It lives in `requests.ts`, so the kit of a frame reads it too.
+export { MapRequestError };
 
 /** The `Retry-After` header in ms: a count of seconds, or an HTTP date. `undefined` when absent or bad. */
 export function retryAfterMs(header: string | null, now = Date.now()): number | undefined {
