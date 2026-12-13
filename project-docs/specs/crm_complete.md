@@ -1281,7 +1281,9 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
    wait for our own router (MAPS-6).
 7. **The official outline of India.** Every map that shows India draws its outline
    from DataMeet `india-composite` (CC0). A basemap's own country lines are hidden.
-   The map credits each source (DataMeet, Natural Earth, OpenStreetMap).
+   The map credits each source (DataMeet, Natural Earth, OpenStreetMap). The official
+   outline draws to zoom 8. Above it, no border is drawn: the outline file is too
+   coarse for a street zoom (STU-MAPS 11c).
 8. **Records with no place are never lost.** Each map shows "N have no place" as a chip.
    The chip opens the list of those records, with "Fill them".
 9. **Every state of the screen is drawn.** Each slice draws these states:
@@ -1348,7 +1350,9 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 - **Files:** `home.py`, `settingsSections.ts`, `value_groups.py` and the form builder.
   **Fence:** `test_crm_places_fill_r8.py` (new).
 
-### 11c. The map part and our street map. HIGH
+### 11c. The map part and our street map. HIGH. BUILT 2026-12-13 (branch `stu-maps-11c`, awaiting review), dark
+- **Built:** `ai_studio_rows/STU-MAPS.md`, section "Built (11c)", holds what the build added. The street
+  map file is not on the box yet (`docs/street_map.md`, grant `deploy-write`).
 - **Change:**
   - `src/components/ui/MapView.tsx` wraps MapLibre and loads it only on first use. It takes the
     theme tokens.
