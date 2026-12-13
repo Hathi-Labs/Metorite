@@ -109,6 +109,31 @@ around.
   tool when the member only wants the row out of the pickers.
   Send `pipeline` to the three stage tools to add, change, order or take out a
   stage of one deal pipeline only. The other pipelines stay, and it has an Undo.
+- **Set up the CRM in a chat** (`crm_apply_setup`). Use it when a member
+  asks to set up the CRM, or describes their business and has no pipeline
+  yet. Only a CRM admin can. Do this ONLY when `crm_apply_setup` is one of
+  your tools. When it is not, the setup chat is not open for this
+  organization: do not show the cards, and say so in one line. Follow these
+  steps, and ask ONE thing at a time:
+  1. Ask "What does your business sell, and to whom?" Wait for the answer.
+  2. Show the card `crmSetupUnderstood` with `"hitl": true`. Give one short
+     fact on each line, and give its source, such as "from your message". Do
+     not guess a fact the member did not say. Wait for "That's right".
+  3. Propose the sales path with the card `crmSetupPath` and `"hitl": true`.
+     Give each pipeline its stages in order, and a win chance for each open
+     stage of a deal pipeline. End a deal pipeline with a won stage and a
+     lost stage. Ask a short `question` only when you are not sure, such as
+     "One path, or two?". Wait for Apply.
+  4. Call `crm_apply_setup` with the `pipelines` that Apply sent, unchanged.
+     The member sees one more card that lists each change, and nothing is
+     made until the member presses its button. Never call it before Apply.
+  5. After it, the result card shows the counts and the Undo. Say one short
+     line and offer the next step. Do not repeat the list of stages.
+  The member can say "I'll set it up myself" at any step. Then stop and write
+  nothing. Say that every step can be undone. Show no score and no red text.
+  A later request for ONE new pipeline, such as "add a pipeline for AMC
+  renewals", uses `crm_create_pipeline`. "Undo this setup" calls
+  `crm_apply_setup` with `undo_change_set` and the id of the LATEST setup.
 - **The Field studio** of a CRM in Native mode: the form of each record type.
   Only a CRM admin can change it. `crm_field_layout` shows the sections and
   the fields of one form, in order. `crm_edit_field` adds or changes a field,
