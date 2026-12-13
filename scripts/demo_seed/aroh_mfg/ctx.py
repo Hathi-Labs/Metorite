@@ -73,7 +73,10 @@ class Api:
                             else "employee"),
         }
 
-    def call(self, method: str, path: str, as_: str = world.OWNER.email, **kw):
+    def call(self, method: str, path: str, as_: str | None = None, **kw):
+        # The OWNER at call time, never at import: the production path gives
+        # him another address (world.use_owner_email).
+        as_ = as_ or world.OWNER.email
         r = self.http.request(method, path, headers=self.headers(as_), **kw)
         if r.status_code >= 400:
             raise RuntimeError(f"{method} {path} -> {r.status_code}: {r.text[:400]}")

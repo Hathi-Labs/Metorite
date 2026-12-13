@@ -490,9 +490,10 @@ def _account_ids() -> list[str]:
 
 
 def reset(ctx: Any) -> None:
-    """Delete the three seeded numbers. Each child row goes by cascade."""
-    ctx.conn.execute("DELETE FROM wa_accounts WHERE id = ANY(%s::uuid[])",
-                     (_account_ids(),))
+    """Delete the three seeded numbers, in the bound org only. Each child row goes by cascade."""
+    ctx.conn.execute(
+        "DELETE FROM wa_accounts WHERE id = ANY(%s::uuid[]) AND organization_id = %s",
+        (_account_ids(), str(ctx.org_id)))
 
 
 def seed(ctx: Any) -> None:

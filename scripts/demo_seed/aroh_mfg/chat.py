@@ -576,8 +576,9 @@ def _ids(ctx: Any) -> list[str]:
 
 
 def reset(ctx: Any) -> None:
-    """Delete the seeded chats. Each child row goes by cascade."""
-    ctx.conn.execute("DELETE FROM chat_session WHERE id = ANY(%s)", (_ids(ctx),))
+    """Delete the seeded chats, in the bound org only. Each child row goes by cascade."""
+    ctx.conn.execute("DELETE FROM chat_session WHERE id = ANY(%s) AND organization_id = %s",
+                     (_ids(ctx), str(ctx.org_id)))
 
 
 def seed(ctx: Any) -> None:

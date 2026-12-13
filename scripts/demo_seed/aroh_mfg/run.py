@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import os
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from types import ModuleType
@@ -299,6 +300,32 @@ def seed_foundation(ctx: Ctx) -> dict[str, int]:
     return verify_foundation(ctx)
 
 
+# ── The OWNER of the production path (S11) ──────────────────────────────
+
+OWNER_ENV = "AROH_DEMO_OWNER_EMAIL"
+_ADDRESS = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
+
+def use_prod_owner(env: Mapping[str, str]) -> None:
+    """On the production path, the OWNER is the address of ``AROH_DEMO_OWNER_EMAIL``.
+
+    deploy.sh step 8e sets it from AROH_DEMO_PROD_OWNER of gcp.prod.conf (through
+    the metadata key aroh-demo-prod-owner). The production path refuses with no
+    address. The test path keeps ``world.OWNER`` and refuses the variable. The
+    owner-elsewhere stop of ``ensure_org`` binds the address that is used.
+    """
+    email = env.get(OWNER_ENV, "")
+    if not guard.is_prod(env):
+        if OWNER_ENV in env:
+            raise guard.GuardRefused(f"{OWNER_ENV} is only for the production path")
+        return
+    if not email:
+        raise guard.GuardRefused(f"{OWNER_ENV} is not set on the production path")
+    if not _ADDRESS.fullmatch(email):
+        raise guard.GuardRefused(f"{OWNER_ENV} is not an address")
+    world.use_owner_email(email)
+
+
 # ── Entry point ──────────────────────────────────────────────────────────
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -325,8 +352,9 @@ def run(args: argparse.Namespace, env: Mapping[str, str],
         def open_conn(dsn: str) -> Any:
             return psycopg.connect(dsn, autocommit=True)
 
+    use_prod_owner(env)
     conn = open_conn(dsn_from(env))
-    guard.check_db(conn)
+    guard.check_db(conn, guard.is_prod(env))
     ctx = ctx_factory(env=env, conn=conn)
     counts: dict[str, dict[str, int]] = {}
     try:
