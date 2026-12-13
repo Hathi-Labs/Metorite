@@ -41,7 +41,6 @@ AI_NAMES = {
     "ASSISTANT_CHAT_SUMMARY_ORGS": "assistant_chat_summary_orgs",
     "EMAIL_INSIGHTS": "email_insights",
     "EMAIL_INSIGHTS_ORGS": "email_insights_orgs",
-    "EMAIL_LLM_DAILY_CALLS": "email_llm_daily_calls",
     "JOB_QUEUE": "job_queue",
 }
 CONSOLE_NAMES = ("CUSTOMER_CONSOLE_VERTEX_PROJECT", "CUSTOMER_CONSOLE_VERTEX_LOCATION")
@@ -135,8 +134,14 @@ def _console(out: Path) -> dict[str, str]:
     return _names(_read(out / "console.env"))
 
 
+def _assert_no_cap_line(out: Path) -> None:
+    """The cap of the email model calls is never written, so it is never 0."""
+    assert "EMAIL_LLM_DAILY_CALLS" not in _app(out)
+
+
 def _assert_off(out: Path, router: str = "false") -> None:
     app = _app(out)
+    _assert_no_cap_line(out)
     for name, field in AI_NAMES.items():
         assert app[name] == _code_default(field), name
     assert app["ROUTER_SERVING_ENABLED"] == router
@@ -166,7 +171,6 @@ def test_the_template_lines():
     assert app["ASSISTANT_CHAT_SUMMARY_ORGS"] == "{{var:DEMO_AI_ORGS}}"
     assert app["EMAIL_INSIGHTS"] == "{{var:DEMO_AI_ON}}"
     assert app["EMAIL_INSIGHTS_ORGS"] == "{{var:DEMO_AI_ORGS}}"
-    assert app["EMAIL_LLM_DAILY_CALLS"] == "{{var:EMAIL_LLM_DAILY_CALLS}}"
     assert app["JOB_QUEUE"] == "{{var:DEMO_AI_ON}}"
     assert app["ROUTER_SERVING_ENABLED"] == "{{var:ROUTER_SERVING_ENABLED}}"
     console = _names(_read(ENV / "customer_console.env.template"))
@@ -174,6 +178,7 @@ def test_the_template_lines():
     assert console["CUSTOMER_CONSOLE_VERTEX_LOCATION"] == "{{var:VERTEX_LOCATION}}"
     # Each name once in all five templates, so no later line wins.
     every = "\n".join(_read(p) for p in sorted(ENV.glob("*.template")))
+    assert "EMAIL_LLM_DAILY_CALLS" not in app
     for name in [*AI_NAMES, *CONSOLE_NAMES]:
         assert len(re.findall(rf"(?m)^{name}=", every)) == 1, name
 
@@ -186,13 +191,14 @@ def test_the_vertex_settings_that_stop_vertex_stay_out():
         assert name not in console, name
 
 
-def test_no_cap_is_a_value_under_one():
-    """The two readers of EMAIL_LLM_DAILY_CALLS refuse only with a limit of
-    1 or more, so 0 is no cap."""
-    cap = _read(ROOT / "apps/services/email_ingestion/email_ingestion/llm_cap.py")
-    job = _read(ROOT / "apps/services/gateway/gateway/routes/email/automation/insights_job.py")
-    assert 'mode == "enforce" and limit >= 1 and count > limit' in cap
-    assert "if limit >= 1 and count >= limit:" in job
+def test_no_deploy_file_sets_the_email_cap():
+    """EMAIL_LLM_DAILY_CALLS binds every org of the box, and a value under 1
+    is no cap. The deploy path never names it, so the code default holds."""
+    assert int(_code_default("email_llm_daily_calls")) >= 1
+    for p in sorted(GCP.rglob("*")):
+        if p.is_file() and p.suffix != ".md":
+            code = "\n".join(ln for ln in _read(p).splitlines() if not ln.lstrip().startswith("#"))
+            assert "EMAIL_LLM_DAILY_CALLS" not in code, p.name
 
 
 # ── The render ──────────────────────────────────────────────────────────────
@@ -225,9 +231,9 @@ def test_on_turns_on_the_ai_of_kaveri_only(tmp_path: Path, ai: str):
     assert app["ASSISTANT_CHAT_SUMMARY_ORGS"] == KAVERI_ORG
     assert app["EMAIL_INSIGHTS"] == "true"
     assert app["EMAIL_INSIGHTS_ORGS"] == KAVERI_ORG
-    assert app["EMAIL_LLM_DAILY_CALLS"] == "0"
     assert app["JOB_QUEUE"] == "true"
     assert app["CUSTOMER_CONSOLE_ORG_KEY"] == FAKE_ORG_KEY
+    _assert_no_cap_line(out)
     for name in AI_NAMES:
         assert "*" not in app[name], name
     console = _console(out)
@@ -237,7 +243,7 @@ def test_on_turns_on_the_ai_of_kaveri_only(tmp_path: Path, ai: str):
     else:
         assert console["CUSTOMER_CONSOLE_VERTEX_PROJECT"] == ""
         assert console["CUSTOMER_CONSOLE_VERTEX_LOCATION"] == ""
-    assert f"the demo AI is {ai}, for the Kaveri org only" in r.stderr
+    assert f"the demo AI is {ai}: the AI lists name Kaveri only" in r.stderr
     assert "cc-org-key is missing" not in r.stderr
 
 
@@ -246,6 +252,7 @@ def test_on_with_no_org_key_says_so(tmp_path: Path):
     r, out = _render(tmp_path, ai="vendor", org_key="")
     assert r.returncode == 0, r.stderr
     assert "the secret aroh-test-cc-org-key is missing" in r.stderr
+    _assert_no_cap_line(out)
     assert _app(out)["CUSTOMER_CONSOLE_ORG_KEY"] == ""
 
 
@@ -288,5 +295,7 @@ def test_the_doc_names_the_switch_and_the_steps():
     for word in ("## 5. The demo AI", "`AROH_DEMO_AI`", "aroh-test-cc-org-key",
                  "### The steps for `vendor`", "### The steps for `vertex`",
                  "aroh-metadata-guard.service", "roles/aiplatform.user",
-                 "router.unpriced_tier", "tests/unit/test_aroh_demo_ai_wiring.py"):
+                 "router.unpriced_tier", "tests/unit/test_aroh_demo_ai_wiring.py",
+                 "### The approval", "### The reach of the box switches", "### What spends money",
+                 "infra.sh redeploy <commit SHA>", "task 6305", "TEAM_CHATS_ORGS"):
         assert word in doc, word

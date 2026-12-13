@@ -171,10 +171,15 @@ env_name="$(acb_env)"
 #   off     no change (the default),
 #   vendor  a vendor key that a person connects in the operator console,
 #   vertex  Gemini on Vertex, signed with the identity of the VM.
-# Both `vendor` and `vertex` turn on the Router hop and the AI flags, for the
-# Kaveri org only. `vertex` also names the project in the env of the Console.
-# Another value stops the render. Outside the gate the setting is not read,
-# so the production VM (seed none) renders as before. DEMO_PLAYGROUND.md §5.
+# Both `vendor` and `vertex` turn on the AI lists for the Kaveri org only.
+# They also turn on ROUTER_SERVING_ENABLED and JOB_QUEUE, and these two reach
+# every org of the test box, as aroh-router-serving=on does (task 5952).
+# `vertex` also names the project in the env of the Console. Another value
+# stops the render. Outside the gate the setting is not read, so the
+# production VM (seed none) renders as before. The cap of the email model
+# calls is not touched: it binds every org of the box. DEMO_PLAYGROUND.md §5.
+# 🔴 OWNER ONLY: EMAIL_INSIGHTS and ASSISTANT_CHAT_SUMMARY_ORGS cost money.
+# A change from off needs a named approver on task 6305 first.
 demo_ai=off
 if [ -n "$demo_org" ]; then
   case "${AROH_DEMO_AI:-off}" in
@@ -184,17 +189,13 @@ if [ -n "$demo_org" ]; then
 fi
 demo_ai_on=false
 demo_ai_orgs=""
-# The code default of EMAIL_LLM_DAILY_CALLS (acb_common/settings.py). A blank
-# value does not parse as a number, so OFF writes the default.
-email_llm_daily_calls=2000
 vertex_project=""
 vertex_location=""
 if [ "$demo_ai" != off ]; then
   demo_ai_on=true
   demo_ai_orgs="$demo_org"
+  # The Router hop is a switch of the whole box, and so is JOB_QUEUE.
   router_serving=true
-  # A value under 1 is no cap (settings.py, llm_cap.py, insights_job.py).
-  email_llm_daily_calls=0
   if [ "$demo_ai" = vertex ]; then
     vertex_project="$AROH_DEMO_PROJECT"
     vertex_location=global
@@ -204,7 +205,7 @@ if [ "$demo_ai" != off ]; then
   load cc-org-key 1
   [ -n "${cache[cc-org-key]}" ] \
     || note "the demo AI is $demo_ai, but the secret $prefix-cc-org-key is missing. Every AI call fails until a person adds it (DEMO_PLAYGROUND.md §5)."
-  note "the demo AI is $demo_ai, for the Kaveri org only"
+  note "the demo AI is $demo_ai: the AI lists name Kaveri only, and the Router hop and the job worker serve every org of the box"
 fi
 declare -A var=(
   [APP_URL]="https://app.$base"
@@ -236,7 +237,6 @@ declare -A var=(
   [DEMO_ON]="$demo_on"
   [DEMO_AI_ON]="$demo_ai_on"
   [DEMO_AI_ORGS]="$demo_ai_orgs"
-  [EMAIL_LLM_DAILY_CALLS]="$email_llm_daily_calls"
   [VERTEX_PROJECT]="$vertex_project"
   [VERTEX_LOCATION]="$vertex_location"
 )

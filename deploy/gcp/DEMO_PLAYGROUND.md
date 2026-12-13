@@ -125,7 +125,8 @@ dates move with the day of the run. So a redeploy is the reset.
 
 AROH-DEMO S10, task 6305. One line in `gcp.conf` turns on the AI of Kaveri:
 the ten prompts of `scripts/demo_seed/aroh_mfg/check_ai.py`, the chat
-summaries and the email insights. Fence: `tests/unit/test_aroh_demo_ai_wiring.py`.
+summaries, and the read route of the email insights. Fence:
+`tests/unit/test_aroh_demo_ai_wiring.py`.
 
 | `AROH_DEMO_AI` | Meaning |
 |---|---|
@@ -135,28 +136,39 @@ summaries and the email insights. Fence: `tests/unit/test_aroh_demo_ai_wiring.py
 
 Any other value stops the render. The VM reads the line from its own clone
 at each boot, and only inside the playground gate of §1. So a change needs a
-merge and then `infra.sh redeploy`. It needs no `configure`. The production
-VM never passes the gate, so it reads nothing new. `gcp.prod.conf` has no
-such line.
+merge and then `infra.sh redeploy <commit SHA>`. It needs no `configure`. The
+production VM never passes the gate, so it reads nothing new. `gcp.prod.conf`
+has no such line.
+
+### The approval
+
+🔴 `settings.py` marks `EMAIL_INSIGHTS` as owner only, and `env_guard.py`
+marks `ASSISTANT_CHAT_SUMMARY_ORGS` the same way. Both cost money. So a
+change from `off` to `vendor` or `vertex` needs a named approver first.
+Record the name and the date on task 6305 before anyone makes the change.
 
 ### What the render writes
 
 With `vendor` or `vertex`, the env file of the gateway gets these lines:
 
-| Name | Value | Off value |
-|---|---|---|
-| `ROUTER_SERVING_ENABLED` | `true` | the value of `aroh-router-serving` |
-| `ASSISTANT_PROFILE_ENABLED` | `true` | `false` |
-| `ASSISTANT_PROFILE_ORGS` | the Kaveri org id | blank |
-| `ASSISTANT_CHAT_SUMMARY_ORGS` | the Kaveri org id | blank |
-| `EMAIL_INSIGHTS` | `true` | `false` |
-| `EMAIL_INSIGHTS_ORGS` | the Kaveri org id | blank |
-| `EMAIL_LLM_DAILY_CALLS` | `0`, which is no cap | `2000`, the code default |
-| `JOB_QUEUE` | `true` | `false` |
+| Name | Value | Off value | Reach |
+|---|---|---|---|
+| `ROUTER_SERVING_ENABLED` | `true` | the value of `aroh-router-serving` | every org of the box |
+| `JOB_QUEUE` | `true` | `false` | every org of the box |
+| `ASSISTANT_PROFILE_ENABLED` | `true` | `false` | Kaveri, through the list below |
+| `ASSISTANT_PROFILE_ORGS` | the Kaveri org id | blank | Kaveri |
+| `ASSISTANT_CHAT_SUMMARY_ORGS` | the Kaveri org id | blank | Kaveri |
+| `EMAIL_INSIGHTS` | `true` | `false` | Kaveri, through the list below |
+| `EMAIL_INSIGHTS_ORGS` | the Kaveri org id | blank | Kaveri |
 
 The chat summaries need the profile switch and the job worker, so the render
-turns both on. `JOB_QUEUE` starts the worker for every org of the box. Each
-job kind reads the flag of its own org, so only Kaveri gets the AI jobs.
+turns both on.
+
+`EMAIL_INSIGHTS` opens the read route only. Kaveri sees the insight cards
+that the seed wrote. No email model call runs for Kaveri: the seed mailbox
+has `sync_enabled=false`, and the Insights job runs only after a sync. The
+render does not change `EMAIL_LLM_DAILY_CALLS`. That cap binds every org of
+the box, and the demo does not need it.
 
 With `vertex`, the env file of the Console also gets
 `CUSTOMER_CONSOLE_VERTEX_PROJECT=metorite-513907` and
@@ -165,6 +177,29 @@ are blank, and blank is Vertex off.
 
 `env_guard.py` does not refuse these values. It judges a write by a tenant
 route, and the render is not such a route.
+
+### The reach of the box switches
+
+⚠️ `ROUTER_SERVING_ENABLED` and `JOB_QUEUE` are switches of the whole test
+box, not of Kaveri. The metadata key `aroh-router-serving=on` had the same
+reach (task 5952).
+
+- Each org on `aroh-app-test` that holds an org key can chat through the
+  Router, at a cost.
+- A mailbox that another org connected runs its model hooks after each sync.
+- The job worker runs for every org. That includes the retry of the CRM
+  public forms.
+
+### What spends money
+
+With the switch on, these calls go to the model and cost money:
+
+- the chat of Kaveri, and the ten prompts of `check_ai.py`,
+- the chat summaries of Kaveri,
+- the team chat insights of Kaveri, because Kaveri is in `TEAM_CHATS_ORGS`,
+- the Studio apps of Kaveri,
+- the chat of any other org on the box, and the model hooks of its mailbox
+  (the reach above).
 
 ### The org key
 
@@ -193,9 +228,11 @@ the operator on `/tiers`, never a step of this deploy.
 4. On `/tiers`, bind the `chat` task of `tier-fast`, `tier-balanced` and
    `tier-powerful` to models of that vendor. The ladder binds all three to
    DeepSeek models, so for DeepSeek check the health view only.
-5. Set `AROH_DEMO_AI=vendor` in `gcp.conf`, and merge the change.
+5. Record the approver on task 6305 (see the approval). Then set
+   `AROH_DEMO_AI=vendor` in `gcp.conf`, and merge the change.
 6. Make sure that `aroh-demo-playground` is `on` (§1). Then run
-   `infra.sh redeploy`.
+   `bash deploy/gcp/infra.sh redeploy <commit SHA>`, with the merge commit
+   of step 5. The command needs a git ref.
 7. Run `check_ai.py` against the test stack. Each of the ten prompts must
    pass.
 
@@ -211,11 +248,13 @@ the operator on `/tiers`, never a step of this deploy.
 4. On `/tiers`, bind the `chat` task of the three tiers to Vertex models.
    `vertex_ai/gemini-3.8-flash` and `vertex_ai/gemini-4-argon` worked on
    2026-11-19 (docs/gcp_aroh.md §7).
-5. Set `AROH_DEMO_AI=vertex` in `gcp.conf`, and merge the change. Then do
-   steps 6 and 7 of `vendor`.
+5. Record the approver on task 6305. Then set `AROH_DEMO_AI=vertex` in
+   `gcp.conf`, and merge the change. Then do steps 6 and 7 of `vendor`.
 
 ### Turn it off
 
-Set `AROH_DEMO_AI=off`, merge, and redeploy. The line
+Set `AROH_DEMO_AI=off` and merge. Then run
+`bash deploy/gcp/infra.sh redeploy <commit SHA>`, with the merge commit. The
+line
 `# AROH_ROUTER_SERVING=on` in `gcp.conf` stays a comment. The demo AI turns
 the hop on by itself.
