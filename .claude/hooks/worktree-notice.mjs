@@ -22,6 +22,10 @@
  * The agent decides, with the fact in front of it rather than three tool calls
  * away.
  *
+ * SWEEP (task 6299). When the cache of `scripts/sweep.py` is a day old, or it
+ * counts many worktrees, branches or done sessions, the hook prints one line
+ * that names `/sweep`. `sweepNotice` below holds the rule.
+ *
  * ⚠️ FAILS OPEN AND SILENT. A notice is not a gate. `plan-guard.mjs` is the
  * layer that refuses things; this one only informs, so a crash here must never
  * cost a session. Every path below ends in exit 0.
@@ -30,6 +34,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -37,6 +42,63 @@ const PROJECT_DIR = process.env.CLAUDE_PROJECT_DIR || process.cwd()
 
 /** The files whose content IS the rules a session loads. */
 export const RULE_PATHS = ['CLAUDE.md', 'AGENTS.md', '.claude/commands', '.claude/agents', '.claude/hooks']
+
+/**
+ * THE SWEEP NUDGE (task 6299, owner directive 2026-12-13). Finished worktrees,
+ * dead branches and done sessions pile up across parallel sessions. The owner
+ * asked for the clean-up to happen without a request, or for a prompt to run
+ * it. `scripts/sweep.py` writes this cache in the shared `.git`. The hook only
+ * reads it, so it calls no `gh` and no network, and it stays fast.
+ */
+export const SWEEP_STAMP = 'metorite-sweep.json'
+/** A count older than this is stale, so the line shows again. */
+export const SWEEP_STALE_HOURS = 24
+/** The line shows when worktrees + sessions pass the first, or branches pass the second. */
+export const SWEEP_LIMITS = { worktreesAndSessions: 10, branches: 200 }
+
+/**
+ * The one-line sweep nudge, or '' when nothing calls for it.
+ * @param {object|null} cache the parsed stamp of scripts/sweep.py, or null when no sweep has run
+ * @param {number} nowMs the clock, in milliseconds
+ * @param {{worktrees: number, branches: number}|null} local the counts from local git, used only with no cache
+ */
+export function sweepNotice(cache, nowMs, local) {
+  if (!cache) {
+    if (!local || (local.worktrees < 1 && local.branches <= 10)) return ''
+    return (
+      `No sweep has run in this repo yet. It has ${local.worktrees} worktrees and ` +
+      `${local.branches} local branches. Run /sweep.`
+    )
+  }
+  const can = cache.can_go || {}
+  const n = Number(can.worktrees) || 0
+  const m = Number(can.branches) || 0
+  const k = Number(can.sessions) || 0
+  const ageH = (nowMs / 1000 - Number(cache.checked_at)) / 3600
+  // NaN (no time in the cache) counts as stale.
+  const stale = !(ageH < SWEEP_STALE_HOURS)
+  const over = n + k > SWEEP_LIMITS.worktreesAndSessions || m > SWEEP_LIMITS.branches
+  if (!stale && !over) return ''
+  const line = `${n} worktrees and ${m} branches can go, and ${k} sessions look done. Run /sweep.`
+  return stale && Number.isFinite(ageH) ? `${line} The count is ${Math.floor(ageH)} h old.` : line
+}
+
+/** Read the cache in the shared .git. A cache that does not parse gives '' (fail open). */
+function sweepNudge(commonDir) {
+  let cache = null
+  try {
+    cache = JSON.parse(readFileSync(path.join(commonDir, SWEEP_STAMP), 'utf8'))
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') return ''
+  }
+  let local = null
+  if (!cache) {
+    const worktrees = (git('worktree', 'list', '--porcelain') || '').split('\n').filter((l) => l.startsWith('worktree ')).length
+    const branches = (git('for-each-ref', '--format=x', 'refs/heads') || '').split('\n').filter(Boolean).length
+    local = { worktrees: Math.max(0, worktrees - 1), branches }
+  }
+  return sweepNotice(cache && typeof cache === 'object' ? cache : null, Date.now(), local)
+}
 
 function git(...args) {
   try {
@@ -113,6 +175,11 @@ async function main() {
       : []
   const stale = staleRulesNotice(behind, changed, ahead)
   if (stale) console.log(stale + '\n')
+
+  // Task 6299: one line when the sweep is due. It shows in a worktree and in
+  // the primary checkout, so it comes before the early return below.
+  const nudge = sweepNudge(commonDir)
+  if (nudge) console.log(nudge + '\n')
 
   const same = path.resolve(gitDir).toLowerCase() === path.resolve(commonDir).toLowerCase()
 

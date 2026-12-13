@@ -133,6 +133,53 @@ def test_cleanup_rule_is_in_claude_md_and_next_ticket():
         assert phrase in nt, phrase
 
 
+def test_sweep_rule_is_in_claude_md_and_next_ticket():
+    """Task 6299 (owner, 2026-12-13): the orchestrator sweeps at least once a day,
+    or gives the owner the one-line count. Both files every session loads say so."""
+    start = CLAUDE.index("CLEAN UP AFTER YOURSELF")
+    bullet = _flat(CLAUDE[start:CLAUDE.index("\n- **", start)])
+    for phrase in ("at least once a day", "`/sweep`", "`scripts/sweep.py`", "one-line count"):
+        assert phrase in bullet, phrase
+    nt = _flat(NEXT_TICKET[NEXT_TICKET.index("## Clean up after yourself"):NEXT_TICKET.index("## Final report")])
+    for phrase in ("at least once a day", "`/sweep`", "one-line count"):
+        assert phrase in nt, phrase
+
+
+def test_the_sweep_command_asks_the_peers_and_keeps_the_refusals():
+    """Task 6299: `/sweep` asks each peer, runs the script dry then for real, and
+    leaves interactive, lane and forge sessions to their owners."""
+    cmd = _flat((ROOT / ".claude" / "commands" / "sweep.md").read_text(encoding="utf-8"))
+    for phrase in (
+        "`ListAgents`",
+        "`SendMessage`",
+        "scripts/sweep.py",
+        "--apply",
+        "`claude rm <id>`",
+        "Only the owner closes an interactive session",
+        "Never end a `lane-` or `gcp-` session",
+        "Only `forge stop` ends",
+        "scripts/worktree.sh remove",
+        "scripts/reaper.py",
+    ):
+        assert phrase in cmd, phrase
+    assert cmd.index("`ListAgents`") < cmd.index("--apply")
+
+
+def test_the_sweep_nudge_reads_the_cache_the_script_writes():
+    """Task 6299: the session-start hook and the script name one cache file, and the
+    hook that prints the nudge is wired at SessionStart."""
+    import json
+
+    hook = (ROOT / ".claude" / "hooks" / "worktree-notice.mjs").read_text(encoding="utf-8")
+    script = (ROOT / "scripts" / "sweep.py").read_text(encoding="utf-8")
+    assert "export const SWEEP_STAMP = 'metorite-sweep.json'" in hook
+    assert 'STAMP_NAME = "metorite-sweep.json"' in script
+    assert "Run /sweep." in hook
+    cfg = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    cmds = [h["command"] for g in cfg["hooks"]["SessionStart"] for h in g["hooks"]]
+    assert any("worktree-notice.mjs" in c for c in cmds)
+
+
 def test_stop_hook_is_wired_in_settings():
     import json
 

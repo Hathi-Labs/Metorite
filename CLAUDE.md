@@ -349,8 +349,10 @@ Rules that make it work:
   the final message of a turn, list your background jobs. Then stop each one
   that the next step does not need. Name the ones that stay, and say why. The Stop
   hook `.claude/hooks/stop-children.mjs` lists your old children. The reaper
-  `scripts/reaper.py` catches what is left. Fence:
-  `tests/unit/test_task_routine.py`.
+  `scripts/reaper.py` catches what is left. Sweep at least once a day (owner,
+  2026-12-13, task 6299). The orchestrator runs `/sweep`, which runs
+  `scripts/sweep.py`, or gives the owner the one-line count from the
+  session-start notice. Fence: `tests/unit/test_task_routine.py`.
 - **The reviewer hunts for the case where this is wrong.** An agent asked "is
   this correct?" says yes.
 - **Re-verify every anchor at dispatch** (file paths, line numbers, migration

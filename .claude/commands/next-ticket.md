@@ -361,6 +361,7 @@ Root `CLAUDE.md` §4 holds the rule (CIV-16). At the end of a cycle, do these st
 2. After the merge, remove your worktree with `bash scripts/worktree.sh remove <slug>`.
 3. Stop each background job, tunnel, tmux session, preview server and container that you started.
 4. Before your final message, list your background jobs. Name the ones that stay, and say why.
+5. Run `/sweep` at least once a day. If you cannot, give the owner the one-line count from the session-start notice.
 
 ## Final report
 
