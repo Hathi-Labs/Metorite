@@ -293,6 +293,11 @@ The branch is `stu-maps-11c`, cut from `stu-maps`. What the build added to the t
 
 **Depends on 11c.** 11c brings `MapView.tsx`, the style, the glyph and sprite files, the boundary files, the street map file and its fixture. MAPS-1a builds the frame half, the lane and the routes on them.
 
+**Two slices (the audit of 2026-12-13).**
+
+- **1a-i, the server half (task 6249).** D1, D5, D6 and D8 to D10. Done-when 6, 7, 8 and 14, and the fence of 10.
+- **1a-ii, the frame half (task 6291).** D2, D3, D4 and D7. Done-when 1 to 5, 9, 11, 12 and 13.
+
 Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORGS` is OWNER-GATE (`enforcement-flip`), after the owner preview (D145).
 
 **The read (DESIGN_SYSTEM §9).** A map shows where records are. It draws pins on our own street map, and it adds no colour of its own.
@@ -321,7 +326,11 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - `buildSrcDoc` uses it only for the kind `screen`, and only when the caller passes the `studio_maps` fact. `CustomScreen.tsx` passes it through `SandboxedHtml`.
 - The artifact frame, and a screen frame with the fact off, keep `FRAME_CSP`.
 - A `blob:` worker takes the CSP of the frame that starts it. So `connect-src 'none'` binds the worker too. The spike measured this.
-- **The credit links need another way to open (found in 11c round 3).** A screen frame has no `allow-popups`, so a credit link with `target="_blank"` opens nothing there. MAPS-1a gives the links a way to open that the frame allows. One way is a bridge call that asks the parent to open the page. The credit stays in view in the frame in each case (CRX rule 7).
+- **The credit links open through the bridge (found in 11c round 3, chosen by the audit).** A screen frame has no `allow-popups`. Both frames of `SandboxedHtml.tsx` set `sandbox="allow-scripts"` only. So a credit link with `target="_blank"` opens nothing there.
+  - The kit calls `cc.maps.openCredit(id)`. The id is the `name` of one of the 4 entries of `MAP_CREDITS` (`lib/maps/words.ts`).
+  - The parent opens the fixed `href` of that entry, with `noopener`. The call takes no URL, so a frame can open no other page.
+  - Any other id gets `door_refused`, and the parent opens nothing.
+  - The credit stays in view in the frame in each case (CRX rule 7).
 
 **D3. The libraries of a screen.**
 
@@ -350,6 +359,9 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
   - 3,000 calls for each mount. The next call gets `runtime_busy`.
   - These limits count the ancestor ladder of a sparse source. Past zoom 6 outside India, MapLibre asks for each missing tile and then for each ancestor, up to 10 levels, for each child. The tile loader of 11c (`lib/maps/tileLoader.ts`) joins the asks in flight and keeps 512 tiles (32 MiB) for each page. So each z/x/y costs one call for each page, and a view of 12 tiles at zoom 14 over Dubai costs about 12 + 8 calls, not 90.
   - 512 KiB for each answer. A larger answer gets `limit_exceeded`.
+  - **The 429 of the gateway is the real limit (the audit).** The gateway lets each member make 1,200 calls a minute (D6), which is 20 a second. The lane bucket of 60 a second and the 3,000 calls of a mount do not keep a page under that cap. The lane gives the 429 and its `Retry-After` to the kit as the answer of the call. The tile loader of 11c then waits a `Retry-After` of 5 s or less, or counts a failure.
+  - The lane test of the sparse ladder is part of 1a-ii (task 6291). A view of 12 tiles at zoom 14 over Dubai costs 12 + 8 = 20 calls, not 90.
+  - 1a-ii also checks the 512 KiB cap against each boundary file. `countries.geojson` of 11c is 703,308 bytes, so the lane cap refuses it as it stands.
 - The dispatcher checks each part of a request before any fetch. A bad part gets `door_refused`, and no fetch runs.
 - The parent replies with the bytes by transfer, as `door.file` does.
 - The parent keeps a memory cache of 32 MiB for each page, keyed by the request. The frames of one page share it.
@@ -380,6 +392,43 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 
 **D7. The preview pane.** Tiles work in the preview pane of the IDE too. A tile holds no data of the org, so the sample door may serve it.
 
+**D8. One zoom bound (the audit).** `TILE_MAX_ZOOM = 15` in `src/lib/maps/requests.ts` is the one bound of a tile request.
+
+- The BFF imports `validTile` from `requests.ts`, so it has no number of its own.
+- The gateway keeps the twin `TILE_MAX_ZOOM = 15` in `gateway/maps/street_map.py`. The lane of 1a-ii imports `requests.ts`.
+- `MAX_ZOOM` of `scripts/maps-street-map.mjs` builds the file, and it equals the bound.
+- The header of the fixture says `max_zoom` 12, because the fixture holds 8 tiles only. So the fence holds the fixture at or below the bound, not equal to it.
+- Fence: `tests/unit/test_maps_routes.py` fails when the gateway twin, `requests.ts` or `maps-street-map.mjs` differ, or when the fixture header is past the bound. `route.test.ts` of the BFF fails when the BFF takes a zoom past `TILE_MAX_ZOOM`.
+
+**D9. The input grammar of the gateway (the audit).** The routes check each part before any read.
+
+- `z`, `x` and `y` are plain decimal integers with no sign and no leading zero (`0` or `[1-9][0-9]*`). `z` is at most 15, and `x` and `y` are less than `2^z`.
+- A boundary name is one of the 3 names of D4. A fixed map gives the file of each name, so a name never goes into a path.
+- Any other part gets the one 404 body, and no file opens. The test sends `../`, `%2e`, `1e3`, `-1` and `01`.
+
+**D10. Each answer, pinned (the audit).** The checks run in this order: the session, the flag, the grammar, the cap, and then the file.
+
+| Case | The gateway | The BFF |
+|---|---|---|
+| No session | 401 (the app-wide guard) | 401 |
+| A request from another site | none | 403, and no gateway call |
+| Neither map flag holds the org | the one 404 body, before any file opens | passes the 404 and its body |
+| A part outside the grammar | the one 404 body, and no file opens | 404, and no gateway call |
+| Past the cap | 429 `maps_busy`, with `Retry-After` | passes the 429, its body and its `Retry-After` |
+| The limiter has no Redis | 503 `store_busy`. The route fails closed | passes the 503 and its body |
+| The file does not hold the tile | 204 with no body | 204 with no body |
+| No file, an empty `MAPS_PMTILES_PATH`, or a file that is not PMTiles v3 | 503 `street_map_missing`, with one log line | passes the 503 and its body |
+| A tile past 512 KiB when unzipped | 500 `tile_too_large`, with one log line | passes the 500 and its body |
+| A tile or a boundary file | 200 with the bytes | passes the bytes, `Content-Type`, `Cache-Control` and `ETag` |
+
+- 204 means a missing tile, and 404 means that the org has neither flag (`host.ts` of 11c).
+- Only a 200 carries `Cache-Control: private, max-age=86400`. So a 404 of a flag that is off never stays in a cache after a flip.
+- The cap counts the tile route and the boundary route together, in one counter for each member. The key is `cc:<org>:door-rl:maps:call:minute:<bucket>:<member hash>`, through `tenant_redis`. A session with no address counts as one member of its org.
+- The unzip stops at the cap (`zlib` with a `max_length`), so a small tile can never grow past it in memory.
+- The setting `MAPS_PMTILES_PATH` is not a per-org list, so it lives in `settings.py`. A change needs a restart.
+- The reader keeps the header and the root directory in memory. It keeps 32 leaf directories in an LRU, about 20 MB. The full file has about 4.7 million entries, so it cannot keep each directory.
+- The sha256 at the start runs in a thread after the start. So the start does not wait for the 4 GB read, and the `ETag` does not use it. The `ETag` is a hash of the size, the change time, the header and the root directory.
+
 ### Done when (MAPS-1a)
 
 Each item names its fence (R7). MAPS-1a has no SQL, so no item is R8.
@@ -399,13 +448,25 @@ Each item names its fence (R7). MAPS-1a has no SQL, so no item is R8.
    - a bad kind, zoom, `x`, `y`, font stack, range, sprite or boundary name gets `door_refused`, and no fetch runs.
 
    Fence: `ccBridge.test.ts`.
-6. The gateway serves the closed set from the file for an org on either flag. Each other org gets the one 404 body. A tile that the file does not hold gets 204, and a missing file gets 503. A member past the cap gets 429 `maps_busy`. No route calls another host. The start writes the one log line of the sha256 of the file. Fence: `tests/unit/test_maps_routes.py` (new), on a fixture file, and `tests/unit/test_tenant_redis.py` (the key of the limiter has the prefix).
-7. The BFF refuses a request from another site with 403. A part outside the closed set gets 404, and no gateway call runs. Fence: `src/app/api/maps/[[...path]]/route.test.ts` (new).
+6. The gateway serves the closed set from the file for an org on either flag. Each other org gets the one 404 body. A tile that the file does not hold gets 204, and a missing file gets 503. A member past the cap gets 429 `maps_busy`. No route calls another host. The start writes the one log line of the sha256 of the file. Fence: `tests/unit/test_maps_routes.py` (new), on a fixture file, and `tests/unit/test_tenant_redis.py` (the key of the limiter has the prefix). The audit pins these answers (D10):
+   - An org on neither flag gets 404 and not 503, also with no file. The test replaces the reader with one that raises, so it proves that the flag check runs before any file opens.
+   - 204 is a missing tile, and 404 is a flag that is off.
+   - The 429 carries `Retry-After`.
+   - A tile past 512 KiB gets 500 `tile_too_large`.
+   - An empty `MAPS_PMTILES_PATH` gets 503 `street_map_missing`.
+   - A new case in `test_tenant_redis.py` runs the limiter of the route on a fake client. It reads each key that the client gets, and each key has the prefix of the org. A listing of the namespace alone is not enough.
+7. The BFF refuses a request from another site with 403. A part outside the closed set gets 404, and no gateway call runs. Fence: `src/app/api/maps/[[...path]]/route.test.ts` (new). The audit pins these answers (D10):
+   - The BFF passes a 204 with no body.
+   - It passes the 404 of a flag that is off, with its body.
+   - It passes a 429 with its `Retry-After`, and a 503 with its body.
+   - It passes the bytes of a 200 with `Content-Type`, `Cache-Control` and `ETag`.
 8. `flag_registry.py` and `docs/flag_reload.md` list `MAPS_ORGS` and `CRM_MAP_ORGS`, and the shell read answers `studio_maps`. Fence: `tests/unit/test_flag_registry.py`, `tests/unit/test_flag_reload.py` and `tests/unit/test_auth_me_shell.py`.
 9. The vendor file of `maplibre-gl` has the version of `package.json`. The sha256 pin of `@cc/ui/maps` holds, and the outside kit does not change. Fence: `screenAssetBuild.test.ts` and `src/lib/studio/outsideKit/kitFiles.test.ts`.
 10. The limits match their twins and the golden file. Fence: `tests/unit/test_studio_code_error_codes.py` and `src/lib/studio/codeErrors.test.ts`.
 11. The refusal words of a map import are the same in the browser and in the server port. Fence: `tests/unit/test_studio_screen_imports.py`.
 12. The UI gate of DESIGN_SYSTEM §11 passes, with four captures: light, dark, compact density and a changed accent. One capture is at 390 px, and the PR holds a `Visual review:` line. Fence: advisory (the UI gate).
+13. A credit link in a screen frame opens through `cc.maps.openCredit(id)` (D2). The parent opens only the fixed `href` of one of the 4 credit names. Any other id gets `door_refused`, and the parent opens nothing. Fence: `ccBridge.test.ts` (1a-ii, task 6291).
+14. The BFF, the gateway and the lane use the one zoom bound of `requests.ts` (D8). Fence: `tests/unit/test_maps_routes.py` and `src/app/api/maps/[[...path]]/route.test.ts`.
 
 ### Risks (MAPS-1a)
 
@@ -422,7 +483,7 @@ Each item names its fence (R7). MAPS-1a has no SQL, so no item is R8.
 - `tsconfig.json` and `vitest.config.ts`: the alias `@cc/ui/maps`, beside the alias `@cc/ui/blocks` that each file has (D3).
 - `src/app/build/apps/lib/ccBridge.ts`, `src/lib/studio/limits.ts`, `packages/acb_common/acb_common/studio_limits.py` and the golden file: D4.
 - `src/app/api/maps/[[...path]]/route.ts` (new): D5.
-- `apps/services/gateway/gateway/routes/maps.py` (new), `gateway/maps/street_map.py` (new), `gateway/main.py` and `uv.lock`: D6.
+- `apps/services/gateway/gateway/routes/maps.py` (new), `gateway/maps/street_map.py` (new), `gateway/main.py`, `acb_common/settings.py` (`MAPS_PMTILES_PATH`) and `uv.lock`: D6.
 - `packages/acb_common/acb_common/maps_flag.py` (new), `flag_registry.py`, `routes/admin/me.py`, `src/lib/shell/shellPrefs.ts` and `docs/flag_reload.md`: D1.
 - `e2e/studio-map-frame.spec.ts` (new), and `e2e/maps-browsers.config.ts` (from 11c), which gets the test of done-when 3.
 
