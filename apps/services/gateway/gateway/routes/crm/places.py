@@ -516,6 +516,35 @@ async def _read(db: Any, table: str, ids: list[str]) -> dict[str, Any]:
     return {str(r.id): r for r in result.fetchall()}
 
 
+def export_cell(place: dict[str, Any] | None) -> str:
+    """The text of the Place column of a file: "Bengaluru, Karnataka". The twin of
+    ``lib/places.ts::placeCell``. The server holds no country names, so a
+    country outside India reads as its two-letter code."""
+    if not place:
+        return ""
+    parts = [p for p in (place.get("city"), place.get("state_name")) if p]
+    country = place.get("country_code")
+    if country and (country != "IN" or not parts):
+        parts.append("India" if country == "IN" else country)
+    return ", ".join(parts) if parts else (place.get("pin") or "")
+
+
+async def read_for_export(db: Any, entity: Entity, rows: list[dict[str, Any]]) -> bool:
+    """Put ``place`` on the rows of a file, and say whether the file gets the
+    Place column (CRX 11a-c). Off the flag, and for a Mirror CRM, no SQL runs and
+    the file is the file of before."""
+    if not _on() or await is_mirror_mode(db, current_tenant()):
+        return False
+    await attach(db, entity, rows)
+    return True
+
+
+def export_columns(columns: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+    """*columns* with Place before the owner, or last when there is no owner."""
+    at = next((i for i, (key, _) in enumerate(columns) if key == "owner_email"), len(columns))
+    return (*columns[:at], ("place", "Place"), *columns[at:])
+
+
 def hidden_columns(org: str | None, table: str) -> frozenset[str]:
     """The place columns of *table* that the full export leaves out: each of
     them for an org off the flag, so its file is the file of before."""

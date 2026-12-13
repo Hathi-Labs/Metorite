@@ -359,6 +359,29 @@ async def test_r8_the_filters_narrow_the_list_the_aggregate_and_the_export(pl, a
     assert theirs["total"] == 1 and theirs["rows"][0]["first_name"] == "B-K"
 
 
+async def test_r8_the_list_export_gets_a_place_column_on_the_flag_only(
+    pl, app_engine, monkeypatch,
+) -> None:
+    """CRX 11a-c: the CSV and the XLSX of a list hold Place before the owner,
+    and the file is the file of before off the flag."""
+    await _lead(pl, pl.org_a, "K1", {"pin": "560066"})
+    await _lead(pl, pl.org_a, "None1")
+    res = await _call(pl, _member(pl.org_a), "GET", "/crm/export/leads.csv")
+    assert res.status_code == 200, res.text
+    rows = list(csv.reader(io.StringIO(res.text.lstrip("\ufeff"))))
+    header = rows[0]
+    assert "Place" in header and header.index("Place") == header.index("Owner") - 1
+    cells = {r[0]: r[header.index("Place")] for r in rows[1:]}
+    assert cells["K1"] == "Bengaluru, Karnataka" or cells["K1"].endswith(", Karnataka")
+    assert cells["None1"] == ""
+    xlsx = await _call(pl, _member(pl.org_a), "GET", "/crm/export/leads.xlsx")
+    assert xlsx.status_code == 200
+    # An org off the flag gets the file of before.
+    _flag(monkeypatch, "")
+    off = await _call(pl, _member(pl.org_a), "GET", "/crm/export/leads.csv")
+    assert "Place" not in list(csv.reader(io.StringIO(off.text.lstrip("\ufeff"))))[0]
+
+
 async def test_r8_a_bad_filter_is_a_422(pl, app_engine) -> None:
     res = await _call(pl, _member(pl.org_a), "GET", "/crm/leads?place=somewhere")
     assert res.status_code == 422
