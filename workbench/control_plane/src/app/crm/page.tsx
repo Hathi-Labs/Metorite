@@ -2104,6 +2104,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               ) : null
             }
             tasks={taskLinksFlag}
+            // CRX 11e: `null` (the mode read runs) draws no map yet.
+            map={mapFlag === true}
             timeline={store.timeline}
             dealContacts={store.dealContacts}
             saving={store.saving}

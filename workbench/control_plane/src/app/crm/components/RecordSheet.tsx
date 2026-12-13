@@ -32,7 +32,7 @@ import { NO_RELATED, type RelatedLists } from "../lib/related";
 import { navLabel, navStep, neighbour, RECORD_PAGE_ATTR } from "../lib/recordNav";
 import { nextOpenActivities } from "../lib/timeline";
 import { hasJourney } from "../lib/journey";
-import { hasPlaceKey } from "../lib/places";
+import { hasPlaceKey, placeLine, placeOf } from "../lib/places";
 import type { FieldLayout } from "../lib/fieldLayout";
 import { recordKey, useCrmStore, type CrmRefusal } from "../lib/store";
 import { recordTabsFor, shownRecordTab, type CrmView, type RecordTab } from "../lib/urlState";
@@ -120,6 +120,7 @@ export default function RecordSheet({
   journey = false,
   tags = null,
   tasks = false,
+  map = false,
   onDelete,
   ...actions
 }: {
@@ -148,6 +149,8 @@ export default function RecordSheet({
   tags?: ReactNode;
   /** CRX 8a: show the tasks of the record (`useTaskLinksFlag`). */
   tasks?: boolean;
+  /** CRX 11e: the org has the Map layout, so a place draws its small map. */
+  map?: boolean;
   /** CRX 6d: delete this record. Absent while the CRM has no Recycle bin. */
   onDelete?: (title: string) => void;
 } & RecordActions &
@@ -217,6 +220,8 @@ export default function RecordSheet({
     // drops the parameter. The card is the shared shell (`RecordShell`).
     <RecordCard
       title={title}
+      // The read holds `place` on `CRM_PLACES_ORGS` alone, so no flag is read here.
+      line={placeLine(placeOf(record))}
       noun={sourceSingular(entity, labels) ?? ENTITY_NOUN[entity]}
       zoho={zoho}
       actions={
@@ -279,6 +284,7 @@ export default function RecordSheet({
             ) : null
           }
           tasks={tasks ? <RecordTasks key={`${entity}:${id}`} entity={entity} id={id} /> : null}
+          map={map}
           {...actions}
         />
         </>
@@ -379,6 +385,7 @@ export function RecordPage({
   journey = null,
   tags = null,
   tasks = null,
+  map = false,
 }: {
   entity: EntitySlug;
   record: Row;
@@ -407,6 +414,8 @@ export function RecordPage({
   tags?: ReactNode;
   /** The tasks that name the record (CRX 8a), at the end of the Overview tab. */
   tasks?: ReactNode;
+  /** The small map of the place (CRX 11e), on `CRM_MAP_ORGS`. */
+  map?: boolean;
   /** Today, for the due dates and the next activities. A test passes a fixed one. */
   now?: Date;
 } & RecordActions) {
@@ -513,6 +522,7 @@ export function RecordPage({
                 record={record}
                 saving={saving}
                 locked={mirrored}
+                map={map}
                 onPatch={onPatch}
               />
             )}

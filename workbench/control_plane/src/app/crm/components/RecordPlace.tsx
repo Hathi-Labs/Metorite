@@ -15,6 +15,8 @@
  * - No place: "No place yet." with "Add a place".
  * - A point that is not the point of its PIN shows a muted hint beside the
  *   place: "Near Gurugram", or "Approximate: Leh district" (`approxNote`).
+ * - On `CRM_MAP_ORGS` (`map`, rung 11e) a place with a point also shows a
+ *   small still map and "Customers nearby" (`RecordPlaceMap`).
  */
 
 import { useState } from "react";
@@ -33,8 +35,10 @@ import {
   typedKeys,
   type PlaceForm,
 } from "../lib/places";
+import { placePoint } from "../lib/recordMap";
 import type { EntitySlug } from "../lib/types";
 import PlaceGroup from "./PlaceGroup";
+import RecordPlaceMap from "./RecordPlaceMap";
 
 /** The source of a place, in the words of the page. */
 const SOURCE_WORDS: Record<string, string> = {
@@ -51,6 +55,7 @@ export default function RecordPlace({
   saving,
   locked = false,
   startEditing = false,
+  map = false,
   onPatch,
 }: {
   entity: EntitySlug;
@@ -60,6 +65,8 @@ export default function RecordPlace({
   locked?: boolean;
   /** Open the editor at once. A test passes it. */
   startEditing?: boolean;
+  /** The org has the Map layout (`map` of `GET /crm/mode`). */
+  map?: boolean;
   onPatch: (body: Record<string, unknown>) => void | Promise<boolean>;
 }) {
   const place = placeOf(record);
@@ -70,6 +77,7 @@ export default function RecordPlace({
   const ofCompany = entity === "deals";
   const line = placeLine(place);
   const approx = approxNote(place);
+  const point = map ? placePoint(place) : null;
   const detail = [
     place?.district && !approxNamesDistrict(place) ? `District: ${place.district}` : null,
     place?.source ? SOURCE_WORDS[place.source] ?? null : null,
@@ -135,6 +143,10 @@ export default function RecordPlace({
             )}
           </p>
           {detail && <p className="break-words text-xs text-muted-foreground">{detail}</p>}
+          {point && (
+            // Any precision but the PIN's own is approximate, as on the Map layout.
+            <RecordPlaceMap point={point} approximate={place?.precision !== "pin"} label={line} />
+          )}
           {place?.lat !== null && place?.lat !== undefined && (
             <p className="text-[10px] text-muted-foreground">{PLACES_CREDIT}</p>
           )}
