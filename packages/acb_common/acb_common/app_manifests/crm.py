@@ -253,9 +253,9 @@ _PLACES = (
 #: CRX 11d (task 6243): the points of the Map layout, behind CRM_MAP_ORGS.
 _MAP = (
     "CRX 11d: the Map layout draws the places of the filtered list as pins and bubbles, and "
-    "the screen needs the points of the view. The chat counts records by place with the "
-    "list and the aggregate, which take the same place filters, so a count in the chat equals "
-    "a bubble. No door reaches this route."
+    "the screen needs the points of the view. These are the same records as the list with the "
+    "same filters, and the chat reads the list. The chat has no place filter yet (an 11a "
+    "follow-up), so it cannot count by place. No door reaches this route."
 )
 #: CRX 6e (task 6132): the tags of the records, behind CRM_TAGS_ORGS.
 _TAGS = (

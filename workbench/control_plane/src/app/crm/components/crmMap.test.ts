@@ -10,6 +10,11 @@ import { exportQuery, queryString } from "../lib/filters";
 import {
   MAP_WORDS,
   actsOf,
+  approxWords,
+  boundsOfView,
+  cardActs,
+  cardPlaceLine,
+  mapMoney,
   boundsOfGeometry,
   colorOf,
   inBounds,
@@ -36,6 +41,7 @@ import {
   viewHref,
   withMap,
 } from "../lib/urlState";
+import { makeMapIo, type MapApi } from "../lib/mapIo";
 import { abbreviate, bubbleData, bubbleLayer, composeStyle, markerData, pointLayer } from "@/lib/maps/layers";
 import { mapStyle } from "@/lib/maps/styles";
 
@@ -252,11 +258,99 @@ describe("Go to a place (item 7)", () => {
 });
 
 describe("the card (item 4)", () => {
-  it("offers Call and Email when the record has a phone or an email", () => {
-    expect(actsOf({ phone: "+91 98000 10151", email: "a@b.c" })).toEqual({ call: "+919800010151", email: "a@b.c" });
-    expect(actsOf({ mobile: "98000 10151" }).call).toBe("9800010151");
+  it("offers Call and Email when the record has a phone or an email, by the guards of the list", () => {
+    expect(actsOf({ phone: "+91 98000 10151", email: "a@b.c" })).toEqual({ call: "tel:+919800010151", email: "mailto:a@b.c" });
+    expect(actsOf({ mobile: "98000 10151" }).call).toBe("tel:9800010151");
     expect(actsOf({ phone: " ", email: null })).toEqual({ call: null, email: null });
+    expect(actsOf({ phone: "12", email: "nope" })).toEqual({ call: null, email: null });
     expect(actsOf(null)).toEqual({ call: null, email: null });
+  });
+
+  it("gives a deal with no phone of its own the Call of its contact, else of its company", () => {
+    // DealModel has no phone, no mobile and no email.
+    const deal = { id: "d1", name: "Two printers", amount: 5, currency: "INR" };
+    const contact = { phone: "+91 98000 10151", email: "ravi@example.test" };
+    const company = { phone: "+91 20 5550 0100", email: "info@example.test" };
+    expect(actsOf(deal)).toEqual({ call: null, email: null });
+    expect(cardActs("deals", deal, contact, company)).toEqual({ call: "tel:+919800010151", email: "mailto:ravi@example.test" });
+    // A contact with no phone: the company phone answers, and each act falls back alone.
+    expect(cardActs("deals", deal, { email: "ravi@example.test" }, company)).toEqual({ call: "tel:+912055500100", email: "mailto:ravi@example.test" });
+    expect(cardActs("deals", deal, null, company)).toEqual({ call: "tel:+912055500100", email: "mailto:info@example.test" });
+    expect(cardActs("deals", deal, null, null)).toEqual({ call: null, email: null });
+  });
+
+  it("uses the own phone of a lead, a contact and a company, and reads no other record for them", () => {
+    const own = { phone: "98000 10151" };
+    for (const entity of ["leads", "contacts", "organizations"] as const) {
+      expect(cardActs(entity, own, { phone: "11111 11111" }, { phone: "22222 22222" }).call).toBe("tel:9800010151");
+    }
+  });
+
+  it("names the middle of the place, never a PIN beside a point that is not the PIN", () => {
+    const place = { city: "Pune", state_name: "Maharashtra", country_code: "IN", pin: "411001" } as never;
+    expect(approxWords("city", place)).toBe("Approximate: the centre of Pune");
+    expect(approxWords("state", place)).toBe("Approximate: the centre of Maharashtra");
+    expect(approxWords("pin", place)).toBe("Exact to the PIN code");
+    expect(cardPlaceLine(place, "city")).toBe("Pune, Maharashtra");
+    expect(cardPlaceLine(place, "pin")).toBe("Pune, Maharashtra 411001");
+  });
+});
+
+describe("one formatter for money, with the system of each currency", () => {
+  it("groups rupees as lakhs and any other currency as thousands", () => {
+    expect(mapMoney(900000, "INR")).toBe("₹9,00,000");
+    expect(mapMoney(500000, "USD")).toBe("USD 500,000");
+    expect(mapMoney(100_000_000, "USD", true)).toBe("USD 100M");
+    expect(mapMoney(796_000_000, "INR", true)).toContain("Cr");
+    expect(mapMoney(null, "INR")).toBe("—");
+  });
+});
+
+describe("the box of a view that the address holds", () => {
+  it("is narrower than the world at a street zoom, and holds the centre", () => {
+    const box = boundsOfView({ lat: 18.52, lng: 73.86, zoom: 11 }, { width: 800, height: 500 });
+    expect(box[0]).toBeLessThan(73.86);
+    expect(box[2]).toBeGreaterThan(73.86);
+    expect(box[2] - box[0]).toBeLessThan(1);
+    expect(inBounds(18.52, 73.86, box)).toBe(true);
+    expect(inBounds(12.97, 77.59, box)).toBe(false);
+  });
+  it("holds the whole world at zoom 0", () => {
+    const box = boundsOfView({ lat: 0, lng: 0, zoom: 0 }, { width: 1600, height: 600 });
+    expect([box[0], box[2]]).toEqual([-180, 180]);
+  });
+});
+
+describe("the page reads the points of the list (acceptance 2, the page half)", () => {
+  const calls: string[] = [];
+  const api: MapApi = {
+    getMapPoints: async (path) => {
+      calls.push(path);
+      return {} as never;
+    },
+    getRecord: async () => ({}) as never,
+    lookupPlace: async () => ({}),
+    states: async () => "",
+  };
+  it("sends the filters of the list with each read", async () => {
+    const view = parseView("tab=deals&layout=map&q=pune&owner=a%40b.c&pipeline=p1");
+    const filters = queryString({ ...exportQuery("deals", view), sort: undefined, dir: undefined });
+    const io = makeMapIo("deals", filters, api);
+    await io.points({ zoom: 4 }, new AbortController().signal);
+    const url = new URL(calls[0], "http://x");
+    expect(url.pathname).toBe("/map/deals");
+    expect(url.searchParams.get("q")).toBe("pune");
+    expect(url.searchParams.get("owner")).toBe("a@b.c");
+  });
+  it("is built by the page from the filters of the list, and from nothing else", () => {
+    const page = readFileSync(new URL("../page.tsx", import.meta.url), "utf8");
+    expect(page).toMatch(/makeMapIo\(listEntity \?\? "leads", bulkQuery,/);
+    expect(page).toMatch(/const bulkQuery = listEntity\s*\?\s*queryString\(\{ \.\.\.exportQuery\(listEntity, loadView\)/);
+  });
+  it("gives a pin the hue of the stage that the list draws, and a row the same dot", () => {
+    const point = { ...({ id: "a", name: "A", lat: 1, lng: 2, precision: "pin", kind: "won", status_id: "s1", owner: null } as MapPointWire) };
+    expect(toMarkers([point], () => "violet")[0].props?.kind).toBe("violet");
+    expect(toMarkers([point])[0].props?.kind).toBe("won");
   });
 });
 

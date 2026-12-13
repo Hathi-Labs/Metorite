@@ -190,6 +190,10 @@ MapView({
   onViewChange?,  // (view) => void, on each move
   onMoveEnd?,     // ({ view, bounds: [west, south, east, north] }) => void
   fit?,           // "markers" (default) | "none" | [west, south, east, north]
+  // added by CRX 11d: bubbles that the server counted, past MAX_CLUSTERED points
+  bubbles?,       // [{ id, lat, lng, count }], drawn as clusters with their count, never joined
+  onBubbleClick?, // (id) => void
+  // a marker also takes `approximate: true` (CRX 11d): the pin draws hollow, in its own colour
   // the frame
   height?,        // px, default 360, from 160 to 960
   emptyText?,     // the words of the "nothing to show" state

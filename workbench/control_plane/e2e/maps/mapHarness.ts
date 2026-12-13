@@ -203,3 +203,25 @@ export async function serveHarness(p: Page, harness: Harness, opts: ServeOptions
 
 /** The launch arguments that WebGL needs in a headless Chromium with no GPU (the spike of 7f1ecaa7cd). */
 export const WEBGL_ARGS = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"];
+
+/**
+ * The tiles and the boundary files at the origin of a REAL page (CRX 11d, the captures of the CRM
+ * page). `page.route` answers `/api/maps/tiles/z/x/y` from the fixture street map file and
+ * `/api/maps/boundary/name` from the built files. The static files of `public/maps/` come from the
+ * dev server of the page.
+ */
+export async function serveMapFiles(p: Page): Promise<void> {
+  const tiles = new PMTiles(fileSource(process.env.MAPS_TILES || FIXTURE));
+  await p.route("**/api/maps/tiles/**", async (route) => {
+    const m = /\/api\/maps\/tiles\/(\d+)\/(\d+)\/(\d+)$/.exec(new URL(route.request().url()).pathname);
+    if (!m) return route.fulfill({ status: 404 });
+    const got = await tiles.getZxy(Number(m[1]), Number(m[2]), Number(m[3]));
+    if (!got) return route.fulfill({ status: 204 }).catch(() => undefined);
+    return route.fulfill({ status: 200, contentType: "application/x-protobuf", body: Buffer.from(got.data) }).catch(() => undefined);
+  });
+  await p.route("**/api/maps/boundary/*", (route) => {
+    const name = new URL(route.request().url()).pathname.split("/").pop() ?? "";
+    if (!/^(india-outline|india-states|countries)$/.test(name)) return route.fulfill({ status: 404 });
+    return route.fulfill({ status: 200, contentType: "application/geo+json", body: readFileSync(path.join(BOUNDARIES, `${name}.geojson`)) });
+  });
+}
