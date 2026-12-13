@@ -117,6 +117,9 @@ describe("the view in the address (item 6)", () => {
     expect(formatMapView({ lat: 12.971599, lng: 77.594566, zoom: 9.456 })).toBe("12.9716,77.5946,9.46");
     expect(parseMapView("12.9716,77.5946,9.46")).toEqual({ lat: 12.9716, lng: 77.5946, zoom: 9.46 });
   });
+  it("opens a link past the deepest zoom of the map at that zoom", () => {
+    expect(parseMapView("12,77,21")).toEqual({ lat: 12, lng: 77, zoom: 18 });
+  });
   it("refuses a view that is not on the earth", () => {
     for (const bad of [null, "", "1,2", "a,b,c", "91,0,3", "0,181,3", "0,0,23", "0,0,-1", ",,", "1,2,3,4"]) {
       expect(parseMapView(bad), String(bad)).toBeNull();
@@ -307,6 +310,17 @@ describe("one formatter for money, with the system of each currency", () => {
 });
 
 describe("the box of a view that the address holds", () => {
+  it("wraps across the antimeridian", () => {
+    // lng 179 at zoom 3 in a map of 800 by 500 px: 35.16 degrees each side.
+    const [west, south, east, north] = boundsOfView({ lat: 0, lng: 179, zoom: 3 }, { width: 800, height: 500 });
+    expect(west).toBeCloseTo(143.84, 1);
+    expect(east).toBeCloseTo(-145.84, 1);
+    expect(south).toBeCloseTo(-21.45, 0);
+    expect(north).toBeCloseTo(21.45, 0);
+    expect(inBounds(5, 179.5, [west, south, east, north])).toBe(true);
+    expect(inBounds(5, -170, [west, south, east, north])).toBe(true);
+    expect(inBounds(5, 0, [west, south, east, north])).toBe(false);
+  });
   it("is narrower than the world at a street zoom, and holds the centre", () => {
     const box = boundsOfView({ lat: 18.52, lng: 73.86, zoom: 11 }, { width: 800, height: 500 });
     expect(box[0]).toBeLessThan(73.86);

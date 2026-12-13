@@ -58,8 +58,14 @@ export const CLUSTER_MAX_ZOOM = 11;
 export const COUNT_FONT = ["Noto Sans Medium"];
 /** The font of the name of a point: the regular stack of the style. */
 export const LABEL_FONT = ["Noto Sans Regular"];
-/** The padding of the box of a cluster count, in px: the box then covers about the smallest cluster. */
-export const COUNT_PADDING = 8;
+/**
+ * The padding of the box of a cluster count, in px. With the 12 px text the box then covers about
+ * the circle of the smallest cluster, so a count never draws inside the circle of a larger cluster
+ * that placed first (CRX 11d, the overlap of `7-phone-collapsed`). MapLibre draws every symbol layer
+ * above every circle layer, and its collision ignores circles, so the box of the count stands for
+ * the circle.
+ */
+export const COUNT_PADDING = 14;
 /** The gap from a point to the top of its name, in em. The name then clears the ring of its point. */
 export const LABEL_OFFSET_EM = 1.2;
 /** The size of the hidden glyph that keeps a box at each point, in px: about the circle of a point. */
@@ -131,6 +137,7 @@ export function bubbleLayer(p: MapPalette): LayerSpec {
     id: LAYERS.bubbles,
     type: "circle",
     source: SOURCES.bubbles,
+    layout: { "circle-sort-key": ["get", "n"] },
     paint: {
       "circle-color": bubbleStep(p.ramp),
       "circle-radius": bubbleStep(CLUSTER_RADII),
@@ -149,7 +156,8 @@ export function bubbleCountLayer(p: MapPalette): LayerSpec {
       "text-field": ["get", "t"],
       "text-font": COUNT_FONT,
       "text-size": 12,
-      "text-allow-overlap": true,
+      "symbol-sort-key": ["-", 0, ["get", "n"]],
+      "text-allow-overlap": false,
       "text-ignore-placement": false,
       "text-padding": COUNT_PADDING,
     },
@@ -176,6 +184,8 @@ export function clusterLayer(p: MapPalette): LayerSpec {
     type: "circle",
     source: SOURCES.markers,
     filter: ["has", "point_count"],
+    // A larger cluster draws last, so it covers a smaller one and never the other way round.
+    layout: { "circle-sort-key": ["get", "point_count"] },
     paint: {
       "circle-color": countStep(p.ramp),
       "circle-radius": countStep(CLUSTER_RADII),
@@ -195,9 +205,11 @@ export function clusterCountLayer(p: MapPalette): LayerSpec {
       "text-field": ["get", "point_count_abbreviated"],
       "text-font": COUNT_FONT,
       "text-size": 12,
-      // A count always draws. It also keeps a box near the size of the smallest cluster, so the name
-      // of a point never goes under a cluster (MapLibre places the higher layer first).
-      "text-allow-overlap": true,
+      // The largest cluster places first (a lower key places first), and a count whose box meets a
+      // placed one does not draw: it would sit inside the circle of the larger cluster. The box also
+      // keeps the name of a point off a cluster (MapLibre places the higher layer first).
+      "symbol-sort-key": ["-", 0, ["get", "point_count"]],
+      "text-allow-overlap": false,
       "text-ignore-placement": false,
       "text-padding": COUNT_PADDING,
     },

@@ -245,7 +245,9 @@ const look = (stageType: string): StageLook => {
   return { name: stageType.replace(/^./, (c) => c.toUpperCase()), dot: a.dot, chip: a.chip, hue: resolveHue({ stageType, name: stageType }) };
 };
 const LIMIT = params.get("bubbles") ? 100 : 20000;
-const NO_PLACE = 14;
+const NO_PAGES = params.get("nopage") === "1";
+const NO_PLACE = NO_PAGES ? 30 : 14;
+const NO_PAGE = NO_PAGES ? 10 : 14;
 const countAnswer = (inView: number): Omit<MapAnswer, "mode" | "points" | "bubbles"> => ({
   entity: "deals",
   limit: LIMIT,
@@ -255,14 +257,30 @@ const countAnswer = (inView: number): Omit<MapAnswer, "mode" | "points" | "bubbl
   in_view: inView,
 });
 const EMPTY = params.get("empty") === "1";
+/** `fail=1`: the first read fails (then Try again works). `slow=1`: the first read answers late, with one record named STALE. */
+const FAIL_FIRST = params.get("fail") === "1";
+const SLOW_FIRST = params.get("slow") === "1";
+/** `emptyFirst=1`: the first read finds no record (a filter that matches none), then the next ones find them. */
+const EMPTY_FIRST = params.get("emptyFirst") === "1";
+const asks: MapAsk[] = [];
+(window as unknown as { __asks: MapAsk[] }).__asks = asks;
 let pointReads = 0;
 (window as unknown as { __reads: () => number }).__reads = () => pointReads;
 const stubIo: MapIo = {
   points: async (ask: MapAsk) => {
     pointReads++;
+    asks.push(ask);
+    if (FAIL_FIRST && pointReads === 1) throw new Error("the first read fails");
+    if (EMPTY_FIRST && pointReads === 1) return { ...countAnswer(0), total: 0, with_point: 0, no_place: 0, mode: "points", points: [], bubbles: [] };
+    if (SLOW_FIRST && pointReads === 1) {
+      await new Promise((r) => setTimeout(r, 1800));
+      return { ...countAnswer(1), mode: "points", points: [{ ...WIRE[0], id: "stale", name: "STALE" }], bubbles: [] };
+    }
     if (EMPTY) return { ...countAnswer(0), total: 0, with_point: 0, no_place: 0, mode: "points", points: [], bubbles: [] };
     if (ask.unplaced) {
-      const rows = Array.from({ length: NO_PLACE }, (_, i) => ({ ...WIRE[i], id: `n${i}`, lat: null, lng: null, precision: null }));
+      if (NO_PAGES) await new Promise((r) => setTimeout(r, 400));
+      const all = Array.from({ length: NO_PLACE }, (_, i) => ({ ...WIRE[i], id: `n${i}`, lat: null, lng: null, precision: null }));
+      const rows = all.slice(ask.offset ?? 0, (ask.offset ?? 0) + NO_PAGE);
       return { ...countAnswer(0), mode: "unplaced", points: rows, bubbles: [] };
     }
     const seen = ask.bbox ? WIRE.filter((p) => inBounds(p.lat!, p.lng!, ask.bbox!)) : WIRE;
@@ -308,7 +326,16 @@ const stubIo: MapIo = {
 };
 
 function LayoutHarness() {
-  const [view, setView] = useState<MapViewState | null>(params.get("mv") ? { lat: 19.07, lng: 72.87, zoom: 9 } : null);
+  const [view, setView] = useState<MapViewState | null>(
+    params.get("mv")?.includes(",")
+      ? (() => {
+          const [lat, lng, zoom] = params.get("mv")!.split(",").map(Number);
+          return { lat, lng, zoom };
+        })()
+      : params.get("mv")
+        ? { lat: 19.07, lng: 72.87, zoom: 9 }
+        : null,
+  );
   const [picked, setPicked] = useState<string[]>([]);
   const [reload, setReload] = useState(0);
   useEffect(() => {
@@ -331,7 +358,10 @@ function LayoutHarness() {
         stage={(id) => (id ? look(id) : null)}
         reload={reload}
         filtered={params.get("filtered") === "1"}
-        onClearFilters={() => log("clear", 1)}
+        onClearFilters={() => {
+          log("clear", 1);
+          setReload((n) => n + 1);
+        }}
         onOpen={(id) => log("open", id)}
         onSelect={(ids) => {
           log("select", ids.length);

@@ -99,6 +99,89 @@ test("a filter that matches no record says so, with the way out", async ({ page 
   expect(await log(page, "clear")).toEqual([1]);
 });
 
+const mapHeight = (page: Page) => page.locator("[data-map-phase]").first().evaluate((el) => el.getBoundingClientRect().height);
+const reads = (page: Page) => page.evaluate(() => (window as unknown as { __reads: () => number }).__reads());
+
+test("after a filter that matches nothing, Clear filters reads again and the map comes back at full height", async ({ page }) => {
+  await serveHarness(page, harness, {});
+  await page.goto(`${HOST}/?case=layout&mode=light&mv=1&emptyFirst=1&filtered=1`);
+  await expect(page.getByTestId("map-none")).toContainText("No record matches the filters.");
+  expect(await reads(page)).toBe(1);
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect.poll(() => reads(page)).toBeGreaterThanOrEqual(2);
+  await expect(page.locator("[data-map-phase]").first()).toHaveAttribute("data-map-phase", "ready", { timeout: 30_000 });
+  expect(await mapHeight(page)).toBeGreaterThan(500);
+  await expect(page.getByTestId("map-list").locator("h2")).toHaveText(/\d+ in view/);
+});
+
+test("after a failed read, Try again reads again and the map comes back at full height", async ({ page }) => {
+  await serveHarness(page, harness, {});
+  await page.goto(`${HOST}/?case=layout&mode=light&mv=1&fail=1`);
+  await expect(page.getByRole("alert")).toContainText("The map did not load the records.");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(() => reads(page)).toBeGreaterThanOrEqual(2);
+  await expect(page.locator("[data-map-phase]").first()).toHaveAttribute("data-map-phase", "ready", { timeout: 30_000 });
+  expect(await mapHeight(page)).toBeGreaterThan(500);
+});
+
+test("past the limit, the first read after a reload counts the box in view, not the world", async ({ page }) => {
+  await open(page, "mode=light&bubbles=1&mv=1");
+  await expect.poll(async () => (await page.evaluate(() => (window as unknown as { __asks: { bbox?: unknown }[] }).__asks)).some((a) => a.bbox)).toBe(true);
+  const heading = await page.getByTestId("map-list").locator("h2").innerText();
+  expect(Number(heading.replace(/\D/g, ""))).toBeLessThan(665);
+});
+
+test("a slow older answer never replaces a newer one", async ({ page }) => {
+  await serveHarness(page, harness, {});
+  await page.goto(`${HOST}/?case=layout&mode=light&slow=1`);
+  await page.waitForFunction(() => typeof (window as unknown as { __reload?: unknown }).__reload === "function");
+  // The first read is in flight (it answers in 1.8 s). A second read answers at once.
+  await page.evaluate(() => (window as unknown as { __reload: () => void }).__reload());
+  await expect(page.locator("[data-map-phase]").first()).toHaveAttribute("data-map-phase", "ready", { timeout: 30_000 });
+  await page.waitForTimeout(2600);
+  await expect(page.getByTestId("map-list").locator("h2")).toHaveText("665 in view");
+  await expect(page.getByTestId("map-list")).not.toContainText("STALE");
+});
+
+test("Show more lists each record once, whatever the presses", async ({ page }) => {
+  await open(page, "mode=light&nopage=1");
+  await page.getByTestId("map-noplace").click();
+  await expect(page.getByTestId("map-list").locator("h2")).toHaveText("Showing 10 of 30");
+  const more = page.getByRole("button", { name: "Show more" });
+  await more.dblclick();
+  await expect(page.getByTestId("map-list").locator("h2")).toHaveText("Showing 20 of 30");
+  await page.waitForTimeout(800);
+  const asks = await page.evaluate(() => (window as unknown as { __asks: { unplaced?: boolean; offset?: number }[] }).__asks.filter((a) => a.unplaced && a.offset === 10).length);
+  expect(asks).toBe(1);
+  await expect(page.getByTestId("map-list").getByRole("listitem")).toHaveCount(21);
+});
+
+test("at 390 px a smaller cluster never draws its count inside a larger one", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await open(page, "mode=light&mobile=1&height=700&mv=17,77,5.2");
+  const bad = await page.evaluate(() => {
+    const map = window.__maps.at(-1) as {
+      queryRenderedFeatures(o: unknown): { properties: { point_count: number }; geometry: { coordinates: [number, number] } }[];
+      project(c: [number, number]): { x: number; y: number };
+    };
+    const radius = (n: number) => (n < 10 ? 13 : n < 40 ? 17 : n < 120 ? 22 : 28);
+    const at = (f: { geometry: { coordinates: [number, number] } }) => map.project(f.geometry.coordinates);
+    const circles = map.queryRenderedFeatures({ layers: ["cc-clusters"] });
+    const labels = map.queryRenderedFeatures({ layers: ["cc-cluster-count"] });
+    const out: string[] = [];
+    for (const l of labels) {
+      for (const c of circles) {
+        if (c.properties.point_count <= l.properties.point_count) continue;
+        const a = at(l);
+        const b = at(c);
+        if (Math.hypot(a.x - b.x, a.y - b.y) < radius(c.properties.point_count)) out.push(`${l.properties.point_count} in ${c.properties.point_count}`);
+      }
+    }
+    return out;
+  });
+  expect(bad).toEqual([]);
+});
+
 test("the list shows owner names and no address", async ({ page }) => {
   await open(page, "mode=light");
   const text = await page.getByTestId("map-list").innerText();

@@ -127,6 +127,8 @@ export type CrmLayout = "list" | "board" | "map";
 
 /** The view of the map in the address: `?mv=12.9716,77.5946,9.5` (CRX 11d). Rounded as `MapView` echoes. */
 export const MAP_VIEW_PARAM = "mv";
+/** The deepest zoom of the map part (`MapView`). */
+export const MAP_MAX_ZOOM = 18;
 export type MapViewValue = { lat: number; lng: number; zoom: number };
 
 /** `lat,lng,zoom`, or null for a value that is not a view on the earth. */
@@ -136,7 +138,8 @@ export function parseMapView(raw: string | null): MapViewValue | null {
   if (parts.length !== 3 || !parts.every(Number.isFinite)) return null;
   const [lat, lng, zoom] = parts;
   if (Math.abs(lat) > 90 || Math.abs(lng) > 180 || zoom < 0 || zoom > 22) return null;
-  return { lat, lng, zoom };
+  // The map part stops at MAP_MAX_ZOOM, so a link past it opens at its last zoom.
+  return { lat, lng, zoom: Math.min(zoom, MAP_MAX_ZOOM) };
 }
 
 /** The view as the address writes it: 4 decimals of a degree and 2 of a zoom. */

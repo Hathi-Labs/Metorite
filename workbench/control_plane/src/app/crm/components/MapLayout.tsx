@@ -273,9 +273,19 @@ export default function MapLayout({
     if (liveRef.current.view && !sizeKnown) return;
     setLoad((was) => (was.state === "ready" ? was : { state: "loading" }));
     setUnplaced(null);
+    // A move that waits for its read belongs to the old filters: drop it.
+    if (moveTimer.current) clearTimeout(moveTimer.current);
+    const first = fullRef.current ? { bbox: currentBounds(), zoom: zoomRef.current } : { zoom: zoomRef.current };
     readPoints(
-      fullRef.current ? { bbox: currentBounds(), zoom: zoomRef.current } : { zoom: zoomRef.current },
-      (answer) => setLoad({ state: "ready", answer }),
+      first,
+      (answer) => {
+        setLoad({ state: "ready", answer });
+        // Past the limit the world answer counts the whole world. Read again with the box in view.
+        const box = currentBounds();
+        if (answer.mode === "bubbles" && box && !("bbox" in first && first.bbox)) {
+          readPoints({ bbox: box, zoom: zoomRef.current }, (next) => setLoad({ state: "ready", answer: next }));
+        }
+      },
       () => setLoad({ state: "failed" }),
     );
   }, [io, filters, retry, reload, readPoints, currentBounds, sizeKnown]);
@@ -341,14 +351,24 @@ export default function MapLayout({
     command({ lat: p.lat, lng: p.lng, zoom: Math.max(zoomRef.current, 13) });
   };
 
+  const moreBusy = useRef(false);
   const showUnplaced = async (more = false) => {
     if (unplaced && !more) return setUnplaced(null);
+    // One page at a time: a double press sends one read, and a page never lists a record twice.
+    if (more && moreBusy.current) return;
+    moreBusy.current = true;
     try {
       const res = await io.points({ unplaced: true, offset: more ? (unplaced?.length ?? 0) : 0 }, new AbortController().signal);
-      setUnplaced((was) => (more && was ? [...was, ...res.points] : res.points));
+      setUnplaced((was) => {
+        if (!(more && was)) return res.points;
+        const seen = new Set(was.map((p) => p.id));
+        return [...was, ...res.points.filter((p) => !seen.has(p.id))];
+      });
       setSheetOpen(true);
     } catch {
       setLoad({ state: "failed" });
+    } finally {
+      moreBusy.current = false;
     }
   };
 
@@ -408,7 +428,7 @@ export default function MapLayout({
       </div>
       {totals.length > 0 && !unplaced ? (
         <p className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground" data-testid="map-totals">
-          {totals.join(" · ")}
+          {MAP_WORDS.valueInView}: {totals.join(" · ")}
         </p>
       ) : null}
       {tooMany && !unplaced && onSelect ? <p className="px-3 py-1.5 text-xs text-muted-foreground">{MAP_WORDS.tooMany(MAX_TICKED)}</p> : null}
@@ -421,7 +441,7 @@ export default function MapLayout({
           listPoints.map((p) => {
             const look = stage(p.status_id);
             return (
-              <li key={p.id} className="flex items-center gap-2 px-3 py-2" onMouseEnter={() => !unplaced && setRingId(p.id)} onMouseLeave={() => setRingId(null)}>
+              <li key={p.id} className="flex items-center gap-2 px-3 py-2" onPointerEnter={(e) => e.pointerType === "mouse" && !unplaced && setRingId(p.id)} onPointerLeave={() => setRingId(null)}>
                 <button
                   type="button"
                   className="cc-control min-w-0 flex-1 rounded-md text-left"
@@ -457,37 +477,15 @@ export default function MapLayout({
     </aside>
   );
 
-  if (load.state === "failed") {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center" role="alert">
-        <Icon name="MapPin" size={20} className="text-muted-foreground" />
-        <p className="text-sm text-foreground">{MAP_WORDS.failed}</p>
-        <Button variant="secondary" size="sm" onClick={() => setRetry((n) => n + 1)}>
-          {MAP_WORDS.tryAgain}
-        </Button>
-      </div>
-    );
-  }
-
-  // A list with no record at all has nothing to place: say why, and the way out of a filter.
-  if (answer && answer.total === 0) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center" data-testid="map-none">
-        <Icon name="MapPin" size={20} className="text-muted-foreground" />
-        <p className="text-sm text-foreground">{filtered ? MAP_WORDS.noMatch : MAP_WORDS.noRecords}</p>
-        {filtered && onClearFilters ? (
-          <Button variant="secondary" size="sm" onClick={onClearFilters}>
-            {MAP_WORDS.clearFilters}
-          </Button>
-        ) : null}
-      </div>
-    );
-  }
+  // The failed and the empty states draw INSIDE the box. The box stays mounted, so its size is
+  // always measured, and the map reads again when the member clears a filter or presses Try again.
+  const failed = load.state === "failed";
+  const none = answer !== null && answer.total === 0;
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col md:flex-row" data-testid="map-layout">
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" ref={box}>
-        <div className="absolute left-2 right-14 top-2 z-10 flex flex-wrap items-center gap-2">
+        <div className={`absolute left-2 right-14 top-2 z-10 flex-wrap items-center gap-2 ${failed || none ? "hidden" : "flex"}`}>
           <form
             className="flex items-center gap-1 rounded-lg border border-border bg-card p-1 shadow-sm"
             onSubmit={(e) => {
@@ -521,8 +519,27 @@ export default function MapLayout({
             </p>
           ) : null}
         </div>
-        {load.state === "loading" ? <Skeleton className="absolute inset-0 z-0 rounded-none" /> : null}
-        {load.state === "ready" ? (
+        {failed ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center" role="alert">
+            <Icon name="MapPin" size={20} className="text-muted-foreground" />
+            <p className="text-sm text-foreground">{MAP_WORDS.failed}</p>
+            <Button variant="secondary" size="sm" onClick={() => setRetry((n) => n + 1)}>
+              {MAP_WORDS.tryAgain}
+            </Button>
+          </div>
+        ) : none ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center" data-testid="map-none">
+            <Icon name="MapPin" size={20} className="text-muted-foreground" />
+            <p className="text-sm text-foreground">{filtered ? MAP_WORDS.noMatch : MAP_WORDS.noRecords}</p>
+            {filtered && onClearFilters ? (
+              <Button variant="secondary" size="sm" onClick={onClearFilters}>
+                {MAP_WORDS.clearFilters}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {load.state === "loading" && !failed ? <Skeleton className="absolute inset-0 z-0 rounded-none" /> : null}
+        {load.state === "ready" && !none ? (
           <MapView
             transport={transport}
             tokens={tokens}
@@ -546,21 +563,24 @@ export default function MapLayout({
           />
         ) : null}
       </div>
-      {mobile ? (
+      {mobile && !failed && !none ? (
         // In the flow under the map, so the credit of the map stays in view above it (rule 7).
         <div className={`flex shrink-0 flex-col border-t border-border bg-card ${sheetOpen ? "h-80" : "h-12"}`} data-testid="map-sheet">
           <button
             type="button"
             className="cc-control flex h-12 shrink-0 items-center justify-between px-4 text-xs font-semibold text-foreground"
             aria-expanded={sheetOpen}
-            onClick={() => setSheetOpen((o) => !o)}
+            onClick={() => {
+              setRingId(null);
+              setSheetOpen((o) => !o);
+            }}
           >
             <span>{heading}</span>
             <Icon name={sheetOpen ? "ChevronDown" : "ChevronUp"} size={16} />
           </button>
           {sheetOpen ? <div className="flex min-h-0 flex-1 flex-col">{list}</div> : null}
         </div>
-      ) : (
+      ) : failed || none ? null : (
         <div className="hidden w-80 shrink-0 flex-col border-l border-border md:flex">{list}</div>
       )}
     </div>
