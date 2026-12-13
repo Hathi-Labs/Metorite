@@ -525,3 +525,76 @@ class TestTheBuildHeapCap:
     def test_the_cap_reaches_the_build(self):
         body = _APPLY.read_text(encoding="utf-8")
         assert 'NODE_OPTIONS="--max-old-space-size=$NEXT_BUILD_HEAP_MB"' in body
+
+
+_DEPLOY_WF = _ROOT / ".github/workflows/deploy.yml"
+
+
+class TestTheBoxBuildRunsOneNodeProcess:
+    """Task 6303 (2026-12-13): round 1 of 2 of 5 releases died with SIGKILL.
+
+    It died in "Running TypeScript". Next 16 runs that check in a second Node
+    process with the same heap cap as the build. On the 8 GB box with no swap,
+    the kernel killed it. So the box build skips the check, and the `lint`
+    job of deploy.yml checks the release commit instead.
+
+    ⚠️ The three tests are one claim. A skip with no CI check ships a type
+    error. A CI check with no skip keeps the kill. A config that skips by
+    default turns off the check of every local and CI build.
+    """
+
+    def test_the_box_build_skips_the_type_check(self) -> None:
+        lines = _executable_lines(_APPLY)
+        start = next(i for i, ln in enumerate(lines) if "build_next_staged()" in ln)
+        build = next(i for i in range(start, len(lines)) if "npm run build" in lines[i])
+        call = "\n".join(lines[build - 4 : build + 1])
+        assert "run_tethered_build env" in call
+        assert "NEXT_SKIP_TYPECHECK=1" in call, (
+            "the box build must pass NEXT_SKIP_TYPECHECK=1, or Next starts a "
+            "second Node process that the kernel kills (task 6303)"
+        )
+
+    def test_only_the_env_turns_the_check_off(self) -> None:
+        body = _executable_js(_ROOT / "workbench/control_plane/next.config.ts")
+        assert (
+            'ignoreBuildErrors: process.env.NEXT_SKIP_TYPECHECK === "1"' in body
+        ), "next.config.ts must skip the type check only when the env asks"
+        assert "ignoreBuildErrors: true" not in body
+
+    def test_the_deploy_checks_the_types_of_the_release_commit(self) -> None:
+        import yaml
+
+        wf = yaml.safe_load(_DEPLOY_WF.read_text(encoding="utf-8"))
+        jobs = wf["jobs"]
+        steps = jobs["lint"]["steps"]
+        check = [s for s in steps if "tsc --noEmit" in str(s.get("run", ""))]
+        assert len(check) == 1, "the lint job of deploy.yml must run tsc once"
+        step = check[0]
+        assert not step.get("continue-on-error"), "the type check must gate"
+        assert "next typegen" in step["run"], (
+            "without `next typegen` tsc skips the route types that next build checked"
+        )
+        assert step.get("working-directory") == "workbench/control_plane"
+        checkout = steps[0]
+        assert checkout.get("with", {}).get("ref") == (
+            "${{ needs.release-commit.outputs.sha }}"
+        ), "the check must read the commit that the release ships"
+        for job in ("publish-release", "publish-staging"):
+            assert "lint" in jobs[job]["needs"], f"{job} must wait for the type check"
+            assert "needs.lint.result == 'success'" in jobs[job]["if"]
+
+    def test_the_build_logs_free_memory(self) -> None:
+        lines = _executable_lines(_APPLY)
+        helper = next(i for i, ln in enumerate(lines) if ln.strip().startswith("log_mem_available()"))
+        end = next(i for i in range(helper + 1, len(lines)) if lines[i].strip() == "}")
+        body = "\n".join(lines[helper:end])
+        assert "MemAvailable" in body and "/proc/meminfo" in body
+        assert lines[end - 1].strip() == "return 0", "the log must never fail the apply"
+        start = next(i for i, ln in enumerate(lines) if "build_next_staged()" in ln)
+        fn_end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "}")
+        fn = lines[start:fn_end]
+        build = next(i for i, ln in enumerate(fn) if "npm run build" in ln)
+        calls = [i for i, ln in enumerate(fn) if ln.strip().startswith("log_mem_available ")]
+        assert any(i < build for i in calls), "no memory line before the build"
+        failed = next(i for i, ln in enumerate(fn) if 'if [ "$build_rc" != "0" ]' in ln)
+        assert failed + 1 in calls, "no memory line after a failed build"

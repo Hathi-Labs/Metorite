@@ -461,6 +461,28 @@ jobs:
         continue-on-error: true
         run: uv run mypy apps packages --ignore-missing-imports || echo "mypy found issues"
 
+      # Task 6303 (2026-12-13): the box build skips the type check of the
+      # workbench (NEXT_SKIP_TYPECHECK=1 in scripts/vps_apply.sh), because its
+      # second Node process got the build killed. So THIS step type-checks
+      # the release commit. pr-check checked each PR alone, not the merged
+      # commit. `publish-release` and `publish-staging` need this job, so no
+      # commit with a type error reaches the box. `next typegen` writes the
+      # route types that `next build` checked, so tsc checks them too.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: workbench/control_plane/package-lock.json
+
+      - name: Workbench type check (gates the release)
+        working-directory: workbench/control_plane
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          npm ci --no-audit --no-fund
+          npx next typegen
+          npx tsc --noEmit -p tsconfig.json
+
   # ── Unit tests on main: a SIGNAL, no longer a gate ─────────────────────
   #
   # Changed 2026-10-16. This job re-ran the suite pr-check had just passed,
