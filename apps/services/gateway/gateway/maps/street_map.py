@@ -22,6 +22,10 @@ the lane of a screen frame get the same bytes. The unzip stops at
   :class:`StreetMapMissing` too. The reader keeps that leaf as bad for
   :data:`BAD_LEAF_SECONDS`, so a flood of tiles does not parse it again.
 * A tile past the cap raises :class:`TileTooLarge`.
+* A leaf parse spends one unit of the leaf budget of ``process_cap``, charged
+  to the org of the request that missed the LRU. One lock for each leaf joins
+  the concurrent misses of it, so one parse serves them all and spends one unit.
+  A spent budget raises :class:`LeafBudgetSpent` (MAPS-CAP, task 6292).
 * :func:`etag_matches` reads ``If-None-Match``. A match gives a tile with
   ``not_modified``, and the route answers 304 with no read of the tile.
 
@@ -45,6 +49,8 @@ Fence: ``tests/unit/test_maps_routes.py``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import functools
 import hashlib
 import mmap
@@ -53,6 +59,7 @@ import re
 import threading
 import time
 import zlib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -106,7 +113,7 @@ TILE_MAX_BYTES: int = LIMITS["browser"]["map_tile_bytes"]
 
 #: The leaf directories that stay in memory. Measured on 2026-12-13: a leaf of the
 #: build holds 4,096 entries, about 12 KB of gzip, 704 KB as Python objects, and
-#: about 10 ms of CPU to parse. The full file has about 1,160 leaves (817 MB as
+#: 7.8 ms of CPU to parse. The full file has about 1,160 leaves (817 MB as
 #: objects), so the cache cannot hold each one. 64 leaves are about 45 MB. A view
 #: at zoom 15 needs 1 to 3 leaves, because the tile ids follow a Hilbert curve, so
 #: 64 leaves hold the views of about 20 to 30 places at once.
@@ -152,18 +159,24 @@ _HASH_CHUNK = 8 * 1024 * 1024
 #: The deepest directory of a PMTiles v3 file (the root and 3 leaf levels).
 _MAX_DEPTH = 4
 
+#: The org that a leaf parse is charged to (MAPS-CAP). ``_leaf_entries`` sets it
+#: around the call of the LRU, so the org never becomes a key of the LRU.
+_CHARGE: contextvars.ContextVar[str | None] = contextvars.ContextVar("street_map_charge", default=None)
+
 
 class StreetMapMissing(RuntimeError):
     """The street map file cannot serve: no setting, no file, or not PMTiles v3."""
 
 
 class LeafBudgetSpent(RuntimeError):
-    """The process spent its leaf parses for this second (MAPS-CAP). No leaf was
-    parsed, and the leaf is not marked bad. The route answers 429."""
+    """The leaf parses of this second are spent (MAPS-CAP): the budget of the
+    process (``kind`` ``leaf``) or the share of the org (``kind`` ``share``). No
+    leaf was parsed, and the leaf is not marked bad. The route answers 429."""
 
-    def __init__(self, retry_after: int) -> None:
+    def __init__(self, retry_after: int, kind: str = process_cap.LEAF) -> None:
         super().__init__("the leaf budget is spent")
         self.retry_after = retry_after
+        self.kind = kind
 
 
 class TileTooLarge(RuntimeError):
@@ -180,6 +193,16 @@ class Tile:
     content_type: str
     etag: str
     not_modified: bool = False
+
+
+class _LeafLock:
+    """The lock of one leaf, and the count of the callers that hold or wait for it."""
+
+    __slots__ = ("lock", "users")
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.users = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,32 +292,70 @@ class StreetMap:
         self.etag = f'"sm-{digest.hexdigest()}"'
         self._leaf = functools.lru_cache(maxsize=LEAF_CACHE)(self._read_leaf)
         self._bad_leaves: dict[tuple[int, int], float] = {}
+        self._leaf_locks: dict[tuple[int, int], _LeafLock] = {}
+        self._leaf_locks_guard = threading.Lock()
 
     def _read_leaf(self, offset: int, length: int) -> list[Any]:
-        # Only a miss of the LRU runs this. A raise is never cached by the LRU.
-        wait = process_cap.take_leaf()
+        # Only a miss of the LRU runs this, under the lock of the leaf. A raise
+        # is never cached by the LRU. The org comes from _CHARGE, not a key.
+        wait, kind = process_cap.take_leaf(_CHARGE.get())
         if wait:
-            raise LeafBudgetSpent(wait)
+            raise LeafBudgetSpent(wait, kind)
         return deserialize_directory(bytes(self._view[offset:offset + length]))
 
-    def _leaf_entries(self, offset: int, length: int) -> list[Any]:
-        """One leaf directory, through the LRU. A leaf that does not read raises
-        :class:`StreetMapMissing`, and stays bad for :data:`BAD_LEAF_SECONDS`.
-        The LRU keeps no failure, so the reader keeps it here."""
-        key = (offset, length)
+    @contextlib.contextmanager
+    def _leaf_lock(self, key: tuple[int, int]) -> Iterator[None]:
+        """Hold the lock of one leaf. The map holds a lock only while a caller
+        holds or waits for it, so it never grows past the threads that read."""
+        with self._leaf_locks_guard:
+            held = self._leaf_locks.get(key)
+            if held is None:
+                held = self._leaf_locks[key] = _LeafLock()
+            held.users += 1
+        try:
+            with held.lock:
+                yield
+        finally:
+            with self._leaf_locks_guard:
+                held.users -= 1
+                if not held.users:
+                    del self._leaf_locks[key]
+
+    def _raise_if_bad(self, key: tuple[int, int]) -> None:
         until = self._bad_leaves.get(key)
         if until is not None:
             if time.monotonic() < until:
                 raise StreetMapMissing("a leaf directory does not read")
             self._bad_leaves.pop(key, None)
-        try:
-            return self._leaf(offset, length)
-        except _LEAF_ERRORS:
-            self._bad_leaves[key] = time.monotonic() + BAD_LEAF_SECONDS
-            raise StreetMapMissing("a leaf directory does not read") from None
 
-    def get(self, z: int, x: int, y: int) -> bytes | None:
+    def _leaf_entries(self, offset: int, length: int, org: str | None = None) -> list[Any]:
+        """One leaf directory, through the LRU. A leaf that does not read raises
+        :class:`StreetMapMissing`, and stays bad for :data:`BAD_LEAF_SECONDS`.
+        The LRU keeps no failure, so the reader keeps it here.
+
+        One lock for each leaf joins the concurrent callers of it (MAPS-CAP fix
+        round 1). The first caller of a cold leaf parses it, and spends one unit
+        of the leaf budget for its own *org*. Each caller after it reads the LRU
+        and spends nothing. A caller that finds the leaf still cold, because the
+        caller before it was refused, asks the budget for its own org. So one
+        org never passes its refusal to another. A spent budget raises
+        :class:`LeafBudgetSpent`, marks nothing bad, and the LRU keeps no raise."""
+        key = (offset, length)
+        self._raise_if_bad(key)
+        with self._leaf_lock(key):
+            self._raise_if_bad(key)  # a caller before this one found the leaf broken
+            token = _CHARGE.set(org)
+            try:
+                return self._leaf(offset, length)
+            except _LEAF_ERRORS:
+                self._bad_leaves[key] = time.monotonic() + BAD_LEAF_SECONDS
+                raise StreetMapMissing("a leaf directory does not read") from None
+            finally:
+                _CHARGE.reset(token)
+
+    def get(self, z: int, x: int, y: int, org: str | None = None) -> bytes | None:
         """The plain bytes of one tile, or None when the file does not hold it.
+        A leaf parse is charged to *org*, the org of the request.
 
         Raises :class:`TileTooLarge` past the cap, and :class:`StreetMapMissing`
         for a tile that does not unzip."""
@@ -305,7 +366,7 @@ class StreetMap:
             if entry is None:
                 return None
             if entry.run_length == 0:
-                entries = self._leaf_entries(self._leaf_base + entry.offset, entry.length)
+                entries = self._leaf_entries(self._leaf_base + entry.offset, entry.length, org)
                 continue
             start = self._data_base + entry.offset
             return self._plain(self._view[start:start + entry.length])
@@ -374,25 +435,28 @@ def _open() -> StreetMap:
         return found
 
 
-def _read_tile(z: int, x: int, y: int, if_none_match: str | None = None) -> Tile | None:
+def _read_tile(z: int, x: int, y: int, if_none_match: str | None = None,
+               org: str | None = None) -> Tile | None:
     street_map = _open()
     if etag_matches(if_none_match, street_map.etag):
         # The browser holds this tile of this file. The same file gives the same bytes.
         return Tile(b"", street_map.content_type, street_map.etag, not_modified=True)
     try:
-        data = street_map.get(z, x, y)
+        data = street_map.get(z, x, y, org)
     except StreetMapMissing as exc:  # a tile that does not unzip, or a broken leaf
         _log_missing(str(street_map.path), str(exc))
         raise
     return None if data is None else Tile(data, street_map.content_type, street_map.etag)
 
 
-async def read_tile(z: int, x: int, y: int, if_none_match: str | None = None) -> Tile | None:
+async def read_tile(z: int, x: int, y: int, if_none_match: str | None = None,
+                    org: str | None = None) -> Tile | None:
     """The tile at ``z/x/y`` in a worker thread, or None when the file does not
     hold it. The caller checks the flag and :func:`tile_request` first. With an
     ``If-None-Match`` that holds the ``ETag`` of the file, the tile has
-    ``not_modified`` and no bytes."""
-    return await asyncio.to_thread(_read_tile, z, x, y, if_none_match)
+    ``not_modified`` and no bytes. A leaf parse is charged to *org*, the org of
+    the session (MAPS-CAP)."""
+    return await asyncio.to_thread(_read_tile, z, x, y, if_none_match, org)
 
 
 def _read_boundary(name: str) -> Boundary:

@@ -25,11 +25,15 @@ two paths through it.
    Past either, the answer is 429 ``maps_busy`` with ``Retry-After``. With no
    Redis, the route fails closed with 503 ``store_busy``. The org cap bounds
    the CPU that one org takes in the one gateway process: a leaf directory
-   that the LRU does not hold costs about 10 ms to parse. After both pass, a
-   ceiling of ``process_cap.CEILING`` (300) calls a second holds for the whole
-   process, and a budget of ``process_cap.LEAF_BUDGET`` (25) leaf parses a second
-   holds at the parse (MAPS-CAP, task 6292). Past either: the same 429
-   ``maps_busy``. Both count in process memory and hold no org or member.
+   that the LRU does not hold costs 7.8 ms to parse (measured). After both
+   pass, a ceiling of ``process_cap.CEILING`` (300) calls a second holds for the
+   whole process, and a budget of ``process_cap.LEAF_BUDGET`` (25) leaf parses a
+   second holds at the parse (MAPS-CAP, task 6292). Each org has a share of
+   ``process_cap.LEAF_SHARE`` (6) of those 25, charged to the org of the
+   session. Past any of them: the same 429 ``maps_busy``. They count in process
+   memory. Only the share holds org ids, for the current second only. The
+   refusals of each kind give one line ``maps.process_busy`` with the kind and
+   the count, at most once a second, with no org and no member.
 5. The file. A tile that the file does not hold gets 204 with no body. No
    file gets 503 ``street_map_missing``. A tile past 512 KiB gets 500
    ``tile_too_large``.
@@ -121,6 +125,15 @@ def _org(user: UserContext) -> str | None:
     return str(org) if org else None
 
 
+def _process_busy(kind: str, wait: int) -> JSONResponse:
+    """The 429 of a process budget (MAPS-CAP). One line counts the refusals of
+    *kind*, at most once a second. It names no org and no member."""
+    count = process_cap.refused(kind)
+    if count:
+        _log.warning("maps.process_busy", kind=kind, refused=count)
+    return _refusal(429, BUSY, BUSY_TEXT, {"Retry-After": str(wait)})
+
+
 async def take_call(organization_id: str, member: str) -> JSONResponse | None:
     """Count one call against the cap of the member, then against the cap of
     the org. None when it may pass. A call that the member cap refuses does not
@@ -140,7 +153,7 @@ async def take_call(organization_id: str, member: str) -> JSONResponse | None:
         return _refusal(429, BUSY, BUSY_TEXT, {"Retry-After": str(verdict.retry_after)})
     wait = process_cap.take()
     if wait:
-        return _refusal(429, BUSY, BUSY_TEXT, {"Retry-After": str(wait)})
+        return _process_busy(process_cap.CALLS, wait)
     return None
 
 
@@ -163,9 +176,9 @@ async def tile(z: str, x: str, y: str, user: UserContext = Depends(get_current_u
     if refused is not None:
         return refused
     try:
-        found = await street_map.read_tile(*wanted, if_none_match)
+        found = await street_map.read_tile(*wanted, if_none_match, org)
     except street_map.LeafBudgetSpent as busy:
-        return _refusal(429, BUSY, BUSY_TEXT, {"Retry-After": str(busy.retry_after)})
+        return _process_busy(busy.kind, busy.retry_after)
     except street_map.StreetMapMissing:
         return _refusal(503, street_map.MISSING, MISSING_TEXT)
     except street_map.TileTooLarge as exc:
