@@ -176,6 +176,8 @@ APP_OF: tuple[tuple[str, str], ...] = (
     ("/api/studio", "studio"),
     # TC-4 (task 6038): the page Team chats. The gateway serves `/team-chats`.
     ("/api/team-chats", "team_chats"),
+    # STU-MAPS 11c (task 6242): the one map part of the shell. MAPS-1a serves `/maps`.
+    ("/api/maps", "shell"),
 )
 
 
@@ -997,6 +999,17 @@ ALSO: dict[str, tuple[str, ...]] = {
 
 #: An action -> (kind, reason). The kind is a key of :data:`EXEMPT_KINDS`.
 EXEMPT: dict[str, tuple[str, str]] = {
+    # ── The map part (STU-MAPS 11c, task 6242) ──
+    "GET /api/maps/tiles/{}/{}/{}": (
+        "download",
+        "The bytes of one tile of our own street map, which the map part draws. It is no act of a member. "
+        "The chat draws a map through its own tool (STU-MAPS MAPS-1b).",
+    ),
+    "GET /api/maps/boundary/{}": (
+        "download",
+        "A boundary file that the map part draws: the official outline of India, its states or the "
+        "countries (CRX rule 7). It is no act of a member.",
+    ),
     # ── Integrations: local connector pairing (LNK-4, task 3661) ──
     "POST /api/integrations/connectors/pair/lookup": (
         "secret",
