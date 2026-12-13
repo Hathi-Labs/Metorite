@@ -132,6 +132,8 @@ const APP_BAR_HOME: Record<string, string> = {
   "/knowledge": "app/knowledge/layout.tsx",
   // Live since 2026-12-11 (TC-L1, task 6161). It was a `preview` pane from TC-4.
   "/team-chats": "app/team-chats/components/TeamChats.tsx",
+  // Live since 2026-12-12 (MAP-2, task 5811). It was a `preview` pane.
+  "/company-map": "app/company-map/components/CompanyMap.tsx",
   // Live since 2026-11-05 (D179, STU-BETA). It was in `PREVIEW_BAR_HOME` before.
   "/studio": "app/studio/page.tsx",
 };

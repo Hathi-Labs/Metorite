@@ -1045,14 +1045,19 @@ Its one reader is `gateway.routes.crm.flags.lead_points_allowed`. Each request
 asks it, so a reload applies a change. A name in the list spends nothing, so the
 flip is `enforcement-flip`.
 
-`CRM_MAP_ORGS` turns on the map of the CRM (`crm_complete.md` §18, CRX 11d to
-11g). For each listed org, the tile and boundary routes of `/maps` answer, so a
-CRM page can draw our own street map. `*` lists every org, and the default is
-empty. With it and `MAPS_ORGS` both empty, each route of `/maps` answers 404.
+`CRM_MAP_ORGS` gives the four lists of the CRM (leads, contacts, companies and
+deals) a third layout, Map, beside List and Board (`crm_complete.md` §18, slice
+11d, task 6243). For each listed org that is also on `CRM_PLACES_ORGS`, the
+layout switch offers Map, `GET /crm/map/{entity}` answers, and `GET /crm/mode`
+says `map`. `*` lists every org, and the default is empty. Empty keeps each
+answer as before: the route answers 404, `GET /crm/mode` leaves out `map`, and
+`?layout=map` opens the list. A flip back deletes nothing.
 
-Its one reader is `acb_common.maps_flag.tiles_on`, which also reads `MAPS_ORGS`.
-Each request asks it, so a reload applies a change. A tile holds no data of the
-org and spends nothing, so the flip is `enforcement-flip`.
+Its one reader is `gateway.routes.crm.flags.map_allowed`. Each request asks it,
+so a reload applies a change. A name in the list spends nothing, so the flip is
+`enforcement-flip`. The owner sees a preview first (D145). The tile and boundary
+routes of `/maps` also open for a listed org, through
+`acb_common.maps_flag.tiles_on` (STU-MAPS MAPS-1a D1).
 
 `CRM_MEETINGS_ORGS` turns on the meetings on the timeline of the CRM
 (`crm_complete.md` §14, slice 8c). For each listed org, the timeline of a deal
@@ -1143,6 +1148,19 @@ so the flip is `enforcement-flip`.
 ⚠️ Since task 3870 the same flag turns on the delete walk of that weekly read.
 The sync deletes a mirror row that two complete weekly reads missed, with the
 guards of the core walk. It deletes mirror rows only, never a Zoho record.
+
+`CRM_PLACES_ORGS` gives each lead, contact and company of the CRM a place
+(`crm_complete.md` §18, slice 11a, task 6240). For each listed org, the record
+form and the record page show a Place group. A PIN code fills the district, the
+state, the country and the point. A city fills the point, and a GSTIN fills the
+state. The lists take a place filter, and `GET /crm/mode` says `places`. `*`
+lists every org, and the default is empty. Empty keeps each answer as before:
+`/crm/places/lookup` answers 404, and a place field or filter is left out. A
+flip back deletes no place.
+
+Its one reader is `gateway.routes.crm.flags.places_allowed`. Each request asks
+it, so a reload applies a change. A name in the list spends nothing, so the flip
+is `enforcement-flip`.
 
 `CRM_PRICES_ORGS` lets the members read and change the prices of the catalog
 products (`crm_complete.md` §16, slice 10f-1). For each listed org that is also on
@@ -2416,6 +2434,17 @@ stored policy whatever the flag says.
 Its one reader is `gateway.team_channels.flags.team_channels_allowed`. Each
 request asks it, so a reload applies at once. The flip waits for the owner,
 and it stays OWNER-GATE (`enforcement-flip`).
+
+`TEAM_CHATS_CONNECT_ORGS` opens Connect WhatsApp for each listed org
+(`team_chats.md` §7.12, D272). It needs `TEAM_CHATS_ORGS` too. On, an admin
+connects the company number from the page Team chats, and the door
+`/internal/team-chats/*` takes the messages of the linked groups. Off, the door
+answers a signed 404 and changes nothing. `*` lists every org, and the default
+is empty.
+
+Its one reader is `gateway.team_channels.flags.team_chats_connect_allowed`.
+Each request asks it, so a reload applies at once. Any value other than empty
+is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `TEAM_CHATS_ORGS` opens Team chats for each listed org (`team_chats.md`,
 D271). On, the org keeps the messages of a work group, and a named person

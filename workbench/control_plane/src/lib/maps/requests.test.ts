@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { boundsOf, clampHeight, decodeLine, encodeLine, MAX_CLUSTERED, MAX_POINTS, placeCard, sameView, splitMarkers, splitNote, ViewEchoes } from "./geo";
+import { boundsOf, clampHeight, decodeLine, encodeLine, MAX_CLUSTERED, MAX_POINTS, placeCard, sameSpot, sameView, splitMarkers, splitNote, ViewEchoes } from "./geo";
 import { canvasResolver, parseColor, toHex } from "./paint";
 import { parseMapUrl, requestPath, validTile } from "./requests";
 import type { MapRequest } from "./types";
@@ -110,6 +110,16 @@ describe("the geometry of the part", () => {
     // At a far zoom one px of the map is the limit, so a page that rounds by the zoom matches too.
     expect(sameView({ lat: 21.5, lng: 78.9, zoom: 3.7 }, { lat: 21.5, lng: 78.93, zoom: 3.7 })).toBe(true);
     expect(sameView({ lat: 21.5, lng: 78.9, zoom: 3.7 }, { lat: 21.5, lng: 79.2, zoom: 3.7 })).toBe(false);
+  });
+
+  it("a command is the same spot within 1 px only, and the rounding is for an echo", () => {
+    // At zoom 18 one px is 2.7e-6 degrees. A move of 8e-5 (30 px) is a new spot, but the same echo.
+    const a = { lat: 12.97, lng: 77.59, zoom: 18 };
+    const b = { ...a, lng: a.lng + 8e-5 };
+    expect(sameView(a, b)).toBe(true);
+    expect(sameSpot(a, b)).toBe(false);
+    expect(sameSpot(a, { ...a, lng: a.lng + 2e-6 })).toBe(true);
+    expect(sameSpot(a, { ...a, zoom: a.zoom + 0.005 })).toBe(false);
   });
 
   it("the card stays inside the map box: above, below near the top, and never past a side", () => {

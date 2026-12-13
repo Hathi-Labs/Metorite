@@ -53,10 +53,9 @@ describe("the MCP connect surfaces", () => {
 
   it("with BRAND=aroh, name the Aroh server and never Metorite", async () => {
     const { agents, kit, box, text } = await load("aroh");
-    // BOX-ON-0 (task 4779) serves a box script for the default brand only, so
-    // an Aroh build shows no box command, and never the Metorite server.
-    expect(box.buildBoxCommand()).toBeNull();
-    expect(box.boxMcpUrl()).toBeNull();
+    // The box command and its MCP address come from the Aroh brand.
+    expect(box.buildBoxCommand()).toBe("bash <(curl -fsSL https://app.aroh.si/connect-box.sh)");
+    expect(box.boxMcpUrl()).toBe("https://mcp.aroh.si/mcp");
     expect(agents.MCP_URL).toBe("https://mcp.aroh.si/mcp");
     expect(agents.claudeCodeCommand("hathi")).toBe(
       "claude mcp add --scope project --transport http aroh-hathi https://mcp.aroh.si/mcp",

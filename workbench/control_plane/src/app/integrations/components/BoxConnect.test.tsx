@@ -362,9 +362,9 @@ describe("a brand build says its own name only", () => {
       renderToStaticMarkup(createElement(ui.RevokeAllBoxes, { onDone: noop })),
     ].join("\n");
     expect(html).not.toMatch(/metorite/i);
-    // The Aroh brand has no host and no MCP host, so it shows no command.
-    expect(html).toContain("This Aroh address has no connect command yet.");
-    expect(html).not.toContain("connect-box.sh");
+    // The Aroh brand has an app host and an MCP host, so it shows its command.
+    expect(html).not.toContain("has no connect command yet");
+    expect(html).toContain("https://app.aroh.si/connect-box.sh");
   });
 
   it("draws the steps with its own host when the brand has one", async () => {
