@@ -157,7 +157,7 @@ import { EXPLORE_START } from "./lib/exploreUrl";
 import { exploreHoldsReports, openExplore, reloadReportsTab } from "./lib/explore";
 import { pickable, readColumns } from "./lib/fields";
 import { customFilters, pruneFilters } from "./lib/filterBar";
-import { withPlaces } from "./lib/places";
+import { placeKey, withPlaces } from "./lib/places";
 import { makeMapIo } from "./lib/mapIo";
 import MapLayout from "./components/MapLayout";
 import { fetchTransport } from "@/lib/maps/host";
@@ -497,6 +497,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const rangesKey = JSON.stringify(loadView.ranges);
   const closedKey = JSON.stringify(loadView.closed ?? {});
   const customKey = JSON.stringify(loadView.custom);
+  // CRX 11a: the place filter is an object too.
+  const placeFilterKey = placeKey(loadView);
   // Saved views (CRM-Q8, CRM-U8): chips in row 1 of each list. A link that
   // carries only `?view=<id>` needs the views of all four lists to find its tab.
   const allViews = useAllSavedViews();
@@ -690,6 +692,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     closedKey,
     rangesKey,
     customKey,
+    placeFilterKey,
     waitingForDefs,
     unchecked,
     cardSort,

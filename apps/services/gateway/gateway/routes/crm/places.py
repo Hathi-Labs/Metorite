@@ -6,7 +6,7 @@ behind ``CRM_PLACES_ORGS`` (one reader, ``flags.places_allowed``).
     GET /crm/places/lookup?pin=560066         → {place}
     GET /crm/places/lookup?q=pun&country=IN   → {cities}
 
-This module is the ONE writer of the ten place columns of migration 779 on
+This module is the ONE writer of the ten place columns of migration 782 on
 ``crm_leads``, ``crm_contacts`` and ``crm_companies``. ``records.create_record``
 and ``records.patch_record`` call :func:`resolve`, so a place goes through the
 write path of a record and nothing else. It is also the one reader of the
@@ -18,19 +18,24 @@ gateway, holds no tenant row, and makes no outside call (§18.1 rule 6).
 
 **The rules of a write** (:func:`plan_place`, pure):
 
-1. A key of ``place`` in the body is a TYPED value. A typed value that is not
-   empty always wins over a filled one.
-2. A new PIN of India fills each of the district, the state, the country and
-   the city that the body leaves empty, and the point. A PIN that the lookup
-   does not know is a 422 with a next step. ``place_precision`` and
-   ``place_source`` are then ``pin``.
+1. A key of ``place`` in the body is a TYPED value, and a typed value always
+   wins over a filled one. A key that the body names with null is a typed
+   clear: the column stays empty, and the source of the place is ``typed``.
+2. A PIN of India in the body fills each of the district, the state, the
+   country and the city that the body leaves out, and the point. A PIN that
+   the lookup does not know is a 422 with a next step. ``place_source`` is
+   then ``pin``. ``place_precision`` is ``pin``, or ``city`` or ``district``
+   for a placeholder point of GeoNames.
 3. A PIN that the body does not change keeps its point.
 4. With no PIN point, a city with a country takes the point of the cities
    file (precision ``city``). A city that the file does not know keeps no
    point.
 5. A GSTIN in a field of the record fills the state when the state is empty
    (source ``gstin``), and a state that a GSTIN filled follows a corrected
-   GSTIN. The order is typed, then a PIN of the same body, then a GSTIN.
+   GSTIN. The order is typed, then a PIN of the same body, then a GSTIN. A
+   state cleared beside a PIN stays empty on a later write too. There is one
+   ``place_source`` for a place, not one for each column, so a state cleared on
+   a place with no PIN can take a GSTIN on a later write that names no state.
    The field is the certified tax id of the companies (SEM-22), or a custom
    field whose key names a tax id. The parse is
    ``kb_entities.graph.tax_id_keys``, the one GSTIN rule of the product.
@@ -67,7 +72,7 @@ from gateway.routes.crm.core import (
 )
 from sqlalchemy import text
 
-#: The ten columns of migration 779, in the order of the migration.
+#: The ten columns of migration 782, in the order of the migration.
 PLACE_COLUMNS: tuple[str, ...] = (
     "country_code", "state_code", "state_name", "district", "city", "pin",
     "lat", "lng", "place_precision", "place_source",
@@ -158,7 +163,8 @@ def stored_place(row: Any) -> dict[str, Any]:
 
 
 def _pin_place(place: dict[str, Any], typed: Mapping[str, Any]) -> None:
-    """Rule 2: fill from a new PIN of India. A typed value that is not empty wins."""
+    """Rule 2: fill from a PIN of India each key that the body leaves out. A key
+    that the body names wins, also a typed clear (rule 1)."""
     pin = place["pin"]
     if not _PIN_IN.fullmatch(pin):
         raise _refused("pin_shape",
@@ -173,23 +179,39 @@ def _pin_place(place: dict[str, Any], typed: Mapping[str, Any]) -> None:
         "country_code": pd.INDIA, "state_name": found.state_name,
         "district": found.district, "city": found.city or None,
     }
+    cleared = False
     for key, value in fills.items():
-        # A PIN with no city clears the city of an older place, unless typed.
-        if typed.get(key) is None:
+        if key not in typed:
+            # A PIN with no city clears the city of an older place.
             place[key] = value
+        elif typed[key] is None and value is not None:
+            cleared = True
     place["lat"], place["lng"] = found.lat, found.lng
-    # A placeholder of GeoNames got the point of its city: no PIN precision.
-    place["place_precision"] = "pin" if found.exact else "city"
-    place["place_source"] = "pin"
+    # A placeholder of GeoNames got the point of its city, else of its district.
+    place["place_precision"] = "pin" if found.exact else ("city" if found.city else "district")
+    place["place_source"] = "typed" if cleared else "pin"
 
 
-def _india_state(place: dict[str, Any]) -> None:
+def _clears(typed: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
+    """True when the body clears a stored value (rule 1)."""
+    return any(stored.get(key) for key, value in typed.items() if value is None)
+
+
+def _at_pin(stored: Mapping[str, Any], pin: str) -> bool:
+    """True when the stored point is the point of *pin* in the lookup."""
+    found = pd.pins().get(pin)
+    return (found is not None and _same(stored.get("lat"), found.lat)
+            and _same(stored.get("lng"), found.lng))
+
+
+def _india_state(place: dict[str, Any], typed: Mapping[str, Any]) -> None:
     """Rule 6: a state of India by its DataMeet name and its ISO code. A state
-    of India with no country makes the country India. A state of another
-    country stays as typed, with no code."""
+    of India with no country makes the country India, unless the body cleared
+    the country (rule 1). A state of another country stays as typed, with no
+    code."""
     state, country = place["state_name"], place["country_code"]
     code = pd.india_state(state) if state else None
-    if country is None and code is not None:
+    if country is None and code is not None and "country_code" not in typed:
         place["country_code"] = country = pd.INDIA
     if country == pd.INDIA and state:
         if code is None:
@@ -236,16 +258,19 @@ def plan_place(
                        "2 to 12 characters.", "pin")
     if india_pin and "pin" in typed:
         _pin_place(place, typed)
-    _india_state(place)
+    _india_state(place, typed)
     kept_pin_point = (
-        india_pin and "pin" not in typed and stored.get("place_source") == "pin"
-        and stored.get("lat") is not None and stored.get("pin") == pin
+        india_pin and "pin" not in typed and stored.get("lat") is not None
+        and stored.get("pin") == pin
+        and (stored.get("place_source") == "pin" or _at_pin(stored, pin))
     )
     if kept_pin_point:
-        # Rule 3: the PIN did not change, so its point and precision stay.
+        # Rule 3: the PIN did not change, so its point and precision stay. A
+        # place that a typed clear made `typed` keeps its PIN point too.
         place["lat"], place["lng"] = stored.get("lat"), stored.get("lng")
         place["place_precision"] = stored.get("place_precision") or "pin"
-        place["place_source"] = "pin"
+        place["place_source"] = ("typed" if _clears(typed, stored)
+                                 else stored.get("place_source") or "pin")
     elif not (india_pin and "pin" in typed):
         # Rule 4: no PIN point. A known city gives the point.
         city = None
@@ -253,9 +278,10 @@ def plan_place(
             city = pd.find_city(place["country_code"], place["city"], place["state_code"])
         place["lat"], place["lng"] = (city.lat, city.lng) if city else (None, None)
         place["place_precision"] = _finest(place)
-        # A value typed in this body makes the place typed. A body that types
-        # nothing keeps the source of before, so a GSTIN place stays one.
-        if any(typed.values()):
+        # A value typed in this body makes the place typed, and so does a typed
+        # clear of a stored value. A body that types nothing keeps the source
+        # of before, so a GSTIN place stays one.
+        if any(typed.values()) or _clears(typed, stored):
             place["place_source"] = "typed"
         elif any(place[k] for k in TYPED_FIELDS):
             place["place_source"] = stored.get("place_source") or "typed"
@@ -265,11 +291,16 @@ def plan_place(
     # GSTIN. So a PIN in the body sets the state, and no GSTIN moves it.
     pin_now = india_pin and "pin" in typed
     follows = stored.get("place_source") == "gstin" and place["state_code"] != gstin_state
-    if (gstin_state and not pin_now and place["country_code"] in (None, pd.INDIA)
-            and typed.get("state_name") is None
+    # A stored PIN of India always fills the state, so an empty state beside it
+    # is one that a person cleared (rule 1). A later write does not fill it.
+    cleared_by_hand = india_pin and stored.get("pin") == pin and not stored.get("state_name")
+    if (gstin_state and not pin_now and not cleared_by_hand
+            and place["country_code"] in (None, pd.INDIA)
+            and "state_name" not in typed
             and (not place["state_name"] or follows)):
         # Rule 5: the GSTIN fills an empty state, and a state that an older
-        # GSTIN filled follows a corrected one. A typed state never moves.
+        # GSTIN filled follows a corrected one. A typed state never moves, and
+        # a state that a person cleared stays empty (rule 1).
         place["state_name"] = pd.STATE_NAME[gstin_state]
         place["state_code"] = gstin_state
         place["country_code"] = pd.INDIA

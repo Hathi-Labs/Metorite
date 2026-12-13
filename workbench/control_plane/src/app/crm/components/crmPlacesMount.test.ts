@@ -44,19 +44,22 @@ vi.mock("react", async (orig) => {
   };
 });
 
+/** The handlers of the inputs, selects and buttons of the last render, by their role. */
+const handlers = vi.hoisted(() => ({
+  inputs: {} as Record<string, (event: { target: { value: string } }) => void>,
+  selects: {} as Record<string, (value: string) => void>,
+  buttons: {} as Record<string, { onClick?: () => void; disabled?: boolean }>,
+}));
+
 vi.mock("@/components/ui/SelectButton", async () => {
   const { createElement: h } = await vi.importActual<typeof import("react")>("react");
   return {
-    default: (props: { label: string; value: string }) =>
-      h("output", { "data-select": props.label }, props.value),
+    default: (props: { label: string; value: string; onChange: (value: string) => void }) => {
+      handlers.selects[props.label] = props.onChange;
+      return h("output", { "data-select": props.label }, props.value);
+    },
   };
 });
-
-/** The handlers of the inputs and buttons of the last render, by their role. */
-const handlers = vi.hoisted(() => ({
-  inputs: {} as Record<string, (event: { target: { value: string } }) => void>,
-  buttons: {} as Record<string, { onClick?: () => void; disabled?: boolean }>,
-}));
 
 vi.mock("@/components/ui/Input", async () => {
   const { createElement: h } = await vi.importActual<typeof import("react")>("react");
@@ -84,6 +87,20 @@ vi.mock("../lib/api", async (orig) => ({
   lookupPin,
 }));
 
+// The create form reads the flag and the layout of its org: here, on and none.
+vi.mock("../lib/useCrmMode", async (orig) => ({
+  ...(await orig<typeof import("../lib/useCrmMode")>()),
+  useFieldLayout: () => ({ layout: null, error: null, loading: false }),
+  usePlacesFlag: () => true,
+  useSourceLabels: () => null,
+}));
+vi.mock("../lib/modeContext", async (orig) => ({
+  ...(await orig<typeof import("../lib/modeContext")>()),
+  useCrmModeValue: () => "native",
+}));
+
+import { CrmError } from "../lib/api";
+import { QuickCreateForm } from "./QuickCreateModal";
 import RecordPlace from "./RecordPlace";
 
 /** One render, then each effect that it asked for. */
@@ -221,6 +238,102 @@ describe("a save sends what the editor shows (fix round 3, B2 gap)", () => {
     handlers.buttons["Save place"].onClick?.();
     expect(onPatch).toHaveBeenCalledWith({
       place: { country_code: "IN", state_name: "Karnataka", city: "Whitefield", pin: "560066" },
+    });
+  });
+});
+
+
+describe("Save waits for the lookup of a typed PIN (fix round 4)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    lookupPin.mockReset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** The member types *pin* over a stored place, and the PIN box asks. */
+  async function typePin(pin: string): Promise<string> {
+    hooks.slots = [];
+    const element = createElement(RecordPlace, {
+      entity: "leads", record: TYPED_LEH, saving: false, startEditing: true, onPatch: vi.fn(),
+    });
+    render(element);
+    handlers.inputs["postal-code"]({ target: { value: pin } });
+    render(element);
+    await vi.advanceTimersByTimeAsync(1000);
+    // The effects of the answer, then the `onReady` of the group, then the page.
+    render(element);
+    render(element);
+    return render(element);
+  }
+
+  it("keeps Save off while the lookup runs", async () => {
+    lookupPin.mockReturnValue(new Promise(() => undefined));
+    const html = await typePin("560066");
+    expect(lookupPin).toHaveBeenCalledTimes(1);
+    expect(html).toContain("Looking up PIN 560066");
+    expect(handlers.buttons["Save place"].disabled).toBe(true);
+  });
+
+  it("keeps Save off after the lookup refuses the PIN", async () => {
+    lookupPin.mockRejectedValue(new CrmError("We do not know the PIN code 999999.", 422, "pin_unknown"));
+    const html = await typePin("999999");
+    expect(lookupPin).toHaveBeenCalledTimes(1);
+    expect(html).toContain("We do not know the PIN code 999999.");
+    expect(handlers.buttons["Save place"].disabled).toBe(true);
+  });
+});
+
+
+describe("the create form sends what it shows (fix round 4)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    lookupPin.mockReset();
+    lookupPin.mockResolvedValue(OTHER_PLACE);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("sends India for a state picked with no country, and leaves the empty PIN out", async () => {
+    const onCreate = vi.fn();
+    hooks.slots = [];
+    const element = createElement(QuickCreateForm, {
+      entity: "leads", saving: false, onClose: vi.fn(), onCreate,
+    });
+    render(element);
+    handlers.selects["State"]("Karnataka");
+    render(element);
+    handlers.inputs["address-level2"]({ target: { value: "Mysuru" } });
+    render(element);
+    handlers.buttons["Create"].onClick?.();
+    expect(lookupPin).not.toHaveBeenCalled();
+    expect(onCreate).toHaveBeenCalledWith({
+      place: { country_code: "IN", state_name: "Karnataka", city: "Mysuru" },
+    });
+  });
+
+  it("sends a city cleared beside a PIN as null, so the PIN does not fill it", async () => {
+    const onCreate = vi.fn();
+    hooks.slots = [];
+    const element = createElement(QuickCreateForm, {
+      entity: "leads", saving: false, onClose: vi.fn(), onCreate,
+    });
+    render(element);
+    handlers.inputs["postal-code"]({ target: { value: "560066" } });
+    render(element);
+    await vi.advanceTimersByTimeAsync(1000);
+    render(element);
+    expect(render(element)).toContain('value="Bengaluru"');
+    // The member clears the city that the PIN filled.
+    handlers.inputs["address-level2"]({ target: { value: "" } });
+    render(element);
+    render(element);
+    expect(handlers.buttons["Create"].disabled).toBeFalsy();
+    handlers.buttons["Create"].onClick?.();
+    expect(onCreate).toHaveBeenCalledWith({
+      place: { country_code: "IN", state_name: "Karnataka", city: null, pin: "560066" },
     });
   });
 });

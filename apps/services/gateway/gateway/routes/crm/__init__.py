@@ -298,7 +298,7 @@ wording, each version word for word. ``public_form.py`` makes each row of
 
 ``places.py`` is CRX rung 11a (task 6240) — ``GET /crm/places/lookup``, and
 the one writer, reader and filter of the place of a lead, a contact and a
-company (migration 779). The lookup files are ``gateway/places_data``. An org
+company (migration 782). The lookup files are ``gateway/places_data``. An org
 outside ``CRM_PLACES_ORGS`` gets 404, and each other answer is as before.
 
 ``map_points.py`` is CRX rung 11d (task 6243) — ``GET /crm/map/{leads,deals,contacts,

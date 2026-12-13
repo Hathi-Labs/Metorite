@@ -2,12 +2,12 @@
 
 Spec: ``project-docs/specs/crm_complete.md`` §18, slice 11a. Code:
 ``routes/crm/places.py``, its callers in ``records.py``, ``core.extra_filters``
-and ``settings.py``, and migration 779 (found by CONTENT, never by number).
+and ``settings.py``, and migration 782 (found by CONTENT, never by number).
 
 What this proves against a REAL Postgres, as the NON-privileged role under
 FORCE RLS, through the real ``/crm`` router, with two organizations:
 
-1. Migration 779 runs again and changes nothing. The columns are nullable,
+1. Migration 782 runs again and changes nothing. The columns are nullable,
    the CHECKs are valid, and the two indexes of each table exist.
 2. ``GET /crm/mode`` says ``places`` only on the flag.
 3. A PIN fills the district, the state, the country and the point of a lead.
@@ -671,3 +671,78 @@ async def test_r8_a_convert_into_a_company_with_no_place_gives_it_the_place(
     assert made["organization"]["id"] == company["id"]
     row = _row(pl, "crm_companies", company["id"])
     assert (row.pin, row.district, row.place_source) == ("416801", "Sindhudurg", "pin")
+
+
+# ── Round 4 ─────────────────────────────────────────────────────────────────
+
+_SCREEN = Path(__file__).resolve().parents[1] / "fixtures" / "crm_places_screen_saves.json"
+
+
+def _screen_cases() -> list[dict]:
+    import json
+
+    return json.loads(_SCREEN.read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", _screen_cases(), ids=lambda c: c["name"])
+async def test_r8_the_route_stores_what_the_screen_shows(pl, app_engine, case: dict) -> None:
+    """SHOULD-FIX 3: each body of the record page, through the real PATCH, over
+    the stored place. The four inputs that the gateway stores are the screen's."""
+    with pl.admin_engine.begin() as c:
+        lead = str(_raw_lead(c, pl.org_a, f"Screen {case['name']}"))
+        c.execute(text("UPDATE crm_leads SET " + ", ".join(f"{k} = :{k}" for k in _COLUMNS)
+                       + " WHERE id = CAST(:i AS uuid)"), {**case["stored"], "i": lead})
+    await _ok(pl, pl.org_a, "PATCH", f"/crm/leads/{lead}", {"place": case["body"]})
+    row = _row(pl, "crm_leads", lead)
+    assert {k: getattr(row, k) for k in case["shown"]} == {
+        k: (v or None) for k, v in case["shown"].items()}
+
+
+async def test_r8_a_gstin_does_not_fill_a_state_that_the_body_cleared(pl, app_engine) -> None:
+    company = await _ok(pl, pl.org_a, "POST", "/crm/organizations", {
+        "name": "Cleared State Ltd", "custom": {"gstin": _gstin("29")},
+        "place": {"pin": "560066"}}, code=201)
+    assert company["place"]["state_name"] == "Karnataka"
+    await _ok(pl, pl.org_a, "PATCH", f"/crm/organizations/{company['id']}", {"place": {
+        "country_code": "IN", "state_name": None, "city": "Bengaluru", "pin": "560066"}})
+    row = _row(pl, "crm_companies", company["id"])
+    assert (row.state_name, row.pin, row.place_source) == (None, "560066", "typed")
+    # A later write of the GSTIN field alone, with no place, keeps it empty too.
+    await _ok(pl, pl.org_a, "PATCH", f"/crm/organizations/{company['id']}", {
+        "custom": {"gstin": _gstin("29")}})
+    assert _row(pl, "crm_companies", company["id"]).state_name is None
+
+
+async def test_r8_a_placeholder_pin_with_no_city_stores_the_precision_district(
+        pl, app_engine) -> None:
+    """NIT: the point is the centre of the district, and the CHECK takes it."""
+    from gateway import places_data as pd
+
+    pin = sorted(p.pin for p in pd.pins().values() if not p.exact and not p.city)[0]
+    lead = await _lead(pl, pl.org_a, "District Point", {"pin": pin})
+    assert (lead["place"]["precision"], lead["place"]["city"]) == ("district", None)
+    row = _row(pl, "crm_leads", lead["id"])
+    assert (row.place_precision, row.lat) == ("district", pd.pins()[pin].lat)
+
+
+async def test_r8_a_merge_undo_keeps_a_place_whose_city_was_typed_after(
+        pl, app_engine, monkeypatch) -> None:
+    """SHOULD-FIX 2: the other record has PIN 194107 and no city. After the
+    merge a member types the city "Hemis". The Undo leaves all ten columns."""
+    monkeypatch.setattr(get_settings(), "crm_merge_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "crm_recycle_bin_orgs", "*", raising=False)
+    kept = await _lead(pl, pl.org_a, "Kept Leh")
+    other = await _lead(pl, pl.org_a, "Other Leh", {"pin": "194107"})
+    assert other["place"]["city"] is None
+    compare = await _call(pl, _admin(pl.org_a), "GET",
+                          f"/crm/duplicates/leads/compare?keep={kept['id']}&other={other['id']}")
+    res = await _call(pl, _admin(pl.org_a), "POST", f"/crm/leads/{kept['id']}/merge",
+                      {"other": other["id"], "picks": [], "seen": compare.json()["seen"]})
+    assert res.status_code == 200, res.text
+    await _ok(pl, pl.org_a, "PATCH", f"/crm/leads/{kept['id']}", {"place": {"city": "Hemis"}})
+    undo = await _call(pl, _admin(pl.org_a), "POST", f"/crm/merges/{res.json()['change_id']}/undo")
+    assert undo.status_code == 200, undo.text
+    row = _row(pl, "crm_leads", kept["id"])
+    assert (row.country_code, row.state_name, row.district, row.city, row.pin) == (
+        "IN", "Ladakh", "Leh", "Hemis", "194107")
+    assert row.lat is not None and row.place_source is not None

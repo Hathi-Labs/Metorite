@@ -17,7 +17,6 @@ import {
   isPin,
   parsePlaceFilter,
   pinNote,
-  placeBody,
   placeCell,
   placeChip,
   placeLine,
@@ -30,7 +29,7 @@ import type { EntitySlug } from "../lib/types";
 import { DEFAULT_VIEW, parseView, selectTab, serializeView } from "../lib/urlState";
 import { applyView, captureFilters, isFiltered, type SavedView } from "../lib/savedViews";
 import { activeCount } from "../lib/filterBar";
-import { PLACES_CREDIT, formOf, placeBodyAll, typedKeys, withPlaces, type PlaceKey } from "../lib/places";
+import { PLACES_CREDIT, editPlace, formOf, placeBodyAll, placeBodyNew, placeKey, typedKeys, withPlaces, type PlaceKey } from "../lib/places";
 import PlaceGroup, { PlaceNote } from "./PlaceGroup";
 import { withPlaceColumn } from "./RecordList";
 import RecordPlace from "./RecordPlace";
@@ -145,14 +144,13 @@ describe("the form of the Place group", () => {
   });
 
   it("sends each input, with an empty one as null", () => {
-    expect(placeBody({ ...EMPTY_FORM, pin: "560 066", city: " Pune " })).toEqual({
+    // Each key reads as typed, and null is a typed clear (`places.plan_place`).
+    expect(placeBodyAll({ ...EMPTY_FORM, pin: "560 066", city: " Pune " })).toEqual({
+      country_code: null,
+      state_name: null,
       city: "Pune",
       pin: "560066",
     });
-    // An edit sends only what changed, so a new PIN fills each other input.
-    const stored = { country_code: "IN", state_name: "Karnataka", city: "Bengaluru", pin: "560066" };
-    expect(placeBody({ ...stored, pin: "194101" }, stored)).toEqual({ pin: "194101" });
-    expect(placeBody({ ...stored, city: "" }, stored)).toEqual({ city: null });
     expect(formEmpty(EMPTY_FORM)).toBe(true);
     expect(formChanged(EMPTY_FORM, { ...EMPTY_FORM, city: "Pune" })).toBe(true);
     expect(pinNote("560 066")).toBe("Filled from PIN 560066");
@@ -336,10 +334,70 @@ describe("the record page sends what it shows (fix round 3, B2 gap)", () => {
     });
     // The editor: the stored form, the typed inputs of a typed place, the edits.
     const typed = new Set<PlaceKey>([...typedKeys(stored), ...(Object.keys(c.edits) as PlaceKey[])]);
-    const edited = { ...formOf(stored), ...c.edits };
+    let edited = formOf(stored);
+    for (const [key, value] of Object.entries(c.edits)) edited = editPlace(edited, key as PlaceKey, value);
     const shown = c.lookup ? fillFromPin(edited, typed, c.lookup) : edited;
     expect(shown).toEqual(c.shown);
     // tests/unit/test_crm_places_data.py stores this body, and finds `shown`.
     expect(placeBodyAll(shown)).toEqual(c.body);
+  });
+});
+
+describe("an approximate point and the credit (fix round 4)", () => {
+  const show = (place: Record<string, unknown>) =>
+    renderToStaticMarkup(
+      createElement(RecordPlace, { entity: "leads", record: { id: "1", place }, saving: false, onPatch: noop }),
+    );
+
+  it("marks a point that is not the point of its PIN, beside the place", () => {
+    const district = show({ ...BENGALURU, state_name: "Ladakh", district: "Leh", city: null, pin: "194999",
+                            precision: "district" });
+    expect(district).toMatch(/<span data-place-approx="" class="text-muted-foreground"> · Approximate: Leh district<\/span>/);
+    const city = show({ ...BENGALURU, district: "Gurgaon", city: "Gurugram", pin: "122001", precision: "city" });
+    expect(city).toContain("Near Gurugram");
+    // A PIN point, a typed city with no PIN, and a place with no point, show no hint.
+    expect(show({ ...BENGALURU, precision: "pin" })).not.toContain("data-place-approx");
+    expect(show({ ...BENGALURU, pin: null, precision: "city" })).not.toContain("data-place-approx");
+    expect(show({ ...BENGALURU, lat: null, lng: null, precision: "state" })).not.toContain("data-place-approx");
+  });
+
+  it("credits GeoNames in the footer of a list with the Place column", () => {
+    // The list needs the flag of its org, which a string render does not read,
+    // so this reads the footer of its source.
+    const source = readFileSync(new URL("./RecordList.tsx", import.meta.url), "utf-8").replace(/\r\n/g, "\n");
+    const footer = source.slice(source.indexOf("<footer"), source.indexOf("</footer>"));
+    expect(footer).toContain("{placesOn ? ` · ${PLACES_CREDIT}` : \"\"}");
+    expect(PLACES_CREDIT).toBe("Places: GeoNames (CC BY 4.0)");
+  });
+});
+
+describe("the body of a new record (fix round 4)", () => {
+  it("leaves an empty input out, unless a PIN of India would fill it", () => {
+    expect(placeBodyNew({ ...EMPTY_FORM, country_code: "IN", state_name: "Karnataka", city: "Mysuru" })).toEqual({
+      country_code: "IN", state_name: "Karnataka", city: "Mysuru",
+    });
+    expect(placeBodyNew({ country_code: "IN", state_name: "Karnataka", city: "", pin: "560066" })).toEqual({
+      country_code: "IN", state_name: "Karnataka", city: null, pin: "560066",
+    });
+    expect(editPlace(EMPTY_FORM, "state_name", "Kerala").country_code).toBe("IN");
+    expect(editPlace({ ...EMPTY_FORM, country_code: "NP" }, "state_name", "Bagmati").country_code).toBe("NP");
+  });
+});
+
+describe("a change of the place filter alone reads the list again (fix round 4)", () => {
+  it("gives a new key for a new place filter, and the load effect watches it", () => {
+    const none = parseView("tab=leads&q=bosch");
+    const state = parseView("tab=leads&q=bosch&place.state=Karnataka");
+    expect(placeKey(none)).not.toBe(placeKey(state));
+    expect(placeKey(state)).not.toBe(placeKey(parseView("tab=leads&q=bosch&place.city=Pune")));
+    expect(placeKey(state)).toBe(placeKey(parseView("tab=leads&q=bosch&place.state=Karnataka")));
+    // The page builds the key from the view it loads, and the effect that
+    // calls `loadList` and `loadBoard` lists it among its dependencies.
+    const source = readFileSync(new URL("../page.tsx", import.meta.url), "utf-8").replace(/\r\n/g, "\n");
+    expect(source).toContain("const placeFilterKey = placeKey(loadView);");
+    const effect = source.slice(source.indexOf("else if (isEntity(view.tab)) store.loadList(view.tab, loadView);"));
+    const deps = effect.slice(effect.indexOf("}, ["), effect.indexOf("]);"));
+    expect(deps).toContain("customKey,");
+    expect(deps).toContain("placeFilterKey,");
   });
 });

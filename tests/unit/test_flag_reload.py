@@ -382,6 +382,9 @@ _READERS = {
     "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TEAM_CHANNELS_ORGS": ("gateway.team_channels.flags", "team_channels_allowed"),
+    "TEAM_CHATS_CONNECT_ORGS": (
+        "gateway.team_channels.flags", "team_chats_connect_allowed",
+    ),
     "TEAM_CHATS_ORGS": ("gateway.team_channels.flags", "team_chats_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
@@ -405,6 +408,7 @@ _NEEDS = {
     "CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS",
     "CRM_MAP_ORGS": "CRM_PLACES_ORGS",
     "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS",
+    "TEAM_CHATS_CONNECT_ORGS": "TEAM_CHATS_ORGS",
 }
 
 

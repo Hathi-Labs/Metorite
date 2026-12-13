@@ -139,22 +139,41 @@ def test_known_pins_sit_at_their_place() -> None:
     assert pins["560066"].exact and pins["411001"].exact
 
 
-def test_each_exact_point_lies_near_its_district() -> None:
-    """Round 3 S2: a village of the same name far away gave PINs their point
-    (416801 sat near Nagpur). Each exact point now lies within 50 km of the
-    median of the exact points of its district."""
+def test_each_row_lies_near_its_district() -> None:
+    """Round 4 S2: a placeholder took the point of a town of the same name 500 km
+    away (517561 of Chittoor, 344703 of Barmer). Each row, exact or not, now lies
+    within 50 km of the centre of its district: the median of the exact points
+    of the district, else (a district with no exact point) the median of all."""
     import statistics
     from collections import defaultdict
 
-    groups: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
-    exact = [p for p in pd.pins().values() if p.exact]
-    for p in exact:
-        groups[(p.state_code, p.district)].append((p.lat, p.lng))
-    middle = {k: (statistics.median(x[0] for x in v), statistics.median(x[1] for x in v))
-              for k, v in groups.items()}
-    far = [(p.pin, round(_km((p.lat, p.lng), middle[(p.state_code, p.district)])))
-           for p in exact if _km((p.lat, p.lng), middle[(p.state_code, p.district)]) > 50]
-    assert not far, f"{len(far)} exact points lie more than 50 km from their district: {far[:5]}"
+    rows: dict[tuple[str, str], list[pd.PinPlace]] = defaultdict(list)
+    for p in pd.pins().values():
+        rows[(p.state_code, p.district)].append(p)
+    far = []
+    for group in rows.values():
+        points = [(p.lat, p.lng) for p in group if p.exact] or [(p.lat, p.lng) for p in group]
+        centre = (statistics.median(x[0] for x in points), statistics.median(x[1] for x in points))
+        far += [(p.pin, round(_km((p.lat, p.lng), centre))) for p in group
+                if _km((p.lat, p.lng), centre) > 50]
+    assert not far, f"{len(far)} PINs lie more than 50 km from their district: {far[:5]}"
+
+
+@pytest.mark.parametrize(("pin", "town", "state", "exact", "city"), [
+    ("344703", "Barmer", "RJ", True, ""),             # was 487 km away
+    ("517561", "Chittoor", "AP", True, "Chittoor"),   # was 504 km away
+    ("394410", "Surat", "GJ", False, "Surat"),        # was 295 km away
+    ("630566", "Sivaganga", "TN", True, ""),          # was 293 km away
+])
+def test_a_pin_sits_near_the_town_of_its_district(pin: str, town: str, state: str,
+                                                  exact: bool, city: str) -> None:
+    """The town comes from the cities file, not from the PIN file. A town of the
+    same name far away would anchor the PIN, and it would lose its exact point
+    and its city (the build's 50 km limit in ``_city_of``)."""
+    found, centre = pd.pins()[pin], pd.find_city("IN", town, state)
+    assert centre is not None and found.state_code == state
+    assert _km((found.lat, found.lng), (centre.lat, centre.lng)) < 50
+    assert (found.exact, found.city) == (exact, city)
 
 
 @pytest.mark.parametrize(("pin", "place", "within"), [
@@ -180,6 +199,15 @@ def test_a_placeholder_takes_the_point_of_its_city_and_no_pin_precision() -> Non
     assert _km((gurgaon.lat, gurgaon.lng), (city.lat, city.lng)) < 1
     out = _plan({"pin": "122001"})
     assert (out["place_precision"], out["place_source"]) == ("city", "pin")
+
+
+def test_a_placeholder_with_no_city_stores_the_precision_district() -> None:
+    """Round 4 NIT: its point is the centre of its district, not of a city."""
+    loose = sorted(p.pin for p in pd.pins().values() if not p.exact and not p.city)
+    assert loose, "some placeholders have no city near them"
+    out = _plan({"pin": loose[0]})
+    assert out["city"] is None
+    assert (out["place_precision"], out["place_source"]) == ("district", "pin")
 
 
 def test_each_city_of_a_pin_is_ascii() -> None:
@@ -359,9 +387,11 @@ def test_a_new_pin_moves_the_place_and_an_unchanged_one_keeps_its_point() -> Non
 
 def test_a_cleared_pin_takes_its_district_and_its_point() -> None:
     first = _plan({"pin": "560066"})
-    out = _plan({"pin": None, "city": "Mumbai"}, first)
+    out = _plan({"pin": None, "city": "Mumbai", "state_name": "Maharashtra"}, first)
     assert out["pin"] is None and out["district"] is None
     assert out["lat"] == pd.find_city("IN", "Mumbai").lat and out["place_precision"] == "city"
+    # Round 4 NIT: "Mumbai" with the state of the PIN (Karnataka) is no city there.
+    assert _plan({"pin": None, "city": "Mumbai"}, first)["lat"] is None
 
 
 def test_a_state_off_the_list_of_india_is_a_422() -> None:
@@ -449,6 +479,60 @@ def test_what_the_screen_shows_is_what_is_stored(case: dict) -> None:
     out = places.plan_place(places.clean_typed(case["body"]), stored) or stored
     shown = {k: (v or None) for k, v in case["shown"].items()}
     assert {k: out[k] for k in shown} == shown
+
+
+#: A place that a PIN filled: 560066, Bengaluru Urban.
+PIN_PLACE = {"country_code": "IN", "state_code": "KA", "state_name": "Karnataka",
+             "district": "Bengaluru Urban", "city": "Bengaluru", "pin": "560066",
+             "lat": pd.pins()["560066"].lat, "lng": pd.pins()["560066"].lng,
+             "place_precision": "pin", "place_source": "pin"}
+
+
+@pytest.mark.parametrize(("key", "keeps"), [
+    ("city", {"state_name": "Karnataka", "country_code": "IN"}),
+    ("state_name", {"city": "Bengaluru", "country_code": "IN", "state_code": None}),
+    ("country_code", {"city": "Bengaluru", "state_name": "Karnataka", "state_code": None}),
+])
+def test_a_cleared_input_beside_a_kept_pin_stays_empty(key: str, keeps: dict) -> None:
+    """Round 4 SHOULD-FIX 3: a key that the body names with null is a typed
+    clear. The PIN does not fill it again, and the source is `typed`."""
+    body = {"country_code": "IN", "state_name": "Karnataka", "city": "Bengaluru", "pin": "560066"}
+    out = _plan({**body, key: None}, PIN_PLACE)
+    assert out[key] is None
+    assert {k: out[k] for k in keeps} == keeps
+    assert (out["pin"], out["lat"], out["place_precision"]) == ("560066", PIN_PLACE["lat"], "pin")
+    assert out["place_source"] == "typed"
+    # A body that leaves the key out still takes it from the PIN.
+    assert _plan({k: v for k, v in body.items() if k != key}, PIN_PLACE) == {}
+
+
+def test_a_gstin_does_not_fill_a_state_that_the_body_cleared() -> None:
+    body = {"country_code": "IN", "state_name": None, "city": "Bengaluru", "pin": "560066"}
+    cleared = _plan(body, PIN_PLACE, "KA")
+    assert cleared["state_name"] is None
+    # A later write that names no place (an edit of the GSTIN field) keeps it empty.
+    assert _plan({}, cleared, "KA") == {}
+    assert _plan({"state_name": None}, {**EMPTY, "state_name": "Karnataka", "state_code": "KA",
+                                        "country_code": "IN", "place_precision": "state",
+                                        "place_source": "gstin"}, "KA")["state_name"] is None
+
+
+def test_a_typed_place_keeps_the_point_of_its_pin() -> None:
+    """Rule 3 holds for a place that a typed clear made `typed`: a later write
+    with no PIN keeps the point of the PIN."""
+    cleared = _plan({"city": None, "pin": "560066"}, PIN_PLACE)
+    assert cleared["place_source"] == "typed"
+    later = _plan({"city": "Whitefield"}, cleared)
+    assert (later["lat"], later["lng"], later["place_precision"]) == (
+        PIN_PLACE["lat"], PIN_PLACE["lng"], "pin")
+
+
+def test_a_city_of_another_state_gives_no_point() -> None:
+    """Round 4 NIT: "Pune" typed in Karnataka is no city of Karnataka."""
+    assert pd.find_city("IN", "Pune", "KA") is None
+    out = _plan({"country_code": "IN", "state_name": "Karnataka", "city": "Pune"})
+    assert (out["city"], out["lat"], out["lng"]) == ("Pune", None, None)
+    assert pd.find_city("IN", "Leh", "LA") is not None
 
 
 def test_a_pin_of_the_body_beats_a_gstin() -> None:

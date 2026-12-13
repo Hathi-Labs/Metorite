@@ -17,7 +17,7 @@ export type Place = {
   pin: string | null;
   lat: number | null;
   lng: number | null;
-  /** pin, city, state or country: the finest part known. */
+  /** pin, district, city, state or country: the finest part known. */
   precision: string | null;
   /** typed, pin, gstin, form or import. */
   source: string | null;
@@ -223,6 +223,19 @@ export function wantsLookup(form: PlaceForm): boolean {
 }
 
 /**
+ * The form after one edit of the member. A state of India picked with no
+ * country makes the country India on the screen, so the save sends what the
+ * screen shows and the gateway stores the country (`places.plan_place`).
+ */
+export function editPlace(form: PlaceForm, key: PlaceKey, value: string): PlaceForm {
+  const next = { ...form, [key]: value };
+  if (key === "state_name" && form.country_code === "" && INDIA_STATES.includes(value)) {
+    next.country_code = INDIA;
+  }
+  return next;
+}
+
+/**
  * The form after a PIN was found. Each input that the member typed keeps its
  * value, as the gateway keeps it (`places.plan_place`). Each other input takes
  * the value of the PIN.
@@ -253,25 +266,12 @@ export function pinNote(pin: string): string {
 }
 
 /**
- * The `place` of a write: each input that differs from `before`, with an empty
- * one as null. The gateway reads a named key as typed, and a typed value wins
- * over a PIN (`places.plan_place`). So an input that the member did not change
- * stays out, and a new PIN fills it.
- */
-export function placeBody(form: PlaceForm, before: PlaceForm = EMPTY_FORM): Partial<Record<PlaceKey, string | null>> {
-  const out: Partial<Record<PlaceKey, string | null>> = {};
-  for (const key of PLACE_KEYS) {
-    const clean = (value: string) => (key === "pin" ? pinDigits(value) : value.trim());
-    if (clean(form[key]) !== clean(before[key])) out[key] = clean(form[key]) || null;
-  }
-  return out;
-}
-
-/**
- * The `place` of an edit: each of the four inputs as the screen shows it, with
- * an empty one as null. Each key reads as typed, so the gateway stores what the
- * screen shows, also a typed city beside a new PIN. The gateway fills only the
- * district and the point. Fence: `tests/fixtures/crm_places_screen_saves.json`.
+ * The `place` of an edit (the record page): each of the four inputs as the
+ * screen shows it, with an empty one as null. Each key reads
+ * as typed, and null is a typed clear, so the gateway stores what the screen
+ * shows: a typed city beside a new PIN, and an input cleared beside a kept
+ * PIN. The gateway fills only the district and the point. Fence:
+ * `tests/fixtures/crm_places_screen_saves.json`.
  */
 export function placeBodyAll(form: PlaceForm): Record<PlaceKey, string | null> {
   const out = {} as Record<PlaceKey, string | null>;
@@ -279,6 +279,20 @@ export function placeBodyAll(form: PlaceForm): Record<PlaceKey, string | null> {
     const value = key === "pin" ? pinDigits(form[key]) : form[key].trim();
     out[key] = value || null;
   }
+  return out;
+}
+
+/**
+ * The `place` of a new record (the create form). A new record has nothing to
+ * clear, so an empty input stays out, and a GSTIN may still fill the state. An
+ * empty input beside a PIN of India goes as null: the lookup filled it, and the
+ * member cleared it, so the PIN of the gateway must not fill it again.
+ */
+export function placeBodyNew(form: PlaceForm): Partial<Record<PlaceKey, string | null>> {
+  const all = placeBodyAll(form);
+  const beside = wantsLookup(form);
+  const out: Partial<Record<PlaceKey, string | null>> = {};
+  for (const key of PLACE_KEYS) if (all[key] !== null || beside) out[key] = all[key];
   return out;
 }
 
@@ -302,6 +316,28 @@ export const LOOKUP_FAILED = "Could not look up the PIN.";
  * place shows. `THIRD_PARTY_NOTICES.md` holds the full notice.
  */
 export const PLACES_CREDIT = "Places: GeoNames (CC BY 4.0)";
+
+/**
+ * The hint beside a place whose point is not the point of its PIN: "Near
+ * Gurugram", "Approximate: Leh district". null for a PIN point, for a place
+ * with no PIN (a typed city is the point of that city), and for a place with no
+ * point. The precision is the one of `places.plan_place`.
+ */
+export function approxNote(place: Place | null): string | null {
+  if (!place || !place.pin || place.lat === null || place.lng === null) return null;
+  switch (place.precision) {
+    case "pin":
+      return null;
+    case "city":
+      return place.city ? `Near ${place.city}` : "Approximate: city";
+    case "district":
+      return place.district ? `Approximate: ${place.district} district` : "Approximate: district";
+    case "state":
+      return place.state_name ? `Approximate: ${place.state_name}` : "Approximate: state";
+    default:
+      return "Approximate";
+  }
+}
 
 /** The words of a refused lookup: the gateway's own, which name a next step. */
 export function lookupRefusal(message: string | undefined, pin: string): string {
@@ -352,6 +388,15 @@ export function placeQuery(filter: PlaceFilter | undefined | null): Record<strin
   if (filter.state?.trim()) out[PLACE_PARAMS.state] = filter.state.trim();
   if (filter.city?.trim()) out[PLACE_PARAMS.city] = filter.city.trim();
   return out;
+}
+
+/**
+ * A stable key of the place filter of a view. The load effect of the list
+ * (`page.tsx`) watches it, so a change of the place filter alone reads the
+ * list again. Fence: `components/crmPlaces.test.ts`.
+ */
+export function placeKey(view: { place?: PlaceFilter }): string {
+  return JSON.stringify(placeQuery(view.place));
 }
 
 /**
