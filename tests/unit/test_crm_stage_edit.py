@@ -690,6 +690,10 @@ async def test_deal_writes_and_stage_writes_at_one_moment_never_deadlock(se, boa
         # this wait only guards a hang. A case takes 35-37 s on an idle box,
         # and on 2026-12-11 the 120 s wait ran out in CI while calls waited
         # for a database connection of the shared shard Postgres.
+        # Task 6323 found why: ``_call`` built a new FastAPI app for each
+        # request, and each first request held the event loop for 2-3 s. A new
+        # connection then missed its 10 s connect limit. ``_crm_app`` now
+        # builds the app once, and a round takes about 3 s.
         done = await asyncio.wait_for(
             asyncio.gather(*map(turn, calls), return_exceptions=True), timeout=300)
         for r in done:

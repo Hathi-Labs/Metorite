@@ -31,6 +31,8 @@ on that skip.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import json
 import re
 from pathlib import Path
@@ -242,24 +244,57 @@ def test_this_suite_is_named_in_both_must_run_lists() -> None:
 # ── The database tests ──────────────────────────────────────────────────────
 
 
-async def _call(
-    p: Any, user: Any, method: str, path: str, body: dict | None = None, *,
-    headers: dict[str, str] | None = None, params: dict[str, str] | None = None,
-) -> Any:
-    """One request through the real ``/crm`` router. The tenant comes from the user."""
-    import httpx
+#: The user of the request that runs now. Each request of ``asyncio.gather``
+#: runs in its own task, with its own copy of this value.
+_CALL_USER: contextvars.ContextVar[Any] = contextvars.ContextVar("crm_call_user")
+
+#: The one test app: (the router it was built from, the app).
+_CRM_APP: list[tuple[Any, Any]] = []
+
+
+def _crm_app() -> Any:
+    """The ``/crm`` test app, built once for the process.
+
+    ⚠️ **Task 6323: do not build an app per request.** FastAPI builds the
+    handler state of the routes at the first request to an app. That is 2-3 s
+    of CPU on the event loop for the ``/crm`` router. With an app per request,
+    four requests at once (the deadlock test of ``test_crm_stage_edit.py``) held
+    the loop so long that a new pool connection could not finish its password
+    handshake in ``db_connect_timeout`` (10 s). The test then failed with
+    ``TimeoutError`` in CI and in the 21:30 UTC release of 2026-12-13. The user
+    of a request comes from ``_CALL_USER``, so one app serves every user.
+    Fence: ``test_the_crm_test_app_is_built_once``.
+    """
     from acb_auth import get_current_user
-    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+    from acb_common.db import bind_tenant
     from fastapi import FastAPI
     from gateway.routes import crm as crm_package
 
+    if _CRM_APP and _CRM_APP[0][0] is crm_package.router:
+        return _CRM_APP[0][1]
+
     async def _caller() -> Any:
+        user = _CALL_USER.get()
         bind_tenant(user.organization_id)
         return user
 
     app = FastAPI()
     app.include_router(crm_package.router)
     app.dependency_overrides[get_current_user] = _caller
+    _CRM_APP[:] = [(crm_package.router, app)]
+    return app
+
+
+async def _call(
+    p: Any, user: Any, method: str, path: str, body: dict | None = None, *,
+    headers: dict[str, str] | None = None, params: dict[str, str] | None = None,
+) -> Any:
+    """One request through the real ``/crm`` router. The tenant comes from the user."""
+    import httpx
+    from acb_common.db import clear_tenant, release_tenant
+
+    app = _crm_app()
+    token = _CALL_USER.set(user)
     scope = clear_tenant()
     try:
         async with (
@@ -272,6 +307,33 @@ async def _call(
                 method, path, json=body, headers=headers or {}, params=params)
     finally:
         release_tenant(scope)
+        _CALL_USER.reset(token)
+
+
+async def test_the_crm_test_app_is_built_once() -> None:
+    """Task 6323. Mutation: build a new app in ``_call`` -> two apps -> red.
+    Mutation: read the user of the first request -> the second sees the wrong
+    user -> red."""
+    from acb_auth import get_current_user
+
+    app = _crm_app()
+    assert _crm_app() is app
+    caller = app.dependency_overrides[get_current_user]
+
+    class _U:
+        def __init__(self, org: str) -> None:
+            self.organization_id = org
+
+    async def _as(user: Any) -> Any:
+        token = _CALL_USER.set(user)
+        try:
+            await asyncio.sleep(0)
+            return await caller()
+        finally:
+            _CALL_USER.reset(token)
+
+    one, two = _U("11111111-1111-4111-8111-111111111111"), _U("22222222-2222-4222-8222-222222222222")
+    assert await asyncio.gather(_as(one), _as(two)) == [one, two]
 
 
 @pytest.fixture
