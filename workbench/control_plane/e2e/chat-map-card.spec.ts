@@ -99,6 +99,11 @@ test("the outline card fills the states and asks for no tile", async ({ page }) 
   expect(sources).toEqual(expect.arrayContaining(["cc-outline", "cc-states", "cc-countries"]));
   const filled = await withMap<number>(page, `(map) => map.getFeatureState({ source: "cc-states", id: "IN-KA" }).v`);
   expect(filled).toBe(120);
+  // The fills draw at the zoom that fits India in a chat card (statesOnly), not only past zoom 3.5.
+  const zoom = await withMap<number>(page, "(map) => map.getZoom()");
+  expect(zoom).toBeLessThan(3.5);
+  const fills = await withMap<number>(page, `(map) => map.queryRenderedFeatures({ layers: ["cc-states-fill"] }).length`);
+  expect(fills).toBeGreaterThan(0);
   const land = await withMap<number>(page, `(map) => map.queryRenderedFeatures({ layers: ["cc-land"] }).length`);
   expect(land).toBeGreaterThan(0);
   expect(tileCalls(served), "an outline map asks for no tile").toEqual([]);

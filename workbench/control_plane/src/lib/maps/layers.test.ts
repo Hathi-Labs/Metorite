@@ -351,3 +351,17 @@ describe("the outline basemap asks for no tile (STU-MAPS MAPS-1b-i done-when 11)
     expect(composeStyle(base, input("street")).layers.some((l) => l.id === LAYERS.land)).toBe(false);
   });
 });
+
+describe("states of India fill at each zoom when they are the only regions (MAPS-1b-i)", () => {
+  it("a chat card of figures by state shows its fills at the zoom that fits India", () => {
+    const fill = (statesOnly: boolean) =>
+      regionLayers(palette(), 9, statesOnly).find((l) => l.id === LAYERS.statesFill)!;
+    expect(fill(true).minzoom).toBe(0);
+    expect(fill(true).maxzoom).toBe(BORDER_MAX_ZOOM);
+    expect(fill(false).minzoom).toBe(STATES_MIN_ZOOM);
+    const style = composeStyle(mapStyle("light"), {
+      palette: palette(), markers: [], cluster: true, ring: null, routes: [], regionMax: 9, basemap: "outline", statesOnly: true,
+    });
+    expect(style.layers.find((l) => l.id === LAYERS.statesFill)!.minzoom).toBe(0);
+  });
+});

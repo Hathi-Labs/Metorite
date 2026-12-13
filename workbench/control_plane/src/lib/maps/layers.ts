@@ -368,7 +368,12 @@ export function regionFill(p: MapPalette, max: number): Expression {
   return out;
 }
 
-export function regionLayers(p: MapPalette, max: number): LayerSpec[] {
+/**
+ * The fills of the regions. With `statesOnly` (each value is a state of India, MAPS-1b-i), the
+ * states draw at each zoom up to BORDER_MAX_ZOOM. India does not fit a chat card at the states
+ * zoom, and the countries file holds no value of a state, so the map would show no fill there.
+ */
+export function regionLayers(p: MapPalette, max: number, statesOnly = false): LayerSpec[] {
   const paint = {
     "fill-color": regionFill(p, max),
     "fill-opacity": ["case", [">", VALUE, 0], 0.85, 0],
@@ -384,7 +389,10 @@ export function regionLayers(p: MapPalette, max: number): LayerSpec[] {
       filter: ["!=", ["get", "key"], "IN"],
       paint,
     },
-    { id: LAYERS.statesFill, type: "fill", source: SOURCES.states, minzoom: STATES_MIN_ZOOM, maxzoom: BORDER_MAX_ZOOM, paint },
+    {
+      id: LAYERS.statesFill, type: "fill", source: SOURCES.states, minzoom: statesOnly ? 0 : STATES_MIN_ZOOM,
+      maxzoom: BORDER_MAX_ZOOM, paint,
+    },
   ];
 }
 
@@ -470,6 +478,8 @@ export interface OverlayInput {
    * asks for no tile, and the land and the countries come from the countries file. Default street.
    */
   basemap?: MapBasemap;
+  /** Each region value is a state of India (MAPS-1b-i), so the states fill at each zoom. */
+  statesOnly?: boolean;
 }
 
 /**
@@ -501,7 +511,7 @@ export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
   const below: LayerSpec[] = [];
   if (outline || input.regionMax !== null) sources[SOURCES.countries] = boundarySource("countries");
   if (outline) below.push(outlineBaseLayers(base, p)[0]);
-  if (input.regionMax !== null) below.push(...regionLayers(p, input.regionMax));
+  if (input.regionMax !== null) below.push(...regionLayers(p, input.regionMax, input.statesOnly));
   if (outline) below.push(outlineBaseLayers(base, p)[1]);
   below.push(statesLineLayer(p), outlineLayer(p));
   const top: LayerSpec[] = [...routeLayers(p), pointLayer(p), pointLabelLayer(p), pointBoxLayer()];

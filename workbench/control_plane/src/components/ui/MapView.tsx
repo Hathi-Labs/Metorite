@@ -324,6 +324,8 @@ export default function MapView({
   const ringId = selectedId ?? openId;
   const ring = useMemo(() => split.drawn.find((m) => m.id === ringId) ?? null, [split, ringId]);
   const regionMax = regions ? Math.max(0, ...Object.values(regions.values).filter(Number.isFinite)) : null;
+  const regionKeys = regions ? Object.keys(regions.values) : [];
+  const statesOnly = regionKeys.length > 0 && regionKeys.every((k) => k.startsWith("IN-"));
 
   const style: StyleSpec = useMemo(
     () =>
@@ -337,8 +339,9 @@ export default function MapView({
         regionMax,
         bubbles,
         basemap,
+        statesOnly,
       }),
-    [palette, split, cluster, colorBy, ring, routes, regionMax, bubbles, basemap],
+    [palette, split, cluster, colorBy, ring, routes, regionMax, bubbles, basemap, statesOnly],
   );
   const styleRef = useRef(style);
 

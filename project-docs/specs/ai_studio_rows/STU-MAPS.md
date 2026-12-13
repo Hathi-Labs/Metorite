@@ -659,7 +659,11 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
   - `map_regions.py` takes a key (`IN-KA`), a name of the boundary files, or a common other name (`Orissa`, `USA`, `UK`). It sums two names of one region.
   - A boundary file that answers 404 now reads as "Maps are not turned on", as a tile 404 does. An outline map asks for no tile, so this is the way it learns it.
   - The card fits its points. Regions with no point fit India when each key is of India, and else the world.
+  - India does not fit a chat card at the zoom of the states (3.5). So when each region is a state of India, `composeStyle` draws the states from zoom 0 (`statesOnly`). The CRM passes no regions, so its map does not change.
+  - The fold "Interactive view" of `GenerativeUIPanel` hides `map_card`. The local run showed the points there a second time, as raw data.
+  - `MessageBubble` loads the card with `next/dynamic`, only for a message with a `map_card` event.
 - **The helpers that moved.** `colorOf` and `isApproximate` moved from `app/crm/lib/map.ts` to `src/lib/maps/records.ts`. The CRM Map layout, its test and the card import them from there. `boundsOfView`, `viewForBounds`, `stateBounds`, `boundsOfGeometry` and `totalsByCurrency` stay in the CRM, because the card does not use them.
+- **The local run (2026-12-13).** The stack ran with `MAPS_ORGS`, the CRM places and our own street map, and Mira used the model of the developer. "Show our customers on a map" loaded the pack by its words. Mira read the companies and called `show_map` with `source`, and the card drew 6 pins on the street map with "1 record is not on the map". "Show sales by state on a map" with six figures drew the outline map with six filled states. After a reload both cards drew again from `chat_message.custom_events`. No coordinate was in the logs of the stack.
 - **Known limits.** The card draws no legend of the region values, because `MapView` has none. A region value under 1 draws no fill (`regionStops` of 11c). The number check of CRM-Q29 does not read the regions of a card yet.
 
 ---
