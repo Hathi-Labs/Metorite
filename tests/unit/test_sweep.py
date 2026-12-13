@@ -347,6 +347,13 @@ def test_with_no_process_list_the_idle_limit_is_12_hours(fake, age, go):
         assert v.why == f"active {age:.1f} h ago (limit 12 h)"
 
 
+def test_an_unknown_session_list_uses_the_12_hour_limit(fake):
+    """On Windows only the session list sees an idle session in a folder."""
+    fake.worktree("wt-done", age_h=3.0)
+    fake.sessions = None
+    assert wt_of(fake, "wt-done").why == "active 3.0 h ago (limit 12 h)"
+
+
 def test_no_process_scan_flag_uses_the_12_hour_limit(fake):
     fake.worktree("wt-done", age_h=3.0)
     v = wt_of(fake, "wt-done", scan=False)
@@ -582,18 +589,29 @@ def test_apply_reads_the_worktree_again_just_before_removal(fake):
 
 
 def test_a_refused_removal_never_falls_back_to_rmtree(fake):
-    """Even when git no longer lists the worktree, a refusal of worktree.sh keeps the folder."""
+    """worktree.sh refuses (exit 1) before git runs, so git still lists the worktree."""
     p = fake.worktree("wt-done")
-
-    def refuses_after_git_let_go(argv, env):
-        fake.worktrees[:] = [w for w in fake.worktrees if Path(w["path"]).name != "wt-done"]
-        return 1, "!! cannot unlink a junction"
-
-    fake.worktree_sh = refuses_after_git_let_go
+    fake.worktree_sh = _remove_like_worktree_sh(fake, code=1)
     logs: list[str] = []
     sweep.sweep(str(fake.top), apply=True, scan=True, log=logs.append)
     assert p.is_dir() and (p / ".git").is_file()
-    assert any("FAILED" in m and "worktree.sh refused" in m for m in logs), logs
+    assert any("FAILED" in m and "did not remove it (exit 1)" in m for m in logs), logs
+
+
+def test_a_failed_git_remove_that_dropped_the_registration_is_cleared(fake):
+    """Measured on Windows: `git worktree remove` exits 255 on a long or held path, and
+    still drops the registration. The leftover is cleared, because git let it go."""
+    p = fake.worktree("wt-done")
+
+    def git_failed_after_unregister(argv, env):
+        fake.worktrees[:] = [w for w in fake.worktrees if Path(w["path"]).name != "wt-done"]
+        return 255, "error: failed to delete"
+
+    fake.worktree_sh = git_failed_after_unregister
+    logs: list[str] = []
+    sweep.sweep(str(fake.top), apply=True, scan=True, log=logs.append)
+    assert not p.exists()
+    assert any("long-path leftover cleared" in m for m in logs), logs
 
 
 def test_merged_by_never_counts_an_open_pr(fake):
@@ -622,7 +640,7 @@ def test_a_leftover_that_git_still_lists_is_not_deleted(fake):
     logs: list[str] = []
     sweep.sweep(str(fake.top), apply=True, scan=True, log=logs.append)
     assert p.is_dir() and (p / ".git").is_file()
-    assert any("left it registered" in m for m in logs), logs
+    assert any("did not remove it (exit 0)" in m for m in logs), logs
 
 
 def test_no_prune_when_a_worktree_that_stays_lost_its_folder(fake):

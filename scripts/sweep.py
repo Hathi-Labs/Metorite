@@ -20,7 +20,9 @@ A WORKTREE goes only when every rule passes:
      `git status`, and runs `git status` with `--no-optional-locks`.
   3. `git status` shows no change, and no commit is on no remote.
   4. No process runs in it, and no open Claude session has its cwd in it. When
-     the process list is not available, the idle limit is 12 h.
+     the process list or the session list is not available, the idle limit is
+     12 h. On Windows the process list has program paths and command lines but
+     no cwd, so the session list is what sees an idle session.
   5. Its branch is not the head or base of an open PR. Its PR is MERGED or
      CLOSED and HEAD is inside the PR head (safe after a squash merge), or HEAD
      is in origin/main.
@@ -480,7 +482,10 @@ def classify_worktree(wt: Worktree, facts: Facts) -> Verdict:
         return v(False, "git marks it prunable, but its folder is here")
     if worktree_sh_args(wt.path) is None:
         return v(False, "not a worktree.sh path (<dir>/wt-<slug>)")
-    limit = IDLE_HOURS if facts.procs is not None else IDLE_HOURS_NO_SCAN
+    # With no process list, or no session list, nothing sees an idle session
+    # in the folder (Windows gives no process cwd). So the limit is 12 h.
+    known = facts.procs is not None and facts.sessions is not None
+    limit = IDLE_HOURS if known else IDLE_HOURS_NO_SCAN
     why = _worktree_state(wt, facts, limit)
     if why:
         return v(False, why)
@@ -620,12 +625,13 @@ def remove_worktree(v: Verdict, facts: Facts, bash: str) -> tuple[bool, str]:
     if not os.path.exists(v.name):
         return True, "removed"
     tail = (r.out.strip() or r.err.strip()).splitlines()[-1:] or [f"exit {r.code}"]
-    if r.code not in (0, 124):
-        return False, f"worktree.sh refused: {tail[0][:200]}"
-    # A long Windows path can stay after git let the worktree go. Delete it
-    # only when git no longer lists it and no link or junction is inside it.
+    # A long Windows path can stay after git let the worktree go. Then
+    # `git worktree remove` drops the registration and still exits non-zero
+    # (measured: exit 255, folder left). So the registration decides, not the
+    # exit code. A real refusal (a change, a link it cannot unlink) stops
+    # worktree.sh before git runs, so git still lists the worktree.
     if _registered(v.name, facts.here) is not False:
-        return False, f"worktree.sh left it registered: {tail[0][:200]}"
+        return False, f"worktree.sh did not remove it (exit {r.code}): {tail[0][:200]}"
     if _has_link(v.name):
         return False, "a link is still inside the leftover folder: delete it by hand"
     _rmtree_long(v.name)
@@ -745,6 +751,7 @@ def summarize(facts: Facts, plan: list[Verdict], done: list[Verdict], applied: b
         "swept_at": facts.now if applied else prev.get("swept_at"),
         "applied": applied,
         "process_scan": facts.procs is not None,
+        "sessions_known": facts.sessions is not None,
         "pr_state_known": facts.prs is not None,
         "can_go": {
             "worktrees": n(("worktree",), [v for v in left if v.action == "remove"]),
@@ -789,6 +796,8 @@ def report(summary: dict, plan: list[Verdict], log=print) -> None:
     log(f"sweep: {mode}")
     if not summary["process_scan"]:
         log(f"process list: off, so a worktree must be idle {IDLE_HOURS_NO_SCAN:g} h")
+    if not summary["sessions_known"]:
+        log(f"session list: not known (claude agents failed), so a worktree must be idle {IDLE_HOURS_NO_SCAN:g} h")
     if not summary["pr_state_known"]:
         log("PR state: not known (gh failed), so every branch and worktree that needs it stays")
     _section("worktrees", [v for v in plan if v.kind == "worktree"], "can go", "stay", 200, log)
