@@ -149,9 +149,11 @@ from gateway.routes.crm.flags import (
     journey_strip_allowed,
     lead_assign_allowed,
     lead_points_allowed,
+    map_allowed,
     merge_allowed,
     modules_allowed,
     pipelines_allowed,
+    places_allowed,
     prices_allowed,
     products_allowed,
     recycle_bin_allowed,
@@ -559,6 +561,19 @@ class CrmModeModel(BaseModel):
     stage_rules: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 11a (task 6240): ``true`` when ``CRM_PLACES_ORGS`` gives this Native
+    #: CRM a place on each lead, contact and company: the Place group of the
+    #: record form and page, the Place column and the place filter. Each other
+    #: CRM leaves it OUT. Each write, read and filter checks the flag again.
+    places: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    #: CRX 11d (task 6243): ``true`` when ``CRM_MAP_ORGS`` gives this Native CRM
+    #: the Map layout of the four lists. It needs ``places`` too. Each other CRM
+    #: leaves it OUT. The points read checks the flag again.
+    map: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 2b (task 6056): ``true`` when ``CRM_VALUE_GROUPS_ORGS`` holds the org.
     #: The settings of an admin then show "Group values", and the filter bar of
     #: the leads shows the lead source. Each other CRM leaves it OUT.
@@ -704,6 +719,8 @@ async def get_crm_mode(
         journey=True if moves and journey_strip_allowed(org) else None,
         stage_time=True if mode == "native" and stage_time_allowed(org) else None,
         stage_rules=True if mode == "native" and stage_rules_allowed(org) else None,
+        places=True if mode == "native" and places_allowed(org) else None,
+        map=True if mode == "native" and map_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         imports=True if mode == "native" and import_allowed(org) else None,
         bulk=True if mode == "native" and bulk_edit_allowed(org) else None,

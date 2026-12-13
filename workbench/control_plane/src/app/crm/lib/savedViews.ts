@@ -12,6 +12,7 @@
 // divergence check (`viewDiverges`) reads those two functions and holds no
 // second opinion about what a view is.
 
+import { hasPlaceFilter, type PlaceFilter } from "./places";
 import { DEFAULT_LEAD_LIST } from "./pipelines";
 import {
   canEditView,
@@ -44,6 +45,11 @@ export type SavedFilters = {
   source?: string;
   converted?: boolean;
   custom?: Record<string, string[]>;
+  /**
+   * CRX 11a: the place filter. The gateway keeps it for an org on
+   * `CRM_PLACES_ORGS` only, as the view holds it only on the flag (`withPlaces`).
+   */
+  place?: PlaceFilter;
 } & Partial<Record<RangeKey, string>>;
 
 export type SavedSort = { key: string; dir: "asc" | "desc" };
@@ -115,6 +121,7 @@ export function captureFilters(view: CrmView): SavedFilters {
     Object.entries(view.custom).filter(([, items]) => items.length > 0),
   );
   if (Object.keys(custom).length > 0) out.custom = custom;
+  if (hasPlaceFilter(view.place)) out.place = { ...view.place };
   return out;
 }
 
@@ -180,6 +187,8 @@ export function applyView(saved: SavedView): CrmView {
     source: f.source ?? null,
     ranges,
     custom: { ...(f.custom ?? {}) },
+    // CRX 11a: a view that holds a place filter opens with it.
+    ...(hasPlaceFilter(f.place) ? { place: { ...f.place } } : {}),
     viewId: saved.id,
   };
 }
@@ -272,6 +281,8 @@ export function clearFilters(view: CrmView): CrmView {
     source: null,
     ranges: {},
     custom: {},
+    // CRX 11a: the place filter.
+    place: undefined,
     linked: {},
     // AH-5: the deal filters of a CRM Home link.
     state: null,

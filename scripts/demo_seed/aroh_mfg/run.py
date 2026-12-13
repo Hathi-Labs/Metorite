@@ -28,7 +28,7 @@ from .ctx import Ctx, dsn_from, sid
 #: The slice modules, in seed order. A slice never edits this list.
 MODULES: tuple[str, ...] = (
     "people", "work", "email", "crm", "knowledge", "approvals", "chat",
-    "team_chats", "whatsapp", "artifacts",
+    "team_chats", "whatsapp", "artifacts", "studio",
 )
 
 PACKAGE = __package__ or "scripts.demo_seed.aroh_mfg"

@@ -35,6 +35,7 @@ import { createTileLoader, probeVerdict, withRetry } from "@/lib/maps/tileLoader
 import { mapStyle } from "@/lib/maps/styles";
 import type {
   MapBounds,
+  MapBubble,
   MapColorBy,
   MapFit,
   MapMarker,
@@ -54,6 +55,12 @@ export interface MapViewProps {
   /** Reads a colour token. A page passes `shellTokens` (`lib/maps/host.ts`). */
   tokens: MapTokens;
   markers: readonly MapMarker[];
+  /**
+   * Bubbles that the server counted (CRX 11d, past `MAX_CLUSTERED` points). They draw as clusters
+   * with their count, and never join. A press gives `onBubbleClick` with the id.
+   */
+  bubbles?: readonly MapBubble[];
+  onBubbleClick?: (id: string) => void;
   /** Join near points into a cluster with its count. Default true. */
   cluster?: boolean;
   colorBy?: MapColorBy;
@@ -263,6 +270,8 @@ export default function MapView({
   transport,
   tokens,
   markers,
+  bubbles,
+  onBubbleClick,
   cluster = true,
   colorBy,
   selectedId = null,
@@ -304,7 +313,7 @@ export default function MapView({
   const themeTick = useThemeTick();
 
   // The latest props, for the handlers that MapLibre holds. The sync effect below fills them.
-  const latest = useRef({ onMarkerClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard });
+  const latest = useRef({ onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard });
 
   const split = useMemo(() => splitMarkers(markers, cluster), [markers, cluster]);
   useEffect(() => {
@@ -328,8 +337,9 @@ export default function MapView({
         ring,
         routes: routes ?? [],
         regionMax,
+        bubbles,
       }),
-    [palette, split, cluster, colorBy, ring, routes, regionMax],
+    [palette, split, cluster, colorBy, ring, routes, regionMax, bubbles],
   );
   const styleRef = useRef(style);
 
@@ -357,7 +367,7 @@ export default function MapView({
   // before the one that makes the map, so the map starts with the newest of each.
   useEffect(() => {
     documentTransport = transport;
-    latest.current = { onMarkerClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard };
+    latest.current = { onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard };
     styleRef.current = style;
     placeCardRef.current = placeCard;
     openRef.current = openId;
@@ -514,13 +524,17 @@ export default function MapView({
             placeCardRef.current(map, id);
           }
         });
+        map.on("click", LAYERS.bubbles, (e) => {
+          const id = e.features?.[0]?.properties?.id as string | undefined;
+          if (id) latest.current.onBubbleClick?.(id);
+        });
         map.on("click", REGION_LAYERS, (e) => {
           const key = e.features?.[0]?.properties?.key as string | undefined;
           if (key) latest.current.regions?.onRegionClick?.(key);
         });
         map.on("click", (e) => {
           // A layer that the style does not hold (no clusters) would make the query fail.
-          const layers = [LAYERS.points, LAYERS.clusters].filter((l) => map.getLayer(l));
+          const layers = [LAYERS.points, LAYERS.clusters, LAYERS.bubbles].filter((l) => map.getLayer(l));
           if (layers.length === 0 || map.queryRenderedFeatures(e.point, { layers }).length === 0) {
             setOpenId(null);
             // MAPS-2 D8: a click off each point is a place on the map. Fix round 1: it waits MAP_CLICK_MS, and the
@@ -539,7 +553,7 @@ export default function MapView({
           for (const wait of clickTimers) clearTimeout(wait);
           clickTimers.clear();
         });
-        for (const layer of [LAYERS.clusters, LAYERS.points, ...REGION_LAYERS]) {
+        for (const layer of [LAYERS.clusters, LAYERS.bubbles, LAYERS.points, ...REGION_LAYERS]) {
           map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
           map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
         }
@@ -630,7 +644,7 @@ export default function MapView({
     return () => obs.disconnect();
   }, [themeTick]);
 
-  const empty = phase === "ready" && split.drawn.length === 0 && !regions && !(routes && routes.length);
+  const empty = phase === "ready" && split.drawn.length === 0 && !(bubbles && bubbles.length) && !regions && !(routes && routes.length);
   const credits = narrow && !creditOpen ? MAP_CREDITS.filter((c) => c.short) : MAP_CREDITS;
   const card = openId && renderCard && cardAt ? renderCard(openId) : null;
 

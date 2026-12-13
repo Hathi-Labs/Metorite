@@ -134,7 +134,8 @@ async def _store(org: str, claim: queue.Claim, channel_id: str, batch: Batch,
             return False
         # The row lock first. A remove of a person that ran after the read
         # makes the batch stale: the model may name that person (§5.1).
-        if not await chat_admin.batch_still_good(db, channel_id, batch.read_at):
+        if not await chat_admin.batch_still_good(db, channel_id, batch.read_at,
+                                                 batch.stamps):
             return False
         if not await store.move_insight_cursor(db, channel_id, was=batch.was, to=batch.to):
             return False

@@ -14,6 +14,23 @@ export interface MapMarker {
   lng: number;
   label?: string;
   props?: Record<string, string | number>;
+  /**
+   * A point that is not exact (CRX 11d): a city or a state centre in place of the record's own
+   * place. It draws hollow, with its colour as the ring.
+   */
+  approximate?: boolean;
+}
+
+/**
+ * A bubble that the server counted (CRX 11d). A page sends bubbles when it holds more points than
+ * the part clusters (`MAX_CLUSTERED`). The part draws each one as a cluster with the count, and a
+ * press gives `onBubbleClick`. A bubble never joins another one.
+ */
+export interface MapBubble {
+  id: string;
+  lat: number;
+  lng: number;
+  count: number;
 }
 
 /** The colour of a point: a key of `props`, read as a category or as a status. */

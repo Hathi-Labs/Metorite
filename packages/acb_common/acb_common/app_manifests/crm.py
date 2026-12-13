@@ -244,6 +244,19 @@ _LEAD_ASSIGN = (
     "The chat reads why a lead has its owner on the lead itself, and writes no rule. No "
     "door reaches this route."
 )
+#: CRX 11a (task 6240): the place lookup of the record form, behind CRM_PLACES_ORGS.
+_PLACES = (
+    "CRX 11a: the record form asks for the place of one PIN code, or for the cities that "
+    "start with some letters, while a person types. The record write fills the same place "
+    "from the same files, so a chat turn needs no lookup. No door reaches this route."
+)
+#: CRX 11d (task 6243): the points of the Map layout, behind CRM_MAP_ORGS.
+_MAP = (
+    "CRX 11d: the Map layout draws the places of the filtered list as pins and bubbles, and "
+    "the screen needs the points of the view. These are the same records as the list with the "
+    "same filters, and the chat reads the list. The chat has no place filter yet (an 11a "
+    "follow-up), so it cannot count by place. No door reaches this route."
+)
 #: CRX 6e (task 6132): the tags of the records, behind CRM_TAGS_ORGS.
 _TAGS = (
     "CRX 6e: a member tags a record on its page, and an admin renames a tag on the Settings "
@@ -534,6 +547,13 @@ CRM = App(
         # ── assign.py (CRX 10b, dark behind CRM_LEAD_ASSIGN_ORGS) ──
         Route("GET", "/crm/lead-assign", "", "X", reason=_LEAD_ASSIGN),
         Route("PUT", "/crm/lead-assign", "", "X", reason=_LEAD_ASSIGN),
+        # ── places.py (CRX 11a, dark behind CRM_PLACES_ORGS) ──
+        Route("GET", "/crm/places/lookup", "", "X", reason=_PLACES),
+        # ── map_points.py (CRX 11d, dark behind CRM_MAP_ORGS) ──
+        Route("GET", "/crm/map/leads", "", "X", reason=_MAP),
+        Route("GET", "/crm/map/deals", "", "X", reason=_MAP),
+        Route("GET", "/crm/map/contacts", "", "X", reason=_MAP),
+        Route("GET", "/crm/map/organizations", "", "X", reason=_MAP),
         # ── tags.py (CRX 6e, dark behind CRM_TAGS_ORGS) ──
         Route("GET", "/crm/tags", "", "X", reason=_TAGS),
         Route("POST", "/crm/tags", "", "X", reason=_TAGS),
