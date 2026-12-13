@@ -49,6 +49,7 @@ import uuid
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+import httpx
 from acb_common import get_logger
 
 from acb_skills.hidden_text import strip_hidden
@@ -256,6 +257,10 @@ async def _read_source(slug: str, ids: list[str]) -> tuple[list[dict[str, Any]],
             return _refusal("points_off")
         _log.info("map_tools.refused", code="crm_failed", status=exc.status)
         return _refusal("no_answer")
+    except (httpx.HTTPError, TimeoutError):
+        # Fix round 2 (P3): the gateway is down or slow. ``crm_tools`` catches the same pair.
+        _log.info("map_tools.refused", code="crm_unreachable")
+        return _refusal("no_answer")
     except RuntimeError:
         return _refusal("no_member")
     if not isinstance(body, dict):
@@ -323,12 +328,27 @@ def _regions(raw: Any) -> tuple[dict[str, float], list[str]] | str:
 _FILLED_NAMES = 40
 
 
-def _filled_line(region_values: dict[str, float]) -> str:
-    """The names of the filled regions, so the model sees which region each name became."""
-    names = [region_name(key) for key in region_values]
+def _named(label: str, keys: list[str]) -> str:
+    """One line of the answer that names the regions *keys*, at most ``_FILLED_NAMES``."""
+    names = [region_name(key) for key in keys]
     shown = ", ".join(names[:_FILLED_NAMES])
     more = len(names) - _FILLED_NAMES
-    return f"- Filled: {shown}" + (f", and {more} more." if more > 0 else ".")
+    return f"- {label}: {shown}" + (f", and {more} more." if more > 0 else ".")
+
+
+def _filled_lines(region_values: dict[str, float]) -> list[str]:
+    """The names of the filled regions, so the model sees which region each name became.
+
+    Fix round 2 (P2-3): the map fills a region only for a value above 0 (``regionLayers``
+    of the web app). So a region of 0 or less is "not filled", never "filled"."""
+    filled = [key for key, value in region_values.items() if value > 0]
+    empty = [key for key, value in region_values.items() if value <= 0]
+    lines = [f"- Regions filled: {len(filled)}."]
+    if filled:
+        lines.append(_named("Filled", filled))
+    if empty:
+        lines.append(_named("Not filled, the value is 0 or less", empty))
+    return lines
 
 
 def _emit(card: dict[str, Any]) -> bool:
@@ -410,6 +430,8 @@ async def show_map(markers: str = "", title: str = "", basemap: str = "", region
         "region_names": {key: region_name(key) for key in region_values},
         "entity": entity,
         "not_on_map": missing,
+        # Fix round 2 (P2-4): the card tells the member, not only the model, that a name was left out.
+        "left_out": len(left),
     }
     shown = _emit(card)
     _log.info("map_tools.shown", points=len(points), regions=len(region_values),
@@ -427,8 +449,7 @@ async def show_map(markers: str = "", title: str = "", basemap: str = "", region
             f"- Not on the map: {missing} of {len(ask[1]) if ask else missing} records have no "
             "point, or were not found. The tool finds no point from an address.")
     if region_values:
-        lines.append(f"- Regions filled: {len(region_values)}.")
-        lines.append(_filled_line(region_values))
+        lines.extend(_filled_lines(region_values))
     if left:
         lines.append("- Left out: " + ", ".join(left) + ".")
     lines.append("Say in one line what the map shows. Never list the coordinates.")

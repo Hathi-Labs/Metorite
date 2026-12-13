@@ -75,6 +75,8 @@ class Gateway:
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if isinstance(self.answer, BaseException):
+            raise self.answer
         status, body = self.answer
         return httpx.Response(status, json=body)
 
@@ -376,7 +378,8 @@ async def test_the_card_is_one_custom_event_with_the_checked_points(gateway, car
     assert event["type"] == "CUSTOM" and event["name"] == mt.EVENT == "map_card"
     card = event["value"]
     assert set(card) == {"id", "title", "basemap", "markers", "regions", "region_names", "entity",
-                         "not_on_map"}
+                         "not_on_map", "left_out"}
+    assert card["left_out"] == 0
     assert card["title"] == "Our depots"
     assert card["markers"] == [{"id": "m1", "lat": LAT, "lng": LNG, "label": "Depot one"}]
 
@@ -468,3 +471,40 @@ async def test_a_pin_of_a_stage_carries_the_colour_and_name_of_its_stage(gateway
     first, second = cards.all()[0]["value"]["markers"]
     assert first["stage"] == {"color": "violet", "name": "Proposal"}
     assert "stage" not in second
+
+
+# ── Fix round 2 (PR 4587): small values, the names left out, a gateway that is down ──
+
+
+async def test_a_region_of_0_or_less_is_not_named_as_filled(gateway, cards) -> None:
+    """P2-3. The map fills a region only for a value above 0. Mutation: name every
+    region in "Filled" again -> red."""
+    with _run("win rate by state"):
+        text = await mt.show_map(regions=json.dumps({"Karnataka": 0.42, "Kerala": 0, "Goa": -3}))
+    assert text.startswith("Map shown"), text
+    assert "- Regions filled: 1." in text
+    assert "- Filled: Karnataka." in text
+    assert "- Not filled, the value is 0 or less: Kerala, Goa." in text
+    assert cards.all()[0]["value"]["regions"] == {"IN-KA": 0.42, "IN-KL": 0.0, "IN-GA": -3.0}
+
+
+async def test_the_card_counts_the_regions_that_were_left_out(gateway, cards) -> None:
+    """P2-4. A member who typed "Orrisa" sees a note on the card, not only the model.
+    Mutation: drop ``left_out`` from the card -> red."""
+    with _run("sales by state"):
+        await mt.show_map(regions=json.dumps({"Karnataka": 120, "Orrisa": 7, "Kerala": "lots"}))
+    card = cards.all()[0]["value"]
+    assert card["left_out"] == 2
+    assert card["regions"] == {"IN-KA": 120.0}
+
+
+@pytest.mark.parametrize("fault", [httpx.ConnectError("down"), httpx.ReadTimeout("slow"),
+                                   TimeoutError("deadline")])
+async def test_a_gateway_that_is_down_or_slow_is_a_refusal(gateway, cards, fault) -> None:
+    """P3. ``crm_tools`` catches ``httpx.HTTPError`` and ``TimeoutError``, and so does the
+    map. Mutation: drop the catch -> the error escapes the tool -> red."""
+    gateway.answer = fault
+    with _run():
+        text = await mt.show_map(source=json.dumps({"entity": "leads", "ids": [A]}))
+    assert text.startswith("Refused:") and "did not answer" in text
+    assert cards.all() == []

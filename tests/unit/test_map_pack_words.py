@@ -116,6 +116,18 @@ def test_the_when_line_names_a_map() -> None:
     assert "map" in when and "region" in when
 
 
+#: The words of a route. No route is in the chat yet (task 6297).
+ROUTE_WORDS = ("route", "directions", "distance", "how far")
+
+
+@pytest.mark.parametrize("part", ["when", "rules"])
+def test_no_line_of_the_pack_offers_a_route(part: str) -> None:
+    """MAPS-1b-i fix round 2: ``_catalog_line`` puts the ``when`` line in every call.
+    Mutation: "a route" back in the ``when`` line, or in a rule → red."""
+    text = getattr(tp.PACKS[tp.MAPS_PACK], part).lower()
+    assert not [w for w in ROUTE_WORDS if w in text], text
+
+
 def test_the_studio_words_load_no_chat_map() -> None:
     """In the Studio a map word asks for a map of a screen (1b-iii)."""
     turn = tp.PackTurn("org-1", "chat-1", "m", 1, (), "add a map of customers", True, surface="studio")

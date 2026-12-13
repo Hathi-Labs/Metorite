@@ -3300,8 +3300,7 @@ PACKS: dict[str, Pack] = {
     # of a screen (1b-iii), so the words do not load it there.
     "maps": Pack(
         slug="maps",
-        when=("Load to show places on a map: sites, customers by place, a route, or figures "
-              "by region."),
+        when="Load to show places on a map: sites, customers by place, or figures by region.",
         rules=_MAPS_RULES,
         references=(_COORDINATE_PAIR,),
         words=_MAPS_WORDS,
