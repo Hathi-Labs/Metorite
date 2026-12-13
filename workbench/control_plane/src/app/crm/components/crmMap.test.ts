@@ -294,6 +294,9 @@ describe("the card (item 4)", () => {
     expect(approxWords("city", place)).toBe("Approximate: the centre of Pune");
     expect(approxWords("state", place)).toBe("Approximate: the centre of Maharashtra");
     expect(approxWords("pin", place)).toBe("Exact to the PIN code");
+    // 11a round 4 adds the precision `district`: it is approximate too.
+    expect(isApproximate("district")).toBe(true);
+    expect(approxWords("district", { ...(place as object), district: "Pune" } as never)).toBe("Approximate: the centre of Pune");
     expect(cardPlaceLine(place, "city")).toBe("Pune, Maharashtra");
     expect(cardPlaceLine(place, "pin")).toBe("Pune, Maharashtra 411001");
   });

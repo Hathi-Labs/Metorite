@@ -109,6 +109,8 @@ export function approxWords(precision: string | null | undefined, place: Place |
       return "Exact to the PIN code";
     case "city":
       return `Approximate: the centre of ${named(place?.city, "the city")}`;
+    case "district":
+      return `Approximate: the centre of ${named(place?.district, "the district")}`;
     case "state":
       return `Approximate: the centre of ${named(place?.state_name, "the state")}`;
     case "country":
