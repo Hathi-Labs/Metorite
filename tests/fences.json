@@ -621,6 +621,7 @@
       "tests/unit/test_org_purge_console.py",
       "tests/unit/test_org_purge_tenant.py",
       "tests/unit/test_org_settings_tenancy_r8.py",
+      "tests/unit/test_org_usage_r8.py",
       "tests/unit/test_owner_bootstrap.py",
       "tests/unit/test_package_disposal_r8.py",
       "tests/unit/test_package_expiry_loop_r8.py",

@@ -203,3 +203,45 @@ class TestNoModelReachesTheCustomer:
         assert not [f for f in fields if f in FORBIDDEN], (
             f"{view} exposes {fields}. See D66."
         )
+
+
+class TestTheMemberDoorWindow:
+    """ORG-USAGE-1 (``launch_surface.md`` §12.8 items (f) and (n)), hermetic.
+
+    The R8 half is ``test_customer_console_usage_range.py::TestTheMemberDoorWindow``
+    and ``test_customer_console_billing_reads.py`` (the twin and R11).
+    """
+
+    def _class(self, name: str) -> ast.ClassDef:
+        tree = ast.parse(MAIN.read_text(encoding="utf-8"))
+        cls = next((n for n in ast.walk(tree)
+                    if isinstance(n, ast.ClassDef) and n.name == name), None)
+        assert cls is not None, f"{name} is gone from main.py"
+        return cls
+
+    def test_the_window_body_names_no_person_and_forbids_extras(self):
+        """The body adds two India days and nothing that names a member or an
+        org. ``extra: forbid``, so a ``scope`` or a member email is 422."""
+        cls = self._class("UsageMembersRequest")
+        assert [ast.unparse(b) for b in cls.bases] == ["AdminSchemeRequest"]
+        fields = {n.target.id: ast.unparse(n.annotation) for n in cls.body
+                  if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)}
+        assert fields == {"start": "date | None", "end": "date | None"}
+        assert "'extra': 'forbid'" in ast.unparse(cls)
+
+    def test_the_member_door_reads_the_window_body(self):
+        tree = ast.parse(MAIN.read_text(encoding="utf-8"))
+        fn = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.FunctionDef) and n.name == "usage_members_for_member")
+        assert ast.unparse(fn.args.args[0].annotation) == "UsageMembersRequest"
+        # The org comes from the key and the acting member, never the body.
+        assert "_billing_member_context" in ast.unparse(fn)
+
+    def test_only_a_window_drops_the_page_cut(self, store_tree):
+        """The Billing page keeps its page of 100. ``every_member`` binds
+        ``LIMIT NULL``, and only the windowed door sets it."""
+        fn = _function(store_tree, "usage_by_member")
+        src = ast.unparse(fn)
+        assert "'lim': None if every_member else SPEND_PAGE_SIZE" in src
+        main = MAIN.read_text(encoding="utf-8")
+        assert "every_member=lo is not None" in main

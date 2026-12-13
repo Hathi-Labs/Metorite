@@ -366,7 +366,7 @@ Rules that make it work:
   `workbench/control_plane/DESIGN_SYSTEM.md` is the contract, and `AGENTS.md`
   beside it carries the rules and their fences. Both load when you touch UI
   code. The owner retired the theming engine, and `src/app/globals.css` is the
-  source of the one look. The conformance suite checks eight regexes and **nothing
+  source of the one look. The conformance suite checks nine regexes and **nothing
   tests layout or cross-app continuity**. So **look at your surface in light
   mode, at compact density, under a changed accent, and beside its neighbour.**
 - **⚠️ START A DEVELOPMENT SESSION IN ITS OWN WORKTREE.** Owner directive,

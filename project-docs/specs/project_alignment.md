@@ -44,7 +44,7 @@ Many people create tasks and edit documents in Metorite. A product manager write
 
 ### 1.2 Non-goals
 
-1. **No score for any person.** No table, no report and no view ranks or counts people (ALN-Q5).
+1. **No score for any person.** No table, no report and no view ranks or counts people (ALN-Q5). Amended for usage counts by D273: the usage report of `launch_surface.md` §12 counts each member.
 2. **No check of a personal task.** A task in a member's personal project (`pm_projects.personal_owner`) is never read by the checker. A move into a project is the moment it becomes project work.
 3. **No second rule engine.** §3.4 says why.
 4. **No external document.** A Google or Notion page that `pm_task_refs` links is out. The checker quotes only what Metorite can read.
@@ -563,6 +563,6 @@ On 2026-11-02 the owner approved the full project plan and told us to start. The
 | **ALN-Q2** (1371) | Can a deviation stop the work until the lead approves? | **Warn by default** (option A). A lead can mark one rule "needs approval". Then ALN-12 holds a move to Done. Never at capture. A block needs the gate of ALN-8 first |
 | **ALN-Q3** (1372) | May Metorite move a task into a project by itself? | **Suggest only** (option A). One tap accepts. Sets ALN-3 |
 | **ALN-Q4** (1373) | Who pays for the checks, and what is the daily cap? | **The org's AI allowance**, under a daily cap for each org that an admin can see (option A). The number is open: ALN-7 starts at 300 checks and measures the real cost first. Metorite never checks unchanged text twice. A check over the cap waits for the next day |
-| **ALN-Q5** (1374) | Does Metorite ever keep a score for each person? | **No** (the recommended line). Personal tasks are never checked. No report ranks people. Counts are for each project and each rule. An org admin can turn the feature off. Binds ALN-7, ALN-10 and ALN-13 |
+| **ALN-Q5** (1374) | Does Metorite ever keep a score for each person? | **No** (the recommended line). Personal tasks are never checked. No report ranks people. Counts are for each project and each rule. An org admin can turn the feature off. Binds ALN-7, ALN-10 and ALN-13. Amended for usage counts by D273 |
 
 **What the answers do not change.** Each slice ships dark. Each slice that changes what a member sees needs a D145 preview and the owner's approval. The flag that spends credits stays the owner's flip. An eval over USD 0.50 needs the owner's OK.

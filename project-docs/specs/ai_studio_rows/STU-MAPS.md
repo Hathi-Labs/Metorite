@@ -6,7 +6,9 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-12): spec, not built.** No slice is built. The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has no task yet. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
+**Status (2026-12-13): CRX 11c BUILT on the branch `stu-maps-11c` (fix round 3), awaiting review, dark.** The part has no flag and no caller yet. The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1a to MAPS-6 are not built.
+
+The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has no task yet. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
 ## What
 
@@ -124,7 +126,7 @@ screen frame (opaque, connect-src 'none')     CRM pages and the chat (not sandbo
 
 - **Rule 5, one map part.** See "The shape" above.
 - **Rule 6, no place leaves the product.** The street map comes from our own server. A hosted router is an exception that needs an explicit yes (Q-MAPS-4). An outside address provider needs one too (Q-MAPS-1).
-- **Rule 7, the official outline of India.** Each map that shows India draws the DataMeet `india-composite` outline (CC0) on top. It hides the country lines of the base map, and credits DataMeet, Natural Earth and OpenStreetMap. In a screen frame, the outline comes only through the lane, as the kind `boundary`.
+- **Rule 7, the official outline of India.** Each map that shows India draws the DataMeet `india-composite` outline (CC0) on top. It hides the country lines of the base map, and credits DataMeet, Natural Earth and OpenStreetMap. In a screen frame, the outline comes only through the lane, as the kind `boundary`. The official outline draws to zoom 8. Above it, no border is drawn (11c, "Built").
 - **Slice 11a, the place table.** CRX 11a ships a lookup table of the PIN codes of India and of the cities of the world in the gateway. MAPS-3 uses it first, so a PIN or a city becomes a point with no outside call.
 
 **The order (agreed with the CRM lane).** The session `metorite-78` builds CRX 11c first, as the first part of this row. MAPS-1a and MAPS-1b extend the part. CRX 11d to 11h build on 11c, and the flip of 11d needs the routes of MAPS-1a.
@@ -152,7 +154,7 @@ Flag: none. 11c has no flag of its own. Its callers carry `CRM_MAP_ORGS` (CRX 11
   - The style hides the country lines of the base map (rule 7).
 - **The boundary files.** There are three:
   - the DataMeet `india-composite` outline (CC0).
-  - the DataMeet states (CC BY 2.5 India).
+  - the DataMeet states (CC BY 4.0, the default of the repository. projects.datameet.org lists CC BY 2.5 India).
   - the Natural Earth countries from the point of view of India (public domain).
   - `scripts/maps/build_boundaries.py` (new) makes them from their sources, with the tolerances of the research page: 0.03 for India and 0.08 for the world.
   - It does not copy the scratch files of `project-docs/research/crm_map_2026-12/`. The gateway ships the built files.
@@ -181,9 +183,10 @@ MapView({
   // the lines
   routes?,        // { id: string; line: string | [number, number][] }[]
   // the regions
-  regions?,       // { key: string; values: Record<string, number>; onRegionClick?: (key: string) => void }
+  regions?,       // { values, onRegionClick? }: values keyed IN-KA or FR, and a click gives the key
   // the view
   view?,          // { lat: number; lng: number; zoom: number }, a controlled view
+  viewKey?,       // string | number: a new value applies view again, the same view included
   onViewChange?,  // (view) => void, on each move
   onMoveEnd?,     // ({ view, bounds: [west, south, east, north] }) => void
   fit?,           // "markers" (default) | "none" | [west, south, east, north]
@@ -199,7 +202,7 @@ decodeLine(line: string)          // an encoded polyline (precision 5) to [lng, 
 1. **Points and clusters.** The markers are one GeoJSON point layer. A cluster shows its count, and a click on a cluster zooms to its expansion zoom. The colour of a cluster is a step ramp of one colour family, from the accent (`--primary`). The ramp gets darker as the count grows, and it never uses green, amber or red (CRX rule 3).
 2. **The colour of a point.** `colorBy` names a key of `props`. With `category`, the part takes a slot of `categorical.ts` (`hashSlot`). With `status`, it takes `statusAccent.ts`. A caller names a key, never a colour.
 3. **The card and the ring.** `renderCard` draws a React card for the clicked point, in a slot of the map. It is not a MapLibre popup with HTML. `selectedId` draws a highlight ring on one point. A label is text, set with `setText`.
-4. **The view.** `view` and `onViewChange` make a controlled view: the part reports each move. `onMoveEnd` gives the view and the bounds when a move ends.
+4. **The view.** `view` and `onViewChange` make a controlled view: the part reports each move. `onMoveEnd` gives the view and the bounds when a move ends. A new `viewKey` applies the `view` again. "Built (11c)" holds the contract.
 5. **Regions.** `regions` fills the states of India at India zoom and the countries at world zoom. The value of each region goes in by feature state, keyed by the feature property `key`. A click on a region gives its key.
 6. **Load, credit, look and network.** The part loads MapLibre only on first use. The attribution names DataMeet, Natural Earth and OpenStreetMap, and it is always on. The map follows light, dark, compact density and a changed accent. Each network call goes to our own host.
 7. **Keyboard and the states** (CRX rule 9). The zoom buttons and each other control take the focus. The part draws each state:
@@ -217,7 +220,7 @@ Two more rules:
 Each item names its fence (R7). 11c has no SQL, so no item is R8.
 
 1. No source file other than `MapView.tsx` imports `maplibre-gl`. Fence: `src/lib/theme/conformance.test.ts`.
-2. The layer builders hold API items 1, 2, 3 and 5. They give the cluster and its expansion zoom, the count and a ramp with no status colour. They also give `colorBy`, the ring and the region fill by feature state. Fence: `src/lib/maps/layers.test.ts` (new). Item 4 fences the React part in a real browser. `vitest.config.ts` collects `src/**/*.test.tsx`, but its environment is `node`, with no DOM and no WebGL, so a vitest case cannot draw the map.
+2. The layer builders hold API items 1, 2, 3 and 5. They give the cluster and its expansion zoom, the count and a ramp with no status colour. They also give `colorBy`, the ring and the region fill by feature state. Fence: `src/lib/maps/layers.test.ts` (new). Item 4 fences the React part in a real browser. `vitest.config.ts` collects `src/**/*.test.tsx`. But its environment is `node`, with no DOM and no WebGL, so a vitest case cannot draw the map.
 3. The styles equal a fresh build from `@protomaps/basemaps`. They hold no `https:` URL, and they name only the local glyphs and sprite. They hide the country lines, and they name only the layers of the built file. Fence: `src/lib/maps/styles.test.ts` (new) and `node scripts/maps-styles.mjs --check`.
 4. In a real Chromium, a page with `MapView` and stubbed tiles shows these things:
    - clusters with counts, and a click on a cluster zooms in.
@@ -229,7 +232,7 @@ Each item names its fence (R7). 11c has no SQL, so no item is R8.
 
    Each request goes to our own host. Fence: `e2e/map-view.spec.ts` (new), in the `ci` project of pr-check.
 5. Each boundary file has its schema, its property keys and its credit line. Fence: `tests/unit/test_maps_boundaries.py` (new). A fresh build from the sources needs the network, so `scripts/maps/build_boundaries.py --check` is advisory.
-6. The street map file is on the box. The evidence is `ls -l` and `sha256sum` of the file on the box, equal to the size and the sha256 that the build script printed. Fence: advisory. It is the evidence of the deploy (CLAUDE.md §3 rule 8). 11c has no gateway code, so the log line of the sha256 at start is MAPS-1a D6.
+6. The street map file is on the box. The evidence is `ls -l` and `sha256sum` of the file on the box. They equal the size and the sha256 that the build script printed. Fence: advisory. It is the evidence of the deploy (CLAUDE.md §3 rule 8). 11c has no gateway code, so the log line of the sha256 at start is MAPS-1a D6.
 7. The UI gate of DESIGN_SYSTEM §11 passes, with four captures beside the pictures of the research page. Fence: advisory.
 
 ### Risks (11c)
@@ -246,6 +249,43 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
 cd workbench/control_plane && node scripts/maps-styles.mjs --check && npx playwright test e2e/map-view.spec.ts --project=ci
 timeout 300 uv run pytest -q tests/unit/test_maps_boundaries.py
 ```
+
+### Built (11c), 2026-12-13
+
+The branch is `stu-maps-11c`, cut from `stu-maps`. What the build added to the text above:
+
+- **The API as built.** `MapView` takes the props of the block above. `MapToken` is a closed set of 19 shell tokens (`src/lib/maps/types.ts`), so the frame reader of MAPS-1a maps each one to a `--cc-*` token. `regions` has no `key`: no part read it, so round 2 took it out. The region keys are ISO codes: `IN-KA` for a state and `FR` for a country, the codes of CRX 11a.
+- **The colours.** An accent in a hue of green, amber or red gives the ramp of `--info`. So a cluster never takes a status hue (CRX rule 3).
+- **The worker of a page.** A page loads the MapLibre worker from `public/maps/maplibre-gl-worker.mjs`. `scripts/maps-styles.mjs` copies it from `node_modules`, and `--check` fails on a stale copy. MapView sets this URL only when the host set no worker, so the `blob:` worker of a frame (MAPS-1a D3) wins.
+- **The local files.** `public/maps/` holds about 14 MB from `protomaps/basemaps-assets` at a pinned commit. These are the four Noto font stacks that the styles name (1,024 glyph files), and the `light` and `dark` sprites. `public/maps/assets.json` holds one sha256 over them.
+- **The street map tool.** `scripts/maps/build_street_map.sh` calls `workbench/control_plane/scripts/maps-street-map.mjs`. It reads the Protomaps build with HTTP range requests and writes one PMTiles v3 file. The dry run on the build of 2026-12-12 measured 4,743,320 tiles and 4,016,832,839 bytes. The fixture is `tests/fixtures/maps/street_map_fixture.pmtiles` (8 tiles, 564,944 bytes). One of its tiles is over Kashmir and holds a country line, so the test of the hidden lines can fail. One is over Dubai at zoom 6, for the test of the ancestor tile.
+- **The boundary build.** `build_boundaries.py` reads the shapefile of DataMeet `States/Admin2` with a small reader of its own, so it adds no Python dependency. It leaves out seven areas with no ISO code, or with no area at the tolerance. These are Akrotiri, Bir Tawil, Dhekelia, Guantanamo Bay, Scarborough Reef, the Spratly Islands and Vatican City.
+- **The style.** It draws no line of the `boundaries` layer, the state lines of the street map included. MapView draws the DataMeet states and outline. The light style takes the land and the water of the approved look, and it calms the land cover toward that land. A dark label has a halo of 2 px, so it reads over a pale region fill.
+- **The borders stop at zoom 8** (`BORDER_MAX_ZOOM` in `lib/maps/layers.ts`). The outline, the state lines and the region fills draw below zoom 8 only. The files are simplified at 0.03 degrees, about 3.3 km, so a line at a street zoom could put a border village on the wrong side. Below zoom 8 the error stays under 6 px. At a street zoom, no country line and no state line draws, from either source.
+- **A missing tile draws its ancestor.** The style source is `sparse` (MapLibre 6). MapView answers each tile that the file does not hold with a 404, and MapLibre draws the nearest ancestor that exists. So past zoom 6 the land outside India comes from the tiles of zoom 6, and it does not draw as water.
+- **The card stays in the map.** It sits above its point, below it near the top edge, and never past a side edge (`placeCard` in `lib/maps/geo.ts`). A card taller than the map gets the height of the map less the margins, and it scrolls.
+- **The contract of a controlled view (round 3).** `ViewEchoes` in `lib/maps/geo.ts` holds it, and the doc of the `view` prop says it to a caller. `sameView` decides what is the same view. Its step is 4 decimals of a degree or one px of the map, the larger of the two. Its zoom step is 0.01. So a view that a page rounds for its address is the same view. MapView takes each new prop by these rules, in this order:
+  1. The same `view` and the same `viewKey` as the last prop move nothing. So a page that does not echo can draw again. The map then stays where the member dragged it.
+  2. A prop with the same `viewKey` can be an echo. It is an echo when its `view` is the same as a report since the last command. It moves nothing, so it never stops an animation or a drag. The echo uses up that report and each report before it. An echo of each move, exact or rounded, and an echo on `onMoveEnd` only, are all echoes.
+  3. Any other prop is a command, and the map jumps there. A view that the map showed before is a command too (Back). A new `viewKey` is always a command.
+  4. A command to the view that the map shows now needs no move. A command that moves clears the reports.
+  - A page that does not echo sets a new `viewKey` with each command. Then "Go to a place" twice works, and so does Back to a view that the map showed since the last command.
+  - MapView reports the moves of the member and of an animation. A move that a command or the fit causes is no report, so a command never comes back as an echo of itself. `onViewChange` still gets it.
+  - Fences: `requests.test.ts` (the rules), and `e2e/map-view.spec.ts` with the harness `?echo=each|rounded|moveend|none`.
+- **The names of the points.** A symbol layer draws `label` under each point, with a halo, in the local `Noto Sans Regular`. A name that collides with another does not draw. The names draw above the points, so a near point never covers a letter (round 3). A hidden box at each point (`cc-point-boxes`) keeps each name off the other points, so a name that would cover a point does not draw. The clusters and the ring draw above the names. A cluster count keeps a box near the size of the smallest cluster, so a name does not go under it.
+- **One call for each tile.** The tile loader (`lib/maps/tileLoader.ts`) joins the asks in flight, and keeps 512 tiles in an LRU.
+  - Each ask that joins a call is one waiter with its own signal. When every waiter of a call has aborted, the loader aborts the call (round 3). So a quick move stops the tiles of the views that it left.
+  - It asks once more after `runtime_busy`, after 400 ms. A 429 comes from `door_limiter`, which counts each refused call in fixed windows. So the loader asks once more after a 429 only after its `Retry-After`, and only when that is 5 s or less. A 429 with no `Retry-After` gets no retry.
+- **The tile answers of MAPS-1a D6 (round 3).** The page transport answers 204 as a missing tile. MapView gives MapLibre a 404 for it, so the parent tile draws, and the loader keeps it. A tile answer of 404 means that the org has neither map flag. Then each map of the page shows the failed state, and the loader keeps nothing. Try again forgets the missing tiles that the loader keeps.
+- **When the street map is down.** When 3 tile requests fail in a row with no tile drawn between them, the map shows the failed state with Try again. This holds after the first draw too, so an outage never leaves an empty sea (round 3). A 503 `street_map_missing` and a 429 that gets no retry both count.
+- **The credit links.** DataMeet, Natural Earth, Protomaps and "© OpenStreetMap" are links. The last opens the copyright page of OpenStreetMap, as the attribution guidelines of the OSMF ask. The title of each link names its licence.
+- **The credit on a narrow map (round 3).** A map narrower than 30 rem shows "© OpenStreetMap" on one line, and a button "Show all map credits" opens the full line. The band lets a press through to the map, and only a link and the button take the pointer.
+- **The licences.** `gateway/maps/data/README.md` records the DataMeet licences as found. The sprites ship the MIT notice of `tangrams/icons`.
+- **The `local` preset** holds the world to zoom 5 (about 22 MB). Each preset that serves a map holds the world to zoom 15 less 10, the reach of the ancestor ladder of MapLibre.
+- **The runbook** builds the file on a dev machine and copies it to the box. The dry run of `full` peaked at 2,442 MB.
+- **The test page.** `e2e/maps/` serves a page with `MapView` at `http://maps.test/`, so the spec needs no dev server and no screen of the app.
+- **The parity table.** `chat_parity.py` names `/api/maps` as a path of the shell, and the two GET routes as `download` (the bytes that the part draws).
+- **The runbook** is `docs/street_map.md`. It holds the deploy step of done-when 6.
 
 ---
 
@@ -281,6 +321,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - `buildSrcDoc` uses it only for the kind `screen`, and only when the caller passes the `studio_maps` fact. `CustomScreen.tsx` passes it through `SandboxedHtml`.
 - The artifact frame, and a screen frame with the fact off, keep `FRAME_CSP`.
 - A `blob:` worker takes the CSP of the frame that starts it. So `connect-src 'none'` binds the worker too. The spike measured this.
+- **The credit links need another way to open (found in 11c round 3).** A screen frame has no `allow-popups`, so a credit link with `target="_blank"` opens nothing there. MAPS-1a gives the links a way to open that the frame allows. One way is a bridge call that asks the parent to open the page. The credit stays in view in the frame in each case (CRX rule 7).
 
 **D3. The libraries of a screen.**
 
@@ -307,6 +348,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
   - a bucket of 60 calls a second.
   - 6 calls in flight, and 64 that wait. The next call gets `runtime_busy`.
   - 3,000 calls for each mount. The next call gets `runtime_busy`.
+  - These limits count the ancestor ladder of a sparse source. Past zoom 6 outside India, MapLibre asks for each missing tile and then for each ancestor, up to 10 levels, for each child. The tile loader of 11c (`lib/maps/tileLoader.ts`) joins the asks in flight and keeps 512 tiles (32 MiB) for each page. So each z/x/y costs one call for each page, and a view of 12 tiles at zoom 14 over Dubai costs about 12 + 8 calls, not 90.
   - 512 KiB for each answer. A larger answer gets `limit_exceeded`.
 - The dispatcher checks each part of a request before any fetch. A bad part gets `door_refused`, and no fetch runs.
 - The parent replies with the bytes by transfer, as `door.file` does.
@@ -314,6 +356,8 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - The numbers live in `SCREEN_CALL_LIMITS`. The answer cap `map_tile_bytes` also goes into `STUDIO_LIMITS.browser` (`src/lib/studio/limits.ts`) and its twin `acb_common/studio_limits.py`, because the gateway uses it too. The golden file is `tests/unit/golden/studio_code_errors.json`.
 
 **D5. The BFF.** `src/app/api/maps/[[...path]]/route.ts` (new) takes the shape of the Studio proxy (`src/app/api/studio/[[...path]]/route.ts`).
+
+- It passes back `Retry-After` too. The tile loader of 11c retries a 429 only after its `Retry-After`.
 
 - It takes GET for `tiles/{z}/{x}/{y}` and `boundary/{name}`. MAPS-2 adds one POST.
 - A request with no `sameOrigin(req)` gets 403.
@@ -332,7 +376,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - An answer holds `Cache-Control: private, max-age=86400` and an `ETag` of the file. No tile goes into Redis.
 - The boundary route serves the built files of 11c from disk, from `gateway/maps/data/`.
 - No route of this slice calls another host, so no call goes through `outbound_guard`.
-- Each member has a cap of 1,200 tile calls a minute, through the one limiter `acb_common.door_limiter.take`, as L1e uses it. Its key has the tenant prefix. Past the cap, the answer is 429 `maps_busy`.
+- Each member has a cap of 1,200 tile calls a minute, through the one limiter `acb_common.door_limiter.take`, as L1e uses it. Its key has the tenant prefix. Past the cap, the answer is 429 `maps_busy`, with the `Retry-After` of the limiter. A missing tile is a call too, with the ancestors that the ladder asks for. The tile loader asks for each z/x/y once for each page. After a 429 it asks once more only after a `Retry-After` of 5 s or less, because the limiter counts each refused call.
 
 **D7. The preview pane.** Tiles work in the preview pane of the IDE too. A tile holds no data of the org, so the sample door may serve it.
 
@@ -745,7 +789,7 @@ The demo task of each rung is not made yet. A route that a workflow fills on the
 
 ## Files (all slices)
 
-- Gateway: `routes/maps.py` (new), `gateway/maps/` (new: `street_map.py`, `openrouteservice.py`, `places.py`), `gateway/maps/data/` (11c, the built boundary files), `gateway/main.py`, `connections/api_egress.py` (it owns `spend_day`, and MAPS-2 calls it with no change).
+- Gateway: `routes/maps.py` (new), `gateway/maps/` (new: `street_map.py`, `openrouteservice.py`, `places.py`), `gateway/maps/data/` (11c), `gateway/main.py`, `connections/api_egress.py` (it owns `spend_day`, and MAPS-2 calls it with no change).
 - Packages: `acb_common/maps_flag.py` (new), `acb_common/flag_registry.py`, `acb_common/studio_limits.py`, `acb_skills/map_tools.py` (new), `acb_skills/tool_packs.py`, `acb_skills/subagent_contract.py`, `acb_skills/whatsapp_ui.py`, `acb_skills/chat_parity.py`, and `uv.lock` (the PMTiles reader).
 - Control plane: `src/components/ui/MapView.tsx` (11c), `src/lib/maps/` (11c), `public/maps/` (11c), `e2e/map-view.spec.ts` and `e2e/maps-browsers.config.ts` (11c), `package.json`, the files of MAPS-1a and MAPS-1b, `src/lib/studio/sampleDoor.ts` (MAPS-2) and `src/lib/studio/outsideKit/` (MAPS-4).
 - Scripts: `scripts/maps/build_street_map.sh`, `scripts/maps/build_boundaries.py` and `workbench/control_plane/scripts/maps-styles.mjs` (11c).
