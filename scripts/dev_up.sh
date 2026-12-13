@@ -195,6 +195,13 @@ orgs_on() {
 # SWITCH pattern, so production's flags cannot carry it. The stack on this PC holds
 # two made-up orgs, so a fixed line here flips no box. APP_REQUESTS_ORGS=* is the
 # same for the list "Waiting for you" of MCP-P1b-1, so the owner can preview it.
+# CALENDAR_EVENTS=true (gateway) and NEXT_PUBLIC_CALENDAR_EVENTS=1 (web app) turn on the
+# calendar EVENT STORE only. Neither name is in the SWITCH pattern, so the flags file cannot
+# carry them, and production sets the web half in deploy/gcp/env/workbench.env.local.template.
+# Without them a local stack made no calendar event, and the demo seed printed "CALENDAR_EVENTS
+# is off". Calendar sync to Google and Outlook stays off: every CALENDAR_SYNC_* name is an org
+# list that defaults to empty, and no line here sets one. This stack holds made-up orgs, so
+# the fixed lines flip no box. Fence: tests/unit/test_dev_up.py (TestCalendarEvents).
 # The direct-write key of AI Studio (STU-D2b). Both halves need the same key: the web app
 # signs the proof, and the gateway checks it. The key is NOT in this repo and NOT in the
 # flags file. The operator sets DEV_UP_STUDIO_DIRECT_KEY in the shell that starts the
@@ -303,6 +310,7 @@ gateway_env() {
     "EXECUTIVE_EMAILS=$ME" \
     "STUDIO_ORGS=*" \
     "APP_REQUESTS_ORGS=*" \
+    "CALENDAR_EVENTS=true" \
     "GATEWAY_URL=http://127.0.0.1:$GW_PORT" \
     "FORMS_PUBLIC_BASE_URL=http://localhost:$GW_PORT" \
     "GATEWAY_SESSION_SECRET=dev-session-$TOKEN"
@@ -323,6 +331,7 @@ web_env() {
     "GATEWAY_INTERNAL_TOKEN=$TOKEN" \
     "EXECUTIVE_EMAILS=$ME" \
     "DEV_SIGNED_IN_EMAIL=$ME" \
+    "NEXT_PUBLIC_CALENDAR_EVENTS=1" \
     "NEXT_TELEMETRY_DISABLED=1"
   studio_key_env
   profile_env workbench
