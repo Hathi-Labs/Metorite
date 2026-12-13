@@ -4,25 +4,31 @@ import (
 	"cmp"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
 const (
-	defaultStateDir = "/var/lib/acb-wa-group-trial"
-	minSecretChars  = 32
-	storeKeyBytes   = 64 // AES-256 in XTS mode takes two keys of 32 bytes
+	defaultStateDir   = "/var/lib/acb-wa-group-trial"
+	defaultControl    = "127.0.0.1:8096"
+	defaultMaxDevices = 20
+	minSecretChars    = 32
+	storeKeyBytes     = 64 // AES-256 in XTS mode takes two keys of 32 bytes
 )
 
 // config is all that the service reads from its environment. Each name starts
 // with WA_GROUP_TRIAL_. A missing or unsafe value refuses the start (TR3).
 type config struct {
-	gateway  string // always loopback
-	secret   string // signs each request to the gateway
-	storeKey string // hex
-	stateDir string
+	gateway    string // always loopback
+	secret     string // the two keys of the wire come from it
+	storeKey   string // hex
+	stateDir   string
+	control    string // host:port of the control address, always loopback
+	maxDevices int
 }
 
 // No error here shows a value: an address may hold a password.
@@ -42,6 +48,17 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if !filepath.IsAbs(c.stateDir) {
 		return config{}, errors.New("WA_GROUP_TRIAL_STATE_DIR must be a full path")
 	}
+	if c.control, err = loopbackBind(cmp.Or(getenv("WA_GROUP_TRIAL_CONTROL"), defaultControl)); err != nil {
+		return config{}, err
+	}
+	c.maxDevices = defaultMaxDevices
+	if raw := getenv("WA_GROUP_TRIAL_MAX_DEVICES"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 200 {
+			return config{}, errors.New("WA_GROUP_TRIAL_MAX_DEVICES must be a number from 1 to 200")
+		}
+		c.maxDevices = n
+	}
 	return c, nil
 }
 
@@ -57,8 +74,32 @@ func loopbackURL(raw string) (string, error) {
 	return "", errors.New("WA_GROUP_TRIAL_GATEWAY must be on 127.0.0.1, ::1 or localhost")
 }
 
-// readStoreKey reads the key of the session store. A systemd credential gives
-// the file (LoadCredential).
+// loopbackBind takes "127.0.0.1:8096" or "http://127.0.0.1:8096". Only a
+// loopback address starts, so no other machine reaches the control address.
+func loopbackBind(raw string) (string, error) {
+	refused := errors.New("WA_GROUP_TRIAL_CONTROL must be 127.0.0.1:<port> or [::1]:<port>")
+	if strings.HasPrefix(raw, "http://") {
+		u, err := url.Parse(raw)
+		if err != nil || u.User != nil || u.RawQuery != "" || strings.Trim(u.Path, "/") != "" {
+			return "", refused
+		}
+		raw = u.Host
+	}
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil {
+		return "", refused
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return "", refused
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return "", refused
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+// readStoreKey reads the key of the session stores. A systemd credential
+// gives the file (LoadCredential).
 func readStoreKey(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
