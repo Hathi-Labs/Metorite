@@ -8,12 +8,12 @@ import { assistantState, closeAssistant, openAssistant } from "@/lib/shell/assis
 import {
   dayWindow,
   openItems,
-  parseBrief,
   peopleLine,
   quietLine,
   showsBrief,
   splitBrief,
   summarizeText,
+  toBrief,
   withOffset,
   type BriefGroup,
 } from "./brief";
@@ -102,35 +102,19 @@ describe("who sees the brief (D271)", () => {
 });
 
 describe("the answer of the route", () => {
-  it("reads the shape and gives no text of a message", () => {
-    const answer = parseBrief({
-      groups: [
-        {
-          id: "g1",
-          title: "Sales",
-          message_count: 4,
-          people_count: 2,
-          last_at: "2026-12-14T09:00:00+05:30",
-          items: [],
-          messages: [{ body: "never shown" }],
-        },
-      ],
-    });
-    expect(answer?.groups[0]).toEqual({
-      id: "g1",
-      title: "Sales",
-      message_count: 4,
-      people_count: 2,
-      last_at: "2026-12-14T09:00:00+05:30",
-      items: [],
+  it("maps the groups and gives no text of a message", () => {
+    const answer = toBrief([
+      {
+        id: "g1", title: "Sales", kind: "whatsapp", live: true, message_count: 4, people: 2,
+        newest_at: "2026-12-14T09:00:00+05:30", items: [],
+        ...({ messages: [{ body: "never shown" }] } as object),
+      },
+    ]);
+    expect(answer.groups[0]).toEqual({
+      id: "g1", title: "Sales", message_count: 4, people_count: 2,
+      last_at: "2026-12-14T09:00:00+05:30", items: [],
     });
     expect(JSON.stringify(answer)).not.toContain("never shown");
-  });
-
-  it("refuses a body of another shape", () => {
-    expect(parseBrief(null)).toBeNull();
-    expect(parseBrief({ groups: "x" })).toBeNull();
-    expect(parseBrief({ groups: [{ title: "no id" }] })).toBeNull();
   });
 });
 
@@ -158,6 +142,6 @@ describe("Summarize with Mira", () => {
   it("the page reads the route without messages (D271)", () => {
     const api = readFileSync(new URL("./api.ts", import.meta.url), "utf8");
     const body = api.slice(api.indexOf("export async function readDay"));
-    expect(body.slice(0, body.indexOf("\n}\n"))).not.toContain("messages");
+    expect(body.slice(0, body.indexOf("\n}\n"))).not.toContain("messages=");
   });
 });

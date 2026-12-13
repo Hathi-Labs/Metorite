@@ -7,6 +7,7 @@
  * reader gets it, and the route decides who reads.
  */
 
+import type { DayChat } from "./api";
 import type { InsightKind } from "./words";
 
 /** The two tabs. */
@@ -108,21 +109,18 @@ export function showsBrief(chats: readonly { can_read: boolean }[]): boolean {
   return chats.some((c) => c.can_read);
 }
 
-/** The shape that the route must give. A body of another shape draws no brief. */
-export function parseBrief(body: unknown): BriefAnswer | null {
-  const raw = (body as { groups?: unknown } | null)?.groups;
-  if (!Array.isArray(raw)) return null;
-  const groups: BriefGroup[] = [];
-  for (const g of raw as Partial<BriefGroup>[]) {
-    if (!g || typeof g.id !== "string" || typeof g.title !== "string") return null;
-    groups.push({
-      id: g.id,
-      title: g.title,
-      message_count: Number.isFinite(g.message_count) ? Number(g.message_count) : 0,
-      people_count: Number.isFinite(g.people_count) ? Number(g.people_count) : 0,
-      last_at: typeof g.last_at === "string" ? g.last_at : null,
-      items: Array.isArray(g.items) ? g.items : [],
-    });
-  }
-  return { groups };
+/** The groups of `readDay` (`lib/api.ts`), as the brief draws them. */
+export function toBrief(chats: readonly DayChat[]): BriefAnswer {
+  return {
+    groups: chats.map((c) => ({
+      id: c.id,
+      title: c.title,
+      message_count: c.message_count,
+      people_count: c.people,
+      last_at: c.newest_at,
+      items: c.items.map((i) => ({
+        id: i.id, kind: i.kind, label: i.label, sure: i.sure, state: i.state, message_id: i.message_id,
+      })),
+    })),
+  };
 }

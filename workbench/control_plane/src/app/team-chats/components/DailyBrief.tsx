@@ -28,6 +28,7 @@ import {
   peopleLine,
   quietLine,
   splitBrief,
+  toBrief,
   summarizeText,
   type BriefAnswer,
   type BriefDay,
@@ -103,7 +104,7 @@ export default function DailyBrief() {
       setError(null);
       readDay(start, end, signal).then(
         (found) => {
-          setAnswer(found);
+          setAnswer(toBrief(found));
           setLoading(false);
         },
         (err) => {
