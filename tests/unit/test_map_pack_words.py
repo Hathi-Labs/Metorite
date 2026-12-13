@@ -55,6 +55,7 @@ NO_PLACE = (
     "how many leads did we get this week",
     "draft a reply to Priya about the invoice",
     "show me the funnel by stage",
+    "the totals were 12.50, 30.00 and 45.00",
 )
 
 

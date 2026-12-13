@@ -1693,6 +1693,8 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
                                           # TC-3b: the three reads of the team-chats pack.
                                           | {"list_team_chats", "search_team_chats",
                                              "read_team_chat"}
+                                          # MAPS-1b-i: the one tool of the maps pack.
+                                          | {"show_map"}
                                           | set(sf.SKILL_FAMILIES["agent-registry"]["tools"]))
     # TC-3b: a pack that an org can have hidden (team-chats) moves no hand-off.
     assert tp.owner_packs(ORG_ADMIN) == ("org-admin", "people", "calendar-connections",

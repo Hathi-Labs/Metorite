@@ -6,7 +6,7 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-13): CRX 11c MERGED (PR 4545, `29acf62829`), dark. MAPS-1a-i MERGED (PR 4561, `9e678ff022`), dark. MAPS-1b-i (task 6256) is in build on the branch `maps-1b-mt-914cca11`.** The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1a-ii and MAPS-2 to MAPS-6 are not built.
+**Status (2026-12-13): MAPS-1b-i BUILT, dark, not merged**. The branch is `maps-1b-mt-914cca11` (task 6256). CRX 11c (PR 4545) and MAPS-1a-i (PR 4561) are in main, dark. The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1a-ii and MAPS-2 to MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has task 6256. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -527,7 +527,7 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
 
 ---
 
-## MAPS-1b — the map in the chat, and Mira's rule (HIGH), task 6256
+## MAPS-1b — the map in the chat, and Mira's rule (HIGH), task 6256 — 1b-i BUILT, 1b-ii and 1b-iii not built
 
 **Depends on 11c and MAPS-1a.** 11c brings `MapView.tsx`. MAPS-1a brings `MAPS_ORGS`, the routes and the kit that Mira's rule names.
 
@@ -646,6 +646,21 @@ timeout 900 uv run pytest -q tests/unit/test_map_tools.py tests/unit/test_maps_p
 timeout 900 uv run pytest -q tests/unit/test_map_pack_words.py tests/unit/test_map_tools_r8.py tests/unit/test_crm_ui_actions.py evals/trajectories/test_map_reach_trajectory.py
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps src/lib/chatCardConformance.test.ts src/lib/chatCardScroll.test.ts && npx playwright test e2e/chat-map-card.spec.ts --project=ci
 ```
+
+### Built (1b-i), 2026-12-13
+
+1b-i is BUILT on the branch `maps-1b-mt-914cca11` (task 6256), dark behind `MAPS_ORGS`. 1b-ii (task 6298) and 1b-iii (D4) are not built.
+
+- **What is built.** D1, D1a to D1c, D2, D3 and D5. Done-when 1 to 4 and 6 to 12. Done-when 5 waits on 1a-ii (task 6291).
+- **The pack.** `maps` is the last pack of `PACKS`, so the cap of a turn drops it first. It is a web chat pack, so a WhatsApp turn or a batch run holds no map.
+- **What the build chose.**
+  - A pair of coordinates in the words of the member loads the pack. Each number needs 3 decimals or more, so a pair of sums of money loads nothing.
+  - The tool refuses the whole call when one point of the model is not in the words of the member. So the card draws only points that the tool checked.
+  - `map_regions.py` takes a key (`IN-KA`), a name of the boundary files, or a common other name (`Orissa`, `USA`, `UK`). It sums two names of one region.
+  - A boundary file that answers 404 now reads as "Maps are not turned on", as a tile 404 does. An outline map asks for no tile, so this is the way it learns it.
+  - The card fits its points. Regions with no point fit India when each key is of India, and else the world.
+- **The helpers that moved.** `colorOf` and `isApproximate` moved from `app/crm/lib/map.ts` to `src/lib/maps/records.ts`. The CRM Map layout, its test and the card import them from there. `boundsOfView`, `viewForBounds`, `stateBounds`, `boundsOfGeometry` and `totalsByCurrency` stay in the CRM, because the card does not use them.
+- **Known limits.** The card draws no legend of the region values, because `MapView` has none. A region value under 1 draws no fill (`regionStops` of 11c). The number check of CRM-Q29 does not read the regions of a card yet.
 
 ---
 

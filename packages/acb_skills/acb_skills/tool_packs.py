@@ -2607,8 +2607,9 @@ _MAPS_WORDS = (
     "geographically",
 )
 
-#: A pair of coordinates in the member's words, such as ``12.9716, 77.5946``.
-_COORDINATE_PAIR = re.compile(r"(?<![\w.])-?\d{1,2}\.\d{2,8}\s*,\s*-?\d{1,3}\.\d{2,8}(?![\w.])")
+#: A pair of coordinates in the member's words, such as ``12.9716, 77.5946``. Each
+#: number needs 3 decimals or more, so a pair of sums of money ("12.50, 30.00") is none.
+_COORDINATE_PAIR = re.compile(r"(?<![\w.])-?\d{1,2}\.\d{3,8}\s*,\s*-?\d{1,3}\.\d{3,8}(?![\w.])")
 
 #: The answer to a hand-off to the owner of the ``maps`` pack, modelled on
 #: :data:`_TEAM_CHATS_DELEGATION_REFUSED`.
