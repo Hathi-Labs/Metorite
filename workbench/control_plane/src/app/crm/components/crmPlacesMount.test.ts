@@ -84,7 +84,20 @@ vi.mock("../lib/api", async (orig) => ({
   lookupPin,
 }));
 
+// The create form reads the flag and the layout of its org: here, on and none.
+vi.mock("../lib/useCrmMode", async (orig) => ({
+  ...(await orig<typeof import("../lib/useCrmMode")>()),
+  useFieldLayout: () => ({ layout: null, error: null, loading: false }),
+  usePlacesFlag: () => true,
+  useSourceLabels: () => null,
+}));
+vi.mock("../lib/modeContext", async (orig) => ({
+  ...(await orig<typeof import("../lib/modeContext")>()),
+  useCrmModeValue: () => "native",
+}));
+
 import { CrmError } from "../lib/api";
+import { QuickCreateForm } from "./QuickCreateModal";
 import RecordPlace from "./RecordPlace";
 
 /** One render, then each effect that it asked for. */
@@ -266,5 +279,40 @@ describe("Save waits for the lookup of a typed PIN (fix round 4)", () => {
     expect(lookupPin).toHaveBeenCalledTimes(1);
     expect(html).toContain("We do not know the PIN code 999999.");
     expect(handlers.buttons["Save place"].disabled).toBe(true);
+  });
+});
+
+
+describe("the create form sends what it shows (fix round 4)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    lookupPin.mockReset();
+    lookupPin.mockResolvedValue(OTHER_PLACE);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("sends a city cleared beside a PIN as null, so the PIN does not fill it", async () => {
+    const onCreate = vi.fn();
+    hooks.slots = [];
+    const element = createElement(QuickCreateForm, {
+      entity: "leads", saving: false, onClose: vi.fn(), onCreate,
+    });
+    render(element);
+    handlers.inputs["postal-code"]({ target: { value: "560066" } });
+    render(element);
+    await vi.advanceTimersByTimeAsync(1000);
+    render(element);
+    expect(render(element)).toContain('value="Bengaluru"');
+    // The member clears the city that the PIN filled.
+    handlers.inputs["address-level2"]({ target: { value: "" } });
+    render(element);
+    render(element);
+    expect(handlers.buttons["Create"].disabled).toBeFalsy();
+    handlers.buttons["Create"].onClick?.();
+    expect(onCreate).toHaveBeenCalledWith({
+      place: { country_code: "IN", state_name: "Karnataka", city: null, pin: "560066" },
+    });
   });
 });
