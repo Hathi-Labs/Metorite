@@ -75,10 +75,6 @@ _SCALE_LETTERS: dict[str, Decimal] = {
 _CURRENCY_BEFORE = r"₹|Rs\.?|INR|USD|US\$|\$|€|EUR|£|GBP"
 _CURRENCY_AFTER = r"INR|rupees?|USD|dollars?"
 
-#: One figure: a currency before, the digits, a scale, a percent, a currency
-#: after. The digits take Indian grouping (12,34,567), Western grouping
-#: (1,234,567) or none. The conditional keeps a number glued to a word, a
-#: path, a time or a version out: ``H-236``, ``3/4``, ``10:30``, ``1.2.3``.
 #: A pair of decimal degrees in the words of a member, such as ``12.9716, 77.5946``
 #: (STU-MAPS MAPS-1b-i, task 6256). Each number needs 3 decimals or more, so a pair
 #: of sums of money ("12.50, 30.00") is none. The ``maps`` pack of
@@ -86,6 +82,10 @@ _CURRENCY_AFTER = r"INR|rupees?|USD|dollars?"
 #: reader of the numbers of a text (``test_number_check.py``).
 COORDINATE_PAIR = re.compile(r"(?<![\w.])-?\d{1,2}\.\d{3,8}\s*,\s*-?\d{1,3}\.\d{3,8}(?![\w.])")
 
+#: One figure: a currency before, the digits, a scale, a percent, a currency
+#: after. The digits take Indian grouping (12,34,567), Western grouping
+#: (1,234,567) or none. The conditional keeps a number glued to a word, a
+#: path, a time or a version out: ``H-236``, ``3/4``, ``10:30``, ``1.2.3``.
 _FIGURE = re.compile(
     r"(?<![A-Za-z0-9_])"
     rf"(?:(?P<cur>{_CURRENCY_BEFORE})\s?)?"
