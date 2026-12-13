@@ -343,7 +343,7 @@ drawer is the Metorite drawer, a sheet from the bottom (AROH-11b). It holds
 the account header, the search, the bell, the apps and the account foot. The
 open row takes the Metorite tint of the accent, so it is emerald.
 
-### 8.6 The box runner on a member's machine (AROH-11e, task 6277)
+### 8.6 The box runner on a member's machine (AROH-11g, task 6277)
 
 The box runner command (Integrations, Box) names Aroh on an Aroh member's
 machine. Each name that the member sees follows the brand key. These are the
@@ -409,7 +409,7 @@ reads or writes them:
 | AROH-10j | The assistant panel: §8.1, with the chat flag on | 10d | 6216 |
 | AROH-11b | The sidebar and the phone drawer are the Metorite nav, with the skin of §8.1 | 10j | 6220 |
 | AROH-11c | Settings, the shell bar and the account indent are Metorite: §8.1, §8.4, §8.5 | 11b | 6221 |
-| AROH-11e | The box runner command names Aroh on the member's machine: §8.6 | 11c | 6277 |
+| AROH-11g | The box runner command names Aroh on the member's machine: §8.6 | 11c | 6277 |
 
 ## Appendix A. Ishaan's brief, verbatim (2026-12-11)
 
