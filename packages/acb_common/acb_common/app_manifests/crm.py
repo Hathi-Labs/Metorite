@@ -410,6 +410,10 @@ CRM = App(
               sandbox=True),
         Route("POST", "/crm/change-history/{change_id}/undo", "", "B",
               planned="CRM-M2c", off_door=_DOOR_WRITE),
+        # CRM-SET SET-1a (task 6263): the Undo of a whole setup, dark behind
+        # CRM_SETUP_CHAT_ORGS. `crm_apply_setup` sends it with `undo_change_set`.
+        Route("POST", "/crm/change-history/sets/{set_id}/undo", "crm_apply_setup", "B",
+              off_door=_SETUP),
         # ── statuses ──
         Route("GET", "/crm/statuses/{kind}", "crm_aggregate", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
@@ -659,6 +663,9 @@ CRM = App(
               "crm_delete_status", "C", off_door=_SETUP),
         Route("PATCH", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "crm_edit_status", "B",
               off_door=_SETUP),
+        # ── setup (CRM-SET SET-1a, task 6263, dark behind CRM_SETUP_CHAT_ORGS) ──
+        # The pipelines and stages of one plan, as one change set, on one card.
+        Route("POST", "/crm/setup/apply", "crm_apply_setup", "B", off_door=_SETUP),
         # ── forms ──
         # CRM-FORMS S2 (task 4936, crm_conversational.md CRM-M10): the web forms
         # ship dark behind CRM_FORMS_ORGS. S10 (task 4943) gives each route its

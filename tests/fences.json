@@ -480,6 +480,7 @@
       "tests/unit/test_crm_query_link_r8.py",
       "tests/unit/test_crm_recycle_r8.py",
       "tests/unit/test_crm_saved_funnels_r8.py",
+      "tests/unit/test_crm_setup_change_set.py",
       "tests/unit/test_crm_stage_edit.py",
       "tests/unit/test_crm_stage_rules_r8.py",
       "tests/unit/test_crm_stage_time_r8.py",

@@ -158,6 +158,11 @@ HISTORY: dict[str, str] = {
     # CRX 2b (task 6056): it runs that same Undo for the delete of one group.
     # `test_crm_value_groups_r8.py` proves the history row.
     "POST /crm/value-groups/{group_id}/restore": "the Undo of a value group delete (company)",
+    # CRM-SET SET-1a (task 6263): one change set. The apply logs through the
+    # helpers of `pipelines.py` and `admin.py`, and the Undo through the Undo of
+    # each area. `test_crm_setup_change_set.py` (R8) proves the rows.
+    "POST /crm/setup/apply": "the pipelines and stages of one plan, as one change set",
+    "POST /crm/change-history/sets/{set_id}/undo": "the Undo of one change set, row by row",
 }
 
 #: Config writes that CRM-M1 PR 2 logs. Each one is a defect until then.

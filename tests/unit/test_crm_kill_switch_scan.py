@@ -54,6 +54,8 @@ _SWITCHES = frozenset({
     "crm_journey_log_orgs",
     # CRM-M3c: the list of the stage editor of each pipeline.
     "crm_stage_edit_orgs",
+    # CRM-SET SET-1a: the list of the setup in a chat.
+    "crm_setup_chat_orgs",
     # CRX rung 4c: the list of the funnel of drop-offs.
     "crm_funnel_orgs",
     # CRX rung 5c: the list of the flow charts.

@@ -1158,6 +1158,19 @@ and the default is empty. Empty answers as before the slice. It acts only where
 Its one reader is `gateway.routes.crm.flags.saved_funnels_allowed`. Each request
 asks it, so a reload applies a change. The flip is `enforcement-flip`.
 
+`CRM_SETUP_CHAT_ORGS` lets a CRM admin set up the CRM in a chat with Mira
+(`crm_conversational.md` §15, slice SET-1a, task 6263). For each listed org,
+`POST /crm/setup/apply` makes the pipelines and stages of one plan as one change
+set. One Undo of the set reverses it for 7 days. `*` lists every org, and the
+default is empty. Empty answers 404 on the two routes and on the read of a set,
+and the chat run has no `crm_apply_setup`. It acts only where
+`CRM_PIPELINES_ORGS` and `CRM_STAGE_EDIT_ORGS` name the org too. A flip back
+deletes nothing.
+
+Its one reader is `gateway.routes.crm.flags.setup_chat_allowed`. Each route asks
+it on each call. A reload applies a change. A name in the list spends nothing, so
+the flip is `enforcement-flip`.
+
 `CRM_STAGE_EDIT_ORGS` lets a CRM admin edit the stages of each deal pipeline
 (`crm_conversational.md` §8, CRM-M3c, task 2042). For each listed org, the board
 of a pipeline shows the order of that pipeline. CRM settings adds, removes and
