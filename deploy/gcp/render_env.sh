@@ -124,12 +124,89 @@ if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; then email_sync
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
 # refuses it, so this path never turns either on for every org.
+# The Kaveri demo playground (AROH-DEMO S7, task 6286): ON only on a demo
+# stack (seed_mode allows `demo` in the test project only) whose metadata key
+# aroh-demo-playground is exactly `on`. Any other value, or no key, is OFF.
+# The key is read only on a demo stack, so production reads nothing new.
+# ON adds the Kaveri org id of gcp.conf to the CRM and Knowledge lists, and
+# writes it as the only org of Team chats, Studio and the company map. It
+# also turns on the artifact registry and the calendar events of the box.
+# It never touches ASSISTANT_CHAT_SUMMARY_ORGS: that list spends model credits.
+demo_org=""
+if [ "$seed" = demo ]; then
+  # The "x" keeps a trailing newline, so only the exact value `on` passes.
+  playground="$(md_key instance/attributes/aroh-demo-playground && printf x)" || exit 1
+  playground="${playground%x}"
+  if [ "$playground" = on ]; then
+    # The VM check of deploy.sh step 8e: the test VM of gcp.conf only. A
+    # second VM in the test project renders the playground OFF.
+    vm_name="$(md_key instance/name)" || exit 1
+    if [ "$vm_name" = "$AROH_VM" ] && [ "$vm_name" = aroh-app-test ]; then
+      [[ "${AROH_DEMO_ORG_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+        || fail "AROH_DEMO_ORG_ID in gcp.conf is not an org id"
+      demo_org="$AROH_DEMO_ORG_ID"
+    else
+      note "no playground flags: this VM is '${vm_name:-none}', not the test VM aroh-app-test"
+    fi
+  fi
+fi
+if [ -n "$demo_org" ]; then demo_on=true; else demo_on=false; fi
+# with_org LIST ORG: the comma LIST with ORG added once. An empty ORG keeps LIST.
+with_org() {
+  [ -n "$2" ] || { printf '%s' "$1"; return 0; }
+  case ",$1," in *",$2,"*) printf '%s' "$1" ;; *) printf '%s' "${1:+$1,}$2" ;; esac
+}
 crm_orgs="$(org_ids aroh-crm-orgs)" || exit 1
+crm_orgs="$(with_org "$crm_orgs" "$demo_org")"
 if [ -n "$crm_orgs" ]; then crm_enabled=true; else crm_enabled=false; fi
 knowledge_orgs="$(org_ids aroh-knowledge-orgs)" || exit 1
+knowledge_orgs="$(with_org "$knowledge_orgs" "$demo_org")"
 if [ -n "$knowledge_orgs" ]; then knowledge_enabled=true; else knowledge_enabled=false; fi
 label="$(deployment_label)"
 env_name="$(acb_env)"
+# The demo AI of the Kaveri playground (AROH-DEMO S10, task 6305). It works
+# only inside the playground gate above: $demo_org is set only on the test VM
+# of a demo stack whose key aroh-demo-playground is `on`. There, AROH_DEMO_AI
+# of gcp.conf picks the model path of the Console:
+#   off     no change (the default),
+#   vendor  a vendor key that a person connects in the operator console,
+#   vertex  Gemini on Vertex, signed with the identity of the VM.
+# Both `vendor` and `vertex` turn on the AI lists for the Kaveri org only.
+# They also turn on ROUTER_SERVING_ENABLED and JOB_QUEUE, and these two reach
+# every org of the test box, as aroh-router-serving=on does (task 5952).
+# `vertex` also names the project in the env of the Console. Another value
+# stops the render. Outside the gate the setting is not read, so the
+# production VM (seed none) renders as before. The cap of the email model
+# calls is not touched: it binds every org of the box. DEMO_PLAYGROUND.md §5.
+# 🔴 OWNER ONLY: EMAIL_INSIGHTS and ASSISTANT_CHAT_SUMMARY_ORGS cost money.
+# A change from off needs a named approver on task 6305 first.
+demo_ai=off
+if [ -n "$demo_org" ]; then
+  case "${AROH_DEMO_AI:-off}" in
+    off|vendor|vertex) demo_ai="${AROH_DEMO_AI:-off}" ;;
+    *) fail "AROH_DEMO_AI in gcp.conf must be off, vendor or vertex" ;;
+  esac
+fi
+demo_ai_on=false
+demo_ai_orgs=""
+vertex_project=""
+vertex_location=""
+if [ "$demo_ai" != off ]; then
+  demo_ai_on=true
+  demo_ai_orgs="$demo_org"
+  # The Router hop is a switch of the whole box, and so is JOB_QUEUE.
+  router_serving=true
+  if [ "$demo_ai" = vertex ]; then
+    vertex_project="$AROH_DEMO_PROJECT"
+    vertex_location=global
+  fi
+  # The hop needs the org key of the Console. With no key, every AI call
+  # fails as it does with the hop off, so say it here.
+  load cc-org-key 1
+  [ -n "${cache[cc-org-key]}" ] \
+    || note "the demo AI is $demo_ai, but the secret $prefix-cc-org-key is missing. Every AI call fails until a person adds it (DEMO_PLAYGROUND.md §5)."
+  note "the demo AI is $demo_ai: the AI lists name Kaveri only, and the Router hop and the job worker serve every org of the box"
+fi
 declare -A var=(
   [APP_URL]="https://app.$base"
   [API_URL]="https://api.$base"
@@ -156,6 +233,12 @@ declare -A var=(
   [CRM_ORGS]="$crm_orgs"
   [KNOWLEDGE_ENABLED]="$knowledge_enabled"
   [KNOWLEDGE_ORGS]="$knowledge_orgs"
+  [DEMO_ORGS]="$demo_org"
+  [DEMO_ON]="$demo_on"
+  [DEMO_AI_ON]="$demo_ai_on"
+  [DEMO_AI_ORGS]="$demo_ai_orgs"
+  [VERTEX_PROJECT]="$vertex_project"
+  [VERTEX_LOCATION]="$vertex_location"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.

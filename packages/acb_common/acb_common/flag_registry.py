@@ -789,6 +789,24 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_late_approve_grant_r8.py.
     chat_late_approve_orgs: str = ""
 
+    # ── A late Approve of the plain send card (task 6226, email §18.9.2) ─────
+    #
+    # CHAT_LATE_PLAIN_SEND_ORGS: a comma list of organization ids, or `*`.
+    # Empty: off, the default, and the plain "Send this email?" card of a new
+    # mail is as before: the tool records nothing, and a late bare APPROVE
+    # takes the old path. On, the tool records the card's exact mail before
+    # the card (`POST /email/new-card/plain`), and a late APPROVE of the
+    # parked card sends that record once (`late_card.act_parked_card`). On,
+    # each send of the email app writes the member's sent-mail mark first
+    # (`gateway/routes/email/transport/sent_mark.py`). It
+    # also needs `CHAT_DURABLE_ASKS`. The one reader is
+    # `acb_skills.reply_card.late_plain_send_on`, and it fails closed. The name
+    # ends in `_orgs`, so a SIGHUP applies a change with no restart. A value
+    # on a box is the gate `enforcement-flip`: it sends mail.
+    # Fences: tests/unit/test_late_plain_card_send.py,
+    # tests/unit/test_late_plain_card_send_r8.py.
+    chat_late_plain_send_orgs: str = ""
+
     # ── Offer the move of a new request (chat_organization.md §7.4, CO-19b) ──
     #
     # `chat_move_offer_orgs` lists the organization ids where the chat shows
@@ -1433,6 +1451,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_large_reads.py.
     crm_long_read_orgs: str = ""
 
+    # `crm_map_orgs` (CRX rung 11d, task 6243, 2026-12-13) lists the
+    # organization ids that get the Map layout beside List and Board on the
+    # four lists (`crm_complete.md` §18, 11d), in the grammar of `crm_orgs`. An
+    # org needs `crm_places_orgs` too, because a map has nothing to draw with
+    # no place. Default empty means NO organization: `GET /crm/mode` leaves out
+    # `map`, `GET /crm/map/{entity}` answers 404, and no layout is offered. The
+    # one reader of the field is `acb_common.maps_flag.crm_map_on`, and the CRM
+    # asks it through `gateway.routes.crm.flags.map_allowed`. A `*_ORGS` key, so
+    # a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_map_points_r8.py. The tile routes of `/maps` also
+    # open for a listed org (`acb_common.maps_flag.tiles_on`, STU-MAPS MAPS-1a).
+    crm_map_orgs: str = ""
+
     # `crm_meetings_orgs` (CRX rung 8c, task 6175, 2026-12-11) lists the
     # organization ids whose CRM timeline of a deal and of a contact holds the
     # meetings of the Calendar (`crm_complete.md` §14, 8c), in the grammar of
@@ -1556,6 +1588,21 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_crm_pipelines_native.py.
     crm_pipelines_orgs: str = ""
 
+    # `crm_places_orgs` (CRX rung 11a, task 6240, 2026-12-12) lists the
+    # organization ids whose leads, contacts and companies get a place
+    # (`crm_complete.md` §18, 11a), in the grammar of `crm_orgs`. On the list,
+    # a write takes a PIN, a city, a state and a country, and fills the rest
+    # from the lookup files of `gateway/places_data`. A read of a record holds
+    # `place`, and the lists take `place.country`, `place.state`,
+    # `place.city` and `place=none`. Default empty means NO organization:
+    # `GET /crm/mode` leaves out `places`, `/crm/places/lookup` answers 404,
+    # and a place field or filter is left out as before. The one reader is
+    # `gateway.routes.crm.flags.places_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_places_r8.py.
+    crm_places_orgs: str = ""
+
     # `crm_prices_orgs` (CRX rung 10f-1, task 6199, 2026-12-12) lists the
     # organization ids whose members read and change the prices of the catalog
     # products (`crm_complete.md` 10f), in the grammar of `crm_orgs`. Default
@@ -1661,6 +1708,18 @@ class FlagRegistry(BaseSettings):
     # nothing, so the flip is gate `enforcement-flip`. Fence:
     # tests/unit/test_crm_tags_r8.py.
     crm_tags_orgs: str = ""
+
+    # `crm_targets_orgs` (CRX rung 9c, task 6151, 2026-12-12) lists the
+    # organization ids whose CRM admins set a won amount for a month or a
+    # quarter, and whose members see "62% of target" (`crm_complete.md` §15
+    # 9c), in the grammar of `crm_orgs`. Default empty means NO organization:
+    # each `/crm/targets` path answers 404, `GET /crm/mode` leaves out
+    # `targets`, and `GET /crm/home` leaves out `targets` and reads no target.
+    # The one reader is `gateway.routes.crm.flags.targets_allowed`. A `*_ORGS`
+    # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the
+    # list spends nothing, so a flip on a box is gate `enforcement-flip`.
+    # Fence: tests/unit/test_crm_targets_r8.py.
+    crm_targets_orgs: str = ""
 
     # `crm_task_links_orgs` (CRX rung 8a, task 6141, 2026-12-11) lists the
     # organization ids whose tasks may name a CRM record (`crm_complete.md` §14
@@ -2180,6 +2239,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_email_search_windows_r8.py.
     mail_search_windows_orgs: str = ""
 
+    # `maps_orgs` (STU-MAPS MAPS-1a D1, task 6249) lists the organization ids
+    # whose Studio screens and chat may draw a map, with a comma between ids,
+    # or `*`. Default empty means NO organization. With it and with
+    # `crm_map_orgs` empty, the tile and boundary routes of `/maps` answer the
+    # one 404 body. The readers are `acb_common.maps_flag.maps_on` and
+    # `tiles_on`. The shell fact `studio_maps` also needs
+    # `studio_code_first_orgs`. A SIGHUP reload applies a change
+    # (`docs/flag_reload.md`). A tile spends nothing, so a flip on a box is
+    # gate `enforcement-flip`. Fences: tests/unit/test_maps_routes.py and
+    # tests/unit/test_auth_me_shell.py.
+    maps_orgs: str = ""
+
     # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
     # the organization ids whose chat connects the MCP servers of a turn at
     # the same time, 8 at a time in name order, within 15 s for the whole
@@ -2239,6 +2310,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_mcp_oauth_own_client.py.
     mcp_oauth_own_client_orgs: str = ""
 
+    # `MCP_SERVER_HEALTH_ORGS` (CSY-12, task 5300, chat_connected_systems.md
+    # §3.6 and §3.7) lists the organization ids where the chat keeps the health
+    # of each MCP server in the tenant Redis: the last answer, the last failed
+    # turn and its reason, and the failed turns in a row. After 3 failed turns
+    # in a row within 15 minutes, the turn skips the connect for 2 minutes, and
+    # the admin who connected the server gets ONE bell row. Comma list, `*` for
+    # all, empty (default) for none. Empty writes and reads no health. The
+    # shell source stays registered, so it reads `absent` in both states.
+    # The one reader is `acb_common.mcp_health.health_org_allowed`, on the
+    # run's org or the session's org. A SIGHUP reload applies a change. A flip
+    # on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_mcp_server_health.py.
+    mcp_server_health_orgs: str = ""
+
     # `MCP_TEST_STATE_ORGS` (INT-WALK-2, task 5187, integrations_console.md
     # §3.5) lists the organization ids where the console says "Not tested
     # yet" or "Test failed" on an MCP row, from the last Test that the row
@@ -2282,6 +2367,19 @@ class FlagRegistry(BaseSettings):
     # `acb_common.member_actions.enabled_for`. Spec: personalization.md
     # section 19.4. Fence: tests/unit/test_member_action_writer.py.
     member_actions_orgs: str = ""
+
+    # ── The usage report of Organisation (ORG-USAGE, D273) ──────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `GET /admin/usage/members` answers 404 and the Usage
+    # tab does not draw. On, a holder of `admin:audit:read` reads the counts of
+    # each member. Only the owner flips it: it shows the usage of real people
+    # to their admins, and the DPDP notice binds the flip (launch_surface.md
+    # §12.9, Q-USAGE-2). The one reader is
+    # `gateway.routes.admin._common.member_usage_allowed`. A SIGHUP reload
+    # applies a change. Spec: launch_surface.md §12.7. Fence:
+    # tests/unit/test_org_usage_r8.py.
+    member_usage_orgs: str = ""
 
     # ── Member code runs on the box (WS-STU STU-Q15a) ──────────────────────
     #
@@ -2597,6 +2695,16 @@ class FlagRegistry(BaseSettings):
     # SELF_SERVE_SIGNUP_ENABLED is on. Its one reader is
     # `acb_auth.sandbox_capabilities.door_orgs`. A flip is `enforcement-flip`.
     sandbox_door_orgs: str = ""
+
+    # SBX-MULTI (agent_sandbox.md §0e, D227 item 6): on the remote
+    # backend, a start of a listed org removes the IDLE containers of another
+    # listed org that hold the box, then starts. Both orgs must be listed. A
+    # `*_orgs` list ("" off, "*" all, else org ids), so SIGHUP reloads it
+    # (docs/flag_reload.md). Its one reader is
+    # `orchestrator.sandbox_broker.idle_evict_enabled`. A flip on production
+    # is the gate `enforcement-flip`. Fence SBX-F21:
+    # tests/unit/test_sandbox_remote_backend.py.
+    sandbox_idle_evict_orgs: str = ""
 
     # ── Seamless tools of the one assistant (STL-1, task 4679, D244) ────────
     #
@@ -3070,6 +3178,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     team_channels_orgs: str = ""
 
+    # ── Connect WhatsApp from the app (D272, TC-WA-1, task 4485) ────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS on too, an admin of the org may
+    # connect the company's WhatsApp number from the page Team chats, and the
+    # door `/internal/team-chats/*` takes the messages of the org's linked
+    # groups. Off, the door answers a signed 404 and changes nothing. The one
+    # reader is `gateway.team_channels.flags.team_chats_connect_allowed`, and
+    # it takes the org of the session or of the signed header. A SIGHUP reload
+    # applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4). Fences: tests/unit/test_wa_connect_r8.py,
+    # tests/unit/test_flag_reload.py.
+    team_chats_connect_orgs: str = ""
+
     # ── Team chats (D271, TC-2a, task 6036) ─────────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -3408,6 +3530,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     integrations_catalog_orgs
     mcp_mail_precedence_orgs
     mcp_oauth_own_client_orgs
+    member_usage_orgs
     module_run_orgs
     my_day_decide_orgs
     outlook_all_mail_webhook_orgs
@@ -3428,6 +3551,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     studio_skill_tests_orgs
     subagent_data_tools_orgs
     team_channels_orgs
+    team_chats_connect_orgs
     team_chats_orgs
     teams_orgs
     today_rule_orgs
@@ -3442,3 +3566,26 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_group_readback_orgs
     workflow_unattended_orgs
 """.split())  # noqa: SIM905 (one string on purpose, see above)
+
+
+#: Task 6239. The flags whose reader does NOT take ``*``: it drops the entry,
+#: so a ``*`` lists no org. ``scripts/flag_flip.py`` refuses ``*`` for each.
+#: The names sit in ONE string, as in OWNER_ONLY_FLAGS, so no "only reader"
+#: fence counts them. Fence (R7):
+#: tests/unit/test_flag_flip.py::test_each_reader_that_drops_or_gates_star_is_on_its_list.
+NO_WILDCARD_FLAGS: frozenset[str] = frozenset("""
+    brief_orgs
+    provider_alert_orgs
+    workflow_stop_orgs
+    workflow_unattended_orgs
+""".split())  # noqa: SIM905 (one string on purpose)
+
+#: Task 6239. The flags whose reader takes ``*`` only while
+#: ``SELF_SERVE_SIGNUP_ENABLED`` is not ``true``. While signup is on, a ``*``
+#: reads as empty (off), because a stranger could sign up. ``flag_flip.py``
+#: refuses ``*`` for each while the box env has signup on. Same fence.
+WILDCARD_OFF_UNDER_SIGNUP: frozenset[str] = frozenset("""
+    compute_run_orgs
+    sandbox_door_orgs
+    user_tool_share_orgs
+""".split())  # noqa: SIM905 (one string on purpose)

@@ -94,6 +94,7 @@ import DeleteRecord, { type DeleteAsk } from "./components/DeleteRecord";
 import ImportCard from "./components/ImportCard";
 import DuplicatesCard from "./components/DuplicatesCard";
 import RecycleBinCard from "./components/RecycleBinCard";
+import TargetsCard from "./components/TargetsCard";
 import ValueGroupsCard from "./components/ValueGroupsCard";
 import { TAG, tagFilters, withTags } from "./lib/tags";
 import { useTags } from "./lib/useTags";
@@ -139,6 +140,8 @@ import {
   orderLanes,
   missingRequiredFields,
   needsLostReason,
+  stageAccent,
+  stageHue,
   type DealMove,
   type RequireableField,
 } from "./lib/board";
@@ -154,6 +157,10 @@ import { EXPLORE_START } from "./lib/exploreUrl";
 import { exploreHoldsReports, openExplore, reloadReportsTab } from "./lib/explore";
 import { pickable, readColumns } from "./lib/fields";
 import { customFilters, pruneFilters } from "./lib/filterBar";
+import { placeKey, withPlaces } from "./lib/places";
+import { makeMapIo } from "./lib/mapIo";
+import MapLayout from "./components/MapLayout";
+import { fetchTransport } from "@/lib/maps/host";
 import { filterFields } from "./lib/filterFields";
 import {
   clearFilters,
@@ -203,6 +210,7 @@ import {
   selectSection,
   selectTab,
   viewHref,
+  withMap,
   type CrmView,
   type SheetParam,
 } from "./lib/urlState";
@@ -226,8 +234,12 @@ import {
   useMergeFlag,
   useLeadAssignFlag,
   useRecycleFlag,
+  useMonthTargets,
   useStageTimeFlag,
   useStageRulesFlag,
+  useMapFlagKnown,
+  usePlacesFlagKnown,
+  useTargetsFlag,
   useTaskLinksFlag,
   useOwners,
   useLeadPipelines,
@@ -286,9 +298,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // rail and the phone drawer of every other CRM view.
   const homeView = useAppHome("/crm");
   const showHome = homeView.onHome;
+  // CRX 11a: off the flag a place key of the address is no filter, so an org
+  // off `CRM_PLACES_ORGS` sees the list of before and no hidden filter.
+  const placesFlag = usePlacesFlagKnown(ctx.mode === "native");
+  // CRX 11d: off `CRM_MAP_ORGS` a `?layout=map` link opens the list.
+  const mapFlag = useMapFlagKnown(ctx.mode === "native");
   const view = useMemo(
-    () => parseView(searchParams.toString()),
-    [searchParams]
+    () => withMap(withPlaces(parseView(searchParams.toString()), placesFlag), mapFlag),
+    [searchParams, placesFlag, mapFlag]
   );
 
   const store = useCrmStore();
@@ -340,6 +357,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const leadAssignFlag = useLeadAssignFlag(ctx.isAdmin);
   // The bin is off and it still holds records: an admin can delete one for good.
   const binLeft = useBinLeft(ctx.isAdmin && !recycleFlag && view.tab === "settings");
+  // CRX 9c (task 6151): the targets of a Native CRM. The Reports tab reads the
+  // lines of this month for the column of "By owner", and an admin sets them.
+  const targetsFlag = useTargetsFlag(ctx.mode === "native");
+  const monthTargets = useMonthTargets(targetsFlag && view.tab === "reports");
   const [deleting, setDeleting] = useState<DeleteAsk | null>(null);
   // The list that the Import button was pressed on says what the file holds.
   const [importEntity, setImportEntity] = useState<ImportEntity>("leads");
@@ -476,6 +497,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const rangesKey = JSON.stringify(loadView.ranges);
   const closedKey = JSON.stringify(loadView.closed ?? {});
   const customKey = JSON.stringify(loadView.custom);
+  // CRX 11a: the place filter is an object too.
+  const placeFilterKey = placeKey(loadView);
   // Saved views (CRM-Q8, CRM-U8): chips in row 1 of each list. A link that
   // carries only `?view=<id>` needs the views of all four lists to find its tab.
   const allViews = useAllSavedViews();
@@ -669,6 +692,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     closedKey,
     rangesKey,
     customKey,
+    placeFilterKey,
     waitingForDefs,
     unchecked,
     cardSort,
@@ -690,6 +714,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     ? queryString({ ...exportQuery(listEntity, loadView), sort: undefined, dir: undefined })
     : "";
   const bulkOn = `${listEntity}${bulkQuery}`;
+  // CRX 11d: the reads of the Map layout. The points are read with the filters of the list
+  // (`bulkQuery`), so the map holds the records of the list (`crm_complete.md` §18.1 rule 4).
+  const mapIo = useMemo(
+    () =>
+      makeMapIo(listEntity ?? "leads", bulkQuery, {
+        getMapPoints: api.getMapPoints,
+        getRecord: api.getRecord,
+        lookupPlace: api.lookupPlace,
+        states: async () => new TextDecoder().decode((await fetchTransport({ kind: "boundary", name: "india-states" }, new AbortController().signal)) ?? new ArrayBuffer(0)),
+      }),
+    [listEntity, bulkQuery],
+  );
   const picked = bulkFlag && bulkPick.on === bulkOn ? bulkPick.picked : NO_PICK;
   const setPicked = (next: Picked) => setBulkPick({ on: bulkOn, picked: next });
   const anyPicked = picked.all || picked.ids.length > 0;
@@ -733,6 +769,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** The hint shows on the Deals list it was given for, and nowhere else. */
   const hintShown = jobHint && listEntity === "deals" && !view.record ? jobHint : null;
 
+  /** The Map layout reads its points again when this changes (`reload`). */
+  const [mapReload, setMapReload] = useState(0);
   /** What the Refresh button re-reads — one branch per kind of tab. */
   function reload(): void {
     // CRM-UI-3: a Refresh reads each count again, a failed one too.
@@ -754,7 +792,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     }
     else if (view.tab === "module") setModuleReload((n) => n + 1);
     else if (view.tab === "forms") setFormsReload((n) => n + 1);
-    else if (listEntity) void store.loadList(listEntity, loadView);
+    else if (listEntity) {
+      void store.loadList(listEntity, loadView);
+      // CRX 11d: the Map layout reads its points again, as the list does.
+      setMapReload((n) => n + 1);
+    }
   }
   // Task #124: the assistant wrote a lead, a deal or an activity. Drop the
   // cached CRM reads and re-read the tab the member looks at, with no click.
@@ -769,6 +811,20 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       : entity === "leads"
         ? store.leadStatuses
         : [];
+
+  // CRX 11d: how a stage draws on the map, by the one stage colour of the CRM (`stageAccent`). The
+  // pin, the dot of a row and the pill of a card read the same hue.
+  const mapListStatuses = listEntity ? statusesFor(listEntity) : [];
+  const mapStage = useMemo(() => {
+    const looks = new Map(
+      mapListStatuses.map((s) => {
+        const accent = stageAccent(s, ctx.mode);
+        return [s.id, { name: s.name, dot: accent.dot, chip: accent.chip, hue: stageHue(s, ctx.mode) }] as const;
+      }),
+    );
+    return (id: string | null) => (id ? (looks.get(id) ?? null) : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.dealStatuses, store.leadStatuses, listEntity, ctx.mode]);
 
   const barDefs = filterDefs;
 
@@ -1120,10 +1176,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       imports: importFlag,
       tags: tags.on,
       recycle: recycleFlag || binLeft,
+      targets: targetsFlag,
       merge: mergeFlag,
       leadAssign: leadAssignFlag,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft, mergeFlag, leadAssignFlag],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft, mergeFlag, targetsFlag, leadAssignFlag],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -1485,8 +1542,19 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                         mode: view.layout,
                         label: `${viewLabel(view.tab, labels)} layout`,
                         onPick: (next) => go(selectLayout(view, next)),
+                        // CRX 11d: Map beside List and Board, for an org on `CRM_MAP_ORGS`.
+                        map: mapFlag === true,
                       }
-                    : null
+                    : mapFlag === true && isEntity(view.tab)
+                      ? {
+                          // Contacts, Companies, and a list that a relation filter holds: List and Map.
+                          mode: view.layout,
+                          label: `${viewLabel(view.tab, labels)} layout`,
+                          onPick: (next) => go(selectLayout(view, next)),
+                          board: false,
+                          map: true,
+                        }
+                      : null
                 }
                 board={
                   dealBoard
@@ -1706,6 +1774,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               stageTime={stageTimeFlag ? <StageTime pipelineId={reportPipeline} /> : null}
               funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} mirror={ctx.mode === "mirror"} saved={savedFunnelsFlag ? { id: view.funnelId ?? null, isAdmin: ctx.isAdmin, me: access.email || null, onOpen: (id) => go({ ...view, funnelId: id }) } : null} /> : null}
               leadReports={leadReportsFlag ? <LeadReports reloadToken={funnelReload} /> : null}
+              targets={targetsFlag ? monthTargets : null}
+              me={access.email || null}
               exploreEntry={
                 exploreFlag ? (
                   <Button variant="secondary" size="sm" icon="ChartColumn" onClick={() => go(openExplore(view, EXPLORE_START))}>
@@ -1749,6 +1819,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "settings" && settingsSection === "import" ? (
             // CRX 6a: an admin section of its own, as the value groups are.
             <ImportCard startWith={importEntity} />
+          ) : view.tab === "settings" && settingsSection === "targets" ? (
+            // CRX 9c: an admin section of its own, as the value groups are.
+            <TargetsCard />
           ) : view.tab === "settings" && settingsSection === "duplicates" ? (
             // CRX 6b: an admin section of its own, as the import is.
             <DuplicatesCard
@@ -1863,6 +1936,31 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   onChanged={reload}
                 />
               )}
+              {view.layout === "map" ? (
+                // CRX 11d: the map of the same filtered list. The ticks and the bulk bar above
+                // are the ones of the list, so "Select in view" uses the bulk edit of 6c.
+                mapFlag === null ? (
+                  <SkeletonRows className="p-4" />
+                ) : (
+                  <MapLayout
+                    entity={listEntity}
+                    filters={bulkQuery}
+                    filtered={isFiltered(view)}
+                    view={view.mapView ?? null}
+                    onView={(next) => replaceView(viewHref({ ...view, mapView: next }))}
+                    io={mapIo}
+                    stage={mapStage}
+                    reload={mapReload}
+                    onClearFilters={() => go(clearFilters(view))}
+                    onOpen={(id) => {
+                      setCameFrom({ param: PARAM_FOR[listEntity], lane: null });
+                      openInCard(openRecord(view, PARAM_FOR[listEntity], id));
+                    }}
+                    onSelect={bulkFlag ? (ids) => setPicked({ all: false, ids }) : undefined}
+                    mobile={isMobile}
+                  />
+                )
+              ) : (
               <RecordList
                 pick={
                   bulkFlag
@@ -1904,6 +2002,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   openInCard(openRecord(view, PARAM_FOR[listEntity], id));
                 }}
               />
+              )}
               </>
             )
           )}

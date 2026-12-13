@@ -54,6 +54,11 @@ dependencies = [
     # CRM-FORMS S6 (task 4939): the QR image of a web form link, as SVG
     # (routes/crm/form_embed.py). Pure Python, no dependency of its own.
     "segno>=1.6",
+    # STU-MAPS MAPS-1a D6 (task 6249): the reader of our own street map, one
+    # PMTiles v3 file (gateway/maps/street_map.py). Pure Python, BSD 3-Clause,
+    # from Protomaps, with no dependency of its own. The lock pins 3.8.1:
+    # 3.8.2 changes only the writer, which the gateway does not use.
+    "pmtiles>=3.8.1,<4",
 ]
 
 [build-system]

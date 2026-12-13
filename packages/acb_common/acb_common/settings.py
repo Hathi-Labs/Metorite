@@ -1452,6 +1452,21 @@ class Settings(FlagRegistry):
     release_record_secret: str = ""
     release_record_org: str = ""
 
+    # ── The WhatsApp link service (D272, TC-WA-1, team_chats.md §7.12) ──────
+    #
+    # OPERATOR settings. They live in /opt/acb/app/.env. The service holds the
+    # same secret in its own env file. `wa_group_trial_secret` is the key of
+    # the wire, version 2: HKDF takes the seal key and the sign key from it.
+    # Empty is the default, and then the door `/internal/team-chats/*`
+    # answers 404 and the control client calls nothing.
+    # `wa_group_trial_control` is the control address of the service. Only a
+    # loopback address works, and the client refuses each other one. The
+    # org list is TEAM_CHATS_CONNECT_ORGS (`flag_registry.py`). `env_guard`
+    # lists both names, so no tenant write can set one. Fences:
+    # tests/unit/test_wa_wire.py, tests/unit/test_wa_connect_r8.py.
+    wa_group_trial_secret: str = ""
+    wa_group_trial_control: str = "http://127.0.0.1:8096"
+
     github_org: str = "FracktalWorks"         # org that owns agent-* and skill-* repos
     # Persistent clone root for agent workspaces + generated artifacts.
     # MUST NOT live under /tmp: systemd-tmpfiles wipes /tmp on every reboot,
@@ -1475,6 +1490,14 @@ class Settings(FlagRegistry):
     # CUSTOM_APPS_T2_VENDOR_DIR. Resolution lives in
     # gateway.routes.apps.t2_vendor_dir().
     custom_apps_t2_vendor_dir: str = ""
+
+    # STU-MAPS MAPS-1a D6 (task 6249): the path of our own street map, one
+    # PMTiles v3 file (`docs/street_map.md`). On the box it is
+    # `/opt/acb/data/maps/street_map.pmtiles`. Empty (the default) means no
+    # file: each tile of `/maps/tiles` answers 503 `street_map_missing`. The
+    # gateway opens the file once, read only, and a change needs a restart.
+    # `gateway.maps.street_map` is the one reader.
+    maps_pmtiles_path: str = ""
 
     # Task 2464: the HOST build route (`POST /apps/{slug}/build`, `files.py`)
     # runs build_t2.mjs on the gateway box, beside every org's app dir. It

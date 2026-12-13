@@ -1,0 +1,62 @@
+"""The switches of the map (STU-MAPS MAPS-1a D1, task 6249).
+
+``MAPS_ORGS`` opens the map of a Studio screen and of the chat.
+``CRM_MAP_ORGS`` opens the map of the CRM (CRX 11d to 11g,
+``crm_complete.md`` §18). Each is a comma list of organization ids. ``*``
+opens every org, and empty opens none. The default is OFF. The readers run on
+each call, so a reload of the settings (SIGHUP) takes effect with no restart
+(``docs/flag_reload.md``).
+
+The tile and boundary routes of ``/maps`` (``gateway/routes/maps.py``) open
+for an org on either list (:func:`tiles_on`). A tile holds no data of the org,
+so the two callers share one transport.
+
+The org comes from the session, never from request input (R5).
+A fault reads as off.
+"""
+
+from __future__ import annotations
+
+import functools
+
+
+@functools.lru_cache(maxsize=16)
+def _parse_orgs(raw: str) -> frozenset[str]:
+    """The entries of a comma list, trimmed and in lower case."""
+    return frozenset(p.strip().lower() for p in raw.split(",") if p.strip())
+
+
+def _listed(field: str, organization_id: str | None) -> bool:
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    try:
+        from acb_common import get_settings
+
+        raw = str(getattr(get_settings(), field, "") or "")
+    except Exception:  # never open a map after a fault of the settings read
+        return False
+    listed = _parse_orgs(raw)
+    return "*" in listed or org in listed
+
+
+def maps_on(organization_id: str | None) -> bool:
+    """True when ``MAPS_ORGS`` holds the org, or holds ``*``. Default OFF.
+
+    The shell fact ``studio_maps`` asks it, beside ``code_first_on``."""
+    return _listed("maps_orgs", organization_id)
+
+
+def crm_map_on(organization_id: str | None) -> bool:
+    """True when ``CRM_MAP_ORGS`` holds the org, or holds ``*``. Default OFF.
+
+    The one reader of the field. ``gateway.routes.crm.flags.map_allowed`` asks
+    it, beside the places of the CRM (CRX 11d), and :func:`tiles_on` asks it
+    for the tile routes."""
+    return _listed("crm_map_orgs", organization_id)
+
+
+def tiles_on(organization_id: str | None) -> bool:
+    """True when ``CRM_MAP_ORGS`` or ``MAPS_ORGS`` holds the org, or holds
+    ``*``. Default OFF. The tile and boundary routes of ``/maps`` read it."""
+    return crm_map_on(organization_id) or maps_on(organization_id)

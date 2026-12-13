@@ -489,6 +489,22 @@ It is also the kill switch of a late "Build it" in AI Studio (task 6012,
 `ai_studio_rows/G16.md`). That has no flag of its own. An org that leaves the
 list sees the plan card again after each late answer, as before.
 
+`CHAT_LATE_PLAIN_SEND_ORGS` turns on the late Send of the plain send card
+(`email_app_master_plan.md` §18.9.2, task 6226). For each listed org, the email
+tool records the exact mail of the plain card "Send this email?" before the
+card. A late `APPROVE` of that parked card then sends the recorded mail once. It
+also needs `CHAT_DURABLE_ASKS`. `*` lists every org, and the default is empty.
+Empty means the card is as before: the tool records nothing, and a late
+`APPROVE` takes the old path.
+
+With the flag on, each send of the email app also writes the member's sent-mail
+mark (`transport/sent_mark.py`). Off, no send path writes it.
+
+Its one reader is `acb_skills.reply_card.late_plain_send_on`. The tool asks it
+before each plain card. The gateway asks it at each record, at each send and at
+each late `APPROVE`. So a reload applies at once. The flip stays OWNER-GATE
+(`enforcement-flip`), because the flag sends mail.
+
 `CHAT_MOVE_OFFER_ORGS` turns on the offer line of a new request
 (`chat_organization.md` §7.4, CO-19b). For each listed org, the chat shows
 "Looks like a new request · Start it in a new chat" above the message box. A
@@ -1029,6 +1045,20 @@ Its one reader is `gateway.routes.crm.flags.lead_points_allowed`. Each request
 asks it, so a reload applies a change. A name in the list spends nothing, so the
 flip is `enforcement-flip`.
 
+`CRM_MAP_ORGS` gives the four lists of the CRM (leads, contacts, companies and
+deals) a third layout, Map, beside List and Board (`crm_complete.md` §18, slice
+11d, task 6243). For each listed org that is also on `CRM_PLACES_ORGS`, the
+layout switch offers Map, `GET /crm/map/{entity}` answers, and `GET /crm/mode`
+says `map`. `*` lists every org, and the default is empty. Empty keeps each
+answer as before: the route answers 404, `GET /crm/mode` leaves out `map`, and
+`?layout=map` opens the list. A flip back deletes nothing.
+
+Its one reader is `acb_common.maps_flag.crm_map_on`. The CRM asks it through
+`gateway.routes.crm.flags.map_allowed`, and the tile and boundary routes of
+`/maps` ask it through `acb_common.maps_flag.tiles_on` (STU-MAPS MAPS-1a D1).
+Each request asks it, so a reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`. The owner sees a preview first (D145).
+
 `CRM_MEETINGS_ORGS` turns on the meetings on the timeline of the CRM
 (`crm_complete.md` §14, slice 8c). For each listed org, the timeline of a deal
 and of a contact shows the past and next meetings. Each member sees only the
@@ -1119,6 +1149,19 @@ so the flip is `enforcement-flip`.
 The sync deletes a mirror row that two complete weekly reads missed, with the
 guards of the core walk. It deletes mirror rows only, never a Zoho record.
 
+`CRM_PLACES_ORGS` gives each lead, contact and company of the CRM a place
+(`crm_complete.md` §18, slice 11a, task 6240). For each listed org, the record
+form and the record page show a Place group. A PIN code fills the district, the
+state, the country and the point. A city fills the point, and a GSTIN fills the
+state. The lists take a place filter, and `GET /crm/mode` says `places`. `*`
+lists every org, and the default is empty. Empty keeps each answer as before:
+`/crm/places/lookup` answers 404, and a place field or filter is left out. A
+flip back deletes no place.
+
+Its one reader is `gateway.routes.crm.flags.places_allowed`. Each request asks
+it, so a reload applies a change. A name in the list spends nothing, so the flip
+is `enforcement-flip`.
+
 `CRM_PRICES_ORGS` lets the members read and change the prices of the catalog
 products (`crm_complete.md` §16, slice 10f-1). For each listed org that is also on
 `CRM_PRODUCTS_ORGS`, the `/crm/prices` routes answer, and `GET /crm/mode` says
@@ -1199,6 +1242,17 @@ filter by name. The stored tags stay.
 
 Its one reader is `gateway.routes.crm.flags.tags_allowed`. A reload applies a
 change. A name in the list spends nothing, so the flip is `enforcement-flip`.
+
+`CRM_TARGETS_ORGS` turns on the targets of the CRM (`crm_complete.md` §15,
+slice 9c). For each listed org with a Native CRM, a CRM admin sets a won amount
+for a month or a quarter in CRM settings. The CRM Home and the Owners report show
+"62% of target". `*` lists every org, and the default is empty. Empty answers 404
+on each `/crm/targets` path, and the Home reads no target.
+
+Its one reader is `gateway.routes.crm.flags.targets_allowed`. Each request asks
+it, so a reload applies a change. A name in the list spends nothing, so the flip
+is `enforcement-flip`.
+
 `CRM_TASK_LINKS_ORGS` lets a task name a record of the CRM (`crm_complete.md` §14,
 slice 8a). For each listed org, a member links a task to a lead, a deal, a contact
 or a company, and the record shows its tasks. `*` lists every org, and the default
@@ -1563,6 +1617,20 @@ Its one reader is `gateway.routes.email.transport.windows.windows_allowed`. Only
 the chat sends `newest_first_budget_ms`, so the Mail UI list never changes. A
 reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`MAPS_ORGS` turns on the map of a Studio screen and of the chat (STU-MAPS
+MAPS-1a D1, task 6249). For each listed org, the tile and boundary routes of
+`/maps` answer, and the shell read says `studio_maps: true` when
+`STUDIO_CODE_FIRST_ORGS` holds the org too. `*` lists every org, and the default
+is empty. With it and `CRM_MAP_ORGS` both empty, each route of `/maps` answers
+404.
+
+Its readers are `acb_common.maps_flag.maps_on` and `tiles_on`. Each request asks
+them, so a reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`), after the owner preview of MAPS-1a.
+
+The path of the street map file, `MAPS_PMTILES_PATH`, is not a per-org list. A
+change to it needs a restart.
+
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
 (`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
 of a turn connect at the same time, 8 at a time in name order. The whole step
@@ -1615,6 +1683,22 @@ Its one reader is `acb_skills.egress.mcp_mail_precedence_on`, which
 `tool_packs.choose` and `_tool_injection._with_server_words` ask on each turn,
 on the run's org. A reload applies a change. Any value other than empty is
 owner-only (`work_plan.md` §6 D4), and the §3a window does not open it.
+
+`MCP_SERVER_HEALTH_ORGS` turns on the health of each MCP server
+(`chat_connected_systems.md` §3.6 and §3.7, CSY-12). For each listed org, a
+turn writes the last answer and each failed connect of a server in the tenant
+Redis. After 3 failed turns in a row within 15 minutes, the breaker opens. A
+turn then skips the connect for 2 minutes, and one turn tries it again. The
+admin who connected the server gets one bell row for each outage.
+
+`*` lists every org, and the default is empty. Empty reads and writes nothing
+in Redis, and the Integrations row stays as before. The shell source is still
+registered, so its `sources.mcp_health` reads `"absent"`. Its kind counts in
+`MAX_KINDS` of the My Day settings in both states.
+
+Its one reader is `acb_common.mcp_health.health_org_allowed`. The chat asks it
+on the run's org, and the console and the bell ask it on the session's org. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `MCP_TEST_STATE_ORGS` lets the Integrations console show the last Test of an
 MCP row (`integrations_console.md` §7.2, INT-WALK-2). For a listed org, a
@@ -1702,6 +1786,19 @@ you add an org, turn on `JOB_QUEUE`, because the prune job deletes the rows
 after 180 days. The profile must also be on for the org:
 `ASSISTANT_PROFILE_ENABLED` on, and `ASSISTANT_PROFILE_ORGS` empty or with the
 org in it. Without the profile, the member cannot see or turn off `learning`.
+
+`MEMBER_USAGE_ORGS` turns on the usage report of Organisation for each listed
+org (`launch_surface.md` §12, ORG-USAGE, D273). A holder of `admin:audit:read`
+then sees the Usage tab, with the counts of each member for the last 7 days.
+The report shows no message text and no title. `*` lists every org, and the
+default is empty. Empty: `GET /admin/usage/members` answers 404, and the tab
+does not draw.
+
+Its one reader is `gateway.routes.admin._common.member_usage_allowed`, on the
+org of the session. A reload applies a change. Only the owner flips it, by
+gate `enforcement-flip`. Before the flip for a customer org, the org gives each
+member the notice, and a person measures the read on production
+(`launch_surface.md` §12.8, item (o), and §12.9, Q-USAGE-2).
 
 `MY_DAY_LEARN_ORGS` lets the My Day feed of each listed org learn from the
 member (`proactive_loop.md` §7.2, LOOP-4a). The feed reads the kind mutes of
@@ -1858,6 +1955,18 @@ SBX-2). Empty, each request with a capability gets 401 before any read. `*`
 lists every org, and it is allowed only while self-serve signup is off. Its
 one reader is `acb_auth.sandbox_capabilities.door_orgs`. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
+
+`SANDBOX_IDLE_EVICT_ORGS` frees the remote sandbox box for a second org
+(`agent_sandbox.md` §0e). When only IDLE containers of org A hold
+the box, a start of org B removes them, proves the box clean, and then
+starts. The flag must name A and B both.
+
+`*` lists every org, and the
+default is empty. Empty means a start of B refuses as before. Its one reader
+is `orchestrator.sandbox_broker.idle_evict_enabled`, and it reads the value
+on each start. A reload applies a change to the gateway. Where the broker
+runs as its own unit (BH-3), restart that unit, because its reload is not
+proven. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `SEAMLESS_TOOLS_ORGS` lets the chat of each listed org load tool packs with
 no count of packs and a guard of 128 tools (STL-1). It acts only where `TOOL_PACKS`
@@ -2325,6 +2434,17 @@ stored policy whatever the flag says.
 Its one reader is `gateway.team_channels.flags.team_channels_allowed`. Each
 request asks it, so a reload applies at once. The flip waits for the owner,
 and it stays OWNER-GATE (`enforcement-flip`).
+
+`TEAM_CHATS_CONNECT_ORGS` opens Connect WhatsApp for each listed org
+(`team_chats.md` §7.12, D272). It needs `TEAM_CHATS_ORGS` too. On, an admin
+connects the company number from the page Team chats, and the door
+`/internal/team-chats/*` takes the messages of the linked groups. Off, the door
+answers a signed 404 and changes nothing. `*` lists every org, and the default
+is empty.
+
+Its one reader is `gateway.team_channels.flags.team_chats_connect_allowed`.
+Each request asks it, so a reload applies at once. Any value other than empty
+is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `TEAM_CHATS_ORGS` opens Team chats for each listed org (`team_chats.md`,
 D271). On, the org keeps the messages of a work group, and a named person

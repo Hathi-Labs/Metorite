@@ -1174,6 +1174,12 @@ _PURGE_KEEPS: tuple[_PersonRows, ...] = (
     _PersonRows("studio_shared_skills", "studio_skills",
                 f"{_SHARED_SKILL} AND lower(owner_email) = :email"
                 f" AND organization_id = {_BOUND_ORG}"),
+    # CRX 9c (task 6151): the targets of the member, in this organization. A
+    # target is a figure of the plan of the company, so it keeps the address,
+    # as a deal that the member owns does. The owner decides before the flip of
+    # `CRM_TARGETS_ORGS` whether a purge deletes them (`crm_complete.md` §8).
+    _PersonRows("crm_member_targets", "crm_targets",
+                f"lower(owner_email) = :email AND organization_id = {_BOUND_ORG}"),
 )
 
 
@@ -1524,6 +1530,11 @@ async def purge_member_rows(
     # went above (`team_chat_readers`).
     from gateway.team_channels import ingest as team_chats
     await team_chats.forget_importer(db, addr)
+    # TC-WA-1 (team_chats.md §7.12.4 item 13): the device of the org and each
+    # link of a group stay, and they name the member no more. The member row
+    # goes last, and its key would clear them too.
+    from gateway.team_channels import wa_link
+    await wa_link.forget_member(db, uid)
     if knowledge_revokes is not None:
         knowledge_revokes.extend(revokes)
     # WS-63 PZ-9: the settings row went above, so the executor must read the

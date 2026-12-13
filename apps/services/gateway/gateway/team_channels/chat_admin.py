@@ -30,7 +30,13 @@ from sqlalchemy import text
 
 from gateway.team_channels.chat_read import ReadableChannel
 from gateway.team_channels.ingest import _digits, label_key, sender_hashes
-from gateway.team_channels.store import _BOUND_ORG, TeamChannelError, _channel_uuid, _title
+from gateway.team_channels.store import (
+    _BOUND_ORG,
+    IMPORT_PREFIX,
+    TeamChannelError,
+    _channel_uuid,
+    _title,
+)
 
 
 @dataclass(frozen=True)
@@ -179,6 +185,30 @@ async def org_channels(db: Any) -> tuple[OrgChannel, ...]:
                  for m in (r._mapping for r in rows))
 
 
+_FILE_GROUPS_SQL = f"""
+SELECT id::text AS id, title
+  FROM team_channels
+ WHERE organization_id = {_BOUND_ORG}
+   AND kind = 'whatsapp_group'
+   AND state = 'active'
+   AND provider_id LIKE '{IMPORT_PREFIX}%'
+"""
+
+
+def title_key(title: str) -> str:
+    """The key that two titles share when they name one group: no case and
+    no outer space, as :func:`title_taken` compares them."""
+    return str(title or "").strip().casefold()
+
+
+async def file_groups(db: Any) -> dict[str, str]:
+    """Each active group from a file of the org, by :func:`title_key`. The
+    page offers "Join the history from the file" for a live group with the
+    same title (TC-WA-3). It opens no message."""
+    rows = (await db.execute(text(_FILE_GROUPS_SQL))).all()
+    return {title_key(r._mapping["title"]): r._mapping["id"] for r in rows}
+
+
 async def readers_of(db: Any, ids: Sequence[str]) -> dict[str, list[Reader]]:
     """The named people of each group, by email."""
     out: dict[str, list[Reader]] = {i: [] for i in ids}
@@ -316,6 +346,20 @@ SELECT NOT EXISTS (
           AND forgotten_at >= CAST(:read_at AS timestamptz))
 """
 
+#: A message of the batch that still stands, with another row version than
+#: the read saw: a live edit or delete ran after the read. A message that went
+#: is no change here, because the add finds no row for it.
+_BATCH_CHANGED_SQL = f"""
+SELECT EXISTS (
+       SELECT 1
+         FROM unnest(CAST(:ids AS uuid[]), CAST(:stamps AS text[])) AS s (id, stamp)
+         JOIN team_channel_messages m
+           ON m.organization_id = {_BOUND_ORG}
+          AND m.channel_id = CAST(:cid AS uuid)
+          AND m.id = s.id
+        WHERE m.xmin::text <> s.stamp)
+"""
+
 
 async def forget_sender(
     db: Any, channel: ReadableChannel, label: str, address: str | None,
@@ -349,13 +393,25 @@ async def forget_sender(
     return int(gone.rowcount or 0)
 
 
-async def batch_still_good(db: Any, channel_id: str, read_at: Any) -> bool:
+async def batch_still_good(
+    db: Any, channel_id: str, read_at: Any,
+    stamps: Sequence[tuple[str, str]] = (),
+) -> bool:
     """Lock the row of the group for the write of one batch of the insight
     job. False when the group is gone, or when an admin removed a person
-    after *read_at*, the database time of the read of the batch. The job then
-    writes nothing, and a later run reads the group again (§5.1)."""
+    after *read_at*, the database time of the read of the batch. Also False
+    when a message of *stamps* (``Batch.stamps``) has a new row version: a
+    live edit or delete ran during the call (TC-WA-3). The job then writes
+    nothing, and a later run reads the group again (§5.1)."""
     if (await db.execute(text(_BATCH_LOCK_SQL), {"cid": channel_id})).first() is None:
         return False
     # A second statement: its snapshot comes after the wait for the lock.
-    return bool((await db.execute(text(_BATCH_GOOD_SQL),
-                                  {"cid": channel_id, "read_at": read_at})).scalar_one())
+    if not (await db.execute(text(_BATCH_GOOD_SQL),
+                             {"cid": channel_id, "read_at": read_at})).scalar_one():
+        return False
+    if not stamps:
+        return True
+    changed = (await db.execute(text(_BATCH_CHANGED_SQL), {
+        "cid": channel_id, "ids": [i for i, _ in stamps],
+        "stamps": [s for _, s in stamps]})).scalar_one()
+    return not changed

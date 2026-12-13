@@ -221,6 +221,11 @@ outside ``CRM_LEAD_POINTS_ORGS`` gets 404, and ``best_first`` is a 422 as before
 deleted record for 30 days (migration 727, ``crm_deleted_records``). An org outside
 ``CRM_RECYCLE_BIN_ORGS`` gets 404, and its deletes keep nothing.
 
+``targets.py`` is CRX rung 9c (task 6151) — ``/crm/targets``, a won amount for a
+month or a quarter, for the company or one owner (migration 774, ``crm_targets``).
+A CRM admin sets one, and each member reads the company line and their own. An
+org outside ``CRM_TARGETS_ORGS`` gets 404.
+
 ``merge.py`` is CRX rung 6b (task 6131) — ``/crm/duplicates/{entity}`` and
 ``/crm/{entity}/{id}/merge``: the likely duplicates, and the merge of two, with Undo.
 The record that goes is in the Recycle bin. An org outside ``CRM_MERGE_ORGS`` gets 404.
@@ -291,6 +296,21 @@ and form lead (migration 760). An org outside ``CRM_LEAD_ASSIGN_ORGS`` gets 404.
 wording, each version word for word. ``public_form.py`` makes each row of
 ``crm_consents``. A merge of two records (``merge.py``) points a row at the one that stays.
 
+``places.py`` is CRX rung 11a (task 6240) — ``GET /crm/places/lookup``, and
+the one writer, reader and filter of the place of a lead, a contact and a
+company (migration 782). The lookup files are ``gateway/places_data``. An org
+outside ``CRM_PLACES_ORGS`` gets 404, and each other answer is as before.
+
+``map_points.py`` is CRX rung 11d (task 6243) — ``GET /crm/map/{leads,deals,contacts,
+organizations}``. It gives the points of the filtered list, from ``records.list_query``,
+or bubbles past 20,000 points. An org outside ``CRM_MAP_ORGS`` (and ``CRM_PLACES_ORGS``)
+gets 404.
+
+``form_erase.py`` is CRM-M10-UX-7b (task 5017): ``DELETE
+/crm/forms/{id}/submissions/{id}``. A CRM admin deletes one submission, with
+its consent rows and its mail row, and one Change history row records it.
+It is the one module that deletes a consent row.
+
 ``change_log.py`` is WS-CRM CRM-M1 — ``GET /crm/change-history`` and
 ``POST /crm/change-history/{id}/undo`` (table ``crm_change_log``), and
 ``log_change``, the one writer of a Change history row. Each feature module
@@ -319,6 +339,7 @@ from gateway.routes.crm import fields as _fields  # noqa: F401
 from gateway.routes.crm import flow as _flow  # noqa: F401
 from gateway.routes.crm import form_again as _form_again  # noqa: F401
 from gateway.routes.crm import form_embed as _form_embed  # noqa: F401
+from gateway.routes.crm import form_erase as _form_erase  # noqa: F401
 from gateway.routes.crm import form_new_module as _form_new_module  # noqa: F401
 from gateway.routes.crm import form_pictures as _form_pictures  # noqa: F401
 from gateway.routes.crm import form_preview as _form_preview  # noqa: F401
@@ -331,6 +352,7 @@ from gateway.routes.crm import import_zoho as _import_zoho  # noqa: F401
 from gateway.routes.crm import imports as _imports  # noqa: F401
 from gateway.routes.crm import journey as _journey  # noqa: F401
 from gateway.routes.crm import lead_points as _lead_points  # noqa: F401
+from gateway.routes.crm import map_points as _map_points  # noqa: F401
 from gateway.routes.crm import mapping_plans as _mapping_plans  # noqa: F401
 from gateway.routes.crm import merge as _merge  # noqa: F401
 from gateway.routes.crm import modules as _modules  # noqa: F401
@@ -339,6 +361,7 @@ from gateway.routes.crm import own_modules as _own_modules  # noqa: F401
 from gateway.routes.crm import package_fields as _package_fields  # noqa: F401
 from gateway.routes.crm import pipeline as _pipeline  # noqa: F401
 from gateway.routes.crm import pipelines as _pipelines  # noqa: F401
+from gateway.routes.crm import places as _places  # noqa: F401
 from gateway.routes.crm import prices as _prices  # noqa: F401
 from gateway.routes.crm import products as _products  # noqa: F401
 from gateway.routes.crm import public_form as _public_form  # noqa: F401
@@ -354,6 +377,7 @@ from gateway.routes.crm import suggestions as _suggestions  # noqa: F401
 from gateway.routes.crm import sync as _sync  # noqa: F401
 from gateway.routes.crm import sync_zoho as _sync_zoho  # noqa: F401
 from gateway.routes.crm import tags as _tags  # noqa: F401
+from gateway.routes.crm import targets as _targets  # noqa: F401
 from gateway.routes.crm import task_links as _task_links  # noqa: F401
 from gateway.routes.crm import terms as _terms  # noqa: F401
 from gateway.routes.crm import value_groups as _value_groups  # noqa: F401

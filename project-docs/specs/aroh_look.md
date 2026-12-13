@@ -39,6 +39,13 @@ copy the word from the pictures.
   mirror. A layout difference reads the brand from one helper, never from a
   second check. Icons come from the app's icon seam. Navigation stays one
   shell (`navigation_shell.md`).
+- **`arohLook()` changes only the skin** (AROH-11, task 6217, Ishaan
+  2026-12-12). An Aroh build runs the same screens, features and flows as
+  Metorite. The helper may pick a token, the colour mode, the lockup, an icon,
+  a photograph or a pill button. It never switches a screen, a panel, a
+  feature or a flow. Fence: `src/lib/arohLookFence.test.ts` (task 6268). It
+  counts each use against an allow-list, so a new use fails CI. A new row needs
+  the section of this spec that allows it and Ishaan's Approve on the task.
 - **Both modes share one layout.** Dark and light use the same layout,
   component sizes, type and spacing. Only the colour tokens, the shadows and
   the surface treatment change. A mode switch must never feel like a switch
@@ -336,6 +343,32 @@ drawer is the Metorite drawer, a sheet from the bottom (AROH-11b). It holds
 the account header, the search, the bell, the apps and the account foot. The
 open row takes the Metorite tint of the accent, so it is emerald.
 
+### 8.6 The box runner on a member's machine (AROH-11g, task 6277)
+
+The box runner command (Integrations, Box) names Aroh on an Aroh member's
+machine. Each name that the member sees follows the brand key. These are the
+script folder (`~/.local/lib/aroh`), the unit and timer names
+(`aroh-machine-health`) and the launchd label (`com.aroh.machine-health`).
+They also include the macOS log folder, the Windows script folder, the task
+name "Aroh machine health" and the here-document marker.
+
+The repo keeps ONE copy of each served file, with the Metorite name. The Aroh
+command downloads it and renames on install with `sed`. On Windows it uses
+PowerShell `.Replace`. A Metorite build stays byte-equal. The code is
+`machineHealthNames()` in `src/lib/machineHealthNames.ts`. The fence is
+`src/app/integrations/lib/box.test.ts`.
+
+**Kept Metorite on both brands**, because `scripts/machine_health_report.py`
+reads or writes them:
+
+- `~/.config/metorite/machine-health.env` and `%APPDATA%\Metorite`, the env
+  file.
+- The state file under `~/.local/state/metorite` and `%LOCALAPPDATA%\Metorite`.
+- The env keys `METORITE_MCP_URL` and `METORITE_BOX_TOKEN`, and the
+  placeholders `METORITE_HOME` and `METORITE_CURRENT_USER`. The rewrite never
+  matches an upper-case name.
+- The served file names in the download address. They name the one copy.
+
 ## 9. The problems this look fixes
 
 | Area | Problem | Fix |
@@ -376,6 +409,7 @@ open row takes the Metorite tint of the accent, so it is emerald.
 | AROH-10j | The assistant panel: §8.1, with the chat flag on | 10d | 6216 |
 | AROH-11b | The sidebar and the phone drawer are the Metorite nav, with the skin of §8.1 | 10j | 6220 |
 | AROH-11c | Settings, the shell bar and the account indent are Metorite: §8.1, §8.4, §8.5 | 11b | 6221 |
+| AROH-11g | The box runner command names Aroh on the member's machine: §8.6 | 11c | 6277 |
 
 ## Appendix A. Ishaan's brief, verbatim (2026-12-11)
 

@@ -60,6 +60,11 @@ OWN_FLOORS: dict[tuple[str, str], str] = {
 
 #: Each ``def fold(`` that is no fold of a name for a near test, and why.
 OTHER_FOLDS: dict[str, str] = {
+    "places_data/__init__.py": (
+        "The EXACT key of a place name in the lookup files of CRX 11a: NFKD, no "
+        "combining mark, casefold, one space. A city or a state matches it whole, "
+        "so it is no near test."
+    ),
     "routes/admin/assistant_profile_people.py": (
         "The EXACT fold of the alias and directory tiers: NFKD, no combining "
         "mark, casefold. Its near tier scores with name_match.name_score."

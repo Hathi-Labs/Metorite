@@ -77,6 +77,8 @@ The door kind skips `PUBLIC_DOOR_ORGS` and the `CRM_FORMS_*` flags (B7). `flag_r
 
 **Task 5670 (CRM-FORMS slice CRM-M10-UX-7a, the server half) is built (2026-12-08, in review, no migration, dark behind `CRM_FORMS_ORGS`).** Each of the 8 form write routes writes one Change history row in the area `form`, and `GET /crm/change-history` takes `entity`. The History list of the form is task 5671, BUILT 2026-12-11 (branch `crm-form-history`, in review, dark behind `CRM_FORM_STUDIO_ORGS`). See "UX-7 build notes" under CRM-M10.
 
+**Task 5017 (CRM-FORMS slice CRM-M10-UX-7b, the server half) is built (2026-12-10, in review, no migration, dark behind `CRM_FORMS_ORGS`).** A CRM admin deletes one submission with `DELETE /crm/forms/{id}/submissions/{id}`. The delete also takes its consent rows and its mail row (D1), and the record stays. One Change history row records it. The chat tool (D5) and the Submissions tab delete (UX-7d) wait. See "UX-7b build notes" under CRM-M10.
+
 **Task 5569 is built (2026-12-08, in review, no migration, dark behind `CRM_FORMS_ORGS`).** When the full write of a form lead or deal fails, the minimal write now makes no second record for a twin. See "The twin of a minimal write" under the UX-1b build notes.
 
 **Task 5557 (CRM-FORMS slice CRM-M10-UX-1b) is built (2026-12-08, in review, migration 651, dark behind `CRM_FORMS_ORGS` and `JOB_QUEUE`).** A lead or deal write that fails at the door gets the outcome `retrying` and one `crm.form_retry` job on the shared queue. The job tries the write 5 times, then sets `failed`. The admin Retry is UX-1b2 (task 5568). See "UX-1b build notes" under CRM-M10.
@@ -999,7 +1001,7 @@ S4 sends no mail. It adds no read route, no chat tool and no builder UI. Suppres
 
 Each submission that the gateway stores gets one `enquiry_notice` row. It gets a `marketing_email` row only for a valid tick (B6). The table has no `address_hash` column, and no column has the name of a member column.
 
-**B2. Append only.** No code updates a consent row. Only `routes/crm/public_form.py` inserts one. Only the cascade of an org purge deletes one, and later UX-7 (task 5017).
+**B2. Append only.** Only `routes/crm/public_form.py` inserts a consent row. Only a merge of two records (`routes/crm/merge.py`) updates one, and it moves the record id only. Only the cascade of an org purge and `routes/crm/form_erase.py` (UX-7b, task 5017, D1) delete one.
 
 The fence is a static scan and an R8 test. S4 adds no trigger.
 
@@ -1677,7 +1679,7 @@ Copy is the exact short text. "Fence" names a plausible test. Where a test file 
 | FX-51 | A member without CRM admin publishes | The Publish button is off with "Ask a CRM admin." | 403 `not_crm_admin` | `test_crm_forms_r8.py` | BUILT (S2). The off state is a GAP |
 | FX-52 | Who sees submissions | Members with CRM access see the Submissions tab. Others see nothing | The CRM router holds three gates for each of its routes: the CRM switch, `feature:crm` and `require_crm_access` (`core.py`). So a member with no CRM access gets 403. No private lead exists until CRM-M6 | `tests/unit/test_crm_access.py` | BUILT (UX-2). CRM-M6 must add its scope to this read |
 | FX-53 | A person asks to delete their data (DPDP) | Owner finds the person, uses "Delete this person" | The delete removes the submission rows and the consent rows of that person. Writes an audit line | `test_crm_forms_erasure_r8.py` | GAP (CRM-M10-UX-7) |
-| FX-54 | An admin deletes one submission | "Delete this submission? The lead stays." | Deletes the row. Keeps the lead and the audit line | same file | GAP (CRM-M10-UX-7) |
+| FX-54 | An admin deletes one submission | "Delete this submission? The lead stays." | Deletes the row. Keeps the lead and the audit line | same file | Server BUILT 2026-12-10 (UX-7b, task 5017, in review). The delete in the Submissions tab waits (UX-7d) |
 | FX-55 | The audit trail | A "History" list on the form: who published, paused, closed, changed the mapping | Writes a Change history row for each form write | `test_crm_forms_audit_r8.py` | Server BUILT 2026-12-08 (UX-7a, task 5670, in review). History list BUILT 2026-12-11 (task 5671, in review) |
 | FX-56 | A member is removed who made a form | The form stays. The owner rule of FX-10 applies | Keeps `created_by` as text | `test_crm_forms_r8.py` | BUILT (S2) |
 
@@ -1741,7 +1743,7 @@ metorite-78 accepted these slices on 2026-12-02. Task 4933 holds the epic. Each 
 | CRM-M10-UX-4 (task 5014) | Test submit: an admin sends test answers from the editor. The server runs the write of a real post, answers what it did, and keeps nothing (see UX-4 build notes) | HIGH (it shares the write path of the public door) | Flow 1.7, FX-86 | Gateway and the chat tool. The editor button is UI (CRM-M10-UX-3). BUILT 2026-12-08, in review, no migration |
 | CRM-M10-UX-5 (task 5015) | Install steps for eight platforms, "Connected" state, diagnostics for CSP and ad blockers, "Seen on" list | HIGH (a public-door write) for the state. STANDARD for the text | FX-30 to FX-34, FX-40, FX-41, FX-64, Flow 2.2, 2.4, 2.5 | Both. BUILT 2026-12-10, in review, migration 686 (see "UX-5 build notes") |
 | CRM-M10-UX-6 (task 5016) | Style panel (light, dark, auto, accent, corners, transparent, width), accessibility, 320 px, right-to-left, Back button | STANDARD | FX-24, FX-25, FX-28, FX-35, Flow 2.6 | Both (the hosted page is gateway). BUILT in part 2026-12-10, in review, migration 679 (see "WF-1a and UX-6 build notes") |
-| CRM-M10-UX-7 (task 5017) | Delete a submission, DPDP erasure of a person, form audit history (see UX-7 build notes) | HIGH (personal data, deletes) | FX-53 to FX-55 | Both. UX-7a server BUILT 2026-12-08 (task 5670, in review, no migration). The History list BUILT 2026-12-11 (task 5671, in review). UX-7b and UX-7c wait for the owner answers of task 5017 |
+| CRM-M10-UX-7 (task 5017) | Delete a submission, DPDP erasure of a person, form audit history (see UX-7 build notes) | HIGH (personal data, deletes) | FX-53 to FX-55 | Both. UX-7a server BUILT 2026-12-08 (task 5670, in review, no migration). The History list BUILT 2026-12-11 (task 5671, in review). UX-7b server BUILT 2026-12-10 (task 5017, in review, no migration). UX-7c waits |
 | CRM-M10-UX-8 (task 5018) | Plan and suspended-org rules for forms, and the owner notice for a mail that waits | HIGH (plan, mail to real people) | FX-22, FX-47 notice | Gateway. BUILT 2026-12-08, in review, no migration: the FX-47 notice and the FX-22 fence. The suspended-org rule and the plan banner wait for WS-CM and WS-PLN (see UX-8 build notes) |
 
 #### UX-1a build notes (task 5011, 2026-12-07, after the Opus audit)
@@ -2355,7 +2357,7 @@ active." No forms notice names an amount.
 | Part | Builds | Rung | Gate | Status |
 |---|---|---|---|---|
 | UX-7a | FX-55: a Change history row for each form write. The server is task 5670. The History tab on the form is task 5671 | 3 | AGENT-SAFE | Server BUILT 2026-12-08 (task 5670), in review. History list BUILT 2026-12-11 (task 5671), in review |
-| UX-7b | FX-54: an admin deletes one submission | 3 | AGENT-SAFE. The owner took D1 and D5 | Cleared 2026-12-08 (task 5017). Not built |
+| UX-7b | FX-54: an admin deletes one submission | 3 | AGENT-SAFE. The owner took D1 and D5 | Server BUILT 2026-12-10 (task 5017), in review, no migration. The chat tool of D5 waits for a slice of the chat tools (S10) |
 | UX-7c | FX-53, FX-70: an admin erases the form data of one person | 3 | AGENT-SAFE. The owner took D2 and D3 | Cleared 2026-12-08 (task 5017). Not built |
 | UX-7d | The delete in the Submissions tab, and the Erase dialog | 3 | Waits for UX-2 (task 5012) | Waits for UX-7b, UX-7c and UX-2 |
 
@@ -2395,6 +2397,50 @@ active." No forms notice names an amount.
 Only a CRM admin does either act. A lawyer still reads D2, D4, the identity check of a request and the backup rule. The build notes of each part land with its pull request.
 
 **Fence.** `tests/unit/test_crm_forms_audit_r8.py` (UX-7a). UX-7b and UX-7c add `tests/unit/test_crm_forms_erasure_r8.py`. Both are R8, with two orgs, and both are in `tests/fences.json`.
+
+#### UX-7b build notes (task 5017, 2026-12-10)
+
+**The route.** `DELETE /crm/forms/{form_id}/submissions/{submission_id}` answers 204. It is in `routes/crm/form_erase.py`, which registers on the CRM router. The flag gate `flags.require_crm_forms` runs first (404).
+
+- Only a CRM admin deletes (`admin:access:manage`), else 403 `not_crm_admin` (D5). The check runs before the route opens a session.
+- A form that is not in the org, a deleted form, a bad id, and a submission of another form are 404. So a second org gets 404 and loses nothing.
+- The delete runs in Mirror mode too. It touches no record and no table of the sync.
+
+**One transaction.** The route reads the form `FOR UPDATE`, then the submission `FOR UPDATE`. That is the lock order of the door and of the retry job. Then it deletes in this order, because each key to the submission is ON DELETE NO ACTION:
+
+1. The mail row, in any status, through `form_mail.delete_for_submission`. `form_mail.py` stays the one module that runs SQL on `crm_form_mails`.
+2. Each consent row of the submission (D1).
+3. The submission row, with its answers, its retry key and its address hash.
+4. One Change history row: the area `form`, `entity_id` the form id, the action `delete`, the ladder `always_ask` and `reversible: false`.
+
+A failure at any step rolls back all four. `before` holds the submission id, its time, its outcome, its record kind and id, and the counts of the consent and mail rows. It holds no answer, no page, no tag and no address hash. `after` is null.
+
+**Each row that names a submission, and what the delete does.**
+
+| Row | The delete |
+|---|---|
+| `crm_form_submissions` | Deletes the row |
+| `crm_consents` (`submission_id`) | Deletes each row (D1). B2 of the S4 build notes now names `form_erase.py` as the one module that deletes a consent row. Only a merge (`merge.py`) updates one, and it moves the record id only |
+| `crm_form_mails` (`submission_id`) | Deletes the row, also in `sending`. Then `form_mail.finish` finds no row, so the send job writes no status and no audit row. A mail that the provider has already taken still goes out |
+| `jobs` of `crm.form_retry` (payload `submission_id`) | Keeps the row. Its next try finds no submission, writes nothing and completes. `jobs.prune` deletes it after 30 days |
+| The lead, deal, contact, notes and tasks that the post made | Keeps them. They have no key to the submission |
+| `crm_forms.submissions_total` | Keeps the count. It counts posts and holds no personal data |
+| The daily cap and the minute limit | They count stored rows, so a delete frees one place |
+| `crm_form_submissions.idem_key` | Goes with the row. A replay of the same post after the delete stores a new submission |
+| `mail_optout_links` of a sent mail | Keeps the row. It holds a hash only, and no key to the submission, so the person can still opt out |
+| The `crm.form.submitted` event and workflow runs | Not touched. The non-goals of UX-7 hold |
+| `crm_deleted_records.merged` (741) of a merge | Keeps the bare submission id in the list of moved rows. It holds no answer. The Undo of that merge finds no row with that id and moves nothing |
+| `crm_leads.first_touch` and `latest_touch` (714), `crm_deals.first_touch` | Keeps them. They are on the record, which stays (D1). The delete of the record takes them |
+
+**Grants and migration.** The app role has DELETE on the three tables by the default privileges of the role scripts. No migration revokes it, so UX-7b adds no migration.
+
+**Route ledger.** The route is a planned row `CRM-M10 S10` in the CRM manifest. D5 gives the chat a tool with a card, and that tool is not in UX-7b. So the ceiling of `tests/unit/test_crm_ui_actions.py` rises by one. At the merge with main of 2026-12-12 it went from 9 to 10. This is a recorded exception to "the ceiling only goes down". The slice of the chat tool pays it.
+
+`test_crm_form_write_tools.py` names this row as the one planned form row. `tests/unit/test_crm_change_history.py` lists the route as logged.
+
+**Not in UX-7b.** The chat tool and its `_LISTED_WRITES` entry (D5). The delete in the Submissions tab (UX-7d). The erasure of a person (UX-7c).
+
+**Verification.** `tests/unit/test_crm_forms_erasure_r8.py` (R8, two orgs), `test_crm_forms.py`, `test_crm_consent.py`, `test_crm_change_history_scan.py`, `test_crm_ui_actions.py`, `test_crm_form_write_tools.py`, `test_crm_thank_you_queue.py` and `test_crm_public_form_retry_r8.py`.
 
 
 #### UX-2, UX-5 text half and WF-1b build notes (tasks 5012, 5015, 5892, 2026-12-10)
@@ -3669,3 +3715,80 @@ The owner answered all four on 2026-11-08 and accepted each recommendation. The 
 ### 14.7 Single owner
 
 This section owns CRM-SIG. `my_day_feed.md` keeps the card frame and the judge, and `proactive_reach.md` keeps delivery. `knowledge_base.md` keeps `propose_page`, and E21 (task 2202) keeps the ticket queue. Those documents link here and add nothing.
+
+## 15. Set up the CRM in a chat with Mira (CRM-SET, 2026-12-12)
+
+The owner asked in chat on 2026-12-12 (task 6248). The owner approved this shape on the task on 2026-12-12: "Approve: spec it and start S1". The clickable sample and its captures are on task 6248.
+
+### 15.1 The answer
+
+A new member finds the CRM hard to start. So Mira sets it up in a conversation, in the one assistant dock. Mira asks one thing at a time and shows three cards. The member edits each card in place. One press creates the setup, and one press undoes it for 7 days.
+
+The setup is not a wizard. It is a chat, so it reuses the one assistant (rule 10 of `workbench/control_plane/AGENTS.md`) and the CRM chat tools (CRM-M2). The CRM works without it. A member can always choose "I'll set it up myself".
+
+### 15.2 The flow
+
+1. **Mira asks one thing.** "What does your business sell, and to whom?" A link "New to CRMs? What a CRM does for you" explains the nouns of §3.
+2. **Card "What I understood".** Each line is one fact, with its source: "from your message", or a file and a page (SET-3). A pencil edits a line. "That's right" goes on.
+3. **Card "Your sales path".** It shows one or more pipelines. Each pipeline is a row of stage chips with a win chance. The member adds, removes or renames a chip. Mira asks a question only when she is unsure, such as "One path, or two?".
+4. **Card "Ready to create".** It lists the pipelines, stages and fields that it will make. "Create my CRM" applies them as one change set (§15.4).
+5. **The result.** The CRM page beside the dock shows the new board. The card shows "Undo this setup" and the date when Undo ends. Mira offers next steps: "Add my first lead", "Bring in my old customers" and "Add my products".
+
+Later, the same chat does one thing at a time, such as "add a pipeline for AMC renewals". "Improve my setup" shows a change as before and after. Each change uses the same change set and the same Undo.
+
+**Words.** Nothing is final. Every step can be undone. Nothing is red, and no score shows.
+
+### 15.3 The seams it reuses
+
+| Need | Seam | Gap that CRM-SET fills |
+|---|---|---|
+| Make a pipeline, stages, fields | `crm_create_pipeline`, `crm_edit_status` and `crm_edit_field` in `apps/agents/agent-crm/agents.py` | Each tool makes one change on its own card. SET-1a adds one tool that applies a whole plan on one card |
+| A write waits for the member | `request_confirmation` (`acb_skills.ask_tools`) | None |
+| Cards in the chat | `emit_generative_ui`, `genUITemplates.tsx` and `write_artifact.py` | SET-1b adds two templates |
+| Undo | `crm_change_log` (migration 341), `log_change` and `@undoes` in `gateway/routes/crm/change_log.py` | No group Undo and no time limit. SET-1a adds a change set. The field studio writes no Change history row and has no Undo (`test_crm_change_history.py` lists its create route as PENDING). SET-1c adds a `field` area |
+| Open the dock with a first message | `openAssistant` in `src/lib/shell/assistant.ts` | SET-2 adds the entry points |
+| Files and Knowledge | Chat attachments (H-229) and `company_context.md` §16 | SET-3 cites and files them |
+| Presets by industry | `building_blocks.md` §4.2, spec only | None in v1. Mira gets the stages from the chat. A preset file is a later slice |
+
+CRM-SET adds no second assistant, no second Undo and no second card system.
+
+### 15.4 The change set
+
+- **The column.** Migration 777 (booked 2026-12-12) adds `crm_change_log.change_set_id uuid NULL`, with a partial index on `(organization_id, change_set_id)`. The migration is expand-only (R6). It also replaces `crm_change_log_guard_update`, so that an UPDATE cannot change `change_set_id`.
+- **The apply.** A new route `POST /crm/setup/apply` in `routes/crm/setup.py` checks the whole plan first. Then it calls the `*_in` helpers (`create_pipeline_in`, `add_stage_in`, `set_stage_values_in`, `admin.create_status_in`) on one session. A context variable carries the set id to `log_change`, so each row carries the same `change_set_id`. A failure writes nothing. The chat tool `crm_apply_setup` shows one `request_confirmation` card, then calls the route.
+- **The Undo.** `POST /crm/change-history/sets/{id}/undo` takes `lock_pipeline_creates`, locks the rows of the set, and calls the `@undoes` function of each area, newest first, in one transaction. One refusal undoes nothing, and the answer names the row. The route skips a row that is already undone. When every row is undone, it answers 409 `already_undone`. After 7 days it answers 410 `expired`. A test replaces its clock function, because the guard trigger refuses a change of `at`. When an open row outside the set names an entity of the set after the set time, it answers 409 `changed_since`.
+- **The scope.** A change set belongs to one organization. FORCE ROW LEVEL SECURITY binds it at `get_db()` (R5). The tool and the routes need `CRM_SETUP_CHAT_ORGS`, `CRM_PIPELINES_ORGS`, `CRM_STAGE_EDIT_ORGS` and an admin. The orchestrator drops the tool for an org that is off the flag (`_tool_injection.py`).
+- **Fields.** SET-1c adds them. It factors `create_field_in` out of `field_studio.create_field` and adds a `field` area. Its Undo deletes the definition when no record has a value in the field, and otherwise answers 409 `in_use`.
+
+### 15.5 The slices
+
+| Slice | Task | Tier | What | Done when |
+|---|---|---|---|---|
+| **SET-1a** | 6263 | HIGH (migration 777) | The change set, `POST /crm/setup/apply`, `crm_apply_setup`, the set Undo and the flag. Pipelines and stages only | 1. One plan of 2 pipelines and 11 stages applies after one card. 2. Every row has one `change_set_id`. 3. A forced failure at the 10th change leaves no row and no stage. 4. The set Undo removes all of it, and a second Undo gives 409. 5. Day 8 gives 410 `expired`, and a later rename of a new stage gives 409 `changed_since`. 6. Another org gets 404 on the read and on the Undo (R5, R8). 7. With the flag off, the route gives 404 and no run offers the tool |
+| **SET-1c** | 6267 | HIGH | Fields in a setup: `create_field_in`, a `field` area and its Undo | 1. A plan with 3 fields applies in the same set. 2. The set Undo deletes a field with no values. 3. A field with a value gives 409 `in_use`, and the set Undo changes nothing. 4. The field-create route leaves `PENDING` in `test_crm_change_history.py` |
+| **SET-1b** | 6264 | STANDARD | The setup conversation and the cards `crm_setup_understood` and `crm_setup_path` | 1. A description gives the two cards. 2. An edit on a card changes the plan. 3. "Create my CRM" calls `crm_apply_setup` once. 4. The board beside the dock shows the result with no reload. 5. The result card shows "Undo this setup" and the end date |
+| **SET-2** | 6265 | STANDARD | The start panel, the entry points and Next steps on CRM Home | 1. An empty CRM shows the panel, and "I'll set it up myself" closes it for good. 2. Each entry point opens the same setup thread. 3. Next steps cards are optional and show no score |
+| **SET-3** | 6266 | STANDARD | Read an upload, cite its pages, and file it to Knowledge on a press | 1. A brochure line cites its page. 2. Nothing files before "Save it to Knowledge". 3. Mira never reads a file of the thread of another member |
+
+**Fences.** `tests/unit/test_crm_setup_change_set.py` (SET-1a, R8), `tests/unit/test_genui_catalog_lockstep.py` (SET-1b) and `src/app/crm/__tests__/setupStart.test.tsx` (SET-2). SET-1a and SET-2 add their own test. The lockstep test exists today.
+
+**Verify SET-1a and SET-1c with.**
+
+```
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest tests/unit/test_crm_setup_change_set.py tests/unit/test_crm_change_history.py tests/unit/test_crm_ui_actions.py tests/unit/test_crm_agent.py tests/unit/test_crm_agent_write.py tests/unit/test_crm_pipelines_native.py tests/unit/test_crm_stage_edit.py tests/unit/test_pack_guards.py tests/unit/test_held_card_writes.py tests/unit/test_chat_parity.py -q
+uv run ruff check apps/services/gateway/gateway/routes/crm apps/agents/agent-crm apps/services/orchestrator/orchestrator/_tool_injection.py
+uv run python scripts/affected_tests.py --run
+```
+
+**Rung.** CRM-SET is one rung. Its demo is SET-1b on production for one org: a member describes a business, and gets a CRM with Undo.
+
+**Flag.** `CRM_SETUP_CHAT_ORGS`, default OFF. The flip waits until the owner sees the captures (D218). A dated flip task follows SET-1b (D265).
+
+### 15.6 Order
+
+SET-1a comes first, then SET-1b and SET-1c in parallel. Then SET-2 and SET-3 can go in parallel. Products from a price list and presets by industry are later slices.
+
+### 15.7 Single owner
+
+This section owns CRM-SET. CRM-M keeps the pipelines and the Change history. `navigation_shell.md` keeps the dock. `company_context.md` §16 keeps the filing of company content. `personalization.md` §18 keeps setup health, and it may later list the CRM setup as one setup item.

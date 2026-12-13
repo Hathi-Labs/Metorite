@@ -345,6 +345,9 @@ UPDATE message SET organization_id = (SELECT id FROM organization WHERE slug = '
 UPDATE notes_glossary SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
+UPDATE org_group SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
 UPDATE org_group_member SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 

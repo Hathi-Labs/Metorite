@@ -325,16 +325,19 @@ _READERS = {
     "CRM_JOURNEY_STRIP_ORGS": ("gateway.routes.crm.flags", "journey_strip_allowed"),
     "CRM_LEAD_ASSIGN_ORGS": ("gateway.routes.crm.flags", "lead_assign_allowed"),
     "CRM_LEAD_POINTS_ORGS": ("gateway.routes.crm.flags", "lead_points_allowed"),
+    "CRM_MAP_ORGS": ("gateway.routes.crm.flags", "map_allowed"),
     "CRM_MEETINGS_ORGS": ("gateway.routes.crm.flags", "meetings_allowed"),
     "CRM_MERGE_ORGS": ("gateway.routes.crm.flags", "merge_allowed"),
     "CRM_MIRROR_JOURNEY_ORGS": ("gateway.routes.crm.flags", "mirror_journey_allowed"),
     "CRM_MODULES_ORGS": ("gateway.routes.crm.flags", "modules_allowed"),
+    "CRM_PLACES_ORGS": ("gateway.routes.crm.flags", "places_allowed"),
     "CRM_PRICES_ORGS": ("gateway.routes.crm.flags", "prices_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
     "CRM_RECYCLE_BIN_ORGS": ("gateway.routes.crm.flags", "recycle_bin_allowed"),
     "CRM_STAGE_RULES_ORGS": ("gateway.routes.crm.flags", "stage_rules_allowed"),
     "CRM_STAGE_TIME_ORGS": ("gateway.routes.crm.flags", "stage_time_allowed"),
     "CRM_TAGS_ORGS": ("gateway.routes.crm.flags", "tags_allowed"),
+    "CRM_TARGETS_ORGS": ("gateway.routes.crm.flags", "targets_allowed"),
     "CRM_TASK_LINKS_ORGS": ("gateway.routes.crm.flags", "task_links_allowed"),
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "CRM_TOUCH_ORGS": ("gateway.routes.crm.flags", "touch_allowed"),
@@ -346,6 +349,7 @@ _READERS = {
     "GRAPH_NAME_MATCH_ORGS": ("gateway.kb_entities.graph", "name_match_allowed"),
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
+    "MAPS_ORGS": ("acb_common.maps_flag", "maps_on"),
     "MCP_URL_MASK_ONLY_ORGS": ("gateway.connections.mcp", "mcp_url_mask_only_listed"),
     "MCP_URL_SEALED_ORGS": ("gateway.connections.mcp", "mcp_url_sealed_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
@@ -379,6 +383,9 @@ _READERS = {
     "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TEAM_CHANNELS_ORGS": ("gateway.team_channels.flags", "team_channels_allowed"),
+    "TEAM_CHATS_CONNECT_ORGS": (
+        "gateway.team_channels.flags", "team_chats_connect_allowed",
+    ),
     "TEAM_CHATS_ORGS": ("gateway.team_channels.flags", "team_chats_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
@@ -398,7 +405,12 @@ _READERS = {
 
 
 #: A flag → the flag that its reader needs too.
-_NEEDS = {"CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS", "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS"}
+_NEEDS = {
+    "CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS",
+    "CRM_MAP_ORGS": "CRM_PLACES_ORGS",
+    "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS",
+    "TEAM_CHATS_CONNECT_ORGS": "TEAM_CHATS_ORGS",
+}
 
 
 @pytest.mark.parametrize("flag", sorted(_READERS))
@@ -586,6 +598,23 @@ def test_compute_run_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> No
     assert not compute_enabled(None)
 
 
+def test_sandbox_idle_evict_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-MULTI, agent_sandbox.md §0e. The reload list holds the key, and the
+    one reader of the eviction flag sees a change with no restart. Mutation:
+    idle_evict_enabled caches the list -> the second assert fails."""
+    from orchestrator.sandbox_broker import idle_evict_enabled
+
+    assert fr.reloadable("SANDBOX_IDLE_EVICT_ORGS")
+    monkeypatch.setenv("SANDBOX_IDLE_EVICT_ORGS", "")
+    get_settings.cache_clear()
+    assert not idle_evict_enabled("acme")
+    env(**{**_START, "SANDBOX_IDLE_EVICT_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("SANDBOX_IDLE_EVICT_ORGS",)
+    assert idle_evict_enabled("acme")
+    assert not idle_evict_enabled("globex")
+    assert not idle_evict_enabled(None)
+
+
 def test_user_tool_disabled_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """SBX-6a, agent_sandbox.md §12.7 decision 2. The reload list holds the
     deny list, and the one reader of the tools gate sees a change with no
@@ -673,6 +702,23 @@ def test_chat_card_record_orgs_reloads_and_its_reader_follows(env, monkeypatch) 
     assert record_allowed("acme")
     assert not record_allowed("globex")
     assert not record_allowed(None)
+
+
+def test_chat_late_plain_send_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 6226, email_app_master_plan.md §18.9.2. The reload list holds the
+    key, and the one reader of the late Send of the plain card sees a change
+    with no restart."""
+    from acb_skills.reply_card import late_plain_send_on
+
+    assert fr.reloadable("CHAT_LATE_PLAIN_SEND_ORGS")
+    monkeypatch.setenv("CHAT_LATE_PLAIN_SEND_ORGS", "")
+    get_settings.cache_clear()
+    assert not late_plain_send_on("acme")
+    env(**{**_START, "CHAT_LATE_PLAIN_SEND_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("CHAT_LATE_PLAIN_SEND_ORGS",)
+    assert late_plain_send_on("acme")
+    assert not late_plain_send_on("globex")
+    assert not late_plain_send_on("")
 
 
 def test_chat_join_shadow_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

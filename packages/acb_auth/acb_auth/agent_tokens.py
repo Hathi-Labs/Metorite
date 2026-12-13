@@ -1050,8 +1050,11 @@ class ConnectionRow:
 
 #: The ``scope`` of each live token of the connection ``c``, as an array.
 #: A code, an access token and a refresh token all count, because each one
-#: is or becomes a token at its scope. The organization is in the WHERE, and
-#: ``idx_agent_token_connection`` of migration 248 serves the read.
+#: is or becomes a token at its scope. The organization is in the WHERE. The
+#: partial index ``idx_agent_token_connection_live`` (migration
+#: ``agent_token_live_index``) serves the read, with ``expires_at`` in its
+#: Index Cond, so a spent, revoked or expired row costs no heap visit.
+#: ``idx_agent_token_connection`` of migration 248 still serves the revokes.
 _LIVE_TOKEN_SCOPES_EXPR = """ARRAY(
            SELECT t.scope FROM agent_token t
             WHERE t.connection_id = c.id

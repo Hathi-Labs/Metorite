@@ -178,6 +178,12 @@ BEGIN
   DELETE FROM public.team_channel_messages;
   DELETE FROM public.team_channel_imports;
   DELETE FROM public.team_channel_readers;
+  -- The linked WhatsApp device of an org, the links of its groups and the
+  -- holes of the record (TC-WA-1, team_chats.md §7.12). A device row holds the
+  -- JID of a company number.
+  DELETE FROM public.team_channel_gaps;
+  DELETE FROM public.team_chat_wa_links;
+  DELETE FROM public.team_chat_wa_devices;
 
   -- 6. Nothing credential-shaped is left. Counters (`*_tokens`, `token_cost`)
   --    are numbers, so the text and binary types alone are checked, by type

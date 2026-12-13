@@ -17,6 +17,7 @@
       "compile_seconds": 10,
       "door_calls_per_second": 20,
       "input_bytes": 1048576,
+      "map_tile_bytes": 524288,
       "output_bytes": 4194304,
       "pick_seconds": 300,
       "source_bytes": 262144,
