@@ -86,3 +86,11 @@ describe("the chat loads the map part only for a card (D2)", () => {
     expect(bubble).not.toMatch(/^import .*(MapToolCard|ui\/MapView)/m);
   });
 });
+
+describe("the map card draws once (D2)", () => {
+  it("the fold of other events never shows the map_card event again as data", () => {
+    const panel = read("components/GenerativeUIPanel.tsx");
+    const hidden = panel.slice(panel.indexOf("const PANEL_HIDDEN_EVENTS"), panel.indexOf("]);", panel.indexOf("const PANEL_HIDDEN_EVENTS")));
+    expect(hidden).toContain('"map_card"');
+  });
+});
