@@ -366,6 +366,14 @@ def test_two_points_give_the_result_of_d4(flags: Any, raw: _Raw, wire: _Wire, lo
     assert raw.count(":maps:lookups:") == 1
 
 
+def test_the_caps_of_the_adapter_pass_the_real_guard() -> None:
+    """D5: the adapter asks for 2 MiB in 15 s. Each case fakes `request_https`, so this case gives
+    the same numbers to the real check of the guard, which refuses a cap past its ceiling."""
+    outbound_guard.check_caps(ors.MAX_ANSWER_BYTES, ors.TIMEOUT_S)
+    assert ors.MAX_ANSWER_BYTES == 2 * 1024 * 1024 and ors.TIMEOUT_S == 15.0
+    assert ors.url_for("car").startswith("https://") and ":" not in ors.url_for("car")[len("https://"):]
+
+
 def test_three_stops_give_two_legs(flags: Any, raw: _Raw, wire: _Wire) -> None:
     wire.answer = _answer(200, _ors(_bengaluru_line(), legs=2))
     res = _post({"points": [A, B, C]})

@@ -660,6 +660,7 @@ Gate: AGENT-SAFE for the build, dark behind `MAPS_ROUTE_ORGS`. The build runs ag
   - 40 directions in any 60 seconds (a sliding window).
   - Past the daily limit, the service answers 403. Past the minute limit, it answers 429.
   - At most 50 waypoints in one route.
+  - The docs give no size limit for the body of a directions request. They name only the answer 413 for a request that is too large. A body of 25 points is about 1 KiB, and the BFF and the gateway refuse a body past 4 KiB.
   - At most 6,000 km of route for the foot, bicycle and car profiles. The service measures the distance between the waypoints before it routes.
   - The provider takes a request with areas to avoid up to 150 km only. This row sends no area to avoid.
 - **What HeiGIT keeps** (the HeiGIT account FAQ). It keeps the coordinates of a request with two decimals, about 1 km, to detect abuse. Its servers are in the EU. The privacy notice says this (done-when 13).
@@ -854,7 +855,7 @@ Slice A is BUILT on the branch `maps-2a-mt-0b2e1ef4` (task 6250), dark behind `M
   - With `MAPS_ROUTE_ORGS` empty, the route gave the one 404 body, and a tile still gave 200.
 - **The look.** `e2e/studio-map-route.spec.ts` writes the captures with `STUDIO_MAP_ROUTE_SHOTS`: the route in light and dark, the card of the save, and the saved distance after a reload. They are in `workbench/control_plane/ux-shots/maps-2a/`, which git ignores.
 - **Open.**
-  - The owner puts `MAPS_ORS_API_KEY` in the drop folder and pushes `app-env`. Then the owner, or the verifier with the key, runs done-when 11.
+  - The owner puts `MAPS_ORS_API_KEY` in the drop folder and pushes `app-env`. Then the owner, or the verifier with the key, runs done-when 11: `tests/live/live_maps_route.py`. With no key, the script exits 2 and sends nothing.
   - The privacy notice names openrouteservice (HeiGIT) before the flip (done-when 13, OWNER-GATE).
   - No counter spans the orgs, so the 40 a minute of the key can run out before a cap of ours. A 429 of the service then gives the count back.
 

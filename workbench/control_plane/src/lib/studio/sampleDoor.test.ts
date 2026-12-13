@@ -15,7 +15,8 @@ import { decodeLine } from "@/lib/maps/geo";
 import { SAMPLE_ATTRIBUTION, type RouteDoor } from "@/lib/maps/route";
 import type { RouteRequest } from "@/lib/maps/types";
 import type { StudioDataDoor } from "./dataDoor";
-import { createLivePreviewDoor } from "./realDoor";
+import { emptyDoor } from "./layoutProbe";
+import { createDoorKeeper, createLivePreviewDoor } from "./realDoor";
 import { makeSampleDoor } from "./sampleDoor";
 import { makeRefusingDoor, makeTestDoor } from "./sampleRows";
 
@@ -71,5 +72,23 @@ describe("a preview spends no lookup (STU-MAPS MAPS-2 D6)", () => {
   it("a sample route checks the request as the parent does", async () => {
     await expect(makeSampleDoor().route!({ points: [REQUEST.points[0]] })).rejects.toMatchObject({ code: "bad_map_request" });
     expect(fetched).toBe(0);
+  });
+});
+
+describe("only the live door of an app asks the route service (STU-MAPS MAPS-2 D6)", () => {
+  it("the door of the live app posts the route to /api/maps/route, and the layout probe gives no route", async () => {
+    const posted: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      posted.push(String(url));
+      return new Response(JSON.stringify({
+        distance_m: 1, duration_s: 1, line: "", bbox: [0, 0, 0, 0], legs: [], steps: [], provider: "openrouteservice", at: "t", attribution: "a",
+      }), { status: 200 });
+    }));
+    // `LiveApp.tsx` gives this door, through `AppFrame` and `CodeScreenCell`, to `CustomScreen`.
+    const live = createDoorKeeper()(PACKAGE, [], true) as StudioDataDoor & RouteDoor;
+    await expect(live.route!(REQUEST)).resolves.toMatchObject({ provider: "openrouteservice" });
+    expect(posted).toEqual(["/api/maps/route"]);
+    // `?probe=1` of the layout check draws on an empty door: it reads nothing and routes nothing.
+    expect((emptyDoor(live) as StudioDataDoor & RouteDoor).route).toBeUndefined();
   });
 });

@@ -11,7 +11,8 @@
  *
  * STU-MAPS MAPS-2 D8 (task 6250), mutations run on 2026-12-13:
  *   - `RouteSummary` shows text of its own in place of `result.attribution` -> "shows the distance, the time and the credit".
- *   - `useRoute` asks with one point -> "asks nothing with fewer than 2 points".
+ *   - `useRoute` reads a bad point as busy (drop the `BAD_KEY` answer) -> "the first state of a route".
+ * A server render runs no effect, so the ask itself has its fence in `e2e/studio-map-route.spec.ts`.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -165,7 +166,7 @@ describe("the road route of a screen (MAPS-2 D8)", () => {
     expect(renderToStaticMarkup(h(RouteSummary, { result: null }))).toBe("");
   });
 
-  it("asks nothing with fewer than 2 points, and says why a route cannot come", () => {
+  it("the first state of a route: idle under 2 points, the words of a bad point, busy, and off with no route fact", () => {
     const route = vi.fn(async () => RESULT);
     vi.stubGlobal("window", { cc: { maps: { tile: async () => ({ status: 204 }), openCredit: async () => true, route } } });
     expect(firstState(null)).toEqual({ result: null, error: null, busy: false });

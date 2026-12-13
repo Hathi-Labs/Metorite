@@ -633,8 +633,8 @@ describe("GD-5a: the tour mark and the guide's switch", () => {
     expect(studioMapsAllowed()).toBe(false);
   });
 
-  // STU-MAPS MAPS-2 D1 (task 6250). Mutation (2026-12-13): read the fact as truthy, or leave out
-  // `setStudioMapsRoute(false)` of the failed read, and this case turns red.
+  // STU-MAPS MAPS-2 D1 (task 6250). Mutation run on 2026-12-13: leave out `setStudioMapsRoute(false)` of the
+  // failed read, and this case turns red.
   it("the read sets the road route of a screen, a new member resets it, and a failed read is off (STU-MAPS)", async () => {
     expect(studioMapsRouteOn({ ...NEVER, studio_maps_route: true })).toBe(true);
     expect(studioMapsRouteOn({ ...NEVER, studio_maps_route: "true" })).toBe(false);

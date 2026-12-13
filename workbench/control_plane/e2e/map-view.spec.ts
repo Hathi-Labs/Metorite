@@ -127,8 +127,8 @@ test("a click on a point opens the card slot and draws the highlight ring", asyn
   onlyOurHost(served);
 });
 
-// STU-MAPS MAPS-2 D8 (task 6250). Mutation run on 2026-12-13: call `onMapClick` on each click -> the first half
-// (a click on a point gives no place) turns red. Drop the call -> the second half turns red.
+// STU-MAPS MAPS-2 D8 (task 6250). A call of `onMapClick` on each click would turn the first half red (a click on a
+// point gives no place), and no call would turn the second half red.
 test("a click off each point gives its place to onMapClick, and a click on a point does not", async ({ page }) => {
   const served = await open(page, "case=single");
   await ready(page);
