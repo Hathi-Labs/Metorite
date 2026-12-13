@@ -47,6 +47,9 @@ import { VIEW_COUNT_PREFIX } from "../lib/viewCountPrefix";
 import { applySort, type CrmView } from "../lib/urlState";
 import type { ViewActions } from "../lib/useViewActions";
 import CrmViewBar from "./CrmViewBar";
+import ModuleHelpLine, { HelpLink } from "./ModuleHelpLine";
+import { useKnownEmpty } from "../lib/useKnownEmpty";
+import type { ModuleHelp } from "../lib/moduleHelp";
 import FilterBar from "./FilterBar";
 import { EmptyState } from "@/components/EmptyState";
 import RecordList from "./RecordList";
@@ -172,6 +175,7 @@ export default function ModuleList({
   counts,
   own = false,
   onNew,
+  help,
 }: {
   /** The module's API name (`Products`). */
   module: string;
@@ -205,6 +209,8 @@ export default function ModuleList({
   own?: boolean;
   /** CRX-1b: opens the "New" record dialog. Absent in Mirror mode, and for an imported module. */
   onNew?: () => void;
+  /** CRX-HELP: what this module is for, from `moduleHelp`. A custom module passes it. */
+  help?: ModuleHelp;
 }) {
   const [layout, setLayout] = useState<CrmLayout>("list");
   const board = own && layout === "board";
@@ -227,6 +233,12 @@ export default function ModuleList({
   const stages = useMemo(() => stageOptions(stageDef(list.defs)), [list.defs]);
   const canChoose = pickable(columnDefs).length > 0;
   const searching = Boolean(view.q.trim() || view.owner || Object.keys(view.custom ?? {}).length > 0);
+  // The help line waits while the empty state explains the list. A load keeps the last answer.
+  const listEmpty = useKnownEmpty(
+    `module:${module}`,
+    list.loading,
+    !searching && (board ? list.records.length : list.rows.length) === 0,
+  );
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
       {/* Two rows, as every list has them (CRM-U8). The filter bar reads the
@@ -245,6 +257,7 @@ export default function ModuleList({
             : null
         }
       />
+      {help && !listEmpty ? <ModuleHelpLine help={help} /> : null}
       <FilterBar
         entity={null}
         noun={label}
@@ -269,8 +282,14 @@ export default function ModuleList({
           <EmptyState
             icon="Search"
             message={`${emptyWords(label, searching).title} ${emptyWords(label, searching).hint}`}
-            action={!searching && onNew ? { label: "New", icon: "Plus", onClick: onNew } : undefined}
-          />
+            action={
+              !searching && onNew
+                ? { label: help ? `New ${help.noun}` : "New", icon: "Plus", onClick: onNew }
+                : undefined
+            }
+          >
+            {!searching && help ? <HelpLink help={help} /> : null}
+          </EmptyState>
         ) : (
           <OwnModuleBoard
             module={module}
@@ -310,6 +329,7 @@ export default function ModuleList({
                 filtered: searching,
                 onClearFilters: () => onChange({ ...view, q: "", owner: null, custom: {} }),
                 onNew,
+                help,
               }
             : {})}
         />
