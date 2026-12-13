@@ -25,10 +25,12 @@ export interface SetupFact {
 
 export type StageType = "open" | "ongoing" | "on_hold" | "won" | "lost";
 
-/** One stage chip of a pipeline. `win` is 0 to 100, or null when not set. */
+/** One stage chip of a pipeline. `win` is 0 to 100, or null when not set.
+ *  `type` is null when Mira gave none. The answer then leaves it out, so the
+ *  CRM reuses a stage that it has, and reads "Won" as a won stage. */
 export interface SetupStage {
   name: string;
-  type: StageType;
+  type: StageType | null;
   win: number | null;
 }
 
@@ -66,15 +68,15 @@ export function winOf(v: unknown): number | null {
   return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : null;
 }
 
-/** The type of a stage: its own, else won/lost read from its name. */
-export function typeOf(name: string, given: unknown): StageType {
+/** The type of a stage: its own, else won/lost read from its suffix, else null. */
+export function typeOf(name: string, given: unknown): StageType | null {
   const g = text(given).toLowerCase() as StageType;
   if (TYPES.includes(g)) return g;
-  return /\(won\)$/i.test(name) ? "won" : /\(lost\)$/i.test(name) ? "lost" : "open";
+  return /\(won\)$/i.test(name) ? "won" : /\(lost\)$/i.test(name) ? "lost" : null;
 }
 
 /** A won stage is 100 and a lost stage is 0, whatever the card says. */
-export function stageWin(s: { type: StageType; win: number | null }): number | null {
+export function stageWin(s: { type: StageType | null; win: number | null }): number | null {
   return s.type === "won" ? 100 : s.type === "lost" ? 0 : s.win;
 }
 
@@ -119,9 +121,10 @@ export function pathAnswer(pipelines: SetupPipeline[]): string {
         .filter((s) => s.name.trim())
         .map((s) => {
           const win = stageWin(s);
-          return win == null || p.kind === "lead"
-            ? { name: s.name.trim(), type: s.type }
-            : { name: s.name.trim(), type: s.type, win_chance: win };
+          const out: Record<string, unknown> = { name: s.name.trim() };
+          if (s.type) out.type = s.type;
+          if (win != null && p.kind !== "lead") out.win_chance = win;
+          return out;
         }),
     }))
     .filter((p) => p.name && p.stages.length);

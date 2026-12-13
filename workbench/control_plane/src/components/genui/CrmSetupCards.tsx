@@ -196,7 +196,7 @@ export function CrmSetupPath({ data, ctx }: { data: Data; ctx?: Ctx }) {
     setPipes((p) => p.map((pipe, i) => {
       if (i !== pi) return pipe;
       const list = [...pipe.stages];
-      list.splice(at, 0, { name: "", type: "open", win: null });
+      list.splice(at, 0, { name: "", type: null, win: null });
       return { ...pipe, stages: list };
     }));
     setEditing(`${pi}:${at}`);
