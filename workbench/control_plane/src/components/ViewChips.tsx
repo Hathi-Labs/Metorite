@@ -82,6 +82,8 @@ export type ViewChipsProps<V extends SavedView> = {
   shareNote?: string;
   /** What one view is called in the controls: "Save view". The CRM Funnel saves a "funnel". */
   noun?: string;
+  /** The guide may ring "Save view": the CRM sets it (GD-10b-2). Absent: no anchor. */
+  guideSave?: boolean;
   /** Put the save controls after the strip, so a long row of chips never hides them. Absent: in the strip. */
   controlsOutside?: boolean;
   /**
@@ -155,6 +157,7 @@ export default function ViewChips<V extends SavedView>({
   stripLabel = "Views",
   shareNote,
   noun = "view",
+  guideSave = false,
   controlsOutside = false,
   counts,
 }: ViewChipsProps<V>) {
@@ -202,7 +205,7 @@ export default function ViewChips<V extends SavedView>({
   const saveControls = (
     <>
       {dirty === "unsaved" ? (
-        <SaveButton isAdmin={isAdmin} busy={busy} onSave={onSave} shareNote={shareNote} noun={noun} />
+        <SaveButton isAdmin={isAdmin} busy={busy} onSave={onSave} shareNote={shareNote} noun={noun} guide={guideSave} />
       ) : null}
       {dirty === "changed" && active ? (
         <>
@@ -369,12 +372,14 @@ function SaveButton({
   onSave,
   shareNote,
   noun,
+  guide = false,
 }: {
   isAdmin: boolean;
   busy: boolean;
   onSave: (name: string, shared: boolean) => Promise<void>;
   shareNote?: string;
   noun: string;
+  guide?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -396,17 +401,27 @@ function SaveButton({
     }
   }
 
+  const trigger = (
+    <Button
+      variant="ghost"
+      size="sm"
+      icon="Plus"
+      className="shrink-0 whitespace-nowrap"
+      onClick={() => setOpen(true)}
+    >
+      Save {noun}
+    </Button>
+  );
+
   return (
     <>
-      <Button
-        variant="ghost"
-        size="sm"
-        icon="Plus"
-        className="shrink-0 whitespace-nowrap"
-        onClick={() => setOpen(true)}
-      >
-        Save {noun}
-      </Button>
+      {guide ? (
+        <span data-guide="crm.save-view" className="inline-flex shrink-0">
+          {trigger}
+        </span>
+      ) : (
+        trigger
+      )}
       <Modal
         open={open}
         onClose={() => setOpen(false)}

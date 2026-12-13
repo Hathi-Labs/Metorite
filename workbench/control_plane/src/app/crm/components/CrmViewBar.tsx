@@ -103,6 +103,7 @@ export default function CrmViewBar({
       {picker}
       {layout ? (
         // The shared control that Projects and My Tasks draw (CRM-Q3).
+        <span data-guide="crm.view-switch" className="inline-flex shrink-0">
         <ModeSwitch<CrmLayout>
           // CRX 11d: Map beside the others, for an org on `CRM_MAP_ORGS`. A tab with no
           // board draws List and Map only.
@@ -115,6 +116,7 @@ export default function CrmViewBar({
           onPick={layout.onPick}
           label={layout.label}
         />
+        </span>
       ) : null}
       {board || shape ? (
         <>
@@ -252,6 +254,7 @@ export default function CrmViewBar({
           variant="ghost"
           size={size}
           icon="Upload"
+          data-guide="crm.import"
           aria-label="Import"
           title="Import a CSV or an Excel file"
           onClick={onImport}
@@ -298,6 +301,7 @@ export default function CrmViewBar({
       onRename={actions.rename}
       onShare={actions.toggleShare}
       onDelete={actions.remove}
+      guideSave
       deleteCopy={actions.deleteCopy}
       trailing={trailing}
       counts={counts}

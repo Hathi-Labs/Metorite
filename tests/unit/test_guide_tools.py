@@ -79,7 +79,20 @@ def run(monkeypatch: pytest.MonkeyPatch) -> _Queue:
 
     monkeypatch.setattr(iap, "member_features", _features)
     monkeypatch.setattr(gt, "member_is_admin", _admin)
+    _crm_mode(monkeypatch, "native")
     return queue
+
+
+def _crm_mode(monkeypatch: pytest.MonkeyPatch, mode: str | None) -> None:
+    """The CRM mode that ``org_facts`` reads. ``None`` makes the read fail."""
+    from acb_skills import crm_tools
+
+    async def _mode() -> str | None:
+        if mode is None:
+            raise RuntimeError("the mode read failed")
+        return mode
+
+    monkeypatch.setattr(crm_tools, "crm_mode", _mode)
 
 
 def _find(question: str) -> dict[str, Any]:
@@ -202,12 +215,47 @@ def test_find_hides_a_guide_that_opens_a_preview_pane(
     assert _find("do the thing")["guides"] == []
 
 
+# ── a guide that needs a Native CRM (GD-10b-2) ──────────────────────────────
+
+def test_a_native_only_guide_is_hidden_from_a_mirror_crm(
+    run: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert [g["id"] for g in _find("how do I add a deal")["guides"]] == ["crm.add-deal"]
+    _crm_mode(monkeypatch, "mirror")
+    assert _find("how do I add a deal")["guides"] == []
+    assert _show("crm.add-deal") == {"error": "the member may not run that guide"}
+    assert _guide_events(run) == []
+
+
+def test_a_failed_mode_read_hides_a_native_only_guide(
+    run: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _crm_mode(monkeypatch, None)
+    assert _find("how do I add a deal")["guides"] == []
+
+
+def test_may_run_needs_the_fact_and_a_guide_with_no_needs_ignores_it() -> None:
+    needy = _fixture_guide(needs=("crm_native",))
+    assert not gt.may_run(needy, HELD, False)
+    assert gt.may_run(needy, HELD, False, frozenset({"crm_native"}))
+    assert gt.may_run(_fixture_guide(), HELD, False)
+
+
+def test_the_shipped_crm_guides_that_change_records_need_a_native_crm() -> None:
+    by_id = {g.id: g for g in gt.all_guides()}
+    for gid in ("crm.add-deal", "crm.add-lead", "crm.convert-lead", "crm.add-pipeline",
+                "crm.edit-stages", "crm.make-web-form", "crm.import-leads", "crm.bulk-edit"):
+        assert by_id[gid].needs == ("crm_native",), gid
+    # Import and the row ticks show only to a CRM admin (crm/page.tsx).
+    assert by_id["crm.import-leads"].admin_only and by_id["crm.bulk-edit"].admin_only
+
+
 # ── the ranking, on the real catalog ────────────────────────────────────────
 
 def _runnable() -> tuple[Guide, ...]:
     """Every guide that a member who holds each live pane may run."""
     held = frozenset(p.feature for p in iap.PANES if p.feature)
-    return tuple(g for g in gt.all_guides() if gt.may_run(g, held, False))
+    return tuple(g for g in gt.all_guides() if gt.may_run(g, held, False, frozenset({"crm_native"})))
 
 
 def test_add_a_task_finds_no_guide(run: _Queue) -> None:
