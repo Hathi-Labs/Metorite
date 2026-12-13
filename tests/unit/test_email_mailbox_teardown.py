@@ -919,6 +919,10 @@ _KNOWN_MAILBOX_DELETES = {
         "detached purge rows, and the door tears down after it (PR-G7c)",
     ("scripts/demo_seed/seed_demo.py", "DELETE FROM email_accounts"):
         "a demo seed on a dev box, which removes its own seeded mailbox",
+    ("scripts/demo_seed/aroh_mfg/email.py", "DELETE FROM email_accounts"):
+        "the Kaveri demo seed (AROH-DEMO S2) on the test stack. Its reset "
+        "removes only its own mailbox. The mailbox never syncs, so it holds "
+        "no provider link, no memory and no embedding to tear down",
 }
 
 

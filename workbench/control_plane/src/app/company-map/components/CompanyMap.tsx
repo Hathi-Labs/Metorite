@@ -18,7 +18,7 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
-import AppTopBar from "@/components/AppTopBar";
+import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
 import Icon from "@/components/Icon";
 import LiveChart from "@/components/LiveChart";

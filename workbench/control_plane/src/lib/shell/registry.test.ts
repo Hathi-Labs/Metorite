@@ -347,6 +347,8 @@ describe("every app the member holds, with nothing pinned", () => {
       "/people",
       // Team chats since 2026-12-11 (TC-L1, task 6161), gated on `chat`.
       "/team-chats",
+      // Company map since 2026-12-12 (MAP-2, task 5811), gated on `crm`.
+      "/company-map",
       "/chat",
       // Studio since 2026-11-05 (D179), gated on `workflows` until J1-1.
       "/studio",

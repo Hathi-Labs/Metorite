@@ -3159,6 +3159,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     team_channels_orgs: str = ""
 
+    # ── Connect WhatsApp from the app (D272, TC-WA-1, task 4485) ────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS on too, an admin of the org may
+    # connect the company's WhatsApp number from the page Team chats, and the
+    # door `/internal/team-chats/*` takes the messages of the org's linked
+    # groups. Off, the door answers a signed 404 and changes nothing. The one
+    # reader is `gateway.team_channels.flags.team_chats_connect_allowed`, and
+    # it takes the org of the session or of the signed header. A SIGHUP reload
+    # applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4). Fences: tests/unit/test_wa_connect_r8.py,
+    # tests/unit/test_flag_reload.py.
+    team_chats_connect_orgs: str = ""
+
     # ── Team chats (D271, TC-2a, task 6036) ─────────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -3518,6 +3532,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     studio_skill_tests_orgs
     subagent_data_tools_orgs
     team_channels_orgs
+    team_chats_connect_orgs
     team_chats_orgs
     teams_orgs
     today_rule_orgs
@@ -3532,3 +3547,26 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_group_readback_orgs
     workflow_unattended_orgs
 """.split())  # noqa: SIM905 (one string on purpose, see above)
+
+
+#: Task 6239. The flags whose reader does NOT take ``*``: it drops the entry,
+#: so a ``*`` lists no org. ``scripts/flag_flip.py`` refuses ``*`` for each.
+#: The names sit in ONE string, as in OWNER_ONLY_FLAGS, so no "only reader"
+#: fence counts them. Fence (R7):
+#: tests/unit/test_flag_flip.py::test_each_reader_that_drops_or_gates_star_is_on_its_list.
+NO_WILDCARD_FLAGS: frozenset[str] = frozenset("""
+    brief_orgs
+    provider_alert_orgs
+    workflow_stop_orgs
+    workflow_unattended_orgs
+""".split())  # noqa: SIM905 (one string on purpose)
+
+#: Task 6239. The flags whose reader takes ``*`` only while
+#: ``SELF_SERVE_SIGNUP_ENABLED`` is not ``true``. While signup is on, a ``*``
+#: reads as empty (off), because a stranger could sign up. ``flag_flip.py``
+#: refuses ``*`` for each while the box env has signup on. Same fence.
+WILDCARD_OFF_UNDER_SIGNUP: frozenset[str] = frozenset("""
+    compute_run_orgs
+    sandbox_door_orgs
+    user_tool_share_orgs
+""".split())  # noqa: SIM905 (one string on purpose)

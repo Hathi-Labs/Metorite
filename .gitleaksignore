@@ -4,3 +4,7 @@
 # The wire vectors of TC-WA-0 (task 6218): the two keys come from the public example secret "example-example-example-example-". They are test values, and no box uses them.
 ab94c71d3a1e37daa3a780c387c8f06ecde8ed79:apps/services/wa_group_trial/contract/v2/vectors.json:generic-api-key:4
 ab94c71d3a1e37daa3a780c387c8f06ecde8ed79:apps/services/wa_group_trial/contract/v2/vectors.json:generic-api-key:5
+# The squash merge of #4524 put the same two lines in a new commit. A PR opened before
+# that merge scans it, because its base is older. The same test values, so the same reason.
+f3dd4e3324e3a70c3d03010bafded7f3a1173803:apps/services/wa_group_trial/contract/v2/vectors.json:generic-api-key:4
+f3dd4e3324e3a70c3d03010bafded7f3a1173803:apps/services/wa_group_trial/contract/v2/vectors.json:generic-api-key:5
