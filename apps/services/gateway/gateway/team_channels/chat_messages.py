@@ -2,8 +2,9 @@
 
 Spec: ``project-docs/specs/team_chats.md`` §4, §5 and §7.2.
 
-:func:`read_page` gives one page of one group, and :func:`search` gives the
-messages that hold some words.
+:func:`read_page` gives one page of one group, :func:`search` gives the
+messages that hold some words, and :func:`read_day` gives the messages of a
+window of time in each group of a member (TC-9b).
 
 Rules that must stay true:
 
@@ -410,6 +411,103 @@ async def search(
     back = (await db.execute(text(read_back_sql(**shape)), base)).scalar_one()
     more = len(rows) > SEARCH_ROWS or (bool(rows) and rows[0]._mapping["matched"] >= _MATCHES)
     return Found(tuple(_message(r) for r in rows[:SEARCH_ROWS]), back, more)
+
+
+# ── The day of the groups (TC-9b, task 6321, §7.13.2) ──────────────────────
+
+#: The kinds that a day counts and shows. A notice of the group and a deleted
+#: message say nothing of the work.
+_DAY_KINDS = "m.kind IN ('text', 'media', 'voice')"
+#: The newest rows of each group that one day reads. A day of a group holds
+#: far fewer. The count of a group past it says "at least" this number.
+DAY_SCAN = 5_000
+
+
+def _day_sql(select: str) -> str:
+    """The rows of the window in each group ``g`` that show (§5: a message of
+    two sources shows once), newest first through the index, then *select*
+    over them as ``p``."""
+    return f"""
+WITH raw AS MATERIALIZED (
+  SELECT n.*
+    FROM unnest(CAST(:ids AS uuid[])) AS g (id)
+   CROSS JOIN LATERAL (
+       SELECT {_COLUMNS}
+         FROM team_channel_messages m
+        WHERE m.organization_id = {_BOUND_ORG}
+          AND m.channel_id = g.id
+          AND m.sent_at >= :start
+          AND m.sent_at < :end
+          AND {_DAY_KINDS}
+        ORDER BY {NEWEST_FIRST}
+        LIMIT {DAY_SCAN}) n
+), p AS MATERIALIZED (
+  SELECT raw.*, raw.minute + interval '1 minute' AS next_minute FROM raw
+), shown AS MATERIALIZED (
+  SELECT p.* FROM p WHERE {_first()} IS NULL
+)
+{select}
+"""
+
+
+_DAY_COUNT_SQL = _day_sql("""
+SELECT shown.channel_id::text AS channel_id, count(*) AS n,
+       count(DISTINCT COALESCE(shown.sender_label, '+' || shown.sender_address)) AS people,
+       max(shown.sent_at) AS newest
+  FROM shown
+ GROUP BY shown.channel_id
+""")
+
+_DAY_ROWS_SQL = _day_sql("""
+SELECT *
+  FROM (SELECT shown.*,
+               row_number() OVER (PARTITION BY shown.channel_id
+                                  ORDER BY shown.sent_at DESC, shown.seq DESC) AS place
+          FROM shown) r
+ WHERE r.place <= CAST(:most AS integer)
+ ORDER BY r.channel_id, r.sent_at, r.seq
+""")
+
+
+@dataclass(frozen=True)
+class Day:
+    """The window of one group. ``messages`` are the newest ones, oldest
+    first, and empty when the caller asked for none."""
+
+    count: int
+    people: int
+    newest: datetime | None
+    messages: tuple[ChatMessage, ...] = ()
+
+
+async def read_day(
+    db: Any,
+    channels: Sequence[ReadableChannel],
+    start: datetime,
+    end: datetime,
+    *,
+    messages: bool = False,
+    most: int = MAX_PAGE,
+) -> dict[str, Day]:
+    """The messages of *channels* from *start* up to *end*, for each group by
+    its id. A group with no message in the window gets an empty :class:`Day`.
+    With *messages*, each one holds its newest *most* messages."""
+    if not channels:
+        return {}
+    base = {"ids": [c.id for c in channels], "start": start, "end": end}
+    counts = {m["channel_id"]: m for m in (
+        r._mapping for r in (await db.execute(text(_DAY_COUNT_SQL), base)).all())}
+    rows: dict[str, list[ChatMessage]] = {}
+    if messages and counts:
+        for row in (await db.execute(text(_DAY_ROWS_SQL), {**base, "most": most})).all():
+            found = _message(row)
+            rows.setdefault(found.channel_id, []).append(found)
+    out: dict[str, Day] = {}
+    for c in channels:
+        m = counts.get(c.id)
+        out[c.id] = Day(0, 0, None) if m is None else Day(
+            int(m["n"]), int(m["people"]), m["newest"], tuple(rows.get(c.id, ())))
+    return out
 
 
 # ── The senders of one group (TC-L3) ────────────────────────────────────────

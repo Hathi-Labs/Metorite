@@ -112,7 +112,7 @@ async def brief_local_date(org: str, user: UserContext, now: datetime) -> date:
 
     day = await my_day_loop._read_day(org, user)
     async with tenant_session() as db:
-        org_zone = await planner._org_zone(db)
+        org_zone = await planner.org_zone(db)
     return now.astimezone(planner.member_zone(day.tz, org_zone)).date()
 
 

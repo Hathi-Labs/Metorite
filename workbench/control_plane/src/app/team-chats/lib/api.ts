@@ -31,6 +31,9 @@ export interface TeamChat {
   first_at: string | null;
   last_at: string | null;
   can_read: boolean;
+  /** True when the group has an open link of Connect WhatsApp, so new
+   *  messages come in live (TC-9a, `team_chats.md` §7.13.1 item 6). */
+  live: boolean;
   keep_days?: number | null;
   readers?: ChatReader[];
 }
@@ -197,6 +200,43 @@ export async function readInsights(chatId: string, signal?: AbortSignal): Promis
     fetch(`/api/team-chats/${chatId}/insights`, { cache: "no-store", signal }),
   )) as { insights?: Insight[] };
   return body.insights ?? [];
+}
+
+/** One item of a day. The page gets no text of a message (`team_chats.md` §7.13.3). */
+export interface DayItem {
+  id: string;
+  kind: InsightKind;
+  label: string;
+  sure: boolean;
+  state: "open" | "closed";
+  due_on: string | null;
+  message_id: string;
+  sent_at: string;
+}
+
+/** One group of a day (TC-9b, `GET /team-chats/day`, §7.13.2). */
+export interface DayChat {
+  id: string;
+  title: string;
+  kind: string;
+  live: boolean;
+  message_count: number;
+  people: number;
+  newest_at: string | null;
+  items: DayItem[];
+}
+
+/**
+ * The window from `start` to `end` in each group that the member reads, most
+ * messages first. Each time holds its offset, and the window is 48 hours at
+ * most. A member who reads no group gets an empty list.
+ */
+export async function readDay(start: string, end: string, signal?: AbortSignal): Promise<DayChat[]> {
+  const params = new URLSearchParams({ start, end });
+  const body = (await send(() =>
+    fetch(`/api/team-chats/day?${params}`, { cache: "no-store", signal }),
+  )) as { chats?: DayChat[] };
+  return body.chats ?? [];
 }
 
 /**

@@ -250,8 +250,9 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     # TC-3b (task 6037, team_chats.md section 6): the pack team-chats. Its three tools read,
     # so they cover three of the six rows. No task pays the change and the remove of a group, and
     # no task pays the read of What happened (TC-5b). TC-WA-3b (task 6231) pays the groups, the
-    # link and the unlink of Connect WhatsApp (TC-WA-3, task 6218).
-    "P-10": ("Team chats", ("team_chats",), (6037, 6231)),
+    # link and the unlink of Connect WhatsApp (TC-WA-3, task 6218). TC-9b (task 6321) adds
+    # the day of the groups, a fourth read.
+    "P-10": ("Team chats", ("team_chats",), (6037, 6231, 6321)),
 }
 
 #: The kinds of a request that is not a member's act. An exemption names one.
@@ -351,6 +352,8 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "GET /api/team-chats": ("list_team_chats", "GET /team-chats"),
     "GET /api/team-chats/{}/messages": ("read_team_chat", "GET /team-chats/{}/messages"),
     "POST /api/team-chats/search": ("search_team_chats", "POST /team-chats/search"),
+    # TC-9b (task 6321): the day of each group, for the Daily brief of the page (TC-9c).
+    "GET /api/team-chats/day": ("team_chats_day", "GET /team-chats/day"),
     # ── Projects ──
     "GET /api/projects/nodes": "my_tasks_list_projects",
     # ── Tasks ──

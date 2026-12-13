@@ -39,6 +39,12 @@ Mutation table (R7). Each row names a mutation and the test that it breaks.
 | M20 | ``RECENT`` drops the end | ``test_a_message_of_a_wrong_clock_shows_nowhere`` |
 | M21 | ``_ADD_SQL`` drops ``kind <> 'deleted'`` | ``test_a_message_that_a_live_delete_marked_gets_no_insight`` |
 | M22 | ``batch_still_good`` reads no stamp | ``test_a_live_change_during_the_call_writes_nothing`` |
+| M23 | ``_GROUP`` needs an import again (TC-9a) | ``test_tc9a_a_live_group_with_no_import_is_read_and_the_linker_pays`` |
+| M24 | ``_GROUP`` drops the status of the linker | ``test_tc9a_no_linker_means_no_call`` |
+| M25 | ``_GROUP`` drops ``unlinked_at IS NULL`` | ``test_tc9a_no_linker_means_no_call`` |
+| M26 | the linker pays before an active importer | ``test_tc9a_an_active_importer_pays_first_and_the_import_zone_wins`` |
+| M27 | ``_GROUP`` drops the org of the linker | ``test_each_join_of_the_payer_names_the_org_of_the_group`` in ``test_team_chats_structure.py`` (RLS on ``app_user`` hides it here) |
+| M28 | the cap moves the cursor of a live group | ``test_tc9a_at_the_cap_the_cursor_of_a_live_group_stays`` |
 
 Run (real Postgres)::
 
@@ -750,6 +756,239 @@ async def test_dw14_no_log_no_job_and_no_usage_label_holds_a_word(
     if case == "database":
         assert _state(ns, chat) == (None, 0), "the cursor is in the transaction of the rows"
     assert job.FEATURE in usage and chat not in usage
+
+
+# ── TC-9a: a group linked from Connect WhatsApp (§7.13.1) ────────────────
+
+def _link(w: Any, chat: str, by: str | None, org: str | None = None,
+          jid: str = "120363000000000001@g.us", uid: str | None = None) -> None:
+    """An open link of Connect WhatsApp, made by *by*, as ``wa_link`` makes it."""
+    _admin(w.p, org or w.a,
+           "INSERT INTO team_chat_wa_links (organization_id, channel_id, group_jid, linked_by, "
+           "notice_confirmed_at) VALUES (CAST(:o AS uuid), CAST(:c AS uuid), :j, "
+           "CAST(:u AS uuid), now())",
+           c=chat, j=jid, u=uid if uid is not None else (w.uid[by] if by else None))
+
+
+async def _live(w: Any, *messages: SourceMessage, readers: tuple[str, ...] = ("asha",),
+                by: str | None = "ben", org: str | None = None, title: str = "Pune sales",
+                jid: str = "120363000000000001@g.us") -> str:
+    """A group linked from Connect WhatsApp: messages of the live door, an
+    open link, and NO import."""
+    chat = await _group(w, *readers, title=title, org=org)
+    await _fill(w, chat, list(messages) or _recent(3), source="trial", org=org)
+    _link(w, chat, by, org=org, jid=jid)
+    assert _count(w, "team_channel_imports", org, "channel_id = CAST(:c AS uuid)", c=chat) == 0
+    return chat
+
+
+def _set_status(w: Any, who: str, status: str, org: str | None = None) -> None:
+    _admin(w.p, org or w.a, "UPDATE app_user SET status = :s WHERE email = :e",
+           s=status, e=_email(who))
+
+
+@pytest.fixture
+def org_zone(ns):  # noqa: F811 - a fixture
+    """The zone of the work-schedule policy of org A. The row of before comes
+    back after the test."""
+    from tests.unit.test_brief_run_r8 import _set_org_zone
+
+    was = _rows(ns.p, ns.a, "SELECT value FROM org_settings WHERE key = 'work_schedule' "
+                            "AND organization_id = CAST(:o AS uuid)")
+    yield lambda zone: _set_org_zone(ns, ns.a, zone)
+    _set_org_zone(ns, ns.a, None)
+    if was:
+        _admin(ns.p, ns.a, "INSERT INTO org_settings (organization_id, key, value) VALUES "
+                           "(CAST(:o AS uuid), 'work_schedule', CAST(:v AS jsonb))",
+               v=json.dumps(was[0][0]))
+
+
+@_DB_GATE
+async def test_tc9a_a_live_group_with_no_import_is_read_and_the_linker_pays(
+        ns, console, org_zone) -> None:  # noqa: F811
+    """Items 1, 2, 3 and 7. Ben linked the group and reads none of it. Asha
+    reads it. The job reads it in Ben's name, in the zone of the org."""
+    org_zone("Asia/Dubai")
+    chat = await _live(ns, by="ben")
+    console.reply = lambda: _items(_item(1, label="Will send it"))
+    async with _as(ns) as db:
+        assert await insight_batch.waiting(db) == [chat]
+    assert await _tick(ns) == {"done": 1}
+    assert len(console.calls) == 1
+    attribution = repr(console.calls[0]["attribution"])
+    assert _email("ben") in attribution and _email("asha") not in attribution
+    assert job.FEATURE in attribution and chat not in attribution, "no group in the usage row"
+    assert "in the time zone Asia/Dubai." in console.prompts()[0]
+    assert _state(ns, chat) == (_top(ns, chat), 0)
+    assert len(_found(ns, chat)) == 1
+    got = await _read(ns, "asha", chat)
+    assert got.status_code == 200 and len(got.json()["insights"]) == 1
+    assert await _tick(ns) == {} and len(console.calls) == 1, "nothing new, no call"
+
+
+@_DB_GATE
+async def test_tc9a_a_live_group_of_an_org_with_no_zone_reads_utc(ns, console, org_zone) -> None:  # noqa: F811
+    org_zone(None)
+    await _live(ns)
+    assert await _tick(ns) == {"done": 1}
+    assert "in the time zone UTC." in console.prompts()[0]
+
+
+@_DB_GATE
+async def test_tc9a_no_linker_means_no_call(ns, console) -> None:  # noqa: F811
+    """Items 1 and 5. A suspended linker, a purged linker, and a group with
+    no open link make no call and move no cursor."""
+    chat = await _live(ns, by="ben")
+
+    async def no_call() -> None:
+        async with _as(ns) as db:
+            assert await insight_batch.waiting(db) == []
+            assert await insight_batch.read_batch(db, chat) is None
+        assert await _tick(ns) == {}, "the seed queues nothing"
+        await _queued(ns, chat)
+        assert await _tick(ns) == {"done": 1}
+        assert console.calls == [] and _state(ns, chat) == (None, 0)
+
+    _set_status(ns, "ben", "suspended")
+    try:
+        await no_call()
+    finally:
+        _set_status(ns, "ben", "active")
+    # The purge of the linker (``wa_link.forget_member``) sets linked_by to null.
+    _admin(ns.p, ns.a, "UPDATE team_chat_wa_links SET linked_by = NULL")
+    await no_call()
+    _admin(ns.p, ns.a, "UPDATE team_chat_wa_links SET linked_by = CAST(:u AS uuid)",
+           u=ns.uid["ben"])
+    _admin(ns.p, ns.a, "UPDATE team_chat_wa_links SET unlinked_at = now()")
+    await no_call()
+    # The positive control: an admin links the group again.
+    _link(ns, chat, "admin")
+    assert await _tick(ns) == {"done": 1} and len(console.calls) == 1
+    assert _email("admin") in repr(console.calls[0]["attribution"])
+
+
+@_DB_GATE
+async def test_tc9a_a_live_group_with_no_active_reader_makes_no_call(ns, console) -> None:  # noqa: F811
+    chat = await _live(ns, by="ben")
+    _set_status(ns, "asha", "suspended")
+    try:
+        assert await _tick(ns) == {}
+        await _queued(ns, chat)
+        assert await _tick(ns) == {"done": 1} and console.calls == []
+    finally:
+        _set_status(ns, "asha", "active")
+
+
+@_DB_GATE
+async def test_tc9a_an_active_importer_pays_first_and_the_import_zone_wins(
+        ns, console, org_zone) -> None:  # noqa: F811
+    """Items 1 and 2. A file of Nobody came before the link. Nobody pays
+    while active, and the zone is the zone of the import. When Nobody leaves,
+    the linker pays, and the zone is still the zone of the import."""
+    org_zone("Asia/Dubai")
+    chat = await _live(ns, *_recent(2), by="ben")
+    _imported(ns, chat, "nobody", tz="Asia/Kolkata")
+    assert await _tick(ns) == {"done": 1}
+    assert _email("nobody") in repr(console.calls[0]["attribution"])
+    assert _email("ben") not in repr(console.calls[0]["attribution"])
+    assert "in the time zone Asia/Kolkata." in console.prompts()[0]
+    await _fill(ns, chat, _recent(2, prefix="n", hours=1), source="trial")
+    _set_status(ns, "nobody", "suspended")
+    try:
+        assert await _tick(ns) == {"done": 1} and len(console.calls) == 2
+        assert _email("ben") in repr(console.calls[1]["attribution"])
+        assert "in the time zone Asia/Kolkata." in console.prompts()[1]
+    finally:
+        _set_status(ns, "nobody", "active")
+
+
+@_DB_GATE
+async def test_tc9a_a_member_of_another_org_never_pays(ns, console) -> None:  # noqa: F811
+    """Item 4. The foreign key of ``linked_by`` names no org. A link of org B
+    that names a member of org A pays nothing, and org B sees no group of A."""
+    mine = await _live(ns, by="ben")
+    theirs = await _group(ns, "bob", org=ns.b, title="Their group")
+    await _fill(ns, theirs, _recent(3), source="trial", org=ns.b)
+    _link(ns, theirs, None, org=ns.b, uid=ns.uid["ben"])
+    async with _as(ns, ns.b) as db:
+        assert await insight_batch.waiting(db) == []
+        assert await insight_batch.read_batch(db, theirs) is None
+        assert await insight_batch.read_batch(db, mine) is None, "a group of another org"
+    assert await _tick(ns, ns.b) == {}
+    await _queued(ns, theirs, ns.b)
+    assert await _tick(ns, ns.b) == {"done": 1} and console.calls == []
+    async with _as(ns) as db:
+        assert await insight_batch.waiting(db) == [mine], "org A sees only its own group"
+    # The positive control: Bea of org B links it, and Bea pays.
+    _admin(ns.p, ns.b, "UPDATE team_chat_wa_links SET unlinked_at = now()")
+    _link(ns, theirs, "bea", org=ns.b, jid="120363000000000002@g.us")
+    assert await _tick(ns, ns.b) == {"done": 1} and len(console.calls) == 1
+    paid = repr(console.calls[0]["attribution"])
+    assert _email("bea") in paid and _email("ben") not in paid
+
+
+@_DB_GATE
+async def test_tc9a_at_the_cap_the_cursor_of_a_live_group_stays(
+        ns, console, monkeypatch) -> None:  # noqa: F811
+    """Item 8. A live group never ends, so only the cap of the day bounds the
+    calls. At the cap the job ends with ``daily_cap`` and the cursor stays."""
+    monkeypatch.setattr(job, "CALLS_A_DAY", 1)
+    first = await _live(ns, title="Pune sales")
+    second = await _live(ns, title="Nashik", jid="120363000000000002@g.us")
+    reasons: list[str] = []
+    real_end = job._end
+
+    async def end(org: str, claim: Any, reason: str, **kw: Any) -> None:
+        reasons.append(reason)
+        await real_end(org, claim, reason, **kw)
+
+    monkeypatch.setattr(job, "_end", end)
+    assert await _tick(ns) == {"done": 2}
+    assert len(console.calls) == 1 and sorted(reasons) == ["daily_cap", "read"]
+    capped = [c for c in (first, second) if _state(ns, c) == (None, 0)]
+    assert len(capped) == 1, "the group at the cap keeps its cursor"
+    assert _state(ns, capped[0]) == (None, 0)
+    async with _as(ns) as db:
+        assert await insight_batch.waiting(db) == capped, "it waits for the next day"
+
+
+@_DB_GATE
+async def test_tc9a_no_log_line_names_a_live_group(ns, console, monkeypatch, caplog) -> None:  # noqa: F811
+    """Item 9. No log line holds a text, a name, a phone or a group id."""
+    caplog.set_level(logging.INFO)
+    for module in (job, worker, queue):
+        monkeypatch.setattr(module, "_log", structlog.get_logger("tc9a"))
+    now = datetime.now(UTC) - timedelta(minutes=5)
+    chat = await _live(
+        ns, _msg("k0", now, SECRET_TEXT, sender_label=SECRET_NAME),
+        _msg("k1", now, "hi", sender_label=None, sender_address=SECRET_PHONE),
+        title=SECRET_TITLE)
+    console.reply = lambda: _items(_item(1, label=SECRET_LABEL))
+    with structlog.testing.capture_logs() as events:
+        assert await _tick(ns) == {"done": 1}
+    shown = "\n".join([*(json.dumps(e, default=str) for e in events),
+                       *(r.getMessage() for r in caplog.records)])
+    assert "team_chats.insights" in shown, "the log of the job is captured"
+    assert not _leaks(shown) and SECRET_LABEL not in shown
+    assert chat not in shown and "120363000000000001" not in shown
+    assert _email("ben") not in shown
+
+
+@_DB_GATE
+async def test_tc9a_the_list_says_which_group_is_live(ns) -> None:  # noqa: F811
+    """Item 6. ``GET /team-chats`` gives ``live`` for each group."""
+    live = await _live(ns, title="Pune sales")
+    files = await _ready(ns, title="Nashik")
+    gone = await _live(ns, title="Old", jid="120363000000000003@g.us")
+    _admin(ns.p, ns.a, "UPDATE team_chat_wa_links SET unlinked_at = now() "
+                       "WHERE channel_id = CAST(:c AS uuid)", c=gone)
+    for who in ("asha", "admin"):
+        got = await _http(ns, who, "GET", "/team-chats")
+        assert got.status_code == 200
+        flags = {c["id"]: c["live"] for c in got.json()["chats"]}
+        assert flags == {live: True, files: False, gone: False}, who
+    got = await _http(ns, "bob", "GET", "/team-chats")
+    assert live not in got.text and gone not in got.text, "another org sees nothing"
 
 
 # ── Item 15, a later message ────────────────────────────────────────────────

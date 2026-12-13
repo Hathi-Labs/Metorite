@@ -1,4 +1,4 @@
-"""The three chat tools of the ``team-chats`` pack (TC-3b, task 6037).
+"""The four chat tools of the ``team-chats`` pack (TC-3b, task 6037, and TC-9b, task 6321).
 
 Spec: ``project-docs/specs/team_chats.md`` §4, §6, §6.1 and §7.4. They let a
 member ask about the group chats of the company, such as a WhatsApp group:
@@ -9,6 +9,9 @@ member ask about the group chats of the company, such as a WhatsApp group:
   (``POST /team-chats/search``).
 * :func:`read_team_chat`: the messages of one group, in the order of time
   (``GET /team-chats/{id}/messages``).
+* :func:`team_chats_day`: the day of each group that the member reads, with
+  its items and its messages, so the model writes the daily summary
+  (``GET /team-chats/day``, §7.13.2). It calls no model.
 
 Rules that must stay true:
 
@@ -31,7 +34,7 @@ Rules that must stay true:
   ``UntrustedFrame``. A line of a message starts with ``|``, so the text of a
   message cannot look like the row of another person. (A ``>`` would not do:
   the frame breaks a run of angle brackets, also over the line ends.)
-* **Reads only.** The three say ``read_only``, so none shows a card. They say
+* **Reads only.** The four say ``read_only``, so none shows a card. They say
   ``open_world=False``, so a chat that read a group keeps them.
 * An answer holds :data:`MAX_CHARS` characters at most, and it says what it
   left out.
@@ -75,6 +78,7 @@ __all__ = [
     "read_team_chat",
     "refusal",
     "search_team_chats",
+    "team_chats_day",
 ]
 
 _log = get_logger("acb_skills.team_chat_tools")
@@ -82,6 +86,7 @@ _log = get_logger("acb_skills.team_chat_tools")
 #: The routes (``team_chats.md`` §7.2).
 LIST_PATH = "/team-chats"
 SEARCH_PATH = "/team-chats/search"
+DAY_PATH = "/team-chats/day"
 
 #: The longest answer, as in ``notes_read_tools``: it reaches the model whole.
 MAX_CHARS = 56_000
@@ -135,8 +140,9 @@ REFUSALS: dict[str, str] = {
     # The arguments.
     "no_words": "Give the words to look for, or the name of a person, or both.",
     "too_long": f"The words and the name hold {MAX_QUERY} characters at most, each.",
-    "bad_day": ("since and until are a day such as 2026-12-08, or a time such as "
-                "2026-12-08T09:30. Nothing was read."),
+    "bad_day": ("A day is today, yesterday, or a date such as 2026-12-08 in the last 365 days. "
+                "since and until can also be a time such as 2026-12-08T09:30. Nothing was "
+                "read."),
     "one_place": "Give one of around, before and after. Nothing was read.",
 }
 
@@ -145,6 +151,7 @@ _ROUTE_CODES = {
     "not_found": "not_on", "not_allowed": "no_feature", "no_chat": "unknown_group",
     "no_message": "no_message", "search_timeout": "search_timeout", "db_busy": "busy",
     "no_words": "no_words", "bad_search": "too_long", "bad_time": "bad_day",
+    "bad_window": "bad_day",
 }
 
 _ID = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
@@ -174,6 +181,9 @@ class _Group:
     count: int
     first: datetime | None
     last: datetime | None
+    #: True when the group has an open link of Connect WhatsApp, so new
+    #: messages come in live (TC-9a). False for a group of files only.
+    live: bool = False
 
 
 @dataclass(frozen=True)
@@ -296,7 +306,8 @@ def _groups(body: dict[str, Any]) -> tuple[_Group, ...]:
         out.append(_Group(
             id=gid.lower(), title=_whole_name(row.get("title")) or "Group with no name",
             count=count if isinstance(count, int) else 0,
-            first=_moment(row.get("first_at")), last=_moment(row.get("last_at"))))
+            first=_moment(row.get("first_at")), last=_moment(row.get("last_at")),
+            live=row.get("live") is True))
     return tuple(out)
 
 
@@ -466,18 +477,44 @@ def _times(zone: ZoneInfo) -> str:
     return f"The times are in {zone.key}."
 
 
+#: What a live group holds, and what a group of files holds (TC-9a).
+_LIVE = "New messages come in from WhatsApp as people send them."
+_FILE = ("A message comes in when an admin adds a file of the group, so the history does not "
+         "hold a later message. Say so for a question about a later day.")
+
+
+def _sources(groups: Sequence[_Group]) -> str:
+    """Where the messages of *groups* come from. It names no title, because a
+    line here stands outside the frame of the rows."""
+    live = sum(1 for g in groups if g.live)
+    files = len(groups) - live
+    if not files:
+        return _LIVE
+    if not live:
+        return _FILE
+    return (f"{live} of these groups are linked to WhatsApp: {_LIVE[0].lower()}{_LIVE[1:]} "
+            f"The other {files} come from a file. For those, a message comes in when an admin "
+            "adds a file of the group, so their history does not hold a later message. Say so "
+            "for a question about a later day in one of them. list_team_chats says which group "
+            "is which.")
+
+
 def _covers(groups: Sequence[_Group], zone: ZoneInfo) -> str:
     """What the history of *groups* covers. The chat is marked by now."""
     held = [g for g in groups if g.first and g.last]
     if not held:
-        return "The history holds no message yet. An admin adds it from a file."
+        if not any(g.live for g in groups):
+            return "The history holds no message yet. An admin adds it from a file."
+        return f"The history holds no message yet. {_sources(groups)}"
     first, last = min(g.first for g in held), max(g.last for g in held)
-    oldest = min(g.last for g in held)
-    said = (f"The history covers {_day_of(first, zone)} to {_when(last, zone)}. A message comes "
-            "in when an admin adds a file of the group, so the history does not hold a later "
-            "message. Say so for a question about a later day.")
-    if last - oldest > timedelta(days=1):
-        said += (f" It does not end on one day: for one of the {len(held)} groups it ends on "
+    said = (f"The history covers {_day_of(first, zone)} to {_when(last, zone)}. "
+            f"{_sources(groups)}")
+    # A group of files can end days before another one. A live group that is
+    # quiet ends early too, and that says nothing about what it holds.
+    files = [g for g in held if not g.live]
+    oldest = min((g.last for g in files), default=None)
+    if oldest is not None and last - oldest > timedelta(days=1):
+        said += (f" It does not end on one day: for one of the {len(files)} groups it ends on "
                  f"{_day_of(oldest, zone)}.")
     return said
 
@@ -491,7 +528,9 @@ async def _list() -> str:
     for g in ask.groups:
         about = (f"{g.count:,} messages, from {_day_of(g.first, ask.zone)} to "
                  f"{_when(g.last, ask.zone)}" if g.count else "no message yet")
-        blocks.append(f"- «{_name(g.title)}» /team-chats/{g.id}\n  {about}\n  id: {g.id}")
+        source = "live from WhatsApp" if g.live else "from files"
+        blocks.append(f"- «{_name(g.title)}» /team-chats/{g.id}\n  {about}\n  "
+                      f"messages come {source}\n  id: {g.id}")
     low, high = _fit(blocks, 0)
     count = len(blocks)
     return _answer(
@@ -696,6 +735,175 @@ def _page_answer(page: dict[str, Any], rows: list[dict[str, Any]], kept: list[di
                    [*tail, covers, _times(zone), _HOW])
 
 
+# ── team_chats_day (TC-9b, §7.13.2) ─────────────────────────────────────────
+
+#: How far back a day may be, in days of the member.
+DAY_BACK = 365
+#: The heading of each kind of item (§6.2).
+_HEADINGS = {"decision": "Decided", "promise": "Promised", "question": "No answer yet",
+             "problem": "Problem"}
+
+#: The last lines of the answer of a day: what the model writes from it.
+_DAY_HOW = (
+    "For each group, write four things, each with the link of its message: what the group "
+    "decided, what a person promised and who, what waits for an answer, and what went wrong. "
+    "An item that starts with Maybe is not sure: say so, or leave it out. The items come from "
+    "a reading by a model, so check each one against its message. Leave out greetings and "
+    "small talk. Then say which groups had no message on this day, and what the history covers.")
+
+
+def _day_asked(raw: Any) -> str:
+    """The day as the member gave it, before any request: ``today``,
+    ``yesterday`` or a date. The range waits for the zone."""
+    text = str(raw or "").strip().lower() or "today"
+    if text in ("today", "yesterday"):
+        return text
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        try:
+            date.fromisoformat(text)
+            return text
+        except ValueError:
+            pass
+    raise _Stop("bad_day")
+
+
+def _day_window(asked: str, zone: ZoneInfo, now: datetime | None = None) -> tuple[date, datetime, datetime]:
+    """The day of the member, and its first moment and the first moment of
+    the next day, in *zone*. A day of a change of the clock is 23 or 25 hours."""
+    today = (now or datetime.now(zone)).astimezone(zone).date()
+    if asked == "today":
+        day = today
+    elif asked == "yesterday":
+        day = today - timedelta(days=1)
+    else:
+        try:
+            day = date.fromisoformat(asked)
+        except ValueError:
+            raise _Stop("bad_day") from None
+    if not today - timedelta(days=DAY_BACK) <= day <= today:
+        raise _Stop("bad_day")
+    return (day, datetime.combine(day, time.min, zone),
+            datetime.combine(day + timedelta(days=1), time.min, zone))
+
+
+def _item_line(item: dict[str, Any], group_id: str, zone: ZoneInfo) -> str | None:
+    """One item of the day, with the link of its message. None for a row
+    that is not an item."""
+    heading = _HEADINGS.get(str(item.get("kind") or ""))
+    label = _name(item.get("label"))
+    mid = str(item.get("message_id") or "")
+    if heading is None or not label or not re.fullmatch(_ID, mid):
+        return None
+    if item.get("sure") is not True:
+        heading = f"Maybe {heading[0].lower()}{heading[1:]}"
+    who = _name(item.get("sender")) or "a person with no name"
+    at = _moment(item.get("sent_at"))
+    when = f"{at.astimezone(zone):%H:%M}" if at else "time not known"
+    closed = " (closed by a later message)" if item.get("state") == "closed" else ""
+    return f"  - «{heading}: {label}, {who} at {when}»{closed} /team-chats/{group_id}?message={mid}"
+
+
+def _group_parts(chat: dict[str, Any], zone: ZoneInfo) -> tuple[str, list[str], list[str], int]:
+    """The head line, the item lines, the message blocks and the messages that
+    the route left out, of one group of the day."""
+    gid = str(chat.get("id") or "").lower()
+    title = _whole_name(chat.get("title")) or "Group with no name"
+    count = chat.get("message_count") if isinstance(chat.get("message_count"), int) else 0
+    people = chat.get("people") if isinstance(chat.get("people"), int) else 0
+    if not count:
+        return f"- «{_name(title)}» /team-chats/{gid}: no message on this day.", [], [], 0
+    head = (f"- «{_name(title)}» /team-chats/{gid}\n  {count:,} message"
+            f"{'' if count == 1 else 's'} from {people} {'person' if people == 1 else 'people'}, "
+            f"the newest at {_when(_moment(chat.get('newest_at')), zone)}.")
+    items = [line for line in (_item_line(i, gid, zone) for i in chat.get("items") or ()
+                               if isinstance(i, dict)) if line]
+    rows = [r for r in chat.get("messages") or () if isinstance(r, dict)]
+    blocks = ["  " + _block(r, gid, title, zone, SEARCH_BODY).replace("\n", "\n  ")
+              for r in rows]
+    left = chat.get("left_out") if isinstance(chat.get("left_out"), int) else 0
+    return head, items, blocks, max(left, 0)
+
+
+def _shares(sizes: Sequence[int], room: int) -> list[int]:
+    """A fair share of *room* for each size: no group gets more than it needs,
+    and what a small group does not need goes to the others."""
+    out = [0] * len(sizes)
+    left = room
+    order = sorted(range(len(sizes)), key=lambda i: sizes[i])
+    for done, i in enumerate(order):
+        share = left // (len(sizes) - done)
+        out[i] = min(sizes[i], share)
+        left -= out[i]
+    return out
+
+
+def _day_blocks(chats: Sequence[dict[str, Any]], zone: ZoneInfo, day: date) -> list[str]:
+    """One block for each group, inside :data:`ROOM` together. Each group gets
+    a fair share, with its items before its messages. A group that does not
+    fit says what it left out, and how to read it. The newest messages stay."""
+    parts = [_group_parts(c, zone) for c in chats]
+    # The head and the note of what is left out always show.
+    fixed = [len(head) + 200 for head, *_ in parts]
+    wanted = [sum(len(x) + 1 for x in (*items, *blocks)) for _h, items, blocks, _l in parts]
+    shares = _shares(wanted, max(ROOM - sum(fixed), 0))
+    out: list[str] = []
+    for (head, items, blocks, left), share, chat in zip(parts, shares, chats, strict=True):
+        gid = str(chat.get("id") or "").lower()
+        used, kept_items, kept = 0, [], []
+        for line in items:
+            if used + len(line) + 1 > share:
+                break
+            kept_items.append(line)
+            used += len(line) + 1
+        for block in reversed(blocks):
+            if used + len(block) + 1 > share:
+                break
+            kept.append(block)
+            used += len(block) + 1
+        kept.reverse()
+        lines = [head]
+        if kept_items:
+            lines += ["  What happened, from a reading by a model:", *kept_items]
+        if len(kept_items) < len(items):
+            lines.append(f"  [{len(items) - len(kept_items)} more items are left out, because "
+                         "the answer is full]")
+        if kept:
+            lines += ["  The messages, oldest first:", *kept]
+        missed = left + len(blocks) - len(kept)
+        if missed:
+            lines.append(f"  [{missed} earlier messages of this group are left out. "
+                         f"read_team_chat with chat={gid} and since={day.isoformat()} "
+                         "reads them]")
+        out.append("\n".join(lines))
+    return out
+
+
+async def _day_of_groups(asked_day: str) -> str:
+    asked = _day_asked(asked_day)
+    ask = await _begin(_own_chat())
+    day, start, end = _day_window(asked, ask.zone)
+    query = (f"start={quote(start.isoformat(), safe='')}&end={quote(end.isoformat(), safe='')}"
+             "&messages=true")
+    status, body = await _pin._send("GET", f"{DAY_PATH}?{query}", ask.member)
+    found = _checked(status, body)
+    # The route decides which groups the member reads at this moment.
+    chats = [c for c in found.get("chats") or () if isinstance(c, dict)
+             and re.fullmatch(_ID, str(c.get("id") or ""))]
+    if not chats:
+        raise _Stop("no_group")
+    ids = {str(c["id"]).lower() for c in chats}
+    shown = [g for g in ask.groups if g.id in ids] or ask.groups
+    quiet = sum(1 for c in chats if not c.get("message_count"))
+    total = sum(c.get("message_count") for c in chats if isinstance(c.get("message_count"), int))
+    name = "today" if asked == "today" else "yesterday" if asked == "yesterday" else ""
+    when = f"{day:%a} {day.day} {day:%b %Y}" + (f" ({name})" if name else "")
+    head = (f"The day {when} in the {len(chats)} team chat{'' if len(chats) == 1 else 's'} "
+            f"of the member: {total:,} message{'' if total == 1 else 's'}. "
+            f"{quiet} of them had no message.")
+    return _answer(head, _day_blocks(chats, ask.zone, day),
+                   [_covers(shown, ask.zone), _times(ask.zone), _DAY_HOW, _HOW])
+
+
 # ── The tools ───────────────────────────────────────────────────────────────
 
 
@@ -769,5 +977,24 @@ async def read_team_chat(
         "read_team_chat", _read(chat, since, until, around, before, after, limit))
 
 
+@annotate(read_only=True, idempotent=True, open_world=False)
+async def team_chats_day(day: str = "today") -> str:
+    """Give the day of every team chat (WhatsApp group) that this member reads, for a daily summary.
+
+    Use it for "what happened in my groups today", "daily brief of my
+    groups" or "WhatsApp summary for yesterday". One call gives each group:
+    the count of messages and of people, the items that a model found
+    (decided, promised, no answer yet, problem), and the messages of the day.
+    From it, write four things for each group, each with the link of its
+    message: what the group decided, what a person promised and who, what
+    waits for an answer, and what went wrong. An item marked Maybe is not
+    sure. Say which groups had no message, and what the history covers.
+
+    Args:
+        day: today, yesterday, or a date as YYYY-MM-DD in the member's time, at most 365 days back.
+    """
+    return await _run("team_chats_day", _day_of_groups(day))
+
+
 #: The tools of the pack, in the order of its skill family.
-TEAM_CHAT_TOOLS = (list_team_chats, search_team_chats, read_team_chat)
+TEAM_CHAT_TOOLS = (list_team_chats, search_team_chats, read_team_chat, team_chats_day)
