@@ -76,7 +76,7 @@ Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against 
 | **D-TCH-9** | An insight is a row of its own table, with a foreign key to its message. It holds no quote and no sender. The label is the words of the model, so it can name what the message names | The delete of a message deletes the insight in the same statement. So the sweep, the remove of a group and the purge need no new code |
 | **D-TCH-10** | The My Day block reads its own route. It is no provider of the Shell feed | A feed card also reaches the WhatsApp reach loop, the stored morning brief, a second model and a Redis copy that lives 600 seconds. Each one leaves the named person |
 | **D-TCH-11** | The job that reads a group bills the member of the newest import. No member, no call | A job needs a member for its usage row. That member is an admin who sees the group already. A reader must not show on the Usage page |
-| **D-TCH-11a** | A group with no import bills the active member who linked it from Connect WhatsApp (`team_chat_wa_links.linked_by`, open link). The member of the newest import still pays first, when that member is active. No such member, no call | A live group has no import (D272), so D-TCH-11 alone reads no live group. The linker is an admin who already chose the group and its readers (task 6320) |
+| **D-TCH-11a** | A group with no import bills the active member who linked it from Connect WhatsApp (`team_chat_wa_links.linked_by`, open link). The member of the newest import still pays first, when that member is active. No such member, no call | A live group has no import (D272), so D-TCH-11 alone reads no live group. The linker is an admin who chose the group and its readers. The linker need not be a reader: the job reads the text in the linker's name, as it does for an importer. The usage row names no group (task 6320) |
 | **D-TCH-12** | `search_company` gives group rows from the chat tool, and never from the registry of sources | The registry also feeds the command palette, the outside agents, the Studio apps and the names of the sources that did not answer. Each one would tell a person who is not named that the groups exist |
 
 ---
@@ -757,17 +757,22 @@ Each route needs `admin:access:manage` and the flag. A member who is not an admi
 
 TC-9a (task 6320) applies D-TCH-11a. Fence: `tests/unit/test_team_chats_insights_r8.py`, R8, with two members and a second org.
 
-1. `insight_batch._GROUP` finds the payer in this order. First, the member of the newest import, when that member is active. Then the active member in `linked_by` of the open link of the group (`unlinked_at IS NULL`). With neither, the group is not read, as today.
-2. The zone of the batch is the zone of the newest import. A group with no import takes the zone of the org, through the one reader of the org zone. With no zone, it is UTC.
+1. `insight_batch._GROUP` finds the payer in this order. First, the member of the newest import, when that member is active. Then the active member in `linked_by` of the open link of the group (`unlinked_at IS NULL`). With neither, the job does not read the group, as today.
+   - The shape: a LEFT JOIN LATERAL to the newest import and a LEFT JOIN to its active `app_user`. Then a LEFT JOIN LATERAL to the newest open link and a LEFT JOIN to its active `app_user`.
+   - The payer is `COALESCE` of the two emails, and the WHERE needs a payer. One INNER JOIN cannot give the fall-back.
+2. The zone of the batch is the zone of the newest import. A group with no import takes the zone of the org. That zone is `default_timezone` of `work_schedule.load_policy(db)`, through `shell.state.zone_of`. `brief/planner._org_zone` already reads it. Make that one function public and call it, and do not write a second copy. With no zone, it is UTC.
 3. The usage row names the payer and the feature `team_chats.insights`. It names no group (D-TCH-11).
 4. Each statement names the bound org (R5). A link of another org never pays and never makes a group waiting.
 5. The job reads no group that has no open link and no import. A purge of the linker sets `linked_by` to null. The calls then stop until an admin links the group again.
-6. `GET /team-chats` gives `live` for each group: true when the group has an open link. In `team_chat_tools._covers`, a live group says "New messages come in from WhatsApp as people send them." A group with files only keeps the text of today.
+6. `GET /team-chats` gives `live` for each group: true when the group has an open link. `team_chat_tools._Group` and the TypeScript type `TeamChat` carry it too. `team_chat_tools._covers` says what each kind of group holds:
+   - For a live group: "New messages come in from WhatsApp as people send them."
+   - For a group with files only: the text of today, which says that a later message is not in the history.
+   - A mix names the live groups and the file groups apart. The text never says that a live group misses later messages.
 7. The test proves each item:
    - The job finds a live-only group with a reader, and reads a batch of it. The linker pays.
    - A suspended linker gives no call. An unlinked group gives no call.
    - The second org sees nothing.
-8. The daily cap of the org (`gateway/jobs/daily_cap.py`) does not change. An org with many busy live groups can reach it, and the job then ends with the reason `daily_cap`. The runbook says so.
+8. The daily cap of the org (`gateway/jobs/daily_cap.py`) does not change. A live group never ends, so the job calls the model each day for each busy group. Only that cap bounds the cost. At the cap the job ends with the reason `daily_cap`. The R8 test proves that the cursor did not move then. The runbook says so.
 9. No log line holds a text, a name, a phone or a group id.
 
 #### 7.13.2 TC-9b, done when
@@ -776,6 +781,8 @@ TC-9b (task 6321) adds a fourth tool to the pack `team-chats`. Its fences are th
 
 1. **The tool.** `team_chats_day(day)`. The value of `day` is `today`, `yesterday`, or a date `YYYY-MM-DD` from 365 days back to today. Another value gets `Not read (bad_day).` The day is a day of the member (`executor.member_zone`).
 2. **The route.** The tool calls `GET /team-chats/day?start=<time>&end=<time>&messages=true` as the member. The caller gives the window with its offset, and the window is 48 hours at most. TC-9c calls the same route without `messages`.
+   - The route gives `chat_messages.MAX_PAGE` (100) messages of each group at most, the newest ones. It gives a `left_out` count for each group.
+   - An item belongs to the day of its message (`sent_at` of the message, in the window).
 3. **Who reads.** Only the groups of `readable_channels`, in the member's own session, at the moment of the call. An admin who is not named gets no group. A person who leaves the list loses the next read at once.
 4. **Mark first.** The tool calls `egress.mark_team_chat_read()` before it gives a row. Only `ok` gives rows, and the refusals are the ones of §6.
 5. **The answer.** The group with the most messages comes first. For each group, the answer gives:
@@ -792,13 +799,19 @@ TC-9b (task 6321) adds a fourth tool to the pack `team-chats`. Its fences are th
    - what went wrong.
 
    Mira says which groups had no message, and what the history covers.
-8. **The guards of §6.** Own chat only, never in a delegated run, a room, a workflow or a channel run. No memory. Never in `CHANNEL_RUN_TOOLS` or the MCP door. `subagent_contract.TEAM_CHAT_READS` names the tool.
-9. **The words that load the pack.** `gateway/team_chat_words.py` adds "my groups", "daily brief", "WhatsApp summary" and "group summary". "What happened today" alone loads nothing new, because My Day owns it.
-10. **No model call in the tool.** The turn of Mira costs as any chat turn.
+8. **The guards of §6.** Own chat only, never in a delegated run, a room, a workflow or a channel run. `subagent_contract.TEAM_CHAT_READS` names the tool. No memory, through `egress.chat_read_team_chat`. Never in `CHANNEL_RUN_TOOLS`. No pair of `MCP_ROUTES` holds `/team-chats/day`.
+9. **The registries.** The tool joins each list that names the three tools today:
+   - `skill_families.py` (the tool set), and the `Pack` of `team-chats` in `tool_packs.py` with its rules text.
+   - `chat_parity.py` `COVERED`, with the row for `GET /api/team-chats/day` (fence `tests/unit/test_chat_parity.py`).
+   - `apps/agents/agent-org-admin/config.json` and `instructions.md`.
+   - `tests/unit/test_pack_requests.py`, the `NAMES` of `test_team_chats_pack.py` and `test_team_chats_pack_r8.py`, `test_tool_packs_registry.py`, and `tests/fences.json` for the new R8 file.
+   - The docstrings that say "three tools".
+10. **The words that load the pack.** `gateway/team_chat_words.py` adds "my groups", "daily brief", "WhatsApp summary" and "group summary". "What happened today" alone loads nothing new, because My Day owns it.
+11. **No model call in the tool.** The turn of Mira costs as any chat turn.
 
 #### 7.13.3 TC-9c, done when
 
-TC-9c (task 6322) adds the Daily brief to the page. Fences: `src/app/team-chats/lib/brief.test.ts` and the route tests of TC-9b. The owner sees the captures before the merge.
+TC-9c (task 6322) adds the Daily brief to the page. Fences: a new `workbench/control_plane/src/app/team-chats/lib/brief.test.ts`, and the route tests of TC-9b. The owner sees the captures before the merge.
 
 1. The page `/team-chats` shows a Daily brief above the list, for a member who reads one group at least. Its two tabs are Today and Yesterday, in the zone of the browser.
 2. Each group shows these things:
@@ -808,8 +821,9 @@ TC-9c (task 6322) adds the Daily brief to the page. Fences: `src/app/team-chats/
 
    A click opens the group at that day.
 3. The groups with no message that day fold into one line, such as "No messages in 3 groups".
-4. **Summarize with Mira** opens a NEW chat of the member. It sends "Summarize my WhatsApp groups for today", or "for yesterday". It never sends into an open chat, because the read closes that chat for a share (D-TCH-8).
-5. The brief calls `GET /team-chats/day` without `messages`. It shows no text of a message.
+4. **Summarize with Mira** opens a NEW chat of the member, through `openAssistant({ text, fresh: true })` (`src/lib/shell/assistant.ts`). It sends "Summarize my WhatsApp groups for today", or "for yesterday". It never sends into an open chat, because the read closes that chat for a share (D-TCH-8).
+   - A test opens the dock first, with a solo chat on the screen, and proves that the text goes to a new chat. The dock can join an ask into the open chat (`ask.join`). If the test shows that, the fix goes in the dock, not in the page.
+5. The brief calls `GET /team-chats/day` without `messages`. It shows no text of a message. The label of an open item is words of the model, and it can hold words of a message. Only a reader gets it (D271).
 6. A member who reads no group sees no brief. An admin who is not named sees no brief.
 7. The states: loading, empty, an error, and 1 to 50 groups. The captures show light and dark, 1440 and 390 px, compact density and a changed accent (skill `visual-review`).
 
