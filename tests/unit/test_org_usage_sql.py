@@ -223,10 +223,29 @@ class TestTheGate:
     def test_the_route_declares_the_flag_the_floor_and_the_audit_read(self, usage_tree) -> None:
         """Both routes (the report and its status check) carry the same gates."""
         src = USAGE.read_text(encoding="utf-8")
-        assert src.count("Depends(require_member_usage_flag)") == 2
+        # Three routes carry the flag: the report, its check and the own read
+        # (ORG-USAGE-3a). Only the two admin routes carry the admin gates.
+        assert src.count("Depends(require_member_usage_flag)") == 3
         assert src.count("require_permission(AUDIT_READ)") == 2
         assert src.count("Depends(require_admin_user)") == 2
         assert _constants(usage_tree)["AUDIT_READ"] == "admin:audit:read"
+
+    def test_the_own_read_has_the_flag_and_no_admin_gate(self, usage_tree) -> None:
+        """ORG-USAGE-3a: a plain member reads their own row, so the own read
+        carries the flag and no admin right. The flag comes first."""
+        pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
+        from gateway.routes.admin import me_router
+        from gateway.routes.admin.usage import require_member_usage_flag
+
+        route = next(r for r in me_router.routes if getattr(r, "path", "") == "/auth/me/usage")
+        deps = [d.call for d in route.dependant.dependencies]
+        assert deps[0] is require_member_usage_flag
+        fn = next(n for n in ast.walk(usage_tree)
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name == "my_usage")
+        body = ast.unparse(fn)
+        assert "require_admin_user" not in body and "AUDIT_READ" not in body
+        # The member key of the SQL is the session email, never request input.
+        assert "member=email" in body and "user.email" in body
 
     def test_the_status_check_runs_no_sql(self, usage_tree) -> None:
         """Fix round 1 (cost): the page asks the check on load, so it opens
@@ -246,10 +265,11 @@ class TestTheGate:
     def test_no_route_parameter_names_an_org_or_a_person(self) -> None:
         """R5 and R11: the route takes no query, path or body parameter."""
         pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
-        from gateway.routes.admin import router
+        from gateway.routes.admin import me_router, router
 
-        for path in ("/admin/usage/members", "/admin/usage/status"):
-            route = next(r for r in router.routes if getattr(r, "path", "") == path)
+        routes = list(router.routes) + list(me_router.routes)
+        for path in ("/admin/usage/members", "/admin/usage/status", "/auth/me/usage"):
+            route = next(r for r in routes if getattr(r, "path", "") == path)
             params = route.dependant.query_params + route.dependant.path_params
             assert params == [] and route.dependant.body_params == [], path
 
@@ -291,9 +311,59 @@ class TestTheConsoleClientWindow:
         sent = self._capture(monkeypatch)
         with pytest.raises(ValueError):
             asyncio.run(billing_read_on_console(
-                "usage_activity", actor_email="a@x.test", scope="org",
+                "usage_apps", actor_email="a@x.test", scope="org",
                 window=(date(2026, 12, 7), date(2026, 12, 13))))
         assert sent == []
+
+    def test_the_own_read_sends_the_self_scope_and_the_window(self, monkeypatch) -> None:
+        """ORG-USAGE-3a: the activity door takes the window with ``self``."""
+        from acb_auth.console_resolve import billing_read_on_console
+
+        sent = self._capture(monkeypatch)
+        asyncio.run(billing_read_on_console(
+            "usage_activity", actor_email="a@x.test", scope="self",
+            window=(date(2026, 12, 7), date(2026, 12, 13))))
+        assert sent == [("/registry/usage/activity", {
+            "actor_email": "a@x.test", "scope": "self",
+            "start": "2026-12-07", "end": "2026-12-13"})]
+
+    def test_the_billing_activity_read_sends_no_window(self, monkeypatch) -> None:
+        from acb_auth.console_resolve import billing_read_on_console
+
+        sent = self._capture(monkeypatch)
+        asyncio.run(billing_read_on_console("usage_activity", actor_email="a@x.test"))
+        assert sent == [("/registry/usage/activity", {
+            "actor_email": "a@x.test", "scope": "self"})]
+
+
+class TestTheOwnRead:
+    """ORG-USAGE-3a: one statement serves both routes, with the member fixed."""
+
+    def test_each_statement_takes_the_member_key(self, usage_tree) -> None:
+        consts = _constants(usage_tree)
+        probe = "CAST(:member AS text) IS NULL"
+        wants = {"ROSTER_SQL": 1, "QUESTIONS_SQL": 1, "TASKS_SQL": 1, "LAST_ACTIVE_SQL": 2}
+        for name, count in wants.items():
+            assert consts[name].count(probe) == count, name
+            assert consts[name].count("= CAST(:member AS text)") == count, name
+
+    def test_the_own_read_calls_the_one_reader(self, usage_tree) -> None:
+        """No second query: both routes call ``_read_counts``."""
+        src = USAGE.read_text(encoding="utf-8")
+        assert src.count("await _read_counts(db, org_id, lo, hi") == 2
+        assert src.count("text(QUESTIONS_SQL)") == 1
+        assert src.count("text(LAST_ACTIVE_SQL)") == 1
+
+    def test_the_own_credits_come_from_the_self_scope(self, usage_tree) -> None:
+        fn = next(n for n in ast.walk(usage_tree)
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name == "_own_credits")
+        body = ast.unparse(fn)
+        assert "'usage_activity'" in body and "scope='self'" in body
+        assert "usage_members" not in body
+
+    def test_the_activity_page_is_the_consoles_page(self, usage_tree) -> None:
+        store = _constants(ast.parse(STORE.read_text(encoding="utf-8")))
+        assert _constants(usage_tree)["_ACTIVITY_PAGE"] == store["SPEND_PAGE_SIZE"]
 
 
 def test_the_r8_half_is_named_in_the_ci_skip_guard() -> None:
@@ -301,9 +371,11 @@ def test_the_r8_half_is_named_in_the_ci_skip_guard() -> None:
     from tests.unit import _r8_lists as r8_lists
 
     assert "tests/unit/test_org_usage_r8.py" in r8_lists.must_run()
+    assert "tests/unit/test_org_usage_self_r8.py" in r8_lists.must_run()
 
 
-@pytest.mark.parametrize("path", ["/admin/usage/members", "/admin/usage/status"])
+@pytest.mark.parametrize("path", ["/admin/usage/members", "/admin/usage/status",
+                                  "/auth/me/usage"])
 def test_no_session_is_401(monkeypatch, path) -> None:
     """Fix round 2: a request with no session gets 401 from the app-wide
     guard, before the flag, the permission and any read."""

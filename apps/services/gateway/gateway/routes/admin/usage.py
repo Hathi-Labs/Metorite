@@ -20,6 +20,21 @@ the rest line add up to it.
 load. It has the gates of the report, runs no SQL, and answers
 ``{"on": true}``. The report read runs only when an admin opens the tab.
 
+## The member's own read (ORG-USAGE-3a, task 6261)
+
+``GET /auth/me/usage`` answers the row of the session member, with the same
+five counts over the same 7 days. It runs the same four statements, through
+``_read_counts``, with the member key fixed in the SQL. So one query serves
+both routes, and the own read reads no colleague's row. It takes no query
+parameter and no body. The member and the org come from the session (R5).
+The flag gate comes first, as above. It needs no admin right, because a
+member reads only their own row.
+
+The AI number comes from the ``self`` scope of the Console activity door,
+with the window of the report (``_own_credits``). That door names only the
+acting member, so no request can read a colleague's number. The account
+menu shows "Your usage" only on a 200 of this read. Nothing here writes.
+
 ## Who may read it
 
 * ``MEMBER_USAGE_ORGS`` must hold the org of the session, or the route
@@ -65,7 +80,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from datetime import time as day_time
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user, require_permission
@@ -83,6 +98,7 @@ from gateway.routes.admin._common import (
     require_admin_user,
     router,
 )
+from gateway.routes.admin.me import me_router
 from gateway.studio.user_tool_runs import builds_by_member
 from sqlalchemy import text
 
@@ -108,10 +124,20 @@ APP_STUDIO = "studio"
 #: The Console's word for credits with no member (``store.UNATTRIBUTED_ACTIVITY``).
 _UNATTRIBUTED = "unattributed"
 
+#: The page of the Console activity read (``store.SPEND_PAGE_SIZE``). A full
+#: page can leave rows out, so the own read cannot add an exact total from
+#: it. ``test_org_usage_sql.py`` holds the two equal.
+_ACTIVITY_PAGE = 100
+
 _FOUR_PLACES = Decimal("0.0001")
 
 
 # ── The SQL. Counts and days only (§12.5 rule 1) ────────────────────────────
+#
+# Each statement takes ``:member``. NULL reads every member, for the report.
+# A lower-cased email reads that member only, for the own read
+# (ORG-USAGE-3a). So one statement serves both routes, and the own read
+# never reads the row of a colleague.
 
 #: The roster that the Members tab reads, each status but ``removed``.
 ROSTER_SQL = """
@@ -122,6 +148,7 @@ SELECT u.email AS email,
   FROM app_user u
  WHERE u.organization_id = CAST(:org AS uuid)
    AND u.status <> 'removed'
+   AND (CAST(:member AS text) IS NULL OR lower(u.email) = CAST(:member AS text))
  ORDER BY lower(u.email)
 """
 
@@ -137,6 +164,7 @@ SELECT lower(m.author_email) AS email_key,
    AND m.role = 'user'
    AND m.member_typed IS NOT FALSE
    AND m.author_email IS NOT NULL
+   AND (CAST(:member AS text) IS NULL OR lower(m.author_email) = CAST(:member AS text))
    AND m.created_at >= :lo
    AND m.created_at < :hi
  GROUP BY lower(m.author_email)
@@ -162,6 +190,7 @@ SELECT lower(t.created_by) AS email_key,
   FROM pm_tasks t
  WHERE t.organization_id = CAST(:org AS uuid)
    AND t.source = 'manual'
+   AND (CAST(:member AS text) IS NULL OR lower(t.created_by) = CAST(:member AS text))
    AND (t.recurrence_id IS NULL
         OR NOT EXISTS (SELECT 1 FROM pm_tasks f
                         WHERE f.recurrence_id = t.recurrence_id
@@ -191,6 +220,8 @@ SELECT a.email_key AS email_key,
            AND m.role = 'user'
            AND m.member_typed IS NOT FALSE
            AND m.author_email IS NOT NULL
+           AND (CAST(:member AS text) IS NULL
+                OR lower(m.author_email) = CAST(:member AS text))
            AND m.created_at >= :since
          GROUP BY lower(m.author_email)
         UNION ALL
@@ -198,6 +229,8 @@ SELECT a.email_key AS email_key,
           FROM pm_tasks t
          WHERE t.organization_id = CAST(:org AS uuid)
            AND t.source = 'manual'
+           AND (CAST(:member AS text) IS NULL
+                OR lower(t.created_by) = CAST(:member AS text))
            AND (t.recurrence_id IS NULL
                 OR NOT EXISTS (SELECT 1 FROM pm_tasks f
                                 WHERE f.recurrence_id = t.recurrence_id
@@ -305,11 +338,139 @@ async def _console_credits(
     return out
 
 
-# ── The route ────────────────────────────────────────────────────────────────
+async def _own_credits(actor_email: str, start: date, end: date) -> Decimal | None:
+    """The credits of the session member over the window (ORG-USAGE-3a).
+
+    The ``self`` scope of the Console activity door names only the acting
+    member, so no request reads a colleague's number. ``None`` when the
+    Console gives no answer that the page can use: an unwired box, an outage,
+    a refusal, an answer of another window or of another scope, or a full
+    page (a full page can leave rows out, so its sum is not exact).
+    """
+    if not is_wired():
+        _log.warning("usage_self.console_unwired")
+        return None
+    try:
+        status_code, payload = await billing_read_on_console(
+            "usage_activity", actor_email=actor_email, scope="self", window=(start, end),
+        )
+    except ConsoleBillingUnavailable as exc:
+        _log.warning("usage_self.console_unavailable", error=str(exc)[:200])
+        return None
+    except Exception as exc:  # the counts must still show (§12.8 i)
+        _log.warning("usage_self.console_failed", error=type(exc).__name__)
+        return None
+    rows = payload.get("rows") if isinstance(payload, dict) else None
+    if status_code != 200 or not isinstance(rows, list):
+        _log.warning("usage_self.console_refused", status=status_code)
+        return None
+    if payload.get("windowDays") != USAGE_WINDOW_DAYS:
+        # A Console that ignored the window answers 30 days.
+        _log.warning("usage_self.console_window", days=payload.get("windowDays"))
+        return None
+    # The self scope echoes the acting member. An answer for the whole org
+    # echoes null, and it must never show as the member's own number.
+    if str(payload.get("member") or "").strip().lower() != actor_email.strip().lower():
+        _log.warning("usage_self.console_scope")
+        return None
+    if len(rows) >= _ACTIVITY_PAGE:
+        _log.warning("usage_self.console_page", rows=len(rows))
+        return None
+    total = Decimal(0)
+    try:
+        for row in rows:
+            total += Decimal(str(row.get("credits") or "0"))
+    except (ArithmeticError, AttributeError, ValueError):
+        _log.warning("usage_self.console_shape")
+        return None
+    return total
+
+
+# ── The one reader of both routes ────────────────────────────────────────────
 
 
 def _days(value: Any) -> set[str]:
     return {str(d) for d in (value or []) if d}
+
+
+class _Counts(NamedTuple):
+    """The answers of the four statements and the build count, by email key."""
+
+    roster: list[Any]
+    asked: dict[str, Any]
+    made: dict[str, Any]
+    built: dict[str, int]
+    latest: dict[str, Any]
+
+
+async def _read_counts(
+    db: Any, org_id: str, lo: datetime, hi: datetime, *, member: str | None = None
+) -> _Counts:
+    """Run the statements of the read in the caller's tenant session.
+
+    ``member`` is ``None`` for the report, which reads every member. For the
+    own read, it is the lower-cased email of the session member, and each
+    statement reads that member only. The caller opened ``db`` with
+    ``_tenant_session()``, so FORCE RLS binds each statement too.
+    """
+    base = {"org": org_id, "member": member}
+    window = {**base, "lo": lo, "hi": hi, "tz": REPORT_TZ}
+    roster = (await db.execute(text(ROSTER_SQL), base)).mappings().all()
+    questions = (await db.execute(text(QUESTIONS_SQL), window)).mappings().all()
+    tasks = (await db.execute(text(TASKS_SQL), window)).mappings().all()
+    built = await builds_by_member(db, lo, hi)
+    last = (
+        await db.execute(
+            text(LAST_ACTIVE_SQL),
+            {**base, "since": last_active_since(), "tz": REPORT_TZ},
+        )
+    ).mappings().all()
+    return _Counts(
+        roster=list(roster),
+        asked={r["email_key"]: r for r in questions},
+        made={r["email_key"]: r for r in tasks},
+        built=built,
+        latest={r["email_key"]: r["last_on"] for r in last},
+    )
+
+
+def _member_row(member: Any, counts: _Counts, credits: str | None) -> dict[str, Any]:
+    """One row of the five counts, for one roster member."""
+    key = member["email_key"]
+    q = counts.asked.get(key)
+    t = counts.made.get(key)
+    days = _days(q["days"] if q else None) | _days(t["days"] if t else None)
+    apps = []
+    if q:
+        apps.append(APP_CHAT)
+    if t:
+        apps.append(APP_PROJECTS)
+    if counts.built.get(key):
+        apps.append(APP_STUDIO)
+    at = counts.latest.get(key)
+    return {
+        "email": member["email"],
+        "name": member["display_name"] or "",
+        "status": member["status"],
+        "days_active": len(days),
+        "questions": int(q["questions"]) if q else 0,
+        "credits": credits,
+        "apps": apps,
+        # The India day, never a time (§12.2: no unit below a day).
+        "last_active": str(at) if at is not None else None,
+    }
+
+
+def _window_of(start: date, end: date) -> dict[str, Any]:
+    return {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "days": USAGE_WINDOW_DAYS,
+        "tz": REPORT_TZ,
+    }
+
+
+# ── The routes ───────────────────────────────────────────────────────────────
 
 
 @router.get(
@@ -345,73 +506,29 @@ async def usage_members(
 ) -> dict[str, Any]:
     """One row for each roster member, the company line and the rest line."""
     start, end, lo, hi = report_window()
-    window = {"lo": lo, "hi": hi, "tz": REPORT_TZ}
     async with _tenant_session() as db:
         org_id = await get_org_id(db, admin)
-        org = {"org": org_id}
-        roster = (await db.execute(text(ROSTER_SQL), org)).mappings().all()
-        questions = (
-            await db.execute(text(QUESTIONS_SQL), {**org, **window})
-        ).mappings().all()
-        tasks = (await db.execute(text(TASKS_SQL), {**org, **window})).mappings().all()
-        built = await builds_by_member(db, lo, hi)
-        last = (
-            await db.execute(
-                text(LAST_ACTIVE_SQL),
-                {**org, "since": last_active_since(), "tz": REPORT_TZ},
-            )
-        ).mappings().all()
+        counts = await _read_counts(db, org_id, lo, hi)
 
     # The Console hop runs after the session closed.
     credits = await _console_credits(admin.email or "", start, end)
 
-    asked = {r["email_key"]: r for r in questions}
-    made = {r["email_key"]: r for r in tasks}
-    latest = {r["email_key"]: r["last_on"] for r in last}
-
     rows: list[dict[str, Any]] = []
     shown_credits = Decimal(0)
-    for member in roster:
-        key = member["email_key"]
-        q = asked.get(key)
-        t = made.get(key)
-        days = _days(q["days"] if q else None) | _days(t["days"] if t else None)
-        apps = []
-        if q:
-            apps.append(APP_CHAT)
-        if t:
-            apps.append(APP_PROJECTS)
-        if built.get(key):
-            apps.append(APP_STUDIO)
+    for member in counts.roster:
         mine = None
         if credits is not None:
-            spent = credits.get(key, Decimal(0))
+            spent = credits.get(member["email_key"], Decimal(0))
             shown_credits += spent
             mine = _money(spent)
-        at = latest.get(key)
-        rows.append({
-            "email": member["email"],
-            "name": member["display_name"] or "",
-            "status": member["status"],
-            "days_active": len(days),
-            "questions": int(q["questions"]) if q else 0,
-            "credits": mine,
-            "apps": apps,
-            # The India day, never a time (§12.2: no unit below a day).
-            "last_active": str(at) if at is not None else None,
-        })
+        rows.append(_member_row(member, counts, mine))
 
     total = sum(credits.values(), Decimal(0)) if credits is not None else None
     # One set of people (fix round 1): the company line counts the members
     # with status `active`. Each other row stays, not counted.
     members = [r for r in rows if r["status"] == "active"]
     return {
-        "window": {
-            "start": start.isoformat(),
-            "end": end.isoformat(),
-            "days": USAGE_WINDOW_DAYS,
-            "tz": REPORT_TZ,
-        },
+        "window": _window_of(start, end),
         "rows": rows,
         "company": {
             "members": len(members),
@@ -422,5 +539,39 @@ async def usage_members(
         "rest": {
             "credits": _money(total - shown_credits) if total is not None else None,
         },
+        "ai": {"available": credits is not None},
+    }
+
+
+@me_router.get(
+    "/me/usage",
+    summary="My own usage counts over the last 7 days (ORG-USAGE-3a)",
+    dependencies=[Depends(require_member_usage_flag)],
+)
+async def my_usage(
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The row of the session member, with the five counts of the report.
+
+    It takes no query parameter and no body, so no request input names a
+    person or an org (R5). 404 off the flag, before any session opens. 404
+    also when the roster holds no row for the caller. It writes nothing.
+    """
+    email = str(user.email or "").strip().lower()
+    if "@" not in email:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    start, end, lo, hi = report_window()
+    async with _tenant_session() as db:
+        org_id = await get_org_id(db, user)
+        counts = await _read_counts(db, org_id, lo, hi, member=email)
+    mine = next((m for m in counts.roster if m["email_key"] == email), None)
+    if mine is None:
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    # The Console hop runs after the session closed.
+    credits = await _own_credits(user.email or "", start, end)
+    return {
+        "window": _window_of(start, end),
+        "row": _member_row(mine, counts, _money(credits) if credits is not None else None),
         "ai": {"available": credits is not None},
     }
