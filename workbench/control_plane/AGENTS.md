@@ -162,8 +162,9 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    `fit="regions"` fits the filled regions. A fit that fills regions stops at
    `REGIONS_FIT_MAX_ZOOM`, under the zoom where each fill stops. A country fits
    its main land (`mainLandBounds`). A short map keeps room for each pin name
-   and the credit (`pointsFitPadding`). A new size fits the map again, until
-   the member moves it. Fences:
+   and the credit (`pointsFitPadding`). A fit of regions clears the legend and
+   the credit (`regionsFitPadding`). A new size fits the map again, until the
+   member moves it. Fences:
    `card.test.ts`, `records.test.ts` and `e2e/chat-map-card.spec.ts`.
    **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
    chat templates, the report card and the App Home draw it. Do not add a

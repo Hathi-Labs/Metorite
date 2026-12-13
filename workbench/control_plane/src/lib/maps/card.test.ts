@@ -28,6 +28,7 @@ import {
 import { boundsOfGeometry, fitPadding, MAIN_LAND_SHARE, mainLandBounds, regionsBounds } from "./geo";
 import {
   BORDER_MAX_ZOOM, CREDIT_STRIP_PX, LABEL_MAX_WIDTH_EM, LABEL_SIZE_PX, POINTS_FIT_MAX_ZOOM, pointsFitPadding, REGIONS_FIT_MAX_ZOOM,
+  regionsFitPadding,
 } from "./layers";
 import { colorOf } from "./records";
 
@@ -218,6 +219,11 @@ describe("fix round 2 (PR 4587)", () => {
     expect(pad.right).toBe(pad.left);
     // A tall map (the CRM page) keeps its padding.
     expect(pointsFitPadding(640)).toEqual({ top: fitPadding(640), right: fitPadding(640), bottom: fitPadding(640), left: fitPadding(640) });
+    // A fit of regions clears the legend at the top and the credit strip at the foot.
+    const regions = regionsFitPadding(MAP_CARD_HEIGHT, 70);
+    expect(regions.top).toBeGreaterThan(70);
+    expect(regions.bottom).toBeGreaterThanOrEqual(CREDIT_STRIP_PX);
+    expect(regionsFitPadding(MAP_CARD_HEIGHT, 0).top).toBe(fitPadding(MAP_CARD_HEIGHT));
     // The map fits again on a new size, until the member moves it.
     const view = read("components/ui/MapView.tsx");
     expect(view).toMatch(/map\.on\("resize", \(\) => \{\s*const auto = autoFit\.current;\s*if \(!auto \|\| !sameView\(viewOf\(map\), auto\.at\)\) return;/);

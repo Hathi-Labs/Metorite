@@ -115,6 +115,16 @@ export function pointsFitPadding(height: number): { top: number; right: number; 
   return { top: base, right: side, bottom: name + CREDIT_STRIP_PX + base / 2, left: side };
 }
 
+/**
+ * The padding of a fit of regions, in px (MAPS-1b-i fix round 2): the filled regions clear the
+ * legend at the top and the credit strip at the foot. `legendBottom` is the foot of the legend in
+ * the map box, or 0 with no legend. On a phone the legend takes most of the width of the map.
+ */
+export function regionsFitPadding(height: number, legendBottom: number): { top: number; right: number; bottom: number; left: number } {
+  const base = fitPadding(height);
+  return { top: Math.max(base, legendBottom + base / 2), right: base, bottom: base + CREDIT_STRIP_PX, left: base };
+}
+
 const VALUE: Expression = ["coalesce", ["feature-state", "v"], 0];
 
 // ── 1 and 2. Points and clusters ─────────────────────────────────────────────

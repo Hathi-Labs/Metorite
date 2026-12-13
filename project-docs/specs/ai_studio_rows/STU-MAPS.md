@@ -714,9 +714,9 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
   - A country fits its main land (`mainLandBounds`). That is its largest polygon, and each polygon with a third of that area. So France and Germany fit Europe. A state of India keeps its whole box.
   - Values under 1, such as a win rate, get a ramp and a legend. The answer names a region of 0 or less as "not filled".
   - The card carries `left_out`, and its note names the regions that the tool left out.
-  - A fit of points in a short map keeps room for each name and for the credit strip. A new size fits the map again until the member moves it.
+  - A fit of points in a short map keeps room for each name and for the credit strip. A fit of regions keeps them clear of the legend and the credit strip. A new size fits the map again until the member moves it.
   - The chat keeps 356 px for a card while its code loads (`MAP_CARD_SLOT_PX`). The tool catches a gateway that is down or slow.
-- **Known limits.** The number check of CRM-Q29 does not read the regions of a card yet. The legend of an outline card can cover a filled region at the top left.
+- **Known limits.** The number check of CRM-Q29 does not read the regions of a card yet.
 
 ---
 

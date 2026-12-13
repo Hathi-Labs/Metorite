@@ -120,8 +120,8 @@ test("the outline card fills the states and asks for no tile", async ({ page }) 
   const filled = await withMap<number>(page, `(map) => map.getFeatureState({ source: "cc-states", id: "IN-KA" }).v`);
   expect(filled).toBe(120);
   // Fix round 1 (P2-4): the card fits the six filled states, not all of India. Their box fills
-  // most of the card, in its width or in its height.
-  await expect.poll(() => withMap<number>(page, FILLED_SHARE), { timeout: 10_000 }).toBeGreaterThan(0.7);
+  // most of the card, in its width or in its height. Fix round 2: less the legend and the credit.
+  await expect.poll(() => withMap<number>(page, FILLED_SHARE), { timeout: 10_000 }).toBeGreaterThan(0.55);
   const fills = await withMap<number>(page, `(map) => map.queryRenderedFeatures({ layers: ["cc-states-fill"] }).length`);
   expect(fills).toBeGreaterThan(0);
   const land = await withMap<number>(page, `(map) => map.queryRenderedFeatures({ layers: ["cc-land"] }).length`);
@@ -190,6 +190,40 @@ const FILL_LAYERS = `["cc-countries-fill", "cc-countries-far-fill", "cc-states-f
 const renderedFills = (page: Page) =>
   withMap<string[]>(page, `(map) => map.queryRenderedFeatures({ layers: ${FILL_LAYERS}.filter((l) => map.getLayer(l)) }).map((f) => f.properties.key)`);
 
+/**
+ * The px that the box `[w, s, e, n]` overlaps the legend or the credit strip, in the canvas. The
+ * box of the filled states, or the main land of France and Germany.
+ */
+const OVERLAYS_HIT = (box: string) => `async (map) => {
+  let [w, s, e, n] = ${box};
+  if (w === null) {
+    const data = await map.getSource("cc-states").getData();
+    const keys = new Set(Object.keys(window.__filled ?? {}));
+    [w, s, e, n] = [180, 90, -180, -90];
+    const walk = (c) => { if (typeof c[0] === "number") { w = Math.min(w, c[0]); e = Math.max(e, c[0]); s = Math.min(s, c[1]); n = Math.max(n, c[1]); } else c.forEach(walk); };
+    for (const f of data.features) if (keys.has(f.properties.key)) walk(f.geometry.coordinates);
+  }
+  const a = map.project([w, n]), b = map.project([e, s]);
+  const at = map.getCanvas().getBoundingClientRect();
+  const legend = document.querySelector("[data-map-legend]").getBoundingClientRect();
+  const credit = document.querySelector("[data-map-credit]").getBoundingClientRect();
+  return { legend: Math.max(0, legend.bottom - at.top - a.y), credit: Math.max(0, b.y - (credit.top - at.top)) };
+}`;
+
+for (const [kind, box] of [["states", "[null]"], ["europe", "[-4.8, 42.3, 15.0, 54.9]"]] as const) {
+  for (const width of [1280, 390]) {
+    test(`the filled regions clear the legend and the credit (${kind}, ${width} px)`, async ({ page }) => {
+      // Fix round 2: on a phone the legend covered Maharashtra and the north of Germany.
+      await page.setViewportSize({ width, height: 800 });
+      const served = await open(page, `kind=${kind}`);
+      await ready(page);
+      await expect.poll(() => withMap<{ legend: number; credit: number }>(page, OVERLAYS_HIT(box)), { timeout: 10_000 })
+        .toEqual({ legend: 0, credit: 0 });
+      onlyOurHost(served);
+    });
+  }
+}
+
 test("one small state fills, at a zoom under the zoom where each fill stops", async ({ page }) => {
   // P1-2: a card of 320 px fits Delhi at zoom 8.55, and each fill stops at 8 (BORDER_MAX_ZOOM).
   const served = await open(page, "kind=delhi");
@@ -201,10 +235,11 @@ test("one small state fills, at a zoom under the zoom where each fill stops", as
 });
 
 test("France and Germany fit Europe, not the whole world", async ({ page }) => {
-  // P2-2: the box of France holds French Guiana, so the box of each polygon fits zoom 1.3.
+  // P2-2: the box of France holds French Guiana, so the box of each polygon fits zoom 1.3. The main
+  // land fits about zoom 2.9 in a card of 320 px, less the legend and the credit.
   const served = await open(page, "kind=europe");
   await ready(page);
-  await expect.poll(() => withMap<number>(page, "(map) => map.getZoom()"), { timeout: 10_000 }).toBeGreaterThan(3);
+  await expect.poll(() => withMap<number>(page, "(map) => map.getZoom()"), { timeout: 10_000 }).toBeGreaterThan(2.5);
   // The main land of both (Brest to Görlitz, the Pyrenees to the Baltic) is inside the card.
   const inside = await withMap<boolean>(page, `(map) => {
     const a = map.project([-4.8, 54.9]), b = map.project([15.0, 42.3]);

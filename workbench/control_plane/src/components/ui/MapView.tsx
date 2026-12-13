@@ -31,10 +31,11 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import {
-  boundsOf, clampHeight, fitPadding, INDIA_VIEW, placeCard as cardPlace, regionsBounds, splitMarkers, splitNote, ViewEchoes,
+  boundsOf, clampHeight, INDIA_VIEW, placeCard as cardPlace, regionsBounds, splitMarkers, splitNote, ViewEchoes,
 } from "@/lib/maps/geo";
 import {
-  composeStyle, LAYERS, pointsFitPadding, POINTS_FIT_MAX_ZOOM, regionLegend, REGIONS_FIT_MAX_ZOOM, SOURCES, STREET_SOURCE,
+  composeStyle, LAYERS, pointsFitPadding, POINTS_FIT_MAX_ZOOM, regionLegend, REGIONS_FIT_MAX_ZOOM, regionsFitPadding, SOURCES,
+  STREET_SOURCE,
 } from "@/lib/maps/layers";
 import { compactNumber } from "@/lib/numberFormat.mjs";
 import { canvasResolver, mapPalette, type MapPalette } from "@/lib/maps/paint";
@@ -316,6 +317,8 @@ export default function MapView({
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  /** The legend of the regions, so a fit of regions keeps them clear of it (fix round 2). */
+  const legendRef = useRef<HTMLDivElement>(null);
   /** True once the map fitted its markers. Each new map (Try again) fits again. */
   const fitted = useRef(false);
   /**
@@ -655,17 +658,21 @@ export default function MapView({
     const map = mapRef.current;
     if (!map || phase !== "ready" || view || fitted.current || fit === "none") return;
     const h = clampHeight(height);
-    // Fix round 2: a map that fills regions stops under BORDER_MAX_ZOOM (P1-2), and a fit of points
-    // keeps room for each name and for the credit strip (P2-5).
+    // Fix round 2: a map that fills regions stops under BORDER_MAX_ZOOM (P1-2). A fit of points keeps
+    // room for each name and for the credit strip (P2-5), and a fit of regions clears the legend and
+    // the credit strip. The legend can wrap at a new size, so each fit reads it again.
     const fills = fit === "regions" || Object.keys(latest.current.regions?.values ?? {}).length > 0;
     const maxZoom = fills ? REGIONS_FIT_MAX_ZOOM : POINTS_FIT_MAX_ZOOM;
-    const padding = fit === "regions" ? fitPadding(h) : pointsFitPadding(h);
+    const paddingNow = () => {
+      const legendEl = legendRef.current;
+      return fit === "regions" ? regionsFitPadding(h, legendEl ? legendEl.offsetTop + legendEl.offsetHeight : 0) : pointsFitPadding(h);
+    };
     const apply = (box2: MapBounds) => {
       fitted.current = true;
       const [w, s, e, n] = box2;
       const go = () => {
         if (w === e && s === n) map.jumpTo({ center: [w, s], zoom: Math.min(11, maxZoom) });
-        else map.fitBounds([[w, s], [e, n]], { padding, maxZoom, duration: 0 });
+        else map.fitBounds([[w, s], [e, n]], { padding: paddingNow(), maxZoom, duration: 0 });
       };
       moveSelf(map, go);
       autoFit.current = { go, at: viewOf(map) };
@@ -756,6 +763,7 @@ export default function MapView({
         // The legend of the regions (fix round 1): each step of the ramp with its lowest value, and
         // the readout of the region that the member pressed. Colour is never the only signal.
         <div
+          ref={legendRef}
           className="absolute left-2 top-2 z-10 max-w-[calc(100%-4rem)] rounded-lg border border-border bg-card px-2 py-1 text-xs text-foreground shadow-sm"
           data-map-legend=""
         >
