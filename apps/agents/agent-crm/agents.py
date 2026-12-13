@@ -742,11 +742,76 @@ def _row_line(slug: str, row: dict[str, Any]) -> str:
     return "".join(bits)
 
 
+# ── Places (CRX 11a-c, dark behind CRM_PLACES_ORGS) ──────────────────────────
+
+#: What the chat says when a place is asked and the CRM has no places. Nothing
+#: was searched or written, so an org off the flag sees the answers of before.
+_PLACES_OFF = (
+    "Places are not open for this CRM yet, so nothing was searched or changed. "
+    "An admin can turn them on."
+)
+
+#: The names that a place takes in a tool, and the key of each on the wire.
+_PLACE_KEYS: dict[str, str] = {
+    "country": "country_code", "country_code": "country_code",
+    "state": "state_name", "state_name": "state_name",
+    "city": "city", "pin": "pin", "pin_code": "pin", "postal_code": "pin",
+}
+
+
+async def _places_on() -> bool:
+    """True when this CRM has places: ``places`` in ``GET /crm/mode``, which
+    ``flags.places_allowed`` sets. The chat never reads the flag itself."""
+    try:
+        mode = await _get("/crm/mode")
+    except GatewayRefusal:
+        return False
+    return isinstance(mode, dict) and mode.get("places") is True
+
+
+def _place_body(raw: Any) -> tuple[dict[str, str | None], str]:
+    """The ``place`` of a write from what the model passed, and a refusal in
+    words. An empty value is a typed clear (null), as the record form sends it."""
+    if not isinstance(raw, dict) or not raw:
+        return {}, "Give the place as country, state, city or pin."
+    body: dict[str, str | None] = {}
+    for name, value in raw.items():
+        key = _PLACE_KEYS.get(str(name).strip().lower())
+        if key is None:
+            return {}, (f"'{name}' is not a part of a place. Use country, state, city "
+                        "or pin.")
+        words = " ".join(str(value).split()) if value is not None else ""
+        body[key] = words or None
+    return body, ""
+
+
+def _place_words(place: Any) -> str:
+    """One place as the card and the answer say it: "Bengaluru, Karnataka 560066"."""
+    if not isinstance(place, dict):
+        return "(none)"
+    parts = [str(place[k]) for k in ("city", "state_name", "country_code") if place.get(k)]
+    line = ", ".join(parts)
+    if place.get("pin"):
+        line = f"{line} {place['pin']}".strip()
+    return line or "(none)"
+
+
+def _place_filters(state: str, city: str, country: str, no_place: bool) -> dict[str, str]:
+    """The place pairs of a list read: the same names as the list of the screen."""
+    pairs = {"place.state": state, "place.city": city, "place.country": country}
+    found = {k: " ".join(str(v).split()) for k, v in pairs.items() if str(v or "").strip()}
+    if no_place:
+        found["place"] = "none"
+    return found
+
+
 # ── Read tools ───────────────────────────────────────────────────────────────
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def search_crm(
-    query: str, entity: str | None = None, limit: int = 10,
+    query: str = "", entity: str | None = None, limit: int = 10,
+    place_state: str = "", place_city: str = "", place_country: str = "",
+    no_place: bool = False,
 ) -> str:
     """Search the CRM for leads, deals, contacts or organizations by name, email
     or company. Pass entity='leads'|'deals'|'contacts'|'organizations' to search
@@ -760,7 +825,17 @@ async def search_crm(
     in one query ("Sharath 3D printer"). It is not semantic search. The
     answer also lists NEAR SPELLINGS ("Sharat" for "Sharath") after the
     matches, and says so: they are not matches. Converted leads are
-    excluded, matching the app's own lead list."""
+    excluded, matching the app's own lead list.
+
+    To list or count by place, pass place_state ("Karnataka"), place_city
+    ("Pune"), place_country (two letters, "IN") or no_place true, and leave the
+    query empty. The count is the count of the list in the app with the same
+    place filter. It works only when the CRM has places."""
+    pairs = _place_filters(place_state, place_city, place_country, no_place)
+    if pairs and not await _places_on():
+        return _PLACES_OFF
+    if not str(query or "").strip() and not pairs:
+        return "What should I search for? Give a name, an email, or a place."
     slugs = [_entity_slug(entity)] if entity else list(ENTITY_LABELS)
     # D1 (CRM-C7): a tool answer holds at most 50 rows.
     capped = max(1, min(int(limit or 10), 50))
@@ -772,9 +847,10 @@ async def search_crm(
         # HRD-18a: `also` adds the near spellings after the exact rows, and
         # answers them alone when nothing matches. A wrong exact hit
         # ("Sharath .") must not hide the record the member meant ("Sharat").
-        data = await _get(
-            f"/crm/{slug}", {"q": query, "page_size": capped, "near": "also"},
-        )
+        asked: dict[str, Any] = {"page_size": capped, **pairs}
+        if str(query or "").strip():
+            asked.update({"q": query, "near": "also"})
+        data = await _get(f"/crm/{slug}", asked)
         rows = (data or {}).get("rows") or []
         exact = [r for r in rows if r.get("near") is not True]
         near = [r for r in rows if r.get("near") is True]
@@ -807,10 +883,13 @@ async def search_crm(
         # raises before this line, so it never gets the pointer.
         from acb_skills.company_search_tools import with_zero_pointer
 
+        if not str(query or "").strip():
+            return f"Nothing in {scope} matches that place."
         return with_zero_pointer(f"Nothing in {scope} matches '{query}'.")
     if not sections:
         return _near_answer(query) + "\n\n" + "\n\n".join(near_sections)
-    out = f"Matches for '{query}' ({total}):\n\n" + "\n\n".join(sections)
+    what = f"'{query}'" if str(query or "").strip() else "that place"
+    out = f"Matches for {what} ({total}):\n\n" + "\n\n".join(sections)
     if near_lines:
         out += "\n\n" + NEAR_ALSO + "\n" + "\n".join(near_lines) + "\n" + NEAR_NOTE
     return out
@@ -1381,11 +1460,13 @@ async def create_lead(
     phone: str | None = None,
     organization_name: str | None = None,
     description: str | None = None,
+    place: dict[str, Any] | None = None,
 ) -> str:
     """Create a new lead in the CRM — a person or company somebody has just
     heard from and wants tracked. Pass their name, and whatever else is known:
     email, phone, the company they are from, and a description of what they
-    want.
+    want. Pass place ({"city": "Pune", "state": "Maharashtra", "pin": "411001"})
+    when the CRM has places. A PIN fills the rest.
 
     The person you are acting for is asked to approve before anything is
     created, and nothing is created if they decline. The new lead is OWNED by
@@ -1413,6 +1494,13 @@ async def create_lead(
         cleaned = str(value or "").strip()
         if cleaned:
             payload[key] = cleaned
+    if place is not None:
+        if not await _places_on():
+            return _PLACES_OFF
+        body, why_not = _place_body(place)
+        if why_not:
+            return f"{why_not} No lead was created."
+        payload["place"] = body
 
     from acb_skills.ask_tools import request_confirmation
     _where = f" at {payload['organization_name']}" if organization_name else ""
@@ -1422,7 +1510,11 @@ async def create_lead(
         close_on_steer=True,
         title="Create this CRM lead?",
         detail=f"{name}{_where}" + (f" · {payload['email']}" if email else ""),
-        context=await _held_fields_block(payload),
+        context=await _held_fields_block({
+            **payload,
+            **({"place": _place_words({k: v for k, v in payload["place"].items() if v})}
+               if "place" in payload else {}),
+        }),
     )
     if not answer:
         return _not_written(
@@ -3249,9 +3341,17 @@ async def crm_update_record(
     columns = _EDITABLE_COLUMNS[slug]
     asked: dict[str, Any] = {}
     asked_custom: dict[str, Any] = {}
+    place_asked: dict[str, str | None] = {}
     for key, value in fields.items():
         name = str(key).strip()
-        if name:
+        if name == "place" and slug != "deals":
+            # CRX 11a-c: the place of a lead, a contact or a company.
+            if not await _places_on():
+                return _PLACES_OFF
+            place_asked, why_not = _place_body(value)
+            if why_not:
+                return f"{why_not} Nothing was changed."
+        elif name:
             (asked if name in columns else asked_custom)[name] = value
 
     # Read first: the card shows the old value beside the new one.
@@ -3261,6 +3361,14 @@ async def crm_update_record(
     # card, from the same read, so a change while the card waits is a 412.
     version = _card_version(slug, current)
     changed, changed_custom, shown = _record_diff(asked, asked_custom, current)
+    place_changed: dict[str, str | None] = {}
+    if place_asked:
+        held_place = current.get("place") if isinstance(current.get("place"), dict) else {}
+        place_changed = {k: v for k, v in place_asked.items()
+                         if _shown(held_place.get(k)) != _shown(v)}
+        if place_changed:
+            after = {**held_place, **place_changed}
+            shown["place"] = (_place_words(held_place), _place_words(after))
     if not shown:
         return "Those fields already hold those values, so nothing was changed."
     if "company_id" in shown:
@@ -3271,6 +3379,8 @@ async def crm_update_record(
     payload: dict[str, Any] = dict(changed)
     if changed_custom:
         payload["custom"] = changed_custom
+    if place_changed:
+        payload["place"] = place_changed
 
     target = _row_title(slug, current)
     label = ENTITY_LABELS[slug].lower()
