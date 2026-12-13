@@ -10,7 +10,7 @@
  */
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import Badge, { type BadgeTone } from "@/components/ui/Badge";
@@ -37,8 +37,6 @@ import {
 import { useLate } from "../lib/useLate";
 import { messageCount, timeOf, insightHeading, type InsightKind } from "../lib/words";
 import { groupHref } from "./GroupPane";
-
-const PANEL = "team-chats-brief";
 
 const TONES: Readonly<Record<InsightKind, BadgeTone>> = {
   decision: "success",
@@ -97,18 +95,23 @@ export default function DailyBrief() {
   const [loading, setLoading] = useState(true);
   const late = useLate(loading);
 
+  /** The number of the newest read. An older answer never replaces a newer one. */
+  const newest = useRef(0);
+
   const read = useCallback(
     (which: BriefDay, signal?: AbortSignal) => {
       const { start, end } = dayWindow(which);
+      const mine = ++newest.current;
       setLoading(true);
       setError(null);
       readDay(start, end, signal).then(
         (found) => {
+          if (mine !== newest.current) return;
           setAnswer(toBrief(found));
           setLoading(false);
         },
         (err) => {
-          if (isAbort(err)) return;
+          if (isAbort(err) || mine !== newest.current) return;
           setAnswer(null);
           setError(asTeamChatError(err).message);
           setLoading(false);
@@ -139,8 +142,12 @@ export default function DailyBrief() {
             chrome="inline"
             tabs={BRIEF_DAYS.map((d) => ({ id: d.id, label: d.label }))}
             activeTab={day}
-            panelId={PANEL}
-            onTabChange={(id) => setDay(id as BriefDay)}
+            onTabChange={(id) => {
+              if (id === day) return;
+              // The rows of the other day leave at once, so they never sit under the wrong tab.
+              setAnswer(null);
+              setDay(id as BriefDay);
+            }}
           />
         </div>
         <Button
@@ -154,9 +161,8 @@ export default function DailyBrief() {
       </div>
 
       <div
-        id={`${PANEL}-panel`}
-        role="tabpanel"
-        aria-labelledby={`${PANEL}-tab-${day}`}
+        role="region"
+        aria-label={`Daily brief for ${day}`}
         aria-busy={loading}
         className="max-h-[40vh] overflow-y-auto"
       >
