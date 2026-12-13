@@ -436,6 +436,8 @@ describe("the city lookup of the form (CRX 11a-c)", () => {
     const dubai = pickCity(india, { name: "Dubai", state_name: null, country_code: "AE" });
     expect(dubai.state_name).toBe("");
     expect(dubai.country_code).toBe("AE");
+    // The PIN of India does not stay beside a city of another country.
+    expect(pickCity({ ...india, pin: "560066" }, { name: "Dubai", state_name: null, country_code: "AE" }).pin).toBe("");
   });
 
   it("the hint names the state and the country", () => {

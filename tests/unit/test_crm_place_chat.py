@@ -160,3 +160,13 @@ def test_the_words_of_a_place_match_the_screen() -> None:
                             "country_code": "IN", "pin": "560066"}) == "Bengaluru, Karnataka 560066"
     assert _M._place_words({"country_code": "IN"}) == "India"
     assert _M._place_words({"city": "Dubai", "country_code": "AE"}) == "Dubai, AE"
+
+
+async def test_a_pin_only_edit_says_the_pin_fills_the_city(monkeypatch) -> None:
+    asked = approve(monkeypatch)
+    stored = {"city": "Pune", "state_name": "Maharashtra", "country_code": "IN", "pin": "411001"}
+    _gateway(monkeypatch, places=True, stored=stored)
+    await _M.crm_update_record("leads", _ID, {"place": {"pin": "560066"}})
+    context = asked[0]["context"]
+    assert "→ 560066 (the PIN fills the city and the state" in context
+    assert "Pune, Maharashtra 560066" not in context

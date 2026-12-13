@@ -803,7 +803,7 @@ def _place_words(place: Any) -> str:
 
 #: Said on the card when a PIN is in the new place: the gateway fills what the
 #: member did not type from the PIN (``places.plan_place``).
-_PIN_FILLS = " (the PIN fills a city or state that is not given)"
+_PIN_FILLS = " (the PIN fills the city and the state that are not given)"
 
 
 def _place_filters(state: str, city: str, country: str, no_place: bool) -> dict[str, str]:
@@ -3351,7 +3351,12 @@ def _place_changed(
         return {}
     if "pin" in changed:
         changed = dict(asked)
-    new = _place_words({**held, **changed}) + (_PIN_FILLS if "pin" in changed else "")
+    if "pin" in changed:
+        # The PIN fills each part that the change does not name, so the parts
+        # that the place held before are not the parts it holds after.
+        new = _place_words({k: v for k, v in changed.items() if v}) + _PIN_FILLS
+    else:
+        new = _place_words({**held, **changed})
     shown["place"] = (_place_words(held), new)
     return changed
 
@@ -3447,7 +3452,7 @@ async def crm_update_record(
         # HRD-10c: a 412 wrote nothing. Each other refusal keeps its own path.
         return await _changed_since_card(
             slug, record, target, current,
-            [*changed, *(['place'] if place_changed else [])], list(changed_custom),
+            list(changed), list(changed_custom),
             stale.current,
         )
     return f"Changed {target}: " + "; ".join(
