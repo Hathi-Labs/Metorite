@@ -15043,6 +15043,12 @@ _BOX_ACCOUNT_INPUT: dict[str, Any] = {
                         "enum": list(agent_oauth.BOX_ACCOUNT_USAGE_ERRORS),
                         "description": "Why the use is not known, as a closed word,"
                                        " or null."},
+        # FORGE-W10b: one lower-case letter or digit. Never a name or a domain.
+        "initial": {"type": "string",
+                    "pattern": f"^{agent_oauth.BOX_ACCOUNT_INITIAL_PATTERN}$",
+                    "description": "The first character of the address of the"
+                                   " account: one lower-case letter or digit, or"
+                                   " null. Never a name and never a domain."},
     },
     "required": list(agent_oauth.BOX_ACCOUNT_REQUIRED),
     "additionalProperties": False,
@@ -15323,6 +15329,8 @@ _MACHINE_SCHEMA = _object({
         "weekly_pct": _NULLABLE_NUMBER,
         "weekly_resets_at": _NULLABLE_STRING,
         "usage_error": _NULLABLE_STRING,
+        # FORGE-W10b: one lower-case letter or digit, or null.
+        "initial": _NULLABLE_STRING,
     })}]},
     "accounts_at": _NULLABLE_STRING,
 })
@@ -15413,6 +15421,13 @@ _BOX_ACCOUNT_ID_RE = re.compile(agent_oauth.BOX_ACCOUNT_ID_PATTERN)
 _BOX_ACCOUNT_PLAN_RE = re.compile(agent_oauth.BOX_ACCOUNT_PLAN_PATTERN)
 _BOX_ACCOUNT_PROVIDERS = frozenset(agent_oauth.BOX_ACCOUNT_PROVIDERS)
 _BOX_ACCOUNT_USAGE_ERRORS = frozenset(agent_oauth.BOX_ACCOUNT_USAGE_ERRORS)
+_BOX_ACCOUNT_INITIAL_RE = re.compile(agent_oauth.BOX_ACCOUNT_INITIAL_PATTERN)
+
+
+def _box_initial(value: Any) -> str | None:
+    """FORGE-W10b. One lower-case letter or digit, else ``None``."""
+    return value if isinstance(value, str) and _BOX_ACCOUNT_INITIAL_RE.fullmatch(
+        value) else None
 
 
 def _box_accounts(value: Any) -> list[dict[str, Any]] | None:
@@ -15439,6 +15454,7 @@ def _box_accounts(value: Any) -> list[dict[str, Any]] | None:
             "weekly_pct": _box_pct(item.get("weekly_pct")),
             "weekly_resets_at": _map_time(item.get("weekly_resets_at")),
             "usage_error": _map_word(item.get("usage_error"), _BOX_ACCOUNT_USAGE_ERRORS),
+            "initial": _box_initial(item.get("initial")),
         })
     return out[:agent_oauth.BOX_ACCOUNTS_MAX]
 

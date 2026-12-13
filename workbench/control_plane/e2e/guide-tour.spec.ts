@@ -267,10 +267,13 @@ test.describe("desktop", () => {
     // The chat shows no tour line and no card.
     await expect(page.locator("[data-assistant]").getByText("Your day starts here")).toHaveCount(0);
     await expect(page.locator("[data-assistant] [data-guide-card]")).toHaveCount(0);
-    // ONE hole, the ring's box. A dimmed corner lies outside it.
+    // The ring is a hole, and a dimmed corner lies outside it.
     await expect(dim(page)).toHaveCount(1);
     const rb = (await ring(page).boundingBox())!;
-    await expect.poll(async () => (await holes(page)).length).toBe(1);
+    // GD-10b-2: the dock is open at this stop, so the dim leaves it clear: the ring and the dock are the two holes.
+    await expect.poll(async () => (await holes(page)).length).toBe(2);
+    const dockBox = (await page.locator('[data-guide="chat.panel"]').boundingBox())!;
+    await expect.poll(async () => (await holes(page)).some((h) => near(h.x, dockBox.x) && near(h.w, dockBox.width))).toBe(true);
     await expect.poll(async () => (await holes(page)).some((h) => near(h.x, rb.x) && near(h.y, rb.y) && near(h.w, rb.width) && near(h.h, rb.height))).toBe(true);
     // The dim layer's fill is the scrim token: it is not empty, and not black.
     const fill = await dim(page).locator("rect[mask]").evaluate((e) => getComputedStyle(e).fill);
@@ -357,14 +360,14 @@ test.describe("desktop", () => {
 });
 
 /**
- * `crm.add-lead` on /crm: step 1 opens the page (no anchor), step 2 rings New,
- * step 3 says "fill in the form" with no anchor. Every step shows ONE card. A
+ * `crm.convert-lead` on /crm: step 1 opens the page (no anchor), steps 2, 4 and 5
+ * say their words with no anchor, and step 3 rings Convert. Every step shows ONE card. A
  * step with no anchor draws NO dim, so the member can use the page, and End
  * stays reachable on every step (a phone has no Escape).
  */
 async function walkAddLead(page: Page): Promise<void> {
-  await page.goto("/?guide=crm.add-lead");
-  const total = 3;
+  await page.goto("/?guide=crm.convert-lead");
+  const total = 5;
   for (let i = 1; i <= total; i++) {
     await expect(card(page)).toHaveCount(1);
     await expect(card(page)).toContainText(`${i} of ${total}`);
@@ -375,9 +378,9 @@ async function walkAddLead(page: Page): Promise<void> {
     expect(c.x + c.width).toBeLessThanOrEqual(vp.width);
     expect(c.y).toBeGreaterThanOrEqual(0);
     expect(c.y + c.height).toBeLessThanOrEqual(vp.height);
-    // The step that points (2) has a dim, and a ring when New is on the page. The stub
-    // serves no CRM data, so New can be missing: the card then says so, and the dim covers the page.
-    if (i === 2) {
+    // The step that points (3) has a dim, and a ring when Convert is on the page. The stub
+    // serves no CRM record, so Convert is missing: the card then says so, and the dim covers the page.
+    if (i === 3) {
       await expect(dim(page)).toHaveCount(1);
       const found = (await ring(page).count()) > 0;
       if (!found) await expect(card(page)).toContainText("I can't point at it on this screen.");
@@ -396,14 +399,14 @@ async function walkAddLead(page: Page): Promise<void> {
 test.describe("a guide with steps that have no anchor", () => {
   test.describe("desktop 1280", () => {
     test.use({ viewport: { width: 1280, height: 860 } });
-    test("crm.add-lead shows the card on every step, a dim only where it points, and End works", async ({ page }) => {
+    test("crm.convert-lead shows the card on every step, a dim only where it points, and End works", async ({ page }) => {
       await stub(page);
       await walkAddLead(page);
     });
   });
   test.describe("phone 390", () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
-    test("crm.add-lead shows the card on every step, a dim only where it points, and End works", async ({ page }) => {
+    test("crm.convert-lead shows the card on every step, a dim only where it points, and End works", async ({ page }) => {
       await stub(page);
       await walkAddLead(page);
     });
@@ -564,5 +567,180 @@ test.describe("phone", () => {
     expect(c.y + c.height).toBeLessThanOrEqual(vp.height);
     await card(page).getByRole("button", { name: "Next" }).click();
     await expect(card(page)).toContainText("2 of 5");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GD-10b-2: the CRM add-deal walk, from the chat chip to Create.
+//
+// A member asks "How do I add a new deal?". The run names `crm.add-deal`. The
+// walk opens the Deals tab (the member was on Leads), rings New, and the
+// member presses it. The form opens, and the ring goes from field to field.
+// Next works INSIDE the open form, and the form stays open. The guide never
+// presses Create: the last stop rings it and no request goes out.
+// ---------------------------------------------------------------------------
+
+const CRM_ENTITY = { records: true, turned_off: false };
+
+async function crmStub(page: Page, posts: string[]): Promise<void> {
+  await page.route("**/api/crm/**", (route: Route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const p = url.pathname.replace(/^\/api\/crm\//, "");
+    if (req.method() !== "GET") {
+      posts.push(`${req.method()} ${p}`);
+      return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ id: "d1" }) });
+    }
+    let json: unknown = { rows: [], total: 0 };
+    if (p === "mode") {
+      json = { mode: "native", entities: { leads: CRM_ENTITY, contacts: CRM_ENTITY, organizations: CRM_ENTITY, deals: CRM_ENTITY } };
+    } else if (p === "connection") json = { connected: false, mode: "native" };
+    else if (p === "settings") json = { mode: "native", access: "all", access_groups: [] };
+    else if (p === "modules") json = [];
+    else if (p === "sync/status") json = { state: "idle", counts: {}, failed: 0 };
+    else if (p.startsWith("fields/")) json = url.searchParams.get("layout") ? { fields: [], sections: [] } : [];
+    else if (/^(views|statuses\/|lost-reasons|pipelines)/.test(p)) json = [];
+    else if (p === "pipeline") json = { lanes: [], total: 0 };
+    else if (p === "mapping/suggestions") json = { suggestions: [], overlays: [] };
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(json) });
+  });
+}
+
+/** The chat run: one short answer, and the CUSTOM event that names the guide. */
+async function chatNamesGuide(page: Page, guideId: string): Promise<void> {
+  await page.route("**/api/agent/chat", (route: Route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}");
+    if (body.reconnect) return route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
+    const frame = (e: unknown) => `data: ${JSON.stringify(e)}\n\n`;
+    return route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: [
+        frame({ type: "message_start", messageId: "m-1" }),
+        frame({ type: "custom", name: "guide", value: { guide_id: guideId } }),
+        frame({ type: "delta", content: "I will show you.", messageId: "m-1" }),
+        frame({ type: "message_end", messageId: "m-1" }),
+        frame({ type: "done" }),
+      ].join(""),
+    });
+  });
+}
+
+/** The member on Leads asks in the chat. The walk starts, and Next goes from the open step to New. */
+async function askAddDeal(page: Page, sent: string[]) {
+  // The first visit of /crm compiles the page, which can take a minute in a cold dev server.
+  test.setTimeout(150_000);
+  await stub(page);
+  await crmStub(page, sent);
+  await chatNamesGuide(page, "crm.add-deal");
+  // The member is on the LEADS tab, so the open step must move to Deals.
+  await page.goto("/crm?tab=leads");
+  await expect(page.locator('[data-guide="crm.new"]')).toBeVisible({ timeout: 45_000 });
+  await page.getByRole("button", { name: "Open the chat beside the page" }).click();
+  const dock = page.locator('[data-guide="chat.panel"]');
+  await expect(dock).toBeVisible();
+  const field = dock.getByRole("textbox", { name: /^Message / });
+  // A cold dev server can drop the first Enter, so the ask is sent again until the walk starts.
+  await expect(async () => {
+    await field.fill("How do I add a new deal?");
+    await field.press("Enter");
+    // Step 1 opens the Deals tab: the page moves. Then Next.
+    await expect(card(page)).toContainText("1 of 7", { timeout: 10_000 });
+  }).toPass({ timeout: 90_000 });
+  await expect(page).not.toHaveURL(/tab=leads/);
+  await card(page).getByRole("button", { name: "Next" }).click();
+  await expect(card(page)).toContainText("2 of 7");
+  return dock;
+}
+
+test.describe("GD-10b-2: the CRM add-deal walk", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("from the chat to Create: every field is ringed, Next works inside the open form, and Create is never pressed", async ({ page }) => {
+    const sent: string[] = [];
+    const dock = await askAddDeal(page, sent);
+    await expect(ring(page)).toBeVisible();
+    // The dock stays clear of the dim beside the page: two holes, the ring and the dock.
+    await expect.poll(async () => (await holes(page)).length).toBe(2);
+    const dockBox = (await dock.boundingBox())!;
+    expect((await holes(page)).find((h) => near(h.x, dockBox.x) && near(h.w, dockBox.width))).toBeTruthy();
+
+    // The member presses New. The DEAL form opens, not the lead form.
+    await page.locator('[data-guide="crm.new"]').click();
+    const dialog = page.getByRole("dialog", { name: "New deal" });
+    await expect(dialog).toBeVisible();
+    await expect(card(page)).toContainText("3 of 7");
+    await expect(card(page)).toContainText("press Tab");
+    await expect(ring(page)).toBeVisible();
+
+    // Over a dialog, the dim has ONE hole, the whole dialog. Only the Modal's own scrim dims the form.
+    const dlg = (await dialog.boundingBox())!;
+    await expect.poll(async () => (await holes(page)).length).toBe(1);
+    const hole = (await holes(page))[0];
+    expect(near(hole.x, dlg.x - 4) && near(hole.w, dlg.width + 8)).toBe(true);
+
+    // A press on Back inside the open form: the form stays open.
+    await card(page).getByRole("button", { name: "Next" }).click();
+    await expect(card(page)).toContainText("4 of 7");
+    await expect(dialog).toBeVisible();
+    await card(page).getByRole("button", { name: "Back" }).click();
+    await expect(card(page)).toContainText("3 of 7");
+    await expect(dialog).toBeVisible();
+
+    // A click into the name box does NOT move on. Typing does not. ONE press on Next moves ONE step.
+    await dialog.getByLabel(/^Deal name/).click();
+    await expect(card(page)).toContainText("3 of 7");
+    await dialog.getByLabel(/^Deal name/).pressSequentially("Acme, 50 pumps");
+    await expect(card(page)).toContainText("3 of 7");
+    await card(page).getByRole("button", { name: "Next" }).click();
+    await expect(card(page)).toContainText("4 of 7");
+    await page.waitForTimeout(400);
+    await expect(card(page)).toContainText("4 of 7");
+    await expect(dialog).toBeVisible();
+
+    // A Tab out of an EMPTY box into the next field of the dialog is a skip.
+    await dialog.getByLabel(/^Amount/).click();
+    await expect(card(page)).toContainText("4 of 7");
+    await page.keyboard.press("Tab");
+    await expect(card(page)).toContainText("5 of 7");
+
+    // Next through the two pickers.
+    await card(page).getByRole("button", { name: "Next" }).click();
+    await expect(card(page)).toContainText("6 of 7");
+    await expect(dialog).toBeVisible();
+    await card(page).getByRole("button", { name: "Next" }).click();
+    await expect(card(page)).toContainText("7 of 7");
+    await expect(card(page)).toContainText("Press Create when it looks right");
+    const create = page.locator('[data-guide="crm.form-create"]');
+    await expect(create).toBeVisible();
+    const ringBox = (await ring(page).boundingBox())!;
+    const createBox = (await create.boundingBox())!;
+    expect(near(ringBox.x, createBox.x - 4) && near(ringBox.y, createBox.y - 4)).toBe(true);
+
+    // The guide never presses Create: the form is open, and nothing was sent.
+    await expect(dialog).toBeVisible();
+    expect(sent).toEqual([]);
+    await expect(dialog.getByLabel(/^Deal name/)).toHaveValue("Acme, 50 pumps");
+
+    // The first Escape ends the tour and leaves the form, with its values. The second closes the form.
+    await page.keyboard.press("Escape");
+    await expect(card(page)).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByLabel(/^Deal name/)).toHaveValue("Acme, 50 pumps");
+    expect(sent).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  });
+});
+
+test.describe("GD-10b-2: a card never covers its anchor", () => {
+  test.use({ viewport: { width: 1024, height: 768 } });
+
+  test("at 1024 px with the chat open, the step 2 card is off the New button", async ({ page }) => {
+    await askAddDeal(page, []);
+    await expect(ring(page)).toBeVisible();
+    const c = await settledCard(page);
+    const n = (await page.locator('[data-guide="crm.new"]').boundingBox())!;
+    expect(overlaps(c, n), "card over New").toBe(false);
   });
 });

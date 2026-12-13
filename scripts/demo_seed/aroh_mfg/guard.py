@@ -16,6 +16,14 @@ check below holds. Each check is its own function, so a test can hit each one.
 6. No environment value names ``aroh.si`` or ``metorite.com``, and no value
    is over 64 KiB.
 7. No HTTP proxy variable is set.
+
+The production path (AROH-DEMO S11, task 6309). It opens only with an
+explicit PAIR: ``AROH_DEMO_STACK=aroh-prod-1`` AND ``AROH_DEMO_PROD=aroh-prod-1``.
+deploy.sh step 8e sets both only on its production path. With the pair:
+check 3 accepts a gateway that runs as ``prod``, check 4 is skipped (production
+has no Kite or Northwind), and check 5 allows exactly ONE other organization,
+with the domain ``dewin.in``. Checks 1, 6 and 7 do not change. Half of the
+pair, or ``AROH_DEMO_PROD`` with ``--local``, refuses.
 """
 
 from __future__ import annotations
@@ -27,6 +35,11 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 STACK_NAME = "aroh-app-test"
+#: The production VM (S11). Both halves of the pair must name it.
+PROD_STACK_NAME = "aroh-prod-1"
+PROD_KEY = "AROH_DEMO_PROD"
+#: The one real organization that the production path accepts beside Kaveri.
+PROD_ALLOWED_DOMAIN = "dewin.in"
 SEED_ORG_SLUGS = ("default", "northwind-demo")
 REAL_ORG_DOMAINS = ("dewin.in", "fracktal.in", "metorite.com")
 PROD_HOST_SUFFIXES = ("aroh.si", "metorite.com")
@@ -111,10 +124,26 @@ def check_loopback(env: Mapping[str, str]) -> None:
 
 # ── 2. The stack name ────────────────────────────────────────────────────
 
+def is_prod(env: Mapping[str, str]) -> bool:
+    """True only for the exact pair. ``check_stack`` refuses half of it."""
+    return (env.get("AROH_DEMO_STACK") == PROD_STACK_NAME
+            and env.get(PROD_KEY) == PROD_STACK_NAME)
+
+
 def check_stack(env: Mapping[str, str], local: bool = False) -> None:
+    got = env.get("AROH_DEMO_STACK", "")
+    if PROD_KEY in env or got == PROD_STACK_NAME:
+        # The production path: never with --local, and only as the exact pair.
+        if local:
+            raise GuardRefused(f"{PROD_KEY} is set with --local")
+        if not is_prod(env):
+            raise GuardRefused(
+                f"AROH_DEMO_STACK is {got!r} and {PROD_KEY} is "
+                f"{env.get(PROD_KEY, '')!r}: the production path needs both to be "
+                f"{PROD_STACK_NAME!r}")
+        return
     if local:
         return
-    got = env.get("AROH_DEMO_STACK", "")
     if got != STACK_NAME:
         raise GuardRefused(
             f"AROH_DEMO_STACK is {got!r}, not {STACK_NAME!r} "
@@ -135,7 +164,9 @@ def fetch_health(gateway_url: str) -> dict[str, Any]:
 
 def check_gateway_env(env: Mapping[str, str],
                       health: Callable[[str], Mapping[str, Any]] = fetch_health) -> None:
-    if env.get("ACB_ENV", "").strip().lower() == "prod":
+    """With the production pair (``is_prod``), the gateway may run as prod."""
+    prod = is_prod(env)
+    if not prod and env.get("ACB_ENV", "").strip().lower() == "prod":
         raise GuardRefused("ACB_ENV is prod")
     gateway = env.get("DEMO_GATEWAY_URL", DEFAULT_GATEWAY)
     try:
@@ -145,7 +176,7 @@ def check_gateway_env(env: Mapping[str, str],
     name = str((body or {}).get("env") or "").strip().lower()
     if not name:
         raise GuardRefused("the gateway /health names no env")
-    if name == "prod":
+    if name == "prod" and not prod:
         raise GuardRefused("the gateway runs as prod")
 
 
@@ -164,12 +195,32 @@ def check_seed_orgs(conn: Any) -> None:
 
 # ── 5. No real organization ──────────────────────────────────────────────
 
-def check_no_real_domains(conn: Any) -> None:
+def check_no_real_domains(conn: Any, prod: bool = False) -> None:
+    """No real domain. On the production path: exactly the Dewin org.
+
+    With ``prod``, the rows other than Kaveri (``world.ORG_ID``) must be
+    exactly ONE organization, and its domain must be exactly ``dewin.in``.
+    A second organization, a blank domain or another real domain refuses.
+    """
+    from . import world
+
+    kaveri = str(world.ORG_ID)
     rows = conn.execute(
-        "SELECT slug, lower(coalesce(domain, '')) FROM organization"
+        "SELECT slug, lower(coalesce(domain, '')), id::text FROM organization"
     ).fetchall()
-    for slug, domain in rows:
-        domain = domain.strip().rstrip(".")
+    others = [r for r in rows if len(r) < 3 or str(r[2]) != kaveri]
+    if prod and len(others) != 1:
+        raise GuardRefused(
+            f"the production path needs exactly one other organization, "
+            f"and there are {len(others)}")
+    for row in (others if prod else rows):
+        slug, domain = row[0], row[1].strip().rstrip(".")
+        if prod:
+            if domain != PROD_ALLOWED_DOMAIN:
+                raise GuardRefused(
+                    f"organization {slug!r} has the domain {domain!r}, "
+                    f"not {PROD_ALLOWED_DOMAIN!r}")
+            continue
         for real in REAL_ORG_DOMAINS:
             if domain == real or domain.endswith("." + real):
                 raise GuardRefused(
@@ -297,13 +348,15 @@ def check_env(env: Mapping[str, str], local: bool = False,
     check_gateway_env(env, health)
 
 
-def check_db(conn: Any) -> None:
-    check_seed_orgs(conn)
-    check_no_real_domains(conn)
+def check_db(conn: Any, prod: bool = False) -> None:
+    """``prod`` comes from ``is_prod(env)``, after ``check_env`` passed."""
+    if not prod:
+        check_seed_orgs(conn)
+    check_no_real_domains(conn, prod)
 
 
 def check(env: Mapping[str, str], conn: Any, local: bool = False,
           health: Callable[[str], Mapping[str, Any]] = fetch_health) -> None:
     """Raise GuardRefused unless every check holds."""
     check_env(env, local, health)
-    check_db(conn)
+    check_db(conn, is_prod(env))

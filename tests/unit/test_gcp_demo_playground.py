@@ -166,7 +166,8 @@ def _render_block() -> str:
 
 
 def _render(tmp_path: Path, seed: str, play: str, crm: str, kb: str,
-            vm: str = "aroh-app-test") -> subprocess.CompletedProcess[str]:
+            vm: str = "aroh-app-test", prod_play: str | None = None, project: str = "metorite-513907",
+            acb_env: str = "staging", boxwide: str = "") -> subprocess.CompletedProcess[str]:
     script = tmp_path / "render.sh"
     script.write_text(
         "set -euo pipefail\n"
@@ -175,8 +176,12 @@ def _render(tmp_path: Path, seed: str, play: str, crm: str, kb: str,
         "note() { printf 'NOTE %s\\n' \"$*\" >&2; }\n"
         f"md_key() {{ printf '%s\\n' \"$1\" >> '{(tmp_path / 'md_calls').as_posix()}'; case \"$1\" in\n"
         "  instance/name) printf '%s' \"$VM\" ;;\n"
+        "  project/project-id) printf '%s' \"$PROJECT\" ;;\n"
+        "  instance/attributes/aroh-demo-playground-prod) printf '%s' \"$PROD_PLAY\" ;;\n"
+        "  instance/attributes/aroh-demo-prod-boxwide) printf '%s' \"$BOXWIDE\" ;;\n"
         "  *) printf '%s' \"$PLAY\" ;;\n"
         "  esac; }\n"
+        "acb_env() { printf '%s' \"$ACBENV\"; }\n"
         "org_ids() { case \"$1\" in aroh-crm-orgs) printf '%s' \"$CRM\" ;; aroh-knowledge-orgs) printf '%s' \"$KB\" ;; esac; }\n"
         f"seed='{seed}'\n"
         + _render_block()
@@ -185,17 +190,22 @@ def _render(tmp_path: Path, seed: str, play: str, crm: str, kb: str,
         encoding="utf-8", newline="\n",
     )
     return subprocess.run(["bash", script.as_posix()], capture_output=True, text=True, encoding="utf-8",
-                          env={**os.environ, "PLAY": play, "CRM": crm, "KB": kb, "VM": vm}, timeout=30)
+                          env={**os.environ, "PLAY": play, "CRM": crm, "KB": kb, "VM": vm,
+                               "PROD_PLAY": play if prod_play is None else prod_play,
+                               "PROJECT": project, "ACBENV": acb_env, "BOXWIDE": boxwide}, timeout=30)
 
 
 @needs_bash
-def test_production_renders_as_before(tmp_path: Path):
-    """Seed mode none: the key is never read, the lists of the metadata pass
-    unchanged, and each new line renders the default of the gateway."""
-    r = _render(tmp_path, "none", "on", OTHER_ORG, OTHER_ORG)
+@pytest.mark.parametrize("prod_play", ["", "off", "ON", " on", "on ", "on\n", "yes"])
+def test_production_renders_as_before(tmp_path: Path, prod_play: str):
+    """Seed mode none: the test key is never read. The production key that is
+    not exactly `on` changes nothing: the lists of the metadata pass unchanged,
+    and each new line renders the default of the gateway (S11)."""
+    r = _render(tmp_path, "none", "on", OTHER_ORG, OTHER_ORG, vm="aroh-prod-1", project="aroh-prod",
+                acb_env="prod", prod_play=prod_play)
     assert r.returncode == 0, r.stderr
     assert r.stdout.splitlines() == [f"crm={OTHER_ORG}|true", f"kb={OTHER_ORG}|true", "demo=|false"]
-    assert not (tmp_path / "md_calls").exists(), "production reads no new metadata key"
+    assert _read(tmp_path / "md_calls").split() == ["instance/attributes/aroh-demo-playground-prod"]
 
 
 @needs_bash
@@ -255,7 +265,8 @@ def test_step_8e_sits_after_the_first_seed_and_outside_step_8d():
 
 def _run_step(tmp_path: Path, *, seed: str = "demo", play: str = "on", vm: str = "aroh-app-test",
               project: str = "metorite-513907", acb_env: str = "staging",
-              app_url: str = "https://app.10-0-0-1.sslip.io", rc: int = 0) -> subprocess.CompletedProcess[str]:
+              app_url: str = "https://app.10-0-0-1.sslip.io", rc: int = 0, prod_play: str = "",
+              owner: str = "") -> subprocess.CompletedProcess[str]:
     app = tmp_path / "app"
     app.mkdir()
     (app / ".env").write_text(
@@ -285,6 +296,8 @@ def _run_step(tmp_path: Path, *, seed: str = "demo", play: str = "on", vm: str =
         "fail() { printf 'FAIL %s\\n' \"$*\" >&2; exit 1; }\n"
         f"md_key() {{ printf '%s\\n' \"$1\" >> '{t}/md_calls'; case \"$1\" in\n"
         "  instance/attributes/aroh-demo-playground) printf '%s' \"$PLAY\" ;;\n"
+        "  instance/attributes/aroh-demo-playground-prod) printf '%s' \"$PROD_PLAY\" ;;\n"
+        "  instance/attributes/aroh-demo-prod-owner) printf '%s' \"$OWNER\" ;;\n"
         f"  instance/name) printf '%s' '{vm}' ;;\n"
         f"  project/project-id) printf '%s' '{project}' ;;\n"
         "  esac; }\n"
@@ -297,7 +310,7 @@ def _run_step(tmp_path: Path, *, seed: str = "demo", play: str = "on", vm: str =
         encoding="utf-8", newline="\n",
     )
     # A DIRTY deploy shell: none of this may reach the seed.
-    env = {**os.environ, "PLAY": play,
+    env = {**os.environ, "PLAY": play, "PROD_PLAY": prod_play, "OWNER": owner,
            "PGHOST": "10.1.2.3", "PGHOSTADDR": "10.1.2.3", "PGSERVICE": "x",
            "HTTPS_PROXY": "http://10.9.9.9:3128", "http_proxy": "http://10.9.9.9:3128",
            "ALL_PROXY": "socks5://10.9.9.9:1080", "APP_URL": "https://app.aroh.si",
@@ -372,11 +385,12 @@ def test_step_8e_is_a_no_op_unless_the_key_is_exactly_on(tmp_path: Path, play: s
 
 @needs_bash
 def test_step_8e_is_a_no_op_without_the_demo_seed(tmp_path: Path):
-    """Seed mode none (production): no metadata read at all."""
+    """Seed mode none (production) with only the TEST key on: the step reads
+    the production key alone, and it is not set. The test key is not read."""
     r = _run_step(tmp_path, seed="none", play="on", vm="aroh-prod-1", project="aroh-prod",
                   acb_env="prod", app_url="https://app.aroh.si")
     _assert_no_op(tmp_path, r)
-    assert not (tmp_path / "md_calls").exists()
+    assert _read(tmp_path / "md_calls").split() == ["instance/attributes/aroh-demo-playground-prod"]
 
 
 @needs_bash
@@ -489,3 +503,247 @@ def test_crm_stays_off_without_the_playground(tmp_path: Path, seed: str, play: s
     out = _render_crm(tmp_path, seed=seed, play=play, vm=vm, crm="none")
     assert out["CRM_ENABLED"] == "false" and out["CRM_ORGS"] == ""
     assert out["KNOWLEDGE_ENABLED"] == "false" and out["KNOWLEDGE_ORGS"] == ""
+
+
+# ── S11 (task 6309): the production path ────────────────────────────────────
+
+PROD_OWNER = "kaveri.owner@owner.example"
+PROD_KW = {"seed": "none", "vm": "aroh-prod-1", "project": "aroh-prod", "acb_env": "prod",
+           "app_url": "https://app.aroh.si", "prod_play": "on", "owner": PROD_OWNER}
+
+
+@needs_bash
+def test_step_8e_runs_the_production_path_with_the_pair_and_the_owner(tmp_path: Path):
+    r = _run_step(tmp_path, play="", **PROD_KW)
+    assert r.returncode == 0, r.stderr
+    assert f"AROH-DEMO org={KAVERI_ORG} state=seeded" in r.stdout.splitlines()
+    seen = _seen_env(tmp_path)
+    want = ALLOWED_ENV | {"AROH_DEMO_PROD", "AROH_DEMO_OWNER_EMAIL"}
+    assert set(seen) == want | BASH_OWN_ENV, sorted(set(seen) ^ (want | BASH_OWN_ENV))
+    assert seen["AROH_DEMO_STACK"] == seen["AROH_DEMO_PROD"] == "aroh-prod-1"
+    assert seen["AROH_DEMO_OWNER_EMAIL"] == PROD_OWNER
+    assert not [k for k in seen if k.startswith(("PG", "SUDO_")) or k.upper().endswith("_PROXY")]
+    # The test key is never read on the production path.
+    assert "instance/attributes/aroh-demo-playground" not in _read(tmp_path / "md_calls").split()
+    from scripts.demo_seed.aroh_mfg import guard
+
+    guard.check_env(seen, health=lambda url: {"env": "prod"})
+    assert guard.is_prod(seen)
+
+
+@needs_bash
+def test_step_8e_test_path_never_gets_the_production_names(tmp_path: Path):
+    """The test VM with BOTH keys on: the test path, and no production name."""
+    r = _run_step(tmp_path, prod_play="on", owner=PROD_OWNER)
+    assert r.returncode == 0, r.stderr
+    seen = _seen_env(tmp_path)
+    assert "AROH_DEMO_PROD" not in seen and "AROH_DEMO_OWNER_EMAIL" not in seen
+    assert seen["AROH_DEMO_STACK"] == "aroh-app-test"
+    assert "instance/attributes/aroh-demo-playground-prod" not in _read(tmp_path / "md_calls").split()
+
+
+@needs_bash
+@pytest.mark.parametrize("prod_play", ["", "off", "ON", " on", "on ", "on\n", "yes"])
+def test_step_8e_production_is_a_no_op_unless_its_key_is_exactly_on(tmp_path: Path, prod_play: str):
+    r = _run_step(tmp_path, play="on", **{**PROD_KW, "prod_play": prod_play})
+    _assert_no_op(tmp_path, r)
+    assert _read(tmp_path / "md_calls").split() == ["instance/attributes/aroh-demo-playground-prod"]
+
+
+@needs_bash
+@pytest.mark.parametrize(("kw", "why"), [
+    ({"owner": ""}, "8e: AROH_DEMO_PROD_OWNER is not set"),
+    ({"owner": "not an address"}, "aroh-demo-prod-owner is not an address"),
+    ({"vm": "aroh-prod-2"}, "not aroh-prod-1"),
+    ({"vm": "aroh-app-test"}, "not aroh-prod-1"),
+    ({"project": "metorite-513907"}, "not aroh-prod"),
+    ({"acb_env": "staging"}, "not prod"),
+])
+def test_step_8e_production_refuses_a_wrong_box_or_no_owner(tmp_path: Path, kw: dict, why: str):
+    r = _run_step(tmp_path, **{**PROD_KW, **kw})
+    assert r.returncode != 0
+    assert why in r.stderr
+    for f in ("args", "acb_calls", "socat_calls"):
+        assert not (tmp_path / f).exists(), f
+    assert "state=seeded" not in r.stdout
+
+
+@needs_bash
+def test_production_renders_the_kaveri_flags_with_its_own_key(tmp_path: Path):
+    r = _render(tmp_path, "none", "", OTHER_ORG, "", vm="aroh-prod-1", project="aroh-prod",
+                acb_env="prod", prod_play="on")
+    assert r.returncode == 0, r.stderr
+    # No boxwide key: the two box switches stay off (demo_on false).
+    assert r.stdout.splitlines() == [f"crm={OTHER_ORG},{KAVERI_ORG}|true", f"kb={KAVERI_ORG}|true",
+                                     f"demo={KAVERI_ORG}|false"]
+    calls = _read(tmp_path / "md_calls").split()
+    assert "instance/attributes/aroh-demo-playground" not in calls
+    assert "instance/attributes/aroh-demo-prod-boxwide" in calls
+
+
+@needs_bash
+@pytest.mark.parametrize(("vm", "project", "acb_env"), [
+    ("aroh-prod-2", "aroh-prod", "prod"), ("aroh-app-test", "aroh-prod", "prod"),
+    ("aroh-prod-1", "metorite-513907", "prod"), ("aroh-prod-1", "aroh-prod", "staging"),
+])
+def test_production_key_on_a_wrong_box_renders_off(tmp_path: Path, vm: str, project: str, acb_env: str):
+    r = _render(tmp_path, "none", "", "", "", vm=vm, project=project, acb_env=acb_env, prod_play="on")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["crm=|false", "kb=|false", "demo=|false"]
+    assert "NOTE no playground flags" in r.stderr
+
+
+@needs_bash
+def test_the_test_path_ignores_the_production_key(tmp_path: Path):
+    """Seed mode demo with only the PRODUCTION key on: everything off."""
+    r = _render(tmp_path, "demo", "", "", "", prod_play="on")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["crm=|false", "kb=|false", "demo=|false"]
+    assert _read(tmp_path / "md_calls").split() == ["instance/attributes/aroh-demo-playground"]
+
+
+def _render_app(tmp_path: Path, *, prod_play: str, ai: str = "vertex", boxwide: str = "") -> dict[str, str]:
+    """The whole app.env of production, through the S10 harness, with
+    AROH_DEMO_AI forced on: the production path must never read it."""
+    from tests.unit import test_aroh_demo_ai_wiring as ai_wiring
+
+    code = ai_wiring._render_code()
+    out = tmp_path / "out"
+    out.mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    script = tmp_path / "render_app.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f". '{(GCP / 'lib.sh').as_posix()}'\n"
+        f"GCP_DIR='{GCP.as_posix()}'\n"
+        f". '{(GCP / 'gcp.conf').as_posix()}'\n"
+        f"AROH_RUN='{run_dir.as_posix()}'\n"
+        f"AROH_DEMO_AI='{ai}'\n"
+        "fail() { printf 'FAIL %s\\n' \"$*\" >&2; exit 1; }\n"
+        "note() { printf 'NOTE %s\\n' \"$*\" >&2; }\n"
+        'as_acb() { "$@"; }\n'
+        "md_key() { case \"$1\" in instance/name) printf aroh-prod-1 ;; project/project-id) printf aroh-prod ;;\n"
+        "  instance/attributes/aroh-demo-playground-prod) printf '%s' \"$PROD_PLAY\" ;;\n"
+        "  instance/attributes/aroh-demo-prod-boxwide) printf '%s' \"$BOXWIDE\" ;;\n"
+        "  instance/attributes/aroh-demo-playground) printf on ;; esac; }\n"
+        "org_ids() { printf ''; }\n"
+        "deployment_label() { printf 'aroh-prod'; }\n"
+        "acb_env() { printf 'prod'; }\n"
+        "declare -A cache=()\n"
+        'missing=""\n'
+        "load() { cache[$1]=\"fake-$1\"; }\n"
+        "prefix=aroh-prod base=example.test sql_ip=10.44.0.10 sslmode=verify-ca\n"
+        "demo_email=owner@example.test email_otp=false gmail_connect=false gmail_members=''\n"
+        "email_sync=false router_serving=true\n"
+        "seed=none\n"
+        + code
+        + f"\nrender \"$GCP_DIR/env/app.env.template\" '{(out / 'app.env').as_posix()}'\n",
+        encoding="utf-8", newline="\n")
+    r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "PROD_PLAY": prod_play, "BOXWIDE": boxwide}, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return _names(_read(out / "app.env"))
+
+
+BOX_SWITCHES = ("ARTIFACT_REGISTRY_ENABLED", "CALENDAR_EVENTS")
+AI_LINES = ("ASSISTANT_PROFILE_ENABLED", "ASSISTANT_PROFILE_ORGS", "ASSISTANT_CHAT_SUMMARY_ORGS",
+            "EMAIL_INSIGHTS", "EMAIL_INSIGHTS_ORGS", "JOB_QUEUE")
+
+
+@needs_bash
+def test_production_app_env_off_is_value_equal_and_on_never_has_ai(tmp_path: Path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "c").mkdir()
+    unset = _render_app(tmp_path / "a", prod_play="")
+    off = _render_app(tmp_path / "b", prod_play="off")
+    on = _render_app(tmp_path / "c", prod_play="on")
+    # Not exactly on: the same file, and every Kaveri line is the gateway default.
+    assert off == unset
+    for name in ("TEAM_CHATS_ORGS", "STUDIO_ORGS", "COMPANY_MAP_ORGS", "CRM_ORGS", "KNOWLEDGE_ORGS"):
+        assert unset[name] == "", name
+    for name in ("ARTIFACT_REGISTRY_ENABLED", "CALENDAR_EVENTS", "CRM_ENABLED", "KNOWLEDGE_ENABLED"):
+        assert unset[name] == "false", name
+    # On: the same Kaveri lines as the test path, and only those. With no
+    # boxwide key, the two box switches stay as main renders them.
+    for name in ("TEAM_CHATS_ORGS", "STUDIO_ORGS", "COMPANY_MAP_ORGS", "CRM_ORGS", "KNOWLEDGE_ORGS"):
+        assert on[name] == KAVERI_ORG, name
+    for name in ("CRM_ENABLED", "KNOWLEDGE_ENABLED"):
+        assert on[name] == "true", name
+    for name in BOX_SWITCHES:
+        assert on[name] == unset[name] == "false", name
+    changed = {k for k in on if on[k] != unset.get(k)}
+    assert changed == {"TEAM_CHATS_ORGS", "STUDIO_ORGS", "COMPANY_MAP_ORGS", "CRM_ORGS", "KNOWLEDGE_ORGS",
+                       "CRM_ENABLED", "KNOWLEDGE_ENABLED"}
+    # AROH_DEMO_AI=vertex in the harness, and still no AI line on production.
+    for env in (unset, on):
+        for name in AI_LINES:
+            assert env[name] in ("", "false"), name
+        assert env.get("VERTEX_PROJECT", "") == ""
+    assert KAVERI_ORG not in on["ASSISTANT_CHAT_SUMMARY_ORGS"] + on["EMAIL_INSIGHTS_ORGS"]
+
+
+@needs_bash
+def test_the_prod_owner_goes_to_the_metadata_only_when_set(tmp_path: Path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    out = _plan(tmp_path / "a", "gcp.prod.conf")
+    assert "aroh-demo-prod-owner" not in out
+    assert "AROH_DEMO_PROD_OWNER" not in _names(_read(GCP / "gcp.prod.conf"))
+    assert "# AROH_DEMO_PROD_OWNER=" in _read(GCP / "gcp.prod.conf")
+    assert "aroh-demo-playground-prod" not in _read(GCP / "infra.sh")
+
+
+# ── S11 follow-up: the box switches need aroh-demo-prod-boxwide ────────────
+
+
+@needs_bash
+def test_prod_boxwide_on_with_the_demo_key_turns_both_switches_on(tmp_path: Path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    base = _render_app(tmp_path / "a", prod_play="on")
+    wide = _render_app(tmp_path / "b", prod_play="on", boxwide="on")
+    for name in BOX_SWITCHES:
+        assert base[name] == "false" and wide[name] == "true", name
+    assert {k for k in wide if wide[k] != base.get(k)} == set(BOX_SWITCHES)
+
+
+@needs_bash
+@pytest.mark.parametrize("prod_play", ["", "off", "ON"])
+def test_prod_boxwide_alone_changes_nothing(tmp_path: Path, prod_play: str):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    assert _render_app(tmp_path / "a", prod_play=prod_play, boxwide="on") == \
+        _render_app(tmp_path / "b", prod_play="")
+
+
+@needs_bash
+@pytest.mark.parametrize("boxwide", ["", "ON", " on", "on\n", "on ", "off", "yes"])
+def test_prod_boxwide_counts_only_exactly_on(tmp_path: Path, boxwide: str):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    got = _render_app(tmp_path / "a", prod_play="on", boxwide=boxwide)
+    want = _render_app(tmp_path / "b", prod_play="on")
+    assert got == want
+    for name in BOX_SWITCHES:
+        assert got[name] == "false", name
+
+
+@needs_bash
+def test_the_boxwide_key_is_read_only_inside_the_open_prod_path(tmp_path: Path):
+    for sub, kw in (("t", {"seed": "demo", "play": "on"}),
+                    ("p", {"seed": "none", "play": "", "prod_play": "off", "vm": "aroh-prod-1",
+                           "project": "aroh-prod", "acb_env": "prod"}),
+                    ("w", {"seed": "none", "play": "", "prod_play": "on", "vm": "aroh-prod-2",
+                           "project": "aroh-prod", "acb_env": "prod"})):
+        d = tmp_path / sub
+        d.mkdir()
+        seed, play = kw.pop("seed"), kw.pop("play")
+        r = _render(d, seed, play, "", "", boxwide="on", **kw)
+        assert r.returncode == 0, r.stderr
+        assert "instance/attributes/aroh-demo-prod-boxwide" not in _read(d / "md_calls").split(), sub
+    # The test path keeps its two switches on with the Kaveri flags.
+    r = _render(tmp_path / "t", "demo", "on", "", "")
+    assert r.stdout.splitlines()[-1] == f"demo={KAVERI_ORG}|true"
+    assert "aroh-demo-prod-boxwide" not in _read(GCP / "infra.sh")

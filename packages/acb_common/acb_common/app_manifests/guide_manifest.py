@@ -34,6 +34,11 @@ STEP_KINDS: dict[str, tuple[str, ...]] = {
     "say": (),
 }
 _GUIDE_KEYS = {"id", "app", "feature", "admin_only", "title", "asks", "steps", "do_tool"}
+#: Optional keys. ``needs`` names facts of the org that a guide needs (GD-10b-2).
+_OPTIONAL_KEYS = {"needs"}
+#: The facts a guide may need. ``crm_native``: the CRM keeps its records in Metorite,
+#: so New, Import and the bulk bar work. A Mirror CRM takes its records from Zoho.
+NEEDS = frozenset({"crm_native"})
 MIN_ASKS, MAX_ASKS = 3, 6
 #: A step line is short. The chat shows it as one or two sentences.
 MAX_SAY_CHARS = 160
@@ -61,6 +66,7 @@ class Guide:
     asks: tuple[str, ...]
     steps: tuple[GuideStep, ...]
     do_tool: str | None
+    needs: tuple[str, ...] = ()
 
 
 def _text(value: Any, where: str) -> str:
@@ -97,7 +103,7 @@ def _step(raw: Any, where: str) -> GuideStep:
 
 
 def _guide(raw: Any, source: str) -> Guide:
-    if not isinstance(raw, dict) or set(raw) != _GUIDE_KEYS:
+    if not isinstance(raw, dict) or not _GUIDE_KEYS <= set(raw) <= _GUIDE_KEYS | _OPTIONAL_KEYS:
         raise ShellManifestError(f"{source}: a guide must hold exactly {sorted(_GUIDE_KEYS)}")
     gid = _text(raw["id"], f"{source}: id")
     where = f"{source}: guide {gid!r}"
@@ -121,7 +127,11 @@ def _guide(raw: Any, source: str) -> Guide:
     do_tool = raw["do_tool"]
     if do_tool is not None:
         _text(do_tool, f"{where}: do_tool")
+    needs = raw.get("needs", [])
+    if not isinstance(needs, list) or any(n not in NEEDS for n in needs):
+        raise ShellManifestError(f"{where}: needs must be a list of {sorted(NEEDS)}")
     return Guide(
+        needs=tuple(needs),
         id=gid,
         app=app,
         feature=feature,

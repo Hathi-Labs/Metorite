@@ -45,7 +45,7 @@ from acb_common.studio_limits import LIMITS
 from acb_common.tenant_redis import TenantRedis
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from gateway.maps import street_map
+from gateway.maps import process_cap, street_map
 from gateway.routes import maps as maps_routes
 from pmtiles.tile import (
     Compression,
@@ -142,9 +142,13 @@ def flags(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 @pytest.fixture(autouse=True)
 def _fresh_file() -> Any:
+    """A new reader and new process budgets for each case, so no case spends
+    the leaf share of ``ORG_A`` for the next one (MAPS-CAP)."""
     street_map.reset()
+    process_cap.reset()
     yield
     street_map.reset()
+    process_cap.reset()
 
 
 def _client(org: str | None = ORG_A, email: str | None = ANA) -> TestClient:

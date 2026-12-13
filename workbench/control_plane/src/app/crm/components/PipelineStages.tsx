@@ -150,7 +150,7 @@ function StagesOf({
 
   return (
     <>
-      <ul>
+      <ul data-guide="crm.stage-list">
         {rows.map((row, index) => (
           <li
             key={row.id}
@@ -193,7 +193,14 @@ function StagesOf({
         {rows.length === 0 && <li className={STATE_ROW}>No stages yet. Add the first one.</li>}
       </ul>
       <div className="border-t border-border px-4 py-3">
-        <Button variant="secondary" size="sm" icon="Plus" disabled={busy} onClick={() => setAdding(true)}>
+        <Button
+          variant="secondary"
+          size="sm"
+          icon="Plus"
+          data-guide="crm.add-stage"
+          disabled={busy}
+          onClick={() => setAdding(true)}
+        >
           Add stage
         </Button>
       </div>
@@ -381,7 +388,7 @@ function StageForm({
           </>
         )}
         <Field label="Win chance" htmlFor={`${id}-chance`} help={pinnedReason(draft.type)}>
-          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+          <span data-guide="crm.win-chance" className="flex items-center gap-1 text-xs text-muted-foreground">
             <Input
               id={`${id}-chance`}
               inputSize="sm"
