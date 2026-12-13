@@ -1499,6 +1499,17 @@ class Settings(FlagRegistry):
     # `gateway.maps.street_map` is the one reader.
     maps_pmtiles_path: str = ""
 
+    # STU-MAPS MAPS-2 D2 (task 6250): the key of hosted openrouteservice
+    # (HeiGIT), which answers a road route until our own router (MAPS-6). An
+    # OPERATOR secret: the owner puts it in `app.env` of the drop folder, and
+    # `scripts/secrets.sh push app-env` writes it to /opt/acb/app/.env.
+    # Empty (the default) means no key: `POST /maps/route` answers 503
+    # `maps_route_unavailable` and calls nothing. `env_guard` lists the name,
+    # so no tenant write can set it. `gateway.maps.openrouteservice` is the
+    # one reader, and no log line and no answer holds the value. Fence:
+    # tests/unit/test_maps_route.py.
+    maps_ors_api_key: str = ""
+
     # Task 2464: the HOST build route (`POST /apps/{slug}/build`, `files.py`)
     # runs build_t2.mjs on the gateway box, beside every org's app dir. It
     # ships dark. Off (the default), the route builds nothing and tells the

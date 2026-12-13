@@ -203,6 +203,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # path names a file of the deployment, so only the operator writes them.
     # The `CRM_` prefix covers CRM_MAP_ORGS.
     "MAPS_ORGS", "MAPS_PMTILES_PATH",
+    # STU-MAPS MAPS-2 D1 and D2 (task 6250): the orgs whose Studio screens may
+    # ask for a road route, and the key of hosted openrouteservice. A route
+    # sends coordinates to a third party, so only the owner writes them.
+    "MAPS_ROUTE_ORGS", "MAPS_ORS_API_KEY",
     # WS-FIND FIND-2 (find_engine.md section 8): the orgs whose search hits say
     # how they matched. It changes the order and the text of each answer, so
     # only the owner writes it (work_plan.md section 6 D4).
