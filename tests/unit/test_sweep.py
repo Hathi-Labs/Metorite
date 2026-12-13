@@ -801,7 +801,7 @@ def test_a_lane_owner_file_that_cannot_be_read_keeps_the_tree(fake):
 def test_a_gcp_lane_protects_its_tree(fake):
     p = fake.worktree("wt-crm-fix")
     _owner(fake, p, "gcp-crm")
-    fake.worktree("wt-gcp-mail")
+    fake.worktree("wt-gcp-mail", branch="mail-fix")
     assert wt_of(fake, "wt-crm-fix").why == "a lane worktree (owner gcp-crm)"
     assert wt_of(fake, "wt-gcp-mail").why == "a lane worktree"
 
