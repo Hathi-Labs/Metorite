@@ -142,8 +142,56 @@ def test_a_good_credential_is_returned(folders):
     assert got == {"refresh_token": "r"}
 
 
-def test_both_list_routes_use_the_guarded_read():
-    src = _read(ROOT / "apps" / "services" / "gateway" / "gateway" / "routes" / "email"
-                / "transport" / "folders.py")
-    assert src.count('_stored_credentials(store, row.credentials_encrypted, account_id, "list_folders")') == 1
-    assert src.count('_stored_credentials(store, row.credentials_encrypted, account_id, "list_labels")') == 1
+class _Row:
+    provider = "gmail"
+    credentials_encrypted = b"AROH-DEMO-PLACEHOLDER"
+
+
+class _Result:
+    def fetchone(self):
+        return _Row()
+
+
+class _Db:
+    async def execute(self, *a, **k):
+        return _Result()
+
+
+@pytest.fixture()
+def no_credential(folders, monkeypatch):
+    """The two list routes over one mailbox whose credential does not decrypt."""
+    from contextlib import asynccontextmanager
+
+    import acb_llm.key_store as key_store
+
+    @asynccontextmanager
+    async def session():
+        yield _Db()
+
+    async def resolve(db, account_id, email, required=True):
+        return account_id
+
+    def no_provider(*a, **k):
+        raise AssertionError("no provider may start without a credential")
+
+    monkeypatch.setattr(folders, "_tenant_session", session)
+    monkeypatch.setattr(folders, "resolve_account_filter", resolve)
+    monkeypatch.setattr(folders, "mailbox_predicate", lambda **k: "TRUE")
+    monkeypatch.setattr(folders, "_instantiate_provider", no_provider)
+    monkeypatch.setattr(key_store, "get_key_store", lambda: _Store(None))
+    return folders
+
+
+@pytest.mark.parametrize("route", ["list_folders", "list_labels"])
+def test_a_list_route_answers_409_not_500_or_an_empty_list(no_credential, route: str):
+    """An empty list would make the email agent say the mailbox has no folder."""
+    import asyncio
+
+    from acb_auth import UserContext, UserRole
+    from fastapi import HTTPException
+
+    user = UserContext(email="owner@kaveri.example", role=UserRole.EMPLOYEE)
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(getattr(no_credential, route)("acct-1", user=user))
+    assert err.value.status_code == 409
+    assert err.value.detail == no_credential.NO_CREDENTIAL

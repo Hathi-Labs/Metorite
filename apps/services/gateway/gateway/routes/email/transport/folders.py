@@ -48,15 +48,20 @@ class SetLabelColorRequest(BaseModel):
     color: str = Field(pattern=r"^preset(2[0-4]|1[0-9]|[0-9])$")
 
 
+#: The answer of a folder or label list for a mailbox with no live credential.
+NO_CREDENTIAL = "This mailbox has no working sign-in at the provider, so its folders cannot be read."
+
+
 def _stored_credentials(store: Any, blob: Any, account_id: str, route: str) -> dict[str, Any] | None:
     """The decrypted credential of a mailbox, or None when it holds none.
 
     Task 6315. A seeded demo mailbox (``scripts/demo_seed/aroh_mfg/email.py``,
     point 3) stores a placeholder that is not a Fernet token, so ``decrypt``
-    raises. The folder and label lists then have nothing live to show, and they
-    answer an empty list, not a 500. The UI keeps its default folders. The
-    warning names the account, so a real mailbox whose key no longer decrypts
-    is still visible in the log.
+    raises. A real mailbox does the same after a key change. The folder and
+    label lists then answer 409 (``NO_CREDENTIAL``), not a 500 and not an empty
+    list: an empty list would make the email agent say that the mailbox has no
+    folder. The UI keeps its default folders on any error that is not 401/403.
+    The warning names the account, so the cause stays visible in the log.
     """
     try:
         creds = json.loads(store.decrypt(blob))
@@ -106,7 +111,7 @@ async def list_folders(
             store = get_key_store()
             creds = _stored_credentials(store, row.credentials_encrypted, account_id, "list_folders")
             if creds is None:
-                return []
+                raise HTTPException(status_code=409, detail=NO_CREDENTIAL)
 
             # Instantiate provider
             provider = _instantiate_provider(row.provider, creds)
@@ -276,7 +281,7 @@ async def list_labels(
             store = get_key_store()
             creds = _stored_credentials(store, row.credentials_encrypted, account_id, "list_labels")
             if creds is None:
-                return []
+                raise HTTPException(status_code=409, detail=NO_CREDENTIAL)
 
             try:
                 provider = _instantiate_provider(row.provider, creds)
