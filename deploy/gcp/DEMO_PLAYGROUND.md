@@ -19,7 +19,7 @@ One instance metadata key turns the playground on.
 
     gcloud compute instances add-metadata aroh-app-test --project metorite-513907 --metadata aroh-demo-playground=on
 
-Then the person runs `infra.sh redeploy`. `infra.sh configure` keeps the key,
+Then the person runs `infra.sh redeploy <commit SHA>`. `infra.sh configure` keeps the key,
 because it adds keys and removes none. To turn the playground off, set the
 key to `off` and redeploy. The Kaveri rows stay in the database until a
 person removes them.
@@ -103,7 +103,7 @@ no `AROH-DEPLOYED` line. To get a clean deploy again:
 
        gcloud compute instances add-metadata aroh-app-test --project metorite-513907 --metadata aroh-demo-playground=off
 
-3. Run `infra.sh redeploy`. Step 8e then prints `state=skipped`, and the
+3. Run `infra.sh redeploy <commit SHA>`. Step 8e then prints `state=skipped`, and the
    deploy goes on.
 4. Repair the cause, set the key to `on` again, and redeploy.
 
