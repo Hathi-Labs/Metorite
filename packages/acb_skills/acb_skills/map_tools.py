@@ -330,8 +330,8 @@ async def show_map(markers: str = "", title: str = "", basemap: str = "", region
     - markers: points that the member gave in words, as a JSON list
       [{"label": "Pune office", "lat": 18.52, "lng": 73.86}]. Their numbers must
       be in the member's message.
-    - regions: figures by region, as JSON {"Karnataka": 120, "France": 40}. A name
-      is a state of India or a country.
+    - regions: figures by region, as JSON {"Karnataka": 120, "Kerala": 40}. A name
+      is a state of India or a country. Do not mix states and countries.
     - basemap: "street" for points, "outline" for figures by region. Empty picks
       outline for regions with no point, else street.
     - title: a short title of the card.
