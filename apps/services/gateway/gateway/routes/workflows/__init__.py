@@ -17,6 +17,7 @@ from gateway.routes.workflows import modules as _modules  # noqa: F401
 from gateway.routes.workflows import hooks as _hooks  # noqa: F401
 from gateway.routes.workflows import runs as _runs  # noqa: F401
 from gateway.routes.workflows import publish as _publish  # noqa: F401
+from gateway.routes.workflows import channel_post_level as _channel_post_level  # noqa: F401
 from gateway.routes.workflows import copilot as _copilot  # noqa: F401
 from gateway.routes.workflows import crud as _crud  # noqa: F401
 from gateway.routes.workflows.core import router
