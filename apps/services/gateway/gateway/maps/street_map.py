@@ -69,6 +69,8 @@ from pmtiles.tile import (
     zxy_to_tileid,
 )
 
+from gateway.maps import process_cap
+
 __all__ = [
     "BAD_LEAF_SECONDS",
     "BOUNDARY_FILES",
@@ -78,6 +80,7 @@ __all__ = [
     "TILE_MAX_ZOOM",
     "TOO_LARGE",
     "Boundary",
+    "LeafBudgetSpent",
     "StreetMap",
     "StreetMapMissing",
     "Tile",
@@ -152,6 +155,15 @@ _MAX_DEPTH = 4
 
 class StreetMapMissing(RuntimeError):
     """The street map file cannot serve: no setting, no file, or not PMTiles v3."""
+
+
+class LeafBudgetSpent(RuntimeError):
+    """The process spent its leaf parses for this second (MAPS-CAP). No leaf was
+    parsed, and the leaf is not marked bad. The route answers 429."""
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("the leaf budget is spent")
+        self.retry_after = retry_after
 
 
 class TileTooLarge(RuntimeError):
@@ -259,6 +271,10 @@ class StreetMap:
         self._bad_leaves: dict[tuple[int, int], float] = {}
 
     def _read_leaf(self, offset: int, length: int) -> list[Any]:
+        # Only a miss of the LRU runs this. A raise is never cached by the LRU.
+        wait = process_cap.take_leaf()
+        if wait:
+            raise LeafBudgetSpent(wait)
         return deserialize_directory(bytes(self._view[offset:offset + length]))
 
     def _leaf_entries(self, offset: int, length: int) -> list[Any]:

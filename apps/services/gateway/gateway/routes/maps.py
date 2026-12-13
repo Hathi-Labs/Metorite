@@ -26,9 +26,10 @@ two paths through it.
    Redis, the route fails closed with 503 ``store_busy``. The org cap bounds
    the CPU that one org takes in the one gateway process: a leaf directory
    that the LRU does not hold costs about 10 ms to parse. After both pass, a
-   ceiling of ``gateway.maps.process_cap.CEILING`` calls a second holds for the
-   whole process (MAPS-CAP, task 6292). Past it: the same 429 ``maps_busy``.
-   The ceiling counts in process memory and holds no org or member.
+   ceiling of ``process_cap.CEILING`` (300) calls a second holds for the whole
+   process, and a budget of ``process_cap.LEAF_BUDGET`` (25) leaf parses a second
+   holds at the parse (MAPS-CAP, task 6292). Past either: the same 429
+   ``maps_busy``. Both count in process memory and hold no org or member.
 5. The file. A tile that the file does not hold gets 204 with no body. No
    file gets 503 ``street_map_missing``. A tile past 512 KiB gets 500
    ``tile_too_large``.
@@ -163,6 +164,8 @@ async def tile(z: str, x: str, y: str, user: UserContext = Depends(get_current_u
         return refused
     try:
         found = await street_map.read_tile(*wanted, if_none_match)
+    except street_map.LeafBudgetSpent as busy:
+        return _refusal(429, BUSY, BUSY_TEXT, {"Retry-After": str(busy.retry_after)})
     except street_map.StreetMapMissing:
         return _refusal(503, street_map.MISSING, MISSING_TEXT)
     except street_map.TileTooLarge as exc:

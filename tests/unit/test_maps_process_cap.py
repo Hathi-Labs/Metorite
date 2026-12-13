@@ -1,19 +1,23 @@
-"""STU-MAPS MAPS-CAP (task 6292) — the ceiling of the map routes for the whole gateway process.
+"""STU-MAPS MAPS-CAP (task 6292) — the two process budgets of the map routes.
 
-Code: ``apps/services/gateway/gateway/maps/process_cap.py`` and ``take_call`` in
-``gateway/routes/maps.py``. The member cap and the org cap run on a stub of
-``door_limiter.take``, so no Redis is needed (CI has none).
+Code: ``apps/services/gateway/gateway/maps/process_cap.py``, ``_read_leaf`` in
+``street_map.py`` and ``take_call`` in ``gateway/routes/maps.py``. The member
+cap and the org cap run on a stub of ``door_limiter.take``, so no Redis is
+needed (CI has none).
 
 Mutations run on 2026-12-13, each one turned a named case red:
 
-* ``take`` never refuses (``_count > CEILING`` -> ``False``) -> ``test_past_the_ceiling_the_route_answers_429_with_a_wait``.
-* ``take_call`` drops the ``Retry-After`` of the ceiling -> the same case.
-* ``take_call`` calls the ceiling BEFORE the member and org caps ->
-  ``test_a_call_that_a_cap_refuses_does_not_spend_the_ceiling`` and
-  ``test_the_member_and_org_caps_run_first_and_in_order``.
-* ``take`` never starts a new second (drops the window reset) -> ``test_a_new_second_starts_a_new_count``.
-* ``_count`` keyed by org (a dict per org) -> ``test_the_count_is_global_across_orgs_and_holds_no_tenant_data``.
-* ``take_call`` drops the ceiling call -> ``test_past_the_ceiling_the_route_answers_429_with_a_wait``.
+* the total never refuses (``> limit`` -> ``False``) ->
+  ``test_past_the_total_ceiling_the_route_answers_429_with_a_wait``.
+* the route drops the ``Retry-After`` of the ceiling -> the same case.
+* the ceiling runs BEFORE the member and org caps ->
+  ``test_a_call_that_a_cap_refuses_does_not_spend_the_ceiling``.
+* the window never resets -> ``test_a_new_second_starts_a_new_count``.
+* ``_read_leaf`` drops ``take_leaf`` -> ``test_a_spent_leaf_budget_parses_nothing``.
+* ``_read_leaf`` counts a hit too (the count moves to ``_leaf_entries``) ->
+  ``test_a_burst_of_cache_hits_above_the_leaf_budget_passes``.
+* the route drops the ``LeafBudgetSpent`` catch -> ``test_a_spent_leaf_budget_is_429_with_a_wait``.
+* the counts hold a map of orgs -> ``test_the_counts_are_global_and_hold_no_tenant_data``.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from gateway.maps import process_cap, street_map
 from gateway.routes import maps as maps_routes
+from pmtiles.tile import Entry
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests/fixtures/maps/street_map_fixture.pmtiles"
@@ -80,11 +85,12 @@ def _client(org: str = "org-a", email: str = "ana@alpha.example") -> TestClient:
     return TestClient(app)
 
 
-def test_the_ceiling_is_50_calls_a_second() -> None:
-    assert process_cap.CEILING == 50
+def test_the_two_numbers() -> None:
+    assert process_cap.CEILING == 300
+    assert process_cap.LEAF_BUDGET == 25
 
 
-def test_past_the_ceiling_the_route_answers_429_with_a_wait(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_past_the_total_ceiling_the_route_answers_429_with_a_wait(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(process_cap, "CEILING", 2)
     c = _client()
     assert c.get(HELD).status_code == 200
@@ -134,7 +140,7 @@ def test_a_call_that_a_cap_refuses_does_not_spend_the_ceiling(seen: _Stub, monke
     assert c.get(HELD).status_code == 200
 
 
-def test_the_count_is_global_across_orgs_and_holds_no_tenant_data(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_counts_are_global_and_hold_no_tenant_data(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(process_cap, "CEILING", 2)
     assert _client("org-a", "ana@alpha.example").get(HELD).status_code == 200
     assert _client("org-b", "bob@beta.example").get(HELD).status_code == 200
@@ -143,10 +149,7 @@ def test_the_count_is_global_across_orgs_and_holds_no_tenant_data(seen: _Stub, m
     body = res.text + str(res.headers)
     for secret in ("org-a", "org-b", "org-c", "ana@", "bob@", "cy@"):
         assert secret not in body
-    state = {k: v for k, v in vars(process_cap).items() if not k.startswith("__")}
-    for v in state.values():
-        assert not isinstance(v, (dict, list, set)), "the counter holds a number, not a map of tenants"
-    assert isinstance(process_cap._count, int) and isinstance(process_cap._second, int)
+    assert all(isinstance(v, int) for v in process_cap._state.values()), "numbers only, no map of tenants"
 
 
 def test_the_ceiling_uses_no_redis_and_no_tenant() -> None:
@@ -154,3 +157,66 @@ def test_the_ceiling_uses_no_redis_and_no_tenant() -> None:
     assert "tenant_redis" not in src.replace("``acb_common.tenant_redis``", "")
     assert "redis" not in "".join(
         line for line in src.splitlines() if line.startswith(("import ", "from ")))
+
+
+def _reader(monkeypatch: pytest.MonkeyPatch) -> tuple[street_map.StreetMap, list[int]]:
+    """A reader on the fixture whose leaf parse is a counter, so no leaf file is needed."""
+    parsed: list[int] = []
+
+    def fake_parse(raw: bytes) -> list[Entry]:
+        parsed.append(1)
+        return []
+
+    sm = street_map.StreetMap(FIXTURE)  # parses its root, before the counter
+    monkeypatch.setattr(street_map, "deserialize_directory", fake_parse)
+    return sm, parsed
+
+
+def test_a_spent_leaf_budget_parses_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(process_cap, "LEAF_BUDGET", 2)
+    sm, parsed = _reader(monkeypatch)
+    sm._leaf_entries(200, 10)
+    sm._leaf_entries(300, 10)
+    with pytest.raises(street_map.LeafBudgetSpent) as spent:
+        sm._leaf_entries(400, 10)
+    assert spent.value.retry_after == 1
+    assert len(parsed) == 2, "the third leaf was not parsed"
+    assert (400, 10) not in sm._bad_leaves, "a spent budget does not mark the leaf bad"
+    process_cap.reset()
+    sm._leaf_entries(400, 10)
+    assert len(parsed) == 3
+
+
+def test_a_burst_of_cache_hits_above_the_leaf_budget_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(process_cap, "LEAF_BUDGET", 25)
+    sm, parsed = _reader(monkeypatch)
+    for _ in range(200):
+        sm._leaf_entries(200, 10)
+    assert len(parsed) == 1
+    for _ in range(100):
+        assert process_cap.take() == 0, "200 hits in a second stay under the total of 300"
+
+
+def test_a_spent_leaf_budget_is_429_with_a_wait(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
+    def spent(*a: Any, **k: Any) -> Any:
+        raise street_map.LeafBudgetSpent(1)
+
+    monkeypatch.setattr(street_map, "_read_tile", spent)
+    res = _client().get(HELD)
+    assert res.status_code == 429
+    assert res.json()["detail"]["code"] == "maps_busy"
+    assert res.headers["retry-after"] == "1"
+
+
+def test_the_order_is_member_then_org_then_process(seen: _Stub, monkeypatch: pytest.MonkeyPatch) -> None:
+    order: list[str] = []
+    real = process_cap.take
+    monkeypatch.setattr(process_cap, "take", lambda: (order.append("process"), real())[1])
+
+    async def fake(org: str, door: str, action: str, addr: str, windows: Any, **kw: Any) -> Any:
+        order.append(action)
+        return door_limiter.Verdict(allowed=True, retry_after=0)
+
+    monkeypatch.setattr(door_limiter, "take", fake)
+    assert _client().get(HELD).status_code == 200
+    assert order == ["call", "org", "process"]
