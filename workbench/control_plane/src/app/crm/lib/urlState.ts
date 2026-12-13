@@ -119,8 +119,34 @@ function parseNewTab(form: string | null, value: string | null): FormTab {
 /** The id that `?form=` uses for a form that is not saved yet. */
 export const NEW_FORM = "new";
 
-/** How a Deals or Leads view draws its records. */
-export type CrmLayout = "list" | "board";
+/**
+ * How a view draws its records. Leads and Deals have a board. The four lists of records have a
+ * map (CRX 11d, `crm_complete.md` §18.1 rule 1), for an org on `CRM_MAP_ORGS`.
+ */
+export type CrmLayout = "list" | "board" | "map";
+
+/** The view of the map in the address: `?mv=12.9716,77.5946,9.5` (CRX 11d). Rounded as `MapView` echoes. */
+export const MAP_VIEW_PARAM = "mv";
+/** The deepest zoom of the map part (`MapView`). */
+export const MAP_MAX_ZOOM = 18;
+export type MapViewValue = { lat: number; lng: number; zoom: number };
+
+/** `lat,lng,zoom`, or null for a value that is not a view on the earth. */
+export function parseMapView(raw: string | null): MapViewValue | null {
+  if (!raw) return null;
+  const parts = raw.split(",").map((p) => (p.trim() === "" ? Number.NaN : Number(p)));
+  if (parts.length !== 3 || !parts.every(Number.isFinite)) return null;
+  const [lat, lng, zoom] = parts;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180 || zoom < 0 || zoom > 22) return null;
+  // The map part stops at MAP_MAX_ZOOM, so a link past it opens at its last zoom.
+  return { lat, lng, zoom: Math.min(zoom, MAP_MAX_ZOOM) };
+}
+
+/** The view as the address writes it: 4 decimals of a degree and 2 of a zoom. */
+export function formatMapView(view: MapViewValue): string {
+  const round = (n: number, d: number) => String(Math.round(n * 10 ** d) / 10 ** d);
+  return `${round(view.lat, 4)},${round(view.lng, 4)},${round(view.zoom, 2)}`;
+}
 
 /** The views that have a board. Leads columns are the Lead Status values. */
 export const BOARD_TABS = ["deals", "leads"] as const;
@@ -188,6 +214,11 @@ export type CrmView = {
   tab: NonEntityTab | EntitySlug;
   /** List or board. Only Deals and Leads have a board; the rest are lists. */
   layout: CrmLayout;
+  /**
+   * The centre and zoom of the Map layout (`?mv=`, CRX 11d). Null with no view in the address:
+   * the map fits its records. Optional, so a view built before the slice still type-checks.
+   */
+  mapView?: MapViewValue | null;
   /**
    * On Deals, the deal pipeline in view, or null for the remembered or default
    * one. On Leads, a lead pipeline or `none` (CRM-M4b), or null for all leads.
@@ -359,6 +390,7 @@ export function parseView(search: string | URLSearchParams): CrmView {
   return {
     tab,
     layout: parseLayout(tab, legacy?.layout, params.get("layout"), params),
+    ...(isEntity(tab) && params.get("layout") === "map" ? { mapView: parseMapView(params.get(MAP_VIEW_PARAM)) } : {}),
     pipelineId: params.get("pipeline") || null,
     record,
     // A tab of no record means nothing, so it reads as the default. A generic
@@ -493,6 +525,8 @@ function parseLayout(
   raw: string | null,
   params: URLSearchParams,
 ): CrmLayout {
+  // CRX 11d: the map takes each filter of the list, so a relation or a Home filter keeps it.
+  if (raw === "map" && isEntity(tab)) return "map";
   if (!hasBoard(tab)) return "list";
   // A board cannot filter by a relation (CRM-UI-4), whatever the URL says.
   if (LINKED_PARAMS.some((key) => params.get(key))) return "list";
@@ -556,10 +590,13 @@ export function serializeView(view: CrmView): string {
   // (parseLayout): the filter is what the reader sent.
   const filtered = Boolean(view.q.trim() || view.statusId || view.sort);
   if (
-    hasBoard(view.tab) &&
+    (hasBoard(view.tab) || (isEntity(view.tab) && view.layout === "map")) &&
     (view.layout !== defaultLayout(view.tab) || (filtered && view.layout === "board"))
   ) {
     params.set("layout", view.layout);
+  }
+  if (isEntity(view.tab) && view.layout === "map" && view.mapView) {
+    params.set(MAP_VIEW_PARAM, formatMapView(view.mapView));
   }
   // A deal pipeline on Deals, a lead pipeline on Leads (CRM-M4b), and the
   // pipeline of the Reports tab (CRM-M3f).
@@ -669,6 +706,8 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     ...view,
     tab,
     layout: defaultLayout(tab),
+    // The view of the map belongs to one list: a view with none keeps its shape.
+    ...(view.mapView ? { mapView: null } : {}),
     record: null,
     recordTab: "overview",
     statusId: null,
@@ -750,7 +789,10 @@ export function applySort(view: CrmView, key: string): CrmView {
 
 /** The list or board switch. A tab with no board stays a list. */
 export function selectLayout(view: CrmView, layout: CrmLayout): CrmView {
-  if (!hasBoard(view.tab) || layout === view.layout) return view;
+  if (layout === view.layout) return view;
+  // CRX 11d: the map of a list of records. It keeps every filter and the sheet.
+  if (layout === "map") return isEntity(view.tab) ? { ...view, layout } : view;
+  if (!hasBoard(view.tab)) return layout === "list" && view.layout === "map" ? { ...view, layout } : view;
   // The board would drop the relation filter without a word (CRM-UI-4), and
   // the deal filter of a Home link too (AH-5).
   if (layout === "board" && listOnly(view)) return view;
@@ -762,4 +804,15 @@ export function selectLayout(view: CrmView, layout: CrmLayout): CrmView {
 /** The pipeline picker. It changes the lanes, so it closes no record. */
 export function selectPipeline(view: CrmView, pipelineId: string | null): CrmView {
   return { ...view, pipelineId, statusId: null };
+}
+
+/**
+ * The Map layout is for an org on `CRM_MAP_ORGS` (`map` of `GET /crm/mode`). Off the flag a
+ * `?layout=map` link opens the list, as `withPlaces` drops a place filter. `null` is "not known
+ * yet": the view stays, and the page waits for the answer.
+ */
+export function withMap<V extends { layout: CrmLayout; mapView?: MapViewValue | null }>(view: V, on: boolean | null): V {
+  if (on !== false || view.layout !== "map") return view;
+  const { mapView: _dropped, ...rest } = view;
+  return { ...rest, layout: "list" } as V;
 }

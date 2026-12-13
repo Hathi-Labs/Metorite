@@ -325,6 +325,7 @@ _READERS = {
     "CRM_JOURNEY_STRIP_ORGS": ("gateway.routes.crm.flags", "journey_strip_allowed"),
     "CRM_LEAD_ASSIGN_ORGS": ("gateway.routes.crm.flags", "lead_assign_allowed"),
     "CRM_LEAD_POINTS_ORGS": ("gateway.routes.crm.flags", "lead_points_allowed"),
+    "CRM_MAP_ORGS": ("gateway.routes.crm.flags", "map_allowed"),
     "CRM_MEETINGS_ORGS": ("gateway.routes.crm.flags", "meetings_allowed"),
     "CRM_MERGE_ORGS": ("gateway.routes.crm.flags", "merge_allowed"),
     "CRM_MIRROR_JOURNEY_ORGS": ("gateway.routes.crm.flags", "mirror_journey_allowed"),
@@ -403,8 +404,12 @@ _READERS = {
 
 
 #: A flag → the flag that its reader needs too.
-_NEEDS = {"CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS", "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS",
-          "TEAM_CHATS_CONNECT_ORGS": "TEAM_CHATS_ORGS"}
+_NEEDS = {
+    "CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS",
+    "CRM_MAP_ORGS": "CRM_PLACES_ORGS",
+    "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS",
+    "TEAM_CHATS_CONNECT_ORGS": "TEAM_CHATS_ORGS",
+}
 
 
 @pytest.mark.parametrize("flag", sorted(_READERS))

@@ -140,6 +140,8 @@ import {
   orderLanes,
   missingRequiredFields,
   needsLostReason,
+  stageAccent,
+  stageHue,
   type DealMove,
   type RequireableField,
 } from "./lib/board";
@@ -156,6 +158,9 @@ import { exploreHoldsReports, openExplore, reloadReportsTab } from "./lib/explor
 import { pickable, readColumns } from "./lib/fields";
 import { customFilters, pruneFilters } from "./lib/filterBar";
 import { placeKey, withPlaces } from "./lib/places";
+import { makeMapIo } from "./lib/mapIo";
+import MapLayout from "./components/MapLayout";
+import { fetchTransport } from "@/lib/maps/host";
 import { filterFields } from "./lib/filterFields";
 import {
   clearFilters,
@@ -205,6 +210,7 @@ import {
   selectSection,
   selectTab,
   viewHref,
+  withMap,
   type CrmView,
   type SheetParam,
 } from "./lib/urlState";
@@ -231,6 +237,7 @@ import {
   useMonthTargets,
   useStageTimeFlag,
   useStageRulesFlag,
+  useMapFlagKnown,
   usePlacesFlagKnown,
   useTargetsFlag,
   useTaskLinksFlag,
@@ -294,9 +301,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // CRX 11a: off the flag a place key of the address is no filter, so an org
   // off `CRM_PLACES_ORGS` sees the list of before and no hidden filter.
   const placesFlag = usePlacesFlagKnown(ctx.mode === "native");
+  // CRX 11d: off `CRM_MAP_ORGS` a `?layout=map` link opens the list.
+  const mapFlag = useMapFlagKnown(ctx.mode === "native");
   const view = useMemo(
-    () => withPlaces(parseView(searchParams.toString()), placesFlag),
-    [searchParams, placesFlag]
+    () => withMap(withPlaces(parseView(searchParams.toString()), placesFlag), mapFlag),
+    [searchParams, placesFlag, mapFlag]
   );
 
   const store = useCrmStore();
@@ -705,6 +714,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     ? queryString({ ...exportQuery(listEntity, loadView), sort: undefined, dir: undefined })
     : "";
   const bulkOn = `${listEntity}${bulkQuery}`;
+  // CRX 11d: the reads of the Map layout. The points are read with the filters of the list
+  // (`bulkQuery`), so the map holds the records of the list (`crm_complete.md` §18.1 rule 4).
+  const mapIo = useMemo(
+    () =>
+      makeMapIo(listEntity ?? "leads", bulkQuery, {
+        getMapPoints: api.getMapPoints,
+        getRecord: api.getRecord,
+        lookupPlace: api.lookupPlace,
+        states: async () => new TextDecoder().decode((await fetchTransport({ kind: "boundary", name: "india-states" }, new AbortController().signal)) ?? new ArrayBuffer(0)),
+      }),
+    [listEntity, bulkQuery],
+  );
   const picked = bulkFlag && bulkPick.on === bulkOn ? bulkPick.picked : NO_PICK;
   const setPicked = (next: Picked) => setBulkPick({ on: bulkOn, picked: next });
   const anyPicked = picked.all || picked.ids.length > 0;
@@ -748,6 +769,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** The hint shows on the Deals list it was given for, and nowhere else. */
   const hintShown = jobHint && listEntity === "deals" && !view.record ? jobHint : null;
 
+  /** The Map layout reads its points again when this changes (`reload`). */
+  const [mapReload, setMapReload] = useState(0);
   /** What the Refresh button re-reads — one branch per kind of tab. */
   function reload(): void {
     // CRM-UI-3: a Refresh reads each count again, a failed one too.
@@ -769,7 +792,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     }
     else if (view.tab === "module") setModuleReload((n) => n + 1);
     else if (view.tab === "forms") setFormsReload((n) => n + 1);
-    else if (listEntity) void store.loadList(listEntity, loadView);
+    else if (listEntity) {
+      void store.loadList(listEntity, loadView);
+      // CRX 11d: the Map layout reads its points again, as the list does.
+      setMapReload((n) => n + 1);
+    }
   }
   // Task #124: the assistant wrote a lead, a deal or an activity. Drop the
   // cached CRM reads and re-read the tab the member looks at, with no click.
@@ -784,6 +811,20 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       : entity === "leads"
         ? store.leadStatuses
         : [];
+
+  // CRX 11d: how a stage draws on the map, by the one stage colour of the CRM (`stageAccent`). The
+  // pin, the dot of a row and the pill of a card read the same hue.
+  const mapListStatuses = listEntity ? statusesFor(listEntity) : [];
+  const mapStage = useMemo(() => {
+    const looks = new Map(
+      mapListStatuses.map((s) => {
+        const accent = stageAccent(s, ctx.mode);
+        return [s.id, { name: s.name, dot: accent.dot, chip: accent.chip, hue: stageHue(s, ctx.mode) }] as const;
+      }),
+    );
+    return (id: string | null) => (id ? (looks.get(id) ?? null) : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.dealStatuses, store.leadStatuses, listEntity, ctx.mode]);
 
   const barDefs = filterDefs;
 
@@ -1501,8 +1542,19 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                         mode: view.layout,
                         label: `${viewLabel(view.tab, labels)} layout`,
                         onPick: (next) => go(selectLayout(view, next)),
+                        // CRX 11d: Map beside List and Board, for an org on `CRM_MAP_ORGS`.
+                        map: mapFlag === true,
                       }
-                    : null
+                    : mapFlag === true && isEntity(view.tab)
+                      ? {
+                          // Contacts, Companies, and a list that a relation filter holds: List and Map.
+                          mode: view.layout,
+                          label: `${viewLabel(view.tab, labels)} layout`,
+                          onPick: (next) => go(selectLayout(view, next)),
+                          board: false,
+                          map: true,
+                        }
+                      : null
                 }
                 board={
                   dealBoard
@@ -1884,6 +1936,31 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   onChanged={reload}
                 />
               )}
+              {view.layout === "map" ? (
+                // CRX 11d: the map of the same filtered list. The ticks and the bulk bar above
+                // are the ones of the list, so "Select in view" uses the bulk edit of 6c.
+                mapFlag === null ? (
+                  <SkeletonRows className="p-4" />
+                ) : (
+                  <MapLayout
+                    entity={listEntity}
+                    filters={bulkQuery}
+                    filtered={isFiltered(view)}
+                    view={view.mapView ?? null}
+                    onView={(next) => replaceView(viewHref({ ...view, mapView: next }))}
+                    io={mapIo}
+                    stage={mapStage}
+                    reload={mapReload}
+                    onClearFilters={() => go(clearFilters(view))}
+                    onOpen={(id) => {
+                      setCameFrom({ param: PARAM_FOR[listEntity], lane: null });
+                      openInCard(openRecord(view, PARAM_FOR[listEntity], id));
+                    }}
+                    onSelect={bulkFlag ? (ids) => setPicked({ all: false, ids }) : undefined}
+                    mobile={isMobile}
+                  />
+                )
+              ) : (
               <RecordList
                 pick={
                   bulkFlag
@@ -1925,6 +2002,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   openInCard(openRecord(view, PARAM_FOR[listEntity], id));
                 }}
               />
+              )}
               </>
             )
           )}

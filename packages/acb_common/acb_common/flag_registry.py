@@ -1451,6 +1451,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_large_reads.py.
     crm_long_read_orgs: str = ""
 
+    # `crm_map_orgs` (CRX rung 11d, task 6243, 2026-12-13) lists the
+    # organization ids that get the Map layout beside List and Board on the
+    # four lists (`crm_complete.md` §18, 11d), in the grammar of `crm_orgs`. An
+    # org needs `crm_places_orgs` too, because a map has nothing to draw with
+    # no place. Default empty means NO organization: `GET /crm/mode` leaves out
+    # `map`, `GET /crm/map/{entity}` answers 404, and no layout is offered. The
+    # one reader is `gateway.routes.crm.flags.map_allowed`. A `*_ORGS` key, so
+    # a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list
+    # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_map_points_r8.py.
+    crm_map_orgs: str = ""
+
     # `crm_meetings_orgs` (CRX rung 8c, task 6175, 2026-12-11) lists the
     # organization ids whose CRM timeline of a deal and of a contact holds the
     # meetings of the Calendar (`crm_complete.md` §14, 8c), in the grammar of

@@ -1045,6 +1045,18 @@ Its one reader is `gateway.routes.crm.flags.lead_points_allowed`. Each request
 asks it, so a reload applies a change. A name in the list spends nothing, so the
 flip is `enforcement-flip`.
 
+`CRM_MAP_ORGS` gives the four lists of the CRM (leads, contacts, companies and
+deals) a third layout, Map, beside List and Board (`crm_complete.md` §18, slice
+11d, task 6243). For each listed org that is also on `CRM_PLACES_ORGS`, the
+layout switch offers Map, `GET /crm/map/{entity}` answers, and `GET /crm/mode`
+says `map`. `*` lists every org, and the default is empty. Empty keeps each
+answer as before: the route answers 404, `GET /crm/mode` leaves out `map`, and
+`?layout=map` opens the list. A flip back deletes nothing.
+
+Its one reader is `gateway.routes.crm.flags.map_allowed`. Each request asks it,
+so a reload applies a change. A name in the list spends nothing, so the flip is
+`enforcement-flip`. The owner sees a preview first (D145).
+
 `CRM_MEETINGS_ORGS` turns on the meetings on the timeline of the CRM
 (`crm_complete.md` §14, slice 8c). For each listed org, the timeline of a deal
 and of a contact shows the past and next meetings. Each member sees only the

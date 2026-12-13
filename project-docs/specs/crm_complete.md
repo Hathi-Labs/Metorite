@@ -1298,7 +1298,7 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 | 11a. A place on each record (task 6240) | HIGH, migration, R8 | `CRM_PLACES_ORGS` | No |
 | 11b. Fill and tidy the places (task 6241) | STANDARD | `CRM_PLACES_ORGS` | No |
 | 11c. The map part and our street map (task 6242) | HIGH (new dependency, deploy path) | none: its callers carry `CRM_MAP_ORGS` or `MAPS_ORGS` | No |
-| 11d. The Map layout (task 6243) | STANDARD | `CRM_MAP_ORGS` | The flip, after a preview |
+| 11d. The Map layout (task 6243) | STANDARD, BUILT 2026-12-13 (draft PR, dark, stacked on 11a) | `CRM_MAP_ORGS` | The flip, after a preview |
 | 11e. The place on a record page (task 6244) | STANDARD | `CRM_MAP_ORGS` | No |
 | 11f. States and countries (task 6245) | STANDARD | `CRM_MAP_ORGS` | No |
 | 11g. Places that need you (task 6246) | STANDARD | `CRM_MAP_ORGS` | Territories: who covers what |
@@ -1402,6 +1402,18 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 - **Files:** `urlState.ts`, `page.tsx`, a new `components/MapLayout.tsx` and `lib/map.ts`.
   **Fence:** `crmMap.test.ts` (new) and `test_crm_map_points_r8.py` (new).
 - **OWNER:** the flip, after a preview with captures.
+- **Built (2026-12-13, dark behind `CRM_MAP_ORGS`, stacked on 11a, no migration).**
+  - **The flag.** `CRM_MAP_ORGS` acts only with `CRM_PLACES_ORGS` (`flags.map_allowed`). `GET /crm/mode` says `map`. A `?layout=map` link opens the list off the flag (`withMap`).
+  - **The read.** `routes/crm/map_points.py`: `GET /crm/map/{leads,deals,contacts,organizations}`. It takes the filters of the export (`ExportParams`) and builds its WHERE with `records.list_query`, so the map holds the records of the list. A point is a record with `lat` and `lng` both set. The answer holds `total`, `with_point`, `no_place` and `in_view`.
+  - **A deal** takes the point of its company, else the point of its primary contact (`is_primary` first, then the lowest contact id). Each point says which one in `from`.
+  - **Bubbles.** At most 20,000 points in view answer as points. Past that the answer holds bubbles on a grid of 60 px cells at the zoom of the request. The same predicate picks the bubbles and the points, so the counts add up to `in_view`. A bubble of deals keeps a total for each currency, never one sum.
+  - **No place.** `unplaced=true` lists the records with no point (at most 200). A record with a state and no point counts here too, so this is not the filter `place=none`.
+  - **Approximate.** A point is exact for the precision `pin`. A city, a state, a country or no precision is approximate: the pin draws hollow and its card says so.
+  - **The screen.** `components/MapLayout.tsx` and `lib/map.ts`. The view is `?mv=lat,lng,zoom` (`urlState.ts`). "Go to a place" takes a PIN and a city from `GET /crm/places/lookup`, and a state from the DataMeet states file. "Select in view" ticks at most 1,000 records for the bulk edit of 6c.
+  - **The map part.** `MapView` gained `bubbles` and `onBubbleClick` for the bubbles of the server, and `MapMarker.approximate` for the hollow pin.
+  - **Fences.** `crmMap.test.ts`, `test_crm_map_points_r8.py` (R8), and `e2e/crm-map-layout.spec.ts` (the `maps.test` harness).
+  - **Round 2 (2026-12-13).** A deal card takes the phone and the email of its primary contact, else of its company (`cardActs`), because a deal has neither. A contact takes its own point, else the point of its company (`from` says which, and the card says it). The box in view is worked out from the view of the address, so "N in view" and "Select in view" hold the view after a reload. A `reload` token reads the points again after a Refresh or a bulk edit, and a newer read stops an older one. A filter that matches no record says so, with Clear filters. The no-place list pages (`offset`). Pins, dots and card pills use the one stage colour of the list (`stageHue`). One money formatter (`mapMoney`). On a phone the sheet sits under the map, so the credit stays in view.
+  - **Deferred.** The in-view list in bubble mode, the legend of the pin colours, WhatsApp on the card, "Fill them" on the no-place list, the Call and Email of the card as links (no call log), and the colour of a pin by owner or lead source on Leads and Deals.
 
 ### 11e. The place on a record page. STANDARD
 - **A member can then:** read "Whitefield, Bengaluru, Karnataka 560066" under the name, with a

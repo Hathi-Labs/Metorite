@@ -15,6 +15,7 @@ import { VIEW_COUNT_PREFIX } from "./viewCountPrefix";
 import { type ExportFormat, filenameFromDisposition, saveBlob, saveCsv } from "@/lib/export";
 import { moveRequest, type DealMove, type MoveExtras } from "./board";
 import { queryString, type ListQuery } from "./filters";
+import type { MapAnswer, PlaceLookup } from "./map";
 import type { PinPlace } from "./places";
 import type { ConnectionInfo, CrmSettings, SyncStatus } from "./connect";
 import type { FieldDef } from "./fields";
@@ -269,6 +270,22 @@ export function patchRecord<T>(
  */
 export function lookupPin(pin: string, signal?: AbortSignal): Promise<{ place: PinPlace }> {
   return call<{ place: PinPlace }>(`/places/lookup?pin=${encodeURIComponent(pin)}`, { signal });
+}
+
+/**
+ * The points of the Map layout (CRX 11d). `path` is `mapPath(...)`: the filters of the list and
+ * the box of the view. `signal` stops a read that a move replaced.
+ */
+export function getMapPoints(path: string, signal?: AbortSignal): Promise<MapAnswer> {
+  return call<MapAnswer>(path, { signal });
+}
+
+/** The cities that start with `q`, or the place of one PIN (`GET /crm/places/lookup`). */
+export function lookupPlace(query: { pin?: string; q?: string }): Promise<PlaceLookup> {
+  const params = new URLSearchParams();
+  if (query.pin) params.set("pin", query.pin);
+  if (query.q) params.set("q", query.q);
+  return call(`/places/lookup?${params.toString()}`);
 }
 
 export function deleteRecord(
@@ -1007,6 +1024,11 @@ export type CrmModeBody = {
    * place on each lead, contact and company. Each other CRM leaves it out.
    */
   places?: boolean;
+  /**
+   * CRX 11d (task 6243): `true` when `CRM_MAP_ORGS` gives this Native CRM the Map layout of the
+   * four lists. It needs `places` too. Each other CRM leaves it out.
+   */
+  map?: boolean;
 };
 
 /**

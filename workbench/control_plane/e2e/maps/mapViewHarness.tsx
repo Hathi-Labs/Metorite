@@ -16,6 +16,11 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
+import MapLayout, { type MapIo, type StageLook } from "@/app/crm/components/MapLayout";
+import { cellDegreesFor } from "@/app/crm/lib/map";
+import { resolveHue, statusAccent } from "@/lib/statusAccent";
+import type { MapAnswer, MapAsk, MapBubbleWire, MapPointWire } from "@/app/crm/lib/map";
+import { inBounds } from "@/app/crm/lib/map";
 import MapView from "@/components/ui/MapView";
 import Button from "@/components/ui/Button";
 import { encodeLine } from "@/lib/maps/geo";
@@ -213,5 +218,161 @@ function Harness() {
   );
 }
 
-if (CASE === "lazy") createRoot(document.getElementById("root")!).render(<Harness />);
+/**
+ * The Map layout of CRX 11d (`?case=layout`), with the made-up deals above and a stub of the reads
+ * of the gateway. `bubbles=1` lowers the limit to 100 so the stub answers bubbles, as the gateway
+ * does past 20,000 points. `mobile=1` draws the sheet of a phone.
+ */
+const WIRE: MapPointWire[] = RECORDS.map((r, i) => ({
+  id: r.id,
+  name: r.label ?? r.id,
+  lat: r.lat,
+  lng: r.lng,
+  precision: i % 7 === 3 ? "city" : "pin",
+  kind: String(r.props?.stage),
+  status_id: String(r.props?.stage),
+  owner: `${r.props?.owner}@example.test`,
+  amount: Number(r.props?.value) * 100000,
+  currency: i % 9 === 4 ? "USD" : "INR",
+  from: "company",
+  company_id: `co${i}`,
+  contact_id: `ct${i}`,
+}));
+/** A deal has no phone and no email, as `DealModel` has none. Its contact has them, and a third of the contacts have none, so the company phone answers. */
+const hasContactPhone = (id: string) => Number(id.replace(/\D/g, "")) % 3 !== 0;
+const look = (stageType: string): StageLook => {
+  const a = statusAccent({ stageType, name: stageType });
+  return { name: stageType.replace(/^./, (c) => c.toUpperCase()), dot: a.dot, chip: a.chip, hue: resolveHue({ stageType, name: stageType }) };
+};
+const LIMIT = params.get("bubbles") ? 100 : 20000;
+const NO_PAGES = params.get("nopage") === "1";
+const NO_PLACE = NO_PAGES ? 30 : 14;
+const NO_PAGE = NO_PAGES ? 10 : 14;
+const countAnswer = (inView: number): Omit<MapAnswer, "mode" | "points" | "bubbles"> => ({
+  entity: "deals",
+  limit: LIMIT,
+  total: WIRE.length + NO_PLACE,
+  with_point: WIRE.length,
+  no_place: NO_PLACE,
+  in_view: inView,
+});
+const EMPTY = params.get("empty") === "1";
+/** `fail=1`: the first read fails (then Try again works). `slow=1`: the first read answers late, with one record named STALE. */
+const FAIL_FIRST = params.get("fail") === "1";
+const SLOW_FIRST = params.get("slow") === "1";
+/** `emptyFirst=1`: the first read finds no record (a filter that matches none), then the next ones find them. */
+const EMPTY_FIRST = params.get("emptyFirst") === "1";
+const asks: MapAsk[] = [];
+(window as unknown as { __asks: MapAsk[] }).__asks = asks;
+let pointReads = 0;
+(window as unknown as { __reads: () => number }).__reads = () => pointReads;
+const stubIo: MapIo = {
+  points: async (ask: MapAsk) => {
+    pointReads++;
+    asks.push(ask);
+    if (FAIL_FIRST && pointReads === 1) throw new Error("the first read fails");
+    if (EMPTY_FIRST && pointReads === 1) return { ...countAnswer(0), total: 0, with_point: 0, no_place: 0, mode: "points", points: [], bubbles: [] };
+    if (SLOW_FIRST && pointReads === 1) {
+      await new Promise((r) => setTimeout(r, 1800));
+      return { ...countAnswer(1), mode: "points", points: [{ ...WIRE[0], id: "stale", name: "STALE" }], bubbles: [] };
+    }
+    if (EMPTY) return { ...countAnswer(0), total: 0, with_point: 0, no_place: 0, mode: "points", points: [], bubbles: [] };
+    if (ask.unplaced) {
+      if (NO_PAGES) await new Promise((r) => setTimeout(r, 400));
+      const all = Array.from({ length: NO_PLACE }, (_, i) => ({ ...WIRE[i], id: `n${i}`, lat: null, lng: null, precision: null }));
+      const rows = all.slice(ask.offset ?? 0, (ask.offset ?? 0) + NO_PAGE);
+      return { ...countAnswer(0), mode: "unplaced", points: rows, bubbles: [] };
+    }
+    const seen = ask.bbox ? WIRE.filter((p) => inBounds(p.lat!, p.lng!, ask.bbox!)) : WIRE;
+    if (seen.length <= LIMIT) return { ...countAnswer(seen.length), mode: "points", points: seen, bubbles: [] };
+    const cell = cellDegreesFor(ask.zoom ?? 3);
+    const cells = new Map<string, MapBubbleWire & { sl: number; sg: number }>();
+    for (const p of seen) {
+      const key = `${Math.floor(p.lng! / cell)}:${Math.floor(p.lat! / cell)}`;
+      const c = cells.get(key) ?? { id: `b${key}`, lat: 0, lng: 0, count: 0, totals: {}, sl: 0, sg: 0 };
+      c.count++;
+      c.sl += p.lat!;
+      c.sg += p.lng!;
+      cells.set(key, c);
+    }
+    const bubbles = [...cells.values()].map(({ sl, sg, ...b }) => ({ ...b, lat: sl / b.count, lng: sg / b.count }));
+    return { ...countAnswer(seen.length), mode: "bubbles", points: [], bubbles };
+  },
+  record: async (entity, id) => {
+    if (entity === "contacts") {
+      return hasContactPhone(id) ? { id, phone: "+91 98000 10151", email: "contact@example.test" } : { id };
+    }
+    if (entity === "organizations") {
+      const approx = Number(id.replace(/\D/g, "")) % 7 === 3;
+      return {
+        id,
+        phone: "+91 20 5550 0100",
+        place: { city: "Pune", state_name: "Maharashtra", country_code: "IN", pin: approx ? null : "411001" },
+      };
+    }
+    // The real shape of a deal: no phone, no email, and the place of its company.
+    const approx = Number(id.replace(/\D/g, "")) % 7 === 3;
+    return {
+      id,
+      name: WIRE.find((p) => p.id === id)?.name,
+      place: { city: "Pune", state_name: "Maharashtra", country_code: "IN", pin: approx ? null : "411001" },
+    };
+  },
+  lookup: async (q) =>
+    q.pin
+      ? { place: { lat: 18.52, lng: 73.86 } }
+      : { cities: CITIES.filter((c) => c[0].toLowerCase().startsWith((q.q ?? "").toLowerCase())).map((c) => ({ name: c[0], state_name: c[3], country_code: "IN", lat: c[1], lng: c[2] })) },
+  states: async () => new TextDecoder().decode((await fetchTransport({ kind: "boundary", name: "india-states" }, new AbortController().signal)) ?? new ArrayBuffer(0)),
+};
+
+function LayoutHarness() {
+  const [view, setView] = useState<MapViewState | null>(
+    params.get("mv")?.includes(",")
+      ? (() => {
+          const [lat, lng, zoom] = params.get("mv")!.split(",").map(Number);
+          return { lat, lng, zoom };
+        })()
+      : params.get("mv")
+        ? { lat: 19.07, lng: 72.87, zoom: 9 }
+        : null,
+  );
+  const [picked, setPicked] = useState<string[]>([]);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    (window as unknown as { __reload: () => void }).__reload = () => setReload((n) => n + 1);
+  }, []);
+  useEffect(() => {
+    (window as unknown as { __picked: string[] }).__picked = picked;
+  }, [picked]);
+  return (
+    <div style={{ height: Number(params.get("height") ?? 640), display: "flex", flexDirection: "column", position: "relative" }}>
+      <MapLayout
+        entity="deals"
+        filters=""
+        view={view}
+        onView={(v) => {
+          log("view", v);
+          setView(v);
+        }}
+        io={stubIo}
+        stage={(id) => (id ? look(id) : null)}
+        reload={reload}
+        filtered={params.get("filtered") === "1"}
+        onClearFilters={() => {
+          log("clear", 1);
+          setReload((n) => n + 1);
+        }}
+        onOpen={(id) => log("open", id)}
+        onSelect={(ids) => {
+          log("select", ids.length);
+          setPicked(ids);
+        }}
+        mobile={params.get("mobile") === "1"}
+      />
+    </div>
+  );
+}
+
+if (CASE === "layout") void watchMaps().then(() => createRoot(document.getElementById("root")!).render(<LayoutHarness />));
+else if (CASE === "lazy") createRoot(document.getElementById("root")!).render(<Harness />);
 else void watchMaps().then(() => createRoot(document.getElementById("root")!).render(<Harness />));
