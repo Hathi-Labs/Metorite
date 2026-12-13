@@ -472,7 +472,14 @@ def build_groups(now: datetime) -> tuple[GroupRow, ...]:
             id=gid, key=spec.key, title=spec.title,
             provider_id=f"{IMPORT_PREFIX}{gid}",
             import_id=_sid("team_import", spec.key),
-            readers=tuple(dict.fromkeys(p.email.lower() for p in people)),
+            # The OWNER reads every group, so the page that lists the groups
+            # of a member (``readable_channels``, chat_read.py) shows all of
+            # them. A member who is not in ``team_channel_readers`` sees
+            # nothing, whatever the group says of its people. The OWNER does
+            # not talk in a group that names him no part, so no message and
+            # no random draw changes.
+            readers=tuple(dict.fromkeys(
+                p.email.lower() for p in [w.OWNER, *people])),
             messages=tuple(msgs),
         ))
     return tuple(out)

@@ -101,6 +101,19 @@ def test_chat_counts_times_and_owners() -> None:
         assert deal in text
 
 
+def test_the_owner_reads_every_group_but_speaks_only_where_he_belongs() -> None:
+    """``readable_channels`` lists a group for a member only when a
+    ``team_channel_readers`` row names him. So the owner is a reader of all
+    twelve, and the messages stay as they were."""
+    groups = team_chats.build_groups(NOW)
+    assert len(groups) == len(team_chats.GROUPS) == 12
+    assert all(g.readers[0] == OWNER for g in groups)
+    assert all(len(set(g.readers)) == len(g.readers) for g in groups)
+    for spec, g in zip(team_chats.GROUPS, groups, strict=True):
+        if world.OWNER not in team_chats.members_of(spec):
+            assert not any(m.sender_label == world.OWNER.name for m in g.messages), g.key
+
+
 def test_team_chat_counts_senders_and_keys() -> None:
     groups = team_chats.build_groups(NOW)
     assert 10 <= len(groups) <= 12
@@ -110,8 +123,7 @@ def test_team_chat_counts_senders_and_keys() -> None:
     assert len(set(titles)) == len(titles)
     for g in groups:
         assert g.provider_id == f"import:{g.id}"
-        assert OWNER in g.readers or g.key in ("dispatch", "trading-desk", "procurement",
-                                               "iot-dev", "maintenance")
+        assert OWNER in g.readers, g.key
         keys = [m.source_key for m in g.messages]
         assert len(set(keys)) == len(keys)
         assert all(re.fullmatch(r"wa1:[0-9a-f]{32}", k) for k in keys)

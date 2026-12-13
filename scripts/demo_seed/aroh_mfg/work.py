@@ -772,7 +772,7 @@ def comment_texts(plan: TaskPlan, customs: tuple[str, ...]) -> list[tuple[str, s
 
 # ── The OWNER's own lens ─────────────────────────────────────────────────
 
-#: Calendar range, in days from the anchor Monday. Sundays have no blocks.
+#: Calendar range, in days from the anchor Monday. Every day has blocks.
 CAL_FIRST, CAL_LAST = -28, 13
 
 #: Past personal blocks that stay open (``open_past_blocks``). Every other
@@ -856,6 +856,10 @@ def _week_blocks(n: dict[str, Any], weekday: int, w: int) -> list[tuple]:
             ("Weekly review and plan", "@computer", (16, 0), (16, 45), None)],
         5: [("Saturday plant walk", "@plant", (10, 0), (11, 0), None),
             (f"MIS review with {n['ops']}", "@office", (11, 30), (12, 30), None)],
+        # Sunday: the demo may run on any day, so the Day view of a Sunday has
+        # rows too. A short weekend set: fewer blocks, and shorter.
+        6: [("Sunday: plan the week ahead", "@computer", (10, 0), (10, 45), None),
+            ("Sunday: clear approvals and mail", "@computer", (11, 0), (11, 30), None)],
     }
     return days.get(weekday, [])
 
@@ -962,6 +966,8 @@ def _event_rows(world, n: dict[str, Any], weekday: int, w: int,
             1: [(*review(hero)[:1], (13, 0), (13, 45), CALL, review(hero)[1])],
             3: [(f"Supplier call: {sups[(w * 2 + 1) % len(sups)]}", (13, 0), (13, 30), CALL,
                  "Delivery dates, open purchase orders and the next price list.")],
+            6: [("Sunday: call with the plant head", (14, 0), (14, 20), CALL,
+                 f"Output of the week and the plan for Monday. With {n['ops']}.")],
         }
         return light.get(weekday, [])
     days = {
@@ -990,6 +996,8 @@ def _event_rows(world, n: dict[str, Any], weekday: int, w: int,
              (12, 0), (12, 30), CALL, "Open orders, payments due and the next enquiry.")],
         5: [("Saturday plant walk", (10, 0), (11, 0), PLANT,
              "Housekeeping, safety and the stores, with the shift supervisors.")],
+        6: [("Sunday: call with the plant head", (14, 0), (14, 20), CALL,
+             f"Output of the week and the plan for Monday. With {n['ops']}.")],
     }
     return days.get(weekday, [])
 
@@ -1403,7 +1411,7 @@ SELECT_SPACES = (
 #: key is RESTRICT, so a task left behind would stop the space delete.
 DELETE_SPACE_TASKS = (
     "DELETE FROM pm_tasks WHERE organization_id = %s "
-    "AND root_project_id = ANY(%s::uuid[])"
+    "AND root_project_id = ANY(%s::uuid[]) RETURNING id::text"
 )
 DELETE_SPACES = (
     "DELETE FROM pm_projects WHERE organization_id = %s AND id = ANY(%s::uuid[])"
@@ -1414,7 +1422,19 @@ DELETE_PERSONAL = (
     "DELETE FROM pm_tasks WHERE organization_id = %s "
     "AND project_id IN (SELECT id FROM pm_projects WHERE organization_id = %s "
     "AND lower(personal_owner) = lower(%s)) "
-    "AND title = ANY(%s) AND lower(created_by) = lower(%s) AND source = %s"
+    "AND title = ANY(%s) AND lower(created_by) = lower(%s) AND source = %s "
+    "RETURNING id::text"
+)
+#: The delete tombstone of a task that this module deleted. Migration 168's
+#: trigger ``trg_pm_tasks_tombstone`` writes one row for each deleted
+#: ``pm_tasks`` row, keyed by ``task_id`` (the task id, a random uuid from the
+#: gateway, so ``ctx.sid`` cannot name it). Without this delete, each reset
+#: adds one row for each task it removes, and the table grows for ever. The
+#: ids are the ones that the two task deletes above returned, and the tenant
+#: key bounds them again, so no other org's or person's row can go.
+DELETE_TOMBSTONES = (
+    "DELETE FROM pm_task_tombstones WHERE organization_id = %s "
+    "AND task_id = ANY(%s::uuid[])"
 )
 #: An OWNER's own event (``kind = 'event'``, ``source = 'metorite'``) with one
 #: of this module's titles, whose notes end with :data:`EVENT_MARK`. The
@@ -1442,11 +1462,15 @@ def reset(ctx) -> None:
         rows = conn.execute(SELECT_SPACES, (org, list(world.SPACES), owner,
                                             SOURCE)).fetchall()
         ids = [r[0] for r in rows]
+        gone: list[str] = []
         if ids:
-            conn.execute(DELETE_SPACE_TASKS, (org, ids))
+            gone += [r[0] for r in conn.execute(DELETE_SPACE_TASKS, (org, ids)).fetchall()]
             conn.execute(DELETE_SPACES, (org, ids))
-        conn.execute(DELETE_PERSONAL, (org, org, owner,
-                                       sorted(personal_titles(world)), owner, SOURCE))
+        gone += [r[0] for r in conn.execute(
+            DELETE_PERSONAL, (org, org, owner, sorted(personal_titles(world)),
+                              owner, SOURCE)).fetchall()]
+        if gone:
+            conn.execute(DELETE_TOMBSTONES, (org, gone))
         conn.execute(DELETE_EVENTS, (org, owner, sorted(event_titles(world)),
                                      f"%{EVENT_MARK}"))
 
