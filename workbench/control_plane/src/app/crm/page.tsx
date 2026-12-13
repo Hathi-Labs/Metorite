@@ -106,7 +106,10 @@ import NewModuleRecordDialog from "./components/NewModuleRecordDialog";
 import { useCachedResource } from "@/lib/useCachedResource";
 import type { FieldDef } from "./lib/fields";
 import { isOwn, makeModuleOffered } from "./lib/ownModules";
-import { moduleLabel, type ModuleLink } from "./lib/modules";
+import { moduleLabel, ownHelpOf, type ModuleLink } from "./lib/modules";
+import { helpNames, moduleHelp, termText } from "./lib/moduleHelp";
+import ModuleHelpLine from "./components/ModuleHelpLine";
+import InfoTip from "@/components/ui/InfoTip";
 import { openModuleRecord, selectModule } from "./lib/urlState";
 import { NO_PICK, filterWords, isPicked, pickScreen, togglePick, type Picked } from "./lib/bulkEdit";
 import { useCoreStates, useModules, useOverlays, useSourceLabels } from "./lib/useCrmMode";
@@ -938,6 +941,19 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       turnedOff: coreStates?.[entity]?.turned_off === true,
     });
 
+  // CRX-HELP (task 6300): what the module on screen is for, in the org's own
+  // record names. A list, a board and an empty state draw it.
+  const helpNameSet = useMemo(() => helpNames(labels), [labels]);
+  const pageHelp = useMemo(
+    () =>
+      filterEntity
+        ? moduleHelp(filterEntity, helpNameSet)
+        : view.tab === "module" && ownModule
+          ? moduleHelp("module", helpNameSet, ownHelpOf(modules, view.module))
+          : null,
+    [filterEntity, helpNameSet, view.tab, view.module, ownModule, modules],
+  );
+
   // Empty stages on the Deals board (lib/emptyStages.ts). The member's choice
   // is kept in this browser per member and organization. With no choice, the
   // board hides them in Mirror mode and shows them in Native mode.
@@ -1239,13 +1255,33 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               viewLabel(view.tab, labels);
   const mode = modeLine({ mode: ctx.mode, connection: ctx.connection, sync: ctx.sync });
   // CRM-X0: the mode part links an admin to the setup hub.
+  // CRX-HELP: on the Deals board, "in the pipeline" and "weighted" carry a tip.
+  const lineNode: ReactNode =
+    boardOn && view.tab === "deals" ? (
+      <>
+        {`${totals.count} open deals · ${compact(totals.amount, totals.currency)} in the pipeline`}
+        <InfoTip label="In the pipeline" title="In the pipeline">
+          <p>{termText("pipeline", helpNameSet)}</p>
+          <p>The money is the sum of the open amounts, before any win chance.</p>
+        </InfoTip>
+        {` · ${compact(totals.weighted, totals.currency)} weighted`}
+        <InfoTip label="Weighted" title="Weighted">
+          <p>{termText("weighted", helpNameSet)}</p>
+          <p>{termText("win-chance", helpNameSet)}</p>
+        </InfoTip>
+        {totals.others.length > 0 ? ` · ${plusLabel(totals.others, (o) => o.amount)}` : ""}
+      </>
+    ) : (
+      viewLine
+    );
   const subtitle = mode ? (
     <>
       <SetupLink isAdmin={ctx.isAdmin}>{mode}</SetupLink>
-      {` · ${viewLine}`}
+      {" · "}
+      {lineNode}
     </>
   ) : (
-    viewLine
+    lineNode
   );
 
   /** A rail row, from the desktop column or the phone's drawer. */
@@ -1604,6 +1640,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     : null
                 }
               />
+              {pageHelp ? <ModuleHelpLine help={pageHelp} /> : null}
               <FilterBar
                 entity={filterEntity}
                 labels={labels}
@@ -1700,6 +1737,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   ? emptyLineOf(view.tab === "leads" ? "leads" : "deals")
                   : undefined
               }
+              help={pageHelp && !isFiltered(view) ? pageHelp : undefined}
+              onNew={mayCreate ? () => setCreating(view.tab === "leads" ? "leads" : "deals") : undefined}
+              names={helpNameSet}
               readOnly={ctx.mode === "mirror"}
               // CRM-C2: the lane colour reads the mode, and the card of the
               // open record wears the cursor ring.
@@ -1746,6 +1786,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               counts={viewCounts}
               own={ownModule}
               onNew={ownModule && mayCreate ? () => setMakingRecord(true) : undefined}
+              help={ownModule && pageHelp ? pageHelp : undefined}
             />
           ) : exploring && view.explore ? (
             <ExploreScreen
@@ -1988,6 +2029,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 // CRM-Q17b item 4 (and CRM-Q20-2 item 5): an empty list says
                 // why. "Nothing matches this view." is for a filter only.
                 emptyNote={emptyLineOf(listEntity)}
+                help={pageHelp ?? undefined}
                 filtered={isFiltered(view)}
                 onClearFilters={() => go(clearFilters(view))}
                 onNew={mayCreate ? () => setCreating(listEntity) : undefined}

@@ -87,6 +87,8 @@ import {
   moveCursor,
 } from "../lib/recordNav";
 import type { EntitySlug, Status } from "../lib/types";
+import type { ModuleHelp } from "../lib/moduleHelp";
+import { HelpLink } from "./ModuleHelpLine";
 
 type Row = Record<string, unknown>;
 
@@ -291,6 +293,7 @@ export default function RecordList({
   loadingMore = false,
   hasMore = true,
   emptyNote,
+  help,
   filtered = false,
   onClearFilters,
   onNew,
@@ -350,6 +353,8 @@ export default function RecordList({
    * reads it in place of "Nothing matches this view.", which is for a filter.
    */
   emptyNote?: string;
+  /** CRX-HELP: what this list is for. An empty list says it, and offers the link. */
+  help?: ModuleHelp;
   /** A filter is in force, so an empty list is the filter's doing. */
   filtered?: boolean;
   /** Clears every filter. Offered on a filtered empty list. */
@@ -664,14 +669,17 @@ export default function RecordList({
           <EmptyState
             icon="Search"
             message={emptyNote ?? "Nothing matches this view."}
+            hint={!filtered && help ? help.purpose : undefined}
             action={
               filtered && onClearFilters
                 ? { label: "Clear filters", onClick: onClearFilters }
                 : !filtered && onNew
-                  ? { label: "New", icon: "Plus", onClick: onNew }
+                  ? { label: help ? `New ${help.noun}` : "New", icon: "Plus", onClick: onNew }
                   : undefined
             }
-          />
+          >
+            {!filtered && help ? <HelpLink help={help} /> : null}
+          </EmptyState>
         )}
         {!loading && onLoadMore && hasMore && rows.length > 0 && rows.length < total && (
           <div className="flex justify-center p-3">
