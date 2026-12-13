@@ -752,3 +752,143 @@ def test_a_studio_folder_flip_that_closes_the_flag_always_runs(box):
     box.reload_line("flags.reloaded applied=['STUDIO_FOLDER_ORGS']")
     (box.fake / "environ.after").write_text("X=1\0STUDIO_FOLDER_ORGS=\0")
     assert flip("STUDIO_FOLDER_ORGS", "--off", "--task", "1", "--no-smoke") == 0
+
+
+# ── Task 6239: * for a switch whose reader does not take it ─────────────────
+
+
+@pytest.mark.parametrize("key", ["WORKFLOW_STOP_ORGS", "WORKFLOW_UNATTENDED_ORGS"])
+@pytest.mark.parametrize("args", [("--set", "*"), ("--add", "*")])
+def test_a_flag_whose_reader_drops_star_refuses_star(box, key, args, capsys):
+    before = box.root.read_bytes()
+    assert flip(key, *args, "--task", "1", "--owner-approved", ORG1) == 2
+    assert "does not take *" in capsys.readouterr().err
+    assert box.root.read_bytes() == before and "HUP" not in box.calls()
+
+
+@pytest.mark.parametrize("key", ["WORKFLOW_STOP_ORGS", "WORKFLOW_UNATTENDED_ORGS"])
+def test_a_flag_whose_reader_drops_star_still_takes_org_ids(box, key, monkeypatch):
+    monkeypatch.setattr(ff, "_ask", lambda *_a: True)
+    box.reload_line("flags.reloaded applied=['" + key.lower() + "']")
+    assert flip(key, "--set", ORG1, "--task", "1", "--owner-approved", ORG1, "--no-smoke") in (0, 3)
+    assert f"{key}={ORG1}" in box.root.read_text()
+
+
+@pytest.mark.parametrize("key", ["COMPUTE_RUN_ORGS", "SANDBOX_DOOR_ORGS"])
+def test_star_is_refused_while_signup_is_on(box, key, capsys):
+    box.root.write_text(box.root.read_text() + "SELF_SERVE_SIGNUP_ENABLED=true\n")
+    before = box.root.read_bytes()
+    assert flip(key, "--set", "*", "--task", "1", "--owner-approved", ORG1) == 2
+    err = capsys.readouterr().err
+    assert "SELF_SERVE_SIGNUP_ENABLED" in err and "List the org ids" in err
+    assert box.root.read_bytes() == before and "HUP" not in box.calls()
+
+
+@pytest.mark.parametrize("key", ["COMPUTE_RUN_ORGS", "SANDBOX_DOOR_ORGS"])
+def test_star_passes_the_signup_guard_while_signup_is_off(box, key):
+    ff.check_star(box.app, key, ["*"])  # no signup line: no refusal
+    box.root.write_text(box.root.read_text() + "SELF_SERVE_SIGNUP_ENABLED=false\n")
+    ff.check_star(box.app, key, ["*"])
+
+
+def test_org_ids_pass_the_signup_guard_while_signup_is_on(box):
+    box.root.write_text(box.root.read_text() + "SELF_SERVE_SIGNUP_ENABLED=true\n")
+    ff.check_star(box.app, "COMPUTE_RUN_ORGS", [ORG1])
+
+
+def test_the_proof_asks_the_reader_and_fails_when_the_listed_org_is_off(monkeypatch, tmp_path):
+    asked = []
+
+    def fake(app, mod, fn, org):
+        asked.append(org)
+        return False
+
+    monkeypatch.setattr(ff, "_ask", fake)
+    with pytest.raises(RuntimeError, match="listed org is off"):
+        ff.ask_reader(tmp_path, "WORKFLOW_STOP_ORGS", [ORG1])
+    assert asked[0] == ORG1 and len(asked) == 2
+
+
+def test_the_proof_fails_when_an_unlisted_org_is_on(monkeypatch, tmp_path):
+    monkeypatch.setattr(ff, "_ask", lambda *_a: True)
+    with pytest.raises(RuntimeError, match="unlisted org is on"):
+        ff.ask_reader(tmp_path, "WORKFLOW_STOP_ORGS", [ORG1])
+
+
+def test_the_proof_passes_when_the_reader_answers_by_the_value(monkeypatch, tmp_path):
+    monkeypatch.setattr(ff, "_ask", lambda app, mod, fn, org: org == ORG1)
+    assert "True" in ff.ask_reader(tmp_path, "WORKFLOW_STOP_ORGS", [ORG1])
+
+
+def test_a_reader_that_cannot_be_called_says_so_and_does_not_fail(monkeypatch, tmp_path):
+    monkeypatch.setattr(ff, "_ask", lambda *_a: None)
+    assert "not callable" in ff.ask_reader(tmp_path, "WORKFLOW_STOP_ORGS", [ORG1])
+    assert ff.ask_reader(tmp_path, "TOOL_PACKS_ORGS", [ORG1]) == ""  # no probe for this flag
+
+
+def test_the_star_lists_are_registry_fields_in_one_string():
+    import ast
+
+    from acb_common import flag_registry as fr
+
+    names = {n.lower() for n in fr.FlagRegistry.model_fields}
+    assert names >= fr.NO_WILDCARD_FLAGS and names >= fr.WILDCARD_OFF_UNDER_SIGNUP
+    assert not fr.NO_WILDCARD_FLAGS & fr.WILDCARD_OFF_UNDER_SIGNUP
+    tree = ast.parse((REPO / "packages/acb_common/acb_common/flag_registry.py").read_text(encoding="utf-8"))
+    consts = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    assert not consts & (set(fr.NO_WILDCARD_FLAGS) | set(fr.WILDCARD_OFF_UNDER_SIGNUP))
+
+
+def test_each_reader_that_drops_or_gates_star_is_on_its_list():
+    """Rule R7 fence of NO_WILDCARD_FLAGS and WILDCARD_OFF_UNDER_SIGNUP (task 6239).
+
+    For each registry flag, find the function that reads it by name. When that
+    function says ``!= "*"`` or "not a wildcard", the flag must be in
+    NO_WILDCARD_FLAGS. When it reads ``self_serve_signup_enabled``, the flag
+    must be in WILDCARD_OFF_UNDER_SIGNUP. Add a reader of that kind, and this
+    test fails until the flag is listed.
+    """
+    import ast
+
+    from acb_common import flag_registry as fr
+
+    flags = {n.lower() for n in fr.FlagRegistry.model_fields if n.endswith(("_orgs", "_modes"))}
+    found_star: set[str] = set()
+    found_signup: set[str] = set()
+    for root in ("apps", "packages"):
+        for path in (REPO / root).rglob("*.py"):
+            if "/tests/" in path.as_posix() or path.name == "flag_registry.py":
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if "_orgs" not in text and "_modes" not in text:
+                continue
+            try:
+                tree = ast.parse(text)
+            except SyntaxError:
+                continue
+            for fn in ast.walk(tree):
+                if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+                    continue
+                body = ast.get_source_segment(text, fn) or ""
+                read = {n.value for n in ast.walk(fn) if isinstance(n, ast.Constant)
+                        and isinstance(n.value, str) and n.value in flags}
+                if not read:
+                    continue
+                if '!= "*"' in body or "not a wildcard" in body:
+                    found_star |= read
+                if "self_serve_signup_enabled" in body:
+                    found_signup |= read
+    assert {"workflow_stop_orgs", "workflow_unattended_orgs"} <= found_star, "the scan lost a known reader"
+    assert {"compute_run_orgs", "sandbox_door_orgs"} <= found_signup, "the scan lost a known reader"
+    # A reader function may read several flags, so only a flag that the function
+    # also names in its own docstring or comparison is certain. The lists must
+    # hold the known ones, and no listed flag may be unread.
+    assert found_star >= fr.NO_WILDCARD_FLAGS
+    assert found_signup >= fr.WILDCARD_OFF_UNDER_SIGNUP
+    unlisted_star = {f for f in found_star if f not in fr.NO_WILDCARD_FLAGS}
+    # user_tool_disabled_orgs is a DENY list: its reader honours `*` (it denies
+    # every org). The signup text in that function gates the scope, not the flag.
+    deny_lists = {"user_tool_disabled_orgs"}
+    unlisted_signup = {f for f in found_signup if f not in fr.WILDCARD_OFF_UNDER_SIGNUP | deny_lists}
+    assert not unlisted_star, f"a reader drops *: add to NO_WILDCARD_FLAGS: {sorted(unlisted_star)}"
+    assert not unlisted_signup, f"a reader gates * on signup: add to WILDCARD_OFF_UNDER_SIGNUP: {sorted(unlisted_signup)}"

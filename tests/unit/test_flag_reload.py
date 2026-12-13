@@ -380,6 +380,9 @@ _READERS = {
     "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),
     "TEAMS_ORGS": ("gateway.routes.projects.team_scope", "teams_allowed"),
     "TEAM_CHANNELS_ORGS": ("gateway.team_channels.flags", "team_channels_allowed"),
+    "TEAM_CHATS_CONNECT_ORGS": (
+        "gateway.team_channels.flags", "team_chats_connect_allowed",
+    ),
     "TEAM_CHATS_ORGS": ("gateway.team_channels.flags", "team_chats_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
@@ -399,7 +402,8 @@ _READERS = {
 
 
 #: A flag → the flag that its reader needs too.
-_NEEDS = {"CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS", "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS"}
+_NEEDS = {"CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS", "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS",
+          "TEAM_CHATS_CONNECT_ORGS": "TEAM_CHATS_ORGS"}
 
 
 @pytest.mark.parametrize("flag", sorted(_READERS))
@@ -585,6 +589,23 @@ def test_compute_run_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> No
     assert compute_enabled("acme")
     assert not compute_enabled("globex")
     assert not compute_enabled(None)
+
+
+def test_sandbox_idle_evict_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """SBX-MULTI, agent_sandbox.md §0e. The reload list holds the key, and the
+    one reader of the eviction flag sees a change with no restart. Mutation:
+    idle_evict_enabled caches the list -> the second assert fails."""
+    from orchestrator.sandbox_broker import idle_evict_enabled
+
+    assert fr.reloadable("SANDBOX_IDLE_EVICT_ORGS")
+    monkeypatch.setenv("SANDBOX_IDLE_EVICT_ORGS", "")
+    get_settings.cache_clear()
+    assert not idle_evict_enabled("acme")
+    env(**{**_START, "SANDBOX_IDLE_EVICT_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("SANDBOX_IDLE_EVICT_ORGS",)
+    assert idle_evict_enabled("acme")
+    assert not idle_evict_enabled("globex")
+    assert not idle_evict_enabled(None)
 
 
 def test_user_tool_disabled_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

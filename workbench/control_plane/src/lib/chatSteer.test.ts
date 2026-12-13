@@ -158,7 +158,7 @@ describe("the composer", () => {
 
   it("Esc stops a live run only from an empty box", () => {
     const src = code(read("../components/AgentChat.tsx"));
-    expect(src).toMatch(/e\.key === "Escape" && primaryAction\(\{[^}]*hasText: !!input\.trim\(\) \|\| hasReadyFiles \}\) === "stop"\) \{\s*e\.preventDefault\(\);\s*handleStop\(\);/);
+    expect(src).toMatch(/e\.key === "Escape" && primaryAction\(\{[^}]*hasText: !!input\.trim\(\) \|\| hasReadyFiles \}\) === "stop"\) \{\s*e\.preventDefault\(\);\s*handleStop\("esc"\);/);
   });
 });
 

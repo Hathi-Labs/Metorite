@@ -2327,6 +2327,19 @@ class FlagRegistry(BaseSettings):
     # section 19.4. Fence: tests/unit/test_member_action_writer.py.
     member_actions_orgs: str = ""
 
+    # ── The usage report of Organisation (ORG-USAGE, D273) ──────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `GET /admin/usage/members` answers 404 and the Usage
+    # tab does not draw. On, a holder of `admin:audit:read` reads the counts of
+    # each member. Only the owner flips it: it shows the usage of real people
+    # to their admins, and the DPDP notice binds the flip (launch_surface.md
+    # §12.9, Q-USAGE-2). The one reader is
+    # `gateway.routes.admin._common.member_usage_allowed`. A SIGHUP reload
+    # applies a change. Spec: launch_surface.md §12.7. Fence:
+    # tests/unit/test_org_usage_r8.py.
+    member_usage_orgs: str = ""
+
     # ── Member code runs on the box (WS-STU STU-Q15a) ──────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -2641,6 +2654,16 @@ class FlagRegistry(BaseSettings):
     # SELF_SERVE_SIGNUP_ENABLED is on. Its one reader is
     # `acb_auth.sandbox_capabilities.door_orgs`. A flip is `enforcement-flip`.
     sandbox_door_orgs: str = ""
+
+    # SBX-MULTI (agent_sandbox.md §0e, D227 item 6): on the remote
+    # backend, a start of a listed org removes the IDLE containers of another
+    # listed org that hold the box, then starts. Both orgs must be listed. A
+    # `*_orgs` list ("" off, "*" all, else org ids), so SIGHUP reloads it
+    # (docs/flag_reload.md). Its one reader is
+    # `orchestrator.sandbox_broker.idle_evict_enabled`. A flip on production
+    # is the gate `enforcement-flip`. Fence SBX-F21:
+    # tests/unit/test_sandbox_remote_backend.py.
+    sandbox_idle_evict_orgs: str = ""
 
     # ── Seamless tools of the one assistant (STL-1, task 4679, D244) ────────
     #
@@ -3114,6 +3137,20 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py.
     team_channels_orgs: str = ""
 
+    # ── Connect WhatsApp from the app (D272, TC-WA-1, task 4485) ────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, and with TEAM_CHATS_ORGS on too, an admin of the org may
+    # connect the company's WhatsApp number from the page Team chats, and the
+    # door `/internal/team-chats/*` takes the messages of the org's linked
+    # groups. Off, the door answers a signed 404 and changes nothing. The one
+    # reader is `gateway.team_channels.flags.team_chats_connect_allowed`, and
+    # it takes the org of the session or of the signed header. A SIGHUP reload
+    # applies a change (`docs/flag_reload.md`). Only the owner flips it
+    # (`work_plan.md` §6 D4). Fences: tests/unit/test_wa_connect_r8.py,
+    # tests/unit/test_flag_reload.py.
+    team_chats_connect_orgs: str = ""
+
     # ── Team chats (D271, TC-2a, task 6036) ─────────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -3452,6 +3489,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     integrations_catalog_orgs
     mcp_mail_precedence_orgs
     mcp_oauth_own_client_orgs
+    member_usage_orgs
     module_run_orgs
     my_day_decide_orgs
     outlook_all_mail_webhook_orgs
@@ -3472,6 +3510,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     studio_skill_tests_orgs
     subagent_data_tools_orgs
     team_channels_orgs
+    team_chats_connect_orgs
     team_chats_orgs
     teams_orgs
     today_rule_orgs
@@ -3486,3 +3525,26 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     whatsapp_group_readback_orgs
     workflow_unattended_orgs
 """.split())  # noqa: SIM905 (one string on purpose, see above)
+
+
+#: Task 6239. The flags whose reader does NOT take ``*``: it drops the entry,
+#: so a ``*`` lists no org. ``scripts/flag_flip.py`` refuses ``*`` for each.
+#: The names sit in ONE string, as in OWNER_ONLY_FLAGS, so no "only reader"
+#: fence counts them. Fence (R7):
+#: tests/unit/test_flag_flip.py::test_each_reader_that_drops_or_gates_star_is_on_its_list.
+NO_WILDCARD_FLAGS: frozenset[str] = frozenset("""
+    brief_orgs
+    provider_alert_orgs
+    workflow_stop_orgs
+    workflow_unattended_orgs
+""".split())  # noqa: SIM905 (one string on purpose)
+
+#: Task 6239. The flags whose reader takes ``*`` only while
+#: ``SELF_SERVE_SIGNUP_ENABLED`` is not ``true``. While signup is on, a ``*``
+#: reads as empty (off), because a stranger could sign up. ``flag_flip.py``
+#: refuses ``*`` for each while the box env has signup on. Same fence.
+WILDCARD_OFF_UNDER_SIGNUP: frozenset[str] = frozenset("""
+    compute_run_orgs
+    sandbox_door_orgs
+    user_tool_share_orgs
+""".split())  # noqa: SIM905 (one string on purpose)

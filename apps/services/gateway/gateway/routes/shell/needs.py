@@ -921,6 +921,16 @@ def _words(name: str) -> str:
 def _action_title(row: dict[str, Any]) -> str:
     """What the action does, in plain words. It prints no id."""
     action = str(row.get("action") or "").strip()
+    if action == "approval.record":
+        # A recorded approval names its own subject. Show the summary.
+        rec = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        summary = rec.get("summary")
+        if isinstance(summary, str) and summary.strip():
+            summary = summary.strip()
+            return summary if len(summary) <= 120 else summary[:119].rstrip() + "…"
+        kind = _words(str(rec.get("kind") or "")) if isinstance(rec.get("kind"), str) else ""
+        if kind:
+            return kind[:1].upper() + kind[1:]
     title = _ACTION_WORDS.get(action)
     if title is None:
         if action.startswith("app.") and len(action) > len("app."):
