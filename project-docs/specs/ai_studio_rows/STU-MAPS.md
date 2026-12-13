@@ -6,7 +6,9 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-13): `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). MAPS-1a-i is BUILT (PR 4561, task 6249), and MAPS-1a-ii is BUILT on the branch `maps-1a-ii-mt-217f0d18` (task 6291). Both are dark and wait for merge.** The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1b to MAPS-6 are not built.
+**Status (2026-12-13): `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). MAPS-1a-i is BUILT (PR 4561, task 6249). MAPS-1a-ii is BUILT on the branch `maps-1a-ii-mt-217f0d18` (task 6291). MAPS-2 slice A is BUILT on the branch `maps-2a-mt-0b2e1ef4` (task 6250), with no live call. All three are dark and wait for merge.**
+
+The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-1b, MAPS-2 slice B and MAPS-3 to MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has no task yet. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -653,7 +655,7 @@ Gate: AGENT-SAFE for the build, dark behind `MAPS_ROUTE_ORGS`. The build runs ag
 - **What leaves.** Only the coordinates of the points and the profile leave Metorite. No address, no record text and no name leaves. The points go in the body of a POST, never in a URL, because a client logs a URL.
 - **Until the key.** The build and its tests run against a fake of `request_https` with answers built from the public docs. The fake answers are not recorded from the live service, so done-when 11 checks the field names.
 - The key is the setting `MAPS_ORS_API_KEY`. The owner puts it in `app.env` of the drop folder, and `scripts/secrets.sh push app-env` writes it to the box. Today the `app-env` entry of `deploy/secrets/manifest.json` refuses a key that is not in its `allowed_keys`. So this row adds `MAPS_ORS_API_KEY` to `allowed_keys`, with the validator `non_empty` (done-when 12). The key is never in the repo, never in the browser, never in an answer and never in a log.
-- **The limits of the free plan** (the Standard plan, read on 2026-12-13 from the HeiGIT account FAQ and the page "Hosted API Restrictions" of the openrouteservice docs):
+- **The limits of the free plan.** These are the limits of the Standard plan. The HeiGIT account FAQ and the page "Hosted API Restrictions" of the openrouteservice docs give them (read on 2026-12-13):
   - 2,000 directions a day for one key. The day is a window of 24 hours from the first request, not a UTC day.
   - 40 directions in any 60 seconds (a sliding window).
   - Past the daily limit, the service answers 403. Past the minute limit, it answers 429.
@@ -688,18 +690,30 @@ Gate: AGENT-SAFE for the build, dark behind `MAPS_ROUTE_ORGS`. The build runs ag
 }
 ```
 
-The gateway makes the line simpler (Douglas-Peucker) until it fits in 16,000 characters. So the line fits a `longText` field. A simpler line keeps only points of the line of the provider, so each of its points is on that line. The tolerance stays at 50 m or less while the line fits at 50 m. A dense winding road of 1,500 km fits at 50 m (the measure of 2026-12-13). A longer road takes a larger tolerance.
+The gateway makes the line simpler (Douglas-Peucker) until it fits in 16,000 characters. So the line fits a `longText` field.
+
+- A simpler line keeps only points of the line of the provider. So each of its points is on that line.
+- The tolerance stays at 50 m or less while the line fits at 50 m.
+- A dense winding road of 1,500 km fits at 50 m (the measure of 2026-12-13). A longer road takes a larger tolerance.
 
 `attribution` is a constant of the gateway, never text of the provider: "Route by openrouteservice (HeiGIT), OpenStreetMap contributors". A sample route says that it is a straight sample line.
 
 **D5. The gateway.**
 
 - The route is `POST /maps/route`. It reads the org from the session, and answers the one 404 body when `route_on(org)` is false.
-- The checks run in this order: the session, the flag, the grammar, the longest route, the key, the cache, the cap of the member, the cap of the org, and then the provider.
+- The checks run in this order:
+  1. the session and the flag.
+  2. the grammar and the longest route.
+  3. the key and the cache.
+  4. the cap of the member and the cap of the org.
+  5. the provider.
 - The cache is a key `maps-route:<sha256>` through `tenant_redis`, for 24 hours. The hash covers the profile and each point at 6 decimals. Only a route goes into the cache.
 - **The cap of a member.** Each member makes at most 20 lookups a minute, through the one limiter `acb_common.door_limiter.take` (door `maps`, action `route`). Past it, the answer is 429 `maps_busy` with `Retry-After`. 20 is half of the 40 a minute of the key.
 - **The cap of the org.** Each org makes at most 2,000 lookups a day (owner). The counter is `api_egress.spend_day`, with the namespace `maps`, the counter `lookups` and the code `maps_daily_cap`. It adds no second counter. Past the cap, the answer is 429 `maps_daily_cap` with `Retry-After`.
-- **What a lookup costs.** A cache hit spends nothing: no lookup of the day and no call of the member cap. A call that reaches the provider counts. `api_egress.refund_day` gives the count of the day back when the provider gave no route for a reason of its own: a 429, a 5xx, a 401 or a 403, a timeout or a transport fault. A 200, a 400, a 404 and a 413 keep the count, because the provider did the lookup.
+- **What a lookup costs.** A cache hit spends nothing: no lookup of the day and no call of the member cap. A call that reaches the provider counts.
+  - `api_egress.refund_day` gives the count of the day back when the provider gave no route for a reason of its own.
+  - These reasons are a 429, a 5xx, a 401 or a 403, a timeout and a transport fault.
+  - A 200, a 400, a 404 and a 413 keep the count, because the provider did the lookup.
 - A Redis fault gets 503 `store_busy`, so the route fails closed.
 - **The outside call.** It goes through `outbound_guard.request_https`, with a cap of 2 MiB and 15 s. `request_https` has no list of hosts. It takes `https` on port 443 to a public address only, and it follows no redirect. The adapter names its one host as a constant. It asks for no elevation, so the standard polyline decoder reads the line. `gateway/maps/openrouteservice.py` joins the files that may pass a cap in `tests/unit/test_outbound_guard_cap.py`, because a route answer is larger than the 64 KiB default.
 - The answers:
@@ -725,7 +739,11 @@ The gateway makes the line simpler (Douglas-Peucker) until it fits in 16,000 cha
 
 - The SDK gets `cc.maps.route({points, profile})` only with the route fact, through its own marker in `SCREEN_SDK`. So with the fact off, the script is byte for byte the script of MAPS-1a.
 - The parent checks each part of the request before any call: 2 to 25 points in range, and a profile of D3. A bad part gets `door_refused`, and nothing goes out.
-- The lane `maps.route` branches before the shared bucket, as `maps.tile` does. It has its own small limits: a bucket of 2 calls a second, one route at a time for each frame, and 100 routes for each mount. The next call gets `runtime_busy`.
+- The lane `maps.route` branches before the shared bucket, as `maps.tile` does. It has its own small limits:
+  - a bucket of 2 calls a second.
+  - one route at a time for each frame.
+  - 100 routes for each mount.
+  - The next call gets `runtime_busy`.
 - The parent asks the door of the page (`door.route`). Only the real door of a live app (`createRealDoor`) posts to the BFF. A door with no `route` refuses with plain words.
 - The BFF adds `POST /api/maps/route`, with the same-origin check and a body of at most 4 KiB. It sends the JSON body to the gateway and passes back the status, the body and `Retry-After`.
 - **The preview spends no lookup.** The two preview doors answer a straight line between the points, with `provider: "sample"`. They are `makeSampleDoor` (`sampleDoor.ts`) and the test door of the IDE pane (`makeTestDoor` in `sampleRows.ts`). The live preview door (`createLivePreviewDoor`) passes the route of its base door. No preview door reaches the BFF, as STU-RUN refuses an outside call in the preview.
@@ -789,7 +807,7 @@ await cc.door.run("object:fibre_route.update", {
 10. The rule names the route and the save shape. Fence: `test_studio_code_tools.py`. Slice B, after MAPS-1b makes `_STUDIO_MAP_RULES`.
 11. After the key, a live call gives a route between two points in Bengaluru. It checks the host, the header and the field names of the adapter. Fence: advisory. The owner, or the verifier with the key, runs `tests/live/live_maps_route.py` (new) by hand.
 12. The `app-env` entry of `deploy/secrets/manifest.json` takes `MAPS_ORS_API_KEY`, with the validator `non_empty`. Fence: `tests/unit/test_secrets_drop.py` (the exact list of `allowed_keys` and `validators`).
-13. The member sees who made the route. The route summary of a screen shows "Route by openrouteservice (HeiGIT), OpenStreetMap contributors", and the card of slice B shows it too. Fence: `test_maps_route.py` (the constant of the gateway) and `e2e/studio-map-route.spec.ts` (the words on the screen). Before the flip, the privacy notice names openrouteservice (HeiGIT) as a processor of the route points. That line is an OWNER-GATE act, and its fence is advisory.
+13. The member sees who made the route. The route summary of a screen shows "Route by openrouteservice (HeiGIT), OpenStreetMap contributors". The card of slice B shows it too. Fence: `test_maps_route.py` (the constant of the gateway) and `e2e/studio-map-route.spec.ts` (the words on the screen). Before the flip, the privacy notice names openrouteservice (HeiGIT) as a processor of the route points. That line is an OWNER-GATE act, and its fence is advisory.
 14. `MAPS_ROUTE_ORGS` is in `flag_registry.py`, `OWNER_ONLY_FLAGS`, `env_guard` and `docs/flag_reload.md`, and the shell read answers `studio_maps_route`. Fence: `tests/unit/test_flag_registry.py`, `tests/unit/test_flag_flip.py`, `tests/unit/test_flag_reload.py` and `tests/unit/test_auth_me_shell.py`.
 
 ### Risks (MAPS-2)
@@ -809,6 +827,29 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
 cd workbench/control_plane && node scripts/build-studio-kit.mjs --check && npx playwright test e2e/studio-map-route.spec.ts e2e/map-view.spec.ts --project=ci
 # Slice B adds: tests/unit/test_map_tools.py tests/unit/test_maps_pack_dark.py tests/unit/test_studio_code_tools.py src/lib/chatCardConformance.test.ts
 ```
+
+### Built (slice A), 2026-12-13
+
+Slice A is BUILT on the branch `maps-2a-mt-0b2e1ef4` (task 6250), dark behind `MAPS_ROUTE_ORGS`. The branch starts from 1a-ii (PR 4570). No test and no run called the service.
+
+- **What is built.** D1 to D8. Done-when 1 (the screen half), 2 to 8 and 12 to 14. Done-when 11 waits for the key. Done-when 9 and 10 are slice B (task 6297), after MAPS-1b (task 6256).
+- **The gateway.** `POST /maps/route` in `routes/maps.py`, the adapter `gateway/maps/openrouteservice.py` and the line `gateway/maps/line.py`. The answers and the caps are the table of D5.
+- **The line codec.** The page codec was there already (`decodeLine` and `encodeLine` of `lib/maps/geo.ts`, 11c). So the build added no second one on the page. The gateway twin reads the same test vector.
+- **The door of a route.** The route is the part `RouteDoor` of `lib/maps/route.ts`, not a member of `StudioDataDoor`. A member there would change the door type of the outside kit, which MAPS-4 owns. Only `createRealDoor` gives `fetchRoute`. The sample door, the test door of the IDE pane, the door of the author check and the live preview door give `sampleRoute`.
+- **The kit.** `useRoute`, `RouteSummary`, `formatDistance` and `formatDuration` (`lib/maps/format.ts`), and `onMapClick` on `MapView`. A click on a point or a cluster is no map click.
+- **What the build chose.**
+  - The member cap answers 429 `maps_busy`, the code of the tile cap.
+  - A step text loses each control character and each format character, such as a bidi override.
+  - The cache write is best effort: the lookup is spent, so the member still gets the route.
+  - The parent drops each key of a point but `lat` and `lng`, so a screen may pass its markers.
+  - `chat_parity.py` records `POST /api/maps/route` as debt of the wave P-7, paid by task 6297. The `shell` ceiling goes from 5 to 6.
+- **The measure of the line (2026-12-13).** The road is dense and winding, and the tolerance is 50 m.
+  - 1,000 km: 2,218 of 50,001 points stay, in 9,246 characters. One pass took 0.2 s.
+  - 1,500 km: 3,361 of 75,001 points stay, in 13,963 characters. One pass took 0.3 s.
+- **Open.**
+  - The owner puts `MAPS_ORS_API_KEY` in the drop folder and pushes `app-env`. Then the owner, or the verifier with the key, runs done-when 11.
+  - The privacy notice names openrouteservice (HeiGIT) before the flip (done-when 13, OWNER-GATE).
+  - No counter spans the orgs, so the 40 a minute of the key can run out before a cap of ours. A 429 of the service then gives the count back.
 
 ### Rung 1 demo (11c, MAPS-1a, MAPS-1b and MAPS-2)
 
@@ -956,9 +997,13 @@ The demo task of each rung is not made yet. A route that a workflow fills on the
 
 ## Files (all slices)
 
-- Gateway: `routes/maps.py` (new), `gateway/maps/` (new: `street_map.py`, `openrouteservice.py`, `places.py`), `gateway/maps/data/` (11c), `gateway/main.py`, `connections/api_egress.py` (it owns `spend_day`, and MAPS-2 calls it with no change).
+- Gateway: `routes/maps.py` (new), `gateway/maps/` (new: `street_map.py`, `openrouteservice.py`, `line.py`, `places.py`), `gateway/maps/data/` (11c), `gateway/main.py`, `connections/api_egress.py` (it owns `spend_day` and `refund_day`, and MAPS-2 calls them with no change).
 - Packages: `acb_common/maps_flag.py` (new), `acb_common/flag_registry.py`, `acb_common/studio_limits.py`, `acb_skills/map_tools.py` (new), `acb_skills/tool_packs.py`, `acb_skills/subagent_contract.py`, `acb_skills/whatsapp_ui.py`, `acb_skills/chat_parity.py`, and `uv.lock` (the PMTiles reader).
-- Control plane: `src/components/ui/MapView.tsx` (11c), `src/lib/maps/` (11c), `public/maps/` (11c), `e2e/map-view.spec.ts` and `e2e/maps-browsers.config.ts` (11c), `package.json`, the files of MAPS-1a and MAPS-1b, `src/lib/studio/sampleDoor.ts` (MAPS-2) and `src/lib/studio/outsideKit/` (MAPS-4).
+- Control plane:
+  - 11c: `src/components/ui/MapView.tsx`, `src/lib/maps/`, `public/maps/`, `e2e/map-view.spec.ts`, `e2e/maps-browsers.config.ts` and `package.json`.
+  - The files of MAPS-1a and MAPS-1b.
+  - MAPS-2: `src/lib/maps/route.ts`, `src/lib/maps/format.ts`, `src/lib/studio/sampleDoor.ts` and `e2e/studio-map-route.spec.ts`.
+  - MAPS-4: `src/lib/studio/outsideKit/`.
 - Scripts: `scripts/maps/build_street_map.sh`, `scripts/maps/build_boundaries.py` and `workbench/control_plane/scripts/maps-styles.mjs` (11c).
 - Tests: `tests/unit/test_maps_boundaries.py` (11c), and the fixture of the street map file (11c).
 - Docs: `docs/flag_reload.md`, a runbook of the street map file (11c), and a runbook of the server (MAPS-6).
