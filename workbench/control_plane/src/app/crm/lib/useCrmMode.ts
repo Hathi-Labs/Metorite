@@ -450,6 +450,26 @@ export function useStageRulesFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.stage_rules === true;
 }
 
+/**
+ * CRX 11a (task 6240): true when this Native CRM gives each lead, contact and
+ * company a place (`places` of `GET /crm/mode`, behind `CRM_PLACES_ORGS`). The
+ * same one read as the labels. Each write, read and filter of the gateway reads
+ * the flag again.
+ */
+export function usePlacesFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.places === true;
+}
+
+/**
+ * The same flag for the address of the page: `null` while the mode read runs,
+ * so a place filter of a link waits for the answer and is not dropped first.
+ */
+export function usePlacesFlagKnown(enabled: boolean): boolean | null {
+  const { body, loading } = useModeRead(enabled);
+  if (enabled && loading && body === null) return null;
+  return body?.places === true;
+}
+
 export type CoreStatesState = {
   /** `null` with no `entities` block: the rail and `/crm` draw as before. */
   states: CoreStates | null;

@@ -155,6 +155,7 @@ import { EXPLORE_START } from "./lib/exploreUrl";
 import { exploreHoldsReports, openExplore, reloadReportsTab } from "./lib/explore";
 import { pickable, readColumns } from "./lib/fields";
 import { customFilters, pruneFilters } from "./lib/filterBar";
+import { placeKey, withPlaces } from "./lib/places";
 import { filterFields } from "./lib/filterFields";
 import {
   clearFilters,
@@ -230,6 +231,7 @@ import {
   useMonthTargets,
   useStageTimeFlag,
   useStageRulesFlag,
+  usePlacesFlagKnown,
   useTargetsFlag,
   useTaskLinksFlag,
   useOwners,
@@ -289,9 +291,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // rail and the phone drawer of every other CRM view.
   const homeView = useAppHome("/crm");
   const showHome = homeView.onHome;
+  // CRX 11a: off the flag a place key of the address is no filter, so an org
+  // off `CRM_PLACES_ORGS` sees the list of before and no hidden filter.
+  const placesFlag = usePlacesFlagKnown(ctx.mode === "native");
   const view = useMemo(
-    () => parseView(searchParams.toString()),
-    [searchParams]
+    () => withPlaces(parseView(searchParams.toString()), placesFlag),
+    [searchParams, placesFlag]
   );
 
   const store = useCrmStore();
@@ -483,6 +488,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const rangesKey = JSON.stringify(loadView.ranges);
   const closedKey = JSON.stringify(loadView.closed ?? {});
   const customKey = JSON.stringify(loadView.custom);
+  // CRX 11a: the place filter is an object too.
+  const placeFilterKey = placeKey(loadView);
   // Saved views (CRM-Q8, CRM-U8): chips in row 1 of each list. A link that
   // carries only `?view=<id>` needs the views of all four lists to find its tab.
   const allViews = useAllSavedViews();
@@ -676,6 +683,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     closedKey,
     rangesKey,
     customKey,
+    placeFilterKey,
     waitingForDefs,
     unchecked,
     cardSort,
