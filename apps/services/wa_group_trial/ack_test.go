@@ -66,7 +66,7 @@ func TestWhatsmeowHoldsBackTheAcknowledgement(t *testing.T) {
 	if len(d.got()) != 1 || strings.Contains(b.out.String(), tried) {
 		t.Fatalf("the gateway failed, and whatsmeow acknowledged the message (%d requests):\n%s", len(d.got()), b.out)
 	}
-	if !strings.Contains(b.out.String(), "Handler for %s failed") {
+	if !strings.Contains(b.out.String(), "Handler for <x> failed") {
 		t.Fatalf("whatsmeow did not see the failure:\n%s", b.out)
 	}
 
