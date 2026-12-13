@@ -508,6 +508,38 @@ async def pause_note(org: str, workflow_id: str, facts: PauseFacts | None) -> st
         return PAUSE_READ_UNAVAILABLE
 
 
+#: The issue code of a publish of a channel post in an org that the step does
+#: not open (CH-TEAM-2b decision 7).
+CHANNEL_POST_OFF = "channel_post_off"
+
+
+def refuse_channel_post(serialized: Any, organization_id: Any) -> None:
+    """422 ``graph_invalid`` with :data:`CHANNEL_POST_OFF` when the run model
+    holds a ``channel_post`` node and ``channel_post.org_allowed`` does not
+    open the org (CH-TEAM-2b decision 7). The org is the org of the workflow
+    row that the member read in the member's own tenant."""
+    from gateway.routes.workflows import channel_post
+
+    nodes = channel_post.post_nodes(serialized if isinstance(serialized, dict) else {})
+    if not nodes or channel_post.org_allowed(str(organization_id or "")):
+        return
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "error": "graph_invalid",
+            "issues": [
+                GraphIssue(
+                    CHANNEL_POST_OFF,
+                    "Team channel posts are not turned on for this organization, "
+                    "so a workflow with a channel post cannot go live.",
+                    nid,
+                ).as_dict()
+                for nid in nodes
+            ],
+        },
+    )
+
+
 @router.post("/{workflow_id}/publish", dependencies=[require_permission(PUBLISH_PERMISSION)])
 async def publish_workflow(
     workflow_id: str,
@@ -549,6 +581,8 @@ async def publish_workflow(
             ) from exc
         # WS-STU I1b: after the compile, before the INSERT.
         await refuse_unmet_connection(db, graph, _uid(user))
+        # CH-TEAM-2b decision 7: the publish door of the palette gate.
+        refuse_channel_post(serialized, getattr(row, "organization_id", None))
 
         version = int(row.latest_version or 0) + 1
         vrow = (
@@ -628,6 +662,9 @@ async def rollback_workflow(
         await refuse_unmet_connection(
             db, parse_jsonb(vrow.graph, {}), _uid(user), route="rollback"
         )
+        # CH-TEAM-2b decision 7: a rollback makes the snapshot live too.
+        refuse_channel_post(
+            parse_jsonb(vrow.serialized, {}), getattr(row, "organization_id", None))
         new_version = latest + 1
         await db.execute(
             text(
