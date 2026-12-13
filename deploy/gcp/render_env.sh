@@ -138,9 +138,16 @@ if [ "$seed" = demo ]; then
   playground="$(md_key instance/attributes/aroh-demo-playground && printf x)" || exit 1
   playground="${playground%x}"
   if [ "$playground" = on ]; then
-    [[ "${AROH_DEMO_ORG_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
-      || fail "AROH_DEMO_ORG_ID in gcp.conf is not an org id"
-    demo_org="$AROH_DEMO_ORG_ID"
+    # The VM check of deploy.sh step 8e: the test VM of gcp.conf only. A
+    # second VM in the test project renders the playground OFF.
+    vm_name="$(md_key instance/name)" || exit 1
+    if [ "$vm_name" = "$AROH_VM" ] && [ "$vm_name" = aroh-app-test ]; then
+      [[ "${AROH_DEMO_ORG_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+        || fail "AROH_DEMO_ORG_ID in gcp.conf is not an org id"
+      demo_org="$AROH_DEMO_ORG_ID"
+    else
+      note "no playground flags: this VM is '${vm_name:-none}', not the test VM aroh-app-test"
+    fi
   fi
 fi
 if [ -n "$demo_org" ]; then demo_on=true; else demo_on=false; fi

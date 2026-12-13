@@ -334,12 +334,12 @@ else
       app_dir="$1"
       for v in $(compgen -e); do unset "$v" 2>/dev/null || true; done
       export PATH=/home/acb/.local/bin:/usr/local/bin:/usr/bin:/bin HOME=/home/acb LANG=C.UTF-8
-      export PYTHONUTF8=1 PYTHONIOENCODING=utf-8 AROH_DEMO_STACK=aroh-app-test
+      export PYTHONUTF8=1 PYTHONIOENCODING=utf-8 PYTHONUNBUFFERED=1 AROH_DEMO_STACK=aroh-app-test
       export DEMO_DATABASE_URL="$demo_db" DEMO_GATEWAY_URL=http://127.0.0.1:8080 DEMO_GATEWAY_TOKEN="$demo_token"
       unset demo_db demo_token
       cd "$app_dir" && exec timeout -k 30 1800 /home/acb/.local/bin/uv run python -m scripts.demo_seed.aroh_mfg.run' \
       sh "$APP" "$demo_port" "$GCP_DIR/envfile.sh" </dev/null 2>&1 \
-      | sed -E 's#://[^@[:space:]]*@#://***@#g' || demo_rc=$?
+      | sed -u -E 's#://[^@[:space:]]*@#://***@#g' || demo_rc=$?
     kill "$demo_fwd" 2>/dev/null || true
     trap - EXIT
     if [ "$demo_rc" = 0 ]; then

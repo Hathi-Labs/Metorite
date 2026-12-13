@@ -94,6 +94,28 @@ seed.
 step 8. The log masks the password of each database URL. A seed that runs
 for more than 30 minutes stops with exit 124.
 
+**The recovery.** A line `AROH-DEMO ... state=failed` means that the deploy
+stopped in step 8e. Steps 8c, 8d and 9 did not run, so the release prints
+no `AROH-DEPLOYED` line. To get a clean deploy again:
+
+1. Read the seed lines above the `state=failed` line for the cause.
+2. Set the key to off:
+
+       gcloud compute instances add-metadata aroh-app-test --project metorite-513907 --metadata aroh-demo-playground=off
+
+3. Run `infra.sh redeploy`. Step 8e then prints `state=skipped`, and the
+   deploy goes on.
+4. Repair the cause, set the key to `on` again, and redeploy.
+
+The common cause: the owner of the Kaveri seed already holds an active
+membership in another org of the test stack. The seed never moves a person
+out of an org, so it stops. A person removes that membership in the app, or
+the seed takes another owner.
+
+The render also turns the playground off on a VM that is not
+`aroh-app-test`. A second VM in the test project with both keys set gets
+blank lists and false switches, and the render prints a note.
+
 ## 4. The reset
 
 Each run resets the rows that the seed owns, then writes them again. All

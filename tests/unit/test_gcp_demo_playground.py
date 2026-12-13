@@ -35,7 +35,7 @@ OTHER_ORG = "11111111-2222-4333-8444-555555555555"
 # The exact environment of the seed process: the allowed names, and the
 # names that bash itself gives each child.
 ALLOWED_ENV = {"AROH_DEMO_STACK", "DEMO_DATABASE_URL", "DEMO_GATEWAY_URL", "DEMO_GATEWAY_TOKEN",
-               "PATH", "HOME", "LANG", "PYTHONUTF8", "PYTHONIOENCODING"}
+               "PATH", "HOME", "LANG", "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONUNBUFFERED"}
 BASH_OWN_ENV = {"PWD", "SHLVL", "_"}
 FAKE_PASSWORD = "fake-pw-1234"
 FAKE_TOKEN = "fake-token-5678"
@@ -162,13 +162,18 @@ def _render_block() -> str:
     return render[render.index("# The Kaveri demo playground (AROH-DEMO S7"):render.index('label="$(deployment_label)"')]
 
 
-def _render(tmp_path: Path, seed: str, play: str, crm: str, kb: str) -> subprocess.CompletedProcess[str]:
+def _render(tmp_path: Path, seed: str, play: str, crm: str, kb: str,
+            vm: str = "aroh-app-test") -> subprocess.CompletedProcess[str]:
     script = tmp_path / "render.sh"
     script.write_text(
         "set -euo pipefail\n"
         f". '{(GCP / 'gcp.conf').as_posix()}'\n"
         "fail() { printf 'FAIL %s\\n' \"$*\" >&2; exit 1; }\n"
-        f"md_key() {{ printf '%s\\n' \"$1\" >> '{(tmp_path / 'md_calls').as_posix()}'; printf '%s' \"$PLAY\"; }}\n"
+        "note() { printf 'NOTE %s\\n' \"$*\" >&2; }\n"
+        f"md_key() {{ printf '%s\\n' \"$1\" >> '{(tmp_path / 'md_calls').as_posix()}'; case \"$1\" in\n"
+        "  instance/name) printf '%s' \"$VM\" ;;\n"
+        "  *) printf '%s' \"$PLAY\" ;;\n"
+        "  esac; }\n"
         "org_ids() { case \"$1\" in aroh-crm-orgs) printf '%s' \"$CRM\" ;; aroh-knowledge-orgs) printf '%s' \"$KB\" ;; esac; }\n"
         f"seed='{seed}'\n"
         + _render_block()
@@ -177,7 +182,7 @@ def _render(tmp_path: Path, seed: str, play: str, crm: str, kb: str) -> subproce
         encoding="utf-8", newline="\n",
     )
     return subprocess.run(["bash", script.as_posix()], capture_output=True, text=True, encoding="utf-8",
-                          env={**os.environ, "PLAY": play, "CRM": crm, "KB": kb}, timeout=30)
+                          env={**os.environ, "PLAY": play, "CRM": crm, "KB": kb, "VM": vm}, timeout=30)
 
 
 @needs_bash
@@ -320,6 +325,7 @@ def test_step_8e_gives_the_seed_only_the_allowed_names(tmp_path: Path):
     assert seen["PATH"] == "/home/acb/.local/bin:/usr/local/bin:/usr/bin:/bin"
     assert seen["HOME"] == "/home/acb" and seen["LANG"] == "C.UTF-8"
     assert seen["PYTHONUTF8"] == "1" and seen["PYTHONIOENCODING"] == "utf-8"
+    assert seen["PYTHONUNBUFFERED"] == "1", "the seed lines reach the console as they come"
     assert seen["DEMO_GATEWAY_URL"] == "http://127.0.0.1:8080"
     assert seen["DEMO_GATEWAY_TOKEN"] == FAKE_TOKEN
     assert seen["DEMO_DATABASE_URL"] == (
@@ -386,3 +392,39 @@ def test_step_8e_refuses_a_box_that_is_not_the_test_vm(tmp_path: Path, kw: dict,
     for f in ("args", "acb_calls", "socat_calls"):
         assert not (tmp_path / f).exists(), f
     assert "state=seeded" not in r.stdout
+
+
+# ── P3 fix round: the VM check of the render, and the live log ──────────────
+
+
+@needs_bash
+@pytest.mark.parametrize("vm", ["aroh-app-test-2", "aroh-prod-1", ""])
+def test_a_second_vm_renders_the_playground_off(tmp_path: Path, vm: str):
+    """A second VM in the test project with aroh-seed=demo and the key on
+    gets blank lists and false switches, and a note."""
+    r = _render(tmp_path, "demo", "on", "", "", vm=vm)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines() == ["crm=|false", "kb=|false", "demo=|false"]
+    assert "NOTE no playground flags: this VM is" in r.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize("vm", ["aroh-app-test", "aroh-app-test-2", "aroh-prod-1", ""])
+def test_the_render_and_step_8e_agree_on_the_vm(tmp_path: Path, vm: str):
+    """The flags are on exactly when step 8e seeds: the same VM check."""
+    (tmp_path / "r").mkdir()
+    (tmp_path / "d").mkdir()
+    render = _render(tmp_path / "r", "demo", "on", "", "", vm=vm)
+    assert render.returncode == 0, render.stderr
+    flags_on = render.stdout.splitlines()[-1] == f"demo={KAVERI_ORG}|true"
+    step = _run_step(tmp_path / "d", vm=vm)
+    seeded = step.returncode == 0 and f"AROH-DEMO org={KAVERI_ORG} state=seeded" in step.stdout.splitlines()
+    assert flags_on == seeded == (vm == "aroh-app-test")
+
+
+def test_the_log_pipe_is_unbuffered():
+    body = _code(_step())
+    assert "| sed -u -E 's#://[^@[:space:]]*@#://***@#g' || demo_rc=$?" in body
+    assert "PYTHONUNBUFFERED=1" in body
+    doc = _read(GCP / "DEMO_PLAYGROUND.md")
+    assert "--metadata aroh-demo-playground=off" in doc and "The recovery." in doc
