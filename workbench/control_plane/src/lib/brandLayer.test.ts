@@ -1166,11 +1166,11 @@ describe("the logo slot", () => {
   it("draws the lockup only through OrgBrandLockup", () => {
     // AROH-10c (task 6047): ArohLockup imports the mark path, so the rule
     // above lets it through. This rule keeps its importers to two files.
-    // Task 6142: the Aroh onboarding frame draws the product's own lockup.
-    // Sign-in and sign-up have no organization yet, so OrgBrandLockup, which
-    // reads the organization's branding and name, does not fit there. The
-    // frame renders only in an Aroh build (`OnboardingFrame`, `arohLook()`).
-    const ALLOWED = ["OrgBrandLockup.tsx", "ArohLockup.tsx", "onboarding/ArohOnboardingFrame.tsx"];
+    // Task 6142: the onboarding frame draws the product's own lockup in an
+    // Aroh build. Sign-in and sign-up have no organization yet, so
+    // OrgBrandLockup, which reads the organization's branding and name, does
+    // not fit there. One frame serves both brands (AROH-11d, task 6222).
+    const ALLOWED = ["OrgBrandLockup.tsx", "ArohLockup.tsx", "onboarding/OnboardingFrame.tsx"];
     const hits = sourceFiles(CP_SRC)
       .filter((path) => !/\.test\.tsx?$/.test(path) && !ALLOWED.some((f) => path.split("\\").join("/").endsWith(f)))
       .filter((path) => IMPORTS_LOCKUP.test(read(path)));

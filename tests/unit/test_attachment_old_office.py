@@ -403,7 +403,7 @@ class TestInTheChild:
     async def test_a_refusal_keeps_its_sentence(self) -> None:
         assert PASSWORD.search(await _door(ob.ppt(DECK, password=True), ".ppt"))
 
-    @pytest.mark.parametrize(("suffix", "cap_mb"), [(".xls", 72)])
+    @pytest.mark.parametrize(("suffix", "cap_mb"), [(".xls", 72), (".xls", 512)])
     async def test_a_bomb_ends_the_child_and_not_the_gateway(
         self, monkeypatch, suffix, cap_mb,
     ) -> None:
@@ -412,7 +412,12 @@ class TestInTheChild:
         monkeypatch.setattr(ac, "MEMORY_BYTES", cap_mb * MB)
         with _Growth() as grown:
             got = await _door(data, suffix)
-        assert got == ac._MEMORY, got if isinstance(got, str) else got.text[:200]
+        # A host with less address space in the child reaches the memory cap
+        # first. A host with more reaches the cap of the answer first (task
+        # 6225). Both are a safe end, so this case takes either one.
+        if got != ac._MEMORY:
+            assert isinstance(got, at.Extracted) and got.stopped, got
+            assert len(got.text) <= at.MAX_EXTRACT_CHARS
         assert grown.peak < 60 * MB
         assert _live_children() == []
 

@@ -53,6 +53,7 @@ export type LiveApp =
 export const APPS_WITHOUT_WRITE_TOOLS: Readonly<Record<string, string>> = {
   "team-chats": "the three tools of the pack `team-chats` only read. The add-group job opens the form and saves nothing.",
   people: "no assistant tool writes a person. `people_for` is a read, and the profile tools write the settings page.",
+  "company-map": "the Company map only reads deals and leads. A CRM write changes the CRM app, and the map reads the new figures on its next load.",
 };
 
 /** Email write tools (`chatPlacement.ts`, the Email block of WRITE). */

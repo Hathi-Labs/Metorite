@@ -74,6 +74,9 @@ _ACTOR_HELPERS = {"_member_wrote_sql"}
 MEMBER_COMPARE_ALLOWED: dict[str, str] = {
     "filters.py:_member_wrote_sql": "The helper of the two answerer texts.",
     "filters.py:agent_state_sql": "The display name of the member (a directory lookup).",
+    "filters.py:agent_ready_sql": (
+        "FORGE-W8: the seen mark of the viewer. It is no answer and no question. "
+        "The viewer is the signed session, lower case on both sides (CHECK of 763)."),
     "filters.py:agent_focus_clause": (
         "Waiting on me with AGENT_QUESTIONS_ORGS off: the run's own member or an assignee."),
     "agent_runs.py:_RUN_SELECT": "The display name of the member (a directory lookup).",

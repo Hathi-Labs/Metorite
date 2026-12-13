@@ -27,6 +27,11 @@ import {
   SCREEN_CALL_LIMITS,
   runSeconds,
   type ScreenAskHandler,
+  CLICK_SPAN_MS,
+  createClickGate,
+  hasActivation,
+  pageClickGate,
+  parentActivation,
   acceptsBridgeMessage,
   acceptsFrameLeft,
   bridgeErrorReply,
@@ -1208,6 +1213,198 @@ describe("door.run of the screen dispatcher (STU-L1c)", () => {
     expect(await codeOf(p)).toBe("runtime_busy");
     expect(await codeOf(d(RUN()))).toBe("runtime_busy");
     expect(calls).toHaveLength(1);
+  });
+});
+
+// STU-L1e (task 6191, owner answer 106acb63). A real click on Save stores a create or an update at once. The
+// dispatcher sends such a `door.run` to the ask handler with `clicked`, only when the activation of the PARENT is
+// live and began after the last use of the page gate. Mutations run on 2026-12-12, each turned a named case red:
+//   - `parentActivation` answers true with no `navigator.userActivation` -> "fails closed".
+//   - drop `t - usedAt < span` in `take` -> "one write for each activation" (and three more).
+//   - drop the mount `gate?.stamp()` -> "the activation at the mount stores nothing".
+//   - drop the `gate?.stamp()` after a card -> "a click on the card is no Save".
+// Not run: `isAskAction` in place of `isClickAction` ("a delete keeps the card"), and no per-mount cap
+// ("the cap of a mount"). Each case asserts the rule directly.
+describe("the click write of the screen dispatcher (STU-L1e)", () => {
+  /** A gate on a clock and an activation that the test moves. */
+  function world() {
+    const w = { active: false, t: 1_000_000 };
+    const gate = createClickGate({ activation: () => w.active, now: () => w.t });
+    return { w, gate };
+  }
+  /** An ask handler that keeps each call with its `clicked`, and answers at once, or holds the card. */
+  function recordingAsk(hold = false) {
+    const calls: { action: string; args: Record<string, unknown>; clicked: boolean | undefined; answer: (v: unknown) => void }[] = [];
+    const ask: ScreenAskHandler = (action, args, gone, clicked) => new Promise((resolve, reject) => {
+      calls.push({ action, args, clicked, answer: resolve });
+      gone.addEventListener("abort", () => reject(gone.reason), { once: true });
+      if (!hold || clicked) resolve({ ok: true, data: { record: { id: "r1" } } });
+    });
+    return { ask, calls };
+  }
+  const RUN = (action = "object:visit.create", args: unknown = { data: { site: "A" } }) => ({ method: "door.run", args: [action, args] });
+  const door = (): StudioDataDoor => ({ scope: "t", read: async () => [], run: async () => ({ ok: true }) });
+  const many = { calls_per_second: 1000 };
+
+  it("fails closed: the parent activation needs navigator.userActivation, and hasActivation stays as it was", () => {
+    vi.stubGlobal("navigator", {});
+    try {
+      expect(parentActivation()).toBe(false);
+      expect(hasActivation()).toBe(true);
+      vi.stubGlobal("navigator", { userActivation: { isActive: false } });
+      expect(parentActivation()).toBe(false);
+      vi.stubGlobal("navigator", { userActivation: { isActive: "yes" } });
+      expect(parentActivation()).toBe(false);
+      vi.stubGlobal("navigator", { userActivation: { isActive: true } });
+      expect(parentActivation()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(CLICK_SPAN_MS).toBeGreaterThanOrEqual(5_000);
+    expect(SCREEN_CALL_LIMITS.click_writes_per_mount).toBe(30);
+    expect(pageClickGate()).toBe(pageClickGate());
+  });
+
+  it("one write for each activation: the gate passes once, then only an activation after the span", () => {
+    const { w, gate } = world();
+    expect(gate.take()).toBe(false);
+    w.active = true;
+    expect(gate.take()).toBe(true);
+    expect(gate.take()).toBe(false);
+    w.t += CLICK_SPAN_MS - 1;
+    expect(gate.take()).toBe(false);
+    w.t += 1;
+    expect(gate.take()).toBe(true);
+    // A stamp uses a live activation. With no live activation it does nothing.
+    w.t += CLICK_SPAN_MS;
+    gate.stamp();
+    expect(gate.take()).toBe(false);
+    w.t += CLICK_SPAN_MS;
+    w.active = false;
+    gate.stamp();
+    w.active = true;
+    expect(gate.take()).toBe(true);
+  });
+
+  it("stores a create or an update after a real click, with clicked, and takes no card of L1c", async () => {
+    const { w, gate } = world();
+    const { ask, calls } = recordingAsk();
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate, limits: many });
+    w.active = true;
+    await expect(d(RUN())).resolves.toEqual({ ok: true, data: { record: { id: "r1" } } });
+    w.t += CLICK_SPAN_MS;
+    await d(RUN("object:visit.update", { id: "r1", data: { site: "B" } }));
+    expect(calls.map((c) => [c.action, c.clicked])).toEqual([["object:visit.create", true], ["object:visit.update", true]]);
+    // A click write is no ask: the 5 asks of the mount are all still there.
+    w.active = false;
+    for (let i = 0; i < SCREEN_CALL_LIMITS.asks_per_mount; i += 1) await d(RUN());
+    expect(calls.slice(2).every((c) => c.clicked === undefined)).toBe(true);
+  });
+
+  it("a delete keeps the card, and so do a declared id, a render and an action of another source", async () => {
+    const { w, gate } = world();
+    const { ask, calls } = recordingAsk();
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate, limits: many });
+    w.active = true;
+    for (const action of ["object:visit.delete", "add", "object:visit.render", "tasks.create"]) {
+      await d(RUN(action));
+    }
+    expect(calls.map((c) => c.clicked)).toEqual([undefined, undefined, undefined, undefined]);
+    // The end of each card used the live activation. A new click after the span stores a create.
+    w.t += CLICK_SPAN_MS;
+    await d(RUN());
+    expect(calls.at(-1)?.clicked).toBe(true);
+  });
+
+  it("no activation, or a claim in the args, keeps the card", async () => {
+    const { gate } = world();
+    const { ask, calls } = recordingAsk();
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate, limits: many });
+    await d(RUN());
+    await d(RUN("object:visit.create", { data: { site: "A" }, clicked: true, isTrusted: true, click: "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b" }));
+    expect(calls.map((c) => c.clicked)).toEqual([undefined, undefined]);
+    // A third value names no click either: the frame names an action and its args only.
+    expect(await codeOf(d({ method: "door.run", args: ["object:visit.create", {}, { clicked: true }] }))).toBe("door_refused");
+  });
+
+  it("the flag off keeps L1c, with no read of the gate", async () => {
+    let reads = 0;
+    const gate = createClickGate({ activation: () => { reads += 1; return true; } });
+    const { ask, calls } = recordingAsk();
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickGate: gate });
+    await d(RUN());
+    expect(calls[0].clicked).toBeUndefined();
+    expect(reads).toBe(0);
+  });
+
+  it("the activation at the mount stores nothing: the member came to the page with a click", async () => {
+    const { w, gate } = world();
+    w.active = true;
+    const { ask, calls } = recordingAsk();
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate, limits: many });
+    await d(RUN());
+    expect(calls[0].clicked).toBeUndefined();
+    w.t += CLICK_SPAN_MS;
+    await d(RUN());
+    expect(calls[1].clicked).toBe(true);
+  });
+
+  it("a click on the card is no Save: the end of a card uses the live activation", async () => {
+    const { w, gate } = world();
+    const { ask, calls } = recordingAsk(true);
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate, limits: many });
+    const asked = d(RUN("object:visit.delete", { id: "r1" }));
+    await Promise.resolve();
+    // No click write while a card is open, also with a live activation.
+    w.active = true;
+    w.t += CLICK_SPAN_MS;
+    expect(await codeOf(d(RUN()))).toBe("runtime_busy");
+    // The member clicks Decline: a live activation of the parent, and the card ends.
+    calls[0].answer({ ok: false });
+    await asked;
+    // The screen tries again at once: the activation of the Decline stores nothing.
+    const again = d(RUN());
+    await Promise.resolve();
+    expect(calls.at(-1)?.clicked).toBeUndefined();
+    calls.at(-1)?.answer({ ok: true });
+    await again;
+  });
+
+  it("the cap of a mount: past it, each door.run takes the card", async () => {
+    const { w, gate } = world();
+    const { ask, calls } = recordingAsk();
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate,
+      limits: { ...many, click_writes_per_mount: 2 } });
+    w.active = true;
+    for (let i = 0; i < 3; i += 1) {
+      w.t += CLICK_SPAN_MS;
+      await d(RUN());
+    }
+    expect(calls.map((c) => c.clicked)).toEqual([true, true, undefined]);
+  });
+
+  it("two cells on one page share the gate: one click gives one write", async () => {
+    const { w, gate } = world();
+    const one = recordingAsk();
+    const two = recordingAsk();
+    const a = screenDispatcher({ door: door(), navigate: () => undefined, ask: one.ask, clickWrites: true, clickGate: gate, limits: many });
+    const b = screenDispatcher({ door: door(), navigate: () => undefined, ask: two.ask, clickWrites: true, clickGate: gate, limits: many });
+    w.active = true;
+    await Promise.all([a(RUN()), b(RUN())]);
+    expect([...one.calls, ...two.calls].map((c) => c.clicked).sort()).toEqual([true, undefined]);
+  });
+
+  it("with no ask handler, a click still gets door_refused (L1c D6a)", async () => {
+    const { w, gate } = world();
+    w.active = true;
+    let direct = 0;
+    const d = screenDispatcher({ door: { scope: "t", read: async () => [], run: async () => { direct += 1; return { ok: true }; } },
+      navigate: () => undefined, clickWrites: true, clickGate: gate });
+    w.t += CLICK_SPAN_MS;
+    await expect(d(RUN())).rejects.toMatchObject({ code: "door_refused", reason: NO_ASK_REASON });
+    expect(direct).toBe(0);
+    // The refusal used no activation.
+    expect(gate.take()).toBe(true);
   });
 });
 

@@ -532,6 +532,21 @@ export const NAV_SECTIONS: NavSection[] = [
         feature: "chat",
         launch: "live",
       },
+      // MAP-2 (task 5811, `proactive_agent.md` §13.10). `live` since 2026-12-12,
+      // by owner decision on task 5811 (answer 03d0981d). The gateway answers
+      // 404 while `COMPANY_MAP_ORGS` does not hold the org (`*` on production),
+      // and the page then says that the map is not on. The feature is `crm`, because the map
+      // reads the CRM routes, and the CRM access rule decides who sees them.
+      {
+        href: "/company-map",
+        team: "across",
+        blurb: "See where the money of sales comes in and leaks",
+        label: "Company map",
+        icon: "Network",
+        note: "From an enquiry to an order won, with the leaks of each stage",
+        feature: "crm",
+        launch: "live",
+      },
       // The six Center landing pages, kept as `preview` so they remain
       // reachable with the flag on and by URL always (D49 / launch_surface.md
       // §5). Derived from CENTERS rather than transcribed, so registering a

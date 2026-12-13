@@ -2896,6 +2896,16 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # Task 6287 (AROH-DEMO S4b): `approval.record`, the plain human approval.
+    # It records the decision and calls nothing outside. Its OWN try, so a
+    # failed workflows import does not drop it.
+    from gateway.routes.approval_record import register_handlers as _register_approval_record
+
+    _register_approval_record()
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # AI Studio (project-docs/specs/ai_studio.md): STU-B1, the read-only
     # action catalog (prefix /studio). Dark behind STUDIO_ORGS.
     from gateway.routes.studio import router as _studio_router
@@ -3091,6 +3101,14 @@ app.include_router(_box_machines_router)
 from gateway.routes.foreman_sync import router as _foreman_sync_router  # noqa: E402
 
 app.include_router(_foreman_sync_router)
+
+# FORGE-W12a (metorite_forge.md §4.2): the read of the Foreman screen, for a
+# box token with `box:runner` only. It calls the map read and the machines
+# read. Dark: 404 while `AGENT_BOX_HEALTH_ORGS`, `AGENTS_VIEW_ORGS` or
+# `AGENT_MAP_ORGS` leaves the caller's org out.
+from gateway.routes.foreman_map import router as _foreman_map_router  # noqa: E402
+
+app.include_router(_foreman_map_router)
 
 try:
     # WS-MCP SW-94 — one policy store for agent work (agent_coordination.md

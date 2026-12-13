@@ -193,6 +193,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # (workbench/control_plane/e2e/touch-targets.spec.ts). A test-only read of
     # the test runner. No integration may write it.
     "TOUCH_OUT",
+    # STU-MAPS 11c (task 6242): the street map file that the map e2e harness
+    # serves in place of the fixture (workbench/control_plane/e2e/maps/
+    # mapHarness.ts). A test-only read of the test runner. No integration may
+    # write it.
+    "MAPS_TILES",
     # WS-FIND FIND-2 (find_engine.md section 8): the orgs whose search hits say
     # how they matched. It changes the order and the text of each answer, so
     # only the owner writes it (work_plan.md section 6 D4).
@@ -264,6 +269,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # §18.10: the orgs whose chat shows a new mail on the card that the member
     # edits. It changes the card of a send, so only the operator writes it.
     "EMAIL_EDIT_CARD_ORGS",
+    # §18.9.2 (task 6226): the orgs where a late Approve of the plain send
+    # card sends its recorded mail. It sends mail, so only the operator writes
+    # it. The `CHAT_` prefix covers it too.
+    "CHAT_LATE_PLAIN_SEND_ORGS",
     # crm_platform.md CRM-Q30c (task 3868): the orgs whose CRM read tools say
     # how old the Zoho mirror of a module is. It changes what the chat reads
     # for the org, so only the operator writes it. The `CRM_` prefix covers it
@@ -282,6 +291,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # credits, so only the operator writes it. The `CRM_` prefix covers it
     # too, and the exact name keeps the fence if that prefix ever narrows.
     "CRM_MODULE_REREAD_ORGS",
+    # proactive_agent.md §13.10, MAP-2 and MAP-3 (tasks 5811 and 5812): the orgs
+    # that get the sales stretch of the Company map. It changes what members of
+    # the org read, so only the operator writes it (gate enforcement-flip).
+    "COMPANY_MAP_ORGS",
     # api_connections.md API-1 (D-API-8): the orgs whose chat may call an
     # outside API through a connection. It opens an egress path for the org,
     # so only the operator writes it.
@@ -394,6 +407,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the org's own OAuth client for an MCP server. It opens a path for a
     # client secret, so only the owner writes it.
     "MCP_OAUTH_OWN_CLIENT_ORGS",
+    # CSY-12: the orgs whose chat keeps the health of each MCP server, skips
+    # a server that stopped answering, and rings the bell of its admin. It
+    # changes the reach of each turn, so only the operator writes it.
+    "MCP_SERVER_HEALTH_ORGS",
     # INT-WALK-2 (integrations_console.md §3.5): the orgs whose console shows
     # the last Test of an MCP row. It changes what an admin reads about each
     # server, so only the operator writes it.
@@ -602,6 +619,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-AGA AGA-6: AGENTS_VIEW_ORGS opens the member view of agents for an
     # org. The view reads the agent runs of the org, so only the owner writes it.
     "AGENTS_VIEW_ORGS",
+    # ORG-USAGE-1 (D273): MEMBER_USAGE_ORGS opens the usage report of an org.
+    # The report shows the counts of each member to the admins, so only the
+    # owner writes it.
+    "MEMBER_USAGE_ORGS",
     # WS-MCP SW-102: AGENT_MAP_ORGS opens the map read of the agent runs for
     # an org. The map reads the runs of the org, so only the owner writes it.
     "AGENT_MAP_ORGS",
@@ -616,6 +637,14 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # agent on a machine. A tenant must not open it for another org, so only
     # the owner writes it.
     "FORGE_ORGS",
+    # FORGE-W8: AGENT_READY_ORGS shows Ready on the board cards of an org and
+    # opens the write of a seen mark. A tenant must not open it for another
+    # org, so only the owner writes it.
+    "AGENT_READY_ORGS",
+    # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
+    # map of its member. A tenant must not open it for another org, so only
+    # the owner writes it.
+    "FOREMAN_MAP_ORGS",
     # EOS-5: AGENT_BLOCKER_NUDGE_ORGS sends an early bell to the members of an
     # org and changes its Needs attention list, so only the owner writes it.
     "AGENT_BLOCKER_NUDGE_ORGS",

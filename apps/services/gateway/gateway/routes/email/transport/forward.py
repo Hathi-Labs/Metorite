@@ -323,6 +323,14 @@ async def forward_email(
         account_id = str(row.account_id)
         if req.account_id and _canonical_uuid(req.account_id) != account_id:
             raise HTTPException(status_code=404, detail=FORWARD_NOT_IN_MAILBOX)
+        # Task 6226: the sent-mail mark, as soon as the mail is known, before
+        # the file reads and the provider sign-in. Off unless
+        # CHAT_LATE_PLAIN_SEND_ORGS names the org. It never fails the send.
+        from gateway.routes.email.transport import sent_mark
+
+        await sent_mark.note_send(str(getattr(user, "organization_id", None) or ""), owner,
+                                  subject=forward_subject(row.subject), to=req.to,
+                                  cc=req.cc, bcc=req.bcc)
 
         # 2. The files to carry.
         files = (await db.execute(text(

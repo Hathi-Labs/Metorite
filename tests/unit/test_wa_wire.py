@@ -148,3 +148,16 @@ def test_a_missing_schema_fits_nothing(monkeypatch, tmp_path) -> None:
         wa_wire._validator.cache_clear()
     assert wa_wire.fits("stored", {})
     assert not wa_wire.fits("no_such_schema", {})
+
+
+# Moved here from test_wa_trial_ingest_r8.py: an R8 file must not scan the
+# tree (the cap of R8 scanners in test_affected_tests.py).
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_wa_group_trial_org_is_gone_from_the_gateway() -> None:
+    """§7.12.4 item 2. The org comes from the signed header and a row."""
+    for base in ("apps/services/gateway", "packages/acb_common"):
+        for path in (_ROOT / base).rglob("*.py"):
+            assert "WA_GROUP_TRIAL_ORG" not in path.read_text(encoding="utf-8"), path
+            assert "wa_group_trial_org" not in path.read_text(encoding="utf-8"), path

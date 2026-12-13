@@ -87,6 +87,13 @@ The rules:
    With the flag on, each call that does not run in a member's run goes into
    the run's record (``ask_tools.note_skipped_call``), and the end of the
    answer names it. Off, nothing changes.
+   **The class of one operation** (task 6229, owner, 2026-12-12). A server
+   can hide many operations behind one destructive tool, such as
+   ``call_operation(operation_id=...)``. The gate asks the same server for
+   ``describe_operation`` of THIS operation (:mod:`orchestrator.mcp_op_class`),
+   and passes ``mcp_op_class`` to ``decide()``. A ``read`` runs as a granted
+   read, with no card. Any other answer keeps the card. The card says "This
+   can change data in <app>." and never "destructive".
 7. **No stdio.** Nothing here builds an ``MCPStdioTool`` (D85). Fence:
    ``tests/unit/test_no_mcp_stdio.py``.
 8. **Tools on demand** (WS-8c items 22 to 30). Each tool is built with MAF's
@@ -243,6 +250,9 @@ from acb_common.secret_shapes import REDACTION_SHAPES
 from acb_common.url_mask import HELD_MIN as _SHARED_HELD_MIN
 from acb_common.url_mask import key_like as _key_like
 from acb_skills.permission_policy import MCP_HINT_NAMES
+
+from orchestrator.mcp_op_class import CONNECTION_ID_KEY, DESCRIBE_TOOL, GENERIC_TOOL, OpClass, OpClassifier
+from orchestrator.mcp_op_class import READ as READ_CLASS
 
 if TYPE_CHECKING:
     from agent_framework import FunctionInvocationContext
@@ -1786,6 +1796,8 @@ async def _connect_server(
         tool.__dict__[_ALWAYS_CONFIRM_KEY] = server.always_confirm is True
         # MCP-C2: the admin's read-only key, as the registry parsed it.
         tool.__dict__[_READ_ONLY_KEY_KEY] = server.read_only_key is True
+        # Task 6229: the registry row, for the cache of the class of an operation.
+        tool.__dict__[CONNECTION_ID_KEY] = str(server.connection_id or "")
         # LNK-3c, rule d: each answer of a ``link`` row marks the session.
         tool.__dict__[_LINK_KEY] = guard.is_link_server(server)
         # Task 6024: a 429 in the middle of a call. The SDK drops its status.
@@ -2144,6 +2156,164 @@ async def _close_connects(connects: Iterable[_Connect | None], *, stop: bool = F
         for c in connects if c is not None), return_exceptions=True)
 
 
+def _health_on(organization_id: str | None) -> bool:
+    """``MCP_SERVER_HEALTH_ORGS`` holds the run's org (CSY-12). Never raises."""
+    try:
+        from acb_common import mcp_health
+
+        return mcp_health.health_org_allowed(organization_id)
+    except Exception:  # an import fault: the path of main
+        return False
+
+
+async def _gate_servers(servers: list[McpServer], org: str, failures: dict[str, str] | None,
+                        breaker: dict[str, int] | None) -> list[McpServer]:
+    """The servers that this turn contacts (CSY-12, §3.6).
+
+    A server whose breaker is open is left out. It logs ``mcp.breaker_open``,
+    gets the reason ``unreachable``, and *breaker* gets the first failed turn
+    of its outage. A server in ``probe`` is the one try of the window
+    (``mcp_health.gate``). It logs ``mcp.breaker_probe`` and connects under the
+    normal budget. A fault of the read lets each server connect."""
+    from acb_common import mcp_health
+
+    gates = await mcp_health.gate(org, [s.name for s in servers])
+    kept: list[McpServer] = []
+    for server in servers:
+        found = gates.get(server.name, mcp_health.CLOSED)
+        if found.state == "open":
+            _log.warning("mcp.breaker_open", name=server.name)
+            if failures is not None:
+                failures[server.name] = "unreachable"
+            if breaker is not None and found.since:
+                breaker[server.name] = int(found.since)
+            continue
+        if found.state == "probe":
+            _log.info("mcp.breaker_probe", name=server.name)
+        kept.append(server)
+    return kept
+
+
+#: The outcome of a connect that the health does not count (CSY-12).
+_NOT_COUNTED = "-"
+
+
+def _health_outcome(c: _Connect, attached: bool) -> str | None:
+    """The health outcome of one taken connect (CSY-12): None when the server
+    answered, a code of ``mcp_health.REASONS`` for a failed turn, or
+    :data:`_NOT_COUNTED`.
+
+    A server that attached, or that answered and then clashed, answered. A
+    server that the step never contacted, a guard refusal, a 401 and a 403
+    are not counted: no server was asked, or the server answered and wants a
+    sign-in, which is the ``reconnect`` state. A refusal of the one URL guard
+    (``OutboundRefused``) and the tool cap (``McpListTooLong``) are not
+    counted either, in the error or in the faults of the client. These are the
+    two that :func:`_connect_retryable` never retries: a policy refused the
+    server, or the server answered with too many tools. Every other fault of
+    the connect is a failed turn."""
+    from acb_common import mcp_health
+
+    if attached or (c.error is None and not c.skipped and not c.refused):
+        return None
+    if c.skipped or c.refused or c.error is None:
+        return _NOT_COUNTED
+    status = _refused_status(c.codes) or _http_status(c.error)
+    if status in (401, 403):
+        return _NOT_COUNTED
+    if _policy_fault(c.error, c.faults):
+        return _NOT_COUNTED
+    if status and status >= 500:
+        return "server_error"
+    return _fault_code(c.error, c.faults) or mcp_health.reason_code(_reason(c.error))
+
+
+def _policy_fault(exc: BaseException, faults: Iterable[BaseException]) -> bool:
+    """True when the chain of *exc*, or a fault of the client, holds a guard
+    refusal or the tool cap (CSY-12). The same two classes that
+    :func:`_connect_retryable` never retries."""
+    from gateway.outbound_guard import OutboundRefused
+
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc, *faults]
+    while stack and len(seen) < 32:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, OutboundRefused | McpListTooLong):
+            return True
+        for nxt in (cur.__cause__, cur.__context__, *list(getattr(cur, "exceptions", None) or [])):
+            if isinstance(nxt, BaseException):
+                stack.append(nxt)
+    return False
+
+
+def _fault_code(exc: BaseException, faults: Iterable[BaseException]) -> str | None:
+    """``timeout`` or ``connect_failed`` from the chain of *exc* and the
+    *faults* of the client (:func:`_watch_faults`), or None (CSY-12). MAF wraps
+    a transport fault in a ``ToolException`` whose chain drops it, so the
+    faults that the client kept name it. A timeout anywhere wins."""
+    import httpx
+
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc, *faults]
+    found: str | None = None
+    while stack and len(seen) < 32:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, TimeoutError | httpx.TimeoutException):
+            return "timeout"
+        if isinstance(cur, OSError | httpx.TransportError):
+            found = "connect_failed"
+        for nxt in (cur.__cause__, cur.__context__, *list(getattr(cur, "exceptions", None) or [])):
+            if isinstance(nxt, BaseException):
+                stack.append(nxt)
+    return found
+
+
+async def _take_noting(c: _Connect, *, take: Callable[[_Connect], Awaitable[bool]],
+                       outcomes: dict[str, str | None]) -> bool:
+    """Take *c* with *take*, and keep its health outcome (CSY-12)."""
+    attached = await take(c)
+    outcome = _health_outcome(c, attached)
+    if outcome != _NOT_COUNTED:
+        outcomes[c.server.name] = outcome
+    return attached
+
+
+async def _record_health(org: str, outcomes: dict[str, str | None]) -> None:
+    """Write the outcomes of one turn (``mcp_health.record``). Never raises
+    but a cancel. ``record`` logs one ``mcp.server_down_noted`` line for each
+    note that it claims."""
+    try:
+        from acb_common import mcp_health
+
+        await mcp_health.record(org, outcomes)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the class only
+        _log.warning("mcp_health.fault", op="record_turn", error=type(exc).__name__)
+
+
+async def note_server_answer(server: str) -> None:
+    """CSY-12: a call of *server* that ran ``ok`` proves that it answers. It
+    clears its row of failed turns, in the org of this run. Never raises but
+    a cancel. With ``MCP_SERVER_HEALTH_ORGS`` off it writes nothing."""
+    try:
+        from acb_common import mcp_health
+        from acb_common.tenant_redis import current_organization, organization_bound
+
+        if server and organization_bound():
+            await mcp_health.answered(current_organization(), server)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the class only
+        _log.warning("mcp_health.fault", op="call_answer", error=type(exc).__name__)
+
+
 async def attach_mcp_tools(
     agent: Any, servers: list[McpServer], opened: Opened,
     *, member_present: bool = False,
@@ -2153,6 +2323,7 @@ async def attach_mcp_tools(
     reserved: Iterable[str] = (),
     skill_pins: Mapping[str, Mapping[str, SkillPin]] | None = None,
     organization_id: str | None = None,
+    breaker: dict[str, int] | None = None,
     session_ctx: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Connect each server and add its tool to ``agent.mcp_tools``.
@@ -2217,6 +2388,14 @@ async def attach_mcp_tools(
     old path: one server after another, :data:`CONNECT_BUDGET_S` each, and no
     retry.
 
+    CSY-12: when ``MCP_SERVER_HEALTH_ORGS`` holds *organization_id*, a server
+    whose breaker is open is not contacted (:func:`_gate_servers`). It gets
+    the reason ``unreachable``, and *breaker*, when a caller passes a dict,
+    gets ``{server name: the epoch seconds of its first failed turn}``. After
+    the connect, the outcome of each server that the step contacted goes to
+    ``acb_common.mcp_health`` (:func:`_health_outcome`). A Stop writes
+    nothing. With the flag off, nothing reads or writes the health.
+
     *session_ctx* (LNK-OPEN-k, task 5800) names the chat session of the run:
     ``session_id`` and ``batch_thread``, as the executor binds them later. The
     attach of a ``link`` row marks that session (:func:`_mark_link_attach`).
@@ -2234,19 +2413,27 @@ async def attach_mcp_tools(
     # servers that attach, so a server that fails takes no slot. The rest
     # never open.
     servers = sorted(servers, key=lambda s: s.name)
+    # CSY-12: the breaker of each server, on the run's org. Off: no read.
+    health = _health_on(organization_id)
+    outcomes: dict[str, str | None] = {}
+    if health:
+        servers = await _gate_servers(servers, str(organization_id), failures, breaker)
     held = _names_held(agent)
     tools: list[Any] = []
     # CSY-11: with the flag on, the servers connect at the same time, and the
     # cap and the clash check read the results in name order. With the flag
     # off, each server connects in turn, as before.
     retry = connect_retry_org_allowed(organization_id)
+    # CSY-12: the health reads the kept faults too, to name a transport fault.
     connect = functools.partial(_connect_server, tool_cls=tool_cls, guard=outbound_guard,
                                 quiet=ExperimentalWarning, skill_pins=skill_pins,
-                                watch_faults=retry)
+                                watch_faults=retry or health)
     take = functools.partial(_take_connect, held=held, tools=tools, opened=opened,
                              guard=outbound_guard, failures=failures,
                              on_unauthorized=on_unauthorized, on_needs_signin=on_needs_signin,
                              session_ctx=session_ctx)
+    if health:  # CSY-12: each result that a take settles, on both paths
+        take = functools.partial(_take_noting, take=take, outcomes=outcomes)
     if retry:
         async def _settle(server: McpServer, c: _Connect | None) -> bool:
             if c is not None:
@@ -2271,6 +2458,8 @@ async def attach_mcp_tools(
                 break
             await take(await connect(server, CONNECT_BUDGET_S))
 
+    if outcomes:  # CSY-12: only with the flag on
+        await _record_health(str(organization_id), outcomes)
     if not tools:
         return []
     # SBX-20c (agent_sandbox.md §12.8): the model reads each server's
@@ -3394,26 +3583,29 @@ def _hidden_line(hidden: list[str], partly: list[str] | None = None) -> str:
 
 #: The first sentence of the card of a server that is set to always confirm.
 ALWAYS_CONFIRM_LINE = "This server is set to always confirm."
+#: Task 6229: the card sentence of a call that can write, or that nobody can
+#: tell is a read. ``{app}`` is the shown name of the server.
+CHANGE_LINE = "This can change data in {app}."
 
 
-def _hint_line(hints: dict[str, bool] | None, always_confirm: bool = False) -> str:
-    """The first sentence of a card: what the server says about the tool.
+def _hint_line(hints: dict[str, bool] | None, always_confirm: bool = False,
+               server: str = "", op_class: str | None = None) -> str:
+    """The first sentence of a card, or "" when the call is a read.
 
     MCP-NC1: a card shows for "always confirm", for an untrusted answer and
-    for a gate fault, and each of them can show a read-only tool. So the
-    sentence says "read-only" whenever the hints say so, with or without the
-    switch line."""
+    for a gate fault, and each of them can show a read-only tool. Task 6229
+    (owner, 2026-12-12): the card says what it means in plain words. A tool
+    whose hints show a read, and a call whose class is ``read``
+    (:mod:`orchestrator.mcp_op_class`), add no sentence. Each other case says
+    "This can change data in <app>.", where *server* is the shown name. The
+    word "destructive" is not on the card."""
     from acb_skills.permission_policy import mcp_needs_confirmation
 
-    if not hints:
-        line = "The server sent no hints for this tool."
-    elif not mcp_needs_confirmation(hints):
-        line = "The server marks this tool as read-only."
-    elif hints.get("destructiveHint") is True:
-        line = "The server marks this tool as destructive."
-    else:
-        line = "The server does not mark this tool as read-only."
-    return f"{ALWAYS_CONFIRM_LINE} {line}" if always_confirm else line
+    reads = op_class == READ_CLASS or (bool(hints) and not mcp_needs_confirmation(hints))
+    line = "" if reads else CHANGE_LINE.format(app=_shown_name(server) if server else "this app")
+    if always_confirm:
+        return f"{ALWAYS_CONFIRM_LINE} {line}".strip()
+    return line
 
 
 def acts_as_line(acts_as: tuple[str, str] | None) -> str:
@@ -3431,7 +3623,8 @@ def acts_as_line(acts_as: tuple[str, str] | None) -> str:
 def card_text(server: str, tool: str, arguments: dict[str, Any],
               meta: ToolMeta | None, fallback_description: str = "",
               local: str = "", always_confirm: bool = False,
-              acts_as: tuple[str, str] | None = None) -> tuple[str, str, str]:
+              acts_as: tuple[str, str] | None = None,
+              op_class: str | None = None, op_summary: str = "") -> tuple[str, str, str]:
     """The title, detail and body of the card for one MCP call.
 
     The title names the LOCAL tool name of MAF (*local*), in
@@ -3457,6 +3650,9 @@ def card_text(server: str, tool: str, arguments: dict[str, Any],
         raise CardTooLong("size")
     head = f"Arguments:\n{shown}\n{_hidden_line(hidden, partly)}\n{DESCRIPTION_LABEL}\n"
     description = (meta.description if meta is not None else fallback_description) or ""
+    if op_summary.strip():
+        # Task 6229: the summary of THIS operation replaces the generic text.
+        description = op_summary
     description = _visible(description.strip()) or "(no description)"
     room = max(0, _BODY_CHARS - len(head))
     if len(description) > room:
@@ -3464,7 +3660,8 @@ def card_text(server: str, tool: str, arguments: dict[str, Any],
     shown_server, shown_tool = _shown_name(server), _shown_name(tool)
     title = f"Run the MCP tool {_local_name(local or tool)}?"
     acts = acts_as_line(acts_as)
-    detail = (f"{_hint_line(meta.hints if meta else None, always_confirm)} "
+    hint = _hint_line(meta.hints if meta else None, always_confirm, server, op_class)
+    detail = ((f"{hint} " if hint else "")
               + (f"{acts} " if acts else "")
               + f"Server: {shown_server} · Tool: {shown_tool}")
     return title, detail, head + description
@@ -3767,6 +3964,8 @@ def _make_gate_class() -> type:
             # Task 3896, fix round 1: the server-side errors of each
             # (server, tool) in this run. One gate serves one run.
             self.server_errors: dict[tuple[str, str], int] = {}
+            # Task 6229: the class of each operation of a generic tool, for one run.
+            self.op_classes = OpClassifier()
 
         def owner_of(self, function: Any) -> tuple[str, str, ToolMeta | None]:
             """The server name, the remote tool name and its hints (:func:`_owner_of`)."""
@@ -3800,11 +3999,14 @@ def _make_gate_class() -> type:
                                  status=rec.get("status"))
                     # CSY-8: the count follows the line, after the call ran.
                     await count_mcp_call(rec.get("server", ""), kind)
+                    if rec["outcome"] == "ok" and kind == "mcp":
+                        # CSY-12: a good call says that the server answers.
+                        await note_server_answer(str(rec.get("server", "")))
 
         async def _gate(self, context: Any, call_next: Callable[[], Any], rec: dict[str, Any]) -> None:
             from acb_skills.ask_tools import SKIP_NOT_APPROVED, SKIP_REFUSED
             from acb_skills.egress import _from_mcp
-            from acb_skills.permission_policy import MCP_NO_CARD_CODES
+            from acb_skills.permission_policy import MCP_NO_CARD_CODES, mcp_needs_confirmation
             from acb_skills.tool_guard import tool_name
 
             from orchestrator._tool_injection import _permission_gate
@@ -3870,6 +4072,15 @@ def _make_gate_class() -> type:
             # counts as marked from its start (:func:`server_after_mail`).
             from acb_skills.egress import session_is_marked
 
+            marked = await session_is_marked() or server_after_mail(owner)
+            op_class: OpClass | None = None
+            if (api is None and owner is not None and member_fact and granted and not always
+                    and not read_only_key and marked and _read_grant_on()
+                    and meta is not None and mcp_needs_confirmation(meta.hints)):
+                # Task 6229: a generic tool (``call_operation``) gets the class
+                # of THIS operation. It matters only where ``decide()`` can
+                # use it: step 3a of a member's run, on a granted server.
+                op_class = await self._op_class(owner, server, remote, arguments)
             allowed, reason = _permission_gate(
                 name, arguments, surface="mcp_tool",
                 facts={"mcp_tool": True,
@@ -3878,8 +4089,10 @@ def _make_gate_class() -> type:
                        "mcp_read_only_key": read_only_key,
                        "mcp_member_present": member_fact,
                        # PERM-1: only a real True counts (``_granted_read``).
-                       "mcp_granted": granted is True},
-                after_untrusted_answer=await session_is_marked() or server_after_mail(owner),
+                       "mcp_granted": granted is True,
+                       # Task 6229: only the exact string "read" counts.
+                       "mcp_op_class": op_class.kind if op_class is not None else None},
+                after_untrusted_answer=marked,
             )
             if not allowed:
                 rec["outcome"] = "refused"
@@ -3939,7 +4152,9 @@ def _make_gate_class() -> type:
                 card = card_text(server, remote, arguments, meta,
                                  str(getattr(function, "description", "") or ""),
                                  local=name, always_confirm=always,
-                                 acts_as=server_acts_as(owner))
+                                 acts_as=server_acts_as(owner),
+                                 op_class=op_class.kind if op_class is not None else None,
+                                 op_summary=op_class.summary if op_class is not None else "")
             except Exception:  # CardTooLong, or a fault: no whole card, no call
                 _log.info("mcp.confirm", server=server, tool=name, outcome="card_too_long")
                 rec["outcome"] = "card_refused"
@@ -3953,6 +4168,26 @@ def _make_gate_class() -> type:
             _log.info("mcp.confirm", server=server, tool=name, outcome="approved")
             rec["outcome"] = "card_approved"
             await remote_call()
+
+        async def _op_class(self, owner: Any, server: str, remote: str,
+                            arguments: dict[str, Any]) -> OpClass | None:
+            """The class of one call of a generic tool, or None (task 6229).
+
+            The SAME server must list ``describe_operation``. A fault gives
+            None, so the card asks as before."""
+            try:
+                if remote != GENERIC_TOOL:
+                    return None
+                if self.server_errors.get((server, remote), 0) >= ERROR_RETRY_MAX:
+                    return None  # the call is refused later, so no describe call
+                described = tool_meta(owner, DESCRIBE_TOOL)
+                return await self.op_classes.classify(
+                    owner, server, remote, arguments,
+                    described.hints if described is not None else None)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                return None
 
         @staticmethod
         async def _confirmed(card: tuple[str, str, str]) -> bool:

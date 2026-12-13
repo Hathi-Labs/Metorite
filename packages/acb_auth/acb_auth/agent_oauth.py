@@ -901,6 +901,23 @@ def box_health_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def foreman_map_allowed(organization_id: object) -> bool:
+    """True when ``foreman_map_orgs`` allows *organization_id* (FORGE-W12a).
+
+    The ONE reader of ``FOREMAN_MAP_ORGS``, for both units. It keeps the read
+    of the Foreman screen (:data:`FOREMAN_MAP_ROUTE`) dark: the edge door and
+    the gateway route answer 404 for an organization that it refuses. The
+    shape and the parser are those of ``agent_box_health_orgs``, and the
+    default is empty. The caller passes the organization of the session or
+    of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().foreman_map_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 def limit_alerts_allowed(organization_id: object) -> bool:
     """True when ``agent_limit_alerts_orgs`` allows *organization_id*
     (LIMIT-1b, ``agent_coordination.md`` §3.12.20 rule 9).
@@ -986,6 +1003,11 @@ BOX_HEALTH_ROUTE = "/agent-box-health"
 #: Foreman. A pair of :data:`MCP_WRITE_ROUTES` and of :data:`BOX_WRITE_ROUTES`,
 #: with no MCP tool. The edge door of FORGE-4b sends it.
 FOREMAN_SYNC_ROUTE = "/foreman/sync"
+#: FORGE-W12a (task 6204, ``metorite_forge.md`` §4.2). The one read of the
+#: Foreman screen: the agent map and the own machines of the member. A pair of
+#: :data:`MCP_ROUTES` and of :data:`BOX_READ_ROUTES`, with no MCP tool. The
+#: edge door ``agent_edge.foreman_map_door`` sends it.
+FOREMAN_MAP_ROUTE = "/foreman/map"
 #: The bounds of the report of a Foreman, one copy for the gateway and the edge.
 FOREMAN_INSTANCE_PATTERN = r"[0-9a-f]{16}"
 FOREMAN_MACHINE_PATTERN = r"[0-9a-f]{32}"
@@ -2110,6 +2132,16 @@ BOX_WRITE_ROUTES: Mapping[tuple[str, str], str] = MappingProxyType({
     ("POST", FOREMAN_SYNC_ROUTE): BOX_RUNNER,
 })
 
+#: FORGE-W12a. The GET pairs of :data:`MCP_ROUTES` that a box runner reads,
+#: each with the box scope that it needs. Branch 0 (``deps._claim_call``)
+#: admits such a pair only for a connection of credential ``box`` that holds
+#: the scope, else the coded 403 :data:`BOX_ONLY_CODE`. A read takes no nonce
+#: and no cap. The route checks the box stamp and the scope again. Fence:
+#: ``tests/unit/test_foreman_map_door_r8.py``.
+BOX_READ_ROUTES: Mapping[tuple[str, str], str] = MappingProxyType({
+    ("GET", FOREMAN_MAP_ROUTE): BOX_RUNNER,
+})
+
 #: The ONE allowlist of the MCP edge (EA3-6). Each pair is a method and the
 #: full FastAPI route template. Branch 0 of ``deps.get_current_user`` refuses
 #: every other pair, and the edge client reads this set before it sends a
@@ -2212,6 +2244,11 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # member reads the boxes of the member's own connections, and a holder of
     # `data:org:read` reads every box of the org. A runner token gets 403.
     ("GET", BOX_MACHINES_ROUTE),
+    # FORGE-W12a (metorite_forge.md §4.2): the read of the Foreman screen, for
+    # a box token with box:runner only (`BOX_READ_ROUTES`). No MCP tool. The
+    # route answers 404 while `AGENT_BOX_HEALTH_ORGS`, `AGENTS_VIEW_ORGS` or
+    # `AGENT_MAP_ORGS` leaves the org out.
+    ("GET", FOREMAN_MAP_ROUTE),
     # STU-ONE-5 (ai_studio.md §6.5): the two reads of `studio_pull`. Each
     # needs `studio:write` at branch 0 (`STUDIO_ROUTES`). Only the owner of a
     # draft reads its folder, and the route answers 404 while
@@ -2778,6 +2815,7 @@ __all__ = [
     "BOX_NOTE_MAX",
     "BOX_ONLY_CODE",
     "BOX_QUOTA_STATES",
+    "BOX_READ_ROUTES",
     "BOX_RUNNER",
     "BOX_RUNNER_ALONE",
     "BOX_RUNNER_ONLY_CODE",
@@ -2803,6 +2841,7 @@ __all__ = [
     "FOREMAN_INSTANCE_PATTERN",
     "FOREMAN_JOBS_MAX",
     "FOREMAN_MACHINE_PATTERN",
+    "FOREMAN_MAP_ROUTE",
     "FOREMAN_ORDERS_MAX",
     "FOREMAN_SYNC_ROUTE",
     "FOREMAN_VERSION_MAX",
@@ -2879,6 +2918,7 @@ __all__ = [
     "file_upload_allowed",
     "file_upload_any",
     "fleet_playbook_allowed",
+    "foreman_map_allowed",
     "forge_playbook_allowed",
     "granted_scope",
     "image_upload_allowed",

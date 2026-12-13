@@ -292,13 +292,24 @@ describe("the connect command", () => {
     expect(boxConnectCommand("app.metorite.com", true)).not.toContain("|");
   });
 
-  it("exists only for a brand with a host and a known MCP host", () => {
+  it("exists for each brand with an app host and an MCP host, from that brand", () => {
     const aroh = brandFor("aroh");
-    expect(buildBoxCommand(false, brandFor("metorite"))).toContain("https://app.metorite.com/connect-box.sh");
-    expect(buildBoxCommand(false, aroh)).toBeNull();
-    // A host alone is not enough: the brand table holds no MCP host.
-    expect(boxMcpUrl({ ...aroh, app_host: "app.aroh.example" })).toBeNull();
+    expect(buildBoxCommand(false, brandFor("metorite"))).toBe("bash <(curl -fsSL https://app.metorite.com/connect-box.sh)");
+    expect(boxMcpUrl(brandFor("metorite"))).toBe("https://mcp.metorite.com/mcp");
+    expect(buildBoxCommand(false, aroh)).toBe("bash <(curl -fsSL https://app.aroh.si/connect-box.sh)");
+    expect(buildBoxCommand(true, aroh)).toBe("bash <(curl -fsSL https://app.aroh.si/connect-box.sh) --replace");
+    expect(boxMcpUrl(aroh)).toBe("https://mcp.aroh.si/mcp");
+    // The address comes from the brand it gets, not from the build.
+    expect(boxMcpUrl({ ...aroh, mcp_host: "mcp.aroh.example" })).toBe("https://mcp.aroh.example/mcp");
+  });
+
+  it("gives no command to a brand with no app host or no MCP host", () => {
+    const aroh = brandFor("aroh");
+    expect(boxMcpUrl({ ...aroh, app_host: "" })).toBeNull();
+    expect(boxMcpUrl({ ...aroh, mcp_host: "" })).toBeNull();
+    expect(buildBoxCommand(false, { ...aroh, mcp_host: "" })).toBeNull();
     expect(boxMcpUrl({ ...brandFor("metorite"), app_host: "" })).toBeNull();
+    expect(boxMcpUrl({ ...brandFor("metorite"), mcp_host: "" })).toBeNull();
   });
 
   it("keeps the other four steps when there is no command", () => {
@@ -348,7 +359,9 @@ describe("the runner choice", () => {
   it("is offered only with the flag on and an MCP address for the brand", () => {
     expect(runnerAvailable(true, brandFor("metorite"))).toBe(true);
     expect(runnerAvailable(false, brandFor("metorite"))).toBe(false);
-    expect(runnerAvailable(true, brandFor("aroh"))).toBe(false);
+    expect(runnerAvailable(true, brandFor("aroh"))).toBe(true);
+    expect(runnerAvailable(false, brandFor("aroh"))).toBe(false);
+    expect(runnerAvailable(true, { ...brandFor("aroh"), mcp_host: "" })).toBe(false);
   });
 
   it("reads the flag from the machines route: 200 on, 404 and others off", async () => {
@@ -422,9 +435,13 @@ describe("the machine command", () => {
     }
   });
 
-  it("builds all three for the default brand and none for another brand", () => {
+  it("builds all three for each brand with an MCP address, and none without one", () => {
     const all = buildMachineCommands(RTOKEN, "m", brandFor("metorite"));
     expect(all && Object.values(all).every((c) => c && c.includes("https://app.metorite.com/machine-health/"))).toBe(true);
-    expect(buildMachineCommands(RTOKEN, "m", brandFor("aroh"))).toBeNull();
+    const aroh = buildMachineCommands(RTOKEN, "m", brandFor("aroh"));
+    expect(aroh && Object.values(aroh).every((c) => c && c.includes("https://app.aroh.si/machine-health/"))).toBe(true);
+    expect(aroh && Object.values(aroh).every((c) => c && c.includes("https://mcp.aroh.si/mcp"))).toBe(true);
+    expect(aroh && Object.values(aroh).some((c) => c && c.includes("mcp.metorite.com"))).toBe(false);
+    expect(buildMachineCommands(RTOKEN, "m", { ...brandFor("aroh"), mcp_host: "" })).toBeNull();
   });
 });

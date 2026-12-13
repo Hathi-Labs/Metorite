@@ -6082,6 +6082,17 @@ def _room_cancellable(room: Any) -> bool:
     return room is None or bool(room.can_cancel)
 
 
+#: What in the chat can ask for a cancel (task 6228). A closed list, so the
+#: log line never carries a value of the request.
+CANCEL_SOURCES = frozenset({"stop_button", "esc", "edit"})
+
+
+def cancel_source(value: Any) -> str:
+    """The cancel source for the log: a value of :data:`CANCEL_SOURCES`, else
+    ``other``. Fence: ``tests/unit/test_chat_stopped_line.py``."""
+    return value if isinstance(value, str) and value in CANCEL_SOURCES else "other"
+
+
 @router.post(
     "/run/{thread_id}/cancel",
     summary="Cancel a running agent (actually stops backend execution)",
@@ -6089,6 +6100,7 @@ def _room_cancellable(room: Any) -> bool:
 async def cancel_agent_run(
     thread_id: str,
     user: UserContext = Depends(get_current_user),
+    source: str = "",
 ) -> dict:
     """Stop the in-flight agent run for *thread_id*.
 
@@ -6099,6 +6111,11 @@ async def cancel_agent_run(
 
     Works for any runtime (MAF / Copilot SDK) because cancellation happens at
     the detached-task layer that wraps every agent generator.
+
+    ``source`` (query, task 6228) names what in the chat asked for the
+    cancel: ``stop_button``, ``esc`` or ``edit``. The log line
+    ``agent.cancel_request`` carries it (:func:`cancel_source`). It never
+    changes what the route does.
     """
     import asyncio  # noqa: PLC0415
 
@@ -6133,6 +6150,7 @@ async def cancel_agent_run(
         "agent.cancel_request",
         thread_id=thread_id[:12],
         actor=actor[:20],
+        source=cancel_source(source),
     )
     # The Stop mark is keyed by the session's org (task 4348), never a
     # request field. The same org is the caller's org of the run check of
