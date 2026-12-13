@@ -315,7 +315,7 @@ It is the one module that deletes a consent row.
 ``POST /crm/change-history/{id}/undo`` (table ``crm_change_log``), and
 ``log_change``, the one writer of a Change history row. Each feature module
 registers the Undo of its own areas there. CRM-SET SET-1a (task 6263) adds the
-change set (migration 777) and ``POST /crm/change-history/sets/{id}/undo``.
+change set (migration 783) and ``POST /crm/change-history/sets/{id}/undo``.
 
 ``setup.py`` is CRM-SET SET-1a (task 6263): ``POST /crm/setup/apply``. It makes
 the pipelines and stages of one plan as one change set, through the helpers of

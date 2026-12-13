@@ -14,7 +14,7 @@ reads only while it checks. Then it makes each pipeline through
 writes nothing: no pipeline, no stage and no Change history row.
 
 **The change set.** The writes run inside ``change_log.change_set()``, so each
-row that they log holds the same ``change_set_id`` (migration 777). The answer
+row that they log holds the same ``change_set_id`` (migration 783). The answer
 holds the id, the counts and the end of the Undo.
 ``POST /crm/change-history/sets/{id}/undo`` (``change_log.py``) reverses the
 whole set for :data:`change_log.SET_UNDO_DAYS` days. This module adds no write

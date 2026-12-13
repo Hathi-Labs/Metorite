@@ -11,7 +11,9 @@ Spec: ``project-docs/specs/crm_conversational.md`` §15.4 and the SET-1a row of
 3. A forced failure at the 10th change leaves no row and no stage
    (``test_a_failure_at_the_tenth_change_leaves_nothing``).
 4. The set Undo removes everything, and a second Undo answers 409
-   (``test_the_set_undo_removes_all_and_a_second_undo_is_a_409``).
+   (``test_the_set_undo_removes_all_and_a_second_undo_is_a_409``). It goes
+   newest first (``test_the_set_undo_goes_newest_first``), and a refusal in
+   the middle undoes nothing (``test_a_refusal_mid_set_undoes_nothing``).
 5. Day 8 answers 410 ``expired``, and a later rename of a new stage answers 409
    ``changed_since`` (two tests).
 6. Another org gets 404 on the read and on the Undo
@@ -20,7 +22,7 @@ Spec: ``project-docs/specs/crm_conversational.md`` §15.4 and the SET-1a row of
    tests).
 
 The R8 part runs through the real ``/crm`` router, against a real Postgres, as
-the NON-privileged app role (``_DB_GATE``). The migration (777) is found by its
+the NON-privileged app role (``_DB_GATE``). The migration (783) is found by its
 content, never by its number (R1).
 """
 
@@ -457,6 +459,69 @@ async def test_the_set_undo_removes_all_and_a_second_undo_is_a_409(ns, app_engin
     assert again.json()["detail"]["code"] == "already_undone"
 
 
+def _wrap_undo(monkeypatch: Any, on_call: Any) -> None:
+    """Wrap the Undo function of each area. *on_call* sees each logged row
+    before its Undo runs, and may raise."""
+    from gateway.routes.crm import change_log
+
+    wrapped = {}
+    for area, fn in change_log._UNDO.items():
+        async def undo(db: Any, user: Any, logged: Any, _fn: Any = fn) -> Any:
+            on_call(logged)
+            return await _fn(db, user, logged)
+        wrapped[area] = undo
+    monkeypatch.setattr(change_log, "_UNDO", wrapped)
+
+
+@_DB_GATE
+async def test_the_set_undo_goes_newest_first(ns, monkeypatch, app_engine) -> None:  # noqa: F811
+    """The set Undo calls the Undo of each row in the reverse order of the
+    apply. Mutation: order the rows of the set by ``at`` ASC -> red."""
+    out = await _apply(ns)
+    called: list[str] = []
+    _wrap_undo(monkeypatch, lambda logged: called.append(logged.id))
+    r = await _call(ns, _admin(ns.org_a), "POST",
+                    f"/crm/change-history/sets/{out['change_set_id']}/undo")
+    assert r.status_code == 200, r.text
+    assert len(called) == r.json()["undone"] >= 2
+    with ns.admin_engine.begin() as c:
+        at = {str(row.id): row.at for row in c.execute(text(
+            "SELECT id, at FROM crm_change_log WHERE change_set_id = CAST(:s AS uuid)"),
+            {"s": out["change_set_id"]}).fetchall()}
+    times = [at[i] for i in called]
+    assert times == sorted(times, reverse=True), "newest first"
+    assert len(set(times)) == len(times)
+
+
+@_DB_GATE
+async def test_a_refusal_mid_set_undoes_nothing(ns, monkeypatch, app_engine) -> None:  # noqa: F811
+    """All or nothing: the Undo of the 3rd row refuses, and the set keeps every
+    pipeline, stage and open row. Mutation: commit each row's Undo -> red."""
+    from fastapi import HTTPException
+
+    out = await _apply(ns)
+    after_apply = _org_counts(ns, ns.org_a)
+    seen = {"n": 0}
+
+    def refuse_third(logged: Any) -> None:
+        seen["n"] += 1
+        if seen["n"] == 3:
+            raise HTTPException(status_code=409, detail={
+                "code": "in_use", "message": "forced refusal at the 3rd row"})
+
+    _wrap_undo(monkeypatch, refuse_third)
+    r = await _call(ns, _admin(ns.org_a), "POST",
+                    f"/crm/change-history/sets/{out['change_set_id']}/undo")
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "in_use"
+    assert r.json()["detail"]["change"]["id"]
+    assert seen["n"] == 3
+    assert _org_counts(ns, ns.org_a) == after_apply
+    assert _count(ns, "SELECT count(*) FROM crm_change_log WHERE change_set_id = "
+                      "CAST(:s AS uuid) AND undone_by IS NULL",
+                  s=out["change_set_id"]) == PLAN_ROWS
+
+
 @_DB_GATE
 async def test_day_8_answers_410_expired(ns, monkeypatch, app_engine) -> None:  # noqa: F811
     """Acceptance 5a. The test replaces the clock, because the guard of 341
@@ -538,7 +603,7 @@ async def test_with_the_flag_off_each_route_answers_404(ns, monkeypatch, app_eng
 
 @_DB_GATE
 async def test_the_guard_refuses_a_change_of_the_set_id(ns, app_engine) -> None:  # noqa: F811
-    """Migration 777: a row never leaves its set, for each role, the owner too."""
+    """Migration 783: a row never leaves its set, for each role, the owner too."""
     await _apply(ns)
     for engine in (app_engine, ns.admin_engine):
         with pytest.raises(Exception, match="never changes"), engine.begin() as c:

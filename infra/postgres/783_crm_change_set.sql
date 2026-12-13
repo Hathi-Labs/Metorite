@@ -1,5 +1,5 @@
 -- ============================================================================
--- 777_crm_change_set.sql - the change set of the CRM Change history
+-- 783_crm_change_set.sql - the change set of the CRM Change history
 -- (WS-CRM CRM-SET, slice SET-1a, task 6263)
 -- ============================================================================
 -- Spec: project-docs/specs/crm_conversational.md §15.4.
@@ -55,7 +55,7 @@ CREATE INDEX IF NOT EXISTS idx_crm_change_log_change_set
     WHERE change_set_id IS NOT NULL;
 
 -- A row never changes, and `undone_by` is set once. For each role, the table
--- owner too. 777 adds `change_set_id` to the columns that never change.
+-- owner too. 783 adds `change_set_id` to the columns that never change.
 CREATE OR REPLACE FUNCTION crm_change_log_guard_update() RETURNS trigger
 LANGUAGE plpgsql AS $fn$
 BEGIN
