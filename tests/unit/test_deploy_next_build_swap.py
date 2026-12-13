@@ -618,6 +618,30 @@ class TestTheBoxBuildRunsOneNodeProcess:
         assert "workbench-types" not in jobs["mark-green"]["needs"]
         assert "workbench-types" not in jobs["mark-green"]["if"]
 
+    def test_pr_check_types_the_routes_before_tsc(self) -> None:
+        """pr-check's frontend Typecheck runs `next typegen`, then tsc (task 6308).
+
+        Without typegen, .next/types never exists at PR time, so a bad route
+        type passes pr-check and turns the deploy type check red.
+        """
+        import yaml
+
+        wf = yaml.safe_load(
+            (_ROOT / ".github/workflows/pr-check.yml").read_text(encoding="utf-8")
+        )
+        job = wf["jobs"]["frontend"]
+        assert job["defaults"]["run"]["working-directory"] == "workbench/control_plane"
+        check = [s for s in job["steps"] if s.get("name") == "Typecheck"]
+        assert len(check) == 1
+        step = check[0]
+        run = step["run"]
+        assert "next typegen" in run and "tsc --noEmit" in run
+        assert run.index("next typegen") < run.index("tsc --noEmit")
+        assert not step.get("continue-on-error")
+        assert "working-directory" not in step or (
+            step["working-directory"] == "workbench/control_plane"
+        )
+
     def test_a_type_error_stops_no_suite(self) -> None:
         """The unit suite and the R8 suite still run on a type error.
 
