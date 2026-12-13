@@ -25,6 +25,7 @@ import { Input } from "@/components/ui/Input";
 import MapView from "@/components/ui/MapView";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { fetchTransport, shellTokens } from "@/lib/maps/host";
+import { colorOf, isApproximate } from "@/lib/maps/records";
 import type { MapBounds, MapBubble, MapTokens, MapTransport, MapViewState } from "@/lib/maps/types";
 
 import { MAX_TICKED } from "../lib/bulkEdit";
@@ -39,7 +40,6 @@ import {
   colorByMode,
   colorModes,
   fromWords,
-  isApproximate,
   legendOf,
   mapMoney,
   placeAsk,
@@ -353,7 +353,9 @@ export default function MapLayout({
   const inView = useMemo(() => pointsInView(points, shownBounds), [points, shownBounds]);
   const totals = useMemo(() => (entity === "deals" ? totalsLines(totalsByCurrency(inView)) : []), [entity, inView]);
   const noPlace = answer?.no_place ?? 0;
-  const color = colorByMode(shownMode);
+  // The first mode is the one colour rule of a CRM pin (`colorOf`, shared with the chat card,
+  // MAPS-1b-i). The other modes (owner, lead source) are the 11d-b picks of the legend.
+  const color = shownMode === modes[0] ? colorOf(entity) : colorByMode(shownMode);
   const legend = useMemo(() => legendOf(shownMode, inView, stage), [shownMode, inView, stage]);
   const pickedInView = useMemo(() => inView.filter((p) => picked.has(p.id)).length, [inView, picked]);
   const byId = useMemo(() => new Map(points.map((p) => [p.id, p])), [points]);

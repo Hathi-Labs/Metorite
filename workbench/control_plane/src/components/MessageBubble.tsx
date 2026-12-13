@@ -23,6 +23,9 @@ import ProjectToolCards, {
 } from "@/components/projects/ProjectToolCards";
 import ProfileToolCards from "@/components/profile/ProfileToolCards";
 import StudioToolCards from "@/components/studio/StudioToolCards";
+import dynamic from "next/dynamic";
+import { hasMapCard, MAP_CARD_SLOT_PX } from "@/lib/maps/card";
+import { Skeleton } from "@/components/ui/Skeleton";
 import SkillOfferCard from "@/components/studio/SkillOfferCard";
 import { crmEvidence } from "@/components/crm/CrmEvidence";
 import type { ToolEvent } from "@/components/MarkdownMessage";
@@ -68,6 +71,21 @@ import { canSend as canSendEdit, composeMessage, editStart } from "@/lib/chatAtt
 import type { PendingFile } from "@/lib/chatAttachments";
 import { parseUploadNote, wordsOfMessage } from "@/lib/chatUpload";
 import Button from "@/components/ui/Button";
+
+/**
+ * The map card of the chat (STU-MAPS MAPS-1b-i). It loads on first use, so a chat with no map
+ * loads no code of the map part, no map stylesheet and no map style.
+ */
+const MapToolCards = dynamic(() => import("@/components/maps/MapToolCard"), {
+  ssr: false,
+  // The space of the card while its code loads, so the turn does not jump (fix round 1, P2-8). Fix
+  // round 2: the height of a real card, not 384 px.
+  loading: () => (
+    <div className="mt-3 min-w-0" data-map-card-loading="" style={{ height: MAP_CARD_SLOT_PX }}>
+      <Skeleton className="h-full w-full" />
+    </div>
+  ),
+});
 
 /** The only part of a room participant a message bubble needs: a face. */
 export type BubbleParticipant = Pick<
@@ -1091,6 +1109,9 @@ function MessageBubble({
       {/* The approval card of a Studio record change (STU-B2c-2c). Inert
           unless the message holds an ask of a studio_record_* write tool. */}
       <StudioToolCards toolEvents={dedupedToolEvents} sessionId={sessionId} />
+      {/* The map card of the chat (STU-MAPS MAPS-1b-i). Inert unless the message holds a
+          `map_card` event of show_map. Its code loads only then (`MapToolCards` above). */}
+      {hasMapCard(message.customEvents) ? <MapToolCards customEvents={message.customEvents} /> : null}
       <GenerativeUIPanel
         agentState={message.agentState}
         customEvents={message.customEvents}

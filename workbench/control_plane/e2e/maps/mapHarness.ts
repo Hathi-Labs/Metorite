@@ -80,6 +80,11 @@ async function tailwindCss(): Promise<string> {
     "src/components/ui/Badge.tsx",
     "src/components/ui/Input.tsx",
     "src/components/Icon.tsx",
+    // STU-MAPS MAPS-1b-i: the map card of the chat and the card frame that it draws.
+    "src/components/maps/MapToolCard.tsx",
+    "src/components/RollupCard.tsx",
+    "src/components/ui/Collapsible.tsx",
+    "src/components/ui/ShowMore.tsx",
     // The pin dot classes (bg-cat-1 ... bg-destructive) are written in these two files only.
     "src/lib/statusAccent.ts",
     "src/lib/categorical.ts",
@@ -139,6 +144,8 @@ export interface ServeOptions {
   badTile?: (z: number, x: number, y: number) => boolean;
   /** Hold each tile answer this long, in ms: a slow street map. */
   tileDelayMs?: number;
+  /** Answer every boundary file with this status (404: no map flag, MAPS-1b-i). */
+  boundaryStatus?: number;
 }
 
 /**
@@ -168,6 +175,10 @@ export function mapAnswerer(opts: ServeOptions = {}, gate: Promise<void> = Promi
     }
     const boundary = /^\/api\/maps\/boundary\/(india-outline|india-states|countries)$/.exec(url.pathname);
     if (boundary) {
+      if (opts.boundaryStatus) {
+        await route.fulfill({ status: opts.boundaryStatus, contentType: "application/json", body: '{"detail":"Not Found"}' });
+        return true;
+      }
       if (boundary[1] === "india-outline") {
         if (opts.failOnce && !failed) {
           failed = true;

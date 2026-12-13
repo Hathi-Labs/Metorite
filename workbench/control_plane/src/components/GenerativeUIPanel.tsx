@@ -139,6 +139,9 @@ const PANEL_HIDDEN_EVENTS = new Set([
   // The step-line mark of a turn (task 5843, `lib/stepNarration.ts`). A
   // label: the chat draws the step lines, and the fold shows no data for it.
   "step_narration",
+  // The map card of show_map (STU-MAPS MAPS-1b-i). `MapToolCard` draws it, so the fold must not
+  // show its points again as data.
+  "map_card",
 ]);
 
 /** A typed renderer for a specific custom-event `name`, returning the card body

@@ -52,15 +52,31 @@ token, never from the query.
 
 **Off the flag** each route answers 404, as does a Mirror CRM (Zoho owns its
 records, and 11h brings its places).
+
+**The points of named records** (STU-MAPS MAPS-1b-i, task 6256, D1a).
+``GET /crm/map/points?entity=leads&ids=<id>,<id>`` gives the points of up to
+:data:`POINTS_MAX_IDS` records that the chat names. The chat tool ``show_map``
+(``acb_skills/map_tools.py``) is its one caller, as the member. It reuses
+:func:`_source` and :data:`HAS_POINT`, so a deal takes the point of its company
+or its contact, as on the Map layout. The ids name the records, so no list
+filter applies. The CRM router holds the access rule of the member, and row
+level security holds the org. An id of another org, an id that does not exist
+and an id with no point give ONE count, ``not_on_map``, so the answer never says
+that a record exists. It needs ``MAPS_ORGS`` (``acb_common.maps_flag.maps_on``)
+and the places (:func:`flags.places_allowed`). Off either, it answers 404
+``map_points_off``. A Mirror CRM answers 404 ``map_points_mirror``. Fence:
+``tests/unit/test_map_tools_r8.py``.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.maps_flag import maps_on
 from fastapi import Depends, HTTPException, Query
 from gateway.routes.crm import flags
 from gateway.routes.crm.core import (
@@ -165,9 +181,13 @@ def _source(entity: Entity, where: str) -> str:
     kind = "st.type" if status else "NULL::text"
     status_join = f" LEFT JOIN {status} st ON st.id = b.status_id" if status else ""
     status_id = "b.status_id::text" if status else "NULL::text"
+    # MAPS-1b-i: the colour and the name of the stage, so the chat card gives a pin the hue of
+    # its stage (``stageHue``), as the Map layout does with the statuses of its page.
+    stage = "st.color AS status_color, st.name AS status_name" if status else \
+        "NULL::text AS status_color, NULL::text AS status_name"
     base = f"base AS (SELECT * FROM {entity.table}{where})"
     lead_source = "NULLIF(trim(b.lead_source), '')" if entity in (LEADS, DEALS) else "NULL::text"
-    head = (f"SELECT b.id, {name} AS name, {kind} AS kind, {status_id} AS status_id, "
+    head = (f"SELECT b.id, {name} AS name, {kind} AS kind, {status_id} AS status_id, {stage}, "
             f"b.owner_email AS owner, {lead_source} AS lead_source, ")
     if entity is DEALS:
         co = "co.lat IS NOT NULL AND co.lng IS NOT NULL"
@@ -224,6 +244,9 @@ def _point(row: Any) -> dict[str, Any]:
         out["currency"] = row.currency
     if row.source:
         out["from"] = row.source
+    if getattr(row, "status_color", None) or getattr(row, "status_name", None):
+        out["status_color"] = row.status_color
+        out["status_name"] = row.status_name
     for key in ("company_id", "contact_id"):
         if getattr(row, key, None):
             out[key] = getattr(row, key)
@@ -351,4 +374,83 @@ async def map_organizations(
     return await _route(ORGANIZATIONS, params, user, view)
 
 
-__all__ = ["BUBBLE_ABOVE", "cell_degrees", "parse_bbox", "read_points"]
+# ── The points of named records (STU-MAPS MAPS-1b-i, D1a) ─────────────────────
+
+#: The most ids of one read. It equals ``MAX_MARKERS`` of ``acb_skills/map_tools.py``,
+#: and ``test_map_tools.py`` holds the two equal.
+POINTS_MAX_IDS = 200
+#: The entity of each slug that the read takes.
+_POINT_ENTITIES: dict[str, Entity] = {
+    LEADS.slug: LEADS, DEALS.slug: DEALS, CONTACTS.slug: CONTACTS, ORGANIZATIONS.slug: ORGANIZATIONS,
+}
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+#: The words of the 404 of a company with no map in the chat, or with no places.
+POINTS_OFF = "The map of the chat or the places of the CRM are not on for this company."
+#: The words of the 404 of a Mirror CRM: Zoho owns its records, and they hold no place yet.
+POINTS_MIRROR = "This CRM is a mirror of Zoho, and the mirror holds no places yet (CRX 11h brings them)."
+
+
+async def require_chat_points(
+    user: UserContext = Depends(get_current_user),
+) -> None:
+    """404 ``map_points_off`` unless the caller's org is on ``MAPS_ORGS`` and has
+    the places of CRX 11a. It reads ``user.organization_id`` and nothing else."""
+    org = user.organization_id
+    if not (maps_on(org) and flags.places_allowed(org)):
+        raise HTTPException(status_code=404, detail={"code": "map_points_off", "message": POINTS_OFF})
+
+
+def parse_point_ids(raw: str) -> list[str]:
+    """The ids of a read: 1 to :data:`POINTS_MAX_IDS` UUIDs with a comma between
+    them, each once, in the order given. Anything else is a 422 in plain words."""
+    ids: list[str] = []
+    for part in (raw or "").split(","):
+        value = part.strip().lower()
+        if not value:
+            continue
+        if not _UUID.match(value):
+            raise _refused("Each id is the id of a CRM record, with a comma between ids.")
+        if value not in ids:
+            ids.append(value)
+    if not ids:
+        raise _refused("Name at least one record.")
+    if len(ids) > POINTS_MAX_IDS:
+        raise _refused(f"A map takes {POINTS_MAX_IDS} records at most.")
+    return ids
+
+
+async def read_named_points(db: Any, entity: Entity, ids: list[str]) -> dict[str, Any]:
+    """The points of the records *ids* of *entity*, in the bound tenant. The same
+    CTE as the Map layout (:func:`_source`), over the named rows only."""
+    source = _source(entity, " WHERE id = ANY(CAST(:map_ids AS uuid[]))")
+    rows = (await db.execute(text(
+        f"{source} SELECT p.* FROM p WHERE {HAS_POINT} ORDER BY p.id LIMIT :cap"),
+        {"map_ids": ids, "cap": POINTS_MAX_IDS})).fetchall()
+    points = [_point(r) for r in rows]
+    return {"entity": entity.slug, "asked": len(ids), "points": points,
+            "not_on_map": len(ids) - len(points)}
+
+
+@router.get("/map/points", dependencies=[Depends(require_chat_points)])
+async def map_named_points(
+    entity: str = Query(..., max_length=20),
+    ids: str = Query(..., max_length=POINTS_MAX_IDS * 37),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The points of the records that the chat names (STU-MAPS MAPS-1b-i)."""
+    found = _POINT_ENTITIES.get(entity.strip().lower())
+    if found is None:
+        raise _refused("The entity is one of leads, deals, contacts and organizations.")
+    wanted = parse_point_ids(ids)
+    async with _tenant_session() as db:
+        # Zoho owns a Mirror CRM and holds no place. The 404 names it, so the chat does not say
+        # that the CRM is off.
+        if await is_mirror_mode(db, current_tenant()):
+            raise HTTPException(status_code=404, detail={"code": "map_points_mirror", "message": POINTS_MIRROR})
+        return await read_named_points(db, found, wanted)
+
+
+__all__ = [
+    "BUBBLE_ABOVE", "POINTS_MAX_IDS", "cell_degrees", "parse_bbox", "parse_point_ids",
+    "read_named_points", "read_points",
+]

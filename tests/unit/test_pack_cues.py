@@ -156,6 +156,8 @@ WHEN = {
         "Load to publish the changes of a live web form, or to go back to an old version of one."),
     # CRX 10f-1 (task 6199): dark, off CRM_PRICES_ORGS.
     "crm-prices": "Load to read the catalog products, or to read, add or change the price of one.",
+    # STU-MAPS MAPS-1b-i (task 6256): dark, off MAPS_ORGS. No route words (task 6297).
+    "maps": "Load to show places on a map: sites, customers by place, or figures by region.",
 }
 
 

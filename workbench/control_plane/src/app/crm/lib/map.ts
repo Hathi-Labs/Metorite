@@ -6,7 +6,11 @@
 // `routes/crm/map_points.py`), or bubbles past 20,000 points. This file holds the
 // pure rules of the screen, so the vitest setup tests them without a DOM.
 // Fence: `components/crmMap.test.ts`, and `tests/unit/test_crm_map_points_r8.py`.
+// The colour rule of a pin (`colorOf`) and the rule of an exact point (`isApproximate`) live in
+// `@/lib/maps/records.ts`, because the map card of the chat draws CRM records too (MAPS-1b-i).
 
+import { boundsOfGeometry } from "@/lib/maps/geo";
+import { isApproximate } from "@/lib/maps/records";
 import type { MapBounds, MapMarker, MapViewState } from "@/lib/maps/types";
 
 import { categoricalAccent } from "@/lib/categorical";
@@ -93,16 +97,6 @@ export function mapPath(entity: EntitySlug, filters: string, ask: MapAsk = {}): 
 }
 
 /**
- * Is a point exact? Each point of the product is the middle of an area, and a PIN code is the
- * finest area that we hold (the gateway fills `pin` only from a PIN). A point of a city, a state or
- * a country is approximate, and so is a point with no stated precision. One rule, here: the pin, the
- * card and the in-view list all read it.
- */
-export function isApproximate(precision: string | null | undefined): boolean {
-  return precision !== "pin";
-}
-
-/**
  * The words of an approximate point: what it is the middle of. "the centre of Pune" names the
  * place, so a card never shows a PIN code beside a point that is not the PIN.
  */
@@ -135,11 +129,6 @@ export function fromWords(from: MapPointWire["from"]): string | null {
 export function cardPlaceLine(place: Place | null, precision: string | null | undefined): string {
   if (!place) return "";
   return placeLine(precision === "pin" ? place : { ...place, pin: null });
-}
-
-/** The key of `props` that colours a pin, and how: the stage type of leads and deals, else the owner. */
-export function colorOf(entity: EntitySlug): { key: "kind" | "owner"; scale: "status" | "category" } {
-  return entity === "leads" || entity === "deals" ? { key: "kind", scale: "status" } : { key: "owner", scale: "category" };
 }
 
 /** What colours a pin: its stage, its owner, or (Leads and Deals) where the record came from. */
@@ -360,27 +349,6 @@ export function boundsOfView(view: MapViewState, size: { width: number; height: 
   // A box that is wider than the world holds the whole of it.
   if (east - west >= 360) return [-180, lat(y - half), 180, lat(y + half)];
   return [wrap(west), lat(y - half), wrap(east), lat(y + half)];
-}
-
-type Ring = number[][];
-
-/** The box of a polygon or a multi polygon of a boundary file, or null. */
-export function boundsOfGeometry(geometry: { type: string; coordinates: unknown } | null | undefined): MapBounds | null {
-  if (!geometry) return null;
-  let [west, south, east, north] = [180, 90, -180, -90];
-  const walk = (node: unknown): void => {
-    if (!Array.isArray(node)) return;
-    if (typeof node[0] === "number" && typeof node[1] === "number") {
-      west = Math.min(west, node[0]);
-      east = Math.max(east, node[0]);
-      south = Math.min(south, node[1]);
-      north = Math.max(north, node[1]);
-      return;
-    }
-    for (const child of node as Ring[]) walk(child);
-  };
-  walk(geometry.coordinates);
-  return west > east ? null : [west, south, east, north];
 }
 
 /** The box of the state with this name in the text of the states boundary file, or null. */

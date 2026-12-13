@@ -257,6 +257,12 @@ _MAP = (
     "same filters, and the chat reads the list. The chat has no place filter yet (an 11a "
     "follow-up), so it cannot count by place. No door reaches this route."
 )
+#: STU-MAPS MAPS-1b-i (task 6256): the points of the records that the chat names,
+#: behind MAPS_ORGS and CRM_PLACES_ORGS. The chat tool ``show_map`` reads it.
+_MAP_CHAT = (
+    "STU-MAPS MAPS-1b-i: the chat card of a map needs the points of the records that the "
+    "chat names. A screen reads the Map layout. No door reaches this route yet."
+)
 #: CRX 6e (task 6132): the tags of the records, behind CRM_TAGS_ORGS.
 _TAGS = (
     "CRX 6e: a member tags a record on its page, and an admin renames a tag on the Settings "
@@ -558,6 +564,8 @@ CRM = App(
         Route("GET", "/crm/map/deals", "", "X", reason=_MAP),
         Route("GET", "/crm/map/contacts", "", "X", reason=_MAP),
         Route("GET", "/crm/map/organizations", "", "X", reason=_MAP),
+        # STU-MAPS MAPS-1b-i (task 6256): the points of named records, for show_map.
+        Route("GET", "/crm/map/points", "show_map", "A", off_door=_MAP_CHAT),
         # ── tags.py (CRX 6e, dark behind CRM_TAGS_ORGS) ──
         Route("GET", "/crm/tags", "", "X", reason=_TAGS),
         Route("POST", "/crm/tags", "", "X", reason=_TAGS),

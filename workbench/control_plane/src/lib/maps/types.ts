@@ -54,6 +54,8 @@ export interface MapRoute {
 export interface MapRegions {
   values: Record<string, number>;
   onRegionClick?: (key: string) => void;
+  /** The words of a value in the legend and its readout (MAPS-1b-i). Default: `compactNumber`. */
+  format?: (value: number) => string;
 }
 
 export interface MapViewState {
@@ -65,9 +67,17 @@ export interface MapViewState {
 /** `[west, south, east, north]`, in degrees. */
 export type MapBounds = [number, number, number, number];
 
-export type MapFit = "markers" | "none" | MapBounds;
+/** `regions` (MAPS-1b-i fix round 1) fits the regions that hold a value, from their boundary file. */
+export type MapFit = "markers" | "none" | "regions" | MapBounds;
 
 export type MapMode = "light" | "dark";
+
+/**
+ * The basemap (STU-MAPS MAPS-1b-i). `street` draws our own street map. `outline` draws only the
+ * boundary files: the land, the countries, the states and the official outline of India. It asks
+ * for no tile, so a map of figures by region costs no call to the street map.
+ */
+export type MapBasemap = "street" | "outline";
 
 /** The boundary files of 11c (`gateway/maps/data/`). */
 export const BOUNDARY_NAMES = ["india-outline", "india-states", "countries"] as const;
