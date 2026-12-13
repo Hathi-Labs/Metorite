@@ -17,6 +17,8 @@ Mutations run on 2026-12-13, each one turned a named case red:
 * ``_read_leaf`` counts a hit too (the count moves to ``_leaf_entries``) ->
   ``test_a_burst_of_cache_hits_above_the_leaf_budget_passes``.
 * the route maps ``LeafBudgetSpent`` to 503 -> ``test_a_spent_leaf_budget_is_429_with_a_wait``.
+* ``_read_tile`` turns ``LeafBudgetSpent`` into ``StreetMapMissing`` (a 503) -> the same
+  case, because it keeps the real ``_read_tile`` (fix round 1, P6).
 
 Fix round 1 (the Opus review of PR 4579):
 

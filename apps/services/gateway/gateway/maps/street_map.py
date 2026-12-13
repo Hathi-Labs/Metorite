@@ -43,7 +43,8 @@ is the deploy evidence of 11c (11c done-when 6).
 No function here calls another host, opens a database session or writes a
 file.
 
-Fence: ``tests/unit/test_maps_routes.py``.
+Fences: ``tests/unit/test_maps_routes.py``, and ``tests/unit/test_maps_process_cap.py``
+for the leaf budget, the share of an org and the lock for each leaf.
 """
 
 from __future__ import annotations
