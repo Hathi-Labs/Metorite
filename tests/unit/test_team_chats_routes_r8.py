@@ -1279,7 +1279,8 @@ async def test_the_list_shows_a_member_what_they_read_and_an_admin_all(ns) -> No
     assert r.json() == {"can_manage": False, "chats": [{
         "id": mine, "title": "Pune sales", "kind": "whatsapp_group", "message_count": 3,
         "first_at": f"{_noon():%Y-%m-%dT%H:%M:%S}Z",
-        "last_at": f"{_noon() + timedelta(minutes=2):%Y-%m-%dT%H:%M:%S}Z", "can_read": True}]}
+        "last_at": f"{_noon() + timedelta(minutes=2):%Y-%m-%dT%H:%M:%S}Z", "can_read": True,
+        "live": False}]}
 
     for who in ("admin", "owner"):
         body = (await _http(ns, who, "GET", "/team-chats")).json()

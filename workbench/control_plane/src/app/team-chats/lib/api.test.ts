@@ -37,7 +37,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 const chat = (over: Partial<TeamChat>): TeamChat => ({
-  id: "c", title: "T", kind: "whatsapp_group", message_count: 1, first_at: null, last_at: null, can_read: true, ...over,
+  id: "c", title: "T", kind: "whatsapp_group", message_count: 1, first_at: null, last_at: null, can_read: true, live: false, ...over,
 });
 
 describe("the requests", () => {
