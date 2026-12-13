@@ -151,11 +151,27 @@ const TILE_PX = 512;
  * that rounds by the zoom matches too. The zoom step is 0.01.
  */
 export function sameView(a: MapViewState, b: MapViewState): boolean {
-  if (Math.abs(a.zoom - b.zoom) > VIEW_ZOOM_STEP + 1e-9) return false;
+  return within(a, b, VIEW_DEGREE_STEP, VIEW_ZOOM_STEP);
+}
+
+/** The zoom step of a command: one px of the map is a zoom of about 0.003 at its edge. */
+const COMMAND_ZOOM_STEP = 1e-3;
+
+/**
+ * True when two views are one view to the eye: less than 1 px apart. A command uses this (rules 1 and
+ * 4 of `ViewEchoes`), never the rounding step of `sameView`. At zoom 18 that step is 11 m, or 37 px,
+ * and it would drop a command that moves the map by 8 m.
+ */
+export function sameSpot(a: MapViewState, b: MapViewState): boolean {
+  return within(a, b, 0, COMMAND_ZOOM_STEP);
+}
+
+function within(a: MapViewState, b: MapViewState, degreeFloor: number, zoomStep: number): boolean {
+  if (Math.abs(a.zoom - b.zoom) > zoomStep + 1e-9) return false;
   const px = 360 / (TILE_PX * 2 ** Math.max(a.zoom, b.zoom));
   const cos = Math.cos((Math.max(Math.abs(a.lat), Math.abs(b.lat)) * Math.PI) / 180);
-  const lngStep = Math.max(VIEW_DEGREE_STEP, px);
-  const latStep = Math.max(VIEW_DEGREE_STEP, px * cos);
+  const lngStep = Math.max(degreeFloor, px);
+  const latStep = Math.max(degreeFloor, px * cos);
   return Math.abs(a.lng - b.lng) <= lngStep && Math.abs(a.lat - b.lat) <= latStep;
 }
 
@@ -203,16 +219,17 @@ const NO_KEY: unique symbol = Symbol("no view key yet");
 
 /**
  * The rule of a controlled view (the contract of the `view` and `viewKey` props of MapView). Each
- * new prop is one of these, in this order. "Same" is `sameView`, so a rounded echo is the same.
+ * new prop is one of these, in this order. Only an echo (rule 2) has the rounding of `sameView`, so a
+ * rounded echo is the same. Rules 1 and 4 use `sameSpot`: 1 px, so a command 8 m away moves the map.
  *
- * 1. The same `view` and the same `viewKey` as the last prop: no move. So a page that does not
+ * 1. The same `view` (less than 1 px apart) and the same `viewKey` as the last prop: no move. So a page that does not
  *    echo, and draws again for another reason, never pulls the map back after a drag.
  * 2. With the same `viewKey`, a `view` that is the same as a move that the map reported since the
  *    last command is an echo: no move. The echo uses up that report and each report before it, so
  *    the echo of an older frame never stops an animation.
  * 3. Any other prop is a command, a view that the map showed before included (Back). A new
  *    `viewKey` is always a command, so a page that does not echo sets "Go to a place" twice.
- * 4. A command to the view that the map shows now needs no move. A command that moves clears the
+ * 4. A command to the view that the map shows now (less than 1 px apart) needs no move. A command that moves clears the
  *    reports.
  *
  * MapView reports the moves of the member and of an animation. It does not report a move that a
@@ -240,7 +257,7 @@ export class ViewEchoes {
   take(v: MapViewState, key: ViewKey, camera: MapViewState): boolean {
     const newKey = key !== this.lastKey;
     this.lastKey = key;
-    if (!newKey && this.last && sameView(this.last, v)) return false;
+    if (!newKey && this.last && sameSpot(this.last, v)) return false;
     this.last = v;
     if (!newKey) {
       const i = this.pending.findIndex((r) => sameView(r, v));
@@ -249,7 +266,7 @@ export class ViewEchoes {
         return false;
       }
     }
-    if (sameView(camera, v)) return false;
+    if (sameSpot(camera, v)) return false;
     this.pending.length = 0;
     return true;
   }
