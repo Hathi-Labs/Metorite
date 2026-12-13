@@ -10,6 +10,8 @@ Nothing here ships to the VPS.
 | Path | Kind | Purpose |
 |---|---|---|
 | `commands/next-ticket.md` | slash command | One supervisor cycle: select → tier → audit → build → verify → review (not for LOW) → PR → merge |
+| `commands/sweep.md` | slash command | Ask the peers for a close-out, then run `scripts/sweep.py` to remove finished worktrees and branches (task 6299) |
+| `hooks/worktree-notice.mjs` | SessionStart hook | Says if the session has its own worktree and current rules. Prints the one-line sweep count. Fails open |
 | `agents/spec-auditor.md` | subagent | Is this WS dispatchable at all? Gatekeeper, read-only |
 | `agents/ws-implementer.md` | subagent | Builds one cleared slice on a branch |
 | `agents/ws-verifier.md` | subagent | Re-runs acceptance on its own, read-only |

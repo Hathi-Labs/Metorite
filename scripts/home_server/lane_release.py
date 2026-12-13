@@ -371,7 +371,7 @@ class Release:
         rc, head = self.git("rev-parse", "HEAD", cwd=Path(t["path"]))
         heads = (self.merged_heads or (lambda b: reaper.merged_heads_of(b, self.repo)))(branch) if branch else set()
         t["head"], t["heads"] = (head.strip() if rc == 0 else ""), heads
-        if not t["head"] or t["head"] not in heads:
+        if not reaper.merged_at_head(t["head"], branch, {branch: heads}):
             return "its PR is not merged at its HEAD"
         return ""
 
