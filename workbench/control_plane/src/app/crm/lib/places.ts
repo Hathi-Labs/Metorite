@@ -257,7 +257,10 @@ export function fillFromPin(form: PlaceForm, typed: ReadonlySet<PlaceKey>, found
  */
 export function typedKeys(place: Place | null): PlaceKey[] {
   if (!place || place.source !== "typed") return [];
-  return PLACE_KEYS.filter((key) => Boolean(formOf(place)[key].trim()));
+  // Beside a PIN, the country and the state came from the PIN, unless a typed
+  // value differs (task 6296): a new PIN fills them again, as on a PIN place.
+  const filled = place.pin ? ["country_code", "state_name"] : [];
+  return PLACE_KEYS.filter((key) => !filled.includes(key) && Boolean(formOf(place)[key].trim()));
 }
 
 /** The note under a filled group: "Filled from PIN 560066". */

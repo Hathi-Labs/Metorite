@@ -606,3 +606,9 @@ def test_the_district_town_has_a_distance_limit_with_leh_and_kargil_outside_it()
     assert points[("LA", "Leh")] == (35.7, 77.5), "Leh keeps its town, 190 km away"
     near = {"KA": [["Mysore", "Mysore", "", "", "12.3", "77.0", "900000"]]}
     assert build._district_points(tables, offices, postal, shared, near)[("KA", "Mysore")] == (12.3, 77.0)
+
+
+@pytest.mark.parametrize("typed", [{"state_name": "KA"}, {"city": "Bangalore"}, {"city": "bengaluru"},
+                                   {"state_name": "karnataka"}])
+def test_another_form_of_what_the_pin_gives_stays_a_pin_fill(typed: dict) -> None:
+    assert _plan({"pin": "560066", **typed})["place_source"] == "pin"

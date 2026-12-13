@@ -553,6 +553,14 @@ async def test_r8_a_create_with_nulls_is_filled_by_the_pin_and_an_update_clears(
     assert cleared["place"]["city"] is None and cleared["place"]["source"] == "typed"
 
 
+async def test_r8_a_null_beside_a_typed_value_on_a_create_stays_a_clear(pl, app_engine) -> None:
+    # The new record form: the member cleared the city that the lookup filled.
+    lead = await _lead(pl, pl.org_a, "Cleared", {
+        "country_code": "IN", "state_name": "Karnataka", "city": None, "pin": "560066"})
+    assert lead["place"]["city"] is None and lead["place"]["state_name"] == "Karnataka"
+    assert lead["place"]["source"] == "typed"
+
+
 # ── B3. A saved view keeps the place filter ─────────────────────────────────
 
 

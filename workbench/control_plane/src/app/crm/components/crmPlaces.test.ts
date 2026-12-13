@@ -163,7 +163,9 @@ describe("the form of the Place group", () => {
 
   it("seeds the typed inputs of a typed place only", () => {
     const typed = placeOf({ place: { ...BENGALURU, source: "typed", city: "Leh", pin: "194101" } });
-    expect(typedKeys(typed)).toEqual(["country_code", "state_name", "city", "pin"]);
+    // Beside a PIN, the country and the state came from the PIN (task 6296).
+    expect(typedKeys(typed)).toEqual(["city", "pin"]);
+    expect(typedKeys(placeOf({ place: { ...typed, pin: null } }))).toEqual(["country_code", "state_name", "city"]);
     expect(typedKeys(placeOf({ place: BENGALURU }))).toEqual([]);
   });
 
@@ -360,6 +362,8 @@ describe("an approximate point and the credit (fix round 4)", () => {
                              precision: "city", source: "typed" });
     expect(typedCity).not.toContain("Near Manesar");
     expect(typedCity).toMatch(/<span data-place-approx="" class="text-muted-foreground"> · Approximate<\/span>/);
+    // Beside a PIN, the state came from the PIN: a new PIN fills it again.
+    expect(typedKeys(placeOf({ place: { ...BENGALURU, city: "Manesar", source: "typed" } }))).toEqual(["city", "pin"]);
     // The district shows once: in the hint, or in the detail line, never in both.
     expect(district.match(/Leh/g)?.length).toBe(1);
     expect(district).not.toContain("District: Leh");

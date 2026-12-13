@@ -21,7 +21,7 @@ gateway, holds no tenant row, and makes no outside call (§18.1 rule 6).
 1. A key of ``place`` in the body is a TYPED value, and a typed value always
    wins over a filled one. A key that the body names with null is a typed
    clear: the column stays empty, and the source of the place is ``typed``.
-   On a create, a null means "not given": nothing is stored to clear.
+   On a create whose body types no other place value, a null means "not given".
 2. A PIN of India in the body fills each of the district, the state, the
    country and the city that the body leaves out, and the point. A PIN that
    the lookup does not know is a 422 with a next step. ``place_source`` is
@@ -187,7 +187,7 @@ def _pin_place(place: dict[str, Any], typed: Mapping[str, Any]) -> None:
         if key not in typed:
             # A PIN with no city clears the city of an older place.
             place[key] = value
-        elif (typed[key] or "").casefold() != (value or "").casefold():
+        elif not _is_pin_value(key, typed[key], value):
             # A typed clear, or a typed city that is not the one of the PIN:
             # the place is typed, not filled from the PIN.
             cleared = True
@@ -195,6 +195,20 @@ def _pin_place(place: dict[str, Any], typed: Mapping[str, Any]) -> None:
     # A placeholder of GeoNames got the point of its city, else of its district.
     place["place_precision"] = "pin" if found.exact else ("city" if found.city else "district")
     place["place_source"] = "typed" if cleared else "pin"
+
+
+def _is_pin_value(key: str, given: str | None, filled: str | None) -> bool:
+    """True when a typed value names what the PIN gives, in any of its forms:
+    "KA" and "Orissa" for a state, "Bangalore" for a city. A typed clear of a
+    value that the PIN gives is not (so the place is typed)."""
+    if given is None or filled is None:
+        return given is filled
+    if key == "state_name":
+        return pd.india_state(given) is not None and pd.india_state(given) == pd.india_state(filled)
+    def norm(text: str) -> str:
+        return pd.CITY_ALIASES.get(pd.fold(text), pd.fold(text))
+
+    return norm(given) == norm(filled)
 
 
 def _clears(typed: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
@@ -399,9 +413,12 @@ async def resolve(
     if sent and given is None:
         return plan_place({}, stored_place(row), clear=True)
     typed = clean_typed(given if sent else {})
-    if row is None:
-        # A create has no stored value, so a null clears nothing. It means "not
-        # given" (a tool call sends null for an unknown key), and the PIN fills it.
+    if row is None and not any(typed.get(k) for k in ("country_code", "state_name", "district", "city")):
+        # A create has no stored value, so a null clears nothing. When the body
+        # types no value beside the PIN, every null means "not given" (a tool
+        # call sends null for an unknown key), and the PIN fills it. The new
+        # record form sends null for the one input that a member cleared beside
+        # the others, and that null stays a typed clear (task 6296, rule 1).
         typed = {key: value for key, value in typed.items() if value is not None}
     certified = await _certified(db, entity) if custom else None
     gstin = gstin_state_of(custom, certified)
