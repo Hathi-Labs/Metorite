@@ -69,6 +69,10 @@ import {
 } from "@/lib/studio/fileRef";
 import { makeThumbnail } from "@/lib/studio/fileThumb";
 import { acceptsFile } from "@/lib/studio/kit/fileDropModel";
+import { fetchTransport } from "@/lib/maps/host";
+import { MAP_FETCH_REASON, MAP_REQUEST_REASON, MapRequestError, requestPath, validRequest } from "@/lib/maps/requests";
+import type { BoundaryName, MapRequest, MapTransport } from "@/lib/maps/types";
+import { MAP_CREDITS } from "@/lib/maps/words";
 
 // ─── In-frame SDK ─────────────────────────────────────────────────────────
 
@@ -547,10 +551,23 @@ __CF_FAIL__      e.code = code;
       door: Object.freeze({
         read: function (source) { return call("door.read", [source]); },
         run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }__SF_FILES__
-      })__CF_CC__
+      })__CF_CC____SM_MAPS__
     });
   })();
 </script>`;
+
+/**
+ * STU-MAPS MAPS-1a D2 and D4 (task 6291). The map methods of the SDK: `cc.maps.tile` and `cc.maps.openCredit`. They are
+ * in the script only for an org on STUDIO_CODE_FIRST_ORGS with the `studio_maps` fact. Else the marker is empty, so the
+ * script is main's, byte for byte. `tile` posts only the named keys of one request of the closed set, and the parent
+ * checks each part. `openCredit` posts one string: the name of a credit, never a URL.
+ */
+const MAPS_SDK = `,
+      // MAPS-1a D4: the lane of the map part. The parent checks the request, fetches it, and gives back the bytes.
+      maps: Object.freeze({
+        tile: function (r) { r = r || {}; return call("maps.tile", [{ kind: r.kind, z: r.z, x: r.x, y: r.y, name: r.name, stack: r.stack, start: r.start, ratio: r.ratio, ext: r.ext }]); },
+        openCredit: function (name) { return call("maps.openCredit", [String(name)]); }
+      })`;
 
 /**
  * STU-LAND (task 5554). The four parts of the SDK that STU-CF-R3 and R4 added, for an org on
@@ -600,6 +617,11 @@ export interface BuildScreenSdkOpts {
    * It does nothing without `codeFirst`. Absent or false: the script has no file method.
    */
   uploads?: boolean;
+  /**
+   * STU-MAPS MAPS-1a D4. True for an org with the `studio_maps` fact. It does nothing without `codeFirst`. Absent or
+   * false: `cc.maps` is absent ({@link MAPS_SDK}).
+   */
+  maps?: boolean;
 }
 
 /**
@@ -610,10 +632,12 @@ export interface BuildScreenSdkOpts {
 export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
   const on = opts.codeFirst === true;
   const uploads = on && opts.uploads === true;
+  const maps = on && opts.maps === true;
   const template = SCREEN_SDK
     .replace(/__(CF_VIEWER|CF_WORDS|CF_FAIL|CF_CC)__/g,
       (_m, k: keyof typeof CODE_FIRST_SDK) => (on ? CODE_FIRST_SDK[k].on : CODE_FIRST_SDK[k].off))
-    .replace(/__(SF_PICK|SF_FILES)__/g, (_m, k: keyof typeof FILE_SDK) => (uploads ? FILE_SDK[k] : ""));
+    .replace(/__(SF_PICK|SF_FILES)__/g, (_m, k: keyof typeof FILE_SDK) => (uploads ? FILE_SDK[k] : ""))
+    .replace("__SM_MAPS__", maps ? MAPS_SDK : "");
   const values: Record<string, string> = {
     SLUG: safeScriptJson(opts.slug),
     NONCE: safeScriptJson(opts.nonce),
@@ -775,6 +799,32 @@ export const SCREEN_CALL_LIMITS = Object.freeze({
   uploads_per_mount: STUDIO_LIMITS.browser.uploads_per_mount,
   /** STU-FILE Q6. `door.file` refuses more bytes than one stored file holds (`files_store.MAX_FILE_BYTES`). */
   file_bytes: MAX_FILE_BYTES,
+  /**
+   * STU-MAPS MAPS-1a D4. The lane `maps.tile` has its own bucket, so a map never takes from the 20 calls a second of
+   * the door. The gateway lets a member make 1,200 tile calls a minute (D6), so its 429 is the real limit: the lane
+   * gives that 429 and its `Retry-After` to the kit as the answer of the call.
+   */
+  map_calls_per_second: 60,
+  /** At most 6 map calls run at once for each frame. */
+  map_calls_at_once: 6,
+  /** At most 64 map calls wait for a slot. The next one gets `runtime_busy` at once. */
+  map_calls_waiting: 64,
+  /**
+   * At most 3,000 map fetches for each frame in any `map_window_seconds` (fix round 1 of the review). A hit of the
+   * cache of the page fetches nothing, so it does not count. The window rolls, so a frame that reached the cap draws
+   * again when its old fetches age out, and Try again works then. The next fetch gets `runtime_busy`.
+   */
+  map_fetches_per_window: 3_000,
+  /** The window of `map_fetches_per_window`, in seconds. */
+  map_window_seconds: 300,
+  /** The answer cap of a tile, a glyph range and a sprite: the cap of the gateway (`STUDIO_LIMITS.browser`). */
+  map_tile_bytes: STUDIO_LIMITS.browser.map_tile_bytes,
+  /**
+   * The answer cap of a boundary file. `countries.geojson` of 11c is 703,308 bytes, past the 512 KiB of a tile, and
+   * the gateway serves the three files from disk with no cap of its own. So the lane takes a boundary file up to
+   * 1 MiB. `ccBridge.test.ts` holds each built file under it.
+   */
+  map_boundary_bytes: 1_048_576,
 });
 
 /**
@@ -1095,6 +1145,83 @@ function refOf(raw: unknown): FileRef {
   }
 }
 
+// MAPS-1a D4. The two reasons of the lane live in `lib/maps/requests.ts`, so the kit of a frame reads them too.
+export { MAP_FETCH_REASON, MAP_REQUEST_REASON };
+/** MAPS-1a D2. The reason of a credit that is not one of the 4 credits of the map part (`MAP_CREDITS`). */
+export const CREDIT_REASON = "A map opens only one of its own credit links.";
+/** MAPS-1a D2. The reason of a credit that no click in the screen asked for. */
+export const CREDIT_CLICK_REASON = "A credit link opens only from a click in the screen.";
+
+/**
+ * MAPS-1a D4. One map request from a frame, checked part by part before any fetch. The kind names the keys that it
+ * reads, and no other key goes on. A part outside the closed set is `door_refused`.
+ */
+export function mapRequestOf(raw: unknown): MapRequest {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new BridgeCallError("door_refused", MAP_REQUEST_REASON);
+  const r = raw as Record<string, unknown>;
+  let req: MapRequest | null = null;
+  if (r.kind === "tile") req = { kind: "tile", z: r.z as number, x: r.x as number, y: r.y as number };
+  else if (r.kind === "boundary") req = { kind: "boundary", name: r.name as BoundaryName };
+  else if (r.kind === "glyph") req = { kind: "glyph", stack: r.stack as string, start: r.start as number };
+  else if (r.kind === "sprite") req = { kind: "sprite", name: r.name as "light" | "dark", ratio: r.ratio as 1 | 2, ext: r.ext as "json" | "png" };
+  if (!req || !validRequest(req)) throw new BridgeCallError("door_refused", MAP_REQUEST_REASON);
+  return req;
+}
+
+/** MAPS-1a D4. The memory cache of the map answers of one page, keyed by the path of the request. */
+export interface MapCache {
+  get(key: string): ArrayBuffer | undefined;
+  set(key: string, bytes: ArrayBuffer): void;
+  readonly bytes: number;
+}
+
+/** A cache of at most `maxBytes`. It keeps a copy of each answer, and a read gives a new copy: the copy moves to a frame. */
+export function createMapCache(maxBytes: number): MapCache {
+  const map = new Map<string, ArrayBuffer>();
+  let bytes = 0;
+  return {
+    get(key) {
+      const hit = map.get(key);
+      if (!hit) return undefined;
+      map.delete(key);
+      map.set(key, hit);
+      return hit.slice(0);
+    },
+    set(key, value) {
+      if (value.byteLength > maxBytes) return;
+      const old = map.get(key);
+      if (old) {
+        map.delete(key);
+        bytes -= old.byteLength;
+      }
+      map.set(key, value.slice(0));
+      bytes += value.byteLength;
+      for (const [k, v] of map) {
+        if (bytes <= maxBytes) break;
+        map.delete(k);
+        bytes -= v.byteLength;
+      }
+    },
+    get bytes() {
+      return bytes;
+    },
+  };
+}
+
+/** MAPS-1a D4. The bytes of the one map cache of a page: 32 MiB. The frames of one page share it. */
+export const MAP_CACHE_BYTES = 32 * 1024 * 1024;
+let pageCache: MapCache | null = null;
+/** The one map cache of the page. */
+export function pageMapCache(): MapCache {
+  pageCache ??= createMapCache(MAP_CACHE_BYTES);
+  return pageCache;
+}
+
+/** MAPS-1a D2. Open a fixed credit `href` in a new tab of the parent, with no handle back to this page. */
+export function openNoOpener(href: string): void {
+  window.open(href, "_blank", "noopener,noreferrer");
+}
+
 export interface ScreenDispatcherOptions {
   /** The door of the viewer: `createRealDoor` on a page of an app, `makeSampleDoor` in a preview. */
   door: StudioDataDoor;
@@ -1124,6 +1251,17 @@ export interface ScreenDispatcherOptions {
   clickWrites?: boolean;
   /** STU-L1e D3. The gate of one write for each activation. Default: {@link pageClickGate}. */
   clickGate?: ClickGate;
+  /**
+   * STU-MAPS MAPS-1a D4. True for an org with the `studio_maps` fact. Then the frame may call `maps.tile` and
+   * `maps.openCredit`. Absent or false: each gets "A screen has no such method."
+   */
+  maps?: boolean;
+  /** MAPS-1a D4. Gets the bytes of one map request. Default: `fetchTransport` (`lib/maps/host.ts`), the BFF paths. */
+  mapFetch?: MapTransport;
+  /** MAPS-1a D4. The memory cache of the map answers. Default: the one cache of the page ({@link pageMapCache}). */
+  mapCache?: MapCache;
+  /** MAPS-1a D2. Opens one fixed credit `href` with `noopener`. Default: {@link openNoOpener}. */
+  openUrl?: (href: string) => void;
   /** For a test. Default: `Date.now`. */
   now?: () => number;
   /** For a test. Default: {@link SCREEN_CALL_LIMITS}. */
@@ -1183,7 +1321,67 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   // STU-FILE Q6 (verifier P2-2). One download at a time, and the live `blob:` URLs of the downloads.
   let downloading = false;
   const liveSaves: (() => void)[] = [];
+  // STU-MAPS MAPS-1a D4. The lane of the map part: its own bucket, its own queue and its own count for the mount.
+  const maps = opts.maps === true;
+  const mapTake = tokenBucket(lim.map_calls_per_second, now);
+  const mapQueue = readQueue(lim.map_calls_at_once, lim.map_calls_waiting);
+  /** The times of the fetches of the window, oldest first (`map_fetches_per_window`). */
+  const fetched: number[] = [];
+  const takeFetch = (): boolean => {
+    const t = now();
+    while (fetched.length && fetched[0] <= t - lim.map_window_seconds * 1000) fetched.shift();
+    if (fetched.length >= lim.map_fetches_per_window) return false;
+    fetched.push(t);
+    return true;
+  };
+  /**
+   * One `maps.tile`. The request is checked before any fetch. A cached answer goes back at once. The BFF answer goes
+   * back as `{status, bytes?, retryAfterMs?}`, so the kit reads 204, 404, 400 and 429 as a page reads them
+   * (`fetchTransport`). Only a 200 goes into the cache of the page, so a 404 of a flag that is off never stays.
+   */
+  const mapTile = (args: unknown[], gone: AbortSignal): Promise<unknown> => {
+    if (args.length !== 1) throw new BridgeCallError("door_refused", MAP_REQUEST_REASON);
+    const request = mapRequestOf(args[0]);
+    const cap = request.kind === "boundary" ? lim.map_boundary_bytes : lim.map_tile_bytes;
+    const key = requestPath(request);
+    const cache = opts.mapCache ?? pageMapCache();
+    const hit = cache.get(key);
+    if (hit) return Promise.resolve(new TransferAnswer({ status: 200, bytes: hit }, [hit]));
+    // A hit fetches nothing, so only a fetch counts against the window of the frame.
+    if (!takeFetch()) throw new BridgeCallError("runtime_busy");
+    return mapQueue.run(async () => {
+      let bytes: ArrayBuffer | null;
+      try {
+        bytes = await (opts.mapFetch ?? fetchTransport)(request, gone);
+      } catch (err) {
+        if (gone.aborted) throw gone.reason;
+        if (err instanceof MapRequestError) {
+          return err.retryAfterMs === undefined ? { status: err.status } : { status: err.status, retryAfterMs: err.retryAfterMs };
+        }
+        throw new BridgeCallError("door_refused", MAP_FETCH_REASON);
+      }
+      if (gone.aborted) throw gone.reason;
+      if (bytes === null) return { status: 204 };
+      if (!(bytes instanceof ArrayBuffer) || bytes.byteLength > cap) throw new BridgeCallError("limit_exceeded");
+      cache.set(key, bytes);
+      return new TransferAnswer({ status: 200, bytes }, [bytes]);
+    }, gone);
+  };
   const methods: Readonly<Record<string, (args: unknown[], gone: AbortSignal) => Promise<unknown>>> = {
+    // STU-MAPS MAPS-1a D2. The frame names a credit, never a URL. The parent opens the fixed `href` of that credit
+    // at once, with no wait before it, so the activation of the click in the frame still holds.
+    ...(maps
+      ? {
+          "maps.openCredit": async (args: unknown[]) => {
+            const name = args[0];
+            const credit = args.length === 1 && typeof name === "string" ? MAP_CREDITS.find((c) => c.name === name) : undefined;
+            if (!credit) throw new BridgeCallError("door_refused", CREDIT_REASON);
+            if (!(opts.activation ?? hasActivation)()) throw new BridgeCallError("door_refused", CREDIT_CLICK_REASON);
+            (opts.openUrl ?? openNoOpener)(credit.href);
+            return true;
+          },
+        }
+      : {}),
     "door.read": (args, gone) => {
       const source = readSource(args[0]);
       // STU-CF-R3: an invented action fails loud. The frame logs the reason (`frameDoor`).
@@ -1340,9 +1538,12 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   };
   const run = async (call: BridgeCall): Promise<unknown> => {
     if (disposed) throw new BridgeCallError("runtime_busy");
-    const method = Object.hasOwn(methods, call.method) ? methods[call.method] : undefined;
+    // STU-MAPS MAPS-1a D4: the map lane branches here, BEFORE the take of the shared bucket, so a map never takes from
+    // the 20 calls a second of the door. It takes from its own bucket of 60.
+    const lane = maps && call.method === "maps.tile";
+    const method = lane ? mapTile : Object.hasOwn(methods, call.method) ? methods[call.method] : undefined;
     if (!method) throw new BridgeCallError("door_refused", "A screen has no such method.");
-    if (!take()) throw new BridgeCallError("runtime_busy");
+    if (!(lane ? mapTake() : take())) throw new BridgeCallError("runtime_busy");
     // STU-FILE Q6: no call carries bytes from the frame. A file goes up through `door.pickFile` only. A host with
     // no picker has no file method (STUDIO_FILE_UPLOAD_ORGS), so there the call goes on as before.
     // The size comes first (review P3-3), so a call over the cap costs no walk of its arguments.
@@ -1375,6 +1576,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       for (const g of [...live]) g.abort(new BridgeCallError("runtime_busy"));
       live.clear();
       reads.dispose();
+      mapQueue.dispose();
       for (const free of liveSaves.splice(0)) free();
     },
     stats: () => ({ ...reads.size(), disposed }),

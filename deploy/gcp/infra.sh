@@ -86,10 +86,15 @@ AROH_ACB_ENV="${AROH_ACB_ENV:-}"
 AROH_ORG_NAME="${AROH_ORG_NAME:-}"
 AROH_ORG_DOMAIN="${AROH_ORG_DOMAIN:-}"
 AROH_ORG_ADMINS="${AROH_ORG_ADMINS:-}"
+# The OWNER of the Kaveri demo on production (AROH-DEMO S11, task 6309).
+# Empty: no key is written, and step 8e refuses the production demo.
+AROH_DEMO_PROD_OWNER="${AROH_DEMO_PROD_OWNER:-}"
+[ -z "$AROH_DEMO_PROD_OWNER" ] || [[ "$AROH_DEMO_PROD_OWNER" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] \
+  || fail "AROH_DEMO_PROD_OWNER is not an address"
 case "$AROH_ACB_ENV" in ""|staging|prod) ;; *) fail "AROH_ACB_ENV must be staging or prod" ;; esac
 # A metadata value may hold no comma: gcloud --metadata splits on it. A list
 # of admins uses ";" (lib.sh org_admins).
-for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" \
+for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" "$AROH_DEMO_PROD_OWNER" \
          "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS"; do
   case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
 done
@@ -211,6 +216,7 @@ vm_metadata() {  # SQL_IP [REF]
   [ -z "$AROH_ORG_NAME" ] || m="$m,aroh-org-name=$AROH_ORG_NAME"
   [ -z "$AROH_ORG_DOMAIN" ] || m="$m,aroh-org-domain=$AROH_ORG_DOMAIN"
   [ -z "$AROH_ORG_ADMINS" ] || m="$m,aroh-org-admins=$AROH_ORG_ADMINS"
+  [ -z "$AROH_DEMO_PROD_OWNER" ] || m="$m,aroh-demo-prod-owner=$AROH_DEMO_PROD_OWNER"
   printf '%s' "$m"
 }
 

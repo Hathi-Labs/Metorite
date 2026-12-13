@@ -464,7 +464,8 @@ def test_every_crm_card_answers_a_steer_apart_from_its_decline():
     # 7 + 2 + 2 + 4 + 3 + 3 + 3 + 6 + 4 + 4 + 2 + 1 + 7 + 2 + 1 + 1 = 52.
     # 54: the publish of the changes of a live form and the restore of a version (task 6092).
     # 56: the add and the change of a price (CRX 10f-1, task 6199).
-    assert len(cards) == 56, [fn.name for fn in cards]
+    # 58: a whole CRM setup and the Undo of one (CRM-SET SET-1a, task 6263).
+    assert len(cards) == 58, [fn.name for fn in cards]
     for fn in cards:
         declines = [n for n in ast.walk(fn) if isinstance(n, ast.If)
                     and isinstance(n.test, ast.UnaryOp) and isinstance(n.test.op, ast.Not)

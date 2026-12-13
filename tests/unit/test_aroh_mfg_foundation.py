@@ -881,3 +881,306 @@ def test_r8_foundation_is_idempotent_and_refuses_to_move_the_owner(monkeypatch):
         assert run.seed_foundation(c) == want
     finally:
         conn.close()
+
+
+# ── S11 (task 6309): the production path of the guard ───────────────────
+
+PROD_ENV = {**GOOD_ENV, "AROH_DEMO_STACK": "aroh-prod-1", "AROH_DEMO_PROD": "aroh-prod-1",
+            "AROH_DEMO_OWNER_EMAIL": "kaveri.owner@owner.example"}
+DEWIN_ID = "ecdb2d7b-0000-4000-8000-000000000001"
+PROD_ORGS = {"lower(coalesce(domain": [("default", "dewin.in", DEWIN_ID),
+                                       ("kaveri-demo", "kaveri.example", str(world.ORG_ID))]}
+
+
+def prod_health(_url):
+    return {"status": "ok", "env": "prod"}
+
+
+def test_guard_passes_the_production_pair():
+    guard.check(PROD_ENV, FakeConn(PROD_ORGS), health=prod_health)
+    # Before the first seed, Kaveri does not exist yet: Dewin alone passes.
+    guard.check(PROD_ENV, FakeConn({"lower(coalesce(domain": [("default", "dewin.in", DEWIN_ID)]}),
+                health=prod_health)
+    assert guard.is_prod(PROD_ENV)
+
+
+@pytest.mark.parametrize("env", [
+    pytest.param({"AROH_DEMO_STACK": "aroh-prod-1"}, id="stack-only"),
+    pytest.param({"AROH_DEMO_STACK": "aroh-app-test", "AROH_DEMO_PROD": "aroh-prod-1"}, id="test-stack+prod-key"),
+    pytest.param({"AROH_DEMO_STACK": "aroh-prod-1", "AROH_DEMO_PROD": "on"}, id="prod-key-not-vm"),
+    pytest.param({"AROH_DEMO_STACK": "aroh-prod-1", "AROH_DEMO_PROD": ""}, id="prod-key-empty"),
+    pytest.param({"AROH_DEMO_STACK": "aroh-prod-1", "AROH_DEMO_PROD": "aroh-prod-1 "}, id="prod-key-space"),
+    pytest.param({"AROH_DEMO_STACK": "aroh-prod-2", "AROH_DEMO_PROD": "aroh-prod-2"}, id="other-vm"),
+    pytest.param({"AROH_DEMO_STACK": "", "AROH_DEMO_PROD": "aroh-prod-1"}, id="no-stack"),
+])
+def test_guard_refuses_half_or_a_wrong_pair(env):
+    base = {k: v for k, v in GOOD_ENV.items() if k != "AROH_DEMO_STACK"}
+    full = {**base, **env}
+    assert not guard.is_prod(full)
+    with pytest.raises(guard.GuardRefused, match="AROH_DEMO"):
+        guard.check_stack(full)
+    with pytest.raises(guard.GuardRefused):
+        guard.check(full, FakeConn(PROD_ORGS), health=prod_health)
+
+
+def test_guard_refuses_the_prod_key_with_local():
+    with pytest.raises(guard.GuardRefused, match="--local"):
+        guard.check_stack(PROD_ENV, local=True)
+    with pytest.raises(guard.GuardRefused, match="--local"):
+        guard.check_stack({"AROH_DEMO_PROD": "aroh-prod-1"}, local=True)
+
+
+def test_without_the_pair_a_prod_gateway_still_refuses():
+    with pytest.raises(guard.GuardRefused, match="the gateway runs as prod"):
+        guard.check_gateway_env(GOOD_ENV, prod_health)
+    with pytest.raises(guard.GuardRefused, match="ACB_ENV is prod"):
+        guard.check_gateway_env({**GOOD_ENV, "ACB_ENV": "prod"}, ok_health)
+    # With the pair, a prod gateway passes. An unnamed or unreadable one does not.
+    guard.check_gateway_env(PROD_ENV, prod_health)
+    with pytest.raises(guard.GuardRefused, match="names no env"):
+        guard.check_gateway_env(PROD_ENV, lambda _u: {})
+
+
+def test_without_the_pair_dewin_and_a_missing_northwind_still_refuse():
+    with pytest.raises(guard.GuardRefused, match="real domain"):
+        guard.check_db(FakeConn({**GOOD_ORGS, "lower(coalesce(domain": [
+            ("default", "dewin.in", DEWIN_ID)]}))
+    with pytest.raises(guard.GuardRefused, match="missing"):
+        guard.check_db(FakeConn({"WHERE slug = ANY": [("default",)], **PROD_ORGS}))
+    # The prod path skips the Kite and Northwind check: no read of it at all.
+    conn = FakeConn(PROD_ORGS)
+    guard.check_db(conn, prod=True)
+    assert not [s for s, _ in conn.calls if "slug = ANY" in s]
+
+
+@pytest.mark.parametrize("rows,why", [
+    pytest.param([("default", "fracktal.in", DEWIN_ID)], "not 'dewin.in'", id="fracktal"),
+    pytest.param([("default", "metorite.com", DEWIN_ID)], "not 'dewin.in'", id="metorite"),
+    pytest.param([("default", "ops.dewin.in", DEWIN_ID)], "not 'dewin.in'", id="dewin-subdomain"),
+    pytest.param([("default", "", DEWIN_ID)], "not 'dewin.in'", id="blank-domain"),
+    pytest.param([("default", "dewin.in", DEWIN_ID), ("acme", "acme.example", "a" * 8)],
+                 "exactly one other", id="second-org"),
+    pytest.param([("default", "dewin.in", DEWIN_ID), ("dewin-2", "dewin.in", "b" * 8)],
+                 "exactly one other", id="second-dewin"),
+    pytest.param([], "exactly one other", id="no-org"),
+])
+def test_prod_path_allows_only_the_one_dewin_org(rows, why):
+    rows = [*rows, ("kaveri-demo", "kaveri.example", str(world.ORG_ID))]
+    with pytest.raises(guard.GuardRefused, match=why):
+        guard.check_no_real_domains(FakeConn({"lower(coalesce(domain": rows}), prod=True)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("DEMO_DATABASE_URL", "postgresql://acb:pw@10.44.0.10:5432/acb"),
+    ("DEMO_GATEWAY_URL", "https://api.aroh.si"),
+    ("APP_URL", "https://app.aroh.si"),
+    ("SOME_URL", "https://api.metorite.com"),
+    ("HTTPS_PROXY", "http://10.9.9.9:3128"),
+    ("PGHOST", "10.44.0.10"),
+])
+def test_prod_pair_keeps_the_loopback_url_and_proxy_checks(key, value):
+    with pytest.raises(guard.GuardRefused):
+        guard.check_env({**PROD_ENV, key: value}, health=prod_health)
+
+
+# ── S11: the OWNER of the production path ───────────────────────────────
+
+
+@pytest.fixture
+def restore_owner():
+    owner, by_key = world.OWNER, dict(world._PEOPLE_BY_KEY)
+    yield
+    world.OWNER = owner
+    world._PEOPLE_BY_KEY.clear()
+    world._PEOPLE_BY_KEY.update(by_key)
+
+
+def test_prod_path_takes_the_owner_from_the_env(restore_owner):
+    before = world.OWNER
+    run.use_prod_owner(PROD_ENV)
+    assert world.OWNER.email == "kaveri.owner@owner.example"
+    assert world.OWNER.name == before.name and world.OWNER.key == "owner"
+    assert world.person("owner") is world.OWNER
+    sent = {}
+
+    class Http:
+        def request(self, method, path, headers, **kw):
+            sent.update(headers=headers)
+            return SimpleNamespace(status_code=200, content=b"{}", json=lambda: {})
+
+    ctx_mod.Api("http://127.0.0.1:8011", "tok", http=Http()).call("GET", "/x")
+    assert sent["headers"]["X-User-Email"] == "kaveri.owner@owner.example"
+    assert sent["headers"]["X-User-Role"] == "executive"
+
+
+@pytest.mark.parametrize("value", ["", "not-an-address", "a@b", "x@y.example; rm"])
+def test_prod_path_refuses_without_a_good_owner(value, restore_owner):
+    before = world.OWNER
+    with pytest.raises(guard.GuardRefused, match="AROH_DEMO_OWNER_EMAIL"):
+        run.use_prod_owner({**PROD_ENV, "AROH_DEMO_OWNER_EMAIL": value})
+    env = {k: v for k, v in PROD_ENV.items() if k != "AROH_DEMO_OWNER_EMAIL"}
+    with pytest.raises(guard.GuardRefused, match="not set"):
+        run.use_prod_owner(env)
+    assert world.OWNER is before
+
+
+def test_test_path_keeps_the_owner_and_refuses_the_variable(restore_owner):
+    before = world.OWNER
+    run.use_prod_owner(GOOD_ENV)
+    assert world.OWNER is before
+    with pytest.raises(guard.GuardRefused, match="only for the production path"):
+        run.use_prod_owner({**GOOD_ENV, "AROH_DEMO_OWNER_EMAIL": "x@owner.example"})
+    assert world.OWNER is before
+
+
+def test_run_on_the_prod_path_uses_the_prod_owner_and_db_checks(monkeypatch, restore_owner):
+    seen = {}
+    monkeypatch.setattr(run, "seed_foundation",
+                        lambda ctx: seen.setdefault("owner", world.OWNER.email) and {"members": 1})
+    args = argparse.Namespace(local=False, only=["people"], reset_only=False)
+    run.run(args, PROD_ENV, open_conn=lambda dsn: FakeConn(PROD_ORGS),
+            importer=lambda full: _fake_module("people", []), health=prod_health)
+    assert seen["owner"] == "kaveri.owner@owner.example"
+
+
+def test_run_on_the_prod_path_refuses_no_owner_before_connecting(restore_owner):
+    env = {k: v for k, v in PROD_ENV.items() if k != "AROH_DEMO_OWNER_EMAIL"}
+    args = argparse.Namespace(local=False, only=None, reset_only=False)
+    with pytest.raises(guard.GuardRefused, match="not set"):
+        run.run(args, env, open_conn=lambda dsn: pytest.fail("connected"), health=prod_health)
+
+
+def test_the_owner_elsewhere_stop_binds_the_prod_owner(restore_owner):
+    run.use_prod_owner(PROD_ENV)
+    conn = FakeConn({"JOIN org_membership m ON m.user_id = ui.id "
+                     "JOIN organization o": [("kaveri.owner@owner.example", "default")]})
+    with pytest.raises(run.FoundationError, match="owner already belongs to org default"):
+        run.ensure_org(_ctx(conn))
+    assert not _writes(conn)
+
+
+# ── R8 (S11): the Kaveri reset leaves another org alone ─────────────────
+
+#: The slices whose reset is SQL only. crm and studio reset through the
+#: gateway, so they need a running stack, and this case has none.
+_SQL_RESET_SLICES = ("people", "work", "email", "knowledge", "approvals", "chat",
+                     "team_chats", "whatsapp", "artifacts")
+#: The slices whose seed is SQL only. The case runs each one for the RIVAL org,
+#: so the rival holds rows with the SAME ids and markers as Kaveri's. A reset
+#: that lost its org filter would then delete them.
+_SQL_SEED_SLICES = ("email", "approvals", "chat", "team_chats", "whatsapp", "artifacts")
+
+#: The tables that a SQL reset deletes from (or updates), with the rival rows
+#: that the case writes into each. Each must hold rows before the reset.
+_RESET_TABLES = ("people", "people_skills", "pm_projects", "pm_task_statuses", "pm_tasks",
+                 "kb_spaces", "kb_pages",
+                 "email_accounts", "email_messages", "email_insights", "pending_actions",
+                 "chat_session", "team_channels", "wa_accounts", "artifacts", "agent_blob")
+
+
+def _rival_counts(conn, rival: str, emails: list[str]) -> dict[str, int]:
+    """Every row of the rival org: each table with an organization_id column
+    (read with the rival bound), its identities, and its filled skills."""
+    conn.execute("SELECT set_config('app.tenant_id', %s, false)", (rival,))
+    tables = [r[0] for r in conn.execute(
+        "SELECT c.table_name FROM information_schema.columns c "
+        "JOIN information_schema.tables t ON t.table_name = c.table_name "
+        "AND t.table_schema = c.table_schema "
+        "WHERE c.table_schema = current_schema() AND c.column_name = 'organization_id' "
+        "AND t.table_type = 'BASE TABLE' ORDER BY 1").fetchall()]
+    out = {t: conn.execute(f'SELECT count(*) FROM "{t}" WHERE organization_id = %s',
+                           (rival,)).fetchone()[0] for t in tables}
+    out["user_identity"] = conn.execute(
+        "SELECT count(*) FROM user_identity WHERE lower(email) = ANY(%s)", (emails,)).fetchone()[0]
+    out["people(skills filled)"] = conn.execute(
+        "SELECT count(*) FROM people WHERE organization_id = %s AND skills <> '{}'",
+        (rival,)).fetchone()[0]
+    return out
+
+
+def _rival_rows(conn, rival: str, slug: str) -> None:
+    """The rival's rows in each table of a SQL reset, with Kaveri's markers."""
+    import importlib
+
+    from scripts.demo_seed.aroh_mfg import knowledge, people
+
+    day = date(2026, 12, 14)
+    rc = Ctx(conn=conn, api=None, org_id=rival, anchor=monday_of(day), today=day)
+    for name in _SQL_SEED_SLICES:
+        rc.bind()
+        importlib.import_module(f"scripts.demo_seed.aroh_mfg.{name}").seed(rc)
+    rc.bind()
+    owner = world.OWNER.email
+    # people and people_skills: the marker of the people slice.
+    # The member row already made a people row. Fill it as the people slice does.
+    person = conn.execute(
+        "UPDATE people SET skills = %s, updated_by = %s "
+        "WHERE organization_id = %s AND lower(email) = %s RETURNING id",
+        (["Welding"], people.MARK, rival, f"ann@{slug}.example")).fetchone()[0]
+    conn.execute(
+        "INSERT INTO people_skills (organization_id, person_id, skill, updated_by) "
+        "VALUES (%s, %s, 'Welding', %s)", (rival, person, people.MARK))
+    # pm: a root space of world.SPACES, made by the OWNER, source import, and a task.
+    project = conn.execute(
+        "INSERT INTO pm_projects (organization_id, name, source, created_by, owns_statuses) "
+        "VALUES (%s, %s, 'import', %s, true) RETURNING id", (rival, world.SPACES[0], owner)).fetchone()[0]
+    status = conn.execute(
+        "INSERT INTO pm_task_statuses (organization_id, project_id, name, category) "
+        "VALUES (%s, %s, 'To do', 'todo') RETURNING id", (rival, project)).fetchone()
+    conn.execute(
+        "INSERT INTO pm_tasks (organization_id, project_id, root_project_id, task_number, "
+        "status_id, title, created_by, source) VALUES (%s, %s, %s, 1, %s, 'Rival task', %s, 'import')",
+        (rival, project, project, status[0], owner))
+    # knowledge: a team space with a slug of the slice, and a page in it.
+    space = conn.execute(
+        "INSERT INTO kb_spaces (organization_id, slug, name, kind) VALUES (%s, %s, 'Rival', 'team') "
+        "RETURNING id", (rival, knowledge.SPACE_SLUGS[0])).fetchone()[0]
+    conn.execute(
+        "INSERT INTO kb_pages (organization_id, space_id, title, author_email) "
+        "VALUES (%s, %s, 'Rival page', %s)", (rival, space, owner))
+
+
+@_r8
+def test_r8_kaveri_reset_and_foundation_leave_another_org_alone():
+    import importlib
+
+    conn = _connect()
+    # A fresh name each run: a rerun in the same database must not collide.
+    slug = f"rival-{uuid.uuid4().hex[:8]}"
+    boss = f"boss@{slug}.example"
+    emails = [boss, f"ann@{slug}.example", f"raj@{slug}.example"]
+    try:
+        conn.execute("SELECT provision_organization(%s, %s, %s, %s)",
+                     (slug, "Rival Works", boss, f"{slug}.example"))
+        rival = conn.execute("SELECT id::text FROM organization WHERE slug = %s",
+                             (slug,)).fetchone()[0]
+        conn.execute("SELECT set_config('app.tenant_id', %s, false)", (rival,))
+        for i, email in enumerate(emails[1:]):
+            ident = conn.execute(
+                "INSERT INTO user_identity (email, display_name) VALUES (%s, %s) "
+                "ON CONFLICT (lower(email)) DO UPDATE SET display_name = EXCLUDED.display_name "
+                "RETURNING id", (email, f"Rival {i}")).fetchone()[0]
+            conn.execute(
+                "INSERT INTO app_user (email, display_name, role, organization_id, status, joined_at) "
+                "VALUES (%s, %s, 'employee', %s, 'active', now())", (email, f"Rival {i}", rival))
+            conn.execute(
+                "INSERT INTO org_membership (organization_id, user_id, status, joined_at) "
+                "VALUES (%s, %s, 'active', now()) ON CONFLICT DO NOTHING", (rival, ident))
+        _rival_rows(conn, rival, slug)
+        before = _rival_counts(conn, rival, emails)
+        assert before["app_user"] == 3 and before["org_membership"] >= 2
+        empty = [t for t in (*_RESET_TABLES, "people(skills filled)") if not before.get(t)]
+        assert not empty, f"the rival has no rows in {empty}: the case would not bite"
+
+        c = Ctx.open(env={}, today=date(2026, 12, 14), conn=conn, api=None)
+        run.seed_foundation(c)
+        for name in _SQL_RESET_SLICES:
+            mod = importlib.import_module(f"scripts.demo_seed.aroh_mfg.{name}")
+            c.bind()
+            mod.reset(c)
+            mod.reset(c)
+        after = _rival_counts(conn, rival, emails)
+        assert after == before, {k: (before.get(k), after.get(k))
+                                 for k in set(before) | set(after) if before.get(k) != after.get(k)}
+    finally:
+        conn.close()

@@ -111,6 +111,31 @@ go stale as the limits do, and a box that stops to send the list must not
 show an old use as the use of now. The flag of the route gates it, with no
 flag of its own. A refused body is a 422 that never echoes its input.
 
+**The initial and the person-only gate (FORGE-W10b, task 6154,
+``metorite_forge.md`` §14.2).** An account item may hold ``initial``: one
+lower-case letter or digit, the first character of the address
+(``agent_oauth.BOX_ACCOUNT_INITIAL_PATTERN``). It is not a name and holds no
+domain. An old reporter sends no key, and the read gives null. The
+``initial`` is person-only always: with no flag, the read sets it to null in
+each account item of a row whose ``member_email`` is not the address of the
+caller (lower case, from the session, never from request input). An empty
+address matches no row. ``AGENT_ACCOUNT_PRIVACY_ORGS``
+(``agent_oauth.account_privacy_allowed``) gates the rest of the person-only
+rule (owner, answer c6f2201f, 2026-12-13). On, the read also sets
+``accounts`` and ``accounts_at`` to null on such a row, and the masked names
+``from`` and ``to`` of ``last_switch`` and ``account_masked`` of each
+``limits`` item. This applies to a holder of ``data:org:read`` too. The time,
+the test and the state of the switch and the other keys of each limit stay,
+so the caller still sees the machine and its stop state. Off, only the
+``initial`` changes.
+:func:`list_agent_machines` is the one place that applies it to a read, and
+each other reader calls it (``foreman_map``, ``capacity_advice_map``,
+``shell/feed`` and the edge tool ``list_agent_machines``). The limit bell is
+the one place that applies it to a write. On, :func:`_bell` gives each
+recipient who is not the person of the machine a text with no account name
+(:func:`_bell_text` with ``named=False``). The machine, the kind, the reset
+time and the stop words stay. Off, each bell is the same as before.
+
 **The Foreman (FORGE-4a, ``metorite_forge.md`` §4.2).** :func:`store_report`
 is the one write of the record. ``report_box_health`` and the call of the
 Foreman (``routes/foreman_sync.py``) both use it. Only the second passes a
@@ -323,6 +348,9 @@ class BoxAccountIn(BaseModel):
                                      allow_inf_nan=False)
     weekly_resets_at: StrictStr | None = None
     usage_error: StrictStr | None = None
+    # FORGE-W10b: one lower-case letter or digit, or null. The ``accounts``
+    # validator of the body checks it first (``box_accounts_ok``).
+    initial: StrictStr | None = None
 
     @field_validator(*agent_oauth.BOX_ACCOUNT_TIME_KEYS)
     @classmethod
@@ -692,14 +720,21 @@ async def _limit_admins(org: str) -> list[str] | None:
         return None
 
 
-def _bell_text(item: dict[str, Any], machine: str) -> str:
+def _bell_text(item: dict[str, Any], machine: str, *, named: bool = True) -> str:
     """The excerpt of the bell of an open limit. Server text and the display
-    data of the box, never an error text."""
-    account = item.get("account_masked") or "an unknown account"
+    data of the box, never an error text. FORGE-W10b: with *named* false, the
+    text holds no account name. It is the text for each recipient who is not
+    the person of the machine while ``AGENT_ACCOUNT_PRIVACY_ORGS`` holds the
+    org (:func:`_bell`). The stop and reset words stay."""
+    account = (item.get("account_masked") or "an unknown account") if named else None
     if item["kind"] == agent_oauth.BOX_LIMIT_SIGNED_OUT:
         return _signed_out_text(item, account, machine)
-    if item["kind"] == "api_credits":
+    if item["kind"] == "api_credits" and account is None:
+        words = f"The API credits on {machine} ran out."
+    elif item["kind"] == "api_credits":
         words = f"The API credits of {account} ran out on {machine}."
+    elif account is None:
+        words = f"The Claude subscription on {machine} reached its limit."
     else:
         words = f"The Claude subscription of {account} reached its limit on {machine}."
     resets = item.get("resets_at")
@@ -708,13 +743,16 @@ def _bell_text(item: dict[str, Any], machine: str) -> str:
     return words + " The agents of its lanes wait."
 
 
-def _signed_out_text(item: dict[str, Any], account: str, machine: str) -> str:
+def _signed_out_text(item: dict[str, Any], account: str | None, machine: str) -> str:
     """FLEET-3. The excerpt of the bell of a `signed_out` limit. It names
     each sign-in that is gone. It has no reset time, because a person must
-    sign in again."""
+    sign in again. FORGE-W10b: a *account* of ``None`` gives the text with no
+    account name."""
     sign_in = item.get("sign_in") or []
     words = []
-    if "claude" in sign_in:
+    if "claude" in sign_in and account is None:
+        words.append(f"The Claude login on {machine} expired.")
+    elif "claude" in sign_in:
         words.append(f"The Claude login of {account} expired on {machine}.")
     if "metorite" in sign_in:
         words.append(f"The {product_name()} sign-in of a lane on {machine} is gone.")
@@ -731,16 +769,24 @@ def _back_text(kind: str, machine: str) -> str:
     return f"{machine} has {what} again. The agents of its lanes can go on."
 
 
-async def _bell(db: Any, people: list[str], tasks: list[str], excerpt: str) -> int:
+async def _bell(
+    db: Any, people: list[str], tasks: list[str], excerpt: str,
+    *, member: str = "", unnamed: str | None = None,
+) -> int:
     """One bell for each of *people*, on the first task of *tasks* that the
-    person can see (``deliverable``). Returns how many got it."""
+    person can see (``deliverable``). Returns how many got it. FORGE-W10b:
+    with *unnamed* set, each recipient who is not *member* (lower case, and
+    an empty *member* matches nobody) gets *unnamed*, and *member* gets
+    *excerpt*."""
     got = 0
     for who in people:
+        mine = _is_mine({"member_email": member}, str(who or "").strip().lower())
+        words = excerpt if unnamed is None or mine else unnamed
         for task_id in tasks:
             if await deliverable(db, [who], task_id):
                 sent = await notify(db, recipients=[who], kind=LIMIT_BELL_KIND,
                                     task_id=task_id, actor_id=LIMIT_ACTOR,
-                                    excerpt=excerpt_of(excerpt))
+                                    excerpt=excerpt_of(words))
                 got += len(sent["notified"])
                 break
     return got
@@ -773,13 +819,18 @@ async def _store_limits(
     else:
         people = sorted({member, *(a.strip().lower() for a in admins)})
         machine = host or "a machine"
+        # FORGE-W10b: with the privacy flag on, only the person of the
+        # machine reads its account name in the bell.
+        person_only = agent_oauth.account_privacy_allowed(org)
         for kind, item in now_open.items():
             if old.get(kind) == item["since"]:
                 continue
             tasks = await limit_pause.limit_runs(
                 db, org=org, member=member, host=host,
                 lanes_json=json.dumps(item["lanes"]), recent=False)
-            got = await _bell(db, people, tasks, _bell_text(item, machine))
+            unnamed = _bell_text(item, machine, named=False) if person_only else None
+            got = await _bell(db, people, tasks, _bell_text(item, machine),
+                              member=member, unnamed=unnamed)
             if got:
                 notified[kind] = item["since"]
             else:
@@ -1047,6 +1098,42 @@ def _last_switch(row: Any) -> dict[str, Any] | None:
     }
 
 
+def _is_mine(machine: dict[str, Any], me: str) -> bool:
+    """FORGE-W10b. True when *machine* is of the person *me*, the lower-case
+    address of the session. An empty *me* matches no row, so each rule that
+    asks fails closed."""
+    return bool(me) and str(machine.get("member_email") or "").strip().lower() == me
+
+
+def _no_initial(machine: dict[str, Any], me: str) -> dict[str, Any]:
+    """FORGE-W10b. The rule with no flag: *machine* with ``initial`` set to
+    ``None`` in each account item when the machine is not of *me*. Each other
+    key of the row and of the item stays."""
+    accounts = machine.get("accounts")
+    if _is_mine(machine, me) or not isinstance(accounts, list):
+        return machine
+    return {**machine, "accounts": [{**item, "initial": None} for item in accounts]}
+
+
+def _person_only(machine: dict[str, Any], me: str) -> dict[str, Any]:
+    """FORGE-W10b. The rule of the flag: when *machine* is not of *me*, set
+    ``accounts`` and ``accounts_at`` to ``None``, ``from`` and ``to`` of
+    ``last_switch`` to ``None``, and ``account_masked`` of each ``limits``
+    item to ``None``. The time, the test and the state of the switch stay,
+    and so do the other keys of each limit, so the caller still sees the
+    machine and its stop state."""
+    if _is_mine(machine, me):
+        return machine
+    out = {**machine, "accounts": None, "accounts_at": None}
+    switch = machine.get("last_switch")
+    if isinstance(switch, dict):
+        out["last_switch"] = {**switch, "from": None, "to": None}
+    limits = machine.get("limits")
+    if isinstance(limits, list):
+        out["limits"] = [{**item, "account_masked": None} for item in limits]
+    return out
+
+
 def _machine(row: Any, limits_on: bool = False) -> dict[str, Any]:
     """One row of the read. Each value is untrusted display data of the box.
     ``account_note`` stays out (see the module text). MCAP-1 adds the
@@ -1107,7 +1194,12 @@ async def list_agent_machines(
     """The machine record that the caller may see (SW-77b). A member sees the
     boxes of the member's own connections, and a holder of ``data:org:read``
     sees every box of the organization. The tenant and the member come from
-    the session, never from request input (R5)."""
+    the session, never from request input (R5). FORGE-W10b: only the person
+    of a machine reads the ``initial`` of its accounts, with no flag
+    (:func:`_no_initial`). While ``AGENT_ACCOUNT_PRIVACY_ORGS`` holds the
+    org, only that person also reads its ``accounts``, ``accounts_at`` and
+    the account names of ``last_switch`` and ``limits``
+    (:func:`_person_only`)."""
     member = str(user.email or "").strip().lower()
     everyone = bool(user.has_permission(_ORG_READ))
     if not member and not everyone:
@@ -1116,6 +1208,7 @@ async def list_agent_machines(
     cap = agent_oauth.BOX_MACHINES_MAX
     org = str(current_tenant())
     limits_on = agent_oauth.limit_alerts_allowed(org)
+    person_only = agent_oauth.account_privacy_allowed(org)
     async with _tenant_session() as db:
         rows = (await db.execute(text(_MACHINES_SQL), {
             "org": org,
@@ -1127,8 +1220,11 @@ async def list_agent_machines(
             "offline_s": agent_oauth.BOX_OFFLINE_AFTER_S,
             "cap": cap + 1,
         })).all()
+    machines = [_no_initial(_machine(r, limits_on), member) for r in rows[:cap]]
+    if person_only:
+        machines = [_person_only(m, member) for m in machines]
     return {
-        "machines": [_machine(r, limits_on) for r in rows[:cap]],
+        "machines": machines,
         "offline_after_s": agent_oauth.BOX_OFFLINE_AFTER_S,
         "truncated": len(rows) > cap,
     }

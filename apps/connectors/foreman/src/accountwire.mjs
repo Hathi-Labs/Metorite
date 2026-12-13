@@ -7,6 +7,12 @@
  * address and no token. Its `id` is 12 hex characters of a digest of the first letter and the domain of
  * the address, so one account keeps one id and the address cannot be read back from it.
  *
+ * FORGE-W10b (task 6154): the item also holds `initial`, the first character of the address, in lower
+ * case. It is one letter or digit, else null. It is not a name, and it holds no domain. The page of
+ * Metorite draws "v…@…" from it. Only the person of the machine reads it, always: Metorite gives each
+ * other reader null, with no flag. With AGENT_ACCOUNT_PRIVACY_ORGS on, each other reader also gets no
+ * account list, no use, and no account name of a switch or a limit.
+ *
  * The use in percent comes only from a private add-on (screen/addons.mjs). With no add-on, the item
  * leaves each percent null, and the page of Metorite draws "Not reported", never zero.
  */
@@ -14,6 +20,18 @@ import crypto from 'node:crypto';
 
 const PLAN = /^[A-Za-z0-9 ._-]{1,40}$/;
 const HEX12 = /^[0-9a-f]{12}$/;
+const INITIAL = /^[a-z0-9]$/;
+
+/**
+ * The `initial` of an account: the first character of the name, in lower case, only when it is one
+ * letter or digit of ASCII. Else null. Never more than one character, so no name or domain leaves.
+ * @param {string|null|undefined} name
+ */
+export function accountInitial(name) {
+  if (typeof name !== 'string') return null;
+  const first = ([...name.trim()][0] ?? '').toLowerCase();
+  return INITIAL.test(first) ? first : null;
+}
 
 /** The id of an account: 12 hex characters of a digest. @param {string|null} name */
 export function accountId(name) {
@@ -56,5 +74,6 @@ export function accountsOf(a) {
     id, provider: 'claude', plan: typeof a.plan === 'string' && PLAN.test(a.plan) ? a.plan : null, live: true,
     session_pct: pct(five.percent), session_resets_at: when(five.resetsAt),
     weekly_pct: pct(week.percent), weekly_resets_at: when(week.resetsAt), usage_error: null,
+    initial: accountInitial(a.name),
   }];
 }

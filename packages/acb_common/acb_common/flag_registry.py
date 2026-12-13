@@ -46,6 +46,22 @@ class FlagRegistry(BaseSettings):
     # on a box is gate `enforcement-flip`.
     agent_access_orgs: str = ""
 
+    # ── Agents: the accounts of a machine, person only (FORGE-W10b, task 6154,
+    #    metorite_forge.md §14.2) ─────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, `GET /agent-machines` gives `accounts`, `accounts_at`
+    # and the account names of `last_switch` and `limits` only to the person
+    # of the machine. Each other caller, also a holder of `data:org:read`,
+    # gets null for each and still sees the machine and its stop state
+    # (owner, answer c6f2201f, 2026-12-13). Off, only the `initial` of an
+    # account is person-only, as it is always. The route still needs AGENT_BOX_HEALTH_ORGS.
+    # The one reader is `acb_auth.agent_oauth.account_privacy_allowed`, and
+    # only the gateway reads it. A SIGHUP reload applies a change. A flip is
+    # OWNER-GATE (`enforcement-flip`). Fence:
+    # tests/unit/test_agent_box_health_r8.py (TestTheAccountPrivacy).
+    agent_account_privacy_orgs: str = ""
+
     # ── Who may answer an addressed question (WS-MCP SW-121, D249) ───────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -1457,7 +1473,8 @@ class FlagRegistry(BaseSettings):
     # org needs `crm_places_orgs` too, because a map has nothing to draw with
     # no place. Default empty means NO organization: `GET /crm/mode` leaves out
     # `map`, `GET /crm/map/{entity}` answers 404, and no layout is offered. The
-    # one reader is `gateway.routes.crm.flags.map_allowed`. A `*_ORGS` key, so
+    # one reader of the field is `acb_common.maps_flag.crm_map_on`, and the CRM
+    # asks it through `gateway.routes.crm.flags.map_allowed`. A `*_ORGS` key, so
     # a SIGHUP reload applies it (`docs/flag_reload.md`). A name in the list
     # spends nothing, so a flip on a box is gate `enforcement-flip`. Fence:
     # tests/unit/test_crm_map_points_r8.py. The tile routes of `/maps` also
@@ -1657,6 +1674,19 @@ class FlagRegistry(BaseSettings):
     # SIGHUP reload applies it (`docs/flag_reload.md`). A flip on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_crm_saved_funnels_r8.py.
     crm_saved_funnels_orgs: str = ""
+
+    # `crm_setup_chat_orgs` (CRM-SET SET-1a, task 6263, 2026-12-12) lists the
+    # organization ids whose admins set up the CRM in a chat with Mira
+    # (`crm_conversational.md` §15), in the grammar of `crm_orgs`. Default
+    # empty means NO organization: `POST /crm/setup/apply`, the Undo of a
+    # change set and its read answer 404, and the chat run drops
+    # `crm_apply_setup`. It acts only while `crm_pipelines_orgs` and
+    # `crm_stage_edit_orgs` hold the org too. The one reader is
+    # `gateway.routes.crm.flags.setup_chat_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_setup_change_set.py.
+    crm_setup_chat_orgs: str = ""
 
     # `crm_stage_edit_orgs` (CRM-M3c, task 2042, 2026-12-11) lists the
     # organization ids whose admins edit the stages of each deal pipeline

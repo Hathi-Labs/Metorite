@@ -23,6 +23,7 @@ import Button from "@/components/ui/Button";
 
 import {
   PLACES_CREDIT,
+  approxNamesDistrict,
   approxNote,
   formChanged,
   formOf,
@@ -70,7 +71,7 @@ export default function RecordPlace({
   const line = placeLine(place);
   const approx = approxNote(place);
   const detail = [
-    place?.district ? `District: ${place.district}` : null,
+    place?.district && !approxNamesDistrict(place) ? `District: ${place.district}` : null,
     place?.source ? SOURCE_WORDS[place.source] ?? null : null,
   ].filter(Boolean).join(" · ");
 

@@ -658,7 +658,8 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # the 12 shared reads, 80 tools are not in it (12 + 2 + 5 + 6 + 6 + 3 + 3
     # + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 + 1 + 1 = 84).
     # CRX 10f-1 (task 6199) adds the four of the products and their prices.
-    assert len(scope) == 103, "non-vacuity: the owner declares 103 tools"  # 97, WF-3c's two, 10f-1's four
+    # CRM-SET SET-1a (task 6263) adds crm_apply_setup.
+    assert len(scope) == 104, "non-vacuity: the owner declares 104 tools"  # 97, WF-3c's two, 10f-1's four, SET-1a's one
     family = sf.SKILL_FAMILIES["crm-records"]
     assert tuple(family["tools"]) == CRM_TOOLS and family["owner"] == CRM
     assert set(family["tools"]) <= scope
@@ -703,7 +704,9 @@ def test_the_crm_pack_holds_ten_tools_of_the_crm_assistant() -> None:
     # CRX 10f-1 (task 6199): the four tools of the products and their prices.
     assert set(sf.SKILL_FAMILIES["crm-prices"]["tools"]) == {
         "crm_list_products", "crm_list_prices", "crm_add_price", "crm_change_price"}
-    assert len(scope - set(family["tools"])) == 90  # 84, WF-3c's two and 10f-1's four
+    # CRM-SET SET-1a (task 6263): the whole setup is not in crm-records.
+    assert "crm_apply_setup" in scope - set(family["tools"])
+    assert len(scope - set(family["tools"])) == 91  # 84, WF-3c's two, 10f-1's four, SET-1a's one
     assert "crm_change_history" in family["tools"]
     assert "crm_change_history" not in _orchestrator_scope()
 

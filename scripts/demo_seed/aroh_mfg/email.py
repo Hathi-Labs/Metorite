@@ -1597,18 +1597,23 @@ def reset(ctx: Any) -> None:
     """
     ids = _ids(ctx)
     acct = account_id()
+    org = str(ctx.org_id)
     q = ctx.conn.execute
-    q("DELETE FROM email_ai_drafts WHERE account_id = %s AND thread_id = ANY(%s)",
-      (acct, ids["threads"]))
+    # Each delete names the bound org too (S11): the ids are fixed, and an
+    # owner role that bypasses RLS would otherwise reach another org's rows.
+    q("DELETE FROM email_ai_drafts WHERE account_id = %s AND thread_id = ANY(%s) "
+      "AND organization_id = %s", (acct, ids["threads"], org))
     q("DELETE FROM email_insights WHERE id = ANY(%s::uuid[]) AND organization_id = %s",
-      (ids["insights"], str(ctx.org_id)))
-    q("DELETE FROM email_executed_rules WHERE id = ANY(%s::uuid[])", (ids["rule_runs"],))
-    q("DELETE FROM email_thread_status WHERE account_id = %s AND thread_id = ANY(%s)",
-      (acct, ids["threads"]))
-    q("DELETE FROM email_senders WHERE id = ANY(%s::uuid[])", (ids["senders"],))
-    q("DELETE FROM email_messages WHERE id = ANY(%s::uuid[])", (ids["messages"],))
-    q("DELETE FROM email_accounts WHERE id = %s AND organization_id = %s",
-      (acct, str(ctx.org_id)))
+      (ids["insights"], org))
+    q("DELETE FROM email_executed_rules WHERE id = ANY(%s::uuid[]) AND organization_id = %s",
+      (ids["rule_runs"], org))
+    q("DELETE FROM email_thread_status WHERE account_id = %s AND thread_id = ANY(%s) "
+      "AND organization_id = %s", (acct, ids["threads"], org))
+    q("DELETE FROM email_senders WHERE id = ANY(%s::uuid[]) AND organization_id = %s",
+      (ids["senders"], org))
+    q("DELETE FROM email_messages WHERE id = ANY(%s::uuid[]) AND organization_id = %s",
+      (ids["messages"], org))
+    q("DELETE FROM email_accounts WHERE id = %s AND organization_id = %s", (acct, org))
 
 
 def _addrs(addrs: tuple[Addr, ...]) -> str:

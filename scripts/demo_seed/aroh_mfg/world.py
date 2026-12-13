@@ -15,6 +15,7 @@ are CRM contacts in S3), so a key or an address here is an interface.
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from dataclasses import dataclass
 
@@ -742,6 +743,19 @@ _STAGES_BY_NAME = {s.name: s for s in STAGES}
 def person(key: str) -> Person:
     """A member by key. ``"owner"`` is the OWNER."""
     return _PEOPLE_BY_KEY[key]
+
+
+def use_owner_email(email: str) -> Person:
+    """Give the OWNER another address, for the production path only (S11).
+
+    ``run.run`` calls it once, after the guard, with ``AROH_DEMO_OWNER_EMAIL``.
+    Only the address changes: the key, the name and the role stay. Every
+    reader takes ``world.OWNER`` at call time, so the seed then acts as it.
+    """
+    global OWNER
+    OWNER = dataclasses.replace(OWNER, email=email)
+    _PEOPLE_BY_KEY["owner"] = OWNER
+    return OWNER
 
 
 def customer(key: str) -> Customer:

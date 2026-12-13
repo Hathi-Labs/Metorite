@@ -20,6 +20,19 @@ the value again on each call.
 `gateway.routes.projects.agent_summary.agents_view_allowed`. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`AGENT_ACCOUNT_PRIVACY_ORGS` keeps the accounts of a machine for the person of
+that machine (`metorite_forge.md` §14.2, FORGE-W10b). For a listed org,
+`GET /agent-machines` gives `accounts`, `accounts_at` and the account names of
+`last_switch` and `limits` only to the person of the machine. Each other
+caller, also a holder of `data:org:read`, gets null for each, and still sees
+the machine and its stop state. The `initial` of an account is person-only
+with no flag.
+
+`*` lists every org, and the default is empty. Empty means that only the
+`initial` is person-only. The route still needs `AGENT_BOX_HEALTH_ORGS`. Its one reader is
+`acb_auth.agent_oauth.account_privacy_allowed`, and only the gateway reads it.
+A reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `AGENT_ANSWER_ADDRESSEE_ORGS` lets only the addressee answer an agent question
 that names a person in `for` (`agent_coordination.md` §5.13.8, SW-121). `*`
 lists every org, and the default is empty. It acts only where
@@ -1053,11 +1066,11 @@ says `map`. `*` lists every org, and the default is empty. Empty keeps each
 answer as before: the route answers 404, `GET /crm/mode` leaves out `map`, and
 `?layout=map` opens the list. A flip back deletes nothing.
 
-Its one reader is `gateway.routes.crm.flags.map_allowed`. Each request asks it,
-so a reload applies a change. A name in the list spends nothing, so the flip is
-`enforcement-flip`. The owner sees a preview first (D145). The tile and boundary
-routes of `/maps` also open for a listed org, through
-`acb_common.maps_flag.tiles_on` (STU-MAPS MAPS-1a D1).
+Its one reader is `acb_common.maps_flag.crm_map_on`. The CRM asks it through
+`gateway.routes.crm.flags.map_allowed`, and the tile and boundary routes of
+`/maps` ask it through `acb_common.maps_flag.tiles_on` (STU-MAPS MAPS-1a D1).
+Each request asks it, so a reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`. The owner sees a preview first (D145).
 
 `CRM_MEETINGS_ORGS` turns on the meetings on the timeline of the CRM
 (`crm_complete.md` §14, slice 8c). For each listed org, the timeline of a deal
@@ -1200,6 +1213,19 @@ and the default is empty. Empty answers as before the slice. It acts only where
 
 Its one reader is `gateway.routes.crm.flags.saved_funnels_allowed`. Each request
 asks it, so a reload applies a change. The flip is `enforcement-flip`.
+
+`CRM_SETUP_CHAT_ORGS` lets a CRM admin set up the CRM in a chat with Mira
+(`crm_conversational.md` §15, slice SET-1a, task 6263). For each listed org,
+`POST /crm/setup/apply` makes the pipelines and stages of one plan as one change
+set. One Undo of the set reverses it for 7 days. `*` lists every org, and the
+default is empty. Empty answers 404 on the two routes and on the read of a set,
+and the chat run has no `crm_apply_setup`. It acts only where
+`CRM_PIPELINES_ORGS` and `CRM_STAGE_EDIT_ORGS` name the org too. A flip back
+deletes nothing.
+
+Its one reader is `gateway.routes.crm.flags.setup_chat_allowed`. Each route asks
+it on each call. A reload applies a change. A name in the list spends nothing, so
+the flip is `enforcement-flip`.
 
 `CRM_STAGE_EDIT_ORGS` lets a CRM admin edit the stages of each deal pipeline
 (`crm_conversational.md` §8, CRM-M3c, task 2042). For each listed org, the board

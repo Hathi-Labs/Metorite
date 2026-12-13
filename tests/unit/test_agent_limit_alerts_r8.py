@@ -17,6 +17,10 @@ LIMIT-1b, each with its tests:
    runs wire, the map and the helper (``TestThePausedField``).
 3. One bell for each incident, also on the owner's own box and under two
    concurrent first reports (``TestOneBell``).
+4. FORGE-W10b (task 6154, ``metorite_forge.md`` §14.2). With
+   ``AGENT_ACCOUNT_PRIVACY_ORGS`` on, the bell of each recipient who is not
+   the person of the machine holds no account name. Off, each bell is the
+   same as before (``TestTheBellPrivacy``).
 
 Mutations (R7), each turns the named test red. ``B`` is
 ``gateway/routes/box_health.py``, ``L`` is
@@ -36,6 +40,13 @@ Mutations (R7), each turns the named test red. ``B`` is
   ``test_one_bell_for_each_incident``.
 * N5. ``B`` ``report_box_health``: no clear with the flag off.
   ``test_the_flag_off_clears_the_three_columns``.
+* N6. ``B`` ``_store_limits``: drop the privacy rule (pass no ``unnamed``
+  text to ``_bell``). ``test_the_flag_on_bell_of_an_admin_names_no_account``.
+* N7. ``B`` ``_bell``: give *unnamed* to each recipient, also the person of
+  the machine. ``test_the_flag_on_bell_of_an_admin_names_no_account``.
+* N8. ``B`` ``_bell``: drop ``.lower()`` on the recipient (``who``), or
+  ``box_health._is_mine``: drop ``.lower()`` of the stored address.
+  ``test_the_bell_matches_the_person_in_any_case``.
 
 Run::
 
@@ -303,6 +314,56 @@ def test_the_signed_out_bells_name_the_sign_in_and_no_reset() -> None:
     assert "Claude capacity" in box_health._back_text("subscription", HOST)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("member", ["member@x.example", " Member@X.Example "])
+@pytest.mark.parametrize("recipient", ["Member@X.Example", "member@x.example"])
+async def test_the_bell_matches_the_person_in_any_case(
+    monkeypatch: pytest.MonkeyPatch, member: str, recipient: str
+) -> None:
+    """The person of the box gets the NAMED text exactly once, whatever the
+    case of the address in the recipient list or on the box. A different
+    admin gets the unnamed text. An empty person matches nobody."""
+    sent: list[tuple[str, str]] = []
+
+    async def fake_deliverable(db: Any, who: list[str], task_id: str) -> bool:
+        return True
+
+    async def fake_notify(db: Any, *, recipients: list[str], excerpt: str, **kw: Any):
+        sent.append((recipients[0], excerpt))
+        return {"notified": list(recipients)}
+
+    monkeypatch.setattr(box_health, "deliverable", fake_deliverable)
+    monkeypatch.setattr(box_health, "notify", fake_notify)
+    named, unnamed = "NAMED a***@example.com", "UNNAMED"
+    got = await box_health._bell(
+        None, [recipient, "Admin@X.Example"], ["t1"], named,
+        member=member.strip().lower(), unnamed=unnamed)
+    assert got == 2
+    assert [t for who, t in sent if who == recipient] == [named]
+    assert [t for who, t in sent if who == "Admin@X.Example"] == [unnamed]
+    sent.clear()
+    await box_health._bell(None, [recipient], ["t1"], named, member="", unnamed=unnamed)
+    assert [t for _, t in sent] == [unnamed]
+
+
+def test_the_unnamed_bell_texts_hold_no_account_name() -> None:
+    """FORGE-W10b. The text for an admin under the privacy flag: the machine,
+    the kind, the reset time and the stop words, and no account name."""
+    texts = [box_health._bell_text(item, HOST, named=False) for item in (
+        _limit(), _limit("api_credits"), {**SIGNED_OUT, "sign_in": ["claude", "metorite"]})]
+    assert texts[0] == ("The Claude subscription on VJ PC reached its limit."
+                        " It resets at 09:30 UTC. The agents of its lanes wait.")
+    assert texts[1].startswith("The API credits on VJ PC ran out. It resets at 09:30 UTC.")
+    assert texts[2].startswith("The Claude login on VJ PC expired.")
+    assert "Metorite sign-in" in texts[2] and "sign in again" in texts[2]
+    for one in texts:
+        assert "@" not in one and "a***" not in one and "unknown account" not in one
+    # The named text did not change.
+    assert box_health._bell_text(_limit(), HOST) == (
+        "The Claude subscription of a***@example.com reached its limit on VJ PC."
+        " It resets at 09:30 UTC. The agents of its lanes wait.")
+
+
 def test_the_route_stores_each_time_in_utc() -> None:
     body = box_health.BoxHealthIn.model_validate(
         {"limits": [_limit(since="2026-12-01T11:25:00+05:30")]}
@@ -518,6 +579,7 @@ def live_app(monkeypatch, world):
         ("agent_box_tokens_enabled", True),
         ("agent_box_health_orgs", "*"),
         ("agent_limit_alerts_orgs", "*"),
+        ("agent_account_privacy_orgs", ""),
         ("agent_runs_enabled", True),
         ("agents_view_orgs", "*"),
         ("agent_map_orgs", "*"),
@@ -1110,6 +1172,83 @@ class TestOneBell:
         await _report(live, "box_a", [_limit("api_credits", account_masked=None)])
         (one, _) = _bells(live)
         assert "an unknown account" in one.excerpt and "@" not in one.excerpt
+
+
+# ── R8: the bell and the privacy flag (FORGE-W10b, task 6154) ──────────────
+
+#: The masked name of :func:`_limit`.
+MASKED = "a***@example.com"
+
+
+def _excerpts(world) -> dict[str, list[str]]:
+    """The excerpt of each bell, by recipient."""
+    out: dict[str, list[str]] = {}
+    for bell in _bells(world):
+        out.setdefault(bell.recipient, []).append(bell.excerpt)
+    return out
+
+
+class TestTheBellPrivacy:
+    async def test_the_flag_on_bell_of_an_admin_names_no_account(self, live, monkeypatch):
+        """Flag on both orgs. The member of the box gets the masked name. The
+        admin gets the machine, the reset time and the stop words, with no
+        name and no address. Each kind keeps the rule."""
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs",
+                            f"{live.org_a}, {live.org_b}")
+        _run(live, MEMBER_A2)
+        await _report(live, "box_a2", [_limit(), SIGNED_OUT, _limit("api_credits")])
+        got = _excerpts(live)
+        assert sorted(got) == [ADMIN_A, MEMBER_A2]
+        assert len(got[ADMIN_A]) == len(got[MEMBER_A2]) == 3
+        for one in got[MEMBER_A2]:
+            assert MASKED in one and HOST in one
+        for one in got[ADMIN_A]:
+            assert MASKED not in one and "@" not in one and "a***" not in one
+            assert HOST in one and "The agents of its lanes wait." in one
+        assert any("reached its limit" in one and "resets at 09:30 UTC" in one
+                   for one in got[ADMIN_A])
+        assert any("Claude login on VJ PC expired" in one for one in got[ADMIN_A])
+
+    async def test_the_person_of_the_box_who_is_an_admin_still_reads_the_name(
+        self, live, monkeypatch
+    ):
+        """OWNER_A is the person of ``box_a`` and an admin too. The person
+        wins, so the one bell of OWNER_A names the account."""
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", "*")
+        _run(live, OWNER_A)
+        await _report(live, "box_a", [_limit()])
+        got = _excerpts(live)
+        assert sorted(got) == [ADMIN_A, OWNER_A]
+        assert MASKED in got[OWNER_A][0]
+        assert MASKED not in got[ADMIN_A][0] and "@" not in got[ADMIN_A][0]
+
+    async def test_the_flag_off_bells_name_the_account_for_both(self, live):
+        _run(live, MEMBER_A2)
+        await _report(live, "box_a2", [_limit()])
+        got = _excerpts(live)
+        assert sorted(got) == [ADMIN_A, MEMBER_A2]
+        assert got[ADMIN_A] == got[MEMBER_A2] == [box_health._bell_text(_limit(), HOST)]
+
+    async def test_the_flag_on_another_org_changes_nothing(self, live, monkeypatch):
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", live.org_b)
+        _run(live, MEMBER_A2)
+        await _report(live, "box_a2", [_limit()])
+        got = _excerpts(live)
+        assert got[ADMIN_A] == got[MEMBER_A2] == [box_health._bell_text(_limit(), HOST)]
+
+    async def test_a_flag_flip_sends_no_second_bell(self, live, monkeypatch):
+        """The rule changes only the text. The key of each incident stays, so
+        a flip with the same open limit sends nothing new."""
+        _run(live, MEMBER_A2)
+        await _report(live, "box_a2", [_limit()])
+        assert len(_bells(live)) == 2
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", "*")
+        await _report(live, "box_a2", [_limit()])
+        assert len(_bells(live)) == 2
+        await _report(live, "box_a2", [])
+        backs = [b for b in _bells(live) if "again" in b.excerpt]
+        assert sorted(b.recipient for b in backs) == [ADMIN_A, MEMBER_A2]
+        assert all("@" not in b.excerpt for b in backs)
 
 
 # ── R8: the kind signed_out (FLEET-3, task 5083, D252) ──────────────────────

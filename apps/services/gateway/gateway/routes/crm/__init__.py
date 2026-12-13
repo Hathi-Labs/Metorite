@@ -314,7 +314,12 @@ It is the one module that deletes a consent row.
 ``change_log.py`` is WS-CRM CRM-M1 — ``GET /crm/change-history`` and
 ``POST /crm/change-history/{id}/undo`` (table ``crm_change_log``), and
 ``log_change``, the one writer of a Change history row. Each feature module
-registers the Undo of its own areas there.
+registers the Undo of its own areas there. CRM-SET SET-1a (task 6263) adds the
+change set (migration 783) and ``POST /crm/change-history/sets/{id}/undo``.
+
+``setup.py`` is CRM-SET SET-1a (task 6263): ``POST /crm/setup/apply``. It makes
+the pipelines and stages of one plan as one change set, through the helpers of
+``pipelines.py``. An org outside ``CRM_SETUP_CHAT_ORGS`` gets 404.
 """
 
 from gateway.routes.crm import activities as _activities  # noqa: F401
@@ -371,6 +376,7 @@ from gateway.routes.crm import recycle as _recycle  # noqa: F401
 from gateway.routes.crm import reports as _reports  # noqa: F401
 from gateway.routes.crm import rules as _rules  # noqa: F401
 from gateway.routes.crm import settings as _settings  # noqa: F401
+from gateway.routes.crm import setup as _setup  # noqa: F401
 from gateway.routes.crm import spreadsheet as _spreadsheet  # noqa: F401
 from gateway.routes.crm import stage_metadata as _stage_metadata  # noqa: F401
 from gateway.routes.crm import suggestions as _suggestions  # noqa: F401

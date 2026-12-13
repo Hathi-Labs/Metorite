@@ -28,6 +28,9 @@
       ],
       "@cc/ui/blocks": [
         "./src/lib/artifactUiBlocks.ts"
+      ],
+      "@cc/ui/maps": [
+        "./src/lib/studio/kit/maps.tsx"
       ]
     }
   },

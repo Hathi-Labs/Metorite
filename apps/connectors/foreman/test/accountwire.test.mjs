@@ -1,9 +1,9 @@
 // FORGE-W10: the `accounts` list of the sync report. No name, address or token leaves the machine.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { accountId, accountsOf } from '../src/accountwire.mjs';
+import { accountId, accountInitial, accountsOf } from '../src/accountwire.mjs';
 
-const KEYS = ['id', 'provider', 'plan', 'live', 'session_pct', 'session_resets_at', 'weekly_pct', 'weekly_resets_at', 'usage_error'];
+const KEYS = ['id', 'provider', 'plan', 'live', 'session_pct', 'session_resets_at', 'weekly_pct', 'weekly_resets_at', 'usage_error', 'initial'];
 const signed = (over = {}) => ({ found: true, signedIn: 'yes', name: 'vijay@example.com', plan: 'max', ...over });
 
 test('a signed-in account gives one item with the keys of the wire and no name', () => {
@@ -15,7 +15,9 @@ test('a signed-in account gives one item with the keys of the wire and no name',
   assert.equal(l[0].live, true);
   assert.equal(l[0].plan, 'max');
   assert.equal(l[0].weekly_pct, null);
+  assert.equal(l[0].initial, 'v');
   assert.equal(JSON.stringify(l).includes('vijay'), false);
+  assert.equal(JSON.stringify(l).includes('@'), false);
   assert.equal(JSON.stringify(l).includes('example.com'), false);
 });
 
@@ -51,4 +53,29 @@ test('a reset time with a year of more than 4 digits, or a number, becomes null'
   const l = accountsOf(signed({ usage: { fiveHour: { percent: 1, resetsAt: '+012000-01-01T00:00:00Z' }, weekly: { percent: 2, resetsAt: 1765620000 } } }));
   assert.equal(l[0].session_resets_at, null);
   assert.equal(l[0].weekly_resets_at, null);
+});
+
+test('FORGE-W10b: the initial is one lower-case letter or digit, else null', () => {
+  assert.equal(accountInitial('Quillon@example.com'), 'q');
+  assert.equal(accountInitial('  7days@example.com'), '7');
+  assert.equal(accountInitial('@example.com'), null);
+  assert.equal(accountInitial('.dot@example.com'), null);
+  assert.equal(accountInitial('\u00e9mile@example.com'), null);
+  assert.equal(accountInitial('\u0130x@example.com'), null);
+  assert.equal(accountInitial(''), null);
+  assert.equal(accountInitial(null), null);
+  assert.equal(accountInitial(undefined), null);
+  for (const name of ['Quillon@example.com', 'x', 'ab@c.d', '\u{1F600}a@b.c']) {
+    const i = accountInitial(name);
+    assert.ok(i === null || /^[a-z0-9]$/.test(i), name);
+  }
+});
+
+test('FORGE-W10b: the item holds the initial and never the rest of the address', () => {
+  const l = accountsOf(signed({ name: 'Vera.Long-Name@private-company.example' }));
+  assert.equal(l[0].initial, 'v');
+  const text = JSON.stringify(l);
+  for (const part of ['vera', 'Vera', 'long', 'private-company', '@']) assert.equal(text.includes(part), false, part);
+  assert.equal(accountsOf(signed({ name: null }))[0].initial, null);
+  assert.equal(accountsOf(signed({ name: '_x@example.com' }))[0].initial, null);
 });
