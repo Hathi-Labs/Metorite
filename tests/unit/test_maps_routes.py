@@ -19,6 +19,13 @@ Mutations run on 2026-12-13, each one turned a named case red:
 * ``TILE_MAX_ZOOM = 16`` -> ``test_one_zoom_bound``.
 * ``tile`` answers 204 when the file is missing -> ``test_no_file_is_503_street_map_missing``.
 * The lifespan does not call ``start`` -> ``test_the_lifespan_starts_the_line_and_the_app_mounts_the_router``.
+
+Fix round 1 (PR 4561), each mutation turned its case red:
+
+* ``_leaf_entries`` drops the catch of ``_LEAF_ERRORS`` -> ``test_a_cut_or_broken_leaf_is_503_and_is_not_parsed_again``.
+* ``_leaf_entries`` keeps no bad leaf -> the same case (the parse count).
+* ``take_call`` drops the org window -> ``test_the_cap_of_the_org_refuses_with_a_wait``.
+* ``tile`` drops the 304 branch -> ``test_a_matching_if_none_match_gets_304_and_no_read``.
 """
 
 from __future__ import annotations
@@ -322,9 +329,46 @@ def test_the_cap_is_1200_calls_a_minute() -> None:
     assert expected == maps_routes.WINDOWS
 
 
+def test_the_cap_of_the_org_is_3600_calls_a_minute() -> None:
+    expected = (door_limiter.Window("minute", 60, 3_600),)
+    assert expected == maps_routes.ORG_WINDOWS
+
+
+def test_the_cap_of_the_org_refuses_with_a_wait(flags: Any, raw: _Raw, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fix round 1: the org cap bounds the CPU that one org takes in the one gateway process."""
+    flags(maps="*")
+    monkeypatch.setattr(maps_routes, "ORG_WINDOWS", (door_limiter.Window("minute", 60, 2),))
+    # One fixed time, so each call falls in one window of a minute.
+    monkeypatch.setattr(door_limiter.time, "time", lambda: 1_800_000_030.0)
+    assert _client(email=ANA).get(HELD).status_code == 200
+    assert _client(email=BEN).get("/maps/boundary/countries").status_code == 200
+    res = _client(email="cat@alpha.example").get(HELD)
+    assert res.status_code == 429
+    assert res.json()["detail"]["code"] == "maps_busy"
+    assert re.fullmatch(r"[1-9][0-9]*", res.headers["retry-after"])
+    assert _client(org=ORG_B).get(HELD).status_code == 200, "another org keeps its own count"
+    org_keys = sorted(k for k in raw.data if ":door-rl:maps:org:minute:" in k)
+    assert len(org_keys) == 2
+    assert org_keys[0].startswith("cc:org-a:") and org_keys[0].endswith(":all")
+    assert org_keys[1].startswith("cc:org-b:") and org_keys[1].endswith(":all")
+
+
+def test_a_call_that_the_member_cap_refuses_does_not_count_for_the_org(
+    flags: Any, raw: _Raw, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    flags(maps=ORG_A)
+    monkeypatch.setattr(maps_routes, "WINDOWS", (door_limiter.Window("minute", 60, 1),))
+    monkeypatch.setattr(door_limiter.time, "time", lambda: 1_800_000_030.0)
+    assert _client().get(HELD).status_code == 200
+    assert _client().get(HELD).status_code == 429
+    [org_key] = [k for k in raw.data if ":door-rl:maps:org:" in k]
+    assert raw.data[org_key] == 1
+
+
 def test_the_cap_of_the_member_refuses_with_a_wait(flags: Any, raw: _Raw, monkeypatch: pytest.MonkeyPatch) -> None:
     flags(maps="*")
     monkeypatch.setattr(maps_routes, "WINDOWS", (door_limiter.Window("minute", 60, 2),))
+    monkeypatch.setattr(door_limiter.time, "time", lambda: 1_800_000_030.0)
     ana = _client()
     assert ana.get(HELD).status_code == 200
     assert ana.get("/maps/boundary/countries").status_code == 200, "the boundary route counts too"
@@ -336,8 +380,7 @@ def test_the_cap_of_the_member_refuses_with_a_wait(flags: Any, raw: _Raw, monkey
     # Another member and another org keep their own count.
     assert _client(email=BEN).get(HELD).status_code == 200
     assert _client(org=ORG_B).get(HELD).status_code == 200
-    assert all(k.startswith(("cc:org-a:door-rl:maps:call:minute:", "cc:org-b:door-rl:maps:call:minute:"))
-               for k in raw.data)
+    assert all(re.match(r"cc:org-[ab]:door-rl:maps:(call|org):minute:", k) for k in raw.data)
     assert not any(ANA in k or BEN in k for k in raw.data), "a key holds a hash, never an address"
 
 
@@ -431,6 +474,50 @@ def test_a_tile_that_does_not_unzip_is_503_with_one_log_line(
     assert [(e, kw["cause"]) for _, e, kw in log.lines] == [("maps.street_map.missing", "a tile does not unzip")]
 
 
+@pytest.mark.parametrize("damage", ["cut", "broken"])
+def test_a_cut_or_broken_leaf_is_503_and_is_not_parsed_again(
+    flags: Any, raw: _Raw, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, damage: str,
+) -> None:
+    """Fix round 1: a partial copy or a full disk cuts a leaf, and the header and the root
+    still read. Each tile under that leaf gets 503 ``street_map_missing`` with one log line,
+    never a bare 500. The reader keeps the leaf as bad, so a flood parses it once."""
+    tiles = {(z, x, 0): f"{z}/{x}".encode() for z in (2, 3) for x in range(4)}
+    path = tmp_path / "leaves.pmtiles"
+    _write_pmtiles(path, tiles, leaf_size=2)
+    data = path.read_bytes()
+    head = deserialize_header(data[:127])
+    start, length = head["leaf_directory_offset"], head["leaf_directory_length"]
+    if damage == "cut":
+        path.write_bytes(data[:start + length // 2])  # the copy stopped in the leaves
+    else:
+        path.write_bytes(data[:start] + b"\0" * length + data[start + length:])
+    flags(maps=ORG_A, path=str(path))
+    log = _Log()
+    monkeypatch.setattr(street_map, "_log", log)
+    parses: list[int] = []
+    real = street_map.deserialize_directory
+
+    def counted(buf: Any) -> Any:
+        parses.append(1)
+        return real(buf)
+
+    monkeypatch.setattr(street_map, "deserialize_directory", counted)
+    last = "/maps/tiles/3/3/0"  # the last leaf, so it is cut in both cases
+    for _ in range(3):
+        res = _client().get(last)
+        assert res.status_code == 503
+        assert res.json()["detail"]["code"] == "street_map_missing"
+    # One parse of the root at the open, and one of the bad leaf.
+    assert len(parses) == 2, "a bad leaf is parsed once, not on each request"
+    assert [(e, kw["cause"]) for _, e, kw in log.lines] == [
+        ("maps.street_map.missing", "a leaf directory does not read")]
+    # After BAD_LEAF_SECONDS the reader tries the leaf again.
+    later = street_map.time.monotonic() + street_map.BAD_LEAF_SECONDS + 1
+    monkeypatch.setattr(street_map.time, "monotonic", lambda: later)
+    assert _client().get(last).status_code == 503
+    assert len(parses) == 3
+
+
 # ── 6. The leaf directories ───────────────────────────────────────────────────
 
 
@@ -452,6 +539,52 @@ def test_the_reader_follows_leaf_directories_and_keeps_them_in_the_lru(tmp_path:
         assert opened._leaf.cache_info().hits > before
     finally:
         opened.close()
+
+
+# ── 6a. 304 for If-None-Match (fix round 1) ──────────────────────────────────
+
+
+def test_a_matching_if_none_match_gets_304_and_no_read(
+    flags: Any, raw: _Raw, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    flags(maps=ORG_A)
+    first = _client().get(HELD)
+    etag = first.headers["etag"]
+
+    def no_read(*a: Any, **k: Any) -> Any:
+        raise AssertionError("a 304 reads no tile")
+
+    monkeypatch.setattr(street_map.StreetMap, "get", no_read)
+    for header in (etag, f"W/{etag}", f'"other", {etag}', "*"):
+        res = _client().get(HELD, headers={"If-None-Match": header})
+        assert res.status_code == 304, header
+        assert res.content == b""
+        assert res.headers["etag"] == etag
+        assert res.headers["cache-control"] == "private, max-age=86400"
+    monkeypatch.undo()
+    flags(maps=ORG_A)
+    assert _client().get(HELD, headers={"If-None-Match": '"sm-other"'}).status_code == 200
+
+
+def test_a_boundary_file_answers_304_for_its_etag(flags: Any, raw: _Raw) -> None:
+    flags(maps=ORG_A)
+    etag = _client().get("/maps/boundary/india-states").headers["etag"]
+    res = _client().get("/maps/boundary/india-states", headers={"If-None-Match": etag})
+    assert res.status_code == 304
+    assert res.content == b""
+    assert _client().get("/maps/boundary/countries", headers={"If-None-Match": etag}).status_code == 200
+
+
+def test_the_etag_compare() -> None:
+    tag = '"sm-1"'
+    assert street_map.etag_matches(tag, tag)
+    assert street_map.etag_matches('W/"sm-1"', tag)
+    assert street_map.etag_matches('"a" , "sm-1"', tag)
+    assert street_map.etag_matches("*", tag)
+    assert not street_map.etag_matches(None, tag)
+    assert not street_map.etag_matches("", tag)
+    assert not street_map.etag_matches('"sm-2"', tag)
+    assert not street_map.etag_matches("sm-1", tag)
 
 
 # ── 7. One zoom bound (D8) ────────────────────────────────────────────────────

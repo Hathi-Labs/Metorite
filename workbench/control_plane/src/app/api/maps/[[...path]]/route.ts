@@ -20,7 +20,9 @@
  *  - 404, an org on neither map flag, with its body.
  *  - 429 `maps_busy` and 503, with their bodies and `Retry-After`.
  *  - 200, the bytes (`res.arrayBuffer()`, never a JSON parse), with `Content-Type`, `Cache-Control` and `ETag`.
- * No other header of the gateway passes, and no header of the browser goes on.
+ *  - 304, with no body, and with `Cache-Control` and `ETag`.
+ * No other header of the gateway passes. The one header of the browser that goes on is `If-None-Match`, so
+ * the browser checks a tile again after `max-age` with no new download.
  *
  * The gateway holds the real checks: the flag, the cap of the member and the org of the session (R5).
  */
@@ -39,6 +41,9 @@ const BAD = {
 
 /** One part of a tile path: `0`, or a digit 1 to 9 and at most 4 more digits (MAPS-1a D9). */
 const PART = /^(?:0|[1-9][0-9]{0,4})$/;
+
+/** The longest `If-None-Match` that goes on. A real one holds a few tags of 40 characters. */
+const MAX_IF_NONE_MATCH = 512;
 
 /** The headers of the gateway that pass back. */
 const PASSED = ["Content-Type", "Cache-Control", "ETag", "Retry-After"] as const;
@@ -73,9 +78,12 @@ export async function GET(
   let res: Response;
   try {
     // A refused connect and a stale socket are retried inside `gatewayFetch` (H-194).
+    const ifNoneMatch = req.headers.get("if-none-match");
+    const extra: Record<string, string> =
+      ifNoneMatch && ifNoneMatch.length <= MAX_IF_NONE_MATCH ? { "If-None-Match": ifNoneMatch } : {};
     res = await gatewayFetch(`${GATEWAY_URL}/maps/${rel}`, {
       method: "GET",
-      headers: await gatewayHeaders(),
+      headers: await gatewayHeaders(extra),
       signal: AbortSignal.timeout(30_000),
     });
   } catch (err) {
@@ -87,5 +95,7 @@ export async function GET(
     const value = res.headers.get(name);
     if (value) headers.set(name, value);
   }
+  // A 304 has no body: the browser keeps its own copy of the tile.
+  if (res.status === 304) return new NextResponse(null, { status: 304, headers });
   return new NextResponse(await res.arrayBuffer(), { status: res.status, headers });
 }

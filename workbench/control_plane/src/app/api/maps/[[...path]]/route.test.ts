@@ -9,6 +9,8 @@
 //  - answer a 204 with `res.json()` -> "passes a 204 with no body".
 //  - drop `Retry-After` from the passed headers -> "passes a 429 with its Retry-After".
 //  - parse a 200 as JSON -> "passes the bytes of a 200".
+//  - drop the If-None-Match header (fix round 1) -> "forwards If-None-Match only, and passes a 304".
+//  - send the 304 with the body path -> "forwards If-None-Match only, and passes a 304".
 import { beforeEach, describe, expect, it } from "vitest";
 import { vi } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
@@ -163,6 +165,22 @@ describe("/api/maps proxy", () => {
       expect(res.status).toBe(status);
       expect(await res.json()).toEqual(body);
     }
+  });
+
+  it("forwards If-None-Match only, and passes a 304 with no body", async () => {
+    reply = () => new Response(null, {
+      status: 304, headers: { ETag: '"sm-abc"', "Cache-Control": "private, max-age=86400", "X-Other": "1" },
+    });
+    const res = await get(["tiles", "0", "0", "0"], { ...SAME_ORIGIN, "if-none-match": '"sm-abc"', "if-match": "x" });
+    expect(seen[0].init.headers).toEqual({ Authorization: "Bearer internal", "If-None-Match": '"sm-abc"' });
+    expect(res.status).toBe(304);
+    expect((await res.arrayBuffer()).byteLength).toBe(0);
+    expect(res.headers.get("etag")).toBe('"sm-abc"');
+    expect(res.headers.get("cache-control")).toBe("private, max-age=86400");
+    expect(res.headers.get("x-other")).toBeNull();
+    // A header past the cap does not go on.
+    await get(["tiles", "0", "0", "0"], { ...SAME_ORIGIN, "if-none-match": "x".repeat(513) });
+    expect(seen[1].init.headers).toEqual({ Authorization: "Bearer internal" });
   });
 
   it("answers 502 when the gateway does not answer", async () => {

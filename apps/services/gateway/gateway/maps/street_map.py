@@ -18,7 +18,12 @@ the lane of a screen frame get the same bytes. The unzip stops at
 
 * No setting, no file, an empty file, or a file that is not PMTiles v3 raises
   :class:`StreetMapMissing`. One log line names the cause, once for each cause.
+* A leaf directory that is cut or broken (a partial copy, a full disk) raises
+  :class:`StreetMapMissing` too. The reader keeps that leaf as bad for
+  :data:`BAD_LEAF_SECONDS`, so a flood of tiles does not parse it again.
 * A tile past the cap raises :class:`TileTooLarge`.
+* :func:`etag_matches` reads ``If-None-Match``. A match gives a tile with
+  ``not_modified``, and the route answers 304 with no read of the tile.
 
 **The grammar (D9).** :func:`tile_request` reads ``z``, ``x`` and ``y`` as plain
 decimal integers with no sign and no leading zero. ``z`` is at most
@@ -46,6 +51,7 @@ import mmap
 import os
 import re
 import threading
+import time
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,6 +70,7 @@ from pmtiles.tile import (
 )
 
 __all__ = [
+    "BAD_LEAF_SECONDS",
     "BOUNDARY_FILES",
     "LEAF_CACHE",
     "MISSING",
@@ -75,6 +82,7 @@ __all__ = [
     "StreetMapMissing",
     "Tile",
     "TileTooLarge",
+    "etag_matches",
     "read_boundary",
     "read_tile",
     "reset",
@@ -93,9 +101,21 @@ TILE_MAX_ZOOM = 15
 #: ``map_tile_bytes`` in ``STUDIO_LIMITS.browser``.
 TILE_MAX_BYTES: int = LIMITS["browser"]["map_tile_bytes"]
 
-#: The leaf directories that stay in memory. A leaf of the build holds 4,096
-#: entries, about 0.6 MB as Python objects, so 32 leaves are about 20 MB.
-LEAF_CACHE = 32
+#: The leaf directories that stay in memory. Measured on 2026-12-13: a leaf of the
+#: build holds 4,096 entries, about 12 KB of gzip, 704 KB as Python objects, and
+#: about 10 ms of CPU to parse. The full file has about 1,160 leaves (817 MB as
+#: objects), so the cache cannot hold each one. 64 leaves are about 45 MB. A view
+#: at zoom 15 needs 1 to 3 leaves, because the tile ids follow a Hilbert curve, so
+#: 64 leaves hold the views of about 20 to 30 places at once.
+LEAF_CACHE = 64
+
+#: How long a leaf that does not read stays bad, in seconds. Within that time
+#: each tile under it gets 503 with no new parse.
+BAD_LEAF_SECONDS = 60.0
+
+#: The errors of a leaf that is cut or broken: a short gzip (``EOFError``), a
+#: bad gzip (``gzip.BadGzipFile`` is an ``OSError``), and a bad varint.
+_LEAF_ERRORS = (EOFError, OSError, zlib.error, ValueError, IndexError)
 
 #: The error codes of D10.
 MISSING = "street_map_missing"
@@ -140,11 +160,14 @@ class TileTooLarge(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class Tile:
-    """The plain bytes of one tile, its content type and the ``ETag`` of the file."""
+    """The plain bytes of one tile, its content type and the ``ETag`` of the file.
+    ``not_modified`` is true when ``If-None-Match`` holds that ``ETag``, and then
+    ``data`` is empty."""
 
     data: bytes
     content_type: str
     etag: str
+    not_modified: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +176,22 @@ class Boundary:
 
     data: bytes
     etag: str
+
+
+def etag_matches(header: str | None, etag: str) -> bool:
+    """True when an ``If-None-Match`` header holds *etag* (a weak compare, as
+    RFC 9110 asks for ``If-None-Match``), or holds ``*``."""
+    if not header:
+        return False
+    for part in header.split(","):
+        tag = part.strip()
+        if tag == "*":
+            return True
+        if tag.startswith("W/"):
+            tag = tag[2:]
+        if tag == etag:
+            return True
+    return False
 
 
 def tile_request(z: str, x: str, y: str) -> tuple[int, int, int] | None:
@@ -217,9 +256,26 @@ class StreetMap:
         digest.update(root_raw)
         self.etag = f'"sm-{digest.hexdigest()}"'
         self._leaf = functools.lru_cache(maxsize=LEAF_CACHE)(self._read_leaf)
+        self._bad_leaves: dict[tuple[int, int], float] = {}
 
     def _read_leaf(self, offset: int, length: int) -> list[Any]:
         return deserialize_directory(bytes(self._view[offset:offset + length]))
+
+    def _leaf_entries(self, offset: int, length: int) -> list[Any]:
+        """One leaf directory, through the LRU. A leaf that does not read raises
+        :class:`StreetMapMissing`, and stays bad for :data:`BAD_LEAF_SECONDS`.
+        The LRU keeps no failure, so the reader keeps it here."""
+        key = (offset, length)
+        until = self._bad_leaves.get(key)
+        if until is not None:
+            if time.monotonic() < until:
+                raise StreetMapMissing("a leaf directory does not read")
+            self._bad_leaves.pop(key, None)
+        try:
+            return self._leaf(offset, length)
+        except _LEAF_ERRORS:
+            self._bad_leaves[key] = time.monotonic() + BAD_LEAF_SECONDS
+            raise StreetMapMissing("a leaf directory does not read") from None
 
     def get(self, z: int, x: int, y: int) -> bytes | None:
         """The plain bytes of one tile, or None when the file does not hold it.
@@ -233,7 +289,7 @@ class StreetMap:
             if entry is None:
                 return None
             if entry.run_length == 0:
-                entries = self._leaf(self._leaf_base + entry.offset, entry.length)
+                entries = self._leaf_entries(self._leaf_base + entry.offset, entry.length)
                 continue
             start = self._data_base + entry.offset
             return self._plain(self._view[start:start + entry.length])
@@ -302,20 +358,25 @@ def _open() -> StreetMap:
         return found
 
 
-def _read_tile(z: int, x: int, y: int) -> Tile | None:
+def _read_tile(z: int, x: int, y: int, if_none_match: str | None = None) -> Tile | None:
     street_map = _open()
+    if etag_matches(if_none_match, street_map.etag):
+        # The browser holds this tile of this file. The same file gives the same bytes.
+        return Tile(b"", street_map.content_type, street_map.etag, not_modified=True)
     try:
         data = street_map.get(z, x, y)
-    except StreetMapMissing as exc:  # a tile that does not unzip: the file is broken
+    except StreetMapMissing as exc:  # a tile that does not unzip, or a broken leaf
         _log_missing(str(street_map.path), str(exc))
         raise
     return None if data is None else Tile(data, street_map.content_type, street_map.etag)
 
 
-async def read_tile(z: int, x: int, y: int) -> Tile | None:
+async def read_tile(z: int, x: int, y: int, if_none_match: str | None = None) -> Tile | None:
     """The tile at ``z/x/y`` in a worker thread, or None when the file does not
-    hold it. The caller checks the flag and :func:`tile_request` first."""
-    return await asyncio.to_thread(_read_tile, z, x, y)
+    hold it. The caller checks the flag and :func:`tile_request` first. With an
+    ``If-None-Match`` that holds the ``ETag`` of the file, the tile has
+    ``not_modified`` and no bytes."""
+    return await asyncio.to_thread(_read_tile, z, x, y, if_none_match)
 
 
 def _read_boundary(name: str) -> Boundary:

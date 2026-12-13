@@ -415,7 +415,8 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 | A request from another site | none | 403, and no gateway call |
 | Neither map flag holds the org | the one 404 body, before any file opens | passes the 404 and its body |
 | A part or a path outside the grammar, a zoom of 16 included | 400 `bad_map_request`, and no file opens | 400 `bad_map_request`, and no gateway call |
-| Past the cap | 429 `maps_busy`, with `Retry-After` | passes the 429, its body and its `Retry-After` |
+| Past the cap of the member or of the org | 429 `maps_busy`, with `Retry-After` | passes the 429, its body and its `Retry-After` |
+| `If-None-Match` holds the `ETag` | 304 with no body, and no read of the tile | forwards the header, and passes the 304 with no body |
 | The limiter has no Redis | 503 `store_busy`. The route fails closed | passes the 503 and its body |
 | The file does not hold the tile | 204 with no body | 204 with no body |
 | No file, an empty `MAPS_PMTILES_PATH`, or a file that is not PMTiles v3 | 503 `street_map_missing`, with one log line | passes the 503 and its body |
@@ -424,11 +425,14 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 
 - 204 means a missing tile, and 404 means that the org has neither flag (`host.ts` of 11c). A bad request is 400, never 404.
 - The flag runs before the grammar in the gateway. So an org on neither flag gets 404 for each path, and an org on a flag gets 400 for a bad one.
-- Only a 200 carries `Cache-Control: private, max-age=86400`. So a 404 of a flag that is off never stays in a cache after a flip.
+- Only a 200 and a 304 carry `Cache-Control: private, max-age=86400`. So a 404 of a flag that is off never stays in a cache after a flip.
 - The cap counts the tile route and the boundary route together, in one counter for each member. The key is `cc:<org>:door-rl:maps:call:minute:<bucket>:<member hash>`, through `tenant_redis`. A session with no address counts as one member of its org.
+- **The cap of the org (fix round 1).** Each org also has a cap of 3,600 calls a minute, 3 times the cap of a member. Its key is `cc:<org>:door-rl:maps:org:minute:<bucket>:all`. A call that the member cap refuses does not count for the org. The reason: the gateway is one process, and a leaf that the LRU does not hold costs about 10 ms of CPU. With no org cap, a few members of one org could take the process from each tenant.
+- **304 (fix round 1).** The BFF forwards only `If-None-Match` from the browser, up to 512 characters. When it holds the `ETag`, the gateway answers 304 with no body and does not read the tile. The 304 still counts against the cap.
 - The unzip stops at the cap (`zlib` with a `max_length`), so a small tile can never grow past it in memory.
 - The setting `MAPS_PMTILES_PATH` is not a per-org list, so it lives in `settings.py`. A change needs a restart.
-- The reader keeps the header and the root directory in memory. It keeps 32 leaf directories in an LRU, about 20 MB. The full file has about 4.7 million entries, so it cannot keep each directory.
+- The reader keeps the header and the root directory in memory. It keeps 64 leaf directories in an LRU, about 45 MB. Measured on 2026-12-13: one leaf holds 4,096 entries, 704 KB as Python objects, and takes about 10 ms to parse. The full file has about 1,160 leaves (817 MB), so the reader cannot keep each one. A view at zoom 15 needs 1 to 3 leaves, so 64 leaves hold the views of about 20 to 30 places.
+- **A cut or broken leaf (fix round 1).** A partial copy or a full disk can cut a leaf while the header and the root still read. Each tile under that leaf then gets 503 `street_map_missing`, with one log line. The reader keeps the leaf as bad for 60 s, so it does not parse the leaf on each request.
 - The sha256 at the start runs in a thread after the start. So the start does not wait for the 4 GB read, and the `ETag` does not use it. The `ETag` is a hash of the size, the change time, the header and the root directory.
 
 ### Done when (MAPS-1a)

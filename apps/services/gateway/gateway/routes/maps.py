@@ -21,19 +21,24 @@ two paths through it.
 3. The grammar (D9). A part or a path outside it gets 400 ``bad_map_request``,
    never 404, and no file opens.
 4. The cap. Each member makes at most 1,200 calls a minute to the two routes
-   together, through ``acb_common.door_limiter``. Past it, the answer is 429
-   ``maps_busy`` with ``Retry-After``. With no Redis, the route fails closed
-   with 503 ``store_busy``.
+   together, and each org at most 3,600, through ``acb_common.door_limiter``.
+   Past either, the answer is 429 ``maps_busy`` with ``Retry-After``. With no
+   Redis, the route fails closed with 503 ``store_busy``. The org cap bounds
+   the CPU that one org takes in the one gateway process: a leaf directory
+   that the LRU does not hold costs about 10 ms to parse.
 5. The file. A tile that the file does not hold gets 204 with no body. No
    file gets 503 ``street_map_missing``. A tile past 512 KiB gets 500
    ``tile_too_large``.
 
-Only a 200 carries ``Cache-Control: private, max-age=86400`` and an ``ETag``.
-So a 404 of a flag that is off never stays in a cache after a flip.
+Only a 200 and a 304 carry ``Cache-Control: private, max-age=86400`` and an
+``ETag``. So a 404 of a flag that is off never stays in a cache after a flip.
+An ``If-None-Match`` that holds the ``ETag`` gets 304 with no body, and the
+tile is not read. The call still counts against the cap.
 
 **Tenancy (R5).** The org is ``user.organization_id`` of the session, and the
 member is ``user.email``. No value comes from the path, the query or a header.
-Each key of the cap is ``cc:<org>:door-rl:maps:call:...``, through
+Each key of the cap is ``cc:<org>:door-rl:maps:call:...`` for the member and
+``cc:<org>:door-rl:maps:org:...:all`` for the org, through
 ``acb_common.tenant_redis``. The routes run no SQL and call no other host.
 
 Fences: ``tests/unit/test_maps_routes.py``, ``tests/unit/test_tenant_redis.py``.
@@ -44,7 +49,7 @@ from __future__ import annotations
 from acb_auth import UserContext, get_current_user
 from acb_common import door_limiter, get_logger
 from acb_common.maps_flag import tiles_on
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from fastapi.responses import JSONResponse, Response
 from gateway.maps import street_map
 
@@ -54,6 +59,7 @@ __all__ = [
     "CACHE_CONTROL",
     "DOOR_ID",
     "NOT_FOUND",
+    "ORG_WINDOWS",
     "STORE_BUSY",
     "WINDOWS",
     "router",
@@ -81,6 +87,12 @@ _ACTION = "call"
 #: The cap of one member, in one org (D6): 1,200 calls a minute.
 WINDOWS: tuple[door_limiter.Window, ...] = (door_limiter.Window("minute", 60, 1_200),)
 
+#: The cap of one org (D6, fix round 1): 3,600 calls a minute, 3 times the cap of
+#: a member. Its key is ``cc:<org>:door-rl:maps:org:minute:<bucket>:all``.
+ORG_WINDOWS: tuple[door_limiter.Window, ...] = (door_limiter.Window("minute", 60, 3_600),)
+_ORG_ACTION = "org"
+_ORG_ADDR = "all"
+
 BAD = "bad_map_request"
 BAD_TEXT = "The map asked for a tile or a file outside its closed set, so the map cannot draw it."
 BUSY = "maps_busy"
@@ -105,13 +117,17 @@ def _org(user: UserContext) -> str | None:
 
 
 async def take_call(organization_id: str, member: str) -> JSONResponse | None:
-    """Count one call of the member against the cap. None when it may pass.
+    """Count one call against the cap of the member, then against the cap of
+    the org. None when it may pass. A call that the member cap refuses does not
+    count for the org.
 
     The org is the session's, never request input. A session with no address
     counts as one member of its org (``-``)."""
     addr = door_limiter.address_hash(DOOR_ID, member or "-")
     try:
         verdict = await door_limiter.take(organization_id, DOOR_ID, _ACTION, addr, WINDOWS)
+        if verdict.allowed:
+            verdict = await door_limiter.take(organization_id, DOOR_ID, _ORG_ACTION, _ORG_ADDR, ORG_WINDOWS)
     except door_limiter.LimiterUnavailable:
         _log.warning("maps.cap_unavailable")
         return _refusal(503, STORE_BUSY, STORE_BUSY_TEXT)
@@ -120,8 +136,13 @@ async def take_call(organization_id: str, member: str) -> JSONResponse | None:
     return None
 
 
+def _not_modified(etag: str) -> Response:
+    return Response(status_code=304, headers={"Cache-Control": CACHE_CONTROL, "ETag": etag})
+
+
 @router.get("/tiles/{z}/{x}/{y}")
-async def tile(z: str, x: str, y: str, user: UserContext = Depends(get_current_user)) -> Response:
+async def tile(z: str, x: str, y: str, user: UserContext = Depends(get_current_user),
+               if_none_match: str | None = Header(default=None)) -> Response:
     """One tile of the street map (D6). The parts are text, so a bad part gets
     400 ``bad_map_request`` and never the 422 of a typed path parameter."""
     org = _org(user)
@@ -134,7 +155,7 @@ async def tile(z: str, x: str, y: str, user: UserContext = Depends(get_current_u
     if refused is not None:
         return refused
     try:
-        found = await street_map.read_tile(*wanted)
+        found = await street_map.read_tile(*wanted, if_none_match)
     except street_map.StreetMapMissing:
         return _refusal(503, street_map.MISSING, MISSING_TEXT)
     except street_map.TileTooLarge as exc:
@@ -142,12 +163,15 @@ async def tile(z: str, x: str, y: str, user: UserContext = Depends(get_current_u
         return _refusal(500, street_map.TOO_LARGE, TOO_LARGE_TEXT)
     if found is None:
         return Response(status_code=204)
+    if found.not_modified:
+        return _not_modified(found.etag)
     return Response(found.data, media_type=found.content_type,
                     headers={"Cache-Control": CACHE_CONTROL, "ETag": found.etag})
 
 
 @router.get("/boundary/{name}")
-async def boundary(name: str, user: UserContext = Depends(get_current_user)) -> Response:
+async def boundary(name: str, user: UserContext = Depends(get_current_user),
+                   if_none_match: str | None = Header(default=None)) -> Response:
     """One built boundary file of 11c: the official outline of India, its states
     or the countries (CRX rule 7)."""
     org = _org(user)
@@ -159,6 +183,8 @@ async def boundary(name: str, user: UserContext = Depends(get_current_user)) -> 
     if refused is not None:
         return refused
     found = await street_map.read_boundary(name)
+    if street_map.etag_matches(if_none_match, found.etag):
+        return _not_modified(found.etag)
     return Response(found.data, media_type="application/geo+json",
                     headers={"Cache-Control": CACHE_CONTROL, "ETag": found.etag})
 

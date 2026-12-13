@@ -135,7 +135,8 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    `src/app/api/maps/[[...path]]/route.ts` (MAPS-1a D5), the one transport.
    It takes only the closed set of `requests.ts`, and a path outside it gets
    400 `bad_map_request`, never 404. 404 means only that maps are off for the
-   company. It passes the bytes, 204, 404, 429 and 503 as the gateway answers them.
+   company. It passes the bytes, 204, 304, 404, 429 and 503 as the gateway answers them.
+   `If-None-Match` is the one header of the browser that goes on.
    Fences: conformance rule 9, `src/lib/maps/layers.test.ts`, `styles.test.ts`,
    `tileLoader.test.ts`, `requests.test.ts`, `e2e/map-view.spec.ts` and
    `src/app/api/maps/[[...path]]/route.test.ts`.
