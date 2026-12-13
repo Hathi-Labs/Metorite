@@ -178,6 +178,10 @@ AREAS: dict[str, str] = {
     # CRX 6e (task 6132): the rename and the delete of a tag. ``entity_id`` is the
     # id of the tag. The Undo puts an old name back, and a delete has none.
     "tag": "Tag",
+    # CRM-SET SET-1c (task 6267): a custom field that the field studio or a CRM
+    # setup made. ``entity_id`` is the id of the definition. Its Undo deletes the
+    # definition while no record holds a value in it (``field_studio.py``).
+    "field": "Field",
 }
 
 #: The areas whose routes need ``admin:access:manage``. Their Undo needs it too.
@@ -185,6 +189,7 @@ ADMIN_AREAS: frozenset[str] = frozenset({
     "access", "setup", "record_names", "deal_stage", "lead_status",
     "lost_reason", "pipeline", "pipeline_stage", "mapping_suggestion", "analysis",
     "module", "value_group", "import", "merge", "bulk_edit", "tag", "target",
+    "field",
 })
 
 #: The longest summary. The CHECK of migration 341 holds the same number.
