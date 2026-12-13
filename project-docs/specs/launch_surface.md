@@ -4,9 +4,10 @@
 code on 2026-08-24 · §2's `/calendar` GATE CORRECTED 2026-08-25** (anchors below
 were read from the tree that day; re-verify every path at dispatch, R4/§1.4).
 
-**2026-12-12, task 6237 (ORG-USAGE): §12 is the usage report of the Organisation
-app. It is SPEC ONLY, and nothing is built.** An agent verified it against code on
-2026-12-12. Owner decision D273.
+**2026-12-13, ORG-USAGE: §12 is the usage report of the Organisation app (task
+6237, owner decision D273).** ORG-USAGE-1 is on `main`, and its flag is on for
+each org. ORG-USAGE-3a is built on a branch. The §12 header holds the state of
+each slice.
 
 **2026-11-30, task 4535 (QW-4): My WhatsApp is `preview` again.** The live set of
 §2 held fourteen panes then. It held fifteen from 2026-12-11. It holds sixteen since 2026-12-12, when the Company map went live. Owner decision D241.18.
@@ -626,11 +627,21 @@ The commands of the usage report are in §12.10.
 
 ## 12. The usage report — ORG-USAGE (D273)
 
-**Status: 🟡 ORG-USAGE-1 BUILT, dark behind `MEMBER_USAGE_ORGS` (empty), on
-branch `org-usage-1` (2026-12-13). ORG-USAGE-2 to ORG-USAGE-4 are SPEC ONLY.**
+**Status: 🟢 ORG-USAGE-1 is on `main`, and `MEMBER_USAGE_ORGS` is `*` since
+2026-12-13 16:12 UTC (owner answer 9de972db). 🟡 ORG-USAGE-3a is BUILT on
+branch `org-usage-3-mt-6df5e526` (task 6261): the own read, the page, the link
+and the notice line. ORG-USAGE-3b (task 6313), ORG-USAGE-2 and ORG-USAGE-4 are
+SPEC ONLY.**
+
 Written on 2026-12-12 and verified against code on 2026-12-12, at `origin/main`
-`b29e18ae20`. Metorite task 6237. Owner decision **D273**. The four slices are
-board tasks 6259 to 6262 (§12.8). Re-verify each anchor at dispatch.
+`b29e18ae20`. Metorite task 6237. Owner decision **D273**. The slices are
+board tasks 6259 to 6262 and 6313 (§12.8). Re-verify each anchor at dispatch.
+
+⚠️ **The owner turned the flag on before the notice existed.** Q-USAGE-4
+recommended that the flip for a customer waits until ORG-USAGE-3 is live. The owner set
+`*` for each org on 2026-12-13, so admins read the counts before members could
+read the notice. ORG-USAGE-3a closes that gap. Because the flag is `*`, the page
+and the link go live with the release that takes the merge.
 
 ### 12.1 The owner's words
 
@@ -823,7 +834,7 @@ and `admin:members:manage` are write verbs.
 | The Console door | `/registry/usage/members`, with an optional window | `customer_console/main.py:13758` |
 | The browser read | The admin BFF catch-all, with no new route file | `workbench/control_plane/src/app/api/admin/[...path]/route.ts` |
 | The tab | `UsageTab.tsx` beside `SeatsTab.tsx`. `ORG_TABS` gains `usage` | `settings/organization/lib/orgTab.ts:12`, `OrganizationAdmin.tsx:614` |
-| The member's own view | `/settings/usage`, a link of the account menu. The Settings area lists the same link | `lib/shell/shellNav.ts:229`, `lib/shell/useSettingsArea.ts` |
+| The member's own view | `/settings/usage`, a link in the You group of the account menu | `lib/shell/shellNav.ts` (`USAGE_LINK`), `lib/useMyUsage.ts` |
 | The weekly card | A feed-only provider of My Day, `gated`, with `permission = "admin:audit:read"` | `routes/shell/needs.py:1126` |
 
 The member's view adds no sidebar entry. So the live set of §2 does not change,
@@ -861,16 +872,19 @@ it here.
 |---|---|---|---|---|
 | ORG-USAGE-1 | 1 | HIGH: it reads the tenant data of every member under an admin grant | An admin opens Organisation, then Usage, and sorts by Questions to find the least active member this week | 6259 |
 | ORG-USAGE-2 | 2 | HIGH: a migration on `chat_message`, and the range rules of the Console door | An admin picks 1 to 30 November, downloads the CSV and opens it in Excel | 6260 |
-| ORG-USAGE-3 | 3 | HIGH: a tenancy write | A member opens Your usage and sees their own counts and the notice line | 6261 |
+| ORG-USAGE-3a | 3 | HIGH: a member read under FORCE RLS, and a window on a Console door | A member opens Your usage and sees their own counts and the notice line | 6261 |
+| ORG-USAGE-3b | 3 | HIGH: a tenancy write | Two loads on one India day give one write of the visit stamp | 6313 |
 | ORG-USAGE-4 | 4 | STANDARD | On Monday the My Day of an admin shows the totals of last week, with a link to the tab | 6262 |
 
-#### ORG-USAGE-1 · The Usage tab, one week — **AGENT-SAFE** · 🟡 BUILT, dark
+#### ORG-USAGE-1 · The Usage tab, one week — **AGENT-SAFE** · 🟢 LIVE, flag `*` since 2026-12-13
 
 **As built (2026-12-13, branch `org-usage-1`, task 6259).** The gateway read is
 `routes/admin/usage.py`. The flag reader is `_common.member_usage_allowed`. The
 Console door takes `UsageMembersRequest`, and `usage_by_member` takes
 `every_member`. `console_resolve.billing_read_on_console` sends a `window` to
-that door only. The tab is `UsageTab.tsx`, with `lib/usageTable.ts` and
+that door, and from ORG-USAGE-3a to the activity door too.
+
+The tab is `UsageTab.tsx`, with `lib/usageTable.ts` and
 `lib/useUsageReport.ts`. The browser reads through `/api/admin/[...path]`, so
 the slice adds no BFF file. The choices that the text below did not record:
 
@@ -1026,7 +1040,60 @@ What it builds:
   India edges on the Console door.
 - `bash scripts/premerge.sh`. It checks the migration number at merge (R1).
 
-#### ORG-USAGE-3 · Each member's own numbers, and the notice — **AGENT-SAFE** · 📐 SPEC ONLY
+#### ORG-USAGE-3 · Each member's own numbers, and the notice — **AGENT-SAFE** · 🟡 3a BUILT, 3b SPEC ONLY
+
+**As built: ORG-USAGE-3a (2026-12-13, branch `org-usage-3-mt-6df5e526`, task
+6261).** It builds items 1 and 2 below, and done-when items (a), (c) and (d).
+Items 3 and 4, and done-when items (b) and (e), are ORG-USAGE-3b (task 6313).
+Nothing in 3a writes. The choices that the text below did not record:
+
+- The own read is `GET /auth/me/usage`, on `me_router`, in
+  `routes/admin/usage.py`. The other self reads of the gateway live under
+  `/auth/me`. The browser reads it through `src/app/api/me/usage/route.ts`.
+- One reader serves both routes. `_read_counts` runs the four statements of
+  ORG-USAGE-1, and each statement takes `:member`. NULL reads every member for
+  the report. The session email reads only that member for the own read.
+- The `self` scope of the Console answered 30 days only. So the activity door
+  (`/registry/usage/activity`) takes an optional `start` and `end`
+  (`UsageActivityRequest`), as the per-member door does. The own read sends
+  `scope = self` and the 7 days. With no window, the door answers as before.
+- The AI number reads "Not available" for a fault, another window, an answer
+  that echoes another member, or a full page of 100 rows.
+- A caller whose access is not active gets 403 and no Console call, as in
+  `my_integrations`. A removed or a suspended member gets that 403.
+- The link is in the You group, after My access. The retired Settings area
+  (`useSettingsArea.ts`, AROH-11c) lists nothing.
+- **The menu asks a check, not the own read** (fix round 1). Item 2 below
+  says the link shows on a 200 of the own read. The link shows on a 200 of
+  `GET /auth/me/usage/status` instead. The check has the gates of the own
+  read: the flag and active access. It runs no SQL and makes no Console
+  call, as `GET /admin/usage/status` does. The own read runs only when the
+  member opens the page. `lib/useMyUsage.ts` holds both reads, and the menu
+  keeps the answer of the check fresh for 5 minutes in each tab.
+- The page gives a 401 and a 403 of the own read their own words. "Not on
+  for your company" is the words of a 404 only.
+- Chat parity: `GET /api/me/usage` is a DEBT row of wave P-8, in the app
+  `admin`, beside the admin read of the same counts. The `admin` ceiling goes
+  from 13 to 14, and no task pays it yet. It is not in `settings`, because
+  three fences pin the `settings` ceiling at 0. The check
+  `GET /api/me/usage/status` is EXEMPT as a `health` probe.
+- **Cost.** A load of the shell costs the check only, with no SQL. An open of
+  the page runs the four statements, the build count and one Console call.
+  The member is fixed in the SQL. But `chat_message` has an index on
+  `organization_id` only, until the index of ORG-USAGE-2. So each of the two
+  statements on `chat_message` reads each row of the org, and then filters
+  the member and the window.
+
+**Fences of 3a:** `test_org_usage_self_r8.py` (R8) pins (a) and (c).
+`test_org_usage_sql.py` pins the one reader, the gates and the `self` scope.
+`test_customer_console_usage_range.py` (`TestTheSelfDoorWindow`, R8) pins the
+window of the activity door. `shellNav.test.ts` pins the link and its
+condition. `src/app/settings/usage/myUsage.test.tsx` pins (d).
+`test_chat_parity.py` pins the DEBT row.
+
+`test_org_usage_sql.py` and `test_org_usage_self_r8.py` pin that the check
+runs no SQL.
+
 
 **The interaction.** A member opens the account menu and picks Your usage. They
 see their own counts for the last 7 days, and the line "Admins can see your
@@ -1134,8 +1201,12 @@ uv run pytest tests/unit/test_org_usage_index_r8.py \
 bash scripts/premerge.sh
 
 # ORG-USAGE-3
-uv run pytest tests/unit/test_org_usage_self_r8.py tests/unit/test_tenant_coverage.py -q
-cd workbench/control_plane && npx vitest run src/lib/shell/shellNav.test.ts
+uv run pytest tests/unit/test_org_usage_self_r8.py tests/unit/test_org_usage_sql.py \
+    tests/unit/test_customer_console_usage_range.py tests/unit/test_chat_parity.py \
+    tests/unit/test_tenant_coverage.py -q
+cd workbench/control_plane && npx vitest run src/lib/shell/shellNav.test.ts \
+    src/lib/useMyUsage.test.ts src/app/settings/usage/myUsage.test.tsx \
+    src/app/api/me/usage/route.test.ts
 
 # ORG-USAGE-4
 uv run pytest tests/unit/test_shell_feed.py tests/unit/test_shell_feed_r8.py \

@@ -485,17 +485,21 @@ _THE_SANDBOX_METER_CALLER = "packages/acb_skills/acb_skills/sandbox_meter.py"
 #:
 #: ``GET /admin/usage/members`` (``routes/admin/usage.py``,
 #: ``launch_surface.md`` §12) reads the credits of each member for 7 India
-#: days through ``billing_read_on_console("usage_members", window=…)``. It is a
-#: READ, it **allocates no seat**, and it never touches ``resolve_for_signin``.
+#: days through ``billing_read_on_console("usage_members", window=…)``. The
+#: member's own read, ``GET /auth/me/usage`` (ORG-USAGE-3a), reads only the
+#: caller's credits for the same days through
+#: ``billing_read_on_console("usage_activity", scope="self", window=…)``.
+#: Each is a READ, **allocates no seat**, and never touches
+#: ``resolve_for_signin``.
 #:
 #: **Why it had to be added.** The credits live in the Console's
 #: ``usage_event``, and ``console_resolve`` is the ONE Console client. The
 #: report joins them to the counts of the tenant plane in one answer, so the
 #: admin route asks the Console itself, the way the billing proxy does.
 #:
-#: 📌 It is a **session-email-only** route: the actor is ``admin.email`` from
-#: the authenticated context (R11), and the Console derives the org from
-#: placement and membership. The entry is NARROWED by
+#: 📌 Both are **session-email-only** routes. The actor is ``admin.email`` or
+#: ``user.email`` from the authenticated context (R11), and the Console
+#: derives the org from placement and membership. The entry is NARROWED by
 #: ``test_the_usage_report_touches_only_the_billing_read`` below.
 _THE_USAGE_REPORT_CALLER = "apps/services/gateway/gateway/routes/admin/usage.py"
 _ALLOWED_CALLERS = (

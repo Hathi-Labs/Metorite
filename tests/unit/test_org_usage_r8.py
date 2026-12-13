@@ -654,9 +654,11 @@ def test_l_the_window_read_carries_the_org_and_the_window(ns, app_engine) -> Non
     _, _, lo, hi = usage.report_window()
     since = usage.last_active_since()
     reads = (
-        (usage.QUESTIONS_SQL, {"org": ns.a, "lo": lo, "hi": hi, "tz": usage.REPORT_TZ}),
+        (usage.QUESTIONS_SQL, {"org": ns.a, "member": None, "lo": lo, "hi": hi,
+                               "tz": usage.REPORT_TZ}),
         # Fix round 1: the last-active read is bounded by 90 days too.
-        (usage.LAST_ACTIVE_SQL, {"org": ns.a, "since": since, "tz": usage.REPORT_TZ}),
+        (usage.LAST_ACTIVE_SQL, {"org": ns.a, "member": None, "since": since,
+                                 "tz": usage.REPORT_TZ}),
     )
     for sql, params in reads:
         with app_engine.begin() as c:

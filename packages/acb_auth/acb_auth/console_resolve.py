@@ -1118,10 +1118,12 @@ BILLING_READ_DOORS: dict[str, str] = {
 #: (``extra: forbid`` on the Console), so it is sent to these two alone.
 _SCOPED_BILLING_DOORS = frozenset({"usage_activity", "usage_apps"})
 
-#: The one door that takes a window of India days (ORG-USAGE-1,
-#: ``launch_surface.md`` §12.8). Only the usage report sends one. The Billing
-#: page sends none, so its answer does not change.
-_WINDOWED_BILLING_DOORS = frozenset({"usage_members"})
+#: The two doors that take a window of India days (``launch_surface.md``
+#: §12.8). The usage report sends one to the per-member door (ORG-USAGE-1).
+#: The member's own usage page sends one to the activity door, with
+#: ``scope = self`` (ORG-USAGE-3). The Billing page sends none, so its answer
+#: does not change.
+_WINDOWED_BILLING_DOORS = frozenset({"usage_members", "usage_activity"})
 
 #: The words the Console's ``deployment_or_operator`` opens a capability
 #: refusal with. The gateway reads a 403 that starts with them as "this box is
@@ -1144,8 +1146,9 @@ async def billing_read_on_console(
     gateway route decides it from the TENANT plane's ``is_admin``.
 
     ``window`` is ``(start, end)``, two inclusive India days. It goes only to
-    the per-member door (ORG-USAGE-1), as ISO dates. Any other door raises
-    ``ValueError`` before any hop, because the Console would refuse the field.
+    the per-member door (ORG-USAGE-1) and the activity door (ORG-USAGE-3), as
+    ISO dates. Any other door raises ``ValueError`` before any hop, because
+    the Console would refuse the field.
 
     Returns the Console's ``(status_code, body)`` verbatim. Raises
     :class:`ConsoleBillingUnavailable` on an unwired box or a no-answer status.
