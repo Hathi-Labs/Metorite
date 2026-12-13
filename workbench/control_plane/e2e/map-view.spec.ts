@@ -475,11 +475,87 @@ test("on a small map that asks for few tiles, every tile at 503 still shows the 
   onlyOurHost(served);
 });
 
-test("a tile answer of 404 means no map flag: the failed state, never a missing tile", async ({ page }) => {
+test("a tile answer of 404 means no map flag: its own words, no Try again, never a missing tile", async ({ page }) => {
   const served = await open(page, "case=points", { tileStatus: 404 });
   const alert = page.getByRole("alert");
-  await expect(alert).toContainText("The map did not load", { timeout: 30_000 });
-  await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(alert).toContainText("Maps are not turned on for this company. An admin can turn them on.", { timeout: 30_000 });
+  await expect(alert).not.toContainText("Check the connection");
+  // Try again would fail the same way, so the part offers none.
+  await expect(alert.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  onlyOurHost(served);
+});
+
+test("a short loss of the network after the first draw does not fail the map", async ({ page }) => {
+  const served = await open(page, "case=dubai");
+  await ready(page);
+  let down = false;
+  await page.route(/\/api\/maps\/tiles\//, (route) => (down ? route.abort("failed") : route.fallback()));
+  down = true;
+  // A jump during the loss asks for new tiles, and each of them fails.
+  await page.evaluate(() => window.__setView({ lat: 25.3, lng: 55.5, zoom: 11 }));
+  await page.waitForTimeout(1000);
+  down = false;
+  // Wait past the time that a lasting outage needs, so a late failed state would show here.
+  await page.waitForTimeout(7000);
+  await expect(page.locator("[data-map-phase]")).toHaveAttribute("data-map-phase", "ready");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(served.pageErrors).toEqual([]);
+});
+
+test("Try again after an outage keeps the camera of the member, and fits no more", async ({ page }) => {
+  const opts: ServeOptions = {};
+  const served = await open(page, "case=fit", opts);
+  await ready(page);
+  await expect.poll(() => withMap<number>(page, "(map) => map.getZoom()")).toBeGreaterThan(9);
+  const zoomOut = page.getByRole("button", { name: "Zoom out" });
+  for (let i = 0; i < 3; i++) {
+    await zoomOut.click();
+    await page.waitForTimeout(500);
+  }
+  await still(page);
+  // A long outage, and a long pan that asks for new tiles: the failed state shows.
+  opts.tileStatus = 503;
+  await drag(page, 500, 150, 10);
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("The street map did not load", { timeout: 30_000 });
+  const before = await viewOfMap(page);
+  expect(before.zoom, "the member zoomed out of the fit").toBeLessThan(9);
+  opts.tileStatus = undefined;
+  await alert.getByRole("button", { name: "Try again" }).click();
+  await ready(page);
+  const after = await viewOfMap(page);
+  expect(Math.abs(after.zoom - before.zoom), "Try again fitted the markers again").toBeLessThan(0.01);
+  expect(Math.abs(after.lng - before.lng)).toBeLessThan(1e-4);
+  expect(Math.abs(after.lat - before.lat)).toBeLessThan(1e-4);
+  onlyOurHost(served);
+});
+
+test("a command 8e-5 degrees away at zoom 18 moves the map", async ({ page }) => {
+  const served = await open(page, "case=single");
+  await ready(page);
+  const X = { lat: 12.97, lng: 77.59, zoom: 18 };
+  await page.evaluate((v) => window.__setView({ ...v }), X);
+  await expect.poll(async () => pxBetween(page, X, await viewOfMap(page))).toBeLessThan(1);
+  const Y = { lat: 12.97, lng: 77.59008, zoom: 18 };
+  expect(await pxBetween(page, X, Y), "the command is about 30 px away").toBeGreaterThan(20);
+  await page.evaluate((v) => window.__setView({ ...v }), Y);
+  await expect.poll(async () => pxBetween(page, Y, await viewOfMap(page)), { timeout: 5_000, message: "the map dropped a command of 8 m" }).toBeLessThan(1);
+  onlyOurHost(served);
+});
+
+test("a page that echoes each move rounded, at a street zoom: a drag and Zoom in are not stopped", async ({ page }) => {
+  const served = await open(page, "case=mumbai&zoom=17&echo=rounded");
+  await ready(page);
+  const before = await viewOfMap(page);
+  expect(before.zoom).toBeGreaterThan(16.9);
+  await drag(page, -300, 0, 10);
+  await page.waitForTimeout(500);
+  expect(await pxBetween(page, before, await viewOfMap(page)), "the echo stopped the drag at a street zoom").toBeGreaterThan(250);
+  const z0 = (await viewOfMap(page)).zoom;
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await page.waitForTimeout(300);
+  await still(page);
+  expect((await viewOfMap(page)).zoom, "the echo stopped the zoom at a street zoom").toBeGreaterThan(z0 + 0.9);
   onlyOurHost(served);
 });
 
@@ -533,6 +609,28 @@ test("the credit links each source, and © OpenStreetMap opens its copyright pag
   expect(await osm.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("auto");
   expect(await credit.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("none");
   await expect(osm).toHaveAttribute("title", /ODbL/);
+  onlyOurHost(served);
+});
+
+test("a credit link takes the house focus ring, as a button does", async ({ page }) => {
+  const served = await open(page, "case=empty");
+  await ready(page);
+  const ring = () =>
+    page.evaluate(() => {
+      const el = document.activeElement as HTMLElement;
+      const cs = getComputedStyle(el);
+      return { tag: el.tagName, text: el.textContent, style: cs.outlineStyle, width: cs.outlineWidth, color: cs.outlineColor, offset: cs.outlineOffset };
+    });
+  await page.locator("body").press("Tab");
+  for (let i = 0; i < 4 && (await ring()).tag !== "BUTTON"; i++) await page.keyboard.press("Tab");
+  const house = await ring();
+  expect(house.style).toBe("solid");
+  // Tab on to the first credit link.
+  for (let i = 0; i < 4 && (await ring()).tag !== "A"; i++) await page.keyboard.press("Tab");
+  const link = await ring();
+  expect(link.tag).toBe("A");
+  expect(link.style, "a browser ring (auto), not the house ring").toBe("solid");
+  expect({ width: link.width, color: link.color, offset: link.offset }).toEqual({ width: house.width, color: house.color, offset: house.offset });
   onlyOurHost(served);
 });
 
