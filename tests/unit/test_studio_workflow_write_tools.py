@@ -870,7 +870,8 @@ def test_the_pack_holds_the_two_writes_of_the_studio_owner() -> None:
     # TC-3b (task 6037): the team-chats pack of org-admin comes after its notes pack.
     # CRX 10f-1 (task 6199): the dark crm-prices pack of the CRM owner comes after
     # crm-modules, so each position moves back by one more.
-    assert sf.pack_slugs()[-23:-12] == ("studio", "studio-more", "studio-approvals", PACK,
+    # STU-MAPS MAPS-1b-i (task 6256): the hidden maps pack is last, one place more.
+    assert sf.pack_slugs()[-24:-13] == ("studio", "studio-more", "studio-approvals", PACK,
                                       "studio-repair", "studio-apps", "studio-views",
                                       "studio-code", "studio-look", "studio-logo", "studio-share"), (
         "after studio, so the cap drops it first")

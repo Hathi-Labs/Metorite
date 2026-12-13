@@ -151,6 +151,21 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    `cc.maps.openCredit`, by the name of the credit, never by a URL. Fences:
    `ccBridge.test.ts`, `customScreenFrame.test.ts`, `kit/kitMaps.test.ts`,
    `screenVendors.test.ts` and `e2e/studio-map-frame.spec.ts`.
+   `basemap="outline"` (STU-MAPS MAPS-1b-i) draws the boundary files with no
+   street map, and it asks for no tile. A boundary 404 means maps are off, as a
+   tile 404 does. The map card of the chat is `src/components/maps/MapToolCard.tsx`,
+   and `src/lib/maps/card.ts` holds its rules. It reads the `map_card` event of
+   `show_map`. `src/lib/maps/records.ts` is the one home of `colorOf` and
+   `isApproximate`, so a CRM pin and a card pin draw alike. A map inside a
+   scrolling page sets `cooperative`, so a wheel scrolls the page. A map of
+   regions draws its legend (`regionLegend`) and reads a pressed region, and
+   `fit="regions"` fits the filled regions. A fit that fills regions stops at
+   `REGIONS_FIT_MAX_ZOOM`, under the zoom where each fill stops. A country fits
+   its main land (`mainLandBounds`). A short map keeps room for each pin name
+   and the credit (`pointsFitPadding`). A fit of regions clears the legend and
+   the credit (`regionsFitPadding`). A new size fits the map again, until the
+   member moves it. Fences:
+   `card.test.ts`, `records.test.ts` and `e2e/chat-map-card.spec.ts`.
    **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
    chat templates, the report card and the App Home draw it. Do not add a
    second tile. **`src/components/ui/CardTile.tsx` is the one place tile.**

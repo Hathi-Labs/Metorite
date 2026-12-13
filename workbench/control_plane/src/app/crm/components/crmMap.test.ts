@@ -6,6 +6,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import { boundsOfGeometry } from "@/lib/maps/geo";
+import { colorOf, isApproximate } from "@/lib/maps/records";
+
 import { exportQuery, queryString } from "../lib/filters";
 import {
   MAP_WORDS,
@@ -15,10 +18,7 @@ import {
   cardActs,
   cardPlaceLine,
   mapMoney,
-  boundsOfGeometry,
-  colorOf,
   inBounds,
-  isApproximate,
   mapPath,
   placeAsk,
   pointsInView,
