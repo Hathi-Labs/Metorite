@@ -105,7 +105,7 @@ _GROUP = f"""team_channels c
         WHERE l.organization_id = c.organization_id
           AND l.channel_id = c.id
           AND l.unlinked_at IS NULL
-        ORDER BY l.linked_at DESC, l.id
+        ORDER BY l.linked_at DESC NULLS LAST, l.id
         LIMIT 1) link ON true
   LEFT JOIN app_user lu
     ON lu.organization_id = c.organization_id
