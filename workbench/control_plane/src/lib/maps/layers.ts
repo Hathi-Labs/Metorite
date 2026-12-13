@@ -19,7 +19,9 @@ import { routePoints } from "./geo";
 import type { MapPalette } from "./paint";
 import { pointColor } from "./paint";
 import { boundaryUrl } from "./requests";
-import type { Expression, GeoCollection, GeoFeature, LayerSpec, MapBubble, MapColorBy, MapMarker, MapRoute, SourceSpec, StyleSpec } from "./types";
+import type {
+  Expression, GeoCollection, GeoFeature, LayerSpec, MapBasemap, MapBubble, MapColorBy, MapMarker, MapRoute, SourceSpec, StyleSpec,
+} from "./types";
 
 export const SOURCES = {
   markers: "cc-markers",
@@ -32,6 +34,8 @@ export const SOURCES = {
 } as const;
 
 export const LAYERS = {
+  land: "cc-land",
+  countriesLine: "cc-countries-line",
   countriesFill: "cc-countries-fill",
   countriesFarFill: "cc-countries-far-fill",
   statesFill: "cc-states-fill",
@@ -412,6 +416,40 @@ export function outlineLayer(p: MapPalette): LayerSpec {
   };
 }
 
+// ── The outline basemap (STU-MAPS MAPS-1b-i) ─────────────────────────────────
+
+/** The source of the street map in the styles of `styles/`. Outline mode drops it. */
+export const STREET_SOURCE = "protomaps";
+
+/** The colour of the land: the `earth` fill of the base style, so both basemaps share it. */
+export function landColor(base: StyleSpec, p: MapPalette): string {
+  const fill = base.layers.find((l) => l.id === "earth")?.paint?.["fill-color"];
+  return typeof fill === "string" ? fill : p.token("card");
+}
+
+/**
+ * The land and the lines of the countries, from the countries file. With no street map under
+ * them, they draw the world. The lines stop at BORDER_MAX_ZOOM, as each border does, and India
+ * takes its line from the official outline.
+ */
+export function outlineBaseLayers(base: StyleSpec, p: MapPalette): LayerSpec[] {
+  return [
+    { id: LAYERS.land, type: "fill", source: SOURCES.countries, paint: { "fill-color": landColor(base, p) } },
+    {
+      id: LAYERS.countriesLine,
+      type: "line",
+      source: SOURCES.countries,
+      maxzoom: BORDER_MAX_ZOOM,
+      filter: ["!=", ["get", "key"], "IN"],
+      paint: {
+        "line-color": p.stateLine,
+        "line-opacity": 0.5,
+        "line-width": ["interpolate", ["linear"], ["zoom"], 1, 0.4, 6, 1],
+      },
+    },
+  ];
+}
+
 // ── One style ────────────────────────────────────────────────────────────────
 
 export interface OverlayInput {
@@ -427,6 +465,11 @@ export interface OverlayInput {
   regionMax: number | null;
   /** The server bubbles (CRX 11d). Absent, the style holds none of their layers. */
   bubbles?: readonly MapBubble[];
+  /**
+   * The basemap (MAPS-1b-i). `outline` drops the street source and each of its layers, so the map
+   * asks for no tile, and the land and the countries come from the countries file. Default street.
+   */
+  basemap?: MapBasemap;
 }
 
 /**
@@ -438,10 +481,16 @@ export interface OverlayInput {
  */
 export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
   const p = input.palette;
-  const firstLabel = base.layers.findIndex((l) => l.type === "symbol");
-  const split = firstLabel < 0 ? base.layers.length : firstLabel;
+  const outline = input.basemap === "outline";
+  // Outline mode keeps only the layers with no source (the background, the colour of the water).
+  const baseLayers = outline ? base.layers.filter((l) => !l.source) : base.layers;
+  const baseSources = outline
+    ? Object.fromEntries(Object.entries(base.sources).filter(([id]) => id !== STREET_SOURCE))
+    : base.sources;
+  const firstLabel = baseLayers.findIndex((l) => l.type === "symbol");
+  const split = firstLabel < 0 ? baseLayers.length : firstLabel;
   const sources: Record<string, SourceSpec> = {
-    ...base.sources,
+    ...baseSources,
     [SOURCES.outline]: boundarySource("india-outline"),
     [SOURCES.states]: boundarySource("india-states"),
     [SOURCES.routes]: { type: "geojson", data: routeData(input.routes) },
@@ -450,10 +499,10 @@ export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
   };
   if (input.bubbles) sources[SOURCES.bubbles] = { type: "geojson", data: bubbleData(input.bubbles) };
   const below: LayerSpec[] = [];
-  if (input.regionMax !== null) {
-    sources[SOURCES.countries] = boundarySource("countries");
-    below.push(...regionLayers(p, input.regionMax));
-  }
+  if (outline || input.regionMax !== null) sources[SOURCES.countries] = boundarySource("countries");
+  if (outline) below.push(outlineBaseLayers(base, p)[0]);
+  if (input.regionMax !== null) below.push(...regionLayers(p, input.regionMax));
+  if (outline) below.push(outlineBaseLayers(base, p)[1]);
   below.push(statesLineLayer(p), outlineLayer(p));
   const top: LayerSpec[] = [...routeLayers(p), pointLayer(p), pointLabelLayer(p), pointBoxLayer()];
   if (input.cluster) top.push(clusterLayer(p), clusterCountLayer(p));
@@ -462,6 +511,6 @@ export function composeStyle(base: StyleSpec, input: OverlayInput): StyleSpec {
   return {
     ...base,
     sources,
-    layers: [...base.layers.slice(0, split), ...below, ...base.layers.slice(split), ...top],
+    layers: [...baseLayers.slice(0, split), ...below, ...baseLayers.slice(split), ...top],
   };
 }

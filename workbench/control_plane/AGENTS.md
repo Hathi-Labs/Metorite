@@ -140,6 +140,13 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    Fences: conformance rule 9, `src/lib/maps/layers.test.ts`, `styles.test.ts`,
    `tileLoader.test.ts`, `requests.test.ts`, `e2e/map-view.spec.ts` and
    `src/app/api/maps/[[...path]]/route.test.ts`.
+   `basemap="outline"` (STU-MAPS MAPS-1b-i) draws the boundary files with no
+   street map, and it asks for no tile. A boundary 404 means maps are off, as a
+   tile 404 does. The map card of the chat is `src/components/maps/MapToolCard.tsx`,
+   and `src/lib/maps/card.ts` holds its rules. It reads the `map_card` event of
+   `show_map`. `src/lib/maps/records.ts` is the one home of `colorOf` and
+   `isApproximate`, so a CRM pin and a card pin draw alike. Fences:
+   `card.test.ts`, `records.test.ts` and `e2e/chat-map-card.spec.ts`.
    **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
    chat templates, the report card and the App Home draw it. Do not add a
    second tile. **`src/components/ui/CardTile.tsx` is the one place tile.**

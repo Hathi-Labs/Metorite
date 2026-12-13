@@ -37,6 +37,7 @@ import {
   ringData,
   SOURCES,
   STATES_MIN_ZOOM,
+  STREET_SOURCE,
 } from "./layers";
 import { HUE_TOKENS, hueOf, isStatusHue, mapPalette, parseColor, toHex, type MapPalette } from "./paint";
 import { FONT_STACKS } from "./requests";
@@ -301,5 +302,52 @@ describe("one style", () => {
   it("the mode follows the background token", () => {
     expect(palette("dark").mode).toBe("dark");
     expect(palette("light").mode).toBe("light");
+  });
+});
+
+describe("the outline basemap asks for no tile (STU-MAPS MAPS-1b-i done-when 11)", () => {
+  const input = (basemap?: "street" | "outline", regionMax: number | null = 7) => ({
+    palette: palette(), markers: MARKERS, cluster: true, ring: null, routes: [], regionMax, basemap,
+  });
+
+  it("drops the street source and each of its layers, and names no tile URL", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const style = composeStyle(mapStyle(mode), input("outline"));
+      expect(style.sources[STREET_SOURCE], mode).toBeUndefined();
+      expect(style.layers.filter((l) => l.source === STREET_SOURCE), mode).toEqual([]);
+      expect(Object.values(style.sources).some((s) => s.type === "vector"), mode).toBe(false);
+      expect(JSON.stringify(style), mode).not.toContain("cc-map://tiles");
+    }
+  });
+
+  it("keeps the water, and draws the land, the countries, the states and the official outline", () => {
+    const base = mapStyle("light");
+    const style = composeStyle(base, input("outline", null));
+    const ids = style.layers.map((l) => l.id);
+    expect(ids[0]).toBe("background");
+    for (const id of [LAYERS.land, LAYERS.countriesLine, LAYERS.statesLine, LAYERS.outline]) expect(ids, id).toContain(id);
+    expect(style.sources[SOURCES.countries]).toMatchObject({ data: "cc-map://boundary/countries" });
+    expect(style.sources[SOURCES.outline]).toMatchObject({ data: "cc-map://boundary/india-outline" });
+    const land = style.layers.find((l) => l.id === LAYERS.land)!;
+    expect(land.paint?.["fill-color"]).toBe(base.layers.find((l) => l.id === "earth")!.paint!["fill-color"]);
+    // India takes its line from the official outline, and each line stops at a regional zoom.
+    const lines = style.layers.find((l) => l.id === LAYERS.countriesLine)!;
+    expect(lines.filter).toEqual(["!=", ["get", "key"], "IN"]);
+    expect(lines.maxzoom).toBe(BORDER_MAX_ZOOM);
+  });
+
+  it("puts the region fills over the land, and the lines over the fills", () => {
+    const ids = composeStyle(mapStyle("light"), input("outline")).layers.map((l) => l.id);
+    expect(ids.indexOf(LAYERS.land)).toBeLessThan(ids.indexOf(LAYERS.countriesFill));
+    expect(ids.indexOf(LAYERS.statesFill)).toBeLessThan(ids.indexOf(LAYERS.countriesLine));
+    expect(ids.indexOf(LAYERS.countriesLine)).toBeLessThan(ids.indexOf(LAYERS.outline));
+    expect(ids.slice(-1)).toEqual([LAYERS.ring]);
+  });
+
+  it("the street basemap is the style of before, byte for byte", () => {
+    const base = mapStyle("dark");
+    expect(composeStyle(base, input("street"))).toEqual(composeStyle(base, input(undefined)));
+    expect(composeStyle(base, input("street")).sources[STREET_SOURCE]).toBeDefined();
+    expect(composeStyle(base, input("street")).layers.some((l) => l.id === LAYERS.land)).toBe(false);
   });
 });

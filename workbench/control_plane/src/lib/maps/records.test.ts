@@ -1,0 +1,80 @@
+/**
+ * The card of the chat and the CRM Map layout share the look of a record (STU-MAPS MAPS-1b-i,
+ * task 6256, done-when 12).
+ *
+ * The owner asked on 2026-12-13 that the chat map reuses "the map that even the CRM is used
+ * for". So `colorOf` and `isApproximate` have ONE home, `records.ts`, and both draw paths read
+ * it. This file fails when one of them takes its own copy, or when a pin of the card and the same
+ * pin of the CRM layout get two colours.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { describe, expect, it } from "vitest";
+
+import { toMarker, type MapPointWire } from "@/app/crm/lib/map";
+import { THEME } from "@/lib/theme/themes";
+
+import { cardColorBy, mapCardOf } from "./card";
+import { markerData } from "./layers";
+import { mapPalette, pointColor } from "./paint";
+import { RECORD_ENTITIES, colorOf, isApproximate } from "./records";
+import type { MapToken } from "./types";
+
+const SRC = fileURLToPath(new URL("../..", import.meta.url));
+const read = (rel: string) => readFileSync(join(SRC, rel), "utf8");
+
+function palette(mode: "light" | "dark") {
+  const c = THEME.colors[mode] as unknown as Record<string, string>;
+  const camel = (name: string) => name.replace(/-([a-z])/g, (_, x: string) => x.toUpperCase());
+  return mapPalette((name: MapToken) => c[name] ?? c[camel(name)]);
+}
+
+const POINT: MapPointWire = {
+  id: "a", name: "Kaveri Foods", lat: 12.97, lng: 77.59, precision: "city", kind: "won", status_id: null,
+  owner: "ravi@x.test",
+};
+
+describe("one home for the look of a record", () => {
+  it("the rules", () => {
+    expect(colorOf("deals")).toEqual({ key: "kind", scale: "status" });
+    expect(colorOf("leads")).toEqual({ key: "kind", scale: "status" });
+    expect(colorOf("contacts")).toEqual({ key: "owner", scale: "category" });
+    expect(colorOf("organizations")).toEqual({ key: "owner", scale: "category" });
+    expect(isApproximate("pin")).toBe(false);
+    expect(isApproximate("city")).toBe(true);
+    expect(isApproximate(null)).toBe(true);
+  });
+
+  it("the CRM layout and the card import the rules from here, and keep no copy", () => {
+    const layout = read("app/crm/components/MapLayout.tsx");
+    const crmLib = read("app/crm/lib/map.ts");
+    const card = read("lib/maps/card.ts");
+    expect(layout).toMatch(/import \{ colorOf, isApproximate \} from "@\/lib\/maps\/records";/);
+    expect(crmLib).toMatch(/import \{ isApproximate \} from "@\/lib\/maps\/records";/);
+    expect(card).toMatch(/from "\.\/records";/);
+    for (const [name, src] of [["MapLayout.tsx", layout], ["map.ts", crmLib], ["card.ts", card]]) {
+      expect(src, name).not.toMatch(/function (colorOf|isApproximate)\b/);
+    }
+  });
+
+  it("a pin of the card and the same pin of the CRM layout draw one colour, in each mode", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const p = palette(mode);
+      for (const entity of RECORD_ENTITIES) {
+        const crm = toMarker(POINT)!;
+        const card = mapCardOf({
+          id: "c", entity, markers: [{ id: "a", lat: 12.97, lng: 77.59, label: "Kaveri Foods",
+            approximate: true, props: { kind: "won", owner: "ravi@x.test" } }],
+        })!;
+        const crmColour = pointColor(crm, colorOf(entity), p);
+        expect(pointColor(card.markers[0], cardColorBy(card), p), `${mode} ${entity}`).toBe(crmColour);
+        // The hollow ring of an approximate point is the same feature in both.
+        const a = markerData([crm], colorOf(entity), p).features[0].properties;
+        const b = markerData(card.markers, cardColorBy(card), p).features[0].properties;
+        expect(b, `${mode} ${entity}`).toEqual(a);
+      }
+    }
+  });
+});

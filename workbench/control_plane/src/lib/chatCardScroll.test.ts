@@ -33,6 +33,8 @@ const CARD_FILES = [
   "components/studio/StudioRecordsCard.tsx",
   // STU-F6a: the skill offer of a finished turn.
   "components/studio/SkillOfferCard.tsx",
+  // STU-MAPS MAPS-1b-i: the map card of show_map.
+  "components/maps/MapToolCard.tsx",
 ];
 
 /** A class string that caps a height and scrolls inside it. */

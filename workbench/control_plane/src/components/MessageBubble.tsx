@@ -23,6 +23,7 @@ import ProjectToolCards, {
 } from "@/components/projects/ProjectToolCards";
 import ProfileToolCards from "@/components/profile/ProfileToolCards";
 import StudioToolCards from "@/components/studio/StudioToolCards";
+import MapToolCards from "@/components/maps/MapToolCard";
 import SkillOfferCard from "@/components/studio/SkillOfferCard";
 import { crmEvidence } from "@/components/crm/CrmEvidence";
 import type { ToolEvent } from "@/components/MarkdownMessage";
@@ -1091,6 +1092,9 @@ function MessageBubble({
       {/* The approval card of a Studio record change (STU-B2c-2c). Inert
           unless the message holds an ask of a studio_record_* write tool. */}
       <StudioToolCards toolEvents={dedupedToolEvents} sessionId={sessionId} />
+      {/* The map card of the chat (STU-MAPS MAPS-1b-i). Inert unless the message holds a
+          `map_card` event of show_map. */}
+      <MapToolCards customEvents={message.customEvents} />
       <GenerativeUIPanel
         agentState={message.agentState}
         customEvents={message.customEvents}

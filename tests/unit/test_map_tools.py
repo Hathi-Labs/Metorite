@@ -1,0 +1,413 @@
+"""The map tool of the chat (STU-MAPS MAPS-1b-i, task 6256, done-when 2 and 10).
+
+Spec: ``project-docs/specs/ai_studio_rows/STU-MAPS.md``, MAPS-1b D1 to D3. Code:
+``acb_skills/map_tools.py`` and ``acb_skills/map_regions.py``.
+
+What this holds, with a fake gateway (the R8 half is ``test_map_tools_r8.py``):
+
+1. More than 200 points is a refusal, never a cut, and no read runs.
+2. A bad point and an invented point are refused. A point whose numbers are in the
+   member's words of this turn passes.
+3. An unknown region and a value that is not a number are left out and named.
+4. The basemap is ``outline`` for regions with no point, else ``street``.
+5. ``source`` asks ``GET /crm/map/points`` with the entity and the ids only, as the
+   member of the run binding. The tool takes no org, and a ``source`` with an org
+   key is refused.
+6. No log line and no answer holds a coordinate.
+7. The card is ONE CUSTOM event ``map_card`` with the checked points.
+8. The table of the regions equals the keys of the boundary files.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+from acb_common import bind_run_context, get_settings, run_context_scope
+from acb_skills import crm_tools
+from acb_skills import map_regions as mr
+from acb_skills import map_tools as mt
+from acb_skills.tool_annotations import get_annotations
+from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
+
+ROOT = Path(__file__).resolve().parents[2]
+BOUNDARIES = ROOT / "apps" / "services" / "gateway" / "gateway" / "maps" / "data"
+MEMBER = "asha@maps1b.test"
+TOKEN = "internal-token-maps1b"
+A = "aaaaaaaa-1111-4111-8111-111111111111"
+B = "bbbbbbbb-2222-4222-8222-222222222222"
+C = "cccccccc-3333-4333-8333-333333333333"
+#: Coordinates that no other text of a test holds, so a leak shows.
+LAT, LNG = 12.971599, 77.594566
+
+
+@contextlib.contextmanager
+def _run(words: str = "", *, member: str = MEMBER) -> Iterator[None]:
+    """The binding of one run: the run context, the artifact context with the
+    member's own words, and the memory id that ``crm_tools`` reads."""
+    from acb_skills.memory_tools import _bind_memory_user_id, _unbind_memory_user_id
+
+    with run_context_scope(), artifact_context_scope():
+        bind_run_context(run_id="r-maps1b", user=member, member_verified=True)
+        bind_artifact_context(session_id="maps1b-chat", member=member, agent_name="orchestrator",
+                              run_id="r-maps1b", member_message=words)
+        binding = _bind_memory_user_id(member)
+        try:
+            yield
+        finally:
+            _unbind_memory_user_id(binding)
+
+
+class Gateway:
+    """A fake gateway for ``crm_tools._get``. It keeps each request."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.answer: tuple[int, Any] = (200, {"points": []})
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        status, body = self.answer
+        return httpx.Response(status, json=body)
+
+
+@pytest.fixture
+def gateway(monkeypatch: pytest.MonkeyPatch) -> Gateway:
+    g = Gateway()
+    real = httpx.AsyncClient
+
+    def client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        return real(*args, transport=httpx.MockTransport(g.handler), **kwargs)
+
+    monkeypatch.setattr(crm_tools.httpx, "AsyncClient", client)
+    monkeypatch.setattr(get_settings(), "gateway_internal_token", TOKEN, raising=False)
+    return g
+
+
+class Cards:
+    """The events that the tool puts on the run stream."""
+
+    def __init__(self) -> None:
+        self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.got: list[dict[str, Any]] = []
+
+    def all(self) -> list[dict[str, Any]]:
+        while not self.queue.empty():
+            self.got.append(self.queue.get_nowait())
+        return self.got
+
+
+@pytest.fixture
+def cards(monkeypatch: pytest.MonkeyPatch) -> Cards:
+    from orchestrator import executor
+
+    seen = Cards()
+    monkeypatch.setattr(executor, "resolve_run_queue", lambda key=None: seen.queue)
+    return seen
+
+
+def _point(record: str, lat: float, lng: float, name: str = "Kaveri Foods",
+           precision: str = "pin", kind: str = "open") -> dict[str, Any]:
+    return {"id": record, "name": name, "lat": lat, "lng": lng, "precision": precision,
+            "kind": kind, "owner": "ravi@maps1b.test", "status_id": None}
+
+
+def _markers(n: int, lat: float = LAT, lng: float = LNG) -> str:
+    return json.dumps([{"label": f"Site {i}", "lat": lat, "lng": lng} for i in range(n)])
+
+
+# ── 1. The cap ──────────────────────────────────────────────────────────────
+
+
+async def test_over_200_points_is_a_refusal_and_never_a_cut(gateway, cards) -> None:
+    with _run(f"{LAT}, {LNG}"):
+        text = await mt.show_map(markers=_markers(201))
+    assert text.startswith("Refused:") and "200" in text and "regions" in text
+    assert "Nothing was cut" in text
+    assert cards.all() == []
+    with _run():
+        ids = [f"{i:08x}-1111-4111-8111-111111111111" for i in range(201)]
+        text = await mt.show_map(source=json.dumps({"entity": "leads", "ids": ids}))
+    assert text.startswith("Refused:") and "201" in text
+    assert gateway.requests == [], "a call past the cap reads nothing"
+
+
+async def test_the_points_of_the_model_and_the_source_count_together(gateway, cards) -> None:
+    ids = [f"{i:08x}-1111-4111-8111-111111111111" for i in range(150)]
+    with _run(f"{LAT}, {LNG}"):
+        text = await mt.show_map(markers=_markers(51),
+                                 source=json.dumps({"entity": "leads", "ids": ids}))
+    assert text.startswith("Refused:") and "201" in text
+    assert gateway.requests == []
+
+
+async def test_200_points_draw(gateway, cards) -> None:
+    with _run(f"{LAT}, {LNG}"):
+        text = await mt.show_map(markers=_markers(200))
+    assert text.startswith("Map shown"), text
+    assert len(cards.all()[0]["value"]["markers"]) == 200
+
+
+def test_the_cap_equals_the_cap_of_the_route() -> None:
+    from gateway.routes.crm import map_points
+
+    assert mt.MAX_MARKERS == map_points.POINTS_MAX_IDS == 200
+
+
+# ── 2. A bad point and an invented point ────────────────────────────────────
+
+
+@pytest.mark.parametrize("point", [
+    {"label": "x", "lat": 91.5, "lng": 77.59},
+    {"label": "x", "lat": 12.97, "lng": 181.25},
+    {"label": "x", "lat": "north", "lng": 77.59},
+    {"label": "x", "lat": True, "lng": 77.59},
+    {"label": "x"},
+])
+async def test_a_bad_point_is_refused(gateway, cards, point) -> None:
+    with _run("12.97, 77.59 and 91.5 and 181.25"):
+        text = await mt.show_map(markers=json.dumps([point]))
+    assert text.startswith("Refused:") and "point 1" in text
+    assert cards.all() == []
+
+
+async def test_a_point_that_the_member_did_not_give_is_refused(gateway, cards) -> None:
+    with _run("show our Pune office on a map"):
+        text = await mt.show_map(markers=json.dumps([{"label": "Pune", "lat": 18.52, "lng": 73.86}]))
+    assert text.startswith("Refused:") and "Never make up a coordinate" in text
+    assert "source" in text
+    assert cards.all() == []
+
+
+async def test_a_point_needs_both_numbers_of_the_member(gateway, cards) -> None:
+    with _run("the office is at 18.52 north"):
+        text = await mt.show_map(markers=json.dumps([{"label": "Pune", "lat": 18.52, "lng": 73.86}]))
+    assert text.startswith("Refused:")
+
+
+async def test_a_point_from_the_members_words_draws(gateway, cards) -> None:
+    with _run("pin 18.5204, 73.8567 and 33.86 S, 151.21 E"):
+        text = await mt.show_map(markers=json.dumps([
+            {"label": "Pune", "lat": 18.5204, "lng": 73.8567},
+            {"label": "Sydney", "lat": -33.86, "lng": 151.21},
+        ]))
+    assert text.startswith("Map shown"), text
+    card = cards.all()[0]["value"]
+    assert [(m["label"], m["lat"], m["lng"]) for m in card["markers"]] == [
+        ("Pune", 18.5204, 73.8567), ("Sydney", -33.86, 151.21)]
+
+
+def test_a_number_matches_only_to_the_decimals_of_the_member() -> None:
+    numbers = mt.member_numbers("at 12.97 and 77.5946")
+    assert mt.grounded(12.97, numbers) and mt.grounded(12.974, numbers)
+    assert not mt.grounded(12.98, numbers)
+    assert mt.grounded(77.5946, numbers) and not mt.grounded(77.59, numbers)
+    assert mt.member_numbers("12 customers in 2026") == []
+
+
+# ── 3. The regions ──────────────────────────────────────────────────────────
+
+
+async def test_an_unknown_region_is_left_out_and_named(gateway, cards) -> None:
+    with _run("sales by state"):
+        text = await mt.show_map(regions=json.dumps(
+            {"Karnataka": 120, "Atlantis": 5, "Kerala": "lots", "Jammu & Kashmir": 4, "fr": 2}))
+    assert text.startswith("Map shown"), text
+    assert "«Atlantis» (not a state of India or a country)" in text
+    assert "«Kerala» (the value is not a number)" in text
+    assert cards.all()[0]["value"]["regions"] == {"IN-KA": 120.0, "IN-JK": 4.0, "FR": 2.0}
+
+
+async def test_only_unknown_regions_is_a_refusal_that_names_them(gateway, cards) -> None:
+    with _run():
+        text = await mt.show_map(regions=json.dumps({"Atlantis": 5}))
+    assert text.startswith("Refused:") and "«Atlantis»" in text
+    assert cards.all() == []
+
+
+@pytest.mark.parametrize(("name", "key"), [
+    ("Karnataka", "IN-KA"), ("karnataka", "IN-KA"), ("IN-ka", "IN-KA"), ("Odisha", "IN-OD"),
+    ("Orissa", "IN-OD"), ("Telangana", "IN-TS"), ("Uttarakhand", "IN-UK"),
+    ("Chhattisgarh", "IN-CG"), ("Andaman and Nicobar", "IN-AN"), ("Daman and Diu", "IN-DH"),
+    ("USA", "US"), ("United Kingdom", "GB"), ("France", "FR"), ("Bahamas", "BS"),
+    ("Aland", "AX"), ("Curacao", "CW"), ("Atlantis", None), ("", None),
+])
+def test_a_name_gives_the_key_of_the_boundary_files(name, key) -> None:
+    assert mr.region_key(name) == key
+
+
+def test_the_table_of_the_regions_equals_the_boundary_files() -> None:
+    def keys(name: str) -> dict[str, str]:
+        data = json.loads((BOUNDARIES / name).read_text(encoding="utf-8"))
+        return {f["properties"]["key"]: f["properties"]["name"] for f in data["features"]}
+
+    states, countries = keys("india-states.geojson"), keys("countries.geojson")
+    assert set(mr.STATES) == set(states)
+    assert set(mr.COUNTRIES) == set(countries)
+    for table in (states, countries):
+        for key, name in table.items():
+            if name.isascii():
+                assert mr.region_key(name) == key, (key, name)
+    assert set(mr.ALIASES.values()) <= set(mr.STATES) | set(mr.COUNTRIES)
+
+
+# ── 4. The basemap ──────────────────────────────────────────────────────────
+
+
+async def test_the_basemap_follows_the_query(gateway, cards) -> None:
+    with _run(f"{LAT}, {LNG}"):
+        await mt.show_map(regions=json.dumps({"Karnataka": 3}))
+        await mt.show_map(markers=_markers(1))
+        await mt.show_map(markers=_markers(1), regions=json.dumps({"Kerala": 1}))
+        await mt.show_map(regions=json.dumps({"Kerala": 1}), basemap="street")
+        refused = await mt.show_map(regions=json.dumps({"Kerala": 1}), basemap="satellite")
+    assert [c["value"]["basemap"] for c in cards.all()] == ["outline", "street", "street", "street"]
+    assert refused.startswith("Refused:") and "street or outline" in refused
+
+
+async def test_nothing_to_show_is_a_refusal(gateway, cards) -> None:
+    with _run():
+        text = await mt.show_map()
+    assert text.startswith("Refused:") and cards.all() == []
+
+
+# ── 5. The source, as the member ────────────────────────────────────────────
+
+
+async def test_the_source_reads_the_route_as_the_member_with_no_org(gateway, cards) -> None:
+    gateway.answer = (200, {"points": [
+        _point(A, LAT, LNG), _point(B, 18.52, 73.86, precision="city", kind="won"),
+        _point("dddddddd-4444-4444-8444-444444444444", 1.0, 1.0, name="not asked"),
+    ], "not_on_map": 1})
+    with _run("show these customers on a map"):
+        text = await mt.show_map(source=json.dumps({"entity": "companies", "ids": [A, B, C, A]}))
+    assert text.startswith("Map shown"), text
+    (request,) = gateway.requests
+    assert request.method == "GET" and request.url.path == "/crm/map/points"
+    query = {k: v[0] for k, v in parse_qs(request.url.query.decode()).items()}
+    assert query == {"entity": "organizations", "ids": f"{A},{B},{C}"}
+    assert request.headers["x-user-email"] == MEMBER
+    assert request.headers["authorization"] == f"Bearer {TOKEN}"
+    assert not [h for h in request.headers if "org" in h.lower() or "tenant" in h.lower()]
+    card = cards.all()[0]["value"]
+    assert [m["id"] for m in card["markers"]] == [A, B], "a point that was not asked is dropped"
+    assert card["markers"][0]["approximate"] is False and card["markers"][1]["approximate"] is True
+    assert card["markers"][1]["props"] == {"kind": "won", "owner": "ravi@maps1b.test"}
+    assert card["entity"] == "organizations" and card["not_on_map"] == 1
+    assert "1 of 3 records have no point, or were not found" in text
+
+
+def test_the_tool_takes_no_org_and_no_member() -> None:
+    params = set(inspect.signature(mt.show_map).parameters)
+    assert params == {"markers", "title", "basemap", "regions", "source"}
+
+
+@pytest.mark.parametrize("source", [
+    {"entity": "leads", "ids": [A], "org": "other-org"},
+    {"entity": "tickets", "ids": [A]},
+    {"entity": "leads", "ids": ["not-an-id"]},
+    {"entity": "leads", "ids": []},
+    "not json",
+])
+async def test_a_bad_source_is_refused_before_any_read(gateway, cards, source) -> None:
+    with _run():
+        text = await mt.show_map(source=source if isinstance(source, str) else json.dumps(source))
+    assert text.startswith("Refused:") and gateway.requests == []
+
+
+@pytest.mark.parametrize(("answer", "words"), [
+    ((404, {"detail": {"code": "map_points_off", "message": "off"}}), "not on for this company"),
+    ((404, {"detail": "Not Found"}), "The CRM is off"),
+    ((403, {"detail": "no"}), "Refused:"),
+    ((500, {"detail": "boom"}), "did not answer"),
+])
+async def test_a_refusal_of_the_route_is_a_refusal_of_the_tool(gateway, cards, answer, words) -> None:
+    gateway.answer = answer
+    with _run():
+        text = await mt.show_map(source=json.dumps({"entity": "leads", "ids": [A]}))
+    assert text.startswith("Refused:") and words in text
+    assert cards.all() == []
+
+
+async def test_a_run_with_no_member_reads_nothing(gateway, cards) -> None:
+    with _run(member=""):
+        text = await mt.show_map(source=json.dumps({"entity": "leads", "ids": [A]}))
+    assert text.startswith("Refused:") and gateway.requests == []
+
+
+# ── 6. No coordinate in a log or an answer ──────────────────────────────────
+
+
+async def test_no_log_line_and_no_answer_holds_a_coordinate(gateway, cards, caplog, capsys) -> None:
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    gateway.answer = (200, {"points": [_point(A, LAT, LNG)]})
+    answers = []
+    with _run(f"the depot is at {LAT}, {LNG}"):
+        answers.append(await mt.show_map(markers=_markers(1)))
+        answers.append(await mt.show_map(source=json.dumps({"entity": "leads", "ids": [A]})))
+        answers.append(await mt.show_map(markers=_markers(1, lat=LAT + 1)))  # refused
+    out = capsys.readouterr()
+    logged = caplog.text + out.out + out.err
+    for text in (logged, *answers):
+        assert "12.97" not in text and "77.59" not in text and "13.97" not in text
+    assert "map_tools.shown" in logged
+
+
+# ── 7. The card ─────────────────────────────────────────────────────────────
+
+
+async def test_the_card_is_one_custom_event_with_the_checked_points(gateway, cards) -> None:
+    with _run(f"{LAT}, {LNG}"):
+        await mt.show_map(markers=json.dumps([{"label": "  Depot​ one ", "lat": LAT,
+                                                "lng": LNG}]), title="Our depots")
+    (event,) = cards.all()
+    assert event["type"] == "CUSTOM" and event["name"] == mt.EVENT == "map_card"
+    card = event["value"]
+    assert set(card) == {"id", "title", "basemap", "markers", "regions", "entity", "not_on_map"}
+    assert card["title"] == "Our depots"
+    assert card["markers"] == [{"id": "m1", "lat": LAT, "lng": LNG, "label": "Depot one"}]
+
+
+async def test_a_run_with_no_stream_says_that_no_card_shows(gateway, monkeypatch) -> None:
+    from orchestrator import executor
+
+    monkeypatch.setattr(executor, "resolve_run_queue", lambda key=None: None)
+    with _run(f"{LAT}, {LNG}"):
+        text = await mt.show_map(markers=_markers(1))
+    assert text.startswith("No map card can show in this chat")
+
+
+# ── The risk and the registries ─────────────────────────────────────────────
+
+
+def test_the_tool_reads_only_and_stays_inside() -> None:
+    assert get_annotations("show_map") == {
+        "read_only": True, "destructive": False, "idempotent": True, "open_world": False}
+
+
+def test_the_tool_is_a_display_tool_and_web_only() -> None:
+    from acb_skills import whatsapp_ui
+    from acb_skills.subagent_contract import DISPLAY_TOOLS
+
+    assert "show_map" in DISPLAY_TOOLS
+    assert "show_map" in whatsapp_ui.WITHHELD_TOOLS and "show_map" in whatsapp_ui.WHATSAPP_FORMS
+
+
+def test_the_pack_owner_builds_the_tool() -> None:
+    from acb_skills import skill_families as sf
+
+    family = sf.SKILL_FAMILIES["maps"]
+    assert family["tools"] == ("show_map",) and family["owner"] == "org-admin"
+    assert [mt.show_map] == mt.MAP_TOOLS
+    source = (ROOT / "apps" / "agents" / "agent-org-admin" / "agents.py").read_text(encoding="utf-8")
+    assert "*MAP_TOOLS" in source

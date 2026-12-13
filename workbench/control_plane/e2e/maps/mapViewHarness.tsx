@@ -21,7 +21,9 @@ import { cellDegreesFor } from "@/app/crm/lib/map";
 import { resolveHue, statusAccent } from "@/lib/statusAccent";
 import type { MapAnswer, MapAsk, MapBubbleWire, MapPointWire } from "@/app/crm/lib/map";
 import { inBounds } from "@/app/crm/lib/map";
+import { MapToolCard } from "@/components/maps/MapToolCard";
 import MapView from "@/components/ui/MapView";
+import { mapCardOf } from "@/lib/maps/card";
 import Button from "@/components/ui/Button";
 import { encodeLine } from "@/lib/maps/geo";
 import { fetchTransport, shellTokens } from "@/lib/maps/host";
@@ -373,6 +375,42 @@ function LayoutHarness() {
   );
 }
 
-if (CASE === "layout") void watchMaps().then(() => createRoot(document.getElementById("root")!).render(<LayoutHarness />));
+/**
+ * The map card of the chat (STU-MAPS MAPS-1b-i): the value of a stubbed `map_card` event, as the
+ * tool `show_map` puts it on the stream. `kind=points` draws three pins of the member's words on
+ * the street map. `kind=crm` draws three CRM companies, one of them approximate. `kind=states`
+ * draws sales by state on the outline map.
+ */
+const CARD_KIND = params.get("kind") ?? "points";
+const CARD_VALUES: Record<string, unknown> = {
+  points: {
+    id: "card-points", title: "Our depots", basemap: "street", entity: "", not_on_map: 0, regions: {},
+    markers: [
+      { id: "m1", lat: 12.97, lng: 77.59, label: "Bengaluru depot" },
+      { id: "m2", lat: 13.08, lng: 80.27, label: "Chennai depot" },
+      { id: "m3", lat: 17.39, lng: 78.49, label: "Hyderabad depot" },
+    ],
+  },
+  crm: {
+    id: "card-crm", title: "Customers", basemap: "street", entity: "organizations", not_on_map: 2, regions: {},
+    markers: [
+      { id: "a", lat: 12.97, lng: 77.59, label: "Kaveri Foods", approximate: false, props: { kind: "", owner: "asha@example.test" } },
+      { id: "b", lat: 18.52, lng: 73.86, label: "Shree Mills", approximate: true, props: { kind: "", owner: "ravi@example.test" } },
+      { id: "c", lat: 19.08, lng: 72.88, label: "Lotus Textiles", approximate: false, props: { kind: "", owner: "meera@example.test" } },
+    ],
+  },
+  states: {
+    id: "card-states", title: "Sales by state", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { "IN-KA": 120, "IN-MH": 80, "IN-TN": 55, "IN-TS": 40, "IN-DL": 30, "IN-KL": 12 },
+  },
+};
+
+function CardHarness() {
+  const card = mapCardOf(CARD_VALUES[CARD_KIND]);
+  return <div style={{ maxWidth: 720 }}>{card ? <MapToolCard card={card} /> : null}</div>;
+}
+
+if (CASE === "card") void watchMaps().then(() => createRoot(document.getElementById("root")!).render(<CardHarness />));
+else if (CASE === "layout") void watchMaps().then(() => createRoot(document.getElementById("root")!).render(<LayoutHarness />));
 else if (CASE === "lazy") createRoot(document.getElementById("root")!).render(<Harness />);
 else void watchMaps().then(() => createRoot(document.getElementById("root")!).render(<Harness />));

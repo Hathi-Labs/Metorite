@@ -67,6 +67,13 @@ export type MapFit = "markers" | "none" | MapBounds;
 
 export type MapMode = "light" | "dark";
 
+/**
+ * The basemap (STU-MAPS MAPS-1b-i). `street` draws our own street map. `outline` draws only the
+ * boundary files: the land, the countries, the states and the official outline of India. It asks
+ * for no tile, so a map of figures by region costs no call to the street map.
+ */
+export type MapBasemap = "street" | "outline";
+
 /** The boundary files of 11c (`gateway/maps/data/`). */
 export const BOUNDARY_NAMES = ["india-outline", "india-states", "countries"] as const;
 export type BoundaryName = (typeof BOUNDARY_NAMES)[number];

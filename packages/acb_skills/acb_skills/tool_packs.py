@@ -78,6 +78,8 @@ __all__ = [
     "DECAY_TURNS",
     "LOAD_RETIRED_PLAIN",
     "LOAD_TOOL",
+    "MAPS_PACK",
+    "MAPS_RULES_MAX_WORDS",
     "MAX_PACKS",
     "MAX_PACK_TOOLS",
     "MAX_REQUEST_TOOLS",
@@ -2570,6 +2572,51 @@ _TEAM_CHATS_DELEGATION_REFUSED = (
     "No team chat agent exists to hand the task to."
 )
 
+# ── The maps pack (STU-MAPS MAPS-1b-i, task 6256, D5) ────────────────────────
+
+#: The most words of the rules of the ``maps`` pack (D5). Fence:
+#: ``tests/unit/test_map_pack_words.py``.
+MAPS_RULES_MAX_WORDS = 80
+
+#: The rules of the ``maps`` pack: when Mira reaches for the map, and which map.
+#: They pin four cases: a place question gets the map, a question with no place
+#: gets none, figures by region get the outline map, and points get the street
+#: map. The owner (``org-admin``) has no persona text, and it never runs as an
+#: agent. Fence: ``tests/unit/test_map_pack_words.py``.
+_MAPS_RULES = """MAP TOOL. Use show_map yourself.
+- A question about places gets a map: sites, customers by place, a route, a region.
+- A question with no place gets no map.
+- Figures by region: basemap outline, with regions.
+- Points or a route: basemap street. For CRM records, pass their ids in source.
+- Never make up a coordinate.
+- After the map, say in one line what it shows.
+"""
+
+#: The words of the ``maps`` pack (D5). A bare "map", "state" or "route" is out:
+#: "map the columns", "the state of the deal" and "route this ticket" name no
+#: place, and the Company map is another page. Fence: ``test_map_pack_words.py``.
+_MAPS_WORDS = (
+    "on a map", "on the map", "on map", "a map of", "map of", "show a map", "show me a map",
+    "show the map", "in a map", "map view", "heat map", "heatmap", "plot them", "plot these",
+    "plot on", "pin them", "by state", "by states", "state wise", "state-wise", "statewise",
+    "by region", "by regions", "region wise", "region-wise", "by city", "by cities", "city wise",
+    "city-wise", "by country", "by countries", "country wise", "country-wise", "by district",
+    "which cities", "which states", "which countries", "what cities", "where are our",
+    "where our", "located", "locations", "our sites", "site locations", "route from",
+    "road distance", "distance between", "how far is", "geography", "geographic",
+    "geographically",
+)
+
+#: A pair of coordinates in the member's words, such as ``12.9716, 77.5946``.
+_COORDINATE_PAIR = re.compile(r"(?<![\w.])-?\d{1,2}\.\d{2,8}\s*,\s*-?\d{1,3}\.\d{2,8}(?![\w.])")
+
+#: The answer to a hand-off to the owner of the ``maps`` pack, modelled on
+#: :data:`_TEAM_CHATS_DELEGATION_REFUSED`.
+_MAPS_DELEGATION_REFUSED = (
+    "Not run. In this chat the map tool is yours: call it yourself. "
+    "No map agent exists to hand the task to."
+)
+
 # ── The chat-files pack (PAR-11 part c, chat_parity.md wave P-7, task 4014) ─
 
 #: The rules of the ``chat-files`` pack: the files of this chat. The tools that
@@ -3235,6 +3282,21 @@ PACKS: dict[str, Pack] = {
         handoff_swap=(_CRM_NO_AGENT_LINE, _CRM_NO_AGENT_LINE),
         loader_route=_CRM_RECORDS_LOAD_LINE,
     ),
+    # STU-MAPS MAPS-1b-i (task 6256, D5): the map card of the chat, one tool. Owned by
+    # org-admin, a pack-only owner with no specialist, as team-chats. It is hidden for an
+    # organization off MAPS_ORGS (:func:`hidden_packs`), also where TOOL_PACKS is "*". It
+    # is NOT in FOLLOWS, and it has no surface. In the Studio, a map word asks for a map
+    # of a screen (1b-iii), so the words do not load it there.
+    "maps": Pack(
+        slug="maps",
+        when=("Load to show places on a map: sites, customers by place, a route, or figures "
+              "by region."),
+        rules=_MAPS_RULES,
+        references=(_COORDINATE_PAIR,),
+        words=_MAPS_WORDS,
+        delegation_refusal=_MAPS_DELEGATION_REFUSED,
+        quiet_on=("studio",),
+    ),
 }
 
 # ── The pack tools that read outside text (task 2492) ───────────────────────
@@ -3454,10 +3516,15 @@ AGENTS_PACK_PARENT = "projects"
 #: ``tests/unit/test_team_chats_pack.py``.
 TEAM_CHATS_PACK = "team-chats"
 
+#: STU-MAPS MAPS-1b-i (task 6256): the pack of the map card. An organization off
+#: ``MAPS_ORGS`` has no such pack: not in the allow list, not in a catalog, not in a
+#: list of the families. Fence: ``tests/unit/test_maps_pack_dark.py``.
+MAPS_PACK = "maps"
+
 #: The packs of the member's own chat in the web app. A read-only turn (the
 #: WhatsApp channel, a batch run) holds none of them, also when each tool of
 #: the pack only reads.
-WEB_CHAT_PACKS: frozenset[str] = frozenset({AGENTS_PACK, TEAM_CHATS_PACK})
+WEB_CHAT_PACKS: frozenset[str] = frozenset({AGENTS_PACK, TEAM_CHATS_PACK, MAPS_PACK})
 
 
 def hidden_packs(org: object) -> frozenset[str]:
@@ -3502,6 +3569,14 @@ def hidden_packs(org: object) -> frozenset[str]:
             hidden.add(TEAM_CHATS_PACK)
     except Exception:  # never show a hidden pack after a fault
         hidden.add(TEAM_CHATS_PACK)
+    # STU-MAPS MAPS-1b-i: the map card is hidden from each org off MAPS_ORGS.
+    try:
+        from acb_common.maps_flag import maps_on
+
+        if not maps_on(str(org or "").strip() or None):
+            hidden.add(MAPS_PACK)
+    except Exception:  # never show a hidden pack after a fault
+        hidden.add(MAPS_PACK)
     return frozenset(hidden)
 
 
@@ -3547,7 +3622,7 @@ def owner_packs(owner: str) -> tuple[str, ...]:
     return tuple(slug for slug in PACKS
                  if is_pack(slug) and slug not in (
                      AGENTS_PACK, MODULES_PACK, TEAM_CHATS_PACK, FUNNEL_PACK, FORM_DRAFTS_PACK,
-                     PRICES_PACK)
+                     PRICES_PACK, MAPS_PACK)
                  and str(SKILL_FAMILIES[slug].get("owner")) == str(owner))
 
 

@@ -19,6 +19,9 @@
  * - The part draws its own controls, card and states with the `ui/` primitives, so they take the
  *   one look: the zoom buttons, the credit, the card of the clicked point, and the states of
  *   loading, empty and failed with Try again (CRX rule 9).
+ * - `basemap="outline"` (MAPS-1b-i) draws the boundary files with no street map. It asks for no
+ *   tile and sends no probe of the street map. A boundary file that answers 404 means, as a tile
+ *   404 does, that the company has no map flag.
  */
 import "maplibre-gl/dist/maplibre-gl.css";
 
@@ -28,12 +31,13 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { boundsOf, clampHeight, INDIA_VIEW, placeCard as cardPlace, splitMarkers, splitNote, ViewEchoes } from "@/lib/maps/geo";
-import { composeStyle, LAYERS, SOURCES } from "@/lib/maps/layers";
+import { composeStyle, LAYERS, SOURCES, STREET_SOURCE } from "@/lib/maps/layers";
 import { canvasResolver, mapPalette, type MapPalette } from "@/lib/maps/paint";
 import { MAP_SCHEME, PAGE_WORKER_PATH, parseMapUrl } from "@/lib/maps/requests";
 import { createTileLoader, withRetry } from "@/lib/maps/tileLoader";
 import { mapStyle } from "@/lib/maps/styles";
 import type {
+  MapBasemap,
   MapBounds,
   MapBubble,
   MapColorBy,
@@ -99,6 +103,11 @@ export interface MapViewProps {
   height?: number;
   /** The words of the "nothing to show" state. */
   emptyText?: string;
+  /**
+   * `street` (the default) draws our own street map. `outline` draws the land, the countries, the
+   * states and the official outline of India only, and asks for no tile (MAPS-1b-i).
+   */
+  basemap?: MapBasemap;
   /** The accessible name of the map. */
   label: string;
 }
@@ -141,11 +150,22 @@ async function loadTile(request: Extract<MapRequest, { kind: "tile" }>, signal: 
   }
 }
 
-/** One request of another kind, with the retry of `retryDelay` that a tile gets too. */
+/**
+ * One request of another kind, with the retry of `retryDelay` that a tile gets too. A boundary file
+ * that answers 404 means that the org has neither map flag (MAPS-1a D10), as a tile 404 does. An
+ * outline map asks for no tile, so this is how it learns it (MAPS-1b-i).
+ */
 async function loadOnce(request: MapRequest, signal: AbortSignal): Promise<ArrayBuffer | null> {
   const transport = documentTransport;
   if (!transport) throw new Error("MapView has no transport");
-  return withRetry(() => transport(request, signal), signal);
+  try {
+    return await withRetry(() => transport(request, signal), signal);
+  } catch (err) {
+    if (request.kind === "boundary" && (err as { status?: unknown } | null)?.status === 404) {
+      for (const listener of refusedListeners) listener();
+    }
+    throw err;
+  }
 }
 
 async function protocolLoad(params: MapLibre.RequestParameters, abort: AbortController) {
@@ -199,9 +219,6 @@ function boundsOfMap(map: MapLibre.Map): MapBounds {
   const b = map.getBounds();
   return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
 }
-
-/** The source of the street map in the styles of `lib/maps/styles/`. */
-const STREET_SOURCE = "protomaps";
 
 /** An error of one tile of the street map. One tile that fails is not a failed map. */
 function isTileError(e: { tile?: unknown; sourceId?: string }): boolean {
@@ -269,6 +286,7 @@ export default function MapView({
   height,
   emptyText,
   label,
+  basemap = "street",
 }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -293,7 +311,7 @@ export default function MapView({
   const themeTick = useThemeTick();
 
   // The latest props, for the handlers that MapLibre holds. The sync effect below fills them.
-  const latest = useRef({ onMarkerClick, onBubbleClick, onViewChange, onMoveEnd, regions, renderCard });
+  const latest = useRef({ onMarkerClick, onBubbleClick, onViewChange, onMoveEnd, regions, renderCard, basemap });
 
   const split = useMemo(() => splitMarkers(markers, cluster), [markers, cluster]);
   useEffect(() => {
@@ -318,8 +336,9 @@ export default function MapView({
         routes: routes ?? [],
         regionMax,
         bubbles,
+        basemap,
       }),
-    [palette, split, cluster, colorBy, ring, routes, regionMax, bubbles],
+    [palette, split, cluster, colorBy, ring, routes, regionMax, bubbles, basemap],
   );
   const styleRef = useRef(style);
 
@@ -347,7 +366,7 @@ export default function MapView({
   // before the one that makes the map, so the map starts with the newest of each.
   useEffect(() => {
     documentTransport = transport;
-    latest.current = { onMarkerClick, onBubbleClick, onViewChange, onMoveEnd, regions, renderCard };
+    latest.current = { onMarkerClick, onBubbleClick, onViewChange, onMoveEnd, regions, renderCard, basemap };
     styleRef.current = style;
     placeCardRef.current = placeCard;
     openRef.current = openId;
@@ -375,7 +394,8 @@ export default function MapView({
      */
     const probe = async (map: MapLibre.Map, tile: TileId | undefined) => {
       outage = undefined;
-      if (gone || failed) return;
+      // An outline map draws no street map, so it never asks the street map server (MAPS-1b-i).
+      if (gone || failed || latest.current.basemap === "outline") return;
       const ask = tile ?? { z: 0, x: 0, y: 0 };
       const controller = new AbortController();
       probing = controller;
