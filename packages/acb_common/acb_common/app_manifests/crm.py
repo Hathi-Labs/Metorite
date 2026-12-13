@@ -685,6 +685,8 @@ CRM = App(
               off_door=_SETUP),
         # ── setup (CRM-SET SET-1a, task 6263, dark behind CRM_SETUP_CHAT_ORGS) ──
         # The pipelines and stages of one plan, as one change set, on one card.
+        # The dry run that feeds the card: it runs the apply and rolls it back.
+        Route("GET", "/crm/setup/preview", "crm_apply_setup", "A", off_door=_SETUP),
         Route("POST", "/crm/setup/apply", "crm_apply_setup", "B", off_door=_SETUP),
         # ── forms ──
         # CRM-FORMS S2 (task 4936, crm_conversational.md CRM-M10): the web forms

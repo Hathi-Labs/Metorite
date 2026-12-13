@@ -1029,6 +1029,18 @@ async def _check_set(db: Any, set_id: str, org: str, rows: list[Any]) -> list[An
     return open_rows
 
 
+async def _close_with_pipeline(db: Any, user: Any, row: Any) -> None:
+    """Close a win chance row whose pipeline went with an earlier Undo: one
+    row that undoes it and cannot be undone (review round 2). So the row
+    offers no Undo, and a second set Undo answers 409 ``already_undone``."""
+    await log_change(db, user, Change(
+        area=str(row.area), action=DELETE,
+        summary=" ".join(f"The win chance went with its pipeline: {row.summary}".split()),
+        ladder=COMPANY, entity_id=row.entity_id,
+        before=from_jsonb(row.after), reversible=False,
+    ), undoes=str(row.id))
+
+
 async def _pipeline_undone(db: Any, org: str, row: Any, made_by: dict[str, str]) -> bool:
     """True for a win chance row of the set whose pipeline the member undid
     alone, in Change history. The Undo of that pipeline removed the pipeline,
@@ -1072,6 +1084,7 @@ async def undo_change_set(
             if now is None or now.undone_by is not None:
                 continue
             if await _pipeline_undone(db, org, row, made_by):
+                await _close_with_pipeline(db, user, row)
                 continue
             try:
                 after_commit = await _UNDO[str(row.area)](db, user, _logged(row))

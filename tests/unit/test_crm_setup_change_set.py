@@ -654,6 +654,28 @@ async def test_a_pipeline_undone_alone_does_not_block_the_set_undo(ns, app_engin
     assert r.status_code == 200, r.text
     assert _count(ns, "SELECT count(*) FROM crm_pipelines WHERE organization_id = "
                       "CAST(:o AS uuid) AND name IN ('AMC sales', 'Inbound')", o=ns.org_a) == 0
+    # Review round 2: each row of the set is closed, so a second Undo is a 409.
+    assert _count(ns, "SELECT count(*) FROM crm_change_log WHERE change_set_id = "
+                      "CAST(:s AS uuid) AND undone_by IS NULL", s=set_id) == 0
+    again = await _call(ns, _admin(ns.org_a), "POST",
+                        f"/crm/change-history/sets/{set_id}/undo")
+    assert again.status_code == 409, again.text
+    assert again.json()["detail"]["code"] == "already_undone"
+
+
+@_DB_GATE
+async def test_the_route_takes_the_page_that_the_undo_card_reads(ns, app_engine) -> None:  # noqa: F811
+    """Review round 2: the tool read the set with a page of 200, and the route
+    takes at most 100, so each Undo from the chat was a 422. This sends the
+    query of the tool to the real route. Mutation: a page of 200 -> 422 -> red."""
+    module = _agent()
+    out = await _apply(ns)
+    r = await _call(ns, _admin(ns.org_a), "GET", (
+        f"/crm/change-history?change_set={out['change_set_id']}"
+        f"&page=1&page_size={module._SETUP_READ_PAGE}"))
+    assert r.status_code == 200, r.text
+    assert r.json()["total"] == PLAN_ROWS
+    assert len(r.json()["rows"]) == PLAN_ROWS
 
 
 @_DB_GATE

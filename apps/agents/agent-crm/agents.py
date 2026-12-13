@@ -1944,6 +1944,30 @@ def _setup_card(planned: list[dict[str, Any]]) -> dict[str, Any]:
     return card
 
 
+#: The page that the Undo card reads of a set. ``GET /crm/change-history``
+#: takes at most 100 (``core.MAX_PAGE_SIZE``), and a test sends this value to
+#: the real route (review round 2).
+_SETUP_READ_PAGE = 100
+
+#: The most pages of one set that the card reads: 10 pipelines of 30 stages
+#: give about 320 rows.
+_SETUP_READ_PAGES = 10
+
+
+async def _setup_rows(record: str) -> list[Any]:
+    """Each row of one change set, newest first, page by page."""
+    rows: list[Any] = []
+    for page in range(1, _SETUP_READ_PAGES + 1):
+        found = await _get("/crm/change-history", {
+            "change_set": record, "page": page, "page_size": _SETUP_READ_PAGE})
+        found = found if isinstance(found, dict) else {}
+        batch = [r for r in found.get("rows") or [] if isinstance(r, dict)]
+        rows.extend(batch)
+        if len(batch) < _SETUP_READ_PAGE or len(rows) >= int(found.get("total") or 0):
+            break
+    return rows
+
+
 def _setup_summary(rows: list[Any]) -> dict[str, Any]:
     """The card lines of the Undo of a setup: what each change of the set made,
     newest first, as Change history words it (review round 1)."""
@@ -1979,13 +2003,12 @@ async def _undo_setup(set_id: str) -> str:
     # Read before asking: the card names each change that the Undo reverses,
     # so a wrong id shows on the card (review round 1).
     try:
-        found = await _get("/crm/change-history", {"change_set": record, "page_size": 200})
+        rows = await _setup_rows(record)
     except _MirrorBlocked as blocked:
         return f"Nothing was changed. {blocked} {_PIPELINE_MIRROR}"
     except GatewayRefusal as refused:
         return _setup_refusal(refused)
-    rows = (found or {}).get("rows") if isinstance(found, dict) else None
-    lines = _setup_summary(list(rows or []))
+    lines = _setup_summary(rows)
     if not lines:
         return "That setup is undone already. Nothing was changed."
     first = min((str(r.get("at") or "") for r in rows or [] if isinstance(r, dict)), default="")
