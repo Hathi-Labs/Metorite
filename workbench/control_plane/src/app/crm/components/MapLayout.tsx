@@ -225,6 +225,9 @@ export default function MapLayout({
   const [legendOpen, setLegendOpen] = useState(false);
   /** The records of the view while bubbles show: a page at a time, with the filters of the bubbles. */
   const [viewRows, setViewRows] = useState<MapPointWire[] | null>(null);
+  /** A read of the list of the view failed: the list says so and offers Try again. */
+  const [viewFailed, setViewFailed] = useState(false);
+  const [viewRetry, setViewRetry] = useState(0);
   const [goText, setGoText] = useState("");
   const [goNote, setGoNote] = useState<string | null>(null);
   const [goBusy, setGoBusy] = useState(false);
@@ -363,15 +366,17 @@ export default function MapLayout({
     if (!answer || answer.mode !== "bubbles") {
       rowsSeq.current += 1;
       setViewRows(null);
+      setViewFailed(false);
       return;
     }
     const mine = ++rowsSeq.current;
     setViewRows(null);
+    setViewFailed(false);
     io.points({ bbox: currentBounds(), zoom: zoomRef.current, inview: true }, new AbortController().signal).then(
       (res) => mine === rowsSeq.current && setViewRows(res.points),
-      () => mine === rowsSeq.current && setViewRows([]),
+      () => mine === rowsSeq.current && setViewFailed(true),
     );
-  }, [answer, io, currentBounds]);
+  }, [answer, io, currentBounds, viewRetry]);
   const moreInView = async () => {
     if (rowsBusy.current || !viewRows) return;
     rowsBusy.current = true;
@@ -384,7 +389,7 @@ export default function MapLayout({
         return [...(was ?? []), ...res.points.filter((p) => !seen.has(p.id))];
       });
     } catch {
-      /* The button stays, and a press reads the page again. */
+      if (mine === rowsSeq.current) setViewFailed(true);
     } finally {
       rowsBusy.current = false;
     }
@@ -471,7 +476,8 @@ export default function MapLayout({
   const selectable = !unplaced && !bubbleMode && inView.length > 0;
   // Past 20,000 records a view is far past the limit of the bulk edit: zoom in to select.
   const tooMany = bubbleMode || inView.length > MAX_TICKED;
-  const viewLoading = bubbleMode && !unplaced && viewRows === null;
+  const viewLoading = bubbleMode && !unplaced && viewRows === null && !viewFailed;
+  const viewBroken = bubbleMode && !unplaced && viewFailed;
 
   const list = (
     <aside aria-label="Records in view" data-testid="map-list" className="flex min-h-0 flex-1 flex-col border-border bg-card">
@@ -498,7 +504,11 @@ export default function MapLayout({
           {MAP_WORDS.valueInView}: {totals.join(" · ")}
         </p>
       ) : null}
-      {tooMany && !unplaced && onSelect ? <p className="px-3 py-1.5 text-xs text-muted-foreground">{MAP_WORDS.tooMany(MAX_TICKED)}</p> : null}
+      {tooMany && !unplaced && onSelect ? (
+        <p className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
+          {bubbleMode ? MAP_WORDS.zoomToSelect : MAP_WORDS.tooMany(MAX_TICKED)}
+        </p>
+      ) : null}
       {pickedInView > 0 && !unplaced ? (
         <p className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground" data-testid="map-picked">
           {MAP_WORDS.selectedInView(pickedInView)}
@@ -547,7 +557,25 @@ export default function MapLayout({
             );
           })
         )}
-        {bubbleMode && !unplaced && viewRows && viewRows.length < (answer?.in_view ?? 0) ? (
+        {viewBroken ? (
+          <li className="space-y-2 px-3 py-3 text-xs" role="alert" data-testid="map-view-failed">
+            <p className="text-foreground">{MAP_WORDS.listFailed}</p>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                // A failed first page reads again. A failed later page reads that page again.
+                if (viewRows && viewRows.length > 0) {
+                  setViewFailed(false);
+                  void moreInView();
+                } else setViewRetry((n) => n + 1);
+              }}
+            >
+              {MAP_WORDS.tryAgain}
+            </Button>
+          </li>
+        ) : null}
+        {bubbleMode && !unplaced && !viewBroken && viewRows && viewRows.length < (answer?.in_view ?? 0) ? (
           <li className="px-3 py-2">
             <Button size="sm" variant="secondary" onClick={() => void moreInView()} data-testid="map-view-more">
               {MAP_WORDS.showMore}
@@ -608,12 +636,14 @@ export default function MapLayout({
           ) : null}
         </div>
         {load.state === "ready" && !none && !bubbleMode && markers.length > 0 ? (
-          <div className="absolute bottom-8 left-2 z-10 max-w-[14rem]" data-testid="map-legend">
-            <Button size="sm" variant="secondary" aria-expanded={legendOpen} onClick={() => setLegendOpen((o) => !o)}>
-              {MAP_WORDS.legend}
-            </Button>
+          <div className="absolute bottom-8 left-2 z-10 flex max-w-[14rem] flex-col-reverse gap-1" data-testid="map-legend">
+            <div className="self-start rounded-lg border border-border bg-card p-1 shadow-sm">
+              <Button size="sm" variant="secondary" aria-expanded={legendOpen} onClick={() => setLegendOpen((o) => !o)}>
+                {MAP_WORDS.legend}
+              </Button>
+            </div>
             {legendOpen ? (
-              <div className="mt-1 space-y-2 rounded-lg border border-border bg-card p-2 shadow-sm">
+              <div className="space-y-2 rounded-lg border border-border bg-card p-2 shadow-sm">
                 {modes.length > 1 ? (
                   <div className="flex flex-wrap items-center gap-1" role="group" aria-label={MAP_WORDS.colorBy}>
                     {modes.map((m) => (
@@ -623,7 +653,7 @@ export default function MapLayout({
                     ))}
                   </div>
                 ) : null}
-                <ul className="space-y-1 text-xs" aria-label={MAP_WORDS.legend}>
+                <ul className="max-h-40 space-y-1 overflow-y-auto text-xs" aria-label={MAP_WORDS.legend}>
                   {legend.items.map((it) => (
                     <li key={it.key} className="flex items-center gap-1.5">
                       <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${it.dot}`} />

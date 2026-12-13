@@ -294,6 +294,8 @@ export const MAP_WORDS = {
   colorBy: "Colour by",
   legend: "Pin colours",
   legendNone: "None",
+  listFailed: "The list of this view did not load.",
+  zoomToSelect: "Zoom in until you see pins, then select records.",
   legendOther: (n: number) => `${n.toLocaleString("en-IN")} more`,
   modeStage: "Stage",
   modeOwner: "Owner",

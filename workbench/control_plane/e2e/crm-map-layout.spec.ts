@@ -303,7 +303,25 @@ test("the legend names the pin colours and colours by owner or source", async ({
   expect(owners.length).toBeGreaterThan(0);
   expect(owners).not.toEqual(stages);
   await expect(legend.getByRole("button", { name: "Owner" })).toHaveAttribute("aria-pressed", "true");
+  await expect(legend.getByRole("button", { name: "Stage" })).toHaveAttribute("aria-pressed", "false");
+  // The toggle stays where it was pressed: the card opens above it.
+  const toggle = await legend.getByRole("button", { name: "Pin colours" }).boundingBox();
+  await legend.getByRole("button", { name: "Pin colours" }).click();
+  await legend.getByRole("button", { name: "Pin colours" }).click();
+  expect((await legend.getByRole("button", { name: "Pin colours" }).boundingBox())!.y).toBeCloseTo(toggle!.y, 0);
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(400);
   await shot(page, "10-light-legend-owner");
+});
+
+test("a failed read of the list of the view says so and offers Try again", async ({ page }) => {
+  await open(page, "mode=light&bubbles=1&failview=1");
+  const list = page.getByTestId("map-list");
+  await expect(list.getByTestId("map-view-failed")).toContainText("did not load");
+  await page.evaluate(() => ((window as unknown as { __viewOk: boolean }).__viewOk = true));
+  await list.getByRole("button", { name: "Try again" }).click();
+  await expect(list.getByRole("button", { name: /^Show .* on the map$/ }).first()).toBeVisible();
+  await expect(list.getByTestId("map-view-failed")).toHaveCount(0);
 });
 
 test("the card logs a call, and Select in view marks the pins in the list", async ({ page }) => {
@@ -345,6 +363,9 @@ test("on a phone the list is a sheet over the map", async ({ browser }) => {
   const top = (await sheet.boundingBox())!.y;
   expect(credit!.y + credit!.height).toBeLessThanOrEqual(top + 1);
   await shot(page, "7-phone-collapsed");
+  await page.getByTestId("map-legend").getByRole("button", { name: "Pin colours" }).tap();
+  await shot(page, "12-phone-legend-open");
+  await page.getByTestId("map-legend").getByRole("button", { name: "Pin colours" }).tap();
   await sheet.getByRole("button").first().tap();
   await expect(page.getByTestId("map-list")).toBeVisible();
   await shot(page, "8-phone-sheet");

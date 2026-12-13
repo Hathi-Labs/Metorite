@@ -2028,12 +2028,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     onLogCall={(id) => {
                       // The call-log job of the record page: its Timeline opens on Call (CRX 11d-b).
                       setCameFrom({ param: PARAM_FOR[listEntity], lane: null });
-                      runJob({
-                        view: selectRecordTab(openRecord(view, PARAM_FOR[listEntity], id), "timeline"),
-                        composeCall: true,
-                        focusSearch: false,
-                        hint: null,
-                      });
+                      // A push, as "Open record" does, so Back returns to the map.
+                      openInCard(selectRecordTab(openRecord(view, PARAM_FOR[listEntity], id), "timeline"));
+                      setCallAsk((ask) => ({ n: (ask?.n ?? 0) + 1, id }));
                     }}
                     mobile={isMobile}
                   />
