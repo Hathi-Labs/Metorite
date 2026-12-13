@@ -430,6 +430,9 @@ async def test_r8_the_lookup_answers_a_pin_and_a_city(pl, app_engine) -> None:
     cities = await _ok(pl, pl.org_a, "GET", "/crm/places/lookup?q=pun&country=IN")
     assert cities["cities"][0]["name"] == "Pune"
     assert cities["cities"][0]["state_name"] == "Maharashtra"
+    # CRX 11a-c: with no country picked, an Indian org sees Pune before the larger Chinese cities.
+    free = await _ok(pl, pl.org_a, "GET", "/crm/places/lookup?q=pu")
+    assert free["cities"][0]["name"] == "Pune" and free["cities"][0]["country_code"] == "IN"
 
 
 # ── 10. Off the flag ────────────────────────────────────────────────────────

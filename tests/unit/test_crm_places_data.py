@@ -612,3 +612,18 @@ def test_the_district_town_has_a_distance_limit_with_leh_and_kargil_outside_it()
                                    {"state_name": "karnataka"}])
 def test_another_form_of_what_the_pin_gives_stays_a_pin_fill(typed: dict) -> None:
     assert _plan({"pin": "560066", **typed})["place_source"] == "pin"
+
+
+def test_lookup_ranks_the_home_country_first_when_none_is_picked() -> None:
+    """CRX 11a-c: "pu" with no country gives Pune before the larger Chinese cities."""
+    from gateway import places_data as pd
+
+    free = pd.search_cities(None, "pu", 10)
+    assert free[0].ascii_name == "Pune" and free[0].country_code == "IN"
+    seen_foreign = False
+    for city in free:  # India first as one block, then the rest
+        if city.country_code != "IN":
+            seen_foreign = True
+        assert not (seen_foreign and city.country_code == "IN")
+    china = pd.search_cities("CN", "pu", 10)
+    assert china and all(c.country_code == "CN" for c in china)

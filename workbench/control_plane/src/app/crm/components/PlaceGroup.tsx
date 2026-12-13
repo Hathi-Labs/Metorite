@@ -228,7 +228,7 @@ export default function PlaceGroup({
             maxLength={12}
             inputMode={india ? "numeric" : "text"}
             autoComplete="postal-code"
-            placeholder={india ? "560066" : undefined}
+            placeholder={india ? "e.g. 560001" : undefined}
             aria-invalid={lookup.kind === "refused" || undefined}
             aria-describedby={noteId}
             disabled={disabled}

@@ -11,7 +11,7 @@
  * The search waits 200 ms after the last key (M17), and an older answer never shows. A search that
  * fails shows one muted line and the box keeps working. It sends the country when one is picked.
  */
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 
 import { Input } from "@/components/ui/Input";
 import OptionList, { optionId, type OptionRow } from "@/components/ui/OptionList";
@@ -23,6 +23,22 @@ import { cityHint, wantsCityLookup, type CityHit } from "../lib/places";
 export const CITY_LIST_FAILED = "The city list did not load. Type the city.";
 export const CITY_LIST_LOADING = "Looking up cities…";
 export const CITY_LIST_EMPTY = "No city of that name. Keep what you typed.";
+
+/**
+ * The top of the nearest button below the box inside its dialog, or the dialog's bottom, so the
+ * list never covers the footer. Null when the box is not in a dialog.
+ */
+export function dialogFloor(box: HTMLElement | null): number | null {
+  const dialog = box?.closest<HTMLElement>('[role="dialog"]');
+  if (!box || !dialog) return null;
+  const below = box.getBoundingClientRect().bottom;
+  let low = dialog.getBoundingClientRect().bottom;
+  for (const b of dialog.querySelectorAll("button")) {
+    const top = b.getBoundingClientRect().top;
+    if (top >= below && top < low) low = top;
+  }
+  return low - 4;
+}
 
 export default function CityInput({
   value,
@@ -85,6 +101,7 @@ export default function CityInput({
     label: h.name,
     description: cityHint(h),
   }));
+  const limit = useCallback(() => dialogFloor(box), [box]);
   const listOpen = open && !disabled && asks;
 
   function pick(index: number) {
@@ -108,6 +125,7 @@ export default function CityInput({
         aria-controls={listOpen ? listId : undefined}
         aria-activedescendant={listOpen && active >= 0 ? optionId(listId, active) : undefined}
         value={value}
+        placeholder="Type a city"
         maxLength={100}
         autoComplete="off"
         disabled={disabled}
@@ -148,6 +166,7 @@ export default function CityInput({
         status={failed ? CITY_LIST_FAILED : loading ? CITY_LIST_LOADING : null}
         emptyText={loading ? "" : CITY_LIST_EMPTY}
         maxHeight={208}
+        limit={limit}
       />
     </div>
   );
