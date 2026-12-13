@@ -158,11 +158,17 @@ def check_star(app: Path, key: str, new: list[str]) -> None:
 
 
 def signup_on(app: Path) -> bool:
-    """True when the box env says ``SELF_SERVE_SIGNUP_ENABLED=true`` (root .env, or the process env)."""
-    raw = read_key(app / ROOT_ENV, "SELF_SERVE_SIGNUP_ENABLED")
-    if raw is None:
-        raw = os.environ.get("SELF_SERVE_SIGNUP_ENABLED", "")
-    return raw.strip().strip('"').strip("'").strip().lower() == "true"
+    """True when the root .env or the process env says ``SELF_SERVE_SIGNUP_ENABLED=true``.
+
+    The reader lets the process env win over the file. So either source that says
+    true counts, and the guard errs on the side of refusing.
+    """
+    def _true(raw: str | None) -> bool:
+        return (raw or "").strip().strip('"').strip("'").strip().lower() == "true"
+
+    return _true(read_key(app / ROOT_ENV, "SELF_SERVE_SIGNUP_ENABLED")) or _true(
+        os.environ.get("SELF_SERVE_SIGNUP_ENABLED")
+    )
 
 
 #: Task 6239. The readers that the proof asks, by flag: (module, function).
