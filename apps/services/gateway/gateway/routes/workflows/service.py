@@ -702,6 +702,36 @@ def _studio_writer(
     return _write
 
 
+def _channel_poster(
+    *,
+    run_id: str,
+    workflow_id: str,
+    organization_id: str | None,
+    serialized: dict[str, Any] | None,
+    parked: ParkedApproval | None,
+    test_run: bool,
+) -> Any:
+    """The channel post node's seam, with the run's facts bound in
+    (CH-TEAM-2b). ``channel_post.run_post`` holds the rules. The org is the
+    org of the run row, the reader is ``workflows.owner_email`` read in that
+    org (:func:`_workflow_owner`), and the config comes from the run's pinned
+    graph. ONE decision clears ONE post: the seam spends the gate before the
+    send. A replay never calls the seam, because the runner passes a stored
+    ``ok`` output through."""
+    from gateway.routes.workflows import channel_post
+
+    spent: set[str] = set()
+
+    async def _post(node_id: str) -> dict[str, Any]:
+        return await channel_post.run_post(
+            organization_id=str(organization_id or ""), run_id=run_id,
+            workflow_id=workflow_id, node_id=node_id, serialized=serialized,
+            parked=parked, test_run=test_run, owner_of=_workflow_owner, spent=spent,
+        )
+
+    return _post
+
+
 #: The one read of the stop (STU-J3c-1). It reads, and it writes nothing.
 _SQL_WORKFLOW_STATUS = "SELECT status FROM workflows WHERE id = :wid"
 
@@ -775,6 +805,10 @@ def build_node_services(
     ``is_stopped`` is set only for an org on ``WORKFLOW_STOP_ORGS``, and
     never for a Test of the draft (*test_run*) (:func:`_workflow_stop_reader`,
     STU-J3c-1).
+
+    The channel post node (CH-TEAM-2b) reads *run_id*, *serialized*,
+    *parked* and *test_run* (:func:`_channel_poster`). Its defaults refuse
+    each post: no decision is parked.
     """
     return NodeServices(
         run_agent=_agent_runner(workflow_id),
@@ -786,6 +820,10 @@ def build_node_services(
         studio_write=_studio_writer(
             run_id=run_id, workflow_id=workflow_id, organization_id=organization_id,
             trigger_kind=trigger_kind, serialized=serialized, parked=parked,
+        ),
+        channel_post=_channel_poster(
+            run_id=run_id, workflow_id=workflow_id, organization_id=organization_id,
+            serialized=serialized, parked=parked, test_run=test_run,
         ),
         organization_id=organization_id,
         is_stopped=_workflow_stop_reader(workflow_id, organization_id, test_run=test_run),
@@ -1031,6 +1069,14 @@ async def start_run(
     global _ACTIVE_TOTAL
     link_package, link_record = _record_link(package_id, record_id)
     link_change = _change_link(link_record, change_id)
+    # CH-TEAM-2b decision 7: the run door of the palette gate. A run with a
+    # channel post refuses here, before its row, in an org that the step
+    # does not open, and for a Test of the draft.
+    from gateway.routes.workflows import channel_post
+
+    refused_post = channel_post.run_refusal(serialized, organization_id, test_run=test_run)
+    if refused_post is not None:
+        raise ChannelPostRefused(channel_post.refusal_words(refused_post))
     if _ACTIVE_TOTAL >= MAX_CONCURRENT_RUNS:
         raise RunRejected("the platform run concurrency limit is reached — retry shortly")
     if _ACTIVE_BY_WORKFLOW.get(workflow_id, 0) >= MAX_CONCURRENT_RUNS_PER_WORKFLOW:
@@ -1106,6 +1152,12 @@ async def start_run(
 
 class RunRejected(Exception):
     """The run was refused before starting (concurrency limits)."""
+
+
+class ChannelPostRefused(RunRejected):
+    """A run with a channel post that its org may not run (CH-TEAM-2b
+    decision 7). A door that catches :class:`RunRejected` refuses it too. The
+    message is the plain words of ``channel_post.refusal_words``."""
 
 
 class DuplicateDelivery(Exception):
@@ -1305,6 +1357,7 @@ async def _execute_run(
                 started_by=started_by,
                 resume_at=outcome.wait_until.get(node_id),
                 organization_id=organization_id,
+                test_run=test_run,
             )
             if held is not None:
                 # A refused hold ended the run `failed` in the row. The hub, the
@@ -1593,6 +1646,7 @@ async def _hold_at_gate(
     started_by: str,
     resume_at: float | None = None,
     organization_id: str | None = None,
+    test_run: bool = False,
 ) -> tuple[str, str] | None:
     """Persist the pause; for an APPROVAL gate, also file the inbox proposal.
 
@@ -1612,7 +1666,25 @@ async def _hold_at_gate(
     ``AUTO_PARK_ORGS`` and ``DECISIONS_ORGS`` list the run's org
     (:func:`_park_with_decision`). Then no proposal is filed. In each other
     case the gate takes the broker door below, as AUTO-7a left it.
+
+    ⚠️ **A gate above a channel post (CH-TEAM-2b decision 1)** always parks
+    for the owner (:func:`_park_channel_post`), attended or not. It never
+    takes the broker door, and a refusal fails the run with no card.
     """
+    from gateway.routes.workflows import channel_post
+
+    if resume_at is None and channel_post.post_below(serialized, node_id) is not None:
+        return await _park_channel_post(
+            run_id=run_id, workflow_id=workflow_id, workflow_name=workflow_name,
+            node_id=node_id, serialized=serialized,
+            snapshot=_pause_snapshot(
+                serialized=serialized, trigger_payload=trigger_payload,
+                variables=variables, workflow_id=workflow_id,
+                workflow_name=workflow_name, started_by=started_by,
+                action_id=None, resume_at=None,
+            ),
+            organization_id=organization_id, test_run=test_run,
+        )
     node_label = next(
         (
             str(b.get("label") or node_id)
@@ -1929,6 +2001,66 @@ async def _park_with_decision(
     # My Day version here. It waits a bounded time and never raises.
     await park.bump_owner_my_day(organization_id, owner)
     return True
+
+
+async def _park_channel_post(
+    *,
+    run_id: str,
+    workflow_id: str,
+    workflow_name: str,
+    node_id: str,
+    serialized: dict[str, Any],
+    snapshot: dict[str, Any],
+    organization_id: str | None,
+    test_run: bool,
+) -> tuple[str, str] | None:
+    """CH-TEAM-2b decision 1: park the gate above a channel post for the
+    owner, on every run, attended or not.
+
+    It reads no ``AUTO_PARK_ORGS`` and no ``no_person_present``.
+    ``channel_post.org_allowed`` opens it. The subject task, the decision and
+    the pause row commit in one ``_run_session(org)``, through
+    ``park.park_with_decision`` with the card of ``channel_post.park_post``.
+    The reader is the owner, ``workflows.owner_email`` (decision 3).
+
+    A refusal or a failure files no broker proposal and no admin-inbox card.
+    The run ends ``failed`` with plain words, and this returns that status.
+    None when the run is parked.
+    """
+    from gateway.routes.workflows import channel_post
+
+    org = str(organization_id or "").strip().lower()
+    code = channel_post.run_refusal(serialized, org, test_run=test_run) if org \
+        else channel_post.NO_ORG
+    owner = ""
+    if code is None:
+        try:
+            _, owner = await _workflow_owner(workflow_id, org)
+            token = bind_tenant(org)
+            try:
+                async with _run_session(org) as db:
+                    card = await channel_post.park_post(
+                        db, serialized=serialized, gate=node_id, reader=owner)
+                    parked = await park.park_with_decision(
+                        db, organization_id=org, owner=owner, workflow_id=workflow_id,
+                        workflow_name=workflow_name, run_id=run_id, node_id=node_id,
+                        node_label=node_id, snapshot=snapshot, post=card,
+                    )
+            finally:
+                release_tenant(token)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # nothing committed: the run ends failed
+            code = str(getattr(exc, "reason", "") or type(exc).__name__)[:80]
+    if code is not None:
+        _log.warning("workflows.channel_post_park_refused", run_id=run_id, reason=code)
+        error = channel_post.refusal_words(code)
+        await _fail_paused_run(run_id, organization_id, error)
+        return "failed", error
+    _log.info("workflows.channel_post_parked", run_id=run_id,
+              decision_id=parked["decision_id"])
+    await park.bump_owner_my_day(org, owner)
+    return None
 
 
 async def resume_run(
