@@ -261,6 +261,28 @@ def test_the_deadline_fails():
     assert "timeout" in r.reason
 
 
+def test_a_stream_of_pings_meets_the_total_deadline():
+    # Only SSE comments and frames that are not JSON: no event ever reaches
+    # the loop, so the deadline must be read on each raw line.
+    now = [0.0]
+
+    def tick():
+        now[0] += 4.0
+
+    lines = [": ping", "", "data: not json", ""] * 50
+    api = fake_api(FakeResponse(lines, on_line=tick))
+    r = check_ai.ask(api, PROMPT, deadline_s=5.0, clock=lambda: now[0])
+    assert not r.ok
+    assert "timeout" in r.reason
+    assert now[0] < 20.0  # it stopped soon after the deadline
+
+
+def test_no_prompt_passes_on_an_echo_of_itself():
+    # An answer that only repeats the question must not name every entity.
+    for p in check_ai.load_prompts():
+        assert check_ai.missing_entities(p.text, p.expect), p.id
+
+
 def test_a_transport_timeout_fails():
     class ReadTimeout(Exception):
         pass

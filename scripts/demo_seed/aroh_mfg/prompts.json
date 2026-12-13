@@ -78,8 +78,8 @@
       "id": "price-list",
       "app": "knowledge",
       "mode": "read",
-      "prompt": "What is the list price of the {item} in our price list?",
-      "slots": {"item": {"product": "TRD-BR-302", "attr": "name"}},
+      "prompt": "What is the list price of item {item} in our price list, and what is that item?",
+      "slots": {"item": {"product": "TRD-BR-302", "attr": "sku"}},
       "expect": [
         {"product": "TRD-BR-302", "attr": "name", "part": "22220"}
       ]

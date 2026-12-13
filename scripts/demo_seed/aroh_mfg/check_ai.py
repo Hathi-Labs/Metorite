@@ -210,6 +210,19 @@ def sse_events(lines: Iterable[str]) -> Iterable[dict[str, Any]]:
             yield evt
 
 
+def timed_lines(lines: Iterable[str], clock: Callable[[], float],
+                end: float) -> Iterable[str]:
+    """The raw lines, with the clock read on each one.
+
+    A stream of pings, or of frames that are not JSON, yields no event. So
+    the total deadline must be checked here and not only per event.
+    """
+    for raw in lines:
+        if clock() > end:
+            raise TimeoutError
+        yield raw
+
+
 def is_card(evt: Mapping[str, Any]) -> bool:
     """True when the event waits for the member: a tool approval or a question."""
     if evt.get("type") != "CUSTOM":
@@ -254,7 +267,8 @@ def ask(api: Any, prompt: Prompt, deadline_s: float = DEFAULT_DEADLINE_S,
                 resp.read()
                 return done(False, f"HTTP {resp.status_code}: {resp.text[:200]}")
             finished = False
-            for evt in sse_events(resp.iter_lines()):
+            lines = timed_lines(resp.iter_lines(), clock, started + deadline_s)
+            for evt in sse_events(lines):
                 if clock() - started > deadline_s:
                     return done(False, f"timeout after {deadline_s:.0f}s")
                 kind = evt.get("type")
