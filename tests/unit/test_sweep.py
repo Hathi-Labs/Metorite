@@ -582,12 +582,26 @@ def test_apply_reads_the_worktree_again_just_before_removal(fake):
 
 
 def test_a_refused_removal_never_falls_back_to_rmtree(fake):
+    """Even when git no longer lists the worktree, a refusal of worktree.sh keeps the folder."""
     p = fake.worktree("wt-done")
-    fake.worktree_sh = _remove_like_worktree_sh(fake, code=1)
+
+    def refuses_after_git_let_go(argv, env):
+        fake.worktrees[:] = [w for w in fake.worktrees if Path(w["path"]).name != "wt-done"]
+        return 1, "!! cannot unlink a junction"
+
+    fake.worktree_sh = refuses_after_git_let_go
     logs: list[str] = []
     sweep.sweep(str(fake.top), apply=True, scan=True, log=logs.append)
     assert p.is_dir() and (p / ".git").is_file()
-    assert any("FAILED" in m and "refused" in m for m in logs), logs
+    assert any("FAILED" in m and "worktree.sh refused" in m for m in logs), logs
+
+
+def test_merged_by_never_counts_an_open_pr(fake):
+    """The open-PR rule keeps such a branch first. This pins the second guard inside merged_by."""
+    fake.pr(3, "wip", "aaa", state="OPEN")
+    facts = sweep.Facts(now=NOW, here=sweep.norm(str(fake.top)), primary="", common_dir=str(fake.common),
+                        prs=sweep.load_prs(str(fake.top)), procs=[], sessions=[])
+    assert sweep.merged_by("aaa", "wip", facts, str(fake.top)) == (False, "commits after the head of its PR")
 
 
 def test_a_long_path_leftover_is_cleared_only_when_git_let_it_go(fake, monkeypatch):
@@ -596,6 +610,28 @@ def test_a_long_path_leftover_is_cleared_only_when_git_let_it_go(fake, monkeypat
     sweep.sweep(str(fake.top), apply=True, scan=True, log=lambda _m: None)
     assert not p.exists()
     assert ("git", "worktree", "prune") in [a for a, _, _ in fake.calls]
+
+
+def test_a_leftover_that_git_still_lists_is_not_deleted(fake):
+    p = fake.worktree("wt-done")
+
+    def exits_0_but_keeps_everything(argv, env):
+        return 0, "done"
+
+    fake.worktree_sh = exits_0_but_keeps_everything
+    logs: list[str] = []
+    sweep.sweep(str(fake.top), apply=True, scan=True, log=logs.append)
+    assert p.is_dir() and (p / ".git").is_file()
+    assert any("left it registered" in m for m in logs), logs
+
+
+def test_no_prune_when_a_worktree_that_stays_lost_its_folder(fake):
+    fake.worktrees.append({"path": fake.tmp / "wt-gone", "head": "x", "branch": "gone", "prunable": True})
+    fake.worktrees.append({"path": fake.tmp / "wt-lane-gone", "head": "y", "branch": "lane-y", "prunable": True})
+    logs: list[str] = []
+    sweep.sweep(str(fake.top), apply=True, scan=True, log=logs.append)
+    assert ("git", "worktree", "prune") not in [a for a, _, _ in fake.calls]
+    assert any(m.startswith("no prune") for m in logs), logs
 
 
 def test_a_leftover_with_a_link_inside_is_not_deleted(fake, monkeypatch):

@@ -205,6 +205,8 @@ test('a cache that does not parse gives no nudge and no crash', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'wt-notice-'))
   try {
     initRepo(root)
+    // Many branches, so a broken cache read as "no cache" would print a line.
+    for (let i = 0; i < 11; i += 1) gitIn(root, 'branch', `b${i}`)
     writeFileSync(path.join(root, '.git', SWEEP_STAMP), '{not json', 'utf-8')
     const r = runHook(root)
     assert.equal(r.status, 0)
