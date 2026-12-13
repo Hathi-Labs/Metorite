@@ -38,15 +38,31 @@ export function bindDialogEscape(
   doc: Pick<Document, "addEventListener" | "removeEventListener">,
   inDialog: () => boolean,
   onEnd: () => void,
+  /** A list or popup is open in the form: its own Escape closes it first, and the tour stays. */
+  popupOpen: (e: Event) => boolean = () => false,
 ): () => void {
   const handler = (e: Event) => {
     if ((e as KeyboardEvent).key !== "Escape" || !inDialog()) return;
+    if (popupOpen(e)) return;
     e.stopImmediatePropagation();
     e.preventDefault();
     onEnd();
   };
   doc.addEventListener("keydown", handler, true);
   return () => doc.removeEventListener("keydown", handler, true);
+}
+
+/** Whether a dialog is open in the document, whatever the step kind. */
+export function dialogOpen(): boolean {
+  return typeof document !== "undefined" && !!document.querySelector('[role="dialog"]');
+}
+
+/** Whether a list or popup is open inside the form: the key belongs to it first. */
+export function popupOpenInDialog(e: Event): boolean {
+  if (typeof document === "undefined") return false;
+  const t = e.target as Element | null;
+  if (t?.closest?.('[role="listbox"]')) return true;
+  return !!document.querySelector('[role="dialog"] [aria-expanded="true"]');
 }
 
 /**

@@ -391,7 +391,7 @@ describe("F4: Escape removes the ring in the same frame", () => {
 
   it("the host binds Escape once, with no timer", () => {
     const host = readFileSync(join(__dirname, "GuideHost.tsx"), "utf-8");
-    expect(host).toContain('bindEscape(document, () => endGuide("escape"))');
+    expect(host).toContain('bindEscape(document, () => endGuide("escape"), dialogOpen)');
     expect(host).not.toMatch(/setTimeout|requestAnimationFrame/);
   });
 
@@ -572,7 +572,7 @@ describe("a text box moves on when it gets a value, not when the member clicks i
     const off = bindAnchorValue(el as unknown as HTMLElement, () => void n++);
     // No `click`, no `input` (the first key must not move the ring) and no
     // `change` (it fires just before the focus moves to the card).
-    expect([...on.keys()]).toEqual(["focusout"]);
+    expect([...on.keys()].sort()).toEqual(["focusout", "keydown"]);
     on.get("focusout")!(ev("Acme, 50 pumps"));
     expect(n).toBe(1);
     off();
@@ -597,19 +597,62 @@ describe("a text box moves on when it gets a value, not when the member clicks i
     expect(n).toBe(0);
   });
 
+  it("a blur with no related target after a press on the card moves nothing (Safari, Firefox on a Mac)", () => {
+    const { on, el } = box();
+    const d = box();
+    let t = 1000;
+    let n = 0;
+    bindAnchorValue(el as unknown as HTMLElement, () => void n++, scope, null, d.el as unknown as Document, () => t);
+    d.on.get("pointerdown")!({ target: CARD } as unknown as Event);
+    t += 5;
+    on.get("focusout")!(ev("Acme, 50 pumps", null));
+    expect(n).toBe(0);
+    // The click of that press moves one step by itself. A later blur counts again.
+    t += 2000;
+    on.get("focusout")!(ev("Acme, 50 pumps", null));
+    expect(n).toBe(1);
+  });
+
+  it("only a Tab from the keyboard skips an empty box: a mouse into another field does nothing", () => {
+    const { on, el } = box();
+    const d = box();
+    let n = 0;
+    bindAnchorValue(el as unknown as HTMLElement, () => void n++, scope, null, d.el as unknown as Document);
+    // The mouse: a press, then the blur toward another field of the dialog.
+    d.on.get("pointerdown")!({ target: { closest: () => null } } as unknown as Event);
+    on.get("focusout")!(ev("", nextField));
+    expect(n).toBe(0);
+    // Shift+Tab is a key too.
+    on.get("keydown")!({ key: "Tab", shiftKey: true } as unknown as Event);
+    on.get("focusout")!(ev("", nextField));
+    expect(n).toBe(1);
+    // A key that is not Tab, then a mouse blur: nothing.
+    on.get("keydown")!({ key: "a" } as unknown as Event);
+    on.get("focusout")!(ev("", nextField));
+    // Tab, then a pointer press, then the blur: the pointer wins.
+    on.get("keydown")!({ key: "Tab" } as unknown as Event);
+    d.on.get("pointerdown")!({ target: { closest: () => null } } as unknown as Event);
+    on.get("focusout")!(ev("", nextField));
+    expect(n).toBe(1);
+  });
+
   it("a Tab out of an empty box into the same dialog is a skip", () => {
     const { on, el } = box();
     let n = 0;
     bindAnchorValue(el as unknown as HTMLElement, () => void n++, scope, null);
+    on.get("keydown")!({ key: "Tab" } as unknown as Event);
     on.get("focusout")!(ev("", nextField));
     expect(n).toBe(1);
     // A move out of the dialog, or to nowhere, is not.
+    on.get("keydown")!({ key: "Tab" } as unknown as Event);
     on.get("focusout")!(ev("", { closest: () => null }));
+    on.get("keydown")!({ key: "Tab" } as unknown as Event);
     on.get("focusout")!(ev("", null));
     expect(n).toBe(1);
     // Without a dialog (no scope) an empty box never skips.
     const other = box();
     bindAnchorValue(other.el as unknown as HTMLElement, () => void n++);
+    other.on.get("keydown")!({ key: "Tab" } as unknown as Event);
     other.on.get("focusout")!(ev("", nextField));
     expect(n).toBe(1);
   });
@@ -635,6 +678,32 @@ describe("a text box moves on when it gets a value, not when the member clicks i
     dlg = false;
     seen[0].h(key("Escape"));
     expect([ended, stopped]).toEqual([1, 1]);
+  });
+
+  it("a list that is open in the form gets the Escape first, and the tour stays", () => {
+    const seen: ((e: Event) => void)[] = [];
+    const doc = { addEventListener: (_t: string, h: (e: Event) => void) => void seen.push(h), removeEventListener: () => {} };
+    let ended = 0;
+    let stopped = 0;
+    let open = true;
+    bindDialogEscape(doc, () => true, () => void ended++, () => open);
+    const esc = { key: "Escape", stopImmediatePropagation: () => void stopped++, preventDefault: () => {} } as unknown as Event;
+    seen[0](esc);
+    expect([ended, stopped]).toEqual([0, 0]);
+    open = false;
+    seen[0](esc);
+    expect([ended, stopped]).toEqual([1, 1]);
+  });
+
+  it("the host catches Escape for any step kind while a dialog is open, and yields it to a list", () => {
+    const host = readFileSync(join(__dirname, "GuideHost.tsx"), "utf-8");
+    // `say` steps have no anchor: the test is the open dialog, not the anchor.
+    expect(host).toContain("isActive(guideState()) && dialogOpen()");
+    expect(host).toContain("popupOpenInDialog");
+    expect(host).not.toMatch(/guideView\(\)\?\.anchor/);
+    // The generic Escape and the spotlight's own both yield while a dialog is open.
+    const spot = readFileSync(join(__dirname, "GuideSpotlight.tsx"), "utf-8");
+    expect(spot).toContain("onEnd(), dialogOpen)");
   });
 });
 

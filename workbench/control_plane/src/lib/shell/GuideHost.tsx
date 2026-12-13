@@ -43,6 +43,7 @@ import {
   guideFromSearch,
   guidePushed,
   guideRouteChanged,
+  guideState,
   guideView,
   isActive,
   nextStep,
@@ -56,9 +57,9 @@ import {
 } from "./guide";
 import { assistantState, closeAssistant, onChatLink, openAssistant, setAssistantMode } from "./assistant";
 import { chatFirstOn } from "./chatFlag";
-import GuideSpotlight, { GuideDim, TourCard, bindEscape, findAnchor, type Rect } from "./GuideSpotlight";
+import GuideSpotlight, { GuideDim, TourCard, bindEscape, type Rect } from "./GuideSpotlight";
 import { useAnchorDialogRect, useDockRect } from "./guideDock";
-import { bindDialogEscape } from "./guideAnchor";
+import { bindDialogEscape, dialogOpen, popupOpenInDialog } from "./guideAnchor";
 import { starrableHeld } from "./presets";
 import { markTourSeen } from "./shellPrefs";
 
@@ -141,19 +142,17 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
     () =>
       bindDialogEscape(
         document,
-        () => {
-          const a = guideView()?.anchor;
-          const el = a ? findAnchor(a) : null;
-          return !!el?.closest('[role="dialog"]');
-        },
+        // Any step kind: a `say` step has no anchor, and its dialog is open all the same.
+        () => isActive(guideState()) && dialogOpen(),
         () => endGuide("escape"),
+        popupOpenInDialog,
       ),
     [],
   );
 
   // Escape ends the tour, with no timer and no exit move. Bound once, before
   // any spotlight, so the reason is Escape.
-  useEffect(() => bindEscape(document, () => endGuide("escape")), []);
+  useEffect(() => bindEscape(document, () => endGuide("escape"), dialogOpen), []);
 
   // An `open` step pushes its route once.
   useEffect(() => {

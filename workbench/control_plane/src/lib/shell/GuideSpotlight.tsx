@@ -47,7 +47,7 @@ import { revealWithin, type ScrollBox, type Span } from "@/lib/scrollWithin";
 
 import { ANCHOR_MISSING_NOTE, nextLabel, type TourChip } from "./guide";
 import { useAssistant } from "./assistant";
-import { WATCHED_ATTRIBUTES, isShown, keepReachable } from "./guideAnchor";
+import { WATCHED_ATTRIBUTES, dialogOpen, isShown, keepReachable } from "./guideAnchor";
 
 export type TourCardProps = {
   /** The step line. */
@@ -242,9 +242,11 @@ export function scrollAnchorIntoView(
 export function bindEscape(
   doc: Pick<Document, "addEventListener" | "removeEventListener">,
   onEnd: () => void,
+  /** True when the key is not this tour's: an open dialog (or a list in it) owns it (GD-10b-2). */
+  yields: () => boolean = () => false,
 ): () => void {
   const handler = (e: Event) => {
-    if ((e as KeyboardEvent).key === "Escape") onEnd();
+    if ((e as KeyboardEvent).key === "Escape" && !yields()) onEnd();
   };
   doc.addEventListener("keydown", handler, true);
   return () => doc.removeEventListener("keydown", handler, true);
@@ -306,17 +308,43 @@ export function bindAnchorValue(
   onValue: () => void,
   scope: Reach | null = null,
   anchor: Reach | null = null,
+  doc: Pick<Document, "addEventListener" | "removeEventListener"> | null = null,
+  now: () => number = Date.now,
 ): () => void {
+  /** When the member last pressed the card. Safari and Firefox on a Mac never focus a pressed button. */
+  let cardDownAt = -Infinity;
+  /** The last key that the member pressed in the box was Tab, and no pointer came after it. */
+  let tabbed = false;
+  const down = (e: Event) => {
+    tabbed = false;
+    const t = e.target as Reach | null;
+    if (t?.closest?.(OWN_PART)) cardDownAt = now();
+  };
+  const key = (e: Event) => {
+    tabbed = (e as KeyboardEvent).key === "Tab";
+  };
   const handler = (e?: Event) => {
     const t = e?.target as { value?: unknown } | null | undefined;
     const to = (e as FocusEvent | undefined)?.relatedTarget as Reach | null | undefined;
-    if (to?.closest?.(OWN_PART)) return;
+    const viaKey = tabbed;
+    tabbed = false;
+    if (to?.closest?.(OWN_PART) || now() - cardDownAt < CARD_PRESS_MS) return;
     if (typeof t?.value === "string" && t.value.trim() !== "") return onValue();
-    if (scope && to && scope.contains?.(to) && !anchor?.contains?.(to)) onValue();
+    // Only a Tab from the keyboard skips an empty box. A mouse into another field does nothing.
+    if (viaKey && scope && to && scope.contains?.(to) && !anchor?.contains?.(to)) onValue();
   };
   box.addEventListener("focusout", handler);
-  return () => box.removeEventListener("focusout", handler);
+  box.addEventListener("keydown", key);
+  doc?.addEventListener("pointerdown", down, true);
+  return () => {
+    box.removeEventListener("focusout", handler);
+    box.removeEventListener("keydown", key);
+    doc?.removeEventListener("pointerdown", down, true);
+  };
 }
+
+/** A press on the card and the blur that it causes come within this time. */
+const CARD_PRESS_MS = 600;
 
 // -------------------------------------------------------------- placement ---
 
@@ -866,13 +894,13 @@ export function GuideSpotlight(props: GuideSpotlightProps) {
   }, [rect]);
   useEffect(() => () => latest.current.onRect?.(null), []);
 
-  useEffect(() => bindEscape(document, () => latest.current.onEnd()), []);
+  useEffect(() => bindEscape(document, () => latest.current.onEnd(), dialogOpen), []);
 
   useEffect(() => {
     if (!el) return;
     const box = textBoxOf(el);
     if (box) {
-      return bindAnchorValue(box, () => latest.current.onAnchorClick?.(), el.closest('[role="dialog"]'), el);
+      return bindAnchorValue(box, () => latest.current.onAnchorClick?.(), el.closest('[role="dialog"]'), el, document);
     }
     return bindAnchorClick(el, () => latest.current.onAnchorClick?.());
   }, [el]);
