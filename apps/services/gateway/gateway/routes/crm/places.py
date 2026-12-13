@@ -6,7 +6,7 @@ behind ``CRM_PLACES_ORGS`` (one reader, ``flags.places_allowed``).
     GET /crm/places/lookup?pin=560066         → {place}
     GET /crm/places/lookup?q=pun&country=IN   → {cities}
 
-This module is the ONE writer of the ten place columns of migration 779 on
+This module is the ONE writer of the ten place columns of migration 782 on
 ``crm_leads``, ``crm_contacts`` and ``crm_companies``. ``records.create_record``
 and ``records.patch_record`` call :func:`resolve`, so a place goes through the
 write path of a record and nothing else. It is also the one reader of the
@@ -72,7 +72,7 @@ from gateway.routes.crm.core import (
 )
 from sqlalchemy import text
 
-#: The ten columns of migration 779, in the order of the migration.
+#: The ten columns of migration 782, in the order of the migration.
 PLACE_COLUMNS: tuple[str, ...] = (
     "country_code", "state_code", "state_name", "district", "city", "pin",
     "lat", "lng", "place_precision", "place_source",
