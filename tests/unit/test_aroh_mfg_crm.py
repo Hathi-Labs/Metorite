@@ -294,7 +294,7 @@ EXPECTED = {
     "crm_deals": len(world.DEALS),
     "crm_deals_on_stage": len(world.DEALS),
     "crm_deal_contacts": N_LINKS,
-    "crm_activities": len(crm.ACTIVITIES),
+    "crm_activities": len(crm.ACTIVITIES) + len(crm.NEXT_STEPS),
 }
 
 
@@ -340,6 +340,53 @@ def test_hero_deals_get_a_richer_history_that_tells_the_storyline():
     assert "60-day credit" in text and "PO" in text
     text = " ".join(a.body for a in crm.HERO_ACTIVITIES["DL-2041"])
     assert "6%" in text and "PPAP" in text
+
+
+def _open_deals():
+    return [d for d in world.DEALS if world.stage(d.stage).kind == "open"]
+
+
+def test_each_open_deal_has_one_next_step_and_a_closed_deal_has_none():
+    """The board reads an open ``task`` activity with a ``due_at`` as the next
+    step (``core.NEXT_ACTIVITY_SQL``). A deal with none shows "No next step"."""
+    steps = {s.deal: s for s in crm.NEXT_STEPS}
+    assert len(steps) == len(crm.NEXT_STEPS) == len(_open_deals()) > 60
+    assert set(steps) == {d.key for d in _open_deals()}
+    for s in steps.values():
+        assert s.subject and s.body and s.due >= 0
+    assert steps["DL-2044"].subject == "Chase the Tungabhadra PO"
+    assert "PPAP" in steps["DL-2041"].subject
+    by_stage = {}
+    for d in _open_deals():
+        if d.key not in crm.HERO_NEXT:
+            by_stage.setdefault(d.stage, set()).add(steps[d.key].subject)
+    assert by_stage["Enquiry"] == {"Qualify requirement"}
+    assert by_stage["PO awaited"] == {"Chase the PO"}
+
+
+def test_the_seed_writes_the_next_steps_as_open_dated_tasks(seeded):
+    tasks = [a for a in seeded.api.activities.values() if a["type"] == "task"]
+    assert len(tasks) == len(crm.NEXT_STEPS)
+    deals_with = {a["deal_id"] for a in tasks}
+    assert len(deals_with) == len(_open_deals())
+    for a in tasks:
+        assert a["due_at"].endswith("T00:00:00+00:00") and "completed_at" not in a
+        assert date.fromisoformat(a["due_at"][:10]) >= seeded.today
+    share = 1 - len(deals_with) / len(_open_deals())
+    assert share < 0.10
+
+
+def test_a_second_seed_writes_no_next_step_and_a_later_day_moves_its_date(seeded):
+    before = len(seeded.api.calls)
+    crm.seed(seeded)
+    assert [c for c in seeded.api.calls[before:] if c[0] != "GET"] == []
+    later = make_ctx(api=seeded.api)
+    later.today = later.anchor + timedelta(days=5)
+    before = len(seeded.api.calls)
+    crm.seed(later)
+    writes = [(m, p) for m, p, _, _, _ in seeded.api.calls[before:] if m != "GET"]
+    assert writes and {m for m, _ in writes} == {"PATCH"}
+    assert crm.verify(later) == EXPECTED
 
 
 def test_leads_are_fictional_and_meet_no_world_address():

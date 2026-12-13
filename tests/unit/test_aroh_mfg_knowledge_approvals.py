@@ -255,12 +255,28 @@ def test_inr_uses_indian_grouping():
     assert knowledge.inr(150000) == "1,50,000"
 
 
+def test_knowledge_reseed_after_a_reset_creates_no_space():
+    """POST /knowledge/spaces writes an audit_event row. A reset that kept
+    the spaces lets the next seed find them, so no space and no audit row."""
+    ctx = make_ctx()
+    knowledge.seed(ctx)
+    posts = [c for c in ctx.api.calls if (c[0], c[1]) == ("POST", "/knowledge/spaces")]
+    assert len(posts) == len(knowledge.SPACES)
+    knowledge.reset(ctx)
+    knowledge.seed(ctx)
+    posts = [c for c in ctx.api.calls if (c[0], c[1]) == ("POST", "/knowledge/spaces")]
+    assert len(posts) == len(knowledge.SPACES)
+    assert len(ctx.api.spaces) == len(knowledge.SPACES)
+
+
 def test_knowledge_reset_touches_only_our_space_slugs_in_the_bound_org():
     ctx = make_ctx()
     knowledge.reset(ctx)
     deletes = [(s, p) for s, p in ctx.conn.calls if s.startswith("DELETE")]
     assert [s.split()[2] for s, _ in deletes] == [
-        "kb_chunks", "kb_entities", "kb_pages", "kb_spaces"]
+        "kb_chunks", "kb_entities", "kb_pages"]
+    # Each space stays: its creation wrote an audit_event row, and none may go.
+    assert not any(s.startswith("DELETE FROM kb_spaces") for s, _ in deletes)
     for sql, params in deletes:
         assert "organization_id = %s" in sql
         assert params[0] == ORG
@@ -526,8 +542,11 @@ def test_r8_approvals_and_knowledge_sql_on_a_real_schema():
                                          "kb_pages_published": 2, "kb_pages_nested": 1}
         knowledge.reset(ctx)
         knowledge.reset(ctx)  # safe when nothing is left
-        assert knowledge.verify(ctx) == {"kb_spaces": 0, "kb_pages": 0,
+        # The pages go and the space stays, so a reseed makes no space.
+        assert knowledge.verify(ctx) == {"kb_spaces": 1, "kb_pages": 0,
                                          "kb_pages_published": 0, "kb_pages_nested": 0}
+        assert conn.execute("SELECT 1 FROM kb_space_grants WHERE space_id = %s",
+                            (ours,)).fetchone()
         assert conn.execute("SELECT 1 FROM kb_pages WHERE id = %s", (kept,)).fetchone()
     finally:
         conn.close()
