@@ -1053,11 +1053,11 @@ says `map`. `*` lists every org, and the default is empty. Empty keeps each
 answer as before: the route answers 404, `GET /crm/mode` leaves out `map`, and
 `?layout=map` opens the list. A flip back deletes nothing.
 
-Its one reader is `gateway.routes.crm.flags.map_allowed`. Each request asks it,
-so a reload applies a change. A name in the list spends nothing, so the flip is
-`enforcement-flip`. The owner sees a preview first (D145). The tile and boundary
-routes of `/maps` also open for a listed org, through
-`acb_common.maps_flag.tiles_on` (STU-MAPS MAPS-1a D1).
+Its one reader is `acb_common.maps_flag.crm_map_on`. The CRM asks it through
+`gateway.routes.crm.flags.map_allowed`, and the tile and boundary routes of
+`/maps` ask it through `acb_common.maps_flag.tiles_on` (STU-MAPS MAPS-1a D1).
+Each request asks it, so a reload applies a change. A name in the list spends
+nothing, so the flip is `enforcement-flip`. The owner sees a preview first (D145).
 
 `CRM_MEETINGS_ORGS` turns on the meetings on the timeline of the CRM
 (`crm_complete.md` §14, slice 8c). For each listed org, the timeline of a deal
