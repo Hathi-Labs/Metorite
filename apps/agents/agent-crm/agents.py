@@ -2041,6 +2041,37 @@ async def _undo_setup(set_id: str) -> str:
             "Change history keeps each Undo.")
 
 
+def _setup_result_card(made: dict[str, Any], stages: int) -> dict[str, Any]:
+    """The data of the ``reportCard`` that closes a setup (SET-1b): the counts,
+    the end date of the Undo, and the pills that send the next line. The Undo
+    pill sends "Undo this setup", and ``crm_apply_setup`` then shows its own
+    card first."""
+    until = str(made.get("undo_until") or "")[:10]
+    try:
+        day = datetime.strptime(until, "%Y-%m-%d").strftime("%d %b %Y").lstrip("0")
+    except ValueError:
+        day = until
+    count = len(made.get("pipelines") or [])
+    return {
+        "title": "Your CRM is set up",
+        "stats": [{"label": "Pipelines", "value": count}, {"label": "Stages", "value": stages}],
+        "pills": ["Undo this setup", "Add my first lead", "Bring in my old customers",
+                  "Add my products"],
+        "note": f"You can undo this setup until {day}." if day else "",
+    }
+
+
+async def _show_setup_result(made: dict[str, Any], stages: int) -> None:
+    """Draw the result card of a setup in the chat. It never fails the write."""
+    try:
+        from acb_skills.write_artifact import emit_generative_ui
+
+        await emit_generative_ui(json.dumps({"type": "template", "props": {
+            "name": "reportCard", "data": _setup_result_card(made, stages)}}))
+    except Exception:  # the setup is made, so a card that did not draw is no error
+        return
+
+
 @_annotate_risk(destructive=True, idempotent=False, open_world=True)
 async def crm_apply_setup(
     pipelines: list[dict[str, Any]] | None = None,
@@ -2104,6 +2135,7 @@ async def crm_apply_setup(
     made = made if isinstance(made, dict) else {}
     names = ", ".join(data(p.get("name")) for p in made.get("pipelines") or []
                       if isinstance(p, dict))
+    await _show_setup_result(made, int(made.get("stages") or count))
     return (
         f"Set up the CRM: {len(made.get('pipelines') or [])} pipelines ({names}) with "
         f"{made.get('stages', count)} stages. The setup id is {made.get('change_set_id')}. "

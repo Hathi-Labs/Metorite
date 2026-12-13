@@ -1,0 +1,71 @@
+/**
+ * The pure side of the two setup cards (SET-1b, task 6264). The card render
+ * is held by `components/genui/crmSetupCards.render.test.ts`.
+ */
+import { describe, expect, it } from "vitest";
+
+import { askOutcome, sentFormValues } from "@/lib/askOutcome";
+import {
+  factsFrom, pathAnswer, pathCount, pipelinesFrom, setupOutcome, understoodAnswer, winOf,
+} from "@/lib/crmSetupCards";
+
+const PIPES = [
+  { name: "Sales", kind: "deal", stages: [
+    "Enquiry", { name: "Proposal", win_chance: 40 }, { name: "Won (won)" }, { name: "Lost (lost)", win_chance: 30 },
+  ] },
+  { name: "AMC renewals", stages: [{ name: "Due", win_chance: "70" }] },
+];
+
+describe("the facts", () => {
+  it("reads strings and objects, and drops an empty line", () => {
+    expect(factsFrom(["Sells pumps", { text: " To farms ", source: "from your message" }, "", { text: "" }]))
+      .toEqual([{ text: "Sells pumps", source: "" }, { text: "To farms", source: "from your message" }]);
+    expect(factsFrom("nope")).toEqual([]);
+  });
+  it("answers with the edited lines in the form-card shape", () => {
+    const a = understoodAnswer([{ text: "A", source: "x" }, { text: "", source: "" }]);
+    expect(a).toBe('That\'s right — {"facts":["A"]}');
+    expect(sentFormValues(a)).toEqual({ facts: ["A"] });
+  });
+});
+
+describe("the path", () => {
+  it("reads stages, win chances and the won and lost rule", () => {
+    const [sales, amc] = pipelinesFrom(PIPES);
+    expect(sales.stages.map((s) => [s.name, s.type, s.win])).toEqual([
+      ["Enquiry", "open", null], ["Proposal", "open", 40], ["Won (won)", "won", 100], ["Lost (lost)", "lost", 0],
+    ]);
+    expect(amc.stages[0].win).toBe(70);
+    expect(pathCount([sales, amc])).toBe("2 pipelines · 5 stages");
+  });
+  it("clamps a win chance", () => {
+    expect([winOf(150), winOf(-4), winOf("x"), winOf(null)]).toEqual([100, 0, null, null]);
+  });
+  it("answers in the shape crm_apply_setup takes, and drops an empty stage or pipeline", () => {
+    const plan = pipelinesFrom(PIPES);
+    plan[0].stages.push({ name: "  ", type: "open", win: null });
+    plan.push({ name: "Empty", kind: "deal", stages: [] });
+    const got = sentFormValues(pathAnswer(plan)) as { pipelines: { name: string; stages: unknown[] }[] };
+    expect(got.pipelines.map((p) => p.name)).toEqual(["Sales", "AMC renewals"]);
+    expect(got.pipelines[0].stages).toEqual([
+      { name: "Enquiry", type: "open" },
+      { name: "Proposal", type: "open", win_chance: 40 },
+      { name: "Won (won)", type: "won", win_chance: 100 },
+      { name: "Lost (lost)", type: "lost", win_chance: 0 },
+    ]);
+  });
+  it("leaves the win chance off a lead pipeline", () => {
+    const a = pathAnswer([{ name: "Leads", kind: "lead", stages: [{ name: "New", type: "open", win: 20 }] }]);
+    expect(a).not.toContain("win_chance");
+  });
+});
+
+describe("the folded line", () => {
+  it("says what the member sent", () => {
+    expect(askOutcome({ view: { type: "template", props: { name: "crmSetupPath", data: {} } } },
+      pathAnswer(pipelinesFrom(PIPES)))).toBe("Plan sent · 2 pipelines · 5 stages");
+    expect(setupOutcome("crmSetupUnderstood", understoodAnswer([{ text: "A", source: "" }])))
+      .toBe("Confirmed · 1 line");
+    expect(setupOutcome("crmSetupPath", "Apply")).toBe("Plan sent");
+  });
+});
