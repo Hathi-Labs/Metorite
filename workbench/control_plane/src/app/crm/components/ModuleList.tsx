@@ -48,6 +48,7 @@ import { applySort, type CrmView } from "../lib/urlState";
 import type { ViewActions } from "../lib/useViewActions";
 import CrmViewBar from "./CrmViewBar";
 import ModuleHelpLine, { HelpLink } from "./ModuleHelpLine";
+import { useKnownEmpty } from "../lib/useKnownEmpty";
 import type { ModuleHelp } from "../lib/moduleHelp";
 import FilterBar from "./FilterBar";
 import { EmptyState } from "@/components/EmptyState";
@@ -232,6 +233,12 @@ export default function ModuleList({
   const stages = useMemo(() => stageOptions(stageDef(list.defs)), [list.defs]);
   const canChoose = pickable(columnDefs).length > 0;
   const searching = Boolean(view.q.trim() || view.owner || Object.keys(view.custom ?? {}).length > 0);
+  // The help line waits while the empty state explains the list. A load keeps the last answer.
+  const listEmpty = useKnownEmpty(
+    `module:${module}`,
+    list.loading,
+    !searching && (board ? list.records.length : list.rows.length) === 0,
+  );
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
       {/* Two rows, as every list has them (CRM-U8). The filter bar reads the
@@ -250,9 +257,7 @@ export default function ModuleList({
             : null
         }
       />
-      {help && (list.loading || searching || (board ? list.records.length : list.rows.length) > 0) ? (
-        <ModuleHelpLine help={help} />
-      ) : null}
+      {help && !listEmpty ? <ModuleHelpLine help={help} /> : null}
       <FilterBar
         entity={null}
         noun={label}

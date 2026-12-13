@@ -131,7 +131,7 @@ export function termText(id: TermId, names: HelpNames, kind?: HelpKind): string 
       return `A pipeline is the road that ${withArticle(names.deals.singular)} travels, from the first talk to won or lost. It is a row of stages. You can have more than one pipeline, for example one for new customers and one for renewals.`;
     case "stage":
       if (kind === "leads") {
-        return `A stage is one step in qualifying ${withArticle(names.leads.singular)}, such as Contacted. Leads show it as their status. You move ${withArticle(names.leads.singular)} to the next stage as you learn more.`;
+        return `A stage is one step in qualifying ${withArticle(names.leads.singular)}, such as Contacted. ${capital(inSentence(names.leads.plural))} show it as their status. You move ${withArticle(names.leads.singular)} to the next stage as you learn more.`;
       }
       if (kind === "module") {
         return "A stage is one step of a record in this list. You move a record to the next stage as the work moves forward.";
@@ -250,7 +250,7 @@ export function moduleHelp(
       break;
     }
     case "reports":
-      purpose = `Numbers on your sales: the forecast, the funnel and the win rate.`;
+      purpose = "Pick a pipeline to see its numbers, and open a line to see the records behind it.";
       what = `Reports add up your ${deals} so you do not have to. The forecast shows what the open ${deals} may bring, weighted by their win chance. The funnel shows how many ${leads} reach each step. Pick a pipeline to see its own numbers.`;
       question = "What are reports?";
       noun = "report";
@@ -265,7 +265,7 @@ export function moduleHelp(
       break;
     case "dashboard":
       purpose = `Where your sales stand today: ${deals}, ${leads} and what needs you next.`;
-      what = `The dashboard is the first page of the CRM. It shows your open ${deals}, your new ${leads} and the work due next. Use it to see where to start. Open a module from the list on the left to go deeper.`;
+      what = `The dashboard is the first page of the CRM. It shows your open ${deals}, your new ${leads} and the work due next. Use it to see where to start. Open a module from the CRM views to go deeper.`;
       question = "What is the dashboard?";
       noun = "dashboard";
       empty = `Add ${withArticle(names.leads.singular)} or ${withArticle(names.deals.singular)} to get started.`;

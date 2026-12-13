@@ -19,6 +19,7 @@ import {
   singularOfPlural,
 } from "./moduleHelp";
 import { ownHelpOf } from "./modules";
+import { knownEmpty } from "./useKnownEmpty";
 
 const names = helpNames();
 const renamed = helpNames({
@@ -125,6 +126,18 @@ describe("the org's own names", () => {
     expect(moduleHelp("leads", names).terms.find((t) => t.id === "stage")?.text).toContain("qualifying");
   });
 
+  it("uses the org's plural for leads in the stage words", () => {
+    expect(termText("stage", renamed, "leads")).toContain("Prospects show it as their status.");
+    expect(termText("stage", renamed, "leads")).not.toContain("Leads");
+    expect(termText("stage", names, "leads")).toContain("Leads show it as their status.");
+  });
+
+  it("does not repeat the page subtitle, and holds on a phone", () => {
+    const reports = moduleHelp("reports", names).purpose.toLowerCase();
+    expect(reports).not.toContain("forecast, funnel");
+    expect(moduleHelp("dashboard", names).what).not.toContain("on the left");
+  });
+
   it("says convert can create or link", () => {
     expect(termText("convert", names)).toContain("can create or link");
   });
@@ -189,6 +202,27 @@ describe("the line, the link and the empty state", () => {
   });
 });
 
+describe("the empty-list line does not flip on a reload", () => {
+  it("keeps the last known answer while a load runs", () => {
+    // First load: no answer yet, so the line waits (hidden).
+    expect(knownEmpty(true, false, null)).toBe(true);
+    // A reload of an empty list stays empty, whatever the stale rows say.
+    expect(knownEmpty(true, false, true)).toBe(true);
+    // A reload of a list with records keeps the line.
+    expect(knownEmpty(true, true, false)).toBe(false);
+    // Loaded: the live answer rules.
+    expect(knownEmpty(false, true, false)).toBe(true);
+    expect(knownEmpty(false, false, true)).toBe(false);
+  });
+
+  it("is read through the hook in the page and in the module list", () => {
+    const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
+    expect(read("page.tsx")).toContain("useKnownEmpty(");
+    expect(read("components/ModuleList.tsx")).toContain("useKnownEmpty(");
+    expect(read("page.tsx")).not.toMatch(/const listIsEmpty =\s*!store\.loading/);
+  });
+});
+
 describe("the wiring", () => {
   const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
 
@@ -204,10 +238,15 @@ describe("the wiring", () => {
     expect(page).toContain("help={ownModule && pageHelp ? pageHelp : undefined}");
     expect(page).toContain("names={helpNameSet}");
     expect(read("components/ModuleList.tsx")).toContain("<ModuleHelpLine help={help} />");
-    expect(read("components/ModuleList.tsx")).toContain("list.loading || searching ||");
+    expect(read("components/ModuleList.tsx")).toContain("{help && !listEmpty ?");
     expect(read("components/RecordList.tsx")).toContain("`New ${help.noun}`");
     expect(read("components/RecordList.tsx")).toContain("<HelpLink help={help} />");
     expect(read("components/KanbanBoard.tsx")).toContain("`New ${help.noun}`");
+  });
+
+  it("gives the page the real CRM mode, so Mirror gets its own words", () => {
+    const page = read("page.tsx");
+    expect(page).toContain('moduleHelp(filterEntity, helpNameSet, null, { mirror: ctx.mode === "mirror" })');
   });
 
   it("asks the assistant through the shell, and builds no rail of its own", () => {

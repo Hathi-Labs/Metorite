@@ -108,6 +108,7 @@ import type { FieldDef } from "./lib/fields";
 import { isOwn, makeModuleOffered } from "./lib/ownModules";
 import { moduleLabel, ownHelpOf, type ModuleLink } from "./lib/modules";
 import { helpNames, inSentence, moduleHelp, termText } from "./lib/moduleHelp";
+import { useKnownEmpty } from "./lib/useKnownEmpty";
 import ModuleHelpLine from "./components/ModuleHelpLine";
 import InfoTip from "@/components/ui/InfoTip";
 import { openModuleRecord, selectModule } from "./lib/urlState";
@@ -992,12 +993,15 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   // An empty list explains itself in its empty state, with the add button. The line under
   // the view bar then waits, so one screen holds ONE explanation (and one link).
-  const listIsEmpty =
-    !store.loading &&
+  // A load keeps the last known answer, so the line does not flip on a reload (M1).
+  const listIsEmpty = useKnownEmpty(
+    `${view.tab}|${view.module ?? ""}`,
+    store.loading,
     !isFiltered(view) &&
-    (boardOn
-      ? (view.tab === "leads" ? leadCount === 0 && leadLanes.length > 0 : dealCount === 0 && dealLanes.length > 0)
-      : store.total === 0);
+      (boardOn
+        ? (view.tab === "leads" ? leadCount === 0 && leadLanes.length > 0 : dealCount === 0 && dealLanes.length > 0)
+        : store.total === 0),
+  );
   // AH-6: the dashboard is no board, so its rail follows `rail`, as on a list.
   const dealBoard = !showHome && boardOn && view.tab === "deals";
   // CRM-UX-3: on the Deals board the rail starts folded at every width, and
