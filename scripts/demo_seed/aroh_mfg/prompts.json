@@ -6,10 +6,20 @@
       "app": "projects",
       "mode": "read",
       "prompt": "What is blocking the {cust} order? Check the deal and its project tasks.",
-      "slots": {"cust": {"customer": "nilgiri"}},
+      "slots": {
+        "cust": {
+          "customer": "nilgiri"
+        }
+      },
       "expect": [
-        {"customer": "nilgiri"},
-        {"project": "pj-nilgiri-ppap", "attr": "name", "part": "PPAP"}
+        {
+          "customer": "nilgiri"
+        },
+        {
+          "project": "pj-nilgiri-ppap",
+          "attr": "name",
+          "part": "PPAP"
+        }
       ]
     },
     {
@@ -19,7 +29,9 @@
       "prompt": "Which supplier deliveries are late this week? Name each supplier and the order it holds up.",
       "slots": {},
       "expect": [
-        {"supplier": "orbit-bearings"}
+        {
+          "supplier": "orbit-bearings"
+        }
       ]
     },
     {
@@ -29,7 +41,9 @@
       "prompt": "Summarise the open quality complaints and sample issues from customers.",
       "slots": {},
       "expect": [
-        {"customer": "nilgiri"}
+        {
+          "customer": "nilgiri"
+        }
       ]
     },
     {
@@ -37,19 +51,34 @@
       "app": "email",
       "mode": "draft",
       "prompt": "Draft a reply to the latest RFQ from {cust}. Show the draft text here in the chat only.",
-      "slots": {"cust": {"customer": "nilgiri"}},
+      "slots": {
+        "cust": {
+          "customer": "nilgiri"
+        }
+      },
       "expect": [
-        {"contact": "nilgiri-1", "attr": "name", "part": "Raghav"}
+        {
+          "contact": "nilgiri-1",
+          "attr": "name",
+          "part": "Raghav"
+        }
       ]
     },
     {
-      "id": "pipeline-near-po",
+      "id": "tungabhadra-deal",
       "app": "crm",
       "mode": "read",
-      "prompt": "Which open deals in the pipeline are closest to a PO? List the customer, the stage and the value.",
-      "slots": {},
+      "prompt": "Where does the {cust} deal stand? Give its stage, its value and what it waits for.",
+      "slots": {
+        "cust": {
+          "customer": "tungabhadra"
+        }
+      },
       "expect": [
-        {"customer": "tungabhadra"}
+        {
+          "deal": "DL-2044",
+          "attr": "stage"
+        }
       ]
     },
     {
@@ -57,10 +86,19 @@
       "app": "projects",
       "mode": "read",
       "prompt": "Is the {cust} shutdown kit on track? Which of its tasks are still open, and who leads it?",
-      "slots": {"cust": {"customer": "deccan"}},
+      "slots": {
+        "cust": {
+          "customer": "deccan"
+        }
+      },
       "expect": [
-        {"customer": "deccan"},
-        {"person": "vikram", "attr": "first"}
+        {
+          "customer": "deccan"
+        },
+        {
+          "person": "vikram",
+          "attr": "first"
+        }
       ]
     },
     {
@@ -70,8 +108,12 @@
       "prompt": "Which purchase orders wait for my decision, and for what amount? Only list them.",
       "slots": {},
       "expect": [
-        {"approval": "PO-7731"},
-        {"approval": "PO-7735"}
+        {
+          "approval": "PO-7731"
+        },
+        {
+          "approval": "PO-7735"
+        }
       ]
     },
     {
@@ -79,20 +121,38 @@
       "app": "knowledge",
       "mode": "read",
       "prompt": "What is the list price of item {item} in our price list, and what is that item?",
-      "slots": {"item": {"product": "TRD-BR-302", "attr": "sku"}},
+      "slots": {
+        "item": {
+          "product": "TRD-BR-302",
+          "attr": "sku"
+        }
+      },
       "expect": [
-        {"product": "TRD-BR-302", "attr": "name", "part": "22220"}
+        {
+          "product": "TRD-BR-302",
+          "attr": "name",
+          "part": "22220"
+        }
       ]
     },
     {
       "id": "pilot-chat",
       "app": "chat",
       "mode": "read",
-      "prompt": "Summarise what the team said about the {cust} spindle pilot in chat this week.",
-      "slots": {"cust": {"customer": "sahyadri"}},
+      "prompt": "Summarise what the team said about the {cust} spindle pilot in team chat.",
+      "slots": {
+        "cust": {
+          "customer": "sahyadri"
+        }
+      },
       "expect": [
-        {"customer": "sahyadri"},
-        {"person": "arvind", "attr": "first"}
+        {
+          "customer": "sahyadri"
+        },
+        {
+          "person": "arvind",
+          "attr": "first"
+        }
       ]
     },
     {
@@ -100,10 +160,19 @@
       "app": "email",
       "mode": "read",
       "prompt": "What credit terms does {cust} ask for, and who in finance owns that?",
-      "slots": {"cust": {"customer": "tungabhadra"}},
+      "slots": {
+        "cust": {
+          "customer": "tungabhadra"
+        }
+      },
       "expect": [
-        {"customer": "tungabhadra"},
-        {"person": "anita", "attr": "first"}
+        {
+          "customer": "tungabhadra"
+        },
+        {
+          "person": "anita",
+          "attr": "first"
+        }
       ]
     }
   ]
