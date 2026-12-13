@@ -10,6 +10,10 @@
  * - The outline card of figures by state fills the states, and asks for no tile at all.
  * - An outline card whose boundary files answer 404 says that maps are not turned on.
  * - Each request goes to our own host.
+ * - Fix round 2: one small state fills, France and Germany fit Europe, values under 1 have a
+ *   legend, the card names the regions that the tool left out, each pin and its name stay inside
+ *   the card and clear of the credit after the card narrows, and the space that the chat keeps
+ *   while the card loads is the height of a card.
  *
  * WebGL needs SwiftShader in a headless Chromium with no GPU, as `map-view.spec.ts` sets it.
  */
@@ -176,5 +180,119 @@ test("an outline card with no map flag says that maps are not turned on", async 
   await expect(page.locator("[data-map-phase]")).toHaveAttribute("data-map-phase", "failed", { timeout: 30_000 });
   await expect(page.getByText("Maps are not turned on for this company. An admin can turn them on.")).toBeVisible();
   expect(tileCalls(served)).toEqual([]);
+  onlyOurHost(served);
+});
+
+// ── Fix round 2 (PR 4587) ────────────────────────────────────────────────────
+
+/** The layers of the fills, by zoom: the countries far and near, and the states. */
+const FILL_LAYERS = `["cc-countries-fill", "cc-countries-far-fill", "cc-states-fill"]`;
+const renderedFills = (page: Page) =>
+  withMap<string[]>(page, `(map) => map.queryRenderedFeatures({ layers: ${FILL_LAYERS}.filter((l) => map.getLayer(l)) }).map((f) => f.properties.key)`);
+
+test("one small state fills, at a zoom under the zoom where each fill stops", async ({ page }) => {
+  // P1-2: a card of 320 px fits Delhi at zoom 8.55, and each fill stops at 8 (BORDER_MAX_ZOOM).
+  const served = await open(page, "kind=delhi");
+  await ready(page);
+  await expect.poll(() => withMap<number>(page, FILLED_SHARE), { timeout: 10_000 }).toBeGreaterThan(0.2);
+  expect(await withMap<number>(page, "(map) => map.getZoom()")).toBeLessThan(8);
+  await expect.poll(() => renderedFills(page)).toContain("IN-DL");
+  onlyOurHost(served);
+});
+
+test("France and Germany fit Europe, not the whole world", async ({ page }) => {
+  // P2-2: the box of France holds French Guiana, so the box of each polygon fits zoom 1.3.
+  const served = await open(page, "kind=europe");
+  await ready(page);
+  await expect.poll(() => withMap<number>(page, "(map) => map.getZoom()"), { timeout: 10_000 }).toBeGreaterThan(3);
+  // The main land of both (Brest to Görlitz, the Pyrenees to the Baltic) is inside the card.
+  const inside = await withMap<boolean>(page, `(map) => {
+    const a = map.project([-4.8, 54.9]), b = map.project([15.0, 42.3]);
+    const c = map.getCanvas();
+    return a.x >= 0 && a.y >= 0 && b.x <= c.clientWidth && b.y <= c.clientHeight;
+  }`);
+  expect(inside).toBe(true);
+  const keys = await renderedFills(page);
+  expect(keys).toEqual(expect.arrayContaining(["FR", "DE"]));
+  onlyOurHost(served);
+});
+
+test("values under 1 fill on a ramp, and the legend names each step", async ({ page }) => {
+  // P2-3: a win rate of 0.42 gave one step and no legend.
+  const served = await open(page, "kind=rates");
+  await ready(page);
+  const steps = await page.locator("[data-map-legend] li").allTextContents();
+  expect(steps.length).toBeGreaterThan(2);
+  expect(new Set(steps).size).toBe(steps.length);
+  await expect.poll(() => renderedFills(page)).toContain("IN-KL");
+  // The step colour of the highest and the lowest value, from the fill of the style.
+  const colours = await withMap<string[]>(page, `(map) => {
+    const step = map.getPaintProperty("cc-states-fill", "fill-color");
+    const of = (v) => { let c = step[2]; for (let i = 3; i < step.length; i += 2) if (v >= step[i]) c = step[i + 1]; return c; };
+    return [of(map.getFeatureState({ source: "cc-states", id: "IN-KA" }).v), of(map.getFeatureState({ source: "cc-states", id: "IN-KL" }).v)];
+  }`);
+  expect(colours[0]).not.toEqual(colours[1]);
+  onlyOurHost(served);
+});
+
+test("the card names the regions that the tool left out", async ({ page }) => {
+  // P2-4: a member who typed "Orrisa" learns it from the card, not only the model.
+  const served = await open(page, "kind=leftout");
+  await ready(page);
+  await expect(page.locator("[data-map-tool-card]").getByText(/^2 regions are not on the map\./)).toBeVisible();
+  onlyOurHost(served);
+});
+
+/**
+ * Each pin and its name, in the px of the canvas: inside the card, and above the credit strip. The
+ * name is LABEL_OFFSET_EM (1.2 em) under the pin, in a line of 11 px.
+ */
+const PINS_CLEAR = `(map) => {
+  const canvas = map.getCanvas();
+  const [W, H] = [canvas.clientWidth, canvas.clientHeight];
+  const at = canvas.getBoundingClientRect();
+  const creditTop = document.querySelector("[data-map-credit]").getBoundingClientRect().top - at.top;
+  const ctx = document.createElement("canvas").getContext("2d");
+  ctx.font = "11px sans-serif";
+  return map.getStyle().sources["cc-markers"].data.features.map((f) => {
+    const p = map.project(f.geometry.coordinates);
+    const half = ctx.measureText(f.properties.label).width / 2;
+    const bottom = p.y + 1.2 * 11 + 1.2 * 11;
+    const clear = p.x - 7 >= 0 && p.x + 7 <= W && p.y - 7 >= 0 && p.y + 7 <= H
+      && p.x - half >= 0 && p.x + half <= W && bottom <= creditTop;
+    return clear ? "" : f.properties.label;
+  }).filter(Boolean);
+}`;
+
+for (const kind of ["points", "wide"]) {
+  test(`each pin and its name stay clear of the edge and the credit, also after the card narrows (${kind})`, async ({ page }) => {
+    // P2-5: the fit kept no room for the names or the credit, and it ran once, before the card had
+    // its last width.
+    const served = await open(page, `kind=${kind}`);
+    await ready(page);
+    await expect.poll(() => withMap<string[]>(page, PINS_CLEAR), { timeout: 10_000 }).toEqual([]);
+    await page.setViewportSize({ width: 390, height: 800 });
+    await expect.poll(() => page.evaluate(() => document.querySelector("canvas.maplibregl-canvas")!.clientWidth)).toBeLessThan(400);
+    await expect.poll(() => withMap<string[]>(page, PINS_CLEAR), { timeout: 10_000 }).toEqual([]);
+    onlyOurHost(served);
+  });
+}
+
+test("a card that opens on a phone keeps each pin and its name inside", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  const served = await open(page, "kind=points");
+  await ready(page);
+  await expect.poll(() => withMap<string[]>(page, PINS_CLEAR), { timeout: 10_000 }).toEqual([]);
+  onlyOurHost(served);
+});
+
+test("the space that the chat keeps while the card loads is the height of a card", async ({ page }) => {
+  // P3: the placeholder was 384 px, and a card of points is about 356 px. The slot of MessageBubble
+  // and the card have the same top gap (mt-3), and the box of an element holds no margin.
+  const served = await open(page, "kind=points");
+  await ready(page);
+  const card = (await page.locator("[data-map-tool-card]").boundingBox())!;
+  const slot = await page.evaluate(() => (window as unknown as { __slotPx: number }).__slotPx);
+  expect(Math.abs(card.height - slot), `card ${card.height} px, slot ${slot} px`).toBeLessThanOrEqual(8);
   onlyOurHost(served);
 });

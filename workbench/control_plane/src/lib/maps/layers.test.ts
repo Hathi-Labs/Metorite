@@ -6,7 +6,12 @@
  * feature state. The React part draws in a real browser (`e2e/map-view.spec.ts`), because vitest
  * runs in node with no DOM and no WebGL.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
+
+import { compactNumber } from "@/lib/numberFormat.mjs";
 
 import { hashSlot } from "@/lib/categorical";
 import { resolveHue } from "@/lib/statusAccent";
@@ -243,6 +248,7 @@ describe("item 5: regions by feature state", () => {
       expect(s.length).toBeLessThanOrEqual(5);
     }
     expect(regionStops(0)).toEqual([1]);
+    expect(regionStops(-4)).toEqual([1]);
     const fill = regionFill(palette(), 50);
     expect(fill[0]).toBe("step");
     for (const c of palette().regionRamp) expect(isStatusHue(parseColor(c)!)).toBe(false);
@@ -379,5 +385,30 @@ describe("the legend of the regions reads the ramp of the fill (MAPS-1b-i fix ro
       expect(legend.map((s) => [s.from, s.color])).toEqual(
         Array.from({ length: pairs.length / 2 }, (_, i) => [pairs[2 * i], pairs[2 * i + 1]]));
     }
+  });
+});
+
+describe("values under 1 have a ramp and a legend (MAPS-1b-i fix round 2, P2-3)", () => {
+  it("the stops scale to the largest value, rise strictly, and stay above 0", () => {
+    expect(regionStops(0.42)).toEqual([0.01, 0.07, 0.15, 0.26, 0.36]);
+    for (const max of [0.9, 0.42, 0.05, 0.004]) {
+      const s = regionStops(max);
+      expect(s.length, String(max)).toBeGreaterThan(2);
+      expect(s[0]).toBeGreaterThan(0);
+      expect(s[s.length - 1]).toBeLessThanOrEqual(max);
+      for (let i = 1; i < s.length; i++) expect(s[i]).toBeGreaterThan(s[i - 1]);
+    }
+  });
+
+  it("each step of the legend reads as its own number", () => {
+    for (const max of [0.42, 0.05]) {
+      const labels = regionLegend(palette(), max).map((step) => compactNumber(step.from));
+      expect(new Set(labels).size, labels.join(" ")).toBe(labels.length);
+    }
+  });
+
+  it("MapView shows the legend for any value above 0", () => {
+    const view = readFileSync(fileURLToPath(new URL("../../components/ui/MapView.tsx", import.meta.url)), "utf8");
+    expect(view).toContain("regionMax !== null && regionMax > 0 ? regionLegend(palette, regionMax) : null");
   });
 });

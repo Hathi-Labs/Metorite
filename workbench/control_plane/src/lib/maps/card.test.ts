@@ -12,6 +12,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   MAP_CARD_EVENT,
+  MAP_CARD_HEIGHT,
+  MAP_CARD_SLOT_PX,
   MAX_CARD_MARKERS,
   cardColorBy,
   cardFit,
@@ -23,11 +25,15 @@ import {
   mapCardOf,
   mapCardsOf,
 } from "./card";
-import { boundsOfGeometry, fitPadding, regionsBounds } from "./geo";
+import { boundsOfGeometry, fitPadding, MAIN_LAND_SHARE, mainLandBounds, regionsBounds } from "./geo";
+import {
+  BORDER_MAX_ZOOM, CREDIT_STRIP_PX, LABEL_MAX_WIDTH_EM, LABEL_SIZE_PX, POINTS_FIT_MAX_ZOOM, pointsFitPadding, REGIONS_FIT_MAX_ZOOM,
+} from "./layers";
 import { colorOf } from "./records";
 
 const ROOT = fileURLToPath(new URL("../../../../..", import.meta.url));
 const TOOL = readFileSync(join(ROOT, "packages/acb_skills/acb_skills/map_tools.py"), "utf8");
+const read = (rel: string) => readFileSync(join(ROOT, "workbench/control_plane/src", rel), "utf8");
 
 const value = (over: Record<string, unknown> = {}) => ({
   id: "c1", title: "Customers", basemap: "street", entity: "organizations", not_on_map: 2,
@@ -148,5 +154,88 @@ describe("the fit of the filled regions (fix round 1, P2-4)", () => {
   it("lists each region with its name and value, the highest first", () => {
     expect(cardValues({ regions: { "IN-KL": 12, "IN-KA": 120 }, regionNames: { "IN-KA": "Karnataka", "IN-KL": "Kerala" } }))
       .toEqual([{ key: "IN-KA", name: "Karnataka", value: 120 }, { key: "IN-KL", name: "Kerala", value: 12 }]);
+  });
+});
+
+describe("fix round 2 (PR 4587)", () => {
+  const countries = JSON.parse(readFileSync(join(ROOT, "apps/services/gateway/gateway/maps/data/countries.geojson"), "utf8")) as {
+    features: { properties: { key: string }; geometry: { type: string; coordinates: unknown } }[];
+  };
+  const country = (key: string) => countries.features.find((f) => f.properties.key === key)!.geometry;
+
+  it("P1-2: a fit of regions stops under the zoom where each fill stops, and a fit of points does not", () => {
+    // MapLibre draws a layer below its maxzoom only, and each fill and border has BORDER_MAX_ZOOM.
+    expect(REGIONS_FIT_MAX_ZOOM).toBeLessThan(BORDER_MAX_ZOOM);
+    expect(REGIONS_FIT_MAX_ZOOM).toBeGreaterThanOrEqual(BORDER_MAX_ZOOM - 1);
+    expect(POINTS_FIT_MAX_ZOOM).toBeGreaterThan(BORDER_MAX_ZOOM);
+    const view = read("components/ui/MapView.tsx");
+    expect(view).toContain("const maxZoom = fills ? REGIONS_FIT_MAX_ZOOM : POINTS_FIT_MAX_ZOOM;");
+    expect(view).not.toMatch(/maxZoom: 12/);
+  });
+
+  it("P2-2: a country fits its main land, never land past the 180th meridian or overseas", () => {
+    // [key, west, south, east, north], from the real countries file, in whole degrees.
+    const table: [string, number, number, number, number][] = [
+      ["FR", -5, 42, 9, 52], // no French Guiana, no Réunion
+      ["US", -125, 25, -66, 50], // the lower 48: Alaska is 31 % of their area
+      ["RU", 27, 41, 180, 78], // no Chukotka past the 180th meridian
+      ["NZ", 166, -47, 179, -34], // both main islands
+      ["NL", 3, 50, 8, 54], // no Caribbean island
+      ["FJ", 177, -19, 180, -16], // Viti Levu and Vanua Levu, west of the meridian
+      ["ID", 95, -10, 141, 6], // Sumatra to New Guinea
+    ];
+    for (const [key, w, s, e, n] of table) {
+      const box = mainLandBounds(country(key))!;
+      expect(box, key).not.toBeNull();
+      expect(box[2] - box[0], key).toBeLessThanOrEqual(180);
+      expect(box[0], key).toBeGreaterThanOrEqual(w);
+      expect(box[1], key).toBeGreaterThanOrEqual(s);
+      expect(box[2], key).toBeLessThanOrEqual(e);
+      expect(box[3], key).toBeLessThanOrEqual(n);
+    }
+    expect(MAIN_LAND_SHARE).toBeCloseTo(1 / 3);
+    // Two halves of one island on both sides of the 180th meridian: the larger half alone.
+    const split = { type: "MultiPolygon", coordinates: [
+      [[[178, -1], [180, -1], [180, 1], [178, 1], [178, -1]]],
+      [[[-180, -1], [-178.5, -1], [-178.5, 1], [-180, 1], [-180, -1]]],
+    ] };
+    expect(mainLandBounds(split)).toEqual([178, -1, 180, 1]);
+    // France and Germany fit Europe: the box is about 20 degrees wide, not the world.
+    const both = regionsBounds(countries.features, new Set(["FR", "DE"]), true)!;
+    expect(both[2] - both[0]).toBeLessThan(25);
+    expect(regionsBounds(countries.features, new Set(["FR", "DE"]))![2] - regionsBounds(countries.features, new Set(["FR", "DE"]))![0])
+      .toBeGreaterThan(50);
+    // A state of India keeps its whole box (Puducherry has four parts).
+    expect(regionsBounds([{ properties: { key: "X" }, geometry: { type: "MultiPolygon", coordinates: [[[[0, 0], [1, 0], [1, 1], [0, 0]]], [[[9, 9], [9.1, 9], [9.1, 9.1], [9, 9]]]] } }], new Set(["X"])))
+      .toEqual([0, 0, 9.1, 9.1]);
+  });
+
+  it("P2-5: a short map keeps room for the name under a pin and for the credit strip", () => {
+    const pad = pointsFitPadding(MAP_CARD_HEIGHT);
+    const name = LABEL_SIZE_PX * (1.2 + 1.2);
+    expect(pad.bottom).toBeGreaterThanOrEqual(name + CREDIT_STRIP_PX);
+    expect(pad.left).toBeGreaterThanOrEqual((LABEL_SIZE_PX * LABEL_MAX_WIDTH_EM) / 2);
+    expect(pad.right).toBe(pad.left);
+    // A tall map (the CRM page) keeps its padding.
+    expect(pointsFitPadding(640)).toEqual({ top: fitPadding(640), right: fitPadding(640), bottom: fitPadding(640), left: fitPadding(640) });
+    // The map fits again on a new size, until the member moves it.
+    const view = read("components/ui/MapView.tsx");
+    expect(view).toMatch(/map\.on\("resize", \(\) => \{\s*const auto = autoFit\.current;\s*if \(!auto \|\| !sameView\(viewOf\(map\), auto\.at\)\) return;/);
+  });
+
+  it("P2-4: the card counts the regions that the tool left out, and says so in plain words", () => {
+    expect(TOOL).toContain('"left_out": len(left),');
+    expect(mapCardOf(value({ left_out: 2 }))!.leftOut).toBe(2);
+    expect(mapCardOf(value({ left_out: -1 }))!.leftOut).toBe(0);
+    expect(mapCardOf(value({ left_out: "2" }))!.leftOut).toBe(0);
+    expect(cardNote({ notOnMap: 0, leftOut: 1 })).toBe(
+      "1 region is not on the map. Its name is not a state of India or a country, or its value is not a number.");
+    // The records come first, so a note of both reads in the order of the answer.
+    expect(cardNote({ notOnMap: 2, leftOut: 3 })).toMatch(/^2 records are not on the map\..* 3 regions are not on the map\./);
+  });
+
+  it("P3: the chat keeps the height of a card while its code loads", () => {
+    expect(MAP_CARD_SLOT_PX).toBeGreaterThan(MAP_CARD_HEIGHT);
+    expect(MAP_CARD_SLOT_PX).toBeLessThan(384);
   });
 });

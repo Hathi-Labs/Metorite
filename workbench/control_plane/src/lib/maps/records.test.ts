@@ -83,8 +83,12 @@ describe("the chat loads the map part only for a card (D2)", () => {
   it("MessageBubble imports the card with next/dynamic, never at the top", () => {
     const bubble = read("components/MessageBubble.tsx");
     expect(bubble).toMatch(/dynamic\(\(\) => import\("@\/components\/maps\/MapToolCard"\), \{\s*ssr: false,/);
-    // Fix round 1 (P2-8): a placeholder of the card's height while the code loads.
-    expect(bubble).toMatch(/loading: \(\) => \(\s*<div className="mt-3 min-w-0" data-map-card-loading="">\s*<Skeleton className="h-96 w-full" \/>/);
+    // Fix round 1 (P2-8): a placeholder of the card's height while the code loads. Fix round 2 (P3):
+    // the height of a real card, from the one constant (e2e "the space that the chat keeps").
+    expect(bubble).toMatch(
+      /loading: \(\) => \(\s*<div className="mt-3 min-w-0" data-map-card-loading="" style=\{\{ height: MAP_CARD_SLOT_PX \}\}>\s*<Skeleton className="h-full w-full" \/>/);
+    expect(bubble).toMatch(/^import \{ hasMapCard, MAP_CARD_SLOT_PX \} from "@\/lib\/maps\/card";$/m);
+    expect(read("components/maps/MapToolCard.tsx")).toContain("height={MAP_CARD_HEIGHT}");
     expect(bubble).not.toMatch(/^import .*(MapToolCard|ui\/MapView)/m);
   });
 });

@@ -15,7 +15,7 @@
  * The India outline is on top of the street map, below the labels, up to BORDER_MAX_ZOOM (CRX
  * rule 7). The base style draws no border line of its own (`scripts/maps-styles.mjs`).
  */
-import { routePoints } from "./geo";
+import { fitPadding, routePoints } from "./geo";
 import type { MapPalette } from "./paint";
 import { pointColor } from "./paint";
 import { boundaryUrl } from "./requests";
@@ -83,6 +83,37 @@ export const STATES_MIN_ZOOM = 3.5;
  * zoom no country line and no state line draws: the street map hides its own borders too.
  */
 export const BORDER_MAX_ZOOM = 8;
+
+/**
+ * The highest zoom of a fit of the regions (MAPS-1b-i fix round 2): half a step under
+ * BORDER_MAX_ZOOM, where each fill and each border stops. A fit of one small region (Delhi,
+ * Singapore) would go past it and show the land with no fill.
+ */
+export const REGIONS_FIT_MAX_ZOOM = BORDER_MAX_ZOOM - 0.5;
+/** The highest zoom of a fit of points. */
+export const POINTS_FIT_MAX_ZOOM = 12;
+
+/** The size of the name of a point, in px (`pointLabelLayer`). */
+export const LABEL_SIZE_PX = 11;
+/** The widest name of a point, in em (`text-max-width` of `pointLabelLayer`). */
+export const LABEL_MAX_WIDTH_EM = 10;
+/** The height of the credit strip at the foot of the map, with its gap, in px (`data-map-credit`). */
+export const CREDIT_STRIP_PX = 24;
+
+/**
+ * The padding of a fit of points, in px (MAPS-1b-i fix round 2). In a short map (a chat card) the
+ * fit keeps room for the name under each pin, and for the credit strip at the foot. A name is
+ * centred under its pin, so each side keeps half of the widest name. A tall map (the CRM page)
+ * keeps `fitPadding`.
+ */
+export function pointsFitPadding(height: number): { top: number; right: number; bottom: number; left: number } {
+  const base = fitPadding(height);
+  if (height > 400) return { top: base, right: base, bottom: base, left: base };
+  // The name starts LABEL_OFFSET_EM under the pin, and one line is about 1.2 em high.
+  const name = Math.ceil(LABEL_SIZE_PX * (LABEL_OFFSET_EM + 1.2));
+  const side = Math.ceil((LABEL_SIZE_PX * LABEL_MAX_WIDTH_EM) / 2);
+  return { top: base, right: side, bottom: name + CREDIT_STRIP_PX + base / 2, left: side };
+}
 
 const VALUE: Expression = ["coalesce", ["feature-state", "v"], 0];
 
@@ -345,14 +376,26 @@ export function boundarySource(name: "india-outline" | "india-states" | "countri
 }
 
 /**
- * The thresholds of the region ramp for the largest value, strictly rising, from 1. A region with
- * no value, or 0, draws no fill.
+ * The thresholds of the region ramp for the largest value, strictly rising. A region with no
+ * value, or 0 or less, draws no fill. From 1, in whole numbers, when the largest value is 1 or
+ * more. Below 1 (a win rate of 0.42, fix round 2) the steps scale to the largest value, in units
+ * of a tenth of its first digit, so the map and the legend still show each step.
  */
 export function regionStops(max: number): number[] {
-  if (!(max >= 1)) return [1];
+  if (!(max > 0) || !Number.isFinite(max)) return [1];
   const out: number[] = [];
+  if (max >= 1) {
+    for (const f of [0, 0.15, 0.35, 0.6, 0.85]) {
+      const t = Math.max(1, Math.ceil(1 + (max - 1) * f));
+      if (out.length === 0 || t > out[out.length - 1]) out.push(t);
+    }
+    return out;
+  }
+  const digits = 1 - Math.floor(Math.log10(max));
+  const unit = 10 ** -digits;
   for (const f of [0, 0.15, 0.35, 0.6, 0.85]) {
-    const t = Math.max(1, Math.ceil(1 + (max - 1) * f));
+    // The small step off the product keeps 0.15 × 100 = 15.000000000000002 at 15.
+    const t = Number((Math.max(1, Math.ceil(max * f / unit - 1e-9)) * unit).toFixed(digits));
     if (out.length === 0 || t > out[out.length - 1]) out.push(t);
   }
   return out;
@@ -372,7 +415,7 @@ export function regionLegend(p: MapPalette, max: number): { color: string; from:
 
 export function regionFill(p: MapPalette, max: number): Expression {
   const stops = regionStops(max);
-  // The first stop is 1, so the value below it (0, or none) takes the opacity of 0 anyway.
+  // A value of 0 or less, or none, takes the opacity of 0 (`regionLayers`), so its colour never shows.
   const ramp = p.regionRamp.slice(p.regionRamp.length - stops.length);
   const out: Expression = ["step", VALUE, ramp[0]];
   stops.forEach((t, i) => out.push(t, ramp[i]));

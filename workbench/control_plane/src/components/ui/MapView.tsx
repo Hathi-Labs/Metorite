@@ -33,7 +33,9 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import {
   boundsOf, clampHeight, fitPadding, INDIA_VIEW, placeCard as cardPlace, regionsBounds, splitMarkers, splitNote, ViewEchoes,
 } from "@/lib/maps/geo";
-import { composeStyle, LAYERS, regionLegend, SOURCES, STREET_SOURCE } from "@/lib/maps/layers";
+import {
+  composeStyle, LAYERS, pointsFitPadding, POINTS_FIT_MAX_ZOOM, regionLegend, REGIONS_FIT_MAX_ZOOM, SOURCES, STREET_SOURCE,
+} from "@/lib/maps/layers";
 import { compactNumber } from "@/lib/numberFormat.mjs";
 import { canvasResolver, mapPalette, type MapPalette } from "@/lib/maps/paint";
 import { MAP_SCHEME, PAGE_WORKER_PATH, parseMapUrl } from "@/lib/maps/requests";
@@ -231,6 +233,11 @@ function viewOf(map: MapLibre.Map): MapViewState {
   return { lat: c.lat, lng: c.lng, zoom: map.getZoom() };
 }
 
+/** True when two cameras are one: a new size keeps the centre and the zoom of the map. */
+function sameView(a: MapViewState, b: MapViewState): boolean {
+  return Math.abs(a.lat - b.lat) < 1e-7 && Math.abs(a.lng - b.lng) < 1e-7 && Math.abs(a.zoom - b.zoom) < 1e-7;
+}
+
 function boundsOfMap(map: MapLibre.Map): MapBounds {
   const b = map.getBounds();
   return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
@@ -311,6 +318,11 @@ export default function MapView({
   const cardRef = useRef<HTMLDivElement>(null);
   /** True once the map fitted its markers. Each new map (Try again) fits again. */
   const fitted = useRef(false);
+  /**
+   * The fit, and the camera that it gave (fix round 2, P2-5). A card can settle its width after the
+   * fit, so a new size fits again, until the member or the page moves the map.
+   */
+  const autoFit = useRef<{ go: () => void; at: MapViewState } | null>(null);
   const mapRef = useRef<MapLibre.Map | null>(null);
   /** The reports that the page may echo, and the last prop it sent (`ViewEchoes`). */
   const [echoes] = useState(() => new ViewEchoes());
@@ -345,7 +357,8 @@ export default function MapView({
   const ring = useMemo(() => split.drawn.find((m) => m.id === ringId) ?? null, [split, ringId]);
   const regionMax = regions ? Math.max(0, ...Object.values(regions.values).filter(Number.isFinite)) : null;
   const regionKeys = regions ? Object.keys(regions.values) : [];
-  const legend = regionMax !== null && regionMax >= 1 ? regionLegend(palette, regionMax) : null;
+  // Fix round 2 (P2-3): values under 1 (a win rate) have a legend too.
+  const legend = regionMax !== null && regionMax > 0 ? regionLegend(palette, regionMax) : null;
   const formatValue = regions?.format ?? ((v: number) => compactNumber(v));
   const pickedValue = picked ? regions?.values[picked.key] : undefined;
   const statesOnly = regionKeys.length > 0 && regionKeys.every((k) => k.startsWith("IN-"));
@@ -453,6 +466,7 @@ export default function MapView({
     // Try again keeps the camera of the map that failed, so it never fits or jumps again.
     const resume = lastCamera.current;
     fitted.current = resume !== null;
+    autoFit.current = null;
     // A new map starts at its first view, so no report of the old map is an echo.
     echoes.reset();
     const fail = (why: unknown, kind: FailKind = "load") => {
@@ -536,6 +550,19 @@ export default function MapView({
           placeCardRef.current(map, openRef.current);
         });
         map.on("moveend", () => latest.current.onMoveEnd?.({ view: viewOf(map), bounds: boundsOfMap(map) }));
+        // Fix round 2 (P2-5): a new size keeps the camera, so the fit runs again while the camera is
+        // the one of the fit. A fit that found no room (a canvas of no width yet) runs again too.
+        map.on("resize", () => {
+          const auto = autoFit.current;
+          if (!auto || !sameView(viewOf(map), auto.at)) return;
+          selfMoving.current = true;
+          try {
+            auto.go();
+          } finally {
+            selfMoving.current = false;
+          }
+          auto.at = viewOf(map);
+        });
 
         map.on("click", LAYERS.clusters, (e) => {
           const f = e.features?.[0];
@@ -618,18 +645,30 @@ export default function MapView({
     }
   }, [view, viewKey, phase, echoes, moveSelf]);
 
+  // A view that the page commands ends the fit, so a new size never fits again.
+  useEffect(() => {
+    if (view) autoFit.current = null;
+  }, [view]);
+
   // The fit, once the map is ready, when no view is set.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || phase !== "ready" || view || fitted.current || fit === "none") return;
-    const padding = fitPadding(clampHeight(height));
+    const h = clampHeight(height);
+    // Fix round 2: a map that fills regions stops under BORDER_MAX_ZOOM (P1-2), and a fit of points
+    // keeps room for each name and for the credit strip (P2-5).
+    const fills = fit === "regions" || Object.keys(latest.current.regions?.values ?? {}).length > 0;
+    const maxZoom = fills ? REGIONS_FIT_MAX_ZOOM : POINTS_FIT_MAX_ZOOM;
+    const padding = fit === "regions" ? fitPadding(h) : pointsFitPadding(h);
     const apply = (box2: MapBounds) => {
       fitted.current = true;
       const [w, s, e, n] = box2;
-      moveSelf(map, () => {
-        if (w === e && s === n) map.jumpTo({ center: [w, s], zoom: 11 });
-        else map.fitBounds([[w, s], [e, n]], { padding, maxZoom: 12, duration: 0 });
-      });
+      const go = () => {
+        if (w === e && s === n) map.jumpTo({ center: [w, s], zoom: Math.min(11, maxZoom) });
+        else map.fitBounds([[w, s], [e, n]], { padding, maxZoom, duration: 0 });
+      };
+      moveSelf(map, go);
+      autoFit.current = { go, at: viewOf(map) };
     };
     if (fit === "regions") {
       // Fix round 1: the box of the regions that hold a value, from their boundary file. The states
@@ -642,7 +681,8 @@ export default function MapView({
         return (data?.features ?? []) as Parameters<typeof regionsBounds>[0];
       })).then(([states, countries]) => {
         if (cancelled || fitted.current) return;
-        const box2 = regionsBounds(states, keys) ?? regionsBounds(countries, keys);
+        // P2-2: a country fits its main land, so France and Germany never fit the whole world.
+        const box2 = regionsBounds(states, keys) ?? regionsBounds(countries, keys, true);
         if (box2) apply(box2);
       });
       return () => {

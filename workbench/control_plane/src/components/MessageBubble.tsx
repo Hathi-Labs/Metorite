@@ -24,7 +24,7 @@ import ProjectToolCards, {
 import ProfileToolCards from "@/components/profile/ProfileToolCards";
 import StudioToolCards from "@/components/studio/StudioToolCards";
 import dynamic from "next/dynamic";
-import { hasMapCard } from "@/lib/maps/card";
+import { hasMapCard, MAP_CARD_SLOT_PX } from "@/lib/maps/card";
 import { Skeleton } from "@/components/ui/Skeleton";
 import SkillOfferCard from "@/components/studio/SkillOfferCard";
 import { crmEvidence } from "@/components/crm/CrmEvidence";
@@ -78,10 +78,11 @@ import Button from "@/components/ui/Button";
  */
 const MapToolCards = dynamic(() => import("@/components/maps/MapToolCard"), {
   ssr: false,
-  // The space of the card while its code loads, so the turn does not jump (fix round 1, P2-8).
+  // The space of the card while its code loads, so the turn does not jump (fix round 1, P2-8). Fix
+  // round 2: the height of a real card, not 384 px.
   loading: () => (
-    <div className="mt-3 min-w-0" data-map-card-loading="">
-      <Skeleton className="h-96 w-full" />
+    <div className="mt-3 min-w-0" data-map-card-loading="" style={{ height: MAP_CARD_SLOT_PX }}>
+      <Skeleton className="h-full w-full" />
     </div>
   ),
 });

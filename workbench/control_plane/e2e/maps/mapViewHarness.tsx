@@ -23,7 +23,7 @@ import type { MapAnswer, MapAsk, MapBubbleWire, MapPointWire } from "@/app/crm/l
 import { inBounds } from "@/app/crm/lib/map";
 import { MapToolCard } from "@/components/maps/MapToolCard";
 import MapView from "@/components/ui/MapView";
-import { mapCardOf } from "@/lib/maps/card";
+import { MAP_CARD_SLOT_PX, mapCardOf } from "@/lib/maps/card";
 import Button from "@/components/ui/Button";
 import { encodeLine } from "@/lib/maps/geo";
 import { fetchTransport, shellTokens } from "@/lib/maps/host";
@@ -379,7 +379,9 @@ function LayoutHarness() {
  * The map card of the chat (STU-MAPS MAPS-1b-i): the value of a stubbed `map_card` event, as the
  * tool `show_map` puts it on the stream. `kind=points` draws three pins of the member's words on
  * the street map. `kind=crm` draws three CRM companies, one of them approximate. `kind=states`
- * draws sales by state on the outline map.
+ * draws sales by state on the outline map. Fix round 2: `kind=delhi` fills one small state,
+ * `kind=europe` fills France and Germany, `kind=rates` fills values under 1, and `kind=leftout`
+ * carries two names that the tool left out.
  */
 const CARD_KIND = params.get("kind") ?? "points";
 const CARD_VALUES: Record<string, unknown> = {
@@ -399,6 +401,16 @@ const CARD_VALUES: Record<string, unknown> = {
       { id: "c", lat: 19.08, lng: 72.88, label: "Lotus Textiles", approximate: false, props: { kind: "", owner: "meera@example.test" } },
     ],
   },
+  // Depots from the west to the east: the fit is as wide as the card, so a narrower card must fit
+  // again (fix round 2, P2-5).
+  wide: {
+    id: "card-wide", title: "Our depots", basemap: "street", entity: "", not_on_map: 0, regions: {},
+    markers: [
+      { id: "w1", lat: 19.08, lng: 72.88, label: "Mumbai depot" },
+      { id: "w2", lat: 21.15, lng: 79.09, label: "Nagpur depot" },
+      { id: "w3", lat: 22.57, lng: 88.36, label: "Kolkata depot" },
+    ],
+  },
   // Six states of the south and the west (fix round 1): the card fits them, not all of India.
   states: {
     id: "card-states", title: "Sales by state", basemap: "outline", entity: "", not_on_map: 0, markers: [],
@@ -410,10 +422,33 @@ const CARD_VALUES: Record<string, unknown> = {
     id: "card-india", title: "Sales by state", basemap: "outline", entity: "", not_on_map: 0, markers: [],
     regions: { "IN-JK": 20, "IN-DL": 30, "IN-TN": 55, "IN-KL": 12 },
   },
+  // One small state: the fit stops under the zoom where each fill stops (P1-2).
+  delhi: {
+    id: "card-delhi", title: "Sales in Delhi", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { "IN-DL": 120 }, region_names: { "IN-DL": "Delhi" },
+  },
+  // Two countries with land past their main land: French Guiana, the islands of Germany (P2-2).
+  europe: {
+    id: "card-europe", title: "Sales by country", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { FR: 90, DE: 140 }, region_names: { FR: "France", DE: "Germany" },
+  },
+  // A win rate: each value is under 1 (P2-3).
+  rates: {
+    id: "card-rates", title: "Win rate by state", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { "IN-KA": 0.42, "IN-MH": 0.31, "IN-TN": 0.18, "IN-KL": 0.05 },
+    region_names: { "IN-KA": "Karnataka", "IN-MH": "Maharashtra", "IN-TN": "Tamil Nadu", "IN-KL": "Kerala" },
+  },
+  // Two names that the tool left out: "Orrisa", and a value that is not a number (P2-4).
+  leftout: {
+    id: "card-leftout", title: "Sales by state", basemap: "outline", entity: "", not_on_map: 0, left_out: 2, markers: [],
+    regions: { "IN-KA": 120, "IN-KL": 12 }, region_names: { "IN-KA": "Karnataka", "IN-KL": "Kerala" },
+  },
 };
 
 /** The regions of the card of the page, for the fit check of the spec. */
 (window as unknown as { __filled: Record<string, number> }).__filled = mapCardOf(CARD_VALUES[CARD_KIND])?.regions ?? {};
+/** The space that the chat keeps for a card while its code loads, for the height check of the spec. */
+(window as unknown as { __slotPx: number }).__slotPx = MAP_CARD_SLOT_PX;
 
 function CardHarness() {
   const card = mapCardOf(CARD_VALUES[CARD_KIND]);

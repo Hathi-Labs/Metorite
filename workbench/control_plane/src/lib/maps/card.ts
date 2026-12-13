@@ -22,6 +22,11 @@
  *    Map layout reads for the statuses of its page.
  * 6. **The values** (fix round 1). The card names each region with its value, in a list that a
  *    keyboard reaches, beside the legend and the tap of MapView.
+ * 7. **The names left out** (fix round 2). The tool counts each region whose name it did not know,
+ *    or whose value was not a number (`left_out`). The card says so in a plain note, so the member
+ *    sees it too, not only the model.
+ * 8. **The height** (fix round 2). The chat keeps the space of the card while its code loads
+ *    (`MAP_CARD_SLOT_PX`), so the thread does not jump.
  *
  * Fence: `card.test.ts`.
  */
@@ -40,6 +45,13 @@ export const MAP_CARD_TOOLS: readonly string[] = [MAP_CARD_TOOL];
 export const MAX_CARD_MARKERS = 200;
 /** The longest label and title, as the tool cuts them. */
 export const MAX_LABEL = 80;
+/** The height of the map of a card, in px (`MapToolCard`). */
+export const MAP_CARD_HEIGHT = 320;
+/**
+ * The space that the chat keeps for a card while its code loads, in px (rule 8): the map, the
+ * title row and the gaps of the card frame, as `e2e/chat-map-card.spec.ts` measures a card of points.
+ */
+export const MAP_CARD_SLOT_PX = MAP_CARD_HEIGHT + 36;
 
 const REGION_KEY = /^(?:IN-[A-Z]{2}|[A-Z]{2})$/;
 
@@ -55,9 +67,13 @@ export interface MapCard {
   notOnMap: number;
   /** The name of each region with a value, from the tool (the names of the boundary files). */
   regionNames: Record<string, string>;
+  /** The regions that the tool left out: an unknown name, or a value that is not a number (rule 7). */
+  leftOut: number;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+/** A count of the event: a whole number above 0, else 0. */
+const count = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : 0);
 const text = (v: unknown, most: number): string => (typeof v === "string" ? v.trim().slice(0, most) : "");
 
 function markerOf(raw: unknown, entity: RecordEntity | null): MapMarker | null {
@@ -111,6 +127,7 @@ export function mapCardOf(value: unknown): MapCard | null {
   const names = isObject(value.region_names) ? value.region_names : {};
   for (const key of Object.keys(regions)) regionNames[key] = text(names[key], MAX_LABEL) || key;
   const notOnMap = typeof value.notOnMap === "number" ? value.notOnMap : value.not_on_map;
+  const leftOut = typeof value.leftOut === "number" ? value.leftOut : value.left_out;
   return {
     id,
     title: text(value.title, MAX_LABEL),
@@ -118,8 +135,9 @@ export function mapCardOf(value: unknown): MapCard | null {
     markers,
     regions,
     entity,
-    notOnMap: typeof notOnMap === "number" && Number.isInteger(notOnMap) && notOnMap > 0 ? notOnMap : 0,
+    notOnMap: count(notOnMap),
     regionNames,
+    leftOut: count(leftOut),
   };
 }
 
@@ -169,12 +187,23 @@ export function cardTitle(card: Pick<MapCard, "title" | "markers" | "regions">):
   return r === 1 ? "1 region on the map" : `${r} regions on the map`;
 }
 
-/** The line under the map: the records that have no point, or null. */
-export function cardNote(card: Pick<MapCard, "notOnMap">): string | null {
-  if (!card.notOnMap) return null;
-  return card.notOnMap === 1
-    ? "1 record is not on the map. It has no place in the CRM yet, or the CRM did not find it."
-    : `${card.notOnMap} records are not on the map. They have no place in the CRM yet, or the CRM did not find them.`;
+/**
+ * The line under the map, or null: the records that have no point, then the regions that the tool
+ * left out (rule 7).
+ */
+export function cardNote(card: Pick<MapCard, "notOnMap"> & Partial<Pick<MapCard, "leftOut">>): string | null {
+  const parts: string[] = [];
+  if (card.notOnMap) {
+    parts.push(card.notOnMap === 1
+      ? "1 record is not on the map. It has no place in the CRM yet, or the CRM did not find it."
+      : `${card.notOnMap} records are not on the map. They have no place in the CRM yet, or the CRM did not find them.`);
+  }
+  if (card.leftOut) {
+    parts.push(card.leftOut === 1
+      ? "1 region is not on the map. Its name is not a state of India or a country, or its value is not a number."
+      : `${card.leftOut} regions are not on the map. Their names are not states of India or countries, or their values are not numbers.`);
+  }
+  return parts.length ? parts.join(" ") : null;
 }
 
 /** The accessible name of the map. */

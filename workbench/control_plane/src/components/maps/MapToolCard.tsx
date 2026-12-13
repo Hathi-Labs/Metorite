@@ -13,6 +13,8 @@
  * - The title row is `RollupHeader` (`CollapsibleCardHeader`), the one look of a chat card.
  * - A card of CRM records takes the colour rule of the CRM Map layout (`lib/maps/records.ts`).
  * - Outline mode asks for no tile. The DataMeet outline, the states and the countries draw.
+ * - Fix round 2: the note under the map names the regions that the tool left out, and the chat
+ *   keeps the space of the card while this code loads (`MAP_CARD_SLOT_PX` of `lib/maps/card.ts`).
  * - Fix round 1: the map is `cooperative`, so a wheel scrolls the thread and does not zoom the map.
  *   A map of regions fits the filled regions, shows its legend and a readout of the pressed region
  *   (MapView), and the card lists each region with its value, so a keyboard reaches each value.
@@ -27,7 +29,9 @@ import RollupCard, { RollupBody, RollupHeader } from "@/components/RollupCard";
 import { CARD_FRAME_CLASS } from "@/components/ui/Collapsible";
 import MapView from "@/components/ui/MapView";
 import ShowMore from "@/components/ui/ShowMore";
-import { cardColorBy, cardFit, cardLabel, cardNote, cardTitle, cardValues, mapCardsOf, type MapCard } from "@/lib/maps/card";
+import {
+  cardColorBy, cardFit, cardLabel, cardNote, cardTitle, cardValues, MAP_CARD_HEIGHT, mapCardsOf, type MapCard,
+} from "@/lib/maps/card";
 import { fetchTransport, shellTokens } from "@/lib/maps/host";
 import { compactNumber } from "@/lib/numberFormat.mjs";
 
@@ -35,8 +39,6 @@ import { compactNumber } from "@/lib/numberFormat.mjs";
 const SLOT_CLASS = "mt-3 min-w-0";
 /** The icon of the card's title row. */
 const ICON = "Map";
-/** The height of the map in a chat card, in px. */
-const HEIGHT = 320;
 
 /** The card of ONE map that the tool drew. */
 export function MapToolCard({ card }: { card: MapCard }) {
@@ -63,7 +65,7 @@ export function MapToolCard({ card }: { card: MapCard }) {
               colorBy={colorBy}
               fit={fit}
               basemap={card.basemap}
-              height={HEIGHT}
+              height={MAP_CARD_HEIGHT}
               label={cardLabel(card)}
               cooperative
             />

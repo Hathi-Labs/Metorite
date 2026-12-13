@@ -6,7 +6,7 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-13): MAPS-1b-i BUILT, dark, not merged**. The branch is `maps-1b-mt-914cca11` (task 6256, PR 4587). `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558), MAPS-1a-i (PR 4561) and MAPS-1a-ii (PR 4570), dark. The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-2 to MAPS-6 are not built.
+**Status (2026-12-13): MAPS-1b-i BUILT, dark, not merged, after fix round 2**. The branch is `maps-1b-mt-914cca11` (task 6256, PR 4587). `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558), MAPS-1a-i (PR 4561) and MAPS-1a-ii (PR 4570), dark. The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-2 to MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has task 6256. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -708,7 +708,15 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
   - A pin of a lead or a deal takes the hue of its stage (`stageHue`). The route now gives the colour and the name of the stage.
   - A Mirror CRM answers 404 `map_points_mirror`, and the tool says that the mirror holds no places yet.
   - The words load no map for "tasks by state", "plot the trend", a heat map or "where are our invoices". Route words wait for task 6297.
-- **Known limits.** A region value under 1 draws no fill (`regionStops` of 11c). The number check of CRM-Q29 does not read the regions of a card yet.
+- **Fix round 2 (PR 4587, the second review of 2026-12-13).**
+  - The `when` line of the pack names no route. `test_map_pack_words.py` checks the `when` line and the rules. Three suites that list each pack now hold `maps`.
+  - A fit of regions stops at `REGIONS_FIT_MAX_ZOOM`, half a step under `BORDER_MAX_ZOOM`. So one small region, such as Delhi or Singapore, fills.
+  - A country fits its main land (`mainLandBounds`). That is its largest polygon, and each polygon with a third of that area. So France and Germany fit Europe. A state of India keeps its whole box.
+  - Values under 1, such as a win rate, get a ramp and a legend. The answer names a region of 0 or less as "not filled".
+  - The card carries `left_out`, and its note names the regions that the tool left out.
+  - A fit of points in a short map keeps room for each name and for the credit strip. A new size fits the map again until the member moves it.
+  - The chat keeps 356 px for a card while its code loads (`MAP_CARD_SLOT_PX`). The tool catches a gateway that is down or slow.
+- **Known limits.** The number check of CRM-Q29 does not read the regions of a card yet. The legend of an outline card can cover a filled region at the top left.
 
 ---
 
