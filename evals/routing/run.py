@@ -154,7 +154,7 @@ def _guide_case_problems(c: Case, tools: frozenset[str]) -> list[str]:
         out.append(f"{c.id}: a case that shows a guide names it")
     held = frozenset(p.feature for p in in_app_path.PANES if p.feature)
     top = [g.id for g in gt.rank(c.words, tuple(g for g in gt.all_guides()
-                                                if gt.may_run(g, held, False)))]
+                                                if gt.may_run(g, held, False, frozenset({"crm_native"}))))]
     if (top[0] if top else None) != c.guide:
         out.append(f"{c.id}: find_guide ranks {top[:1] or 'nothing'} first, and the case expects {c.guide!r}")
     return out

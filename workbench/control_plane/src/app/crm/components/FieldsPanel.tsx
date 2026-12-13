@@ -449,7 +449,7 @@ export default function FieldsPanel({
               </Button>
             </>
           ) : (
-            <Button variant="primary" size="sm" onClick={onConvert}>
+            <Button variant="primary" size="sm" data-guide="crm.convert" onClick={onConvert}>
               Convert
             </Button>
           )}
