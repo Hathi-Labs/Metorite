@@ -865,11 +865,11 @@ def _day_blocks(chats: Sequence[dict[str, Any]], zone: ZoneInfo, day: date) -> l
         used_room += fixed[fits]
         fits += 1
     dropped = len(parts) - fits
-    parts, fixed, chats = parts[:fits], fixed[:fits], chats[:fits]
-    wanted = [sum(len(x) + 1 for x in (*items, *blocks)) for _h, items, blocks, _l in parts]
-    shares = _shares(wanted, max(ROOM - sum(fixed), 0))
+    shown = list(zip(parts, fixed, chats, strict=True))[:fits]
+    wanted = [sum(len(x) + 1 for x in (*items, *blocks)) for (_h, items, blocks, _l), *_ in shown]
+    shares = _shares(wanted, max(ROOM - sum(f for _p, f, _c in shown), 0))
     out: list[str] = []
-    for (head, items, blocks, left), share, chat in zip(parts, shares, chats, strict=True):
+    for ((head, items, blocks, left), _f, chat), share in zip(shown, shares, strict=True):
         gid = str(chat.get("id") or "").lower()
         used, kept_items, kept = 0, [], []
         for line in items:

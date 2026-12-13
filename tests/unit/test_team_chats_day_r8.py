@@ -77,22 +77,30 @@ from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 (fixtures)
 
 pytestmark = _DB_GATE
 
-#: The window of the tests: the UTC day before today.
-_START = (datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-          - timedelta(days=1))
-_END = _START + timedelta(days=1)
+def _start() -> datetime:
+    """The window of the tests: the UTC day before today. It reads the clock
+    when a test runs, not at import, because the tool reads "yesterday" and
+    the SQL reads ``now()`` at run time too (test_no_new_clock_flakes)."""
+    return (datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+            - timedelta(days=1))
+
+
+def _end() -> datetime:
+    return _start() + timedelta(days=1)
 
 
 def _at(hour: int, minute: int = 0) -> datetime:
-    return _START + timedelta(hours=hour, minutes=minute)
+    return _start() + timedelta(hours=hour, minutes=minute)
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_team_chats_day_r8.py" in r8_lists.must_run()
 
 
-async def _day(w: Any, who: str, *, start: datetime = _START, end: datetime = _END,
-               messages: bool = False, raw: dict[str, str] | None = None) -> Any:
+async def _day(w: Any, who: str, *, start: datetime | None = None,
+               end: datetime | None = None, messages: bool = False,
+               raw: dict[str, str] | None = None) -> Any:
+    start, end = start or _start(), end or _end()
     query = raw if raw is not None else {"start": start.isoformat(), "end": end.isoformat()}
     if messages:
         query = {**query, "messages": "true"}
@@ -125,13 +133,13 @@ async def _dispatch(w: Any, *readers: str, title: str = "Dispatch",
     each side of the window."""
     chat = await _group(w, *readers, title=title, org=org)
     await _fill(w, chat, [
-        _msg("before", _START - timedelta(minutes=1), "the day before"),
+        _msg("before", _start() - timedelta(minutes=1), "the day before"),
         _msg("d1", _at(9), "the secret box is late"),
         _msg("d2", _at(10), "kal subah bhej denge", sender_label="Ravi"),
         _msg("d3", _at(11), "ok"),
         _msg("d4", _at(12), "photo", kind="media", media_name="IMG-1.jpg"),
         _msg("note", _at(13), "Ravi joined", kind="system", sender_label=None),
-        _msg("after", _END, "the day after"),
+        _msg("after", _end(), "the day after"),
     ], org=org)
     return chat
 
@@ -208,19 +216,19 @@ async def test_an_item_belongs_to_the_day_of_its_message(ns) -> None:  # noqa: F
 async def test_a_window_needs_both_ends_their_zones_and_48_hours_at_most(ns) -> None:  # noqa: F811
     await _dispatch(ns, "asha")
     bad = [
-        {"start": _START.isoformat()},
-        {"end": _END.isoformat()},
-        {"start": _END.isoformat(), "end": _START.isoformat()},
-        {"start": _START.isoformat(), "end": _START.isoformat()},
-        {"start": _START.isoformat(), "end": (_START + timedelta(hours=48, seconds=1)).isoformat()},
+        {"start": _start().isoformat()},
+        {"end": _end().isoformat()},
+        {"start": _end().isoformat(), "end": _start().isoformat()},
+        {"start": _start().isoformat(), "end": _start().isoformat()},
+        {"start": _start().isoformat(), "end": (_start() + timedelta(hours=48, seconds=1)).isoformat()},
     ]
     for query in bad:
         r = await _day(ns, "asha", raw=query)
         assert (r.status_code, r.json()["detail"]["code"]) == (422, "bad_window"), query
-    r = await _day(ns, "asha", raw={"start": "2026-12-12T00:00:00", "end": _END.isoformat()})
+    r = await _day(ns, "asha", raw={"start": "2026-12-12T00:00:00", "end": _end().isoformat()})
     assert (r.status_code, r.json()["detail"]["code"]) == (422, "bad_time")
     # The positive control: 48 hours, with an offset of India.
-    start = _START.astimezone(datetime.fromisoformat("2026-01-01T00:00+05:30").tzinfo)
+    start = _start().astimezone(datetime.fromisoformat("2026-01-01T00:00+05:30").tzinfo)
     got = await _chats(ns, "asha", start=start, end=start + timedelta(hours=48))
     assert got[0]["message_count"] == 5, "the message at the end of the day is in it now"
 
@@ -256,7 +264,7 @@ async def test_the_tool_marks_the_chat_and_gives_the_day(ns, gateway) -> None:  
     await _dispatch(ns, "asha")
     _insight(ns, "d2")
     sid = _chat(ns, "asha")
-    day = _START.date().isoformat()
+    day = _start().date().isoformat()
     text = await _ask(ns, "asha", "team_chats_day", sid, day=day)
     assert _used(ns, sid), "the chat is marked"
     # The day of a member in India starts at 18:30 UTC, so the message just
@@ -268,7 +276,7 @@ async def test_the_tool_marks_the_chat_and_gives_the_day(ns, gateway) -> None:  
 
 async def test_a_stranger_gets_no_day_and_no_mark(ns, gateway) -> None:  # noqa: F811
     await _dispatch(ns, "asha")
-    day = _START.date().isoformat()
+    day = _start().date().isoformat()
     for who, org in (("admin", ns.a), ("ben", ns.a), ("owner", ns.a), ("bea", ns.b)):
         sid = _chat(ns, who, org=org)
         gateway.paths.clear()
@@ -307,6 +315,6 @@ async def test_the_tool_never_sends_a_message_of_another_org(ns, gateway) -> Non
     await _dispatch(ns, "bob", title="Their group", org=ns.b)
     _admin(ns.p, ns.b, "UPDATE team_channel_messages SET body = 'org b only' "
                        "WHERE organization_id = CAST(:o AS uuid) AND source_key = 'd3'")
-    text = await _ask(ns, "asha", "team_chats_day", day=_START.date().isoformat())
+    text = await _ask(ns, "asha", "team_chats_day", day=_start().date().isoformat())
     assert "org b only" not in text and "Their group" not in text
     assert "the secret box is late" in text, "the positive control"
