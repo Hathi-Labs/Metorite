@@ -296,7 +296,8 @@ describe("the panel closes from the keyboard", () => {
     // Base UI calls onOpenChange(false) for Escape and an outside press.
     // `e2e/modal.spec.ts` drives the real key in a browser.
     const modal = read("components/ui/Modal.tsx");
-    expect(modal).toMatch(/onOpenChange=\{\(next\) => \{\s*if \(!next\) onClose\(\);/);
+    // GD-10b-2: the handler also takes the details, to let a press on the guide's card pass.
+    expect(modal).toMatch(/onOpenChange=\{\(next(?:, details)?\) => \{\s*if \(next\) return;[\s\S]*?onClose\(\);/);
     expect(modal).toMatch(/\n\s+modal\n/);
   });
 

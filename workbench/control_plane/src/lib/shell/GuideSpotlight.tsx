@@ -47,7 +47,7 @@ import { revealWithin, type ScrollBox, type Span } from "@/lib/scrollWithin";
 
 import { ANCHOR_MISSING_NOTE, nextLabel, type TourChip } from "./guide";
 import { useAssistant } from "./assistant";
-import { WATCHED_ATTRIBUTES, isShown } from "./guideAnchor";
+import { WATCHED_ATTRIBUTES, isShown, keepReachable } from "./guideAnchor";
 
 export type TourCardProps = {
   /** The step line. */
@@ -269,6 +269,42 @@ export function bindAnchorClick(
   };
   el.addEventListener("click", handler);
   return () => el.removeEventListener("click", handler);
+}
+
+/**
+ * The text box of an anchor, or null. A `point` step on a box that takes
+ * typing moves on when the box holds a value, and not when the member
+ * clicks into it: a click there only starts the typing (GD-10b-2). The
+ * anchor can be the box itself or a label that wraps it.
+ */
+const TEXT_BOX =
+  'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="hidden"]), textarea';
+
+export function textBoxOf(el: Pick<HTMLElement, "matches" | "querySelector">): HTMLElement | null {
+  if (el.matches(TEXT_BOX)) return el as HTMLElement;
+  return el.querySelector<HTMLElement>(TEXT_BOX);
+}
+
+/**
+ * Tell the tour the member gave the box a value. The native `change` event
+ * fires when the member leaves an edited box, and `focusout` covers a box that
+ * was filled before. Both need a non-empty value. The first key never moves
+ * the ring, so the member can finish typing.
+ */
+export function bindAnchorValue(
+  box: Pick<HTMLInputElement, "addEventListener" | "removeEventListener">,
+  onValue: () => void,
+): () => void {
+  const handler = (e?: Event) => {
+    const t = e?.target as { value?: unknown } | null | undefined;
+    if (typeof t?.value === "string" && t.value.trim() !== "") onValue();
+  };
+  box.addEventListener("change", handler);
+  box.addEventListener("focusout", handler);
+  return () => {
+    box.removeEventListener("change", handler);
+    box.removeEventListener("focusout", handler);
+  };
 }
 
 // -------------------------------------------------------------- placement ---
@@ -579,6 +615,13 @@ export function TourCard(p: TourCardProps & { rect: Rect | null; missing?: boole
     return () => window.removeEventListener("resize", read);
   }, []);
 
+  // An open dialog hides the page behind it from a screen reader. The card is
+  // not part of that page (GD-10b-2).
+  useEffect(() => {
+    const el = ref.current;
+    return el ? keepReachable(el) : undefined;
+  });
+
   // After each draw: the height can change with the line, the chips and the width.
   useLayoutEffect(() => {
     const h = ref.current?.getBoundingClientRect().height ?? 0;
@@ -637,10 +680,17 @@ const ANCHOR_RADIUS = 8;
  * The holes of the dim layer: the anchor's, which has the ring's box (padded,
  * clamped to the window), or none when the anchor is missing. Pure.
  */
-export function dimHoles(anchor: Rect | null, viewport: Viewport): DimHole[] {
-  if (!anchor) return [];
-  const b = clampRing(ringBox(anchor), viewport);
-  return b.width > 0 && b.height > 0 ? [{ ...b, r: ANCHOR_RADIUS }] : [];
+export function dimHoles(anchor: Rect | null, viewport: Viewport, keep: Rect | null = null): DimHole[] {
+  const out: DimHole[] = [];
+  if (anchor) {
+    const b = clampRing(ringBox(anchor), viewport);
+    if (b.width > 0 && b.height > 0) out.push({ ...b, r: ANCHOR_RADIUS });
+  }
+  // GD-10b-2: the part that stays clear, the assistant dock beside the page.
+  if (keep && keep.width > 0 && keep.height > 0) {
+    out.push({ left: keep.left, top: keep.top, width: keep.width, height: keep.height, r: 0 });
+  }
+  return out;
 }
 
 const MASK_ID = "guide-dim-mask";
@@ -651,6 +701,11 @@ export type GuideDimProps = {
    * looks the anchor up itself, so its hole and the ring never disagree.
    */
   rect: Rect | null;
+  /**
+   * GD-10b-2: a second part that stays clear and usable, the assistant dock on
+   * a desktop. The host measures it. Null on a phone and when the dock is shut.
+   */
+  keep?: Rect | null;
 };
 
 /**
@@ -660,7 +715,7 @@ export type GuideDimProps = {
  * returns the layer and not a portal: `GuideHost` puts it FIRST in the one
  * guide portal, so the ring and the card come after it and paint over it.
  */
-export function GuideDim({ rect }: GuideDimProps) {
+export function GuideDim({ rect, keep = null }: GuideDimProps) {
   // The window size, read again on a resize. The hole follows `rect`.
   const [vp, setVp] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
   useLayoutEffect(() => {
@@ -673,7 +728,7 @@ export function GuideDim({ rect }: GuideDimProps) {
     window.addEventListener("resize", read);
     return () => window.removeEventListener("resize", read);
   }, []);
-  const holes = dimHoles(rect, vp);
+  const holes = dimHoles(rect, vp, keep);
   return (
     <svg
       aria-hidden="true"
@@ -798,6 +853,8 @@ export function GuideSpotlight(props: GuideSpotlightProps) {
 
   useEffect(() => {
     if (!el) return;
+    const box = textBoxOf(el);
+    if (box) return bindAnchorValue(box, () => latest.current.onAnchorClick?.());
     return bindAnchorClick(el, () => latest.current.onAnchorClick?.());
   }, [el]);
 

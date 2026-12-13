@@ -33,7 +33,7 @@ import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import SelectButton from "@/components/ui/SelectButton";
 import { firstField } from "../lib/focus";
-import { useId, useRef, useState, type RefObject } from "react";
+import { useId, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
 import type { FieldGroup } from "../lib/fields";
 import { useCrmModeValue } from "../lib/modeContext";
 import { linkFields, pickerNoun, pickerPlural, type Pick } from "../lib/recordPicker";
@@ -60,6 +60,24 @@ type FixedField = {
   kind?: "text" | "number" | "date";
   required?: boolean;
 };
+
+type FieldLabelProps = { className: string; children: ReactNode };
+
+/**
+ * The guide's anchors on the fixed fields of the create form (GD-10b-2,
+ * `assistant_guide.md` §5.7). The tour rings a field by its anchor, and F1
+ * reads each attribute as a literal, so each anchored field has its own label
+ * here. The key is the entity and the field. A field with no entry draws a
+ * plain `label`.
+ */
+const GUIDE_LABEL: Record<string, ComponentType<FieldLabelProps>> = {
+  "deals.name": (p) => <label data-guide="crm.form-name" {...p} />,
+  "deals.amount": (p) => <label data-guide="crm.form-amount" {...p} />,
+  "leads.first_name": (p) => <label data-guide="crm.form-first-name" {...p} />,
+  "leads.organization_name": (p) => <label data-guide="crm.form-company" {...p} />,
+  "leads.email": (p) => <label data-guide="crm.form-email" {...p} />,
+};
+const PlainLabel = (p: FieldLabelProps) => <label {...p} />;
 
 const FORMS: Record<EntitySlug, { title: string; fields: FixedField[] }> = {
   deals: {
@@ -257,8 +275,9 @@ export function QuickCreateForm({
         )}
         {form.fields.map((field) => {
           const error = serverError(field.key);
+          const Label = GUIDE_LABEL[`${entity}.${field.key}`] ?? PlainLabel;
           return (
-            <label key={field.key} className="block">
+            <Label key={field.key} className="block">
               <span className="mb-1 block text-[10px] uppercase tracking-wide text-muted-foreground">
                 {field.label}
                 {field.required && <span className="text-destructive"> *</span>}
@@ -289,11 +308,11 @@ export function QuickCreateForm({
                   {error}
                 </span>
               )}
-            </label>
+            </Label>
           );
         })}
         {takesCompany && (
-          <PickerRow label={pickerNoun("organizations", labels)}>
+          <PickerRow label={pickerNoun("organizations", labels)} anchor="company">
             <RecordPicker
               target="organizations"
               label={pickerNoun("organizations", labels)}
@@ -304,7 +323,7 @@ export function QuickCreateForm({
           </PickerRow>
         )}
         {takesContact && (
-          <PickerRow label={pickerNoun("contacts", labels)}>
+          <PickerRow label={pickerNoun("contacts", labels)} anchor="contact">
             <RecordPicker
               target="contacts"
               label={pickerNoun("contacts", labels)}
@@ -345,6 +364,7 @@ export function QuickCreateForm({
         </Button>
         <Button
           size="sm"
+          data-guide="crm.form-create"
           loading={saving}
           disabled={saving || missing.length > 0 || (takesPlace && !placeReady)}
           onClick={submit}
@@ -357,12 +377,40 @@ export function QuickCreateForm({
 }
 
 /** A picker of the create form, under the caption that the fixed fields use. */
-function PickerRow({ label, children }: { label: string; children: React.ReactNode }) {
+function PickerRow({
+  label,
+  children,
+  anchor,
+}: {
+  label: string;
+  children: React.ReactNode;
+  /** The guide's anchor of this row (GD-10b-2). F1 needs a literal for each. */
+  anchor?: "company" | "contact";
+}) {
+  const caption = (
+    <span className="mb-1 block text-[10px] uppercase tracking-wide text-muted-foreground">
+      {label}
+    </span>
+  );
+  if (anchor === "company") {
+    return (
+      <div data-guide="crm.form-company">
+        {caption}
+        {children}
+      </div>
+    );
+  }
+  if (anchor === "contact") {
+    return (
+      <div data-guide="crm.form-contact">
+        {caption}
+        {children}
+      </div>
+    );
+  }
   return (
     <div>
-      <span className="mb-1 block text-[10px] uppercase tracking-wide text-muted-foreground">
-        {label}
-      </span>
+      {caption}
       {children}
     </div>
   );

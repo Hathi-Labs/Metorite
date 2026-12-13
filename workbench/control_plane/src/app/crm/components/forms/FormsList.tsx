@@ -80,7 +80,7 @@ export default function FormsList({
       <h2 className="text-sm font-semibold text-foreground">
         Forms{forms ? <span className="ml-2 text-xs font-normal text-muted-foreground">{forms.length}</span> : null}
       </h2>
-      <Button variant={start ? "secondary" : "primary"} size="sm" icon="Plus" onClick={onNew}>
+      <Button variant={start ? "secondary" : "primary"} size="sm" icon="Plus" data-guide="crm.new-form" onClick={onNew}>
         New form
       </Button>
     </div>

@@ -56,12 +56,46 @@ import {
 } from "./guide";
 import { assistantState, closeAssistant, onChatLink, openAssistant, setAssistantMode } from "./assistant";
 import { chatFirstOn } from "./chatFlag";
-import GuideSpotlight, { GuideDim, TourCard, bindEscape, type Rect } from "./GuideSpotlight";
+import GuideSpotlight, { GuideDim, TourCard, bindEscape, findAnchor, type Rect } from "./GuideSpotlight";
 import { starrableHeld } from "./presets";
 import { markTourSeen } from "./shellPrefs";
 
 /** The phone stop that opens the Menu drawer for its app list. */
 const DRAWER_ANCHOR = "home.app-list";
+
+/** The desktop width from which the assistant dock sits beside the page (Tailwind `lg`). */
+export const DOCK_BESIDE_MIN = 1024;
+
+/**
+ * The box of the assistant dock, for a step that points at the page, so the
+ * dim leaves the dock clear (GD-10b-2). Null on a phone, below the desktop
+ * width, for a `chat.*` anchor, and while the dock is shut. A short poll
+ * reads it again, because the dock opens and slides with no DOM event.
+ */
+export function useDockRect(enabled: boolean): Rect | null {
+  const [rect, setRect] = useState<Rect | null>(null);
+  useEffect(() => {
+    if (!enabled) {
+      setRect(null);
+      return;
+    }
+    const read = () => {
+      const el = window.innerWidth >= DOCK_BESIDE_MIN ? findAnchor("chat.panel") : null;
+      const r = el ? el.getBoundingClientRect() : null;
+      setRect((v) =>
+        v && r && v.left === r.left && v.top === r.top && v.width === r.width && v.height === r.height ? v : r,
+      );
+    };
+    read();
+    const t = window.setInterval(read, 250);
+    window.addEventListener("resize", read);
+    return () => {
+      window.clearInterval(t);
+      window.removeEventListener("resize", read);
+    };
+  }, [enabled]);
+  return rect;
+}
 
 /** Whether the anchor sits inside the assistant. */
 export const isChatAnchor = (anchor: string | null): boolean => !!anchor && anchor.startsWith("chat.");
@@ -103,8 +137,9 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
 
   // The route first, so a start from the address knows where the page is.
   useEffect(() => {
-    guideRouteChanged(pathname ?? "/");
-  }, [pathname]);
+    // The query too (GD-10b-2): `/crm?tab=leads` and `/crm?tab=deals` are two places.
+    guideRouteChanged(pathname ?? "/", searchKey);
+  }, [pathname, searchKey]);
 
   // The two ways in that a member made earlier: the link they followed, or a
   // stored mark of this tab. A mount with neither starts nothing.
@@ -218,8 +253,20 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
   // part. A step with no part to point at gets NO dim, because the member must
   // use the page (a form, a button). A missing anchor dims the whole window
   // under the card. A step that waits for its anchor draws none yet.
+  // GD-10b-2: an anchor inside a dialog (a field of the create form). The card
+  // sits beside or below the whole dialog, so it never covers a field that the
+  // member is about to fill. The ring still sits on the anchor.
+  const [dialogRect, setDialogRect] = useState<Rect | null>(null);
+  useEffect(() => {
+    const el = view?.anchor && rect ? findAnchor(view.anchor) : null;
+    const d = el?.closest('[role="dialog"]') ?? null;
+    setDialogRect(d ? d.getBoundingClientRect() : null);
+  }, [view?.anchor, rect]);
+  const dockRect = useDockRect(!phone && !!view && !!view.anchor && !isChatAnchor(view.anchor));
   const dim =
-    view && view.anchor && (missing || (g.phase === "pointing" && rect)) ? <GuideDim rect={missing ? null : rect} /> : null;
+    view && view.anchor && (missing || (g.phase === "pointing" && rect)) ? (
+      <GuideDim rect={missing ? null : rect} keep={dockRect} />
+    ) : null;
   // ONE card for the whole tour, on EVERY active step: pointing (with or
   // without an anchor), opening and missing. It has no per-step key, so the
   // focus of a member who pressed Next with the keyboard stays on the card.
@@ -227,7 +274,7 @@ function GuideHostInner({ phone = false }: { phone?: boolean }) {
     view && card ? (
       <TourCard
         {...card}
-        rect={missing || !view.anchor ? null : rect}
+        rect={missing || !view.anchor ? null : (dialogRect ?? rect)}
         missing={missing}
         pending={!!view.anchor && !missing && !rect}
       />

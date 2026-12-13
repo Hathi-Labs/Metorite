@@ -63,6 +63,7 @@ export function BulkBar({
     <div
       role="region"
       aria-label="Selected records"
+      data-guide="crm.bulk-bar"
       className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-secondary/40 px-4 py-2"
     >
       <p className="text-xs font-medium text-foreground" role="status">

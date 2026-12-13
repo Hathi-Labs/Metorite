@@ -6,6 +6,27 @@
  */
 
 /**
+ * Keep the tour card reachable while a dialog is open (GD-10b-2). An open
+ * `Modal` marks every part of the page outside it `aria-hidden`, with a
+ * `data-base-ui-inert` marker (`ui/Modal.tsx`). The tour card floats outside the
+ * dialog on purpose, so it would drop out of the reading order of a screen
+ * reader and out of `getByRole`. This takes the two marks off the card, now
+ * and each time they come back. It touches the card only, never the page and
+ * never the dialog. A press on the card is a separate matter: `ui/Modal.tsx`
+ * lets it pass. Returns the stop function.
+ */
+export function keepReachable(el: HTMLElement): () => void {
+  const clear = () => {
+    if (el.getAttribute("aria-hidden") === "true") el.removeAttribute("aria-hidden");
+    if (el.hasAttribute("data-base-ui-inert")) el.removeAttribute("data-base-ui-inert");
+  };
+  clear();
+  const mo = new MutationObserver(clear);
+  mo.observe(el, { attributes: true, attributeFilter: ["aria-hidden", "data-base-ui-inert"] });
+  return () => mo.disconnect();
+}
+
+/**
  * The attributes whose change can make an anchor appear: it is added, or its
  * panel is shown (a class swap drops `invisible` from the sheet's body when the
  * strip rises), or the panel is no longer closed. The watch lasts a few seconds.

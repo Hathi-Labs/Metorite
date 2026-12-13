@@ -10,7 +10,8 @@
       "how do I add a lead",
       "create a new lead",
       "new lead",
-      "add a prospect"
+      "add a prospect",
+      "create a prospect"
     ],
     "steps": [
       {
@@ -24,8 +25,24 @@
         "say": "Press New. A form for the lead opens."
       },
       {
-        "kind": "say",
-        "say": "Fill in the name and any detail you know, then save."
+        "kind": "point",
+        "anchor": "crm.form-first-name",
+        "say": "Type the first name of the lead. Then click out of the box."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.form-company",
+        "say": "The company the lead works for. To skip a box, press Next on this card."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.form-email",
+        "say": "Their email address, if you know it."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.form-create",
+        "say": "Press Create when it looks right. A lead needs nothing else to start."
       }
     ],
     "do_tool": "create_lead"
@@ -41,7 +58,8 @@
       "how do I add a deal",
       "create a new deal",
       "new deal",
-      "add an opportunity"
+      "add an opportunity",
+      "create an opportunity"
     ],
     "steps": [
       {
@@ -55,8 +73,29 @@
         "say": "Press New. A form for the deal opens."
       },
       {
-        "kind": "say",
-        "say": "Fill in the deal name, the company and the amount, then save."
+        "kind": "point",
+        "anchor": "crm.form-name",
+        "say": "Type the deal's name, for example 'Acme, 50 pumps'. Then click out of the box."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.form-amount",
+        "say": "What the deal is worth, in rupees. To skip a box, press Next on this card."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.form-company",
+        "say": "Pick the company that the deal is with."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.form-contact",
+        "say": "Pick the person you deal with at that company."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.form-create",
+        "say": "Press Create when it looks right. The deal then shows on the board."
       }
     ],
     "do_tool": null
@@ -181,6 +220,11 @@
       },
       {
         "kind": "point",
+        "anchor": "crm.view-switch",
+        "say": "This switch changes the tab between the List and the Board."
+      },
+      {
+        "kind": "point",
         "anchor": "crm.pipeline",
         "say": "This is the pipeline. Each column is a stage, left to right."
       },
@@ -188,6 +232,283 @@
         "kind": "point",
         "anchor": "crm.stage-column",
         "say": "The cards in a column are the deals at that stage."
+      }
+    ],
+    "do_tool": null
+  },
+  {
+    "id": "crm.convert-lead",
+    "app": "crm",
+    "feature": "crm",
+    "admin_only": false,
+    "title": "Convert a lead into a deal",
+    "asks": [
+      "convert a lead",
+      "how do I convert a lead",
+      "turn a lead into a deal",
+      "convert a lead into a deal",
+      "qualify a lead"
+    ],
+    "steps": [
+      {
+        "kind": "open",
+        "path": "/crm?tab=leads",
+        "say": "Open the Leads tab of the CRM."
+      },
+      {
+        "kind": "say",
+        "say": "Click the name of a lead in the list. Its record opens."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.convert",
+        "say": "Press Convert. A box opens that shows what it will make."
+      },
+      {
+        "kind": "say",
+        "say": "Check the contact, the company and the deal that it will make from the lead."
+      },
+      {
+        "kind": "say",
+        "say": "Press Convert in the box to confirm. The lead then shows as a deal."
+      }
+    ],
+    "do_tool": null
+  },
+  {
+    "id": "crm.add-pipeline",
+    "app": "crm",
+    "feature": "crm",
+    "admin_only": true,
+    "title": "Add a pipeline",
+    "asks": [
+      "add a pipeline",
+      "how do I add a pipeline",
+      "create a new pipeline",
+      "new pipeline",
+      "set up another pipeline"
+    ],
+    "steps": [
+      {
+        "kind": "open",
+        "path": "/crm?tab=settings&section=stages",
+        "say": "Open the Deal stages part of the CRM settings."
+      },
+      {
+        "kind": "say",
+        "say": "Each pipeline has its own stages. Only an admin can add a pipeline."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.new-pipeline",
+        "say": "Press New pipeline. A form opens."
+      },
+      {
+        "kind": "say",
+        "say": "Give the pipeline a name, and choose the stages it starts with."
+      },
+      {
+        "kind": "say",
+        "say": "Save it. The Pipeline box on the Deals tab then lists it."
+      }
+    ],
+    "do_tool": null
+  },
+  {
+    "id": "crm.edit-stages",
+    "app": "crm",
+    "feature": "crm",
+    "admin_only": true,
+    "title": "Edit the stages and their win chance",
+    "asks": [
+      "edit the stages",
+      "how do I change a stage",
+      "change the win chance of a stage",
+      "change the win chance",
+      "rename a stage",
+      "add a stage"
+    ],
+    "steps": [
+      {
+        "kind": "open",
+        "path": "/crm?tab=settings&section=stages",
+        "say": "Open the Deal stages part of the CRM settings."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.stage-list",
+        "say": "Each row is a stage, in board order. Press the Edit button of one to change it."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.win-chance",
+        "say": "Win chance is the odds, in percent, that a deal at this stage is won. Type a number."
+      },
+      {
+        "kind": "say",
+        "say": "Save the stage. The forecast then uses the new win chance."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.add-stage",
+        "say": "To add a stage to this pipeline, press Add stage."
+      }
+    ],
+    "do_tool": null
+  },
+  {
+    "id": "crm.make-web-form",
+    "app": "crm",
+    "feature": "crm",
+    "admin_only": false,
+    "title": "Make a web form",
+    "asks": [
+      "make a web form",
+      "how do I make a web form",
+      "create a form for my website",
+      "build a lead form",
+      "new web form"
+    ],
+    "steps": [
+      {
+        "kind": "open",
+        "path": "/crm?tab=forms",
+        "say": "Open the Forms tab of the CRM."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.new-form",
+        "say": "Press New form. The form builder opens."
+      },
+      {
+        "kind": "say",
+        "say": "Name the form and choose the list it fills, for example Leads."
+      },
+      {
+        "kind": "say",
+        "say": "Add the questions that you want a visitor to answer."
+      },
+      {
+        "kind": "say",
+        "say": "Press Publish. You then get a link and a code to put on your page."
+      }
+    ],
+    "do_tool": null
+  },
+  {
+    "id": "crm.import-leads",
+    "app": "crm",
+    "feature": "crm",
+    "admin_only": false,
+    "title": "Import leads from a file",
+    "asks": [
+      "import leads",
+      "how do I import leads from a file",
+      "upload a spreadsheet of leads",
+      "import contacts from a csv",
+      "import a file"
+    ],
+    "steps": [
+      {
+        "kind": "open",
+        "path": "/crm?tab=leads",
+        "say": "Open the Leads tab of the CRM."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.import",
+        "say": "Press Import. The import page opens."
+      },
+      {
+        "kind": "say",
+        "say": "Choose a file. A CSV or an Excel file works."
+      },
+      {
+        "kind": "say",
+        "say": "Check that each column of your file points at the right field."
+      },
+      {
+        "kind": "say",
+        "say": "Choose what to do with duplicates, then start the import."
+      }
+    ],
+    "do_tool": null
+  },
+  {
+    "id": "crm.filter-save-view",
+    "app": "crm",
+    "feature": "crm",
+    "admin_only": false,
+    "title": "Filter the list and save the view",
+    "asks": [
+      "filter the list",
+      "how do I save a view",
+      "save a filter",
+      "filter leads and save the view",
+      "save my view"
+    ],
+    "steps": [
+      {
+        "kind": "open",
+        "path": "/crm?tab=leads",
+        "say": "Open the Leads tab of the CRM."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.search",
+        "say": "Type a name or a word here. The list narrows as you type."
+      },
+      {
+        "kind": "say",
+        "say": "Add a filter from the filter bar, for example a status or an owner."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.save-view",
+        "say": "When the list looks right, press Save view. Give it a name."
+      },
+      {
+        "kind": "say",
+        "say": "The view now shows as a chip above the list. Press the chip to bring it back."
+      }
+    ],
+    "do_tool": null
+  },
+  {
+    "id": "crm.bulk-edit",
+    "app": "crm",
+    "feature": "crm",
+    "admin_only": false,
+    "title": "Select records and edit them together",
+    "asks": [
+      "bulk edit records",
+      "how do I edit many records",
+      "select several leads",
+      "change the owner of many leads",
+      "edit records in bulk"
+    ],
+    "steps": [
+      {
+        "kind": "open",
+        "path": "/crm?tab=leads",
+        "say": "Open the Leads tab of the CRM."
+      },
+      {
+        "kind": "say",
+        "say": "Tick the box at the start of two or more rows."
+      },
+      {
+        "kind": "point",
+        "anchor": "crm.bulk-bar",
+        "say": "This bar counts the rows that you ticked. Choose Assign owner or Edit a field."
+      },
+      {
+        "kind": "say",
+        "say": "Pick the new value and confirm. Every ticked row changes at once."
+      },
+      {
+        "kind": "say",
+        "say": "To pick all the rows of a filter, press the select all link in the bar."
       }
     ],
     "do_tool": null

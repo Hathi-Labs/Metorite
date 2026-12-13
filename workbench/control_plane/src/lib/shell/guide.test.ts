@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 
 import { guideAct } from "./assistant";
 import { assistantFor } from "./GuideHost";
-import { GuideCardBody, OWN_PART, bindAnchorClick, bindEscape, pickVisible } from "./GuideSpotlight";
+import { GuideCardBody, OWN_PART, bindAnchorClick, bindAnchorValue, bindEscape, pickVisible } from "./GuideSpotlight";
 import {
   ANCHOR_MISSING_NOTE,
   GUIDE_STORAGE_KEY,
@@ -24,6 +24,7 @@ import {
   namesJob,
   nextLabel,
   parseStored,
+  queryHeld,
   tourChips,
   withoutGuideParam,
   type GuideSource,
@@ -208,6 +209,76 @@ describe("the states and moves", () => {
     expect(namesJob("/integrations?view=connections")).toBe(false);
     expect(namesJob("/integrations?do=")).toBe(false);
     expect(namesJob("/integrations")).toBe(false);
+  });
+
+  it("queryHeld compares only the keys that the path names (GD-10b-2)", () => {
+    expect(queryHeld("/crm?tab=deals", "tab=deals")).toBe(true);
+    expect(queryHeld("/crm?tab=deals", "tab=deals&view=abc")).toBe(true);
+    expect(queryHeld("/crm?tab=deals", "tab=leads")).toBe(false);
+    expect(queryHeld("/crm?tab=deals", "")).toBe(false);
+    expect(queryHeld("/crm?tab=settings&section=stages", "tab=settings")).toBe(false);
+    expect(queryHeld("/crm", "tab=leads")).toBe(true);
+    // The host removes `guide`, and `do` runs a job: neither counts.
+    expect(queryHeld("/crm?tab=deals&guide=x&do=y", "tab=deals")).toBe(true);
+    // A caller that did not say what the query is leaves the step as it was.
+    expect(queryHeld("/crm?tab=deals", null)).toBe(true);
+  });
+
+  it("open: the same pathname with another tab is pushed in place, and the step points at once", () => {
+    const g: Guide = {
+      ...TOUR,
+      id: "t.crm",
+      steps: [
+        { kind: "open", say: "Open Deals.", path: "/crm?tab=deals" },
+        { kind: "point", say: "New.", anchor: "crm.new" },
+      ],
+    };
+    const { runner } = rig([g]);
+    runner.routeChanged("/crm", "tab=leads");
+    runner.start("t.crm", "agent");
+    expect(runner.get()).toMatchObject({ phase: "pointing", step: 0, push: "/crm?tab=deals" });
+    runner.pushed();
+    expect(runner.get().push).toBeNull();
+  });
+
+  it("open: the same pathname with the right tab pushes nothing", () => {
+    const g: Guide = {
+      ...TOUR,
+      id: "t.crm",
+      steps: [
+        { kind: "open", say: "Open Deals.", path: "/crm?tab=deals" },
+        { kind: "point", say: "New.", anchor: "crm.new" },
+      ],
+    };
+    const { runner } = rig([g]);
+    runner.routeChanged("/crm", "tab=deals&view=x");
+    runner.start("t.crm", "agent");
+    expect(runner.get()).toMatchObject({ phase: "pointing", push: null });
+  });
+
+  it("open: a host that gives no query keeps the old rule, so no push", () => {
+    const g: Guide = { ...TOUR, id: "t.crm", steps: [{ kind: "open", say: "Open Deals.", path: "/crm?tab=deals" }] };
+    const { runner } = rig([g]);
+    runner.routeChanged("/crm");
+    runner.start("t.crm", "agent");
+    expect(runner.get()).toMatchObject({ phase: "pointing", push: null });
+  });
+
+  it("a member on another tab does not skip an open step of this one", () => {
+    const g: Guide = {
+      ...TOUR,
+      id: "t.crm",
+      steps: [
+        { kind: "say", say: "Hello." },
+        { kind: "open", say: "Open Deals.", path: "/crm?tab=deals" },
+      ],
+    };
+    const { runner } = rig([g]);
+    runner.start("t.crm", "agent");
+    runner.routeChanged("/crm", "tab=leads");
+    expect(runner.get().step).toBe(0);
+    runner.routeChanged("/crm", "tab=deals");
+    expect(runner.get().step).toBe(1);
   });
 
   it("open: a path that is not an app path is a missing step and is never pushed", () => {
@@ -472,6 +543,45 @@ describe("a press on the ringed part moves on, but not a press on the guide's ow
     handler!({ target: { closest: () => null } } as unknown as Event);
     expect(n).toBe(1);
     expect(OWN_PART).toContain("[data-guide-card]");
+  });
+});
+
+describe("a text box moves on when it gets a value, not when the member clicks into it (GD-10b-2)", () => {
+  function box() {
+    const on = new Map<string, (e?: Event) => void>();
+    return {
+      on,
+      el: {
+        addEventListener: (t: string, h: (e?: Event) => void) => void on.set(t, h),
+        removeEventListener: (t: string) => void on.delete(t),
+      },
+    };
+  }
+  const ev = (value: string) => ({ target: { value } }) as unknown as Event;
+
+  it("moves on at change or at focus out with a value, and never at a click or a key", () => {
+    const { on, el } = box();
+    let n = 0;
+    const off = bindAnchorValue(el as unknown as HTMLElement, () => void n++);
+    expect([...on.keys()].sort()).toEqual(["change", "focusout"]);
+    // No `click` and no `input`: the first key must not move the ring.
+    expect(on.has("click")).toBe(false);
+    expect(on.has("input")).toBe(false);
+    on.get("change")!(ev("Acme, 50 pumps"));
+    expect(n).toBe(1);
+    on.get("focusout")!(ev("5000"));
+    expect(n).toBe(2);
+    off();
+    expect(on.size).toBe(0);
+  });
+
+  it("stays on the step when the value is empty or only spaces", () => {
+    const { on, el } = box();
+    let n = 0;
+    bindAnchorValue(el as unknown as HTMLElement, () => void n++);
+    on.get("change")!(ev(""));
+    on.get("focusout")!(ev("   "));
+    expect(n).toBe(0);
   });
 });
 
