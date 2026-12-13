@@ -128,9 +128,13 @@ rule (owner, answer c6f2201f, 2026-12-13). On, the read also sets
 the test and the state of the switch and the other keys of each limit stay,
 so the caller still sees the machine and its stop state. Off, only the
 ``initial`` changes.
-:func:`list_agent_machines` is the one place that applies it, and each other
-reader calls it (``foreman_map``, ``capacity_advice_map``, ``shell/feed`` and
-the edge tool ``list_agent_machines``).
+:func:`list_agent_machines` is the one place that applies it to a read, and
+each other reader calls it (``foreman_map``, ``capacity_advice_map``,
+``shell/feed`` and the edge tool ``list_agent_machines``). The limit bell is
+the one place that applies it to a write. On, :func:`_bell` gives each
+recipient who is not the person of the machine a text with no account name
+(:func:`_bell_text` with ``named=False``). The machine, the kind, the reset
+time and the stop words stay. Off, each bell is the same as before.
 
 **The Foreman (FORGE-4a, ``metorite_forge.md`` §4.2).** :func:`store_report`
 is the one write of the record. ``report_box_health`` and the call of the
@@ -716,14 +720,21 @@ async def _limit_admins(org: str) -> list[str] | None:
         return None
 
 
-def _bell_text(item: dict[str, Any], machine: str) -> str:
+def _bell_text(item: dict[str, Any], machine: str, *, named: bool = True) -> str:
     """The excerpt of the bell of an open limit. Server text and the display
-    data of the box, never an error text."""
-    account = item.get("account_masked") or "an unknown account"
+    data of the box, never an error text. FORGE-W10b: with *named* false, the
+    text holds no account name. It is the text for each recipient who is not
+    the person of the machine while ``AGENT_ACCOUNT_PRIVACY_ORGS`` holds the
+    org (:func:`_bell`). The stop and reset words stay."""
+    account = (item.get("account_masked") or "an unknown account") if named else None
     if item["kind"] == agent_oauth.BOX_LIMIT_SIGNED_OUT:
         return _signed_out_text(item, account, machine)
-    if item["kind"] == "api_credits":
+    if item["kind"] == "api_credits" and account is None:
+        words = f"The API credits on {machine} ran out."
+    elif item["kind"] == "api_credits":
         words = f"The API credits of {account} ran out on {machine}."
+    elif account is None:
+        words = f"The Claude subscription on {machine} reached its limit."
     else:
         words = f"The Claude subscription of {account} reached its limit on {machine}."
     resets = item.get("resets_at")
@@ -732,13 +743,16 @@ def _bell_text(item: dict[str, Any], machine: str) -> str:
     return words + " The agents of its lanes wait."
 
 
-def _signed_out_text(item: dict[str, Any], account: str, machine: str) -> str:
+def _signed_out_text(item: dict[str, Any], account: str | None, machine: str) -> str:
     """FLEET-3. The excerpt of the bell of a `signed_out` limit. It names
     each sign-in that is gone. It has no reset time, because a person must
-    sign in again."""
+    sign in again. FORGE-W10b: a *account* of ``None`` gives the text with no
+    account name."""
     sign_in = item.get("sign_in") or []
     words = []
-    if "claude" in sign_in:
+    if "claude" in sign_in and account is None:
+        words.append(f"The Claude login on {machine} expired.")
+    elif "claude" in sign_in:
         words.append(f"The Claude login of {account} expired on {machine}.")
     if "metorite" in sign_in:
         words.append(f"The {product_name()} sign-in of a lane on {machine} is gone.")
@@ -755,16 +769,24 @@ def _back_text(kind: str, machine: str) -> str:
     return f"{machine} has {what} again. The agents of its lanes can go on."
 
 
-async def _bell(db: Any, people: list[str], tasks: list[str], excerpt: str) -> int:
+async def _bell(
+    db: Any, people: list[str], tasks: list[str], excerpt: str,
+    *, member: str = "", unnamed: str | None = None,
+) -> int:
     """One bell for each of *people*, on the first task of *tasks* that the
-    person can see (``deliverable``). Returns how many got it."""
+    person can see (``deliverable``). Returns how many got it. FORGE-W10b:
+    with *unnamed* set, each recipient who is not *member* (lower case, and
+    an empty *member* matches nobody) gets *unnamed*, and *member* gets
+    *excerpt*."""
     got = 0
     for who in people:
+        mine = _is_mine({"member_email": member}, str(who or "").strip().lower())
+        words = excerpt if unnamed is None or mine else unnamed
         for task_id in tasks:
             if await deliverable(db, [who], task_id):
                 sent = await notify(db, recipients=[who], kind=LIMIT_BELL_KIND,
                                     task_id=task_id, actor_id=LIMIT_ACTOR,
-                                    excerpt=excerpt_of(excerpt))
+                                    excerpt=excerpt_of(words))
                 got += len(sent["notified"])
                 break
     return got
@@ -797,13 +819,18 @@ async def _store_limits(
     else:
         people = sorted({member, *(a.strip().lower() for a in admins)})
         machine = host or "a machine"
+        # FORGE-W10b: with the privacy flag on, only the person of the
+        # machine reads its account name in the bell.
+        person_only = agent_oauth.account_privacy_allowed(org)
         for kind, item in now_open.items():
             if old.get(kind) == item["since"]:
                 continue
             tasks = await limit_pause.limit_runs(
                 db, org=org, member=member, host=host,
                 lanes_json=json.dumps(item["lanes"]), recent=False)
-            got = await _bell(db, people, tasks, _bell_text(item, machine))
+            unnamed = _bell_text(item, machine, named=False) if person_only else None
+            got = await _bell(db, people, tasks, _bell_text(item, machine),
+                              member=member, unnamed=unnamed)
             if got:
                 notified[kind] = item["since"]
             else:

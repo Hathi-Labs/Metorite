@@ -56,7 +56,7 @@ test('a reset time with a year of more than 4 digits, or a number, becomes null'
 });
 
 test('FORGE-W10b: the initial is one lower-case letter or digit, else null', () => {
-  assert.equal(accountInitial('Vijay@example.com'), 'v');
+  assert.equal(accountInitial('Quillon@example.com'), 'q');
   assert.equal(accountInitial('  7days@example.com'), '7');
   assert.equal(accountInitial('@example.com'), null);
   assert.equal(accountInitial('.dot@example.com'), null);
@@ -65,7 +65,7 @@ test('FORGE-W10b: the initial is one lower-case letter or digit, else null', () 
   assert.equal(accountInitial(''), null);
   assert.equal(accountInitial(null), null);
   assert.equal(accountInitial(undefined), null);
-  for (const name of ['Vijay@example.com', 'x', 'ab@c.d', '\u{1F600}a@b.c']) {
+  for (const name of ['Quillon@example.com', 'x', 'ab@c.d', '\u{1F600}a@b.c']) {
     const i = accountInitial(name);
     assert.ok(i === null || /^[a-z0-9]$/.test(i), name);
   }
