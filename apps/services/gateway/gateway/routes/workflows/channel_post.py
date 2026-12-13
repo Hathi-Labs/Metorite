@@ -39,9 +39,11 @@ with the level route (``channel_post_level.py``). Before the engine runs,
 ``service._execute_run`` asks :func:`level_grants`. A step at Act and report,
 under an admin cap that allows it, with the stored channel and the stored
 digest, gets a :class:`LevelGrant`, and its gate joins
-``resolved_approvals``. Each other gate parks as above (DW4). A changed
-channel or digest sets the level back (``config_changed``), at run time and
-not in publish. :func:`set_back_on_failure` sets each level back after a
+``resolved_approvals``. The grant needs a gate that clears the post and
+nothing else (``graph.gate_clears_only``), because each node below a
+cleared gate runs. Each other gate parks as above (DW4). A wider scope sets
+the level back (``scope_changed``), and a changed channel or digest sets it
+back (``config_changed``), at run time and not in publish. :func:`set_back_on_failure` sets each level back after a
 failed run. The claim reads the level and the cap again
 (:func:`_claim_level`), so a down-move before the claim stops the send. The
 ledger row has no decision and the level ``act_and_report``. Each sent post
@@ -75,6 +77,7 @@ Fences: ``tests/unit/test_workflow_channel_post.py``,
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import uuid
@@ -89,6 +92,7 @@ from gateway.routes.workflows.engine.graph import (
     CHANNEL_POST_KEYS,
     CHANNEL_POST_TEXT_MAX,
     channel_post_refs,
+    gate_clears_only,
     runtime_gate_of,
 )
 from gateway.routes.workflows.engine.handlers import NodeExecutionError
@@ -471,6 +475,7 @@ async def run_post(
         decision_id=None if by_level else parked.decision_id, digest=digest,
         level=post_levels.ACT_AND_REPORT if by_level else post_levels.ASK_EACH_RUN)
     token = bind_tenant(org)
+    claimed = False
     try:
         if by_level:
             claim = await _claim_level(facts, posts, post_levels)
@@ -478,11 +483,21 @@ async def run_post(
             claim = await _claim(facts, parked, posts)
         if not claim.may_send:
             raise _refuse(run_id, claim.reason)
+        claimed = True
         result = await _send(facts, post, claim, posts)
+    except asyncio.CancelledError:
+        # A cancel after the claim leaves the row unsure: the mail may have
+        # gone. At Act and report, the owner gets that report (D131.3).
+        if by_level and claimed:
+            with contextlib.suppress(Exception):
+                await asyncio.shield(_report_sent(facts, post, unsure=True))
+        raise
     finally:
         release_tenant(token)
-    if by_level and posts.settle_state(bool(result.sent), str(result.reason or "")) == posts.SENT:
-        await _report_sent(facts, post)
+    if by_level:
+        state = posts.settle_state(bool(result.sent), str(result.reason or ""))
+        if state in (posts.SENT, posts.UNSURE):
+            await _report_sent(facts, post, unsure=state == posts.UNSURE)
     if not result.sent:
         raise _refuse(run_id, str(result.reason or "failed"))
     removed = len(result.verdict.removed) if result.verdict is not None else 0
@@ -597,11 +612,20 @@ REPORT_SENT_TEXT = (
     "is at Act and report. A sent mail cannot come back. To approve each post "
     "again, move the step back to Ask each run."
 )
+#: The first lines of the report of a post at Act and report whose send
+#: ended ``unsure``: a raise or a cancel after the claim.
+REPORT_UNSURE_TEXT = (
+    "A workflow tried to post to a team channel with no approval, because its "
+    "step is at Act and report. The send did not end clearly, so the mail may "
+    "have gone. Look in the channel before you send the post again."
+)
 #: The words of each reason to set a level back (D131.6).
 _SET_BACK_WORDS: dict[str, str] = {
     "run_failed": "A run of the workflow failed.",
     "config_changed": "The channel, the text, the refs or the owner of the step "
                       "changed after you moved it to Act and report.",
+    "scope_changed": "A step now runs beside the post or after it, under the same "
+                     "approval. Act and report clears the post only.",
 }
 
 
@@ -611,10 +635,17 @@ def report_sent_title(channel_title: str, text: str) -> str:
     return f'Posted to "{title}": "{_clip(text, _TEXT_IN_QUESTION)}"'
 
 
-def report_sent_detail(channel_title: str, post: PinnedPost) -> str:
-    """The description of the report of a sent post: the channel, the whole
-    text and each ref."""
-    lines = [REPORT_SENT_TEXT, "", f"Channel: {channel_title}", "", "The post:", post.text]
+def report_unsure_title(channel_title: str, text: str) -> str:
+    """The title of the report of a post that may have gone."""
+    title = _clip(channel_title, _TITLE_IN_QUESTION) or "a team channel"
+    return f'May have posted to "{title}": "{_clip(text, _TEXT_IN_QUESTION)}"'
+
+
+def report_sent_detail(channel_title: str, post: PinnedPost, *, unsure: bool = False) -> str:
+    """The description of the report of a sent post, or of a post that may
+    have gone (*unsure*): the channel, the whole text and each ref."""
+    head = REPORT_UNSURE_TEXT if unsure else REPORT_SENT_TEXT
+    lines = [head, "", f"Channel: {channel_title}", "", "The post:", post.text]
     if post.refs:
         lines.extend(["", f"Records ({len(post.refs)}):"])
         lines.extend(f"- {ref_link(kind, rid)}" for kind, rid in post.refs)
@@ -637,18 +668,20 @@ def set_back_detail(workflow_name: str, node_id: str, reason: str) -> str:
     ])
 
 
-async def _report_sent(facts: Any, post: PinnedPost) -> None:
-    """One report task for the owner after a post at Act and report went
-    (D131.3). It never raises: the post went, so a failed report only logs."""
+async def _report_sent(facts: Any, post: PinnedPost, *, unsure: bool = False) -> None:
+    """One report task for the owner after a post at Act and report went,
+    or may have gone (*unsure*, D131.3). It never raises: the post went, or
+    may have gone, so a failed report only logs."""
     from gateway.team_channels.store import resolve_channel
 
     try:
         async with _tenant_session(facts.organization_id) as db:
             channel = await resolve_channel(db, post.channel_id)
             title = channel.title if channel is not None else "a team channel"
+            name = report_unsure_title if unsure else report_sent_title
             await park.file_owner_report(
-                db, owner=facts.reader, title=report_sent_title(title, post.text),
-                description=report_sent_detail(title, post))
+                db, owner=facts.reader, title=name(title, post.text),
+                description=report_sent_detail(title, post, unsure=unsure))
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -701,11 +734,15 @@ async def level_grants(
     """The posts of this run that the stored level clears (CH-TEAM-2c).
 
     ``service._execute_run`` calls it before the engine runs, and it adds
-    the gate of each grant to ``resolved_approvals``. A grant needs a stored
+    the gate of each grant to ``resolved_approvals``. Then EACH node below
+    the gate runs, so a grant needs the post-only scope of the run's pinned
+    graph (``graph.gate_clears_only``, D131.3). A grant also needs a stored
     level of Act and report, a cap that allows it, the stored channel, and
-    the stored digest (``post_levels.choose``). A changed channel or digest
-    sets the level back (``config_changed``), and the gate parks as in
-    CH-TEAM-2b. The check runs here, at run time, and not in publish.
+    the stored digest (``post_levels.choose``). A wider scope sets the level
+    back (``scope_changed``), and a changed channel or digest sets it back
+    (``config_changed``). Then the gate parks as in CH-TEAM-2b. The check
+    runs here, at run time, so a new version with a new branch under the
+    gate parks too.
 
     It never raises. A fault gives no grant, so each gate parks (fail
     closed). A run with no org, a Test of the draft, a run with no post and
@@ -735,7 +772,8 @@ async def level_grants(
                     choice = post_levels.choose(
                         stored.get(node_id), cap,
                         channel_id=post.channel_id if post is not None else None,
-                        digest=digest)
+                        digest=digest,
+                        post_only=gate_clears_only(serialized or {}, node_id))
                     if choice.grant and post is not None and digest is not None:
                         grants[node_id] = LevelGrant(node_id=node_id, gate=gate,
                                                      channel_id=post.channel_id, digest=digest)

@@ -25,6 +25,7 @@ a pass.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from typing import Any
@@ -55,6 +56,7 @@ from tests.unit.test_workflow_channel_post_r8 import (  # noqa: F401
     _channel,
     _decisions,
     _email,
+    _node,
     _on_app,
     _posts,
     _run,
@@ -417,3 +419,117 @@ async def test_ac6_a_down_move_between_the_gate_and_the_claim_stops_the_send(
     [row] = _posts(lw)
     assert (row.state, row.reason, row.level, row.decision_id) == (
         "refused", channel_post.LEVEL_CHANGED, "act_and_report", None)
+
+
+# ── Review P1: the grant clears the post and nothing else (D131.3) ─────────
+
+def _with_hook(ws: Any, where: str) -> dict:
+    """The graph of the world with an ``http.request`` step under the gate:
+    beside the post (``beside``) or after it (``after``). Publish accepts
+    each shape."""
+    from gateway.routes.workflows.engine.graph import compile_graph
+
+    post = {"channel_id": ws.ch, "text": TEXT,
+            "refs": [{"kind": "task", "id": r} for r in (ws.t1, ws.t2)]}
+    nodes = [_node("start", "trigger", {"kind": "schedule"}), _node("gate", "approval"),
+             _node("post", "channel_post", post),
+             _node("done", "output", {"value": "end"}),
+             _node("hook", "tool", {"action": "http.request",
+                                    "args": {"method": "POST",
+                                             "url": "https://example.test/hook"}})]
+    pairs = [("start", "gate"), ("gate", "post"), ("post", "done")]
+    pairs.append(("gate", "hook") if where == "beside" else ("post", "hook"))
+    edges = [{"id": f"{a}->{b}", "source": a, "target": b} for a, b in pairs]
+    return compile_graph({"nodes": nodes, "edges": edges})
+
+
+def _spy_tools(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each tool the run calls, and no tool leaves the test."""
+    from gateway.routes.workflows import service
+
+    called: list[str] = []
+
+    async def _tool(action: str, args: dict, actor: str) -> dict:
+        called.append(action)
+        return {"ok": True}
+
+    monkeypatch.setattr(service, "execute_tool", _tool)
+    return called
+
+
+@pytest.mark.parametrize("where", ["beside", "after"])
+async def test_p1_an_up_move_with_a_step_beside_or_after_the_post_answers_409(
+    lw, where: str,
+) -> None:
+    await _cap(lw, post_levels.ACT_AND_REPORT)
+    _version(lw, _with_hook(lw, where))
+    with pytest.raises(HTTPException) as refused:
+        await _put(lw, _user(OWNER, lw.a), post_levels.ACT_AND_REPORT)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["code"] == route.SCOPE_NOT_POST_ONLY
+    assert _level(lw) is None
+
+
+async def test_p1_a_new_branch_under_the_gate_parks_and_sets_the_level_back(
+    lw, monkeypatch,
+) -> None:
+    """Review P1. The owner moves the step up on a graph of the post only.
+    Then version 2 adds an ``http.request`` beside the post, under the same
+    gate. The post config is the same, so the digest is the same. The next
+    run parks, the request does not run, and the level goes back
+    (``scope_changed``) with one report for the owner. Mutant L7."""
+    called = _spy_tools(monkeypatch)
+    await _climb(lw)
+    serialized = _with_hook(lw, "beside")
+    _version(lw, serialized)
+    run_id = await _start(lw, serialized=serialized)
+    assert _run(lw, run_id).status == "paused", _run(lw, run_id)
+    assert called == [], "the request ran with no approval"
+    assert len(_decisions(lw, run_id)) == 1
+    assert _posts(lw) == [] and lw.state["sends"] == []
+    level = _level(lw)
+    assert (level.level, level.reason) == ("ask_each_run", post_levels.SCOPE_CHANGED)
+    [report] = _reports(lw, "Each post of")
+    assert "(scope_changed)" in report.description
+    assert _reports(lw, "Posted to") == []
+
+
+# ── Review: a send that ends unsure at Act and report files a report ───────
+
+async def test_an_unsure_send_at_act_and_report_files_one_report(lw) -> None:
+    """A raise inside the adapter may come after the mail left. The row is
+    ``unsure``, and the owner gets one report that says the mail may have
+    gone, with the channel and the text. No report says it went."""
+
+    async def boom() -> None:
+        raise RuntimeError("the line dropped after the send")
+
+    await _climb(lw)
+    _use_adapter(boom)
+    run_id = await _start(lw)
+    assert _run(lw, run_id).status == "failed", _run(lw, run_id)
+    [row] = _posts(lw)
+    assert (row.state, row.level) == ("unsure", "act_and_report")
+    [report] = _reports(lw, "May have posted to")
+    assert "may have gone" in report.description and TEXT in report.description
+    assert "Channel: " in report.description
+    assert _reports(lw, "Posted to") == []
+
+
+async def test_a_cancelled_send_at_act_and_report_files_one_report(lw, monkeypatch) -> None:
+    """The engine cancels the node at its timeout, after the claim. The row
+    is ``unsure`` (``cancelled``), and the owner gets the same report."""
+    from gateway.routes.workflows.engine import handlers
+
+    async def hang() -> None:
+        await asyncio.sleep(30)
+
+    await _climb(lw)
+    _use_adapter(hang)
+    monkeypatch.setitem(handlers.NODE_TIMEOUTS, "channel_post", 1.0)
+    run_id = await _start(lw)
+    assert _run(lw, run_id).status == "failed", _run(lw, run_id)
+    [row] = _posts(lw)
+    assert (row.state, row.level) == ("unsure", "act_and_report")
+    [report] = _reports(lw, "May have posted to")
+    assert "may have gone" in report.description

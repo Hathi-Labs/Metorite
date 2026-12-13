@@ -35,6 +35,10 @@ reverted.
 | L4 | ``service._execute_run`` drops ``set_back_on_failure`` | ``test_the_run_hook_sets_back_after_a_failed_run``, R8 ``test_ac3_a_failed_run_sets_the_level_back`` |
 | L5 | ``channel_post_level`` drops the owner check of an up-move | ``test_ac5_a_member_who_is_not_the_owner_cannot_move_up``, R8 ``test_ac5_a_member_who_is_not_the_owner_gets_403`` |
 | L6 | ``channel_post_level._up_facts`` drops the cap check | R8 ``test_ac4_a_put_above_the_cap_answers_409`` |
+| L7 | ``channel_post.level_grants`` passes ``post_only=True`` in place of ``gate_clears_only`` (review P1) | R8 ``test_p1_a_new_branch_under_the_gate_parks_and_sets_the_level_back`` (the run succeeded, and the request ran) |
+| L8 | ``channel_post_level._up_facts`` drops the ``gate_clears_only`` refusal | R8 ``test_p1_an_up_move_with_a_step_beside_or_after_the_post_answers_409`` (both cases) |
+| L9 | ``run_post`` files the report only for ``sent`` | R8 ``test_an_unsure_send_at_act_and_report_files_one_report`` |
+| L10 | ``run_post`` drops the report of the cancel branch | R8 ``test_a_cancelled_send_at_act_and_report_files_one_report`` |
 """
 
 from __future__ import annotations
@@ -56,7 +60,7 @@ from acb_common import get_settings
 from fastapi import HTTPException
 from gateway.routes.workflows import channel_post, service, unattended
 from gateway.routes.workflows import channel_post_level as route
-from gateway.routes.workflows.engine.graph import compile_graph
+from gateway.routes.workflows.engine.graph import compile_graph, gate_clears_only
 from gateway.routes.workflows.engine.handlers import NodeExecutionError
 from gateway.team_channels import post_levels
 
@@ -128,13 +132,13 @@ def test_the_r8_half_is_named_in_the_ci_skip_guard() -> None:
 def test_a_step_with_no_stored_level_or_at_ask_each_run_parks() -> None:
     for stored in (None, _stored(post_levels.ASK_EACH_RUN)):
         choice = post_levels.choose(stored, post_levels.ACT_AND_REPORT,
-                                    channel_id=CHANNEL, digest=_digest())
+                                    channel_id=CHANNEL, digest=_digest(), post_only=True)
         assert choice == post_levels.Choice(False, None)
 
 
 def test_act_and_report_with_the_stored_channel_and_digest_is_granted() -> None:
     choice = post_levels.choose(_stored(), post_levels.ACT_AND_REPORT,
-                                channel_id=CHANNEL.upper(), digest=_digest())
+                                channel_id=CHANNEL.upper(), digest=_digest(), post_only=True)
     assert choice == post_levels.Choice(True, None)
 
 
@@ -142,14 +146,14 @@ def test_dw4_a_changed_channel_parks_and_sets_the_level_back() -> None:
     """DW4: a post to a channel that is not the stored channel parks, also
     at Act and report. Mutant L1."""
     choice = post_levels.choose(_stored(digest=_digest(OTHER)), post_levels.ACT_AND_REPORT,
-                                channel_id=OTHER, digest=_digest(OTHER))
+                                channel_id=OTHER, digest=_digest(OTHER), post_only=True)
     assert choice == post_levels.Choice(False, post_levels.CONFIG_CHANGED)
 
 
 @pytest.mark.parametrize("digest", [None, "0" * 64])
 def test_a_changed_or_broken_config_parks_and_sets_the_level_back(digest) -> None:
     choice = post_levels.choose(_stored(), post_levels.ACT_AND_REPORT,
-                                channel_id=CHANNEL, digest=digest)
+                                channel_id=CHANNEL, digest=digest, post_only=True)
     assert choice == post_levels.Choice(False, post_levels.CONFIG_CHANGED)
 
 
@@ -157,7 +161,8 @@ def test_a_cap_below_the_level_parks_and_keeps_the_level() -> None:
     """Done-when 4: the cap parks the post. The level stays, so a raise of
     the cap opens it again. Mutant L2."""
     for cap in (post_levels.ASK_EACH_RUN, "", "other"):
-        choice = post_levels.choose(_stored(), cap, channel_id=CHANNEL, digest=_digest())
+        choice = post_levels.choose(_stored(), cap, channel_id=CHANNEL, digest=_digest(),
+                                    post_only=True)
         assert choice == post_levels.Choice(False, None)
 
 
@@ -170,6 +175,87 @@ def test_a_changed_text_ref_or_owner_changes_the_digest() -> None:
     assert _digest(refs=[("task", str(uuid.uuid4()))]) != base
     assert _digest(OTHER) != base
     assert _digest(reader="ben@ladder.test") != base
+
+
+# ── The scope of a grant: the post and nothing else (review P1) ───────────
+
+_HOOK = _node("hook", "tool", {"action": "http.request",
+                               "args": {"method": "POST", "url": "https://example.test/x"}})
+
+
+def _shaped(*edges: tuple[str, str]) -> dict:
+    """A graph that publish accepts, with *edges* over the nodes ``start``,
+    ``gate``, ``post``, ``done`` (an output) and ``hook`` (an
+    ``http.request``)."""
+    by_id = {n["id"]: n for n in (*_serialized_nodes(), _HOOK)}
+    used = sorted({nid for edge in edges for nid in edge})
+    return compile_graph({"nodes": [by_id[n] for n in used],
+                          "edges": [{"id": f"{a}->{b}", "source": a, "target": b}
+                                    for a, b in edges]})
+
+
+def _serialized_nodes() -> list[dict]:
+    return [_node("start", "trigger", {"kind": "schedule"}), _node("gate", "approval"),
+            _node("post", "channel_post", {"channel_id": CHANNEL, "text": TEXT,
+                                           "refs": [{"kind": "task", "id": TASK}]}),
+            _node("done", "output", {"value": "end"})]
+
+
+@pytest.mark.parametrize(("edges", "post_only"), [
+    pytest.param((("start", "gate"), ("gate", "post"), ("post", "done")), True,
+                 id="the-post-then-an-output"),
+    pytest.param((("start", "gate"), ("gate", "post")), True, id="the-post-last"),
+    pytest.param((("start", "gate"), ("gate", "post"), ("gate", "hook"), ("post", "done")),
+                 False, id="a-request-beside-the-post"),
+    pytest.param((("start", "gate"), ("gate", "post"), ("post", "hook")), False,
+                 id="a-request-after-the-post"),
+    pytest.param((("start", "gate"), ("gate", "post"), ("post", "done"), ("done", "hook")),
+                 False, id="a-request-after-the-output"),
+    pytest.param((("start", "gate"), ("gate", "post"), ("gate", "done")), False,
+                 id="the-gate-has-two-edges"),
+])
+def test_a_grant_needs_a_gate_that_clears_the_post_only(edges, post_only: bool) -> None:
+    """Review P1 (D131.3): a grant clears the gate, and each node below the
+    gate runs. Publish accepts each shape here, so the rule of the grant
+    must refuse a node beside the post or after it."""
+    assert gate_clears_only(_shaped(*edges), "post") is post_only
+
+
+def test_the_scope_rule_refuses_a_graph_with_no_gate() -> None:
+    serialized = _serialized()
+    serialized["connections"] = [c for c in serialized["connections"]
+                                 if c.get("source") != "gate"]
+    assert gate_clears_only(serialized, "post") is False
+    assert gate_clears_only(_serialized(), "gate") is False
+
+
+def test_a_wider_scope_parks_and_sets_the_level_back() -> None:
+    """Review P1: the stored config is the same, but the scope is wider.
+    The post parks, and the level goes back (``scope_changed``)."""
+    choice = post_levels.choose(_stored(), post_levels.ACT_AND_REPORT,
+                                channel_id=CHANNEL, digest=_digest(), post_only=False)
+    assert choice == post_levels.Choice(False, post_levels.SCOPE_CHANGED)
+
+
+def test_the_scope_rule_has_one_home_and_two_callers() -> None:
+    """One pure rule, called by the up-move route and by the run."""
+    def calls(rel: str) -> int:
+        tree = ast.parse((_GATEWAY / rel).read_text(encoding="utf-8"))
+        return sum(1 for n in ast.walk(tree) if isinstance(n, ast.Call)
+                   and getattr(n.func, "id", getattr(n.func, "attr", "")) == "gate_clears_only")
+
+    assert calls("routes/workflows/channel_post_level.py") == 1
+    assert calls("routes/workflows/channel_post.py") == 1
+
+
+def test_the_report_of_an_unsure_send_says_the_mail_may_have_gone() -> None:
+    post = channel_post.pinned_post(_serialized(), "post")
+    assert post is not None
+    title = channel_post.report_unsure_title("Shop floor", post.text)
+    assert title.startswith('May have posted to "Shop floor"') and TEXT in title
+    detail = channel_post.report_sent_detail("Shop floor", post, unsure=True)
+    assert "may have gone" in detail and "Channel: Shop floor" in detail and TEXT in detail
+    assert "may have gone" not in channel_post.report_sent_detail("Shop floor", post)
 
 
 @pytest.mark.parametrize(("value", "level"), [
@@ -192,7 +278,8 @@ def test_the_cap_allows_each_level_at_or_below_it() -> None:
 
 def test_the_set_back_words_name_each_run_reason() -> None:
     assert set(channel_post._SET_BACK_WORDS) == {post_levels.RUN_FAILED,
-                                                 post_levels.CONFIG_CHANGED}
+                                                 post_levels.CONFIG_CHANGED,
+                                                 post_levels.SCOPE_CHANGED}
     detail = channel_post.set_back_detail("Weekly post", "post", post_levels.RUN_FAILED)
     assert "(run_failed)" in detail and "Ask each run" in detail
 

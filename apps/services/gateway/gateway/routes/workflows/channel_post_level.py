@@ -20,7 +20,8 @@ with ``admin:access:manage``, moves it down. The route compares
 The request never names the owner (R5).
 
 **An up-move** needs a published workflow, a valid ``pinned_post`` of the
-latest version, an approval directly above the step, an active channel, an
+latest version, an approval directly above the step that clears the post and
+nothing else (``graph.gate_clears_only``, D131.3), an active channel, an
 owner who is an active member, and an admin cap that allows the level. Each
 missing fact is a 409 with its code. Then the route stores the channel, the
 config digest and the version, and it writes one ``app_audit`` row in the
@@ -48,7 +49,7 @@ from fastapi import Depends, HTTPException, Request
 from gateway.routes.apps._common import record_app_audit_in
 from gateway.routes.workflows import channel_post, park
 from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb, router
-from gateway.routes.workflows.engine.graph import runtime_gate_of
+from gateway.routes.workflows.engine.graph import gate_clears_only, runtime_gate_of
 from gateway.routes.workflows.publish import _is_owner, _lock_workflow_or_404
 from gateway.team_channels import post_levels
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -66,6 +67,7 @@ LEVEL_OP = "workflow.channel_post_level"
 #: The codes of a refused up-move (409).
 NOT_PUBLISHED = "not_published"
 NO_GATE = "no_gate"
+SCOPE_NOT_POST_ONLY = "scope_not_post_only"
 BAD_CONFIG = "bad_config"
 NO_CHANNEL = "no_channel"
 OWNER_NOT_MEMBER = "owner_not_member"
@@ -74,6 +76,9 @@ ABOVE_CAP = "above_cap"
 _WORDS: dict[str, str] = {
     NOT_PUBLISHED: "Publish the workflow first. Only a published step can move up.",
     NO_GATE: "The step needs one Human approval directly above it.",
+    SCOPE_NOT_POST_ONLY: "The approval above the step must lead only to the post, and "
+                         "no step may run after the post. Act and report clears the "
+                         "post only.",
     BAD_CONFIG: "The step config breaks a rule of publish.",
     NO_CHANNEL: "The team channel of the step is not active in this organization.",
     OWNER_NOT_MEMBER: "The owner of the workflow is not an active member.",
@@ -136,8 +141,8 @@ def _answer(wid: str, node_id: str, stored: post_levels.Level | None,
 
 async def _up_facts(db: Any, row: Any, node_id: str, org: str) -> dict[str, Any]:
     """The facts of an up-move, or a 409 with the code of the first missing
-    one. The order: published, the step, the gate, the config, the channel,
-    the owner, the cap."""
+    one. The order: published, the step, the gate, the post-only scope, the
+    config, the channel, the owner, the cap."""
     from gateway.team_channels.store import resolve_channel
 
     if str(row.status or "") != "published" or not row.latest_version:
@@ -152,6 +157,8 @@ async def _up_facts(db: Any, row: Any, node_id: str, org: str) -> dict[str, Any]
         raise HTTPException(status_code=404, detail="Step not found")
     if runtime_gate_of(serialized, node_id) is None:
         raise _refused(NO_GATE)
+    if not gate_clears_only(serialized, node_id):
+        raise _refused(SCOPE_NOT_POST_ONLY)
     post = channel_post.pinned_post(serialized, node_id)
     if post is None:
         raise _refused(BAD_CONFIG)

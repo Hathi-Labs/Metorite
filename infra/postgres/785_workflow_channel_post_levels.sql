@@ -31,8 +31,11 @@
 --     decision, so each of its rows keeps the new CHECK.
 --   * The new column `level` has a constant default, so the ADD is a change
 --     of the catalog only. The code of 784 does not name it.
---   * Each CHECK is added NOT VALID, then VALIDATE runs. VALIDATE takes a
---     SHARE UPDATE EXCLUSIVE lock, so writes go on during the scan.
+--   * Each CHECK is added NOT VALID, then VALIDATE runs in the same
+--     transaction. The earlier ALTERs of `team_channel_posts` hold ACCESS
+--     EXCLUSIVE until COMMIT, so reads and writes of the table wait for the
+--     whole file, the VALIDATE scan too. The table is new in 784 and small,
+--     so the wait is short. lock_timeout stops a long wait for the lock.
 --
 -- The file sets lock_timeout first, and the runner tries the whole file again
 -- on a lock timeout.

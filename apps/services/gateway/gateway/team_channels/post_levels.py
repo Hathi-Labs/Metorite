@@ -21,7 +21,9 @@ park, and the owner gets a report. This module holds the store of that level:
   :data:`CAP_KEY` of ``org_settings``. With no key, the cap is Ask each run.
   Only ``routes/admin/team_channel_posts.py`` calls :func:`set_cap`.
 * :func:`choose` is the pure choice of the run: grant the post, or park it,
-  and whether to set the level back.
+  and whether to set the level back. A grant needs the post-only scope of
+  ``graph.gate_clears_only``. A wider scope sets the level back
+  (``scope_changed``).
 * :func:`confirm_grant` reads the level and the cap again, inside the
   transaction of ``posts.claim_post``. A level that moved down between the
   gate and the claim stops the send.
@@ -61,6 +63,9 @@ CAP_KEY = "team_channel_posts_level_cap"
 #: Why a level went back to Ask each run.
 RUN_FAILED = "run_failed"
 CONFIG_CHANGED = "config_changed"
+#: The approval above the step clears another node too, or a node runs
+#: after the step (``graph.gate_clears_only``).
+SCOPE_CHANGED = "scope_changed"
 OWNER_UNDO = "owner_undo"
 ADMIN_DOWN = "admin_down"
 #: The longest reason (the CHECK of migration 785).
@@ -213,19 +218,25 @@ def _cap_value(value: Any) -> str:
 
 def choose(
     stored: Level | None, cap: str, *, channel_id: str | None, digest: str | None,
+    post_only: bool,
 ) -> Choice:
     """The choice of a run for one post. Pure.
 
     *channel_id* and *digest* come from the run's pinned graph and the
     stored owner. None means that the pinned config breaks the rule of
-    publish. The post sends with no park only when the stored level is Act
-    and report, the cap allows it, the pinned channel is the stored channel,
-    and the digest is the stored digest. A changed channel or digest sets
-    the level back (``config_changed``), and the post parks. A cap below the
-    level parks the post, and the level stays.
+    publish. *post_only* is ``graph.gate_clears_only`` of the pinned graph:
+    the approval above the step clears the post and nothing else (D131.3).
+    The post sends with no park only when the stored level is Act and
+    report, the scope is the post only, the cap allows it, the pinned
+    channel is the stored channel, and the digest is the stored digest. A
+    wider scope sets the level back (``scope_changed``). A changed channel
+    or digest sets it back (``config_changed``). Each parks the post. A cap
+    below the level parks the post, and the level stays.
     """
     if stored is None or stored.level != ACT_AND_REPORT:
         return Choice(False)
+    if not post_only:
+        return Choice(False, SCOPE_CHANGED)
     if channel_id is None or digest is None:
         return Choice(False, CONFIG_CHANGED)
     if str(channel_id).lower() != stored.channel_id or digest != stored.config_digest:
@@ -311,9 +322,12 @@ async def confirm_grant(
     """True when the stored level and the cap still allow the post with no
     park. It reads both again under FOR SHARE, inside the caller's claim
     transaction. A changed config here gives False and writes nothing: the
-    run hook sets the level back on the next run."""
+    run hook sets the level back on the next run. The scope of the run's
+    pinned graph cannot change inside the run, and ``level_grants`` checked
+    it before the engine ran, so this read passes ``post_only=True``."""
     row = (await db.execute(text(_READ_SHARED_SQL),
                             {"wid": workflow_id, "node": node_id})).first()
     stored = _level(row) if row is not None else None
     cap = await read_cap(db, shared=True)
-    return choose(stored, cap.level, channel_id=channel_id, digest=digest).grant
+    return choose(stored, cap.level, channel_id=channel_id, digest=digest,
+                  post_only=True).grant
