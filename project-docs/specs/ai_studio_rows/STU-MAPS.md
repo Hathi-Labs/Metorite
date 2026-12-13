@@ -394,6 +394,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 - The boundary route serves the built files of 11c from disk, from `gateway/maps/data/`.
 - No route of this slice calls another host, so no call goes through `outbound_guard`.
 - Each member has a cap of 1,200 tile calls a minute, through the one limiter `acb_common.door_limiter.take`, as L1e uses it. Its key has the tenant prefix. Past the cap, the answer is 429 `maps_busy`, with the `Retry-After` of the limiter. A missing tile is a call too, with the ancestors that the ladder asks for. The tile loader asks for each z/x/y once for each page. After a 429 it asks once more only after a `Retry-After` of 5 s or less, because the limiter counts each refused call.
+- **The ceiling of the process (MAPS-CAP, task 6292).** The caps of a member and an org do not bound the sum, and the routes run in the one gateway process. After both caps pass, `gateway/maps/process_cap.py` allows 50 calls a second over both routes, for the whole process. Past it, the answer is the same 429 `maps_busy` with `Retry-After: 1`. The count lives in process memory, holds no org or member, and a refused call does not spend it. Measured on 2026-12-13: a leaf miss costs 7.8 ms, and a hit costs 0.7 to 1.7 ms. So 50 a second is 9% of one core on hits, 12% with one call in ten a miss, and 48% in the hostile case of all misses. With MAPS-CAP live, `MAPS_ORGS` and `CRM_MAP_ORGS` may hold `*` under open sign-up. Fence: `tests/unit/test_maps_process_cap.py`.
 
 **D7. The preview pane.** Tiles work in the preview pane of the IDE too. A tile holds no data of the org, so the sample door may serve it.
 
@@ -523,6 +524,7 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
   - The gateway answers each other path under `/maps` with 400 `bad_map_request` for an org on a flag. So no path of `/maps` answers 404 for such an org.
   - `dev_up.sh` gives the local gateway the fixture as `MAPS_PMTILES_PATH`, or the file of `DEV_UP_MAPS_PMTILES`.
 - **The local run (2026-12-13, fixture, `DEV_UP_ORGS_ON="MAPS_ORGS"`).** Through the BFF, `0/0/0` gave 200 with 93,230 plain bytes and `12/2930/1899` gave 251,504. `3/0/0` gave 204 with no body, and zoom 16 gave 400. With the flag off, each tile and boundary gave the one 404. The start line gave the sha256 that `sha256sum` gives for the fixture.
+- **MAPS-CAP (task 6292, 2026-12-13).** The ceiling of the process is built (D6). The flip of `MAPS_ORGS` or `CRM_MAP_ORGS` to `*` is allowed once it is live, and it stays an `enforcement-flip`.
 - **Open.** The street map file is not on the box, and `MAPS_PMTILES_PATH` is not set there (`deploy-write`, `env-write`, `docs/street_map.md`).
 
 ---

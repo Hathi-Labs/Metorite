@@ -25,7 +25,10 @@ two paths through it.
    Past either, the answer is 429 ``maps_busy`` with ``Retry-After``. With no
    Redis, the route fails closed with 503 ``store_busy``. The org cap bounds
    the CPU that one org takes in the one gateway process: a leaf directory
-   that the LRU does not hold costs about 10 ms to parse.
+   that the LRU does not hold costs about 10 ms to parse. After both pass, a
+   ceiling of ``gateway.maps.process_cap.CEILING`` calls a second holds for the
+   whole process (MAPS-CAP, task 6292). Past it: the same 429 ``maps_busy``.
+   The ceiling counts in process memory and holds no org or member.
 5. The file. A tile that the file does not hold gets 204 with no body. No
    file gets 503 ``street_map_missing``. A tile past 512 KiB gets 500
    ``tile_too_large``.
@@ -41,7 +44,8 @@ Each key of the cap is ``cc:<org>:door-rl:maps:call:...`` for the member and
 ``cc:<org>:door-rl:maps:org:...:all`` for the org, through
 ``acb_common.tenant_redis``. The routes run no SQL and call no other host.
 
-Fences: ``tests/unit/test_maps_routes.py``, ``tests/unit/test_maps_redis_keys.py``.
+Fences: ``tests/unit/test_maps_routes.py``, ``tests/unit/test_maps_redis_keys.py``,
+``tests/unit/test_maps_process_cap.py``.
 """
 
 from __future__ import annotations
@@ -51,7 +55,7 @@ from acb_common import door_limiter, get_logger
 from acb_common.maps_flag import tiles_on
 from fastapi import APIRouter, Depends, Header
 from fastapi.responses import JSONResponse, Response
-from gateway.maps import street_map
+from gateway.maps import process_cap, street_map
 
 __all__ = [
     "BAD",
@@ -133,6 +137,9 @@ async def take_call(organization_id: str, member: str) -> JSONResponse | None:
         return _refusal(503, STORE_BUSY, STORE_BUSY_TEXT)
     if not verdict.allowed:
         return _refusal(429, BUSY, BUSY_TEXT, {"Retry-After": str(verdict.retry_after)})
+    wait = process_cap.take()
+    if wait:
+        return _refusal(429, BUSY, BUSY_TEXT, {"Retry-After": str(wait)})
     return None
 
 
