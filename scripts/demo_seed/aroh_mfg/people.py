@@ -10,8 +10,10 @@ Idempotency. Every write is an UPDATE of a row found by
 ``(organization_id, lower(email))``, or an upsert on the unique index
 ``(person_id, lower(skill))``. A second run writes the same values and gives
 the same counts. ``reset`` deletes only the ``people_skills`` rows that this
-module wrote (``updated_by = 'aroh-demo-s1'``) in the bound tenant. It leaves
-the people rows to S0, because those rows belong to the members.
+module wrote (``updated_by = 'aroh-demo-s1'``) in the bound tenant, and it
+empties ``people.skills`` on the rows that carry the same mark. It leaves the
+other fields and the rows themselves to S0, because the rows belong to the
+members.
 
 Every statement names ``organization_id = <ctx.org_id>``. Nothing here reads
 or writes another organization.
@@ -72,17 +74,25 @@ LOCATIONS = {
 }
 
 
+#: Title words and their level, in order. The FIRST row with a match wins, so
+#: "Assistant Manager" is mid, not lead, and "Key Account Manager" is senior.
+SENIORITY_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("assistant manager", "deputy manager"), "mid"),
+    (("assistant", "apprentice", "trainee"), "junior"),
+    (("managing director", "director", "chief"), "principal"),
+    (("key account",), "senior"),
+    (("head", "manager", "lead"), "lead"),
+    (("supervisor", "programmer", "engineer", "senior"), "senior"),
+    (("coordinator", "administrator"), "junior"),
+)
+
+
 def seniority(title: str) -> str:
     """One of ``routes/tasks/core.SENIORITY_LEVELS``, from the job title."""
     t = title.lower()
-    if any(w in t for w in ("managing director", "director", "chief")):
-        return "principal"
-    if any(w in t for w in ("head", "manager", "lead")):
-        return "lead"
-    if any(w in t for w in ("supervisor", "key account", "programmer", "engineer")):
-        return "senior"
-    if any(w in t for w in ("coordinator", "assistant", "administrator")):
-        return "junior"
+    for words, level in SENIORITY_RULES:
+        if any(w in t for w in words):
+            return level
     return "mid"
 
 
@@ -124,6 +134,14 @@ DELETE_SKILLS = (
     "DELETE FROM people_skills WHERE organization_id = %s AND updated_by = %s"
 )
 
+#: The skills array of each row that this module filled. The rest of the row
+#: (title, phone, manager) stays: the next seed writes it again, and a member
+#: row with no title reads worse than a stale one in the gap.
+CLEAR_SKILLS = (
+    "UPDATE people SET skills = '{}' "
+    "WHERE organization_id = %s AND updated_by = %s"
+)
+
 
 def _rowcount(cur: Any) -> int:
     n = getattr(cur, "rowcount", 0)
@@ -155,8 +173,10 @@ def seed(ctx) -> dict[str, int]:
 
 
 def reset(ctx) -> None:
-    """Delete the skill rows that this module wrote, in the bound tenant only."""
+    """Delete the skill rows that this module wrote, and empty the skills array
+    of the people rows it filled, in the bound tenant only."""
     ctx.conn.execute(DELETE_SKILLS, (str(ctx.org_id), MARK))
+    ctx.conn.execute(CLEAR_SKILLS, (str(ctx.org_id), MARK))
 
 
 def verify(ctx) -> dict[str, int]:

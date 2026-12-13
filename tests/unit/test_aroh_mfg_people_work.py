@@ -59,15 +59,18 @@ class FakeConn:
 class FakeApi:
     """A gateway that hands out ids and keeps the lanes of each space."""
 
-    def __init__(self):
+    def __init__(self, events=True):
         self.calls: list[tuple[str, str, str, dict | None, dict | None]] = []
         self.n = 0
         self.lanes: dict[str, list[str]] = {}
+        self.events = events
 
     def call(self, method, path, as_=OWNER, **kw):
         body = kw.get("json")
         out: dict | None = {}
-        if method == "GET" and path.endswith("/statuses"):
+        if method == "GET" and path == "/version":
+            out = {"env": "dev", "calendar_events": self.events}
+        elif method == "GET" and path.endswith("/statuses"):
             node = path.split("/")[3]
             names = list(DEFAULT_LANES) + self.lanes.get(node, [])
             out = {"rows": [{"name": n, "id": f"lane-{node}-{n}"} for n in names]}
@@ -156,6 +159,33 @@ def test_storyline_tasks_land_in_the_project_of_their_customer(seeded):
             assert cust in project, (title, project)
 
 
+def test_the_deal_owner_is_the_first_assignee_of_each_storyline_task(seeded):
+    ctx, _ = seeded
+    titles = {c[3]["title"]: c[3] for c in calls(ctx, "POST", "/projects/tasks")}
+    for story in world.STORYLINES:
+        lead = world.person(world.deal(story.deal).owner).email
+        for title in story.task_titles:
+            who = titles[title]["assignees"]
+            assert who[0] == lead, (title, who)
+            assert len(who) == len(set(who))
+    want = {"DL-2041": "kavya", "DL-2042": "vikram", "DL-2043": "arvind",
+            "DL-2044": "kavya"}
+    for deal, key in want.items():
+        assert world.deal(deal).owner == key
+
+
+def test_every_space_project_and_task_carries_the_source_mark(seeded):
+    ctx, _ = seeded
+    for c in calls(ctx, "POST", "/projects/nodes"):
+        assert c[3]["source"] == work.SOURCE == "import"
+    for c in calls(ctx, "POST", "/projects/tasks"):
+        assert c[3]["source"] == work.SOURCE
+    marked = {c[1].split("/")[3] for c in calls(ctx, "PATCH")
+              if c[3] and c[3].get("source") == work.SOURCE}
+    for c in calls(ctx, "POST", "/projects/my/tasks"):
+        assert c[4]["id"] in marked
+
+
 # ── The calendar and My Day ──────────────────────────────────────────────
 
 
@@ -201,20 +231,26 @@ def test_the_owner_has_team_tasks_due_on_the_run_day_and_the_six_after(seeded):
 
 
 def test_open_team_tasks_count_from_the_run_day():
-    """A run on a Sunday gives the same share of late tasks as a Monday run."""
+    """A run on a Sunday has the same late tasks as a Monday run. Only a
+    storyline task can add to the list, because its due date follows the
+    close of its deal and not the run day."""
     def late(ctx):
-        n = 0
+        out = set()
         for c in calls(ctx, "POST", "/projects/tasks"):
-            if c[3].get("due_at") and not c[3]["status_id"].endswith("-Done"):
-                n += day_of(c[3]["due_at"]) < ctx.today
-        return n
+            body = c[3]
+            if (body.get("due_at") and not body["status_id"].endswith("-Done")
+                    and day_of(body["due_at"]) < ctx.today):
+                out.add(body["title"])
+        return out
 
     mon, sun = make_ctx(), make_ctx()
     sun.today = sun.anchor + timedelta(days=6)
     mon.today = mon.anchor
     work.seed(mon)
     work.seed(sun)
-    assert abs(late(sun) - late(mon)) <= 10
+    story = {t for s in world.STORYLINES for t in s.task_titles}
+    assert late(mon) <= late(sun)
+    assert late(sun) - late(mon) <= story
     assert work.today_shift(sun) == 6 and work.today_shift(mon) == 0
 
 
@@ -232,10 +268,29 @@ def test_the_lens_has_next_inbox_waiting_and_someday(seeded):
     assert len(calls(ctx, "POST", "/projects/my/project")) == 1
 
 
-def test_past_personal_blocks_are_completed(seeded):
+def test_past_personal_blocks_are_completed_but_five_from_the_last_days(seeded):
     ctx, counts = seeded
     done = [c for c in ctx.api.calls if c[1].endswith("/complete")]
     assert len(done) == counts["completed_blocks"] > 80
+    shift = work.today_shift(ctx)
+    past = [b for b in work._raw_blocks(world) if b.project is None and b.offset < shift]
+    assert counts["open_past_blocks"] == work.OPEN_PAST_BLOCKS == 5
+    assert counts["completed_blocks"] + counts["open_past_blocks"] == len(past)
+    days = sorted({o for o in range(shift - 1, work.CAL_FIRST - 1, -1)
+                   if o % 7 != 6}, reverse=True)[:3]
+    for offset, _title in work.open_past_blocks(world, shift):
+        assert offset in days
+
+
+def test_a_past_linked_block_states_no_disposition(seeded):
+    """A stated NEXT on a done task reopens it (personal.reopen_if_closed), and
+    the Calendar then counts it as unfinished."""
+    ctx, _ = seeded
+    done_ids = {c[4]["id"] for c in calls(ctx, "POST", "/projects/tasks")
+                if c[3]["status_id"].endswith("-Done")}
+    for c in ctx.api.calls:
+        if c[1].endswith("/personal") and c[1].split("/")[3] in done_ids:
+            assert "disposition" not in c[3], c
 
 
 def test_every_personal_capture_is_a_title_that_reset_finds(seeded):
@@ -278,7 +333,7 @@ def test_a_comment_comes_from_an_assignee_of_its_task(seeded):
 def test_no_text_makes_a_mention_or_a_task_link(seeded):
     ctx, _ = seeded
     for c in ctx.api.calls:
-        for key in ("title", "description", "next_action"):
+        for key in ("title", "description", "next_action", "notes", "location"):
             text = (c[3] or {}).get(key) or ""
             assert "@" not in text and "#" not in text, text
 
@@ -334,7 +389,7 @@ def test_reset_deletes_only_inside_the_org():
     work.reset(ctx)
     people.reset(ctx)
     deletes = [(s, p) for s, p in ctx.conn.calls if s.startswith("DELETE")]
-    assert len(deletes) == 4
+    assert len(deletes) == 5
     for sql, params in deletes:
         assert "WHERE organization_id = %s" in sql
         assert params[0] == ORG
@@ -342,8 +397,60 @@ def test_reset_deletes_only_inside_the_org():
     ids = {p[1][0] for s, p in ctx.conn.calls if s == work.DELETE_SPACES}
     assert ids == {"11111111-1111-4111-8111-111111111111"}
     personal = next(p for s, p in ctx.conn.calls if s == work.DELETE_PERSONAL)
-    assert personal[2] == OWNER and personal[4] == OWNER
+    assert personal == (ORG, ORG, OWNER, personal[3], OWNER, work.SOURCE)
     assert set(personal[3]) == work.personal_titles(world)
+    space = next(p for s, p in ctx.conn.calls if s == work.SELECT_SPACES)
+    assert space == (ORG, list(world.SPACES), OWNER, work.SOURCE)
+    events = next(p for s, p in ctx.conn.calls if s == work.DELETE_EVENTS)
+    assert events == (ORG, OWNER, events[2], f"%{work.EVENT_MARK}")
+    assert set(events[2]) == work.event_titles(world)
+    clear = next(p for s, p in ctx.conn.calls if s == people.CLEAR_SKILLS)
+    assert clear == (ORG, people.MARK)
+
+
+def squash(sql: str) -> str:
+    return " ".join(sql.split())
+
+
+#: Each clause that keeps reset on this module's own rows. A statement that
+#: loses one of them fails here.
+RESET_CLAUSES = {
+    "SELECT_SPACES": (
+        "organization_id = %s", "parent_project_id IS NULL",
+        "personal_owner IS NULL", "name = ANY(%s)",
+        "lower(created_by) = lower(%s)", "source = %s"),
+    "DELETE_SPACE_TASKS": ("organization_id = %s", "root_project_id = ANY(%s::uuid[])"),
+    "DELETE_SPACES": ("organization_id = %s", "id = ANY(%s::uuid[])"),
+    "DELETE_PERSONAL": (
+        "WHERE organization_id = %s",
+        "SELECT id FROM pm_projects WHERE organization_id = %s",
+        "lower(personal_owner) = lower(%s)", "title = ANY(%s)",
+        "lower(created_by) = lower(%s)", "source = %s"),
+    "DELETE_EVENTS": (
+        "organization_id = %s", "lower(owner_email) = lower(%s)",
+        "kind = 'event'", "source = 'metorite'", "title = ANY(%s)",
+        "notes LIKE %s"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(RESET_CLAUSES))
+def test_each_reset_statement_keeps_every_scope_clause(name):
+    sql = squash(getattr(work, name))
+    for clause in RESET_CLAUSES[name]:
+        assert clause in sql, (name, clause)
+    # One placeholder for each parameter that reset passes.
+    assert sql.count("%s") == {"SELECT_SPACES": 4, "DELETE_SPACE_TASKS": 2,
+                               "DELETE_SPACES": 2, "DELETE_PERSONAL": 6,
+                               "DELETE_EVENTS": 4}[name]
+    assert " OR " not in sql.upper()
+
+
+def test_people_reset_statements_keep_the_org_and_the_mark():
+    for sql in (people.DELETE_SKILLS, people.CLEAR_SKILLS):
+        s = squash(sql)
+        assert "WHERE organization_id = %s" in s and "updated_by = %s" in s
+        assert s.count("%s") == 2 and " OR " not in s.upper()
+    assert "skills = '{}'" in people.CLEAR_SKILLS
 
 
 def test_seed_runs_reset_first_and_twice_gives_the_same_calls():
@@ -375,7 +482,7 @@ def stamps(ctx):
     out = []
     for c in ctx.api.calls:
         for key in ("due_at", "scheduled_start", "scheduled_end",
-                    "delegated_at", "expected_by"):
+                    "delegated_at", "expected_by", "starts_at", "ends_at"):
             v = (c[3] or {}).get(key)
             if v:
                 out.append(datetime.fromisoformat(v))
@@ -432,6 +539,97 @@ def test_a_week_label_uses_english_months_in_any_locale():
         assert day.isdigit() and month in work.MONTHS
 
 
+def test_a_week_label_names_the_monday_of_its_week():
+    ctx = make_ctx()
+    blocks = [b for b in work.calendar_blocks(world, ctx.anchor) if b.project]
+    weeks: dict[date, set[str]] = {}
+    for b in blocks:
+        day = ctx.anchor + timedelta(days=b.offset)
+        monday = day - timedelta(days=day.weekday())
+        label = b.title.rsplit("(week of ", 1)[1].rstrip(")")
+        assert label == f"{monday.day} {work.MONTHS[monday.month - 1]}", b.title
+        weeks.setdefault(monday, set()).add(label)
+    assert all(len(v) == 1 for v in weeks.values())
+
+
+@pytest.mark.parametrize(("title", "level"), [
+    ("Managing Director", "principal"),
+    ("Director, Operations", "principal"),
+    ("Plant Head", "lead"),
+    ("Production Manager", "lead"),
+    ("Assistant Manager - Stores", "mid"),
+    ("Deputy Manager, Quality", "mid"),
+    ("Key Account Manager", "senior"),
+    ("Quality Engineer", "senior"),
+    ("Stores Assistant", "junior"),
+    ("Sales Coordinator", "junior"),
+    ("Machinist", "mid"),
+])
+def test_seniority_takes_the_first_matching_rule(title, level):
+    assert people.seniority(title) == level
+
+
+# ── Calendar events ──────────────────────────────────────────────────────
+
+
+def event_calls(ctx):
+    return calls(ctx, "POST", "/tasks/calendar/entries")
+
+
+def test_events_fill_the_past_weeks_and_lightly_the_next_two(seeded):
+    ctx, counts = seeded
+    ev = event_calls(ctx)
+    assert counts["events"] == len(ev)
+    per_day = Counter(day_of(c[3]["starts_at"]) for c in ev)
+    run = ctx.today
+    past_days = [run - timedelta(days=d) for d in range(1, 29)]
+    for d in past_days:
+        if d < ctx.anchor + timedelta(days=work.CAL_FIRST):
+            continue
+        if d.weekday() < 5:
+            assert per_day[d] == 3, d
+        elif d.weekday() == 5:
+            assert per_day[d] == 1, d
+    ahead = sum(n for d, n in per_day.items() if d >= run)
+    assert 1 <= ahead <= 8
+    for d, n in per_day.items():
+        if d >= run:
+            assert n <= 1, d
+    assert all(d.weekday() != 6 for d in per_day)
+
+
+def test_events_are_the_owners_own_and_invite_nobody(seeded):
+    """No guest, connection or call: entries.create_entry then makes a plain
+    event with the organizer row only, and sends nothing."""
+    ctx, _ = seeded
+    for _m, _p, as_, body, _o in event_calls(ctx):
+        assert as_ == OWNER
+        assert not {"guests", "connection_id", "call", "attendees"} & set(body)
+        assert body["notes"].endswith(work.EVENT_MARK)
+        assert body["title"] in work.event_titles(world)
+        assert body["starts_at"].endswith("+05:30") and body["ends_at"].endswith("+05:30")
+        assert body["starts_at"] < body["ends_at"]
+        assert len(body["title"]) <= 200
+
+
+def test_customer_reviews_name_the_hero_deals(seeded):
+    ctx, _ = seeded
+    titles = " ".join(c[3]["title"] for c in event_calls(ctx))
+    for story in world.STORYLINES:
+        assert story.deal in titles, story.deal
+    kinds = ("Customer review", "Supplier call", "Production stand-up",
+             "QA review", "1:1 with")
+    for k in kinds:
+        assert k in titles, k
+
+
+def test_no_event_when_the_gateway_has_the_switch_off():
+    ctx = make_ctx()
+    ctx.api.events = False
+    counts = work.seed(ctx)
+    assert counts["events"] == 0 and not event_calls(ctx)
+
+
 def test_the_order_of_run_py_gives_the_same_rows_as_a_direct_seed():
     """run.py calls reset, then seed, then verify. seed resets again, and that
     second reset only repeats the same scoped statements."""
@@ -444,3 +642,16 @@ def test_the_order_of_run_py_gives_the_same_rows_as_a_direct_seed():
     assert Counter(s for s, _ in ordered.conn.calls[n_reset:]) == Counter(
         s for s, _ in direct.conn.calls)
     assert len(ordered.api.calls) == len(direct.api.calls)
+
+
+@pytest.mark.parametrize("shift", range(7))
+def test_an_open_past_block_meets_no_event(shift):
+    events = work.calendar_events(world, shift)
+    blocks = {(b.offset, b.title): b for b in work._raw_blocks(world)}
+    open_ = work.open_past_blocks(world, shift)
+    assert len(open_) == work.OPEN_PAST_BLOCKS
+    for key in open_:
+        b = blocks[key]
+        for e in events:
+            if e.offset == b.offset:
+                assert not (e.start < b.end and b.start < e.end), (b, e)

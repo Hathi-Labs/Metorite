@@ -58,6 +58,11 @@ from typing import Any
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
+#: The durable mark of every space, project and task that this module makes:
+#: ``pm_projects.source`` and ``pm_tasks.source`` (a client source of
+#: ``core.CLIENT_TASK_SOURCES``). ``reset`` requires it as well as the name.
+SOURCE = "import"
+
 # ── Adapter: the only names this module takes from S0 ────────────────────
 # world: OWNER, PEOPLE, SPACES, PROJECTS (key, name, space, lead, members,
 #        customer, description), STORYLINES (key, customer, deal,
@@ -624,7 +629,8 @@ def plan_tasks(world, specs: list[ProjectSpec], shift: int = 0) -> list[TaskPlan
 
 def plan_storyline_tasks(world, specs: list[ProjectSpec]) -> list[TaskPlan]:
     """Each storyline task in the project of its customer, due before the
-    close of its deal (``Deal.close_offset``)."""
+    close of its deal (``Deal.close_offset``). The deal owner is the first
+    assignee."""
     by_customer = {s.customer: s for s in specs if s.customer}
     owner = _owner(world)
     out = []
@@ -641,9 +647,13 @@ def plan_storyline_tasks(world, specs: list[ProjectSpec]) -> list[TaskPlan]:
             due = end - 2 * (n - 1 - i) - 1
             status = "Done" if due < -2 else ("In progress" if due <= 7 else "To do")
             person = team[(i + 1) % len(team)] if len(team) > 1 else team[0]
-            who = [person.email]
+            # The deal owner leads each task of the storyline, so the first
+            # assignee is the member whom the CRM shows on the deal.
+            who = [world.person(world.deal(story.deal).owner).email]
             if 0 <= due <= 6:
-                who.insert(0, owner)
+                who.append(owner)
+            who.append(person.email)
+            who = list(dict.fromkeys(who))
             out.append(TaskPlan(
                 project=spec.key, title=title, status=status, due=due,
                 importance=3, estimate=ESTIMATES[3 + i % 4],
@@ -765,11 +775,11 @@ def comment_texts(plan: TaskPlan, customs: tuple[str, ...]) -> list[tuple[str, s
 #: Calendar range, in days from the anchor Monday. Sundays have no blocks.
 CAL_FIRST, CAL_LAST = -28, 13
 
-#: Complete each personal block before the run day. The Calendar shows no
-#: done task, so a completed past block leaves its day empty there. False
-#: keeps the past weeks full, but then the lens lists each past block as
-#: unfinished. The demo owner decides. True is the quiet choice.
-COMPLETE_PAST_BLOCKS = True
+#: Past personal blocks that stay open (``open_past_blocks``). Every other
+#: past block is done. The Calendar shows no done task, so the past weeks show
+#: the calendar events of :func:`calendar_events` instead (decision of
+#: ishaan-orch, 13 Dec, under Ishaan's standing rule).
+OPEN_PAST_BLOCKS = 5
 
 
 @dataclass(frozen=True)
@@ -799,6 +809,7 @@ def _names(world) -> dict[str, Any]:
         "cfo": head("finance", "Finance"),
         "software": head("software", "the software team"),
         "ops": head("production", "the plant head"),
+        "quality": head("quality", "the quality head"),
         "customers": [c.name for c in world.CUSTOMERS] or ["a customer"],
         "suppliers": [s.name for s in world.SUPPLIERS] or ["a supplier"],
     }
@@ -878,11 +889,131 @@ def calendar_blocks(world, anchor: date) -> list[Block]:
         if b.project is None:
             out.append(b)
             continue
-        day = anchor + timedelta(days=b.offset)
-        label = f"{day.day} {MONTHS[day.month - 1]}"
+        # The Monday of the block's week, so the three team blocks of one week
+        # (Monday, Wednesday, Friday) carry one label.
+        monday = anchor + timedelta(days=b.offset - b.offset % 7)
+        label = f"{monday.day} {MONTHS[monday.month - 1]}"
         out.append(Block(b.offset, f"{b.title} (week of {label})",
                          b.context, b.start, b.end, b.project))
     return out
+
+
+# ── Calendar events (calendar_entries) ──────────────────────────────────
+
+#: The last line of the notes of each event this module makes. ``reset``
+#: deletes an event only when its notes end with it.
+EVENT_MARK = "Kaveri demo seed."
+
+#: The location of a plant meeting.
+PLANT = "Hosur Works, Unit 1"
+#: The location of a call.
+CALL = "Phone"
+
+
+@dataclass(frozen=True)
+class Event:
+    offset: int
+    title: str
+    start: tuple[int, int]
+    end: tuple[int, int]
+    location: str
+    notes: str
+
+
+def _hero_stories(world) -> list[tuple[str, str, str, str]]:
+    """(customer name, deal key, deal owner name, contact line) of each
+    storyline."""
+    out = []
+    for story in world.STORYLINES:
+        cust = world.customer(story.customer)
+        deal = world.deal(story.deal)
+        contacts = ", ".join(f"{c.name} ({c.title})" for c in cust.contacts[:2])
+        out.append((cust.name, story.deal, world.person(deal.owner).name,
+                    f"{contacts}. {story.summary}"))
+    return out
+
+
+def _event_rows(world, n: dict[str, Any], weekday: int, w: int,
+                past: bool) -> list[tuple[str, tuple[int, int], tuple[int, int], str, str]]:
+    """(title, start, end, location, notes) of the events of one day.
+
+    A past day has the full set: the task blocks of that day are done, and
+    the Calendar shows no done task. A day from today on has one light event
+    in the lunch slot, which no task block uses.
+    """
+    stories = _hero_stories(world) or [("a customer", "", "", "")]
+    sups = n["suppliers"]
+    reps = n["reports"]
+    hero = stories[w % len(stories)]
+    hero2 = stories[(w + 2) % len(stories)]
+
+    def review(s):
+        cust, deal, owner_name, line = s
+        title = f"Customer review: {cust} ({deal})" if deal else f"Customer review: {cust}"
+        return (title, f"With {owner_name}, the deal owner, and {line}")
+
+    standup = ("Production stand-up: Line 2", (9, 0), (9, 30), PLANT,
+               "Output, rejects and breakdowns of the last shift. With "
+               f"{n['ops']} and the shift supervisors.")
+    if not past:
+        light = {
+            0: [(f"1:1 with {reps[(w + 3) % len(reps)]}", (13, 0), (13, 30), PLANT,
+                 "Goals for the week, blockers and help needed.")],
+            1: [(*review(hero)[:1], (13, 0), (13, 45), CALL, review(hero)[1])],
+            3: [(f"Supplier call: {sups[(w * 2 + 1) % len(sups)]}", (13, 0), (13, 30), CALL,
+                 "Delivery dates, open purchase orders and the next price list.")],
+        }
+        return light.get(weekday, [])
+    days = {
+        0: [standup,
+            ("Weekly production review", (10, 0), (11, 0), PLANT,
+             "Plan against actual for each line, and the capacity for next week."),
+            (f"1:1 with {reps[w % len(reps)]}", (16, 30), (17, 0), PLANT,
+             "Goals for the week, blockers and help needed.")],
+        1: [standup,
+            (f"Supplier call: {sups[(w * 2) % len(sups)]}", (12, 0), (12, 30), CALL,
+             "Delivery dates, open purchase orders and the next price list."),
+            (review(hero)[0], (15, 0), (16, 0), CALL, review(hero)[1])],
+        2: [standup,
+            ("QA review: NCRs and customer complaints", (10, 0), (11, 0), PLANT,
+             f"Open NCRs, 8D status and complaints of the week. With {n['quality']}."),
+            (f"1:1 with {reps[(w + 1) % len(reps)]}", (16, 30), (17, 0), PLANT,
+             "Goals for the week, blockers and help needed.")],
+        3: [standup,
+            (review(hero2)[0], (11, 0), (12, 0), PLANT, review(hero2)[1]),
+            (f"Supplier call: {sups[(w * 2 + 1) % len(sups)]}", (15, 0), (15, 30), CALL,
+             "Delivery dates, open purchase orders and the next price list.")],
+        4: [standup,
+            ("QA review: weekly quality numbers", (10, 0), (10, 45), PLANT,
+             f"First-pass yield, scrap cost and audit actions. With {n['quality']}."),
+            (f"Customer call: {n['customers'][(w * 3 + 4) % len(n['customers'])]}",
+             (12, 0), (12, 30), CALL, "Open orders, payments due and the next enquiry.")],
+        5: [("Saturday plant walk", (10, 0), (11, 0), PLANT,
+             "Housekeeping, safety and the stores, with the shift supervisors.")],
+    }
+    return days.get(weekday, [])
+
+
+def calendar_events(world, shift: int) -> list[Event]:
+    """The events from ``anchor + CAL_FIRST`` to ``anchor + CAL_LAST``. A day
+    before the run day (``shift``) is past. Titles name no date."""
+    n = _names(world)
+    out = []
+    for offset in range(CAL_FIRST, CAL_LAST + 1):
+        w = (offset - CAL_FIRST) // 7
+        for title, start, end, loc, notes in _event_rows(world, n, offset % 7, w,
+                                                         offset < shift):
+            out.append(Event(offset, title, start, end, loc,
+                             f"{notes}\n\n{EVENT_MARK}"))
+    return out
+
+
+def event_titles(world) -> set[str]:
+    """Every title that :func:`calendar_events` can give, for any run day."""
+    titles: set[str] = set()
+    for shift in range(7):
+        titles |= {e.title for e in calendar_events(world, shift)}
+    return titles
 
 
 NEXT_ACTIONS = (
@@ -958,6 +1089,7 @@ def _create_spaces(ctx, world, owner: str) -> dict[str, dict[str, Any]]:
         space = _call(ctx, "POST", "/projects/nodes", owner, json={
             "name": name, "description": meta.description,
             "lead": world.person(lead).email, "task_prefix": meta.prefix,
+            "source": SOURCE,
         })
         sid = space["id"]
         for sname, colour, category, position in meta.statuses:
@@ -1001,7 +1133,7 @@ def _comment_at(ctx, plan: TaskPlan, i: int, created: datetime) -> datetime:
 def _make_task(ctx, owner: str, project_id: str, statuses: dict[str, str],
                plan: TaskPlan, customs: tuple[str, ...], made: _Made) -> str:
     body: dict[str, Any] = {
-        "project_id": project_id, "title": plan.title,
+        "project_id": project_id, "title": plan.title, "source": SOURCE,
         "status_id": _status_id(statuses, plan.status),
         "importance": plan.importance, "estimate_mins": plan.estimate,
         "tags": list(plan.tags), "assignees": list(plan.assignees),
@@ -1066,7 +1198,7 @@ def _seed_team(ctx, world, owner: str) -> tuple[dict, dict, _Made, dict[str, int
         lead = world.person(spec.lead).email
         node = _call(ctx, "POST", "/projects/nodes", owner, json={
             "name": spec.name, "parent_project_id": spaces[spec.space]["id"],
-            "lead": lead, "description": spec.description,
+            "lead": lead, "description": spec.description, "source": SOURCE,
         })
         pids[spec.key] = str(node["id"])
     by_key = {s.key: s for s in specs}
@@ -1091,19 +1223,56 @@ def _personal(ctx, owner: str, task_id: str, **overlay) -> None:
     _call(ctx, "PATCH", f"/projects/tasks/{task_id}/personal", owner, json=overlay)
 
 
+def _capture(ctx, owner: str, body: dict[str, Any], importance: int | None = None) -> str:
+    """A capture in the OWNER's personal project, marked ``source = import``.
+
+    ``POST /projects/my/tasks`` always writes ``source = manual``, so a PATCH
+    sets the mark (``TaskPatchIn.source``, a client source). ``reset`` deletes
+    a personal task only when it carries the mark AND one of this module's
+    titles.
+    """
+    task = _call(ctx, "POST", "/projects/my/tasks", owner, json=body)
+    patch: dict[str, Any] = {"source": SOURCE}
+    if importance is not None:
+        patch["importance"] = importance
+    _call(ctx, "PATCH", f"/projects/tasks/{task['id']}", owner, json=patch)
+    return str(task["id"])
+
+
+def open_past_blocks(world, shift: int) -> set[tuple[int, str]]:
+    """The past personal blocks that stay open: about five, from the last
+    three working days before the run day. The Calendar shows them in its
+    "unfinished tasks from earlier" bar. Every other past block is done."""
+    days = [o for o in range(shift - 1, CAL_FIRST - 1, -1) if o % 7 != 6][:3]
+    events = [e for e in calendar_events(world, shift) if e.offset in days]
+
+    def clashes(b: Block) -> bool:
+        # An open block beside an event at the same time reads as a double
+        # booking, so such a block is done like the rest.
+        return any(e.offset == b.offset and e.start < b.end and b.start < e.end
+                   for e in events)
+
+    pool = [b for b in _raw_blocks(world)
+            if b.project is None and b.offset in days and not clashes(b)]
+    pool.sort(key=lambda b: _h("open", b.offset, b.title))
+    return {(b.offset, b.title) for b in pool[:OPEN_PAST_BLOCKS]}
+
+
 def _seed_lens(ctx, world, owner: str, spaces: dict, pids: dict,
                made: _Made) -> dict[str, int]:
     _call(ctx, "POST", "/projects/my/project", owner)
-    blocks = linked = completed = 0
+    shift = today_shift(ctx)
+    keep_open = open_past_blocks(world, shift)
+    blocks = linked = completed = left_open = 0
     for b in calendar_blocks(world, ctx.anchor):
         start = _at(ctx, b.offset, *b.start).isoformat()
         end = _at(ctx, b.offset, *b.end).isoformat()
-        past = b.offset < today_shift(ctx)
+        past = b.offset < shift
         if b.project and b.project in pids:
             pid, spec = pids[b.project]
             lead = world.person(spec.lead).email
             task = _call(ctx, "POST", "/projects/tasks", owner, json={
-                "project_id": pid, "title": b.title,
+                "project_id": pid, "title": b.title, "source": SOURCE,
                 "status_id": _status_id(spaces[spec.space]["statuses"],
                                         "Done" if past else "To do"),
                 "importance": 2, "due_at": ymd(_day(ctx, b.offset)),
@@ -1114,53 +1283,93 @@ def _seed_lens(ctx, world, owner: str, spaces: dict, pids: dict,
             tid = str(task["id"])
             created = _at(ctx, min(b.offset - 7, -1), 9, 0)
             made.tasks.append((tid, created, _at(ctx, b.offset, *b.end) if past else None))
-            _personal(ctx, owner, tid, disposition="NEXT", context=b.context,
-                      next_action=b.title, scheduled_start=start, scheduled_end=end)
+            # A stated NEXT on a done task moves it back to To do (the
+            # overlay of personal.py reopens it). A past block states no
+            # disposition, so it stays done and leaves the Calendar.
+            overlay: dict[str, Any] = {"context": b.context, "next_action": b.title,
+                                       "scheduled_start": start, "scheduled_end": end}
+            if not past:
+                overlay["disposition"] = "NEXT"
+            _personal(ctx, owner, tid, **overlay)
             linked += 1
         elif b.project is None:
-            task = _call(ctx, "POST", "/projects/my/tasks", owner, json={
+            tid = _capture(ctx, owner, {
                 "title": b.title, "context": b.context, "next_action": b.title,
                 "scheduled_start": start, "scheduled_end": end,
             })
-            if past and COMPLETE_PAST_BLOCKS:
-                _call(ctx, "POST", f"/projects/tasks/{task['id']}/complete", owner)
+            if past and (b.offset, b.title) in keep_open:
+                left_open += 1
+            elif past:
+                _call(ctx, "POST", f"/projects/tasks/{tid}/complete", owner)
                 completed += 1
         else:
             continue
         blocks += 1
 
     for title, context, imp in NEXT_ACTIONS:
-        task = _call(ctx, "POST", "/projects/my/tasks", owner, json={
-            "title": title, "context": context, "next_action": title,
-        })
-        _call(ctx, "PATCH", f"/projects/tasks/{task['id']}", owner,
-              json={"importance": imp})
-        _personal(ctx, owner, str(task["id"]), disposition="NEXT", context=context,
+        tid = _capture(ctx, owner, {"title": title, "context": context,
+                                    "next_action": title}, importance=imp)
+        _personal(ctx, owner, tid, disposition="NEXT", context=context,
                   next_action=title)
 
     for title in INBOX:
-        _call(ctx, "POST", "/projects/my/tasks", owner, json={"title": title})
+        _capture(ctx, owner, {"title": title})
 
     for title, dept, since, until in WAITING:
         try:
             who = world.person(world.department(dept).head)
         except KeyError:
             who = world.PEOPLE[0]
-        task = _call(ctx, "POST", "/projects/my/tasks", owner, json={
-            "title": title, "due_at": ymd(_day(ctx, until)),
-        })
-        _personal(ctx, owner, str(task["id"]), disposition="WAITING",
+        tid = _capture(ctx, owner, {"title": title, "due_at": ymd(_day(ctx, until))})
+        _personal(ctx, owner, tid, disposition="WAITING",
                   waiting_on={"name": who.name, "email": who.email},
                   delegated_at=_at(ctx, -since, 11, 0).isoformat(),
                   expected_by=_at(ctx, until, 18, 0).isoformat())
 
     for title in SOMEDAY:
-        task = _call(ctx, "POST", "/projects/my/tasks", owner, json={"title": title})
-        _personal(ctx, owner, str(task["id"]), disposition="SOMEDAY")
+        tid = _capture(ctx, owner, {"title": title})
+        _personal(ctx, owner, tid, disposition="SOMEDAY")
 
     return {"blocks": blocks, "linked_blocks": linked, "completed_blocks": completed,
+            "open_past_blocks": left_open,
             "next_actions": len(NEXT_ACTIONS), "inbox": len(INBOX),
             "waiting": len(WAITING), "someday": len(SOMEDAY)}
+
+
+def events_on(ctx) -> bool:
+    """True when the gateway takes calendar events (``CALENDAR_EVENTS``).
+
+    With the switch off, ``POST /tasks/calendar/entries`` answers 404. The
+    seed then makes no event and says so, and the rest of the run goes on.
+    """
+    try:
+        body = _call(ctx, "GET", "/version", _owner(_world()))
+    except Exception:
+        return False
+    return bool((body or {}).get("calendar_events"))
+
+
+def _seed_events(ctx, world, owner: str) -> dict[str, int]:
+    """The OWNER's events, through ``POST /tasks/calendar/entries``.
+
+    The body names no ``guests``, ``connection_id`` or ``call``, so the route
+    makes a plain event with the OWNER's organizer row only, and sends
+    nothing (``entries.py::create_entry``). The route takes no other
+    attendee, so the notes name the people.
+    """
+    if not events_on(ctx):
+        print("  calendar events: CALENDAR_EVENTS is off on the gateway, no event made")
+        return {"events": 0}
+    n = 0
+    for e in calendar_events(world, today_shift(ctx)):
+        _call(ctx, "POST", "/tasks/calendar/entries", owner, json={
+            "title": e.title, "notes": e.notes, "location": e.location,
+            "starts_at": _at(ctx, e.offset, *e.start).isoformat(),
+            "ends_at": _at(ctx, e.offset, *e.end).isoformat(),
+            "tz": "Asia/Kolkata",
+        })
+        n += 1
+    return {"events": n}
 
 
 def seed(ctx) -> dict[str, int]:
@@ -1169,6 +1378,7 @@ def seed(ctx) -> dict[str, int]:
     reset(ctx)
     spaces, pids, made, counts = _seed_team(ctx, world, owner)
     counts.update(_seed_lens(ctx, world, owner, spaces, pids, made))
+    counts.update(_seed_events(ctx, world, owner))
     _backdate(ctx, made)
     counts["tasks_backdated"] = len(made.tasks)
     return counts
@@ -1176,11 +1386,16 @@ def seed(ctx) -> dict[str, int]:
 
 # ── reset ────────────────────────────────────────────────────────────────
 
+#: A root space of this module: in the org, not personal, one of
+#: ``world.SPACES``, made by the OWNER, and marked with :data:`SOURCE`.
 SELECT_SPACES = (
     "SELECT id::text FROM pm_projects WHERE organization_id = %s "
     "AND parent_project_id IS NULL AND personal_owner IS NULL "
-    "AND name = ANY(%s) AND lower(created_by) = lower(%s)"
+    "AND name = ANY(%s) AND lower(created_by) = lower(%s) AND source = %s"
 )
+#: Every task in such a space. The space is the seed's, so its tasks are too.
+#: A task that a person adds to it by hand goes with it. The pm_tasks status
+#: key is RESTRICT, so a task left behind would stop the space delete.
 DELETE_SPACE_TASKS = (
     "DELETE FROM pm_tasks WHERE organization_id = %s "
     "AND root_project_id = ANY(%s::uuid[])"
@@ -1188,11 +1403,21 @@ DELETE_SPACE_TASKS = (
 DELETE_SPACES = (
     "DELETE FROM pm_projects WHERE organization_id = %s AND id = ANY(%s::uuid[])"
 )
+#: A task in the OWNER's personal project with one of this module's titles,
+#: made by the OWNER, and marked with :data:`SOURCE`.
 DELETE_PERSONAL = (
     "DELETE FROM pm_tasks WHERE organization_id = %s "
     "AND project_id IN (SELECT id FROM pm_projects WHERE organization_id = %s "
     "AND lower(personal_owner) = lower(%s)) "
-    "AND title = ANY(%s) AND lower(created_by) = lower(%s)"
+    "AND title = ANY(%s) AND lower(created_by) = lower(%s) AND source = %s"
+)
+#: An OWNER's own event (``kind = 'event'``, ``source = 'metorite'``) with one
+#: of this module's titles, whose notes end with :data:`EVENT_MARK`. The
+#: attendee rows go by their CASCADE key (migration 331).
+DELETE_EVENTS = (
+    "DELETE FROM calendar_entries WHERE organization_id = %s "
+    "AND lower(owner_email) = lower(%s) AND kind = 'event' "
+    "AND source = 'metorite' AND title = ANY(%s) AND notes LIKE %s"
 )
 
 
@@ -1209,13 +1434,16 @@ def reset(ctx) -> None:
     org = str(ctx.org_id)
     conn = ctx.conn
     with _tx(conn):
-        rows = conn.execute(SELECT_SPACES, (org, list(world.SPACES), owner)).fetchall()
+        rows = conn.execute(SELECT_SPACES, (org, list(world.SPACES), owner,
+                                            SOURCE)).fetchall()
         ids = [r[0] for r in rows]
         if ids:
             conn.execute(DELETE_SPACE_TASKS, (org, ids))
             conn.execute(DELETE_SPACES, (org, ids))
         conn.execute(DELETE_PERSONAL, (org, org, owner,
-                                       sorted(personal_titles(world)), owner))
+                                       sorted(personal_titles(world)), owner, SOURCE))
+        conn.execute(DELETE_EVENTS, (org, owner, sorted(event_titles(world)),
+                                     f"%{EVENT_MARK}"))
 
 
 # ── verify ───────────────────────────────────────────────────────────────
@@ -1232,7 +1460,8 @@ def verify(ctx) -> dict[str, int]:
         return int(row[0]) if row and row[0] is not None else 0
 
     spaces = f"({SELECT_SPACES})"
-    sp = (org, list(world.SPACES), owner)
+    sp = (org, list(world.SPACES), owner, SOURCE)
+    shift = today_shift(ctx)
     return {
         "spaces": one(f"SELECT count(*) FROM {spaces} s", sp),
         "projects": one(
@@ -1256,12 +1485,24 @@ def verify(ctx) -> dict[str, int]:
         "personal_tasks": one(
             "SELECT count(*) FROM pm_tasks WHERE organization_id = %s "
             "AND project_id IN (SELECT id FROM pm_projects WHERE organization_id = %s "
-            "AND lower(personal_owner) = lower(%s)) AND title = ANY(%s)",
-            (org, org, owner, sorted(personal_titles(world)))),
+            "AND lower(personal_owner) = lower(%s)) AND title = ANY(%s) AND source = %s",
+            (org, org, owner, sorted(personal_titles(world)), SOURCE)),
         "scheduled_blocks": one(
             "SELECT count(*) FROM pm_task_personal p JOIN pm_tasks t ON t.id = p.task_id "
             "WHERE p.organization_id = %s AND t.organization_id = %s "
             "AND lower(p.member_email) = lower(%s) AND p.scheduled_start >= %s "
             "AND p.scheduled_start < %s",
             (org, org, owner, _at(ctx, CAL_FIRST, 0), _at(ctx, CAL_LAST + 1, 0))),
+        "open_past_blocks": one(
+            "SELECT count(*) FROM pm_task_personal p JOIN pm_tasks t ON t.id = p.task_id "
+            "JOIN pm_task_statuses st ON st.id = t.status_id "
+            "WHERE p.organization_id = %s AND t.organization_id = %s "
+            "AND lower(p.member_email) = lower(%s) AND p.scheduled_end < %s "
+            "AND p.scheduled_start >= %s AND st.category NOT IN ('done', 'cancelled')",
+            (org, org, owner, _at(ctx, shift, 0), _at(ctx, CAL_FIRST, 0))),
+        "events": one(
+            "SELECT count(*) FROM calendar_entries WHERE organization_id = %s "
+            "AND lower(owner_email) = lower(%s) AND kind = 'event' "
+            "AND source = 'metorite' AND title = ANY(%s) AND notes LIKE %s",
+            (org, owner, sorted(event_titles(world)), f"%{EVENT_MARK}")),
     }
