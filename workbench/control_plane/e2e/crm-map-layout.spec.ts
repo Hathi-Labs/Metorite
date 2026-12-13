@@ -297,6 +297,9 @@ test("the legend names the pin colours and colours by owner or source", async ({
   const legend = page.getByTestId("map-legend");
   await legend.getByRole("button", { name: "Pin colours" }).click();
   await expect(legend.getByRole("list", { name: "Pin colours" }).getByRole("listitem").first()).toBeVisible();
+  // A swatch with no colour is a legend that says nothing: the harness stylesheet must hold the dot classes.
+  const swatch = legend.getByRole("listitem").first().locator("span").first();
+  await expect(swatch).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const stages = await legend.getByRole("listitem").allInnerTexts();
   await legend.getByRole("button", { name: "Owner" }).click();
   const owners = await legend.getByRole("listitem").allInnerTexts();

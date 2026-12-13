@@ -80,6 +80,9 @@ async function tailwindCss(): Promise<string> {
     "src/components/ui/Badge.tsx",
     "src/components/ui/Input.tsx",
     "src/components/Icon.tsx",
+    // The pin dot classes (bg-cat-1 ... bg-destructive) are written in these two files only.
+    "src/lib/statusAccent.ts",
+    "src/lib/categorical.ts",
     "e2e/maps/mapViewHarness.tsx",
   ]
     .map((f) => `@source ${JSON.stringify(path.join(ROOT, f))};`)
