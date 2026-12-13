@@ -17,6 +17,12 @@ export const MAP_WORDS = {
   checkAgain: "Check again",
   notOn: "Maps are not turned on for this company. An admin can turn them on.",
   moreCredits: "Show all map credits",
+  // MAPS-1b-i fix round 1: a map inside a scrolling page, and the legend of the regions.
+  wheelHelp: "Use Ctrl + scroll to zoom the map",
+  wheelHelpMac: "Use ⌘ + scroll to zoom the map",
+  touchHelp: "Use two fingers to move the map",
+  legend: "Value of each region",
+  pressRegion: "Press a region to read its value",
   fewerCredits: "Show fewer map credits",
 } as const;
 

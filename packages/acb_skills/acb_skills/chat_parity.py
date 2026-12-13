@@ -339,6 +339,8 @@ TOOL_SOURCES: tuple[str, ...] = (
     "packages/acb_skills/acb_skills/studio_tools.py",
     # TC-3b (task 6037): the team-chats pack sends the three reads of the page Team chats.
     "packages/acb_skills/acb_skills/team_chat_tools.py",
+    # STU-MAPS MAPS-1b-i (task 6256): the maps pack reads the points of named CRM records.
+    "packages/acb_skills/acb_skills/map_tools.py",
 )
 
 #: An action -> the tool that sends its request to the gateway. A tuple
