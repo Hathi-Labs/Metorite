@@ -59,7 +59,8 @@ describe("/api/maps proxy", () => {
   });
 
   it("refuses a request from another site with 403, and no gateway call runs", async () => {
-    for (const headers of [{}, { "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }]) {
+    const others: Record<string, string>[] = [{}, { "sec-fetch-site": "cross-site" }, { "sec-fetch-site": "same-site" }];
+    for (const headers of others) {
       const res = await get(["tiles", "0", "0", "0"], headers);
       expect(res.status).toBe(403);
     }
