@@ -6,7 +6,7 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-13): `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). `main` holds MAPS-1a-i too (PR 4561, task 6249), dark. MAPS-1a-ii is BUILT on the branch `maps-1a-ii-mt-217f0d18` (PR 4570, task 6291), dark, and waits for merge.** The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1b to MAPS-6 are not built.
+**Status (2026-12-13): `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). `main` holds MAPS-1a-i too (PR 4561, task 6249), dark. MAPS-1a-ii is BUILT on the branch `maps-1a-ii-mt-217f0d18` (PR 4570, task 6291), dark, and waits for merge. MAPS-CAP (task 6292) is BUILT on the branch `maps-cap-mt-a047e735` (PR 4579), with fix round 1 of its review, and waits for review.** The street map file is not on the box yet (a `deploy-write` step, `docs/street_map.md`). MAPS-1b to MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has no task yet. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
