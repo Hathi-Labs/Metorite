@@ -103,8 +103,8 @@ TOO_LARGE = "tile_too_large"
 
 _DATA = Path(__file__).resolve().parent / "data"
 
-#: The 3 boundary files of 11c, by name (D9). A name outside this map gets the
-#: one 404, so no name goes into a path.
+#: The 3 boundary files of 11c, by name (D9). A name outside this map gets 400
+#: ``bad_map_request``, so no name goes into a path.
 BOUNDARY_FILES: MappingProxyType[str, Path] = MappingProxyType({
     "india-outline": _DATA / "india-outline.geojson",
     "india-states": _DATA / "india-states.geojson",
@@ -304,7 +304,11 @@ def _open() -> StreetMap:
 
 def _read_tile(z: int, x: int, y: int) -> Tile | None:
     street_map = _open()
-    data = street_map.get(z, x, y)
+    try:
+        data = street_map.get(z, x, y)
+    except StreetMapMissing as exc:  # a tile that does not unzip: the file is broken
+        _log_missing(str(street_map.path), str(exc))
+        raise
     return None if data is None else Tile(data, street_map.content_type, street_map.etag)
 
 

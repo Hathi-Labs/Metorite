@@ -413,6 +413,24 @@ def test_a_plain_file_and_a_gzip_bomb_hold_the_cap(tmp_path: Path, monkeypatch: 
         opened.close()
 
 
+def test_a_tile_that_does_not_unzip_is_503_with_one_log_line(
+    flags: Any, raw: _Raw, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    path = tmp_path / "broken.pmtiles"
+    _write_pmtiles(path, {(0, 0, 0): b"tile"}, compression=Compression.NONE)
+    data = bytearray(path.read_bytes())
+    data[98] = Compression.GZIP.value  # the header says gzip, and the tile is plain
+    path.write_bytes(bytes(data))
+    flags(maps=ORG_A, path=str(path))
+    log = _Log()
+    monkeypatch.setattr(street_map, "_log", log)
+    for _ in range(2):
+        res = _client().get(HELD)
+        assert res.status_code == 503
+        assert res.json()["detail"]["code"] == "street_map_missing"
+    assert [(e, kw["cause"]) for _, e, kw in log.lines] == [("maps.street_map.missing", "a tile does not unzip")]
+
+
 # ── 6. The leaf directories ───────────────────────────────────────────────────
 
 

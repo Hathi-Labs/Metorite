@@ -373,7 +373,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
 
 - It takes GET for `tiles/{z}/{x}/{y}` and `boundary/{name}`. MAPS-2 adds one POST.
 - A request with no `sameOrigin(req)` gets 403.
-- A path part outside the closed set gets 404, and no gateway call runs.
+- A path part outside the closed set gets 400 `bad_map_request`, never 404, and no gateway call runs (D10).
 - It sends the session to the gateway, and passes back `Content-Type`, `Cache-Control` and `ETag`.
 
 **D6. The gateway.**

@@ -123,7 +123,7 @@ async def take_call(organization_id: str, member: str) -> JSONResponse | None:
 @router.get("/tiles/{z}/{x}/{y}")
 async def tile(z: str, x: str, y: str, user: UserContext = Depends(get_current_user)) -> Response:
     """One tile of the street map (D6). The parts are text, so a bad part gets
-    the one 404 and never the 422 of a typed path parameter."""
+    400 ``bad_map_request`` and never the 422 of a typed path parameter."""
     org = _org(user)
     if not org or not tiles_on(org):
         return _not_found()
