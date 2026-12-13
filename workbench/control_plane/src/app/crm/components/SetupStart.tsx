@@ -185,8 +185,18 @@ export function NextStepsCards({
 }) {
   const flag = useSetupChatFlag(mode === "native" && isAdmin);
   const counts = useRecordCounts(flag && isAdmin);
+  const shell = useShellPrefs();
+  const records = counts.counts ? counts.counts.total : null;
+  const panelOpen = startPanelShown({
+    flag,
+    mode,
+    isAdmin,
+    records,
+    closedAt: shell.stored?.crm_start_closed_at,
+    known: shell.fresh !== undefined,
+  });
   const [away, setAway] = useState<NextStepId[]>(() => readAway(memberScope));
-  if (!nextStepsShown({ flag, mode, isAdmin, records: counts.counts ? counts.counts.total : null })) return null;
+  if (!nextStepsShown({ flag, mode, isAdmin, records, panelOpen })) return null;
   const names = helpNames(labels);
   const words = setupWords(names);
   const steps = visibleSteps(nextSteps(names), away);
@@ -199,10 +209,9 @@ export function NextStepsCards({
           <h2 className="text-sm font-semibold text-foreground">{words.nextTitle}</h2>
           <p className="text-xs text-muted-foreground">{words.nextLine}</p>
         </div>
-        <SetupAskButton labels={labels} variant="text" improve />
+        <SetupAskButton labels={labels} variant="text" improve={(records ?? 0) > 0} />
       </div>
-      {(
-        <ul className="mt-2 grid gap-2 sm:grid-cols-3">
+      <ul className="mt-2 grid gap-2 sm:grid-cols-3">
           {steps.map((step) => (
             <li key={step.id} data-testid={`next-step-${step.id}`} className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3">
               <p className="text-sm font-medium text-foreground">{step.title}</p>
@@ -226,8 +235,7 @@ export function NextStepsCards({
               </div>
             </li>
           ))}
-        </ul>
-      )}
+      </ul>
     </section>
   );
 }

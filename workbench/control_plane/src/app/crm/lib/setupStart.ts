@@ -42,8 +42,10 @@ export function nextStepsShown(a: {
   isAdmin: boolean;
   /** Total records, or `null` while the count is unread. */
   records: number | null;
+  /** True while the start panel shows. The setup comes first, and Next steps come after it. */
+  panelOpen?: boolean;
 }): boolean {
-  if (!a.flag || a.mode !== "native" || !a.isAdmin || a.records === null) return false;
+  if (!a.flag || a.mode !== "native" || !a.isAdmin || a.records === null || a.panelOpen) return false;
   return a.records < NEXT_STEPS_BELOW;
 }
 

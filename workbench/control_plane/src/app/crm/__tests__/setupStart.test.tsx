@@ -63,6 +63,10 @@ describe("\"I'll set it up myself\" closes it for good, on the server", () => {
       join(__dirname, "../../../../../../apps/services/gateway/gateway/routes/admin/me.py"), "utf-8");
     expect(me).toMatch(/_FIRST_MARKS = \([^)]*"crm_start_closed_at"/);
   });
+  it("a setup that Mira applied closes the panel too, so it never offers the first setup again", () => {
+    const writes = readFileSync(join(__dirname, "../../../lib/assistantWrites.ts"), "utf-8");
+    expect(writes).toMatch(/"crm_apply_setup"\) \{[\s\S]{0,200}closeCrmStart\(\)/);
+  });
   it("the panel closes through closeCrmStart", () => {
     expect(here("components/SetupStart.tsx")).toContain("closeCrmStart()");
   });
@@ -78,7 +82,7 @@ describe("each entry point opens the same setup thread", () => {
     expect(open).toHaveBeenCalledWith({ text: IMPROVE_ASK, fresh: true });
     expect(IMPROVE_ASK).not.toMatch(/set up my crm/i);
   });
-  it("the panel, CRM Home and the settings all use openSetupThread", () => {
+  it("the panel and the Home button open the setup thread, and the settings row opens the improve thread", () => {
     const start = here("components/SetupStart.tsx");
     // One handler, three places: the panel button, the Home button and the settings row.
     expect(start.match(/openSetupThread\(\)/g)?.length).toBe(2);
@@ -111,6 +115,8 @@ describe("the Next steps cards are optional and show no score", () => {
     expect(nextStepsShown({ ...on, isAdmin: false })).toBe(false);
     expect(nextStepsShown({ ...on, records: null })).toBe(false);
     expect(nextStepsShown({ ...on, records: 500 })).toBe(false);
+    // The setup comes first: Next steps wait while the start panel shows.
+    expect(nextStepsShown({ ...on, panelOpen: true })).toBe(false);
   });
   it("has the three cards, and each one asks the assistant", () => {
     const steps = nextSteps(names);
