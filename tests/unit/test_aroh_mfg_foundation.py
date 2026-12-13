@@ -259,7 +259,7 @@ def test_guard_passes_a_lookalike_domain():
         ("x", "notmetorite.com.example"), ("y", "dewin.in.example"), ("z", "")]}))
 
 
-@pytest.mark.parametrize("value", [
+_REFUSE_VALUES = [
     "https://app.aroh.si", "https://api.aroh.si/version", "operator.aroh.si",
     "https://metorite.com/x", "http://app.metorite.com", "a,https://mcp.aroh.si",
     pytest.param("app.aroh.si/x", id="schemeless-host-path"),
@@ -292,19 +292,108 @@ def test_guard_passes_a_lookalike_domain():
     pytest.param("https://app.aroh.si", id="exact-prod-url"),
     pytest.param("mailto:ops@aroh.si", id="email-with-colon"),
     pytest.param("ops@aroh.si/x", id="email-with-slash"),
-])
+]
+
+
+@pytest.mark.parametrize("value", _REFUSE_VALUES)
 def test_guard_refuses_a_production_url_in_env(value):
     with pytest.raises(guard.GuardRefused, match="production host"):
         guard.check_env_urls({**GOOD_ENV, "SOME_URL": value})
 
 
-@pytest.mark.parametrize("value", [
+_PASS_VALUES = [
     "someone@metorite.com", "user@aroh.si", "https://app.34-1-2-3.sslip.io", "https://aroh.si.example",
     "3.12", "plain text", "notaroh.si", "xaroh.si", "https://notmetorite.com/x",
     "aroh.sixty.example", "metorite.community.example",
-])
+]
+
+
+@pytest.mark.parametrize("value", _PASS_VALUES)
 def test_guard_passes_a_safe_env_value(value):
     guard.check_env_urls({**GOOD_ENV, "SOME_VALUE": value})
+
+
+# ── S0b (task 6289): guard hardening ─────────────────────────────────────
+
+# 1. A value that is more than one plain email address is scanned.
+@pytest.mark.parametrize("value", [
+    pytest.param("x@y.com;aroh.si", id="email-semicolon-host"),
+    pytest.param("x@y.com,aroh.si", id="email-comma-host"),
+    pytest.param("x@aroh.si;foo", id="email-domain-semicolon"),
+    pytest.param("x@y.com\\aroh.si", id="email-backslash-host"),
+    pytest.param("x;y@aroh.si", id="local-part-semicolon"),
+    pytest.param("x@y.com aroh.si", id="email-space-host"),
+])
+def test_guard_scans_a_value_that_is_not_one_plain_email(value):
+    with pytest.raises(guard.GuardRefused, match="production host"):
+        guard.check_env_urls({**GOOD_ENV, "SOME_VALUE": value})
+
+
+@pytest.mark.parametrize("value", [
+    "a@aroh.si", "someone@metorite.com", " first.last+tag@ops.aroh.si ",
+    pytest.param("a%2540aroh.si", id="double-encoded-at-is-one-email"),
+])
+def test_guard_passes_one_plain_email(value):
+    guard.check_env_urls({**GOOD_ENV, "SOME_VALUE": value})
+
+
+# 2. The scan is linear, and a value over 64 KiB refuses.
+@pytest.mark.parametrize("value", [
+    pytest.param("a." * 4000, id="dotted-run"),
+    pytest.param("。a" * 60000, id="ideographic-dotted-run"),
+    pytest.param("a.a.metorite.co" * 8000, id="near-miss-suffix-run"),
+])
+def test_prod_host_scan_is_linear(value):
+    import time
+
+    t0 = time.perf_counter()
+    assert guard.prod_hosts(value) == []
+    assert time.perf_counter() - t0 < 2.0
+
+
+# The pattern before S0b, kept here as the reference for the decision.
+_OLD_PROD_HOST = re.compile(
+    r"(?<![a-z0-9-])(?:[a-z0-9-]+\.)*(?:aroh\.si|metorite\.com)(?!\.?[a-z0-9-])")
+
+
+@pytest.mark.parametrize("value", [
+    *_REFUSE_VALUES, *_PASS_VALUES, "x-app.aroh.si", "..aroh.si", "-aroh.si",
+    "a_aroh.si", "app.aroh.si-", "app.aroh.si.x", "app.aroh.si..", "aroh.si.aroh.si",
+])
+def test_prod_host_decision_matches_the_old_pattern(value):
+    v = guard.normalise(value if isinstance(value, str) else value.values[0])
+    assert bool(guard._PROD_HOST.search(v)) == bool(_OLD_PROD_HOST.search(v))
+
+
+def test_prod_host_names_the_whole_host():
+    assert guard.prod_hosts("x https://api.ops.aroh.si/v") == ["api.ops.aroh.si"]
+
+
+def test_guard_refuses_an_env_value_over_64_kib():
+    with pytest.raises(guard.GuardRefused, match="SOME_VALUE is 65537 bytes"):
+        guard.check_env_urls({**GOOD_ENV, "SOME_VALUE": "a" * (64 * 1024 + 1)})
+    guard.check_env_urls({**GOOD_ENV, "SOME_VALUE": "a" * (64 * 1024)})
+
+
+# 3. Invisible characters and nested percent-encoding do not hide a host.
+@pytest.mark.parametrize("value", [
+    pytest.param("ar­oh.si", id="soft-hyphen"),
+    pytest.param("app.aro​h.si", id="zero-width-space"),
+    pytest.param("app.aroh‌.si", id="zero-width-non-joiner"),
+    pytest.param("app.aroh.s‍i", id="zero-width-joiner"),
+    pytest.param("a⁠roh.si", id="word-joiner"),
+    pytest.param("﻿aroh.si", id="byte-order-mark"),
+    pytest.param("app%252Earoh.si", id="double-percent-encoded-dot"),
+    pytest.param("app%252525252Earoh.si", id="five-times-encoded-dot"),
+])
+def test_guard_refuses_a_hidden_production_host(value):
+    with pytest.raises(guard.GuardRefused, match="production host"):
+        guard.check_env_urls({**GOOD_ENV, "SOME_URL": value})
+
+
+def test_guard_refuses_a_value_that_never_stops_decoding():
+    with pytest.raises(guard.GuardRefused, match=r"SOME_URL: .*more than 5 percent-decode rounds"):
+        guard.check_env_urls({**GOOD_ENV, "SOME_URL": "app%25252525252Earoh.si"})
 
 
 # ── world ────────────────────────────────────────────────────────────────
