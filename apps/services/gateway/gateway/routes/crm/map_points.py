@@ -21,7 +21,15 @@ unknown city has a place and no point, so it counts in ``no_place`` too.
 **A deal has no place column.** It takes its point from its company. When the
 company has none, it takes the point of its primary contact (``is_primary``
 first, then the lowest contact id, so the pick is the same each time). The
-point of a deal says which one it took, in ``from``.
+point of a deal says which one it took, in ``from`` (``company`` or ``contact``).
+
+**A contact** takes its own point, else the point of its company (design
+decision E). Its ``from`` says ``own`` or ``company``.
+
+**Who to call.** A point of a deal holds ``company_id`` and ``contact_id`` (its
+primary contact, with or without a place), and a point of a contact holds
+``company_id``. The card reads the phone and the email of those records, because
+a deal has neither.
 
 **Points or bubbles.** The answer holds the points of the view when there are
 at most :data:`BUBBLE_ABOVE` of them. Past that it holds bubbles, one for each
@@ -68,7 +76,7 @@ from sqlalchemy import text
 
 #: The most points that one answer holds. Past it, the answer holds bubbles.
 BUBBLE_ABOVE = 20_000
-#: The most records of the "no place" list.
+#: The most records of one page of the "no place" list.
 UNPLACED_LIMIT = 200
 #: The width of one bubble cell, in px of the map at the zoom of the request.
 CELL_PX = 60
@@ -100,6 +108,7 @@ class MapView:
         bbox: str | None = Query(None, max_length=80),
         zoom: float | None = Query(None),
         unplaced: bool = False,
+        offset: int = Query(0, ge=0, le=1_000_000),
     ) -> None:
         self.bbox = parse_bbox(bbox)
         if zoom is not None and not (ZOOM_MIN <= zoom <= ZOOM_MAX):
@@ -107,6 +116,8 @@ class MapView:
         self.zoom = 3.0 if zoom is None else float(zoom)
         #: The records with no point, for the chip "N have no place".
         self.unplaced = unplaced
+        #: The first record of the "no place" page.
+        self.offset = offset
 
 
 def parse_bbox(raw: str | None) -> tuple[float, float, float, float] | None:
@@ -148,28 +159,42 @@ def _source(entity: Entity, where: str) -> str:
     status_join = f" LEFT JOIN {status} st ON st.id = b.status_id" if status else ""
     status_id = "b.status_id::text" if status else "NULL::text"
     base = f"base AS (SELECT * FROM {entity.table}{where})"
+    head = (f"SELECT b.id, {name} AS name, {kind} AS kind, {status_id} AS status_id, "
+            "b.owner_email AS owner, ")
     if entity is DEALS:
+        co = "co.lat IS NOT NULL AND co.lng IS NOT NULL"
         return (
-            f"WITH {base}, p AS (SELECT b.id, {name} AS name, {kind} AS kind, "
-            f"{status_id} AS status_id, b.owner_email AS owner, b.amount, b.currency, "
-            "CASE WHEN co.lat IS NOT NULL AND co.lng IS NOT NULL THEN co.lat ELSE pc.lat END AS lat, "
-            "CASE WHEN co.lat IS NOT NULL AND co.lng IS NOT NULL THEN co.lng ELSE pc.lng END AS lng, "
-            "CASE WHEN co.lat IS NOT NULL AND co.lng IS NOT NULL THEN co.place_precision "
-            "ELSE pc.place_precision END AS prec, "
-            "CASE WHEN co.lat IS NOT NULL AND co.lng IS NOT NULL THEN 'company' "
-            "WHEN pc.lat IS NOT NULL AND pc.lng IS NOT NULL THEN 'contact' END AS source "
+            f"WITH {base}, p AS ({head}b.amount, b.currency, "
+            f"CASE WHEN {co} THEN co.lat ELSE pc.lat END AS lat, "
+            f"CASE WHEN {co} THEN co.lng ELSE pc.lng END AS lng, "
+            f"CASE WHEN {co} THEN co.place_precision ELSE pc.place_precision END AS prec, "
+            f"CASE WHEN {co} THEN 'company' WHEN pc.lat IS NOT NULL THEN 'contact' END AS source, "
+            "b.company_id::text AS company_id, pk.contact_id::text AS contact_id "
             f"FROM base b{status_join} "
             "LEFT JOIN crm_companies co ON co.id = b.company_id "
             "LEFT JOIN LATERAL (SELECT ct.lat, ct.lng, ct.place_precision "
             "FROM crm_deal_contacts dc JOIN crm_contacts ct ON ct.id = dc.contact_id "
             "WHERE dc.deal_id = b.id AND ct.lat IS NOT NULL AND ct.lng IS NOT NULL "
-            "ORDER BY dc.is_primary DESC, dc.contact_id LIMIT 1) pc ON TRUE)"
+            "ORDER BY dc.is_primary DESC, dc.contact_id LIMIT 1) pc ON TRUE "
+            "LEFT JOIN LATERAL (SELECT dc.contact_id FROM crm_deal_contacts dc "
+            "WHERE dc.deal_id = b.id ORDER BY dc.is_primary DESC, dc.contact_id LIMIT 1) pk ON TRUE)"
+        )
+    if entity is CONTACTS:
+        own = "b.lat IS NOT NULL AND b.lng IS NOT NULL"
+        return (
+            f"WITH {base}, p AS ({head}NULL::numeric AS amount, NULL::text AS currency, "
+            f"CASE WHEN {own} THEN b.lat ELSE co.lat END AS lat, "
+            f"CASE WHEN {own} THEN b.lng ELSE co.lng END AS lng, "
+            f"CASE WHEN {own} THEN b.place_precision ELSE co.place_precision END AS prec, "
+            f"CASE WHEN {own} THEN 'own' WHEN co.lat IS NOT NULL AND co.lng IS NOT NULL "
+            "THEN 'company' END AS source, "
+            "b.company_id::text AS company_id, NULL::text AS contact_id "
+            f"FROM base b LEFT JOIN crm_companies co ON co.id = b.company_id)"
         )
     return (
-        f"WITH {base}, p AS (SELECT b.id, {name} AS name, {kind} AS kind, "
-        f"{status_id} AS status_id, b.owner_email AS owner, NULL::numeric AS amount, "
-        "NULL::text AS currency, b.lat, b.lng, b.place_precision AS prec, "
-        "NULL::text AS source "
+        f"WITH {base}, p AS ({head}NULL::numeric AS amount, NULL::text AS currency, "
+        "b.lat, b.lng, b.place_precision AS prec, NULL::text AS source, "
+        "NULL::text AS company_id, NULL::text AS contact_id "
         f"FROM base b{status_join})"
     )
 
@@ -189,12 +214,16 @@ def _point(row: Any) -> dict[str, Any]:
         out["currency"] = row.currency
     if row.source:
         out["from"] = row.source
+    for key in ("company_id", "contact_id"):
+        if getattr(row, key, None):
+            out[key] = getattr(row, key)
     return out
 
 
 def cell_degrees(zoom: float) -> float:
-    """The width of one bubble cell in degrees at *zoom* (256 px tiles)."""
-    return 360.0 * CELL_PX / (256.0 * 2.0 ** zoom)
+    """The width of one bubble cell in degrees at *zoom*. The world is 512 px wide
+    at zoom 0 on the map part (MapLibre), so a cell is :data:`CELL_PX` px there."""
+    return 360.0 * CELL_PX / (512.0 * 2.0 ** zoom)
 
 
 async def read_points(
@@ -222,8 +251,9 @@ async def read_points(
     if view.unplaced:
         rows = (await db.execute(text(
             f"{source} SELECT p.* FROM p WHERE NOT ({HAS_POINT}) "
-            "ORDER BY p.name, p.id LIMIT :cap"), {**bound, "cap": UNPLACED_LIMIT})).fetchall()
-        out.update(mode="unplaced", points=[_point(r) for r in rows])
+            "ORDER BY p.name, p.id LIMIT :cap OFFSET :off"),
+            {**bound, "cap": UNPLACED_LIMIT, "off": view.offset})).fetchall()
+        out.update(mode="unplaced", points=[_point(r) for r in rows], offset=view.offset)
         return out
     if out["in_view"] <= limit:
         rows = (await db.execute(text(

@@ -140,6 +140,8 @@ import {
   orderLanes,
   missingRequiredFields,
   needsLostReason,
+  stageAccent,
+  stageHue,
   type DealMove,
   type RequireableField,
 } from "./lib/board";
@@ -156,8 +158,8 @@ import { exploreHoldsReports, openExplore, reloadReportsTab } from "./lib/explor
 import { pickable, readColumns } from "./lib/fields";
 import { customFilters, pruneFilters } from "./lib/filterBar";
 import { withPlaces } from "./lib/places";
-import { mapPath } from "./lib/map";
-import MapLayout, { type MapIo } from "./components/MapLayout";
+import { makeMapIo } from "./lib/mapIo";
+import MapLayout from "./components/MapLayout";
 import { fetchTransport } from "@/lib/maps/host";
 import { filterFields } from "./lib/filterFields";
 import {
@@ -711,13 +713,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const bulkOn = `${listEntity}${bulkQuery}`;
   // CRX 11d: the reads of the Map layout. The points are read with the filters of the list
   // (`bulkQuery`), so the map holds the records of the list (`crm_complete.md` §18.1 rule 4).
-  const mapIo = useMemo<MapIo>(
-    () => ({
-      points: (ask, signal) => api.getMapPoints(mapPath(listEntity ?? "leads", bulkQuery, ask), signal),
-      record: (id) => api.getRecord<Record<string, unknown>>(listEntity ?? "leads", id),
-      lookup: api.lookupPlace,
-      states: async () => new TextDecoder().decode((await fetchTransport({ kind: "boundary", name: "india-states" }, new AbortController().signal)) ?? new ArrayBuffer(0)),
-    }),
+  const mapIo = useMemo(
+    () =>
+      makeMapIo(listEntity ?? "leads", bulkQuery, {
+        getMapPoints: api.getMapPoints,
+        getRecord: api.getRecord,
+        lookupPlace: api.lookupPlace,
+        states: async () => new TextDecoder().decode((await fetchTransport({ kind: "boundary", name: "india-states" }, new AbortController().signal)) ?? new ArrayBuffer(0)),
+      }),
     [listEntity, bulkQuery],
   );
   const picked = bulkFlag && bulkPick.on === bulkOn ? bulkPick.picked : NO_PICK;
@@ -763,6 +766,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** The hint shows on the Deals list it was given for, and nowhere else. */
   const hintShown = jobHint && listEntity === "deals" && !view.record ? jobHint : null;
 
+  /** The Map layout reads its points again when this changes (`reload`). */
+  const [mapReload, setMapReload] = useState(0);
   /** What the Refresh button re-reads — one branch per kind of tab. */
   function reload(): void {
     // CRM-UI-3: a Refresh reads each count again, a failed one too.
@@ -784,7 +789,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     }
     else if (view.tab === "module") setModuleReload((n) => n + 1);
     else if (view.tab === "forms") setFormsReload((n) => n + 1);
-    else if (listEntity) void store.loadList(listEntity, loadView);
+    else if (listEntity) {
+      void store.loadList(listEntity, loadView);
+      // CRX 11d: the Map layout reads its points again, as the list does.
+      setMapReload((n) => n + 1);
+    }
   }
   // Task #124: the assistant wrote a lead, a deal or an activity. Drop the
   // cached CRM reads and re-read the tab the member looks at, with no click.
@@ -799,6 +808,20 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       : entity === "leads"
         ? store.leadStatuses
         : [];
+
+  // CRX 11d: how a stage draws on the map, by the one stage colour of the CRM (`stageAccent`). The
+  // pin, the dot of a row and the pill of a card read the same hue.
+  const mapListStatuses = listEntity ? statusesFor(listEntity) : [];
+  const mapStage = useMemo(() => {
+    const looks = new Map(
+      mapListStatuses.map((s) => {
+        const accent = stageAccent(s, ctx.mode);
+        return [s.id, { name: s.name, dot: accent.dot, chip: accent.chip, hue: stageHue(s, ctx.mode) }] as const;
+      }),
+    );
+    return (id: string | null) => (id ? (looks.get(id) ?? null) : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.dealStatuses, store.leadStatuses, listEntity, ctx.mode]);
 
   const barDefs = filterDefs;
 
@@ -1923,7 +1946,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     view={view.mapView ?? null}
                     onView={(next) => replaceView(viewHref({ ...view, mapView: next }))}
                     io={mapIo}
-                    stageName={(id) => statusesFor(listEntity).find((s) => s.id === id)?.name ?? ""}
+                    stage={mapStage}
+                    reload={mapReload}
+                    onClearFilters={() => go(clearFilters(view))}
                     onOpen={(id) => {
                       setCameFrom({ param: PARAM_FOR[listEntity], lane: null });
                       openInCard(openRecord(view, PARAM_FOR[listEntity], id));

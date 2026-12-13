@@ -261,6 +261,57 @@ async def test_r8_a_deal_takes_its_company_then_its_primary_contact(mp, app_engi
     assert _ids(gone["points"]) == {nowhere["id"]}
 
 
+async def test_r8_a_deal_with_two_contacts_takes_the_primary_one(mp, app_engine) -> None:
+    bare = await _ok(mp, mp.org_a, "POST", "/crm/organizations", {"name": "Bare"}, code=201)
+    primary = await _ok(mp, mp.org_a, "POST", "/crm/contacts", {
+        "first_name": "Primary", "place": {"pin": BENGALURU}}, code=201)
+    other = await _ok(mp, mp.org_a, "POST", "/crm/contacts", {
+        "first_name": "Other", "place": {"pin": DELHI}}, code=201)
+    deal = await _ok(mp, mp.org_a, "POST", "/crm/deals", {
+        "name": "Two contacts", "company_id": bare["id"]}, code=201)
+    with mp.admin_engine.begin() as c:
+        for contact, primary_flag in ((primary, True), (other, False)):
+            c.execute(text(
+                "INSERT INTO crm_deal_contacts (organization_id, deal_id, contact_id, is_primary) "
+                "VALUES (CAST(:o AS uuid), CAST(:d AS uuid), CAST(:c AS uuid), :p)"),
+                {"o": mp.org_a, "d": deal["id"], "c": contact["id"], "p": primary_flag})
+    point = (await _map(mp, mp.org_a, "deals"))["points"][0]
+    assert point["from"] == "contact" and 12 < point["lat"] < 14, point
+    assert point["contact_id"] == primary["id"] and point["company_id"] == bare["id"]
+
+
+async def test_r8_a_contact_takes_its_own_point_then_its_company(mp, app_engine) -> None:
+    company = await _ok(mp, mp.org_a, "POST", "/crm/organizations", {
+        "name": "Acme Pune", "place": {"pin": PUNE}}, code=201)
+    own = await _ok(mp, mp.org_a, "POST", "/crm/contacts", {
+        "first_name": "Own", "company_id": company["id"], "place": {"pin": BENGALURU}}, code=201)
+    via = await _ok(mp, mp.org_a, "POST", "/crm/contacts", {
+        "first_name": "Via", "company_id": company["id"]}, code=201)
+    lone = await _ok(mp, mp.org_a, "POST", "/crm/contacts", {"first_name": "Lone"}, code=201)
+    held = await _map(mp, mp.org_a, "contacts")
+    by_id = {p["id"]: p for p in held["points"]}
+    assert set(by_id) == {own["id"], via["id"]}
+    assert by_id[own["id"]]["from"] == "own" and 12 < by_id[own["id"]]["lat"] < 14
+    assert by_id[via["id"]]["from"] == "company" and 18 < by_id[via["id"]]["lat"] < 19
+    assert by_id[via["id"]]["company_id"] == company["id"]
+    assert held["no_place"] == 1
+    assert _ids((await _map(mp, mp.org_a, "contacts", "?unplaced=true"))["points"]) == {lone["id"]}
+
+
+async def test_r8_the_no_place_list_pages(mp, app_engine, monkeypatch) -> None:
+    from gateway.routes.crm import map_points
+
+    monkeypatch.setattr(map_points, "UNPLACED_LIMIT", 2)
+    for i in range(5):
+        await _lead(mp, mp.org_a, f"Nowhere {i}")
+    first = await _map(mp, mp.org_a, "leads", "?unplaced=true")
+    second = await _map(mp, mp.org_a, "leads", "?unplaced=true&offset=2")
+    third = await _map(mp, mp.org_a, "leads", "?unplaced=true&offset=4")
+    got = [p["id"] for page in (first, second, third) for p in page["points"]]
+    assert [len(first["points"]), len(second["points"]), len(third["points"])] == [2, 2, 1]
+    assert len(set(got)) == 5 and first["no_place"] == 5
+
+
 # ── 7. No place ─────────────────────────────────────────────────────────────
 
 

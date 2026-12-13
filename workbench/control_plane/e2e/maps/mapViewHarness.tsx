@@ -16,8 +16,9 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
-import MapLayout, { type MapIo } from "@/app/crm/components/MapLayout";
+import MapLayout, { type MapIo, type StageLook } from "@/app/crm/components/MapLayout";
 import { cellDegreesFor } from "@/app/crm/lib/map";
+import { resolveHue, statusAccent } from "@/lib/statusAccent";
 import type { MapAnswer, MapAsk, MapBubbleWire, MapPointWire } from "@/app/crm/lib/map";
 import { inBounds } from "@/app/crm/lib/map";
 import MapView from "@/components/ui/MapView";
@@ -234,7 +235,15 @@ const WIRE: MapPointWire[] = RECORDS.map((r, i) => ({
   amount: Number(r.props?.value) * 100000,
   currency: i % 9 === 4 ? "USD" : "INR",
   from: "company",
+  company_id: `co${i}`,
+  contact_id: `ct${i}`,
 }));
+/** A deal has no phone and no email, as `DealModel` has none. Its contact has them, and a third of the contacts have none, so the company phone answers. */
+const hasContactPhone = (id: string) => Number(id.replace(/\D/g, "")) % 3 !== 0;
+const look = (stageType: string): StageLook => {
+  const a = statusAccent({ stageType, name: stageType });
+  return { name: stageType.replace(/^./, (c) => c.toUpperCase()), dot: a.dot, chip: a.chip, hue: resolveHue({ stageType, name: stageType }) };
+};
 const LIMIT = params.get("bubbles") ? 100 : 20000;
 const NO_PLACE = 14;
 const countAnswer = (inView: number): Omit<MapAnswer, "mode" | "points" | "bubbles"> => ({
@@ -245,8 +254,13 @@ const countAnswer = (inView: number): Omit<MapAnswer, "mode" | "points" | "bubbl
   no_place: NO_PLACE,
   in_view: inView,
 });
+const EMPTY = params.get("empty") === "1";
+let pointReads = 0;
+(window as unknown as { __reads: () => number }).__reads = () => pointReads;
 const stubIo: MapIo = {
   points: async (ask: MapAsk) => {
+    pointReads++;
+    if (EMPTY) return { ...countAnswer(0), total: 0, with_point: 0, no_place: 0, mode: "points", points: [], bubbles: [] };
     if (ask.unplaced) {
       const rows = Array.from({ length: NO_PLACE }, (_, i) => ({ ...WIRE[i], id: `n${i}`, lat: null, lng: null, precision: null }));
       return { ...countAnswer(0), mode: "unplaced", points: rows, bubbles: [] };
@@ -266,12 +280,26 @@ const stubIo: MapIo = {
     const bubbles = [...cells.values()].map(({ sl, sg, ...b }) => ({ ...b, lat: sl / b.count, lng: sg / b.count }));
     return { ...countAnswer(seen.length), mode: "bubbles", points: [], bubbles };
   },
-  record: async (id) => ({
-    phone: "+91 98000 10151",
-    email: "sales@example.test",
-    status_name: String(WIRE.find((p) => p.id === id)?.kind ?? "open").replace(/^./, (c) => c.toUpperCase()),
-    place: { city: "Pune", state_name: "Maharashtra", country_code: "IN", pin: "411001" },
-  }),
+  record: async (entity, id) => {
+    if (entity === "contacts") {
+      return hasContactPhone(id) ? { id, phone: "+91 98000 10151", email: "contact@example.test" } : { id };
+    }
+    if (entity === "organizations") {
+      const approx = Number(id.replace(/\D/g, "")) % 7 === 3;
+      return {
+        id,
+        phone: "+91 20 5550 0100",
+        place: { city: "Pune", state_name: "Maharashtra", country_code: "IN", pin: approx ? null : "411001" },
+      };
+    }
+    // The real shape of a deal: no phone, no email, and the place of its company.
+    const approx = Number(id.replace(/\D/g, "")) % 7 === 3;
+    return {
+      id,
+      name: WIRE.find((p) => p.id === id)?.name,
+      place: { city: "Pune", state_name: "Maharashtra", country_code: "IN", pin: approx ? null : "411001" },
+    };
+  },
   lookup: async (q) =>
     q.pin
       ? { place: { lat: 18.52, lng: 73.86 } }
@@ -282,6 +310,10 @@ const stubIo: MapIo = {
 function LayoutHarness() {
   const [view, setView] = useState<MapViewState | null>(params.get("mv") ? { lat: 19.07, lng: 72.87, zoom: 9 } : null);
   const [picked, setPicked] = useState<string[]>([]);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    (window as unknown as { __reload: () => void }).__reload = () => setReload((n) => n + 1);
+  }, []);
   useEffect(() => {
     (window as unknown as { __picked: string[] }).__picked = picked;
   }, [picked]);
@@ -296,7 +328,10 @@ function LayoutHarness() {
           setView(v);
         }}
         io={stubIo}
-        stageName={(id) => (id ? id.replace(/^./, (c) => c.toUpperCase()) : "")}
+        stage={(id) => (id ? look(id) : null)}
+        reload={reload}
+        filtered={params.get("filtered") === "1"}
+        onClearFilters={() => log("clear", 1)}
         onOpen={(id) => log("open", id)}
         onSelect={(ids) => {
           log("select", ids.length);

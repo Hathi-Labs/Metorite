@@ -66,10 +66,44 @@ test("a press on a row flies to the record, and a pin opens its card with the ac
   const card = page.getByTestId("map-card");
   await expect(card).toBeVisible();
   await expect(card.getByRole("button", { name: "Open record" })).toBeVisible();
-  await expect(card.getByRole("link", { name: /^Call / })).toHaveAttribute("href", /^tel:\+91/);
-  await expect(card.getByRole("link", { name: /^Email / })).toHaveAttribute("href", "mailto:sales@example.test");
+  // A deal has no phone: the first deal has a contact with none, so the phone of its company answers.
+  await expect(card.getByRole("link", { name: /^Call / })).toHaveAttribute("href", /^tel:\+912055500100/);
+  await expect(card.getByRole("link", { name: /^Email / })).toHaveCount(0);
   await expect(card).toContainText("Pune, Maharashtra");
+  await expect(card).toContainText("The place of its company");
   await shot(page, "2-light-card");
+});
+
+test("after a reload at a view in the address, the list and Select in view hold the view only", async ({ page }) => {
+  await open(page, "mode=light&mv=1");
+  const inView = Number((await page.getByTestId("map-list").locator("h2").innerText()).replace(/\D/g, ""));
+  // Mumbai at zoom 9 holds 70 of the 665 records.
+  expect(inView).toBeGreaterThan(0);
+  expect(inView).toBeLessThan(200);
+  await page.getByRole("button", { name: "Select in view" }).click();
+  expect(await log(page, "select")).toEqual([inView]);
+});
+
+test("a reload token reads the points again", async ({ page }) => {
+  await open(page, "mode=light");
+  const before = await page.evaluate(() => (window as unknown as { __reads: () => number }).__reads());
+  await page.evaluate(() => (window as unknown as { __reload: () => void }).__reload());
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __reads: () => number }).__reads())).toBeGreaterThan(before);
+});
+
+test("a filter that matches no record says so, with the way out", async ({ page }) => {
+  await serveHarness(page, harness, {});
+  await page.goto(`${HOST}/?case=layout&mode=light&empty=1&filtered=1`);
+  await expect(page.getByTestId("map-none")).toContainText("No record matches the filters.");
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  expect(await log(page, "clear")).toEqual([1]);
+});
+
+test("the list shows owner names and no address", async ({ page }) => {
+  await open(page, "mode=light");
+  const text = await page.getByTestId("map-list").innerText();
+  expect(text).not.toContain("@");
+  expect(text).toContain("Meera");
 });
 
 test("an approximate point is hollow, and its card says Approximate", async ({ page }) => {
@@ -79,7 +113,8 @@ test("an approximate point is hollow, and its card says Approximate", async ({ p
   await page.waitForTimeout(1500);
   const box = await page.locator("[data-map-phase]").boundingBox();
   await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2 - 4);
-  await expect(page.getByTestId("map-approx")).toContainText("Approximate");
+  await expect(page.getByTestId("map-approx")).toHaveText("Approximate: the centre of Pune.");
+  await expect(page.getByTestId("map-card")).not.toContainText("411001");
   await shot(page, "9-light-approximate-card");
   const hollow = await page.evaluate(() => {
     const map = window.__maps.at(-1) as { queryRenderedFeatures(o: unknown): { properties: { a?: number } }[] };
@@ -147,6 +182,10 @@ test("on a phone the list is a sheet over the map", async ({ page }) => {
   const sheet = page.getByTestId("map-sheet");
   await expect(sheet).toBeVisible();
   await expect(page.getByTestId("map-list")).toHaveCount(0);
+  // The credit of the map stays above the sheet (rule 7).
+  const credit = await page.getByRole("link", { name: /OpenStreetMap/ }).boundingBox();
+  const top = (await sheet.boundingBox())!.y;
+  expect(credit!.y + credit!.height).toBeLessThanOrEqual(top + 1);
   await shot(page, "7-phone-collapsed");
   await sheet.getByRole("button").first().click();
   await expect(page.getByTestId("map-list")).toBeVisible();

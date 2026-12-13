@@ -20,7 +20,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
-import Badge, { type BadgeTone } from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import MapView from "@/components/ui/MapView";
@@ -28,17 +27,21 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { fetchTransport, shellTokens } from "@/lib/maps/host";
 import type { MapBounds, MapBubble, MapTokens, MapTransport, MapViewState } from "@/lib/maps/types";
 
-import { money } from "../lib/format";
+import { MAX_TICKED } from "../lib/bulkEdit";
+import { ownerNameOf } from "../lib/fields";
 import {
   MAP_WORDS,
   PLACE_ZOOM,
-  SELECT_MAX,
-  actsOf,
+  approxWords,
+  boundsOfView,
+  cardActs,
+  cardPlaceLine,
   colorOf,
+  fromWords,
   isApproximate,
+  mapMoney,
   placeAsk,
   pointsInView,
-  precisionWords,
   stateBounds,
   toMarkers,
   totalsByCurrency,
@@ -46,23 +49,21 @@ import {
   viewForBounds,
   type MapAnswer,
   type MapAsk,
-  type PlaceLookup,
   type MapPointWire,
 } from "../lib/map";
-import { placeLine, placeOf } from "../lib/places";
+import type { MapIo } from "../lib/mapIo";
+import { placeOf, type Place } from "../lib/places";
 import type { EntitySlug } from "../lib/types";
 import type { MapViewValue } from "../lib/urlState";
 
-/** The reads of the layout. A page passes the gateway, and the test page passes a stub. */
-export interface MapIo {
-  /** One points read: the filters of the list and the box. */
-  points: (ask: MapAsk, signal: AbortSignal) => Promise<MapAnswer>;
-  /** The record of a card. */
-  record: (id: string) => Promise<Record<string, unknown>>;
-  /** `GET /crm/places/lookup`: a PIN gives one `place`, a city text gives `cities`. */
-  lookup: (query: { pin?: string; q?: string }) => Promise<PlaceLookup>;
-  /** The text of the states boundary file, for "Go to" a state. */
-  states: () => Promise<string>;
+export type { MapIo } from "../lib/mapIo";
+
+/** How a stage draws: its name, the dot and the pill of `stageAccent`, and the hue of its pin. */
+export interface StageLook {
+  name: string;
+  dot: string;
+  chip: string;
+  hue: string;
 }
 
 export interface MapLayoutProps {
@@ -76,13 +77,17 @@ export interface MapLayoutProps {
   /** The map moved. The page writes the view to the address. */
   onView: (view: MapViewValue) => void;
   io: MapIo;
-  /** The name of a stage by its id, for the list of the records in view. */
-  stageName: (statusId: string | null) => string;
+  /** The look of a stage by its id (the one of the list), or null for none. */
+  stage: (statusId: string | null) => StageLook | null;
   /** Open the record page over the map. */
   onOpen: (id: string) => void;
   /** "Select in view" for the bulk edit. Absent when the member may not bulk edit. */
   onSelect?: (ids: string[]) => void;
-  /** True on a phone (390 px): the list becomes a sheet over the map. */
+  /** Clear the filters, for the empty state of a filter that matches no record. */
+  onClearFilters?: () => void;
+  /** A new value reads the points again (the Refresh button, a bulk edit, a write of the chat). */
+  reload?: number;
+  /** True on a phone (390 px): the list becomes a sheet under the map. */
   mobile?: boolean;
   /** Provided by a test page. A page uses the defaults. */
   transport?: MapTransport;
@@ -93,51 +98,56 @@ export interface MapLayoutProps {
 
 type Load = { state: "loading" } | { state: "failed" } | { state: "ready"; answer: MapAnswer };
 
-const KIND_TONE: Record<string, BadgeTone> = { won: "success", lost: "destructive", open: "info" };
-
 /** The card of one pin. It reads the record, and shows the fields of the list (rule 3). */
 function PinCard({
   point,
   entity,
   io,
-  stageName,
+  stage,
   onOpen,
 }: {
   point: MapPointWire;
   entity: EntitySlug;
   io: MapIo;
-  stageName: (id: string | null) => string;
+  stage: (id: string | null) => StageLook | null;
   onOpen: (id: string) => void;
 }) {
-  const [record, setRecord] = useState<Record<string, unknown> | null>(null);
+  type Records = { record: Record<string, unknown> | null; contact: Record<string, unknown> | null; company: Record<string, unknown> | null };
+  const [found, setFound] = useState<Records | null>(null);
   useEffect(() => {
     let alive = true;
-    io.record(point.id).then((r) => alive && setRecord(r), () => alive && setRecord({}));
+    const read = (kind: EntitySlug, id: string | undefined) => (id ? io.record(kind, id).catch(() => null) : Promise.resolve(null));
+    // A deal has no phone and no email: its contact and its company hold them.
+    void Promise.all([
+      read(entity, point.id),
+      entity === "deals" ? read("contacts", point.contact_id) : Promise.resolve(null),
+      read("organizations", point.company_id),
+    ]).then(([record, contact, company]) => alive && setFound({ record, contact, company }));
     return () => {
       alive = false;
     };
-  }, [io, point.id]);
-  const place = placeOf(record);
-  const acts = actsOf(record);
-  const stage = (record?.status_name as string | undefined) || stageName(point.status_id);
-  const value = point.amount !== null && point.amount !== undefined ? money(point.amount, point.currency || "INR") : "";
+  }, [io, entity, point.id, point.contact_id, point.company_id]);
+  const acts = cardActs(entity, found?.record, found?.contact, found?.company);
+  // The place of the record that gave the point.
+  const source = point.from === "company" ? found?.company : point.from === "contact" ? found?.contact : found?.record;
+  const place: Place | null = placeOf(source ?? null);
+  const look = stage(point.status_id);
+  const value = point.amount !== null && point.amount !== undefined ? mapMoney(point.amount, point.currency) : "";
   const approx = isApproximate(point.precision);
+  const via = fromWords(point.from);
   return (
     <div className="w-72 space-y-1.5 pr-6" data-testid="map-card">
       <p className="text-sm font-semibold text-foreground">{point.name || "Untitled"}</p>
-      {stage && point.kind ? (
-        <Badge tone={KIND_TONE[point.kind] ?? "neutral"} size="xs">
-          {stage}
-        </Badge>
-      ) : null}
+      {look ? <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-xs ${look.chip}`}>{look.name}</span> : null}
       <dl className="space-y-0.5 text-xs">
-        {point.owner ? <Row k="Owner" v={point.owner} /> : null}
+        {point.owner ? <Row k="Owner" v={ownerNameOf(point.owner)} /> : null}
         {value ? <Row k="Value" v={value} /> : null}
-        <Row k="Place" v={placeLine(place) || (record ? "—" : "…")} />
+        <Row k="Place" v={cardPlaceLine(place, point.precision) || (found ? "—" : "…")} />
       </dl>
+      {via ? <p className="text-xs text-muted-foreground">{via}.</p> : null}
       {approx ? (
         <p className="text-xs text-muted-foreground" data-testid="map-approx">
-          {precisionWords(point.precision)}.
+          {approxWords(point.precision, place)}.
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-1 pt-1">
@@ -145,21 +155,16 @@ function PinCard({
           {MAP_WORDS.open}
         </Button>
         {acts.call ? (
-          <a className="cc-control inline-flex" href={`tel:${acts.call}`} aria-label={`${MAP_WORDS.call} ${point.name}`}>
-            <Button size="sm" variant="secondary" icon="Phone" tabIndex={-1}>
-              {MAP_WORDS.call}
-            </Button>
-          </a>
+          <Button size="sm" variant="secondary" icon="Phone" href={acts.call} aria-label={`${MAP_WORDS.call} ${point.name}`}>
+            {MAP_WORDS.call}
+          </Button>
         ) : null}
         {acts.email ? (
-          <a className="cc-control inline-flex" href={`mailto:${acts.email}`} aria-label={`${MAP_WORDS.email} ${point.name}`}>
-            <Button size="sm" variant="secondary" icon="Mail" tabIndex={-1}>
-              {MAP_WORDS.email}
-            </Button>
-          </a>
+          <Button size="sm" variant="secondary" icon="Mail" href={acts.email} aria-label={`${MAP_WORDS.email} ${point.name}`}>
+            {MAP_WORDS.email}
+          </Button>
         ) : null}
       </div>
-      <span className="sr-only">{entity}</span>
     </div>
   );
 }
@@ -180,9 +185,11 @@ export default function MapLayout({
   view,
   onView,
   io,
-  stageName,
+  stage,
   onOpen,
   onSelect,
+  onClearFilters,
+  reload = 0,
   mobile = false,
   transport = fetchTransport,
   tokens = shellTokens,
@@ -190,6 +197,7 @@ export default function MapLayout({
 }: MapLayoutProps) {
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const [retry, setRetry] = useState(0);
+  /** The box of the last move end. Before one, the box is worked out from the view. */
   const [bounds, setBounds] = useState<MapBounds | null>(null);
   const [zoom, setZoom] = useState<number>(view?.zoom ?? 3);
   /** The view the map shows. A command sets it with a new key (`MapView` `viewKey`). */
@@ -201,42 +209,77 @@ export default function MapLayout({
   const [goNote, setGoNote] = useState<string | null>(null);
   const [goBusy, setGoBusy] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  const [boxHeight, setBoxHeight] = useState(height ?? 520);
+  const [boxSize, setBoxSize] = useState({ width: 0, height: height ?? 520 });
   const boundsRef = useRef<MapBounds | null>(null);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const sizeRef = useRef(boxSize);
+  sizeRef.current = boxSize;
 
   // The map fills the canvas under the bar. The part takes a height in px (160 to 960).
   useEffect(() => {
-    if (height !== undefined) return setBoxHeight(height);
     const el = box.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const measure = () => setBoxHeight(Math.max(160, Math.min(960, Math.round(el.clientHeight))));
+    const measure = () =>
+      setBoxSize({
+        width: Math.round(el.clientWidth),
+        height: height ?? Math.max(160, Math.min(960, Math.round(el.clientHeight))),
+      });
     const obs = new ResizeObserver(measure);
     obs.observe(el);
     measure();
     return () => obs.disconnect();
   }, [height]);
 
-  // The points read. A new filter reads again. In bubble mode the box and the zoom go with it.
-  const ask = useCallback(
-    (scoped: boolean): MapAsk => (scoped ? { bbox: boundsRef.current, zoom: zoomRef.current } : { zoom: zoomRef.current }),
-    [],
-  );
-  const full = load.state === "ready" ? load.answer.with_point > load.answer.limit : false;
-  const fullRef = useRef(full);
-  fullRef.current = full;
+  /**
+   * The box in view. After a move it is the box of that move. Before one, the map sits at the view
+   * of the address, and `MapView` reports no move (the view is the same one), so the box is worked
+   * out from the view and the size of the map.
+   */
+  const currentBounds = useCallback((): MapBounds | null => {
+    if (boundsRef.current) return boundsRef.current;
+    const v = liveRef.current.view;
+    const size = sizeRef.current;
+    return v && size.width > 0 ? boundsOfView(v, size) : null;
+  }, []);
 
+  // ONE read at a time: a newer read stops an older one, and an older answer never lands.
+  const seq = useRef(0);
+  const inFlight = useRef<AbortController | null>(null);
+  const readPoints = useCallback(
+    (ask: MapAsk, onAnswer: (answer: MapAnswer) => void, onFail?: () => void) => {
+      inFlight.current?.abort();
+      const controller = new AbortController();
+      inFlight.current = controller;
+      const mine = ++seq.current;
+      io.points(ask, controller.signal).then(
+        (answer) => mine === seq.current && !controller.signal.aborted && onAnswer(answer),
+        () => mine === seq.current && !controller.signal.aborted && onFail?.(),
+      );
+    },
+    [io],
+  );
+
+  const fullRef = useRef(false);
   useEffect(() => {
-    const controller = new AbortController();
+    fullRef.current = load.state === "ready" ? load.answer.with_point > load.answer.limit : false;
+  }, [load]);
+
+  const sizeKnown = boxSize.width > 0;
+  useEffect(() => {
+    // The map waits for its size when the address holds a view, so the first read has its box.
+    if (liveRef.current.view && !sizeKnown) return;
     setLoad((was) => (was.state === "ready" ? was : { state: "loading" }));
     setUnplaced(null);
-    io.points(ask(fullRef.current), controller.signal).then(
-      (answer) => !controller.signal.aborted && setLoad({ state: "ready", answer }),
-      () => !controller.signal.aborted && setLoad({ state: "failed" }),
+    readPoints(
+      fullRef.current ? { bbox: currentBounds(), zoom: zoomRef.current } : { zoom: zoomRef.current },
+      (answer) => setLoad({ state: "ready", answer }),
+      () => setLoad({ state: "failed" }),
     );
-    return () => controller.abort();
-  }, [io, filters, retry, ask]);
+  }, [io, filters, retry, reload, readPoints, currentBounds, sizeKnown]);
+  useEffect(() => () => void inFlight.current?.abort(), []);
 
   // Past the limit the answer holds the view only, so a move reads again.
   const moveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -248,27 +291,27 @@ export default function MapLayout({
       onView({ lat: next.lat, lng: next.lng, zoom: next.zoom });
       if (!fullRef.current) return;
       if (moveTimer.current) clearTimeout(moveTimer.current);
-      moveTimer.current = setTimeout(() => {
-        const controller = new AbortController();
-        io.points({ bbox: b, zoom: next.zoom }, controller.signal).then(
-          (answer) => setLoad({ state: "ready", answer }),
-          () => undefined,
-        );
-      }, 250);
+      moveTimer.current = setTimeout(
+        () => readPoints({ bbox: b, zoom: next.zoom }, (answer) => setLoad({ state: "ready", answer })),
+        250,
+      );
     },
-    [io, onView],
+    [onView, readPoints],
   );
   useEffect(() => () => void (moveTimer.current && clearTimeout(moveTimer.current)), []);
 
   const answer = load.state === "ready" ? load.answer : null;
   const points = useMemo(() => (answer?.mode === "points" ? answer.points : []), [answer]);
   const bubbleMode = answer?.mode === "bubbles";
-  const markers = useMemo(() => toMarkers(points), [points]);
+  const hueOf = useCallback((id: string | null) => stage(id)?.hue ?? null, [stage]);
+  const markers = useMemo(() => toMarkers(points, hueOf), [points, hueOf]);
   const bubbles: MapBubble[] = useMemo(
     () => (answer?.mode === "bubbles" ? answer.bubbles.map((b) => ({ id: b.id, lat: b.lat, lng: b.lng, count: b.count })) : []),
     [answer],
   );
-  const inView = useMemo(() => pointsInView(points, bounds), [points, bounds]);
+  // The box of the list: the last move, else the box of the view of the address.
+  const shownBounds = bounds ?? (live.view && boxSize.width > 0 ? boundsOfView(live.view, boxSize) : null);
+  const inView = useMemo(() => pointsInView(points, shownBounds), [points, shownBounds]);
   const totals = useMemo(() => (entity === "deals" ? totalsLines(totalsByCurrency(inView)) : []), [entity, inView]);
   const noPlace = answer?.no_place ?? 0;
   const color = colorOf(entity);
@@ -276,6 +319,8 @@ export default function MapLayout({
 
   const command = useCallback(
     (next: MapViewState) => {
+      boundsRef.current = null;
+      setBounds(null);
       setLive((was) => ({ view: next, key: was.key + 1 }));
       onView(next);
     },
@@ -296,11 +341,11 @@ export default function MapLayout({
     command({ lat: p.lat, lng: p.lng, zoom: Math.max(zoomRef.current, 13) });
   };
 
-  const showUnplaced = async () => {
-    if (unplaced) return setUnplaced(null);
+  const showUnplaced = async (more = false) => {
+    if (unplaced && !more) return setUnplaced(null);
     try {
-      const res = await io.points({ unplaced: true }, new AbortController().signal);
-      setUnplaced(res.points);
+      const res = await io.points({ unplaced: true, offset: more ? (unplaced?.length ?? 0) : 0 }, new AbortController().signal);
+      setUnplaced((was) => (more && was ? [...was, ...res.points] : res.points));
       setSheetOpen(true);
     } catch {
       setLoad({ state: "failed" });
@@ -313,7 +358,7 @@ export default function MapLayout({
     if (!wanted) return;
     setGoBusy(true);
     try {
-      const size = { width: box.current?.clientWidth ?? 800, height: boxHeight };
+      const size = { width: box.current?.clientWidth ?? 800, height: boxSize.height };
       if (wanted.kind === "pin") {
         const found = (await io.lookup({ pin: wanted.pin })).place;
         if (found) return command({ lat: found.lat, lng: found.lng, zoom: PLACE_ZOOM });
@@ -333,18 +378,16 @@ export default function MapLayout({
   };
 
   const heading = unplaced
-    ? MAP_WORDS.noPlace(noPlace)
+    ? unplaced.length < noPlace
+      ? MAP_WORDS.showing(unplaced.length, noPlace)
+      : MAP_WORDS.noPlace(noPlace)
     : MAP_WORDS.inView(bubbleMode ? (answer?.in_view ?? 0) : inView.length);
   const listPoints = unplaced ?? inView;
   const selectable = !unplaced && !bubbleMode && inView.length > 0;
-  const tooMany = inView.length > SELECT_MAX;
+  const tooMany = inView.length > MAX_TICKED;
 
   const list = (
-    <aside
-      aria-label="Records in view"
-      data-testid="map-list"
-      className="flex min-h-0 flex-col border-border bg-card"
-    >
+    <aside aria-label="Records in view" data-testid="map-list" className="flex min-h-0 flex-1 flex-col border-border bg-card">
       <div className={`flex items-center gap-2 border-b border-border px-3 py-2 ${mobile ? "justify-end" : ""}`}>
         <h2 className={`min-w-0 flex-1 truncate text-xs font-semibold text-foreground ${mobile ? "sr-only" : ""}`}>{heading}</h2>
         {unplaced ? (
@@ -356,7 +399,7 @@ export default function MapLayout({
             size="sm"
             variant="secondary"
             disabled={!selectable || tooMany}
-            title={tooMany ? MAP_WORDS.tooMany(SELECT_MAX) : undefined}
+            title={tooMany ? MAP_WORDS.tooMany(MAX_TICKED) : undefined}
             onClick={() => onSelect(inView.map((p) => p.id))}
           >
             {MAP_WORDS.selectInView}
@@ -368,37 +411,48 @@ export default function MapLayout({
           {totals.join(" · ")}
         </p>
       ) : null}
-      {tooMany && !unplaced && onSelect ? <p className="px-3 py-1.5 text-xs text-muted-foreground">{MAP_WORDS.tooMany(SELECT_MAX)}</p> : null}
+      {tooMany && !unplaced && onSelect ? <p className="px-3 py-1.5 text-xs text-muted-foreground">{MAP_WORDS.tooMany(MAX_TICKED)}</p> : null}
       <ul className="min-h-0 flex-1 divide-y divide-border overflow-y-auto">
         {listPoints.length === 0 ? (
           <li className="px-3 py-4 text-xs text-muted-foreground">
             {bubbleMode && !unplaced ? `${MAP_WORDS.bubbleView(answer?.in_view ?? 0)} ${MAP_WORDS.tooManyNote}` : MAP_WORDS.nothingInView}
           </li>
         ) : (
-          listPoints.map((p) => (
-            <li key={p.id} className="flex items-center gap-2 px-3 py-2" onMouseEnter={() => !unplaced && setRingId(p.id)} onMouseLeave={() => setRingId(null)}>
-              <button
-                type="button"
-                className="cc-control min-w-0 flex-1 rounded-md text-left"
-                onClick={() => (unplaced ? onOpen(p.id) : flyTo(p))}
-                aria-label={unplaced ? `${MAP_WORDS.open}: ${p.name}` : `Show ${p.name} on the map`}
-              >
-                <span className="flex items-center gap-1.5">
-                  {p.precision && isApproximate(p.precision) && !unplaced ? (
-                    <Icon name="CircleDashed" size={12} className="shrink-0 text-muted-foreground" aria-label="Approximate place" role="img" />
-                  ) : null}
-                  <span className="truncate text-xs font-medium text-foreground">{p.name || "Untitled"}</span>
-                </span>
-                <span className="block truncate text-[11px] text-muted-foreground">
-                  {[stageName(p.status_id), p.owner, p.amount != null ? money(p.amount, p.currency || "INR") : ""].filter(Boolean).join(" · ")}
-                </span>
-              </button>
-              {!unplaced ? (
-                <Button size="icon-xs" variant="ghost" icon="ExternalLink" aria-label={`${MAP_WORDS.open}: ${p.name}`} onClick={() => onOpen(p.id)} />
-              ) : null}
-            </li>
-          ))
+          listPoints.map((p) => {
+            const look = stage(p.status_id);
+            return (
+              <li key={p.id} className="flex items-center gap-2 px-3 py-2" onMouseEnter={() => !unplaced && setRingId(p.id)} onMouseLeave={() => setRingId(null)}>
+                <button
+                  type="button"
+                  className="cc-control min-w-0 flex-1 rounded-md text-left"
+                  onClick={() => (unplaced ? onOpen(p.id) : flyTo(p))}
+                  aria-label={unplaced ? `${MAP_WORDS.open}: ${p.name}` : `Show ${p.name} on the map`}
+                >
+                  <span className="flex items-center gap-1.5">
+                    {look ? <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${look.dot}`} /> : null}
+                    {p.precision && isApproximate(p.precision) && !unplaced ? (
+                      <Icon name="CircleDashed" size={12} className="shrink-0 text-muted-foreground" aria-label="Approximate place" role="img" />
+                    ) : null}
+                    <span className="truncate text-xs font-medium text-foreground">{p.name || "Untitled"}</span>
+                  </span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {[look?.name, p.owner ? ownerNameOf(p.owner) : "", p.amount != null ? mapMoney(p.amount, p.currency) : ""].filter(Boolean).join(" · ")}
+                  </span>
+                </button>
+                {!unplaced ? (
+                  <Button size="icon-xs" variant="ghost" icon="ExternalLink" aria-label={`${MAP_WORDS.open}: ${p.name}`} onClick={() => onOpen(p.id)} />
+                ) : null}
+              </li>
+            );
+          })
         )}
+        {unplaced && unplaced.length < noPlace ? (
+          <li className="px-3 py-2">
+            <Button size="sm" variant="secondary" onClick={() => void showUnplaced(true)}>
+              {MAP_WORDS.showMore}
+            </Button>
+          </li>
+        ) : null}
       </ul>
     </aside>
   );
@@ -411,6 +465,21 @@ export default function MapLayout({
         <Button variant="secondary" size="sm" onClick={() => setRetry((n) => n + 1)}>
           {MAP_WORDS.tryAgain}
         </Button>
+      </div>
+    );
+  }
+
+  // A list with no record at all has nothing to place: say why, and the way out of a filter.
+  if (answer && answer.total === 0) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center" data-testid="map-none">
+        <Icon name="MapPin" size={20} className="text-muted-foreground" />
+        <p className="text-sm text-foreground">{filtered ? MAP_WORDS.noMatch : MAP_WORDS.noRecords}</p>
+        {filtered && onClearFilters ? (
+          <Button variant="secondary" size="sm" onClick={onClearFilters}>
+            {MAP_WORDS.clearFilters}
+          </Button>
+        ) : null}
       </div>
     );
   }
@@ -429,7 +498,7 @@ export default function MapLayout({
             <Input
               icon="Search"
               inputSize="sm"
-              className={mobile ? "w-36" : "w-56"}
+              className={mobile ? "w-32" : "w-56"}
               value={goText}
               onChange={(e) => setGoText(e.target.value)}
               placeholder={MAP_WORDS.goToHint}
@@ -465,23 +534,21 @@ export default function MapLayout({
             selectedId={ringId}
             renderCard={(id) => {
               const p = byId.get(id);
-              return p ? <PinCard point={p} entity={entity} io={io} stageName={stageName} onOpen={onOpen} /> : null;
+              return p ? <PinCard point={p} entity={entity} io={io} stage={stage} onOpen={onOpen} /> : null;
             }}
             view={live.view}
             viewKey={live.key}
             onMoveEnd={onMoveEnd}
             fit={live.view ? "none" : "markers"}
-            height={boxHeight}
+            height={boxSize.height}
             emptyText={MAP_WORDS.empty}
             label={`${entity} map`}
           />
         ) : null}
       </div>
       {mobile ? (
-        <div
-          className={`absolute inset-x-0 bottom-0 z-20 flex flex-col rounded-t-xl border-t border-border bg-card shadow-lg ${sheetOpen ? "h-[60%]" : "h-12"}`}
-          data-testid="map-sheet"
-        >
+        // In the flow under the map, so the credit of the map stays in view above it (rule 7).
+        <div className={`flex shrink-0 flex-col border-t border-border bg-card ${sheetOpen ? "h-80" : "h-12"}`} data-testid="map-sheet">
           <button
             type="button"
             className="cc-control flex h-12 shrink-0 items-center justify-between px-4 text-xs font-semibold text-foreground"
