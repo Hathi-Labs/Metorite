@@ -356,7 +356,11 @@ describe("a template with its own head draws it as the card's one header", () =>
   const HEADLESS_TEMPLATES: ReadonlySet<string> = new Set(["buddyHello"]);
 
   // WF-6b: the form card lives in its own file, and the next test reads that file.
-  const OWN_FILE_TEMPLATES: Readonly<Record<string, string>> = { formPreview: "components/FormPreviewCard.tsx" };
+  const OWN_FILE_TEMPLATES: Readonly<Record<string, string>> = {
+    formPreview: "components/FormPreviewCard.tsx",
+    crmSetupUnderstood: "components/genui/CrmSetupCards.tsx",
+    crmSetupPath: "components/genui/CrmSetupCards.tsx",
+  };
 
   it("a template in its own file draws TemplateHead and TemplateBody there", () => {
     for (const [name, file] of Object.entries(OWN_FILE_TEMPLATES)) {
