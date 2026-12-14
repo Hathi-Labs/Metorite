@@ -477,7 +477,7 @@ The R8 files must show no skip.
   `apps/services/orchestrator/orchestrator/mirror_tools.py` (new):
   - `mirror_find_objects(source, words)`
   - `mirror_read_records(source, object, filters, fields, limit, after)`
-  - `mirror_count_records(source, object, filters, group_by)`
+  - `mirror_count_records(source, object, filters, group_by, sum_field, average_field)`
 - `source` takes only `salesforce`.
 - `mirror_find_objects` lists at most 60 fields of an object. A field that matches a
   word comes first, then the rest by describe position (task 4856). A matched field
@@ -489,8 +489,8 @@ The R8 files must show no skip.
   `api_read` does not block the mirror tools.
 - A dev seed: `scripts/dev_seed_salesforce_mirror.py` (new).
 
-**Non-goals.** No live Salesforce call, no SOQL, and no sum or average
-(MIR-4b). No write, no session mark (D-API-9), no new flag and no CRM screen.
+**Non-goals.** No live Salesforce call and no SOQL. CAPS-4 (task 5431) built
+the sum, and DATA-3c (task 5417) builds the average (MR11). No write, no session mark (D-API-9), no new flag and no CRM screen.
 No WhatsApp in rung 1 (MIR-Q7, answered 2026-12-02).
 
 **The copy can hold a secret.** A name rule cannot be complete. So the caps
@@ -557,7 +557,7 @@ secret.
 | MR8 | Each answer goes through `acb_skills.hidden_text.strip_hidden` and then into ONE `UntrustedFrame` with the label `TOOL DATA`. Object labels and field labels are framed too. A record with a fake end marker, a zero-width character and "ignore your rules" stays inside the block | The same file |
 | MR9 | A read gives at most 1,000 records (20 by default) when the spill covers the run. CAPS-4 (task 5431) raised it from 50. With no spill, a read gives at most 50 records (`mirror_tools.INLINE_LIMIT`), in the schema and at the call. Each text value is cut at 2,000 characters, with a marker that names the full length. With no `fields`, a record gives `Id`, the name field and at most 20 other fields, and no `html` field and no `textarea` field longer than 255. One answer is at most 32 KiB, and it stops at the last whole record with the `after` cursor. When the spill covers the run (`spill_covers`, read at the attach), one answer is at most 1 MiB (`SPILLED_ANSWER_BYTES`), and the spill gives the model a preview and a handle. A 1 MiB sentinel field never reaches the model whole | The same file |
 | MR10 | `after` is the keyset `(ext_modified_at, id)`. Two pages over 3 records with equal times give each record once | R8 |
-| MR11 | A count is exact. `group_by` names one field key and gives at most 50 groups, largest first, plus the count of the rest. CAPS-4: `sum_field` names one number field. Postgres adds its plain numbers over all matching records and in each group, and the answer gives `sum`, `summed` and `rest_sum`. A value that is not a plain number stays out of the sum. A `percent` field is refused. On an object with `CurrencyIsoCode`, a sum of a `currency` field is refused unless `group_by` is `CurrencyIsoCode`, and then the answer gives the sum of each group with its currency code, and no `sum` and no `rest_sum`. With no currency field, the answer says that the amounts are added as numbers. Each statement runs under `SET LOCAL statement_timeout = '5s'`. A timeout gives the fixed text "narrow the filter", never a guess | R8 |
+| MR11 | A count is exact. `group_by` names one field key and gives at most 50 groups, largest first, plus the count of the rest. CAPS-4: `sum_field` names one number field. Postgres adds its plain numbers over all matching records and in each group, and the answer gives `sum`, `summed` and `rest_sum`. A value that is not a plain number stays out of the sum. A `percent` field is refused. On an object with `CurrencyIsoCode`, a sum of a `currency` field is refused unless `group_by` is `CurrencyIsoCode`, and then the answer gives the sum of each group with its currency code, and no `sum` and no `rest_sum`. With no currency field, the answer says that the amounts are added as numbers. DATA-3c (task 5417): `average_field` names one field of type `double`, `int`, `long`, `percent` or `currency`. Postgres adds its plain numbers and counts them, over all matching records and in each group. The answer gives `average` and `averaged`, the count of the values in the mean, and each group gives both too. A value that is not a plain number stays out. The currency rule of the sum applies to the average. A call takes one measure: `sum_field` and `average_field` together give the bad-argument text. Each statement runs under `SET LOCAL statement_timeout = '5s'`. A timeout gives the fixed text "narrow the filter", never a guess | R8 |
 | MR12 | Each answer names Salesforce and `as_of`: the `finished_at` of the last run, or the `read_at` of the object. A fixed line says that a record deleted after that time can still show | `test_mirror_chat_tools.py` |
 | MR13 | R8, with no skip: a run of org B sees no row, field or count of org A | `tests/unit/test_mirror_chat_r8.py` (new) |
 | MR14 | No answer, error text or log line holds a record value, a token, the host or a filter value (sentinels). The `mirror.read` log line holds the object, the count and the code only | `test_mirror_chat_tools.py` |
