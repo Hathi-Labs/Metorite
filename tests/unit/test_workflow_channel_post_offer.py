@@ -412,6 +412,34 @@ def test_the_window_is_the_rest_of_the_node_budget() -> None:
     assert offer.offer_window(100.0, now=100.0 + budget) < offer.OFFER_MIN
 
 
+def test_the_margin_keeps_ten_seconds_of_the_node_budget() -> None:
+    """The real margin, not a patched one. With 9 s of the node budget left,
+    the window is under ``OFFER_MIN``, so the offer does not run. A margin
+    under 8 s goes red here."""
+    budget = handlers.NODE_TIMEOUTS["channel_post"]
+    assert offer.offer_window(0.0, now=budget - 9.0) < offer.OFFER_MIN
+    assert offer.offer_window(0.0, now=budget - 12.0) == pytest.approx(2.0)
+
+
+def test_a_skipped_offer_starts_no_check(monkeypatch) -> None:
+    """Under ``OFFER_MIN`` the offer returns before ``_offer``: no read, no
+    mark, no task. A removed ``OFFER_MIN`` check goes red here."""
+    called: list[dict[str, Any]] = []
+
+    async def _spy(**kwargs: Any) -> str:
+        called.append(kwargs)
+        return ""
+
+    monkeypatch.setattr(offer, "_offer", _spy)
+    budget = handlers.NODE_TIMEOUTS["channel_post"]
+    started = time.monotonic() - budget + offer.OFFER_MARGIN + 0.5
+    filed = asyncio.run(offer.offer_next_level(
+        organization_id=ORG, workflow_id=WID, node_id="post", gate="gate",
+        digest=_digest(), channel_id="ch", text="hello", started=started))
+    assert filed is False
+    assert called == []
+
+
 def test_a_post_at_act_and_report_asks_for_no_offer(monkeypatch) -> None:
     done, calls = _run_post(monkeypatch, by_level=True)
     assert done["level"] == post_levels.ACT_AND_REPORT
