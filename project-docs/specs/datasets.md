@@ -389,10 +389,35 @@ The grammar needs typed fields. A dataset gets them in this order:
    `date`. Each other field is `text`.
 2. **The meaning model** of the connection, when it exists
    (`connection_semantic_models`, behind `CONNECTION_MODEL_ORGS`). A column
-   keeps a ref to its field there (task 5560 defines and builds the ref).
+   keeps a ref to its field there (DATA-3a-ref, task 5560).
    The model gives the label, the synonyms
    and the measure rules, such as "the amount owed is `balance`". The dataset
    copies no meaning (`building_blocks.md` §10.1).
+
+   **The ref.** A matched column holds the key `ref` in its entry of
+   `data_sets.columns`: `{"entity": <entity key>, "key": <field key>,
+   "version": <approved version>}`. The ref holds these three keys only. The
+   column gets no label, meaning, synonym or description from the model.
+
+   **The match rule.** The entity key is `Projection.items` of the op. The
+   field key is the projected field name. A column matches when the `fields`
+   part of the `code` section of the approved model holds an item with that
+   `entity` and that `key`. No match gives no ref. A draft or an archived
+   model gives no ref.
+
+   **The read.** `fetch._open` calls `semantic_model.read_approved` once for
+   each fetch, before the walk, in a short `tenant_session(org)`. The org
+   comes from the caller. With `CONNECTION_MODEL_ORGS` off for the org, the
+   fetch opens no session and runs no model SQL. A read that fails gives no
+   ref, and the fetch continues.
+
+   **The answer.** The answer of `data_fetch` does not change. It keeps
+   `columns` as `{name: type}`, so no ref and no model text get to the model.
+
+   **The known gap.** The profiler makes a model only for an `mcp:` row
+   (`profiler._server_of`). So no API connection has a model on production,
+   and no set of an API op gets a ref yet. SEM-18b of `semantic_model.md`
+   (the profile of an API connection) closes the gap. It has no task yet.
 3. **Inference**, for an MCP tool or a file with no projection. The type rule
    of the DOC-6 writer (`xlsx_export.infer_type`) reads the first 1,000 rows.
    An inferred column says `inferred`, and the chat says so in its answer.
@@ -1003,7 +1028,7 @@ slice needs an owner act or an owner answer before it can finish.
 | DATA-2f | 2 | **Built for the texts (task 5413), dark.** The words of the tools: the "too large" refusal of `api_read` and the spill line of a list name `data_fetch`. The D247.3 measurement moved to task 5532 | LOW | AGENT-SAFE | `DATASETS_ORGS` | `test_api_chat_tools.py` (extended) | The two texts name `data_fetch`. ~~The 20 scripted questions of §5.1 have a baseline and a result on the task. The measurement costs at most USD 0.50, or the owner approves it first~~ Moved to task 5532 | DATA-2b | 5413 |
 | DATA-2g | 2 | **Built (task 5414), dark.** A `make_document` report table binds a `data_query` result, and the server draws its rows (audit row 16, §7a) | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_document_dataset_tables.py` (new), `test_document_dataset_tables_r8.py` (new, R8), `test_wac_documents.py`, `test_genui_report_refusal.py`, `test_data_query_compile.py`, `test_data_query_limit.py`, `test_tool_schema_diet.py` | `make_document` format `report` only (§7a). A table of 200 rows from a query shows each row. The model sends the query, never a row. R8: a handle of org B, of another member, of a revoked grant, of a room member without the grant and of an expired set gives "not found". The flag off gives the off text. One table spends one `data_query` count | DATA-2c | 5414 |
 | DATA-3a | 3 | Column types from the projection of any template (`Projection.types`). ~~The meaning ref from the meaning model~~ Moved to task 5560 | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (extended), `test_api_projection.py` (extended) | `list_bills` of the Zoho Books template gets a typed column for each projected field. `ops_hash` does not change. ~~A column with a model field carries its ref, and no meaning text~~ Moved to task 5560 | DATA-2b | 5415 |
-| DATA-3a-ref | 3 | The meaning ref of a column: `ref: {entity, key, version}` from the approved meaning model. The entity is `projection.items`, and the key is the projected field name. No match gives no ref | STANDARD | AGENT-SAFE | `DATASETS_ORGS` and `CONNECTION_MODEL_ORGS` | `test_data_fetch.py` (extended), `test_data_fetch_r8.py` (extended, R8) | A column with a model field carries its ref, and no meaning text. A draft model gives no ref. A model of org B gives no ref to a set of org A | DATA-3a | 5560 |
+| DATA-3a-ref | 3 | The meaning ref of a column: `ref: {entity, key, version}` from the approved meaning model. The entity is `projection.items`, and the key is the projected field name. No match gives no ref | STANDARD | AGENT-SAFE | `DATASETS_ORGS` and `CONNECTION_MODEL_ORGS` | `test_data_fetch.py` (extended), `test_data_fetch_r8.py` (extended, R8) | A column with a model field carries its ref, and no meaning text. A draft model gives no ref. With `CONNECTION_MODEL_ORGS` off, no ref and no model SQL. A model of org B gives no ref to a set of org A. The `data_fetch` answer does not change | DATA-3a | 5560 |
 | DATA-3d | 3 | Paging and a typed projection on a Salesforce list op, so a second template can fill a set. An audit comes first | HIGH (egress) | AGENT-SAFE | `DATASETS_ORGS` | `test_api_projection.py` (extended), `test_data_fetch.py` (extended), `test_api_connect_salesforce.py` (extended) | A fetch of the Salesforce list op lands typed columns, and `fetch_for` no longer gives `NO_FETCH` for it | DATA-3a | 5561 |
 | DATA-3b-1 | 3 | **Built (task 5416), dark.** A spawn job may name `data_query`. The worker attaches it with the parent's org, member and folded check, through `_api_run_gate`. The flag gates the parse and the worker attach. No child holds `data_fetch`. The API tools of a child are API-10c-S (task 5435), with no flag of their own | HIGH (permission) | AGENT-SAFE. The flip is OWNER-ONLY (`work_plan.md` §6 D4) | `SUBAGENT_DATA_TOOLS_ORGS` | `test_subagent_contract.py` (extended), `test_spawn_api_tools.py` (extended), `test_data_query_r8.py` (R8), `test_flag_reload.py` | A job that names `data_query` returns the totals of a set of the parent's member. The flag off, or a parent without the tool, gives "this chat has no tool". A job that names `data_fetch` is refused. A worker of org A with a handle of org B, or without the grant, gets "not found" | DATA-2c, 5435 | 5416 |
 | DATA-3b-2 | 3 | A child holds `data_fetch`. First the spec answers the three open questions of §9: the mail mark, the API gate and the risk note | HIGH (permission, egress) | AGENT-SAFE, after the spec answers §9 | `SUBAGENT_DATA_TOOLS_ORGS` | `test_spawn_api_tools.py` (extended), `test_data_fetch_r8.py` (extended, R8) | A job that names `data_fetch` makes a set of the parent's member. A child of a mail-holding parent gets the mail refusal. A child fetch spends the parent's limiter and daily budget | DATA-3b-1, DATA-2b | 5562 |
@@ -1127,8 +1152,9 @@ timeout 900 uv run pytest -q -rs tests/unit/test_document_dataset_tables_r8.py
 timeout 900 uv run pytest -q -rs tests/unit/test_data_query_r8.py
 # DATA-3a
 timeout 600 uv run pytest -q tests/unit/test_data_fetch.py tests/unit/test_api_projection.py
-# DATA-3a-ref
-timeout 900 uv run pytest -q -rs tests/unit/test_data_fetch.py tests/unit/test_data_fetch_r8.py
+# DATA-3a-ref (the R8 file in its own process)
+timeout 600 uv run pytest -q tests/unit/test_data_fetch.py
+timeout 900 uv run pytest -q -rs tests/unit/test_data_fetch_r8.py
 # DATA-3d
 timeout 600 uv run pytest -q tests/unit/test_api_projection.py tests/unit/test_data_fetch.py tests/unit/test_api_connect_salesforce.py
 # DATA-3b-1
