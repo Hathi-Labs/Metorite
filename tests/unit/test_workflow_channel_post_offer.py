@@ -17,7 +17,7 @@ Done-when → test:
 |---|---|---|
 | 1 | ``test_five_approved_rows_with_one_digest_are_a_streak`` | ``test_ac1_five_approved_runs_file_one_offer_and_a_sixth_files_none`` |
 | 2 | ``test_a_break_or_a_new_digest_is_no_streak`` | ``test_ac2_a_break_inside_the_five_files_no_offer``, ``test_ac2_a_new_digest_inside_the_five_files_no_offer`` |
-| 3 | — | ``test_ac3_after_an_edit_and_five_new_runs_mira_offers_once_again`` |
+| 3 | — | ``test_ac3_after_an_edit_and_five_new_runs_mira_offers_once_again``, ``test_ac3_an_edit_and_an_edit_back_is_an_edit`` |
 | 4 | ``test_ac4_a_cap_of_ask_each_run_files_no_offer`` | ``test_ac4_a_cap_of_ask_each_run_files_no_offer`` |
 | fault | ``test_a_fault_in_the_offer_never_fails_the_run``, ``test_a_slow_offer_files_nothing`` | ``test_a_fault_in_the_offer_files_nothing_and_the_run_succeeds`` |
 | R8 | — | ``test_r8_org_b_never_sees_the_offer_of_org_a`` |
@@ -29,8 +29,10 @@ reverted exactly.
 |---|---|---|
 | O1 | ``approved_streak`` takes four rows in place of ``OFFER_RUNS`` | ``test_five_approved_rows_with_one_digest_are_a_streak``, R8 ``test_ac1_*`` |
 | O2 | ``post_streak_broken`` always answers False | R8 ``test_ac2_a_break_inside_the_five_files_no_offer[reject]`` and ``[expire]`` |
-| O3 | ``offered_since_edit`` drops the clause of the last edit | R8 ``test_ac3_after_an_edit_and_five_new_runs_mira_offers_once_again`` |
-| O4 | ``_offer`` drops the ``_up_facts`` call | ``test_ac4_a_cap_of_ask_each_run_files_no_offer`` |
+| O2b | ``approved_streak`` drops the rule of one digest | ``test_a_break_or_a_new_digest_is_no_streak[new-digest]`` |
+| O3 | ``offered_since_edit`` finds any offer of the step | R8 ``test_ac3_after_an_edit_and_five_new_runs_mira_offers_once_again``, R8 ``test_ac3_an_edit_and_an_edit_back_is_an_edit`` |
+| O3b | ``offered_since_edit`` drops the clause of the last edit | R8 ``test_ac3_an_edit_and_an_edit_back_is_an_edit`` |
+| O4 | ``_offer`` drops the ``_up_facts`` call | ``test_ac4_a_cap_of_ask_each_run_files_no_offer``, R8 ``test_ac4_a_cap_of_ask_each_run_files_no_offer`` |
 """
 
 from __future__ import annotations
