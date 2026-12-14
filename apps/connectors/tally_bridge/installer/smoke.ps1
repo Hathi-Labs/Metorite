@@ -23,9 +23,10 @@ param(
     [int]$Port = 8765,
     [int]$WaitSeconds = 120,
     [string]$ShotDir = "",
-    [string]$WindowTitle = "Aroh Connector",
+    [string]$WindowTitle = "",
     # CONN-9b: the shown name. Empty takes it from the setup file name
-    # (ArohConnectorSetup-0.1.0.exe gives "Aroh Connector").
+    # (ArohConnectorSetup-0.1.0.exe gives "Aroh Connector", and
+    # MetoriteConnectorSetup-0.1.0.exe gives "Metorite Connector").
     [string]$Shown = ""
 )
 $ErrorActionPreference = "Stop"
@@ -39,6 +40,8 @@ if (-not $Shown) {
     if ($leaf -notmatch '^([A-Za-z]+)ConnectorSetup-') { throw "Cannot read the brand from '$leaf'. Give -Shown." }
     $Shown = "$($Matches[1]) Connector"
 }
+# CONN-10a: the window title is the shown name of the build, for each brand.
+if (-not $WindowTitle) { $WindowTitle = $Shown }
 # The install folder of this build, and the folder of a build before CONN-9b.
 $appDir = Join-Path $env:ProgramFiles $Shown
 $oldDir = Join-Path $env:ProgramFiles "Tally Bridge"

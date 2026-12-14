@@ -2151,6 +2151,18 @@ Only a person can do these. The comment of 2026-12-08 on task 5626 lists them. U
 | CONN-5 | 5632 | LOW | AGENT-SAFE | CONN-R1 | `test_connector_testing_docs.py` passes. ste-lint is clean | CONN-4 |
 | CONN-6 | 5633 | HIGH | OWNER-GATE (person: the testers install and pair, and §3.8.16.7) | CONN-R1 | Each tester has the steps and the download link on the task, and no secret is on a task. Each tester reports the three numbers | CONN-5. For BC: BC-OP-4a and BC-OP-4b released, and the flags of §3.8.16.6 |
 
+##### 3.8.16.9 The Metorite name (CONN-10)
+
+On 2026-12-12 the owner asked: "for Metorite, call it the Metorite connector." A build with `brand: metorite` shows "Metorite Connector" in each place, and an Aroh build keeps "Aroh Connector". CONN-9 (PR 4184) and CONN-9b (PR 4190) made the Windows names follow the brand. CONN-10a removes the last hard-coded brand word in the build files.
+
+| Slice | Task | Tier | Gate | Done when | Needs |
+|---|---|---|---|---|---|
+| CONN-10a | 6329 | LOW | AGENT-SAFE | The smoke script takes the window title from the setup file name. The installer dispatch takes `metorite` by default. A test fails when a Metorite name says Aroh. The console words come from `programName()` | CONN-9b |
+| CONN-10b | 6330 | STANDARD | AGENT-SAFE | The Integrations page offers the download of the installer through `getLinkDownloadFlag` | CONN-10a |
+| CONN-10c | 6331 | STANDARD | AGENT-SAFE | The Integrations search shows a Tally tile and a Business Central tile. The rail has an On-prem option | CONN-10a |
+
+Fence: `test_a_metorite_build_says_metorite_in_each_name` in `tests/unit/test_tally_bridge_installer.py`.
+
 **The verification commands.**
 
 ```bash

@@ -25,8 +25,8 @@ on:
       brand:
         description: "The default brand of the bridge words"
         type: choice
-        options: [aroh, metorite]
-        default: aroh
+        options: [metorite, aroh]
+        default: metorite
       link_url:
         description: "The LINK_URL default of the build (https and a host only). Empty packs none"
         type: string
