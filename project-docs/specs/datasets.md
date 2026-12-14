@@ -27,6 +27,9 @@ DATA-2g (task 5414) is the bound table. A `make_document` report table runs a
 DATA-3a (task 5415) is built for the types half, dark behind the same flag.
 `Projection.types` gives the Zoho Books fields their column types (§6.1). The meaning ref moved to task 5560.
 
+DATA-3c (task 5417) is built, dark behind `SALESFORCE_MIRROR_ORGS`. The tool
+`mirror_count_records` takes `average_field` and gives the mean of one number field (§17.2).
+
 No other slice is built. The spec holds the state of each slice in §17.
 
 **Tier: INFORMED.** It records a design and its reasons. The slice rows of §17

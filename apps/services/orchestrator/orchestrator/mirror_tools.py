@@ -111,13 +111,19 @@ TOO_SLOW_TEXT = ("The copy did not answer in time. Narrow the filter, then ask a
 #: CAPS-4 fix round 1: the refusals and notes of a sum.
 SUM_PERCENT_TEXT = ("A percent field is not added: a sum of rates means nothing. Count the "
                     "records, or give the value of each record.")
-MIXED_CURRENCY_TEXT = ("This org holds more than one currency, so a plain sum of an amount adds "
-                       "unlike money. Group by CurrencyIsoCode, then give the sum of each "
-                       "currency.")
+#: DATA-3c: the same text refuses a sum and an average.
+MIXED_CURRENCY_TEXT = ("This org holds more than one currency, so a plain sum or average of an "
+                       "amount mixes unlike money. Group by CurrencyIsoCode, then give the "
+                       "figure of each currency.")
 NO_CURRENCY_NOTE = "No currency field: the amounts are added as numbers."
 BY_CURRENCY_NOTE = ("Each group is one currency, and its value is the currency code. No whole "
                     "sum is given, because it would add more than one currency. Give the sum "
                     "of each group with its currency code.")
+#: DATA-3c: the notes of an average of a currency field.
+NO_CURRENCY_AVERAGE_NOTE = "No currency field: the mean treats the amounts as numbers."
+BY_CURRENCY_AVERAGE_NOTE = ("Each group is one currency, and its value is the currency code. No "
+                            "whole average is given, because it would mix currencies. Give the "
+                            "average of each group with its currency code.")
 EMPTY_TEXT = branded("The Metorite copy of Salesforce holds no records yet. An admin syncs it on "
                      "the Salesforce mirror. Say so, and do not guess its data.")
 FAILED_TEXT = "The read failed. Say so, and do not guess its data."
@@ -476,6 +482,46 @@ def _sum_rest(whole: str | None, sums: list[str | None]) -> str | None:
     return format(rest, "f")
 
 
+def _group_measures(counted: Any) -> list[dict[str, Any]]:
+    """The measure of each group of *counted*: its ``sum`` (CAPS-4), or its
+    ``average`` and ``averaged`` (DATA-3c), or nothing."""
+    n = len(counted.groups)
+    if getattr(counted, "sum_field", None):
+        sums = list(getattr(counted, "group_sums", ()) or ())
+        return [{"sum": sums[i] if i < len(sums) else None} for i in range(n)]
+    if getattr(counted, "average_field", None):
+        means = list(getattr(counted, "group_averages", ()) or ())
+        used = list(getattr(counted, "group_averaged", ()) or ())
+        return [{"average": means[i] if i < len(means) else None,
+                 "averaged": used[i] if i < len(used) else 0} for i in range(n)]
+    return [{} for _ in range(n)]
+
+
+def _measure_parts(counted: Any) -> list[tuple[str, str]]:
+    """The parts of the whole measure of *counted*. A measure grouped by
+    currency gives no whole figure, because it would mix currencies."""
+    from gateway.crm_sync import salesforce_mirror_read as reader
+
+    if getattr(counted, "sum_field", None):
+        name, field_key, used, note_key = "sum", counted.sum_field, "summed", "sum_note"
+        notes = {reader.NO_CURRENCY_FIELD: NO_CURRENCY_NOTE, reader.BY_CURRENCY: BY_CURRENCY_NOTE}
+    elif getattr(counted, "average_field", None):
+        name, field_key, used, note_key = (
+            "average", counted.average_field, "averaged", "average_note")
+        notes = {reader.NO_CURRENCY_FIELD: NO_CURRENCY_AVERAGE_NOTE,
+                 reader.BY_CURRENCY: BY_CURRENCY_AVERAGE_NOTE}
+    else:
+        return []
+    code = getattr(counted, note_key, "")
+    parts = [(f"{name}_field", _dumps(_clean(field_key)))]
+    if code != reader.BY_CURRENCY:
+        parts.append((name, _dumps(getattr(counted, name))))
+    parts.append((used, str(getattr(counted, used))))
+    if notes.get(code):
+        parts.append((note_key, _dumps(notes[code])))
+    return parts
+
+
 def count_answer(counted: Any, cap: int | None = None) -> str:
     """The answer of a count (MR9). It keeps the most groups that fit, and
     adds the others to ``rest``. ONE group that does not fit gets its value
@@ -484,7 +530,11 @@ def count_answer(counted: Any, cap: int | None = None) -> str:
 
     CAPS-4: with a ``sum_field``, the answer holds ``sum`` (all matching
     records) and ``summed`` (the values that it added), each group holds its
-    ``sum``, and ``rest_sum`` is the sum of the groups not shown."""
+    ``sum``, and ``rest_sum`` is the sum of the groups not shown.
+
+    DATA-3c: with an ``average_field``, the answer holds ``average`` (all
+    matching records) and ``averaged`` (the values in the mean), and each
+    group holds both. No ``rest_average`` is given."""
     from gateway.crm_sync import salesforce_mirror_read as reader
 
     summing = getattr(counted, "sum_field", None)
@@ -493,24 +543,16 @@ def count_answer(counted: Any, cap: int | None = None) -> str:
     # check then finds no mixed total to take as sourced.
     by_currency = getattr(counted, "sum_note", "") == reader.BY_CURRENCY
     sums = list(getattr(counted, "group_sums", ()) or ())
-    groups = [_clean({"value": v, "count": n}
-                     | ({"sum": sums[i] if i < len(sums) else None} if summing else {}))
+    measures = _group_measures(counted)
+    groups = [_clean({"value": v, "count": n} | measures[i])
               for i, (v, n) in enumerate(counted.groups)]
     written = [_dumps(g) for g in groups]
+    head = _measure_parts(counted)
 
     def _render(k: int, items: list[str] | None = None, cut: bool = False) -> str:
         parts = [("source", _dumps("Salesforce")), ("as_of", _dumps(counted.as_of)),
-                 ("object", _dumps(_clean(counted.object))), ("count", str(counted.total))]
-        if summing:
-            parts.append(("sum_field", _dumps(_clean(summing))))
-            if not by_currency:
-                parts.append(("sum", _dumps(counted.sum)))
-            parts.append(("summed", str(counted.summed)))
-            note = {reader.NO_CURRENCY_FIELD: NO_CURRENCY_NOTE,
-                    reader.BY_CURRENCY: BY_CURRENCY_NOTE}.get(
-                        getattr(counted, "sum_note", ""))
-            if note:
-                parts.append(("sum_note", _dumps(note)))
+                 ("object", _dumps(_clean(counted.object))), ("count", str(counted.total)),
+                 *head]
         if counted.group_by:
             shown = sum(g["count"] for g in groups[:k])
             more = k < len(groups) or counted.rest > 0
@@ -578,7 +620,8 @@ _READ_DESCRIPTION = branded(
 )
 _COUNT_DESCRIPTION = branded(
     "Count the records of one object of the Metorite copy exactly. Set group_by to a "
-    "field key to count each value of it. Set sum_field to a number field key to total it."
+    "field key to count each value of it. Set sum_field to a number field key to total it, "
+    "or average_field to get its mean."
 )
 
 
@@ -617,13 +660,14 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
     async def mirror_count_records(source: str, object: str,
                                    filters: list[dict[str, Any]] | None = None,
                                    group_by: str | None = None,
-                                   sum_field: str | None = None) -> str:
+                                   sum_field: str | None = None,
+                                   average_field: str | None = None) -> str:
         caller = _caller(binding)
         if caller is None or source not in SOURCES:
             _logged(COUNT_TOOL, None, None, reader.NOT_FOUND)
             return NOT_FOUND_TEXT
         counted, refused, code = await _guarded(COUNT_TOOL, lambda: reader.count_records(
-            caller, object, filters, group_by, sum_field))
+            caller, object, filters, group_by, sum_field, average_field))
         if refused is not None:
             _logged(COUNT_TOOL, None, None, code)
             return refused
@@ -657,6 +701,7 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
             "source": _SOURCE_SCHEMA, "object": _OBJECT_SCHEMA, "filters": _FILTERS_SCHEMA,
             "group_by": {"type": "string"},
             "sum_field": {"type": "string"},
+            "average_field": {"type": "string"},
         }, "required": ["source", "object"], "additionalProperties": False},
     )
     return find, read, count
