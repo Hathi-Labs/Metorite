@@ -412,6 +412,8 @@ async def test_the_same_level_shows_no_card_and_sends_nothing(gw: Gateway, card:
     (None, "a/b", "act_and_report"),
     (None, "..", "act_and_report"),
     (None, "x" * 201, "act_and_report"),
+    (None, "po\nst", "act_and_report"),
+    (None, "po\u200bst", "act_and_report"),
     (None, STEP, "auto"),
 ])
 async def test_a_bad_argument_sends_nothing(

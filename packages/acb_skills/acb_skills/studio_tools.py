@@ -11150,11 +11150,12 @@ _WFA_NOT_DONE["level_down"] = "The level of the step did not change."
 
 def _step_arg(raw: Any) -> str | None:
     """The step id as text, or None. It holds no slash, no control character
-    and no dot segment, so it is one segment of a path."""
+    below the space, no hidden character (``hidden_text``, the one rule) and
+    no dot segment, so it is one segment of a path."""
     text = str(raw if raw is not None else "").strip()
     if not text or len(text) > MAX_STEP_ID_CHARS or text in (".", ".."):
         return None
-    if "/" in text or "\\" in text or any(unicodedata.category(ch)[0] == "C" for ch in text):
+    if "/" in text or "\\" in text or any(ch < " " for ch in text) or find_hidden(text):
         return None
     return text
 
@@ -11284,7 +11285,7 @@ async def _wfl_move(wid: str, step: str, target: str) -> dict[str, Any]:
     if not reply.ok:
         return _wfl_fail(reply, **asked)
     body = reply.data if isinstance(reply.data, dict) else {}
-    shown = _wfa_frame("STUDIO WORKFLOW STEP", {
+    shown = _wfa_frame("STUDIO WORKFLOW", {
         "name": _member_text(post.get("workflow_name"), MAX_WORKFLOW_NAME_CHARS),
         "step": _member_text(step, MAX_STEP_ID_CHARS)}, _WFL_DONE_NOTE)
     return _result(True, [], [], id=wid, **asked, level=_tag(body.get("level"), 20),
