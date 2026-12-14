@@ -421,7 +421,7 @@ The grammar needs typed fields. A dataset gets them in this order:
    **The known gap.** The profiler makes a model only for an `mcp:` row
    (`profiler._server_of`). So no API connection has a model on production,
    and no set of an API op gets a ref yet. SEM-18b of `semantic_model.md`
-   (the profile of an API connection) closes the gap. It has no task yet.
+   (the profile of an API connection) closes the gap. Its task is 6339.
 3. **Inference**, for an MCP tool or a file with no projection. The type rule
    of the DOC-6 writer (`xlsx_export.infer_type`) reads the first 1,000 rows.
    An inferred column says `inferred`, and the chat says so in its answer.
