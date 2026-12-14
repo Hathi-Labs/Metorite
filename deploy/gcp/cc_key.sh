@@ -102,7 +102,7 @@ api_url="$(val API_URL "$AROH_ETC/stack.conf")"
 tool() {
   # shellcheck disable=SC2016  # $1, $2 and the names expand in the acb shell
   as_acb timeout -k 10 300 bash -c '. "$2"
-    export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL
+    export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL PGSSLROOTCERT
     export_names "$1/.env" PGHOST PGPORT PGUSER PGPASSWORD PGSSLMODE PGSSLROOTCERT POSTGRES_DB
     export PGCONNECT_TIMEOUT=10
     app="$1"; shift 2
@@ -157,7 +157,7 @@ if [ "$live" != live ]; then
   # prefix and the capabilities, which are not secret.
   # shellcheck disable=SC2016  # $1 to $5 expand in the acb shell
   if as_acb timeout -k 10 300 bash -c '. "$2"
-      export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL
+      export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL PGSSLROOTCERT
       export PGCONNECT_TIMEOUT=10
       cd "$1" && exec /home/acb/.local/bin/uv run python -m customer_console.deployment_keys mint \
         --deployment-label "$3" --base-url "$4" --capabilities "$5" \
