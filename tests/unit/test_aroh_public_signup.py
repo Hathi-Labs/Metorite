@@ -20,6 +20,9 @@ The rules this file fences:
 6. Sign-up is on only when the deployment arm is proven on that boot. With
    the org key, every org of the box bills Dewin's Console org.
 7. The workbench refuses a Google address that Google did not verify.
+8. Once sign-up has been on, the org key fails CLOSED: on a boot where the
+   arm is not proven, the render blanks the org key and turns the Router hop
+   off, so no org (a stranger's org included) chats on Dewin's credits.
 
 Mutations (R7):
 
@@ -31,6 +34,7 @@ Mutations (R7):
 | M4 | the mirror line is dropped | ``test_the_gateway_never_mirrors_a_signup`` |
 | M5 | sign-up stays on with the org key | ``test_signup_needs_the_proven_deployment_arm`` |
 | M6 | the verified-email rule is dropped | ``test_google_must_have_verified_the_address`` |
+| M7 | the org key stays when the arm fails | ``test_the_org_key_fails_closed_once_signup_was_on`` |
 """
 from __future__ import annotations
 
@@ -182,3 +186,59 @@ def test_the_gate_runs_after_the_arm_and_before_the_var_table():
 def test_google_must_have_verified_the_address():
     names = _names(_read(ENV / "workbench.env.local.template"))
     assert names["AUTH_GOOGLE_REQUIRE_EMAIL_VERIFIED"] == "true"
+
+
+def _fail_closed_block() -> str:
+    text = _read(GCP / "render_env.sh")
+    start = text.index("# The org key fails CLOSED once sign-up has been on (task 6336, review P0).")
+    end = text.index("declare -A var=(", start)
+    return text[start:end]
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("signup_key", "armed", "marker", "closed"),
+    [
+        ("true", "true", False, False),   # the proven arm: nothing changes
+        ("true", "false", False, True),   # sign-up on, arm failed: closed
+        ("false", "false", True, True),   # sign-up was on before: closed
+        ("false", "false", False, False),  # never on: the org key stays (Dewin only)
+        ("false", "true", True, False),   # proven arm, old marker: nothing changes
+    ],
+)
+def test_the_org_key_fails_closed_once_signup_was_on(
+    tmp_path: Path, signup_key: str, armed: str, marker: bool, closed: bool
+):
+    etc = tmp_path / "etc"
+    etc.mkdir()
+    if marker:
+        (etc / "signup-was-on").write_text("", encoding="utf-8")
+    script = tmp_path / "closed.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        "note() { printf 'NOTE %s\\n' \"$*\" >&2; }\n"
+        "declare -A cache=([cc-org-key]=KEEP)\n"
+        f"AROH_ETC='{etc.as_posix()}'\n"
+        f"signup_key={signup_key}\ncc_router_depl={armed}\nrouter_serving=true\n"
+        + _fail_closed_block()
+        + "printf 'key=%s\\nrouter=%s\\n' \"${cache[cc-org-key]}\" \"$router_serving\"\n",
+        encoding="utf-8", newline="\n",
+    )
+    r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True,
+                       encoding="utf-8", env=dict(os.environ), timeout=60)
+    assert r.returncode == 0, r.stderr
+    if closed:
+        assert r.stdout.split() == ["key=", "router=false"]
+        assert "no org gets AI" in r.stderr
+    else:
+        assert r.stdout.split() == ["key=KEEP", "router=true"]
+    # Sign-up being on leaves the marker, and nothing here ever removes it.
+    assert (etc / "signup-was-on").exists() == (marker or signup_key == "true")
+
+
+def test_the_fail_closed_step_runs_after_every_router_write():
+    text = _read(GCP / "render_env.sh")
+    block = text.index("# The org key fails CLOSED once sign-up has been on (task 6336, review P0).")
+    last_router_write = text.rindex("  router_serving=true\n", 0, block)
+    assert last_router_write < block < text.index("declare -A var=(", block)
+    assert text.index('signup_key="$signup"') < text.index("# Public sign-up needs the proven deployment arm")

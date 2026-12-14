@@ -108,6 +108,7 @@ case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fai
 # the gateway route never disagree.
 signup="$(md_key instance/attributes/aroh-self-serve-signup)" || exit 1
 case "${signup:-off}" in on) signup=true ;; off) signup=false ;; *) fail "aroh-self-serve-signup must be on or off" ;; esac
+signup_key="$signup"
 # The Gmail connect (task 5935): ON only for the members that the metadata
 # names. No list is OFF. The gateway reads the flag with an empty list as
 # "every member", so only the explicit mode `all` (task 6336, Ishaan
@@ -309,6 +310,23 @@ if [ "$demo_ai" != off ]; then
   [ -n "${cache[cc-org-key]}" ] \
     || note "the demo AI is $demo_ai, but the secret $prefix-cc-org-key is missing. Every AI call fails until a person adds it (DEMO_PLAYGROUND.md §5)."
   note "the demo AI is $demo_ai: the AI lists name Kaveri only, and the Router hop and the job worker serve every org of the box"
+fi
+# The org key fails CLOSED once sign-up has been on (task 6336, review P0).
+# The org key bills every org of the box to Dewin's Console org. With sign-up
+# on, the box may hold orgs of strangers, and they must never chat on Dewin's
+# credits. So on a boot where the deployment arm is not proven, the render
+# blanks the org key and turns the Router hop off while the sign-up key is on,
+# or while a marker says sign-up was ever on. Every org, Dewin too, then gets
+# a refusal until a good step 5b. The marker stays when sign-up goes off,
+# because the orgs stay. Only a person removes it, after removing those orgs.
+signup_marker="$AROH_ETC/signup-was-on"
+if [ "$signup_key" = true ] && [ ! -e "$signup_marker" ]; then
+  ( umask 022; : > "$signup_marker" )
+fi
+if [ "${cc_router_depl:-false}" != true ] && { [ "$signup_key" = true ] || [ -e "$signup_marker" ]; }; then
+  cache[cc-org-key]=""
+  router_serving=false
+  note "sign-up is or was on, and the deployment arm is not proven on this boot: the org key is not rendered and the Router hop is off, so no org gets AI"
 fi
 declare -A var=(
   [APP_URL]="https://app.$base"

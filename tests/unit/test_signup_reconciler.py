@@ -162,6 +162,37 @@ class TestUnwiredIsANoOp:
         assert summary.selected == 0 and summary.mirrored == 0
 
 
+class TestMirrorOffIsANoOp:
+    """Task 6336: with ``SELF_SERVE_SIGNUP_CONSOLE_MIRROR=off`` the box leaves
+    each sign-up org unmirrored on purpose, and the operator enables each one by
+    hand. A wired pass must then build NO client and read no tenant row, so it
+    can never provision those orgs with a trial and starter credits.
+
+    Mutation: drop the early return in ``reconcile`` and this test fails."""
+
+    async def test_a_wired_box_with_the_mirror_off_never_calls_the_console(
+        self, monkeypatch
+    ):
+        from acb_common.settings import get_settings
+
+        monkeypatch.setenv("CUSTOMER_CONSOLE_URL", "http://console.invalid")
+        monkeypatch.setenv("CUSTOMER_CONSOLE_DEPLOYMENT_KEY", "cc_depl_" + "x" * 24)
+        monkeypatch.setenv("SELF_SERVE_SIGNUP_CONSOLE_MIRROR", "off")
+        get_settings.cache_clear()
+
+        def _boom(*_a, **_k):
+            raise AssertionError("no client and no tenant read when the mirror is off")
+
+        monkeypatch.setattr("acb_auth.console_resolve._new_http_client", _boom)
+        monkeypatch.setattr("acb_auth.console_resolve._get_session_factory", _boom)
+        try:
+            summary = await reconcile()
+        finally:
+            get_settings.cache_clear()
+
+        assert summary == ReconcileSummary()
+
+
 # ── The two ladders ──────────────────────────────────────────────────────────
 
 @pytest.fixture(scope="module")

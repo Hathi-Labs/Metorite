@@ -1552,6 +1552,13 @@ async def reconcile() -> ReconcileSummary:
     if not is_wired():
         _log.info("console_resolve.reconcile_unwired_noop")
         return ReconcileSummary()
+    # A box that does not mirror sign-ups (task 6336, Aroh) leaves every sign-up
+    # org unstamped ON PURPOSE: the operator enables each one by hand. A pass
+    # here would provision them all, with a trial and starter credits, on any
+    # key that holds `provision`. So the pass is a no-op there too.
+    if get_settings().self_serve_signup_console_mirror == "off":
+        _log.info("console_resolve.reconcile_mirror_off_noop")
+        return ReconcileSummary()
 
     from sqlalchemy import text
 
