@@ -17,6 +17,9 @@ The rules this file fences:
 4. No env line of either template holds a bare ``*``. While sign-up is on, a
    ``*`` org list reads as off, so Dewin and Kaveri would lose a feature.
 5. aroh-prod turns sign-up on. The test stack keeps it off.
+6. Sign-up is on only when the deployment arm is proven on that boot. With
+   the org key, every org of the box bills Dewin's Console org.
+7. The workbench refuses a Google address that Google did not verify.
 
 Mutations (R7):
 
@@ -26,6 +29,8 @@ Mutations (R7):
 | M2 | an unknown value falls through | ``test_an_unknown_value_stops_the_render`` |
 | M3 | the gateway file keeps a literal ``false`` | ``test_both_env_files_take_the_one_value`` |
 | M4 | the mirror line is dropped | ``test_the_gateway_never_mirrors_a_signup`` |
+| M5 | sign-up stays on with the org key | ``test_signup_needs_the_proven_deployment_arm`` |
+| M6 | the verified-email rule is dropped | ``test_google_must_have_verified_the_address`` |
 """
 from __future__ import annotations
 
@@ -133,3 +138,47 @@ def test_infra_checks_and_always_writes_the_key():
 def test_production_turns_signup_on_and_the_test_stack_does_not():
     assert _names(_read(GCP / "gcp.prod.conf"))["AROH_SELF_SERVE_SIGNUP"] == "on"
     assert "AROH_SELF_SERVE_SIGNUP" not in _names(_read(GCP / "gcp.conf"))
+
+
+def _gate_block() -> str:
+    text = _read(GCP / "render_env.sh")
+    start = text.index("# Public sign-up needs the proven deployment arm (task 6336)")
+    end = text.index("# The Outlook connect (task 6209)", start)
+    return text[start:end]
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("signup", "armed", "want"),
+    [("true", "true", "true"), ("true", "false", "false"),
+     ("false", "true", "false"), ("false", "false", "false")],
+)
+def test_signup_needs_the_proven_deployment_arm(tmp_path: Path, signup: str, armed: str, want: str):
+    script = tmp_path / "gate.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        "note() { printf 'NOTE %s\\n' \"$*\" >&2; }\n"
+        f"signup={signup}\ncc_router_depl={armed}\n"
+        + _gate_block()
+        + "printf 'signup=%s\\n' \"$signup\"\n",
+        encoding="utf-8", newline="\n",
+    )
+    r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True,
+                       encoding="utf-8", env=dict(os.environ), timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == f"signup={want}"
+    if signup == "true" and armed == "false":
+        assert "sign-up stays off" in r.stderr
+
+
+def test_the_gate_runs_after_the_arm_and_before_the_var_table():
+    text = _read(GCP / "render_env.sh")
+    arm = text.index("    cc_router_depl=true\n")
+    gate = text.index("# Public sign-up needs the proven deployment arm (task 6336)")
+    table = text.index('[SELF_SERVE_SIGNUP_ENABLED]="$signup"')
+    assert arm < gate < table
+
+
+def test_google_must_have_verified_the_address():
+    names = _names(_read(ENV / "workbench.env.local.template"))
+    assert names["AUTH_GOOGLE_REQUIRE_EMAIL_VERIFIED"] == "true"

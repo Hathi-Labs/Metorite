@@ -165,6 +165,14 @@ if [ "${cc_switch:-off}" = on ]; then
     note "aroh-cc-deployment-key is on, but this boot has not proven the deployment arm yet (deploy.sh step 5b). The org key stays."
   fi
 fi
+# Public sign-up needs the proven deployment arm (task 6336). With the org key,
+# the Router bills every org of the box to the org of that key (Dewin), so a
+# sign-up org would get AI on Dewin's credits. A failed step 5b, or the arm
+# switched off, therefore keeps sign-up off on this boot.
+if [ "$signup" = true ] && [ "${cc_router_depl:-false}" != true ]; then
+  signup=false
+  note "aroh-self-serve-signup is on, but the deployment arm is not proven on this boot, so sign-up stays off"
+fi
 # The Outlook connect (task 6209): ON only when the metadata says `on`. A
 # missing key is OFF. The code has no member list for Outlook, so with the
 # secrets every member of every org on the box may connect. OFF pins both
