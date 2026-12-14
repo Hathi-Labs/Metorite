@@ -27,6 +27,10 @@ DATA-2g (task 5414) is the bound table. A `make_document` report table runs a
 DATA-3a (task 5415) is built for the types half, dark behind the same flag.
 `Projection.types` gives the Zoho Books fields their column types (§6.1). The meaning ref moved to task 5560.
 
+DATA-3a-ref (task 5560) is built, dark behind `DATASETS_ORGS` and
+`CONNECTION_MODEL_ORGS`. A column of a set keeps a ref to its field in the
+approved meaning model (§6.1). No API connection has a model before SEM-18b.
+
 No other slice is built. The spec holds the state of each slice in §17.
 
 **Tier: INFORMED.** It records a design and its reasons. The slice rows of §17
@@ -1028,7 +1032,7 @@ slice needs an owner act or an owner answer before it can finish.
 | DATA-2f | 2 | **Built for the texts (task 5413), dark.** The words of the tools: the "too large" refusal of `api_read` and the spill line of a list name `data_fetch`. The D247.3 measurement moved to task 5532 | LOW | AGENT-SAFE | `DATASETS_ORGS` | `test_api_chat_tools.py` (extended) | The two texts name `data_fetch`. ~~The 20 scripted questions of §5.1 have a baseline and a result on the task. The measurement costs at most USD 0.50, or the owner approves it first~~ Moved to task 5532 | DATA-2b | 5413 |
 | DATA-2g | 2 | **Built (task 5414), dark.** A `make_document` report table binds a `data_query` result, and the server draws its rows (audit row 16, §7a) | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_document_dataset_tables.py` (new), `test_document_dataset_tables_r8.py` (new, R8), `test_wac_documents.py`, `test_genui_report_refusal.py`, `test_data_query_compile.py`, `test_data_query_limit.py`, `test_tool_schema_diet.py` | `make_document` format `report` only (§7a). A table of 200 rows from a query shows each row. The model sends the query, never a row. R8: a handle of org B, of another member, of a revoked grant, of a room member without the grant and of an expired set gives "not found". The flag off gives the off text. One table spends one `data_query` count | DATA-2c | 5414 |
 | DATA-3a | 3 | Column types from the projection of any template (`Projection.types`). ~~The meaning ref from the meaning model~~ Moved to task 5560 | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (extended), `test_api_projection.py` (extended) | `list_bills` of the Zoho Books template gets a typed column for each projected field. `ops_hash` does not change. ~~A column with a model field carries its ref, and no meaning text~~ Moved to task 5560 | DATA-2b | 5415 |
-| DATA-3a-ref | 3 | The meaning ref of a column: `ref: {entity, key, version}` from the approved meaning model. The entity is `projection.items`, and the key is the projected field name. No match gives no ref | STANDARD | AGENT-SAFE | `DATASETS_ORGS` and `CONNECTION_MODEL_ORGS` | `test_data_fetch.py` (extended), `test_data_fetch_r8.py` (extended, R8) | A column with a model field carries its ref, and no meaning text. A draft model gives no ref. With `CONNECTION_MODEL_ORGS` off, no ref and no model SQL. A model of org B gives no ref to a set of org A. The `data_fetch` answer does not change | DATA-3a | 5560 |
+| DATA-3a-ref | 3 | **BUILT dark (task 5560).** The meaning ref of a column: `ref: {entity, key, version}` from the approved meaning model. The entity is `projection.items`, and the key is the projected field name. No match gives no ref | STANDARD | AGENT-SAFE | `DATASETS_ORGS` and `CONNECTION_MODEL_ORGS` | `test_data_fetch.py` (extended), `test_data_fetch_r8.py` (extended, R8) | A column with a model field carries its ref, and no meaning text. A draft model gives no ref. With `CONNECTION_MODEL_ORGS` off, no ref and no model SQL. A model of org B gives no ref to a set of org A. The `data_fetch` answer does not change | DATA-3a | 5560 |
 | DATA-3d | 3 | Paging and a typed projection on a Salesforce list op, so a second template can fill a set. An audit comes first | HIGH (egress) | AGENT-SAFE | `DATASETS_ORGS` | `test_api_projection.py` (extended), `test_data_fetch.py` (extended), `test_api_connect_salesforce.py` (extended) | A fetch of the Salesforce list op lands typed columns, and `fetch_for` no longer gives `NO_FETCH` for it | DATA-3a | 5561 |
 | DATA-3b-1 | 3 | **Built (task 5416), dark.** A spawn job may name `data_query`. The worker attaches it with the parent's org, member and folded check, through `_api_run_gate`. The flag gates the parse and the worker attach. No child holds `data_fetch`. The API tools of a child are API-10c-S (task 5435), with no flag of their own | HIGH (permission) | AGENT-SAFE. The flip is OWNER-ONLY (`work_plan.md` §6 D4) | `SUBAGENT_DATA_TOOLS_ORGS` | `test_subagent_contract.py` (extended), `test_spawn_api_tools.py` (extended), `test_data_query_r8.py` (R8), `test_flag_reload.py` | A job that names `data_query` returns the totals of a set of the parent's member. The flag off, or a parent without the tool, gives "this chat has no tool". A job that names `data_fetch` is refused. A worker of org A with a handle of org B, or without the grant, gets "not found" | DATA-2c, 5435 | 5416 |
 | DATA-3b-2 | 3 | A child holds `data_fetch`. First the spec answers the three open questions of §9: the mail mark, the API gate and the risk note | HIGH (permission, egress) | AGENT-SAFE, after the spec answers §9 | `SUBAGENT_DATA_TOOLS_ORGS` | `test_spawn_api_tools.py` (extended), `test_data_fetch_r8.py` (extended, R8) | A job that names `data_fetch` makes a set of the parent's member. A child of a mail-holding parent gets the mail refusal. A child fetch spends the parent's limiter and daily budget | DATA-3b-1, DATA-2b | 5562 |
@@ -1077,6 +1081,12 @@ A money column keeps a currency field in its row, so a query can group by
 currency, and the file total refuses a mix. A base-currency (`bcy_*`) field
 is money only where the row has no currency field. Otherwise it is a number. The fences of DATA-3a are `test_data_fetch.py` and
 `test_api_projection.py`.
+
+**Built.** DATA-3a-ref (task 5560), dark behind `DATASETS_ORGS` and
+`CONNECTION_MODEL_ORGS`. `fetch._approved_model` reads the approved model once
+for each fetch, and `fetch.with_refs` writes the ref of §6.1. The answer of
+`data_fetch` does not change. The fences are `test_data_fetch.py` and
+`test_data_fetch_r8.py` (R8).
 
 Two parts are not built in DATA-2b:
 
