@@ -47,6 +47,8 @@
 > The owner still decides LNK-Q3 (the certificate) and LNK-Q4 (the serving place).
 > 🔨 **CONN-10b is BUILT** (2026-12-14, task 6330) and dark behind `LINK_CONNECTOR_ORGS` and
 > `LINK_DOWNLOAD_ON`. The app bar of Integrations shows "Download for Windows" (§3.8.17).
+> 🔨 **CONN-10c is BUILT** (2026-12-14, task 6331) and dark behind `CONNECT_GUIDE_ORGS`, with two
+> shapes for Ishaan to choose: a Tally tile in Browse, and an On-prem rail entry (§3.8.17).
 > 🔨 **LCJ-1 is BUILT** (2026-12-09, task 5677) and dark behind `CONNECT_GUIDE_ORGS`.
 > The Add menu shows "Connect Tally" and "Connect Business Central
 > (on-premises)". Each dialog shows the steps and opens the approval of LNK-4.
@@ -2175,11 +2177,33 @@ slice rows in §3.8.16.
 download button. The app bar, the pairing dialog and the guide draw it, with
 the label "Download for Windows". The page reads `getLinkDownloadFlag` once.
 The button shows when `linkOn` holds and `link_download` is true. The address
-comes from `downloadUrl()`. No macOS button shows, because the edge serves
+comes from `downloadUrl()`.
+
+No macOS button shows, because the edge serves
 only `tally-bridge-setup.exe`. The route takes no sign-in. No public page links
 to it, and it answers 404 while `LINK_DOWNLOAD_ON` is off. The installer has no signature
 until LNK-Q3. Fences: `ConnectorPairModal.test.tsx`, `connectGuide.test.ts`
 and `api.test.ts`.
+
+**CONN-10c (task 6331).** Two shapes ride the gate of the guide entries:
+`LINK_CONNECTOR_ORGS`, `CONNECT_GUIDE_ORGS` and `integrations:manage`.
+
+1. **The tile.** Browse holds a card for Tally and for Business Central
+   (on-premises), under the pill On-prem. A search for "Tally" or "Business
+   Central" finds it. Connect opens `ConnectGuideModal`: download, install,
+   then the code. Browse needs `INTEGRATIONS_CATALOG_ORGS` too.
+2. **The rail.** The view On-prem sits after Connections. It lists the
+   `link` rows through `ConnectionList`, with the computer name, and offers
+   Connect for each kind. The anchor `integrations.onprem` of the shell
+   manifest names the rail row. No new handler, job or palette is added.
+
+Ishaan chooses one shape. The pull request that keeps it removes the other.
+
+**A failed read is not "off".** `getLinkConnectorsFlag` throws on a failed
+read, and a 404 still reads as off. The Add menu then shows the row "Connect a
+computer did not load". Before, the menu hid the entry with no word.
+Fences: `onPrem.test.tsx`, `connectorMenu.test.ts`, `api.test.ts` and
+`test_shell_manifests.py`.
 
 ### 3.9 Who can use an integration (task 3985, ACC-1 and ACC-2 MERGED, ACC-3 and ACC-3b BUILT)
 

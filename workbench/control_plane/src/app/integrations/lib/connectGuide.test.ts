@@ -184,7 +184,8 @@ describe("the Add-menu entries", () => {
     const guides = PAGE_TSX.indexOf("...guides.map(");
     expect(pair).toBeGreaterThan(-1);
     expect(guides).toBeGreaterThan(pair);
-    expect(PAGE_TSX).toMatch(/const guides = guideEntries\(linkOn, api\.connectGuideOn\(list\.data\)\)/);
+    expect(PAGE_TSX).toMatch(/const guideFlag = api\.connectGuideOn\(list\.data\);/);
+    expect(PAGE_TSX).toMatch(/const guides = useMemo\(\(\) => guideEntries\(linkOn, guideFlag\), \[linkOn, guideFlag\]\);/);
     expect(PAGE_TSX).not.toMatch(/getConnectGuideFlag/);
   });
 });

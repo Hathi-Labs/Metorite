@@ -29,7 +29,11 @@ export default function IntegrationsRail({
           label={v.label}
           selected={view === v.id}
           icon={<Icon name={v.icon} className="h-4 w-4 shrink-0" />}
-          buttonProps={{ "aria-current": view === v.id ? "page" : undefined }}
+          // CONN-10c: the On-prem row is the anchor `integrations.onprem` of the shell manifest.
+          buttonProps={{
+            "aria-current": view === v.id ? "page" : undefined,
+            ...(v.id === "onprem" ? { "data-guide": "integrations.onprem" } : {}),
+          }}
           onSelect={() => onSelect(v.id)}
         />
       ))}

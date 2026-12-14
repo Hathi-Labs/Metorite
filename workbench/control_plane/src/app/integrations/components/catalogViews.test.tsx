@@ -307,7 +307,8 @@ describe("the wiring", () => {
   it("draws the catalog only while the shell read says so", () => {
     const page = read("../page.tsx");
     expect(page).toContain("useIntegrationsCatalogOn()");
-    expect(page).toContain("parseView(asked, accessLoading || hasFeature, catalog)");
+    // CONN-10c adds the On-prem gate as the last argument.
+    expect(page).toContain("parseView(asked, accessLoading || hasFeature, catalog, onprem)");
   });
 
   it("opens the one consent dialog from a card, never a second one", () => {
