@@ -38,8 +38,8 @@ Rules that must stay true:
   (``engine.handlers.NODE_TIMEOUTS["channel_post"]``). The send comes first,
   so :func:`offer_window` gives the offer only the time that is left, less
   ``OFFER_MARGIN``, and at most ``OFFER_TIMEOUT``. It calls
-  ``channel_post.after_send_window``, the one window of the offer and of
-  the report at Act and report (CH-TEAM-2e). With less than
+  ``channel_post.after_send_window`` (CH-TEAM-2e). The report at Act and
+  report does not use the window: it runs after the node. With less than
   ``OFFER_MIN`` left, the offer does not run. It marks nothing, and the next
   approved run offers again, because the row of approved runs stays. If the
   node timeout cancelled the offer, a post that went would fail the run, and
@@ -109,8 +109,7 @@ def offer_window(started: float, now: float | None = None) -> float:
     """The seconds that the offer may use. *started* is the
     ``time.monotonic()`` of the start of the post node. The window is the
     rest of the node budget less ``OFFER_MARGIN``, and at most
-    ``OFFER_TIMEOUT``. The report at Act and report uses the same window
-    (``channel_post.after_send_window``)."""
+    ``OFFER_TIMEOUT`` (``channel_post.after_send_window``)."""
     return after_send_window(started, cap=OFFER_TIMEOUT, margin=OFFER_MARGIN, now=now)
 
 

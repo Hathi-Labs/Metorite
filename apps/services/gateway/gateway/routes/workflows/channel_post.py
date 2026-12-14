@@ -50,15 +50,18 @@ ledger row has no decision and the level ``act_and_report``. Each sent post
 and each set-back files one report task for the owner
 (``park.file_owner_report``).
 
-**The time after the send (CH-TEAM-2e, task 6332).** The report of a post
-at Act and report and Mira's offer (``channel_post_offer.py``) run after
-the send, inside the node budget (``NODE_TIMEOUTS["channel_post"]``).
-:func:`after_send_window` is the ONE window of both. It gives the rest of
-the budget less a margin, and at most a cap. The report waits
-:func:`report_window` at most. With less than ``REPORT_MIN`` left, it does
-not run and logs ``workflows.channel_post_report_skipped``. A node timeout
-during the report would fail a run whose post went, and
-:func:`set_back_on_failure` would move each level of the workflow down.
+**The report after the send (CH-TEAM-2e, task 6332).** At Act and report,
+the report of a post that went, or may have gone (D131.3), runs as a
+detached task (:func:`_spawn_report`). ``_REPORT_TASKS`` holds a strong
+reference to it until it ends. The node returns at once, so the node budget
+(``NODE_TIMEOUTS["channel_post"]``) never cuts the report, and the report
+always runs. A fault only logs ``workflows.channel_post_report_failed``. The
+report never runs a second time, because ``park.file_owner_report`` has no
+idempotency key. ⚠️ The report runs after the node returns. A gateway restart
+in that short gap can lose it. Task 6333 (CH-TEAM-2f, a ``reported_at``
+column and a sweep) is the durable fix. Mira's offer
+(``channel_post_offer.py``) still runs inside the node budget, and
+:func:`after_send_window` gives it its window.
 
 **The text (decision 5).** The config is literal: :func:`pinned_post` reads
 the pinned graph of the run, and it refuses a ``{{`` in any value, as publish
@@ -468,7 +471,7 @@ async def run_post(
     from acb_common.db import bind_tenant, release_tenant
     from gateway.team_channels import post_levels, posts
 
-    started = time.monotonic()  # the node budget runs from here (the report, the offer)
+    started = time.monotonic()  # the node budget runs from here (the offer)
     org = str(organization_id or "").strip().lower()
     level = (levels or {}).get(node_id)
     code = precheck(organization_id=org, test_run=test_run, parked=parked,
@@ -513,11 +516,9 @@ async def run_post(
     if by_level:
         state = posts.settle_state(bool(result.sent), str(result.reason or ""))
         if state in (posts.SENT, posts.UNSURE):
-            # CH-TEAM-2e: the report uses only the rest of the node budget,
-            # so the node timeout never cuts it and a post that went never
-            # fails the run.
-            await _report_in_window(facts, post, unsure=state == posts.UNSURE,
-                                    started=started)
+            # CH-TEAM-2e: the report runs after the node, as a detached task,
+            # so the node budget never cuts it and never skips it (D131.3).
+            _spawn_report(facts, post, unsure=state == posts.UNSURE)
     if not result.sent:
         raise _refuse(run_id, str(result.reason or "failed"))
     removed = len(result.verdict.removed) if result.verdict is not None else 0
@@ -721,21 +722,10 @@ async def _report_sent(facts: Any, post: PinnedPost, *, unsure: bool = False) ->
     await park.bump_owner_my_day(facts.organization_id, facts.reader)
 
 
-#: The longest wait of the report after a send at Act and report. The
-#: report is the owner's one notice of a post with no ask (D131.3), so it
-#: waits longer than the offer (``channel_post_offer.OFFER_TIMEOUT``).
-REPORT_TIMEOUT = 15.0
-#: The time that the report keeps free before the node budget ends. It holds
-#: the rollback of a cut report and the return of the node.
-REPORT_MARGIN = 10.0
-#: With less time than this in the window, the report does not run.
-REPORT_MIN = 1.0
-
-
 def after_send_window(started: float, *, cap: float, margin: float,
                       now: float | None = None) -> float:
-    """The seconds that a step after the send may use: the report or the
-    offer (CH-TEAM-2e). *started* is the ``time.monotonic()`` of the start
+    """The seconds that a step after the send may use inside the node
+    budget: the offer (CH-TEAM-2e). *started* is the ``time.monotonic()`` of the start
     of the post node. The window is the rest of the node budget less
     *margin*, and at most *cap*. It is below zero when the budget is gone."""
     budget = NODE_TIMEOUTS.get("channel_post", DEFAULT_NODE_TIMEOUT)
@@ -743,30 +733,33 @@ def after_send_window(started: float, *, cap: float, margin: float,
     return min(cap, budget - used - margin)
 
 
-def report_window(started: float, now: float | None = None) -> float:
-    """The seconds that the report after a send may use."""
-    return after_send_window(started, cap=REPORT_TIMEOUT, margin=REPORT_MARGIN, now=now)
+#: Strong references to the detached reports at Act and report (CH-TEAM-2e).
+#: A bare ``create_task`` result can be garbage-collected while it runs.
+_REPORT_TASKS: set[asyncio.Task[None]] = set()
+#: The name of each detached report task starts with this text.
+REPORT_TASK_PREFIX = "channel-post-report:"
 
 
-async def _report_in_window(
-    facts: Any, post: PinnedPost, *, unsure: bool, started: float,
-) -> None:
-    """:func:`_report_sent` inside :func:`report_window`. It never raises,
-    except a cancel of the node. With less than ``REPORT_MIN`` left, it
-    files nothing and logs the skip. A report that the window cuts rolls
-    back and logs."""
-    window = report_window(started)
-    if window < REPORT_MIN:
-        # The send used the budget. The post went, so the run must not fail.
-        _log.warning("workflows.channel_post_report_skipped", run_id=facts.run_id,
-                     unsure=unsure, window=round(window, 2))
-        return
+def _spawn_report(facts: Any, post: PinnedPost, *, unsure: bool) -> asyncio.Task[None]:
+    """Start :func:`_report_detached` as a task that the node does not wait
+    for. ``_REPORT_TASKS`` holds it until it ends (the idiom of
+    ``notes.recordings._spawn_pipeline``)."""
+    task = asyncio.create_task(_report_detached(facts, post, unsure=unsure),
+                               name=f"{REPORT_TASK_PREFIX}{facts.run_id}")
+    _REPORT_TASKS.add(task)
+    task.add_done_callback(_REPORT_TASKS.discard)
+    return task
+
+
+async def _report_detached(facts: Any, post: PinnedPost, *, unsure: bool) -> None:
+    """:func:`_report_sent` after the node returned. It never raises, and it
+    never runs the report a second time after a fault, because
+    ``park.file_owner_report`` has no idempotency key. A fault, or a cancel
+    at shutdown, only logs."""
     try:
-        await asyncio.wait_for(_report_sent(facts, post, unsure=unsure), window)
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:  # the window cut it: the post went, so only log
-        _log.warning("workflows.channel_post_report_cut", run_id=facts.run_id,
+        await _report_sent(facts, post, unsure=unsure)
+    except (Exception, asyncio.CancelledError) as exc:
+        _log.warning("workflows.channel_post_report_failed", run_id=facts.run_id,
                      unsure=unsure, error=type(exc).__name__)
 
 

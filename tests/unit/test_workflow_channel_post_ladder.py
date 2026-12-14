@@ -39,8 +39,9 @@ reverted.
 | L8 | ``channel_post_level._up_facts`` drops the ``gate_clears_only`` refusal | R8 ``test_p1_an_up_move_with_a_step_beside_or_after_the_post_answers_409`` (both cases) |
 | L9 | ``run_post`` files the report only for ``sent`` | R8 ``test_an_unsure_send_at_act_and_report_files_one_report`` |
 | L10 | ``run_post`` drops the report of the cancel branch | R8 ``test_a_cancelled_send_at_act_and_report_files_one_report`` |
-| E1 | ``run_post`` waits ``_report_sent`` with no window (CH-TEAM-2e) | ``test_e1_the_report_ends_inside_the_budget_that_is_left`` |
-| E2 | ``_report_in_window`` drops the ``REPORT_MIN`` check | ``test_e1_a_send_that_uses_the_budget_skips_the_report_and_the_run_succeeds`` |
+| E1 | ``run_post`` waits the report inline, under the old window of the rest of the budget less 10 s (CH-TEAM-2e) | ``test_e1_a_send_that_uses_the_budget_succeeds_and_files_one_report_after`` |
+| E2 | ``_spawn_report`` drops the strong reference in ``_REPORT_TASKS`` | ``test_e3_the_report_task_is_held_until_it_ends`` |
+| E3 | ``_spawn_report`` runs the report twice | ``test_e1_a_send_that_uses_the_budget_succeeds_and_files_one_report_after`` |
 """
 
 from __future__ import annotations
@@ -342,22 +343,26 @@ def test_ac6_the_claim_reads_the_level_again() -> None:
     assert " ".join(post_levels._CAP_READ_SHARED_SQL.split()).endswith("FOR SHARE")
 
 
-# ── CH-TEAM-2e: the report uses only the rest of the node budget ───────────
+# ── CH-TEAM-2e: the report at Act and report runs after the node ─────────
 
 
 def _report_run(monkeypatch: pytest.MonkeyPatch, *, send_s: float = 0.0,
                 report_s: float = 0.0, budget: float | None = None,
-                fault: bool = False) -> tuple[Any, dict[str, list[Any]]]:
+                fault: bool = False) -> tuple[Any, dict[str, Any]]:
     """``run_post`` at Act and report, with the claim and the send faked.
     The real ``_report_sent`` runs on a fake session. *send_s* is the time
     of the send, and *report_s* the time of the report session. With a
     *budget*, ``run_post`` runs under ``asyncio.wait_for``, as the runner
-    runs a node. *fault* makes the report session raise."""
+    runs a node. *fault* makes the report session raise.
+
+    It records the detached report tasks just after the node returns, and
+    then waits for them explicitly (30 s at most), so a slow box does not
+    flake the test."""
     from gateway.routes.workflows import park
     from gateway.team_channels import store
 
     _flags(monkeypatch)
-    seen: dict[str, list[Any]] = {"opened": [], "filed": [], "bumped": []}
+    seen: dict[str, Any] = {"opened": [], "filed": [], "bumped": [], "warned": []}
 
     async def _claim(*_a: Any, **_k: Any) -> Any:
         return SimpleNamespace(may_send=True, post_id="post-1", reason="")
@@ -393,49 +398,114 @@ def _report_run(monkeypatch: pytest.MonkeyPatch, *, send_s: float = 0.0,
     monkeypatch.setattr(store, "resolve_channel", _channel)
     monkeypatch.setattr(park, "file_owner_report", _file)
     monkeypatch.setattr(park, "bump_owner_my_day", _bump)
-    node = channel_post.run_post(
-        organization_id=ORG, run_id=str(uuid.uuid4()), workflow_id=str(uuid.uuid4()),
-        node_id="post", serialized=_serialized(), parked=None, test_run=False,
-        owner_of=_owner, spent=set(), levels={"post": _grant()})
-    done = asyncio.run(node if budget is None else asyncio.wait_for(node, budget))
-    return done, seen
+    _spy_log(monkeypatch, seen)
+
+    async def body() -> Any:
+        node = channel_post.run_post(
+            organization_id=ORG, run_id=str(uuid.uuid4()), workflow_id=str(uuid.uuid4()),
+            node_id="post", serialized=_serialized(), parked=None, test_run=False,
+            owner_of=_owner, spent=set(), levels={"post": _grant()})
+        done = await (node if budget is None else asyncio.wait_for(node, budget))
+        tasks = set(channel_post._REPORT_TASKS)
+        seen["held"] = tasks
+        seen["filed_at_return"] = len(seen["filed"])
+        if tasks:
+            await asyncio.wait(tasks, timeout=30)
+        seen["held_after"] = set(channel_post._REPORT_TASKS)
+        return done
+
+    return asyncio.run(body()), seen
 
 
-def test_e1_a_send_that_uses_the_budget_skips_the_report_and_the_run_succeeds(
+def _spy_log(monkeypatch: pytest.MonkeyPatch, seen: dict[str, Any]) -> None:
+    real = channel_post._log
+
+    class _Log:
+        def warning(self, event: str, **kw: Any) -> None:
+            seen["warned"].append((event, kw))
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real, name)
+
+    monkeypatch.setattr(channel_post, "_log", _Log())
+
+
+def test_e1_a_send_that_uses_the_budget_succeeds_and_files_one_report_after(
     monkeypatch,
 ) -> None:
-    """CH-TEAM-2e done-when 1. The send uses 0.85 s of a node budget of
-    1 s. The report does not start, so the node timeout does not cut it.
-    ``run_post`` answers ``sent``, nothing raises, and so the run does not
-    fail and ``set_back_on_failure`` moves no level. Mutant E2 (no skip
-    check) goes red here, because the report session opens."""
-    from gateway.routes.workflows.engine import handlers
-
-    monkeypatch.setitem(handlers.NODE_TIMEOUTS, "channel_post", 1.0)
-    monkeypatch.setattr(channel_post, "REPORT_MARGIN", 0.1)
-    monkeypatch.setattr(channel_post, "REPORT_MIN", 0.1)
-    done, seen = _report_run(monkeypatch, send_s=0.85, report_s=0.5, budget=1.0)
+    """CH-TEAM-2e done-when 7. The send uses 1 s of a node budget of 2 s,
+    and the report takes 1.5 s. ``run_post`` returns ``sent`` at Act and
+    report before the node timeout, so the run succeeds and no set-back
+    follows. The report runs after the node and files ONE task (D131.3).
+    Mutant E1 (the report waits inline) and mutant E3 (the report runs
+    twice) go red here."""
+    done, seen = _report_run(monkeypatch, send_s=1.0, report_s=1.5, budget=2.0)
     assert done["sent"] is True and done["level"] == post_levels.ACT_AND_REPORT
-    assert seen == {"opened": [], "filed": [], "bumped": []}
+    assert seen["filed_at_return"] == 0, "the node waited for the report"
+    [filed] = seen["filed"]
+    assert filed["owner"] == OWNER and filed["title"].startswith('Posted to "Shop floor"')
+    assert seen["opened"] == [ORG] and seen["bumped"] == [OWNER]
+    assert seen["warned"] == []
 
 
-def test_e1_the_report_ends_inside_the_budget_that_is_left(monkeypatch) -> None:
-    """The send uses 1 s of a node budget of 2 s. The report takes 5 s, so
-    the window of 0.9 s cuts it, and it files nothing. ``run_post``
-    answers ``sent`` before the node timeout. Mutant E1 (no bound) goes red
-    here: the node timeout cuts the report and fails the run."""
-    from gateway.routes.workflows.engine import handlers
-
-    monkeypatch.setitem(handlers.NODE_TIMEOUTS, "channel_post", 2.0)
-    monkeypatch.setattr(channel_post, "REPORT_MARGIN", 0.1)
-    monkeypatch.setattr(channel_post, "REPORT_MIN", 0.1)
-    done, seen = _report_run(monkeypatch, send_s=1.0, report_s=5.0, budget=2.0)
-    assert done["sent"] is True and done["level"] == post_levels.ACT_AND_REPORT
-    assert seen["opened"] == [ORG]
-    assert seen["filed"] == [] and seen["bumped"] == []
+def test_e2_a_fault_in_the_detached_report_raises_nothing_and_logs(monkeypatch) -> None:
+    """The report session raises. The run still answers ``sent``, the task
+    ends with no exception, it files nothing, and it logs the fault once.
+    It does not run the report a second time."""
+    done, seen = _report_run(monkeypatch, fault=True)
+    assert done["sent"] is True
+    [task] = seen["held"]
+    assert task.done() and not task.cancelled() and task.exception() is None
+    assert seen["opened"] == [ORG] and seen["filed"] == [] and seen["bumped"] == []
+    assert [e for e, _ in seen["warned"]] == ["workflows.channel_post_report_failed"]
 
 
-def test_a_report_inside_the_window_files_one_task(monkeypatch) -> None:
+def test_e2_a_fault_outside_the_report_session_is_logged_too(monkeypatch) -> None:
+    """A fault that ``_report_sent`` does not catch, or a cancel at
+    shutdown, ends in ``_report_detached``. Neither raises, and each logs
+    ``workflows.channel_post_report_failed``."""
+    seen: dict[str, Any] = {"warned": []}
+    _spy_log(monkeypatch, seen)
+    facts = SimpleNamespace(run_id="run-1")
+    post = channel_post.pinned_post(_serialized(), "post")
+
+    async def _boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("the cache is down")
+
+    async def _hang(*_a: Any, **_k: Any) -> None:
+        await asyncio.sleep(30)
+
+    async def body() -> list[Any]:
+        monkeypatch.setattr(channel_post, "_report_sent", _boom)
+        one = channel_post._spawn_report(facts, post, unsure=False)
+        await asyncio.wait({one}, timeout=30)
+        monkeypatch.setattr(channel_post, "_report_sent", _hang)
+        two = channel_post._spawn_report(facts, post, unsure=True)
+        await asyncio.sleep(0)
+        two.cancel()
+        await asyncio.wait({two}, timeout=30)
+        return [one, two]
+
+    for task in asyncio.run(body()):
+        assert task.done() and task.exception() is None
+    assert [(e, kw["error"]) for e, kw in seen["warned"]] == [
+        ("workflows.channel_post_report_failed", "RuntimeError"),
+        ("workflows.channel_post_report_failed", "CancelledError")]
+
+
+def test_e3_the_report_task_is_held_until_it_ends(monkeypatch) -> None:
+    """``_REPORT_TASKS`` holds a strong reference to the report task while
+    it runs, so the garbage collector cannot drop it. It lets go when the
+    task ends. Mutant E2 (no strong reference) goes red here."""
+    done, seen = _report_run(monkeypatch, report_s=0.5)
+    assert done["sent"] is True
+    [task] = seen["held"]
+    assert task.get_name().startswith(channel_post.REPORT_TASK_PREFIX)
+    assert task.done() and task not in seen["held_after"]
+    assert len(seen["filed"]) == 1
+
+
+def test_a_report_with_the_budget_free_files_one_task(monkeypatch) -> None:
     """The control: with the budget free, the report files one task for the
     owner and bumps My Day, as before."""
     done, seen = _report_run(monkeypatch)
@@ -445,26 +515,10 @@ def test_a_report_inside_the_window_files_one_task(monkeypatch) -> None:
     assert seen["bumped"] == [OWNER]
 
 
-def test_a_fault_in_the_report_never_fails_the_run(monkeypatch) -> None:
-    done, seen = _report_run(monkeypatch, fault=True)
-    assert done["sent"] is True
-    assert seen["opened"] == [ORG] and seen["filed"] == [] and seen["bumped"] == []
-
-
-def test_the_report_keeps_ten_seconds_of_the_node_budget() -> None:
-    """The real margin, not a patched one. With 9 s of the node budget left,
-    the window is under ``REPORT_MIN``, so the report does not run."""
-    from gateway.routes.workflows.engine import handlers
-
-    budget = handlers.NODE_TIMEOUTS["channel_post"]
-    assert channel_post.report_window(0.0, now=0.0) == channel_post.REPORT_TIMEOUT
-    assert channel_post.report_window(0.0, now=budget - 9.0) < channel_post.REPORT_MIN
-    assert channel_post.report_window(0.0, now=budget - 12.0) == pytest.approx(2.0)
-
-
-def test_the_report_and_the_offer_use_one_window() -> None:
-    """CH-TEAM-2e: ``after_send_window`` is the ONE window of the report and
-    of the offer. Neither module reads the node budget itself."""
+def test_the_offer_window_reads_the_node_budget_in_one_place() -> None:
+    """CH-TEAM-2e: ``after_send_window`` gives the offer its window. Only
+    ``channel_post.py`` reads the node budget. The report at Act and report
+    has no window: it runs after the node."""
     from gateway.routes.workflows import channel_post_offer as offer
 
     for now in (0.0, 50.0, 85.0, 120.0):
@@ -473,6 +527,8 @@ def test_the_report_and_the_offer_use_one_window() -> None:
     for name in ("channel_post.py", "channel_post_offer.py"):
         code = (_GATEWAY / "routes" / "workflows" / name).read_text(encoding="utf-8")
         assert code.count("NODE_TIMEOUTS.get(") == (1 if name == "channel_post.py" else 0)
+    for gone in ("report_window", "REPORT_MIN", "_report_in_window"):
+        assert not hasattr(channel_post, gone), gone
 
 
 @pytest.mark.parametrize("over", [

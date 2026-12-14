@@ -541,8 +541,10 @@ async def test_e1_a_send_that_uses_the_budget_succeeds_and_keeps_the_level(
     lw, monkeypatch,
 ) -> None:
     """CH-TEAM-2e (task 6332). The send uses most of the node budget at Act
-    and report. The report does not start, so the node timeout does not cut
-    it. The run succeeds, the row is ``sent``, and the level stays."""
+    and report. The report runs after the node, so the node timeout cannot
+    cut it. The run succeeds, the row is ``sent``, the level stays, and the
+    owner gets exactly ONE report (D131.3). ``_start`` waits for the
+    detached report task (``_drain``)."""
     from gateway.routes.workflows.engine import handlers
 
     async def slow() -> None:
@@ -551,11 +553,12 @@ async def test_e1_a_send_that_uses_the_budget_succeeds_and_keeps_the_level(
     await _climb(lw)
     _use_adapter(slow)
     monkeypatch.setitem(handlers.NODE_TIMEOUTS, "channel_post", 2.0)
-    monkeypatch.setattr(channel_post, "REPORT_MARGIN", 0.5)
-    monkeypatch.setattr(channel_post, "REPORT_MIN", 0.5)
     run_id = await _start(lw)
     assert _run(lw, run_id).status == "succeeded", _run(lw, run_id)
+    assert not channel_post._REPORT_TASKS, "a report task is still open"
     [row] = _posts(lw)
     assert (row.state, row.level) == ("sent", "act_and_report")
     assert _level(lw).level == post_levels.ACT_AND_REPORT
-    assert _reports(lw, "Posted to") == [] and _reports(lw, "Each post of") == []
+    [report] = _reports(lw, "Posted to")
+    assert TEXT in report.description
+    assert _reports(lw, "Each post of") == []
