@@ -1,0 +1,522 @@
+"""Task 5999: the deployment-key arm of the Router on an Aroh box.
+
+Three files make it: ``deploy/gcp/cc_key.sh`` (the box step), the arm block
+of ``deploy/gcp/render_env.sh`` (the render), and
+``scripts/aroh_console_ai_arm.py`` (the mirror and the proof).
+
+The rules this file fences:
+
+1. The render presents the deployment key, and sets
+   ``CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY=true``, ONLY when the switch is
+   on AND this boot proved the arm (``/run/aroh/cc-ai-arm`` says ``armed``) AND
+   the key file holds a deployment key. Then the org key is blank, because it
+   wins a tie in ``router_credential()``. In every other case the org key
+   stays and the flag is false, so the flag is never armed with a blank key.
+2. The proof is the Router's own read: each member of Dewin and Kaveri
+   resolves to exactly one Console org with AI. A member of an org that is not
+   mirrored (a self-signup org) resolves to nothing, so the Router refuses it.
+3. The mirror only ADDS rows. It never changes a membership, never moves a
+   placement, and writes no credit and no seat.
+
+The R8 half SKIPS without ``CUSTOMER_CONSOLE_DATABASE_URL`` and
+``TENANT_LADDER_DATABASE_URL``. A skip is not a pass: run it with
+``~/lanes/r8run`` or ``scripts/dev_db.sh``.
+
+Mutations (R7):
+
+| # | Mutation | Test that fails |
+|---|---|---|
+| M1 | the render arms with no ``armed`` state | ``test_render_on_not_proven_keeps_the_org_key`` |
+| M2 | the render keeps the org key when armed | ``test_render_on_and_proven_presents_the_deployment_key`` |
+| M3 | the render takes a file that is not a deployment key | ``test_render_refuses_a_bad_key_file`` |
+| M4 | ``mirror`` says armed while a member does not resolve | ``test_mirror_holds_when_a_member_is_in_a_second_org`` |
+| M5 | ``mirror`` changes an existing membership | ``test_mirror_adds_and_never_changes_a_membership`` |
+| M6 | ``mirror`` moves a placement | ``test_mirror_holds_on_a_placement_elsewhere`` |
+"""
+from __future__ import annotations
+
+import importlib.util
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+GCP = ROOT / "deploy" / "gcp"
+NAME_LINE = re.compile(r"^\s*([A-Z_][A-Z0-9_]*)=(.*)$")
+FAKE_ORG_KEY = "cc_live_" + "o" * 24
+FAKE_DEPL_KEY = "cc_depl_" + "a" * 12 + "_" + "b" * 20
+
+needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+
+
+def _read(p: Path) -> str:
+    return p.read_text(encoding="utf-8")
+
+
+def _names(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        m = NAME_LINE.match(line)
+        if m:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+# ── The static wiring ───────────────────────────────────────────────────────
+
+
+def test_the_template_names_both_settings_from_the_render():
+    names = _names(_read(GCP / "env" / "app.env.template"))
+    assert names["CUSTOMER_CONSOLE_DEPLOYMENT_KEY"] == "{{var:CC_DEPLOYMENT_KEY}}"
+    assert names["CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY"] == "{{var:CC_ROUTER_USES_DEPLOYMENT_KEY}}"
+    assert names["CUSTOMER_CONSOLE_ORG_KEY"] == "{{secret?:cc-org-key}}"
+
+
+def test_the_setting_names_are_the_gateway_fields():
+    from acb_common.settings import Settings
+
+    assert "customer_console_deployment_key" in Settings.model_fields
+    assert Settings.model_fields["customer_console_router_uses_deployment_key"].default is False
+
+
+def test_production_turns_it_on_for_dewin():
+    names = _names(_read(GCP / "gcp.prod.conf"))
+    assert names["AROH_CC_DEPLOYMENT_KEY"] == "on"
+    assert names["AROH_CC_KEY_ORG"] == "ecdb2d7b-c865-433b-80ad-ec791f89c422"
+    assert "AROH_CC_DEPLOYMENT_KEY" not in _names(_read(GCP / "gcp.conf"))
+
+
+def test_infra_always_writes_both_metadata_keys():
+    text = _read(GCP / "infra.sh")
+    assert 'm="$m,aroh-cc-deployment-key=${AROH_CC_DEPLOYMENT_KEY:-off}"' in text
+    assert 'm="$m,aroh-cc-key-org=${AROH_CC_KEY_ORG:-none}"' in text
+
+
+def test_deploy_runs_the_box_step_before_the_services_and_renders_again():
+    text = _read(GCP / "deploy.sh")
+    step = text.index('bash "$GCP_DIR/cc_key.sh"')
+    assert text.index('bash "$GCP_DIR/db_init.sh"') < step < text.index('say "7. The services"')
+    # The render runs again after the box step, inside the same `on` branch.
+    assert step < text.index('bash "$GCP_DIR/render_env.sh"', step) < text.index('say "7. The services"')
+
+
+def test_the_box_step_keeps_the_token_off_every_output():
+    text = _read(GCP / "cc_key.sh")
+    # The mint's stdout goes to a root file, never to the log.
+    assert '> "$tmp" 2>>"$err" </dev/null' in text
+    assert 'mv -f "$tmp" "$key_file"' in text
+    # The state file is written only on the `armed` verdict.
+    assert text.count('> "$state_file"') == 1
+    assert 'if [ "$verdict" = armed ]; then' in text
+    # Nothing echoes the token or the key file.
+    assert 'echo "$token' not in text and 'cat "$key_file"' not in text
+
+
+# ── The render, with stubs ──────────────────────────────────────────────────
+
+
+def _render_code() -> str:
+    """The real code, from the arm block to the end of the var table."""
+    text = _read(GCP / "render_env.sh")
+    start = text.index("# The deployment-key arm of the Router (task 5999).")
+    end = text.index('\nrender "$GCP_DIR/env/app.env.template"')
+    return text[start:end]
+
+
+def _render(tmp_path: Path, *, switch: str, state: str | None,
+            key: str | None) -> tuple[subprocess.CompletedProcess[str], Path]:
+    out = tmp_path / "out"
+    out.mkdir()
+    run = tmp_path / "run"
+    run.mkdir()
+    etc = tmp_path / "etc"
+    etc.mkdir()
+    if state is not None:
+        (run / "cc-ai-arm").write_text(state, encoding="utf-8")
+    if key is not None:
+        (etc / "cc-deployment-key").write_text(key, encoding="utf-8")
+    script = tmp_path / "render.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f". '{(GCP / 'lib.sh').as_posix()}'\n"
+        f"GCP_DIR='{GCP.as_posix()}'\n"
+        f". '{(GCP / 'gcp.conf').as_posix()}'\n"
+        f"AROH_RUN='{run.as_posix()}'\n"
+        f"AROH_ETC='{etc.as_posix()}'\n"
+        "fail() { printf 'FAIL %s\\n' \"$*\" >&2; exit 1; }\n"
+        "note() { printf 'NOTE %s\\n' \"$*\" >&2; }\n"
+        'as_acb() { "$@"; }\n'
+        "md_key() { case \"$1\" in instance/attributes/aroh-cc-deployment-key) printf '%s' \"$SWITCH\" ;; "
+        "instance/name) printf 'aroh-prod-1' ;; *) printf '' ;; esac; }\n"
+        "org_ids() { printf ''; }\n"
+        "deployment_label() { printf 'aroh-prod'; }\n"
+        "acb_env() { printf 'prod'; }\n"
+        "declare -A cache=()\n"
+        'missing=""\n'
+        "load() { [ -n \"${cache[$1]+x}\" ] && return 0; "
+        "if [ \"$1\" = cc-org-key ]; then cache[$1]=\"$ORG_KEY\"; else cache[$1]=\"fake-$1\"; fi; }\n"
+        "prefix=aroh-prod base=example.test sql_ip=10.44.0.10 sslmode=verify-ca\n"
+        "demo_email='' email_otp=false gmail_connect=false gmail_members=''\n"
+        "email_sync=false router_serving=true\n"
+        "seed='none'\n"
+        + _render_code()
+        + f"\nrender \"$GCP_DIR/env/app.env.template\" '{(out / 'app.env').as_posix()}'\n",
+        encoding="utf-8", newline="\n",
+    )
+    env = {**os.environ, "SWITCH": switch, "ORG_KEY": FAKE_ORG_KEY}
+    r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    return r, tmp_path
+
+
+def _app(root: Path) -> dict[str, str]:
+    return _names(_read(root / "out" / "app.env"))
+
+
+@needs_bash
+def test_render_off_is_as_before(tmp_path: Path):
+    r, root = _render(tmp_path, switch="off", state="armed", key=FAKE_DEPL_KEY)
+    assert r.returncode == 0, r.stderr
+    app = _app(root)
+    assert app["CUSTOMER_CONSOLE_ORG_KEY"] == FAKE_ORG_KEY
+    assert app["CUSTOMER_CONSOLE_DEPLOYMENT_KEY"] == ""
+    assert app["CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY"] == "false"
+    assert not (root / "run" / "cc-org-key").exists()
+
+
+@needs_bash
+@pytest.mark.parametrize("state,key", [(None, FAKE_DEPL_KEY), ("held", FAKE_DEPL_KEY),
+                                       ("armed", None), ("armed", "")])
+def test_render_on_not_proven_keeps_the_org_key(tmp_path: Path, state, key):
+    r, root = _render(tmp_path, switch="on", state=state, key=key)
+    assert r.returncode == 0, r.stderr
+    app = _app(root)
+    assert app["CUSTOMER_CONSOLE_ORG_KEY"] == FAKE_ORG_KEY
+    assert app["CUSTOMER_CONSOLE_DEPLOYMENT_KEY"] == ""
+    assert app["CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY"] == "false"
+    # The org key goes to the root-only tmpfs file for cc_key.sh.
+    assert _read(root / "run" / "cc-org-key") == FAKE_ORG_KEY
+
+
+@needs_bash
+def test_render_on_and_proven_presents_the_deployment_key(tmp_path: Path):
+    r, root = _render(tmp_path, switch="on", state="armed\n", key=FAKE_DEPL_KEY)
+    assert r.returncode == 0, r.stderr
+    app = _app(root)
+    assert app["CUSTOMER_CONSOLE_DEPLOYMENT_KEY"] == FAKE_DEPL_KEY
+    assert app["CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY"] == "true"
+    assert app["CUSTOMER_CONSOLE_ORG_KEY"] == ""
+    # The token is never in the log of the render.
+    assert FAKE_DEPL_KEY not in r.stderr and FAKE_DEPL_KEY not in r.stdout
+
+
+@needs_bash
+def test_render_refuses_a_bad_key_file(tmp_path: Path):
+    r, _ = _render(tmp_path, switch="on", state="armed", key="cc_live_" + "x" * 24)
+    assert r.returncode != 0
+    assert "does not hold a deployment key" in r.stderr
+
+
+@needs_bash
+def test_render_refuses_an_unknown_switch(tmp_path: Path):
+    r, _ = _render(tmp_path, switch="yes", state=None, key=None)
+    assert r.returncode != 0
+    assert "aroh-cc-deployment-key must be on or off" in r.stderr
+
+
+# ── The mirror and the proof (R8) ───────────────────────────────────────────
+
+_CC_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
+_TENANT_URL = os.environ.get("TENANT_LADDER_DATABASE_URL", "").strip()
+r8 = pytest.mark.skipif(
+    not (_CC_URL and _TENANT_URL),
+    reason="R8: CUSTOMER_CONSOLE_DATABASE_URL and TENANT_LADDER_DATABASE_URL unset. "
+           "A skip here is not a pass.",
+)
+
+
+def _tool():
+    spec = importlib.util.spec_from_file_location(
+        "aroh_console_ai_arm", ROOT / "scripts" / "aroh_console_ai_arm.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    sys.modules["aroh_console_ai_arm"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(scope="module")
+def engines():
+    if not (_CC_URL and _TENANT_URL):
+        pytest.skip("R8 databases unset")
+    from sqlalchemy import create_engine
+
+    from tests.unit._customer_console_ladder import apply_ladder
+
+    cc = create_engine(_CC_URL, future=True)
+    with cc.begin() as conn:
+        apply_ladder(conn)
+    tenant = create_engine(_TENANT_URL, future=True)
+    yield cc, tenant
+    cc.dispose()
+    tenant.dispose()
+
+
+def _tenant_org(tenant, members: list[tuple[str, str, str]]) -> str:
+    """One tenant org with members ``(email, role_slug, status)``."""
+    from sqlalchemy import text
+
+    org = str(uuid.uuid4())
+    slug = f"arm-{org[:8]}"
+    with tenant.begin() as c:
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+        c.execute(text("INSERT INTO organization (id, slug, display_name) VALUES (:o, :s, :s)"),
+                  {"o": org, "s": slug})
+        for rank, role in enumerate(("owner", "admin", "member")):
+            c.execute(text(
+                "INSERT INTO org_role (organization_id, slug, display_name, description, is_system, rank) "
+                "VALUES (:o, :r, :r, :r, true, :k)"), {"o": org, "r": role, "k": rank * 10})
+        for email, role, status in members:
+            uid = c.execute(text(
+                "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+                "VALUES (:e, :e, 'employee', :st, CAST(:o AS uuid)) RETURNING id"),
+                {"e": email, "o": org, "st": status}).scalar()
+            rid = c.execute(text(
+                "SELECT id FROM org_role WHERE organization_id = CAST(:o AS uuid) AND slug = :r"),
+                {"o": org, "r": role}).scalar()
+            c.execute(text("INSERT INTO user_role (user_id, role_id) VALUES (:u, :r)"),
+                      {"u": uid, "r": rid})
+    return org
+
+
+def _console_org_with_key(cc, deployment_id: str | None) -> tuple[str, str]:
+    """A Console org (placed on *deployment_id* when given) and its org key."""
+    from customer_console import store
+    from customer_console.keys import mint_key
+
+    slug = f"cc-{uuid.uuid4().hex[:10]}"
+    with cc.begin() as c:
+        org = store.ensure_organization(c, slug=slug, name=slug)
+        if deployment_id:
+            store.place_organization(c, org_id=org, deployment_id=deployment_id)
+        minted = mint_key()
+        from sqlalchemy import text
+
+        c.execute(text(
+            "INSERT INTO llm_api_key (organization_id, prefix, key_hash, label) "
+            "VALUES (CAST(:o AS uuid), :p, :h, 'test')"),
+            {"o": org, "p": minted.prefix, "h": minted.key_hash})
+    return org, minted.token
+
+
+def _box(cc) -> tuple[str, str]:
+    from tests.unit._customer_console_ladder import ensure_deployment
+
+    label = f"aroh-t{uuid.uuid4().hex[:8]}"
+    with cc.begin() as c:
+        return label, ensure_deployment(c, label=label)
+
+
+def _emails(n: int) -> list[str]:
+    tag = uuid.uuid4().hex[:8]
+    return [f"m{i}.{tag}@arm.test" for i in range(n)]
+
+
+def _run_mirror(tool, cc, tenant, *, label, key_org=None, slug_orgs=(), org_key=""):
+    out = io.StringIO()
+    ok = tool.mirror(cc, tenant, deployment_label=label, key_org=key_org,
+                     slug_orgs=list(slug_orgs), org_key=org_key, out=out)
+    return ok, out.getvalue().splitlines()
+
+
+@r8
+def test_mirror_arms_dewin_and_kaveri_and_a_self_signup_resolves_to_nothing(engines):
+    from customer_console import store
+    from sqlalchemy import text
+
+    tool = _tool()
+    cc, tenant = engines
+    label, dep = _box(cc)
+    owner, admin, member, invited = _emails(4)
+    dewin = _tenant_org(tenant, [(owner, "owner", "active"), (admin, "admin", "active"),
+                                 (member, "member", "active"), (invited, "member", "invited")])
+    (k_owner,) = _emails(1)
+    kaveri = _tenant_org(tenant, [(k_owner, "owner", "active")])
+    (stranger,) = _emails(1)
+    _tenant_org(tenant, [(stranger, "owner", "active")])  # a self-signup org
+    dewin_cc, org_key = _console_org_with_key(cc, deployment_id=None)
+
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
+                            slug_orgs=[kaveri], org_key=org_key)
+    assert ok, lines
+    assert lines[-1] == "armed"
+    assert f"AROH-CC-AI tenant={dewin} console_org={dewin_cc} placement=new members=4 added=4 resolved=4" in lines
+    with cc.begin() as c:
+        for e in (owner, admin, member, invited):
+            vis = store.deployment_visible_orgs(c, deployment_id=dep, email=e)
+            assert [v["organization_id"] for v in vis] == [dewin_cc]
+        k_vis = store.deployment_visible_orgs(c, deployment_id=dep, email=k_owner)
+        assert len(k_vis) == 1 and k_vis[0]["organization_id"] != dewin_cc
+        # The self-signup org was not named, so its member resolves to nothing:
+        # the Router answers 403 for it.
+        assert store.deployment_visible_orgs(c, deployment_id=dep, email=stranger) == []
+        # The roles follow the tenant, and the invited member stays invited.
+        rows = dict(c.execute(text(
+            "SELECT ui.email::text, m.role || '/' || m.status FROM org_membership m "
+            "JOIN user_identity ui ON ui.id = m.user_identity_id "
+            "WHERE m.organization_id = CAST(:o AS uuid)"), {"o": dewin_cc}).all())
+    assert rows[owner] == "owner/active" and rows[admin] == "admin/active"
+    assert rows[member] == "member/active" and rows[invited] == "member/invited"
+
+    # A second run is a no-op that still says armed.
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
+                            slug_orgs=[kaveri], org_key=org_key)
+    assert ok and "placement=present members=4 added=0 resolved=4" in lines[0]
+
+
+@r8
+def test_mirror_writes_no_credit_and_no_seat(engines):
+    from sqlalchemy import text
+
+    tool = _tool()
+    cc, tenant = engines
+    label, _ = _box(cc)
+    (owner,) = _emails(1)
+    dewin = _tenant_org(tenant, [(owner, "owner", "active")])
+    dewin_cc, org_key = _console_org_with_key(cc, deployment_id=None)
+    (k_owner,) = _emails(1)
+    kaveri = _tenant_org(tenant, [(k_owner, "owner", "active")])
+
+    def counts():
+        with cc.begin() as c:
+            return tuple(c.execute(text(f"SELECT count(*) FROM {t}")).scalar()
+                         for t in ("credit_ledger", "seat_assignment", "seat_grant"))
+
+    before = counts()
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
+                            slug_orgs=[kaveri], org_key=org_key)
+    assert ok, lines
+    assert counts() == before
+
+
+@r8
+def test_mirror_adds_and_never_changes_a_membership(engines):
+    from sqlalchemy import text
+
+    tool = _tool()
+    cc, tenant = engines
+    label, dep = _box(cc)
+    (owner,) = _emails(1)
+    dewin = _tenant_org(tenant, [(owner, "owner", "active")])
+    dewin_cc, org_key = _console_org_with_key(cc, deployment_id=dep)
+    from customer_console import store
+
+    with cc.begin() as c:
+        ident = store.ensure_identity(c, email=owner)
+        c.execute(text(
+            "INSERT INTO org_membership (organization_id, user_identity_id, role, status) "
+            "VALUES (CAST(:o AS uuid), CAST(:i AS uuid), 'member', 'suspended')"),
+            {"o": dewin_cc, "i": ident})
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin, org_key=org_key)
+    assert "added=0" in lines[0]
+    with cc.begin() as c:
+        row = c.execute(text(
+            "SELECT role, status FROM org_membership WHERE organization_id = CAST(:o AS uuid)"),
+            {"o": dewin_cc}).one()
+    assert tuple(row) == ("member", "suspended")
+    # deployment_visible_orgs does not read the status, so the proof passes.
+    assert ok and lines[-1] == "armed"
+
+
+@r8
+def test_mirror_holds_when_a_member_is_in_a_second_org(engines):
+    tool = _tool()
+    cc, tenant = engines
+    label, dep = _box(cc)
+    (both,) = _emails(1)
+    dewin = _tenant_org(tenant, [(both, "owner", "active")])
+    dewin_cc, org_key = _console_org_with_key(cc, deployment_id=None)
+    other_cc, _ = _console_org_with_key(cc, deployment_id=dep)
+    from customer_console import store
+    from sqlalchemy import text
+
+    with cc.begin() as c:
+        ident = store.ensure_identity(c, email=both)
+        c.execute(text(
+            "INSERT INTO org_membership (organization_id, user_identity_id, role, status) "
+            "VALUES (CAST(:o AS uuid), CAST(:i AS uuid), 'member', 'active')"),
+            {"o": other_cc, "i": ident})
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin, org_key=org_key)
+    assert not ok
+    assert lines[-1].startswith("held: 1 of 1 members")
+    assert both not in "\n".join(lines)  # no email in the output
+
+
+@r8
+def test_mirror_holds_on_a_placement_elsewhere(engines):
+    from customer_console import store
+
+    tool = _tool()
+    cc, tenant = engines
+    label, dep = _box(cc)
+    _, other_dep = _box(cc)
+    (owner,) = _emails(1)
+    dewin = _tenant_org(tenant, [(owner, "owner", "active")])
+    dewin_cc, org_key = _console_org_with_key(cc, deployment_id=other_dep)
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin, org_key=org_key)
+    assert not ok and "placed on another deployment" in lines[-1]
+    with cc.begin() as c:
+        assert store.current_placement(c, org_id=dewin_cc) == other_dep
+
+
+@r8
+@pytest.mark.parametrize("org_key", ["", "cc_live_" + "z" * 24])
+def test_mirror_holds_without_a_live_org_key(engines, org_key):
+    tool = _tool()
+    cc, tenant = engines
+    label, _ = _box(cc)
+    (owner,) = _emails(1)
+    dewin = _tenant_org(tenant, [(owner, "owner", "active")])
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin, org_key=org_key)
+    assert not ok and lines[-1].startswith("held: the org key")
+
+
+@r8
+def test_mirror_holds_on_an_unknown_box(engines):
+    tool = _tool()
+    cc, tenant = engines
+    ok, lines = _run_mirror(tool, cc, tenant, label="aroh-nobox-" + uuid.uuid4().hex[:6],
+                            key_org=str(uuid.uuid4()), org_key=FAKE_ORG_KEY)
+    assert not ok and lines == [lines[-1]] and lines[-1].startswith("held: no Console deployment")
+
+
+@r8
+def test_check_key_reads_live_box_and_capabilities(engines):
+    from tests.unit._customer_console_ladder import mint_deployment_key
+
+    tool = _tool()
+    cc, _ = engines
+    label, dep = _box(cc)
+    other_label, other_dep = _box(cc)
+    caps = ["resolve", "provision", "serve", "member_admin"]
+    with cc.begin() as c:
+        token = mint_deployment_key(c, deployment_id=dep, capabilities=caps)
+        narrow = mint_deployment_key(c, deployment_id=dep, capabilities=["resolve"])
+        foreign = mint_deployment_key(c, deployment_id=other_dep, capabilities=caps)
+    with cc.begin() as c:
+        assert tool.check_key(c, token=token, deployment_label=label, capabilities=caps)
+        assert not tool.check_key(c, token=narrow, deployment_label=label, capabilities=caps)
+        assert not tool.check_key(c, token=foreign, deployment_label=label, capabilities=caps)
+        assert not tool.check_key(c, token=token[:-2] + "xx", deployment_label=label, capabilities=caps)
+        assert not tool.check_key(c, token="", deployment_label=label, capabilities=caps)
+        assert not tool.check_key(c, token=FAKE_ORG_KEY, deployment_label=label, capabilities=caps)
+    _ = other_label

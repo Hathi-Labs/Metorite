@@ -12,6 +12,8 @@
 #   3. Redis (acb.service with 60-aroh-redis-only.conf),
 #   4. the Python env (uv sync), as acb,
 #   5. the databases (db_init.sh), as acb,
+#      5b. the deployment key of the Console (cc_key.sh, task 5999), only
+#          with aroh-cc-deployment-key=on, then the env files again,
 #   6. the two Next.js builds, as acb, when the commit changed,
 #   7. the services, in order, each waited for. The MCP edge comes last,
 #      and it runs dark (AROH-7b, task 4927): its failure does not stop
@@ -147,6 +149,22 @@ esac
 # ── 5. The databases ────────────────────────────────────────────────────────
 say "5. The databases"
 as_acb env APP_DIR="$APP" bash "$GCP_DIR/db_init.sh"
+
+# ── 5b. The deployment key of the Console (task 5999) ───────────────────────
+# Only with the metadata key aroh-cc-deployment-key=on. cc_key.sh mints the
+# key when the box has no live one, mirrors the members of Dewin and Kaveri,
+# and writes /run/aroh/cc-ai-arm only when each one resolves. Then the env
+# files are rendered again, so step 7 starts the gateway on the arm that was
+# proven in THIS run. A failure keeps the org key and never stops the deploy.
+say "5b. The deployment key of the Console"
+cc_switch="$(md_key instance/attributes/aroh-cc-deployment-key)" || exit 1
+if [ "${cc_switch:-off}" = on ]; then
+  bash "$GCP_DIR/cc_key.sh" || { rm -f "$AROH_RUN/cc-ai-arm"; printf 'AROH-CC-KEY state=failed\n'; }
+  bash "$GCP_DIR/render_env.sh"
+else
+  rm -f "$AROH_RUN/cc-ai-arm"
+  printf 'AROH-CC-KEY state=off\n'
+fi
 
 # ── 6. The Next.js builds ───────────────────────────────────────────────────
 # A build runs only when the commit changed, so a plain reboot is quick. The
@@ -522,8 +540,8 @@ fi
 # "New customer" in the operator console places an organization on a box by its
 # label, and it answers 404 while the Console has no row for that label. This
 # step makes the row when it is missing, and changes nothing after that.
-# ⚠️ It mints NO key. A deployment key is the owner's act (customer_console.md
-# §8 gate 7), and no step of this file makes one.
+# ⚠️ It mints NO key. The one key that a step makes is the Router key of
+# step 5b (cc_key.sh, task 5999, approved by Ishaan under D270).
 # A failure prints state=failed and the deploy goes on: the app serves without
 # the row. The error text goes to a root-only file. One line of it goes to the
 # log, with any password of a database URL taken out: the last line that names
