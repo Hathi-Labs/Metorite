@@ -22,6 +22,10 @@ module holds the store of that step:
 * :func:`read_pause` and :func:`set_pause` read and write the pause key
   :data:`PAUSE_KEY` of ``org_settings``. Only
   ``routes/admin/team_channel_posts.py`` calls :func:`set_pause`.
+* :func:`recent_posts`, :func:`approved_streak`, :func:`offered_since_edit`
+  and :func:`mark_offered` hold the ledger half of Mira's offer
+  (CH-TEAM-2d-2, migration 786). ``routes/workflows/channel_post_offer.py``
+  calls them.
 
 Rules that must stay true:
 
@@ -45,7 +49,9 @@ Rules that must stay true:
 * It never calls ``resolve_session_access`` (D-CHT-2).
 
 Fences: ``tests/unit/test_workflow_channel_post.py`` and
-``tests/unit/test_workflow_channel_post_r8.py`` (R8).
+``tests/unit/test_workflow_channel_post_r8.py`` (R8). The offer:
+``tests/unit/test_workflow_channel_post_offer.py`` and
+``tests/unit/test_workflow_channel_post_offer_r8.py`` (R8).
 """
 
 from __future__ import annotations
@@ -56,6 +62,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from gateway.team_channels.post_levels import ASK_EACH_RUN
 from gateway.team_channels.store import _BOUND_ORG, _channel_uuid, _lock_channel
 
 #: The states of a post (the CHECK of migration 784).
@@ -126,6 +133,53 @@ UPDATE team_channel_posts
 RETURNING id
 """
 
+#: The approved runs in a row that bring Mira's offer (D131.5).
+OFFER_RUNS = 5
+
+#: The newest rows of one step, newest first. ``id`` breaks a tie of the
+#: transaction clock.
+_RECENT_SQL = f"""
+SELECT id::text AS id, state, level, decision_id::text AS decision_id,
+       post_digest, offered_at
+  FROM team_channel_posts
+ WHERE organization_id = {_BOUND_ORG}
+   AND workflow_id = CAST(:wid AS uuid)
+   AND node_id = :node
+ ORDER BY created_at DESC, id DESC
+ LIMIT :n
+"""
+
+#: An offer for *digest* since the last row of the step with another digest.
+#: An edit gives a new digest, so an offer before the edit does not count
+#: (owner answer 4a90cff3, ``after_edit``).
+_OFFERED_SQL = f"""
+SELECT EXISTS (
+  SELECT 1
+    FROM team_channel_posts p
+   WHERE p.organization_id = {_BOUND_ORG}
+     AND p.workflow_id = CAST(:wid AS uuid)
+     AND p.node_id = :node
+     AND p.post_digest = :digest
+     AND p.offered_at IS NOT NULL
+     AND p.created_at > COALESCE((
+           SELECT max(o.created_at)
+             FROM team_channel_posts o
+            WHERE o.organization_id = {_BOUND_ORG}
+              AND o.workflow_id = CAST(:wid AS uuid)
+              AND o.node_id = :node
+              AND o.post_digest <> :digest), '-infinity'::timestamptz)
+) AS offered
+"""
+
+_MARK_OFFERED_SQL = f"""
+UPDATE team_channel_posts
+   SET offered_at = now(), updated_at = now()
+ WHERE organization_id = {_BOUND_ORG}
+   AND id = CAST(:id AS uuid)
+   AND offered_at IS NULL
+RETURNING id
+"""
+
 _PAUSE_READ_SQL = (
     "SELECT value, updated_by, updated_at FROM org_settings "
     f"WHERE organization_id = {_BOUND_ORG} AND key = :key"
@@ -182,6 +236,18 @@ class Claim:
     @property
     def may_send(self) -> bool:
         return self.state == SENDING and self.post_id is not None
+
+
+@dataclass(frozen=True)
+class Streak:
+    """Five approved runs in a row of one step (CH-TEAM-2d-2).
+
+    *post_id* is the newest row, which the offer marks. *decision_ids* are
+    the decisions of the five rows, newest first."""
+
+    post_id: str
+    digest: str
+    decision_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -348,4 +414,52 @@ async def finish_post(db: Any, post_id: str, *, sent: bool, reason: str = "") ->
         "id": post_id, "state": settle_state(sent, reason),
         "reason": "" if sent else _clip_reason(reason),
     })).first()
+    return row is not None
+
+
+# ── CH-TEAM-2d-2: the ledger half of Mira's offer ───────────────────────────
+
+
+async def recent_posts(db: Any, workflow_id: str, node_id: str,
+                       n: int = OFFER_RUNS) -> list[Any]:
+    """The *n* newest rows of the step *node_id* in the bound org, newest
+    first."""
+    return list((await db.execute(text(_RECENT_SQL), {
+        "wid": workflow_id, "node": node_id, "n": int(n)})).fetchall())
+
+
+def approved_streak(rows: list[Any], n: int = OFFER_RUNS) -> Streak | None:
+    """The streak of *rows* (newest first), or None. Pure.
+
+    Each of the *n* newest rows must be an approved run: ``sent``, at Ask
+    each run, with a decision. All must hold one ``post_digest``. A
+    ``refused``, ``failed`` or ``unsure`` row breaks the row, and so does a
+    post at Act and report or a new digest. Fewer than *n* rows is no
+    streak.
+    """
+    rows = list(rows)[:n]
+    if len(rows) < n:
+        return None
+    digests = {str(r.post_digest) for r in rows}
+    if len(digests) != 1:
+        return None
+    for r in rows:
+        if str(r.state) != SENT or str(r.level) != ASK_EACH_RUN or not r.decision_id:
+            return None
+    return Streak(post_id=str(rows[0].id), digest=digests.pop(),
+                  decision_ids=tuple(str(r.decision_id) for r in rows))
+
+
+async def offered_since_edit(db: Any, workflow_id: str, node_id: str, digest: str) -> bool:
+    """True when Mira offered for *digest* after the last edit of the step:
+    a row with *digest* and ``offered_at``, newer than each row of the step
+    with another digest."""
+    return bool((await db.execute(text(_OFFERED_SQL), {
+        "wid": workflow_id, "node": node_id, "digest": digest})).scalar())
+
+
+async def mark_offered(db: Any, post_id: str) -> bool:
+    """Set ``offered_at`` on the row *post_id* of the bound org. False when
+    the row has a mark, or is not in the org."""
+    row = (await db.execute(text(_MARK_OFFERED_SQL), {"id": post_id})).first()
     return row is not None

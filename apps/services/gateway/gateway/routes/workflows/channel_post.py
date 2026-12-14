@@ -503,6 +503,14 @@ async def run_post(
     removed = len(result.verdict.removed) if result.verdict is not None else 0
     _log.info("workflows.channel_post_sent", run_id=run_id, post_id=claim.post_id,
               removed=removed, level=facts.level)
+    if not by_level:
+        # CH-TEAM-2d-2: after an approved post went, Mira may offer the next
+        # level. It never raises, and a fault files nothing.
+        from gateway.routes.workflows.channel_post_offer import offer_next_level
+
+        await offer_next_level(
+            organization_id=org, workflow_id=workflow_id, node_id=node_id, gate=gate,
+            digest=digest, channel_id=post.channel_id, text=post.text)
     return {"sent": True, "post_id": claim.post_id, "channel_id": post.channel_id,
             "refs_removed": removed, "level": facts.level}
 
