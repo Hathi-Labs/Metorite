@@ -117,6 +117,38 @@ if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; f
 # and each AI call fails as it does with the hop off.
 router_serving="$(md_key instance/attributes/aroh-router-serving)" || exit 1
 case "${router_serving:-off}" in on) router_serving=true ;; off) router_serving=false ;; *) fail "aroh-router-serving must be on or off" ;; esac
+# The deployment-key arm of the Router (task 5999). The metadata key
+# aroh-cc-deployment-key turns it on. deploy/gcp/cc_key.sh mints the key into
+# /etc/aroh/cc-deployment-key (root, 0600), mirrors the members of Dewin and
+# Kaveri onto the Console, and writes /run/aroh/cc-ai-arm with `armed` only
+# when each member resolves. Only then does this render present the
+# deployment key, set CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY=true and
+# blank the org key (it wins a tie in router_credential()). In every other
+# case the org key stays as it was, so the flag is never armed with a blank
+# key. With the switch on, the org key also goes to /run/aroh/cc-org-key
+# (tmpfs, root 0600): cc_key.sh reads it to find the Console org of Dewin.
+cc_switch="$(md_key instance/attributes/aroh-cc-deployment-key)" || exit 1
+case "${cc_switch:-off}" in on|off) ;; *) fail "aroh-cc-deployment-key must be on or off" ;; esac
+cc_depl_key=""
+cc_router_depl=false
+rm -f "$AROH_RUN/cc-org-key"
+if [ "${cc_switch:-off}" = on ]; then
+  load cc-org-key 1
+  # Root only, on tmpfs, and never on stdout: cc_key.sh reads it, and
+  # deploy.sh deletes it after step 5b.
+  ( umask 077; cat > "$AROH_RUN/cc-org-key" <<< "${cache[cc-org-key]}" )
+  if [ "$(cat "$AROH_RUN/cc-ai-arm" 2>/dev/null || true)" = armed ] \
+     && [ -s "$AROH_ETC/cc-deployment-key" ] && [ ! -L "$AROH_ETC/cc-deployment-key" ]; then
+    # The tool strips the space around the token, so the render does too.
+    cc_depl_key="$(tr -d '[:space:]' < "$AROH_ETC/cc-deployment-key")"
+    [[ "$cc_depl_key" =~ ^cc_depl_[A-Za-z0-9_-]+$ ]] || fail "$AROH_ETC/cc-deployment-key does not hold a deployment key"
+    cc_router_depl=true
+    cache[cc-org-key]=""
+    note "the Router hop presents the deployment key of this box. The org key is not rendered."
+  else
+    note "aroh-cc-deployment-key is on, but this boot has not proven the deployment arm yet (deploy.sh step 5b). The org key stays."
+  fi
+fi
 # The Outlook connect (task 6209): ON only when the metadata says `on`. A
 # missing key is OFF. The code has no member list for Outlook, so with the
 # secrets every member of every org on the box may connect. OFF pins both
@@ -277,6 +309,8 @@ declare -A var=(
   [EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"
   [EMAIL_SYNC_ENABLED]="$email_sync"
   [ROUTER_SERVING_ENABLED]="$router_serving"
+  [CC_DEPLOYMENT_KEY]="${cc_depl_key:-}"
+  [CC_ROUTER_USES_DEPLOYMENT_KEY]="${cc_router_depl:-false}"
   [CRM_ENABLED]="$crm_enabled"
   [CRM_ORGS]="$crm_orgs"
   [KNOWLEDGE_ENABLED]="$knowledge_enabled"
