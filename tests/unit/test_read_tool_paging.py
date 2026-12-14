@@ -353,6 +353,9 @@ ALLOWED: dict[str, str] = {
     "packages/acb_skills/acb_skills/team_chat_tools.py::_text_lines::body[:most]":
         "One string, not rows: the text of one message. The next line says how many characters "
         "are left, and the link of the row shows all of it (TC-3b).",
+    "packages/acb_skills/acb_skills/team_chat_tools.py::_day_blocks::list(zip(parts, fixed, chats, strict=True))[:fits]":
+        "The groups of one day that fit the answer, busiest first. A line in the answer counts "
+        "the groups that are left out, and read_team_chat reads each of them (TC-9b).",
 }
 
 #: The size of :data:`ALLOWED`. Raising it is a deliberate edit of this file.
@@ -401,7 +404,9 @@ ALLOWED: dict[str, str] = {
 #: TC-3b (task 6037) added two: a name and the text of one message of a team chat,
 #: each cut as one string (106).
 #: CRX 5a (task 6105) added one: the journey line of a lead or a deal (107).
-ALLOWED_CEILING = 110
+#: TC-9b (task 6321) added one: the groups of one day that fit, with a line that
+#: counts the rest (111).
+ALLOWED_CEILING = 111
 
 
 def _stringy(node: ast.AST) -> bool:

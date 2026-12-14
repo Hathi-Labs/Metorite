@@ -12,10 +12,13 @@
 #   3. Redis (acb.service with 60-aroh-redis-only.conf),
 #   4. the Python env (uv sync), as acb,
 #   5. the databases (db_init.sh), as acb,
+#      5b. the deployment key of the Console (cc_key.sh, task 5999), only
+#          with aroh-cc-deployment-key=on, then the env files again,
 #   6. the two Next.js builds, as acb, when the commit changed,
 #   7. the services, in order, each waited for. The MCP edge comes last,
 #      and it runs dark (AROH-7b, task 4927): its failure does not stop
 #      the deploy. Its checks run at step 4, before anything changes,
+#   7b. the retire of a replaced Console key (cc_key.sh retire, task 5999),
 #   8. the demo seed, once: two made-up organizations, as dev_up.sh seeds,
 #      and nothing at all when the metadata says aroh-seed=none (production),
 #      8e. the Kaveri demo playground (AROH-DEMO), on the test VM when the
@@ -148,6 +151,25 @@ esac
 say "5. The databases"
 as_acb env APP_DIR="$APP" bash "$GCP_DIR/db_init.sh"
 
+# ── 5b. The deployment key of the Console (task 5999) ───────────────────────
+# Only with the metadata key aroh-cc-deployment-key=on. cc_key.sh mints the
+# key when the box has no live one, mirrors the members of Dewin and Kaveri,
+# and writes /run/aroh/cc-ai-arm only when each one resolves. Then the env
+# files are rendered again, so step 7 starts the gateway on the arm that was
+# proven in THIS run. A failure keeps the org key and never stops the deploy.
+say "5b. The deployment key of the Console"
+cc_switch="$(md_key instance/attributes/aroh-cc-deployment-key)" || exit 1
+if [ "${cc_switch:-off}" = on ]; then
+  bash "$GCP_DIR/cc_key.sh" || { rm -f "$AROH_RUN/cc-ai-arm"; printf 'AROH-CC-KEY state=failed\n'; }
+  bash "$GCP_DIR/render_env.sh"
+  # The render leaves the org key in /run for cc_key.sh. Nothing reads it after
+  # this step, so it goes now.
+  rm -f "$AROH_RUN/cc-org-key"
+else
+  rm -f "$AROH_RUN/cc-ai-arm" "$AROH_RUN/cc-org-key"
+  printf 'AROH-CC-KEY state=off\n'
+fi
+
 # ── 6. The Next.js builds ───────────────────────────────────────────────────
 # A build runs only when the commit changed, so a plain reboot is quick. The
 # heap is the one of scripts/vps_apply.sh (NEXT_BUILD_HEAP_MB). BRAND goes to
@@ -222,6 +244,13 @@ else
   note "acb-agent-edge did not come up (http=${edge_code:-none}). The edge is dark, so the deploy goes on."
 fi
 printf 'AROH-EDGE state=%s http=%s\n' "$edge_state" "${edge_code:-none}"
+
+# ── 7b. Retire a replaced Console key (task 5999) ───────────────────────────
+# Only now: the services run on the env of step 5b, so no running process
+# presents the key that a new key replaced. A failure never stops the deploy.
+if [ "${cc_switch:-off}" = on ]; then
+  bash "$GCP_DIR/cc_key.sh" retire || printf 'AROH-CC-KEY retire=failed\n'
+fi
 
 # ── 8. The demo seed, once ──────────────────────────────────────────────────
 # scripts/demo_seed/seed_demo.py refuses a database that is not on 127.0.0.1,
@@ -522,8 +551,8 @@ fi
 # "New customer" in the operator console places an organization on a box by its
 # label, and it answers 404 while the Console has no row for that label. This
 # step makes the row when it is missing, and changes nothing after that.
-# ⚠️ It mints NO key. A deployment key is the owner's act (customer_console.md
-# §8 gate 7), and no step of this file makes one.
+# ⚠️ It mints NO key. The one key that a step makes is the Router key of
+# step 5b (cc_key.sh, task 5999, approved by Ishaan under D270).
 # A failure prints state=failed and the deploy goes on: the app serves without
 # the row. The error text goes to a root-only file. One line of it goes to the
 # log, with any password of a database URL taken out: the last line that names

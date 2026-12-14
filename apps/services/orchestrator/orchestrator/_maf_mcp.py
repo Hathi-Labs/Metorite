@@ -268,9 +268,45 @@ CONNECT_BUDGET_S = 10.0
 #: ``MCP_CONNECT_RETRY_ORGS`` holds the org. The servers connect at the same
 #: time, and a retry gets only the time that is left of this budget.
 MCP_STEP_BUDGET_S = 15.0
+#: Task 6337: seconds to connect to ONE ``link`` server (a program on a
+#: customer's PC, §3.8.3) and list its tools. Each MCP message of the connect
+#: goes down the link and back, and the connect sends about four in a row. On
+#: production one round trip took 2 to 3 s (Shaurrya, 14 Dec 2026), so the
+#: connect took 9 to 12 s and :data:`CONNECT_BUDGET_S` cut it. A run never
+#: contacts a link row whose program did not poll in the last 60 s
+#: (``connector_link.HEALTH_FRESH_S``), so an offline PC costs no wait here.
+LINK_CONNECT_BUDGET_S = 25.0
+#: Task 6337: :data:`MCP_STEP_BUDGET_S` for a turn that holds a ``link``
+#: server, so the step wall does not cut the longer link connect.
+LINK_STEP_BUDGET_S = 30.0
 #: CSY-11: the shortest time left for which a retry starts. The p50 of a
 #: handshake on production was 2.5 s, so a shorter retry only costs time.
 RETRY_MIN_S = 1.0
+
+
+def _is_link_row(server: Any) -> bool:
+    """True when *server* (a registry row or a run tool) is a ``link`` row.
+
+    A run tool carries the flag that the attach wrote (:func:`server_is_link`).
+    A row carries its ``transport`` (``outbound_guard.is_link_server``)."""
+    if getattr(server, "__dict__", {}).get(_LINK_KEY) is True:
+        return True
+    return str(getattr(server, "transport", "") or "").strip().lower() == "link"
+
+
+def connect_budget(server: Any) -> float:
+    """The connect budget of ONE server (task 6337): :data:`LINK_CONNECT_BUDGET_S`
+    for a ``link`` row, else :data:`CONNECT_BUDGET_S`. It reads the module
+    values at each call, so a test that patches one sees its value."""
+    return LINK_CONNECT_BUDGET_S if _is_link_row(server) else CONNECT_BUDGET_S
+
+
+def step_budget(servers: list[Any]) -> float:
+    """The wall of the MCP step of a turn (CSY-11, task 6337): at least
+    :data:`LINK_STEP_BUDGET_S` when any server is a ``link`` row."""
+    if any(_is_link_row(s) for s in servers):
+        return max(MCP_STEP_BUDGET_S, LINK_STEP_BUDGET_S)
+    return MCP_STEP_BUDGET_S
 #: Seconds for one MCP request after the connect.
 REQUEST_TIMEOUT_S = 30
 #: Seconds to close ONE tool. A close that runs past it is abandoned, and its
@@ -1533,7 +1569,7 @@ def _run_scoped_tool_class() -> type:
                 return self
             before = _cancel_count()
             try:
-                async with asyncio.timeout(CONNECT_BUDGET_S):
+                async with asyncio.timeout(connect_budget(self)):
                     await self.connect()
             except (Exception, asyncio.CancelledError) as exc:
                 if _is_stop(exc, before):
@@ -1546,7 +1582,7 @@ def _run_scoped_tool_class() -> type:
                 _log.warning("mcp.unreachable", name=self.name, host=_host(self.url),
                              reason=_reason(exc), pages=listed.get("pages", 0),
                              tools_listed=listed.get("tools", 0),
-                             budget_s=CONNECT_BUDGET_S)
+                             budget_s=connect_budget(self))
                 _record_mcp_failure(exc, str(self.name))  # TOF-2d, C6
                 await _close_one(self, self._httpx_client, client_first=True)
             return self
@@ -1702,7 +1738,9 @@ def _note_unreachable(name: str, host: str, exc: BaseException, codes: list[int]
     listed = listed or {}
     _log.warning("mcp.unreachable", name=name, host=host, reason=reason,
                  pages=listed.get("pages", 0), tools_listed=listed.get("tools", 0),
-                 budget_s=CONNECT_BUDGET_S)
+                 # Task 6337: a link row (host ``link.invalid``) had the link budget.
+                 budget_s=(LINK_CONNECT_BUDGET_S if host == "link.invalid"
+                           else CONNECT_BUDGET_S))
     if failures is not None:
         failures[name] = "reconnect" if status in (401, 403) else "unreachable"
 
@@ -2054,7 +2092,8 @@ async def _connect_with_retry(
     rest = deadline - _now()
     if rest < RETRY_MIN_S:
         return _Connect(server=server, host=_left_out_host(server), skipped=True)
-    first = await _try_within(server, rest, CONNECT_BUDGET_S, connect)
+    budget = connect_budget(server)
+    first = await _try_within(server, rest, budget, connect)
     if (first.error is None or first.refused
             or not _connect_retryable(first.error, first.codes, first.faults)):
         return first
@@ -2067,7 +2106,7 @@ async def _connect_with_retry(
         # The tool and the client are closed, so the caller closes nothing.
         return _Connect(server=server, host=first.host, codes=first.codes,
                         faults=first.faults, error=first.error)
-    second = await _try_within(server, rest, min(CONNECT_BUDGET_S, rest), connect)
+    second = await _try_within(server, rest, min(budget, rest), connect)
     if second.error is None:
         _log.info("mcp.connect_retry", name=server.name, reason=reason, outcome="connected")
     else:
@@ -2096,7 +2135,7 @@ async def _connect_window(
     A Stop of the run cancels each connect, and each one closes what it
     opened. Then this call closes each connect that ended and was not taken,
     and raises."""
-    deadline = _now() + MCP_STEP_BUDGET_S
+    deadline = _now() + step_budget(servers)
     count = len(servers)
     done: list[_Connect | None] = [None] * count
     ended = [False] * count
@@ -2456,7 +2495,7 @@ async def attach_mcp_tools(
                 _log.warning("mcp.server_cap", cap=MAX_SERVERS,
                              left_out=[s.name for s in servers[index:]])
                 break
-            await take(await connect(server, CONNECT_BUDGET_S))
+            await take(await connect(server, connect_budget(server)))
 
     if outcomes:  # CSY-12: only with the flag on
         await _record_health(str(organization_id), outcomes)
