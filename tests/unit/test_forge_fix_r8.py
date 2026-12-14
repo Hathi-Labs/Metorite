@@ -55,6 +55,8 @@ not a pass.
   ``test_with_the_flag_off_the_claim_is_as_before``.
 * F7. ``S`` :data:`_OPEN_FIX_SQL` drops ``s.kind = 'fix'``.
   ``test_a_run_with_no_fix_order_is_as_before``.
+* F8. ``S`` :func:`start_answer_run` writes the kind ``answer`` after a fix
+  order (FORGE-6b item 4). ``test_an_answer_on_a_fix_run_makes_a_fix_order``.
 """
 
 from __future__ import annotations
@@ -489,6 +491,75 @@ class TestTheClaimOfAFix:
             got = await _claim(call, f.alice, task)
         assert got.status_code == 200, got.text
         assert got.json()["agent_run_id"] is None
+
+    async def test_an_answer_on_a_fix_run_makes_a_fix_order(self, f) -> None:
+        """FORGE-6b item 4 (§14.2). The fix run asked a question, and its
+        process ended. Alice's answer starts a new run with an order of kind
+        ``fix``, so rule B4 binds the new run too. An agent with no pinned
+        connection gets 403 on the claim with the new order and on a start.
+
+        Mutation: ``start_answer_run`` writes the kind ``answer`` always.
+        Then the claim and the start take the new run (200)."""
+        task = _task(f)
+        async with _session(f.p) as call:
+            run, order = await _fix(f, call, task, kind="work", state="waiting")
+            watcher = _caller(f, f.seat)
+            claimed = await _claim(call, watcher, task)
+            assert claimed.status_code == 200, claimed.text
+            asked = await call(
+                watcher,
+                "POST",
+                f"/projects/agent-runs/{run}/activities",
+                {
+                    "type": "elicitation",
+                    "body": "Drop the old table?",
+                    "idempotency_key": f"f6b-ask-{task}",
+                },
+            )
+            assert asked.status_code == 201, asked.text
+            with f.p.admin_engine.begin() as c:
+                c.execute(
+                    text(
+                        "UPDATE pm_agent_run_starts SET kind = 'fix', state = 'ended',"
+                        " result = 'done', ended_at = now() WHERE id = CAST(:i AS uuid)"
+                    ),
+                    {"i": order},
+                )
+            answer = await call(
+                f.alice,
+                "POST",
+                f"/projects/agent-runs/{run}/activities",
+                {"type": "prompt", "body": "Yes.", "idempotency_key": f"f6b-answer-{task}"},
+            )
+            assert answer.status_code == 201, answer.text
+            (new,) = _rows(
+                f.p,
+                "SELECT id FROM pm_agent_runs WHERE task_id = CAST(:t AS uuid)"
+                " AND id <> CAST(:r AS uuid)",
+                t=task,
+                r=run,
+            )
+            (made,) = _rows(
+                f.p,
+                "SELECT id, kind, state FROM pm_agent_run_starts WHERE run_id = CAST(:r AS uuid)",
+                r=str(new.id),
+            )
+            assert (made.kind, made.state) == ("fix", "waiting")
+            with f.p.admin_engine.begin() as c:
+                c.execute(
+                    text(
+                        "UPDATE pm_agent_run_starts SET state = 'taken' WHERE id = CAST(:i AS uuid)"
+                    ),
+                    {"i": str(made.id)},
+                )
+            by_claim = await _claim(call, _caller(f, f.work), task, str(made.id))
+            by_start = await call(
+                _caller(f, f.work), "POST", f"/projects/tasks/{task}/agent-runs", {}
+            )
+        _refused(by_claim)
+        _refused(by_start)
+        _held_by_seat(f, str(new.id))
+        assert _run_row(f, run).status == "abandoned"
 
 
 def _both() -> list[str]:
