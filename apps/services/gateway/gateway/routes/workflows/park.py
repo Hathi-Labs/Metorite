@@ -602,7 +602,7 @@ _STREAK_BREAK_SQL = (
     "     AND id = ANY(CAST(:ids AS uuid[])) AND source = 'auto' "
     "     AND payload ->> 'workflow_id' = :wid AND payload ->> 'node_id' = :gate "
     "     AND (payload ->> :key) IS NOT NULL) "
-    "SELECT (SELECT count(*) FROM approved) AS found, EXISTS ("
+    "SELECT (SELECT array_agg(id::text) FROM approved) AS found, EXISTS ("
     "  SELECT 1 FROM pm_decisions d "
     "   WHERE d.organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid "
     "     AND d.source = 'auto' "
@@ -634,7 +634,7 @@ async def post_streak_broken(
     row = (await db.execute(text(_STREAK_BREAK_SQL), {
         "ids": ids, "wid": str(workflow_id), "gate": str(gate), "key": POST_DIGEST,
         "yes": YES})).first()
-    if row is None or int(row.found or 0) != len(set(ids)):
+    if row is None or {str(f) for f in (row.found or [])} != set(ids):
         return True
     return bool(row.broken)
 
