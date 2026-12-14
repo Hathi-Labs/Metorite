@@ -77,6 +77,9 @@ AROH_CC_DEPLOYMENT_KEY="${AROH_CC_DEPLOYMENT_KEY:-}"
 AROH_CC_ARM_ORG="${AROH_CC_ARM_ORG:-}"
 # The members who may connect Gmail (task 5935), separated by ";".
 AROH_GMAIL_CONNECT_MEMBERS="${AROH_GMAIL_CONNECT_MEMBERS:-}"
+# Who may connect Gmail (task 6336): `members` (the default) means only the
+# list above. `all` means every member of every org, with no list.
+AROH_GMAIL_CONNECT="${AROH_GMAIL_CONNECT:-}"
 # The organizations that may reach CRM and Knowledge (task 5936), as org ids
 # separated by ";". Never "*": one box can serve more than one customer.
 AROH_CRM_ORGS="${AROH_CRM_ORGS:-}"
@@ -87,6 +90,7 @@ case "$AROH_EMAIL_OTP" in ""|on|off) ;; *) fail "AROH_EMAIL_OTP must be on or of
 case "$AROH_ROUTER_SERVING" in ""|on|off) ;; *) fail "AROH_ROUTER_SERVING must be on or off" ;; esac
 case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must be on or off" ;; esac
 case "$AROH_CC_DEPLOYMENT_KEY" in ""|on|off) ;; *) fail "AROH_CC_DEPLOYMENT_KEY must be on or off" ;; esac
+case "$AROH_GMAIL_CONNECT" in ""|members|all) ;; *) fail "AROH_GMAIL_CONNECT must be members or all" ;; esac
 [ -z "$AROH_CC_ARM_ORG" ] || [[ "$AROH_CC_ARM_ORG" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
   || fail "AROH_CC_ARM_ORG is not an org id"
 AROH_ACB_ENV="${AROH_ACB_ENV:-}"
@@ -209,6 +213,9 @@ vm_metadata() {  # SQL_IP [REF]
   # The Gmail connect list (task 5935). Always written, for the same reason:
   # `none` clears an old list, and the render then turns Gmail off.
   m="$m,aroh-gmail-connect-members=${AROH_GMAIL_CONNECT_MEMBERS:-none}"
+  # Who may connect Gmail (task 6336). Always written: `members` clears an
+  # old `all`, and the render then goes back to the list.
+  m="$m,aroh-gmail-connect=${AROH_GMAIL_CONNECT:-members}"
   # The AI Router hop (task 5952). Always written, for the same reason:
   # `off` clears an old `on`, and the render then turns the hop off.
   m="$m,aroh-router-serving=${AROH_ROUTER_SERVING:-off}"

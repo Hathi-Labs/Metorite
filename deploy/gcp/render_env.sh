@@ -104,12 +104,23 @@ sql_ip="$(sql_host)"
 email_otp="$(md_key instance/attributes/aroh-email-otp)" || exit 1
 case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fail "aroh-email-otp must be on or off" ;; esac
 # The Gmail connect (task 5935): ON only for the members that the metadata
-# names. No list is OFF. This path never turns Gmail on for every member,
-# because the gateway reads the flag with an empty list as "every member".
+# names. No list is OFF. The gateway reads the flag with an empty list as
+# "every member", so only the explicit mode `all` (task 6336, Ishaan
+# 2026-12-14) renders that. A missing key is `members`. md_key stops the
+# render on an unclear answer, so a metadata blip never opens Gmail to all.
 # The sync sweep at gateway start goes on with the list, so a connected
 # mailbox syncs again after a restart.
+gmail_mode="$(md_key instance/attributes/aroh-gmail-connect)" || exit 1
 gmail_members="$(gmail_connect_members)" || exit 1
-if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; fi
+case "${gmail_mode:-members}" in
+  members)
+    if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; fi ;;
+  all)
+    [ -z "$gmail_members" ] || note "aroh-gmail-connect is all, so the Gmail list is not used"
+    gmail_connect=true
+    gmail_members="" ;;
+  *) fail "aroh-gmail-connect must be members or all" ;;
+esac
 # The AI Router hop (task 5952): ON only when the metadata says `on`. A
 # missing key is OFF. On a box that is not ACB_ENV=dev the gateway refuses
 # the direct model arm, so the Router is the only way to a model. The hop
