@@ -1201,11 +1201,37 @@ def _console_row_step() -> str:
 
 
 def test_the_deploy_registers_its_box_and_mints_no_key():
-    """A deployment key is the owner's act (customer_console.md §8 gate 7)."""
+    """A deployment key is the owner's act (customer_console.md §8 gate 7).
+
+    ONE exception, approved by Ishaan under D270 (task 5999, 2026-12-14):
+    cc_key.sh mints the router key of an Aroh box, because nobody can SSH to
+    aroh-prod-1. It mints only behind the switch aroh-cc-deployment-key=on,
+    the token goes to a root-only file and nowhere else, and it never grants
+    a capability to a live key. Every other script mints and grants nothing.
+    """
     step = _console_row_step()
     assert "customer_console.deployment_keys register" in step
+    assert not re.search(r"deployment_keys\s+(mint|grant)", step), "step 8d registers only"
     for path in sorted(GCP.rglob("*.sh")):
-        assert not re.search(r"deployment_keys\s+(mint|grant)", _read(path)), path.name
+        text = _read(path)
+        assert not re.search(r"deployment_keys\s+grant", text), path.name
+        if path.name == "cc_key.sh":
+            continue
+        assert not re.search(r"deployment_keys\s+mint", text), path.name
+    cc_key = _read(GCP / "cc_key.sh")
+    code = "\n".join(ln for ln in cc_key.splitlines() if not ln.lstrip().startswith("#"))
+    assert len(re.findall(r"deployment_keys\s+mint", code)) == 1, "one mint only"
+    # The mint sits after the switch, and the switch refuses all but on/off.
+    switch = cc_key.index('switch="$(md_key instance/attributes/aroh-cc-deployment-key)"')
+    assert switch < cc_key.index("python -m customer_console.deployment_keys mint")
+    assert 'off) [ "$mode" = retire ] && exit 0' in cc_key
+    assert '*) fail "aroh-cc-deployment-key must be on or off"' in cc_key
+    # The token goes to a root-only temp file, then to the key file. Never stdout.
+    assert '> "$tmp" 2>>"$err" </dev/null; then' in cc_key
+    assert "umask 077" in cc_key and 'mv -f "$tmp" "$key_file"' in cc_key
+    # It never asks for provision: a self-signup org must start with no AI.
+    caps = re.search(r'CC_KEY_CAPS="\$\{CC_KEY_CAPS:-([a-z_,]+)\}"', cc_key)
+    assert caps and "provision" not in caps.group(1).split(",")
     assert '"$console_label" "$API_URL"' in step, "the label and the address of THIS stack"
     # The database URL holds a password. It never goes on a command line.
     assert "export_names" in step and "--database" not in step
