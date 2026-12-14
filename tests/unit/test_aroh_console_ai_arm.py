@@ -113,6 +113,27 @@ def test_deploy_runs_the_box_step_before_the_services_and_renders_again():
     assert step < text.index('bash "$GCP_DIR/render_env.sh"', step) < text.index('say "7. The services"')
 
 
+def test_every_console_db_call_exports_the_sql_root_cert():
+    """The 5999 release of 14 Dec 2026 held at step 5b with "root certificate
+    file /home/acb/.postgresql/root.crt does not exist": the mint exported the
+    Console URL and not PGSSLROOTCERT, so libpq looked for its default file.
+    Every Console DB call in cc_key.sh and deploy.sh must take the cert path from
+    the SAME env file as the URL (step 8d is the model).
+
+    Mutation: drop PGSSLROOTCERT from any such line and this test fails."""
+    pat = re.compile(r'export_names\s+"\$1/apps/services/customer_console/\.env"([^\n]*)')
+    seen = 0
+    for name in ("cc_key.sh", "deploy.sh"):
+        for m in pat.finditer(_read(GCP / name)):
+            names = m.group(1).split()
+            if "CUSTOMER_CONSOLE_DATABASE_URL" in names:
+                seen += 1
+                assert "PGSSLROOTCERT" in names, f"{name}: {m.group(0)}"
+    # The mint, tool() (check-key, mirror, retire) and step 8d.
+    assert seen >= 3
+    assert re.search(r"(?m)^PGSSLROOTCERT=/etc/aroh/", _read(GCP / "env" / "customer_console.env.template"))
+
+
 def test_the_box_key_cannot_provision_a_signup():
     """A key with ``provision`` would place a self-signup org on the box as a
     trial org, which may use AI at once (task 6336 owns the hold first)."""
