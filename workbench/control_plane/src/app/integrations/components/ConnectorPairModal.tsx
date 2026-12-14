@@ -73,6 +73,7 @@ import {
 } from "../lib/whoCanUse";
 import { acceptedStampOf } from "../lib/connectorLink";
 import { Field } from "./AddMcpModal";
+import ConnectorDownloadButton from "./ConnectorDownloadButton";
 import { Picker, type PickList } from "./WhoCanUse";
 
 const ACCESS_STATE_KEY = "integrations:link-access-state";
@@ -183,9 +184,7 @@ export function CodeStep({
                 <p className="min-w-0 text-xs text-muted-foreground">
                   {`Is the ${programName()} not on that computer yet? Install it first. It then shows the code.`}
                 </p>
-                <Button variant="secondary" size="sm" icon="Download" href={downloadHref} target="_blank" rel="noopener noreferrer">
-                  {`Download the ${programName()}`}
-                </Button>
+                <ConnectorDownloadButton href={downloadHref} />
               </div>
             ) : null}
             {blocked ? (

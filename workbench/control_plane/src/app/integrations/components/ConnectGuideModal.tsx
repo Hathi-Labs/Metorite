@@ -36,6 +36,7 @@ import {
 } from "../lib/connectGuide";
 import type { Connection } from "../lib/connections";
 import { downloadUrl } from "../lib/connectorPairing";
+import ConnectorDownloadButton from "./ConnectorDownloadButton";
 import ConnectorPairModal from "./ConnectorPairModal";
 
 /** The picture of a step, only when its slot holds a real capture (LCJ-8). */
@@ -77,11 +78,7 @@ export function GuideSteps({
         ))}
       </ol>
       <div className="flex flex-wrap items-center gap-2">
-        {downloadHref ? (
-          <Button variant="secondary" size="sm" icon="Download" href={downloadHref} target="_blank" rel="noopener noreferrer">
-            Download
-          </Button>
-        ) : null}
+        <ConnectorDownloadButton href={downloadHref} />
         <Button variant="secondary" size="sm" icon="Copy" onClick={() => onCopy(copyText(kind, downloadHref))}>
           Copy these steps
         </Button>

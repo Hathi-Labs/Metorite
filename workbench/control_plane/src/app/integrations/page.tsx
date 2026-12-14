@@ -52,6 +52,7 @@ import { canUseFeature } from "@/lib/access";
 import { safeStudioReturn } from "@/lib/studio/returnPath";
 
 import AddMcpModal from "./components/AddMcpModal";
+import ConnectorDownloadButton from "./components/ConnectorDownloadButton";
 import ConnectorPairModal from "./components/ConnectorPairModal";
 import ConnectGuideModal from "./components/ConnectGuideModal";
 import AgentsView from "./components/AgentsView";
@@ -72,7 +73,7 @@ import {
   withoutReconnect,
   type GuideKind,
 } from "./lib/connectGuide";
-import { programName } from "./lib/connectorPairing";
+import { downloadUrl, programName } from "./lib/connectorPairing";
 import { READ_DENIED, addMcpAsk, consoleAccess, mcpName, withoutAddMcp, type AddMcpAsk } from "./lib/connections";
 import { isReturnAddress, parseView, viewHref, viewLine, visibleViews, type ViewId } from "./lib/views";
 
@@ -118,11 +119,15 @@ function IntegrationsPageInner() {
   const [pairing, setPairing] = useState(false);
   // LCJ-6: "Add another office" on a link row. The name of the row it adds to.
   const [anotherOf, setAnotherOf] = useState<string | null>(null);
-  // The server says whether LINK_CONNECTOR_ORGS holds this org. A failed read is off.
+  // The server says whether LINK_CONNECTOR_ORGS holds this org. A 404 is off.
   const linkFlag = useCachedResource(canRead && canManage ? "integrations:link-flag" : null, api.getLinkConnectorsFlag);
   const linkOn = mcpOpen && linkFlag.data === true;
+  // CONN-10c (task 6331): a failed read is not "off". The Add menu says that the entry did not load.
+  const linkFailed = mcpOpen && linkFlag.data === undefined && linkFlag.error !== null;
   // LNK-5: the Download button of the pairing dialog. Read here, so it is known before the dialog opens.
   const downloadFlag = useCachedResource(canRead && canManage ? "integrations:link-download-flag" : null, api.getLinkDownloadFlag);
+  // CONN-10b (task 6330): the same signal and the same address put the button in the app bar too.
+  const downloadHref = linkOn && downloadFlag.data === true ? downloadUrl() : null;
   // LCJ-1: "Connect Tally" and "Connect Business Central", while CONNECT_GUIDE_ORGS holds the org.
   const guides = guideEntries(linkOn, api.connectGuideOn(list.data));
   const [guide, setGuide] = useState<GuideKind | null>(null);
@@ -145,7 +150,8 @@ function IntegrationsPageInner() {
   // The address drops the link once the dialog holds it, or once the reads show that nothing opens.
   const asksReconnect = searchParams.get(RECONNECT_PARAM) !== null;
   const reconnectSettled =
-    !accessLoading && (!canManage || (list.data !== undefined && linkFlag.data !== undefined));
+    !accessLoading &&
+    (!canManage || (list.data !== undefined && (linkFlag.data !== undefined || linkFlag.error !== null)));
   useEffect(() => {
     if (!asksReconnect || (reconnectKey === null && !reconnectSettled)) return;
     router.replace(withoutReconnect(pathname || "/integrations", searchParams), { scroll: false });
@@ -216,10 +222,13 @@ function IntegrationsPageInner() {
 
   const actions =
     canManage && !isMobile ? (
-      <div ref={addRef} data-guide="integrations.add">
-        <Button variant="secondary" size="sm" icon="Plus" onClick={openMenu} aria-haspopup="menu">
-          Add
-        </Button>
+      <div className="flex items-center gap-2">
+        <ConnectorDownloadButton href={downloadHref} />
+        <div ref={addRef} data-guide="integrations.add">
+          <Button variant="secondary" size="sm" icon="Plus" onClick={openMenu} aria-haspopup="menu">
+            Add
+          </Button>
+        </div>
       </div>
     ) : null;
 
@@ -299,6 +308,7 @@ function IntegrationsPageInner() {
             ...(linkOn
               ? [{ kind: "item" as const, label: "Connect a computer", onSelect: () => setPairing(true) }]
               : []),
+            ...(linkFailed ? [{ kind: "label" as const, label: api.LINK_FLAG_FAILED }] : []),
             ...guides.map((g) => ({
               kind: "item" as const,
               label: g.label,

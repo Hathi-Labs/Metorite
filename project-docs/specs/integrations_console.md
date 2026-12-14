@@ -45,6 +45,8 @@
 > 🔨 **LNK-5 is BUILT** (2026-12-04, task 3662) and dark behind `LINK_DOWNLOAD_ON`.
 > The agent edge serves the download and the signed update file of the program.
 > The owner still decides LNK-Q3 (the certificate) and LNK-Q4 (the serving place).
+> 🔨 **CONN-10b is BUILT** (2026-12-14, task 6330) and dark behind `LINK_CONNECTOR_ORGS` and
+> `LINK_DOWNLOAD_ON`. The app bar of Integrations shows "Download for Windows" (§3.8.17).
 > 🔨 **LCJ-1 is BUILT** (2026-12-09, task 5677) and dark behind `CONNECT_GUIDE_ORGS`.
 > The Add menu shows "Connect Tally" and "Connect Business Central
 > (on-premises)". Each dialog shows the steps and opens the approval of LNK-4.
@@ -2162,6 +2164,22 @@ bash -n apps/connectors/tally_bridge/installer/macos/build_macos.sh
 ```
 
 **The ladder (D211).** Rung CONN-R1: Ishaan installs the Aroh Connector on a Mac, and Vijay installs it on a Windows machine. Each pairs it, and each sees a correct answer in the chat. Its demo task is 5626.
+
+#### 3.8.17 Download and connect from the Integrations page (CONN-10b, CONN-10c)
+
+The owner asked on 2026-12-12 for a download on the Integrations page, and for
+a plain way to connect Tally. Tasks 6330 and 6331 build it. Task 6329 owns the
+slice rows in §3.8.16.
+
+**CONN-10b (task 6330).** `components/ConnectorDownloadButton.tsx` is the ONE
+download button. The app bar, the pairing dialog and the guide draw it, with
+the label "Download for Windows". The page reads `getLinkDownloadFlag` once.
+The button shows when `linkOn` holds and `link_download` is true. The address
+comes from `downloadUrl()`. No macOS button shows, because the edge serves
+only `tally-bridge-setup.exe`. The route takes no sign-in. No public page links
+to it, and it answers 404 while `LINK_DOWNLOAD_ON` is off. The installer has no signature
+until LNK-Q3. Fences: `ConnectorPairModal.test.tsx`, `connectGuide.test.ts`
+and `api.test.ts`.
 
 ### 3.9 Who can use an integration (task 3985, ACC-1 and ACC-2 MERGED, ACC-3 and ACC-3b BUILT)
 
