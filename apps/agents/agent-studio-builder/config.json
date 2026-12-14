@@ -76,6 +76,7 @@
     "studio_workflow_check",
     "studio_workflow_live",
     "studio_workflow_module",
+    "studio_workflow_post_level",
     "studio_workflow_publish",
     "studio_workflow_read",
     "studio_workflow_run",

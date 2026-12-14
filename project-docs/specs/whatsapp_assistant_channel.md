@@ -2,7 +2,7 @@
 
 **CH-TEAM-1a is built (2026-12-04, task 2442).** Migration 647 adds the team channel record and its participants. `gateway/team_channels/` maps each participant to a member. **FO-43b is built (2026-12-07, task 5512)**, and **CH-TEAM-1b is built (2026-12-10, task 5124)**, both dark behind `TEAM_CHANNELS_ORGS`. **FO-43c is built at the seam (2026-12-10, task 5513)**: rules 3b and 7, dark. The other CH-TEAM slices are not built.
 
-**CH-TEAM-2a is built (2026-12-10, task 6007).** **CH-TEAM-2b is merged (PR 4475, `e1cf81028d`, task 6008)**: the workflow step `channel_post`, with migration 784, dark. **CH-TEAM-2c is built on branch `ch-team-2c` (2026-12-13, task 6009)**: the climb to Act and report, with migration 785, dark and with no UI.
+**CH-TEAM-2a is built (2026-12-10, task 6007).** **CH-TEAM-2b is merged (PR 4475, `e1cf81028d`, task 6008)**: the workflow step `channel_post`, with migration 784, dark. **CH-TEAM-2c is built on branch `ch-team-2c` (2026-12-13, task 6009)**: the climb to Act and report, with migration 785, dark and with no UI. **CH-TEAM-2d-1 is built on branch `ch-team-2d` (2026-12-14, task 6314)**: the chat tool that moves the level, dark, with no migration. CH-TEAM-2d-2 (task 6327) is SPEC.
 
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
@@ -803,6 +803,8 @@ uv run pytest tests/unit/test_workflow_channel_post.py tests/unit/test_workflow_
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/workflows   # CH-TEAM-2b
 uv run pytest tests/unit/test_workflow_channel_post_ladder.py tests/unit/test_workflow_channel_post_ladder_r8.py tests/unit/test_workflow_channel_post.py tests/unit/test_workflow_channel_post_r8.py tests/unit/test_auto_park.py tests/unit/test_tenant_coverage.py tests/unit/test_workflows_tool_contract.py tests/unit/test_team_channel*.py tests/unit/test_late_approve_grant.py tests/unit/test_migration*.py tests/unit/test_flag_reload*.py -q   # CH-TEAM-2c, after dev_db.sh
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/workflows apps/services/gateway/gateway/routes/admin/team_channel_posts.py   # CH-TEAM-2c
+uv run pytest tests/unit/test_studio_workflow_level_tool.py tests/unit/test_studio_workflow_level_tool_r8.py tests/unit/test_studio_workflow_write_tools.py tests/unit/test_tool_packs_registry.py tests/unit/test_pack_tokens.py tests/unit/test_one_assistant_measure_search.py tests/unit/test_chat_parity.py tests/unit/test_workflows_author_gate.py -q   # CH-TEAM-2d-1, after dev_db.sh
+uv run ruff check packages/acb_skills/acb_skills/studio_tools.py apps/services/gateway/gateway/routes/workflows/channel_post_view.py tests/unit/test_studio_workflow_level_tool*.py   # CH-TEAM-2d-1
 uv run pytest tests/unit/test_team_channel_write_as_asker_r8.py tests/unit/test_team_channel_policy_r8.py tests/unit/test_team_channel_structure.py tests/unit/test_decisions.py tests/unit/test_auto_park.py tests/unit/test_person_asks_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_flag_registry.py -q -rs   # FO-43c-2, after dev_db.sh
 # FO-43c-2 migration note: it must not quote the text `('align', 'auto', 'person')`, because `test_person_asks_r8._migration()` finds migration 359 by that text.
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/projects/decisions.py
@@ -2222,7 +2224,7 @@ with no text does not park.
 
 **Status: CH-TEAM-1a BUILT (2026-12-04, task 2442). FO-43b BUILT (2026-12-07, task 5512). CH-TEAM-1b BUILT (2026-12-10, task 5124), dark behind `TEAM_CHANNELS_ORGS`.**
 
-**Status of CH-TEAM-2: CH-TEAM-2b MERGED (PR 4475, `e1cf81028d`, task 6008, migration 784), dark. CH-TEAM-2c BUILT on branch `ch-team-2c` (2026-12-13, task 6009, migration 785), dark. The rest is SPEC.**
+**Status of CH-TEAM-2: CH-TEAM-2b MERGED (PR 4475, `e1cf81028d`, task 6008, migration 784), dark. CH-TEAM-2c BUILT on branch `ch-team-2c` (2026-12-13, task 6009, migration 785), dark. CH-TEAM-2d-1 BUILT on branch `ch-team-2d` (2026-12-14, task 6314, no migration), dark. The rest is SPEC.**
 
 Migration 647 holds `team_channels` and `team_channel_participants`. `gateway/team_channels/` resolves a channel and computes its audience. The fences are `tests/unit/test_team_channel_audience.py`, `tests/unit/test_team_channel_policy_r8.py` and `tests/unit/test_team_channel_read_scope_r8.py`.
 
@@ -2323,7 +2325,7 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | Id | Task | What | Tier | Gate | Depends on | Fence |
 |---|---|---|---|---|---|---|
 | **CH-TEAM-1** | 2442 | The team channel and the audience check | HIGH | AGENT-SAFE. No overlap with `wa_chats`, the member links or the O6 point `channels` (see the row) | Nothing | `tests/unit/test_team_channel_audience.py` (CH-TEAM-1a built, 2026-12-04. CH-TEAM-1b built, 2026-12-10) |
-| **CH-TEAM-2** | 2443 | Post to a team channel: the step `channel.post` | HIGH | AGENT-SAFE build. **OWNER-GATE** for the first live send of each adapter to real people (CLAUDE.md §3a rule 3) | CH-TEAM-1. The email adapter needs a sending mailbox (task 733 for a shared one) | Four slices, in the rows CH-TEAM-2a, CH-TEAM-2b, CH-TEAM-2c and CH-TEAM-2d (planned) |
+| **CH-TEAM-2** | 2443 | Post to a team channel: the step `channel.post` | HIGH | AGENT-SAFE build. **OWNER-GATE** for the first live send of each adapter to real people (CLAUDE.md §3a rule 3) | CH-TEAM-1. The email adapter needs a sending mailbox (task 733 for a shared one) | Five slices, in the rows CH-TEAM-2a, CH-TEAM-2b, CH-TEAM-2c, CH-TEAM-2d-1 and CH-TEAM-2d-2 |
 | **CH-TEAM-3** | 2444 | The daily standup and other group digests | STANDARD | AGENT-SAFE. Unblocked by the answer to Q-CHT-5 (2026-11-08) | CH-TEAM-2, the team pulse T1 (built), Q-CHT-5 | `tests/unit/test_team_digest.py` (planned) |
 | **CH-TEAM-4** | 2445 | Mira in a WhatsApp group | HIGH | Unblocked by the answers to Q-CHT-2 (both halves) and Q-CHT-1 (half B), 2026-11-08. AGENT-SAFE to build. **OWNER-GATE** for the OBA, the live number (WAC-0) and a live group | CH-TEAM-1, WAC-8. Half B: CH-TEAM-2 | `tests/unit/test_wac_group_tag.py` (planned) |
 | **CH-TEAM-5** | 2446 | Metorite's own number and Mira's email address | HIGH | Unblocked by the answer to Q-CHT-4 (2026-11-08). AGENT-SAFE build. **Do not dispatch before PR 1999 merges.** **OWNER-GATE** for the OBA and a live address | CH-TEAM-1, task 733 (SM-3 to SM-9), `ai_studio.md` O17 (task 2421), Q-CHT-4 | `tests/unit/test_mira_inbound_address.py` (planned) |
@@ -2333,7 +2335,8 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | **CH-TEAM-2a** | 6007 | The email adapter at the seam: one mail from the reader's private mailbox to the member addresses. `deliver_checked` carries the sender. | HIGH. | AGENT-SAFE. No migration. A fake provider only. | CH-TEAM-1b. | `tests/unit/test_team_channel_email_adapter_r8.py` (planned). |
 | **CH-TEAM-2b** | 6008 | The step `channel.post` at Ask each run: the owner park, the post ledger, the cap, the pause, the palette gate and the text rule. | HIGH. | AGENT-SAFE. A migration. | CH-TEAM-2a. | `tests/unit/test_workflow_channel_post.py` and `tests/unit/test_workflow_channel_post_r8.py` (merged in PR 4475, `e1cf81028d`, dark, migration 784). |
 | **CH-TEAM-2c** | 6009 | The climb to Act and report: the stored level and a route to move it (D131.3, D131.6, D131.8). | HIGH. | AGENT-SAFE. A migration. The owner answered Q2 (answer 6f9fc986, 2026-12-13): the route only, with no UI now. | CH-TEAM-2b, Q2. | `tests/unit/test_workflow_channel_post_ladder.py` and `tests/unit/test_workflow_channel_post_ladder_r8.py` (built 2026-12-13 on branch `ch-team-2c`, dark, migration 785). |
-| **CH-TEAM-2d** | 6314 | Mira's offer of the next level after five approved runs in a row with no edit, and a chat tool that moves the level. | HIGH. | AGENT-SAFE. No migration planned. | CH-TEAM-2c. | Planned. |
+| **CH-TEAM-2d-1** | 6314 | Rung 1 of 2d. The chat tool `studio_workflow_post_level` that moves the level, with one card for an up-move, and the read `GET /workflows/{id}/channel-posts/{step}` that the card shows. | HIGH. | AGENT-SAFE. No migration. | CH-TEAM-2c. | `tests/unit/test_studio_workflow_level_tool.py` and `tests/unit/test_studio_workflow_level_tool_r8.py` (built 2026-12-14 on branch `ch-team-2d`, dark). |
+| **CH-TEAM-2d-2** | 6327 | Rung 2 of 2d. Mira's offer of the next level after five approved runs in a row with no edit. | HIGH. | AGENT-SAFE. A migration (`team_channel_posts.offered_at`). | CH-TEAM-2d-1. | `tests/unit/test_workflow_channel_post_offer_r8.py` (planned). |
 | **FO-43c** | 5513 | The run-time guards at the seam: rules 3b and 7 of `front_office_apps.md` §2.7, and the fence of the defaults. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. | `tests/unit/test_team_channel_private_part_r8.py`, `tests/unit/test_team_channel_outsider_pause_r8.py` and `tests/unit/test_team_channel_write_as_asker_r8.py` (built 2026-12-10, dark). |
 | **FO-43c-2** | 6067 | Rule 3a: a write that a tag asks for runs with the asker's own rights. The owner chose the park (answer 364a50ac, 2026-12-11). The slice splits into FO-43c-2a and FO-43c-2b. | HIGH. | AGENT-SAFE build, dark. HIGH. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py` (the write half, planned). |
 | **FO-43c-2a** | 6099 | BUILT (2026-12-11), dark, migration 725. The policy action `create_task`, the gated tool, the park as a My Day decision of the asker, and the act ledger. Done-whens 1, 2, 3, 6 and 7. | HIGH. A migration. | AGENT-SAFE build, dark. HIGH. The flip of `TEAM_CHANNELS_ORGS` and `DECISIONS_ORGS` stays owner-gated. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py`, `tests/unit/test_team_channel_policy_r8.py`, `tests/unit/test_team_channel_structure.py`, `tests/unit/test_tenant_coverage.py` and `tests/unit/test_auto_park.py`. |
@@ -2728,7 +2731,7 @@ The settle runs only on the tick of the workflow scheduler. So the flip also nee
 
 #### CH-TEAM-2. Post to a team channel (task 2443)
 
-**Status: four slices. CH-TEAM-2a BUILT (2026-12-10). CH-TEAM-2b MERGED (PR 4475, `e1cf81028d`), dark, migration 784. CH-TEAM-2c BUILT on branch `ch-team-2c` (2026-12-13), dark, migration 785. CH-TEAM-2d (task 6314) is SPEC.**
+**Status: five slices. CH-TEAM-2a BUILT (2026-12-10). CH-TEAM-2b MERGED (PR 4475, `e1cf81028d`), dark, migration 784. CH-TEAM-2c BUILT on branch `ch-team-2c` (2026-12-13), dark, migration 785. CH-TEAM-2d-1 (task 6314) BUILT on branch `ch-team-2d` (2026-12-14), dark, with no migration, and CH-TEAM-2d-2 (task 6327) is SPEC.**
 
 An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its findings. It splits the work into CH-TEAM-2a (task 6007), CH-TEAM-2b (task 6008) and CH-TEAM-2c (task 6009). Verified against code on 2026-12-10 at branch `ch-team-1b` `db001d8a32`.
 
@@ -2927,7 +2930,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 - **The owner's own Undo files no report.** The owner did the move. A down-move by an admin files one report for the owner.
 - **A refusal at the claim writes a row.** `level_changed` writes a `refused` row with no decision and the level `act_and_report`, as the refusals of CH-TEAM-2b after the decision read do.
 
-**Moved to CH-TEAM-2d (task 6314).** Mira's offer of the next level after five approved runs in a row with no edit, and a chat tool. This slice builds neither.
+**Moved to CH-TEAM-2d.** CH-TEAM-2d-1 (task 6314) builds the chat tool. CH-TEAM-2d-2 (task 6327) builds Mira's offer of the next level after five approved runs in a row with no edit. This slice builds neither.
 
 **Done when.**
 
@@ -2940,6 +2943,48 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 7. An up-move with a node beside the post or after it, under the same approval, answers 409 (`scope_not_post_only`). A new version with a new branch under the approval parks the next run. No node of that branch runs, and the level goes back with the reason `scope_changed` and one report.
 
 **Fence.** `tests/unit/test_workflow_channel_post_ladder.py` (hermetic: the pure choice, the post-only scope, the digest, the run hook, 404, 403 and 422) and `tests/unit/test_workflow_channel_post_ladder_r8.py` (R8, with a second org). `tests/unit/test_workflow_channel_post.py`, `tests/unit/test_team_channel_audience.py`, `tests/unit/test_late_approve_grant.py` and `tests/unit/test_auto_park.py` stay green.
+
+#### CH-TEAM-2d. The chat tool and Mira's offer (tasks 6314 and 6327)
+
+**Status.** Two rows. **CH-TEAM-2d-1 (task 6314) is BUILT on branch `ch-team-2d` (2026-12-14)**, dark behind the three lists of `channel_post.org_allowed` and the dark pack `studio-workflows`. It has no migration. **CH-TEAM-2d-2 (task 6327) is SPEC**, with a migration. No flag is flipped, and no live mail goes.
+
+**Gate.** AGENT-SAFE. **HIGH tier**: an approval, and an act that later sends with no ask. The first live send of each adapter stays the owner gate of CH-TEAM-2 (CLAUDE.md §3a rule 3).
+
+**Depends on.** CH-TEAM-2c.
+
+**Build of CH-TEAM-2d-1 (the chat tool).**
+
+- **The tool.** `studio_workflow_post_level(workflow_id, step_id, level)` in `acb_skills/studio_tools.py`, the last tool of the dark pack `studio-workflows`. The level is `act_and_report` or `ask_each_run`. The tool takes no org, no owner and no confirm argument (R5). It sends ONE `PUT .../level` with `{"level": ...}` and no other key. The route keeps each gate.
+- **The read of the card.** `GET /workflows/{workflow_id}/channel-posts/{node_id}` (`routes/workflows/channel_post_view.py`). It gives the name of the workflow, the latest version, and the channel, the text and the digest of the post in that version. It also gives who may move the level, and the 409 that an up-move gets now. It calls `channel_post_level._up_facts`, so the read and the route never differ. It writes nothing. It gives the post only to the owner or to an admin with `admin:access:manage`.
+- **The card of an up-move.** It ALWAYS shows ONE card, in a clear chat too. The card names the workflow, the step, the live version, the channel, the count of record links and the whole post text. It says that each run then posts with no ask. Only `approved` sends the PUT. After `approved` the tool reads the post and the level again. It sends nothing when the level, the version or the digest changed.
+- **A down-move (the Undo).** It shows a card only where `_must_ask` says so, as a pause does.
+- **No card for a refused move.** A member who may not move the level gets the 403 words of the route. An up-move that the route refuses now gets the 409 code and words of the route. A post text with a character that no person sees gets no card.
+
+**Build of CH-TEAM-2d-2 (the offer).**
+
+- **An approved run** is a `team_channel_posts` row with `state='sent'`, `level='ask_each_run'` and a `decision_id` that is not null.
+- **Five in a row.** Mira offers the next level after five approved runs in a row of the same step, with one `post_digest`. A rejected or expired decision breaks the row.
+- **The offer** is one `park.file_owner_report` task for the owner. It is filed only while `_up_facts` would pass, and while the admin cap allows Act and report.
+- **The migration** adds `offered_at TIMESTAMPTZ NULL` to `team_channel_posts`. Take the number at build time (R1). The column is nullable (R6).
+
+**Decisions.**
+
+- **The card reads the live version (2d-1).** The up-move binds the post of the latest version, and a draft can differ from it, for example after a rollback. So the card reads the version through the new read, and never the draft of `GET /workflows/{id}`. The owner may change it.
+- **The read sits beside the level route (2d-1).** CH-TEAM-2c stays as it is. The new read reuses its checks, and it adds no write.
+- **The offer comes again only after an edit (2d-2).** Owner answer 4a90cff3, 2026-12-14: `after_edit`. Mira offers again only after the post text changes, which gives a new digest, and after five new approved runs.
+
+**Done when.**
+
+1. A non-owner's up-move answers 403 and shows no card. A workflow of org B answers 404. (2d-1)
+2. An up-move shows ONE card. Only `approved` sends ONE PUT. A level, a version or a digest that changed after the card sends nothing. (2d-1)
+3. A 409 `scope_not_post_only` comes back with the words of the route. (2d-1)
+4. A Studio turn with the pack stays within `MAX_REQUEST_TOOLS`. The count fences pass with their new numbers: 90, 120 and 107. (2d-1)
+5. A down-move follows `_must_ask`. (2d-1)
+6. After five approved runs in a row with one digest, the owner gets ONE offer task. A rejected or expired decision breaks the row. No second offer comes before an edit and five new approved runs. (2d-2)
+
+**Fence.** `tests/unit/test_studio_workflow_level_tool.py` (hermetic) and `tests/unit/test_studio_workflow_level_tool_r8.py` (R8, with a second org) for 2d-1. The count fences `test_studio_workflow_write_tools.py`, `test_tool_packs_registry.py`, `test_pack_tokens.py` and `test_one_assistant_measure_search.py` stay green. `tests/unit/test_workflow_channel_post_offer_r8.py` (planned) for 2d-2.
+
+**Verification.** §8, with the CH-TEAM-2d lines.
 
 #### CH-TEAM-3. The daily standup and other group digests (task 2444)
 
