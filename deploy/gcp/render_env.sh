@@ -103,6 +103,11 @@ sql_ip="$(sql_host)"
 # metadata blip never turns the switch on or off by accident.
 email_otp="$(md_key instance/attributes/aroh-email-otp)" || exit 1
 case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fail "aroh-email-otp must be on or off" ;; esac
+# Public sign-up (task 6336): ON only when the metadata says `on`. A missing
+# key is OFF. Both env files take the one value, so the workbench form and
+# the gateway route never disagree.
+signup="$(md_key instance/attributes/aroh-self-serve-signup)" || exit 1
+case "${signup:-off}" in on) signup=true ;; off) signup=false ;; *) fail "aroh-self-serve-signup must be on or off" ;; esac
 # The Gmail connect (task 5935): ON only for the members that the metadata
 # names. No list is OFF. The gateway reads the flag with an empty list as
 # "every member", so only the explicit mode `all` (task 6336, Ishaan
@@ -314,6 +319,7 @@ declare -A var=(
   [BRAND]="$AROH_BRAND"
   [DEPLOYMENT_LABEL]="$label"
   [EMAIL_OTP_ENABLED]="$email_otp"
+  [SELF_SERVE_SIGNUP_ENABLED]="$signup"
   [EMAIL_OTP_FROM]="no-reply@$base"
   [ACB_ENV]="$env_name"
   [EMAIL_GMAIL_CONNECT]="$gmail_connect"

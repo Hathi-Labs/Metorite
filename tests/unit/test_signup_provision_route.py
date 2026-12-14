@@ -220,6 +220,108 @@ def _stub_mirror_writes(monkeypatch):
     monkeypatch.setattr(route, "mark_console_mirrored", _areturn(None))
 
 
+@pytest.fixture
+def _mirror(monkeypatch):
+    """Set SELF_SERVE_SIGNUP_CONSOLE_MIRROR for one test (None unsets it)."""
+    from acb_common.settings import get_settings
+
+    def _set(value):
+        if value is None:
+            monkeypatch.delenv("SELF_SERVE_SIGNUP_CONSOLE_MIRROR", raising=False)
+        else:
+            monkeypatch.setenv("SELF_SERVE_SIGNUP_CONSOLE_MIRROR", value)
+        get_settings.cache_clear()
+
+    yield _set
+    get_settings.cache_clear()
+
+
+class _Marks:
+    """Records each slug that the route stamps as mirrored."""
+
+    def __init__(self):
+        self.slugs: list[str] = []
+
+    async def __call__(self, slug, *_a, **_k):
+        self.slugs.append(slug)
+
+
+class TestTheConsoleMirrorSwitch:
+    """Task 6336: ``SELF_SERVE_SIGNUP_CONSOLE_MIRROR=off`` skips step 2.
+
+    Aroh production holds a deployment key with no ``provision`` capability,
+    so a signup org gets no AI until the operator enables it. With the switch
+    off, the founder is admitted, the Console is never called, and the org is
+    NOT stamped as mirrored. Any other value keeps the mirror.
+
+    | Mutation | Test that fails |
+    |---|---|
+    | the skip is removed | ``test_off_admits_and_never_reaches_the_console`` |
+    | the stamp stays in the handler | ``test_off_admits_and_never_reaches_the_console`` |
+    | a failed mirror stamps the org | ``test_a_failed_mirror_stamps_nothing`` |
+    | ``OFF`` or ``false`` skips too | ``test_only_the_exact_word_off_skips`` |
+    """
+
+    def _planes(self, monkeypatch, marks):
+        monkeypatch.setattr(route, "membership_of", _areturn(None))
+        monkeypatch.setattr(route, "org_owner_of", _areturn(None))
+        monkeypatch.setattr(route, "provision_local_organization", _areturn("org-id"))
+        monkeypatch.setattr(route, "persist_org_billing_profile", _areturn(None))
+        monkeypatch.setattr(route, "mark_console_mirrored", marks)
+
+    def test_off_admits_and_never_reaches_the_console(self, flag_on, _mirror, monkeypatch):
+        _mirror("off")
+        marks = _Marks()
+        self._planes(monkeypatch, marks)
+        _forbid_console(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body())
+
+        assert r.status_code == 200
+        assert r.json() == {"admit": True, "code": None, "slug": "acme"}
+        assert marks.slugs == []
+
+    def test_unset_mirrors_and_stamps_once(self, flag_on, _mirror, monkeypatch):
+        _mirror(None)
+        marks = _Marks()
+        self._planes(monkeypatch, marks)
+        console = _CaptureConsole()
+        monkeypatch.setattr(route, "provision_org_on_console", console)
+
+        r = _client().post("/signup/provision", json=_body())
+
+        assert r.json() == {"admit": True, "code": None, "slug": "acme"}
+        assert len(console.calls) == 1
+        assert marks.slugs == ["acme"]
+
+    def test_a_failed_mirror_stamps_nothing(self, flag_on, _mirror, monkeypatch):
+        _mirror(None)
+        marks = _Marks()
+        self._planes(monkeypatch, marks)
+        monkeypatch.setattr(
+            route, "provision_org_on_console",
+            _araise(ConsoleProvisionUnavailable("HTTP 403")),
+        )
+
+        r = _client().post("/signup/provision", json=_body())
+
+        assert r.json() == {"admit": False, "code": "ConsoleUnavailable"}
+        assert marks.slugs == []
+
+    @pytest.mark.parametrize("value", ["OFF", "false", "0", " off", "on", ""])
+    def test_only_the_exact_word_off_skips(self, flag_on, _mirror, monkeypatch, value):
+        _mirror(value)
+        marks = _Marks()
+        self._planes(monkeypatch, marks)
+        console = _CaptureConsole()
+        monkeypatch.setattr(route, "provision_org_on_console", console)
+
+        _client().post("/signup/provision", json=_body())
+
+        assert len(console.calls) == 1
+        assert marks.slugs == ["acme"]
+
+
 @pytest.mark.usefixtures("_stub_mirror_writes")
 class TestTheOutcomeCodes:
     """The four 200 outcome refusals and the success shape.

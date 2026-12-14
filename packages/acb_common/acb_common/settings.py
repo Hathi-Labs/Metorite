@@ -1243,6 +1243,19 @@ class Settings(FlagRegistry):
     # is byte-identical under both positions. Flipping it live is 🔴 OWNER-GATE
     # (§8 gate 8).
     self_serve_signup_enabled: str = ""
+    # Whether a self-serve signup mirrors the new org onto the Customer Console
+    # (step 2 of `POST /signup/provision`). Anything but exactly `"off"` keeps
+    # the mirror, so every box that does not set it behaves as before.
+    #
+    # `"off"` is for a box whose deployment key holds NO `provision` capability
+    # on purpose (Aroh production, task 6336, Ishaan 2026-12-14): a signup org
+    # must get no AI until the operator enables it. The Console `provision` arm
+    # opens a trial with starter credits, so that box cannot mirror. Without
+    # this switch step 2 gets a 403 there, and the founder sees a failure for
+    # an org that step 1 already made. With it, the org lives on the tenant
+    # plane only, the Router refuses its AI calls (no Console membership), and
+    # the operator enables it with "New customer" on the operator console.
+    self_serve_signup_console_mirror: str = ""
 
     # ── The INBOUND Console bootstrap (2026-09-15) ────────────────────────────
     #

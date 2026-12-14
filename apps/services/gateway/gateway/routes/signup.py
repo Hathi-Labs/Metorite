@@ -370,7 +370,14 @@ async def _mirror_to_console(
     :func:`_gst_refusal` were: the handler sits against the ``C901`` complexity
     fence, and the two typed refusals below are two more branches. It moves the
     try/except out of the handler and changes neither the call nor the codes.
+
+    ``SELF_SERVE_SIGNUP_CONSOLE_MIRROR=off`` skips this step (task 6336). The
+    org then stays on the tenant plane only, with ``console_mirrored_at`` NULL,
+    and gets no AI until the operator enables it on the Console.
     """
+    if get_settings().self_serve_signup_console_mirror == "off":
+        _log.info("signup.console_mirror_off", slug=slug)
+        return None
     try:
         await provision_org_on_console(
             slug,
@@ -395,6 +402,13 @@ async def _mirror_to_console(
     except ConsoleProvisionUnavailable as exc:
         _log.warning("signup.console_unavailable", error=str(exc)[:200])
         return _refuse(CONSOLE_UNAVAILABLE)
+    # ── Step 2.5 · stamp the Console-mirror marker (CP-2e) ───────────────────
+    # Mirrored on both planes now, so record it and the reconciler's sweep skips
+    # it. The SAME writer the reconciler calls; best-effort and monotonic
+    # (`console_mirrored_at IS NULL` in the WHERE), so a miss only leaves the org
+    # for a later idempotent-on-slug pass — it can never double-mirror. It is
+    # here and not in the handler, so a skipped mirror (above) never stamps it.
+    await mark_console_mirrored(slug)
     return None
 
 
@@ -566,13 +580,8 @@ async def provision_signup(
     )
     if console_refusal is not None:
         return console_refusal
-
-    # ── Step 2.5 · stamp the Console-mirror marker (CP-2e) ───────────────────
-    # Mirrored on both planes now, so record it and the reconciler's sweep skips
-    # it. The SAME writer the reconciler calls; best-effort and monotonic
-    # (`console_mirrored_at IS NULL` in the WHERE), so a miss only leaves the org
-    # for a later idempotent-on-slug pass — it can never double-mirror.
-    await mark_console_mirrored(slug)
+    # Step 2.5, the Console-mirror marker (CP-2e), runs inside
+    # `_mirror_to_console`, and only after a real mirror (task 6336).
 
     # Owner on both planes; the flow works dark (the tenant `app_user` admits
     # sign-in while the resolve flag is OFF).

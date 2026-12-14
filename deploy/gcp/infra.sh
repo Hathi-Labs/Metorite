@@ -67,6 +67,10 @@ AROH_DEMO_EMAIL="${AROH_DEMO_EMAIL:-}"
 AROH_SEED="${AROH_SEED:-}"
 AROH_DEPLOYMENT_LABEL="${AROH_DEPLOYMENT_LABEL:-}"
 AROH_EMAIL_OTP="${AROH_EMAIL_OTP:-}"
+# Public sign-up (task 6336): `on` renders SELF_SERVE_SIGNUP_ENABLED=true for
+# the workbench and the gateway. A sign-up org gets no AI until the operator
+# enables it on the Customer Console.
+AROH_SELF_SERVE_SIGNUP="${AROH_SELF_SERVE_SIGNUP:-}"
 # The AI Router hop (task 5952): `on` renders ROUTER_SERVING_ENABLED=true.
 AROH_ROUTER_SERVING="${AROH_ROUTER_SERVING:-}"
 # The Outlook connect (task 6209): `on` renders the two outlook-oauth-* secrets.
@@ -87,6 +91,7 @@ AROH_KNOWLEDGE_ORGS="${AROH_KNOWLEDGE_ORGS:-}"
 [[ "$AROH_SQL_ADDRESS_PREFIX" =~ ^10\.[0-9]{1,3}\.$ ]] || fail "AROH_SQL_ADDRESS_PREFIX must look like 10.41."
 case "$AROH_SEED" in ""|demo|none) ;; *) fail "AROH_SEED must be demo or none" ;; esac
 case "$AROH_EMAIL_OTP" in ""|on|off) ;; *) fail "AROH_EMAIL_OTP must be on or off" ;; esac
+case "$AROH_SELF_SERVE_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SERVE_SIGNUP must be on or off" ;; esac
 case "$AROH_ROUTER_SERVING" in ""|on|off) ;; *) fail "AROH_ROUTER_SERVING must be on or off" ;; esac
 case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must be on or off" ;; esac
 case "$AROH_CC_DEPLOYMENT_KEY" in ""|on|off) ;; *) fail "AROH_CC_DEPLOYMENT_KEY must be on or off" ;; esac
@@ -210,6 +215,9 @@ vm_metadata() {  # SQL_IP [REF]
   # Always written: `configure` merges keys (add-metadata) and never removes
   # one, so a key left out would keep an old `on` (AROH-8, task 5001).
   m="$m,aroh-email-otp=${AROH_EMAIL_OTP:-off}"
+  # Public sign-up (task 6336). Always written, for the same reason: `off`
+  # clears an old `on`, and the render then turns sign-up off.
+  m="$m,aroh-self-serve-signup=${AROH_SELF_SERVE_SIGNUP:-off}"
   # The Gmail connect list (task 5935). Always written, for the same reason:
   # `none` clears an old list, and the render then turns Gmail off.
   m="$m,aroh-gmail-connect-members=${AROH_GMAIL_CONNECT_MEMBERS:-none}"
