@@ -693,7 +693,9 @@ async def test_deal_writes_and_stage_writes_at_one_moment_never_deadlock(se, boa
         # Task 6323 found why: ``_call`` built a new FastAPI app for each
         # request, and each first request held the event loop for 2-3 s. A new
         # connection then missed its 10 s connect limit. ``_crm_app`` now
-        # builds the app once, and a round takes about 3 s.
+        # builds the app once, and a round of calls takes about 3 s. The
+        # first case in a process also pays the one-time import of the CRM
+        # routes (about 40 s on a cold Windows box), before the rounds.
         done = await asyncio.wait_for(
             asyncio.gather(*map(turn, calls), return_exceptions=True), timeout=300)
         for r in done:

@@ -310,14 +310,31 @@ async def _call(
         _CALL_USER.reset(token)
 
 
-async def test_the_crm_test_app_is_built_once() -> None:
-    """Task 6323. Mutation: build a new app in ``_call`` -> two apps -> red.
+async def test_the_crm_test_app_is_built_once(pns, monkeypatch) -> None:
+    """Task 6323. Two requests through ``_call`` build one app. Mutation: build
+    a new app in ``_call``, or empty ``_CRM_APP`` there -> two apps -> red.
     Mutation: read the user of the first request -> the second sees the wrong
     user -> red."""
+    import fastapi
     from acb_auth import get_current_user
 
+    built: list[Any] = []
+
+    class _Counted(fastapi.FastAPI):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            built.append(self)
+            super().__init__(*args, **kwargs)
+
+    # A new cache for this test only: monkeypatch puts the shared app back.
+    monkeypatch.setitem(globals(), "_CRM_APP", [])
+    monkeypatch.setattr(fastapi, "FastAPI", _Counted)
+    for _ in range(2):
+        r = await _call(pns, _admin(pns.org_a), "GET", "/crm/pipelines")
+        assert r.status_code == 200, r.text
+    assert len(built) == 1, f"_call built {len(built)} apps for 2 requests"
+
     app = _crm_app()
-    assert _crm_app() is app
+    assert app is built[0]
     caller = app.dependency_overrides[get_current_user]
 
     class _U:
