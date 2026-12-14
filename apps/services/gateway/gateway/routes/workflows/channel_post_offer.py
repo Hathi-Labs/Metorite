@@ -34,6 +34,14 @@ Rules that must stay true:
 
 * It never raises, and it never fails the run. A fault or a slow read
   files nothing and marks nothing, because the transaction rolls back.
+* It runs inside the time budget of the post node
+  (``engine.handlers.NODE_TIMEOUTS["channel_post"]``). The send comes first,
+  so :func:`offer_window` gives the offer only the time that is left, less
+  ``OFFER_MARGIN``, and at most ``OFFER_TIMEOUT``. With less than
+  ``OFFER_MIN`` left, the offer does not run. It marks nothing, and the next
+  approved run offers again, because the row of approved runs stays. If the
+  node timeout cancelled the offer, a post that went would fail the run, and
+  the set-back would move each level of the workflow down.
 * It writes no level and no ledger row. ``posts.py`` stays the one writer
   of ``team_channel_posts``, and ``post_levels.py`` the one writer of the
   level.
@@ -47,17 +55,24 @@ Fences: ``tests/unit/test_workflow_channel_post_offer.py`` and
 from __future__ import annotations
 
 import asyncio
+import time
 
 from acb_common import get_logger
 from fastapi import HTTPException
 from gateway.routes.workflows import park
 from gateway.routes.workflows.core import _tenant_session
+from gateway.routes.workflows.engine.handlers import DEFAULT_NODE_TIMEOUT, NODE_TIMEOUTS
 
 _log = get_logger("gateway.workflows.channel_post_offer")
 
 #: The longest wait of the offer check. A slower check files nothing, so
 #: the run never waits on it for long.
 OFFER_TIMEOUT = 5.0
+#: The time that the offer keeps free before the node budget ends. It holds
+#: the rollback of a cut check and the return of the node.
+OFFER_MARGIN = 10.0
+#: With less time than this in the window, the offer does not run.
+OFFER_MIN = 1.0
 
 #: The first lines of the offer task.
 OFFER_TEXT = (
@@ -89,21 +104,38 @@ def offer_detail(workflow_name: str, node_id: str, channel_title: str, text: str
     ])
 
 
+def offer_window(started: float, now: float | None = None) -> float:
+    """The seconds that the offer may use. *started* is the
+    ``time.monotonic()`` of the start of the post node. The window is the
+    rest of the node budget less ``OFFER_MARGIN``, and at most
+    ``OFFER_TIMEOUT``."""
+    budget = NODE_TIMEOUTS.get("channel_post", DEFAULT_NODE_TIMEOUT)
+    used = (time.monotonic() if now is None else now) - started
+    return min(OFFER_TIMEOUT, budget - used - OFFER_MARGIN)
+
+
 async def offer_next_level(
     *, organization_id: str, workflow_id: str, node_id: str, gate: str, digest: str,
-    channel_id: str, text: str,
+    channel_id: str, text: str, started: float,
 ) -> bool:
     """File Mira's offer when the row of approved runs calls for it. True
     when ONE offer task was filed. It never raises, and a fault files
-    nothing."""
+    nothing. *started* is the ``time.monotonic()`` of the start of the post
+    node: the offer uses only the window that :func:`offer_window` gives."""
     org = str(organization_id or "").strip().lower()
     if not org:
+        return False
+    window = offer_window(started)
+    if window < OFFER_MIN:
+        # The send used the budget. The row stays, so the next run offers.
+        _log.info("workflows.channel_post_offer_skipped", workflow_id=workflow_id,
+                  node_id=node_id, window=round(window, 2))
         return False
     try:
         owner = await asyncio.wait_for(
             _offer(org=org, workflow_id=workflow_id, node_id=node_id, gate=gate,
                    digest=digest, channel_id=channel_id, text=text),
-            OFFER_TIMEOUT)
+            window)
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # the post went: a failed offer only logs

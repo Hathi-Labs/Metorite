@@ -19,7 +19,7 @@ Done-when → test:
 | 2 | ``test_a_break_or_a_new_digest_is_no_streak`` | ``test_ac2_a_break_inside_the_five_files_no_offer``, ``test_ac2_a_new_digest_inside_the_five_files_no_offer`` |
 | 3 | — | ``test_ac3_after_an_edit_and_five_new_runs_mira_offers_once_again``, ``test_ac3_an_edit_and_an_edit_back_is_an_edit`` |
 | 4 | ``test_ac4_a_cap_of_ask_each_run_files_no_offer`` | ``test_ac4_a_cap_of_ask_each_run_files_no_offer`` |
-| fault | ``test_a_fault_in_the_offer_never_fails_the_run``, ``test_a_slow_offer_files_nothing`` | ``test_a_fault_in_the_offer_files_nothing_and_the_run_succeeds`` |
+| fault | ``test_a_fault_in_the_offer_never_fails_the_run``, ``test_a_slow_offer_files_nothing``, ``test_a_send_that_uses_the_budget_skips_the_offer_and_the_run_succeeds``, ``test_the_offer_ends_inside_the_budget_that_is_left`` | ``test_a_fault_in_the_offer_files_nothing_and_the_run_succeeds`` |
 | R8 | — | ``test_r8_org_b_never_sees_the_offer_of_org_a`` |
 
 **Mutations.** Each was run, and each turned the named test red. Then it was
@@ -33,12 +33,14 @@ reverted exactly.
 | O3 | ``offered_since_edit`` finds any offer of the step | R8 ``test_ac3_after_an_edit_and_five_new_runs_mira_offers_once_again``, R8 ``test_ac3_an_edit_and_an_edit_back_is_an_edit`` |
 | O3b | ``offered_since_edit`` drops the clause of the last edit | R8 ``test_ac3_an_edit_and_an_edit_back_is_an_edit`` |
 | O4 | ``_offer`` drops the ``_up_facts`` call | ``test_ac4_a_cap_of_ask_each_run_files_no_offer``, R8 ``test_ac4_a_cap_of_ask_each_run_files_no_offer`` |
+| O5 | ``offer_next_level`` waits ``OFFER_TIMEOUT`` and has no window | ``test_a_send_that_uses_the_budget_skips_the_offer_and_the_run_succeeds``, ``test_the_offer_ends_inside_the_budget_that_is_left`` |
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,6 +53,7 @@ pytest.importorskip("gateway.routes.workflows", reason="gateway not installed")
 from acb_common import get_settings
 from gateway.routes.workflows import channel_post, park, service, unattended
 from gateway.routes.workflows import channel_post_offer as offer
+from gateway.routes.workflows.engine import handlers
 from gateway.routes.workflows.engine.graph import compile_graph
 from gateway.team_channels import post_levels, posts
 
@@ -229,7 +232,7 @@ def _fake_offer(monkeypatch: pytest.MonkeyPatch, *, cap: str) -> dict[str, Any]:
 def _call_offer() -> bool:
     return asyncio.run(offer.offer_next_level(
         organization_id=ORG, workflow_id=WID, node_id="post", gate="gate", digest=_digest(),
-        channel_id=CHANNEL, text=TEXT))
+        channel_id=CHANNEL, text=TEXT, started=time.monotonic()))
 
 
 def test_the_offer_files_one_task_and_marks_the_newest_row(monkeypatch) -> None:
@@ -267,7 +270,7 @@ def test_a_live_version_with_another_digest_gets_no_offer(monkeypatch) -> None:
     seen = _fake_offer(monkeypatch, cap=post_levels.ACT_AND_REPORT)
     assert asyncio.run(offer.offer_next_level(
         organization_id=ORG, workflow_id=WID, node_id="post", gate="gate", digest="b" * 64,
-        channel_id=CHANNEL, text=TEXT)) is False
+        channel_id=CHANNEL, text=TEXT, started=time.monotonic())) is False
     assert seen["marked"] == [] and seen["filed"] == []
 
 
@@ -299,9 +302,12 @@ def test_a_slow_offer_files_nothing(monkeypatch) -> None:
     assert _call_offer() is False
 
 
-def _run_post(monkeypatch: pytest.MonkeyPatch, *, by_level: bool) -> tuple[Any, list[Any]]:
+def _run_post(monkeypatch: pytest.MonkeyPatch, *, by_level: bool, send_s: float = 0.0,
+              budget: float | None = None) -> tuple[Any, list[Any]]:
     """``run_post`` with the claim and the send faked. Returns the result
-    and each call of the offer."""
+    and each call of the offer. *send_s* is the time of the send. With a
+    *budget*, ``run_post`` runs under ``asyncio.wait_for``, as the runner
+    runs a node."""
     _flags(monkeypatch)
     calls: list[Any] = []
 
@@ -309,6 +315,7 @@ def _run_post(monkeypatch: pytest.MonkeyPatch, *, by_level: bool) -> tuple[Any, 
         return SimpleNamespace(may_send=True, post_id="post-1", reason="")
 
     async def _send(*_a: Any, **_k: Any) -> Any:
+        await asyncio.sleep(send_s)
         return SimpleNamespace(sent=True, reason="", verdict=None)
 
     async def _owner(*_a: Any) -> tuple[str, str]:
@@ -331,10 +338,11 @@ def _run_post(monkeypatch: pytest.MonkeyPatch, *, by_level: bool) -> tuple[Any, 
                                     digest=_digest())
     parked = None if by_level else service.ParkedApproval(
         decision_id=str(uuid.uuid4()), pause_id=str(uuid.uuid4()), gate="gate")
-    done = asyncio.run(channel_post.run_post(
+    node = channel_post.run_post(
         organization_id=ORG, run_id=str(uuid.uuid4()), workflow_id=WID, node_id="post",
         serialized=_serialized(), parked=parked, test_run=False, owner_of=_owner,
-        spent=set(), levels={"post": grant} if by_level else None))
+        spent=set(), levels={"post": grant} if by_level else None)
+    done = asyncio.run(node if budget is None else asyncio.wait_for(node, budget))
     return done, calls
 
 
@@ -354,6 +362,54 @@ def test_a_fault_in_the_offer_never_fails_the_run(monkeypatch) -> None:
     assert (call["organization_id"], call["workflow_id"], call["node_id"], call["gate"]) == (
         ORG, WID, "post", "gate")
     assert call["digest"] == _digest()
+
+
+def _slow_check(monkeypatch: pytest.MonkeyPatch, seconds: float) -> dict[str, Any]:
+    """The fakes of ``_offer`` with a cap of Act and report, so a check that
+    ends files the offer. The read of the rows takes *seconds*."""
+    seen = _fake_offer(monkeypatch, cap=post_levels.ACT_AND_REPORT)
+
+    async def _slow_rows(*_a: Any, **_k: Any) -> list[Any]:
+        await asyncio.sleep(seconds)
+        return seen["rows"]
+
+    monkeypatch.setattr(posts, "recent_posts", _slow_rows)
+    return seen
+
+
+def test_a_send_that_uses_the_budget_skips_the_offer_and_the_run_succeeds(monkeypatch) -> None:
+    """The send uses 0.85 s of a node budget of 1 s. The offer does not run,
+    so the node timeout does not cut it, the run answers ``sent``, and
+    nothing is marked. Mutant O5: an offer with no window goes red."""
+    monkeypatch.setitem(handlers.NODE_TIMEOUTS, "channel_post", 1.0)
+    monkeypatch.setattr(offer, "OFFER_MARGIN", 0.1)
+    monkeypatch.setattr(offer, "OFFER_MIN", 0.1)
+    seen = _slow_check(monkeypatch, 0.5)
+    done, calls = _run_post(monkeypatch, by_level=False, send_s=0.85, budget=1.0)
+    assert done["sent"] is True
+    assert len(calls) == 1
+    assert seen["marked"] == [] and seen["filed"] == [] and seen["bumped"] == []
+
+
+def test_the_offer_ends_inside_the_budget_that_is_left(monkeypatch) -> None:
+    """The send uses 1 s of a node budget of 2 s. The check takes 5 s, so
+    the window of 0.9 s cuts it. The run answers ``sent`` before the node
+    timeout, and nothing is marked. Mutant O5 goes red here too."""
+    monkeypatch.setitem(handlers.NODE_TIMEOUTS, "channel_post", 2.0)
+    monkeypatch.setattr(offer, "OFFER_MARGIN", 0.1)
+    monkeypatch.setattr(offer, "OFFER_MIN", 0.1)
+    seen = _slow_check(monkeypatch, 5.0)
+    done, _calls = _run_post(monkeypatch, by_level=False, send_s=1.0, budget=2.0)
+    assert done["sent"] is True
+    assert seen["marked"] == [] and seen["filed"] == []
+
+
+def test_the_window_is_the_rest_of_the_node_budget() -> None:
+    budget = handlers.NODE_TIMEOUTS["channel_post"]
+    assert offer.offer_window(100.0, now=100.0) == offer.OFFER_TIMEOUT
+    left = offer.offer_window(100.0, now=100.0 + budget - offer.OFFER_MARGIN - 2.0)
+    assert left == pytest.approx(2.0)
+    assert offer.offer_window(100.0, now=100.0 + budget) < offer.OFFER_MIN
 
 
 def test_a_post_at_act_and_report_asks_for_no_offer(monkeypatch) -> None:
