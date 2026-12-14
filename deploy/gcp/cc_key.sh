@@ -41,10 +41,13 @@ require_aroh_vm
 . "$GCP_DIR/envfile.sh"
 umask 077
 
-#: The capabilities of the key. resolve and provision for sign-in and
-#: self-signup, serve for the Router, member_admin so that an invite mirrors
-#: the new member onto the Console (acb_auth.console_resolve.invite_member_on_console).
-CC_KEY_CAPS="${CC_KEY_CAPS:-resolve,provision,serve,member_admin}"
+#: The capabilities of the key: resolve, serve for the Router, and
+#: member_admin so that an invite mirrors the new member onto the Console
+#: (acb_auth.console_resolve.invite_member_on_console).
+#: 🔴 NOT provision. With provision, a self-signup would be placed on this box
+#: as a trial org, and a trial org may use AI at once. Task 6336 adds it only
+#: together with a hold that makes a self-signup org start with no AI.
+CC_KEY_CAPS="${CC_KEY_CAPS:-resolve,serve,member_admin}"
 key_file="$AROH_ETC/cc-deployment-key"
 state_file="$AROH_RUN/cc-ai-arm"
 org_key_file="$AROH_RUN/cc-org-key"

@@ -109,6 +109,22 @@ def test_deploy_runs_the_box_step_before_the_services_and_renders_again():
     assert step < text.index('bash "$GCP_DIR/render_env.sh"', step) < text.index('say "7. The services"')
 
 
+def test_the_box_key_cannot_provision_a_signup():
+    """A key with ``provision`` would place a self-signup org on the box as a
+    trial org, which may use AI at once (task 6336 owns the hold first)."""
+    m = re.search(r'^CC_KEY_CAPS="\$\{CC_KEY_CAPS:-([a-z_,]+)\}"$', _read(GCP / "cc_key.sh"), re.M)
+    assert m is not None
+    caps = m.group(1).split(",")
+    assert "serve" in caps and "resolve" in caps
+    assert "provision" not in caps
+
+
+def test_deploy_drops_the_org_key_copy_after_the_box_step():
+    text = _read(GCP / "deploy.sh")
+    step = text.index('bash "$GCP_DIR/cc_key.sh"')
+    assert text.index('rm -f "$AROH_RUN/cc-org-key"', step) < text.index('say "7. The services"')
+
+
 def test_the_box_step_keeps_the_token_off_every_output():
     text = _read(GCP / "cc_key.sh")
     # The mint's stdout goes to a root file, never to the log.
@@ -392,7 +408,7 @@ def test_mirror_writes_no_credit_and_no_seat(engines):
     label, _ = _box(cc)
     (owner,) = _emails(1)
     dewin = _tenant_org(tenant, [(owner, "owner", "active")])
-    dewin_cc, org_key = _console_org_with_key(cc, deployment_id=None)
+    _dewin_cc, org_key = _console_org_with_key(cc, deployment_id=None)
     (k_owner,) = _emails(1)
     kaveri = _tenant_org(tenant, [(k_owner, "owner", "active")])
 
@@ -444,7 +460,7 @@ def test_mirror_holds_when_a_member_is_in_a_second_org(engines):
     label, dep = _box(cc)
     (both,) = _emails(1)
     dewin = _tenant_org(tenant, [(both, "owner", "active")])
-    dewin_cc, org_key = _console_org_with_key(cc, deployment_id=None)
+    _dewin_cc, org_key = _console_org_with_key(cc, deployment_id=None)
     other_cc, _ = _console_org_with_key(cc, deployment_id=dep)
     from customer_console import store
     from sqlalchemy import text
@@ -467,7 +483,7 @@ def test_mirror_holds_on_a_placement_elsewhere(engines):
 
     tool = _tool()
     cc, tenant = engines
-    label, dep = _box(cc)
+    label, _dep = _box(cc)
     _, other_dep = _box(cc)
     (owner,) = _emails(1)
     dewin = _tenant_org(tenant, [(owner, "owner", "active")])

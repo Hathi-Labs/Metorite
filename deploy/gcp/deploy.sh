@@ -161,8 +161,11 @@ cc_switch="$(md_key instance/attributes/aroh-cc-deployment-key)" || exit 1
 if [ "${cc_switch:-off}" = on ]; then
   bash "$GCP_DIR/cc_key.sh" || { rm -f "$AROH_RUN/cc-ai-arm"; printf 'AROH-CC-KEY state=failed\n'; }
   bash "$GCP_DIR/render_env.sh"
+  # The render leaves the org key in /run for cc_key.sh. Nothing reads it after
+  # this step, so it goes now.
+  rm -f "$AROH_RUN/cc-org-key"
 else
-  rm -f "$AROH_RUN/cc-ai-arm"
+  rm -f "$AROH_RUN/cc-ai-arm" "$AROH_RUN/cc-org-key"
   printf 'AROH-CC-KEY state=off\n'
 fi
 
