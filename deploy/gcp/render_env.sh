@@ -134,7 +134,9 @@ cc_router_depl=false
 rm -f "$AROH_RUN/cc-org-key"
 if [ "${cc_switch:-off}" = on ]; then
   load cc-org-key 1
-  ( umask 077; printf '%s' "${cache[cc-org-key]}" > "$AROH_RUN/cc-org-key" )
+  # Root only, on tmpfs, and never on stdout: cc_key.sh reads it, and
+  # deploy.sh deletes it after step 5b.
+  ( umask 077; cat > "$AROH_RUN/cc-org-key" <<< "${cache[cc-org-key]}" )
   if [ "$(cat "$AROH_RUN/cc-ai-arm" 2>/dev/null || true)" = armed ] \
      && [ -s "$AROH_ETC/cc-deployment-key" ] && [ ! -L "$AROH_ETC/cc-deployment-key" ]; then
     # The tool strips the space around the token, so the render does too.

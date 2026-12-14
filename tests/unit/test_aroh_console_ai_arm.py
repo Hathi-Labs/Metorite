@@ -95,14 +95,14 @@ def test_the_setting_names_are_the_gateway_fields():
 def test_production_turns_it_on_for_dewin():
     names = _names(_read(GCP / "gcp.prod.conf"))
     assert names["AROH_CC_DEPLOYMENT_KEY"] == "on"
-    assert names["AROH_CC_KEY_ORG"] == "ecdb2d7b-c865-433b-80ad-ec791f89c422"
+    assert names["AROH_CC_ARM_ORG"] == "ecdb2d7b-c865-433b-80ad-ec791f89c422"
     assert "AROH_CC_DEPLOYMENT_KEY" not in _names(_read(GCP / "gcp.conf"))
 
 
 def test_infra_always_writes_both_metadata_keys():
     text = _read(GCP / "infra.sh")
     assert 'm="$m,aroh-cc-deployment-key=${AROH_CC_DEPLOYMENT_KEY:-off}"' in text
-    assert 'm="$m,aroh-cc-key-org=${AROH_CC_KEY_ORG:-none}"' in text
+    assert 'm="$m,aroh-cc-key-org=${AROH_CC_ARM_ORG:-none}"' in text
 
 
 def test_deploy_runs_the_box_step_before_the_services_and_renders_again():
@@ -235,7 +235,7 @@ def test_render_on_not_proven_keeps_the_org_key(tmp_path: Path, state, key):
     assert app["CUSTOMER_CONSOLE_DEPLOYMENT_KEY"] == ""
     assert app["CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY"] == "false"
     # The org key goes to the root-only tmpfs file for cc_key.sh.
-    assert _read(root / "run" / "cc-org-key") == FAKE_ORG_KEY
+    assert _read(root / "run" / "cc-org-key").rstrip("\n") == FAKE_ORG_KEY
 
 
 @needs_bash
@@ -285,10 +285,18 @@ def _tool():
     return mod
 
 
+if _CC_URL and _TENANT_URL:
+    # A fully promoted tenant catalog of its own, with the non-privileged app
+    # role, as the other tenant R8 suites use (the shared base has no schema).
+    from tests.unit.test_h3_rls_promotion_rehearsal import promoted  # noqa: F401
+
+#: The tenant engine that the TOOL reads through: the non-privileged app role,
+#: so the RLS bind of the tool is under test too. Set by ``engines``.
+_APP: dict[str, object] = {}
+
+
 @pytest.fixture(scope="module")
-def engines():
-    if not (_CC_URL and _TENANT_URL):
-        pytest.skip("R8 databases unset")
+def engines(promoted):
     from sqlalchemy import create_engine
 
     from tests.unit._customer_console_ladder import apply_ladder
@@ -296,10 +304,12 @@ def engines():
     cc = create_engine(_CC_URL, future=True)
     with cc.begin() as conn:
         apply_ladder(conn)
-    tenant = create_engine(_TENANT_URL, future=True)
-    yield cc, tenant
+    app = create_engine(promoted.app_url, future=True)
+    _APP["engine"] = app
+    yield cc, promoted.admin_engine
+    _APP.clear()
+    app.dispose()
     cc.dispose()
-    tenant.dispose()
 
 
 def _tenant_org(tenant, members: list[tuple[str, str, str]]) -> str:
@@ -364,7 +374,7 @@ def _emails(n: int) -> list[str]:
 
 def _run_mirror(tool, cc, tenant, *, label, key_org=None, slug_orgs=(), org_key=""):
     out = io.StringIO()
-    ok = tool.mirror(cc, tenant, deployment_label=label, key_org=key_org,
+    ok = tool.mirror(cc, _APP.get("engine", tenant), deployment_label=label, key_org=key_org,
                      slug_orgs=list(slug_orgs), org_key=org_key, out=out)
     return ok, out.getvalue().splitlines()
 
