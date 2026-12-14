@@ -10367,7 +10367,15 @@ CLAIM_TEXTS: Mapping[str, str] = {
     "start_order_refused": (
         "This start order does not give you this run. It is not of your member or"
         " of this task, or it does not run now. Claim again without start_order."),
+    # FORGE-12 (metorite_forge.md §9 rule B4): the 403 of the claim of a fix.
+    "fix_needs_pinned_connection": (
+        "This task has a fix order. Only a machine connection that reaches this one"
+        " project can work on it. A person makes that connection. Take another task."),
 }
+
+#: FORGE-12. The code of the 403 of a fix (``forge_checks.FIX_NEEDS_PINNED_CONNECTION``).
+#: The start of a run gives it too, so :data:`_OUTSIDE_CODED` holds its text.
+CLAIM_FIX_NEEDS_PINNED = "fix_needs_pinned_connection"
 
 #: SW-45. The code of the 403 of a claim outside the member's own apps
 #: (``claim_scope.OUTSIDE_APPS``), apart from :data:`CLAIM_TEXTS`, which
@@ -10473,9 +10481,11 @@ _CLAIM_CODED: Mapping[str, str | Callable[[Mapping[str, Any]], str]] = {
     CLAIM_LAND_YOUR_PR: land_your_pr_refusal}
 #: SW-45 (review P2). The 403 of the two second doors, ``set_assignees`` and
 #: the start of a run. The text is the claim's text. LBB-2: and the 422 of
-#: the claim gate, so the three doors say the same.
+#: the claim gate, so the three doors say the same. FORGE-12: and the 403 of
+#: a fix, which the start of a run gives too.
 _OUTSIDE_CODED: Mapping[str, str | Callable[[Mapping[str, Any]], str]] = {
-    CLAIM_OUTSIDE_APPS: outside_apps_refusal, CLAIM_LAND_YOUR_PR: land_your_pr_refusal}
+    CLAIM_OUTSIDE_APPS: outside_apps_refusal, CLAIM_LAND_YOUR_PR: land_your_pr_refusal,
+    CLAIM_FIX_NEEDS_PINNED: CLAIM_TEXTS[CLAIM_FIX_NEEDS_PINNED]}
 
 
 def outside_apps_note(written: Any) -> str | None:
