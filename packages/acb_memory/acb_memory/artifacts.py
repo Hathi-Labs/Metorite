@@ -526,6 +526,7 @@ async def list_artifacts(
     kind: str | None = None,
     made_by: str | None = None,
     via: str | None = None,
+    by: str | None = None,
     session_id: str | None = None,
     scope: str | None = None,
     status: str = "active",
@@ -534,6 +535,9 @@ async def list_artifacts(
     offset: int = 0,
 ) -> list[dict[str, Any]]:
     """The rows the member can read, newest activity first (§8).
+
+    ``by`` is the library's "who made it" filter (AM-2a): ``member`` is what the
+    member uploaded or saved, and ``agent`` is what any agent made.
 
     The SQL narrows to what rules 1 and 2 allow, so a row of another member
     with a personal scope never leaves the database. ``q`` is a websearch
@@ -559,6 +563,10 @@ async def list_artifacts(
     if via:
         where.append("via = :via")
         params["via"] = via[:80]
+    if by == "member":
+        where.append("made_by = 'member'")
+    elif by == "agent":
+        where.append("made_by <> 'member'")
     if session_id:
         # AM-10: a file of a DELETED chat with this id is not this chat's. A
         # client chooses a chat's id, so a new chat can reuse an old id.

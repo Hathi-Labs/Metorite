@@ -3100,11 +3100,22 @@ async def set_epic_contract(
 # classifier decides what the URL is.
 
 
+#: A link that opens one CRM record (CRX 8a). The gateway reads it again.
+_CRM_RECORD = re.compile(
+    r"/crm\?(?:[^#\s]*&)?(deal|lead|contact|organization)="
+    r"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})(?:[&#]|$)")
+
+
 def _link_key(value: Any) -> str:
     """A URL in the form two writers of one link agree on: the scheme and the
     host in lower case, and no trailing slash. Anything else is kept as is,
-    so a stored ``ref`` (``owner/repo#12``) or a row id still matches."""
+    so a stored ``ref`` (``owner/repo#12``) or a row id still matches. A link to
+    a CRM record gives its stored ``ref``, ``crm.deal:<id>`` (CRX 8a)."""
     raw = str(value or "").strip()
+    crm = _CRM_RECORD.match(raw)
+    if crm:
+        kind = "company" if crm[1] == "organization" else crm[1]
+        return f"crm.{kind}:{crm[2].lower()}"
     if "://" not in raw:
         return raw.lower()
     scheme, _, rest = raw.partition("://")
@@ -3131,18 +3142,27 @@ def _ref_line(row: dict[str, Any]) -> str:
 async def add_task_ref(task_id: str, url: str, title: str = "") -> str:
     """Attach a URL to a task: a GitHub pull request, issue, commit, branch or
     comment, a GitLab merge request, a Google Doc, Sheet or Slides, a Figma
-    file, a Notion page, or any other http or https link. title is optional,
+    file, a Notion page, a CRM record (/crm?deal=<id>), or any other http or
+    https link. title is optional,
     and a GitHub pull request or issue takes its own title and state. To
     link two TASKS, use link_tasks. Adding the same link twice changes
     nothing. remove_task_ref takes a link off."""
     link = str(url or "").strip()
     if not link:
         return "Give the link to add."
-    if not link.lower().startswith(("http://", "https://")):
+    record = _CRM_RECORD.match(link)
+    if not record and not link.lower().startswith(("http://", "https://")):
         return "Only http and https links can be added to a task."
     tid, task = await _task(task_id)
+    if record:
+        # The list says `crm` to a member who may link a record. With no `crm`,
+        # the link is refused here, before a card asks for what cannot be.
+        listed = await get(f"/projects/tasks/{tid}/refs", {"refresh": False})
+        if not (listed or {}).get("crm"):
+            return "Only http and https links can be added to a task."
     payload: dict[str, Any] = {"url": link}
-    if str(title or "").strip():
+    # The CRM gives a record its name, so a typed one is not sent.
+    if str(title or "").strip() and not record:
         payload["title"] = str(title).strip()
     # The card's keys are product words (`cardFields.ts`): the URL shows as
     # the link. The wire carries `url`, and that is what gets written.

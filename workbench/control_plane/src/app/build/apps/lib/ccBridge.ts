@@ -60,7 +60,7 @@ import { isInAppPath } from "@/lib/inAppLink";
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "@/lib/studio/codeErrors";
 import { cleanMe, type ScreenMe } from "@/lib/studio/screenMe";
 import { DEV_REASON_SOURCE, memberWordsByCode } from "@/lib/studio/screenMemberWords";
-import type { Row, StudioDataDoor, StudioSource } from "@/lib/studio/dataDoor";
+import { isClickAction, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import { BEAT_CHECK_MS, BEAT_EVERY_MS, createFrameWatch, type FrameWatch } from "@/lib/studio/frameWatch";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 import {
@@ -69,6 +69,12 @@ import {
 } from "@/lib/studio/fileRef";
 import { makeThumbnail } from "@/lib/studio/fileThumb";
 import { acceptsFile } from "@/lib/studio/kit/fileDropModel";
+import { fetchTransport } from "@/lib/maps/host";
+import { MAP_FETCH_REASON, MAP_REQUEST_REASON, MapRequestError, requestPath, validRequest } from "@/lib/maps/requests";
+import type { BoundaryName, MapRequest, MapTransport } from "@/lib/maps/types";
+import { MAP_CREDITS } from "@/lib/maps/words";
+import { ROUTE_WORDS, routeRequestOf, type RouteDoor } from "@/lib/maps/route";
+import type { RouteRequest } from "@/lib/maps/types";
 
 // ─── In-frame SDK ─────────────────────────────────────────────────────────
 
@@ -547,10 +553,32 @@ __CF_FAIL__      e.code = code;
       door: Object.freeze({
         read: function (source) { return call("door.read", [source]); },
         run: function (action, args) { return call("door.run", args === undefined ? [action] : [action, args], APPROVAL_MS); }__SF_FILES__
-      })__CF_CC__
+      })__CF_CC____SM_MAPS__
     });
   })();
 </script>`;
+
+/**
+ * STU-MAPS MAPS-1a D2 and D4 (task 6291). The map methods of the SDK: `cc.maps.tile` and `cc.maps.openCredit`. They are
+ * in the script only for an org on STUDIO_CODE_FIRST_ORGS with the `studio_maps` fact. Else the marker is empty, so the
+ * script is main's, byte for byte. `tile` posts only the named keys of one request of the closed set, and the parent
+ * checks each part. `openCredit` posts one string: the name of a credit, never a URL.
+ */
+const MAPS_SDK = `,
+      // MAPS-1a D4: the lane of the map part. The parent checks the request, fetches it, and gives back the bytes.
+      maps: Object.freeze({
+        tile: function (r) { r = r || {}; return call("maps.tile", [{ kind: r.kind, z: r.z, x: r.x, y: r.y, name: r.name, stack: r.stack, start: r.start, ratio: r.ratio, ext: r.ext }]); },
+        openCredit: function (name) { return call("maps.openCredit", [String(name)]); }__SM_ROUTE__
+      })`;
+
+/**
+ * STU-MAPS MAPS-2 D6 (task 6250). The road route of the SDK: `cc.maps.route({points, profile})`. It is in the script
+ * only with the `studio_maps_route` fact, through its own marker inside {@link MAPS_SDK}. Off, the marker is empty, so
+ * the script is the script of MAPS-1a, byte for byte. It posts only the two named keys, and the parent checks each
+ * point and keeps only its two numbers.
+ */
+const MAPS_ROUTE_SDK = `,
+        route: function (q) { q = q || {}; return call("maps.route", [{ points: q.points, profile: q.profile }], __ROUTE_TIMEOUT__); }`;
 
 /**
  * STU-LAND (task 5554). The four parts of the SDK that STU-CF-R3 and R4 added, for an org on
@@ -600,6 +628,16 @@ export interface BuildScreenSdkOpts {
    * It does nothing without `codeFirst`. Absent or false: the script has no file method.
    */
   uploads?: boolean;
+  /**
+   * STU-MAPS MAPS-1a D4. True for an org with the `studio_maps` fact. It does nothing without `codeFirst`. Absent or
+   * false: `cc.maps` is absent ({@link MAPS_SDK}).
+   */
+  maps?: boolean;
+  /**
+   * STU-MAPS MAPS-2 D6. True for an org with the `studio_maps_route` fact. It does nothing without `maps`. Absent or
+   * false: `cc.maps.route` is absent ({@link MAPS_ROUTE_SDK}).
+   */
+  mapsRoute?: boolean;
 }
 
 /**
@@ -610,16 +648,21 @@ export interface BuildScreenSdkOpts {
 export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
   const on = opts.codeFirst === true;
   const uploads = on && opts.uploads === true;
+  const maps = on && opts.maps === true;
+  const route = maps && opts.mapsRoute === true;
   const template = SCREEN_SDK
     .replace(/__(CF_VIEWER|CF_WORDS|CF_FAIL|CF_CC)__/g,
       (_m, k: keyof typeof CODE_FIRST_SDK) => (on ? CODE_FIRST_SDK[k].on : CODE_FIRST_SDK[k].off))
-    .replace(/__(SF_PICK|SF_FILES)__/g, (_m, k: keyof typeof FILE_SDK) => (uploads ? FILE_SDK[k] : ""));
+    .replace(/__(SF_PICK|SF_FILES)__/g, (_m, k: keyof typeof FILE_SDK) => (uploads ? FILE_SDK[k] : ""))
+    .replace("__SM_MAPS__", maps ? MAPS_SDK : "")
+    .replace("__SM_ROUTE__", route ? MAPS_ROUTE_SDK : "");
   const values: Record<string, string> = {
     SLUG: safeScriptJson(opts.slug),
     NONCE: safeScriptJson(opts.nonce),
     TIMEOUT: String(SCREEN_CALL_LIMITS.call_seconds * 1000),
     APPROVAL_TIMEOUT: String(runSeconds(SCREEN_CALL_LIMITS) * 1000),
     PICK_TIMEOUT: String(SCREEN_CALL_LIMITS.pick_seconds * 1000),
+    ROUTE_TIMEOUT: String(SCREEN_CALL_LIMITS.route_seconds * 1000),
     BEAT_MS: String(BEAT_EVERY_MS),
     TIMEOUT_TEXT: safeScriptJson(STUDIO_CODE_ERRORS.timeout),
     MEMBER_WORDS: safeScriptJson(memberWordsByCode()),
@@ -627,7 +670,7 @@ export function buildScreenSdk(opts: BuildScreenSdkOpts): string {
     ME: safeScriptJson(cleanMe(opts.me)),
     WALK: opts.walk === true ? "true" : "false",
   };
-  return template.replace(/__(SLUG|NONCE|TIMEOUT|APPROVAL_TIMEOUT|PICK_TIMEOUT|BEAT_MS|TIMEOUT_TEXT|MEMBER_WORDS|DEV_REASON|ME|WALK)__/g, (_m, k: string) => values[k]);
+  return template.replace(/__(SLUG|NONCE|TIMEOUT|APPROVAL_TIMEOUT|PICK_TIMEOUT|ROUTE_TIMEOUT|BEAT_MS|TIMEOUT_TEXT|MEMBER_WORDS|DEV_REASON|ME|WALK)__/g, (_m, k: string) => values[k]);
 }
 
 // SandboxedHtml's `icons` prop pre-resolves Lucide icons into inline SVG
@@ -758,6 +801,11 @@ export const SCREEN_CALL_LIMITS = Object.freeze({
   approval_seconds: 300,
   /** STU-L1c D5. A frame opens at most 5 requests for each mount. The sixth `door.run` gets `runtime_busy`. */
   asks_per_mount: 5,
+  /**
+   * STU-L1e D6. A frame runs at most 30 click writes for each mount. After that, each `door.run` takes the
+   * card path of L1c, with its own limit of 5.
+   */
+  click_writes_per_mount: 30,
   /** At most 2 reads at once for each frame. The gateway allows 3 for each org (`READERS_PER_ORG`). */
   reads_at_once: 2,
   /** At most 8 reads wait for a slot. The next one gets `runtime_busy` at once. */
@@ -770,6 +818,44 @@ export const SCREEN_CALL_LIMITS = Object.freeze({
   uploads_per_mount: STUDIO_LIMITS.browser.uploads_per_mount,
   /** STU-FILE Q6. `door.file` refuses more bytes than one stored file holds (`files_store.MAX_FILE_BYTES`). */
   file_bytes: MAX_FILE_BYTES,
+  /**
+   * STU-MAPS MAPS-1a D4. The lane `maps.tile` has its own bucket, so a map never takes from the 20 calls a second of
+   * the door. The gateway lets a member make 1,200 tile calls a minute (D6), so its 429 is the real limit: the lane
+   * gives that 429 and its `Retry-After` to the kit as the answer of the call.
+   */
+  map_calls_per_second: 60,
+  /** At most 6 map calls run at once for each frame. */
+  map_calls_at_once: 6,
+  /** At most 64 map calls wait for a slot. The next one gets `runtime_busy` at once. */
+  map_calls_waiting: 64,
+  /**
+   * At most 3,000 map fetches for each frame in any `map_window_seconds` (fix round 1 of the review). A hit of the
+   * cache of the page fetches nothing, so it does not count. The window rolls, so a frame that reached the cap draws
+   * again when its old fetches age out, and Try again works then. The next fetch gets `runtime_busy`.
+   */
+  map_fetches_per_window: 3_000,
+  /** The window of `map_fetches_per_window`, in seconds. */
+  map_window_seconds: 300,
+  /** The answer cap of a tile, a glyph range and a sprite: the cap of the gateway (`STUDIO_LIMITS.browser`). */
+  map_tile_bytes: STUDIO_LIMITS.browser.map_tile_bytes,
+  /**
+   * The answer cap of a boundary file. `countries.geojson` of 11c is 703,308 bytes, past the 512 KiB of a tile, and
+   * the gateway serves the three files from disk with no cap of its own. So the lane takes a boundary file up to
+   * 1 MiB. `ccBridge.test.ts` holds each built file under it.
+   */
+  map_boundary_bytes: 1_048_576,
+  /**
+   * STU-MAPS MAPS-2 D6 (task 6250). The lane `maps.route` has its own small bucket of 2 calls a second, so a route
+   * never takes from the 20 calls a second of the door. One route runs at a time for each frame.
+   */
+  route_calls_per_second: 2,
+  /** At most 100 routes for each mount. The next one gets `runtime_busy`. The gateway caps each member and each org. */
+  routes_per_mount: 100,
+  /**
+   * The limit of one `maps.route`, in the SDK and the dispatcher (fix round 1). A route may wait in the one slot for
+   * the running route: 15 s at the gateway for each, and a margin.
+   */
+  route_seconds: 45,
 });
 
 /**
@@ -930,8 +1016,14 @@ function runArgs(raw: unknown[]): { action: string; args: Record<string, unknown
  * member, spends the request on Approve and resolves with the answer of the spend. It throws a
  * {@link BridgeCallError} for each refusal. When `gone` aborts (the 300 s end, or the frame went),
  * it removes the card, spends nothing, declines the request and rejects with `gone.reason`.
+ *
+ * STU-L1e D4: `clicked` is true only when the dispatcher took a real click of the member for this call
+ * ({@link ClickGate}). The handler then stores the create or the update at once, through `run` of the
+ * door with a new key, and draws no card. The frame cannot set it.
  */
-export type ScreenAskHandler = (action: string, args: Record<string, unknown>, gone: AbortSignal) => Promise<unknown>;
+export type ScreenAskHandler = (
+  action: string, args: Record<string, unknown>, gone: AbortSignal, clicked?: boolean,
+) => Promise<unknown>;
 
 /** STU-L1c D6a. The reason of a `door.run` in a host with no ask handler. */
 export const NO_ASK_REASON = "This screen cannot ask for a change here.";
@@ -1004,6 +1096,77 @@ export function hasActivation(): boolean {
   return ua ? ua.isActive : true;
 }
 
+/**
+ * STU-L1e D3 (task 6191). The span of one activation of the page, in ms. It is longer than the transient
+ * activation of each browser (5 s in Chromium and Firefox), so a live activation started after a stamp that
+ * is older than the span.
+ */
+export const CLICK_SPAN_MS = 6_000;
+
+/**
+ * STU-L1e D2. True only while the PARENT page has the transient activation of a real input of the member, as
+ * `navigator.userActivation.isActive` says. A click in a frame gives it to the parent too, and screen code
+ * cannot make one (`el.click()` and `dispatchEvent` give none). A browser with no `navigator.userActivation`
+ * cannot tell, so it FAILS CLOSED. Never use {@link hasActivation} for a write: it allows such a browser.
+ */
+export function parentActivation(): boolean {
+  const ua = typeof navigator !== "undefined"
+    ? (navigator as { userActivation?: { isActive?: unknown } }).userActivation : undefined;
+  return !!ua && ua.isActive === true;
+}
+
+/**
+ * STU-L1e D3. One write for each activation of the page. The parent cannot consume an activation, so the gate
+ * keeps the time of its last use. `take` passes only while an activation is live AND at least the span has
+ * gone since that time, so that activation began after the last use.
+ */
+export interface ClickGate {
+  /** True once for each activation: it is live now, and it began after the last use. A true answer uses it. */
+  take(): boolean;
+  /** Use the activation that is live now, with no write: the mount of a frame, or the end of a card. */
+  stamp(): void;
+}
+
+export interface ClickGateOptions {
+  /** For a test. Default: {@link parentActivation}. */
+  activation?: () => boolean;
+  /** For a test. Default: `performance.now`, a clock that never goes back. */
+  now?: () => number;
+  /** For a test. Default: {@link CLICK_SPAN_MS}. */
+  spanMs?: number;
+}
+
+/** STU-L1e D3. A gate of its own. The page shares one, {@link pageClickGate}. */
+export function createClickGate(opts: ClickGateOptions = {}): ClickGate {
+  const active = opts.activation ?? parentActivation;
+  const now = opts.now ?? (() => performance.now());
+  const span = opts.spanMs ?? CLICK_SPAN_MS;
+  let usedAt = -Infinity;
+  return {
+    take() {
+      if (!active()) return false;
+      const t = now();
+      if (t - usedAt < span) return false;
+      usedAt = t;
+      return true;
+    },
+    stamp() {
+      if (active()) usedAt = now();
+    },
+  };
+}
+
+let pageGate: ClickGate | null = null;
+
+/**
+ * STU-L1e D3. The ONE gate of this page. Each screen frame of the page uses it, because one click activates the
+ * whole page: two cells on one page get one write from one click.
+ */
+export function pageClickGate(): ClickGate {
+  if (!pageGate) pageGate = createClickGate();
+  return pageGate;
+}
+
 /** The ref of a file call, or `door_refused` with the sentence of the path rule. */
 function refOf(raw: unknown): FileRef {
   try {
@@ -1013,9 +1176,95 @@ function refOf(raw: unknown): FileRef {
   }
 }
 
+// MAPS-1a D4. The two reasons of the lane live in `lib/maps/requests.ts`, so the kit of a frame reads them too.
+export { MAP_FETCH_REASON, MAP_REQUEST_REASON };
+/** MAPS-1a D2. The reason of a credit that is not one of the 4 credits of the map part (`MAP_CREDITS`). */
+export const CREDIT_REASON = "A map opens only one of its own credit links.";
+/** MAPS-1a D2. The reason of a credit that no click in the screen asked for. */
+export const CREDIT_CLICK_REASON = "A credit link opens only from a click in the screen.";
+/** MAPS-2 D6. The reason of a route request outside the grammar of D3. Plain words, so the screen shows them. */
+export const ROUTE_REQUEST_REASON = ROUTE_WORDS.bad;
+/** MAPS-2 D6. The reason of a route on a page whose door gives no route. */
+export const NO_ROUTE_REASON = ROUTE_WORDS.noRoute;
+/** MAPS-2 D6 (fix round 1). The answer of a waiting route that a newer route of the frame replaced. */
+export const ROUTE_REPLACED_REASON = ROUTE_WORDS.replaced;
+
+/**
+ * MAPS-1a D4. One map request from a frame, checked part by part before any fetch. The kind names the keys that it
+ * reads, and no other key goes on. A part outside the closed set is `door_refused`.
+ */
+export function mapRequestOf(raw: unknown): MapRequest {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new BridgeCallError("door_refused", MAP_REQUEST_REASON);
+  const r = raw as Record<string, unknown>;
+  let req: MapRequest | null = null;
+  if (r.kind === "tile") req = { kind: "tile", z: r.z as number, x: r.x as number, y: r.y as number };
+  else if (r.kind === "boundary") req = { kind: "boundary", name: r.name as BoundaryName };
+  else if (r.kind === "glyph") req = { kind: "glyph", stack: r.stack as string, start: r.start as number };
+  else if (r.kind === "sprite") req = { kind: "sprite", name: r.name as "light" | "dark", ratio: r.ratio as 1 | 2, ext: r.ext as "json" | "png" };
+  if (!req || !validRequest(req)) throw new BridgeCallError("door_refused", MAP_REQUEST_REASON);
+  return req;
+}
+
+/** MAPS-1a D4. The memory cache of the map answers of one page, keyed by the path of the request. */
+export interface MapCache {
+  get(key: string): ArrayBuffer | undefined;
+  set(key: string, bytes: ArrayBuffer): void;
+  readonly bytes: number;
+}
+
+/** A cache of at most `maxBytes`. It keeps a copy of each answer, and a read gives a new copy: the copy moves to a frame. */
+export function createMapCache(maxBytes: number): MapCache {
+  const map = new Map<string, ArrayBuffer>();
+  let bytes = 0;
+  return {
+    get(key) {
+      const hit = map.get(key);
+      if (!hit) return undefined;
+      map.delete(key);
+      map.set(key, hit);
+      return hit.slice(0);
+    },
+    set(key, value) {
+      if (value.byteLength > maxBytes) return;
+      const old = map.get(key);
+      if (old) {
+        map.delete(key);
+        bytes -= old.byteLength;
+      }
+      map.set(key, value.slice(0));
+      bytes += value.byteLength;
+      for (const [k, v] of map) {
+        if (bytes <= maxBytes) break;
+        map.delete(k);
+        bytes -= v.byteLength;
+      }
+    },
+    get bytes() {
+      return bytes;
+    },
+  };
+}
+
+/** MAPS-1a D4. The bytes of the one map cache of a page: 32 MiB. The frames of one page share it. */
+export const MAP_CACHE_BYTES = 32 * 1024 * 1024;
+let pageCache: MapCache | null = null;
+/** The one map cache of the page. */
+export function pageMapCache(): MapCache {
+  pageCache ??= createMapCache(MAP_CACHE_BYTES);
+  return pageCache;
+}
+
+/** MAPS-1a D2. Open a fixed credit `href` in a new tab of the parent, with no handle back to this page. */
+export function openNoOpener(href: string): void {
+  window.open(href, "_blank", "noopener,noreferrer");
+}
+
 export interface ScreenDispatcherOptions {
-  /** The door of the viewer: `createRealDoor` on a page of an app, `makeSampleDoor` in a preview. */
-  door: StudioDataDoor;
+  /**
+   * The door of the viewer: `createRealDoor` on a page of an app, `makeSampleDoor` in a preview. STU-MAPS MAPS-2 D6:
+   * its `route` (`RouteDoor`) answers `maps.route`. Only the real door asks the route service.
+   */
+  door: StudioDataDoor & RouteDoor;
   /**
    * STU-L1c D6a. The ask handler of the cell. With none, `door.run` gets `door_refused` and opens no
    * request. Only `CodeScreenCell` passes one.
@@ -1034,6 +1283,31 @@ export interface ScreenDispatcherOptions {
   save?: (file: FileBytes) => (() => void) | void;
   /** STU-FILE Q6. True while the page has the activation of a click. Default: {@link hasActivation}. */
   activation?: () => boolean;
+  /**
+   * STU-L1e D1 and D4. True when the org is on STUDIO_SCREEN_CLICK_WRITES_ORGS (the `studio_screen_click_writes`
+   * fact). Then a `door.run` of a create or an update that a real click started goes to the ask handler with
+   * `clicked`, and the cell stores it at once. Absent or false: each `door.run` is as in L1c.
+   */
+  clickWrites?: boolean;
+  /** STU-L1e D3. The gate of one write for each activation. Default: {@link pageClickGate}. */
+  clickGate?: ClickGate;
+  /**
+   * STU-MAPS MAPS-1a D4. True for an org with the `studio_maps` fact. Then the frame may call `maps.tile` and
+   * `maps.openCredit`. Absent or false: each gets "A screen has no such method."
+   */
+  maps?: boolean;
+  /** MAPS-1a D4. Gets the bytes of one map request. Default: `fetchTransport` (`lib/maps/host.ts`), the BFF paths. */
+  mapFetch?: MapTransport;
+  /** MAPS-1a D4. The memory cache of the map answers. Default: the one cache of the page ({@link pageMapCache}). */
+  mapCache?: MapCache;
+  /** MAPS-1a D2. Opens one fixed credit `href` with `noopener`. Default: {@link openNoOpener}. */
+  openUrl?: (href: string) => void;
+  /**
+   * STU-MAPS MAPS-2 D6 (task 6250). True for an org with the `studio_maps_route` fact. It does nothing without `maps`.
+   * Then the frame may call `maps.route`, and the parent asks `door.route`. Absent or false: "A screen has no such
+   * method."
+   */
+  mapsRoute?: boolean;
   /** For a test. Default: `Date.now`. */
   now?: () => number;
   /** For a test. Default: {@link SCREEN_CALL_LIMITS}. */
@@ -1050,10 +1324,15 @@ export type ScreenDispatcher = BridgeDispatcher & {
 /**
  * The dispatcher of one screen frame (L1a D4). The methods table holds
  * `door.read`, `door.run` (STU-L1c D2) and `nav.open` only. A `door.run` goes to
- * the ask handler of the cell, never to `door.run` of the door, so no screen write
- * is direct. One ask runs at a time, at most `asks_per_mount` run for the frame, and
+ * the ask handler of the cell, never to `door.run` of the door. One ask runs at a time, at most `asks_per_mount` run for the frame, and
  * each waits at most `runSeconds` (D5). The ask handler holds the 300 s wait itself. `dispose` aborts an open ask, and the
- * handler then declines its request (D6). Each call passes the limits of §19.10:
+ * handler then declines its request (D6).
+ *
+ * STU-L1e D4 (task 6191): with `clickWrites`, a `door.run` of an object create or update goes to the handler
+ * with `clicked` only when no card is open, the mount has a click write left, and the gate takes a live
+ * activation of the parent. The gate reads the activation when the message comes, before any wait. Each other
+ * call keeps the card. The gate is stamped at the mount and at the end of each card, so the click that brought
+ * the member to the page, or a click on Approve or Decline, never stores a write. Each call passes the limits of §19.10:
  * 20 calls a second, arguments at most 1 MiB, an answer at most 4 MiB, 30 s,
  * and at most 2 reads at once. At most 8 reads wait, and a read that times out
  * leaves the queue and never runs (P1-2). Each refusal is a
@@ -1076,13 +1355,140 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   // STU-L1c D5. One open ask at a time, and at most `asks_per_mount` for this frame.
   let asking = false;
   let asks = 0;
+  // STU-L1e D3 and D6. The gate of the page, and the click writes of this frame. The activation that is live at
+  // the mount (the click that opened the page) stores no write.
+  const clickWrites = opts.clickWrites === true;
+  const gate = clickWrites ? (opts.clickGate ?? pageClickGate()) : null;
+  gate?.stamp();
+  let clicks = 0;
   // STU-FILE Q6. One pick at a time, and at most `uploads_per_mount` for this frame.
   let picking = false;
   let picks = 0;
   // STU-FILE Q6 (verifier P2-2). One download at a time, and the live `blob:` URLs of the downloads.
   let downloading = false;
   const liveSaves: (() => void)[] = [];
+  // STU-MAPS MAPS-1a D4. The lane of the map part: its own bucket, its own queue and its own count for the mount.
+  const maps = opts.maps === true;
+  const mapTake = tokenBucket(lim.map_calls_per_second, now);
+  const mapQueue = readQueue(lim.map_calls_at_once, lim.map_calls_waiting);
+  /** The times of the fetches of the window, oldest first (`map_fetches_per_window`). */
+  const fetched: number[] = [];
+  const takeFetch = (): boolean => {
+    const t = now();
+    while (fetched.length && fetched[0] <= t - lim.map_window_seconds * 1000) fetched.shift();
+    if (fetched.length >= lim.map_fetches_per_window) return false;
+    fetched.push(t);
+    return true;
+  };
+  /**
+   * One `maps.tile`. The request is checked before any fetch. A cached answer goes back at once. The BFF answer goes
+   * back as `{status, bytes?, retryAfterMs?}`, so the kit reads 204, 404, 400 and 429 as a page reads them
+   * (`fetchTransport`). Only a 200 goes into the cache of the page, so a 404 of a flag that is off never stays.
+   */
+  const mapTile = (args: unknown[], gone: AbortSignal): Promise<unknown> => {
+    if (args.length !== 1) throw new BridgeCallError("door_refused", MAP_REQUEST_REASON);
+    const request = mapRequestOf(args[0]);
+    const cap = request.kind === "boundary" ? lim.map_boundary_bytes : lim.map_tile_bytes;
+    const key = requestPath(request);
+    const cache = opts.mapCache ?? pageMapCache();
+    const hit = cache.get(key);
+    if (hit) return Promise.resolve(new TransferAnswer({ status: 200, bytes: hit }, [hit]));
+    // A hit fetches nothing, so only a fetch counts against the window of the frame.
+    if (!takeFetch()) throw new BridgeCallError("runtime_busy");
+    return mapQueue.run(async () => {
+      let bytes: ArrayBuffer | null;
+      try {
+        bytes = await (opts.mapFetch ?? fetchTransport)(request, gone);
+      } catch (err) {
+        if (gone.aborted) throw gone.reason;
+        if (err instanceof MapRequestError) {
+          return err.retryAfterMs === undefined ? { status: err.status } : { status: err.status, retryAfterMs: err.retryAfterMs };
+        }
+        throw new BridgeCallError("door_refused", MAP_FETCH_REASON);
+      }
+      if (gone.aborted) throw gone.reason;
+      if (bytes === null) return { status: 204 };
+      if (!(bytes instanceof ArrayBuffer) || bytes.byteLength > cap) throw new BridgeCallError("limit_exceeded");
+      cache.set(key, bytes);
+      return new TransferAnswer({ status: 200, bytes }, [bytes]);
+    }, gone);
+  };
+  // STU-MAPS MAPS-2 D6. The route lane: its own bucket, one route at a time with ONE waiting slot (fix round 1),
+  // and a count for the mount.
+  const mapsRoute = maps && opts.mapsRoute === true;
+  const routeTake = tokenBucket(lim.route_calls_per_second, now);
+  let routing = false;
+  let routes = 0;
+  /** The newest route request that waits for the running one. An older waiter gets {@link ROUTE_REPLACED_REASON}. */
+  let routeWaiter: {
+    request: RouteRequest;
+    gone: AbortSignal;
+    resolve: (value: unknown) => void;
+    reject: (err: unknown) => void;
+  } | null = null;
+  /** Run one route on the door. When it ends, the waiter of the slot runs next. */
+  const runRoute = async (request: RouteRequest, gone: AbortSignal): Promise<unknown> => {
+    const ask = opts.door.route;
+    if (!ask) throw new BridgeCallError("door_refused", NO_ROUTE_REASON);
+    if (routes >= lim.routes_per_mount) throw new BridgeCallError("runtime_busy");
+    routing = true;
+    routes += 1;
+    try {
+      let result: unknown;
+      try {
+        result = await ask.call(opts.door, request);
+      } catch (err) {
+        throw doorRefusal(err);
+      }
+      if (gone.aborted) throw gone.reason;
+      return result;
+    } finally {
+      routing = false;
+      const next = routeWaiter;
+      routeWaiter = null;
+      if (next) runRoute(next.request, next.gone).then(next.resolve, next.reject);
+    }
+  };
+  /**
+   * One `maps.route`. The request is checked before any call, and only the two numbers of each point go on
+   * (`routeRequestOf`). The door of the page answers it: the real door asks the BFF, and a preview door answers a
+   * straight sample line. A refusal keeps the plain sentence of the gateway as its reason.
+   *
+   * Fix round 1: while a route runs, the newest request waits in the one slot and runs next. So two maps on one
+   * screen, or a new profile or stop during a lookup, each get their answer. An older waiter gets the plain answer
+   * {@link ROUTE_REPLACED_REASON}, never `runtime_busy`, and it spends nothing.
+   */
+  const mapRoute = (args: unknown[], gone: AbortSignal): Promise<unknown> => {
+    const request = args.length === 1 ? routeRequestOf(args[0]) : null;
+    if (!request) throw new BridgeCallError("door_refused", ROUTE_REQUEST_REASON);
+    if (!opts.door.route) throw new BridgeCallError("door_refused", NO_ROUTE_REASON);
+    if (!routing) return runRoute(request, gone);
+    if (routes >= lim.routes_per_mount) throw new BridgeCallError("runtime_busy");
+    routeWaiter?.reject(new BridgeCallError("door_refused", ROUTE_REPLACED_REASON));
+    return new Promise((resolve, reject) => {
+      const entry = { request, gone, resolve, reject };
+      routeWaiter = entry;
+      gone.addEventListener("abort", () => {
+        if (routeWaiter === entry) routeWaiter = null;
+        reject(gone.reason);
+      }, { once: true });
+    });
+  };
   const methods: Readonly<Record<string, (args: unknown[], gone: AbortSignal) => Promise<unknown>>> = {
+    // STU-MAPS MAPS-1a D2. The frame names a credit, never a URL. The parent opens the fixed `href` of that credit
+    // at once, with no wait before it, so the activation of the click in the frame still holds.
+    ...(maps
+      ? {
+          "maps.openCredit": async (args: unknown[]) => {
+            const name = args[0];
+            const credit = args.length === 1 && typeof name === "string" ? MAP_CREDITS.find((c) => c.name === name) : undefined;
+            if (!credit) throw new BridgeCallError("door_refused", CREDIT_REASON);
+            if (!(opts.activation ?? hasActivation)()) throw new BridgeCallError("door_refused", CREDIT_CLICK_REASON);
+            (opts.openUrl ?? openNoOpener)(credit.href);
+            return true;
+          },
+        }
+      : {}),
     "door.read": (args, gone) => {
       const source = readSource(args[0]);
       // STU-CF-R3: an invented action fails loud. The frame logs the reason (`frameDoor`).
@@ -1107,16 +1513,26 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       if (unknown) throw new BridgeCallError("door_refused", unknown);
       const ask = opts.ask;
       if (!ask) throw new BridgeCallError("door_refused", NO_ASK_REASON);
-      if (asking || asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");
-      asking = true;
-      asks += 1;
+      if (asking) throw new BridgeCallError("runtime_busy");
+      // STU-L1e D4. Read at once, before any wait: the gate asks the activation of the parent now.
+      const clicked = gate !== null && isClickAction(action) && clicks < lim.click_writes_per_mount && gate.take();
+      if (clicked) clicks += 1;
+      else if (asks >= lim.asks_per_mount) throw new BridgeCallError("runtime_busy");
+      else {
+        asking = true;
+        asks += 1;
+      }
       try {
-        const out = await ask(action, body, gone);
+        const out = await ask(action, body, gone, clicked || undefined);
         if (gone.aborted) throw gone.reason;
         if (jsonBytes(out) > lim.output_bytes) throw new BridgeCallError("limit_exceeded");
         return out;
       } finally {
-        asking = false;
+        if (!clicked) {
+          asking = false;
+          // STU-L1e D3: a click on Approve or Decline of the card is not a Save.
+          gate?.stamp();
+        }
       }
     },
     // STU-FILE Q6. The rate passed in `run`. The args come next, then the picker opens with NO wait before
@@ -1229,9 +1645,14 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
   };
   const run = async (call: BridgeCall): Promise<unknown> => {
     if (disposed) throw new BridgeCallError("runtime_busy");
-    const method = Object.hasOwn(methods, call.method) ? methods[call.method] : undefined;
+    // STU-MAPS MAPS-1a D4: the map lane branches here, BEFORE the take of the shared bucket, so a map never takes from
+    // the 20 calls a second of the door. It takes from its own bucket of 60.
+    const lane = maps && call.method === "maps.tile";
+    // STU-MAPS MAPS-2 D6: the route lane branches here too, and takes from its own small bucket.
+    const routeLane = mapsRoute && call.method === "maps.route";
+    const method = lane ? mapTile : routeLane ? mapRoute : Object.hasOwn(methods, call.method) ? methods[call.method] : undefined;
     if (!method) throw new BridgeCallError("door_refused", "A screen has no such method.");
-    if (!take()) throw new BridgeCallError("runtime_busy");
+    if (!(lane ? mapTake() : routeLane ? routeTake() : take())) throw new BridgeCallError("runtime_busy");
     // STU-FILE Q6: no call carries bytes from the frame. A file goes up through `door.pickFile` only. A host with
     // no picker has no file method (STUDIO_FILE_UPLOAD_ORGS), so there the call goes on as before.
     // The size comes first (review P3-3), so a call over the cap costs no walk of its arguments.
@@ -1242,7 +1663,9 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
     let timer: ReturnType<typeof setTimeout> | undefined;
     // STU-L1c D5 (audit H3): a `door.run` waits for the member, so it has its own limit.
     // STU-FILE Q6: a pick waits for the member and the upload, so it has its own limit too.
-    const seconds = call.method === "door.run" ? runSeconds(lim) : call.method === "door.pickFile" ? lim.pick_seconds : lim.call_seconds;
+    // STU-MAPS MAPS-2 D6 (fix round 1): a route may wait for the running one, so it has a limit of its own too.
+    const seconds = call.method === "door.run" ? runSeconds(lim) : call.method === "door.pickFile" ? lim.pick_seconds
+      : call.method === "maps.route" ? lim.route_seconds : lim.call_seconds;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const err = new BridgeCallError("timeout");
@@ -1264,6 +1687,7 @@ export function screenDispatcher(opts: ScreenDispatcherOptions): ScreenDispatche
       for (const g of [...live]) g.abort(new BridgeCallError("runtime_busy"));
       live.clear();
       reads.dispose();
+      mapQueue.dispose();
       for (const free of liveSaves.splice(0)) free();
     },
     stats: () => ({ ...reads.size(), disposed }),

@@ -393,14 +393,14 @@ def _scoped(promoted_: Any, org: str, call: Any) -> Any:
     return asyncio.run(_go())
 
 
-def _content(promoted_: Any, user: Any, artifact_id: str) -> tuple[int, bytes]:
+def _content(promoted_: Any, user: Any, artifact_id: str, fmt: str | None = None) -> tuple[int, bytes]:
     """``GET /artifacts/{id}/content`` as *user*: the status and the bytes."""
     from fastapi import HTTPException
     from gateway.routes import artifacts as routes
 
     async def _call() -> tuple[int, bytes]:
         try:
-            resp = await routes.get_artifact_content(artifact_id, _user=user)
+            resp = await routes.get_artifact_content(artifact_id, format_=fmt, _user=user)
         except HTTPException as exc:
             return exc.status_code, b""
         return resp.status_code, bytes(resp.body)
@@ -1366,3 +1366,76 @@ def test_a_deleted_file_of_the_chat_gives_no_file_and_no_collision(
         assert alice.delete(f"/chat/sessions/{sid}").status_code == 204
     assert _read_all(graph_as_app, _ALICE, a, sid) == {"outputs/plan.md": again.encode()}
     assert _orphans(graph_as_app, a, sid) == 0
+
+
+def _kept_office_files() -> dict[str, tuple[bytes, str]]:
+    """A CSV, a workbook and a deck, as ``{name: (bytes, kind)}``."""
+    import io
+
+    import openpyxl
+    import pptx
+
+    book = openpyxl.Workbook()
+    book.active.append(["item", "cost"])
+    book.active.append(["rent", 1200])
+    xbuf = io.BytesIO()
+    book.save(xbuf)
+    deck = pptx.Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[5])
+    slide.shapes.title.text = "Launch plan"
+    pbuf = io.BytesIO()
+    deck.save(pbuf)
+    return {
+        "budget.csv": (b"item,cost\nrent,1200\n", "table"),
+        "budget.xlsx": (xbuf.getvalue(), "table"),
+        "plan.pptx": (pbuf.getvalue(), "slides"),
+    }
+
+
+@_DB_GATE
+def test_a_kept_csv_xlsx_and_pptx_open_as_a_table_and_slides(
+    graph_as_app, registry_on,  # noqa: F811
+) -> None:
+    """AM-2a: the viewer asks the content route for ``?format=table|slides``.
+
+    Another member of the organization, and a member of another one, get a 404
+    with a format too. A format outside the three is a 422 and no bytes.
+    """
+    import json
+
+    a, b = graph_as_app.org_a, graph_as_app.org_b
+    tag = uuid.uuid4().hex[:8]
+    ids: dict[str, tuple[str, str]] = {}
+    with graph_as_app.admin_engine.begin() as c:
+        for name, (data, kind) in _kept_office_files().items():
+            path = f"outputs/.kept/{uuid.uuid4()}/{name}"
+            sha = hashlib.sha256(data).hexdigest()
+            c.execute(text(
+                "INSERT INTO agent_blob (organization_id, agent_name, instance, path, folder, "
+                "content, sha256, size) VALUES (CAST(:o AS uuid), 'assistant', :i, :p, 'outputs', "
+                ":d, :h, :n)"),
+                {"o": a, "i": f"u:{_ALICE}", "p": path, "d": data, "h": sha, "n": len(data)})
+            row = c.execute(text(
+                "INSERT INTO artifacts (organization_id, owner_email, agent_name, instance, path, "
+                "sha256, size, kind, title, made_by, session_id, source_title, source_deleted_at) "
+                "VALUES (CAST(:o AS uuid), :m, 'assistant', :i, :p, :h, :n, 'data', :t, 'writer', "
+                ":s, 'Gone chat', now()) RETURNING id::text"),
+                {"o": a, "m": _ALICE, "i": f"u:{_ALICE}", "p": path, "h": sha, "n": len(data),
+                 "t": name, "s": f"gone-{tag}"}).scalar()
+            ids[name] = (row, kind)
+    for name, (art_id, kind) in ids.items():
+        status, body = _content(graph_as_app, _user(_ALICE, a), art_id, kind)
+        assert status == 200, (name, body)
+        got = json.loads(body)
+        assert ("sheets" in got) if kind == "table" else ("slides" in got), (name, got)
+        # Raw bytes still come with no format.
+        assert _content(graph_as_app, _user(_ALICE, a), art_id)[0] == 200
+        assert _content(graph_as_app, _user(_BOB, a), art_id, kind) == (404, b"")
+        assert _content(graph_as_app, _user(_CAROL, b), art_id, kind) == (404, b"")
+    # Any other value is a 422 at the route: the parameter is a Literal of the three.
+    import typing
+
+    from gateway.routes import artifacts as routes
+
+    hint = typing.get_type_hints(routes.get_artifact_content)["format_"]
+    assert set(typing.get_args(typing.get_args(hint)[0])) == {"table", "slides", "text"}

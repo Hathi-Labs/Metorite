@@ -11,7 +11,7 @@ and CRM-M2l). The tools are in ``apps/agents/agent-crm/agents.py``:
 
 ``test_crm_agent_write.py`` holds the properties of each write: a card first,
 no write on a decline, no write with no channel. ``test_crm_agent.py`` holds
-the twelve entries of ``_LISTED_WRITES``. This file holds what each tool does:
+the entries of ``_LISTED_WRITES``. This file holds what each tool does:
 the route and the body, the refusals that send no request, the card that
 names what the server read, and the read again after the click.
 

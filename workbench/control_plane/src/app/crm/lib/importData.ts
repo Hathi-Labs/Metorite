@@ -58,6 +58,8 @@ export type ImportRun = {
   sheet?: string | null;
   sheets: string[];
   on_match: "skip" | "update";
+  /** The tag of each record that it adds or updates (CRX 6e). */
+  tag_id?: string | null;
   total: number;
   done: number;
   counts: Record<string, number>;
@@ -78,6 +80,8 @@ export type ImportPatch = {
   date_order?: string;
   number_style?: string;
   on_match?: "skip" | "update";
+  /** The tag of each record. Empty for none. */
+  tag_id?: string;
 };
 
 // ── The calls ──────────────────────────────────────────────────────────────
@@ -156,6 +160,9 @@ const NOUNS: Record<ImportEntity, [string, string]> = {
   contacts: ["person", "people"],
   organizations: ["company", "companies"],
 };
+
+/** A draft that holds a tag, while the CRM has no tags. */
+export const NO_TAGS = "Your CRM has no tags now, so this import adds no tag.";
 
 export const ENTITY_CHOICES = [
   { value: "leads", label: "Leads" },

@@ -359,8 +359,9 @@ async def test_a_burst_runs_ddgs_serially_and_each_search_gets_hits(ddgs_only, w
     assert all(f"https://d.example/q{i}" in out for i, out in enumerate(outs)), outs
     assert fake.most_live == 1 and len(fake.spans) == 5
     gaps = [b[0] - a[1] for a, b in itertools.pairwise(fake.spans)]
-    assert min(gaps) >= 0.008, gaps  # the backoff, then the spacing
-    assert sorted(gaps)[1] >= 0.025, gaps
+    if which != 1:  # an empty text runs pass two in the same turn: no backoff gap
+        assert min(gaps) >= 0.008, gaps  # the backoff, then the spacing
+        assert sorted(gaps)[1] >= 0.025, gaps
     assert not wsp.is_marked("ddgs")
 
 
@@ -392,9 +393,10 @@ async def test_the_bench_of_a_refusal_is_short_and_expires(
 
 @pytest.mark.asyncio
 async def test_no_results_twice_is_empty_and_benches_nothing(ddgs_only) -> None:
-    fake = ddgs_only(_FakeDdgs([_refusals()[1], _refusals()[1]]))
+    # Each try holds two passes (auto, then the fixed list): four calls.
+    fake = ddgs_only(_FakeDdgs([_refusals()[1]] * 4))
     assert await wsp.search("q") == "No results found for: 'q'"
-    assert len(fake.spans) == 2 and not wsp.is_marked("ddgs")
+    assert len(fake.spans) == 4 and not wsp.is_marked("ddgs")
 
 
 @pytest.mark.asyncio
@@ -555,3 +557,94 @@ def test_a_bad_port_never_raises_and_ref_does_not_merge_branches() -> None:
     assert wsp._hit("ddgs", "t", "https://a.com:99999/x", "s") is None
     one = wsp.normal_url("https://github.com/o/r?ref=main")
     assert one != wsp.normal_url("https://github.com/o/r?ref=dev")
+
+
+# ── task 6228: the second ddgs pass, the ad filter and the empty log ─────────
+
+
+class _ScriptDdgs:
+    """A fake ``DDGS`` that answers by backend. A value that is an exception is raised."""
+
+    def __init__(self, by_backend: dict) -> None:
+        self.by_backend = by_backend
+        self.backends: list[str] = []
+
+    def __call__(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a) -> None:
+        return None
+
+    def text(self, query, max_results=5, backend="auto", **kw):
+        self.backends.append(backend)
+        got = self.by_backend[backend]
+        if isinstance(got, Exception):
+            raise got
+        return list(got)
+
+
+_GOOD = [{"title": "Hotel A", "href": "https://hotel-a.example/x", "body": "b"}]
+
+
+def test_empty_auto_then_the_second_pass_gives_hits() -> None:
+    from ddgs.exceptions import DDGSException
+
+    fake = _ScriptDdgs({"auto": DDGSException("No results found."),
+                        wsp.DDGS_SECOND_BACKEND: _GOOD})
+    assert wsp.ddgs_text(fake, "q", 5) == _GOOD
+    assert fake.backends == ["auto", wsp.DDGS_SECOND_BACKEND]
+    assert wsp.DDGS_SECOND_BACKEND == "brave,mojeek,duckduckgo"
+
+
+def test_an_empty_list_in_pass_one_also_runs_pass_two() -> None:
+    fake = _ScriptDdgs({"auto": [], wsp.DDGS_SECOND_BACKEND: _GOOD})
+    assert wsp.ddgs_text(fake, "q", 5) == _GOOD
+
+
+def test_a_real_fault_in_pass_one_skips_pass_two() -> None:
+    fake = _ScriptDdgs({"auto": RuntimeError("boom")})
+    with pytest.raises(RuntimeError):
+        wsp.ddgs_text(fake, "q", 5)
+    assert fake.backends == ["auto"]
+
+
+@pytest.mark.asyncio
+async def test_both_passes_empty_give_the_old_no_results_text(ddgs_only) -> None:
+    fake = ddgs_only(_FakeDdgs([_refusals()[1]] * 4))
+    assert await wsp.search("q") == "No results found for: 'q'"
+    assert len(fake.spans) == 4
+
+
+def test_ad_redirects_leave_the_rows() -> None:
+    ads = [
+        "https://www.bing.com/aclick?ld=abc",
+        "https://www.bing.com/ck/a?!&&p=abc",
+        "https://duckduckgo.com/y.js?ad_domain=x",
+    ]
+    rows = [{"title": "ad", "href": u, "body": "b"} for u in ads] + _GOOD
+    fake = _ScriptDdgs({"auto": rows})
+    assert wsp.ddgs_text(fake, "q", 10) == _GOOD
+    assert wsp.is_ad_redirect("https://www.bing.com/search?q=x") is False
+    assert wsp.is_ad_redirect("https://example.com/aclick") is False
+
+
+def test_the_empty_log_line_names_the_provider_and_the_pass_and_no_query(monkeypatch) -> None:
+    from ddgs.exceptions import DDGSException
+
+    seen: list[tuple[str, dict]] = []
+    monkeypatch.setattr(wsp._log, "info", lambda event, **kw: seen.append((event, kw)))
+    both = _ScriptDdgs({"auto": DDGSException("No results found."),
+                        wsp.DDGS_SECOND_BACKEND: []})
+    with pytest.raises(DDGSException):
+        wsp.ddgs_text(both, "a private query", 5)
+    empties = [kw for ev, kw in seen if ev == "web_search.empty"]
+    assert empties == [{"provider": "ddgs", "pass": "first"},
+                       {"provider": "ddgs", "pass": "second"}]
+    assert "private" not in repr(seen)
+    seen.clear()
+    one = _ScriptDdgs({"auto": [], wsp.DDGS_SECOND_BACKEND: _GOOD})
+    wsp.ddgs_text(one, "q", 5)
+    assert [kw["pass"] for ev, kw in seen if ev == "web_search.empty"] == ["first"]

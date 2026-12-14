@@ -22,7 +22,7 @@ import { withoutBidi } from "@/lib/bidi";
 import { fieldSpec } from "@/lib/cardFields";
 
 /** The states of a request, as the gateway reads them. */
-export type AppRequestState = "awaiting" | "approved" | "declined" | "done" | "expired";
+export type AppRequestState = "awaiting" | "approved" | "declined" | "done" | "refused" | "expired";
 
 export type AppRequestDecision = "approve" | "decline";
 
@@ -310,6 +310,7 @@ const STATE_WORDS: Record<AppRequestState, string> = {
   approved: "Approved",
   declined: "Declined",
   done: "Done",
+  refused: "Not saved",
   expired: "Expired",
 };
 

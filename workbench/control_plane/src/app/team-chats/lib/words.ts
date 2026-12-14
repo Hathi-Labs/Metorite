@@ -56,6 +56,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   bad_page: "We could not open that place in the group. Try again.",
   no_words: "Type a word to search for.",
   bad_search: "That search did not work. Try other words.",
+  bad_sender: "We could not find that person in the group. Pick them from the list.",
   bad_time: "We could not read that date. Try again.",
   bad_request: "That did not work. Try again.",
   zip_bad: "This file is damaged. Export the chat again, and choose the new file.",
@@ -74,6 +75,20 @@ const ERRORS: Readonly<Record<string, string>> = {
   no_answer: "We got no answer. Try again in a minute.",
   timeout: TOOK_TOO_LONG,
   import_timeout: TOOK_TOO_LONG,
+  // Connect WhatsApp (TC-WA-3, §7.12.6).
+  risk_not_read: "Read the words about the risk, and tick the box.",
+  pairing_by_other: "Another admin is connecting the number now. Try again when they are done.",
+  exists: "A number is connected already. Disconnect it first.",
+  full: "We cannot connect more numbers now. Try again later.",
+  try_again: "WhatsApp did not start. Try again in a minute.",
+  wa_unavailable: "We cannot reach WhatsApp now. Try again in a minute.",
+  not_connected: "Connect the WhatsApp number first.",
+  no_notice: "Post the notice in the group, and tick the box.",
+  linked: "This group is linked already.",
+  linked_elsewhere: "Another group here gets these messages already.",
+  bad_group: "That is not a WhatsApp group. Choose a group from the list.",
+  not_linked: "This group is not linked.",
+  no_channel: "That group from a file is not here any more. Close this, and try again.",
 };
 
 /** Every code that has a sentence. The test compares it with the contract. */
@@ -319,3 +334,7 @@ export function removeWords(count: number): string {
   if (count === 0) return "This removes the group. It cannot be undone.";
   return `This erases ${messageCount(count)}. It cannot be undone.`;
 }
+
+/** The cost of What happened. The dialog says it before a person adds a group (TC-L5, task 6165). */
+export const CREDITS_LINE =
+  "Mira reads new messages to find what happened in the group. This uses your company's AI credits.";

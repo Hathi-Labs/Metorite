@@ -415,7 +415,10 @@ test.describe("the assistant opens, closes and goes full screen as one element",
 
   test("a narrow desktop floats the panel over the page, with no spacer", async ({ page }) => {
     // 900 floats: the floor fell from 1280 to 1024 in GL-11 (8f497e7b8).
-    await openHome(page, 900);
+    // Taller than the other cases: Home holds a Team chats card now (TC-L1), and on a
+    // 900 px page it would sit under the Ask bar, which then rests as a pill with no
+    // side-panel button (`askBarRest.ts`).
+    await openHome(page, 900, 1100);
     await openPanel(page);
     await expect(panel(page)).toHaveAttribute("data-panel-form", "dock");
     await expect(spacer(page)).toHaveCount(0);
@@ -609,7 +612,11 @@ test.describe("the phone opens on the chat, and one nudge (WS-62 CF-2)", () => {
     await expectNoLanding(page);
 
     // A new session that lands on a deep link: the page shows, the chat waits.
-    await page.evaluate(() => sessionStorage.removeItem("cc-shell-chat-landed"));
+    // The key goes at the start of the next document, not on this page (task
+    // 6140). This page can still make its landing decision late, when the
+    // chat list arrives. It then finds no key and sets it again before the
+    // navigation, and the last line fails for a reason that is not the link.
+    await page.addInitScript(() => sessionStorage.removeItem("cc-shell-chat-landed"));
     await page.goto("/?from=link");
     await expectNoLanding(page);
     expect(await page.evaluate(() => sessionStorage.getItem("cc-shell-chat-landed"))).toBeNull();

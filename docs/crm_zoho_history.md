@@ -25,7 +25,7 @@ CRM.
 2. Make sure that `CRM_JOURNEY_LOG_ORGS` lists the organization
    (`docs/flag_reload.md`). The command stops when it does not.
 3. Make sure that the organization is not a Zoho mirror. The command stops when
-   it is one.
+   it is one. For a mirror, use section 6.
 4. Sign in to the box as `acb`. Go to `/opt/acb/app`.
 
 The order of the work is:
@@ -141,3 +141,54 @@ command. `--only links` does only the leads. `--only history` does only the deal
 This counts. Add `--apply` to make the change. It removes each entry row and each
 move that came from Zoho. It empties each link of the record file that still has the same
 value. It calls nobody. Without `--record`, the links stay.
+
+## 6. An organization that keeps Zoho (a mirror)
+
+**What it does.** The sync sees each change of a stage, and it knows only about
+when. This command reads the true times from Zoho. One run reads 200 deals, and
+the next run goes on. The owner starts each run. No timer does.
+
+**What it costs.** One run makes about 204 calls to the Zoho account of the
+customer. A run stops at one day of the read budget of the sync. It also stops
+when the account has few calls left. A dry run costs the same.
+
+1. Ask the customer for a yes. Write it on the task.
+2. Put the id of the organization in `CRM_MIRROR_JOURNEY_ORGS`, and wait until
+   the next sync ends (`docs/flag_reload.md`).
+3. Put the same id in `CRM_MIRROR_HISTORY_ORGS`. `*` does not count there.
+4. Count the calls. This calls nobody:
+
+       .venv/bin/python scripts/crm_zoho_history.py --org <organization id> --mirror --plan
+
+5. Do the dry run. Read the stop rules of section 2:
+
+       .venv/bin/python scripts/crm_zoho_history.py --org <organization id> --mirror
+
+6. Make the backup of section 3.
+7. Apply. Start the same command again until it says `Each deal was read`:
+
+       .venv/bin/python scripts/crm_zoho_history.py --org <organization id> --mirror --apply
+
+8. Take the id out of `CRM_MIRROR_HISTORY_ORGS`.
+
+| Line | What it tells |
+|---|---|
+| `Moves that the sync saw until now` | The moves with a time that is near. |
+| `Moves of the sync that the history takes the place of` | One move is one row, so they go when the recorded ones come. |
+| `Deals that changed here during the read, skipped` | The sync has the deal. Read it again with `--restart`. |
+| `Deals whose history ends on another stage than this CRM shows` | The sync has not seen the last move. Read it again with `--restart`. |
+| `Deals whose history has fewer moves than the sync saw, skipped` | Zoho does not give the whole history. The deal keeps its moves. |
+| `Deals that the next run reads` | What is left. |
+
+`--restart` starts again at the first deal. It writes no move twice, but it
+spends the calls again. The exit codes are the ones of section 4.1. Exit code 2
+with `The read budget of this day is spent` means: wait 24 hours.
+
+No screen shows the moves yet. To count them, use step 4.
+
+**Undo.** This takes back each row that came from the history. It calls nobody:
+
+    .venv/bin/python scripts/crm_zoho_history.py --org <organization id> --mirror --undo --apply
+
+⚠️ The moves of the sync that the history took the place of do not come back. A
+new read brings their recorded form.

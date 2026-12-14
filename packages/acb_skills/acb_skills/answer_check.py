@@ -1142,19 +1142,21 @@ def read_line(text: str, arguments: Any = None, tool: str = "crm_aggregate") -> 
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     filters = next((line for line in lines if line.startswith("Filters:")), "")
     if not filters:
-        words = _filter_words(arguments, text)
+        words = _filter_words(arguments, text, tool)
         filters = f"Filters: {words}." if words else "No filter."
     return f"{head}. {filters}"
 
 
-def _filter_words(arguments: Any, text: str = "") -> str:
+def _filter_words(arguments: Any, text: str = "", tool: str = "") -> str:
     data = _as_mapping(arguments)
     if not isinstance(data, Mapping):
         return ""
     # An overlaid CRM has no pipelines: the pipeline did not narrow the answer.
     skip = {"pipeline"} if "No pipeline applies" in (text or "") else set()
     # CRX 5d: the line of `crm_funnel` that says which input did not count.
-    skip |= set(re.findall(r"^(source|recorded_only) did not count:", text or "", re.M))
+    # A line of another read can hold these words as data.
+    if tool == "crm_funnel":
+        skip |= set(re.findall(r"^(source|recorded_only) did not count:", text or "", re.M))
     from acb_skills.crm_tools import _ALL_PIPELINES_WORDS
 
     if str(data.get("pipeline") or "").strip().lower() in _ALL_PIPELINES_WORDS:

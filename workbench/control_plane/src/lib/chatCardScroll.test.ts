@@ -33,6 +33,8 @@ const CARD_FILES = [
   "components/studio/StudioRecordsCard.tsx",
   // STU-F6a: the skill offer of a finished turn.
   "components/studio/SkillOfferCard.tsx",
+  // STU-MAPS MAPS-1b-i: the map card of show_map.
+  "components/maps/MapToolCard.tsx",
 ];
 
 /** A class string that caps a height and scrolls inside it. */
@@ -48,6 +50,14 @@ describe("C3: a chat card holds no scroll box", () => {
       expect(hits.map(([n, l]) => `${f}:${n} ${l.trim()}`)).toEqual([]);
     });
   }
+
+  it("the map card scrolls with the thread: a wheel never zooms its map (MAPS-1b-i fix round 1)", () => {
+    // The card asks MapView for cooperative gestures, and MapView gives them to MapLibre. A full
+    // pane, such as the CRM map, keeps the wheel. `e2e/chat-map-card.spec.ts` holds it in a browser.
+    expect(src("components/maps/MapToolCard.tsx")).toMatch(/<MapView[\s\S]*?\bcooperative\b[\s\S]*?\/>/);
+    expect(src("components/ui/MapView.tsx")).toMatch(/cooperativeGestures: latest\.current\.cooperative/);
+    expect(src("app/crm/components/MapLayout.tsx")).not.toMatch(/\bcooperative\b/);
+  });
 
   it("ShowMore cuts with a fade and opens in place, never with a scroll box", () => {
     const s = src("components/ui/ShowMore.tsx");

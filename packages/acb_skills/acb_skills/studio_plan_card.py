@@ -20,7 +20,10 @@ The TypeScript twin of the READER is ``src/lib/studio/planCard.ts``. Fence:
 
 from __future__ import annotations
 
+import json
 import re
+import unicodedata
+from collections.abc import Iterable
 from typing import Any
 
 from acb_skills.hidden_text import strip_hidden
@@ -39,6 +42,10 @@ MAX_READY = 12
 MAX_FILES = 20
 MAX_WORKFLOWS = 12
 MAX_VIEWS = 20
+#: The most lines of what changed on a plan card, and the most characters of one. The card gate cuts a text
+#: of more than 4,000 characters, and a cut card takes no late yes (``late_approve.act_of``).
+MAX_SINCE_LINES = 6
+MAX_SINCE_CHARS = 90
 
 #: A field type in plain words. A type that is not here shows as its own name, readable.
 _TYPE_WORDS = {
@@ -262,6 +269,52 @@ def _files(lines: list[str] | None) -> list[dict[str, Any]]:
     return rows[:MAX_FILES]
 
 
+#: The most characters of :func:`plan_json`. A manifest of the chat holds at most 24,000 (``studio_tools.
+#: MAX_MANIFEST_CHARS``), and the rest is room for the escapes.
+MAX_PLAN_JSON_CHARS = 32_000
+#: The characters that could close a fence, or pose as a mark or a platform tag.
+_MARKS = frozenset("<>[]«»")
+_FORGED_ANSWER = re.compile(r"(my\s+answer\s*):", re.IGNORECASE)
+
+
+def plan_json(manifest: Any) -> str | None:
+    """*manifest*, WHOLE, as one line of JSON for the run of a late yes (task 6012), or None when it is too
+    big or JSON cannot hold it. ``json.loads`` gives the same manifest back, so a save of it has the hash
+    that the member approved.
+
+    The names in it are the words of a member, so the text is inert: each character that could close a
+    fence, pose as a platform tag or hide is a ``\\u`` escape. Only a string can hold one."""
+    try:
+        text = _inert(manifest)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return text if len(text) <= MAX_PLAN_JSON_CHARS else None
+
+
+def _inert(value: Any) -> str:
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{_inert(str(k))}:{_inert(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(_inert(v) for v in value) + "]"
+    if not isinstance(value, str):
+        return json.dumps(value, allow_nan=False)
+    text = json.dumps(value, ensure_ascii=False)
+    text = "".join(f"\\u{ord(c):04x}" if c in _MARKS else json.dumps(c)[1:-1] if ord(c) > 126 and _odd(c) else c
+                   for c in text)
+    return _FORGED_ANSWER.sub(lambda m: m.group(1) + "\\u003a", text)
+
+
+def _odd(char: str) -> bool:
+    """True for a character that no person sees, or that looks like another one."""
+    return unicodedata.category(char)[0] in "CZ" or unicodedata.normalize("NFKC", char) != char
+
+
+def since_card_lines(lines: list[str]) -> tuple[str, ...]:
+    """What changed since the last plan card, as the card shows it: short lines, and a count of the rest."""
+    shown, more = _capped(lines, MAX_SINCE_LINES)
+    return (*(_one(x, MAX_SINCE_CHARS) for x in shown), *([f"and {more} more"] if more else []))
+
+
 def approve_line(held: bool, first: bool = False) -> str:
     """What Approve does, in one sentence, for the member. With *first* (an org on
     ``STUDIO_CODE_FIRST_ORGS``) the plan card publishes nothing: a publish shows its own card."""
@@ -280,7 +333,7 @@ def approve_line(held: bool, first: bool = False) -> str:
 def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, str]] | None = None,
                    skipped: list[str] | None = None, pieces: Any = None, audience: Any = None,
                    files: list[str] | None = None, runtime: str = "none", parts: int = 0,
-                   tables: str = "", first: bool = False) -> dict[str, Any]:
+                   tables: str = "", first: bool = False, since: Iterable[str] = ()) -> dict[str, Any]:
     """The sections of the plan card, from the manifest that the member approves.
 
     Each section of the text of the card (``studio_tools.plan_card_text``) has its twin here, so the card
@@ -289,7 +342,8 @@ def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, s
 
     With *first* (STU-PLAN-CARD, task 5554) the card reads in five seconds. The payload then holds plain
     words only: no type mark on a field, no parts count, no tables line, no menu line and no cost line.
-    The text of the card for the model does not change."""
+    The text of the card for the model does not change. *since* is what changed since the last card of this
+    app, in words (``studio_publish_card.since_lines``)."""
     doc = manifest if isinstance(manifest, dict) else {}
     screens, screens_more = _screens(doc, first)
     data, data_more = _data(doc, first)
@@ -305,6 +359,9 @@ def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, s
     if skipped:
         notes.append(f"Record actions were NOT added for {', '.join(readable(s) for s in skipped[:5])}, "
                      "because the app is too big. Split the app to get them.")
+    changed = [_one(line) for line in since]
+    if changed:
+        notes += ["Changed since the last card:", *changed]
     return {
         "name": _named(doc, "name", "id") or "Your app",
         "icon": _icon(doc),

@@ -844,6 +844,75 @@ async def read_my_entries(
     return found
 
 
+#: CRX 8c. The instant that an entry sits at: its start, or midnight UTC of its
+#: first day. One expression, so the order of a page is the same on every page.
+_AT_SQL = "COALESCE(e.starts_at, (e.start_date::timestamp AT TIME ZONE 'UTC'))"
+
+#: The columns of a meeting on a CRM timeline. No ``notes``: a timeline line
+#: names the meeting and places it. The entry holds the rest.
+_RECORD_COLUMNS = (
+    "e.id, e.title, e.location, e.starts_at, e.ends_at, e.start_date, e.end_date, "
+    "e.status, e.owner_email, e.conference_url"
+)
+
+
+async def read_record_entries(
+    db: Any, me: str, *, column: str, record_id: str, addresses: tuple[str, ...],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """The entries that I may see, and that a CRM record owns, newest first.
+
+    CRX 8c, ``crm_complete.md`` §14. An entry belongs to the record when its
+    ``column`` (``crm_deal_id`` or ``crm_contact_id``, migration 331) names it,
+    or when a guest row of the entry holds one of *addresses*. The person is
+    the two arms of :func:`_visible_ids`, the rule of the Calendar, and no
+    second rule. So the private entry of a colleague never comes back, even
+    when its guest is the contact of the record. A cancelled entry and a
+    mailed invite are left out, as the grid leaves them out. ONE query,
+    whatever the number of entries.
+    """
+    if column not in ("crm_deal_id", "crm_contact_id") or "@" not in me:
+        return []
+    params: dict[str, Any] = {"me": me, "rid": record_id, "limit": limit}
+    conditions = [f"e.{column} = CAST(:rid AS uuid)"]
+    if addresses:
+        marks = []
+        for index, address in enumerate(sorted(set(addresses))):
+            params[f"addr_{index}"] = address.strip().lower()
+            marks.append(f":addr_{index}")
+        conditions.append(
+            "EXISTS (SELECT 1 FROM calendar_entry_attendees g "
+            "WHERE g.organization_id = e.organization_id AND g.entry_id = e.id "
+            "AND g.member_email IS NULL "
+            f"AND LOWER(g.email) IN ({', '.join(marks)}))"
+        )
+    rows = (await db.execute(text(
+        f"SELECT {_RECORD_COLUMNS}, {_AT_SQL} AS at "
+        f"FROM ({_visible_ids(tuple(conditions))}) v "
+        "JOIN calendar_entries e ON e.id = v.id "
+        f"WHERE e.status <> 'cancelled' AND e.kind <> 'invite' AND {_NOT_SECOND_COPY} "
+        "ORDER BY at DESC, e.id DESC LIMIT :limit"
+    ), params)).fetchall()
+    return [
+        {
+            "id": str(row.id),
+            "title": row.title,
+            "location": row.location,
+            "conference_url": row.conference_url,
+            "starts_at": _wire(row.starts_at),
+            "ends_at": _wire(row.ends_at),
+            "start_date": _wire(row.start_date),
+            "end_date": _wire(row.end_date),
+            "all_day": row.start_date is not None,
+            "status": row.status,
+            "owner_email": row.owner_email,
+            "is_mine": row.owner_email == me,
+            "at": _wire(row.at),
+        }
+        for row in rows
+    ]
+
+
 #: Rule 8 of §8.4: the invites of strangers that still wait. The same two arms
 #: as each read, and only MY rows. A past or cancelled invite is not listed.
 _NEW_INVITES_SQL = (

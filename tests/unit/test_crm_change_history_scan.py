@@ -183,7 +183,8 @@ def test_each_undo_function_locks_its_thing_before_the_check() -> None:
     checks the values, so a write between the check and the Undo waits.
     Mutation: drop the lock of one Undo function → red by name."""
     found = _undo_functions()
-    assert len(found) == 10, sorted(found)
+    # SET-1c (task 6267): field_studio.py::_undo_field makes 14.
+    assert len(found) == 14, sorted(found)
     late = []
     for name, (source, funcs) in sorted(found.items()):
         first_lock = min((source.find(m) for m in _LOCKS if m in source), default=-1)

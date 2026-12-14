@@ -30,6 +30,9 @@ export interface TeamChat {
   first_at: string | null;
   last_at: string | null;
   can_read: boolean;
+  /** True when the group has an open link of Connect WhatsApp, so new
+   *  messages come in live (TC-9a, `team_chats.md` §7.13.1 item 6). */
+  live: boolean;
   keep_days?: number | null;
   readers?: ChatReader[];
 }
@@ -198,6 +201,43 @@ export async function readInsights(chatId: string, signal?: AbortSignal): Promis
   return body.insights ?? [];
 }
 
+/** One item of a day. The page gets no text of a message (`team_chats.md` §7.13.3). */
+export interface DayItem {
+  id: string;
+  kind: InsightKind;
+  label: string;
+  sure: boolean;
+  state: "open" | "closed";
+  due_on: string | null;
+  message_id: string;
+  sent_at: string;
+}
+
+/** One group of a day (TC-9b, `GET /team-chats/day`, §7.13.2). */
+export interface DayChat {
+  id: string;
+  title: string;
+  kind: string;
+  live: boolean;
+  message_count: number;
+  people: number;
+  newest_at: string | null;
+  items: DayItem[];
+}
+
+/**
+ * The window from `start` to `end` in each group that the member reads, most
+ * messages first. Each time holds its offset, and the window is 48 hours at
+ * most. A member who reads no group gets an empty list.
+ */
+export async function readDay(start: string, end: string, signal?: AbortSignal): Promise<DayChat[]> {
+  const params = new URLSearchParams({ start, end });
+  const body = (await send(() =>
+    fetch(`/api/team-chats/day?${params}`, { cache: "no-store", signal }),
+  )) as { chats?: DayChat[] };
+  return body.chats ?? [];
+}
+
 /**
  * The messages of one group that hold each word, newest first. The words go in
  * the body. `lastHit` is the id of the last hit on the screen, and the answer
@@ -326,4 +366,110 @@ export async function changeGroup(chatId: string, change: GroupChange): Promise<
 
 export async function removeGroup(chatId: string): Promise<void> {
   await send(() => fetch(`/api/team-chats/${chatId}`, { method: "DELETE" }));
+}
+
+// ── Connect WhatsApp, for an admin (TC-WA-3, `team_chats.md` §7.12.6) ─────────
+
+/** The state of the WhatsApp number of the company, as the server says it. */
+export type WaState = "none" | "pairing" | "connected" | "disconnected" | "logged_out" | "banned";
+
+/** One open hole: messages may be missing between the two times. */
+export interface WaHole {
+  from: string;
+  to: string;
+}
+
+/**
+ * The number of the company. `qr` comes only to the admin who started the
+ * pairing. Keep it in memory only: never in a URL, a log or local storage.
+ */
+export interface WaStatus {
+  state: WaState;
+  name: string;
+  last_message_at: string | null;
+  pairing_by_other: boolean;
+  holes: { count: number; oldest_from: string | null; shown: WaHole[] };
+  qr?: string;
+  qr_expires_at?: string | null;
+}
+
+/** One group of the number. `file_channel_id` is a group from a file with the same name. */
+export interface WaGroup {
+  id: string;
+  title: string;
+  size: number;
+  linked: boolean;
+  file_channel_id: string | null;
+}
+
+/** What the admin picked for one group. */
+export interface WaLink {
+  group_id: string;
+  title: string;
+  readers: string[];
+  keep_days: number | null;
+  notice_confirmed: boolean;
+  join_channel_id?: string;
+}
+
+const WA_JSON = { "Content-Type": "application/json" };
+
+export async function readWhatsApp(signal?: AbortSignal): Promise<WaStatus> {
+  return (await send(() =>
+    fetch("/api/team-chats/whatsapp", { cache: "no-store", signal }),
+  )) as WaStatus;
+}
+
+/** Start a pairing. The admin ticked that they read the words of the risk. */
+export async function connectWhatsApp(): Promise<WaStatus> {
+  return (await send(() =>
+    fetch("/api/team-chats/whatsapp/connect", {
+      method: "POST",
+      headers: WA_JSON,
+      body: JSON.stringify({ risk_read: true }),
+      cache: "no-store",
+    }),
+  )) as WaStatus;
+}
+
+export async function cancelWhatsApp(): Promise<WaStatus> {
+  return (await send(() =>
+    fetch("/api/team-chats/whatsapp/cancel", { method: "POST", headers: WA_JSON, body: "{}", cache: "no-store" }),
+  )) as WaStatus;
+}
+
+export async function readWhatsAppGroups(signal?: AbortSignal): Promise<WaGroup[]> {
+  const body = (await send(() =>
+    fetch("/api/team-chats/whatsapp/groups", { cache: "no-store", signal }),
+  )) as { groups?: WaGroup[] };
+  return body.groups ?? [];
+}
+
+export async function linkWhatsAppGroup(link: WaLink): Promise<{ chat: TeamChat; joined: boolean }> {
+  return (await send(() =>
+    fetch("/api/team-chats/whatsapp/link", {
+      method: "POST",
+      headers: WA_JSON,
+      body: JSON.stringify(link),
+      cache: "no-store",
+    }),
+  )) as { chat: TeamChat; joined: boolean };
+}
+
+export async function unlinkWhatsAppGroup(groupId: string): Promise<void> {
+  await send(() =>
+    fetch("/api/team-chats/whatsapp/unlink", {
+      method: "POST",
+      headers: WA_JSON,
+      body: JSON.stringify({ group_id: groupId }),
+      cache: "no-store",
+    }),
+  );
+}
+
+/** Log the number out. The messages that are here stay. */
+export async function disconnectWhatsApp(): Promise<WaStatus> {
+  return (await send(() =>
+    fetch("/api/team-chats/whatsapp/disconnect", { method: "POST", headers: WA_JSON, body: "{}", cache: "no-store" }),
+  )) as WaStatus;
 }

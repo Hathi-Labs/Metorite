@@ -764,13 +764,19 @@ def test_par13c_the_upload_rows_are_exempt_as_file_upload(monkeypatch: pytest.Mo
 MEMBER_ONLY_ROWS = {
     "PUT /api/auth/me/agent-access": "settings",
     "POST /api/me/whatsapp-link/code": "whatsapp",
+    # TC-WA-3 (task 6218, team_chats.md section 7.12.6): the pairing of the company
+    # number makes and ends a linked-device credential. Only the admin who scans does it.
+    "GET /api/team-chats/whatsapp": "team_chats",
+    "POST /api/team-chats/whatsapp/connect": "team_chats",
+    "POST /api/team-chats/whatsapp/cancel": "team_chats",
+    "POST /api/team-chats/whatsapp/disconnect": "team_chats",
 }
 
 
 def test_par13b_the_member_only_rows_are_exempt(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mutation: drop ``member-only`` from EXEMPT_KINDS -> the two rows fail by name."""
     assert "member-only" in cp.EXEMPT_KINDS
-    # A policy word fits many writes, so the owner's two rows are the only ones.
+    # A policy word fits many writes, so these rows are the only ones.
     assert {k for k, v in cp.EXEMPT.items() if v[0] == "member-only"} == set(MEMBER_ONLY_ROWS)
     for key, app in MEMBER_ONLY_ROWS.items():
         assert cp.EXEMPT[key][0] == "member-only" and key not in cp.DEBT, key
@@ -860,9 +866,8 @@ def test_an_app_with_no_page_has_no_live_pane() -> None:
 
     live = {p.href for p in iap.PANES}
     none = {app for app, page in APP_PAGE.items() if page is None}
-    assert none == {"notes", "whatsapp", "memory", "agents", "team_chats"}
+    assert none == {"notes", "whatsapp", "memory", "agents"}
     for app in none:
-        # `team_chats` is the app of the page `/team-chats`.
         assert f"/{app.replace('_', '-')}" not in live, app
     for app in set(APP_PAGE) - none:
         assert APP_PAGE[app] in live, app
@@ -874,7 +879,7 @@ def test_each_app_with_debt_has_a_page_or_a_reason() -> None:
     for app, count in DEBT_CEILING.items():
         assert app in APP_PAGE, app
         if count and APP_PAGE[app] is None:
-            assert app in {"notes", "whatsapp", "memory", "agents", "team_chats"}, app
+            assert app in {"notes", "whatsapp", "memory", "agents"}, app
 
 
 # ── PAR-1b: the ratchet names its tasks (task 3100) ─────────────────────────

@@ -104,6 +104,7 @@ describe("a picture in the Page card (LP-3)", () => {
     const editor = readFileSync(new URL("./FormEditor.tsx", import.meta.url), "utf-8");
     expect(list).toContain("if (!patchById(id, { id: made.id })) onLate(was, made.id);");
     expect(list).toContain("if (!here.current || !now || at < 0) return false;");
+    expect(editor).toContain('if (here.current && (now.picture ?? "") === was && now.look === "picture") set({ design: { ...now, picture: id } });');
     expect(editor).toContain("here.current ? placePicture(latest.current.landing, was, id) : null");
     expect(editor).toContain("else sayLate(LATE_PICTURE);");
     // The first save of a new form mounts another editor, so the section says it.

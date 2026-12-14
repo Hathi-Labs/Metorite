@@ -1,5 +1,9 @@
 // A fake Metorite MCP server on 127.0.0.1. SYNTHETIC: the shapes follow
 // apps/services/agent_edge/agent_edge/tools.py (agent_run, run_activity, whoami).
+// It also serves POST /foreman/sync, in the shape of FORGE-4a (pull request 4436,
+// gateway/routes/foreman_sync.py): state.sync holds the status and the body of a
+// refusal, or the answer. The refusal {"error":"revoked"} is the body of
+// agent_edge/connector_link.py:85.
 // Usage: node fake-metorite.mjs <state.json> <calls.jsonl>. It prints its port.
 // It reads the state at each request, so a test changes it by writing the file.
 import fs from 'node:fs';
@@ -21,9 +25,15 @@ http.createServer((req, res) => {
     const msg = raw ? JSON.parse(raw) : {};
     const tool = msg.params && msg.params.name;
     const args = (msg.params && msg.params.arguments) || {};
-    record({ path: req.url, method: msg.method, tool, args, goodToken, agent: req.headers['x-fake-agent'] === '1', session: req.headers['mcp-session-id'] || null });
+    record({ path: req.url, method: msg.method, tool, args, ...(req.url === '/foreman/sync' ? { body: msg } : {}), goodToken, agent: req.headers['x-fake-agent'] === '1', session: req.headers['mcp-session-id'] || null });
     const send = (code, body, headers = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', ...headers }); res.end(body === null ? '' : typeof body === 'string' ? body : JSON.stringify(body)); };
     if (st.status && st.status !== 200) return send(st.status, { error: 'x' }, { ...(st.status >= 300 && st.status < 400 ? { Location: '/evil' } : {}), ...(st.retryAfter ? { 'Retry-After': String(st.retryAfter) } : {}) });
+    if (req.url === '/foreman/sync') {
+      if (!goodToken) return send(401, { error: 'invalid_token' });
+      const sy = st.sync || {};
+      if (sy.status) return send(sy.status, sy.body === undefined ? { error: 'x' } : sy.body);
+      return send(200, sy.answer || { start: [], stop: [], wait_s: 60 });
+    }
     if (req.url !== '/mcp') return send(200, { evil: true });
     if (!goodToken) return send(401, { error: 'invalid_token' });
     if (msg.method === 'initialize') return send(200, { jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake', version: '1' } } }, { 'Mcp-Session-Id': `s-${st.session || 1}` });

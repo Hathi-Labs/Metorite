@@ -1,6 +1,6 @@
 ---
 slug: studio-app
-version: 3
+version: 4
 title: Build a Studio app outside Metorite
 summary: The rules for a coding agent that builds a Studio app in a folder, outside Metorite. It is the AGENTS.md of the Studio app kit.
 audience: agent
@@ -110,7 +110,15 @@ The other rules of the table bind too. Each version obeys the limits of the tabl
 
 ## The examples
 
-`examples/` holds full apps, each one a folder of this shape. Each one passes `studio_check` when `codeFirst` is `true`. The field visits example imports `date-fns`, so the check refuses it when `codeFirst` is `false`. To start from one, copy its files to the root of this folder, and change the `id` and the `name` in `app.json`. A later kit replaces these examples with the reference apps of Studio.
+`examples/` holds full apps, each one a folder of this shape. Each one passes `studio_check` when `codeFirst` is `true`. The field visits example imports `date-fns`, so the check refuses it when `codeFirst` is `false`. To start from one, copy its files to the root of this folder, and change the `id` and the `name` in `app.json`.
+
+`quote-builder` and `leave-planner` are reference apps: the same files that a member installs from the gallery of Studio. Copy their habits:
+
+1. Keep the logic in a plain file of the screen folder, such as `pages/quotes/quote.ts`, with no import. The screen only draws it.
+2. Put the tests of that logic in `pages/<name>/tests/*.test.ts`. A test file imports no test library. Its default export takes `{ test, expect }`, which the `it` and the `expect` of vitest fit.
+3. Save in one write. The member approves each screen write on its own card. So send a record and its lines in one `door.run`.
+4. Show each result, each question and each form in the page. The frame of a screen is as tall as its content. A dialog or a toast can then draw out of sight.
+5. With no records yet, show sample records marked "Sample". Keep them in a file of the screen, and never write one to the store.
 
 ## Check your work
 

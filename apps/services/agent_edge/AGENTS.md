@@ -67,6 +67,11 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - The edge does not read `FORGE_ORGS`. A 404 here would also drop the stop orders.
 - The door tries the gateway once, and it adds no limiter (rule 8). A log line holds no value and no key of the body.
 - Fences: `tests/unit/test_foreman_door.py` and `tests/unit/test_foreman_door_r8.py`.
+- FORGE-W12a: `foreman_map_door.py` holds `GET /foreman/map`, the one read of the Foreman screen. It takes the token check of `foreman_door._caller`. Then the dark flag, the scope `box:runner`, no query, the signing key and one signed GET.
+- The gateway calls the map read and the machines read. The door shapes them with `tools.agent_map` and `tools.agent_machines`, and the answer holds only `map` and `machines`.
+- ⚠️ The door masks each address in each string of the answer (`foreman_map_door.masked`, as `a...@example.com`). The two MCP tools stay as they are.
+- A value that is the address of the member of the box alone becomes the word `you`. The gateway sends that address as `me`, and the door never sends it on. An address inside a longer text stays masked, the own one too.
+- Fences: `tests/unit/test_foreman_map_door.py` and `tests/unit/test_foreman_map_door_r8.py`.
 
 ## The MCP endpoint (EA-3b-1 and EA-3b-2)
 

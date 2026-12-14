@@ -9046,6 +9046,42 @@ class UsageReadRequest(AdminSchemeRequest):
     model_config = {"extra": "forbid"}
 
 
+class UsageActivityRequest(UsageReadRequest):
+    """The body of the activity read: the scope, and an optional window.
+
+    ORG-USAGE-3 (``launch_surface.md`` §12.8). ``start`` and ``end`` are
+    inclusive calendar days in India, parsed by ``_usage_window``, as in
+    ``UsageMembersRequest``. The member's own usage page sends the 7 days of
+    the report with ``scope = self``. With no window, the door answers as
+    before. Only the activity door takes a window. The by-app door keeps
+    ``UsageReadRequest``, so a window there is 422.
+    """
+
+    start: date | None = None
+    end: date | None = None
+
+    model_config = {"extra": "forbid"}
+
+
+class UsageMembersRequest(AdminSchemeRequest):
+    """The body of the per-member spend read: the acting member and a window.
+
+    ORG-USAGE-1 (``launch_surface.md`` §12.8). ``start`` and ``end`` are
+    inclusive calendar days in India (``store.RANGE_TZ``), parsed by the one
+    window rule, ``_usage_window``. With no window the door answers as before:
+    the last 30 days and a page of 100, for the Billing page. With a window it
+    answers every member who spent, with no page cut, for the usage report.
+
+    It names no member and no org (R11). ``extra: forbid``, so ``scope`` or a
+    member email is 422, and ``org_slug`` is 400 at the shared derivation.
+    """
+
+    start: date | None = None
+    end: date | None = None
+
+    model_config = {"extra": "forbid"}
+
+
 def _billing_member_context(
     conn,
     req: AdminSchemeRequest,
@@ -13636,12 +13672,27 @@ def my_usage_by_activity(
     return _activity_spend_view(caller.organization_id, member)
 
 
-def _activity_spend_view(org_id: str, member: str | None) -> ActivitySpendView:
-    """The activity read's body, shared by the org-key and deployment-key doors."""
+def _activity_spend_view(
+    org_id: str,
+    member: str | None,
+    *,
+    start: date | None = None,
+    end: date | None = None,
+) -> ActivitySpendView:
+    """The activity read's body, shared by the org-key and deployment-key doors.
+
+    With no ``start``, the last 30 days, as before. With a window (ORG-USAGE-3,
+    ``launch_surface.md`` §12.8), the India days of ``_usage_window``. So the
+    member's own usage page reads the same days as the usage report.
+    """
+    days, lo, hi = _usage_window(store.SPEND_WINDOW_DAYS, start, end)
     with get_engine().begin() as conn:
         rows = store.usage_by_activity(
             conn,
             org_id=org_id,
+            days=days,
+            start=lo,
+            end=hi,
             member=member,
         )
     return ActivitySpendView(
@@ -13653,7 +13704,7 @@ def _activity_spend_view(org_id: str, member: str | None) -> ActivitySpendView:
             )
             for r in rows
         ],
-        windowDays=store.SPEND_WINDOW_DAYS,
+        windowDays=days,
         member=member,
     )
 
@@ -13670,10 +13721,24 @@ def my_usage_by_member(caller: KeyCaller) -> MemberSpendView:
     return _member_spend_view(caller.organization_id)
 
 
-def _member_spend_view(org_id: str) -> MemberSpendView:
-    """The per-member spend read's body, shared by both customer doors."""
+def _member_spend_view(
+    org_id: str,
+    *,
+    start: date | None = None,
+    end: date | None = None,
+) -> MemberSpendView:
+    """The per-member spend read's body, shared by both customer doors.
+
+    With no ``start``, the last 30 days and a page of 100, as before. With a
+    window (ORG-USAGE-1), the India days of ``_usage_window`` and every member
+    who spent, so the rows add up to the org total of those days.
+    """
+    days, lo, hi = _usage_window(store.SPEND_WINDOW_DAYS, start, end)
     with get_engine().begin() as conn:
-        rows = store.usage_by_member(conn, org_id=org_id)
+        rows = store.usage_by_member(
+            conn, org_id=org_id, days=days, start=lo, end=hi,
+            every_member=lo is not None,
+        )
     return MemberSpendView(
         rows=[
             MemberSpendRow(
@@ -13683,7 +13748,7 @@ def _member_spend_view(org_id: str) -> MemberSpendView:
             )
             for r in rows
         ],
-        windowDays=store.SPEND_WINDOW_DAYS,
+        windowDays=days,
     )
 
 
@@ -13733,14 +13798,21 @@ def _usage_member(req: UsageReadRequest, actor: str) -> str | None:
 
 @app.post("/registry/usage/activity")
 def usage_activity_for_member(
-    req: UsageReadRequest, caller: BillingReadCaller
+    req: UsageActivityRequest, caller: BillingReadCaller
 ) -> ActivitySpendView:
-    """``GET /my/usage/activity`` under the deployment key (H-152). D66 (a)."""
+    """``GET /my/usage/activity`` under the deployment key (H-152). D66 (a).
+
+    ORG-USAGE-3: an optional ``start`` and ``end`` (India days). With none,
+    the answer is as before, over 30 days. The member's own usage page sends
+    the 7 days of the report, with ``scope = self``.
+    """
     with get_engine().begin() as conn:
         org_id, actor = _billing_member_context(
             conn, req, caller, permits=_can_use_ai
         )
-    return _activity_spend_view(org_id, _usage_member(req, actor))
+    return _activity_spend_view(
+        org_id, _usage_member(req, actor), start=req.start, end=req.end
+    )
 
 
 @app.post("/registry/usage/apps")
@@ -13757,19 +13829,23 @@ def usage_apps_for_member(
 
 @app.post("/registry/usage/members")
 def usage_members_for_member(
-    req: BillingReadRequest, caller: BillingReadCaller
+    req: UsageMembersRequest, caller: BillingReadCaller
 ) -> MemberSpendView:
     """``GET /my/usage/members`` under the deployment key (H-152). D66 (b).
 
     ⚠️ **Takes no scope, because it has only one reading: the whole company.**
     The gateway refuses it to a non-admin before it gets here, exactly as the
     workbench refused the org-key twin.
+
+    ORG-USAGE-1: an optional ``start`` and ``end`` (India days). With none,
+    the answer is the org-key twin's, byte for byte. The org comes from the
+    key and the acting member (``_billing_member_context``), never the body.
     """
     with get_engine().begin() as conn:
         org_id, _actor = _billing_member_context(
             conn, req, caller, permits=_can_use_ai
         )
-    return _member_spend_view(org_id)
+    return _member_spend_view(org_id, start=req.start, end=req.end)
 
 
 # ── AUTO-8b-2d · the spend of ONE run, for the headless turn's meter ────────

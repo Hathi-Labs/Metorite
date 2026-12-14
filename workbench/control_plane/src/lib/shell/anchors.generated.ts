@@ -18,6 +18,23 @@ export type GuideAnchorId =
   | "crm.timeline-tab"
   | "crm.add-note"
   | "crm.search"
+  | "crm.form-name"
+  | "crm.form-amount"
+  | "crm.form-company"
+  | "crm.form-contact"
+  | "crm.form-first-name"
+  | "crm.form-email"
+  | "crm.form-create"
+  | "crm.view-switch"
+  | "crm.convert"
+  | "crm.new-pipeline"
+  | "crm.stage-list"
+  | "crm.add-stage"
+  | "crm.win-chance"
+  | "crm.new-form"
+  | "crm.import"
+  | "crm.save-view"
+  | "crm.bulk-bar"
   | "home.app-list"
   | "home.ask"
   | "home.my-day"
@@ -72,6 +89,108 @@ export const GENERATED_ANCHORS: readonly GuideAnchor[] = [
     label: "Search box",
     route: "/crm",
     does: "Finds records of the tab in view by name.",
+  },
+  {
+    id: "crm.form-name",
+    label: "Deal name field",
+    route: "/crm",
+    does: "Takes the name of the new deal in the New deal form.",
+  },
+  {
+    id: "crm.form-amount",
+    label: "Amount field",
+    route: "/crm",
+    does: "Takes what the new deal is worth, in rupees.",
+  },
+  {
+    id: "crm.form-company",
+    label: "Company field",
+    route: "/crm",
+    does: "Names the company of the new deal or lead.",
+  },
+  {
+    id: "crm.form-contact",
+    label: "Contact field",
+    route: "/crm",
+    does: "Picks the person at the company who is the contact of the new deal.",
+  },
+  {
+    id: "crm.form-first-name",
+    label: "First name field",
+    route: "/crm",
+    does: "Takes the first name of the new lead in the New lead form.",
+  },
+  {
+    id: "crm.form-email",
+    label: "Email field",
+    route: "/crm",
+    does: "Takes the email address of the new lead.",
+  },
+  {
+    id: "crm.form-create",
+    label: "Create button",
+    route: "/crm",
+    does: "Saves the record of the quick-create form. The member presses it, never the guide.",
+  },
+  {
+    id: "crm.view-switch",
+    label: "List and Board switch",
+    route: "/crm",
+    does: "Changes the tab in view between the list, the board and the map.",
+  },
+  {
+    id: "crm.convert",
+    label: "Convert button",
+    route: "/crm",
+    does: "Turns the open lead into a contact, a company and a deal.",
+  },
+  {
+    id: "crm.new-pipeline",
+    label: "New pipeline button",
+    route: "/crm",
+    does: "Opens the form that adds a deal pipeline. An admin sees it.",
+  },
+  {
+    id: "crm.stage-list",
+    label: "Stage list",
+    route: "/crm",
+    does: "Lists the stages of a pipeline, in board order. A stage opens to edit its name and win chance.",
+  },
+  {
+    id: "crm.add-stage",
+    label: "Add stage button",
+    route: "/crm",
+    does: "Opens the form that adds a stage to the pipeline.",
+  },
+  {
+    id: "crm.win-chance",
+    label: "Win chance field",
+    route: "/crm",
+    does: "Takes the chance, in percent, that a deal at this stage is won.",
+  },
+  {
+    id: "crm.new-form",
+    label: "New form button",
+    route: "/crm",
+    does: "Starts a new web form for the CRM.",
+  },
+  {
+    id: "crm.import",
+    label: "Import button",
+    route: "/crm",
+    does: "Opens the import of a CSV or Excel file into the tab in view.",
+  },
+  {
+    id: "crm.save-view",
+    label: "Save view button",
+    route: "/crm",
+    does: "Saves the filters on screen as a named view. It shows after a filter changes.",
+  },
+  {
+    id: "crm.bulk-bar",
+    label: "Bulk bar",
+    route: "/crm",
+    does: "Shows after rows are ticked, with the acts that change all of them at once.",
   },
   {
     id: "home.app-list",

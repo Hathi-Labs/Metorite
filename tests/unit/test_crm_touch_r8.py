@@ -409,6 +409,35 @@ class TestTheDeal:
         assert deals[ids["Ada"]].first_touch is None
         assert deals[ids["Bo"]].first_touch["tag"] == "stall"
 
+    async def test_a_delete_that_zoho_makes_forgets_the_tags_last(self, tn, monkeypatch) -> None:
+        """Mutation: `tags.forget` before the delete of the record."""
+        from gateway.routes.crm import sync_zoho, tags
+        from sqlalchemy import text
+
+        p, a = tn, tn.org_a
+        await _post(p, await _form(p, a), ADA)
+        _exec(p, "UPDATE crm_leads SET zoho_id = 'z-ada'")
+        gone: list[int] = []
+        real = tags.forget
+
+        async def forget(db: Any, slug: str, ids: Any, **more: Any) -> None:
+            gone.append((await db.execute(text("SELECT count(*) FROM crm_leads"))).scalar())
+            await real(db, slug, ids, **more)
+
+        class Zoho:
+            async def list_deleted(self, module: str, **_: Any) -> list[dict[str, str]]:
+                return [{"id": "z-ada"}] if module == "Leads" else []
+
+        monkeypatch.setattr(tags, "forget", forget)
+        token = bind_tenant(a)
+        try:
+            async with tenant_engine_scope(_app_dsn(p)), tenant_session(a) as db:
+                await sync_zoho.apply_zoho_deletes(
+                    db, Zoho(), sync_zoho.SyncCycleReport(started_at="now"), {})
+        finally:
+            release_tenant(token)
+        assert gone == [0]
+
 
 # ── 5 and 6. The read, and outside text ─────────────────────────────────────
 

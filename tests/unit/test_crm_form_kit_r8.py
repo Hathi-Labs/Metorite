@@ -19,6 +19,9 @@ the real routes and the real public door:
    and off.
 6. "Send a test" follows the rules, and a module from the form keeps them.
 7. A retry of a failed answer does not ask for a hidden question.
+8. The layouts and the look of a picture (WF-3e): the picture of one org draws in
+   no page of another, the sweep keeps it, Update alone makes it live, and the flag
+   holds each save back.
 
 Without the database every test here SKIPS. A skip is not a pass.
 """
@@ -26,6 +29,7 @@ Without the database every test here SKIPS. A skip is not a pass.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from typing import Any
@@ -263,3 +267,151 @@ class TestTheFlag:
         monkeypatch.setattr(get_settings(), "crm_form_kit_orgs", "", raising=False)
         assert await _public(kit, form) == on
         assert "C.rules" not in on[1]
+
+
+# ── The layouts and the look of a picture (WF-3e, task 6094) ────────────────
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"p" * 60
+
+
+@pytest.fixture
+def shelf(kit, monkeypatch):
+    """The kit suite with an empty shelf, landing pages off, and a child that gives
+    the bytes back."""
+    from gateway.routes.crm import form_pictures
+
+    async def make(data: bytes, _org: str) -> Any:
+        return form_pictures.Made(data, 64, 48)
+
+    def empty() -> None:
+        _exec(kit, "DELETE FROM crm_form_pictures WHERE organization_id IN "
+                   "(CAST(:a AS uuid), CAST(:b AS uuid))", a=kit.org_a, b=kit.org_b)
+
+    monkeypatch.setattr(get_settings(), "crm_form_landing_orgs", "", raising=False)
+    monkeypatch.setattr(form_pictures, "make", make)
+    monkeypatch.setattr(form_pictures, "CACHE", form_pictures._Cache())
+    empty()
+    yield kit
+    empty()
+
+
+async def _photo(p: Any, org: str, data: bytes = PNG) -> str:
+    res = await _call(p, _rep(org), "POST", "/forms/pictures",
+                      {"data": base64.b64encode(data).decode()})
+    assert res.status_code == 201, res.text
+    return str(res.json()["id"])
+
+
+def _look(picture: str, **over: Any) -> dict[str, Any]:
+    return {"look": "picture", "picture": picture, "picture_alt": "Our printer", **over}
+
+
+@_DB_GATE
+class TestTheLayouts:
+
+    async def test_a_picture_reaches_the_page_of_its_own_org_only(self, shelf, monkeypatch) -> None:
+        photo = await _photo(shelf, shelf.org_a)
+        form = await _form(shelf, shelf.org_a, design=_look(photo))
+        page = (await _public(shelf, form))[1]
+        src = f"data:image/png;base64,{base64.b64encode(PNG).decode()}"
+        assert f'<img src="{src}" alt="Our printer">' in page
+        # Another org cannot name it, in a new form and in a save.
+        new = {"name": "X", "fields": _fields(), "design": _look(photo)}
+        res = await _call(shelf, _rep(shelf.org_b), "POST", "/forms", new)
+        assert (res.status_code, _code(res)) == (422, "unknown_picture")
+        other = await _form(shelf, shelf.org_b)
+        res = await _call(shelf, _admin(shelf.org_b), "PATCH", f"/forms/{other['id']}",
+                          {"version": other["version"], "design": _look(photo)})
+        assert (res.status_code, _code(res)) == (422, "unknown_picture")
+        # A row that holds it all the same, by hand, draws nothing, and its preview too.
+        _exec(shelf, "UPDATE crm_forms SET design = CAST(:d AS jsonb) WHERE id = CAST(:f AS uuid)",
+              d=json.dumps(_look(photo)), f=other["id"])
+        assert 'class="shot"' not in (await _public(shelf, other))[1]
+        for path, method, body in ((f"/forms/{other['id']}/preview", "GET", None),
+                                   ("/forms/preview", "POST", new)):
+            res = await _call(shelf, _admin(shelf.org_b), method, path, body)
+            assert res.status_code == 200 and "<img" not in res.text
+            assert "img-src" not in res.headers["content-security-policy"]
+        res = await _call(shelf, _admin(shelf.org_a), "POST", "/forms/preview", new)
+        assert src in res.text and "img-src data:" in res.headers["content-security-policy"]
+
+    async def test_a_picture_that_is_gone_stops_no_page_and_no_other_save(self, shelf) -> None:
+        photo = await _photo(shelf, shelf.org_a)
+        form = await _form(shelf, shelf.org_a, design=_look(photo))
+        _exec(shelf, "DELETE FROM crm_form_pictures WHERE id = CAST(:i AS uuid)", i=photo)
+        assert 'class="shot"' not in (await _public(shelf, form))[1]
+        res = await _call(shelf, _admin(shelf.org_a), "PATCH", f"/forms/{form['id']}",
+                          {"version": form["version"], "name": "New name"})
+        assert res.status_code == 200, res.text
+
+    async def test_the_sweep_keeps_the_picture_of_a_look(self, shelf, monkeypatch) -> None:
+        """Mutation: a sweep that reads the landing pages alone -> the photo is gone."""
+        monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "*", raising=False)
+        from gateway.routes.crm import form_pictures
+
+        monkeypatch.setattr(form_pictures, "SHELF_MAX", 3)
+        live, waits, idle = [await _photo(shelf, shelf.org_a, PNG + n) for n in (b"1", b"2", b"3")]
+        await _form(shelf, shelf.org_a, design=_look(live))
+        form = await _form(shelf, shelf.org_a)
+        await _save(shelf, form, design=_look(waits))
+        _exec(shelf, "UPDATE crm_form_pictures SET uploaded_at = now() - interval '13 hours'")
+        new = await _photo(shelf, shelf.org_a, PNG + b"4")
+        left = _q(shelf, "SELECT CAST(id AS text) AS id FROM crm_form_pictures")
+        assert {r.id for r in left} == {live, waits, new} and idle not in {r.id for r in left}
+
+    async def test_the_look_of_a_live_form_changes_with_update_only(self, shelf, monkeypatch) -> None:
+        monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "*", raising=False)
+        photo = await _photo(shelf, shelf.org_a)
+        form = await _form(shelf, shelf.org_a)
+        before = await _public(shelf, form)
+        saved = await _save(shelf, form, design=_look(photo, layout="steps"))
+        assert await _public(shelf, form) == before, "no visitor sees it yet"
+        live = await _update(shelf, saved)
+        page = (await _public(shelf, live))[1]
+        assert 'class="shot"' in page and '"s":{"next":"Next"' in page
+        # A version whose picture is gone says so, and a restore of it says so too.
+        plain = await _update(shelf, await _save(shelf, live, design={}))
+        assert 'class="shot"' not in (await _public(shelf, plain))[1]
+        _exec(shelf, "DELETE FROM crm_form_pictures WHERE id = CAST(:i AS uuid)", i=photo)
+        found = []
+        for row in (await _do(shelf, plain, "GET", "/versions")).json()["items"]:
+            one = (await _do(shelf, plain, "GET", f"/versions/{row['number']}")).json()
+            if one["content"]["design"].get("picture") == photo:
+                found.append((row["number"], one["missing_pictures"]))
+        assert [gone for _, gone in found] == [[photo]]
+        res = await _do(shelf, plain, "POST", f"/versions/{found[0][0]}/restore",
+                        {"version": plain["version"]})
+        assert res.status_code == 200 and res.json()["missing_pictures"] == [photo], res.text
+
+    async def test_one_question_at_a_time_sends_what_the_whole_form_sends(self, shelf) -> None:
+        form = await _kit_form(shelf, shelf.org_a, design={"layout": "steps"})
+        res = await _submit(shelf, form, {**ASK, "need": "Help", "size": "7654321"})
+        assert res.status_code == 200
+        assert len(_leads(shelf, shelf.org_a)) == 1
+        assert "7654321" not in _everything(shelf, shelf.org_a), "a hidden answer is stored nowhere"
+        res = await _submit(shelf, form, {**ASK, "need": "A demo"})
+        assert res.status_code == 400 and list(res.json()["fields"]) == ["which"]
+
+    async def test_off_the_flag_no_layout_comes_in_and_a_stored_one_stays(self, shelf, monkeypatch) -> None:
+        monkeypatch.setattr(get_settings(), "crm_form_draft_orgs", "*", raising=False)
+        photo = await _photo(shelf, shelf.org_a)
+        held = await _form(shelf, shelf.org_a, design=_look(photo, layout="line"))
+        plain = await _form(shelf, shelf.org_a)
+        page = await _public(shelf, held)
+        monkeypatch.setattr(get_settings(), "crm_form_kit_orgs", shelf.org_b, raising=False)
+        for design in ({"layout": "steps"}, {"look": "picture"}, _look(photo)):
+            for res in (await _call(shelf, _rep(shelf.org_a), "POST", "/forms",
+                                    {"name": "X", "fields": _fields(), "design": design}),
+                        await _call(shelf, _admin(shelf.org_a), "PATCH", f"/forms/{plain['id']}",
+                                    {"version": plain["version"], "design": design}),
+                        await _do(shelf, plain, "PUT", "/pending",
+                                  {"version": plain["version"], "design": design})):
+                assert (res.status_code, _code(res)) == (409, "kit_off"), design
+        # No upload either: this org has no landing page and no kit.
+        res = await _call(shelf, _rep(shelf.org_a), "POST", "/forms/pictures",
+                          {"data": base64.b64encode(PNG).decode()})
+        assert res.status_code == 404
+        assert await _public(shelf, held) == page
+        res = await _call(shelf, _admin(shelf.org_a), "PATCH", f"/forms/{held['id']}",
+                          {"version": held["version"], "name": "Still here"})
+        assert res.status_code == 200, res.text

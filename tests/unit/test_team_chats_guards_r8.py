@@ -343,7 +343,10 @@ async def test_1_a_thanks_sends_no_history_to_memory(db, monkeypatch) -> None:  
             return await routes_agent._extract_run_memory(
                 "run-1", _ALICE, [{"role": "assistant", "content": "The group said: later."}],
                 "thanks", {"content": "Any time."}, agent_name="orchestrator",
-                thread_id=sid, member=_ALICE, organization_id=db.org_a)
+                thread_id=sid, member=_ALICE, organization_id=db.org_a,
+                # Task 6098: a chat that the company reads, so the graph
+                # episode goes too.
+                org_readable=True)
         finally:
             release_tenant(token)
 

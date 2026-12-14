@@ -331,12 +331,19 @@ const REFUSAL_CASES = [
   { spec: "date-fns", importer: "index.tsx", files: ["index.tsx"], code_first: false },
   { spec: "lucide-react", importer: "index.tsx", files: ["index.tsx"], code_first: false },
   { spec: "left-pad", importer: "index.tsx", files: ["index.tsx"], code_first: false },
+  // STU-MAPS MAPS-1a D3 (task 6291): the two map imports are dark. A code-first org off the `studio_maps` fact reads
+  // the words of the server port, which names only the libraries of this file. MAPS-4 adds the entries here.
+  { spec: "maplibre-gl", importer: "index.tsx", files: ["index.tsx"] },
+  { spec: "@cc/ui/maps", importer: "index.tsx", files: ["index.tsx"] },
 ];
 
-/** `screen_imports.json`: the imports of a screen, and the devDependencies of the kit. */
+/**
+ * `screen_imports.json`: the imports of a screen, and the devDependencies of the kit. A dark entry of the list
+ * (`dark`, MAPS-1a D3) stays out, so the outside kit does not change until MAPS-4.
+ */
 export function screenImports(policy = screenPolicy()) {
   const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf-8"));
-  const vendors = policy.SCREEN_VENDOR_IMPORTS.map((v) => ({ spec: v.spec, version: v.version, needs: [...v.needs] }));
+  const vendors = policy.SCREEN_VENDOR_IMPORTS.filter((v) => !v.dark).map((v) => ({ spec: v.spec, version: v.version, needs: [...v.needs] }));
   const compiler = String(policy.COMPILER_VERSION);
   const tool = (spec) => {
     const pin = pinOf(pkg, spec);

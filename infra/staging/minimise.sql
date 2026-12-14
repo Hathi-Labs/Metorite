@@ -171,11 +171,19 @@ BEGIN
   -- The messages of a company's WhatsApp groups (TC-2a, team_chats.md §3), who
   -- may read them and who imported them. The copy goes to a developer's PC.
   -- What happened in one (TC-5a) goes too, with the marks of the members.
+  -- So does the hash of each person whose messages an admin removed (TC-L3).
+  DELETE FROM public.team_channel_forgotten_senders;
   DELETE FROM public.team_channel_insight_marks;
   DELETE FROM public.team_channel_insights;
   DELETE FROM public.team_channel_messages;
   DELETE FROM public.team_channel_imports;
   DELETE FROM public.team_channel_readers;
+  -- The linked WhatsApp device of an org, the links of its groups and the
+  -- holes of the record (TC-WA-1, team_chats.md §7.12). A device row holds the
+  -- JID of a company number.
+  DELETE FROM public.team_channel_gaps;
+  DELETE FROM public.team_chat_wa_links;
+  DELETE FROM public.team_chat_wa_devices;
 
   -- 6. Nothing credential-shaped is left. Counters (`*_tokens`, `token_cost`)
   --    are numbers, so the text and binary types alone are checked, by type

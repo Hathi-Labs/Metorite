@@ -78,6 +78,9 @@ from tests.unit._crm_form_fakes import DRAFT_FORM_ID as _DRAFT_FORM_ID
 from tests.unit._crm_form_fakes import FORM_ID as _FORM_ID
 from tests.unit._crm_form_fakes import NOT_MINE as NOT_FORM
 from tests.unit._crm_form_fakes import form_answer
+from tests.unit._crm_price_fakes import LATER_ID as _LATER_PRICE
+from tests.unit._crm_price_fakes import NOT_MINE as NOT_PRICE
+from tests.unit._crm_price_fakes import price_answer
 from tests.unit._crm_module_fakes import NOT_MINE as NOT_MODULE
 from tests.unit._crm_module_fakes import module_answer
 from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
@@ -220,7 +223,9 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     # (CRM-M10-UX-4, task 5014), and the module from a form (WF-2d, task 5897).
     # 11 + 2 + 5 + 6 + 6 + 3 + 3 + 8 + 7 + 5 + 5 + 5 + 5 + 7 + 1 + 2 + 1 = 82.
     # WF-3c (task 6092) adds the two of the changes of a live form.
-    assert len(tools) == len(_M._TOOLS) == 85 + len(_T.CRM_TOOLS)
+    # CRX 10f-1 (task 6199) adds the four of the products and their prices.
+    # CRM-SET SET-1a (task 6263) adds crm_apply_setup.
+    assert len(tools) == len(_M._TOOLS) == 90 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -248,6 +253,8 @@ def test_register_agent_tools_maps_names() -> None:
         "search_crm", "get_pipeline", "get_record", "get_timeline",
         "create_lead", "update_deal_status", "log_activity", "convert_lead",
         "crm_create_pipeline",
+        # CRM-SET SET-1a (task 6263): a whole setup on one card, and its Undo.
+        "crm_apply_setup",
         # P-3 (task 3954): the suggestions of the field map and the AI analysis.
         "crm_mapping_suggestions", "crm_preview_suggestion", "crm_decide_suggestion",
         "crm_analysis_status", "crm_rerun_analysis",
@@ -294,6 +301,8 @@ def test_register_agent_tools_maps_names() -> None:
         "crm_publish_form_changes", "crm_restore_form",
         # CRX 4f (task 6059): the funnel of drop-offs, one read.
         "crm_funnel",
+        # CRX 10f-1 (task 6199): the products and their prices.
+        "crm_list_products", "crm_list_prices", "crm_add_price", "crm_change_price",
     } | set(_T.CRM_TOOL_NAMES)
     assert all(reg[n] is getattr(_T, n) for n in _T.CRM_TOOL_NAMES)
     assert reg["search_crm"] is _M.search_crm
@@ -414,7 +423,7 @@ def _question_routes(call: dict) -> Any:
 _SHARED_FAKES = ((studio_answer, NOT_STUDIO), (rules_views_answer, NOT_MINE),
                  (record_answer, NOT_RECORD), (sync_answer, NOT_SYNC),
                  (setup_answer, NOT_SETUP), (form_answer, NOT_FORM),
-                 (module_answer, NOT_MODULE))
+                 (module_answer, NOT_MODULE), (price_answer, NOT_PRICE))
 
 
 def _shared_answer(call: dict) -> Any:
@@ -481,6 +490,9 @@ _INVOCATIONS: dict[str, Any] = {
     "convert_lead": lambda: _M.convert_lead(_ID, deal_name="Acme AMC"),
     # WS-CRM CRM-M3a: a new deal pipeline.
     "crm_create_pipeline": lambda: _M.crm_create_pipeline("AMC contracts", stages=["Qualify"]),
+    # CRM-SET SET-1a (task 6263): a whole setup on one card.
+    "crm_apply_setup": lambda: _M.crm_apply_setup(
+        [{"name": "AMC sales", "stages": ["Qualify", "Quote sent"]}]),
     # CRM-M2b: the record edit and the task change.
     "crm_update_record": lambda: _M.crm_update_record("deals", _ID, {"amount": 5}),
     "crm_update_task": lambda: _M.crm_update_task(_ID, completed=True),
@@ -583,6 +595,11 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_restore_form": lambda: _M.crm_restore_form(_DRAFT_FORM_ID),
     # CRX 4f (task 6059): the funnel of drop-offs, one read.
     "crm_funnel": lambda: _M.crm_funnel("leads"),
+    # CRX 10f-1 (task 6199): the products and their prices.
+    "crm_list_products": lambda: _M.crm_list_products("prn"),
+    "crm_list_prices": lambda: _M.crm_list_prices("PRN-1"),
+    "crm_add_price": lambda: _M.crm_add_price("PRN-1", "1400"),
+    "crm_change_price": lambda: _M.crm_change_price("PRN-1", _LATER_PRICE, amount="1350"),
     # CRM-C7: the shared read tools, one call each.
     "crm_list_records": lambda: _T.crm_list_records("deals", q="acme"),
     "crm_get_record": lambda: _T.crm_get_record("deals", _ID),
@@ -1321,7 +1338,9 @@ def test_every_tool_declares_its_risk_and_the_write_half_declares_it_destructive
                "crm_approve_mapping_plan", "crm_restore_mapping_plan",
                # CRM-M2h (task 3955): the three card writes of the setup questions.
                "crm_answer_setup_question", "crm_dismiss_question",
-               "crm_accept_best_guesses"}
+               "crm_accept_best_guesses",
+               # CRM-SET SET-1a (task 6263): a whole setup and its Undo.
+               "crm_apply_setup"}
     # P-3 (task 3954): the two card writes of the suggestions and the analysis.
     writers |= {"crm_decide_suggestion", "crm_rerun_analysis"}
     # Task 3994: the two deletes and the order of the set-up.
@@ -1349,6 +1368,8 @@ def test_every_tool_declares_its_risk_and_the_write_half_declares_it_destructive
     writers |= {"crm_module_from_form"}
     # WF-3c (task 6092): the changes of a live form.
     writers |= {"crm_publish_form_changes", "crm_restore_form"}
+    # CRX 10f-1 (task 6199): the two writes of a price.
+    writers |= {"crm_add_price", "crm_change_price"}
     seen: set[str] = set()
     for fn in _M._TOOLS:
         hints = annotations.TOOL_ANNOTATIONS.get(fn.__name__)

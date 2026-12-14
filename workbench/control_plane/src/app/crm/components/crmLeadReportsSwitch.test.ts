@@ -35,22 +35,22 @@ function find(node: unknown, test: (el: El) => boolean): El | undefined {
 }
 
 /** One draw of a card: its effects run, and then it draws again. */
-function draw(card: (props: { reloadToken: number }) => ReactNode): ReactNode {
+function draw(card: (props: { reloadToken: number }) => ReactNode, reloadToken = 0): ReactNode {
   for (let i = 0; i < 2; i++) {
     hooks.at = 0;
     hooks.effects = [];
-    card({ reloadToken: 0 });
+    card({ reloadToken });
     hooks.effects.forEach((run) => run());
   }
   hooks.at = 0;
-  return card({ reloadToken: 0 });
+  return card({ reloadToken });
 }
 
 beforeEach(() => {
   hooks.slots = [];
 });
 
-const key = (card: typeof SourcesCard, view: unknown) => find(draw(card), (el) => el.type === view)?.key;
+const key = (card: typeof SourcesCard, view: unknown, reloadToken = 0) => find(draw(card, reloadToken), (el) => el.type === view)?.key;
 const pickDates = (card: typeof SourcesCard, range: string) =>
   (find(draw(card), (el) => typeof el.props.onPick === "function" && "value" in el.props)!.props.onPick as (v: string) => void)(range);
 
@@ -64,6 +64,15 @@ it("the other source, or other dates, mounts the sources again", () => {
   const latest = key(SourcesCard, SourcesView);
   pickDates(SourcesCard, "30");
   expect(new Set([first, latest, key(SourcesCard, SourcesView)]).size).toBe(3);
+});
+
+it("a Refresh mounts both again, so an open list never keeps old records", () => {
+  for (const [card, view] of [[SourcesCard, SourcesView], [MonthsCard, MonthsView]] as const) {
+    hooks.slots = [];
+    const before = key(card, view);
+    expect(before).toBeTruthy();
+    expect(key(card, view, 1)).not.toBe(before);
+  }
 });
 
 it("other dates mount the months again", () => {

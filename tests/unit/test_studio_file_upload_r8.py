@@ -1155,8 +1155,8 @@ def test_r8_a_card_claims_only_an_upload_of_the_member_who_spends_it(world, card
     claims the row, and its audit row counts the claim. Then Owen asks and
     spends a card that names a staged upload of Ben. The claim binds the member
     who spends, so the write is refused with the one sentence, the row of Ben
-    stays staged, and the request stays approved (a refused write spends
-    nothing). Only the owner writes through the door of a package (J2a), so
+    stays staged, and the request closes as ``refused`` (task 5937: a rule
+    refusal never changes on a second try, and nothing was saved). Only the owner writes through the door of a package (J2a), so
     the member who spends is the owner here, and Ben is the other member.
     Mutation: drop the member bind of ``_CLAIM_SQL``, and the second spend
     claims the row of Ben."""
@@ -1169,7 +1169,10 @@ def test_r8_a_card_claims_only_an_upload_of_the_member_who_spends_it(world, card
         async with tenant_session(world.a) as db:
             state = await app_requests.read_request(db, org=world.a, member=OWEN,
                                                     request_id=refused[2])
-        return {"mine": mine, "bens": bens, "ok": ok, "refused": refused, "state": state}
+        invoke._IN_FLIGHT.clear()
+        again = await _delegated(world, OWEN, "change", None, refused[2])
+        return {"mine": mine, "bens": bens, "ok": ok, "refused": refused, "state": state,
+                "again": again}
 
     got = _run(world, go)
     status, answer, _ = got["ok"]
@@ -1181,7 +1184,10 @@ def test_r8_a_card_claims_only_an_upload_of_the_member_who_spends_it(world, card
     assert detail["fieldErrors"] == [{"field": "pdf", "message": NOT_CLAIMED.format(key="pdf")}]
     assert _row(world, got["bens"])["record_id"] is None
     assert "pdf" not in _data(world, world.r2)
-    assert got["state"] is not None and got["state"]["state"] == "approved"
+    assert got["state"] is not None and got["state"]["state"] == "refused"
+    # A later spend of the closed request is 409 request_closed, never request_spent.
+    assert got["again"][0] == 409 and got["again"][1]["code"] == "request_closed", got["again"]
+    assert _row(world, got["bens"])["record_id"] is None
     spends = [a for a in _audits(world) if a.get("request_id") and a["outcome"] == "ran"]
     assert [(a["files_claimed"], a["files_released"]) for a in spends] == [(1, 0)]
 

@@ -69,6 +69,8 @@ AROH_DEPLOYMENT_LABEL="${AROH_DEPLOYMENT_LABEL:-}"
 AROH_EMAIL_OTP="${AROH_EMAIL_OTP:-}"
 # The AI Router hop (task 5952): `on` renders ROUTER_SERVING_ENABLED=true.
 AROH_ROUTER_SERVING="${AROH_ROUTER_SERVING:-}"
+# The Outlook connect (task 6209): `on` renders the two outlook-oauth-* secrets.
+AROH_OUTLOOK_CONNECT="${AROH_OUTLOOK_CONNECT:-}"
 # The members who may connect Gmail (task 5935), separated by ";".
 AROH_GMAIL_CONNECT_MEMBERS="${AROH_GMAIL_CONNECT_MEMBERS:-}"
 # The organizations that may reach CRM and Knowledge (task 5936), as org ids
@@ -79,14 +81,20 @@ AROH_KNOWLEDGE_ORGS="${AROH_KNOWLEDGE_ORGS:-}"
 case "$AROH_SEED" in ""|demo|none) ;; *) fail "AROH_SEED must be demo or none" ;; esac
 case "$AROH_EMAIL_OTP" in ""|on|off) ;; *) fail "AROH_EMAIL_OTP must be on or off" ;; esac
 case "$AROH_ROUTER_SERVING" in ""|on|off) ;; *) fail "AROH_ROUTER_SERVING must be on or off" ;; esac
+case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must be on or off" ;; esac
 AROH_ACB_ENV="${AROH_ACB_ENV:-}"
 AROH_ORG_NAME="${AROH_ORG_NAME:-}"
 AROH_ORG_DOMAIN="${AROH_ORG_DOMAIN:-}"
 AROH_ORG_ADMINS="${AROH_ORG_ADMINS:-}"
+# The OWNER of the Kaveri demo on production (AROH-DEMO S11, task 6309).
+# Empty: no key is written, and step 8e refuses the production demo.
+AROH_DEMO_PROD_OWNER="${AROH_DEMO_PROD_OWNER:-}"
+[ -z "$AROH_DEMO_PROD_OWNER" ] || [[ "$AROH_DEMO_PROD_OWNER" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] \
+  || fail "AROH_DEMO_PROD_OWNER is not an address"
 case "$AROH_ACB_ENV" in ""|staging|prod) ;; *) fail "AROH_ACB_ENV must be staging or prod" ;; esac
 # A metadata value may hold no comma: gcloud --metadata splits on it. A list
 # of admins uses ";" (lib.sh org_admins).
-for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" \
+for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" "$AROH_DEMO_PROD_OWNER" \
          "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS"; do
   case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
 done
@@ -197,6 +205,9 @@ vm_metadata() {  # SQL_IP [REF]
   # The AI Router hop (task 5952). Always written, for the same reason:
   # `off` clears an old `on`, and the render then turns the hop off.
   m="$m,aroh-router-serving=${AROH_ROUTER_SERVING:-off}"
+  # The Outlook connect (task 6209). Always written, for the same reason:
+  # `off` clears an old `on`, and the render then blanks the two secrets.
+  m="$m,aroh-outlook-connect=${AROH_OUTLOOK_CONNECT:-off}"
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
@@ -205,6 +216,7 @@ vm_metadata() {  # SQL_IP [REF]
   [ -z "$AROH_ORG_NAME" ] || m="$m,aroh-org-name=$AROH_ORG_NAME"
   [ -z "$AROH_ORG_DOMAIN" ] || m="$m,aroh-org-domain=$AROH_ORG_DOMAIN"
   [ -z "$AROH_ORG_ADMINS" ] || m="$m,aroh-org-admins=$AROH_ORG_ADMINS"
+  [ -z "$AROH_DEMO_PROD_OWNER" ] || m="$m,aroh-demo-prod-owner=$AROH_DEMO_PROD_OWNER"
   printf '%s' "$m"
 }
 
@@ -431,6 +443,8 @@ SECRETS=(
   "operator-google-secret:operator"
   "gmail-oauth-id:operator"
   "gmail-oauth-secret:operator"
+  "outlook-oauth-id:operator"
+  "outlook-oauth-secret:operator"
   "cc-org-key:operator"
 )
 

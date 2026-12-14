@@ -1323,6 +1323,8 @@ ALTER TABLE notes_glossary ADD CONSTRAINT notes_glossary_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS notes_glossary_org_idx ON notes_glossary (organization_id);
 
+-- org_group: none here, migration 138 holds NOT NULL, the FK and UNIQUE (organization_id, slug).
+
 -- org_group_member
 DO $$
 BEGIN
@@ -3313,6 +3315,18 @@ ALTER TABLE pm_agent_run_starts ALTER COLUMN organization_id SET NOT NULL;
 ALTER TABLE pm_agent_run_starts ADD CONSTRAINT pm_agent_run_starts_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS pm_agent_run_starts_org_idx ON pm_agent_run_starts (organization_id);
+
+-- pm_agent_run_seen
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pm_agent_run_seen WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: pm_agent_run_seen still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE pm_agent_run_seen ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE pm_agent_run_seen ADD CONSTRAINT pm_agent_run_seen_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS pm_agent_run_seen_org_idx ON pm_agent_run_seen (organization_id);
 
 -- studio_draft_revisions
 DO $$

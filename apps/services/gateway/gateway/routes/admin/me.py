@@ -30,6 +30,7 @@ from acb_common import get_logger
 from acb_common.app_manifests.shell_manifest import load_vocabulary
 from acb_common.chat_continue_flag import move_allowed, move_offer_allowed
 from acb_common.guide_flags import guide_allowed
+from acb_common.maps_flag import maps_on, route_on
 from acb_common.studio_flags import code_first_on, file_upload_on
 from acb_memory import artifacts as artifacts_registry
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -42,7 +43,12 @@ from gateway.membership import lacks_membership
 from gateway.module_runs import module_runs_allowed
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.admin._common import _tenant_session, get_org_id
-from gateway.routes.studio.flags import logo_allowed, skill_offer_allowed, studio_allowed
+from gateway.routes.studio.flags import (
+    logo_allowed,
+    screen_click_writes_allowed,
+    skill_offer_allowed,
+    studio_allowed,
+)
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -527,6 +533,10 @@ class ShellPrefs(BaseModel):
     chat_first_message_at: str | None = Field(default=None, max_length=MAX_STAMP)
     tour_seen_at: str | None = Field(default=None, max_length=MAX_STAMP)
     buddy_hello_at: str | None = Field(default=None, max_length=MAX_STAMP)
+    #: CRM-SET SET-2 (task 6265): when the member chose "I'll set it up myself"
+    #: on the empty CRM. A first mark: the server's time, first write wins, and
+    #: a layout save never writes it.
+    crm_start_closed_at: str | None = Field(default=None, max_length=MAX_STAMP)
     open_on: dict[str, Literal["home", "last"]] | None = Field(
         default=None, alias="openOn", max_length=MAX_PINS)
 
@@ -537,7 +547,7 @@ class ShellPrefs(BaseModel):
             raise ValueError(f"unknown preset: {v[:40]}")
         return v
 
-    @field_validator("chat_first_message_at", "tour_seen_at", "buddy_hello_at")
+    @field_validator("chat_first_message_at", "tour_seen_at", "buddy_hello_at", "crm_start_closed_at")
     @classmethod
     def _a_mark(cls, v: str | None, info: ValidationInfo) -> str | None:
         if v is not None and _stamp(v) is None:
@@ -589,11 +599,13 @@ class ShellPrefs(BaseModel):
 EMPTY_SHELL: dict[str, Any] = {
     "preset": None, "answered": None, "pins": None, "known": None,
     "cardOrder": None, "newOrder": None, "chat_first_message_at": None,
-    "tour_seen_at": None, "buddy_hello_at": None, "openOn": None,
+    "tour_seen_at": None, "buddy_hello_at": None, "crm_start_closed_at": None,
+    "openOn": None,
 }
 
 #: The marks of the layout. A save keeps each one that the body omits.
-KEPT_KEYS: tuple[str, ...] = ("chat_first_message_at", "tour_seen_at", "buddy_hello_at")
+KEPT_KEYS: tuple[str, ...] = (
+    "chat_first_message_at", "tour_seen_at", "buddy_hello_at", "crm_start_closed_at")
 
 #: Choices of the layout that a save keeps when the body omits them, as it
 #: keeps a mark (AH-1). An older bundle does not know them, so its layout
@@ -640,7 +652,7 @@ _SET_STAMP = (
 #: the new one. ``NULLIF`` turns a stored JSON null into "none", so the new
 #: time lands then. A body that does not name a mark leaves it alone: the
 #: merge keeps the stored value, and ``EXCLUDED`` holds no such key.
-_FIRST_MARKS = ("tour_seen_at", "buddy_hello_at")
+_FIRST_MARKS = ("tour_seen_at", "buddy_hello_at", "crm_start_closed_at")
 _SET_STAMP_FIRST = _SET_STAMP
 for _k in _FIRST_MARKS:
     # The last COALESCE arm keeps a body that omits the mark from writing a
@@ -675,7 +687,8 @@ READ_ONLY_ANSWER_KEYS: tuple[str, ...] = (
     "guide", "module_runs", "skill_offer", "chat_pin", "chat_topics", "chat_move",
     "chat_move_offer",
     "agent_lenses", "integrations_catalog", "app_home", "studio_code_first", "studio_logo",
-    "studio_file_upload", "chat_files_stay")
+    "studio_file_upload", "studio_screen_click_writes", "chat_files_stay", "studio_maps",
+    "studio_maps_route")
 
 
 def _server_stamp() -> str:
@@ -730,12 +743,13 @@ def stored_shell(raw: Any, installs: bool = False) -> dict[str, Any]:
         "chat_first_message_at": _stamp(raw.get("chat_first_message_at")),
         "tour_seen_at": _stamp(raw.get("tour_seen_at")),
         "buddy_hello_at": _stamp(raw.get("buddy_hello_at")),
+        "crm_start_closed_at": _stamp(raw.get("crm_start_closed_at")),
         "openOn": _open_on(),
     }
 
 
 def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
-    """The layout, and fourteen facts of the server about the session's org.
+    """The layout, and seventeen facts of the server about the session's org.
 
     ``guide`` is true when ``GUIDE_ORGS`` holds it (WS-OB GD-5a).
     ``module_runs`` is true when ``MODULE_RUN_ORGS`` holds it (WS-STU
@@ -762,6 +776,17 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
     Generate and no Upload. ``studio_file_upload`` is true when
     ``STUDIO_FILE_UPLOAD_ORGS`` and ``STUDIO_CODE_FIRST_ORGS`` both hold it
     (STU-FILE), and the frame of a screen has its file methods only then.
+    ``studio_screen_click_writes`` is true when
+    ``STUDIO_SCREEN_CLICK_WRITES_ORGS`` and ``STUDIO_ORGS`` both hold it
+    (STU-L1e, task 6191), and a real click on Save in a custom screen stores
+    a create or an update with no card only then.
+    ``studio_maps`` is true when ``MAPS_ORGS`` and ``STUDIO_CODE_FIRST_ORGS``
+    both hold it (STU-MAPS MAPS-1a D1), and the frame of a screen may draw a
+    map only then, because only a code-first screen imports a curated library.
+    ``studio_maps_route`` is true when ``maps_flag.route_on`` holds the org
+    (``MAPS_ROUTE_ORGS``, with the tiles on) and ``studio_maps`` is true
+    (STU-MAPS MAPS-2 D1, task 6250). The SDK of a screen frame has
+    ``cc.maps.route`` only then.
     ``chat_files_stay`` is true while ``ARTIFACT_REGISTRY_ENABLED`` is on, for
     every org (WS-60 AM-10), and the delete question of a chat says only then
     that its files stay. ``chat_move`` is true when ``CHAT_MOVE_ORGS`` holds it
@@ -769,7 +794,7 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
     ``chat_move_offer`` is true when ``CHAT_MOVE_OFFER_ORGS`` and
     ``CHAT_MOVE_ORGS`` both hold it (WS-CO CO-19b), and the chat shows the
     offer line of a new request only then.
-    None of the fourteen is a fact of the layout, so ``ShellPrefs`` refuses
+    None of the seventeen is a fact of the layout, so ``ShellPrefs`` refuses
     each in a body."""
     org = getattr(user, "organization_id", None)
     bound = str(org) if org else None
@@ -788,7 +813,10 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
         "studio_code_first": code_first_on(bound),
         "studio_logo": logo_allowed(bound),
         "studio_file_upload": file_upload_on(bound),
+        "studio_screen_click_writes": screen_click_writes_allowed(bound),
         "chat_files_stay": artifacts_registry.enabled(),
+        "studio_maps": maps_on(bound) and code_first_on(bound),
+        "studio_maps_route": route_on(bound) and maps_on(bound) and code_first_on(bound),
     }
 
 

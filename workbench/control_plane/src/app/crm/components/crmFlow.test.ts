@@ -161,7 +161,8 @@ describe("the cumulative flow", () => {
 
 describe("the wiring", () => {
   it("is under the funnel, with its question, behind its own flag", () => {
-    expect(read("../page.tsx")).toContain('const flowFlag = useFlowFlag(ctx.mode === "native");');
+    // CRX 7b: the server decides the mode, so a Mirror CRM that may read its moves gets it too.
+    expect(read("../page.tsx")).toContain("const flowFlag = useFlowFlag(true);");
     expect(read("./FunnelScreen.tsx")).toMatch(/flow && choice && query && !leadsLoading[^]*<FlowScreen query=\{query\} queryKey=\{queryKey\}/);
   });
   it("computes nothing and draws no small text", () => {

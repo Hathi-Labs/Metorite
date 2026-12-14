@@ -27,6 +27,7 @@ import {
   placeCard,
   placePopover,
   prefersReducedMotion,
+  textBoxOf,
   ringBox,
   scrollAnchorIntoView,
   visibleRect,
@@ -200,6 +201,22 @@ describe("rule 3: scroll into view", () => {
   it("never calls scrollIntoView, which moves the app shell too (scrollWithin.test.ts)", () => {
     expect(CODE).not.toMatch(/\.scrollIntoView\s*\(/);
     expect(CODE).toMatch(/!p\.hasAttribute\("data-app-shell"\)/);
+  });
+});
+
+describe("the text box of an anchor (GD-10b-2)", () => {
+  const inner = { id: "inner" } as unknown as HTMLElement;
+  it("is the anchor itself when it takes typing", () => {
+    const el = { matches: () => true, querySelector: () => null } as unknown as HTMLElement;
+    expect(textBoxOf(el)).toBe(el);
+  });
+  it("is the box inside a wrapper, or null for a button or a picker", () => {
+    expect(textBoxOf({ matches: () => false, querySelector: () => inner } as unknown as HTMLElement)).toBe(inner);
+    expect(textBoxOf({ matches: () => false, querySelector: () => null } as unknown as HTMLElement)).toBeNull();
+  });
+  it("skips a checkbox, a radio, a button and a hidden input, with no raw checkbox literal", () => {
+    expect(SRC).toContain('["checkbox", "radio", "button", "submit", "hidden"]');
+    expect(SRC).not.toContain('type="checkbox"');
   });
 });
 
@@ -600,6 +617,29 @@ describe("rule 11: the dim layer (owner request 2026-11-03)", () => {
 
   it("has no hole when the anchor is missing, so the dim covers the window under the card", () => {
     expect(dimHoles(null, vp)).toEqual([]);
+  });
+
+  it("a card never covers its anchor: New just left of the dock at 1024 px (GD-10b-2)", () => {
+    const vp1024 = { width: 1024, height: 768 };
+    const n = rect(560, 20, 70, 32);
+    const dock = rect(640, 0, 384, 768);
+    const at = placeCard(n, { width: 320, height: 110 }, vp1024, false, dock);
+    const cardBox = rect(at.left, at.top, at.width, 110);
+    const cover =
+      cardBox.left < n.right && n.left < cardBox.right && cardBox.top < n.bottom && n.top < cardBox.bottom;
+    expect(cover).toBe(false);
+    expect(at.left + at.width).toBeLessThanOrEqual(dock.left);
+    expect(at.side).toBe("below");
+  });
+
+  it("leaves the assistant dock clear as a second hole, and only when the host gives its box (GD-10b-2)", () => {
+    const dock = rect(1040, 0, 400, 900);
+    const holes = dimHoles(anchor, vp, dock);
+    expect(holes).toHaveLength(2);
+    expect(holes[1]).toMatchObject({ left: 1040, top: 0, width: 400, height: 900, r: 0 });
+    expect(dimHoles(anchor, vp, null)).toHaveLength(1);
+    // A missing anchor still dims the page, with the dock clear.
+    expect(dimHoles(null, vp, dock)).toHaveLength(1);
   });
 
   it("the host mounts ONE un-keyed card for every active step, and a dim only for a step with an anchor", () => {

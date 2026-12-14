@@ -11,6 +11,12 @@ recommended on 2026-11-14 (task 3233, answer `30dfa0d6`, §10).
 **The meaning half is its own ask (task 6027, 2026-12-10).** Rung 5 no longer
 waits inside a source, so a slow embed drops no word hit (§3.1, §3.2).
 
+**The vector read of Email is built, dark (task 6027, 2026-12-12, PR 4482).**
+Behind `MAIL_SEARCH_VECTOR_ORGS` (default off), the read keeps every filter
+inside it. A scope of up to 5,000 vectors is read exactly. A larger scope
+reads the quantized HNSW index of migration 733. The answer key `meaning_why`
+is dark behind the same flag. See "Rung 5 (as built, task 6027)" in §3.2.
+
 **HRD-18b is built (task 3226, 2026-11-16).** Behind `FIND_ORGS`, a miss of
 §3.3 (D-FIND-4) starts rung 2 and rung 3. `query_inbox` asks for the near
 spelling of a sender (`near_sender`). The Mail UI never asks.
@@ -297,6 +303,65 @@ every word goes straight to pass 3.
   read), `budget_ms`, `cached` and `waited`. A `timed_out` line with `waited`
   false and no `read_fault` is no real time-out, because no source asked for
   the vector.
+
+**The vector read of Email (as built, task 6027, 2026-12-12, PR 4482).** On
+production the old read sorted every vector of a mailbox of 57,366 vectors
+(10.9 s). Migration 73 built its ivfflat index on an empty table, so some
+lists hold far more vectors than others. One probe read 21,948 pages (11.3 s).
+The new read is
+`semantic_messages` in `routes/email/transport/search.py`.
+
+- **The flag.** `MAIL_SEARCH_VECTOR_ORGS` lists the orgs of the new read, or
+  `*`. The default is empty. With the flag off, the read sends the SQL of
+  before, byte for byte (`_semantic_messages_before`). The one reader is
+  `vector_read_allowed`. A reload applies a change (`docs/flag_reload.md`).
+- **The index.** Migration 733 builds `idx_email_embeddings_quantized_hnsw`:
+  HNSW over `binary_quantize(embedding)::bit(1536)`, with
+  `CREATE INDEX CONCURRENTLY`. Only the flagged read uses it.
+- **Every filter inside the read.** A MATERIALIZED CTE joins the mail and
+  holds the mailboxes, the folders and the date. No filter runs after the cut
+  to the candidates.
+- **Two paths.** A count of the scope picks the path. The EXACT path reads a
+  scope of up to 5,000 vectors (`VECTOR_EXACT_MAX`) and computes each
+  distance. The INDEX path reads a larger scope through the index, takes 80
+  candidates, and ranks them by the exact cosine distance.
+- **The counts.** One count reads the vectors of the member's mailboxes.
+  With `after`, and more than 5,000 vectors, a second count reads the dated
+  scope. The counts have a LOCAL statement limit of 1 s.
+- **The limits.** The read sets LOCAL `statement_timeout` (4 s),
+  `enable_sort` off, `jit` off, `hnsw.ef_search` (100),
+  `hnsw.iterative_scan` and `hnsw.max_scan_tuples` (20,000). A count or a
+  read past its limit ends as `timed_out`, as a late read does.
+- **`meaning_why`.** The answer names each source whose read by meaning did
+  not answer: `{"email": "failed"}` or `timed_out`. It is dark behind the
+  same flag. The search tool says it only with the mark of FIND-4. An INDEX
+  scan that finds no row raises `VectorScanShort`, and that is a `failed`
+  read.
+
+**Measured on production (read only, 2026-12-12).** The EXACT read took
+0.81 s for 5,000 vectors and 0.66 s for 10,000, on the first read of each
+range. A fully cold disk can take 2 to 4 s for 4,000 to 5,000 vectors. Then
+the meaning half reads `timed_out`, which is no worse than before. At the
+scope of 57,366 vectors, 80 candidates held 119 of the 120 exact top-10 hits
+of 12 queries.
+
+**Before the flip, do these steps in this order:**
+
+1. Check that the index of migration 733 is valid (`pg_index.indisvalid`).
+2. Run `EXPLAIN (ANALYZE, BUFFERS)` of the INDEX path on the largest mailbox
+   and on a mailbox just above 5,000 vectors. Run it with no date and with a
+   wide `after`, with its dated count. Run it as a role with no BYPASSRLS,
+   with the tenant bound. Each case must finish well under 2.4 s.
+3. Run the recall check on both mailboxes, with at least 10 query vectors.
+4. Measure the share of junk and trash vectors in each mailbox above 5,000.
+   The undated count has no folder filter, and the embed job embeds junk and
+   trash. A mailbox that is mostly junk or trash can give fewer than k hits
+   while `meaning` reads `ran`. If one exists, the flip waits for a fix.
+5. Flip `MAIL_SEARCH_VECTOR_ORGS`, and count the `search.company.embed` lines
+   with `outcome=ran`.
+
+The fences are `test_company_search_vector_read.py` and
+`test_company_search_vector_read_r8.py` (R8).
 
 **Why a cap of 4.** One gateway process has 7 async sessions and 2 more
 (`db_pool_size`, `db_max_overflow` in `acb_common/settings.py`). Each source

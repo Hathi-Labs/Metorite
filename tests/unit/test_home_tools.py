@@ -459,6 +459,30 @@ async def test_the_feed_read_returns_no_why_seen(gw: Gateway) -> None:
     assert "why_seen" not in whole and said not in whole
 
 
+async def test_the_feed_read_names_the_draft_and_the_mailbox_of_a_follow_up(gw: Gateway) -> None:
+    """PW-1 chat parity (``proactive_agent.md`` §13.6). A ``no_answer`` row
+    with a draft names the mailbox and the draft, so the chat can call
+    ``send_draft``. The offer names the mailbox, for
+    ``update_assistant_settings``. The draft text never comes back, and no
+    other kind gets the ids. Mutation: copy every fact to the row -> red."""
+    draft = "Hello Ravi, any news on the quote?"
+    gw.cards = [
+        _card(signal_id="email:a-1:th-1", app="email", kind="no_answer",
+              facts={"account": "a-1", "draft_id": "d-1", "draft": draft, "who": "Ravi"}),
+        _card(signal_id="email:a-1:followup-offer", app="email", kind="followup_offer",
+              facts={"account": "a-1", "waiting": 6, "wait_days": 3}),
+        _card(signal_id="email:a-1:th-2", app="email", kind="needs_reply",
+              facts={"account": "a-1"}),
+    ]
+    with _run():
+        got = await ht.home_read("feed")
+    whole = json.dumps(got, ensure_ascii=False)
+    assert '"account_id": "a-1", "draft_id": "d-1"' in got["block"]
+    assert got["block"].count('"account_id": "a-1"') == 2
+    assert draft not in whole and '"who"' not in whole and "waiting" not in got["block"]
+    assert "send_draft" in ht.FEED_NOTE and "update_assistant_settings" in ht.FEED_NOTE
+
+
 async def test_a_full_feed_says_that_home_holds_the_rest(gw: Gateway) -> None:
     gw.cards = [_card(signal_id=f"tasks:t{i}") for i in range(90)]
     with _run():
@@ -858,6 +882,9 @@ DEVICE_ROWS = (
 #: WS-AP AP-2a: the two reads of /waiting. The chat tool ``my_waits`` of AP-10
 #: (task 1860) pays both.
 WAIT_FOR_AP10 = ("GET /api/shell/waiting", "GET /api/shell/waiting/count")
+#: STU-MAPS MAPS-2 slice A (task 6250): the road route of a screen. The chat
+#: route tool of MAPS-2b (task 6297) pays it.
+WAIT_FOR_MAPS_2B = ("POST /api/maps/route",)
 
 
 def test_the_shell_rows_are_paid_exempted_or_left_for_the_owner() -> None:
@@ -865,12 +892,12 @@ def test_the_shell_rows_are_paid_exempted_or_left_for_the_owner() -> None:
     for key, tool in PAID.items():
         assert cp.COVERED[key] == tool and key not in cp.DEBT, key
     shell_debt = [k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "shell"]
-    assert sorted(shell_debt) == sorted((*WAIT_FOR_OWNER, *WAIT_FOR_AP10)), shell_debt
-    for key in (*WAIT_FOR_OWNER, *WAIT_FOR_AP10):
+    assert sorted(shell_debt) == sorted((*WAIT_FOR_OWNER, *WAIT_FOR_AP10, *WAIT_FOR_MAPS_2B)), shell_debt
+    for key in (*WAIT_FOR_OWNER, *WAIT_FOR_AP10, *WAIT_FOR_MAPS_2B):
         assert cp.DEBT[key] == "P-7" and key not in cp.EXEMPT, key
     for key in DEVICE_ROWS:
         assert cp.EXEMPT[key][0] == "device" and key not in cp.DEBT, key
-    assert cp.DEBT_CEILING["shell"] == 5
+    assert cp.DEBT_CEILING["shell"] == 6
     assert "packages/acb_skills/acb_skills/home_tools.py" in cp.TOOL_SOURCES
 
 

@@ -17,8 +17,9 @@
  *    (STU-D18-2b), `object:<name>.history` (STU-C4b) and `object:<name>.runs` (STU-D22c-2), and
  *    refuses every other source with no network call. It
  *    holds for the manifest that the page read at open. The door maps a verb to the
- *    action id of that manifest. A later draft can re-point an id at a write, and the
- *    page does not know until it reads the package again.
+ *    action id of that manifest. A later publish can re-point an id at a write, and the
+ *    page does not know until it reads the package again. A draft cannot (STU-RUN-2, task
+ *    6019): the gateway runs the published version, for the owner too.
  * 2. The body marker: each `.get` body is `{id, read: true}`. The door ignores the
  *    marker for a get, and it refuses a body with that key for a create, an update and
  *    a delete (`_write_input` takes exactly the keys of the write). So a re-pointed id
@@ -45,14 +46,21 @@
  * `fileRef.ts` checks each part against its grammar and builds each path. This file builds none.
  * The door still has no Gallery address. `writeBody` refuses a write that holds bytes.
  *
+ * STU-MAPS MAPS-2 D6 (task 6250): `route(request)` posts one road route to `/api/maps/route` (`fetchRoute`). It is
+ * the one door that asks the route service. The live preview door passes the sample route of its base door.
+ *
  * ⚠️ A refusal never shows the raw text of an error. The member reads one of
  * the sentences below.
  *
  * Pure of React, so a test drives it in the node environment.
  */
+import { fetchRoute } from "@/lib/maps/host";
+import type { RouteDoor } from "@/lib/maps/route";
+import type { RouteRequest, RouteResult } from "@/lib/maps/types";
 import { WAITING_SENTENCE } from "./doorWords";
 import {
   type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
+  isClickAction,
   withMeta, withRecordMeta,
 } from "./dataDoor";
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
@@ -459,7 +467,7 @@ export class DoorReadError extends Error {
   }
 }
 
-export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
+export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoor {
   if (!PACKAGE_ID.test(opts.packageId)) throw new Error("A package id is a uuid.");
   const verbs = verbMap(opts.actions);
   const declared = new Set((opts.actions ?? []).map((a) => a?.id).filter((x): x is string => typeof x === "string"));
@@ -480,6 +488,21 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     });
     const parsed: unknown = await res.json().catch(() => ({}));
     return { status: res.status, body: parsed, wait: res.headers?.get?.("Retry-After") ?? null };
+  }
+
+  // STU-L1e (task 6191). One click write: the query `click=<key>`, no `ask` and no `request_id`, so the BFF
+  // signs the direct proof (L1c D1). The gateway writes one row for a key (`click_write.py`).
+  async function clickRun(action: string, args: Record<string, unknown> | undefined, key: string): Promise<ActionResult> {
+    if (!isClickAction(action) || typeof key !== "string" || !REQUEST_ID.test(key)) return { ok: false, message: NOT_OPEN_SENTENCE };
+    const id = verbs[action];
+    if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE };
+    try {
+      const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, undefined, `click=${key}`);
+      return mapAnswer(out.status, out.body, out.wait);
+    } catch (err) {
+      if (err instanceof BytesInWriteError) return { ok: false, message: err.message };
+      return { ok: false, message: ACTION_FAILED };
+    }
   }
 
   return {
@@ -546,6 +569,9 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     },
 
     async run(action: string, args?: Record<string, unknown>, runOpts?: RunOptions): Promise<ActionResult> {
+      // STU-L1e: a click write is a create or an update of an object, with one key and no view. Each
+      // other action with a key sends nothing, so a click never deletes, renders or runs a declared id.
+      if (runOpts?.click !== undefined) return clickRun(action, args, runOpts.click);
       // A write is a verb of an object, or an action that the package declares.
       let id: string | undefined;
       if (WRITE_ACTION.test(action)) id = verbs[action];
@@ -657,6 +683,8 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     },
 
     fileUrl: (ref: FileRef): string => servePath(opts.packageId, ref),
+    // STU-MAPS MAPS-2 D6: the one door that asks the route service. The gateway holds the flag and the caps.
+    route: (request: RouteRequest): Promise<RouteResult> => fetchRoute(request, fetchImpl),
   };
 }
 
@@ -671,8 +699,8 @@ export interface LivePreviewDoorOptions {
   packageId: string;
   /** The `actions` of the draft. Only a plain action whose `uses` is the MCP read opens the read. */
   actions: readonly DeclaredAction[] | undefined;
-  /** The refusing door of the app pane. It takes every other read and every run. */
-  base: StudioDataDoor;
+  /** The refusing door of the app pane. It takes every other read and every run, and gives its sample route. */
+  base: StudioDataDoor & RouteDoor;
   /** Called once for each read that the gateway answers with `live_from`, with the server key. */
   onLive: (server: string) => void;
   /**
@@ -699,7 +727,7 @@ export interface LivePreviewDoorOptions {
  * no `live_from` (a simulated answer) and a 403 `source_not_open` (the flag off) give no row. Each
  * other status throws a `DoorReadError` with the plain sentence of `mapAnswer`.
  */
-export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataDoor {
+export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataDoor & RouteDoor {
   const { base } = opts;
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   const ids = new Map<string, string>();
@@ -720,6 +748,8 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
     me: base.me,
     // Task 6001: a test door stays a test door under the live read, so a screen write still runs on memory.
     ...((base as { test?: unknown }).test === true ? { test: true as const } : {}),
+    // STU-MAPS MAPS-2 D6: the route of the base door, a straight sample line. The app pane asks no route service.
+    ...(base.route ? { route: base.route } : {}),
 
     async read(source: StudioSource): Promise<Row[]> {
       const action = source?.action;
@@ -855,8 +885,8 @@ export interface PackageDetail {
   /** The `access` of each object of the manifest, by object name (C8a). Absent when the answer has none. */
   objectAccess?: Record<string, Record<string, unknown>[] | null>;
   /**
-   * REL-R4c-3. The names of ALL the objects that the manifest declares: the draft for the owner, the
-   * installed version for a viewer. It is the twin of `_declared_objects` in `invoke.py`, so a bare
+   * REL-R4c-3. The names of ALL the objects that the manifest declares: the published version (or the
+   * draft, in the Studio IDE) for the owner, the installed version for a viewer. It is the twin of `_declared_objects` in `invoke.py`, so a bare
    * `task`, `person` or `project` that it does not hold is a core target (`coreKindOf`). `objects`
    * is not the same: it holds the published rows. Absent: the form keeps the id box of such a target.
    */
@@ -880,9 +910,14 @@ export interface PackageDetail {
   draft?: boolean;
   /**
    * The published version that the answer names: `live_version` for the owner, and `version` (the installed
-   * one) for a viewer. Absent while nothing is live. The owner's page draws the DRAFT files, not that version.
+   * one) for a viewer. Absent while nothing is live.
    */
   liveVersion?: number;
+  /**
+   * STU-RUN-2 (task 6019). True only when the gateway says that this answer IS the published version of the
+   * owner's app (`?live=1`): its manifest, its tables and its actions. A view that says "Live" draws nothing else.
+   */
+  live?: boolean;
 }
 
 /** A `manifest_hash`: 64 hexadecimal digits. */
@@ -981,11 +1016,32 @@ export async function listOrgPackages(fetchImpl: typeof fetch = fetch): Promise<
 
 export async function getPackage(id: string, fetchImpl: typeof fetch = fetch): Promise<PackageDetail> {
   if (!PACKAGE_ID.test(id)) throw new StudioOff();
-  const body = await getJson(`/api/studio/packages/${id}`, fetchImpl);
+  return packageDetail(id, await getJson(`/api/studio/packages/${id}`, fetchImpl));
+}
+
+/**
+ * The app as it RUNS (STU-RUN-2, task 6019): the published version, for the owner too. The query says "live" and
+ * names no version, because the gateway reads the number itself. The owner of an app with no published version gets
+ * the draft, with `draft` true. An answer that has a published version and does not say `live` comes from an older
+ * gateway and holds the draft, so it is a failed read: the draft never stands in for the live app.
+ */
+export async function getLivePackage(id: string, fetchImpl: typeof fetch = fetch): Promise<PackageDetail> {
+  if (!PACKAGE_ID.test(id)) throw new StudioOff();
+  const detail = packageDetail(id, await getJson(`/api/studio/packages/${id}?live=1`, fetchImpl));
+  if (detail.access === "owner" && detail.liveVersion !== undefined && !detail.live) throw new PackageReadError(ACTION_FAILED, 502);
+  return detail;
+}
+
+/** The detail of one answer of the package route. */
+function packageDetail(id: string, body: unknown): PackageDetail {
   const pkg = isObject(body) && isObject(body.package) ? body.package : {};
   const objects = isObject(body) && Array.isArray(body.objects) ? (body.objects.filter(isObject) as unknown as ObjectRow[]) : [];
   const access = packageAccess(pkg);
   const detail = manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects);
+  // STU-RUN-2: the published version of the owner's app. It holds no draft hash and no draft manifest.
+  if (access === "owner" && pkg.live === true && typeof pkg.version === "number" && pkg.version > 0) {
+    return { ...detail, live: true, liveVersion: pkg.version };
+  }
   // LOOK-4c-2: the owner's frame names the hash of its manifest. The draft pane (ONE-2) mounts no probe.
   const hash = access === "owner" && typeof pkg.manifest_hash === "string" && MANIFEST_HASH.test(pkg.manifest_hash)
     ? pkg.manifest_hash : null;

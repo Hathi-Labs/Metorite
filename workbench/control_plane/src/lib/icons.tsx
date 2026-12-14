@@ -429,6 +429,7 @@ import { TrendUpIcon } from "@phosphor-icons/react/dist/ssr/TrendUp";
 import { TrophyIcon } from "@phosphor-icons/react/dist/ssr/Trophy";
 import { TruckIcon } from "@phosphor-icons/react/dist/ssr/Truck";
 import { UploadSimpleIcon } from "@phosphor-icons/react/dist/ssr/UploadSimple";
+import { UniteIcon } from "@phosphor-icons/react/dist/ssr/Unite";
 import { UserIcon } from "@phosphor-icons/react/dist/ssr/User";
 import { UserCheckIcon } from "@phosphor-icons/react/dist/ssr/UserCheck";
 import { UserCircleIcon } from "@phosphor-icons/react/dist/ssr/UserCircle";
@@ -613,7 +614,8 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     ClipboardList: ClipboardTextIcon, ClipboardPaste: ClipboardIcon, Clock: ClockIcon,
     ChefHat: ChefHatIcon, Cloud: CloudIcon, CloudOff: CloudSlashIcon, CloudSun: CloudSunIcon, Cloudy: CloudIcon, Code: CodeSimpleIcon,
     Code2: CodeIcon, Coffee: CoffeeIcon, Cog: GearIcon, Coins: CoinsIcon, Columns: ColumnsIcon,
-    Columns2: ColumnsIcon, Columns3: ColumnsIcon, Columns4: ColumnsIcon, Command: CommandIcon,
+    Columns2: ColumnsIcon, Columns3: ColumnsIcon, Columns4: ColumnsIcon, Combine: UniteIcon,
+    Command: CommandIcon,
     Compass: CompassIcon, Computer: DesktopIcon, Contact: IdentificationCardIcon, Copy: CopyIcon,
     CopyX: CopySimpleIcon, CornerDownLeft: ArrowElbowDownLeftIcon,
     CornerDownRight: ArrowElbowDownRightIcon, Cpu: CpuIcon, CreditCard: CreditCardIcon,

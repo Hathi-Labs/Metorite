@@ -251,6 +251,7 @@ test("with the flag off, a save of a live form is live at once, as before", asyn
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Form saved")).toBeVisible();
   expect(form().name).toBe("At once");
-  await expect(head(page).getByRole("button")).toHaveCount(2);
+  // Pause, Close, and the History of the steps editor (task 5671). No Update.
+  await expect(head(page).getByRole("button")).toHaveText(["Pause", "Close", "History"]);
   expect(stub.calls.some((c) => /pending|versions|update$/.test(c.path))).toBe(false);
 });

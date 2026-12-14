@@ -35,16 +35,18 @@ queue, which finds what happened in the group (``team_chat_insights_job``).
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common import get_logger
 from acb_common.db import mark_background, release_background
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request
 from gateway import team_chat_insights_job
 from gateway.db import tenant_session
 from gateway.routes.admin._common import record_admin_change
@@ -70,6 +72,8 @@ from gateway.team_channels.ingest import (
 )
 from gateway.team_channels.store import TeamChannelError
 from gateway.team_channels.whatsapp_export import ExportError, ParsedMessage, parse_export
+
+_log = get_logger("gateway.routes.team_chats.imports")
 
 #: The orgs with an import that runs now, in this process.
 _RUNNING: set[str] = set()
@@ -238,17 +242,60 @@ async def _add_file(chat_id: str, request: Request, user: UserContext) -> dict[s
     return {"counts": _counts(counts, file)}
 
 
+def _chat_uuid(raw: str | None) -> str | None:
+    """The id of a group when it is a UUID. A path that is not one is text from
+    the request, and it stays out of a log."""
+    try:
+        return str(uuid.UUID(str(raw)))
+    except (ValueError, TypeError):
+        return None
+
+
+async def _logged(
+    user: UserContext, kind: str, chat_id: str | None, work: Callable[[], Awaitable[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Run one import, and write ONE line for it.
+
+    ``team_chats.import_done`` holds the counts and the time. A refusal or a
+    failure gives ``team_chats.import_refused`` with the code and the status.
+    The lines hold no title, name, file name or text, only codes and numbers.
+    """
+    started = time.perf_counter()
+    org = str(user.organization_id)
+    try:
+        async with _one_import(user):
+            result = await answered(work())
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        code = detail.get("code")
+        status = exc.status_code
+        line = _log.warning if status >= 500 else _log.info
+        line("team_chats.import_refused", code=code if isinstance(code, str) else "unknown",
+             status=status, kind=kind, organization_id=org, channel_id=_chat_uuid(chat_id))
+        raise
+    except Exception:
+        _log.warning("team_chats.import_refused", code="import_failed", status=500, kind=kind,
+                     organization_id=org, channel_id=_chat_uuid(chat_id))
+        raise
+    counts = result["counts"]
+    made = result.get("chat", {}).get("id")
+    _log.info(
+        "team_chats.import_done", kind=kind, organization_id=org,
+        channel_id=_chat_uuid(made or chat_id), read=counts["read"], added=counts["added"],
+        skipped=counts["skipped"], too_old=counts["too_old"],
+        duration_ms=int((time.perf_counter() - started) * 1000))
+    return result
+
+
 @router.post("", status_code=201, dependencies=[MANAGE], summary="Add a group from a file")
 async def add_team_chat(
     request: Request, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    async with _one_import(user):
-        return await answered(_add(request, user))
+    return await _logged(user, "new", None, lambda: _add(request, user))
 
 
 @router.post("/{chat_id}/import", dependencies=[MANAGE], summary="Add a later file to a group")
 async def import_team_chat(
     chat_id: str, request: Request, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
-    async with _one_import(user):
-        return await answered(_add_file(chat_id, request, user))
+    return await _logged(user, "later", chat_id, lambda: _add_file(chat_id, request, user))

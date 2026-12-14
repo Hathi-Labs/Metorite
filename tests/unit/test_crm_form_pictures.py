@@ -413,6 +413,13 @@ def test_a_dark_org_gets_404(desk, monkeypatch) -> None:
     assert desk.sent == []
 
 
+def test_the_kit_alone_opens_the_upload(desk, monkeypatch) -> None:
+    """WF-3e: the look of a picture needs no landing page."""
+    monkeypatch.setattr(get_settings(), "crm_form_landing_orgs", "", raising=False)
+    monkeypatch.setattr(get_settings(), "crm_form_kit_orgs", "*", raising=False)
+    assert desk.post(b"nope").status_code == 422
+
+
 # ── 3. The real child ───────────────────────────────────────────────────────
 
 

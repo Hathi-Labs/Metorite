@@ -1173,7 +1173,9 @@ def _permission_gate(
     ``facts`` are fields that the CALLER knows and the arguments do not
     carry. The MCP gate passes ``mcp_tool``, the server's
     ``mcp_annotations`` (H-299) and ``mcp_member_present`` (MCP-NC1), so
-    ``decide()`` applies its MCP rule. They are set after the argument
+    ``decide()`` applies its MCP rule. Task 6229: it also passes
+    ``mcp_op_class``, which ``decide()`` reads only as the exact string
+    ``"read"``. They are set after the argument
     mapping, so a tool argument cannot write them. A caller that needs a
     fail-closed answer must not trust ``gate_error``: the MCP gate shows a
     card for every code but ``mcp_read_only``, ``mcp_read_only_key`` (MCP-C2),
@@ -1285,6 +1287,11 @@ def _gate_injected_tool(fn: Any) -> Any:
         def _register_platform_wrapper(_original: Any, wrapper: Any) -> Any:
             return wrapper
 
+    # Task 6156: the check of MAF noted an argument that does not read as its
+    # object or list (:func:`_install_floor_shapes`). The answer comes first,
+    # before any card or body, because MAF shows the model no detail.
+    from acb_skills.pack_tool_guard import shape_refusal
+
     if inspect.iscoroutinefunction(fn):
         @functools.wraps(fn)
         async def _agated(*args: Any, **kwargs: Any) -> Any:
@@ -1301,7 +1308,10 @@ def _gate_injected_tool(fn: Any) -> Any:
             # Task 5514 (WB-45): a forward in the run's chat refuses it too.
             # Task 5516: so does a run that the store-write hold marks
             # (:func:`_store_write_refusal`).
-            refused = await _store_write_refusal(tool_name)
+            # Task 6156: the shape refusal comes first, so the store hold is
+            # not even asked for a call that cannot run.
+            refused = (shape_refusal(tool_name, kwargs)
+                       or await _store_write_refusal(tool_name))
             if refused is not None:
                 return refused
             # WS-17 EM-G11f3 round 2: the mail agent's own run reads no mark
@@ -1334,13 +1344,15 @@ def _gate_injected_tool(fn: Any) -> Any:
             if not is_delegation_tool(fn):
                 _note_approved_act()
             return result
+        _agated.__checks_arg_shapes__ = True  # type: ignore[attr-defined]
         return _register_platform_wrapper(fn, _agated)
 
     @functools.wraps(fn)
     def _sgated(*args: Any, **kwargs: Any) -> Any:
-        allowed, reason = _gate(kwargs)
+        shape = shape_refusal(tool_name, kwargs)  # task 6156: before the gate
+        allowed, reason = (False, "") if shape else _gate(kwargs)
         if not allowed:
-            return f"[blocked by permission policy: {reason}]"
+            return shape or f"[blocked by permission policy: {reason}]"
         if _after_untrusted_answer(reason) and not _handoff_child_held(fn):
             # A sync tool cannot wait for a card, so it is refused. A
             # WhatsApp run waits for no card (WS-47 WAC-P4): it parks the
@@ -1349,7 +1361,36 @@ def _gate_injected_tool(fn: Any) -> Any:
             if held is not None:
                 return held
         return fn(*args, **kwargs)
+    _sgated.__checks_arg_shapes__ = True  # type: ignore[attr-defined]
     return _register_platform_wrapper(fn, _sgated)
+
+
+def _install_floor_shapes(tools: Iterable[Any]) -> None:
+    """Give each platform tool of *tools* the argument shapes of HRD-3 (task 6156).
+
+    The caller is :func:`_inject_agent_tools`, in each permission mode but
+    ``approve_all``, so ``audit`` too. *tools* are the new gate wrappers of
+    :func:`_gate_injected_tool`, so the change stays on objects of this
+    injection: the floor tools, the app actions and the workflow tools. Each
+    object or list parameter reads a JSON string
+    (``pack_tool_guard.install_annotations``). A string that the check of the
+    tool refuses is noted, and an empty value takes its place
+    (``any_string=True``). The gate wrapper then answers with the text of the
+    shape before any card or body (``pack_tool_guard.shape_refusal``). Only a
+    wrapper that makes that check (``__checks_arg_shapes__``) changes, so an
+    empty value never reaches a body. A wrapper that a pack guard made already
+    has its shapes. The JSON schema that the model reads does not change. Off
+    with ``TOOL_ARG_SHAPES``. Fence: ``tests/unit/test_tool_argument_shapes.py``."""
+    import inspect
+
+    from acb_skills import pack_tool_guard
+
+    if not pack_tool_guard.arg_shapes_enabled():
+        return
+    for fn in tools:
+        if (inspect.isfunction(fn) and getattr(fn, "__checks_arg_shapes__", False)
+                and not getattr(fn, pack_tool_guard.GUARDED_ATTR, False)):
+            pack_tool_guard.install_annotations(fn, _tool_name(fn), any_string=True)
 
 
 #: The answers of :func:`_whatsapp_untrusted_answer` (``whatsapp_acts``).
@@ -2191,12 +2232,21 @@ MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
     "crm_update_record",
     "crm_delete_record", "crm_update_module_record", "crm_add_deal_contact",
     "crm_remove_deal_contact",
+    # CRX 10f-1 (task 6199): Zoho owns the products of a Mirror org, so each price write
+    # is 409 `mirror_mode_create` there. A Mirror run keeps the two price reads.
+    "crm_add_price", "crm_change_price",
 })
 
 #: The CRM write that ``CRM_PIPELINES_ORGS`` keeps out of a run (WS-CRM
 #: CRM-M3a). An org off the list gets 404 from the route, so the tool leaves
 #: the run, and the model never offers it.
 PIPELINE_WRITES: frozenset[str] = frozenset({"crm_create_pipeline"})
+
+#: The CRM write that ``CRM_SETUP_CHAT_ORGS`` keeps out of a run (CRM-SET SET-1a,
+#: task 6263). An org off the list gets 404 from ``POST /crm/setup/apply`` and
+#: from the Undo of a change set, so the tool leaves the run, and the model never
+#: offers it. A flag-off run is the run of before.
+SETUP_WRITES: frozenset[str] = frozenset({"crm_apply_setup"})
 
 #: The CRM writes that ``CRM_MODULES_ORGS`` keeps out of a run (CRX-1b, task 2734, and WF-2d).
 #: An org off the list gets 404 from the routes, so the tools leave the run, and the
@@ -2214,6 +2264,26 @@ FUNNEL_READS: frozenset[str] = frozenset({"crm_funnel"})
 #: off the list gets 404 from the routes, so a flag-off run is the run of before.
 FORM_DRAFT_WRITES: frozenset[str] = frozenset({
     "crm_publish_form_changes", "crm_restore_form"})
+
+
+#: The CRM tools that ``CRM_PRICES_ORGS`` keeps out of a run (CRX 10f-1, task 6199). An org
+#: off the list gets 404 from the routes, so a flag-off run is the run of before.
+PRICE_TOOLS: frozenset[str] = frozenset({
+    "crm_list_products", "crm_list_prices", "crm_add_price", "crm_change_price"})
+
+
+def _crm_prices_open() -> bool:
+    """True when ``CRM_PRICES_ORGS`` and ``CRM_PRODUCTS_ORGS`` hold the org of this run
+    (CRX 10f-1). The readers are ``gateway.routes.crm.flags.prices_allowed`` and
+    ``products_allowed``. The org is the run's own, never an argument (R5). It fails
+    closed."""
+    try:
+        from gateway.routes.crm.flags import prices_allowed, products_allowed
+        org = _run_org_or_none()
+        return bool(prices_allowed(org) and products_allowed(org))
+    except Exception as exc:  # fail closed
+        _log.info("executor.crm_prices_flag_unread", error=str(exc)[:200])
+        return False
 
 
 def _crm_form_drafts_open() -> bool:
@@ -2269,6 +2339,19 @@ def _crm_pipelines_open() -> bool:
         return False
 
 
+def _crm_setup_chat_open() -> bool:
+    """True when ``CRM_SETUP_CHAT_ORGS`` holds the org of this run (CRM-SET SET-1a).
+    The reader is ``gateway.routes.crm.flags.setup_chat_allowed``, which needs
+    ``CRM_PIPELINES_ORGS`` and ``CRM_STAGE_EDIT_ORGS`` too. The org is the run's
+    own, never an argument (R5). It fails closed."""
+    try:
+        from gateway.routes.crm.flags import setup_chat_allowed
+        return bool(setup_chat_allowed(_run_org_or_none()))
+    except Exception as exc:  # fail closed
+        _log.info("executor.crm_setup_chat_flag_unread", error=str(exc)[:200])
+        return False
+
+
 async def _drop_mirror_record_writes(agents: list[Any]) -> None:
     """Take the CRM record writes from this run's agents in Mirror mode.
 
@@ -2300,6 +2383,10 @@ async def _drop_mirror_record_writes(agents: list[Any]) -> None:
     if held & PIPELINE_WRITES and not _crm_pipelines_open():
         _drop_own_tools(agents, PIPELINE_WRITES)
         _log.info("executor.crm_pipeline_writes_dropped", tools=sorted(PIPELINE_WRITES))
+    # CRM-SET SET-1a: an org off `CRM_SETUP_CHAT_ORGS` keeps no `crm_apply_setup`.
+    if held & SETUP_WRITES and not _crm_setup_chat_open():
+        _drop_own_tools(agents, SETUP_WRITES)
+        _log.info("executor.crm_setup_writes_dropped", tools=sorted(SETUP_WRITES))
     if held & MODULE_WRITES and not _crm_modules_open():
         _drop_own_tools(agents, MODULE_WRITES)
         _log.info("executor.crm_module_writes_dropped", tools=sorted(MODULE_WRITES))
@@ -2311,6 +2398,10 @@ async def _drop_mirror_record_writes(agents: list[Any]) -> None:
     if held & FORM_DRAFT_WRITES and not _crm_form_drafts_open():
         _drop_own_tools(agents, FORM_DRAFT_WRITES)
         _log.info("executor.crm_form_draft_writes_dropped", tools=sorted(FORM_DRAFT_WRITES))
+    # CRX 10f-1: the same for the price tools, off CRM_PRICES_ORGS.
+    if held & PRICE_TOOLS and not _crm_prices_open():
+        _drop_own_tools(agents, PRICE_TOOLS)
+        _log.info("executor.crm_price_tools_dropped", tools=sorted(PRICE_TOOLS))
     if covered_chain() or (no_egress_for_this_run() and not held_card_writes_on()):
         return
     if not held & MIRROR_RECORD_WRITES:
@@ -3621,6 +3712,11 @@ def _inject_agent_tools(
         "approve_all"
     ):
         _extra_tools = [_gate_injected_tool(fn) for fn in _extra_tools]
+        # Task 6156: each object or list parameter reads a JSON string, and the
+        # gate answers a string that does not read before any card or body.
+        # Only the new gate wrappers change, never the shared functions of
+        # ``approve_all``.
+        _install_floor_shapes(_extra_tools)
     # The run's tools after every narrowing above. ``functools.wraps`` keeps
     # each name through the gate.
     _run_tool_names = frozenset(getattr(fn, "__name__", "") for fn in _extra_tools)
@@ -4823,6 +4919,12 @@ async def _drop_pack_mirror_writes(
         tools = [t for t in tools if _tool_name(t) not in PIPELINE_WRITES]
         dropped = [*dropped, *gone]
         _log.info("executor.crm_pipeline_writes_dropped", tools=gone, source="pack")
+    # CRM-SET SET-1a: an org off `CRM_SETUP_CHAT_ORGS` builds no `crm_apply_setup`.
+    if any(_tool_name(t) in SETUP_WRITES for t in tools) and not _crm_setup_chat_open():
+        gone = [_tool_name(t) for t in tools if _tool_name(t) in SETUP_WRITES]
+        tools = [t for t in tools if _tool_name(t) not in SETUP_WRITES]
+        dropped = [*dropped, *gone]
+        _log.info("executor.crm_setup_writes_dropped", tools=gone, source="pack")
     # CRX-1b: an org off `CRM_MODULES_ORGS` builds no module tool.
     if any(_tool_name(t) in MODULE_WRITES for t in tools) and not _crm_modules_open():
         gone = [_tool_name(t) for t in tools if _tool_name(t) in MODULE_WRITES]
@@ -4841,6 +4943,12 @@ async def _drop_pack_mirror_writes(
         tools = [t for t in tools if _tool_name(t) not in FORM_DRAFT_WRITES]
         dropped = [*dropped, *gone]
         _log.info("executor.crm_form_draft_writes_dropped", tools=gone, source="pack")
+    # CRX 10f-1: an org off `CRM_PRICES_ORGS` builds no price tool.
+    if any(_tool_name(t) in PRICE_TOOLS for t in tools) and not _crm_prices_open():
+        gone = [_tool_name(t) for t in tools if _tool_name(t) in PRICE_TOOLS]
+        tools = [t for t in tools if _tool_name(t) not in PRICE_TOOLS]
+        dropped = [*dropped, *gone]
+        _log.info("executor.crm_price_tools_dropped", tools=gone, source="pack")
     if ((held and not held_card_writes_on())
             or not any(_tool_name(t) in MIRROR_RECORD_WRITES for t in tools)):
         return tools, dropped
@@ -8378,6 +8486,8 @@ async def _inject_mcp_servers(
         if maf_servers:
             reserved = _reserved_tool_names(agent)
             failures: dict[str, str] = {}
+            # CSY-12: the first failed turn of each server whose breaker is open.
+            breaker: dict[str, int] = {}
             attached = await _maf_mcp.attach_mcp_tools(
                 agent, maf_servers, opened if opened is not None else [],
                 member_present=member_present,
@@ -8389,6 +8499,7 @@ async def _inject_mcp_servers(
                 skill_pins=skill_pins,  # B1b-6 S4
                 # CSY-11: the run's org reads MCP_CONNECT_RETRY_ORGS.
                 organization_id=str(org),
+                breaker=breaker,
                 session_ctx=session_ctx,  # LNK-OPEN-k: the session a link row marks
             )
             # CSY-10: only a server that attached (after the grant check and
@@ -8418,7 +8529,8 @@ async def _inject_mcp_servers(
         _TALLY_OFFER.set(offer)
         if maf_servers or parked or stale or offer:
             models = await _mcp_models(str(org), servers, attached)
-            _note_mcp_briefs([*servers, *parked, *stale], attached, tools, reasons, models)
+            _note_mcp_briefs([*servers, *parked, *stale], attached, tools, reasons, models,
+                             since=breaker if maf_servers else None)
             await _count_left_out(str(org), reasons)
         return
 
@@ -9087,7 +9199,8 @@ async def _mcp_models(org: str, servers: list[Any], attached: Any) -> dict[str, 
 
 
 def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dict[str, str] | None = None,
-                     models: dict[str, dict[str, Any]] | None = None) -> None:
+                     models: dict[str, dict[str, Any]] | None = None,
+                     since: dict[str, int] | None = None) -> None:
     """CSY-1: record the brief of each server that attached (*attached* is what
     ``attach_mcp_tools`` returned), for the per-turn "Connected systems" block
     (``acb_skills.server_brief``). It reuses the rows that the read gave. The
@@ -9095,8 +9208,10 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
     fixed line for a server that is out of reach or asks a card. CSY-6: the
     server's own ``instructions`` come from the tool that THIS run connected
     (``_maf_mcp.server_instructions``), never from the row. SEM-14b: *models*
-    holds the approved model body of a server (:func:`_mcp_models`). A fault
-    never blocks the run."""
+    holds the approved model body of a server (:func:`_mcp_models`). CSY-12:
+    *since* holds the first failed turn of each server whose breaker is open,
+    so its line says since when it has not answered. A fault never blocks the
+    run."""
     try:
         from acb_skills import server_brief
 
@@ -9132,7 +9247,8 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
         notes = [
             (str(s.name), server_brief.reason_line(str(s.label or s.name), str(s.name), reasons[str(s.name)],
                                                    unanswered.get(str(s.name)), reads_granted=granted,
-                                                   link=link_notes.get(str(s.name))))
+                                                   link=link_notes.get(str(s.name)),
+                                                   since=(since or {}).get(str(s.name))))
             for s in servers if s.name and reasons and str(s.name) in reasons
         ]
         # LCJ-1f: the offer of Connect Tally stands as the last reason line.

@@ -1546,8 +1546,19 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # diff-review APPROVE of 2026-12-09 recomputed both pins and checked
     # that the change of `_sandbox_gate` is the minimum. Verified: the Opus
     # independent verification, PASS-WITH-FINDINGS, 2026-12-09.
-    (3, 12): "8bb3faf2b2cc0f1626cf6a6a7a37903d5a88b3b1f1f4faa5fce67c73c74b8122",
-    (3, 13): "65de1677fdc22b96526090a6d7c85f70553a3c42141c1816bc1aac7799b85588",
+    # FORGE-W12a (2026-12-12, metorite_forge.md §4.2, task 6204): `_claim_call`
+    # admits a pair of `agent_oauth.BOX_READ_ROUTES` (one pair,
+    # `GET /foreman/map`) only for a connection of credential `box` whose row
+    # holds `box:runner`, else the coded 403 `box_only`. Such a read takes no
+    # nonce and no cap. Nothing new is read from the request. The pins before
+    # it were 3.12 ``8bb3faf2…c74b8122`` and 3.13 ``65de1677…c7799b85588``.
+    # CPython 3.12.16 and 3.13.18 gave both new pins with this test's own
+    # function, and the same function gives main's two pins on main's texts.
+    # Reviewed 2026-12-12 (task 6204, FORGE-W12a): an Opus diff-review, and a
+    # second agent recomputed both pins (3.12 and 3.13) from the test's own
+    # method at 0336db77b1.
+    (3, 12): "c09642cec9e0eaeb856d99b9397af63a9f65e6d0b53935d4faeae04ab22ce682",
+    (3, 13): "768930e93dfa151cacce0592625b520821d38e7223e008d00357c92efca9f0f6",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see

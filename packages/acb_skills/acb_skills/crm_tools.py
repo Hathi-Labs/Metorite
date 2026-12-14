@@ -1789,7 +1789,8 @@ async def crm_list_fields(entity: str = "", page: int = 1, query: str | None = N
     # `AND NOT is_system` (`fields._FIELDS_SQL`). This one is a second guard.
     # CRX 2b (task 6056): the lead source is a fixed column with value groups.
     # The route lists it only for an org on `CRM_VALUE_GROUPS_ORGS`.
-    asked = {"groups": "1"} if slug == "leads" else None
+    # CRX 6e (task 6132): the tag filter of a record, on `CRM_TAGS_ORGS`.
+    asked = None if slug.startswith(MODULE_PREFIX) else {"groups": "1"}
     defs = [
         d for d in (await _get(f"/crm/fields/{slug}", asked) or [])
         if isinstance(d, dict) and not d.get("is_system")
@@ -1807,7 +1808,7 @@ async def crm_list_fields(entity: str = "", page: int = 1, query: str | None = N
             str(o.get("label")) for o in d.get("options") or []
             if isinstance(o, dict) and o.get("label") and not o.get("retired")
         ]
-        if asked and d.get("key") == LEAD_SOURCE_KEY:
+        if asked and d.get("key") in (LEAD_SOURCE_KEY, TAG_KEY):
             # A suggestion takes the name of a group from a stranger's words.
             options = [_fenced(o) for o in options]
         use = _field_use(str(d.get("type")), slug.startswith(MODULE_PREFIX))
@@ -1826,6 +1827,8 @@ async def crm_list_fields(entity: str = "", page: int = 1, query: str | None = N
 
 #: CRX 2b: the field of a lead that takes value groups.
 LEAD_SOURCE_KEY = "lead_source"
+#: CRX 6e: the tag filter (``routes/crm/tags.py`` ``KEY``).
+TAG_KEY = "~tag"
 
 #: Task 3864: the hit lines of one page of a field scan.
 SCAN_LINES = 40

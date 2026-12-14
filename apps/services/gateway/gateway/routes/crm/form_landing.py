@@ -584,6 +584,7 @@ _STYLE = (
 
 #: The rules of each look that a variable cannot say.
 _LOOK_CSS: dict[str, str] = {
+    "picture": "",
     "clean": (
         ".l-hero{padding-bottom:clamp(24px,4vw,56px);"
         "background:linear-gradient(var(--lh),var(--bg))}"),
@@ -644,7 +645,8 @@ def page_css(design: Mapping[str, Any]) -> str:
     """The style of a landing page. Each rule is a constant of this module."""
     look = design.get("look") if design.get("look") in form_design.LOOKS else "clean"
     values = ";".join(f"--{k}:{v}" for k, v in page_vars(design).items())
-    wide = ".l-card{max-width:760px}" if design.get("columns") == 2 else ""
+    wide = (".l-card{max-width:760px}" if design.get("columns") == 2
+            or design.get("layout") == "line" else "")
     return f":root{{{values}}}{_STYLE}{_LOOK_CSS[look]}{wide}"
 
 
@@ -806,7 +808,7 @@ class Page:
         page = (
             form_page._head(title, nonce, look, preview=not live,
                             image=logo is not None or bool(pictures),
-                            css=form_page.kit_css(fields) + page_css(look),
+                            css=form_page.page_css(fields, look) + page_css(look),
                             tags=_meta(look))
             + f'<body class="l"><header class="l-top"><div class="l-in">{brand}{top}</div></header>'
             + f'<main><section class="{hero}"><div class="l-in">{first}</div></section>{body}</main>'

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { blankModel, isDirty, modelOf, toInput, validate } from "./editorState";
 import { OWNERS, PIPELINES, seedForms, TARGETS } from "./__fixtures__/formsStub";
-import { cleanDesign, COLOR_RULE, colorIssue, hasBackground, hasCorners, lookOf, LOOKS } from "./design";
+import { cleanDesign, COLOR_RULE, colorIssue, hasBackground, hasCorners, hasLayouts, layoutOf, layoutPatch, LAYOUTS, lookOf, LOOKS, looksFor } from "./design";
 import type { Form, FormDesign, FormsLists } from "./types";
 
 const lists: FormsLists = { pipelines: PIPELINES, owners: OWNERS, targets: TARGETS };
@@ -20,6 +20,17 @@ describe("the clean design", () => {
     expect(cleanDesign(full)).toEqual({ ...full, headline: "Get a quote", color: hex(1) });
     // One order, so the order of the edits never makes a form dirty.
     expect(JSON.stringify(cleanDesign({ logo: true, look: "soft" }))).toBe(JSON.stringify(cleanDesign({ look: "soft", logo: true })));
+  });
+  it("has one choice of layout, and keeps the picture of another look (WF-3e)", () => {
+    for (const l of LAYOUTS) expect(layoutOf(cleanDesign(layoutPatch(l.id)))).toBe(l.id);
+    expect(cleanDesign({ columns: 2, ...layoutPatch("steps") })).toEqual({ layout: "steps" });
+    expect(cleanDesign({ layout: "line", ...layoutPatch("two") })).toEqual({ columns: 2 });
+    expect(cleanDesign({ layout: "whole" })).toEqual({});
+    expect(cleanDesign({ look: "bold", picture: " x ", picture_alt: " A  b " })).toEqual({ look: "bold", picture: "x", picture_alt: "A b" });
+    expect(cleanDesign({ picture_alt: "A" })).toEqual({});
+    expect(looksFor({}, false).map((l) => l.id)).not.toContain("picture");
+    expect(looksFor({ look: "picture" }, false).map((l) => l.id)).toContain("picture");
+    expect([hasLayouts({}, false), hasLayouts({}, true), hasLayouts({ layout: "line" }, false)]).toEqual([false, true, true]);
   });
   it("checks the colour as the server does", () => {
     for (const ok of [hex(1), "", null, undefined]) expect(colorIssue({ color: ok })).toBeNull();

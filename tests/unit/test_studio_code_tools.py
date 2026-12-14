@@ -480,7 +480,11 @@ def test_the_pack_rules_carry_the_kit_the_imports_and_the_publish_rule() -> None
 
 
 def _vendor_specs() -> list[str]:
-    """The libraries of the screen compile, from ``SCREEN_VENDOR_IMPORTS`` of ``screenCompile.ts``."""
+    """The libraries of the screen compile, from ``SCREEN_VENDOR_IMPORTS`` of ``screenCompile.ts``.
+
+    A ``dark`` entry is left out (STU-MAPS MAPS-1a D3, task 6291). It is only for an org with its own fact
+    (``studio_maps``), so the rules of every code-first org do not name it. MAPS-1b (task 6256) gives Mira
+    the rule of the map."""
     import re
     from pathlib import Path
 
@@ -488,7 +492,8 @@ def _vendor_specs() -> list[str]:
            / "screenCompile.ts").read_text(encoding="utf-8")
     block = src[src.index("SCREEN_VENDOR_IMPORTS"):]
     block = block[:block.index("].map(")]
-    return re.findall(r'spec: "([^"]+)"', block)
+    return [m.group(1) for line in block.splitlines() if "dark:" not in line
+            for m in [re.search(r'spec: "([^"]+)"', line)] if m]
 
 
 def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop() -> None:
@@ -1230,9 +1235,9 @@ def _chat(session: str = "chat-1") -> None:
 
 
 async def test_a_held_chat_asks_once_before_it_changes_a_live_app(gw: Gateway, card: Card, mark: Mark) -> None:
-    """The owner's rule of 2026-12-07: after a chat read outside mail, writes keep their card. The owner's own
-    page of a LIVE app runs the draft files on real records, so the first save shows ONE card for that app in
-    that chat. The approval names no hash, so a later save shows none, though each save moves the files.
+    """The owner's rule of 2026-12-07: after a chat read outside mail, writes keep their card. So the first save
+    of a LIVE app shows ONE card for that app in that chat. Its words are those of STU-RUN-2: the change stays
+    in the draft, on test data, until a publish, so the card never says that a save reaches a real record. The approval names no hash, so a later save shows none, though each save moves the files.
     Mutations: drop the ``_must_ask`` test of ``_file_save_card`` -> red. Do not write the approval -> red."""
     gw.live_version, mark.held = 2, True
     _chat()
@@ -1240,7 +1245,9 @@ async def test_a_held_chat_asks_once_before_it_changes_a_live_app(gw: Gateway, c
     assert one["ok"] is True and one["decision"] == "approved", one
     [shown] = card.shown
     assert shown["title"] == "Change the code of «Site visits» in this chat?"
-    assert "read outside mail" in shown["context"] and "real records" in shown["context"]
+    assert "read outside mail" in shown["context"]
+    assert "stays in the draft, on test data, until you publish" in shown["context"]
+    assert "real record" not in shown["context"] and "before any publish" not in shown["context"]
     assert "Write «screens/App.tsx»: new file" in shown["context"]
     based = one["based_on"]
     for n in range(3):

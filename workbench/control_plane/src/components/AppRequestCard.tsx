@@ -66,6 +66,7 @@ const STATE_TONE: Record<AppRequestState, BadgeTone> = {
   approved: "success",
   declined: "neutral",
   done: "success",
+  refused: "warning",
   expired: "neutral",
 };
 
@@ -224,7 +225,8 @@ export function AppRequestCardView({
                 {request.state === "awaiting" ? stateWords("expired") : stateWords(request.state)}
               </Badge>
               {act && (
-                <Button variant="secondary" size="sm" icon={act.icon} onClick={act.onClick} data-app-request-act="">
+                <Button variant="secondary" size="sm" icon={act.icon} aria-disabled={!armed || undefined}
+                  onClick={() => { if (armed) act.onClick(); }} data-app-request-act="">
                   {act.label}
                 </Button>
               )}

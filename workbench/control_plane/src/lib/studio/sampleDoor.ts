@@ -12,7 +12,11 @@
  *
  * The Gallery (STU-D19a) draws on sample assets. Its door gives the address of
  * a picture that ships in this repo (`fileAddress`). No real door has one.
+ *
+ * A road route of a screen (STU-MAPS MAPS-2 D6) is a straight sample line (`sampleRoute`). The door asks no
+ * route service, so a preview never spends a lookup.
  */
+import { sampleRoute, type RouteDoor } from "@/lib/maps/route";
 import { BYTES_REASON, holdsBytes, writeBody } from "./outsideKit/writeBody";
 import type { FieldSpec } from "./fieldCheck";
 import { validateRecord } from "./fieldCheck";
@@ -180,7 +184,7 @@ export function makeSampleDoor(
   rows: Row[] = SAMPLE_ROWS,
   delayMs = 350,
   codeFirst = false,
-): StudioDataDoor {
+): StudioDataDoor & RouteDoor {
   const store: Row[] = rows.map((r) => ({ ...r }));
   const wait = () => new Promise<void>((r) => setTimeout(r, delayMs));
   let next = store.length + 1;
@@ -190,6 +194,8 @@ export function makeSampleDoor(
     ...(codeFirst ? { me: SAMPLE_ME } : {}),
     // The pictures of the sample files, for the Gallery (STU-D19a). No real door has this.
     fileAddress: sampleFileAddress,
+    // STU-MAPS MAPS-2 D6: a straight sample line with `provider: "sample"`. The preview asks no route service.
+    route: sampleRoute,
     async read(source) {
       await wait();
       if (source?.action.endsWith(".aggregate")) return [sampleAggregate(store, source.args)];

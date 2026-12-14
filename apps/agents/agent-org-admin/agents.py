@@ -27,8 +27,9 @@ the dark pack ``calendar-connections`` is ``skill_my_tasks``'s
 dark pack ``chat-threads`` are in ``acb_skills.chat_thread_tools`` (PAR-11
 part a, task 4012), and its eight tools of who is in a chat are in
 ``acb_skills.chat_room_tools`` (PAR-11 part b, task 4013). The three reads of the
-pack ``team-chats`` are in ``acb_skills.team_chat_tools`` (TC-3b, task 6037). This
-module keeps no copy. They call the admin and Integrations routes over
+pack ``team-chats`` are in ``acb_skills.team_chat_tools`` (TC-3b, task 6037). The one
+tool of the pack ``maps`` is in ``acb_skills.map_tools`` (STU-MAPS MAPS-1b-i, task
+6256). This module keeps no copy. They call the admin and Integrations routes over
 HTTP as the member, and take no org or member argument. The routes decide
 each right.
 
@@ -52,6 +53,7 @@ from acb_skills.chat_room_tools import CHAT_ROOM_TOOLS
 from acb_skills.chat_thread_tools import CHAT_THREAD_TOOLS
 from acb_skills.chat_workspace_tools import CHAT_WORKSPACE_TOOLS
 from acb_skills.integrations_admin_tools import INTEGRATIONS_ADMIN_TOOLS
+from acb_skills.map_tools import MAP_TOOLS
 from acb_skills.notes_ai_tools import NOTES_AI_TOOLS
 from acb_skills.notes_meeting_lifecycle_tools import NOTES_MEETING_LIFECYCLE_TOOLS
 from acb_skills.notes_meeting_write_tools import NOTES_MEETING_WRITE_TOOLS
@@ -87,7 +89,7 @@ _TOOLS = [*ORG_ADMIN_TOOLS, *ORG_ADMIN_MORE_TOOLS, *ORG_ADMIN_SEAT_TOOLS, *PEOPL
           *_CALENDAR_CONNECTION_TOOLS, *NOTES_READ_TOOLS, *NOTES_WRITE_TOOLS,
           *NOTES_MEETING_WRITE_TOOLS, *NOTES_MEETING_LIFECYCLE_TOOLS, *NOTES_AI_TOOLS,
           *TEAM_CHAT_TOOLS, *CHAT_THREAD_TOOLS, *CHAT_ROOM_TOOLS, *CHAT_WORKSPACE_TOOLS,
-          *AGENT_REGISTRY_TOOLS, *INTEGRATIONS_ADMIN_TOOLS]
+          *MAP_TOOLS, *AGENT_REGISTRY_TOOLS, *INTEGRATIONS_ADMIN_TOOLS]
 
 
 def _register_agent_tools() -> dict[str, Any]:

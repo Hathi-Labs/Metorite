@@ -122,6 +122,8 @@ BUCKETS: tuple[str, ...] = (*studio_query.BUCKETS, AGE_BUCKET)
 NOT_DUE = "not due"
 #: The group of a row with no date, or with a value that is not a date.
 NO_DATE = "no date"
+#: The refusal of a second group key (C2d-b is Studio only). The model reads it.
+ONE_GROUP_TEXT = "A dataset query takes one group in `group_by`, not two."
 #: The refusal of a ``sort`` on an aggregate. The model reads it.
 AGGREGATE_SORT_TEXT = ("A query with group_by or measures takes no sort. The groups come "
                        "in the order of the first measure, or in age order for the bucket age.")
@@ -406,6 +408,8 @@ def build(fields: Sequence[FieldSpec], query: Any, *, list_cap: int = MAX_LIST_R
             raise QueryError(VALUE_INVALID, AGGREGATE_SORT_TEXT)
         agg = studio_query.parse_aggregate(fields, q.get("filter"), q.get("group_by"),
                                            q.get("measures"), buckets=BUCKETS)
+        if agg.group2 is not None:  # C2d-b: this store reads one key only
+            raise QueryError(VALUE_INVALID, ONE_GROUP_TEXT)
         limit = _limit(q.get("limit"), MAX_GROUPS)
         if agg.group is not None and agg.group.bucket == AGE_BUCKET:
             # Every age group shows, and none folds into ``other``. A fold

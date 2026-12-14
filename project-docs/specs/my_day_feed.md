@@ -773,6 +773,7 @@ needs kind still starts above it.
 | `no_answer` | 35 |
 | `deal_close_passed` | 34 |
 | `deal_quiet` | 33 |
+| `deals_waiting` | 34 (CRM-M7 item 3, task 6194) |
 | `day_overbooked` | 32 |
 | `stale_next` | 30 |
 | `no_plan_yet` | 28 |
@@ -860,6 +861,7 @@ Two names are not allowed:
 | `no_answer` | No answer yet |
 | `crm_followup_due` | Follow-up due |
 | `deal_quiet` | Quiet deal |
+| `deals_waiting` | Deals waiting |
 | `deal_close_passed` | Close date passed |
 | `colleague_out` | Colleague away |
 | `agent_asks` | Waiting for your answer |

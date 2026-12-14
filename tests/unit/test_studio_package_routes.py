@@ -253,6 +253,9 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
             raise RuntimeError("the catalog is down")
         return [{"id": i, "class": "A"} for i in w.catalog_ids]
 
+    async def version_files_sha256(db: Any, member: str, pid: str, version: int) -> Any:
+        return None  # a version with no files
+
     async def audit(**kw: Any) -> None:
         w.audits.append(kw)
 
@@ -270,7 +273,8 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
     for name, fn in (("get_package", get_package), ("list_summaries", list_summaries),
                      ("create_package", create_package), ("update_manifest", update_manifest),
                      ("publish_version", publish_version), ("list_versions", list_versions),
-                     ("get_version", get_version)):
+                     ("get_version", get_version),
+                     ("version_files_sha256", version_files_sha256)):
         monkeypatch.setattr(store, name, fn)
     monkeypatch.setattr(objects_store, "sync_objects", sync_objects)
     monkeypatch.setattr(objects_store, "list_objects", list_objects)
@@ -963,6 +967,8 @@ def test_one_version_reads_with_its_manifest_and_hash(world):
     assert got["version"]["version"] == 1 and got["version"]["notes"] == "first"
     assert got["version"]["manifest"]["id"] == "visits"
     assert got["manifest_hash"] == manifest_hash(got["version"]["manifest"])
+    # STU-RUN-2: the IDE compares it with the hash of the draft files. NULL is "no files".
+    assert got["files_sha256"] is None
     assert world.log.count("publish") == 1  # the read published and synced nothing
 
 

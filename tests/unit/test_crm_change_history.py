@@ -91,7 +91,11 @@ LOGGED: dict[str, str] = {
     "DELETE /crm/value-groups/{group_id}": "a value group delete (company); Undo brings it back",
     # CRX 6a (task 2735): one row at the end of an import (company). Undo takes it back.
     "POST /crm/imports/{import_id}/start": "an import of a file (company); Undo takes it back",
+    "POST /crm/{entity}/{record_id}/merge": "a merge of two records (company); Undo",
     "POST /crm/imports/{import_id}/stop": "an import that an admin ended (company)",
+    # CRX 9c (task 6151): one target (company). Undo reverses each write, and
+    # `test_crm_targets_r8.py` proves the rows.
+    "PUT /crm/targets": "a target set, changed or cleared (company); Undo reverses it",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
     "PUT /crm/pipelines/{pipeline_id}/stages/order":
         "the stage order of one pipeline (team)",
@@ -101,6 +105,11 @@ LOGGED: dict[str, str] = {
     # pipeline (team). Undo puts the old values back.
     "PATCH /crm/pipelines/{pipeline_id}/stages/{status_id}":
         "a stage value in one pipeline (team); Undo puts it back",
+    "PATCH /crm/tags/{tag_id}": "a tag rename or colour (team); Undo puts it back",
+    "DELETE /crm/tags/{tag_id}": "a tag delete (team); the screen asks first",
+    # CRM-SET SET-1c (task 6267): a custom field (company). ``field_studio.create_field_in``
+    # logs it, and its Undo deletes the field while no record holds a value.
+    "POST /crm/fields/{entity}": "a custom field (company); Undo deletes it while it holds no value",
     "POST /crm/views": "a saved view (own)",
     "PATCH /crm/views/{view_id}": "a saved view edit (own)",
     "DELETE /crm/views/{view_id}": "a saved view delete (own); Undo brings it back",
@@ -131,16 +140,32 @@ LOGGED: dict[str, str] = {
     "POST /crm/forms/{form_id}/versions/{number}/restore":
         "an old version put in those changes (company)",
     "POST /crm/forms/{form_id}/confirmation-mail/approve": "the approval of the thank-you mail (always_ask)",
+    # CRM-M10-UX-7b (task 5017): the delete of one submission (always_ask). The
+    # row holds no visitor value. test_crm_forms_erasure_r8.py proves it.
+    "DELETE /crm/forms/{form_id}/submissions/{submission_id}": "a submission delete (always_ask)",
 }
 
 #: The Undo route. Each Undo function logs through the helper of its area,
 #: and the R8 part below proves it: a registry hides the call from the scan.
 HISTORY: dict[str, str] = {
     "POST /crm/change-history/{change_id}/undo": "the Undo of one change",
+    "POST /crm/merges/{change_id}/undo": "the Undo of one merge, through the Undo of one change",
+    # CRX 9c (task 6151): the Undo of the targets screen, through the Undo of one change.
+    "POST /crm/targets/{change_id}/undo": "the Undo of one target write, through the one above",
     "POST /crm/imports/{import_id}/undo": "the Undo of one import, through the one above",
+    # CRX 6c (task 6130): the job of the import ends a bulk edit, and ``imports._finish``
+    # logs the one row. `test_crm_bulk_edit_r8.py` proves it.
+    "POST /crm/bulk/{run_id}/start": "a change of many records (company); one row at its end",
+    "POST /crm/bulk/{run_id}/stop": "a bulk edit that an admin ended (company); the same row",
+    "POST /crm/bulk/{run_id}/undo": "the Undo of one bulk edit, through the one above",
     # CRX 2b (task 6056): it runs that same Undo for the delete of one group.
     # `test_crm_value_groups_r8.py` proves the history row.
     "POST /crm/value-groups/{group_id}/restore": "the Undo of a value group delete (company)",
+    # CRM-SET SET-1a (task 6263): one change set. The apply logs through the
+    # helpers of `pipelines.py` and `admin.py`, and the Undo through the Undo of
+    # each area. `test_crm_setup_change_set.py` (R8) proves the rows.
+    "POST /crm/setup/apply": "the pipelines and stages of one plan, as one change set",
+    "POST /crm/change-history/sets/{set_id}/undo": "the Undo of one change set, row by row",
 }
 
 #: Config writes that CRM-M1 PR 2 logs. Each one is a defect until then.
@@ -148,7 +173,6 @@ PENDING: dict[str, str] = {
     "POST /crm/field-rules": "field rules",
     "PATCH /crm/field-rules/{rule_id}": "field rules",
     "PUT /crm/conversion-mapping": "the conversion map",
-    "POST /crm/fields/{entity}": "the field studio",
     "PATCH /crm/fields/{entity}/{key}": "the field studio",
     "DELETE /crm/fields/{entity}/{key}": "the field studio: retire",
     "POST /crm/fields/{entity}/{key}/restore": "the field studio: restore",
@@ -177,13 +201,24 @@ PENDING: dict[str, str] = {
     # chances. The legacy import makes stages (import_zoho.ensure_status).
     "POST /crm/import/zoho/stages": "the Zoho stage import: apply=true writes the stages",
     "POST /crm/import/zoho": "the legacy Zoho import: it makes stages (ensure_status)",
+    # CRX 10b (task 6195): the rules of who gets a new lead. They are dark behind
+    # CRM_LEAD_ASSIGN_ORGS, and the Change history row is not built yet.
+    "PUT /crm/lead-assign": "the rules of who gets a new lead (CRX 10b)",
 }
 
 #: Write routes that CRM-M1 never logs, each with the reason.
 OUT: dict[str, str] = {
+    "POST /crm/bulk": "counts what a bulk edit would do; it changes no record",
+    "DELETE /crm/bulk/{run_id}": "the delete of that draft",
+    "POST /crm/tags": "a new tag name; it is on no record yet",
+    "POST /crm/tags/on/{entity}/{record_id}": "a tag on one record: data, not a set-up value",
+    "DELETE /crm/tags/on/{entity}/{record_id}/{tag_id}": "a tag off one record: data",
     "POST /crm/imports": "reads a file into a draft; it makes no record and changes no set-up value",
     "PATCH /crm/imports/{import_id}": "an edit of that draft",
     "DELETE /crm/imports/{import_id}": "the delete of that draft",
+    "PUT /crm/lead-points": "the admin points of a lead: one row of org_settings, no record (CRX 10c)",
+    "POST /crm/recycle/{entry_id}/restore": "a deleted record that comes back (CRX 6d)",
+    "DELETE /crm/recycle/{entry_id}": "the erase of one deleted record: one-way (CRX 6d)",
     "PUT /crm/views/{view_id}/pin": "the member's own CRM Home; it changes no view (CRX 5e)",
     "DELETE /crm/views/{view_id}/pin": "the member's own CRM Home; it changes no view (CRX 5e)",
     "POST /crm/cutover/start": "the switch to Native: one-way, its own audit line",
@@ -227,6 +262,10 @@ OUT: dict[str, str] = {
     "POST /crm/leads/{lead_id}/convert": "a record write",
     # WS-OPS OPM-1b: a Studio record; the object store writes its own history row.
     "POST /crm/products": "a record write (a Studio record of the system package crm)",
+    # CRX 10f-1: a Studio record; the object store writes its own history row.
+    "POST /crm/prices": "a record write (a Studio record of the system package crm)",
+    "PATCH /crm/prices/{price_id}": "a record write (a Studio record of the system package crm)",
+    "POST /crm/prices/import": "a record write (Studio records of the system package crm)",
 }
 
 
@@ -1060,6 +1099,8 @@ _OTHER_VALUE: dict[str, str] = {
     "reversible": "NOT reversible",
     "private_to": "'other@crm-m1.test'",
     "undoes_id": "gen_random_uuid()",
+    # CRM-SET SET-1a (task 6263): a row never leaves its change set.
+    "change_set_id": "gen_random_uuid()",
 }
 
 

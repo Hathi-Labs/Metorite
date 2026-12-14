@@ -901,6 +901,23 @@ def box_health_allowed(organization_id: object) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def foreman_map_allowed(organization_id: object) -> bool:
+    """True when ``foreman_map_orgs`` allows *organization_id* (FORGE-W12a).
+
+    The ONE reader of ``FOREMAN_MAP_ORGS``, for both units. It keeps the read
+    of the Foreman screen (:data:`FOREMAN_MAP_ROUTE`) dark: the edge door and
+    the gateway route answer 404 for an organization that it refuses. The
+    shape and the parser are those of ``agent_box_health_orgs``, and the
+    default is empty. The caller passes the organization of the session or
+    of the token row, never request input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().foreman_map_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 def limit_alerts_allowed(organization_id: object) -> bool:
     """True when ``agent_limit_alerts_orgs`` allows *organization_id*
     (LIMIT-1b, ``agent_coordination.md`` §3.12.20 rule 9).
@@ -917,6 +934,28 @@ def limit_alerts_allowed(organization_id: object) -> bool:
     if org is None:
         return False
     orgs = _parse_orgs(str(get_settings().agent_limit_alerts_orgs or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
+def account_privacy_allowed(organization_id: object) -> bool:
+    """True when ``agent_account_privacy_orgs`` allows *organization_id*
+    (FORGE-W10b, task 6154, ``metorite_forge.md`` §14.2).
+
+    The ONE reader of ``AGENT_ACCOUNT_PRIVACY_ORGS``. On, the machines read
+    gives ``accounts``, ``accounts_at`` and the account names of
+    ``last_switch`` and ``limits`` only to the person of the machine. Each
+    other caller, also a holder of ``data:org:read``, gets null for each, and
+    keeps the stop state (owner, answer c6f2201f, 2026-12-13: "person_only").
+    The ``initial`` of an account is person-only with no flag. Only the gateway
+    reads it, at each call, so a reload applies a change. The shape and the
+    parser are those of ``agent_limit_alerts_orgs``, and the default is
+    empty. The caller passes the organization of the session, never request
+    input.
+    """
+    org = _canonical_org(organization_id)
+    if org is None:
+        return False
+    orgs = _parse_orgs(str(get_settings().agent_account_privacy_orgs or ""))
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -986,6 +1025,11 @@ BOX_HEALTH_ROUTE = "/agent-box-health"
 #: Foreman. A pair of :data:`MCP_WRITE_ROUTES` and of :data:`BOX_WRITE_ROUTES`,
 #: with no MCP tool. The edge door of FORGE-4b sends it.
 FOREMAN_SYNC_ROUTE = "/foreman/sync"
+#: FORGE-W12a (task 6204, ``metorite_forge.md`` §4.2). The one read of the
+#: Foreman screen: the agent map and the own machines of the member. A pair of
+#: :data:`MCP_ROUTES` and of :data:`BOX_READ_ROUTES`, with no MCP tool. The
+#: edge door ``agent_edge.foreman_map_door`` sends it.
+FOREMAN_MAP_ROUTE = "/foreman/map"
 #: The bounds of the report of a Foreman, one copy for the gateway and the edge.
 FOREMAN_INSTANCE_PATTERN = r"[0-9a-f]{16}"
 FOREMAN_MACHINE_PATTERN = r"[0-9a-f]{32}"
@@ -1293,10 +1337,11 @@ BOX_LIMIT_FRESH_S = 1800
 # migration holds the shape of the column. No key holds a token or an address.
 
 #: The keys of one account item, in the order of the read. Fence:
-#: ``tests/unit/test_agent_box_health_no_secret.py``.
+#: ``tests/unit/test_agent_box_health_no_secret.py``. FORGE-W10b adds
+#: ``initial`` at the end (:data:`BOX_ACCOUNT_INITIAL_PATTERN`).
 BOX_ACCOUNT_KEYS: tuple[str, ...] = (
     "id", "provider", "plan", "live", "session_pct", "session_resets_at",
-    "weekly_pct", "weekly_resets_at", "usage_error")
+    "weekly_pct", "weekly_resets_at", "usage_error", "initial")
 #: The keys that each item must hold. Each other key takes null.
 BOX_ACCOUNT_REQUIRED: tuple[str, ...] = ("id", "provider", "live")
 #: At most this many items, each with a distinct id, and at most one live.
@@ -1316,8 +1361,14 @@ BOX_ACCOUNT_TIME_KEYS: tuple[str, ...] = ("session_resets_at", "weekly_resets_at
 #: one word, so no free text is stored.
 BOX_ACCOUNT_USAGE_ERRORS: tuple[str, ...] = (
     "signed_out", "token_expired", "renewing", "unreachable", "unavailable")
+#: FORGE-W10b (task 6154, ``metorite_forge.md`` §14.2). The optional key
+#: ``initial``: ONE lower-case letter or digit, the first character of the
+#: address of the account. It is not a name, and it holds no domain. The page
+#: draws "v…@…" from it. Old reporters send no key, and the read gives null.
+BOX_ACCOUNT_INITIAL_PATTERN = r"[a-z0-9]"
 _BOX_ACCOUNT_ID = re.compile(BOX_ACCOUNT_ID_PATTERN)
 _BOX_ACCOUNT_PLAN = re.compile(BOX_ACCOUNT_PLAN_PATTERN)
+_BOX_ACCOUNT_INITIAL = re.compile(BOX_ACCOUNT_INITIAL_PATTERN)
 
 
 def _box_account_ok(item: Any) -> bool:
@@ -1334,6 +1385,10 @@ def _box_account_ok(item: Any) -> bool:
     if plan is not None and not (isinstance(plan, str) and _BOX_ACCOUNT_PLAN.fullmatch(plan)):
         return False
     if error is not None and error not in BOX_ACCOUNT_USAGE_ERRORS:
+        return False
+    initial = item.get("initial")
+    if initial is not None and not (
+            isinstance(initial, str) and _BOX_ACCOUNT_INITIAL.fullmatch(initial)):
         return False
     for key in BOX_ACCOUNT_PCT_KEYS:
         pct = item.get(key)
@@ -2110,6 +2165,16 @@ BOX_WRITE_ROUTES: Mapping[tuple[str, str], str] = MappingProxyType({
     ("POST", FOREMAN_SYNC_ROUTE): BOX_RUNNER,
 })
 
+#: FORGE-W12a. The GET pairs of :data:`MCP_ROUTES` that a box runner reads,
+#: each with the box scope that it needs. Branch 0 (``deps._claim_call``)
+#: admits such a pair only for a connection of credential ``box`` that holds
+#: the scope, else the coded 403 :data:`BOX_ONLY_CODE`. A read takes no nonce
+#: and no cap. The route checks the box stamp and the scope again. Fence:
+#: ``tests/unit/test_foreman_map_door_r8.py``.
+BOX_READ_ROUTES: Mapping[tuple[str, str], str] = MappingProxyType({
+    ("GET", FOREMAN_MAP_ROUTE): BOX_RUNNER,
+})
+
 #: The ONE allowlist of the MCP edge (EA3-6). Each pair is a method and the
 #: full FastAPI route template. Branch 0 of ``deps.get_current_user`` refuses
 #: every other pair, and the edge client reads this set before it sends a
@@ -2212,6 +2277,11 @@ MCP_ROUTES: frozenset[tuple[str, str]] = frozenset({
     # member reads the boxes of the member's own connections, and a holder of
     # `data:org:read` reads every box of the org. A runner token gets 403.
     ("GET", BOX_MACHINES_ROUTE),
+    # FORGE-W12a (metorite_forge.md §4.2): the read of the Foreman screen, for
+    # a box token with box:runner only (`BOX_READ_ROUTES`). No MCP tool. The
+    # route answers 404 while `AGENT_BOX_HEALTH_ORGS`, `AGENTS_VIEW_ORGS` or
+    # `AGENT_MAP_ORGS` leaves the org out.
+    ("GET", FOREMAN_MAP_ROUTE),
     # STU-ONE-5 (ai_studio.md §6.5): the two reads of `studio_pull`. Each
     # needs `studio:write` at branch 0 (`STUDIO_ROUTES`). Only the owner of a
     # draft reads its folder, and the route answers 404 while
@@ -2778,6 +2848,7 @@ __all__ = [
     "BOX_NOTE_MAX",
     "BOX_ONLY_CODE",
     "BOX_QUOTA_STATES",
+    "BOX_READ_ROUTES",
     "BOX_RUNNER",
     "BOX_RUNNER_ALONE",
     "BOX_RUNNER_ONLY_CODE",
@@ -2803,6 +2874,7 @@ __all__ = [
     "FOREMAN_INSTANCE_PATTERN",
     "FOREMAN_JOBS_MAX",
     "FOREMAN_MACHINE_PATTERN",
+    "FOREMAN_MAP_ROUTE",
     "FOREMAN_ORDERS_MAX",
     "FOREMAN_SYNC_ROUTE",
     "FOREMAN_VERSION_MAX",
@@ -2879,6 +2951,7 @@ __all__ = [
     "file_upload_allowed",
     "file_upload_any",
     "fleet_playbook_allowed",
+    "foreman_map_allowed",
     "forge_playbook_allowed",
     "granted_scope",
     "image_upload_allowed",

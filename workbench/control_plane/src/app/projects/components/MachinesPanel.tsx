@@ -19,6 +19,9 @@
  * account is live on another machine too shows a warning. The panel names the
  * machine with the most room. Display only: no button starts or assigns.
  *
+ * FORGE-W10b (task 6154): a live account with an `initial` adds one line, its
+ * masked name and its week ("Account v…@…, 47% of the week, resets 18 Dec").
+ *
  * The panel is the shared `Modal`, as the details dock of the map is: a side
  * panel on a wide screen and the bottom sheet on a phone. It adds no shell seam
  * (D87 to D89).
@@ -132,6 +135,8 @@ function LastSwitchBlock({
   muted: boolean;
 }) {
   const state = switchStateBadge(last);
+  // FORGE-W10b: a reader who is not the person of the machine gets no names.
+  const names = switchAccountWords(last);
   return (
     <span
       data-machine-switch={last.state ?? "unknown"}
@@ -145,9 +150,11 @@ function LastSwitchBlock({
           {state.text}
         </Badge>
       </span>
-      <span className="min-w-0 whitespace-normal break-words text-foreground">
-        {switchAccountWords(last)}
-      </span>
+      {names !== null ? (
+        <span className="min-w-0 whitespace-normal break-words text-foreground">
+          {names}
+        </span>
+      ) : null}
       <span
         className={`whitespace-normal ${last.test === "failed" ? "text-destructive" : ""}`}
       >
@@ -179,6 +186,15 @@ function AccountBlock({
           {view.title}
         </span>
       </span>
+      {/* FORGE-W10b: the masked name of the live account, only with an initial. */}
+      {view.summary === null ? null : (
+        <span
+          data-machine-account-name=""
+          className="min-w-0 whitespace-normal break-words text-foreground"
+        >
+          {view.summary}
+        </span>
+      )}
       {view.session && view.weekly ? (
         <>
           {[view.session, view.weekly].map((f) => (

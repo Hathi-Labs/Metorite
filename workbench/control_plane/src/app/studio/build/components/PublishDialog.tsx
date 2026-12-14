@@ -12,6 +12,7 @@ import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import type { Problem } from "@/lib/studio/draftProblems";
 import { cleanName, diffLines, diffManifests } from "@/lib/studio/manifestDiff";
+import { OPEN_LIVE_APP } from "@/lib/studio/draftLive";
 import { previewHref } from "@/lib/studio/packagePreview";
 import {
   HONEST_LINE, MAX_NOTES, codeFilesLine, guardedClose, getVersionManifest, publishDraft, publishedWords, type FilesSeen, type PublishResult,
@@ -138,7 +139,7 @@ export default function PublishDialog(p: PublishDialogProps) {
         {done ? (
           <div role="status" className="space-y-2 text-foreground">
             <p>{publishedWords(done)}</p>
-            <Button size="sm" icon="ExternalLink" href={previewHref(pkg)}>Open the app</Button>
+            <Button size="sm" icon="ExternalLink" href={previewHref(pkg)}>{OPEN_LIVE_APP}</Button>
           </div>
         ) : null}
         {result && result.kind !== "published" ? (

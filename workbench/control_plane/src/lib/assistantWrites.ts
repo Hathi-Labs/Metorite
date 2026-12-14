@@ -51,7 +51,9 @@ export type LiveApp =
  * reads this so a new write tool for one of them has to leave the list.
  */
 export const APPS_WITHOUT_WRITE_TOOLS: Readonly<Record<string, string>> = {
+  "team-chats": "the four tools of the pack `team-chats` only read. The add-group job opens the form and saves nothing.",
   people: "no assistant tool writes a person. `people_for` is a read, and the profile tools write the settings page.",
+  "company-map": "the Company map only reads deals and leads. A CRM write changes the CRM app, and the map reads the new figures on its next load.",
 };
 
 /** Email write tools (`chatPlacement.ts`, the Email block of WRITE). */
@@ -81,6 +83,8 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   // P-3 (task 3954): a suggestion of the field map changes what a list shows.
   "crm_decide_suggestion", "crm_rerun_analysis",
   "crm_update_record", "crm_update_task", "crm_create_pipeline",
+  // CRM-SET SET-1a (task 6263): a whole setup of pipelines and stages, and its Undo.
+  "crm_apply_setup",
   "crm_edit_status", "crm_edit_lost_reason",
   // Task 3994: a delete of a stage or a lost reason, and a new stage order.
   "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
@@ -114,6 +118,8 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   "crm_module_from_form",
   // WF-3c (task 6092): the changes of a live form.
   "crm_publish_form_changes", "crm_restore_form",
+  // CRX 10f-1 (task 6199): a price of a catalog product.
+  "crm_add_price", "crm_change_price",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */
@@ -229,6 +235,11 @@ export function announceAssistantWrite(toolName: string): LiveApp[] {
   // A publish of Mira makes a new version. Drop the package read of each app page, so an open page
   // reads the live version again and draws its new screen. The tool end names no package, so all go.
   if (bareToolName(toolName) === "studio_publish") invalidate(APP_PAGE_KEY_PREFIX);
+  // CRM-SET SET-2 (task 6265): a setup that Mira applied ends the start panel of the empty CRM,
+  // for this member, on the server. The panel must not offer the first setup again.
+  if (bareToolName(toolName) === "crm_apply_setup") {
+    void import("@/lib/shell/shellPrefs").then((m) => m.closeCrmStart()).catch(() => undefined);
+  }
   try {
     window.dispatchEvent(new CustomEvent(ASSISTANT_WROTE_EVENT, { detail: { apps, tool: bareToolName(toolName) } }));
   } catch {

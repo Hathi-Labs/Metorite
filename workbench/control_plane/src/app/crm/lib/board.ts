@@ -6,7 +6,7 @@
 //
 // Spec: project-docs/specs/crm_app.md §5 surface 1.
 
-import { resolveHue, statusAccent, type StatusAccent } from "@/lib/statusAccent";
+import { resolveHue, statusAccent, type AccentHue, type StatusAccent } from "@/lib/statusAccent";
 
 import type { CrmMode } from "./connect";
 import { isRetired, visibleLanes } from "./emptyStages";
@@ -24,6 +24,21 @@ import type {
 
 /** A lane as the board renders it: the wire lane. Its colour is `stageAccent`. */
 export type BoardLane = PipelineLane;
+
+/**
+ * The hue name of a stage: the hue that `stageAccent` draws as its dot. The map gives it to a pin
+ * (`colorBy` of scale `status`), so the pin, the dot of a row and the pill of a card agree.
+ */
+export function stageHue(
+  status: Pick<Status, "color" | "type" | "name"> & Pick<Partial<Status>, "ui_color">,
+  mode: CrmMode,
+): AccentHue {
+  return resolveHue({
+    color: mode === "mirror" ? (status.ui_color ?? null) : chosenColor(status.color, status.name),
+    stageType: status.type,
+    name: status.name,
+  });
+}
 
 /**
  * The colour of one CRM stage or status (WS-53 CRM-C2).
@@ -658,6 +673,31 @@ export const REQUIREABLE_FIELD_LABELS: Record<RequireableField, string> = {
   amount: "Amount",
   expected_close_date: "Expected close date",
   company_id: "Company",
+  owner_email: "Owner",
+};
+
+/**
+ * The lead columns a lead status may demand (CRX 9d, task 6150). Mirrors
+ * `routes/crm/core.py::LEAD_STAGE_REQUIREABLE_FIELDS`, and the same fence
+ * (`tests/unit/test_crm_stage_discipline_parity.py`) holds both lists. Only
+ * an org on `CRM_STAGE_RULES_ORGS` stores one.
+ */
+export const LEAD_REQUIREABLE_FIELDS = [
+  "email",
+  "phone",
+  "organization_name",
+  "lead_source",
+  "owner_email",
+] as const;
+
+export type LeadRequireableField = (typeof LEAD_REQUIREABLE_FIELDS)[number];
+
+/** What each lead field is called where a human reads it. */
+export const LEAD_REQUIREABLE_FIELD_LABELS: Record<LeadRequireableField, string> = {
+  email: "Email",
+  phone: "Phone",
+  organization_name: "Company",
+  lead_source: "Lead source",
   owner_email: "Owner",
 };
 

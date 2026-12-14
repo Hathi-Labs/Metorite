@@ -47,6 +47,18 @@ DEFAULT_BATCH = 32
 _MAX_EMBED_CHARS = 8000
 
 
+#: Every character that Python's ``str.strip()`` removes. ``_embed_text`` strips
+#: with it, so the SQL below must strip the same set (task 6158).
+_PY_WHITESPACE = "".join(sorted(c for c in map(chr, range(0x3100)) if c.isspace()))
+
+#: A body longer than this many bytes skips the white-space check, so the sweep
+#: does not detoast every body twice (task 6158). Measured on production
+#: 2026-12-11 (57k mails): the btrim alone took the count query from 185,680 to
+#: 314,083 buffers. With this guard it took 185,679. All 66 blank rows in
+#: production have bodies of 5 bytes or less. KNOWN LIMIT: a body of only white
+#: space longer than this is still selected (none in production on 2026-12-11).
+_BLANK_CHECK_MAX_BYTES = 256
+
 #: The candidate predicate: messages with a body but no current embedding, OR
 #: whose stored embedding was made from a different content_hash (body edited
 #: or backfilled). ``select_pending_embeddings`` and ``count_pending`` share it,
@@ -55,6 +67,9 @@ _PENDING_FROM_WHERE = """FROM email_messages em
              LEFT JOIN email_embeddings ee ON ee.message_id = em.id
             WHERE em.account_id = :aid
               AND em.body_text IS NOT NULL AND em.body_text <> ''
+              AND (octet_length(em.body_text) > """ + str(_BLANK_CHECK_MAX_BYTES) + """
+                   OR btrim(coalesce(em.subject,'') || coalesce(em.body_text,''),
+                            '""" + _PY_WHITESPACE + """') <> '')
               AND (ee.message_id IS NULL
                    OR ee.content_hash <> encode(
                         sha256(convert_to(

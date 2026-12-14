@@ -1689,7 +1689,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "description": (
             "A tool pack: the group chats of the company, for the main assistant to load "
             "when a turn asks what people said, promised, asked or decided in a group. "
-            "The three tools only read, and each member reads only the groups that an "
+            "The four tools only read, and each member reads only the groups that an "
             "admin named the member for. A run loads a pack only where tool packs are "
             "on, so until then this switch has no effect."
         ),
@@ -1697,6 +1697,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "list_team_chats",
             "search_team_chats",
             "read_team_chat",
+            "team_chats_day",
         ),
         "owner": "org-admin",
         "core": False,
@@ -1891,6 +1892,51 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "crm_restore_form",
         ),
         "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # CRX 10f-1 (task 6199): the four tools of the products and their prices. A dark pack,
+    # as ``crm-funnel`` is: no surface, and it follows ``crm-records`` (FOLLOWS).
+    # ``tool_packs.packs_on`` adds it only for an org on CRM_PRICES_ORGS and
+    # CRM_PRODUCTS_ORGS that already has ``crm-records``.
+    "crm-prices": {
+        "label": "CRM prices",
+        "summary": "Read the catalog products, and read, add or change their prices.",
+        "description": (
+            "A tool pack: the CRM Assistant's four tools for the catalog products and "
+            "their prices. Two read the products and the prices of one. One adds a "
+            "price, and one changes a price that has not started. Each write asks the "
+            "member first. A run loads a pack only where tool packs are on, and this "
+            "one only for a company on the prices switch."
+        ),
+        "tools": (
+            "crm_add_price",
+            "crm_change_price",
+            "crm_list_prices",
+            "crm_list_products",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # STU-MAPS MAPS-1b-i (task 6256): the map card of the chat, one tool. The owner is
+    # org-admin, which never runs as an agent. It is hidden for an org off MAPS_ORGS
+    # (tool_packs.hidden_packs). Fences: test_map_tools.py, test_maps_pack_dark.py and
+    # test_map_pack_words.py.
+    "maps": {
+        "label": "Maps",
+        "summary": "Show places on a map in the chat: CRM records as pins, or figures by region.",
+        "description": (
+            "A tool pack: the map card of the chat, for the main assistant to load when a "
+            "turn asks where things are, or for figures by state or by country. The one tool "
+            "reads the places of CRM records as the member and changes nothing. A run loads "
+            "a pack only where tool packs are on, and this one only for a company on the "
+            "maps switch."
+        ),
+        "tools": ("show_map",),
+        "owner": "org-admin",
         "core": False,
         "scope_governed": True,
         "dynamic": False,

@@ -137,7 +137,8 @@ reader and writer, and ``form_page`` draws with it.
 
 **The kit** (WF-3d, task 6093). Two more question types, and ``show_if`` of a
 question (``form_kit``). :func:`check_show_if` refuses a rule that cannot work,
-with 422 ``show_if_invalid``. :func:`check_kit` refuses a new one with 409
+with 422 ``show_if_invalid``. :func:`check_kit` refuses a new one, and a new
+layout or picture look (WF-3e, ``form_design.adds_kit``), with 409
 ``kit_off`` while the org is off ``CRM_FORM_KIT_ORGS``. A question with a rule
 fills no required CRM field and names no person, because it can be hidden.
 
@@ -979,6 +980,19 @@ def check_kit(body: FormIn, row: Any = None) -> None:
                 or (field.get("show_if") and field["show_if"] != old.get("show_if"))):
             raise _refused("kit_off", "Choose many, ratings and \"show only if\" are off for your "
                            "company.", status=409)
+    if form_design.adds_kit(form_design.stored_design(body.design),
+                            form_design.design_of(getattr(row, "design", None))):
+        raise _refused("kit_off", "The picture look and the form layouts are off for your "
+                       "company.", status=409)
+
+
+async def check_picture(db: Any, body: FormIn, row: Any = None) -> None:
+    """422 ``unknown_picture`` when the look names a picture that the org does not
+    hold (WF-3e). It checks a picture that the page draws, so another look may keep
+    one that is gone. The picture that the page of *row* draws already passes."""
+    await form_pictures.check_look(
+        db, form_design.picture_id(form_design.stored_design(body.design)),
+        form_design.picture_id(form_design.design_of(getattr(row, "design", None))))
 
 
 async def landing_value(db: Any, body: FormIn, row: Any = None, *, sent: bool = True,
@@ -1433,6 +1447,7 @@ async def create_form(request: Request, user: UserContext = Depends(get_current_
     async with _tenant_session() as db:
         await _refuse_mirror(db)
         check_kit(body)
+        await check_picture(db, body)
         values = await check_form(db, body, member)
         values["landing"] = await landing_value(db, body)
         values["confirmation_mail"] = await check_mail(db, user, body.confirmation_mail, None)
@@ -1523,6 +1538,7 @@ async def save_change(db: Any, user: UserContext, via: str, row: Any,
     except ValidationError as exc:
         raise _bad_body(exc) from None
     check_kit(body, row)
+    await check_picture(db, body, row)
     moved = moved_keys(body, _form_in_of(row))
     if moved:
         await _check_move(db, row, user)

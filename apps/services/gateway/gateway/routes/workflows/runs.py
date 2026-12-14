@@ -45,6 +45,7 @@ from gateway.routes.workflows.engine.graph import (
 )
 from gateway.routes.workflows.service import (
     _MEMBER_BLIND_REASON,
+    ChannelPostRefused,
     RunRejected,
     _long_wait_nodes,
     _member_blind_write_nodes,
@@ -172,6 +173,9 @@ async def run_workflow(
             # an author can test a fix of a disabled workflow before the enable.
             test_run=body.draft,
         )
+    except ChannelPostRefused as exc:
+        # CH-TEAM-2b decision 7: no retry helps, so this is no 429.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except RunRejected as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     return {"run_id": run_id, "status": "running", "version": version}

@@ -2,7 +2,7 @@
 
 **Status: ACTIVE (D268, 2026-12-10). Verified against the code on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
-**Pull request 4287 merged FORGE-W3 (task 5992).** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
+**Pull request 4287 merged FORGE-W3 (task 5992), and its draft pull request 4278 closed.** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
 
 **The owner approved the shape on 2026-12-10.** The source is the product page `docs/forge/index.html` in claude-hub pull request 14. The words are the owner's, so they sit in a block that the linter does not read.
 
@@ -65,7 +65,7 @@ one), not only Claude Code.
 
 **Not in scope.**
 
-- **The account switcher** (task 5912). It changes the login of a machine, so it stays a private app.
+- **The account switcher** (task 5912). It changes the login of a machine, so it is a private add-on of the Foreman (FORGE-W11), and the package of customers holds no part of it.
 - **An automatic switch of an account**, and a sale of it. The vendors forbid a shared login.
 - **A hosted sandbox.** `agent_sandbox.md` owns it.
 - **An automatic start.** Advice stays advice (D237.5). A person, or the session of a person, orders each job.
@@ -79,7 +79,7 @@ one), not only Claude Code.
 
 ## 3. What exists today
 
-Each line was read at `3ebf0e8883`. Re-verify each anchor at dispatch.
+Each line was read at `3ebf0e8883`, an older commit than the header. Re-verify each anchor at dispatch.
 
 **Built, and on `main`.**
 
@@ -138,6 +138,8 @@ Each line was read at `3ebf0e8883`. Re-verify each anchor at dispatch.
 The Foreman calls it once a minute, and when a job changes, at most once in 2 seconds. The default cap of a connection is 120 writes in 10 minutes (`agent_oauth.WRITE_CAP`), so a busy seat gets 429. FORGE-7 must wait as the `Retry-After` of the 429 says. The report goes up, and the orders come down in the answer. FORGE-28 makes the call wait up to 25 seconds for an order.
 
 **A seat has two tokens.** The token of the Foreman holds `box:runner` and nothing else, as Q18 decided. The agents at the seat use another connection of the same member, with the scopes that the member gave it. So a Foreman can never read a task, and an agent can never take an order. The token of the agents stays where `box_connect.sh` puts it, and the CLI reads it there. Only a fix gets another one (§9, B4).
+
+**One read is the exception** (owner, 2026-12-12, task 6204, FORGE-W12a). The Foreman reads the Agents map of its own member through `GET /foreman/map`. It sees the same sessions and task titles that the member sees in the map, and nothing wider. It writes nothing. The read is dark behind the per-org flag `FOREMAN_MAP_ORGS`. It goes live only after the owner flips it.
 
 **Up.** Every value is display data of the machine, and the server treats it as untrusted.
 
@@ -697,6 +699,31 @@ The drawing is `project-docs/research/forge_task_card_2026-12/index.html`. **One
 - **The board.** A card with an ended session that nobody looked at says "Ready".
 - The dialog stays for the menu of a card and for the bulk bar. It uses the same list of places.
 
+### 11.6a Ready on a board card (FORGE-W8, task 6065)
+
+**Status: slice 1 BUILT and merged (PR #4520: the store, the route and the read), dark behind `AGENT_READY_ORGS`. Slice 2 (the card) BUILT, dark behind the same flag, not merged. Completed runs only (decided, see the rule below).**
+
+- **Slice 2, the card.** `components/AgentReady.tsx` draws the chip "Ready · 1 link, 2 files" beside `AgentPill` on the List row, the Board card and the Calendar item. The words are `agentReadyText` in `lib/agentRuns.ts`. The look is the Done state of the agent vocabulary (`AGENT_DONE_KEY` in `statusAccent.ts`), so no colour is new. A link is any row of Related that the run added, so the chip says "link" and not "pull request". The task detail does not draw the chip, because to open the detail is the act that clears it.
+- **Slice 2, the mark.** When a member opens a task whose row has `agent_ready`, the page sends ONE `POST /projects/agent-runs/{run_id}/seen` for that end (`lib/agentReady.ts`, `markReadyOnOpen`). On success the page sets the key of the row to null, and the tab keeps the end as seen. So a late read with the old key does not draw Ready again. A failed mark keeps the chip and is not tried again until the page loads again. With the key absent, nothing draws and no POST goes out. The POST has no body. The server stores the end that it reads. Fence: `src/app/projects/lib/agentReady.test.ts`.
+
+- **Scope.** The table `pm_agent_run_seen` (migration 763, FORCE RLS), the route `POST /projects/agent-runs/{run_id}/seen`, and the key `agent_ready` on the list rows of `GET /projects/tasks` and of the delta feed.
+- **Slice 1 non-goals.** No UI, no notice, and no change to the pill.
+- **Ready rule.** The newest task run of the task has `ended_at` and the status `completed`, and the viewer has no seen mark for that run. A failed run keeps its pill. A task with any open run never reads Ready, so Ready and the pill agree. A member prompt that reopens a run clears `ended_at`, so that run does not show Ready.
+- **The end of a mark.** A mark hides the run only until it ends again. The write reads the run and stores its `ended_at` as `seen_at`, in one statement. The read counts a mark only when its `seen_at` is not older than the `ended_at` of the run. So a mark hides the end that the mark read and no later end. The client sends no end. A run that ends a second time reads Ready again. A mark on an open run writes no row.- **The key.** With the flag on, each list row gets `agent_ready`. It is `{run_id, ended_at, files, links}` for a Ready task, else `null`. The counts use the window of `agent_results.py`, from one shared SQL text. Same window, no limit: the tiles stop at 20 (`MAX_RESULTS`), and a count does not.
+- **The route.** A person marks a run seen for that person only. The address comes from the signed session. A second mark sets `seen_at` of the caller's own row to the end that it read, and the table keeps one row. On an open run the route writes no row and answers `{run_id, seen: false}`. A run that the caller cannot see, and a missing run, get the same 404. A signed agent gets 403.
+- **Decided (Ishaan, 13 Dec 2026, answer dbd57310 on task 6065).** A `stopped` or an `abandoned` run does not show Ready. Only a `completed` run does. A new rule needs a new decision.
+- **Done when.**
+  1. With `AGENT_READY_ORGS` off, no row has the key and no Ready statement runs.
+  2. With it on, a row gets `agent_ready` `{run_id, ended_at, files, links}`, and the counts use the window of `agent_results.py` with no limit.
+  3. A POST marks the run seen for that member only, and a second POST keeps one row.
+  3a. A run that ends again after a mark reads Ready again. A task with an open run never reads Ready.
+  4. A run that the caller cannot see gives 404.
+  5. Two organizations never meet (FORCE RLS, as the app role).
+  6. A page of 50 tasks makes one statement.
+- **Tier.** HIGH. **Gate.** AGENT-SAFE to build, OWNER-GATE to flip.
+- **Verify.** `uv run pytest tests/unit/test_agent_ready_r8.py tests/unit/test_agent_run_results_r8.py -q -rs` on a real database.
+- **Fence.** `tests/unit/test_agent_ready_r8.py` (R8).
+
 ### 11.7 A file from an agent (FORGE-W6)
 
 **The fault today.** The MCP has `upload_task_image` only: an image, at most 3.75 MB, as base64 inside the call. A model cannot write a PDF of 2 MB as text.
@@ -818,6 +845,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 | 15 | **`apps/connectors/AGENTS.md`**: a connector reads a local system, in three modules, with its own Python | The Foreman starts programs, in Node. FORGE-1 adds its own rules there. Rule 4 binds: no name or address of ours in the program | Agent default | FORGE-1 |
 | 16 | **D-DX-4** of `external_agent_dispatch.md`: no Claude Code or Codex on a server of ours | Stays. The Forge is its kind C: the machine of the member or of the company | Proposed, never decided | None |
 | 17 | **§2.2 of `agent_coordination.md`**: no pane, no skipped approval, no agent that hires agents | Stays. A session orders jobs as its member, inside the caps of §8.4 | Owner | None |
+| 18 | **§4.2 and Q18**: a Foreman can never read a task | `GET /foreman/map` gives a `box:runner` token the Agents map of the member (task id, number and title of each run) and the member's own machines. The answer holds no full address: the member is `you`, and the edge masks every other address. The read is dark behind `FOREMAN_MAP_ORGS` | The owner asked for the view (2026-12-12, in chat, task 6204). The widening of Q18 waits for the owner's answer on task 6204, and so does the flip of the flag | FORGE-W12a |
 
 ---
 
@@ -854,6 +882,7 @@ The instructions for an agent say: attach each file that you made for a person, 
 | FORGE-W4 (5993) | Start, see and stop an agent from the chat (§11.5) | 2 | HIGH | AGENT-SAFE, OWNER-GATE for the flip | `AGENT_CHAT_START_ORGS` | FORGE-W3 | EA-12e, the start, the read and the stop |
 | FORGE-W5 (5994) | The agent block of the task card, and its results (§11.6) | 2 | STANDARD | AGENT-SAFE | none | FORGE-W3 | The screen part of FORGE-9 |
 | FORGE-W6 (5995) | An agent attaches any file to a task (§11.7) | 2 | HIGH | AGENT-SAFE, OWNER-GATE for the flip | `MCP_FILE_UPLOAD_ORGS` | none | The outside-agent half of task 168 |
+| FORGE-W8 (6065) | Ready on a board card: the seen mark, its route and `agent_ready` on the list rows (§11.6a). Slice 1 merged (PR #4520). Slice 2 draws the card and sends the mark on open: BUILT, dark, not merged | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `AGENT_READY_ORGS` | FORGE-W5 | none |
 | FORGE-3 (5956) | The start order: the store, its routes, the person check and the project check | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-0 | none |
 | FORGE-4 (5957) | The call of the Foreman: the report up, the orders down | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-5 (5958) | The claim with a start order, and one starter for each run | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
@@ -912,6 +941,47 @@ The instructions for an agent say: attach each file that you made for a person, 
 - **W2, done when.** With no editor open, a press of "Ask an agent" on the own PC starts an agent there inside 60 seconds. One press starts one session, also with two watchers. A run that names another machine starts nothing. The token never shows in a log, an argument or an environment of a session. Fence: a test of the Foreman for each of the four (new).
 
 **FORGE-W3 to FORGE-W6 · Names, the chat, the card and the files (owner, 2026-12-10).** Each task holds its acceptance (5992 to 5995), and §11.4 to §11.7 hold the contract between them. Fences, all new: `test_agent_place.py` (W3), `test_start_agent_tool.py` (W4), `agentBlock.test.ts` (W5) and `test_mcp_edge_file_upload.py` (W6). W1 changes in one point: a press with no machine is left alone (§11.4).
+
+**FORGE-W9 · The Foreman screen on a PC (task 6153, owner 2026-12-11).**
+- **Decision.** One program on a machine, with a screen on a PC and none on a server. The load follows the machines, because each Foreman reports its own account (W10). A separate switcher page is a second program, so it retires (W11).
+- **Scope.** `foreman open` shows one local page. Plain `foreman` does the same on a machine with a display, and prints the help on a server. `foreman screen` is the server that stays. `foreman app install` and `foreman app uninstall` set up and remove the Start menu or desktop entry and the start at sign-in (Windows: a hidden launcher with shortcuts; macOS: an app folder and a LaunchAgent; Linux: `.desktop` files). No console window shows, and no native module or tray library is used. `foreman update --from <folder or .tgz>` installs a new Foreman over the old one.
+- **The page.** The link to Metorite, the allowed folders, the jobs of this machine, and the Claude account. One look: the tokens of `globals.css`, dark first, light by the system setting, and 390 px wide.
+- **The address.** `http://127.0.0.1:47821`, loopback only, one fixed port (`FOREMAN_SCREEN_PORT` changes it). Each call needs a `Host` of the own address. An `Origin` that is not the own address gets 403, a call that changes something needs its own `Origin` and JSON, and `Sec-Fetch-Site` must be same-origin. The page sets no CORS header and runs no inline script. Another user of the same machine can reach loopback too, so each call also needs a cookie. `foreman open` reads a secret from `screen.json` (mode 0600, in the home folder), asks the screen for a code that works one time, and opens the page with it. `foreman screen --stop` takes the pid from the same file, never from the port.
+- **The account (decision of this slice).** The Foreman that customers get never opens a login file. It runs the status command of the adapter (`claude auth status`), and it keeps the signed-in flag, the account name and the plan from that output. That output holds no use in percent. So the customer Foreman shows the account name and the limit state only. The limit state is a limit that a job of the last 6 hours hit. The 5-hour and weekly use, with reset times, come from a private add-on through the seam below.
+- **The seam for add-ons.** One small seam: a tab, its routes, and fields for the account block. `foreman addon add <folder>` lists a folder with an `index.mjs` in the home folder, and the screen loads it at its next start. The tab shows in a frame of the own address, and each route has the guard of the screen. The package of customers holds no add-on code, and a test packs it and checks that.
+- **Done when.** The five lines of task 6153. Fences, all new: `test/screen.test.mjs` (the guard, the state, the seam, the install and remove of each system, the package), and `test/safety.test.mjs` (the screen is the one listening module, and it binds loopback).
+- **Not in this slice.** The watcher does not start by itself at sign-in. `foreman watch` stays the one command for it, and the screen shows its state. A later slice may let the screen own the watcher (it needs the owner of FORGE-7).
+
+**FORGE-W10 · Each Foreman reports its account and use (task 6154).** The Foreman sends the account and, where an add-on gives it, the use in percent, with the next sync of FORGE-7. It uses the `accounts` list that Metorite already takes (FLEET-8, `BoxHealthIn.accounts`), so the slice adds no column, no migration and no flag. The item holds a 12-hex id (a digest of the first letter and the domain of the address), the plan and the use. It holds no name, no address and no token. The Machines panel already draws the list, and it already reads a list older than 30 minutes as not known. The Foreman builds the item in `accountwire.mjs`. A Foreman made with no option reads its own account (`accountreport.mjs`: the status command, then each add-on of the screen seam for the use in percent). A report waits at most 10 seconds for it, and then goes without the key. A signed-out CLI sends an empty list. An unclear answer sends no key, and Metorite keeps the last list. Fences: `test/accountwire.test.mjs`, `test/accountreport.test.mjs`, `test/forge.test.mjs` and `tests/unit/test_foreman_account_wire.py`. FORGE-W10b below builds the masked name and the person-only rule.
+
+**FORGE-W10b · The masked name and the person-only rule (task 6154, built, dark).**
+- **Decision.** The owner chose "person_only" (answer c6f2201f, 2026-12-13). Only the person of a machine sees its account: the masked name, the plan and the use. An admin sees the machine and its stop state only.
+- **The key.** Each account item takes an optional key `initial` (`agent_oauth.BOX_ACCOUNT_INITIAL_PATTERN`). It is one lower-case letter or digit, the first character of the address. It is not a name, and it holds no domain. An old reporter sends no key, and the read gives null. The slice adds no migration, because the CHECK of FLEET-8 limits only the length of the list.
+- **The panel.** The Machines panel draws "Account v…@…, 47% of the week, resets 18 Dec" for the live account with an initial. Without an initial, it draws nothing new.
+- **The initial, always.** The initial is person-only with no flag. `GET /agent-machines` sets `initial` to null in each account item of a row of another person. Each other key of the read stays as it was before this slice.
+- **The gate.** `AGENT_ACCOUNT_PRIVACY_ORGS` holds the rest of the rule. Its default is empty, it reloads with no restart, and `agent_oauth.account_privacy_allowed` is its one reader. On, `GET /agent-machines` also blanks more keys on each row of another person. It sets `accounts`, `accounts_at`, both names of `last_switch` and the name of each limit to null. The time, the test and the state of the switch and the rest of each limit stay, so an admin still sees the stop state. This applies to a holder of `data:org:read` too. The address of the caller comes from the session only, and an empty address matches no row.
+- **The panel with no names.** A switch with no names shows its time, its state and its test, and no account line. A limit with no name shows its badge and no account.
+- **The readers.** `list_agent_machines` is the one place of the rule for a read. The Foreman map, the capacity advice, the idle card of the feed and the edge tool all call it.
+- **The bell.** The limit bell is the one place of the rule for a write. On, `box_health._bell` sends each recipient who is not the person of the machine a text with no account name: "The Claude subscription on VJ PC reached its limit." The machine, the kind, the reset time and the stop words stay. The person of the machine gets the text with the masked name. Off, each bell is the same as before. The rule changes only the text, so a flag flip sends no second bell.
+- ⚠️ **FLEET-9.** The account switch reads the machines as an admin. It never sees the initial of another person. In a flag-on org, it also sees no account list, no use, and no account name of a switch or a limit of another person.
+- **Fences.** `tests/unit/test_agent_box_health_r8.py` (`TestTheAccountPrivacy`, R8), `test_agent_limit_alerts_r8.py` (`TestTheBellPrivacy`, R8), `test_agent_box_health_no_secret.py`, `test_foreman_account_wire.py`, `test/accountwire.test.mjs`, `lib/agentAccounts.test.ts` and `components/MachinesPanel.test.ts`.
+
+**FORGE-W11 · The switch is a private add-on (task 6155, claude-hub).** The master switcher of claude-hub becomes the add-on "Accounts" of the Foreman screen. It is the one part that changes a login, so only our machines install it. The old page, its `.cmd` file and the desktop shortcut retire.
+
+**FORGE-W12 · The Foreman window opens on Machines (task 6204, owner 2026-12-12).** The window of the Foreman opens on a Machines view: the machines of the member, and the sessions on each one. It also folds in four fixes of task 6153. Two slices build it: the door of W12a and the client of W12b. §13 row 18 records the widening of Q18.
+
+**FORGE-W12a · The read door of the Foreman (task 6204).**
+- **Scope.** `GET /foreman/map` on `mcp.metorite.com` is the one read of the Foreman screen. The bearer is a `box:runner` token. The edge door is `agent_edge/foreman_map_door.py`, and the gateway route is `routes/foreman_map.py`. No table and no migration.
+- **Dark.** The new per-org flag `FOREMAN_MAP_ORGS` is empty by default. Its one reader is `agent_oauth.foreman_map_allowed`. The edge door and the gateway route both read it after the token check, and both answer the one 404 before any read. Only the owner flips it, after the answer on Q18.
+- **The reads.** The gateway calls the map read (`agents_overview` with `shape=map`) and the machines read (`list_agent_machines`). It adds no query, no join and no cache. The map has the visibility of the member's Agents map. The machines read gives the member's own boxes only, and it never widens on `data:org:read`.
+- **The answer.** It holds the keys `map` and `machines` only. The functions of the MCP tools shape them (`tools.agent_map`, `tools.agent_machines`). A value that is the member's address alone goes out as `you`. Each other address goes out as `a...@domain`, also an IDN domain and the form `%40`. A domain needs a last label of 2 or more letters, so `react@18.2.0` stays. The mask cuts each string to 2000 characters first, so its cost has a ceiling.
+- **Branch 0.** `agent_oauth.BOX_READ_ROUTES` holds the one pair. Branch 0 admits it only for a box connection with `box:runner`, with no nonce and no cap. Any other connection gets 403 `box_only`.
+- **The answers.** A token that is not good gets 401 `invalid_token`, as at the sync door. A token with another scope gets 403 `box_only`. While `FOREMAN_MAP_ORGS`, `AGENT_BOX_HEALTH_ORGS`, `AGENTS_VIEW_ORGS` or `AGENT_MAP_ORGS` leaves the org out, the read gets the one 404. An outage or a 5xx gets 503, with no second try and no limiter.
+- **Fences.** `test_foreman_map_door.py`, `test_foreman_map_door_r8.py`, the pins of `test_tenant_request_binding.py`, the named exception of `test_mcp_edge_coverage.py` and `test_flag_reload.py`.
+- **Status.** Built, verified and dark. It waits for the owner's answer on Q18 and the flip of `FOREMAN_MAP_ORGS`.
+
+**FORGE-W12b · The Foreman screen opens on Machines (task 6204).** The Foreman screen opens on Machines. It shows one group for each machine and one row for each session, in words, with no line and no graph. It reads ONE route, `GET /foreman/map`, with its own token, at most once in 15 seconds. A list over 2 minutes old reads as old, and a 404 shows one calm line. This PC is the group of the sessions with this machine's name and the person `you`. No full address shows. The slice folds in four fixes of task 6153. They are `--help`, a page for the bare address, a one-time offer of the Start menu entry, and the default browser. The start at sign-in is a separate yes in that offer. Fences: `test/machines.test.mjs`. Known limit: two machines with one name read as one group, because the map holds no machine id.
+- **Status.** Built and verified. It waits for the door and the owner preview.
 
 **FORGE-3 · The start order.**
 - **Scope.** The migration of `pm_agent_run_starts` (§4.4), and one module, `routes/projects/agent_run_starts.py`. The routes are `POST` and `GET /projects/tasks/{id}/starts`, and `POST /projects/agent-run-starts/{id}/cancel`. A start opens the run in `created`, by the existing path of a member start. One function, `forge_checks`, holds the check of the person and the check of the project.
@@ -994,10 +1064,21 @@ The instructions for an agent say: attach each file that you made for a person, 
 - **Status (2026-12-11).** FORGE-6a is built on branch `forge-6a-5959`, dark behind `FORGE_ORGS`, with no migration. It is not merged. FORGE-6b is not started.
 
 **FORGE-7 · The Foreman talks to Metorite.**
-- **Scope.** It works in the folder of FORGE-1. It adds the loop, the journal, the lock file, the stop and the results on disk. It adds the random wait, and its own half of the four checks. FORGE-1 refuses each network import. FORGE-7 lets one module hold the network and keeps the rest closed.
+- **Scope.** It works in the folder of FORGE-1. It adds the loop, the journal, the lock file, the stop and the results on disk. It adds the random wait, and its own half of the four checks. FORGE-W2 made `src/metorite.mjs` the one file with the network. FORGE-7 adds the sync to that file, and keeps one network call.
 - **Done when.** With a fake Metorite and a fake CLI: one order gives one process, and the same order again gives none. An order with an unknown key, an unknown folder or an unknown CLI starts nothing. A stop ends the process tree in 30 seconds. A restart of the Foreman adopts a live process and reports a dead one as `lost`. A 500, a 403 and a plain 401 stop no process. Two `revoked` answers stop each one. Each test passes on Windows and on Linux.
 - **Verify.** The test command of FORGE-1, which pr-check runs.
 - **Fence.** The tests of the Foreman. One of them fails on a second network module, on a shell call and on the read of a login file.
+- **Status (2026-12-11).** The loop is built and tested against a fake Metorite, at `3474c87402`. It is not wired into a command, and it is dark. `src/forge.mjs` holds the loop, the journal, adoption, the stop, the own checks and the lock file. `src/tree.mjs` holds the process facts of each system. `sync` is in `src/metorite.mjs`. Fences: `test/forge.test.mjs` and `test/forge-wire.test.mjs`.
+- **Not wired, and why.** Questions Q1 to Q3 wait for the owner on task 5960. Q1: a second runner token. Q2: `foreman watch` or a new `foreman sync`. Q3: where the folder label, its project and the machine number come from. So no command starts the loop.
+- **What waits.** FORGE-4b has no row yet. It is the edge door in `agent_edge` and the 401 code `revoked`, and it is not built. The Foreman reads `revoked` in the body of `connector_link.py:85`. `FORGE_ORGS` is not in `work_plan.md` §6 yet. The test of the wire skips until FORGE-4a (pull request 4436) merges.
+- **The rules of the review (2026-12-11).** A start time that cannot be read is not known, and the heartbeat of the job then decides. Only a known start time that differs makes a job `lost`. A wait and the polite stop use a monotonic clock. A result goes after 7 days only when Metorite had it. The journal holds at most 2000 files (`JOURNAL_MAX`). The check for an administrator fails closed.
+- **The lock file.** `forge/loop.lock` holds the pid and the start time of the loop. A hard link puts the whole text in place, so no reader sees an empty lock. A second loop ends at once. The loop touches the lock at each step of its wait.
+- **A takeover of the lock.** A new loop takes the lock only when its process is gone or its known start time differs. A lock with no start time, or one that does not read, goes only after 15 minutes with no touch. The taker first makes `loop.lock.take` with `wx`, so one taker goes on at a time. It removes the lock only when the text is still the text that it judged. So one loop holds the lock at a time.
+- **The one exception.** A holder with no start time can hang for more than 15 minutes, and another loop then takes the lock. When the first holder wakes, its next touch reads another text, and it stops. Each touch reads the lock first.
+- **A folder with no hard link.** FAT and some network shares (SMB) cannot hold a hard link. Then the loop writes one sentence in `forge.log` and takes no lock. The person must set `FOREMAN_HOME` to a folder on a local disk.
+- **The stub of an unknown stop.** A stop for an unknown start id makes a journal file, and that file blocks a start with the same id. The loop deletes the stub 1 hour after Metorite had it (`STUB_KEEP_MS`). So stop orders cannot fill the journal. The cost: a start order with that id after 1 hour would start. That is a fault of the server, because Metorite never sends a start for a stopped order.
+- **The check for an administrator** runs once in a sync. When it refuses, the log names the cause once. The stop of the supervisor is in `makeStopper` of `tree.mjs`, and tests reach it by injection. No test runs the supervisor of a real Windows job.
+- **The Windows and macOS branches never ran on a real Windows or macOS.** They run under a fake runner only. On Windows, `taskkill /T` cannot reach a child whose parent ended.
 
 **FORGE-8 · Connect a machine.**
 - **Scope.** The dialog of `BoxConnect.tsx` gets "Run agents on this machine". It makes the two tokens of §4.2, with a project pin on the second one if the person picks a project. It shows one command for each system. The command installs the Foreman and starts it when the person signs in: a systemd user unit, a Windows scheduled task or a launchd agent. A second command removes all of it.
@@ -1156,4 +1237,9 @@ Run these for each slice, with the files that §14 names.
 - 2026-12-11. FORGE-4a (task 5957): the gateway half of the call of the Foreman (§14.2 FORGE-4).
 - 2026-12-11. FORGE-4b (task 5957): the edge door of the Foreman and the code `revoked` (§14.2 FORGE-4).
 - 2026-12-11. FORGE-3b (task 6022): one start door, `/agent-runs`. The order commits with the run. A double click joins, and a stale own run does not block (§4.5, §11.3, §14.2 FORGE-3).
+- 2026-12-11. FORGE-7 (task 5960): the sync loop of the Foreman is built against a fake Metorite, and it is not wired (§14.2 FORGE-7).
 - 2026-12-11. FORGE-17 (task 5971), the docs half: §5.2 holds the answer of Q2 and the allowlist of an admin's read. §6.2 defines `copied_at`, the pause of a copied seat and the place of the switch. §6.3 defines the jobs of a seat, the page and the anchor `agent_oauth.py:1204`. Q-A, Q-B and Q-C wait for the owner.
+- 2026-12-11. FORGE-W9 (task 6153): the Foreman screen, its guard, the seam for add-ons, and the rows of W10 and W11. The switcher is out of scope as a private add-on.
+- 2026-12-12. FORGE-W12 (task 6204): the read door `GET /foreman/map` (W12a) and the Machines view of the Foreman screen (W12b). §4.2 names the one read, and §13 row 18 records the widening of Q18.
+- 2026-12-12. FORGE-W10 (task 6154): the Foreman sends its account in the `accounts` list that Metorite already stores. No migration and no flag. The masked name waits for FORGE-17.
+- 2026-12-13. FORGE-W10b (task 6154): the key `initial` of an account, the masked name on the Machines panel, and the person-only rule (owner, answer c6f2201f). The initial is person-only always. With `AGENT_ACCOUNT_PRIVACY_ORGS` on, the accounts, the use and the switch and limit names of other people go too. FLEET-9 then sees none of them. Fix round 2: on, the limit bell of an admin holds no account name either.

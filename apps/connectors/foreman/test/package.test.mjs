@@ -25,7 +25,8 @@ test('npm pack and npm install -g give a foreman that runs from its own place', 
     assert.equal(packed.status, 0, packed.stderr);
     const [info] = JSON.parse(packed.stdout);
     const names = info.files.map((x) => x.path).sort();
-    const src = fs.readdirSync(path.join(root, 'src')).map((n) => `src/${n}`);
+    const walk = (d) => fs.readdirSync(path.join(root, d), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${d}/${e.name}`) : [`${d}/${e.name}`]));
+    const src = walk('src');
     assert.deepEqual(names, ['README.md', 'foreman.mjs', 'package.json', ...src].sort(), 'the program and no test');
     const put = run(['install', '-g', '--prefix', prefix, '--offline', '--no-audit', '--no-fund', path.join(tmp, info.filename)]);
     assert.equal(put.status, 0, put.stderr);

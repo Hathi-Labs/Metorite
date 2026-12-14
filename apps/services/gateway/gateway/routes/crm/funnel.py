@@ -4,13 +4,17 @@ Spec: ``project-docs/specs/crm_complete.md`` §7, "4c. H3, funnel route v2".
 The contract of the answer, with one worked example, is there too.
 
     GET /crm/reports/funnel/v2           the steps of one pipeline, and each drop
-    GET /crm/reports/funnel/v2/dropped   the records behind one drop, 50 a page
+    GET /crm/reports/funnel/v2/dropped   the records behind one drop, in pages
 
 **Read only, and dark.** The CRM router runs the kill switch (404),
 ``feature:crm`` (403) and the access rule (403), as for each other report. Then
 ``flags.require_crm_funnel`` gives 404 to an org off ``CRM_FUNNEL_ORGS``, before
-any input is checked. A Mirror organization gets 409, because the sync writes no
-stage move. ``GET /crm/reports/funnel`` and its numbers do not change.
+any input is checked. A Mirror organization gets 409, unless it is on
+``CRM_MIRROR_JOURNEY_ORGS`` and its log holds 10 moves of the sync or of the Zoho
+history (CRX 7b, ``core.refuse_unread_moves``). Such an org reads its funnel by
+these rules, and ``moves_from`` says the day of its first move. A Mirror org has
+no lead pipeline, so its chain starts at the default lead list: the Zoho lead
+statuses. ``GET /crm/reports/funnel`` and its numbers do not change.
 
 The rules
 =========
@@ -125,10 +129,11 @@ Fences: ``tests/unit/test_crm_funnel_v2_r8.py`` (R8).
 from __future__ import annotations
 
 import unicodedata
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, Query
@@ -142,7 +147,7 @@ from gateway.routes.crm.core import (
     now,
     own_stage_order,
     parse_iso_date,
-    refuse_in_mirror_mode,
+    refuse_unread_moves,
     resolve_owner,
     router,
     wire,
@@ -152,7 +157,7 @@ from gateway.routes.crm.flags import require_crm_funnel
 from gateway.routes.crm.records import refuse_nul
 from gateway.routes.crm.reports import DEFAULT_LEAD_LIST, SECONDS_PER_DAY, UNATTRIBUTED_LOST
 from gateway.routes.crm.value_groups import counted_values, field_of, joined, short_forms
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 #: The word of ``?pipeline=`` for the leads with no pipeline.
@@ -163,6 +168,8 @@ IDLE_DAYS = 14
 MEDIAN_SAMPLES = 5
 #: The records on one page of a drop (rule 4).
 PAGE_SIZE = 50
+#: The longest page, as the page cap of the sandbox door.
+PAGE_MAX = 100
 
 #: The keys of the steps that are no stage. A stage step has the stage id.
 ENTRY, DEAL_CREATED, WON = "entry", "deal_created", "won"
@@ -302,6 +309,10 @@ class FunnelReportV2(BaseModel):
     idle_after_days: int = IDLE_DAYS
     #: In order. The first is the entry, and the last is Won.
     steps: list[FunnelStepOut]
+    #: CRX 7b: a Mirror org only. The day of the first move that the sync saw
+    #: (``core.mirror_moves_since``), ``YYYY-MM-DD`` in ``zone``. Before it, the steps of a record are estimates.
+    #: A Native org gets no such key, so its answer is the one of before.
+    moves_from: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FunnelRecord(BaseModel):
@@ -877,6 +888,8 @@ class _Cohort:
     recorded: str
     #: The stored sources of the question, or None when it names none.
     sources: list[str] | None
+    #: CRX 7b: the day of the first move of a Mirror org, else None.
+    moves_from: str | None = None
 
 
 async def _cohort(
@@ -1020,7 +1033,8 @@ SELECT t.total, s.id, s.name, s.owner_email, s.stage, s.lost, s.reason, s.estima
   CASE WHEN s.life_at IS NOT NULL THEN GREATEST(0, FLOOR(
     EXTRACT(EPOCH FROM CAST(:now AS timestamptz) - s.life_at) / 86400)) END AS idle_days
 FROM (SELECT count(*) AS total FROM stopped) t
-LEFT JOIN stopped s ON s.nth > CAST(:skip AS bigint) AND s.nth <= CAST(:skip AS bigint) + {size}
+LEFT JOIN stopped s ON s.nth > CAST(:skip AS bigint)
+  AND s.nth <= CAST(:skip AS bigint) + CAST(:size AS bigint)
 ORDER BY s.nth
 """
 
@@ -1085,8 +1099,8 @@ def _steps_out(funnel: _Funnel, rows: list[Any]) -> list[FunnelStepOut]:
 
 
 async def _open(db: Any, ask: FunnelAsk, user: Any) -> tuple[_Funnel, _Cohort, str]:
-    """The checks and the plan of both routes."""
-    await refuse_in_mirror_mode(
+    """The checks and the plan of both routes, and of ``flow.py``."""
+    since = await refuse_unread_moves(
         db, "mirror_mode_funnel",
         "The funnel reads the stage moves that this CRM logs. Another system owns the "
         "stages here, so there is no move to read.",
@@ -1094,8 +1108,19 @@ async def _open(db: Any, ask: FunnelAsk, user: Any) -> tuple[_Funnel, _Cohort, s
     funnel = await _funnel(db, ask)
     zone = await crm_zone(db, current_tenant())
     cohort = await _cohort(db, funnel, ask, user, zone)
+    if since is not None:
+        cohort = replace(cohort, moves_from=day_in(since, zone))
     await db.execute(text(_NO_ROW_BY_ROW))
     return funnel, cohort, zone
+
+
+def day_in(at: datetime, zone: str) -> str:
+    """The day of *at* in the CRM zone, ``YYYY-MM-DD`` (CRX 7b)."""
+    try:
+        clock: Any = ZoneInfo(zone)
+    except (ValueError, ZoneInfoNotFoundError):
+        clock = UTC
+    return at.astimezone(clock).date().isoformat()
 
 
 def _idle_before(at: datetime) -> datetime:
@@ -1113,8 +1138,8 @@ async def funnel_v2(
     """How far the records of one pipeline came, and where they dropped off.
 
     The module docstring holds the rules. 404: the flag is off, or the pipeline
-    is not one of this organization. 409: a Mirror CRM. 422: an input that does
-    not fit."""
+    is not one of this organization. 409: a Mirror CRM that may not read its
+    moves (``core.refuse_unread_moves``). 422: an input that does not fit."""
     ask.check()
     async with _tenant_session() as db:
         funnel, cohort, zone = await _open(db, ask, user)
@@ -1150,6 +1175,7 @@ async def funnel_v2(
             stages=sorted(strays, key=lambda s: (-s.records, s.name)),
         ),
         steps=steps,
+        moves_from=cohort.moves_from,
     )
 
 
@@ -1161,9 +1187,10 @@ async def funnel_v2_dropped(
     ask: FunnelAsk = Depends(),
     step: str = Query(description="The key of a step of the funnel."),
     page: int = Query(1, ge=1, le=1_000_000),
+    page_size: int = Query(PAGE_SIZE, ge=1, le=PAGE_MAX),
     user: UserContext = Depends(get_current_user),
 ) -> FunnelDropped:
-    """The records that stopped at one step, 50 a page.
+    """The records that stopped at one step, 50 a page, or *page_size*.
 
     It reads the cohort of :func:`funnel_v2` with the same inputs, so ``total``
     is the ``drop.records`` of the step. 404: no such step. 422: the last step,
@@ -1182,14 +1209,14 @@ async def funnel_v2_dropped(
                 status_code=422, detail="Nothing drops off at the last step.")
         moment = now()
         found = (await db.execute(
-            text(_DROPPED_SQL.format(cohort=cohort.sql, size=PAGE_SIZE)),
-            {**cohort.binds, "step": at, "skip": (page - 1) * PAGE_SIZE,
+            text(_DROPPED_SQL.format(cohort=cohort.sql)),
+            {**cohort.binds, "step": at, "skip": (page - 1) * page_size, "size": page_size,
              "idle_before": _idle_before(moment), "now": moment},
         )).fetchall()
     kind = funnel.halves[0].kind.word
     return FunnelDropped(
         step=funnel.steps[at].key, label=funnel.steps[at].label,
-        total=int(found[0].total) if found else 0, page=page,
+        total=int(found[0].total) if found else 0, page=page, page_size=page_size,
         rows=[
             FunnelRecord(
                 id=str(r.id), kind=kind, name=r.name or "", owner_email=r.owner_email,

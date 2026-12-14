@@ -30,6 +30,7 @@ import asyncio
 import json
 import re
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -153,6 +154,19 @@ def test_the_public_door_names_no_draft_and_no_version() -> None:
     assert "pending" not in re.split(r"[^a-z_]+", public_form._FORM_COLUMNS)
     door = Path(public_form.__file__).read_text(encoding="utf-8")
     assert "crm_form_versions" not in door and ".pending" not in door
+
+
+def test_a_summary_names_the_parts_of_a_form_and_no_key() -> None:
+    from gateway.routes.crm import form_versions
+    from gateway.routes.crm.forms import FORM_KEYS
+
+    assert set(FORM_KEYS) <= set(form_versions.PART_WORDS)
+    assert form_versions.parts_of(["fields", "target", "routing", "later_key"]) == [
+        "Questions", "Where answers go", "later key"]
+    # The same words as ``partsOfKeys`` of the workbench.
+    words = (Path(__file__).resolve().parents[2] / "workbench/control_plane/src/app/crm/lib/forms"
+             / "drafts.ts").read_text(encoding="utf-8")
+    assert all(f'"{w}"' in words for w in form_versions.PART_WORDS.values())
 
 
 def test_the_migration_is_one_file_and_expands_only() -> None:
@@ -390,6 +404,21 @@ async def test_go_back_then_update_restores_the_old_page(on) -> None:
     assert _live(old) == _live(form)
     items = await _versions(on, form)
     assert [(i["number"], i["live"]) for i in items] == [(3, True), (2, False), (1, True)]
+
+
+@_DB_GATE
+async def test_an_update_and_its_change_history_row_have_one_moment(on) -> None:
+    """The History dialog leaves out each row that a version shows, by its time
+    (``isVersion`` of ``lib/forms/drafts.ts``, task 5671)."""
+    form = await _form(on, on.org_a)
+    await _update(on, await _save(on, form, name="Two"))
+    res = await _call(on, _admin(on.org_a), "GET",
+                      f"/change-history?area=form&entity={form['id']}")
+    rows = {r["summary"]: r["at"] for r in res.json()["rows"]}
+    at = [datetime.fromisoformat(v["at"]) for v in await _versions(on, form)]
+    moments = {words: datetime.fromisoformat(when) in at for words, when in rows.items()}
+    assert [w.split(" ")[0] for w, same in moments.items() if same] == ["Changed"], rows
+    assert not any(same for w, same in moments.items() if not w.startswith("Changed"))
 
 
 @_DB_GATE
@@ -877,6 +906,7 @@ async def test_each_write_logs_one_row(on) -> None:
                       ({"pending": None}, {"pending": {"name": "Contact us"}}),
                       ({"pending": {"name": "Contact us"}}, {"pending": None})))
     assert all(form["token"] not in r.summary for r in rows)
+    assert any(r.summary.endswith("that are not published: Form name") for r in rows)
 
 
 # ── 9. The flag off ─────────────────────────────────────────────────────────

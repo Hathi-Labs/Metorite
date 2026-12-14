@@ -9,6 +9,11 @@ Each run but ``--plan`` and ``--undo`` calls the live Zoho account.
     uv run python scripts/crm_zoho_history.py --org <uuid>               # dry run
     uv run python scripts/crm_zoho_history.py --org <uuid> --apply --record <file>
     uv run python scripts/crm_zoho_history.py --org <uuid> --undo --record <file> [--apply]
+    uv run python scripts/crm_zoho_history.py --org <uuid> --mirror [--plan | --apply | --undo]
+
+``--mirror`` is the job of an organization that keeps Zoho (CRX 7a, task 6145):
+200 deals a run, and the next run goes on. It spends the API credits of the
+customer, so the owner opens it with ``CRM_MIRROR_HISTORY_ORGS``.
 
 One organization a run. Without ``--apply`` it changes nothing. A second run
 writes nothing. The work is ``gateway.routes.crm.zoho_history``. This file
@@ -42,6 +47,8 @@ async def run(args: argparse.Namespace, org: str) -> int:
     try:
         if args.undo:
             return await _undo(job, args, org)
+        if args.mirror:
+            return await _mirror(job, args, org, report)
         counted = await job.plan(org, after=args.after, batch=args.batch)
         print(f"{NAME}: {'apply' if args.apply else 'plan' if args.plan else 'dry run'}\n"
               f"Organization: {counted.organization}\n"
@@ -64,7 +71,8 @@ async def run(args: argparse.Namespace, org: str) -> int:
         print(f"{NAME}: stopped. {exc}", file=sys.stderr)
         return 2
     except job.Stopped as exc:
-        print("\n".join(job.lines(report, apply=args.apply, **part)))
+        print("\n".join(job.lines(report, apply=args.apply, **part)
+                        if not args.mirror else _mirror_lines(job, report, args)))
         print(f"{NAME}: stopped, because {exc}.{_next(report, args)}", file=sys.stderr)
         return 3
     except (SQLAlchemyError, OSError) as exc:
@@ -85,24 +93,53 @@ async def run(args: argparse.Namespace, org: str) -> int:
     return 0
 
 
+async def _mirror(job: Any, args: argparse.Namespace, org: str, report: Any) -> int:
+    counted = await job.plan_mirror(org, restart=args.restart, batch=args.batch)
+    print(f"{NAME}: {'apply' if args.apply else 'plan' if args.plan else 'dry run'} of a mirror\n"
+          f"Organization: {counted.organization}\n"
+          f"Deals from Zoho to read: {counted.deals}, at most {job.MIRROR_DEALS} in this run\n"
+          f"Calls to Zoho of this run: about {counted.need}\n"
+          f"{job.SEEN}: {counted.counts[job.SEEN]}", flush=True)
+    if args.plan:
+        return 0
+    source = await job.open_source(org, max_calls=args.max_calls, mirror=True)
+    await job.run_mirror(org, source, apply=args.apply, restart=args.restart,
+                         batch=args.batch, pause_s=args.pause, report=report,
+                         progress=lambda line: print(line, flush=True))
+    print("\n".join(_mirror_lines(job, report, args)))
+    if not args.apply:
+        print("Nothing changed. Add --apply to make the change.")
+    elif report.history_done:
+        print("Each deal was read. To read the skipped ones again, use --restart.")
+    else:
+        print("Run the same command again for the next deals, without --restart.")
+    return 0
+
+
+def _mirror_lines(job: Any, report: Any, args: argparse.Namespace) -> list[str]:
+    return job.lines(report, apply=args.apply, links=False, mirror=True)
+
+
 async def _undo(job: Any, args: argparse.Namespace, org: str) -> int:
     record = None
     if args.record:
         with open(args.record, encoding="utf-8") as f:
             record = f.read().splitlines()
-    report = await job.undo(org, apply=args.apply, record=record)
+    report = await job.undo(org, apply=args.apply, record=record, mirror=args.mirror)
     done = "removed" if args.apply else "to remove"
     print(f"{NAME}: undo, {'apply' if args.apply else 'dry run'}\n"
           f"Organization: {report.organization}")
     for key in (job.ROWS, job.LINK_LEAD, job.LINK_DEAL):
         print(f"{key} {done}: {report.counts[key]}")
-    if record is None:
+    if record is None and not args.mirror:
         print("The links stay. Add --record to take them back too.")
     return 0
 
 
 def _next(report: Any, args: argparse.Namespace) -> str:
     """What to type to go on. What the run wrote stays, so all is safe."""
+    if args.mirror:
+        return " What it wrote stays. Run the same command again, without --restart."
     if args.only != "links" and not report.history_done:
         after = report.after or (args.after if int(args.after.replace("-", ""), 16) else "")
         if after:
@@ -122,6 +159,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--record", help="the file that keeps each link, for the undo")
     ap.add_argument("--server-account", action="store_true",
                     help="sign in with the Zoho account of this server")
+    ap.add_argument("--mirror", action="store_true",
+                    help="the organization keeps Zoho: read the next 200 deals")
+    ap.add_argument("--restart", action="store_true",
+                    help="with --mirror: start again at the first deal")
     ap.add_argument("--only", choices=("history", "links"), help="do one part of the work")
     ap.add_argument("--after", default=str(uuid.UUID(int=0)), help="start after this deal")
     ap.add_argument("--max-calls", type=int, default=1000, help="calls to Zoho in one run")
@@ -137,7 +178,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{NAME}: --batch must be 1 to 100, --pause 0 or more, --max-calls 1 or more",
               file=sys.stderr)
         return 2
-    if args.apply and not args.undo and args.only != "history" and not args.record:
+    if args.mirror and (args.server_account or args.only or args.record
+                        or args.after != str(uuid.UUID(int=0))):
+        print(f"{NAME}: --mirror does not go with --server-account, --only, --record "
+              "or --after", file=sys.stderr)
+        return 2
+    if args.apply and not args.mirror and not args.undo and args.only != "history" and not args.record:
         print(f"{NAME}: --apply needs --record <file>. The undo needs that file.",
               file=sys.stderr)
         return 2

@@ -33,6 +33,21 @@ operator names the Zoho account of the server, the one that the import used.
 Each run asks for a batch of the deals first, and stops when that account holds
 none of them.
 
+**A Mirror organization** (CRX 7a, task 6145, :func:`run_mirror`). The rules are
+the same, with five differences:
+
+* Two flags open it: ``CRM_MIRROR_JOURNEY_ORGS``, and ``CRM_MIRROR_HISTORY_ORGS``,
+  which the owner sets for one customer, because a run spends their API credits.
+* One run reads at most :data:`MIRROR_DEALS` deals and spends at most one day of
+  the read budget of the sync (``engine.daily_budget``). The cursor row
+  :data:`MIRROR_STATE` keeps the last deal, so the next run goes on there.
+* It writes no link. The sync owns the links of a Mirror.
+* The history of a deal ends at the LAST visit to the stage that this CRM shows.
+  The sync writes each move after that, so no move comes twice.
+* The moves that the sync saw (``origin = 'mirror'``) go in the same transaction
+  as the recorded ones come. A deal that changed here during the call, or whose
+  history has fewer moves than the sync saw, stays as it is.
+
 **Safe beside live use.** No transaction is open during a call to Zoho. Each
 batch is one short write that holds the settings row of the CRM ``FOR SHARE``
 and one lock for the job, so two runs at one time write no row twice.
@@ -41,13 +56,14 @@ and one lock for the job, so two runs at one time write no row twice.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from typing import Any, TextIO
 
@@ -68,13 +84,15 @@ from gateway.crm_sources.base import (
 )
 from gateway.crm_sources.zoho import ZohoSource, auth
 from gateway.crm_sources.zoho.mapping import instant, lead_conversion
-from gateway.crm_sync.engine import CREDITS_FLOOR
+from gateway.crm_sync import profiles, runs
+from gateway.crm_sync.engine import CREDITS_FLOOR, daily_budget
 from gateway.routes.crm import pipeline
 from gateway.routes.crm.connection import OWNING_APP, PROVIDER, zoho_oauth_config
 from gateway.routes.crm.core import _tenant_session, assert_writable, is_mirror_mode
-from gateway.routes.crm.flags import journey_log_allowed
+from gateway.routes.crm.flags import journey_log_allowed, mirror_history_allowed
 from gateway.routes.crm.journey_backfill import EARLIEST, LOCK_TIMEOUT, Refused, _name
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 #: Deals of one batch. Zoho gives at most 100 records for one call by ids.
 BATCH = 50
@@ -84,6 +102,13 @@ PAUSE_S = 0.2
 MAX_CALLS = 1000
 #: Deals in a row that Zoho does not answer for, before the run stops.
 FAILURES = 3
+
+#: The deals of one run for a Mirror organization.
+MIRROR_DEALS = 200
+#: The row of ``crm_sync_cursors`` with the place of that job: ``after``, the last
+#: deal, and ``spent``, the calls of each run of a day. Its name does not start
+#: with ``zoho:``, so no read of the sync cursors sees it.
+MIRROR_STATE = "stage_history:zoho"
 
 #: Keyset start: no record has this id.
 START = "00000000-0000-0000-0000-000000000000"
@@ -110,6 +135,13 @@ OTHER = "Converted leads with another link here, kept"
 LINKED = "Converted leads with their link already"
 LINK_LEAD = "Links from a lead to its deal"
 LINK_DEAL = "Links from a deal to its lead"
+#: The counts of a Mirror organization.
+SEEN = "Moves that the sync saw until now"
+TAKEN = "Moves of the sync that the history takes the place of"
+CHANGED = "Deals that changed here during the read, skipped"
+FEWER = "Deals whose history has fewer moves than the sync saw, skipped"
+LEFT = "Deals that the next run reads"
+_MIRROR = (SEEN, TAKEN, CHANGED, FEWER, LEFT)
 _HISTORY = (FOUND, GONE, FAILED, UNREADABLE, DISAGREES, EMPTY, STILL, ENTRIES, MOVES,
             ALREADY, LATE, UNKNOWN, BEHIND)
 _LINKS = (CONVERTED, NO_LEAD, NO_DEAL, OTHER, LINKED, LINK_LEAD, LINK_DEAL)
@@ -155,19 +187,28 @@ def reason(exc: SourceError) -> str:
 
 
 @asynccontextmanager
-async def _batch(org: str, *, write: bool) -> AsyncIterator[Any]:
+async def _batch(org: str, *, write: bool, mirror: bool = False) -> AsyncIterator[Any]:
     """One short transaction in the tenant of *org*, after the checks. A run
-    that does not write is READ ONLY in Postgres."""
-    if not journey_log_allowed(org):
+    that does not write is READ ONLY in Postgres. *mirror* is the job of a
+    Mirror organization, and then the organization must be one."""
+    if mirror:
+        if not mirror_history_allowed(org):
+            raise Refused("The owner did not open the Zoho history of this organization. "
+                          "CRM_MIRROR_JOURNEY_ORGS and CRM_MIRROR_HISTORY_ORGS must list "
+                          "its id (docs/flag_reload.md).")
+    elif not journey_log_allowed(org):
         raise Refused("CRM_JOURNEY_LOG_ORGS does not list this organization, or its CRM "
                       "is off. Turn the flag on first (docs/flag_reload.md).")
     async with _tenant_session(org) as db:
         if not write:
             await db.execute(text("SET TRANSACTION READ ONLY"))
         await db.execute(text("SELECT set_config('lock_timeout', :t, true)"), {"t": LOCK_TIMEOUT})
-        if await is_mirror_mode(db, org, lock=write):
-            raise Refused("The CRM of this organization is a Zoho mirror. Zoho owns its "
-                          "records, so this job does not run on it.")
+        if await is_mirror_mode(db, org, lock=write) != mirror:
+            raise Refused(
+                "The CRM of this organization is not a Zoho mirror. Use the command "
+                "without --mirror." if mirror else
+                "The CRM of this organization is a Zoho mirror. Zoho owns its "
+                "records, so this job does not run on it.")
         if write:
             await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
                              {"k": f"crm.zoho_history:{org}"})
@@ -179,14 +220,26 @@ async def _batch(org: str, *, write: bool) -> AsyncIterator[Any]:
 
 async def open_source(
     org: str, *, server_account: bool = False, max_calls: int = MAX_CALLS,
-    transport: httpx.AsyncBaseTransport | None = None,
+    transport: httpx.AsyncBaseTransport | None = None, mirror: bool = False,
 ) -> ZohoSource:
     """The Zoho reader for *org*. It stores no token and prints none.
 
     The connection of the organization, or with *server_account* the
     ``ZOHO_*`` account of the server. A new access token lives in this object
-    and dies with it.
+    and dies with it. With *mirror* it is the connection, and the calls are in
+    the read budget of the day too.
     """
+    if mirror:
+        if server_account:
+            raise Refused("A mirror reads its own Zoho account only.")
+        async with _batch(org, write=False, mirror=True) as db:
+            profile = await profiles.latest(db, org)
+            spent = sum(n for _at, n in _spent(await _state(db, org)))
+        max_calls = min(max_calls,
+                        daily_budget(profile.profile if profile else None) - spent)
+        if max_calls < 1:
+            raise Refused("The read budget of this day is spent. Run the same command "
+                          "again after 24 hours.")
     if server_account:
         s = get_settings()
         if not (s.zoho_client_id and s.zoho_client_secret and s.zoho_refresh_token):
@@ -198,12 +251,13 @@ async def open_source(
             provider_meta={auth.META_ACCOUNTS_SERVER: s.zoho_accounts_url,
                            auth.META_API_DOMAIN: s.zoho_api_domain})
     else:
-        async with _batch(org, write=False) as db:
+        async with _batch(org, write=False, mirror=mirror) as db:
             row = await store.get(db, org, PROVIDER, OWNING_APP)
             credential = (await store.load_credential(db, org, PROVIDER, OWNING_APP)
                           if row is not None and row.status == store.STATUS_CONNECTED else None)
         if credential is None:
-            raise Refused("This organization has no Zoho connection. Use --server-account "
+            raise Refused("This organization has no Zoho connection." if mirror else
+                          "This organization has no Zoho connection. Use --server-account "
                           "when its records came from the Zoho account of the server.")
         try:
             config = zoho_oauth_config()
@@ -324,11 +378,37 @@ def _stays(rows: list[dict[str, Any]], now: datetime) -> list[tuple[datetime, An
     return sorted(out, key=lambda stay: stay[0])
 
 
+def _mirror_part(
+    path: list[tuple[datetime, str | None, Any]], deal: Deal, seen: int, done: Report,
+) -> list[tuple[datetime, str | None, Any]]:
+    """The history of a deal of a Mirror, up to the LAST visit to the stage that
+    this CRM shows. The sync writes each move after it. Empty for a deal to
+    skip: it never reached that stage, a stage has no name, or the sync saw
+    more moves than the history holds."""
+    here = [i for i, step in enumerate(path) if step[1] == deal.stage]
+    if not here:
+        done.counts[BEHIND] += 1
+        return []
+    kept = path[:here[-1] + 1]
+    lost = [raw for _at, name, raw in kept if name is None]
+    if lost:
+        done.counts[UNKNOWN] += len(lost)
+        done.unknown_ids.update(
+            str(raw.get("id") if isinstance(raw, dict) else raw) for raw in lost)
+        return []
+    if len(kept) - 1 < seen:
+        done.counts[FEWER] += 1
+        return []
+    return kept
+
+
 async def _read_deal(
     source: ZohoSource, stages: _Stages, deal: Deal, now_in: Any, done: Report,
+    seen: int | None = None,
 ) -> tuple[list[pipeline.ZohoEntry], list[pipeline.ZohoMove]]:
     """The entry and the moves of one deal. *now_in* is the stage that Zoho
-    shows today."""
+    shows today. *seen* is how many moves the sync of a Mirror saw, and None for
+    a Native organization."""
     rows = await source.list_stage_history(deal.zid)
     if not rows:
         done.counts[EMPTY] += 1
@@ -349,7 +429,12 @@ async def _read_deal(
     if last is not None and today is not None and last != today:
         done.counts[DISAGREES] += 1
         return [], []
-    kept = [step for step in path if step[0] <= deal.until]
+    if seen is not None:
+        kept = _mirror_part(path, deal, seen, done)
+        if not kept:
+            return [], []
+    else:
+        kept = [step for step in path if step[0] <= deal.until]
     done.counts[LATE] += len(path) - max(len(kept), 1)
     if not kept:
         return [], []
@@ -373,10 +458,16 @@ async def _read_deal(
 
 async def _history(
     org: str, source: ZohoSource, told: Report, *, apply: bool, after: str, batch: int,
-    pause_s: float, progress: Callable[[str], None],
+    pause_s: float, progress: Callable[[str], None], mirror: bool = False,
+    state: Callable[[], Mapping[str, Any]] = dict,
 ) -> None:
-    async with _batch(org, write=False) as db:
+    async with _batch(org, write=False, mirror=mirror) as db:
         deals = await _deals(db, org, after)
+        if mirror:
+            told.counts[LEFT] = len(deals)
+            deals = deals[:MIRROR_DEALS]
+        saw = (await pipeline.mirror_moves_of(db, org, [d.id for d in deals])
+               if mirror else {})
         stages = _Stages(list((await db.execute(text(
             "SELECT name, ext_id FROM crm_deal_statuses "
             "WHERE organization_id = CAST(:org AS uuid)"), {"org": org})).fetchall()), source)
@@ -394,7 +485,9 @@ async def _history(
                     last = deal.id
                     continue
                 try:
-                    entry, steps = await _read_deal(source, stages, deal, live[deal.zid], done)
+                    entry, steps = await _read_deal(
+                        source, stages, deal, live[deal.zid], done,
+                        len(saw.get(deal.id, [])) if mirror else None)
                     entries += entry
                     moves += steps
                 except SourceError as exc:
@@ -409,27 +502,57 @@ async def _history(
                 await _floor(source)
         except SourceError as exc:
             stop = exc
-        async with _batch(org, write=apply) as db:
-            state = await pipeline.zoho_moves_state(db, org, moves)
-            new = [m for m, s in zip(moves, state, strict=True) if s == "new"]
-            done.counts[ALREADY] += state.count("already")
-            done.counts[LATE] += state.count("late")
+        async with _batch(org, write=apply, mirror=mirror) as db:
+            if mirror:
+                entries, moves = await _replace(
+                    db, org, page, saw, entries, moves, done, apply=apply)
+            found = await pipeline.zoho_moves_state(db, org, moves, mirror=mirror)
+            new = [m for m, s in zip(moves, found, strict=True) if s == "new"]
+            done.counts[ALREADY] += found.count("already")
+            done.counts[LATE] += found.count("late")
             done.counts[ENTRIES] += await pipeline.write_zoho_entries(
                 db, org, entries, apply=apply)
             done.counts[MOVES] += (
                 await pipeline.write_zoho_moves(db, org, new) if apply else len(new))
+            if mirror and apply:
+                await runs.merge_cursor_keys(
+                    db, org, MIRROR_STATE,
+                    {**state(), **({"after": last} if last else {})})
         # Here, the batch is committed.
         for _deal, old, new_stage, _at, _dwell in new:
             told.old_stages.update({n for n in (old, new_stage) if not stages.known(n)})
         told.counts.update(done.counts)
         told.unknown_ids |= done.unknown_ids
         told.after = last or told.after
+        if mirror and last:
+            told.counts[LEFT] -= [d.id for d in page].index(last) + 1
         if stop is not None:
             raise Stopped(reason(stop)) from stop
         progress(f"{min(start + batch, len(deals))} of {len(deals)} deals, "
                  f"{source.credits_used} calls. Last deal: {told.after or 'none'}")
         await asyncio.sleep(pause_s)
     told.history_done = True
+
+
+async def _replace(
+    db: Any, org: str, page: list[Deal], saw: dict[str, list[str]],
+    entries: list[pipeline.ZohoEntry], moves: list[pipeline.ZohoMove], done: Report,
+    *, apply: bool,
+) -> tuple[list[pipeline.ZohoEntry], list[pipeline.ZohoMove]]:
+    """Make the place for the history of a Mirror: lock its deals, leave out the
+    ones that changed since the read, and delete the moves that the sync saw."""
+    asked = {row[0] for row in (*entries, *moves)}
+    if not apply:
+        done.counts[TAKEN] += sum(len(saw.get(i, [])) for i in {m[0] for m in moves})
+        return entries, moves
+    same = await pipeline.lock_mirror_deals(
+        db, org, {d.id: (d.stage, saw.get(d.id, [])) for d in page if d.id in asked})
+    done.counts[CHANGED] += len(asked - same)
+    entries = [e for e in entries if e[0] in same]
+    moves = [m for m in moves if m[0] in same]
+    done.counts[TAKEN] += await pipeline.drop_mirror_moves(
+        db, org, sorted({m[0] for m in moves}))
+    return entries, moves
 
 
 async def _floor(source: ZohoSource) -> None:
@@ -573,7 +696,73 @@ async def run(
     return told
 
 
-async def undo(org: str, *, apply: bool = False, record: list[str] | None = None) -> Report:
+async def _state(db: Any, org: str) -> dict[str, Any]:
+    """The place of the job of a Mirror (:data:`MIRROR_STATE`)."""
+    row = (await runs.read_cursors(db, org, MIRROR_STATE)).get(MIRROR_STATE)
+    return dict(row.state or {}) if row is not None else {}
+
+
+def _spent(state: Mapping[str, Any]) -> list[tuple[str, int]]:
+    """The calls of each run of the last 24 hours, with the start of it."""
+    since = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
+    return [(str(at), int(n)) for at, n in state.get("spent") or [] if str(at) >= since]
+
+
+async def plan_mirror(org: str, *, restart: bool = False, batch: int = BATCH) -> Report:
+    """Count the deals that are left for a Mirror, the calls of the next run, and
+    the moves that the sync saw. No call."""
+    told = Report()
+    async with _batch(org, write=False, mirror=True) as db:
+        told.organization = await _name(db, org)
+        told.after = START if restart else str((await _state(db, org)).get("after") or START)
+        told.deals = len(await _deals(db, org, told.after))
+        told.counts[SEEN] = int((await db.execute(text(
+            "SELECT count(*) FROM crm_status_changes "
+            "WHERE organization_id = CAST(:org AS uuid) AND origin = :origin"
+        ), {"org": org, "origin": pipeline.ORIGIN_MIRROR})).scalar() or 0)
+    now = min(told.deals, MIRROR_DEALS)
+    told.counts[LEFT] = told.deals - now
+    # A call for each deal, and one for each batch.
+    told.need = now + -(-now // batch)
+    return told
+
+
+async def run_mirror(
+    org: str, source: ZohoSource, *, apply: bool = False, restart: bool = False,
+    batch: int = BATCH, pause_s: float = PAUSE_S, report: Report | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> Report:
+    """Read the history of the next :data:`MIRROR_DEALS` deals of a Mirror, and
+    with *apply* write it. It starts after the last deal of the run before, or
+    with *restart* at the first deal. A run with no *apply* keeps its place."""
+    told = report if report is not None else Report()
+    counted = await plan_mirror(org, restart=restart, batch=batch)
+    told.organization, told.deals, told.need = counted.organization, counted.deals, counted.need
+    told.counts.update(counted.counts)
+    async with _batch(org, write=False, mirror=True) as db:
+        before = _spent(await _state(db, org))
+    started = datetime.now(UTC).isoformat()
+
+    def state() -> dict[str, Any]:
+        return {"spent": [*before, (started, source.credits_used)]}
+
+    try:
+        await _history(org, source, told, apply=apply, after=counted.after, batch=batch,
+                       pause_s=pause_s, progress=progress or (lambda _line: None),
+                       mirror=True, state=state)
+    finally:
+        told.calls = source.credits_used
+        # A fault of the database is already on its way up. A dry run spends too.
+        with contextlib.suppress(SQLAlchemyError, OSError):
+            async with _tenant_session(org) as db:
+                await runs.merge_cursor_keys(db, org, MIRROR_STATE, state())
+    told.history_done = told.counts[LEFT] == 0
+    return told
+
+
+async def undo(
+    org: str, *, apply: bool = False, record: list[str] | None = None, mirror: bool = False,
+) -> Report:
     """Count what a run wrote, or with *apply* take it back: each entry and
     each move from Zoho, and each link of *record* that still holds what the run wrote."""
     told = Report()
@@ -590,15 +779,20 @@ async def undo(org: str, *, apply: bool = False, record: list[str] | None = None
             await db.execute(text("SET TRANSACTION READ ONLY"))
         await db.execute(text("SELECT set_config('lock_timeout', :t, true)"), {"t": LOCK_TIMEOUT})
         told.organization = await _name(db, org)
-        if await is_mirror_mode(db, org, lock=apply):
-            raise Refused("The CRM of this organization is a Zoho mirror.")
+        if await is_mirror_mode(db, org, lock=apply) != mirror:
+            raise Refused("The CRM of this organization is not a Zoho mirror." if mirror
+                          else "The CRM of this organization is a Zoho mirror.")
         if apply:
+            if mirror:
+                await runs.merge_cursor_keys(db, org, MIRROR_STATE, {"after": START})
             told.counts[ROWS] = await pipeline.delete_zoho_history(db, org)
         else:
             told.counts[ROWS] = int((await db.execute(text(
                 "SELECT count(*) FROM crm_status_changes "
                 "WHERE organization_id = CAST(:org AS uuid) AND changed_by = :actor"
             ), {"org": org, "actor": pipeline.ZOHO_HISTORY_ACTOR})).scalar() or 0)
+        if mirror:  # It wrote no link.
+            return told
         for table, column, key in (("crm_leads", "converted_deal_id", LINK_LEAD),
                                    ("crm_deals", "lead_id", LINK_DEAL)):
             told.counts[key] = await _clear_links(
@@ -624,10 +818,14 @@ async def _clear_links(
     return len(rows)
 
 
-def lines(report: Report, *, apply: bool, history: bool = True, links: bool = True) -> list[str]:
+def lines(
+    report: Report, *, apply: bool, history: bool = True, links: bool = True,
+    mirror: bool = False,
+) -> list[str]:
     """The report of a run, for a terminal. Counts and stage names only."""
     verb = " written" if apply else " to write"
     keys = (_HISTORY if history else ()) + (_LINKS if links else ())
+    keys += _MIRROR if mirror else ()
     out = [f"Organization: {report.organization}",
            f"Deals from Zoho in this CRM: {report.deals}. Calls to Zoho: {report.calls}"]
     out += [f"{key}{verb if key in (ENTRIES, MOVES, LINK_LEAD, LINK_DEAL) else ''}: {report.counts[key]}"

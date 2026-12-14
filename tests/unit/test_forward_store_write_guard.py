@@ -535,6 +535,9 @@ def test_the_agent_run_end_still_saves_in_a_clean_thread(monkeypatch, route_worl
         return False
 
     monkeypatch.setattr(bot_run, "forward_blocks_memory", _no_forward)
+    # Task 6098: a chat that the company reads, so the graph episode goes too.
+    from gateway import rooms
+    monkeypatch.setattr(rooms, "room_is_org_readable", lambda _room: True)
     hook = _stream_run(monkeypatch, route_world, writes, "orchestrator", "clean-5519")
     assert writes.none(), "nothing at the run start"
     _complete(hook)

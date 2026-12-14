@@ -342,6 +342,11 @@ async def list_fields(
                 key=f.key, label=f.label, type="select", position=0, visible=True,
                 source="native", options=[{"value": n, "label": n} for n in f.names],
             ) for f in await group_labels(db, entity) if f.key not in known), *defs]
+            # CRX 6e: the tag filter, with the names of the tags.
+            from gateway.routes.crm.tags import chat_field
+
+            tag = await chat_field(db, entity)
+            defs = [*([tag] if tag is not None else []), *defs]
     return annotate(defs, fills)
 
 

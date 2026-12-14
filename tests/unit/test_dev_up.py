@@ -167,6 +167,17 @@ class TestPreviewSwitches:
         assert held.search("CRM_FORMS_MAIL_ORGS")
         assert not held.search("CRM_FORMS_ORGS")
 
+    def test_the_file_sweep_is_held(self):
+        """STU-FILE slice 5. The sweep of Studio files deletes each stored file that
+        its own database does not name. `dev_up.sh` and `staging_refresh.sh` both
+        take production's *_ENABLED switches, and both run on a reduced copy of
+        the production database. So neither may take this one. The two patterns
+        are equal (above). Mutation: take FILE_SWEEP out of HELD, and this goes
+        red."""
+        held = re.compile(_held(BODY))
+        assert held.search("STUDIO_FILE_SWEEP_ENABLED")
+        assert not held.search("STUDIO_FILE_UPLOAD_ORGS")
+
     @needs_bash
     def test_dev_up_orgs_on_skips_the_forms_mail_switch(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DEV_UP_ORGS_ON", "CRM_FORMS_MAIL_ORGS CRM_FORMS_ORGS")
@@ -303,6 +314,32 @@ class TestStudioSwitch:
         gateway = BODY.split("gateway_env() {", 1)[1].split("\n}\n", 1)[0]
         assert '"STUDIO_ORGS=*"' in gateway
         assert "STUDIO_ORGS" not in FLAGS.read_text(encoding="utf-8")
+
+
+class TestCalendarEvents:
+    """AROH-DEMO S8b. The local stack turns on the calendar event store, both
+    halves, with no hand step. Calendar sync stays off."""
+
+    @needs_bash
+    def test_both_halves_are_on(self, tmp_path):
+        env = _print_env(tmp_path)
+        assert env["gateway"]["CALENDAR_EVENTS"] == "true"
+        assert env["web"]["NEXT_PUBLIC_CALENDAR_EVENTS"] == "1"
+
+    @needs_bash
+    def test_no_calendar_sync_name_is_set(self, tmp_path):
+        env = _print_env(tmp_path)
+        for scope, names in env.items():
+            assert not [n for n in names if n.startswith("CALENDAR_SYNC")], scope
+            assert not [n for n in names if "CALENDAR" in n and "SYNC" in n], scope
+        assert not re.search(r"CALENDAR_\w*SYNC\w*=", BODY)
+        assert "CALENDAR_SYNC" not in FLAGS.read_text(encoding="utf-8")
+
+    def test_the_lines_are_fixed_in_their_own_functions(self):
+        gateway = BODY.split("gateway_env() {", 1)[1].split("\n}\n", 1)[0]
+        web = BODY.split("web_env() {", 1)[1].split("\n}\n", 1)[0]
+        assert '"CALENDAR_EVENTS=true"' in gateway
+        assert '"NEXT_PUBLIC_CALENDAR_EVENTS=1"' in web
 
 
 class TestAppRequestsSwitch:

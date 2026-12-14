@@ -20,6 +20,13 @@ is `CHAT_RUN_PHASE_ORGS`. HRD-5 (a per-turn budget for each read tool, task
 once, and a steer seen twice counts once. A repeat answer gets the 409
 `answered_once`, and the browser sends nothing again (owner, 2026-11-23).**
 
+**Task 6156 (HRD-3 on every chat tool) is BUILT, 2026-12-12, behind
+`TOOL_ARG_SHAPES` (PR 4481, §7 rule 2). A floor tool and an MCP tool now read
+an object or list argument that the model sends as a JSON string. A string
+that does not read gets a refusal that names the shape and the next step.
+Production runs it when the flag is on there. The box had it on at
+2026-11-17.**
+
 **RUN-CEIL-1 (task 4718, parts 1 and 2) is BUILT, 2026-12-11, with no flag
 (§4.8b). An answer that used its credits keeps its work, and the chat offers
 Continue. Part 3 (a long bulk job runs in the background) is open.**
@@ -1041,7 +1048,18 @@ fences of rules 1 to 3. Until those land, the rules are advisory (R7).
    prints it, or the tool resolves a near form. A near form is a number, a
    name, a `kind:` prefix, or an email id for its thread.
 2. **Each argument works in the shape that the model sends.** The seam of
-   HRD-3 gives a JSON string or a list the shape of the schema.
+   HRD-3 gives a JSON string or a list the shape of the schema. Task 6156
+   puts the same seam on each floor tool and each MCP tool of a chat, behind
+   the same flag `TOOL_ARG_SHAPES`.
+
+   MAF shows the model only "Error: Argument
+   parsing failed." for a bad argument, because `include_detailed_errors` is
+   off. So a step of ours answers a string that does not read. For a floor
+   tool, the gate wrapper answers before any card or body. For an MCP tool,
+   `McpPermissionGate` answers before its card. The answer names the shape
+   and the next step, and the body or the server never gets the call. On
+   these two paths, the reader parses at most 200,000 characters, and only
+   the top level of the arguments.
 3. **Each failure is text with a next step.** No raw exception reaches the
    model. A refusal names a tool or a step that works.
 4. **A card names its reach.** A change to something shared says how many

@@ -442,6 +442,17 @@ _LIST_SQL = (
     "AND owner_email = :m ORDER BY updated_at DESC, id"
 )
 
+#: STU-RUN-2 (task 6019). The packages of the member that have a published
+#: version, with the manifest of THAT version in the place of the draft.
+_LIVE_LIST_SQL = (
+    "SELECT a.id::text, a.slug, a.name, a.description, a.owner_email, a.visibility, a.status, "
+    "v.manifest, a.live_version, a.created_at, a.updated_at, a.paused_at, a.paused_by "
+    "FROM apps a JOIN app_versions v ON v.organization_id = a.organization_id "
+    "AND v.app_id = a.id AND v.version = a.live_version "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.owner_email = :m ORDER BY a.updated_at DESC, a.id"
+)
+
 #: The summary of A5: no manifest, so a list of 100 packages never loads 100
 #: manifests. ``manifest_id`` is the id inside the manifest.
 _SUMMARY_SQL = (
@@ -1294,6 +1305,18 @@ SYSTEM_MANIFESTS: Mapping[str, Mapping[str, Any]] = {
     crm_objects.PACKAGE: crm_objects.MANIFEST,
 }
 
+#: The objects of each system package that join an org only on two terms
+#: (CRX 10f-1). A caller of :func:`ensure_system_package` names the object in
+#: *want*, which the route of a dark feature does only behind its flag. And
+#: the hot budget of the org holds it. :func:`_sync_system` leaves such an
+#: object out until both hold. So a dark object is never made while its flag
+#: is off, and it never refuses the objects of before. An object that the org
+#: holds already stays, because the sync never drops one. Fence:
+#: ``tests/unit/test_crm_prices_r8.py``.
+SYSTEM_WAIT_FOR_ROOM: Mapping[str, frozenset[str]] = {
+    crm_objects.PACKAGE: frozenset(crm_objects.WAIT_FOR_ROOM),
+}
+
 #: The display name of the anchor row of each system package.
 _SYSTEM_NAMES: Mapping[str, str] = {crm_objects.PACKAGE: "CRM"}
 
@@ -1418,7 +1441,8 @@ async def read_system_package(db: Any, package: str) -> SystemPackage | None:
     return None if row is None else SystemPackage(id=str(row[0]), owner=owner)
 
 
-async def ensure_system_package(db: Any, package: str) -> SystemPackage:
+async def ensure_system_package(db: Any, package: str, *,
+                                want: Collection[str] = ()) -> SystemPackage:
     """Make sure that the bound org holds the anchor row of the system
     package *package* and its objects, as :data:`SYSTEM_MANIFESTS` says.
 
@@ -1442,13 +1466,35 @@ async def ensure_system_package(db: Any, package: str) -> SystemPackage:
     refusal of the sync raises ``objects_store.ObjectsOutOfSync``, and the
     caller's transaction rolls back, so no row stays.
 
+    **The waiting objects** (CRX 10f-1). An object of
+    :data:`SYSTEM_WAIT_FOR_ROOM` joins only when *want* names it and the org
+    has room. Each other call keeps the fast path while the stored manifest
+    lacks only such objects that *want* does not name.
+
     Raises :class:`PackageStoreError` for an unknown package."""
     manifest = _system_manifest(package)
     owner = system_owner(package)
+    wanted = frozenset(want)
     row = (await db.execute(text(_SYSTEM_GET_SQL), {"owner": owner})).first()
-    if row is not None and _code_hash(_json_doc(row[1])) == _code_hash(manifest):
+    if row is not None and _in_step(package, _json_doc(row[1]), manifest, wanted):
         return SystemPackage(id=str(row[0]), owner=owner)
-    return await _sync_system(db, package, manifest)
+    return await _sync_system(db, package, manifest, want=wanted)
+
+
+def _in_step(package: str, stored: Mapping[str, Any], manifest: Mapping[str, Any],
+             wanted: frozenset[str]) -> bool:
+    """True when the code part of *stored* is *manifest*, or *manifest* less
+    some waiting objects that *wanted* does not name (CRX 10f-1). Reads
+    nothing, so the fast path stays one statement."""
+    if _code_hash(stored) == _code_hash(manifest):
+        return True
+    waiting = SYSTEM_WAIT_FOR_ROOM.get(package, frozenset()) - wanted
+    if not waiting:
+        return False
+    have = {o.get("name") for o in _objects_of(stored) if isinstance(o, Mapping)}
+    less = [o for o in _objects_of(manifest)
+            if not (isinstance(o, Mapping) and o.get("name") in waiting and o.get("name") not in have)]
+    return _code_hash(stored) == _code_hash({**manifest, "objects": less})
 
 
 async def add_org_object(db: Any, actor: str, package: str,
@@ -1509,7 +1555,8 @@ def _merged_text(doc: dict[str, Any], *, adding: bool) -> str:
 
 async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
                        add: Mapping[str, Any] | None = None,
-                       actor: str | None = None) -> SystemPackage:
+                       actor: str | None = None,
+                       want: frozenset[str] = frozenset()) -> SystemPackage:
     """Bring the anchor row of *package* to *manifest* plus the objects of the
     org, and the stored objects to both. The one writer of that row.
 
@@ -1541,6 +1588,7 @@ async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
         if add is not None:
             _check_org_room(own, add)
             own.append(dict(add))
+        manifest = await _fitting(db, package, manifest, pid, add, want)
         doc = {**manifest, "objects": [*_objects_of(manifest), *own]}
         if manifest_hash(stored) != manifest_hash(doc):
             encoded = _merged_text(doc, adding=add is not None)
@@ -1552,6 +1600,49 @@ async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
             objects=[*_objects_of(manifest), *([dict(add)] if add is not None else [])],
             keep=frozenset(str(o["name"]) for o in _org_objects(stored)))
     return SystemPackage(id=pid, owner=owner)
+
+
+def _hot_of(obj: Any) -> int:
+    """The hot fields of one object of a manifest."""
+    fields = obj.get("fields") if isinstance(obj, Mapping) else None
+    return sum(1 for f in fields or [] if isinstance(f, Mapping) and f.get("hot"))
+
+
+async def _fitting(db: Any, package: str, manifest: dict[str, Any], pid: str,
+                   add: Mapping[str, Any] | None, want: frozenset[str]) -> dict[str, Any]:
+    """*manifest* with each new object of :data:`SYSTEM_WAIT_FOR_ROOM` left
+    out that *want* does not name, or that the hot budget of the org cannot
+    hold (CRX 10f-1).
+
+    The caller holds the ``apps`` row ``FOR UPDATE``, so this call takes the
+    org lock next: the one lock order. Each other new object, and *add*,
+    takes its room first. A waiting object that the org holds already stays,
+    because the sync never drops an object. The order of the manifest decides
+    between two waiting objects. A package with no waiting object reads
+    nothing and answers *manifest* as it is."""
+    waiting = SYSTEM_WAIT_FOR_ROOM.get(package, frozenset())
+    if not waiting:
+        return manifest
+    await objects_store.lock_org(db)
+    have = {o.name for o in await objects_store.list_objects(db, pid)}
+    fresh = [o for o in _objects_of(manifest)
+             if isinstance(o, Mapping) and o.get("name") not in have]
+    room = await objects_store.hot_room(db) - _hot_of(add)
+    room -= sum(_hot_of(o) for o in fresh if o.get("name") not in waiting)
+    left_out: set[str] = set()
+    for obj in fresh:
+        if obj.get("name") in waiting:
+            if obj.get("name") not in want or _hot_of(obj) > room:
+                left_out.add(str(obj.get("name")))
+            else:
+                room -= _hot_of(obj)
+    if not left_out:
+        return manifest
+    if left_out & want:
+        _log.warning("studio.system.waits_for_room", package=package,
+                     objects=sorted(left_out & want))
+    return {**manifest, "objects": [o for o in _objects_of(manifest)
+                                    if not (isinstance(o, Mapping) and o.get("name") in left_out)]}
 
 
 async def set_org_object_options(db: Any, package: str, name: str, key: str,
@@ -1624,6 +1715,15 @@ async def get_package(db: Any, member: str, package_id: str, *,
 async def list_packages(db: Any, member: str) -> list[Package]:
     """The packages that *member* owns in the bound org, newest change first."""
     rows = (await db.execute(text(_LIST_SQL), {"m": _member(member)})).all()
+    return [_package(r) for r in rows]
+
+
+async def list_live_packages(db: Any, member: str) -> list[Package]:
+    """The packages of *member* that have a published version, newest change
+    first, each with the manifest of that version (STU-RUN-2). A caller that
+    reads real records for an owner takes the manifest from here, never from
+    the draft of :func:`list_packages`."""
+    rows = (await db.execute(text(_LIVE_LIST_SQL), {"m": _member(member)})).all()
     return [_package(r) for r in rows]
 
 
@@ -4030,6 +4130,19 @@ async def tool_version_for_review(db: Any, package_id: str, version: int,
 
 # --- the viewer read of a screen (L1b) ----------------------------------------
 
+#: STU-RUN-2 (task 6019). The files, the stored hash and the review state of
+#: the LIVE version of a package of the member. The statement takes the number
+#: from ``a.live_version``, so no caller names a version. A paused or an
+#: archived package, a package of another member or org, and a package with no
+#: published version give no row. A read only: no lock.
+_OWNER_SCREEN_SQL = (
+    "SELECT v.files, v.files_sha256, v.review_status "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id AND v.version = a.live_version "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL "
+    "AND a.owner_email = :m AND a.id = CAST(:id AS uuid)"
+)
+
 #: L1b D4. The files and the stored hash of ONE approved version of a package
 #: of the bound org. Like :data:`_REVIEW_VERSION_SQL`, it does not filter on
 #: the member, because a viewer is not the owner. RLS and the bound org scope
@@ -4060,6 +4173,43 @@ class ScreenFiles:
     files_sha256: str | None
 
 
+class ScreenRejected(Exception):
+    """An admin rejected the live version, so its code runs for nobody. The
+    route answers 403 ``not_approved``, as for a viewer (STU-RUN-2)."""
+
+
+def _screen_files(files: object, sha: object) -> ScreenFiles | None:
+    """The :class:`ScreenFiles` of the stored *files* of one version, or None
+    when it holds no screen file. A value that is not text never shows. A tool
+    version (:func:`is_tool_version`) is never a screen, even when it holds
+    ``screens/`` paths, because its approve takes no files hash."""
+    found = _loaded(files)
+    if not isinstance(found, dict) or is_tool_version(found):
+        return None
+    shown = {k: t for k, t in found.items() if is_screen_source(k) and isinstance(t, str)}
+    if not shown:
+        return None
+    return ScreenFiles(files=shown, files_sha256=None if sha is None else str(sha))
+
+
+async def owner_screen_files(db: Any, member: str, package_id: str) -> ScreenFiles | None:
+    """The screen files of the LIVE version of the package *package_id* of
+    *member* (STU-RUN-2, task 6019).
+
+    The owner runs their own published version with no approval, as the owner
+    of a stored tool does (:func:`runnable_tool_files`). A version that an admin
+    rejected raises :class:`ScreenRejected`. None for a package of another
+    member or org, a paused or an archived package, no published version, and a
+    version with no screen file. The draft files never leave here."""
+    row = (await db.execute(text(_OWNER_SCREEN_SQL), {
+        "m": _member(member), "id": _package_id(package_id)})).first()
+    if row is None:
+        return None
+    if str(row[2]) == "rejected":
+        raise ScreenRejected
+    return _screen_files(row[0], row[1])
+
+
 async def screen_paused(db: Any) -> bool:
     """True when the code switch of the bound org is paused, for the viewer
     read of a screen (L1b D4). A fault of the read answers True too, so the
@@ -4078,22 +4228,11 @@ async def approved_screen_files(db: Any, package_id: str, version: int) -> Scree
     *db* is a session that the caller opened with ``tenant_session()``. The
     caller checks first that the viewer sees an install of this version.
     Answers None when the bound org holds no such approved version, or when
-    the version holds no screen file (:func:`is_screen_source`). A value that
-    is not text never shows.
-    A tool version (:func:`is_tool_version`) is never a screen, even when it
-    holds ``screens/`` paths, because its approve takes no files hash."""
+    the version holds no screen file (:func:`_screen_files`)."""
     pid = _package_id(package_id)
     v = _version_number(version)
     row = (await db.execute(text(_APPROVED_SCREEN_SQL), {"id": pid, "v": v})).first()
-    if row is None:
-        return None
-    files = _loaded(row[0])
-    if not isinstance(files, dict) or is_tool_version(files):
-        return None
-    shown = {k: t for k, t in files.items() if is_screen_source(k) and isinstance(t, str)}
-    if not shown:
-        return None
-    return ScreenFiles(files=shown, files_sha256=None if row[1] is None else str(row[1]))
+    return None if row is None else _screen_files(row[0], row[1])
 
 
 # --- the save history of a draft (WS-STU G17) --------------------------------

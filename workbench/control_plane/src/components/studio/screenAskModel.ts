@@ -28,6 +28,10 @@
  * The door words of a refused ask or spend are written for an agent, so the model maps
  * them to member sentences (audit H5, {@link askRefusalSentence}). Fence:
  * `screenAskModel.test.ts`.
+ *
+ * STU-L1e (task 6191, owner answer 106acb63): a real click on Save stores a create or an update at once.
+ * The dispatcher decides that a real click started the call (`clicked`), and {@link runClickWrite} then
+ * runs it through `run` of the door with one new key, with no card.
  */
 import { BridgeCallError, NO_ASK_REASON, SCREEN_CALL_LIMITS } from "@/app/build/apps/lib/ccBridge";
 import type { AppRequest, AppRequestDecision, AppRequestState } from "@/lib/appRequest";
@@ -40,6 +44,9 @@ export const DECLINED_SENTENCE = "The member declined this change.";
 export const STALE_SENTENCE = "This approval is no longer valid, so make the change again.";
 /** D4 (H5). A 403 `approval_required`: no card can open for this app here. */
 export const NO_CARD_SENTENCE = "This app cannot ask for an approval here.";
+
+/** Task 5937. The words on the card after a spend that did not run and can run again. */
+export const RETRY_SENTENCE = "The change did not run. Try again.";
 
 /** The codes of a 409 that mean the request can no longer run. */
 const STALE_CODES: ReadonlySet<string> = new Set(["request_expired", "request_spent", "request_mismatch"]);
@@ -59,6 +66,19 @@ export interface OpenAskCard {
   /** Why the last approve did not land. Approve and Decline try again. */
   error: string | null;
   decide: (decision: AppRequestDecision) => void;
+  /**
+   * Task 5937. Set only on an APPROVED request that did not run (the spend failed with a busy store or
+   * a lost call). "Try again" spends it once, and it never asks the member to approve again.
+   */
+  retry?: () => void;
+  /** The retry on its way. */
+  retrying?: boolean;
+}
+
+/** Task 5937. A spend that can work on a second try: a busy store (5xx), a limit (429) or a lost call. */
+export function retryable(answer: Pick<DoorAnswer, "status">): boolean {
+  const s = answer.status ?? 0;
+  return s === 0 || s === 429 || s >= 500;
 }
 
 /**
@@ -101,6 +121,22 @@ function limited<T>(p: Promise<T>, ms: number): Promise<T> {
 /** What a screen gets for a write that ran: the `ActionResult` of the spend. */
 function ran(answer: DoorAnswer): { ok: true; data?: unknown } {
   return answer.data === undefined ? { ok: true } : { ok: true, data: answer.data };
+}
+
+/**
+ * STU-L1e D4. One click write of a screen: `run` of the door with the key `key`, and no card. The door sends
+ * the query `click=<key>` with no `ask`, so the BFF signs the direct proof and the gateway writes once as the
+ * member. The screen gets the `ActionResult` of a write that ran, or `door_refused` with the sentence of the
+ * door. The call has the 30 s limit of a call.
+ */
+export async function runClickWrite(
+  door: StudioDataDoor, action: string, args: Record<string, unknown>, gone: AbortSignal, key: string,
+  callMs: number = SCREEN_CALL_LIMITS.call_seconds * 1000,
+): Promise<unknown> {
+  if (gone.aborted) throw gone.reason;
+  const out = await limited(door.run(action, args, { click: key }), callMs);
+  if (out.ok) return out.data === undefined ? { ok: true } : { ok: true, data: out.data };
+  throw new BridgeCallError("door_refused", out.message || ACTION_FAILED);
 }
 
 /**
@@ -168,6 +204,72 @@ export async function runScreenAsk(
       throw stop();
     }
     const shown: AppRequest = request;
+    // Task 5937. The member approved this request before, and the spend did not run. The card has no
+    // Approve. "Try again" spends the request once. A refusal of a rule closes it on the server.
+    if (shown.state === "approved") {
+      return await new Promise<unknown>((resolve, reject) => {
+        let settled = false;
+        let retrying = false;
+        let error: string | null = null;
+        const finish = (end: () => void) => {
+          if (settled) return;
+          settled = true;
+          gone.removeEventListener("abort", onGone);
+          onExpire = null;
+          deps.show(null, requestId);
+          end();
+        };
+        const draw = () => {
+          if (!settled && !gone.aborted) deps.show({ request: shown, busy: null, error, decide: () => undefined, retry, retrying });
+        };
+        const onGone = () => finish(() => reject(gone.reason));
+        onExpire = () => {
+          if (!retrying) finish(() => reject(new BridgeCallError("timeout")));
+        };
+        const retry = () => {
+          if (settled || retrying) return;
+          retrying = true;
+          error = null;
+          draw();
+          void (async () => {
+            let spent: DoorAnswer;
+            try {
+              spent = await limited(door.spend!(action, requestId), callMs);
+            } catch {
+              // The answer was lost. The spend may have run.
+              spent = { ok: false, message: ACTION_FAILED, status: 0 };
+            }
+            if (spent.ok) return finish(() => resolve(ran(spent)));
+            // P2 of the review: a lost answer, or a 409 `request_spent` after one, is read back from the
+            // request. A request that ran is a success, never a stale approval.
+            if (spent.status === 0 || spent.code === "request_spent") {
+              let now: AppRequest | null = null;
+              try {
+                now = await limited(deps.readRequest(requestId), callMs);
+              } catch {
+                now = null;
+              }
+              if (now?.state === "done") return finish(() => resolve({ ok: true }));
+              if (now?.state === "approved" || (now === null && spent.status === 0)) {
+                retrying = false;
+                error = RETRY_SENTENCE;
+                draw();
+                return;
+              }
+            }
+            if (retryable(spent)) {
+              retrying = false;
+              error = RETRY_SENTENCE;
+              draw();
+              return;
+            }
+            finish(() => reject(new BridgeCallError("door_refused", askRefusalSentence(spent))));
+          })();
+        };
+        gone.addEventListener("abort", onGone, { once: true });
+        draw();
+      });
+    }
     const approveKey = deps.newKey();
     const declineKey = deps.newKey();
 

@@ -217,6 +217,10 @@ async def clear_copies(db: Any, lead: Any) -> None:
         deal = getattr(lead, "converted_deal_id", None)
         await db.execute(text(_CLEAR_SQL), {
             "lead": str(lead.id), "deal": str(deal) if deal else None})
+        # The copies of its deals that are in the Recycle bin (CRX 6d).
+        from gateway.routes.crm.recycle import forget_touches
+
+        await forget_touches(db, str(lead.id))
 
 
 def hidden_columns(org: str | None, table: str) -> frozenset[str]:

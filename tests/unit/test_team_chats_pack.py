@@ -43,7 +43,7 @@ from tests.unit.test_chat_thread_tools import MEMBER, _run
 ORG = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
 PACK = "team-chats"
-NAMES = ("list_team_chats", "search_team_chats", "read_team_chat")
+NAMES = ("list_team_chats", "search_team_chats", "read_team_chat", "team_chats_day")
 DISPATCH = "aaaaaaaa-1111-4111-8111-111111111111"
 VISITS = "bbbbbbbb-2222-4222-8222-222222222222"
 SECRET = "cccccccc-3333-4333-8333-333333333333"
@@ -68,11 +68,12 @@ def _row(n: int, body: str = "", at: datetime | None = None, **over: Any) -> dic
 
 
 def _chat(gid: str, title: str, *, reads: bool = True, count: int = 3,
-          first: datetime | None = None, last: datetime | None = None) -> dict[str, Any]:
+          first: datetime | None = None, last: datetime | None = None,
+          live: bool = False) -> dict[str, Any]:
     return {"id": gid, "title": title, "kind": "whatsapp_group", "message_count": count,
             "first_at": (first or _at(1)).isoformat() if count else None,
             "last_at": (last or _at(9, 18, 42)).isoformat() if count else None,
-            "can_read": reads}
+            "can_read": reads, "live": live}
 
 
 class Door:
@@ -84,6 +85,17 @@ class Door:
         self.found: dict[str, Any] = {"messages": [], "read_back_to": None, "more": False}
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
         self.force: dict[str, tuple[int, Any]] = {}
+        #: The answer of ``GET /team-chats/day``. None gives each group that
+        #: the member reads, with no message.
+        self.day: dict[str, Any] | None = None
+
+    def _day(self) -> dict[str, Any]:
+        if self.day is not None:
+            return self.day
+        return {"start": "x", "end": "y", "chats": [
+            {"id": c["id"], "title": c["title"], "kind": c["kind"], "live": False,
+             "message_count": 0, "people": 0, "newest_at": None, "items": [],
+             "messages": [], "left_out": 0} for c in self.chats if c["can_read"]]}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -97,6 +109,8 @@ class Door:
             return httpx.Response(200, json={"chats": self.chats, "can_manage": True})
         if path == "/team-chats/search":
             return httpx.Response(200, json=self.found)
+        if path == "/team-chats/day":
+            return httpx.Response(200, json=self._day())
         return httpx.Response(200, json=self._page(path.split("/")[2], sent))
 
     def _page(self, gid: str, sent: dict[str, Any]) -> dict[str, Any]:
@@ -256,7 +270,7 @@ async def test_the_same_calls_in_the_members_own_chat_read(door, mark, monkeypat
     with _kind("own", monkeypatch):
         said = await _each()
     assert all("Not read" not in text for text in said.values()), said
-    assert mark.asked == 3
+    assert mark.asked == len(NAMES)
 
 
 async def test_a_run_with_no_verified_member_reads_nothing(door, mark) -> None:
@@ -279,7 +293,7 @@ async def test_only_ok_gives_a_row(door, mark, answer: Any) -> None:
     assert set(said.values()) == {tc.refusal(code)}, said
     for text in said.values():
         assert "box" not in text and "Dispatch" not in text and "Arun" not in text
-    assert mark.asked == 3
+    assert mark.asked == len(NAMES)
 
 
 def test_each_answer_of_the_mark_has_its_words() -> None:
@@ -667,6 +681,63 @@ async def test_an_answer_says_what_the_history_covers(door, mark) -> None:
     assert "for one of the 2 groups it ends on 3 Dec 2026." in both
 
 
+async def test_a_live_group_never_says_that_it_misses_later_messages(door, mark) -> None:
+    """TC-9a (§7.13.1 item 6). A group with an open link of Connect WhatsApp
+    gets each new message, so the history does not end with a file."""
+    door.rows[DISPATCH] = [_row(1)]
+    door.chats[0]["live"] = True
+    door.chats[1]["live"] = True
+    with _run():
+        one = await tc.read_team_chat(chat="Dispatch")
+        listed = await tc.list_team_chats()
+        both = await tc.search_team_chats(words="box")
+    for text in (one, both, listed):
+        assert tc._LIVE in text
+        assert "does not hold a later message" not in text, text
+        assert "adds a file" not in text
+    assert f"- «Dispatch» /team-chats/{DISPATCH}\n" in listed
+    assert "messages come live from WhatsApp" in _blocks(listed)
+
+
+async def test_a_mix_names_the_live_groups_and_the_file_groups_apart(door, mark) -> None:
+    door.rows[DISPATCH] = [_row(1)]
+    door.chats[0]["live"] = True
+    door.chats[1]["last_at"] = _at(3).isoformat()
+    with _run():
+        live = await tc.read_team_chat(chat="Dispatch")
+        files = await tc.read_team_chat(chat="Site visits")
+        both = await tc.search_team_chats(words="box")
+        listed = await tc.list_team_chats()
+    assert tc._LIVE in live and "adds a file" not in live
+    assert tc._FILE in files and tc._LIVE not in files
+    assert "1 of these groups are linked to WhatsApp" in both
+    assert "The other 1 come from a file" in both and "list_team_chats" in both
+    # The title of a group stays inside the frame of the rows.
+    tail = both.split(">>>")[-1]
+    assert "Dispatch" not in tail and "Site visits" not in tail
+    assert "messages come live from WhatsApp" in _blocks(listed)
+    assert "messages come from files" in _blocks(listed)
+
+
+async def test_a_live_group_with_no_message_yet(door, mark) -> None:
+    door.chats[:] = [_chat(DISPATCH, "Dispatch", count=0, live=True)]
+    with _run():
+        text = await tc.list_team_chats()
+    assert f"The history holds no message yet. {tc._LIVE}" in text
+    assert "adds it from a file" not in text
+
+
+async def test_a_group_with_no_live_field_counts_as_files(door, mark) -> None:
+    """An older gateway sends no ``live``. Only ``true`` is live."""
+    door.rows[DISPATCH] = [_row(1)]
+    for c in door.chats:
+        c.pop("live", None)
+    door.chats[0]["live"] = "yes"
+    with _run():
+        text = await tc.read_team_chat(chat="Dispatch")
+    assert tc._FILE in text and tc._LIVE not in text
+
+
 async def test_the_list_names_the_groups_and_what_each_covers(door, mark) -> None:
     door.chats.append(_chat(SECRET, "New group", count=0))
     with _run():
@@ -674,6 +745,7 @@ async def test_the_list_names_the_groups_and_what_each_covers(door, mark) -> Non
     assert text.startswith("The member reads 3 team chats.")
     assert (f"- «Dispatch» /team-chats/{DISPATCH}\n"
             f"  3 messages, from 1 Dec 2026 to Wed 9 Dec 2026, 18:42\n"
+            f"  messages come from files\n"
             f"  id: {DISPATCH}") in _blocks(text)
     assert f"- «New group» /team-chats/{SECRET}\n  no message yet" in _blocks(text)
     assert mark.asked == 1, "a list of groups says which groups the member reads (D-TCH-3)"
@@ -690,6 +762,194 @@ async def test_no_log_line_holds_a_word_a_name_or_a_title(door, mark, caplog, ca
         await tc.search_team_chats(words="quokka-word")
     out = capsys.readouterr()
     assert "quokka" not in caplog.text + out.out + out.err
+
+
+# ── team_chats_day (TC-9b, §7.13.2) ─────────────────────────────────────────
+
+def _item(n: int, kind: str = "promise", label: str = "Will send the bill", *,
+          sure: bool = True, state: str = "open", sender: str | None = "Arun") -> dict[str, Any]:
+    return {"id": _id(900 + n), "kind": kind, "label": label, "sure": sure, "state": state,
+            "due_on": None, "message_id": _id(n), "sent_at": _at(13, 10, n).isoformat(),
+            "sender": sender, "body": f"text {n}"}
+
+
+def _day_chat(gid: str, title: str, rows: list[dict[str, Any]], *, items: tuple = (),
+              left: int = 0, people: int = 2, live: bool = False) -> dict[str, Any]:
+    return {"id": gid, "title": title, "kind": "whatsapp_group", "live": live,
+            "message_count": len(rows) + left, "people": people if rows else 0,
+            "newest_at": rows[-1]["sent_at"] if rows else None, "items": list(items),
+            "messages": rows, "left_out": left}
+
+
+def _day_sent(door: Door) -> dict[str, Any]:
+    sent = [s for _m, path, s in door.calls if path == "/team-chats/day"]
+    assert len(sent) == 1, door.calls
+    return sent[0]
+
+
+@pytest.mark.parametrize("day", ["tomorrow", "2026-13-01", "12/12/2026", "last week",
+                                 "2026-12-1", "today please"])
+async def test_a_day_of_another_shape_reads_nothing(door, mark, day: str) -> None:
+    """Item 1. The shape is checked before any request and before the mark."""
+    with _run():
+        assert await tc.team_chats_day(day) == tc.refusal("bad_day")
+    assert door.calls == [] and mark.asked == 0
+
+
+async def test_a_day_past_the_range_reads_no_day(door, mark) -> None:
+    """Item 1: from 365 days back to today, in the zone of the member."""
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    for day in (today + timedelta(days=1), today - timedelta(days=366)):
+        with _run():
+            assert await tc.team_chats_day(day.isoformat()) == tc.refusal("bad_day")
+    assert "/team-chats/day" not in "".join(door.paths())
+    assert mark.asked == 0, "a day out of range leaves the chat as it was"
+    with _run():
+        text = await tc.team_chats_day((today - timedelta(days=365)).isoformat())
+    assert "Not read" not in text
+
+
+@pytest.mark.parametrize(("day", "back"), [("today", 0), ("yesterday", 1), ("", 0),
+                                           (" Yesterday ", 1)])
+async def test_the_window_is_the_day_of_the_member(door, mark, day: str, back: int) -> None:
+    """Items 1 and 2: the day of the member, with its offset, and the messages."""
+    zone = ZoneInfo("Asia/Kolkata")
+    with _run():
+        await tc.team_chats_day(day)
+    sent = _day_sent(door)
+    start, end = (datetime.fromisoformat(sent[k]) for k in ("start", "end"))
+    assert start.utcoffset() == timedelta(hours=5, minutes=30)
+    assert start.astimezone(zone).date() == datetime.now(zone).date() - timedelta(days=back)
+    assert start.astimezone(zone).time() == datetime.min.time()
+    assert end - start == timedelta(days=1)
+    assert sent["messages"] == "true"
+    assert door.paths()[0] == "GET /team-chats", "the list and the mark come first"
+
+
+async def test_a_date_reads_that_day(door, mark) -> None:
+    day = (datetime.now(ZoneInfo("Asia/Kolkata")).date() - timedelta(days=30)).isoformat()
+    with _run():
+        await tc.team_chats_day(day)
+    assert _day_sent(door)["start"] == f"{day}T00:00:00+05:30"
+
+
+async def test_the_day_gives_each_group_its_items_then_its_messages(door, mark) -> None:
+    """Item 5. The route's order stays: most messages first. A quiet group is
+    one line. An item that is not sure says Maybe."""
+    rows = [_row(n, f"message {n}") for n in range(1, 4)]
+    door.day = {"start": "x", "end": "y", "chats": [
+        _day_chat(DISPATCH, "Dispatch", rows, items=(
+            _item(1), _item(2, "question", "When does the truck leave?", sure=False),
+            _item(3, "decision", "Ship on Monday", state="closed"),
+            {"kind": "joke", "label": "x", "message_id": _id(3)})),
+        _day_chat(VISITS, "Site visits", [])]}
+    with _run():
+        text = await tc.team_chats_day("today")
+    shown = _blocks(text)
+    assert shown.index("«Dispatch»") < shown.index("«Site visits»")
+    assert "  3 messages from 2 people, the newest at" in shown
+    assert f"«Site visits» /team-chats/{VISITS}: no message on this day." in shown
+    assert (f"«Promised: Will send the bill, Arun at 10:01» "
+            f"/team-chats/{DISPATCH}?message={_id(1)}") in shown
+    assert "«Maybe no answer yet: When does the truck leave?" in shown
+    assert "«Decided: Ship on Monday, Arun at 10:03» (closed by a later message)" in shown
+    assert "joke" not in shown
+    assert shown.index("What happened") < shown.index("The messages, oldest first")
+    assert _shown(text) == [1, 2, 3, 1, 2, 3], "each item, then each message, has its link"
+    lines = [line for line in shown.splitlines() if "message 2" in line]
+    assert lines == ["    | message 2"], "a line of a message starts with |"
+    assert text.startswith("The day ")
+    assert "2 team chats of the member: 3 messages. 1 of them had no message." in text
+    assert tc._DAY_HOW in text and "The times are in Asia/Kolkata." in text
+    assert mark.asked == 1
+
+
+async def test_a_full_day_shares_the_room_fairly(door, mark) -> None:
+    """Item 6. The answer holds MAX_CHARS at most. A small group keeps all of
+    its messages, and a big one keeps its newest ones and says what it left
+    out, with read_team_chat for them."""
+    big = [_row(n, "x" * 3_000) for n in range(1, 101)]
+    small = [_row(n, f"small {n}") for n in range(201, 204)]
+    door.day = {"start": "x", "end": "y", "chats": [
+        _day_chat(DISPATCH, "Dispatch", big, left=40, items=tuple(_item(n) for n in range(1, 6))),
+        _day_chat(VISITS, "Site visits", small)]}
+    with _run():
+        text = await tc.team_chats_day("today")
+    assert len(text) <= tc.MAX_CHARS
+    shown = _blocks(text)
+    assert all(f"small {n}" in shown for n in range(201, 204))
+    numbers = [n for n in _shown(text) if n <= 100]
+    kept = sorted(set(numbers) - set(range(1, 6)) | {n for n in numbers if numbers.count(n) > 1})
+    assert kept and kept[-1] == 100, "the newest message stays"
+    assert all(len(line) <= tc.SEARCH_BODY + 10 for line in shown.splitlines()), "1,500 at most"
+    left = re.search(r"\[(\d+) earlier messages of this group are left out\. read_team_chat "
+                     rf"with chat={DISPATCH} and since=(\S+) reads them\]", shown)
+    assert left and int(left.group(1)) >= 40 + 1
+    assert "Will send the bill" in shown, "the items come before the messages"
+
+
+async def test_many_groups_stay_inside_the_cap(door, mark) -> None:
+    """Item 6, with no limit on the groups of an org: the answer holds
+    MAX_CHARS at most, and a line counts the groups that do not fit."""
+    chats = [_day_chat(_id(5_000 + n), f"Group number {n} " + "w" * 60,
+                       [_row(n * 10 + k, "y" * 400) for k in range(5)]) for n in range(400)]
+    door.day = {"start": "x", "end": "y", "chats": chats}
+    with _run():
+        text = await tc.team_chats_day("today")
+    assert len(text) <= tc.MAX_CHARS
+    left = re.search(r"\[(\d+) more groups are left out, because the answer is full", text)
+    assert left and 0 < int(left.group(1)) < 400
+    assert "Group number 0 " in text, "the busiest group stays"
+
+
+async def test_quiet_groups_take_no_room_of_notes(door, mark) -> None:
+    """A quiet group is one line, so 400 of them all show."""
+    chats = [_day_chat(_id(5_000 + n), f"Quiet {n}", []) for n in range(400)]
+    door.day = {"start": "x", "end": "y", "chats": chats}
+    with _run():
+        text = await tc.team_chats_day("today")
+    assert len(text) <= tc.MAX_CHARS and "more groups are left out" not in text
+    assert len(re.findall(r"^- «Quiet \d+» /team-chats/", text, re.M)) == 400
+
+
+async def test_an_old_day_says_that_it_holds_no_items(door, mark) -> None:
+    """Items come for the last 30 days only, so an older day says so."""
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    with _run():
+        old = await tc.team_chats_day((today - timedelta(days=tc.ITEM_DAYS)).isoformat())
+        new = await tc.team_chats_day((today - timedelta(days=tc.ITEM_DAYS - 1)).isoformat())
+    assert tc._OLD_ITEMS in old, "items of the last 30 days end inside the 30th day back"
+    assert tc._OLD_ITEMS not in new
+
+
+async def test_the_route_decides_the_groups(door, mark) -> None:
+    """Item 3: a person who left the list between the two calls gets no group."""
+    door.day = {"start": "x", "end": "y", "chats": []}
+    with _run():
+        assert await tc.team_chats_day() == tc.refusal("no_group")
+
+
+async def test_an_admin_who_is_not_named_reads_no_day(door, mark) -> None:
+    """Item 3 and D271. The list gives the admin each group with can_read
+    false. The tool asks no day and marks nothing."""
+    for c in door.chats:
+        c["can_read"] = False
+    with _run():
+        assert await tc.team_chats_day() == tc.refusal("no_group")
+    assert door.paths() == ["GET /team-chats"] and mark.asked == 0
+
+
+async def test_a_refused_window_is_a_bad_day(door, mark) -> None:
+    door.force["GET /team-chats/day"] = (422, {"detail": {"code": "bad_window", "message": "x"}})
+    with _run():
+        assert await tc.team_chats_day() == tc.refusal("bad_day")
+
+
+async def test_the_day_calls_no_model(door, mark, monkeypatch) -> None:
+    """Item 11. The tool sends two requests, both to the gateway."""
+    with _run():
+        await tc.team_chats_day()
+    assert door.paths() == ["GET /team-chats", "GET /team-chats/day"]
 
 
 # ── The pack (§7.4, done-when 1 and 5) ──────────────────────────────────────
@@ -758,6 +1018,9 @@ def _chosen(words: str, **over: Any) -> tuple[str, ...]:
 @pytest.mark.parametrize("words", [
     "What did they say in the WhatsApp group?", "search our whatsapp groups", "any team chat",
     "read the team chats", "what is new in the group chat", "my group chats",
+    # TC-9b (§7.13.2 item 10).
+    "what happened in my groups today", "give me the daily brief", "WhatsApp summary",
+    "a group summary for yesterday",
     f"open /team-chats/{DISPATCH}?message={_id(1)}",
 ])
 def test_the_words_load_the_pack(packs, words: str) -> None:
@@ -768,7 +1031,7 @@ def test_the_words_load_the_pack(packs, words: str) -> None:
 
 @pytest.mark.parametrize("words", [
     "add Ben to the group", "open my chat list", "send a WhatsApp to Ravi", "chat with me",
-    "what happened in Dispatch this week",
+    "what happened in Dispatch this week", "what happened today",
 ])
 def test_other_words_load_no_pack(packs, words: str) -> None:
     assert PACK not in _chosen(words)

@@ -16,6 +16,11 @@ package declares. The route registers on the router of ``actions.py``, as
 3. The package. ``packages_store.get_package`` reads it for the caller. A
    package of another member or of another org, an App Workshop app and an id
    that names nothing all get 404 ``Not found``. The answer names nothing.
+   STU-RUN-2 (task 6019): the owner too runs the PUBLISHED version. The door
+   reads its number from the ``apps`` row (``studio/reach.live_package``), and
+   no query key picks a version. A draft action never runs. A package with no
+   published version gets 409 ``not_published``. One exception: the live read
+   of I11a, a ``preview=1`` call of an ``mcp:`` action of the draft.
    J2a: while ``PACKAGE_HOST_ORGS`` holds the org, a member who owns no such
    package reads the INSTALLED version that the member sees
    (``package_host/viewer.py``), and the declarations are those of that
@@ -28,7 +33,7 @@ package declares. The route registers on the router of ``actions.py``, as
    I1a: while ``STUDIO_CONNECTION_GATE_ORGS`` holds the org, a manifest
    that names a connection that the caller does not have now gets 409
    ``needs_connection`` for each action, before the declaration. With the
-   org off the list, the door is as before I1a and reads no connection. The draft decides for the owner, and the installed version
+   org off the list, the door is as before I1a and reads no connection. The published version decides for the owner, and the installed version
    for a viewer. The connections are the org rows of the bound org and the
    caller's own member rows (``package_host/resolve.met_connections``). A
    ``preview=1`` object action stays open. The row of the call holds the code.
@@ -225,6 +230,20 @@ store.
 * A refused spend answers the code of ``classify_refusal``
   (:data:`SPEND_REFUSALS`). A refused write answers 422 ``{code, message,
   rule, fieldErrors}``, as a direct write does.
+
+**A click write (STU-L1e, ``ai_studio_rows/L1.md``, task 6191).** The parent
+page of a custom screen posts a create or an update that a real click of the
+member started as a DIRECT call with the query key ``click=<uuid>``
+(``click_write.MARKER``). :func:`_mark_click` runs after the first check, so
+another org got the one 404 and a viewer got ``read_only`` first. The key opens
+only a direct, non-preview create or update of an object, for an org on
+``STUDIO_SCREEN_CLICK_WRITES_ORGS``. Each other such call gets 403
+``approval_required``, a delete and a door op too. :func:`_run_click` then
+counts the member (429 ``click_capped``) and claims the key (409
+``click_repeated``), with no session open, through ``click_write.admit``. A
+Redis fault is 503 ``store_busy``. The write is the direct write of B2c-1, and
+its audit row holds ``click: true`` and never the key. A write that did not run
+gives its key back. A direct call with no key runs as before.
 
 **The preview (G4, ``ai_studio.md`` §6.2 step 4).** A call with the query
 mark ``preview=1`` (:data:`PREVIEW_MARKER`) changes nothing outside its
@@ -486,13 +505,14 @@ from gateway.package_host import store as host_store
 from gateway.package_host import viewer as _viewer
 from gateway.package_host.flags import package_host_allowed
 from gateway.routes.apps._common import record_app_audit_bound, record_app_audit_in
-from gateway.routes.studio import actions, door_op, flags
+from gateway.routes.studio import actions, click_write, door_op, flags
 from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.studio import files_store, objects_store, packages_store, record_document
 from gateway.studio import logic as _logic
 from gateway.studio.form_view import press_refused
 from gateway.studio.logic import apply as logic_apply
 from gateway.studio.preview import emit_form_event, emit_record_event, preview_scope
+from gateway.studio.reach import live_package
 from gateway.studio.search import _reads_declared, _stop_if_cancelled
 from sqlalchemy.exc import DBAPIError, ProgrammingError, SQLAlchemyError
 
@@ -666,6 +686,15 @@ NO_PERSON = "no_person_present"
 READ_ONLY = "read_only"
 #: B2b-2b: a door op of a signed outside agent. Row B3 owns that caller.
 OUTSIDE_AGENT = "outside_agent"
+#: STU-RUN-2 (task 6019): no version of the app is published, so nothing runs.
+#: The code and the status are those of ``routes/studio/packages.py``.
+NOT_PUBLISHED = "not_published"
+NOT_PUBLISHED_STATUS = 409
+NOT_PUBLISHED_TEXT = "This app is not published yet, so publish it first, then try again."
+#: STU-RUN-2. The words of ``not_declared`` when only the draft of the owner
+#: holds the action. The code stays ``not_declared``.
+DRAFT_ONLY_TEXT = (
+    "Only the draft of this app holds this action, so publish the app first, then try again.")
 
 #: The code of each 403 and one sentence that a model can act on.
 REFUSALS: dict[str, str] = {
@@ -699,7 +728,10 @@ TOOL_WAITS_TEXT = (
 
 def _refusal_words(out: Any) -> str:
     """The words of a 403 of *out*: :data:`TOOL_WAITS_TEXT` for a tool that
-    waits for its approval, else ``REFUSALS`` of the code."""
+    waits for its approval, :data:`DRAFT_ONLY_TEXT` for an action that only
+    the draft of the owner holds, else ``REFUSALS`` of the code."""
+    if out.refusal == NOT_DECLARED and out.draft_only:
+        return DRAFT_ONLY_TEXT
     if out.refusal == SOURCE_NOT_OPEN and out.live_note == mcp_tools.LIVE_TOOL_CHANGED:
         ref = parse_uses(str(out.uses or ""))
         if ref is not None and ref.source == "mcp":
@@ -781,12 +813,13 @@ BAD_SET_TEXT = (
 #: F10b-2a. The verbs whose declared ``set`` the door merges into the data.
 SET_VERBS = frozenset({"create", "update"})
 
-#: The refusals that are not a 403 (J3a, I1a and F10b-2a): the status and the
+#: The refusals that are not a 403 (J3a, I1a, F10b-2a and STU-RUN-2): the status and the
 #: one sentence of each code. No code here is in :data:`REFUSALS`.
 _NOT_A_403: dict[str, tuple[int, str]] = {
     PACKAGE_PAUSED: (PAUSED_STATUS, PAUSED_TEXT),
     NEEDS_CONNECTION: (CONNECTION_STATUS, CONNECTION_TEXT),
     BAD_SET: (BAD_SET_STATUS, BAD_SET_TEXT),
+    NOT_PUBLISHED: (NOT_PUBLISHED_STATUS, NOT_PUBLISHED_TEXT),
 }
 
 #: The text of ``approval_required`` for a write of an object while
@@ -811,6 +844,9 @@ SPEND_REFUSALS: dict[str, tuple[int, str, str]] = {
     "spent": (409, "request_spent",
               "This approval ran once already, so send the action again with ask=1 for a "
               "new approval."),
+    "refused": (409, "request_closed",
+                "The app refused this change when it ran, so nothing was saved, and a "
+                "new ask=1 opens a new approval."),
     "expired": (409, "request_expired",
                 "This approval expired, so send the action again with ask=1 for a new "
                 "approval."),
@@ -900,8 +936,7 @@ RECORD_CHANGED_TEXT = "This record changed while its PDF was made, so make the P
 APP_CHANGED = "app_changed"
 APP_CHANGED_TEXT = "This app was published while the PDF was made, so make the PDF again."
 #: D13c-3. A render needs a live version that holds its object. The code and
-#: the status are those of ``routes/studio/packages.py`` (``NOT_PUBLISHED``).
-NOT_PUBLISHED = "not_published"
+#: the status are those of :data:`NOT_PUBLISHED`.
 NO_LIVE_VERSION_TEXT = (
     "This app has no published version, so publish it first, then make the PDF again.")
 NO_LIVE_OBJECT_TEXT = (
@@ -1009,6 +1044,9 @@ class _Outcome:
     viewer: bool = False
     #: J2a. The installed version that a viewer read, for the audit row.
     version: int | None = None
+    #: STU-RUN-2. True when the last run of :func:`_check` refused an action of
+    #: the owner that the draft declares and the published version does not.
+    draft_only: bool = False
     #: C3: the record event of a write that ran, as ``(event_type, payload)``.
     #: The door emits it after the session commits, and never in a preview.
     event: tuple[str, dict[str, Any]] | None = None
@@ -1066,11 +1104,15 @@ class _Outcome:
     #: E3-2a. The form view that a ``v2`` proof binds, while
     #: ``STUDIO_PRESS_ORGS`` holds the org. None for each other call.
     form_view: str | None = None
+    #: STU-L1e. True when the query held a click key and the first check found
+    #: the action. The audit row then holds ``click: true``, and never the key.
+    click: bool = False
+    click_key: str | None = None
 
 
-#: What the door reads an action of: the package of its owner, or the
-#: installed version that a viewer reads (J2a). Both hold ``id`` and
-#: ``manifest``. A viewer's app reaches only the read executors.
+#: What the door reads an action of: the package of its owner with the manifest
+#: of the PUBLISHED version (STU-RUN-2), or the installed version that a viewer
+#: reads (J2a). Both hold ``id`` and ``manifest``. A viewer's app reaches only the read executors.
 _App = packages_store.Package | _viewer.InstalledApp
 
 
@@ -1440,7 +1482,7 @@ def _relation_ids(fields: Any, records: Any, *, core: bool = False,
 
 def _declared_objects(package: _App) -> frozenset[str]:
     """REL-R4a. The object names that the manifest in effect declares: the
-    installed version for a viewer (J2a), and the package manifest for the
+    installed version for a viewer (J2a), and the published version for the
     owner. The spelling rule of a bare core name reads it."""
     if isinstance(package, _viewer.InstalledApp):
         return package.object_names
@@ -1460,7 +1502,7 @@ async def _relation_names(db: Any, package: _App, obj: Any, records: Any,
     cases look the same.
 
     The manifest in effect is the installed version for a viewer (J2a), and
-    the package manifest for the owner. A target that it does not read runs no
+    the published version for the owner. A target that it does not read runs no
     statement. The first :data:`~objects_store.RELATION_NAMES_CAP` distinct
     ids of the page, in the order of :func:`_relation_ids`, get a read. The
     rest answer None.
@@ -2091,6 +2133,17 @@ def _refusal_detail(out: _Outcome, message: str) -> dict[str, Any]:
     return detail
 
 
+def _draft_read(manifest: dict[str, Any], action: str) -> bool:
+    """True when the draft *manifest* of the owner declares *action* with an
+    ``mcp:`` source (STU-RUN-2). Only a ``preview=1`` call asks it: the live
+    read of I11a, in the Draft of the Studio IDE. That read takes no record, runs
+    no write and sends nothing (``mcp_tools.call_read_tool``, class A only). Each
+    other preview reads the published version, as each real call does."""
+    entry = _declared(manifest, action)
+    ref = None if entry is None else parse_uses(entry.get("uses"))
+    return ref is not None and ref.source == "mcp"
+
+
 async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
                  direct: bool = False, delegated: bool = False,
                  preview: bool = False, *,
@@ -2116,13 +2169,20 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     I1a: while ``STUDIO_CONNECTION_GATE_ORGS`` holds the org, a manifest
     that names a connection that *member* does not have now refuses each
     action with :data:`NEEDS_CONNECTION`, before the declaration, at each run
-    (:func:`_needs_connection`). The manifest is the draft for the owner, and
-    the installed version for a viewer. A *preview* of an object action stays
+    (:func:`_needs_connection`). The manifest is the published version for the
+    owner, and the installed version for a viewer. A *preview* of an object action stays
     open. The org of the gate is *org*, or the bound tenant for a workflow
     write, which passes no *org* and binds its run's org. WS-STU I9c:
     *may_use* is the ``has_permission`` of the session member, and only the
     three preview calls pass it. :func:`_needs_connection` reads it only for
-    a *preview* of the owner's own draft.
+    a *preview* of the owner.
+
+    STU-RUN-2 (task 6019): the owner runs the PUBLISHED version too
+    (``reach.live_package``), at each run. With none, each action refuses with
+    :data:`NOT_PUBLISHED`. An action that only the draft holds is
+    :data:`NOT_DECLARED`, and ``out.draft_only`` picks its words. The draft
+    decides for one call only: a *preview* of an ``mcp:`` action
+    (:func:`_draft_read`), the live read of I11a.
 
     F10b-2a: the ``set`` of an object action goes to ``out.set_values``, from
     the manifest of THIS run. A ``set`` on a verb that is not a create or an
@@ -2130,11 +2190,18 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     """
     out.uses, out.cls, out.refusal, out.unmet = None, None, None, None
     out.viewer, out.version, out.set_values = False, None, None
+    out.draft_only = False
     owned = await packages_store.get_package(db, member, pid)
     if owned is not None and owned.paused_at is not None:
         out.refusal = PACKAGE_PAUSED
         return owned, None
     package: _App | None = owned
+    if owned is not None and not (preview and _draft_read(owned.manifest, action)):
+        # STU-RUN-2: the published version, never the draft.
+        package = await live_package(db, owned)
+        if package is None:
+            out.refusal = NOT_PUBLISHED
+            return owned, None
     if package is None and package_host_allowed(org):
         package = await _viewer.installed_app(db, viewer=member, app_id=pid)
         if package is not None:
@@ -2156,6 +2223,8 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     ref = None if entry is None else parse_uses(entry.get("uses"))
     if entry is None or ref is None:
         out.refusal = NOT_DECLARED
+        out.draft_only = (owned is not None and entry is None
+                          and _declared(owned.manifest, action) is not None)
         return package, ref
     out.uses = str(entry["uses"])
     if ref.source == "object":
@@ -3192,6 +3261,18 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
     out.audited = True
 
 
+def _closes_request(out: _Outcome) -> bool:
+    """Task 5937. True when the write of a spend did not run for a reason that
+    no second try changes: a rule or field refusal (422), a record that moved
+    (409) or a record or object that is gone (404). A busy or failed store
+    (5xx) and a limit (429) are not: the request stays approved, and "Try
+    again" runs it."""
+    if out.fail is not None:
+        status = out.fail.error.status_code
+        return 400 <= status < 500 and status != 429
+    return out.missing or out.object_missing
+
+
 async def _run_spend(db: Any, org: str, member: str, package: packages_store.Package,
                      ref: UsesRef, request_id: str, out: _Outcome) -> None:
     """Run the STORED call of an approved request, in ONE session *db*.
@@ -3233,6 +3314,13 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
                 raise _Undo
     except _Undo:
         pass
+    if spent is not None and _closes_request(out):
+        # Task 5937. The write was refused for a reason that a second try keeps.
+        # The request closes, so the next ask of the change opens a new card.
+        await app_requests.close_unrun(
+            db, org=org, member=member, request_id=request_id,
+            code=out.fail.error.detail.get("code", "") if out.fail is not None
+            and isinstance(out.fail.error.detail, dict) else "write_refused")
     if spent is None:
         why = await store.classify_refusal(db, org=org, request_id=request_id, app=REQUEST_APP,
                                            member=member, binding=binding, digest=digest)
@@ -4043,7 +4131,7 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
         async with _tenant_session() as db:
             package, ref = await _check(db, member, pid, action, out, direct, delegated,
                                         preview, org=org, may_use=user.has_permission)
-            if out.refusal is not None or ref is None:
+            if out.refusal is not None or ref is None or _click_drifted(out, ref):
                 return
             if _view_refused(package, action, raw, out):
                 # E3-2a: the view check on the manifest of THIS check and the body.
@@ -4604,8 +4692,11 @@ async def _run_mode(request: Request, user: UserContext, pid: str, action: str,
     runs in :func:`_run_executor`. A render (D13c) does not: its preview only
     simulates, so it reads no body and starts no child process (G4), and a
     direct call runs :func:`_run_render`. ``refusal_for`` refused each other
-    call of a render, so each other mode fails closed."""
-    if ref.source != "object" or ref.op != RENDER_OP:
+    call of a render, so each other mode fails closed. A click write (STU-L1e)
+    runs :func:`_run_click`."""
+    if out.click:
+        await _run_click(request, user, pid, action, out, mode)
+    elif ref.source != "object" or ref.op != RENDER_OP:
         await _run_executor(request, user, pid, action, out, direct, delegated, mode,
                             request_id, preview)
     elif mode == "preview":
@@ -4614,6 +4705,61 @@ async def _run_mode(request: Request, user: UserContext, pid: str, action: str,
         await _run_render(request, user, pid, action, out)
     else:
         out.refusal = APPROVAL_REQUIRED
+
+
+def _click_drifted(out: _Outcome, ref: UsesRef) -> bool:
+    """STU-L1e. True, with ``approval_required`` set, when a click call finds at the
+    second check an action that is no create or update of an object. The owner can
+    publish a version between the checks, and a click never runs a delete."""
+    if out.click and (ref.source, ref.op) not in click_write.EXECUTORS:
+        out.refusal = APPROVAL_REQUIRED
+        return True
+    return False
+
+
+def _mark_click(out: _Outcome, ref: UsesRef | None, click: str | None, direct: bool,
+                preview: bool, organization_id: str | None) -> None:
+    """STU-L1e. Mark a call that holds a click key, after the first check. The
+    key opens only a direct create or update of an object, for an org on
+    ``STUDIO_SCREEN_CLICK_WRITES_ORGS``. Each other such call gets
+    ``approval_required``, so a click never deletes, renders, runs a logic
+    module or reaches a door op. A call with no key, or one that the first
+    check refused, stays as it is."""
+    if click is None or ref is None or out.refusal is not None:
+        return
+    out.click, out.can_ask, out.click_key = True, False, click
+    if click_write.refusal(ref.source, ref.op, direct=direct, preview=preview,
+                           organization_id=organization_id):
+        out.refusal = APPROVAL_REQUIRED
+
+
+async def _run_click(request: Request, user: UserContext, pid: str, action: str,
+                     out: _Outcome, mode: str) -> None:
+    """STU-L1e. One click write of a custom screen: the cap of the member and
+    the key (``click_write.admit``), with no session open, then the direct
+    write of B2c-1 in :func:`_run_executor`. A write that did not run gives
+    its key back. A raw fault keeps the key, because the door cannot tell if a
+    row exists."""
+    org, member, key = str(user.organization_id or ""), str(user.email), str(out.click_key)
+    admitted = await click_write.admit(org, member, key)
+    if admitted.code == click_write.CAPPED:
+        out.fail = _Fail("refused", click_write.CAPPED, HTTPException(
+            status_code=429, detail={"code": click_write.CAPPED, "message": click_write.CAPPED_TEXT},
+            headers={"Retry-After": str(max(1, admitted.retry_after))}))
+        return
+    if admitted.code == click_write.REPEATED:
+        out.fail = _Fail("refused", click_write.REPEATED, HTTPException(
+            status_code=409, detail={"code": click_write.REPEATED, "message": click_write.REPEATED_TEXT}))
+        return
+    if admitted.code is not None:
+        out.fail = _busy()
+        return
+    await _run_executor(request, user, pid, action, out, True, False, mode, None, False)
+    wrote = (out.refusal is None and out.fail is None and not out.too_large
+             and not out.missing and not out.invalid and not out.object_missing
+             and out.record is not None)
+    if not wrote:
+        await click_write.release(org, member, key)
 
 
 def _is_direct(request: Request, user: UserContext) -> bool:
@@ -4761,11 +4907,21 @@ def _audit_detail(out: _Outcome) -> dict[str, Any]:
     if out.line_rows is not None:
         # D13c-2: the size of the lines table, and no value, label or line id.
         detail["line_rows"], detail["line_columns"] = out.line_rows, out.line_columns
-    if out.viewer:
-        # J2a: the row of a viewer names the installed version that it read.
-        detail["viewer"] = True
-        detail["version"] = out.version
+    detail.update(_who_marks(out))
     return detail
+
+
+def _who_marks(out: _Outcome) -> dict[str, Any]:
+    """The marks of the audit row that say who sent the call. J2a: the row of a
+    viewer names the installed version that it read. STU-L1e: the row of a
+    click write of a custom screen holds ``click: true``, and never the key."""
+    marks: dict[str, Any] = {}
+    if out.viewer:
+        marks["viewer"] = True
+        marks["version"] = out.version
+    if out.click:
+        marks["click"] = True
+    return marks
 
 
 def _wire(value: Any) -> Any:
@@ -4779,10 +4935,15 @@ def _wire_group(group: objects_store.AggregateGroup) -> dict[str, Any]:
             "values": [_wire(v) for v in group.values]}
 
 
+def _wire_cell(cell: objects_store.AggregateCell) -> dict[str, Any]:
+    return {"key": _wire(cell.key), "key2": _wire(cell.key2), "count": cell.count,
+            "values": [_wire(v) for v in cell.values]}
+
+
 def _aggregate_answer(result: objects_store.AggregateResult) -> dict[str, Any]:
     """The one row of an aggregate, in the shape of ``parseAggregate`` (D4b).
     A measure names its field by the key only, so no field spec leaves."""
-    return {
+    answer: dict[str, Any] = {
         "measures": [{"op": m.op, "field": None if m.field is None else m.field.key}
                      for m in result.measures],
         "currencies": list(result.currencies),
@@ -4791,6 +4952,9 @@ def _aggregate_answer(result: objects_store.AggregateResult) -> dict[str, Any]:
         "folded": result.folded,
         "total": _wire_group(result.total),
     }
+    if result.cells:
+        answer["cells"] = [_wire_cell(c) for c in result.cells]  # C2d-b: two group keys
+    return answer
 
 
 def _tree_answer(page: objects_store.TreePage) -> dict[str, Any]:
@@ -4926,6 +5090,8 @@ async def invoke_action(
     # G4: the preview mark, from the query only. A bad value is 422 here,
     # before any read, so it never falls through to a live write.
     preview = _previews(request)
+    # STU-L1e: the click key, from the query only. A bad value is 422 here, before any read.
+    click = click_write.key_of(request)
     out = _Outcome(action=action)
     # The proof is read once, here, before any body read (B2c-1).
     direct = _is_direct(request, user)
@@ -4950,10 +5116,15 @@ async def invoke_action(
         out.can_ask = (allowed and ref is not None and not out.viewer
                        and (ref.source, ref.op) in DELEGATED_EXECUTORS
                        and not no_person_present())
+        # STU-L1e: after the first check, so another org got the one 404 and a
+        # viewer got read_only first.
+        _mark_click(out, ref, click, direct, preview, user.organization_id)
         # E3-2a: a bound view that this action cannot submit stops the call here.
         fits = ref is None or out.refusal is not None or not _view_refused(
             package, action, None, out)
-        if ref is not None and fits and out.uses is not None \
+        # STU-L1e: a click call of another source keeps the refusal above, so it
+        # never reaches the catalog class or a door op.
+        if ref is not None and fits and out.uses is not None and not out.click \
                 and ref.source not in ("object", "logic"):
             try:
                 out.cls = await _catalog_class(out.uses, user)

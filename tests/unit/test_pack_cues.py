@@ -133,7 +133,7 @@ WHEN = {
     # TC-3b (task 6037): the team-chats pack of the same owner.
     "team-chats": (
         "Load for what people said, promised, asked or decided in a WhatsApp group or "
-        "team chat of the company, or for a message of one."),
+        "team chat, or for the daily summary of the groups."),
     # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
     # PAR-11 part b (task 4013): and who is in a chat.
     "chat-threads": (
@@ -154,6 +154,10 @@ WHEN = {
     # WF-3c (task 6092): dark, off CRM_FORM_DRAFT_ORGS.
     "crm-form-drafts": (
         "Load to publish the changes of a live web form, or to go back to an old version of one."),
+    # CRX 10f-1 (task 6199): dark, off CRM_PRICES_ORGS.
+    "crm-prices": "Load to read the catalog products, or to read, add or change the price of one.",
+    # STU-MAPS MAPS-1b-i (task 6256): dark, off MAPS_ORGS. No route words (task 6297).
+    "maps": "Load to show places on a map: sites, customers by place, or figures by region.",
 }
 
 

@@ -1,0 +1,455 @@
+"""The names of the regions of the map in the chat (STU-MAPS MAPS-1b-i, task 6256).
+
+``show_map`` (``map_tools.py``) takes ``regions`` as ``{name: value}``. A name is a
+state of India, a country, or the key of one (``IN-KA``, ``FR``). This module is the
+ONE map from such a name to the key of the boundary files of the map part.
+
+The keys are the keys of ``apps/services/gateway/gateway/maps/data/``: the ISO
+3166-2 code of a state of India in the DataMeet file, and the ISO alpha-2 code of a
+country in the Natural Earth file. DataMeet names Uttarakhand ``IN-UK``, Telangana
+``IN-TS``, Odisha ``IN-OD``, Chhattisgarh ``IN-CG`` and the joined union territory of
+Dadra and Nagar Haveli and Daman and Diu ``IN-DH``. ``acb_skills`` cannot import the
+gateway, so this module holds a copy of the keys and the names.
+``tests/unit/test_map_tools.py`` holds the copy equal to the files, so a new build of
+the boundary files that moves a key fails there.
+
+It is pure: no I/O and no import of another module of the product.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+__all__ = [
+    "ALIASES", "BOTH", "COUNTRIES", "COUNTRY", "STATE", "STATES", "candidates", "kind_of",
+    "plain_name", "region_key", "region_name", "resolve_regions",
+]
+
+#: The states and union territories of India, keyed as ``india-states.geojson``.
+STATES: dict[str, str] = {
+    "IN-AN": "Andaman & Nicobar",
+    "IN-AP": "Andhra Pradesh",
+    "IN-AR": "Arunachal Pradesh",
+    "IN-AS": "Assam",
+    "IN-BR": "Bihar",
+    "IN-CG": "Chhattisgarh",
+    "IN-CH": "Chandigarh",
+    "IN-DH": "Dadra and Nagar Haveli and Daman and Diu",
+    "IN-DL": "Delhi",
+    "IN-GA": "Goa",
+    "IN-GJ": "Gujarat",
+    "IN-HP": "Himachal Pradesh",
+    "IN-HR": "Haryana",
+    "IN-JH": "Jharkhand",
+    "IN-JK": "Jammu & Kashmir",
+    "IN-KA": "Karnataka",
+    "IN-KL": "Kerala",
+    "IN-LA": "Ladakh",
+    "IN-LD": "Lakshadweep",
+    "IN-MH": "Maharashtra",
+    "IN-ML": "Meghalaya",
+    "IN-MN": "Manipur",
+    "IN-MP": "Madhya Pradesh",
+    "IN-MZ": "Mizoram",
+    "IN-NL": "Nagaland",
+    "IN-OD": "Odisha",
+    "IN-PB": "Punjab",
+    "IN-PY": "Puducherry",
+    "IN-RJ": "Rajasthan",
+    "IN-SK": "Sikkim",
+    "IN-TN": "Tamil Nadu",
+    "IN-TR": "Tripura",
+    "IN-TS": "Telangana",
+    "IN-UK": "Uttarakhand",
+    "IN-UP": "Uttar Pradesh",
+    "IN-WB": "West Bengal",}
+
+#: The countries, keyed as ``countries.geojson``. Four names of the file hold a
+#: broken letter (U+FFFD), so this copy writes them in full.
+COUNTRIES: dict[str, str] = {
+    "AD": "Andorra",
+    "AE": "United Arab Emirates",
+    "AF": "Afghanistan",
+    "AG": "Antigua and Barbuda",
+    "AI": "Anguilla",
+    "AL": "Albania",
+    "AM": "Armenia",
+    "AO": "Angola",
+    "AQ": "Antarctica",
+    "AR": "Argentina",
+    "AS": "American Samoa",
+    "AT": "Austria",
+    "AU": "Australia",
+    "AW": "Aruba",
+    "AX": "Åland",
+    "AZ": "Azerbaijan",
+    "BA": "Bosnia and Herzegovina",
+    "BB": "Barbados",
+    "BD": "Bangladesh",
+    "BE": "Belgium",
+    "BF": "Burkina Faso",
+    "BG": "Bulgaria",
+    "BH": "Bahrain",
+    "BI": "Burundi",
+    "BJ": "Benin",
+    "BL": "Saint Barthélemy",
+    "BM": "Bermuda",
+    "BN": "Brunei",
+    "BO": "Bolivia",
+    "BR": "Brazil",
+    "BS": "The Bahamas",
+    "BT": "Bhutan",
+    "BW": "Botswana",
+    "BY": "Belarus",
+    "BZ": "Belize",
+    "CA": "Canada",
+    "CD": "Democratic Republic of the Congo",
+    "CF": "Central African Republic",
+    "CG": "Republic of the Congo",
+    "CH": "Switzerland",
+    "CI": "Ivory Coast",
+    "CK": "Cook Islands",
+    "CL": "Chile",
+    "CM": "Cameroon",
+    "CN": "People's Republic of China",
+    "CO": "Colombia",
+    "CR": "Costa Rica",
+    "CU": "Cuba",
+    "CV": "Cape Verde",
+    "CW": "Curaçao",
+    "CY": "Cyprus",
+    "CZ": "Czech Republic",
+    "DE": "Germany",
+    "DJ": "Djibouti",
+    "DK": "Denmark",
+    "DM": "Dominica",
+    "DO": "Dominican Republic",
+    "DZ": "Algeria",
+    "EC": "Ecuador",
+    "EE": "Estonia",
+    "EG": "Egypt",
+    "ER": "Eritrea",
+    "ES": "Spain",
+    "ET": "Ethiopia",
+    "FI": "Finland",
+    "FJ": "Fiji",
+    "FK": "Falkland Islands",
+    "FM": "Federated States of Micronesia",
+    "FO": "Faroe Islands",
+    "FR": "France",
+    "GA": "Gabon",
+    "GB": "United Kingdom",
+    "GD": "Grenada",
+    "GE": "Georgia",
+    "GG": "Guernsey",
+    "GH": "Ghana",
+    "GI": "Gibraltar",
+    "GL": "Greenland",
+    "GM": "The Gambia",
+    "GN": "Guinea",
+    "GQ": "Equatorial Guinea",
+    "GR": "Greece",
+    "GS": "South Georgia and the South Sandwich Islands",
+    "GT": "Guatemala",
+    "GU": "Guam",
+    "GW": "Guinea-Bissau",
+    "GY": "Guyana",
+    "HK": "Hong Kong",
+    "HM": "Heard Island and McDonald Islands",
+    "HN": "Honduras",
+    "HR": "Croatia",
+    "HT": "Haiti",
+    "HU": "Hungary",
+    "ID": "Indonesia",
+    "IE": "Ireland",
+    "IL": "Israel",
+    "IM": "Isle of Man",
+    "IN": "India",
+    "IO": "British Indian Ocean Territory",
+    "IQ": "Iraq",
+    "IR": "Iran",
+    "IS": "Iceland",
+    "IT": "Italy",
+    "JE": "Jersey",
+    "JM": "Jamaica",
+    "JO": "Jordan",
+    "JP": "Japan",
+    "KE": "Kenya",
+    "KG": "Kyrgyzstan",
+    "KH": "Cambodia",
+    "KI": "Kiribati",
+    "KM": "Comoros",
+    "KN": "Saint Kitts and Nevis",
+    "KP": "North Korea",
+    "KR": "South Korea",
+    "KW": "Kuwait",
+    "KY": "Cayman Islands",
+    "KZ": "Kazakhstan",
+    "LA": "Laos",
+    "LB": "Lebanon",
+    "LC": "Saint Lucia",
+    "LI": "Liechtenstein",
+    "LK": "Sri Lanka",
+    "LR": "Liberia",
+    "LS": "Lesotho",
+    "LT": "Lithuania",
+    "LU": "Luxembourg",
+    "LV": "Latvia",
+    "LY": "Libya",
+    "MA": "Morocco",
+    "MC": "Monaco",
+    "MD": "Moldova",
+    "ME": "Montenegro",
+    "MF": "Saint Martin",
+    "MG": "Madagascar",
+    "MH": "Marshall Islands",
+    "MK": "North Macedonia",
+    "ML": "Mali",
+    "MM": "Myanmar",
+    "MN": "Mongolia",
+    "MO": "Macau",
+    "MP": "Northern Mariana Islands",
+    "MR": "Mauritania",
+    "MS": "Montserrat",
+    "MT": "Malta",
+    "MU": "Mauritius",
+    "MV": "Maldives",
+    "MW": "Malawi",
+    "MX": "Mexico",
+    "MY": "Malaysia",
+    "MZ": "Mozambique",
+    "NA": "Namibia",
+    "NC": "New Caledonia",
+    "NE": "Niger",
+    "NF": "Norfolk Island",
+    "NG": "Nigeria",
+    "NI": "Nicaragua",
+    "NL": "Netherlands",
+    "NO": "Norway",
+    "NP": "Nepal",
+    "NR": "Nauru",
+    "NU": "Niue",
+    "NZ": "New Zealand",
+    "OM": "Oman",
+    "PA": "Panama",
+    "PE": "Peru",
+    "PF": "French Polynesia",
+    "PG": "Papua New Guinea",
+    "PH": "Philippines",
+    "PK": "Pakistan",
+    "PL": "Poland",
+    "PM": "Saint Pierre and Miquelon",
+    "PN": "Pitcairn Islands",
+    "PR": "Puerto Rico",
+    "PS": "Palestine",
+    "PT": "Portugal",
+    "PW": "Palau",
+    "PY": "Paraguay",
+    "QA": "Qatar",
+    "RO": "Romania",
+    "RS": "Serbia",
+    "RU": "Russia",
+    "RW": "Rwanda",
+    "SA": "Saudi Arabia",
+    "SB": "Solomon Islands",
+    "SC": "Seychelles",
+    "SD": "Sudan",
+    "SE": "Sweden",
+    "SG": "Singapore",
+    "SH": "Saint Helena",
+    "SI": "Slovenia",
+    "SK": "Slovakia",
+    "SL": "Sierra Leone",
+    "SM": "San Marino",
+    "SN": "Senegal",
+    "SO": "Somalia",
+    "SR": "Suriname",
+    "SS": "South Sudan",
+    "ST": "São Tomé and Príncipe",
+    "SV": "El Salvador",
+    "SX": "Sint Maarten",
+    "SY": "Syria",
+    "SZ": "Eswatini",
+    "TC": "Turks and Caicos Islands",
+    "TD": "Chad",
+    "TF": "French Southern and Antarctic Lands",
+    "TG": "Togo",
+    "TH": "Thailand",
+    "TJ": "Tajikistan",
+    "TL": "East Timor",
+    "TM": "Turkmenistan",
+    "TN": "Tunisia",
+    "TO": "Tonga",
+    "TR": "Turkey",
+    "TT": "Trinidad and Tobago",
+    "TV": "Tuvalu",
+    "TW": "Taiwan",
+    "TZ": "Tanzania",
+    "UA": "Ukraine",
+    "UG": "Uganda",
+    "UM": "United States Minor Outlying Islands",
+    "US": "United States of America",
+    "UY": "Uruguay",
+    "UZ": "Uzbekistan",
+    "VC": "Saint Vincent and the Grenadines",
+    "VE": "Venezuela",
+    "VG": "British Virgin Islands",
+    "VI": "United States Virgin Islands",
+    "VN": "Vietnam",
+    "VU": "Vanuatu",
+    "WF": "Wallis and Futuna",
+    "WS": "Samoa",
+    "YE": "Yemen",
+    "ZA": "South Africa",
+    "ZM": "Zambia",
+    "ZW": "Zimbabwe",}
+
+#: Other names that people use. The key of each must be a key above.
+ALIASES: dict[str, str] = {
+    # States of India: an old name, a short form, the "and" of a "&".
+    "andaman and nicobar islands": "IN-AN",
+    "andaman": "IN-AN",
+    "orissa": "IN-OD",
+    "uttaranchal": "IN-UK",
+    "pondicherry": "IN-PY",
+    "nct of delhi": "IN-DL",
+    "national capital territory of delhi": "IN-DL",
+    "new delhi": "IN-DL",
+    "jammu and kashmir": "IN-JK",
+    "j and k": "IN-JK",
+    "dadra and nagar haveli": "IN-DH",
+    "daman and diu": "IN-DH",
+    "dnhdd": "IN-DH",
+    "up": "IN-UP",
+    "tamilnadu": "IN-TN",
+    # Countries: the short names and the old names.
+    "usa": "US",
+    "us": "US",
+    "united states": "US",
+    "america": "US",
+    "uk": "GB",
+    "great britain": "GB",
+    "britain": "GB",
+    "england": "GB",
+    "uae": "AE",
+    "emirates": "AE",
+    "china": "CN",
+    "prc": "CN",
+    "russian federation": "RU",
+    "korea": "KR",
+    "republic of korea": "KR",
+    "czechia": "CZ",
+    "drc": "CD",
+    "dr congo": "CD",
+    "congo": "CG",
+    "cote d ivoire": "CI",
+    "swaziland": "SZ",
+    "timor leste": "TL",
+    "burma": "MM",
+    "holland": "NL",
+    "the netherlands": "NL",
+    "macedonia": "MK",
+    "turkiye": "TR",
+    "viet nam": "VN",
+    "lao pdr": "LA",
+    "micronesia": "FM",
+}
+
+_SPACE = re.compile(r"[^a-z0-9]+")
+
+
+def plain_name(name: object) -> str:
+    """*name* in a plain form: no accent, lower case, ``&`` as ``and``, and each run
+    of other marks as one space. A leading "the" goes. "Jammu & Kashmir" and
+    "jammu and kashmir" give the same form."""
+    text = unicodedata.normalize("NFKD", str(name or ""))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).lower()
+    text = _SPACE.sub(" ", text.replace("&", " and ")).strip()
+    return text[4:] if text.startswith("the ") else text
+
+
+def _index(table: dict[str, str], prefix: str) -> dict[str, str]:
+    out = {plain_name(name): key for key, name in table.items()}
+    out.update({k: v for k, v in ALIASES.items() if v.startswith("IN-") == (prefix == "IN-")})
+    return out
+
+
+#: The names of the states of India, and the names of the countries, kept apart, so a
+#: name of one kind never reads as a name of the other.
+_STATE_NAMES = _index(STATES, "IN-")
+_COUNTRY_NAMES = _index(COUNTRIES, "")
+
+#: The kinds of a name: a state of India, a country, or both (a bare code such as
+#: ``MH``, which the CRM stores for Maharashtra and which ISO gives to the Marshall
+#: Islands).
+STATE, COUNTRY, BOTH = "state", "country", "both"
+
+
+def candidates(name: object) -> tuple[str | None, str | None]:
+    """``(state key, country key)`` that *name* can name. Either can be None.
+
+    A state of India comes from a full key (``IN-KA``), a name or an other name of
+    a state, or a bare code that the CRM stores (``KA``, ``MH``). A country comes
+    from its code (``FR``), its name or an other name. A bare code that is both,
+    such as ``MH`` or ``TN``, gives both keys, and :func:`resolve_regions` decides."""
+    raw = str(name or "").strip()
+    if not raw or len(raw) > 80:
+        return None, None
+    upper = raw.upper()
+    plain = plain_name(raw)
+    state: str | None = None
+    country: str | None = None
+    if upper in STATES:
+        state = upper
+    elif re.fullmatch(r"[A-Z]{2}", upper) and f"IN-{upper}" in STATES:
+        state = f"IN-{upper}"
+    elif plain in _STATE_NAMES:
+        state = _STATE_NAMES[plain]
+    if re.fullmatch(r"[A-Z]{2}", upper) and upper in COUNTRIES:
+        country = upper
+    elif plain in _COUNTRY_NAMES:
+        country = _COUNTRY_NAMES[plain]
+    return state, country
+
+
+def kind_of(name: object) -> str | None:
+    """:data:`STATE`, :data:`COUNTRY`, :data:`BOTH`, or None for an unknown name."""
+    state, country = candidates(name)
+    if state and country:
+        return BOTH
+    return STATE if state else COUNTRY if country else None
+
+
+def resolve_regions(names: list[str]) -> tuple[dict[str, str], bool]:
+    """The key of each name of one map, and True when the names mix states and countries.
+
+    The other names of the map decide a bare code that is both. With a state of
+    India among them, it is a state. With a country among them, it is a country.
+    With neither, it is a state, because the CRM stores the bare code of a state.
+    An unknown name is not in the answer."""
+    kinds = {name: kind_of(name) for name in names}
+    has_state = STATE in kinds.values()
+    has_country = COUNTRY in kinds.values()
+    if has_state and has_country:
+        return {}, True
+    out: dict[str, str] = {}
+    for name, kind in kinds.items():
+        state, country = candidates(name)
+        if kind == STATE or (kind == BOTH and not has_country):
+            out[name] = state  # type: ignore[assignment]
+        elif kind in (COUNTRY, BOTH):
+            out[name] = country  # type: ignore[assignment]
+    return out, False
+
+
+def region_key(name: object) -> str | None:
+    """The key of the region that *name* names alone, or None. A bare code that is
+    both a state of India and a country reads as the state (:func:`resolve_regions`)."""
+    found, _mixed = resolve_regions([str(name or "")])
+    return next(iter(found.values()), None)
+
+
+def region_name(key: str) -> str:
+    """The name of the region of *key*, from the boundary files."""
+    return STATES.get(key) or COUNTRIES.get(key) or key

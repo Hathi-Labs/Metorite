@@ -500,7 +500,10 @@ async def test_r8_an_org_with_no_module_gets_no_write(ns, app_engine) -> None:
 
     assert (await _call(ns, _member(ns.org_b), "GET", "/crm/products")).status_code == 200
     before = _row_version(ns, ns.org_b)
-    assert _manifest(ns, ns.org_b) == crm_objects.MANIFEST
+    # CRX 10f-1: the price joins only through a prices route (SYSTEM_WAIT_FOR_ROOM),
+    # so the stored manifest is the code manifest less the price.
+    assert _manifest(ns, ns.org_b) == {**crm_objects.MANIFEST, "objects": [
+        o for o in crm_objects.MANIFEST["objects"] if o["name"] not in crm_objects.WAIT_FOR_ROOM]}
     for _ in range(2):
         assert (await _call(ns, _member(ns.org_b), "GET", "/crm/products")).status_code == 200
         assert await _listed(ns, ns.org_b) == {}

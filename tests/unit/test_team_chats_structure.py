@@ -32,7 +32,11 @@ def _sources() -> Iterator[tuple[Path, str]]:
 @pytest.mark.parametrize(("table", "writer"), [
     ("team_channels", "store.py"), ("team_channel_readers", "store.py"),
     ("team_channel_messages", "ingest.py"), ("team_channel_imports", "ingest.py"),
-    ("team_channel_insights", "insights.py"), ("team_channel_insight_marks", "my_day.py")])
+    ("team_channel_insights", "insights.py"), ("team_channel_insight_marks", "my_day.py"),
+    ("team_channel_forgotten_senders", "chat_admin.py"),
+    # TC-WA-1 (task 4485, §7.12.1): the device, the links and the holes.
+    ("team_chat_wa_devices", "wa_link.py"), ("team_chat_wa_links", "wa_link.py"),
+    ("team_channel_gaps", "ingest.py")])
 def test_each_table_has_one_writer(table: str, writer: str) -> None:
     """One module adds a row. A second one is a second seam."""
     pattern = re.compile(rf"INSERT\s+INTO\s+{table}\b", re.I)
@@ -53,6 +57,21 @@ def _imports(path: Path) -> set[str]:
         elif isinstance(node, ast.Import):
             out |= {a.name for a in node.names}
     return out
+
+
+def test_each_join_of_the_payer_names_the_org_of_the_group() -> None:
+    """TC-9a (§7.13.1 item 4, R5). ``linked_by`` names a member by id, and its
+    foreign key holds no org. So each join of the payer names the org of the
+    group, beside RLS. The R8 test cannot see a missing predicate, because RLS
+    on ``app_user`` hides the member of another org there."""
+    from gateway.team_channels import insight_batch
+    from gateway.team_channels.store import _BOUND_ORG
+
+    sql = " ".join(insight_batch._GROUP.split())
+    for alias in ("i", "iu", "l", "lu", "r"):
+        assert f"{alias}.organization_id = c.organization_id" in sql, alias
+    assert "a.organization_id = r.organization_id" in sql
+    assert f"c.organization_id = {_BOUND_ORG}" in sql
 
 
 #: The modules that read an insight. A second reader is a second place where a

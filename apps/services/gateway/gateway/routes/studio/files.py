@@ -19,7 +19,10 @@ GET.
 1. The switch ``STUDIO_ORGS`` (404, no session), and the ids and the object
    name (404). A bad UUID names nothing.
 2. The owned package, through the shared resolver ``studio/reach.py``. The
-   owner of a paused package gets 423, as at the door.
+   owner of a paused package gets 423, as at the door. STU-RUN-2 (task 6019):
+   the owner reads through the PUBLISHED version (``reach.live_package``), as
+   at the door. With none published, the serve route gives 404 and the upload
+   route gives 409 ``not_published``.
 3. The install, behind ``PACKAGE_HOST_ORGS``, when the member owns no such
    package. A viewer takes a slot of ``invoke._reader_slot`` (503
    ``store_busy`` past the cap). ⚠️ The door takes the slot BEFORE it opens a
@@ -166,6 +169,9 @@ from gateway.routes.studio.invoke import (
     FIELD_INVALID,
     NEEDS_CONNECTION,
     NOT_DECLARED,
+    NOT_PUBLISHED,
+    NOT_PUBLISHED_STATUS,
+    NOT_PUBLISHED_TEXT,
     OBJECT_MISSING,
     PACKAGE_PAUSED,
     PAUSED_STATUS,
@@ -187,7 +193,7 @@ from gateway.routes.studio.invoke import (
     _busy as _write_busy,
 )
 from gateway.studio import files_store, objects_store
-from gateway.studio.reach import reach_package
+from gateway.studio.reach import Reach, live_package, reach_package
 from starlette.requests import ClientDisconnect
 
 __all__ = ["router"]
@@ -438,7 +444,9 @@ async def get_record_file(
         if reached.paused:
             raise HTTPException(status_code=PAUSED_STATUS, detail={
                 "code": PACKAGE_PAUSED, "message": PAUSED_TEXT})
-        package = reached.package
+        package = await _runs(db, reached)
+        if package is None:
+            raise _not_found()
         with _reader_slot(str(org or ""), reached.app is not None) as admitted:
             if reached.app is not None and not admitted:
                 raise _busy()
@@ -482,6 +490,15 @@ async def _open(found: files_store.RecordFile, org: str,
         raise _store_down(FILES_OFF, FILES_OFF_TEXT) from None
     except object_store.ObjectStoreError:
         raise _store_down(STORE_UNAVAILABLE, STORE_UNAVAILABLE_TEXT) from None
+
+
+async def _runs(db: Any, reached: Reach) -> Any:
+    """What the member of *reached* RUNS (STU-RUN-2): the installed version of
+    a viewer, or the package of the owner with its PUBLISHED manifest. None for
+    an owner whose app has no published version. A draft never decides here."""
+    if reached.owned is not None:
+        return await live_package(db, reached.owned)
+    return reached.app
 
 
 async def _read(db: Any, user: UserContext, package: Any, is_viewer: bool,
@@ -677,7 +694,10 @@ async def _may_upload(db: Any, user: UserContext, up: _Upload
         raise _not_found()
     if reached.paused:
         return _answer(PAUSED_STATUS, PACKAGE_PAUSED, PAUSED_TEXT), None
-    manifest = reached.package.manifest
+    package = await _runs(db, reached)
+    if package is None:
+        return _answer(NOT_PUBLISHED_STATUS, NOT_PUBLISHED, NOT_PUBLISHED_TEXT), None
+    manifest = package.manifest
     action = _write_action(manifest, up.object_name)
     unmet = await _needs_connection(db, user.email, manifest, action or "",
                                     org=user.organization_id, install=reached.app)

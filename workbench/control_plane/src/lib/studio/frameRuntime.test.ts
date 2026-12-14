@@ -37,7 +37,7 @@ import * as KitToast from "./kit/toast";
 import { arrowFor } from "@/components/ui/SelectButton";
 import { ENTITY_ICONS } from "@/components/ui/EntityPill";
 
-import { FRAME_CSP, buildSrcDoc } from "@/lib/theme/sandbox-frame";
+import { FRAME_CSP, SCREEN_MAP_CSP, buildSrcDoc } from "@/lib/theme/sandbox-frame";
 import { SCREEN_ICON_CAP } from "@/components/SandboxedHtml";
 import { THEME } from "@/lib/theme/themes";
 
@@ -52,10 +52,12 @@ import {
   KIT_MARKDOWN_SHIM,
   KIT_PICKER_SHIM,
   KIT_WRITES_SHIM,
+  MAP_KIT_ICON_NAMES,
   frameAliasCss,
   frameMarkup,
   refusedIn,
   refusedSpecifier,
+  screenIconNames,
 } from "./frameRuntime";
 import { openThroughParent } from "./kitLink";
 
@@ -316,6 +318,14 @@ describe("the frame stylesheet (L4 pin 3)", () => {
     expect(artifact).toContain("button, .cc-btn {");
     expect(screen).not.toContain("button, .cc-btn {");
     expect(screen).not.toContain(".cc-card {");
+    // STU-MAPS MAPS-1a done-when 2: a screen with the map fact gets FRAME_CSP plus `worker-src blob:` and nothing
+    // more. The artifact frame keeps FRAME_CSP with the fact too. Mutation: drop `maps &&` or `kind === "screen" &&`
+    // from the CSP pick of buildSrcDoc -> red.
+    const mapScreen = buildSrcDoc("<div></div>", THEME, "light", {}, "classic", "screen", true);
+    expect(mapScreen).toContain(`content="${SCREEN_MAP_CSP}"`);
+    expect(SCREEN_MAP_CSP.slice(FRAME_CSP.length)).toBe("; worker-src blob:");
+    expect(buildSrcDoc("<div></div>", THEME, "light", {}, "classic", "artifact", true)).toContain(`content="${FRAME_CSP}"`);
+    expect(screen).not.toContain("worker-src");
   });
 
   it("puts the stylesheet before the root, and escapes a closing tag", () => {
@@ -457,6 +467,20 @@ describe("the runtime asset of a screen (L1a D3)", () => {
     // Mutation (2026-12-09): set the screen cap back to 40 -> red, and the Download icon of FileView goes.
     expect(SCREEN_ICON_CAP - KIT_ICON_NAMES.length).toBeGreaterThanOrEqual(30);
   }, 60_000);
+
+  // STU-MAPS MAPS-1a D3. Mutation: drop "RotateCw" from MAP_KIT_ICON_NAMES -> red, and Try again loses its icon.
+  it("names each icon that the map part draws, and sends them only to a screen that imports the map", () => {
+    const part = "src/components/ui/MapView.tsx";
+    const literal = kitIconLiterals([part]);
+    const text = readFileSync(path.join(ROOT, part), "utf8");
+    for (const m of text.matchAll(/\bicon=\{([^}]*)\}/g)) for (const q of m[1].matchAll(/"([A-Z][A-Za-z0-9]+)"/g)) literal.add(q[1]);
+    expect([...literal].sort()).toEqual([...MAP_KIT_ICON_NAMES].sort());
+    const files = { "index.tsx": '<Icon name="Truck" />' };
+    expect(screenIconNames(files, true)).not.toContain("RotateCw");
+    const withMap = screenIconNames(files, true, true);
+    // The names of the screen, then the names of the map, then the kit: the cap never drops a zoom button.
+    expect(withMap.slice(0, 1 + MAP_KIT_ICON_NAMES.length)).toEqual(["Truck", ...MAP_KIT_ICON_NAMES]);
+  });
 });
 
 // L1a D5 and L1b D7. Mutations: drop the preventDefault of `openThroughParent`, or

@@ -82,6 +82,10 @@ interface SandboxedHtmlProps {
    *  marks it dead (L1a fix round, P1-1). React binds the listener when it
    *  makes the element, so the first load is never missed. */
   onFrameLoad?: (frame: HTMLIFrameElement) => void;
+  /** STU-MAPS MAPS-1a D2. The `studio_maps` fact. A `screen` frame with it gets
+   *  `SCREEN_MAP_CSP` (`FRAME_CSP` plus `worker-src blob:`). Each other frame
+   *  keeps `FRAME_CSP`. `CustomScreen` passes it. */
+  maps?: boolean;
 }
 
 function describeSubmit(payload: unknown): string {
@@ -119,6 +123,7 @@ export default function SandboxedHtml({
   iframeRef,
   kind = "artifact",
   onFrameLoad,
+  maps = false,
 }: SandboxedHtmlProps): React.ReactElement {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [autoHeight, setAutoHeight] = useState<number>(height ?? 120);
@@ -154,10 +159,12 @@ export default function SandboxedHtml({
   // published app would lose whatever the person had typed into it. First
   // paint reads them here; every change after that arrives as a patch in the
   // effect below.
+  // MAPS-1a D2: the map fact picks the CSP of a screen. `CustomScreen` puts the fact in its job, so a flip gives
+  // new html and a new document.
   const srcDoc = useMemo(
-    () => buildSrcDoc(html, THEME, mode, icons, look, kind),
+    () => buildSrcDoc(html, THEME, mode, icons, look, kind, maps),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [html],
+    [html, maps],
   );
 
   useEffect(() => {

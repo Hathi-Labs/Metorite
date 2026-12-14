@@ -96,17 +96,27 @@ export const KIT_ICON_NAMES: readonly string[] = Object.freeze([
 const ICON_PROP_RE = /\bicon\s*[:=]\s*\{?\s*["']([A-Z][A-Za-z0-9]*)["']/g;
 
 /**
+ * STU-MAPS MAPS-1a D3. The icons that the map part (`components/ui/MapView.tsx`) draws by itself: the zoom buttons,
+ * the close of the card, Try again, and the button of the credit on a narrow map. The parent adds them to the icon map
+ * of a screen that imports `@cc/ui/maps` only. `frameRuntime.test.ts` holds the list equal to the names in MapView.
+ */
+export const MAP_KIT_ICON_NAMES: readonly string[] = Object.freeze(["Plus", "Minus", "X", "RotateCw", "ChevronRight", "Info"]);
+
+/**
  * The icon names of a screen, for the icon map of the bridge (L1a D3): each
  * literal `<Icon name="X">`, `icon="X"` and `icon: "X"` of the source, then the
  * names that the kit blocks draw by themselves. A name computed at run time is
  * not seen. `files` maps each path of the screen to its source.
  */
-export function screenIconNames(files: Readonly<Record<string, string>>, codeFirst = true): string[] {
+export function screenIconNames(files: Readonly<Record<string, string>>, codeFirst = true, maps = false): string[] {
   const out = new Set<string>();
   for (const src of Object.values(files)) {
     for (const n of iconsUsedIn(src)) out.add(n);
     for (const m of src.matchAll(ICON_PROP_RE)) out.add(m[1]);
   }
+  // MAPS-1a D3: a screen that imports `@cc/ui/maps` gets the icons of the map part, before the kit names, so the cap
+  // of the icon map never drops the zoom buttons.
+  if (maps) for (const n of MAP_KIT_ICON_NAMES) out.add(n);
   // STU-LAND (task 5554): off the code-first fact, the frame gets main's icon list, with no icon of the studio kit.
   for (const n of KIT_ICON_NAMES) if (codeFirst || !STUDIO_KIT_ICON_NAMES.has(n)) out.add(n);
   return [...out];

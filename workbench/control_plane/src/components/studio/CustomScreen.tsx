@@ -72,7 +72,7 @@ import {
 } from "@/app/build/apps/lib/ccBridge";
 import { useAccess } from "@/components/AccessProvider";
 import { ScreenFactContext } from "@/components/studio/screenFact";
-import { useStudioCodeFirstOn, useStudioFileUploadOn } from "@/lib/shell/shellPrefs";
+import { useStudioCodeFirstOn, useStudioFileUploadOn, useStudioMapsOn, useStudioMapsRouteOn, useStudioScreenClickWritesOn } from "@/lib/shell/shellPrefs";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import { type PickOffer, type PickWords, createFramePicker, openPicker } from "@/lib/studio/filePick";
 import { meOf, type ScreenMe } from "@/lib/studio/screenMe";
@@ -123,7 +123,7 @@ export interface CustomScreenProps {
 type ScreenState =
   | { phase: "compiling" }
   | { phase: "failed"; error: ScreenCodeError }
-  | { phase: "ready"; html: string; icons: string[] };
+  | { phase: "ready"; html: string; icons: string[]; maps: boolean };
 
 /** One compile: the inputs that start it. A state of an older job reads as compiling. */
 interface ScreenJob {
@@ -143,6 +143,16 @@ interface ScreenJob {
   codeFirst: boolean;
   /** STU-FILE. The org may also upload files (`studio_file_upload`). Off, the SDK has no file method. */
   uploads: boolean;
+  /**
+   * STU-MAPS MAPS-1a. The `studio_maps` fact, with the code-first fact. Off: the CSP is `FRAME_CSP`, `cc.maps` is
+   * absent, and the compile refuses the two map imports. A flip starts a new compile and a new frame.
+   */
+  maps: boolean;
+  /**
+   * STU-MAPS MAPS-2 D6 (task 6250). The `studio_maps_route` fact, with `maps`. Off: `cc.maps.route` is absent and the
+   * dispatcher has no route lane. A flip starts a new compile and a new frame.
+   */
+  mapsRoute: boolean;
   attempt: number;
   /** Task 5761. The author check walks each view of the screen. */
   walk: boolean;
@@ -243,8 +253,17 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const fileUpload = useStudioFileUploadOn();
   // Task 6001: a file upload reaches the outside, so the test view has no picker and no file method.
   const uploads = codeFirst && fileUpload && !isTestDoor(door);
-  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, uploads, attempt, walk: walkViews }),
-    [files, entry, screenId, nonce, frameMe, codeFirst, uploads, attempt, walkViews]);
+  // STU-L1e (task 6191): a real click on Save stores a create or an update at once, for an org on
+  // STUDIO_SCREEN_CLICK_WRITES_ORGS. A test door writes on memory anyway, so it takes no click path.
+  const clickWrites = useStudioScreenClickWritesOn() && !isTestDoor(door);
+  // STU-MAPS MAPS-1a D1: the map imports need the curated libraries, so the fact counts only with the code-first fact.
+  // A tile holds no data of the org, so the test door of the preview gets the lane too (D7).
+  const mapsFact = useStudioMapsOn();
+  const maps = codeFirst && mapsFact;
+  const mapsRouteFact = useStudioMapsRouteOn();
+  const mapsRoute = maps && mapsRouteFact;
+  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, uploads, maps, mapsRoute, attempt, walk: walkViews }),
+    [files, entry, screenId, nonce, frameMe, codeFirst, uploads, maps, mapsRoute, attempt, walkViews]);
   // STU-LAND (task 5554): off the code-first fact the bridge gets the door with no `vet`, so an unknown action takes
   // main's path (the door answers it) and never the loud refusal of STU-CF-R3.
   const bridgeDoor = useMemo(() => (codeFirst ? door : withoutVet(door)), [codeFirst, door]);
@@ -291,9 +310,9 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   useLayoutEffect(() => {
     if (!frameJob) return;
     const ask: ScreenAskHandler | undefined = canAsk
-      ? (action, args, gone) => {
+      ? (action, args, gone, clicked) => {
           const handler = askRef.current;
-          return handler ? handler(action, args, gone) : Promise.reject(new BridgeCallError("door_refused", NO_ASK_REASON));
+          return handler ? handler(action, args, gone, clicked) : Promise.reject(new BridgeCallError("door_refused", NO_ASK_REASON));
         }
       : undefined;
     // Task 6001: a write of a test door runs on memory at once, so the count of asks for each frame does not apply.
@@ -307,14 +326,16 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
           words: () => wordsRef.current,
         })
       : undefined;
-    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker, limits });
+    // STU-MAPS MAPS-1a D4: the map lane and the credit opener, for an org with the `studio_maps` fact only.
+    // STU-MAPS MAPS-2 D6: the route lane, with the `studio_maps_route` fact only. The door of the page answers it.
+    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker, limits, clickWrites, maps: frameJob.maps, mapsRoute: frameJob.mapsRoute });
     slot.set(d);
     return () => {
       d.dispose();
       slot.clear(d);
       setOffer(null);
     };
-  }, [bridgeDoor, frameJob, slot, canAsk, uploads]);
+  }, [bridgeDoor, frameJob, slot, canAsk, uploads, clickWrites]);
   const die = () => {
     slot.dispose();
     setDeadJob(job);
@@ -420,7 +441,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
         setState({ phase: "failed", error });
         return;
       }
-      const result = await mod.screenCompiler().compile(files, runtime.version, entry, job.codeFirst);
+      const result = await mod.screenCompiler().compile(files, runtime.version, entry, job.codeFirst, job.maps);
       tell(mod.COMPILER_VERSION, runtime.version, result.ok ? null : result.error);
       if (!result.ok) {
         setState({ phase: "failed", error: result.error });
@@ -441,9 +462,11 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
       // STU-LAND (task 5554): the CSS of the screen's own classes is for a code-first org. Off, the frame holds the
       // kit CSS only, as on main, so a live screen with a class outside the kit draws as it did.
       const css = job.codeFirst && result.css ? `${runtime.css}\n${result.css}` : runtime.css;
-      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads })
+      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute })
         + frameMarkup([runtime.js, ...vendorJs, result.js], css);
-      setState({ phase: "ready", html, icons: screenIconNames(files, job.codeFirst) });
+      // MAPS-1a D3: a screen that imports the map part gets its icons too.
+      const mapIcons = job.maps && result.vendors.includes("@cc/ui/maps");
+      setState({ phase: "ready", html, icons: screenIconNames(files, job.codeFirst, mapIcons), maps: job.maps });
     })();
     return () => {
       live = false;
@@ -466,7 +489,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   }
   return (
     <div data-screen-state="ready" data-screen-id={screenId}>
-      <SandboxedHtml key={state.html} html={state.html} kind="screen" iconNames={state.icons} iframeRef={frameRef} onFrameLoad={onFrameLoad} />
+      <SandboxedHtml key={state.html} html={state.html} kind="screen" maps={state.maps} iconNames={state.icons} iframeRef={frameRef} onFrameLoad={onFrameLoad} />
       {/* STU-FILE Q6: the picker of this page. The frame never holds it. */}
       {uploads ? <input ref={pickInput} type="file" tabIndex={-1} aria-hidden="true" className="sr-only" data-screen-pick-input="" /> : null}
       {uploads && offer ? (

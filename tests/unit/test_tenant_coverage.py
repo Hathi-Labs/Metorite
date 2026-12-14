@@ -98,9 +98,13 @@ def test_exemptions_are_deliberate_and_few() -> None:
     door finds a link credential by its hash before it knows the tenant
     (``connector_link_credential``), as for ``agent_token``.
     ``test_the_connector_pairing_tables_are_exempt_with_their_reasons`` pins
-    both entries and their reasons."""
+    both entries and their reasons.
+
+    Lowered 22 → 21 by task 6061b (migration 776). ``org_group`` has the tenant
+    policy and FORCE row level security now, so it left the list.
+    ``test_the_org_group_table_is_tenant_scoped`` pins that."""
     gen = _generator()
-    assert len(gen.EXEMPT) <= 22, (
+    assert len(gen.EXEMPT) <= 21, (
         f"{len(gen.EXEMPT)} exempt tables. Each one is a table with no tenant "
         "isolation. Justify the growth explicitly."
     )
@@ -561,6 +565,22 @@ def test_the_start_order_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_agent_run_starts FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_run_seen_table_is_tenant_scoped() -> None:
+    """FORGE-W8 (task 6065, ``metorite_forge.md`` §11.6a, migration 763).
+    ``pm_agent_run_seen`` holds the marks of the members of one organization
+    who saw an ended agent run. It must never be exempt, and the committed
+    policy phase must carry it (R5). Mutation: remove the table from
+    ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "pm_agent_run_seen" in gen.discover_tables()
+    assert "pm_agent_run_seen" not in gen.EXEMPT
+    assert "pm_agent_run_seen" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_agent_run_seen FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_dispatch_cap_ledger_is_tenant_scoped() -> None:
     """H-444 gap 1 (``project_management_app.md`` §6.4, migration 575).
     ``pm_agent_dispatch_runs`` holds the agent runs of the members of one
@@ -626,11 +646,16 @@ def test_the_team_channel_tables_are_tenant_scoped(table: str) -> None:
 
 @pytest.mark.parametrize("table", ["team_channel_messages", "team_channel_readers",
                                    "team_channel_imports", "team_channel_insights",
-                                   "team_channel_insight_marks"])
+                                   "team_channel_insight_marks",
+                                   "team_channel_forgotten_senders",
+                                   "team_chat_wa_devices", "team_chat_wa_links",
+                                   "team_channel_gaps"])
 def test_the_team_chat_tables_are_tenant_scoped(table: str) -> None:
     """TC-2a (task 6036, ``team_chats.md`` §3). A message of a work group, the
     people who may read it and the file that it came from hold the data of
-    one organization. So does what happened in the group (TC-5a, task 6077). None may be exempt, and the committed policy phase must
+    one organization. So does what happened in the group (TC-5a, task 6077), and
+    the hash of a person whose messages an admin removed (TC-L3, task 6163). So do the
+    linked WhatsApp device of an org, its links and the holes (TC-WA-1, task 4485). None may be exempt, and the committed policy phase must
     carry each (R5). Mutation: remove one from ``generated/04``, and this
     fails."""
     gen = _generator()
@@ -649,6 +674,69 @@ def test_the_crm_import_tables_are_tenant_scoped(table: str) -> None:
     customer file: names, emails and phones. Neither table may be exempt, and the
     committed policy phase must carry both (R5). Mutation: remove one from
     ``generated/04``, and this fails."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["crm_tags", "crm_record_tags"])
+def test_the_crm_tag_tables_are_tenant_scoped(table: str) -> None:
+    """CRX 6e (task 6132, ``crm_complete.md`` §12). A tag names the records of one
+    organization. Neither table may be exempt, and the committed policy phase
+    must carry both (R5). Mutation: remove one from ``generated/04``, and this
+    fails."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["crm_lead_assign_rules"])
+def test_the_crm_lead_assign_rules_are_tenant_scoped(table: str) -> None:
+    """CRX 10b (task 6195, ``crm_complete.md`` §16). A rule names the members and
+    the lead lists of one organization. It may not be exempt, and the committed
+    policy phase must carry it (R5). Mutation: remove it from ``generated/04``,
+    and this fails."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["crm_deleted_records"])
+def test_the_crm_recycle_bin_is_tenant_scoped(table: str) -> None:
+    """CRX 6d (task 6114, ``crm_complete.md`` §12). The bin holds deleted records of a
+    customer. It may not be exempt, and the committed policy phase must carry it (R5).
+    Mutation: remove it from ``generated/04``, and this fails."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+@pytest.mark.parametrize("table", ["crm_targets"])
+def test_the_crm_targets_are_tenant_scoped(table: str) -> None:
+    """CRX 9c (task 6151, ``crm_complete.md`` §15). A target holds the plan of one
+    company and the address of a member. It may not be exempt, and the committed
+    policy phase must carry it (R5). Mutation: remove it from ``generated/04``,
+    and this fails."""
     gen = _generator()
     assert table in gen.discover_tables()
     assert table not in gen.EXEMPT
@@ -698,6 +786,23 @@ def test_the_team_channel_act_table_is_tenant_scoped() -> None:
     the committed policy phase must carry it (R5). Mutation: remove the table
     from ``generated/04``, and this fails."""
     table = "team_channel_acts"
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_team_channel_post_table_is_tenant_scoped() -> None:
+    """CH-TEAM-2b (task 6008, ``whatsapp_assistant_channel.md`` §19.3
+    CH-TEAM-2 decision 6, migration 784). A post row names a channel, a run
+    and a member of one organization. It may not be exempt, and the
+    committed policy phase must carry it (R5). Mutation: remove the table
+    from ``generated/04``, and this fails."""
+    table = "team_channel_posts"
     gen = _generator()
     assert table in gen.discover_tables()
     assert table not in gen.EXEMPT
@@ -1475,3 +1580,23 @@ def test_the_dataset_tables_are_tenant_scoped(table: str) -> None:
         encoding="utf-8",
     )
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_org_group_table_is_tenant_scoped() -> None:
+    """Task 6061b. ``org_group`` holds the teams of one organization, and a slug
+    is unique only inside it. So it must never be exempt again, and the
+    committed policy phase must carry it (R5). Migration 776 puts the policy
+    on a live box. Mutation: put the table back in ``EXEMPT``, or remove it
+    from ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "org_group" in gen.discover_tables()
+    assert "org_group" not in gen.EXEMPT
+    assert "org_group" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8")
+    assert "ALTER TABLE org_group FORCE  ROW LEVEL SECURITY" in policies
+    assert "CREATE POLICY org_group_tenant_isolation ON org_group" in policies
+    migration = next((_REPO / "infra" / "postgres").glob("[0-9]*_org_group_force_rls.sql"))
+    sql = migration.read_text(encoding="utf-8")
+    assert "ALTER TABLE org_group FORCE  ROW LEVEL SECURITY" in sql
+    assert "CREATE POLICY org_group_tenant_isolation ON org_group" in sql

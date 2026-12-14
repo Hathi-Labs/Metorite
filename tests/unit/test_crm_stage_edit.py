@@ -430,6 +430,22 @@ async def test_a_stage_that_a_draft_of_a_form_needs_stays(
     assert ("wait for Update" in _words(r)) == (live != "place"), r.text
 
 
+async def test_a_save_that_moves_neither_the_stage_nor_the_pipeline_is_not_refused(se) -> None:
+    """A deal can sit in a stage that its pipeline lost. A save that names its
+    own pipeline again moves nothing. Mutation: check each save that names a
+    pipeline -> red."""
+    ids, second = await _second(se)
+    sales = (await _list(se))["Sales pipeline"]["id"]
+    r = await _call(se, _admin(se.org_a), "DELETE", _path(sales, f"/{ids['proposal']}"))
+    assert r.status_code == 200, r.text
+    deal = _deal(se, ids["proposal"], sales)
+    for body, code in (({"pipeline_id": sales, "name": "Same place"}, 200),
+                       ({"pipeline_id": sales, "status_id": ids["proposal"]}, 200),
+                       ({"pipeline_id": None}, 422), ({"pipeline_id": second["id"]}, 200)):
+        got = await _call(se, _admin(se.org_a), "PATCH", f"/crm/deals/{deal}", body)
+        assert got.status_code == code, (body, got.text)
+
+
 @pytest.mark.parametrize("editor", [True, False])
 async def test_a_deal_with_no_pipeline_takes_the_stages_of_the_default_board(
     se, monkeypatch, editor: bool,
@@ -449,6 +465,7 @@ async def test_a_deal_with_no_pipeline_takes_the_stages_of_the_default_board(
                        {"status_id": ids["proposal"]})
     if editor:
         assert move.status_code == 422 and _code(move) == "stage_not_in_pipeline", move.text
+        assert "board of the default pipeline" in _words(move)
     else:
         assert move.status_code == 200, move.text
     # A default pipeline that lists no stage still allows each stage.
@@ -668,8 +685,19 @@ async def test_deal_writes_and_stage_writes_at_one_moment_never_deadlock(se, boa
             _order(se, target, [*reversed(stages)]),
             _call(se, admin, "POST", _path(target), {"status_id": stage}),
         ]
+        # Task 6186: a real deadlock ends in about 1 s (Postgres aborts one
+        # side), and the asserts below then fail on its 500 or try_again. So
+        # this wait only guards a hang. A case takes 35-37 s on an idle box,
+        # and on 2026-12-11 the 120 s wait ran out in CI while calls waited
+        # for a database connection of the shared shard Postgres.
+        # Task 6323 found why: ``_call`` built a new FastAPI app for each
+        # request, and each first request held the event loop for 2-3 s. A new
+        # connection then missed its 10 s connect limit. ``_crm_app`` now
+        # builds the app once, and a round of calls takes about 3 s. The
+        # first case in a process also pays the one-time import of the CRM
+        # routes (about 40 s on a cold Windows box), before the rounds.
         done = await asyncio.wait_for(
-            asyncio.gather(*map(turn, calls), return_exceptions=True), timeout=120)
+            asyncio.gather(*map(turn, calls), return_exceptions=True), timeout=300)
         for r in done:
             if isinstance(r, BaseException):
                 raise r

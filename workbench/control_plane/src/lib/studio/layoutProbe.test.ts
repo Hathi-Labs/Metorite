@@ -13,7 +13,7 @@
 import { describe, expect, it } from "vitest";
 import type { StudioDataDoor } from "./dataDoor";
 import {
-  DESKTOP_WIDTH, MOBILE_WIDTH, emptyDoor, emptyProbeOn, frameUrl, probeRequested, runLayoutReport,
+  DESKTOP_WIDTH, MOBILE_WIDTH, draftProbeOn, emptyDoor, emptyProbeOn, frameUrl, probeRequested, runLayoutReport,
 } from "./layoutProbe";
 import type { LNode, Measure } from "./layoutReport";
 
@@ -112,14 +112,21 @@ describe("the probe key", () => {
 
   it("the frame URL has no probe key", () => {
     expect(frameUrl("http://localhost:3101/studio/package-preview?pkg=a&layout_report=1&page=home"))
-      .toBe("http://localhost:3101/studio/package-preview?pkg=a&page=home");
+      .toBe("http://localhost:3101/studio/package-preview?pkg=a&page=home&layout_draft=1");
   });
 
   it("the frame URL of the empty pass holds the empty key once", () => {
     expect(frameUrl("http://localhost:3101/studio/package-preview?pkg=a&layout_report=1&layout_probe=empty", true))
-      .toBe("http://localhost:3101/studio/package-preview?pkg=a&layout_probe=empty");
+      .toBe("http://localhost:3101/studio/package-preview?pkg=a&layout_draft=1&layout_probe=empty");
     expect(frameUrl("http://localhost:3101/studio/package-preview?pkg=a&layout_probe=empty"))
-      .toBe("http://localhost:3101/studio/package-preview?pkg=a");
+      .toBe("http://localhost:3101/studio/package-preview?pkg=a&layout_draft=1");
+  });
+
+  // STU-RUN-2 (task 6019). Mutation: drop `framed &&` in `draftProbeOn`. A member could then open the draft. Red.
+  it("draws the draft in a frame of the probe only", () => {
+    expect(draftProbeOn("pkg=a&layout_draft=1", true)).toBe(true);
+    expect(draftProbeOn("pkg=a&layout_draft=1", false)).toBe(false);
+    expect(draftProbeOn("pkg=a", true)).toBe(false);
   });
 });
 

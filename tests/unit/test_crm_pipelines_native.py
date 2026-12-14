@@ -31,6 +31,8 @@ on that skip.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import json
 import re
 from pathlib import Path
@@ -242,24 +244,57 @@ def test_this_suite_is_named_in_both_must_run_lists() -> None:
 # ── The database tests ──────────────────────────────────────────────────────
 
 
-async def _call(
-    p: Any, user: Any, method: str, path: str, body: dict | None = None, *,
-    headers: dict[str, str] | None = None, params: dict[str, str] | None = None,
-) -> Any:
-    """One request through the real ``/crm`` router. The tenant comes from the user."""
-    import httpx
+#: The user of the request that runs now. Each request of ``asyncio.gather``
+#: runs in its own task, with its own copy of this value.
+_CALL_USER: contextvars.ContextVar[Any] = contextvars.ContextVar("crm_call_user")
+
+#: The one test app: (the router it was built from, the app).
+_CRM_APP: list[tuple[Any, Any]] = []
+
+
+def _crm_app() -> Any:
+    """The ``/crm`` test app, built once for the process.
+
+    ⚠️ **Task 6323: do not build an app per request.** FastAPI builds the
+    handler state of the routes at the first request to an app. That is 2-3 s
+    of CPU on the event loop for the ``/crm`` router. With an app per request,
+    four requests at once (the deadlock test of ``test_crm_stage_edit.py``) held
+    the loop so long that a new pool connection could not finish its password
+    handshake in ``db_connect_timeout`` (10 s). The test then failed with
+    ``TimeoutError`` in CI and in the 21:30 UTC release of 2026-12-13. The user
+    of a request comes from ``_CALL_USER``, so one app serves every user.
+    Fence: ``test_the_crm_test_app_is_built_once``.
+    """
     from acb_auth import get_current_user
-    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+    from acb_common.db import bind_tenant
     from fastapi import FastAPI
     from gateway.routes import crm as crm_package
 
+    if _CRM_APP and _CRM_APP[0][0] is crm_package.router:
+        return _CRM_APP[0][1]
+
     async def _caller() -> Any:
+        user = _CALL_USER.get()
         bind_tenant(user.organization_id)
         return user
 
     app = FastAPI()
     app.include_router(crm_package.router)
     app.dependency_overrides[get_current_user] = _caller
+    _CRM_APP[:] = [(crm_package.router, app)]
+    return app
+
+
+async def _call(
+    p: Any, user: Any, method: str, path: str, body: dict | None = None, *,
+    headers: dict[str, str] | None = None, params: dict[str, str] | None = None,
+) -> Any:
+    """One request through the real ``/crm`` router. The tenant comes from the user."""
+    import httpx
+    from acb_common.db import clear_tenant, release_tenant
+
+    app = _crm_app()
+    token = _CALL_USER.set(user)
     scope = clear_tenant()
     try:
         async with (
@@ -272,6 +307,50 @@ async def _call(
                 method, path, json=body, headers=headers or {}, params=params)
     finally:
         release_tenant(scope)
+        _CALL_USER.reset(token)
+
+
+async def test_the_crm_test_app_is_built_once(pns, monkeypatch) -> None:
+    """Task 6323. Two requests through ``_call`` build one app. Mutation: build
+    a new app in ``_call``, or empty ``_CRM_APP`` there -> two apps -> red.
+    Mutation: read the user of the first request -> the second sees the wrong
+    user -> red."""
+    import fastapi
+    from acb_auth import get_current_user
+
+    built: list[Any] = []
+
+    class _Counted(fastapi.FastAPI):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            built.append(self)
+            super().__init__(*args, **kwargs)
+
+    # A new cache for this test only: monkeypatch puts the shared app back.
+    monkeypatch.setitem(globals(), "_CRM_APP", [])
+    monkeypatch.setattr(fastapi, "FastAPI", _Counted)
+    for _ in range(2):
+        r = await _call(pns, _admin(pns.org_a), "GET", "/crm/pipelines")
+        assert r.status_code == 200, r.text
+    assert len(built) == 1, f"_call built {len(built)} apps for 2 requests"
+
+    app = _crm_app()
+    assert app is built[0]
+    caller = app.dependency_overrides[get_current_user]
+
+    class _U:
+        def __init__(self, org: str) -> None:
+            self.organization_id = org
+
+    async def _as(user: Any) -> Any:
+        token = _CALL_USER.set(user)
+        try:
+            await asyncio.sleep(0)
+            return await caller()
+        finally:
+            _CALL_USER.reset(token)
+
+    one, two = _U("11111111-1111-4111-8111-111111111111"), _U("22222222-2222-4222-8222-222222222222")
+    assert await asyncio.gather(_as(one), _as(two)) == [one, two]
 
 
 @pytest.fixture
@@ -1220,6 +1299,24 @@ async def test_mirror_gives_409_and_its_warning_days_reach_every_pipeline(pns) -
     for pipeline in (amc["id"], ids["pipeline"], None):
         lane = (await _lanes(pns, admin, pipeline))["Proposal"]
         assert (lane["probability"], lane["max_dwell_days"]) == (70, 12), pipeline
+
+
+async def test_an_empty_pipeline_of_a_deal_is_refused(pns) -> None:
+    """It was a 500 on a deal with no pipeline, because the column takes no text."""
+    ids = _seed(pns, pns.org_a)
+    admin = _admin(pns.org_a)
+    deal = (await _call(pns, admin, "POST", "/crm/deals",
+                        {"name": "A deal", "status_id": ids["proposal"]})).json()
+    with pns.admin_engine.begin() as conn:
+        conn.execute(text("UPDATE crm_deals SET pipeline_id = NULL WHERE id = CAST(:i AS uuid)"),
+                     {"i": deal["id"]})
+    for empty in ("", "  "):
+        for method, path, body in (("PATCH", f"/crm/deals/{deal['id']}", {}),
+                                   ("POST", "/crm/deals", {"name": "B"})):
+            res = await _call(pns, admin, method, path, {**body, "pipeline_id": empty})
+            assert res.status_code == 422, (method, res.text)
+    res = await _call(pns, admin, "PATCH", f"/crm/deals/{deal['id']}", {"pipeline_id": None})
+    assert res.status_code == 200, res.text
 
 
 async def test_a_new_a_moved_and_a_converted_deal_read_the_membership(pns) -> None:

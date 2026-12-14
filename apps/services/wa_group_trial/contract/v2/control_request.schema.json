@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The plain body of each /v2/* call of the gateway. The org is in the signed header only",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [],
+  "properties": {}
+}

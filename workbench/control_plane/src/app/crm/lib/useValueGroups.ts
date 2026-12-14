@@ -7,7 +7,7 @@
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import { useModeRead } from "./useCrmMode";
-import { VALUE_GROUPS_KEY, readValueGroups, type ValueGroupsBody } from "./valueGroups";
+import { VALUE_GROUPS_DEALS_KEY, VALUE_GROUPS_KEY, readValueGroups, type ValueGroupsBody } from "./valueGroups";
 
 export type ValueGroupsState = {
   /** True when `CRM_VALUE_GROUPS_ORGS` holds this organization. */
@@ -21,13 +21,16 @@ export type ValueGroupsState = {
   refresh: () => void;
 };
 
-/** `wanted`: this screen draws the groups. Else only `on` is read. */
-export function useValueGroups(wanted: boolean): ValueGroupsState {
+const readWithDeals = () => readValueGroups(true);
+const readPlain = () => readValueGroups();
+
+/** `wanted`: this screen draws the groups. Else only `on` is read. `deals`: with the sources of deals too. */
+export function useValueGroups(wanted: boolean, deals = false): ValueGroupsState {
   const mode = useModeRead(true);
   const on = mode.body?.value_groups === true;
   const res = useCachedResource<ValueGroupsBody>(
-    on && wanted ? VALUE_GROUPS_KEY : null,
-    readValueGroups,
+    on && wanted ? (deals ? VALUE_GROUPS_DEALS_KEY : VALUE_GROUPS_KEY) : null,
+    deals ? readWithDeals : readPlain,
   );
   return {
     on,

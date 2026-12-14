@@ -167,7 +167,8 @@ var STUDIO_LIMITS = {
     door_calls_per_second: 20,
     upload_bytes: 15728640,
     pick_seconds: 300,
-    uploads_per_mount: 20
+    uploads_per_mount: 20,
+    map_tile_bytes: 524288
   },
   server: {
     source_bytes: 262144,
@@ -209,9 +210,16 @@ var SCREEN_VENDOR_IMPORTS = Object.freeze([
   { spec: "@react-three/drei", version: "10.7.9", needs: ["three", "@react-three/fiber"] },
   { spec: "mathjs", version: "15.3.0", needs: [] },
   { spec: "@dnd-kit/core", version: "6.3.1", needs: [] },
-  { spec: "@dnd-kit/sortable", version: "10.0.0", needs: ["@dnd-kit/core"] }
+  { spec: "@dnd-kit/sortable", version: "10.0.0", needs: ["@dnd-kit/core"] },
+  // STU-MAPS MAPS-1a D3 (task 6291), dark behind the `studio_maps` fact. The engine, with its worker and its CSS, and
+  // the one map part for a screen (`kit/maps.tsx`, a build of `components/ui/MapView.tsx`).
+  { spec: "maplibre-gl", version: "6.22.0", needs: [], dark: "maps", css: "dist/maplibre-gl.css", worker: "dist/maplibre-gl-worker.mjs" },
+  { spec: "@cc/ui/maps", version: "kit", needs: ["maplibre-gl"], dark: "maps", source: "kit", entry: "src/lib/studio/kit/maps.tsx" }
 ].map((v) => Object.freeze(v)));
 var SCREEN_VENDOR_SPECS = Object.freeze(SCREEN_VENDOR_IMPORTS.map((v) => v.spec));
+function vendorSpecsFor(maps) {
+  return SCREEN_VENDOR_IMPORTS.filter((v) => !v.dark || v.dark === "maps" && maps).map((v) => v.spec);
+}
 function vendorLoadOrder(specs) {
   const out = [];
   const visit = (spec) => {
@@ -265,7 +273,7 @@ function joinPath(fromFile, spec) {
   return parts.join("/");
 }
 var EXTENSIONS = ["", ".tsx", ".ts", ".jsx", ".js", "/index.tsx", "/index.ts"];
-function resolveScreenImport(spec, importer, files, vendors = true) {
+function resolveScreenImport(spec, importer, files, vendors = true, maps = false) {
   if (spec.startsWith("./") || spec.startsWith("../")) {
     const base = joinPath(importer, spec);
     if (base !== null) {
@@ -280,12 +288,13 @@ function resolveScreenImport(spec, importer, files, vendors = true) {
     return { kind: "refused", why: `The file "${spec}" is not a file of this screen.` };
   }
   if (SCREEN_ALLOWED_IMPORTS.includes(spec)) return { kind: "runtime", spec };
-  if (vendors && SCREEN_VENDOR_SPECS.includes(spec)) return { kind: "vendor", spec };
+  const allowed = vendorSpecsFor(maps);
+  if (vendors && allowed.includes(spec)) return { kind: "vendor", spec };
   const hint = spec === "lucide-react" || spec.startsWith("lucide-react/") ? " Draw icons with Icon from @cc/ui/blocks." : "";
   if (!vendors) return { kind: "refused", why: `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client or @cc/ui/blocks.${hint}` };
   return {
     kind: "refused",
-    why: `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: ${SCREEN_VENDOR_SPECS.join(", ")}.${hint}`
+    why: `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: ${allowed.join(", ")}.${hint}`
   };
 }
 var ENTRY_NS = "cc-screen-entry";
@@ -297,14 +306,14 @@ var COMPUTED_IMPORT_TEXT = 'A screen may not import a computed name. Write the n
 function loaderOf(p) {
   return p.endsWith(".tsx") ? "tsx" : p.endsWith(".ts") ? "ts" : p.endsWith(".jsx") ? "jsx" : "js";
 }
-function screenImportPlugin(files, entry = SCREEN_ENTRY, vendors = /* @__PURE__ */ new Set(), allowVendors = true) {
+function screenImportPlugin(files, entry = SCREEN_ENTRY, vendors = /* @__PURE__ */ new Set(), allowVendors = true, maps = false) {
   return {
     name: "cc-screen-imports",
     setup(b) {
       b.onResolve({ filter: /.*/ }, (args) => {
         if (args.kind === "entry-point") return { path: "entry", namespace: ENTRY_NS };
         const importer = args.namespace === FILE_NS ? args.importer : SCREEN_ENTRY;
-        const to = resolveScreenImport(args.path, importer, files, allowVendors);
+        const to = resolveScreenImport(args.path, importer, files, allowVendors, maps);
         if (to.kind === "file") return { path: to.path, namespace: FILE_NS };
         if (to.kind === "runtime") return { path: to.spec, namespace: RUNTIME_NS };
         if (to.kind === "vendor") {
@@ -373,7 +382,7 @@ function problemOf(m, entry) {
   const file = (loc?.file ?? entry).replace(new RegExp(`^(?:${FILE_NS}|${ENTRY_NS}):`), "");
   return { file, line: loc?.line ?? 1, column: (loc?.column ?? 0) + 1, text: isComputedImport(m) ? COMPUTED_IMPORT_TEXT : m.text };
 }
-async function compileWithEsbuild(esbuild2, files, entry = SCREEN_ENTRY, tailwind, allowVendors = true) {
+async function compileWithEsbuild(esbuild2, files, entry = SCREEN_ENTRY, tailwind, allowVendors = true, maps = false) {
   const refused = sourceRefusal(files, entry);
   if (refused) return { ok: false, error: refused };
   const used = /* @__PURE__ */ new Set();
@@ -394,7 +403,7 @@ async function compileWithEsbuild(esbuild2, files, entry = SCREEN_ENTRY, tailwin
       // Keep each import that has no `type` mark, so an unused import outside the
       // standard set is refused too, and is never left out without a word.
       tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
-      plugins: [screenImportPlugin(files, entry, used, allowVendors)]
+      plugins: [screenImportPlugin(files, entry, used, allowVendors, maps)]
     });
     let css = "";
     if (tailwind) {

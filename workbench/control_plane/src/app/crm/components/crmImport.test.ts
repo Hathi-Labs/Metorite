@@ -47,7 +47,7 @@ const draft: ImportRun = {
 };
 const none = vi.fn();
 const handlers: ImportHandlers = {
-  onEntity: none, onFile: none, onSheet: none, onPatch: none, onStart: none, onStop: none,
+  onEntity: none, onFile: none, onTag: none, onSheet: none, onPatch: none, onStart: none, onStop: none,
   onUndo: none, onRemove: none, onDownload: none, onOpen: none,
 };
 const html = (run: ImportRun | null, more: Partial<Parameters<typeof ImportView>[0]> = {}) =>
@@ -55,6 +55,17 @@ const html = (run: ImportRun | null, more: Partial<Parameters<typeof ImportView>
     createElement(ImportView, { runs: [], run, entity: "leads", handlers, ...more }),
   );
 const ids = (ctx: Parameters<typeof visibleSections>[0]) => visibleSections(ctx).map((s) => s.id);
+
+describe("a draft with a tag, after the tags go off", () => {
+  it("says that it adds no tag, and it still starts", () => {
+    const tagged = { ...draft, tag_id: "t1" };
+    const off = html(tagged, { tagsOff: true });
+    expect(off).toContain(im.NO_TAGS);
+    expect(off).not.toContain("deleted");
+    expect(html(tagged)).not.toContain(im.NO_TAGS);
+    expect(html({ ...draft, tag_id: null }, { tagsOff: true })).not.toContain(im.NO_TAGS);
+  });
+});
 
 describe("the section", () => {
   it("shows to an admin of a Native CRM with the flag, and to nobody else", () => {
@@ -201,7 +212,7 @@ describe("the calls", () => {
     expect(init.headers["Content-Type"]).toBe("application/octet-stream");
     vi.unstubAllGlobals();
     const proxy = read("../../api/crm/[...path]/route.ts");
-    expect(proxy).toContain('const FILE_PATHS = new Set(["imports"])');
+    expect(proxy).toContain('const FILE_PATHS = new Set(["imports", "prices/import"])');
     expect(proxy).toMatch(/if \(file\) \{\s*init\.body = await req\.arrayBuffer\(\)/);
   });
 });

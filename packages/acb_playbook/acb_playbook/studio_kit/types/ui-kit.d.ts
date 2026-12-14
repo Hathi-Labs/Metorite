@@ -805,6 +805,7 @@ export type Row = Record<string, unknown>;
 
 export interface RunOptions {
     view?: string;
+    click?: string;
 }
 
 export interface ScreenMe {

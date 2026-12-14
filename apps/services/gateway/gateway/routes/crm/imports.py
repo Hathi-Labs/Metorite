@@ -65,7 +65,7 @@ from acb_common.db import bind_tenant, release_tenant
 from fastapi import Depends, HTTPException, Query, Request, Response
 from gateway import table_file
 from gateway.csv_export import csv_cell, csv_document
-from gateway.routes.crm import change_log, flags
+from gateway.routes.crm import change_log, flags, tags
 from gateway.routes.crm import import_plan as ip
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.change_log import Change, Logged, log_change, quoted
@@ -122,7 +122,8 @@ ROW_DAYS = 30
 RESUME_HOURS = 24
 
 _ADMIN = [Depends(flags.require_crm_import), require_permission(ADMIN_PERMISSION)]
-_NOUNS = {"leads": ("lead", "leads"), "contacts": ("person", "people"),
+_NOUNS = {"leads": ("lead", "leads"), "deals": ("deal", "deals"),
+          "contacts": ("person", "people"),
           "organizations": ("company", "companies")}
 
 
@@ -201,6 +202,8 @@ class ImportOut(BaseModel):
     sheets: list[str] = Field(default_factory=list)
     encoding: str | None = None
     on_match: Literal["skip", "update"]
+    #: The tag of each record that it adds or updates (CRX 6e).
+    tag_id: str | None = None
     total: int
     done: int
     counts: dict[str, int]
@@ -230,6 +233,8 @@ class ImportPatch(BaseModel):
     date_order: Literal["dmy", "mdy"] | None = None
     number_style: Literal["point", "comma"] | None = None
     on_match: Literal["skip", "update"] | None = None
+    #: CRX 6e: the tag of each record that it adds or updates. Empty for none.
+    tag_id: str | None = Field(default=None, max_length=60)
 
 
 # ── The store ───────────────────────────────────────────────────────────────
@@ -237,7 +242,7 @@ class ImportPatch(BaseModel):
 _RUN_COLUMNS = (
     "id, entity, file_name, file_sha, sheet, sheets, encoding, headers, mapping, "
     "date_order, number_style, on_match, state, total, done, counts, created_by, created_at, "
-    "started_at, finished_at, change_id, "
+    "started_at, finished_at, change_id, kind, tag_id, "
     f"(state = 'running' AND beat_at < now() - interval '{STALE_SECONDS} seconds') AS paused, "
     f"(state = 'done' AND finished_at > now() - interval '{ROW_DAYS} days') AS fresh"
 )
@@ -247,7 +252,7 @@ _RUN_SQL = (
 )
 _LIST_SQL = (
     f"SELECT {_RUN_COLUMNS} FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
-    "ORDER BY created_at DESC, id LIMIT 20"
+    "AND kind = 'file' ORDER BY created_at DESC, id LIMIT 20"
 )
 _INSERT_RUN_SQL = (
     "INSERT INTO crm_import_runs (organization_id, id, entity, file_name, file_sha, sheet, "
@@ -303,15 +308,19 @@ _SWEEP_SQL = (
     "WHERE t.organization_id = CAST(:org AS uuid) AND r.organization_id = t.organization_id "
     f"AND r.id = t.run_id AND r.finished_at < now() - interval '{ROW_DAYS} days'",
 )
+#: A file waits for a week, because its card shows "Continue". No screen shows a
+#: bulk edit that paused, so it ends after a day, and then it has its Undo.
 _STUCK_SQL = (
     "SELECT id FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
     "AND state = 'running' AND COALESCE(beat_at, started_at, created_at) < now() - "
-    f"interval '{DRAFT_DAYS} days'"
+    f"CASE WHEN kind = 'bulk' THEN interval '{RESUME_HOURS} hours' "
+    f"ELSE interval '{DRAFT_DAYS} days' END"
 )
 _LOST_SQL = (
     "SELECT id FROM crm_import_runs WHERE organization_id = CAST(:org AS uuid) "
     f"AND state = 'running' AND beat_at < now() - interval '{STALE_SECONDS} seconds' "
-    f"AND beat_at > now() - interval '{RESUME_HOURS} hours'"
+    f"AND beat_at > now() - interval '{RESUME_HOURS} hours' "
+    "AND kind = ANY(CAST(:kinds AS text[]))"
 )
 #: One import of a company at a time, so each one sees what the other one made.
 _TURN_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
@@ -321,8 +330,21 @@ _BEFORE_SQL = (
 )
 
 
-async def _run(db: Any, run_id: str, *, lock: bool = False) -> Any:
-    """One import, or 404. ``lock=True`` reads it FOR UPDATE."""
+#: The two kinds of a run (``crm_import_runs.kind``). Both write in batches, with
+#: the same job, the same turn and the same Undo.
+FILE = "file"
+BULK = "bulk"
+
+
+def _kinds(org: str | None) -> list[str]:
+    """The kinds of run that *org* may write now, each behind its own flag."""
+    return [kind for kind, on in ((FILE, flags.import_allowed(org)),
+                                  (BULK, flags.bulk_edit_allowed(org))) if on]
+
+
+async def _run(db: Any, run_id: str, *, lock: bool = False, kind: str | None = FILE) -> Any:
+    """One run, or 404. ``lock=True`` reads it FOR UPDATE. ``kind=None`` reads a
+    run of any kind: a route names its own kind, so it never opens the other."""
     try:
         uuid.UUID(str(run_id))
     except ValueError:
@@ -330,7 +352,7 @@ async def _run(db: Any, run_id: str, *, lock: bool = False) -> Any:
     row = (await db.execute(
         text(_RUN_SQL + (" FOR UPDATE" if lock else "")), {"org": _org(), "id": run_id},
     )).first()
-    if row is None:
+    if row is None or (kind is not None and row.kind != kind):
         raise _refuse(404, "no_import", "There is no such import.")
     return row
 
@@ -339,7 +361,8 @@ def _out(run: Any, plan: PlanOut | None = None) -> ImportOut:
     return ImportOut(
         id=str(run.id), entity=run.entity, file_name=run.file_name, state=run.state,
         paused=bool(run.paused), sheet=run.sheet, sheets=from_jsonb(run.sheets) or [],
-        encoding=run.encoding, on_match=run.on_match, total=run.total, done=run.done,
+        encoding=run.encoding, on_match=run.on_match,
+        tag_id=str(run.tag_id) if run.tag_id else None, total=run.total, done=run.done,
         counts=from_jsonb(run.counts) or {}, created_by=run.created_by,
         created_at=wire(run.created_at),
         finished_at=wire(run.finished_at) if run.finished_at else None,
@@ -571,6 +594,8 @@ class _Batch:
     index: ip.Index
     companies: dict[str, str]
     status_id: str | None
+    #: The id of the tag of each record, or None.
+    tag: str | None = None
     #: The id and the ``updated_at`` of each record that one row wrote.
     writes: list[dict[str, Any]] = field(default_factory=list)
 
@@ -667,24 +692,61 @@ async def _write_row(db: Any, b: _Batch, row: ip.Row) -> tuple[str, str | None]:
         if row.missing:
             return "bad", " ".join(row.missing)
         await _make(db, b, row)
+        if b.tag:
+            await tags.put(db, b.entity.slug, b.writes[-1]["id"], b.tag)
         return "made", note
     if b.run.on_match == "update" and hit[0].kind == b.entity.slug:
-        if await _change(db, b, row, hit[0]):
-            return "changed", note
+        changed = await _change(db, b, row, hit[0])
+        tagged, full = await _tag_known(db, b, hit[0].id) if b.tag else (False, None)
+        if changed or tagged:
+            return "changed", " ".join(n for n in (note, full) if n) or None
         return "skipped", f"{ip.match_words(*hit)}, which holds the same values."
     return "skipped", f"{ip.match_words(*hit)}."
 
 
-#: The runs that this process said it holds back in Mirror mode.
+async def _tag_known(db: Any, b: _Batch, record_id: str) -> tuple[bool, str | None]:
+    """Put the tag of the import on a record that was here: ``(new, note)``. The
+    mark lets the Undo take it off."""
+    record = await load_row(db, b.entity.table, record_id, lock=True)
+    done = await tags.put(db, b.entity.slug, record_id, b.tag)
+    if done == "put":
+        b.writes.append(_mark(b.entity.slug, record, "tagged", tag=b.tag))
+    return done == "put", "The record has no place for one more tag." if done == "full" else None
+
+
+#: The runs that this process said it holds back, such as in Mirror mode.
 _HELD: set[str] = set()
+
+
+async def _may_go_on(org: str, run_id: str) -> bool:
+    """False while a bulk edit waits: its admin or its new owner lost the right
+    (``bulk_edit.held_back``). It reads before the batch opens its transaction."""
+    from gateway.routes.crm import bulk_edit
+
+    async with _tenant_session(org) as db:
+        run = await _run(db, run_id, kind=None)
+        if run.state != "running" or run.kind != BULK:
+            return True
+        why = await bulk_edit.held_back(db, run)
+    # It opens its own session, so the one above is closed first.
+    if why is None and not await bulk_edit.is_admin(org, run.created_by):
+        why = "admin"
+    if why is None:
+        return True
+    if run_id not in _HELD:
+        _HELD.add(run_id)
+        _log.info("crm.bulk_edit.held", run_id=run_id, why=why)
+    return False
 
 
 async def write_batch(org: str, run_id: str) -> bool:
     """Write the next :data:`BATCH` rows of an import, in one transaction. True
     while rows are left. False when the import ended, or stopped."""
+    if not await _may_go_on(org, run_id):
+        return False
     async with _tenant_session(org) as db:
-        run = await _run(db, run_id, lock=True)
-        if run.state != "running" or not flags.import_allowed(org):
+        run = await _run(db, run_id, lock=True, kind=None)
+        if run.state != "running" or run.kind not in _kinds(org):
             return False
         if await is_mirror_mode(db, org, lock=True):
             # The job asks each minute. One line says it, and not one a minute.
@@ -699,14 +761,22 @@ async def write_batch(org: str, run_id: str) -> bool:
         if not found:
             await _finish(db, run)
             return False
+        if run.kind == BULK:
+            from gateway.routes.crm import bulk_edit
+
+            saved = await bulk_edit.write_rows(db, run, found)
+            await db.execute(text(_SAVE_ROWS_SQL), {**args, "rows": json.dumps(saved)})
+            await db.execute(text(_BEAT_SQL), {**args, "n": len(found)})
+            return True
         ctx = await _context(db, run)
         rows = [ip.plan_row(r.n, from_jsonb(r.cells) or [], ctx) for r in found]
         entity = ENTITIES[run.entity]
         status = await load_default_status(db, "crm_lead_statuses") if entity is LEADS else None
         b = _Batch(run=run, ctx=ctx, entity=entity, index=await _index(db, run.entity, rows),
                    companies=await _companies(db, (r.company for r in rows)),
-                   status_id=str(status.id) if status is not None else None)
-        saved: list[dict[str, Any]] = []
+                   status_id=str(status.id) if status is not None else None,
+                   tag=str(run.tag_id) if await tags.live(db, run.tag_id, hold=True) else None)
+        saved = []
         for row in rows:
             b.writes = []
             known = dict(b.companies)
@@ -741,13 +811,18 @@ def _number(count: int, entity: str) -> str:
 async def _finish(db: Any, run: Any) -> None:
     """The end of an import: its counts, and its row of the Change history."""
     counts = await _counts(db, run)
-    parts = [f"{_number(counts['made'], run.entity)} added"]
-    if counts["changed"]:
-        parts.append(f"{counts['changed']:,} updated")
+    if run.kind == BULK:
+        area, what = "bulk_edit", (
+            f"Bulk edit of {_number(counts['changed'], run.entity)}: {run.file_name}")
+    else:
+        parts = [f"{_number(counts['made'], run.entity)} added"]
+        if counts["changed"]:
+            parts.append(f"{counts['changed']:,} updated")
+        area, what = AREA, f"Import of {quoted(run.file_name)}: {', '.join(parts)}"
     change = await log_change(
         # The admin who started it. A batch runs with no request.
         db, SimpleNamespace(email=run.created_by),
-        Change(AREA, change_log.CREATE, f"Import of {quoted(run.file_name)}: {', '.join(parts)}",
+        Change(area, change_log.CREATE, what,
                change_log.COMPANY, str(run.id), after={"entity": run.entity, **counts},
                reversible=bool(counts["made"] or counts["changed"])))
     args = {"org": _org(), "id": str(run.id)}
@@ -772,24 +847,37 @@ async def _drive(org: str, run_id: str) -> None:
         release_tenant(token)
 
 
+async def _end_stuck(org: str) -> None:
+    """End each run that stands still for too long, with what it made. Each run has its
+    own transaction, so one that fails stops no other one, and no clean-up."""
+    async with _tenant_session(org) as db:
+        stuck = [str(r.id) for r in await db.execute(text(_STUCK_SQL), {"org": org})]
+    for run_id in stuck:
+        try:
+            async with _tenant_session(org) as db:
+                run = await _run(db, run_id, lock=True, kind=None)
+                if run.state == "running":
+                    await _finish(db, run)
+        except Exception as exc:
+            _log.warning("crm.imports.end_failed", run_id=run_id,
+                         error_class=type(exc).__name__)
+
+
 async def clean_up(org: str) -> None:
     """End each run that stands still for a week, and delete the rows that are
     too old. ``import_job.py`` calls it each day for each company, dark ones too,
     because the rows are personal data."""
+    await _end_stuck(org)
     async with _tenant_session(org) as db:
-        stuck = (await db.execute(text(_STUCK_SQL), {"org": org})).fetchall()
-        for r in stuck:
-            run = await _run(db, str(r.id), lock=True)
-            if run.state == "running":
-                await _finish(db, run)
         for sql in _SWEEP_SQL:
             await db.execute(text(sql), {"org": org})
 
 
 async def resume_lost(org: str) -> int:
     """Go on with each run of *org* whose writer is gone, as after a restart."""
+    await _end_stuck(org)
     async with _tenant_session(org) as db:
-        lost = [str(r.id) for r in (await db.execute(text(_LOST_SQL), {"org": org}))]
+        lost = [str(r.id) for r in (await db.execute(text(_LOST_SQL), {"org": org, "kinds": _kinds(org)}))]
     for run_id in lost:
         _spawn(org, run_id)
     return len(lost)
@@ -911,9 +999,11 @@ async def _put_back(db: Any, writes: Sequence[Mapping[str, Any]],
     return len(back), len(kept), stamps
 
 
-async def _take_out(db: Any, made: Mapping[tuple[str, str], str]) -> tuple[int, int]:
+async def _take_out(db: Any, made: Mapping[tuple[str, str], str],
+                    tag: str | None = None) -> tuple[int, int]:
     """Delete the records that the import made. ``(out, kept)``: a record that
-    changed since, or that something points to, stays. A company goes after the
+    changed since, that a person gave a tag other than the *tag* of the import, or
+    that something points to, stays. A company goes after the
     people of it."""
     out = kept = 0
     for slug in ("leads", "contacts", "organizations"):
@@ -925,6 +1015,7 @@ async def _take_out(db: Any, made: Mapping[tuple[str, str], str]) -> tuple[int, 
             f"SELECT id, updated_at FROM {table} WHERE id = ANY(CAST(:ids AS uuid[])) "
             "FOR UPDATE"), {"ids": ids}))}
         held = {str(r.id) for r in (await db.execute(text(_HELD_SQL[slug]), {"ids": ids}))}
+        held |= await tags.with_other_tag(db, slug, ids, tag)
         going = [i for i in ids if now.get(i) == made[(slug, i)] and i not in held]
         kept += len(now) - len(going)
         if not going:
@@ -932,21 +1023,25 @@ async def _take_out(db: Any, made: Mapping[tuple[str, str], str]) -> tuple[int, 
         # In Mirror mode Zoho owns the records. This holds the mode to the commit.
         await assert_writable(db, _org(), ENTITIES[slug], creating=True)
         await remove_moves(db, ENTITIES[slug], going)
+        await tags.forget(db, slug, going)
         await db.execute(text(f"DELETE FROM {table} WHERE id = ANY(CAST(:ids AS uuid[]))"),
                          {"ids": going})
         out += len(going)
     return out, kept
 
 
-@change_log.undoes(AREA)
+@change_log.undoes(AREA, "bulk_edit")
 async def _undo_import(db: Any, user: Any, logged: Logged) -> None:
-    """Take an import back. See the module doc."""
-    run = await _run(db, str(logged.entity_id or ""), lock=True)
+    """Take an import or a bulk edit back. See the module doc."""
+    run = await _run(db, str(logged.entity_id or ""), lock=True, kind=None)
     if run.state != "done":
         raise change_log.changed_since()
     if not run.fresh:
-        raise _refuse(409, "too_old", f"An import can be taken back for {ROW_DAYS} days.")
-    await refuse_in_mirror_mode(db, "mirror_mode_import", _MIRROR)
+        raise _refuse(409, "too_old", f"{'A bulk edit' if run.kind == BULK else 'An import'} "
+                                      f"can be taken back for {ROW_DAYS} days.")
+    await refuse_in_mirror_mode(
+        db, "mirror_mode_import",
+        _MIRROR if run.kind == FILE else "Your CRM shows a copy of Zoho. Change the records there.")
     # In turn with the imports, before any record lock. The two would else wait
     # for each other, and a batch would name a good row as bad.
     await db.execute(text(_TURN_SQL), {"key": f"crm:import:{_org()}"})
@@ -958,14 +1053,27 @@ async def _undo_import(db: Any, user: Any, logged: Logged) -> None:
     made = {k: last[k] for w in writes if w["a"] == "made" for k in [(w["e"], w["id"])]}
     back, kept_values, stamps = await _put_back(db, writes, made, last)
     await _restamp(db, run, stamps)
-    out, kept = await _take_out(db, made)
+    untagged, kept_tags = await tags.undo_marks(db, writes, made)
+    out, kept = await _take_out(db, made, str(run.tag_id) if run.tag_id else None)
+    if run.kind == BULK:
+        back, kept_values = back + untagged, kept_values + kept_tags
     counts = {**(from_jsonb(run.counts) or {}), "out": out, "back": back,
               "kept": kept + kept_values}
     said = f"{out:,} taken out" + (f", {back:,} put back" if back else "")
+    what = f"the import of {quoted(run.file_name)}"
+    if run.kind == BULK:
+        said, what = f"{back:,} put back", f"the bulk edit {quoted(run.file_name)}"
+        # A record that somebody deleted since is named too, and never left out in silence.
+        ids = sorted({w["id"] for w in writes})
+        counts["gone"] = len(ids) - int((await db.execute(text(
+            f"SELECT count(*) FROM {ENTITIES[run.entity].table} "
+            "WHERE id = ANY(CAST(:ids AS uuid[]))"), {"ids": ids})).scalar() or 0)
     if counts["kept"]:
         said += f", {counts['kept']:,} kept because they changed since"
+    if counts.get("gone"):
+        said += f", {counts['gone']:,} gone since"
     await log_change(db, user, Change(
-        AREA, change_log.DELETE, f"Undo of the import of {quoted(run.file_name)}: {said}",
+        logged.area, change_log.DELETE, f"Undo of {what}: {said}",
         change_log.COMPANY, str(run.id), before={"entity": run.entity, **counts}),
         undoes=logged.id)
     await db.execute(text(
@@ -1064,6 +1172,18 @@ async def _draft(db: Any, import_id: str) -> Any:
     return run
 
 
+async def _checked_tag(db: Any, tag_id: str) -> str | None:
+    """The id of a tag of this company, None for no tag, or 422."""
+    if not tag_id:
+        return None
+    if not flags.tags_allowed(_org()):
+        raise _refuse(422, "tag", "Your CRM has no tags now.")
+    tag = await tags.live(db, tag_id)
+    if tag is None:
+        raise _refuse(422, "tag", "This tag was deleted. Pick another one.")
+    return str(tag.id)
+
+
 @router.patch("/imports/{import_id}", response_model=ImportOut, dependencies=_ADMIN)
 async def change_import(
     import_id: str, request: Request, _user: UserContext = Depends(get_current_user),
@@ -1072,6 +1192,8 @@ async def change_import(
     async with _tenant_session() as db:
         run = await _draft(db, import_id)
         sent = body.model_dump(exclude_unset=True, exclude_none=True, exclude={"mapping"})
+        if body.tag_id is not None:
+            sent["tag_id"] = await _checked_tag(db, body.tag_id)
         if body.mapping is not None:
             try:
                 sent["mapping"] = json.dumps(ip.clean_map(
@@ -1079,8 +1201,8 @@ async def change_import(
             except ValueError as exc:
                 raise _refuse(422, "mapping", str(exc)) from exc
         if sent:
-            sets = ", ".join(f"{k} = CAST(:{k} AS jsonb)" if k == "mapping" else f"{k} = :{k}"
-                             for k in sent)
+            cast = {"mapping": "CAST(:mapping AS jsonb)", "tag_id": "CAST(:tag_id AS uuid)"}
+            sets = ", ".join(f"{k} = {cast.get(k, f':{k}')}" for k in sent)
             await db.execute(text(
                 f"UPDATE crm_import_runs SET {sets} WHERE organization_id = CAST(:org AS uuid) "
                 "AND id = CAST(:id AS uuid)"), {**sent, "org": _org(), "id": import_id})
@@ -1109,13 +1231,18 @@ async def start_import(import_id: str, _user: UserContext = Depends(get_current_
             plan = await _plan(db, run)
             if plan.blocked:
                 raise _refuse(409, "blocked", plan.blocked)
+            # The tags went off since: it starts with no tag, and the card says so.
+            tag = run.tag_id if flags.tags_allowed(_org()) else None
+            if tag:
+                await _checked_tag(db, str(tag))
             # The answers that the file gave bind the write too.
             answers = {q.kind: q.answer for q in plan.questions}
             await db.execute(text(
                 "UPDATE crm_import_runs SET state = 'running', started_at = now(), "
-                "beat_at = now(), date_order = :dates, number_style = :numbers "
+                "beat_at = now(), date_order = :dates, number_style = :numbers, "
+                "tag_id = CAST(:tag AS uuid) "
                 "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid)"),
-                {"org": _org(), "id": import_id, "dates": answers.get("dates", run.date_order),
+                {"org": _org(), "id": import_id, "tag": str(tag) if tag else None, "dates": answers.get("dates", run.date_order),
                  "numbers": answers.get("numbers", run.number_style)})
         elif run.state == "running":
             await db.execute(text(_BEAT_SQL), {"org": _org(), "id": import_id, "n": 0})

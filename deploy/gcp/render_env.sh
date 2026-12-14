@@ -89,6 +89,12 @@ demo_email="$(md_key instance/attributes/aroh-demo-email)"
 if [ "$seed" = demo ]; then demo_email="${demo_email:-dev@fracktal.in}"; fi
 [ -z "$demo_email" ] || [[ "$demo_email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "aroh-demo-email is not an address"
 case "$AROH_BRAND" in aroh|metorite) ;; *) fail "AROH_BRAND in gcp.conf must be aroh or metorite" ;; esac
+# The company domain of the gateway (task 6315). infra.sh writes the metadata
+# key aroh-org-domain from AROH_ORG_DOMAIN (dewin.in on production). With no
+# key the value is fracktal.in, the default of allowed_email_domain() in
+# packages/acb_auth/acb_auth/deps.py, so the test stack keeps what it has.
+email_domain="$(org_domain)" || exit 1
+email_domain="${email_domain:-fracktal.in}"
 # Each checked value is read into a plain variable first: a `fail` inside a
 # command substitution of `declare -A var=(...)` does not stop the script.
 sql_ip="$(sql_host)"
@@ -111,15 +117,143 @@ if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; f
 # and each AI call fails as it does with the hop off.
 router_serving="$(md_key instance/attributes/aroh-router-serving)" || exit 1
 case "${router_serving:-off}" in on) router_serving=true ;; off) router_serving=false ;; *) fail "aroh-router-serving must be on or off" ;; esac
+# The Outlook connect (task 6209): ON only when the metadata says `on`. A
+# missing key is OFF. The code has no member list for Outlook, so with the
+# secrets every member of every org on the box may connect. OFF pins both
+# secrets to blank in the cache, so the render never fetches them, and the
+# gateway then offers no Outlook connect. With it ON, the sync sweep at
+# gateway start runs too, so a connected mailbox syncs again after a restart.
+outlook_connect="$(md_key instance/attributes/aroh-outlook-connect)" || exit 1
+case "${outlook_connect:-off}" in on) outlook_connect=true ;; off) outlook_connect=false ;; *) fail "aroh-outlook-connect must be on or off" ;; esac
+if [ "$outlook_connect" != true ]; then cache[outlook-oauth-id]=""; cache[outlook-oauth-secret]=""; fi
+if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; then email_sync=true; else email_sync=false; fi
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
 # refuses it, so this path never turns either on for every org.
+# The Kaveri demo playground (AROH-DEMO S7, task 6286): ON only on a demo
+# stack (seed_mode allows `demo` in the test project only) whose metadata key
+# aroh-demo-playground is exactly `on`. Any other value, or no key, is OFF.
+# The key is read only on a demo stack, so production reads nothing new.
+# ON adds the Kaveri org id of gcp.conf to the CRM and Knowledge lists, and
+# writes it as the only org of Team chats, Studio and the company map. It
+# also turns on the artifact registry and the calendar events of the box.
+# It never touches ASSISTANT_CHAT_SUMMARY_ORGS: that list spends model credits.
+# Production has its own path (AROH-DEMO S11, task 6309). With seed mode
+# none, the render reads only the key aroh-demo-playground-prod, never the
+# test key. Exactly `on`, on the VM aroh-prod-1 in the project aroh-prod
+# with ACB_ENV=prod, turns on the same Kaveri lines. The demo AI is never
+# read there. ARTIFACT_REGISTRY_ENABLED and CALENDAR_EVENTS stay off there
+# unless the key aroh-demo-prod-boxwide is `on` too (below).
+demo_org=""
+demo_where=""
+if [ "$seed" = none ]; then
+  playground="$(md_key instance/attributes/aroh-demo-playground-prod && printf x)" || exit 1
+  playground="${playground%x}"
+  if [ "$playground" = on ]; then
+    vm_name="$(md_key instance/name)" || exit 1
+    vm_project="$(md_key project/project-id)" || exit 1
+    vm_env="$(acb_env)" || exit 1
+    if [ "$vm_name" = aroh-prod-1 ] && [ "$vm_project" = aroh-prod ] && [ "$vm_env" = prod ]; then
+      [[ "${AROH_DEMO_ORG_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+        || fail "AROH_DEMO_ORG_ID in gcp.conf is not an org id"
+      demo_org="$AROH_DEMO_ORG_ID"
+      demo_where='prod'
+    else
+      note "no playground flags: this VM is '${vm_name:-none}' in '${vm_project:-none}', not aroh-prod-1 in aroh-prod with ACB_ENV=prod"
+    fi
+  fi
+fi
+if [ "$seed" = demo ]; then
+  # The "x" keeps a trailing newline, so only the exact value `on` passes.
+  playground="$(md_key instance/attributes/aroh-demo-playground && printf x)" || exit 1
+  playground="${playground%x}"
+  if [ "$playground" = on ]; then
+    # The VM check of deploy.sh step 8e: the test VM of gcp.conf only. A
+    # second VM in the test project renders the playground OFF.
+    vm_name="$(md_key instance/name)" || exit 1
+    if [ "$vm_name" = "$AROH_VM" ] && [ "$vm_name" = aroh-app-test ]; then
+      [[ "${AROH_DEMO_ORG_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+        || fail "AROH_DEMO_ORG_ID in gcp.conf is not an org id"
+      demo_org="$AROH_DEMO_ORG_ID"
+      demo_where='test'
+    else
+      note "no playground flags: this VM is '${vm_name:-none}', not the test VM aroh-app-test"
+    fi
+  fi
+fi
+# The two box switches ARTIFACT_REGISTRY_ENABLED and CALENDAR_EVENTS have no
+# org list. The test path turns them on with the Kaveri flags. On production
+# they would reach the live org Dewin too, so the production path turns them
+# on only when a SECOND key, aroh-demo-prod-boxwide, is exactly `on`. The key
+# is read only inside the open production path. infra.sh never writes it.
+demo_on=false
+if [ "$demo_where" = test ]; then
+  demo_on=true
+elif [ "$demo_where" = prod ]; then
+  boxwide="$(md_key instance/attributes/aroh-demo-prod-boxwide && printf x)" || exit 1
+  boxwide="${boxwide%x}"
+  if [ "$boxwide" = on ]; then
+    demo_on=true
+    note "aroh-demo-prod-boxwide is on: the artifact registry and the calendar events reach every org of the box, Dewin too"
+  fi
+fi
+# with_org LIST ORG: the comma LIST with ORG added once. An empty ORG keeps LIST.
+with_org() {
+  [ -n "$2" ] || { printf '%s' "$1"; return 0; }
+  case ",$1," in *",$2,"*) printf '%s' "$1" ;; *) printf '%s' "${1:+$1,}$2" ;; esac
+}
 crm_orgs="$(org_ids aroh-crm-orgs)" || exit 1
+crm_orgs="$(with_org "$crm_orgs" "$demo_org")"
 if [ -n "$crm_orgs" ]; then crm_enabled=true; else crm_enabled=false; fi
 knowledge_orgs="$(org_ids aroh-knowledge-orgs)" || exit 1
+knowledge_orgs="$(with_org "$knowledge_orgs" "$demo_org")"
 if [ -n "$knowledge_orgs" ]; then knowledge_enabled=true; else knowledge_enabled=false; fi
 label="$(deployment_label)"
 env_name="$(acb_env)"
+# The demo AI of the Kaveri playground (AROH-DEMO S10, task 6305). It works
+# only inside the playground gate above: $demo_org is set only on the test VM
+# of a demo stack whose key aroh-demo-playground is `on`. There, AROH_DEMO_AI
+# of gcp.conf picks the model path of the Console:
+#   off     no change (the default),
+#   vendor  a vendor key that a person connects in the operator console,
+#   vertex  Gemini on Vertex, signed with the identity of the VM.
+# Both `vendor` and `vertex` turn on the AI lists for the Kaveri org only.
+# They also turn on ROUTER_SERVING_ENABLED and JOB_QUEUE, and these two reach
+# every org of the test box, as aroh-router-serving=on does (task 5952).
+# `vertex` also names the project in the env of the Console. Another value
+# stops the render. Outside the gate the setting is not read, so the
+# production VM (seed none) renders as before. The cap of the email model
+# calls is not touched: it binds every org of the box. DEMO_PLAYGROUND.md §5.
+# 🔴 OWNER ONLY: EMAIL_INSIGHTS and ASSISTANT_CHAT_SUMMARY_ORGS cost money.
+# A change from off needs a named approver on task 6305 first.
+demo_ai=off
+# The test path only: production never reads AROH_DEMO_AI (S11).
+if [ "$demo_where" = test ]; then
+  case "${AROH_DEMO_AI:-off}" in
+    off|vendor|vertex) demo_ai="${AROH_DEMO_AI:-off}" ;;
+    *) fail "AROH_DEMO_AI in gcp.conf must be off, vendor or vertex" ;;
+  esac
+fi
+demo_ai_on=false
+demo_ai_orgs=""
+vertex_project=""
+vertex_location=""
+if [ "$demo_ai" != off ]; then
+  demo_ai_on=true
+  demo_ai_orgs="$demo_org"
+  # The Router hop is a switch of the whole box, and so is JOB_QUEUE.
+  router_serving=true
+  if [ "$demo_ai" = vertex ]; then
+    vertex_project="$AROH_DEMO_PROJECT"
+    vertex_location=global
+  fi
+  # The hop needs the org key of the Console. With no key, every AI call
+  # fails as it does with the hop off, so say it here.
+  load cc-org-key 1
+  [ -n "${cache[cc-org-key]}" ] \
+    || note "the demo AI is $demo_ai, but the secret $prefix-cc-org-key is missing. Every AI call fails until a person adds it (DEMO_PLAYGROUND.md §5)."
+  note "the demo AI is $demo_ai: the AI lists name Kaveri only, and the Router hop and the job worker serve every org of the box"
+fi
 declare -A var=(
   [APP_URL]="https://app.$base"
   [API_URL]="https://api.$base"
@@ -133,6 +267,7 @@ declare -A var=(
   [TENANT_DB]="$AROH_SQL_TENANT_DB"
   [CONSOLE_DB]="$AROH_SQL_CONSOLE_DB"
   [DEMO_EMAIL]="$demo_email"
+  [ALLOWED_EMAIL_DOMAIN]="${email_domain:-fracktal.in}"
   [BRAND]="$AROH_BRAND"
   [DEPLOYMENT_LABEL]="$label"
   [EMAIL_OTP_ENABLED]="$email_otp"
@@ -140,12 +275,18 @@ declare -A var=(
   [ACB_ENV]="$env_name"
   [EMAIL_GMAIL_CONNECT]="$gmail_connect"
   [EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"
-  [EMAIL_SYNC_ENABLED]="$gmail_connect"
+  [EMAIL_SYNC_ENABLED]="$email_sync"
   [ROUTER_SERVING_ENABLED]="$router_serving"
   [CRM_ENABLED]="$crm_enabled"
   [CRM_ORGS]="$crm_orgs"
   [KNOWLEDGE_ENABLED]="$knowledge_enabled"
   [KNOWLEDGE_ORGS]="$knowledge_orgs"
+  [DEMO_ORGS]="$demo_org"
+  [DEMO_ON]="$demo_on"
+  [DEMO_AI_ON]="$demo_ai_on"
+  [DEMO_AI_ORGS]="$demo_ai_orgs"
+  [VERTEX_PROJECT]="$vertex_project"
+  [VERTEX_LOCATION]="$vertex_location"
 )
 
 # render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.

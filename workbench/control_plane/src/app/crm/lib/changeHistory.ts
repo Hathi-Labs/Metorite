@@ -43,6 +43,23 @@ export interface ChangeList {
   total: number;
 }
 
+/** One thing that has a history, such as one web form: its area, and its id. */
+export interface ChangesOf {
+  area: string;
+  entity: string;
+}
+
+/** The words of a list, and what it leaves out. Absent: the Change history of the CRM setup. */
+export interface ChangesShown {
+  title: string;
+  note: string;
+  empty: string;
+  /** True for a row that the screen shows in another place already. */
+  hide?: (row: ChangeRow) => boolean;
+  /** Where a change "through the screen" was made, when that is not the CRM settings. */
+  screen?: string;
+}
+
 /** The rows of one read. The route allows 100. */
 export const CHANGE_PAGE_SIZE = 50;
 
@@ -105,6 +122,8 @@ const FIELD_WORDS: Record<string, string> = {
   // CRX 2b: a group of the values of a field.
   values: "Values",
   state: "Use",
+  // CRX 9c: the won amount of a target. Its summary names the period and who.
+  amount: "Target",
 };
 
 /** The fields that a create or a delete shows: the name of the thing. */

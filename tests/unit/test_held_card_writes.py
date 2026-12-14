@@ -121,6 +121,9 @@ KEPT_CRM = frozenset({
 #: later answer of the AI, and an org rule reaches each member. A view can be
 #: shared with each member, and a delete is class C.
 OFF_CRM = frozenset({
+    # CRM-SET SET-1a (task 6263): a whole setup is a bulk act of many writes
+    # on one card, and D169.3 keeps a bulk act off a held chat.
+    "crm_apply_setup",
     "crm_approve_mapping_plan", "crm_accept_best_guesses", "crm_rerun_analysis",
     "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
     "crm_undo_dismissal", "crm_clear_my_question_pick", "crm_change_setup_answer",
@@ -145,7 +148,8 @@ OFF_CRM = frozenset({
     # WF-2d (task 5897): no owner decision keeps a module from a form.
     "crm_module_from_form",
     # WF-3c (task 6092): no owner decision keeps the changes of a live form.
-    "crm_publish_form_changes", "crm_restore_form",
+    "crm_publish_form_changes", "crm_restore_form",    # CRX 10f-1 (task 6199): no owner decision keeps a write of a price.
+    "crm_add_price", "crm_change_price",
 })
 
 #: The Projects writes that a held chat does not hold: every class C tool but

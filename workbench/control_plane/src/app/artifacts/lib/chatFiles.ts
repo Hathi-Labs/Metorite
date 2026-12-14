@@ -11,11 +11,15 @@ import {
   type WorkspaceFileRef,
 } from "@/lib/artifactKind";
 
-export type ArtifactsTab = "chats" | "agents";
+export type ArtifactsTab = "chats" | "agents" | "library";
 
-/** The tab a link asks for. Chats unless it asks for the agents' files. */
+/**
+ * The tab a link asks for. Chats unless it asks for the agents' files or for the
+ * library (WS-60 AM-2a). The page shows the library tab only while the registry
+ * is on, and falls back to the chats otherwise.
+ */
 export function artifactsTab(param: string | null | undefined): ArtifactsTab {
-  return param === "agents" ? "agents" : "chats";
+  return param === "agents" ? "agents" : param === "library" ? "library" : "chats";
 }
 
 /**

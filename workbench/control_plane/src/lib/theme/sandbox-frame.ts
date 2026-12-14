@@ -48,6 +48,15 @@ export const FRAME_CSP = [
   "base-uri 'none'",
 ].join("; ");
 
+/**
+ * STU-MAPS MAPS-1a D2 (task 6291). The CSP of a screen frame of an org with the `studio_maps` fact: `FRAME_CSP` plus
+ * `worker-src blob:` and nothing more. MapLibre draws in a worker, and the vendor file of the engine starts it from a
+ * `blob:` URL of its own source (the spike of task 6235). A `blob:` worker takes the CSP of the frame that starts it,
+ * so `connect-src 'none'` binds the worker too. `buildSrcDoc` gives it to the kind `screen` only, and only with the
+ * fact. The artifact frame keeps `FRAME_CSP` byte for byte (`customScreenFrame.test.ts`).
+ */
+export const SCREEN_MAP_CSP = `${FRAME_CSP}; worker-src blob:`;
+
 /** The bridge injected into every frame: exposes ccAction/ccSubmit/ccIcon +
  *  auto-height, and applies live theme patches. `__ICONS__` is replaced with the
  *  pre-resolved { name: svgString } JSON.
@@ -197,6 +206,8 @@ export function buildSrcDoc(
   icons: Record<string, string>,
   look: Look = "classic",
   kind: FrameKind = "artifact",
+  /** MAPS-1a D2: the `studio_maps` fact. Only a `screen` frame with it gets `SCREEN_MAP_CSP`. */
+  maps = false,
 ): string {
   // Base styling gives generated code the REAL Metorite design system —
   // the ACTIVE theme's tokens, not a frozen copy of one — so generated HTML is
@@ -702,7 +713,9 @@ ${appTokenCss(theme, mode, "    ", look)}
   // what those apps assume is the compatible choice; the theme's identity
   // reaches them through the token values instead, which is where it belongs
   // (an app should not have to know a theme's NAME to look right in it).
+  // MAPS-1a D2: `worker-src blob:` for a screen with the map fact, and for no other frame.
+  const csp = kind === "screen" && maps ? SCREEN_MAP_CSP : FRAME_CSP;
   return `<!doctype html><html data-theme="${mode}"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
 ${head}</head><body>${html}${bridge}</body></html>`;
 }

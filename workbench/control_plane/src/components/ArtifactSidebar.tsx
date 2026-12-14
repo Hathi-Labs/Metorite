@@ -19,6 +19,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { workspaceFileUrl } from "@/lib/artifactKind";
 import { useLiveRefresh } from "@/lib/liveRefresh";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { useLibraryOn } from "@/lib/artifactLibrary";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -433,6 +434,8 @@ export default function ArtifactSidebar({
   const [loading, setLoading] = useState(false);
   const [offline, setOffline] = useState(false);
   const prevSessionRef = useRef<string>("");
+  // WS-60 AM-2a: with the registry on, the panel links to the same list in the library.
+  const libraryOn = useLibraryOn() === true;
 
   const fetchTree = useCallback(async () => {
     if (!sessionId) return;
@@ -529,6 +532,20 @@ export default function ArtifactSidebar({
             )}
           </div>
           <div className="flex items-center gap-1">
+            {libraryOn && sessionId ? (
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                radius="keep"
+                layout=""
+                href={`/artifacts?tab=library&session=${encodeURIComponent(sessionId)}`}
+                title="Open this chat's files in the library"
+                aria-label="Open this chat's files in the library"
+                className="rounded"
+              >
+                <Icon name="Library" size={12} />
+              </Button>
+            ) : null}
             <Button variant="ghost" size="icon-xs" radius="keep" layout="" onClick={fetchTree} title="Refresh file tree" className="rounded">
               <Icon name="RefreshCw" size={12} className={loading ? "animate-spin" : ""} />
             </Button>

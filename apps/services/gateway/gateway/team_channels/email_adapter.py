@@ -31,8 +31,11 @@ Rules that must stay true:
 * When the mail server refuses some addresses, the mail went to the others.
   The adapter raises ``ChannelSendRefused("partial_refused:<n>")``, so the
   send does not read as a plain success, and nothing tries it again (B8).
-* Nothing registers this adapter at startup yet. :func:`register_email_adapter`
-  has one caller, the test. CH-TEAM-2b wires the startup.
+* CH-TEAM-2b registers the adapter on first use. The workflow step calls
+  :func:`ensure_email_adapter` before its send, and that call registers the
+  adapter only when no adapter holds the kind ``email``. A test that
+  registered a fake keeps its fake. :func:`register_email_adapter` has one
+  caller, the test.
 
 Fence: ``tests/unit/test_team_channel_email_adapter_r8.py``.
 """
@@ -176,6 +179,17 @@ def register_email_adapter() -> EmailChannelAdapter:
     adapter = EmailChannelAdapter()
     register_adapter(adapter)
     return adapter
+
+
+def ensure_email_adapter() -> None:
+    """Register the email adapter when no adapter holds the kind ``email``
+    (CH-TEAM-2b). The one caller is ``routes/workflows/channel_post.py``,
+    just before its send. The send stays dark: the adapter and
+    ``send_to_channel`` each read ``TEAM_CHANNELS_ORGS`` again."""
+    from gateway.team_channels.adapters import registered_kinds
+
+    if KIND not in registered_kinds():
+        register_adapter(EmailChannelAdapter())
 
 
 def unregister_email_adapter() -> None:

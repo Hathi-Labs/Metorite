@@ -133,6 +133,11 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "crm_restore_form": ("go back to the old version of the quote form",
                          "restore the last version of the form"),
     "crm_test_form": ("test the enquiry form with a sample answer",),
+    # CRX 10f-1 (task 6199): the products and their prices.
+    "crm_list_products": ("list our catalog products",),
+    "crm_list_prices": ("what is the price list of PRN-1?",),
+    "crm_add_price": ("add a new price for PRN-1 from next month",),
+    "crm_change_price": ("change the price that starts in April",),
     "crm_update_form": ("add a question to the form", "add an optional phone question to this form"),
     "update_deal_status": ("mark the Acme deal as won",),
     # -- projects (the core pack) --
@@ -538,6 +543,12 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                           "what did Arun say about the boxes in the group chat?"),
     "read_team_chat": ("what happened in the Dispatch WhatsApp group this week?",
                        "is any question still open in the team chat Site visits?"),
+    # TC-9b (task 6321): the day of every group of the member.
+    "team_chats_day": ("what happened in my WhatsApp groups today?",
+                       "give me the daily brief of my group chats for yesterday"),
+    # -- maps: the map card of the chat (STU-MAPS MAPS-1b-i, task 6256) --
+    "show_map": ("show our customers on a map", "sales by state for this quarter",
+                 "where are our customer sites?"),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.
@@ -733,7 +744,8 @@ def _chosen(words: str) -> tuple[str, ...]:
     turn = tp.PackTurn(ORG, SESSION, tp._member_part(MEMBER), 1, (), words, True, surface="")
     # FORGE-W4: with the pack that AGENT_CHAT_START_ORGS hides, as an org on it has.
     # TC-3b: and with the one that TEAM_CHATS_ORGS hides.
-    return tp.choose(turn, allowed=EVERY | {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK},
+    # MAPS-1b-i: and with the one that MAPS_ORGS hides.
+    return tp.choose(turn, allowed=EVERY | {tp.AGENTS_PACK, tp.TEAM_CHATS_PACK, tp.MAPS_PACK},
                      base_tools=BASE).slugs
 
 

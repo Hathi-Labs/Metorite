@@ -125,6 +125,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:  # a missing log line only
         pass
 
+    # STU-MAPS MAPS-1a D6 (task 6249): one log line with the path, the size
+    # and the sha256 of the street map file, in a daemon thread, so the start
+    # never waits for the read. It is the deploy evidence of 11c. It runs with
+    # no condition. The routes of `/maps` read their flags themselves.
+    try:
+        from gateway.maps import street_map as _street_map
+        _street_map.start()
+    except Exception:  # a missing log line only
+        pass
+
     # A flag flip is a SIGHUP, not a restart (gateway/flag_reload.py). After
     # the logging set-up, so its lines are formatted. `/version` reports it.
     try:
@@ -858,6 +868,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.package_expiry_skipped", error=str(exc))
 
+    # Start the daily sweep of the files of Studio records (gateway/studio/
+    # files_sweep.py; spec ai_studio_rows/STU-FILE.md Q9). Each day it deletes
+    # the uploads that no record holds, and their objects in the store. Dark
+    # by default: with STUDIO_FILE_SWEEP_ENABLED off it starts no task and
+    # logs once. The gate lives inside the start function.
+    try:
+        from gateway.studio.files_sweep import start_files_sweep
+        files_sweep_started = await start_files_sweep()
+        _log.info("gateway.studio_files_sweep", started=files_sweep_started)
+    except Exception as exc:
+        _log.warning("gateway.studio_files_sweep_skipped", error=str(exc))
+
     # Chat-run liveness (incident 2026-10-09). This process beats a heartbeat
     # key, so a run it holds reads as alive and a run of a dead process reads
     # as dead. The loop also sweeps: each run a dead process left is closed,
@@ -1101,6 +1123,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
+    # Stop the sweep of the files of Studio records and wait for a tick in
+    # progress.
+    try:
+        from gateway.studio.files_sweep import stop_files_sweep
+        await stop_files_sweep()
+    except Exception:
+        pass
+
     # Stop the sandbox broker's reaper (WS-43c). The next startup sweeps every
     # labelled container, so shutdown removes none.
     try:
@@ -1341,6 +1371,15 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     # probe more than 5 minutes from now is 401. It reads in
     # tenant_session(box org) and never writes. routes/releases.py.
     "/releases/last",
+
+    # D272 TC-WA-1 (task 4485) — the door of the WhatsApp link service
+    # (team_chats.md §7.12.2). Each body is sealed and signed with the keys of
+    # WA_GROUP_TRIAL_SECRET, and the door refuses a peer that is not loopback
+    # or that a proxy forwarded. Caddy routes no `/internal/*` path. The org
+    # comes from the signed header and the device row, never from the body.
+    # With no secret it answers 404. routes/team_chats/wa_door.py.
+    "/internal/team-chats/ingest",
+    "/internal/team-chats/wa-event",
 
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.
@@ -2792,6 +2831,17 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # TC-WA-3 (task 6218): Connect WhatsApp, the routes of the page
+    # (team_chats.md §7.12.6). Before the router of /team-chats, so no
+    # `/{chat_id}` route meets its paths. Dark behind TEAM_CHATS_CONNECT_ORGS.
+    # `test_wa_connect_routes_r8.py` fails if this mount is lost.
+    from gateway.routes.team_chats.whatsapp import router as _team_chats_whatsapp_router
+
+    app.include_router(_team_chats_whatsapp_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
     # TC-2b (task 6043): Team chats, the history of a company's groups
     # (team_chats.md §7.2). Dark behind TEAM_CHATS_ORGS: off gives 404 on each
     # route. `test_team_chats_routes_r8.py` fails if this mount is lost,
@@ -2799,6 +2849,18 @@ try:
     from gateway.routes.team_chats import router as _team_chats_router
 
     app.include_router(_team_chats_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # D272 TC-WA-1 (task 4485): the door of the WhatsApp link service, in
+    # PUBLIC_ROUTES above (team_chats.md §7.12.2). `test_wa_trial_ingest_r8.py`
+    # fails if this mount is lost.
+    from gateway.routes.team_chats.wa_door import check_schemas as _check_wa_schemas
+    from gateway.routes.team_chats.wa_door import door_router as _team_chats_door_router
+
+    app.include_router(_team_chats_door_router)
+    _check_wa_schemas()
 except Exception:  # pragma: no cover
     pass
 
@@ -2840,6 +2902,16 @@ try:
         register_event_sink(_pm_agent_dispatch)
     except Exception:  # pragma: no cover - ingestion optional in some deploys
         pass
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # Task 6287 (AROH-DEMO S4b): `approval.record`, the plain human approval.
+    # It records the decision and calls nothing outside. Its OWN try, so a
+    # failed workflows import does not drop it.
+    from gateway.routes.approval_record import register_handlers as _register_approval_record
+
+    _register_approval_record()
 except Exception:  # pragma: no cover
     pass
 
@@ -3040,6 +3112,14 @@ from gateway.routes.foreman_sync import router as _foreman_sync_router  # noqa: 
 
 app.include_router(_foreman_sync_router)
 
+# FORGE-W12a (metorite_forge.md §4.2): the read of the Foreman screen, for a
+# box token with `box:runner` only. It calls the map read and the machines
+# read. Dark: 404 while `AGENT_BOX_HEALTH_ORGS`, `AGENTS_VIEW_ORGS` or
+# `AGENT_MAP_ORGS` leaves the caller's org out.
+from gateway.routes.foreman_map import router as _foreman_map_router  # noqa: E402
+
+app.include_router(_foreman_map_router)
+
 try:
     # WS-MCP SW-94 — one policy store for agent work (agent_coordination.md
     # §3.11.5 and SW-94): the save of a policy row. Ships dark: 404 while
@@ -3071,6 +3151,13 @@ try:
     app.include_router(_project_rules_propose_router)
 except Exception:  # pragma: no cover
     pass
+
+# STU-MAPS MAPS-1a D6 (task 6249): the tiles of our own street map and the
+# boundary files. Dark: the one 404 while neither `MAPS_ORGS` nor
+# `CRM_MAP_ORGS` holds the caller's org. The BFF `/api/maps` is the one caller.
+from gateway.routes.maps import router as _maps_router  # noqa: E402
+
+app.include_router(_maps_router)
 
 # ---------- Health ----------
 

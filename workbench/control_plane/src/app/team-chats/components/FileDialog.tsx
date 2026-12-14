@@ -27,6 +27,7 @@ import {
   KEEP_CHOICES,
   cameInLine,
   groupNotice,
+  CREDITS_LINE,
   keepOf,
   leftOutLine,
   nameOf,
@@ -214,6 +215,7 @@ export default function FileDialog({
                   The group keeps the messages that it has. Only the new ones come in.
                 </p>
               )}
+              <p className="text-xs text-muted-foreground">{CREDITS_LINE}</p>
               {error("form") ? (
                 <p role="alert" className="text-xs text-destructive">
                   {error("form")}
@@ -467,7 +469,7 @@ function Sending() {
 /** How long "Copied" stays on the button (§4b, Confirm). */
 const COPIED_MS = 1_500;
 
-function Notice({ text }: { text: string }) {
+export function Notice({ text }: { text: string }) {
   const [copied, setCopied] = useState<"idle" | "yes" | "no">("idle");
   useEffect(() => {
     if (copied !== "yes") return;

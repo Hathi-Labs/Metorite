@@ -680,6 +680,20 @@ class Settings(FlagRegistry):
     # 🔴 OWNER-GATE: a flip on production is the owner's act only (gate
     # `enforcement-flip`), because the tick deletes member data.
     package_expiry_enabled: bool = False
+    # STU-FILE slice 5 (task 5773): STUDIO_FILE_SWEEP_ENABLED starts the daily
+    # sweep of the files that members upload to Studio apps. Default OFF. While
+    # it is false, the gateway starts no loop task, and a tick reads nothing.
+    # When it is on, the tick DELETES each staged row that no record claimed in
+    # 48 hours, each released row with its object, and each object under
+    # `<org>/studio-files/` that no row names for 30 days. The delete is
+    # one-way. 🔴 Do not turn it on before MT-1g-2 builds a copy of the bucket:
+    # there is none today. Never start it on a box whose database and bucket are not a
+    # pair: the sweep deletes each object that THIS database does not name.
+    # Set it to false before a restore (backup_and_restore.md section 3b).
+    # Reader: `gateway.studio.files_sweep.sweep_enabled`. Only a restart
+    # changes it. A flip on a box is the gate `enforcement-flip`. Spec:
+    # ai_studio_rows/STU-FILE.md Q9.
+    studio_file_sweep_enabled: bool = False
     vapid_public_key: str = ""
     vapid_private_key: str = ""
     vapid_subject: str = ""
@@ -1438,6 +1452,21 @@ class Settings(FlagRegistry):
     release_record_secret: str = ""
     release_record_org: str = ""
 
+    # ── The WhatsApp link service (D272, TC-WA-1, team_chats.md §7.12) ──────
+    #
+    # OPERATOR settings. They live in /opt/acb/app/.env. The service holds the
+    # same secret in its own env file. `wa_group_trial_secret` is the key of
+    # the wire, version 2: HKDF takes the seal key and the sign key from it.
+    # Empty is the default, and then the door `/internal/team-chats/*`
+    # answers 404 and the control client calls nothing.
+    # `wa_group_trial_control` is the control address of the service. Only a
+    # loopback address works, and the client refuses each other one. The
+    # org list is TEAM_CHATS_CONNECT_ORGS (`flag_registry.py`). `env_guard`
+    # lists both names, so no tenant write can set one. Fences:
+    # tests/unit/test_wa_wire.py, tests/unit/test_wa_connect_r8.py.
+    wa_group_trial_secret: str = ""
+    wa_group_trial_control: str = "http://127.0.0.1:8096"
+
     github_org: str = "FracktalWorks"         # org that owns agent-* and skill-* repos
     # Persistent clone root for agent workspaces + generated artifacts.
     # MUST NOT live under /tmp: systemd-tmpfiles wipes /tmp on every reboot,
@@ -1461,6 +1490,25 @@ class Settings(FlagRegistry):
     # CUSTOM_APPS_T2_VENDOR_DIR. Resolution lives in
     # gateway.routes.apps.t2_vendor_dir().
     custom_apps_t2_vendor_dir: str = ""
+
+    # STU-MAPS MAPS-1a D6 (task 6249): the path of our own street map, one
+    # PMTiles v3 file (`docs/street_map.md`). On the box it is
+    # `/opt/acb/data/maps/street_map.pmtiles`. Empty (the default) means no
+    # file: each tile of `/maps/tiles` answers 503 `street_map_missing`. The
+    # gateway opens the file once, read only, and a change needs a restart.
+    # `gateway.maps.street_map` is the one reader.
+    maps_pmtiles_path: str = ""
+
+    # STU-MAPS MAPS-2 D2 (task 6250): the key of hosted openrouteservice
+    # (HeiGIT), which answers a road route until our own router (MAPS-6). An
+    # OPERATOR secret: the owner puts it in `app.env` of the drop folder, and
+    # `scripts/secrets.sh push app-env` writes it to /opt/acb/app/.env.
+    # Empty (the default) means no key: `POST /maps/route` answers 503
+    # `maps_route_unavailable` and calls nothing. `env_guard` lists the name,
+    # so no tenant write can set it. `gateway.maps.openrouteservice` is the
+    # one reader, and no log line and no answer holds the value. Fence:
+    # tests/unit/test_maps_route.py.
+    maps_ors_api_key: str = ""
 
     # Task 2464: the HOST build route (`POST /apps/{slug}/build`, `files.py`)
     # runs build_t2.mjs on the gateway box, beside every org's app dir. It

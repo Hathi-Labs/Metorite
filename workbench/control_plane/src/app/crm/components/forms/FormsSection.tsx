@@ -531,6 +531,7 @@ export default function FormsSection({
           drafts={drafts}
           kit={kit}
           canUpdate={admin}
+          changeLog={studio && admin}
           onHistory={() => toast.dismiss("crm:forms")}
           onSaveDraft={async (keys, version, rebase) => {
             const out = adopt(await getFormsApi().savePending(view.form as string, keys, version, rebase));

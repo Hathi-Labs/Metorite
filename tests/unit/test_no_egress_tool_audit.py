@@ -126,6 +126,11 @@ EXPECTED_WITHHELD: dict[str, frozenset[str]] = {
         "crm_module_from_form",
         # WF-3c (task 6092): no owner decision keeps the changes of a live form.
         "crm_publish_form_changes", "crm_restore_form",
+        # CRX 10f-1 (task 6199): no owner decision keeps a write of a price.
+        "crm_add_price", "crm_change_price",
+        # CRM-SET SET-1a (task 6263): a whole setup is a bulk act (D169.3), and
+        # no owner decision keeps it.
+        "crm_apply_setup",
     }),
     "projects-assistant": frozenset({
         "web_search", "fetch_page", "save_memory", "save_note",

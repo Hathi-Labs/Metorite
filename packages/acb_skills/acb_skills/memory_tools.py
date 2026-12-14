@@ -304,6 +304,25 @@ def _close_profile_writes() -> None:
         pass
 
 
+#: Task 6098: the answer of ``remember`` in a run that is not the member's
+#: own chat, such as a project task run, a workflow or a room.
+NOT_OWN_CHAT = ("A member's own memory is read only in that member's own chat, "
+                "and this run is not one. Nothing was read.")
+
+
+def _own_chat() -> bool:
+    """True when the run is the member's own chat (``home_tools._solo_run``,
+    the one answer of ``executor.run_is_solo``). A run that cannot say reads
+    False, and a delegated run reads its parent's answer. Task 6098. Fence:
+    ``tests/unit/test_task_run_memory_r8.py``."""
+    try:
+        from acb_skills.home_tools import _solo_run
+
+        return _solo_run()
+    except Exception:
+        return False
+
+
 async def remember(query: str) -> str:
     """Search episodic memory for facts about the current user related to *query*.
 
@@ -323,6 +342,11 @@ async def remember(query: str) -> str:
         if not user_id:
             _log.debug("memory_tools.remember_no_user_id")
             return "(memory system unavailable — no user context)"
+        # Task 6098: one member's own memory is read only in that member's
+        # own chat. A room id (``room:<thread>``) is not a member, so a room
+        # still reads its own compartment.
+        if run_member_address(user_id) is not None and not _own_chat():
+            return NOT_OWN_CHAT
 
         result = await get_memory_context(user_id, query)
         return result if result else "(no relevant memories found)"

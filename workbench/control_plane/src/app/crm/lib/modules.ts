@@ -40,6 +40,8 @@ export type CrmModule = {
   count: number;
   /** CRX-1b: true for a module that the company made. Absent for an imported one. */
   own?: boolean;
+  /** CRX-HELP: what the module is for, when its definition has a description. */
+  description?: string | null;
 };
 
 /** One record of a generic module. `fields` holds each value by API name. */
@@ -143,6 +145,19 @@ export function moduleLabel(
   apiName: string | null | undefined,
 ): string {
   return modules?.find((m) => m.api_name === apiName)?.label || (apiName ? humanizeKey(apiName) : "Module");
+}
+
+/** The words of a custom module, for `moduleHelp`: its labels and its description. */
+export function ownHelpOf(
+  modules: readonly CrmModule[] | null | undefined,
+  apiName: string | null | undefined,
+): { label: string; singular: string | null; description: string | null } {
+  const found = modules?.find((m) => m.api_name === apiName);
+  return {
+    label: moduleLabel(modules, apiName),
+    singular: found?.singular_label ?? null,
+    description: found?.description ?? null,
+  };
 }
 
 // ── The list ───────────────────────────────────────────────────────────────

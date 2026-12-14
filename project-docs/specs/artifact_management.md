@@ -18,6 +18,19 @@ chat's files. `GET /artifacts/{id}/content` reads them, and the delete dialog
 says that they stay. ⚠️ **Do not turn the flag on before the list in §11 AM-10
 is closed:** no screen shows a kept file yet, and no act removes one.
 
+**AM-2a is BUILT, 2026-12-11, dark** (task 6146, branch `am-library`, behind the
+same flag, no migration). With the flag on, Artifacts gains a Library tab: one
+list with search, kind, "Made by Mira" or "Uploaded by me", and "From chat". A
+file opens at `/artifacts/<id>` and reads the content route, also when its chat
+is gone. The Files panel of a chat links to the list of that chat. With the flag
+off, `GET /artifacts` answers 404 and the page is as before. AM-2b is next.
+
+**Check before the flip.** The page draws the page of today until its probe says
+on, and then it adds the Library tab. A positive answer stays in `sessionStorage`
+for each member and organization. So the first visit of a session, with the flag
+on, can swap once from Chats to Library. Look at that swap before the owner
+flips the flag.
+
 **What this spec owns.** What an artifact is, where its row lives, and who
 can see it. How a member finds it again, and how long it stays. How every
 surface reaches the same artifact: chat, Projects, Email, WhatsApp and
@@ -852,7 +865,7 @@ The flip is an owner act, after AM-2a, AM-2b and AM-2d. No slice adds `NEXT_PUBL
 
 | Slice | One line | Tier | OWNER? |
 |---|---|---|---|
-| AM-2a | The library page: find and open each file | STANDARD | No |
+| AM-2a | The library page: find and open each file. **BUILT 2026-12-11** | STANDARD | No |
 | AM-2b | Bin, put back, delete for good | HIGH, R8 | No |
 | AM-2c | File it with a project or a deal | HIGH, migration, R8 | No |
 | AM-2d | The files from before, and no lost writer | HIGH, R8 | The flip after it |
@@ -865,7 +878,7 @@ The flip is an owner act, after AM-2a, AM-2b and AM-2d. No slice adds `NEXT_PUBL
 | AM-16 | Slides that a person can change | HIGH | No |
 | AM-9 | Older versions (§11, as it stands) | HIGH, migration | **Yes** (§13 Q6) |
 
-#### AM-2a. The library page. STANDARD
+#### AM-2a. The library page. STANDARD · BUILT 2026-12-11, dark (branch `am-library`, task 6146)
 - **Why:** A member must remember which chat made a file. No screen opens a kept file.
 - **A member can then:** open Artifacts, search a word, and open a file, also when its chat is gone.
 - **What exists:** `GET /artifacts`, `/{id}` and `/{id}/content` (`gateway/routes/artifacts.py`), with search and sort (`acb_memory/artifacts.py:522`). The page of today lists chats (`app/artifacts/page.tsx`).

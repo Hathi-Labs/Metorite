@@ -15,6 +15,8 @@ import { VIEW_COUNT_PREFIX } from "./viewCountPrefix";
 import { type ExportFormat, filenameFromDisposition, saveBlob, saveCsv } from "@/lib/export";
 import { moveRequest, type DealMove, type MoveExtras } from "./board";
 import { queryString, type ListQuery } from "./filters";
+import type { MapAnswer, PlaceLookup } from "./map";
+import type { PinPlace } from "./places";
 import type { ConnectionInfo, CrmSettings, SyncStatus } from "./connect";
 import type { FieldDef } from "./fields";
 import { asFieldLayout, type FieldLayout } from "./fieldLayout";
@@ -27,6 +29,7 @@ import type {
 } from "./fieldMap";
 import type { CrmOwner } from "./filterBar";
 import type { FunnelChoices, SavedFunnel } from "./savedFunnels";
+import type { AggregateBody } from "./explore";
 import type { SavedView, SavedViewBody, ViewEntity } from "./savedViews";
 import type { SyncHealth, SyncHold } from "./syncHealth";
 import type { SourceLabels } from "./views";
@@ -45,11 +48,12 @@ import type {
   SumCheck,
 } from "./questions";
 import type { BusinessRule, MyChoice, RuleScope, RulesBody } from "./rules";
-import { CHANGE_PAGE_SIZE, type ChangeList } from "./changeHistory";
+import { CHANGE_PAGE_SIZE, type ChangeList, type ChangesOf } from "./changeHistory";
 import type { PipelinePlan } from "./newPipeline";
 import { funnelParams, type FunnelDropped, type FunnelQuery, type FunnelReportV2 } from "./funnel";
 import type { CumulativeReport, FlowPick, FlowRecords, FlowReport } from "./flow";
 import type { Journey, JourneyEntity } from "./journey";
+import type { RecordTasksPage } from "./recordTasks";
 import type { StageTimeBody, StageTimeQuery } from "./stageTime";
 import {
   reportParams,
@@ -259,11 +263,53 @@ export function patchRecord<T>(
   });
 }
 
+/**
+ * The place of one PIN code, for the autofill of the Place group (CRX 11a). A
+ * PIN that the gateway does not know is a 422 `pin_unknown`, whose words name
+ * the next step. `signal` stops a lookup that a newer PIN replaced (M17).
+ */
+export function lookupPin(pin: string, signal?: AbortSignal): Promise<{ place: PinPlace }> {
+  return call<{ place: PinPlace }>(`/places/lookup?pin=${encodeURIComponent(pin)}`, { signal });
+}
+
+/**
+ * The points of the Map layout (CRX 11d). `path` is `mapPath(...)`: the filters of the list and
+ * the box of the view. `signal` stops a read that a move replaced.
+ */
+export function getMapPoints(path: string, signal?: AbortSignal): Promise<MapAnswer> {
+  return call<MapAnswer>(path, { signal });
+}
+
+/** The cities that start with `q`, or the place of one PIN (`GET /crm/places/lookup`). */
+export function lookupPlace(query: { pin?: string; q?: string }): Promise<PlaceLookup> {
+  const params = new URLSearchParams();
+  if (query.pin) params.set("pin", query.pin);
+  if (query.q) params.set("q", query.q);
+  return call(`/places/lookup?${params.toString()}`);
+}
+
 export function deleteRecord(
   entity: EntitySlug,
   id: string
-): Promise<{ deleted: string; entity: string; cascaded: Record<string, number> }> {
+): Promise<{
+  deleted: string;
+  entity: string;
+  cascaded: Record<string, number>;
+  /** CRX 6d: the row of the Recycle bin, for the Undo. Absent when none was kept. */
+  recycle_id?: string;
+}> {
   return call(`/${entity}/${id}`, { method: "DELETE" });
+}
+
+// ── Explore (CRX 9a) ───────────────────────────────────────────────────────
+
+/**
+ * One aggregate read. `query` holds the parameters of `GET /crm/aggregate`, built
+ * by `exploreQuery` (`lib/explore.ts`). `signal` stops a read that a newer choice
+ * replaced.
+ */
+export function getAggregate(query: Record<string, string>, signal?: AbortSignal): Promise<AggregateBody> {
+  return call<AggregateBody>(`/aggregate${reportParams(query)}`, { signal });
 }
 
 // ── Field definitions (CRM-Q4) ────────────────────────────────────────────
@@ -670,6 +716,11 @@ export function getJourney(entity: JourneyEntity, id: string): Promise<Journey> 
   return call<Journey>(`/${entity}/${encodeURIComponent(id)}/journey`);
 }
 
+/** The tasks that name one record (CRX 8a, task 6141). Behind `CRM_TASK_LINKS_ORGS`. */
+export function getRecordTasks(entity: EntitySlug, id: string): Promise<RecordTasksPage> {
+  return call<RecordTasksPage>(`/${entity}/${encodeURIComponent(id)}/tasks`);
+}
+
 /** The time in each stage, from recorded stays (CRX 5b, task 6112). Behind `CRM_STAGE_TIME_ORGS`. */
 export function getStageTime(query: StageTimeQuery): Promise<StageTimeBody> {
   const params = new URLSearchParams({ entity: query.entity });
@@ -705,9 +756,11 @@ export async function listDigests(limit = 4): Promise<CrmDigest[]> {
 /**
  * One page of the Change history of the CRM set-up, newest first (WS-CRM
  * CRM-M1). Read only. The chat reads the same route (`crm_change_history`).
+ * `of` is one thing only, such as one web form (task 5671).
  */
-export function listChanges(page = 1): Promise<ChangeList> {
-  return call<ChangeList>(`/change-history?page=${page}&page_size=${CHANGE_PAGE_SIZE}`);
+export function listChanges(page = 1, of?: ChangesOf): Promise<ChangeList> {
+  const one = of ? `&area=${encodeURIComponent(of.area)}&entity=${encodeURIComponent(of.entity)}` : "";
+  return call<ChangeList>(`/change-history?page=${page}&page_size=${CHANGE_PAGE_SIZE}${one}`);
 }
 
 // ── The generic Zoho modules (WS-53 CRM-Q6b) ──────────────────────────────
@@ -890,11 +943,55 @@ export type CrmModeBody = {
   funnel?: boolean;
   /** CRX 5e: true when `CRM_SAVED_FUNNELS_ORGS` lets this Native org save a funnel and pin it. */
   saved_funnels?: boolean;
+  /** CRX 9a: true when `CRM_EXPLORE_ORGS` gives this Native org the Explore screen under Reports. */
+  explore?: boolean;
   /**
    * CRX 6a (task 2735): true when `CRM_IMPORT_ORGS` lets an admin of this Native
    * CRM import a file. Each other CRM leaves it out.
    */
   imports?: boolean;
+  /**
+   * CRX 6c (task 6130): true when `CRM_BULK_EDIT_ORGS` lets an admin of this
+   * Native CRM change many records at once. Each other CRM leaves it out.
+   */
+  bulk?: boolean;
+  /**
+   * CRX 6e (task 6132): true when `CRM_TAGS_ORGS` lets the members of this Native
+   * CRM tag records. Each other CRM leaves it out.
+   */
+  tags?: boolean;
+  /**
+   * CRX 10c (task 6190): true when `CRM_LEAD_POINTS_ORGS` lets this Native CRM sort
+   * leads by "Best first". Each other CRM leaves it out.
+   */
+  lead_points?: boolean;
+  /**
+   * CRX 10f-1 (task 6199): true when `CRM_PRICES_ORGS` and `CRM_PRODUCTS_ORGS` let
+   * the members of this Native CRM read and change prices. Each other CRM leaves it out.
+   */
+  prices?: boolean;
+  /**
+   * CRX 6d (task 6114): true when `CRM_RECYCLE_BIN_ORGS` gives this Native CRM a
+   * Recycle bin. Each other CRM leaves it out.
+   */
+  recycle?: boolean;
+  /** CRX 6b (task 6131): true when `CRM_MERGE_ORGS` lets an admin merge two records. */
+  merge?: boolean;
+  /**
+   * CRX 9c (task 6151): true when `CRM_TARGETS_ORGS` gives this Native CRM the
+   * targets. Each other CRM leaves it out.
+   */
+  targets?: boolean;
+  /**
+   * CRX 10b (task 6195): true when `CRM_LEAD_ASSIGN_ORGS` lets an admin of this Native
+   * CRM set the rules that give a new lead its owner. Each other CRM leaves it out.
+   */
+  lead_assign?: boolean;
+  /**
+   * CRX 8a (task 6141): true when `CRM_TASK_LINKS_ORGS` lets a task name a record of
+   * this CRM. Each other CRM leaves it out.
+   */
+  task_links?: boolean;
   /**
    * CRX 5c (task 6113): true when `CRM_FLOW_ORGS` gives this Native org the flow
    * charts under the funnel. Each other CRM leaves it out.
@@ -915,6 +1012,28 @@ export type CrmModeBody = {
    * time-in-stage card. Each other CRM leaves it out.
    */
   stage_time?: boolean;
+  /**
+   * CRX 9d (task 6150): true when `CRM_STAGE_RULES_ORGS` gives this Native org the
+   * rules of a stage on the screen: the Needs picker of a deal stage and a lead
+   * status, and the move dialog that asks for each missing value. Each other CRM
+   * leaves it out.
+   */
+  stage_rules?: boolean;
+  /**
+   * CRX 11a (task 6240): `true` when `CRM_PLACES_ORGS` gives this Native CRM a
+   * place on each lead, contact and company. Each other CRM leaves it out.
+   */
+  places?: boolean;
+  /**
+   * CRX 11d (task 6243): `true` when `CRM_MAP_ORGS` gives this Native CRM the Map layout of the
+   * four lists. It needs `places` too. Each other CRM leaves it out.
+   */
+  map?: boolean;
+  /**
+   * CRM-SET SET-2 (task 6265): `true` when `CRM_SETUP_CHAT_ORGS` lets this Native
+   * CRM be set up in a chat with Mira. Each other CRM leaves it out.
+   */
+  setup_chat?: boolean;
 };
 
 /**

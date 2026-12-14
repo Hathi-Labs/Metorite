@@ -101,6 +101,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "copied from": { label: "Copied from", kind: "project" },
   "covers": { label: "Covers" },
   "created_at": { label: "Created", kind: "date" },
+  // CRX 10f-1 (task 6199): the cards of `crm_add_price` and `crm_change_price`.
+  "currency": { label: "Currency" },
   "current triage": { label: "Your triage now" },
   "cycle": { label: "Cycle" },
   "deal": { label: "Deal" },
@@ -134,6 +136,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // IMG-2: the files that `create_task` attaches, with their sizes.
   "files": { label: "Files" },
   "filters": { label: "Filters" },
+  "first day": { label: "First day" },
   "first due": { label: "First due" },
   "flexible": { label: "Flexible", kind: "flag" },
   // WS-MDC CC-2: the member's mark of today's focus, a date or cleared.
@@ -170,6 +173,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "kind": { label: "Kind", kind: "words" },
   "lands in": { label: "Lands in" },
   "lanes after": { label: "Lanes after", kind: "status", many: true },
+  "last day": { label: "Last day" },
   "last nudged": { label: "Last nudged" },
   "lead": { label: "Lead" },
   "lead_name": { label: "Lead" },
@@ -217,6 +221,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // WS-CRM CRM-M2i (task 3953): an item of the mapping plan that is not a
   // field rule, such as the module that plays a slot, on an approve or a restore.
   "plan item N": { label: "Plan item", plural: "Plan items" },
+  "price of today": { label: "Price of today" },
+  "product": { label: "Product" },
   // The field rules of the same cards, one row each. The key is "rule N" and
   // never "field N": `cardKey` reads `field <Name>` as a custom field.
   "rule N": { label: "Rule", plural: "Rules" },
@@ -226,6 +232,12 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "person": { label: "Person" },
   // WS-CRM CRM-M3a: the card of `crm_create_pipeline`.
   "pipeline": { label: "Pipeline" },
+  // CRM-SET SET-1a (task 6263): one row for each pipeline of `crm_apply_setup`,
+  // with its stages in order.
+  "pipeline N": { label: "Pipeline", plural: "Pipelines" },
+  // CRM-SET SET-1a (task 6263): one row for each change that the Undo of a
+  // setup reverses.
+  "setup change N": { label: "Change", plural: "Changes" },
   "position": { label: "Position" },
   "priority": { label: "Priority" },
   "project": { label: "Project", kind: "project" },

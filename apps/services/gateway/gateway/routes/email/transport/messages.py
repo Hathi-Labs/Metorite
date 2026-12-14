@@ -294,6 +294,9 @@ async def list_messages(
     # EMR-1 (task 4678): leave out a mail that the member answered later in
     # its thread. Only the chat's "urgent" list sends it.
     unanswered: bool = Query(False),
+    # Task 6176: leave out mail of bulk senders (newsletter, marketing, cold
+    # email, notification), the same set as /priority. The urgent list sends it.
+    exclude_bulk: bool = Query(False),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     user: UserContext = Depends(get_current_user),
@@ -445,6 +448,13 @@ async def list_messages(
                 "AND LOWER(se.email) = LOWER(em.from_address->>'email') "
                 "AND LOWER(se.category) = LOWER(:sender_category))")
             params["sender_category"] = sender_category
+        if exclude_bulk and not thread_id:
+            where_clauses.append(
+                "NOT EXISTS (SELECT 1 FROM email_senders xb "
+                "WHERE xb.account_id = em.account_id "
+                "AND LOWER(xb.email) = LOWER(em.from_address->>'email') "
+                "AND LOWER(xb.category) = ANY(:bulk_categories))")
+            params["bulk_categories"] = list(_PRIORITY_EXCLUDE_CATEGORIES)
         if unanswered and not thread_id:
             # EMR-1: a later message of the member in the same thread is a
             # FACT. The stored thread status is a classification, and it can

@@ -2,6 +2,8 @@ import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
 import { cacheKey, invalidate } from "@/lib/dataCache";
 import type { ParentFact, PullRequestFact } from "@/lib/taskCard";
 
+import type { AgentReadyFacts } from "./agentReady";
+
 import {
   type AgentActivity,
   type AgentPromptBody,
@@ -2007,6 +2009,13 @@ export interface TaskRow {
    */
   agent_waiting?: Pick<AgentWaiting, "on" | "until"> | null;
   /**
+   * FORGE-W8 (task 6065, `metorite_forge.md` §11.6a) — the newest run of the
+   * task ended, and the viewer did not open the task since. The list read and
+   * the delta feed send it only while `AGENT_READY_ORGS` holds the org. The
+   * key is then absent, and `AgentReady` draws nothing.
+   */
+  agent_ready?: AgentReadyFacts | null;
+  /**
    * Task 1045c — the open strand of the run (`stranded` of the runs wire).
    * The gateway fills it from the open run of the task (task 1045d,
    * `filters.stranded_of`). Null when the run has no open strand.
@@ -3427,7 +3436,9 @@ export type TaskRefKind =
   | "branch"
   | "comment"
   | "doc"
-  | "url";
+  | "url"
+  /** A record of the CRM (CRX 8a, task 6141). */
+  | "crm_record";
 
 /**
  * One link on a task: a pull request, an issue, a commit, a doc or a plain
@@ -3456,7 +3467,8 @@ export interface TaskRefRow {
 
 /** Task references (WS-57 TR-1). A second add of one URL returns its row. */
 export const refsApi = {
-  list: (taskId: string) => call<{ rows: TaskRefRow[] }>(`tasks/${taskId}/refs`),
+  /** `crm` is true when this member may link a CRM record (CRX 8a). */
+  list: (taskId: string) => call<{ rows: TaskRefRow[]; crm?: boolean }>(`tasks/${taskId}/refs`),
 
   add: (taskId: string, url: string, title?: string) =>
     call<TaskRefRow>(`tasks/${taskId}/refs`, {
@@ -3651,6 +3663,18 @@ export const agentRunsApi = {
   takeQuestion: (runId: string, questionId: string) =>
     call<{ run: AgentRun; activity: AgentActivity; created: boolean }>(
       `agent-runs/${encodeURIComponent(runId)}/questions/${encodeURIComponent(questionId)}/take`,
+      { method: "POST" },
+    ),
+
+  /**
+   * FORGE-W8 (task 6065). The signed member opened the task of an ended run,
+   * so the card stops saying Ready for that member. The request has no body:
+   * the server reads the member from the session. 200 `{run_id, seen}`, 404
+   * while `AGENT_READY_ORGS` is off or for a hidden run, 403 for an agent.
+   */
+  markSeen: (runId: string) =>
+    call<{ run_id: string; seen: boolean }>(
+      `agent-runs/${encodeURIComponent(runId)}/seen`,
       { method: "POST" },
     ),
 

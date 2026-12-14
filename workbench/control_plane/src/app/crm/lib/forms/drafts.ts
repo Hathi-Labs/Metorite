@@ -82,7 +82,7 @@ function turns(a: unknown, b: unknown): string {
 }
 
 const WORDS: Record<string, string> = { headline: "Headline", intro: "Line under it", button: "Button" };
-const LOOKS: Record<string, string> = { look: "look", columns: "columns", corners: "corners", color: "colour", background: "background", logo: "logo" };
+const LOOKS: Record<string, string> = { look: "look", columns: "columns", corners: "corners", color: "colour", background: "background", logo: "logo", layout: "layout", picture: "picture", picture_alt: "words of the picture" };
 
 function designLines(a: FormModel, b: FormModel): string[] {
   const was = (a.design ?? {}) as Record<string, unknown>;
@@ -279,6 +279,11 @@ export const versionModel = (form: Form, content: Partial<FormIn>): FormModel =>
 export function versionWords(v: FormVersion, lists: FormsLists): string {
   const who = v.by ? `Updated by ${whoIs(v.by, lists)}` : "What was live before the next update";
   return v.changed?.length ? `${who}. Changed: ${partsOfKeys(v.changed).join(", ")}.` : `${who}.`;
+}
+
+/** True for a row of the Change history that is an Update: the server writes it and its version at one moment. */
+export function isVersion(row: { action: string; at: string }, versions: readonly Pick<FormVersion, "at">[]): boolean {
+  return row.action === "change" && versions.some((v) => Date.parse(v.at) === Date.parse(row.at));
 }
 
 /** What the draft holds after a "Go back", and what did not come back. */

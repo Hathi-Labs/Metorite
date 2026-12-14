@@ -8,6 +8,9 @@ build notes". Column: ``crm_forms.design`` (migration 679). Epic 4933.
 **The keys.** Each one is optional. ``headline``, ``intro`` and ``button`` are
 the words that a visitor reads. ``look``, ``columns``, ``corners``, ``color``,
 ``background`` and ``logo`` are the look. No key at all is the plain page.
+``layout``, ``picture`` (the id of a ``crm_form_pictures`` row) and ``picture_alt``
+are of WF-3e (task 6094): ``form_layout`` draws them, and a save needs
+``CRM_FORM_KIT_ORGS``.
 
 **The security rule.** No stored value reaches the CSS as it is.
 
@@ -51,15 +54,22 @@ from sqlalchemy import text
 
 _log = get_logger("gateway.crm.form_design")
 
-LOOKS: tuple[str, ...] = ("clean", "soft", "bold", "quiet", "night")
+LOOKS: tuple[str, ...] = ("clean", "soft", "bold", "quiet", "night", "picture")
 CORNERS: tuple[str, ...] = ("square", "soft", "round")
 
 HEADLINE_MAX = 80
 INTRO_MAX = 240
 BUTTON_MAX = 30
+PICTURE_ALT_MAX = 160
+
+#: The look and the keys that ``CRM_FORM_KIT_ORGS`` holds back (WF-3e, task 6094).
+KIT_LOOK = "picture"
+KIT_KEYS: tuple[str, ...] = ("layout", "picture", "picture_alt")
 
 #: A main colour: ``#`` and six hex digits, and nothing else.
 COLOR_RE = re.compile(r"\A#[0-9a-fA-F]{6}\Z")
+#: The id of a row of ``crm_form_pictures``, and never an address.
+_ID_RE = re.compile(r"\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 #: A control character, or a lone UTF-16 surrogate. Postgres stores neither.
 _BAD_TEXT_RE = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
 
@@ -72,14 +82,17 @@ class FormDesign(BaseModel):
     headline: str | None = Field(default=None, max_length=HEADLINE_MAX)
     intro: str | None = Field(default=None, max_length=INTRO_MAX)
     button: str | None = Field(default=None, max_length=BUTTON_MAX)
-    look: Literal["clean", "soft", "bold", "quiet", "night"] | None = None
+    look: Literal["clean", "soft", "bold", "quiet", "night", "picture"] | None = None
     columns: Literal[1, 2] | None = None
     corners: Literal["square", "soft", "round"] | None = None
     color: str | None = None
     background: Literal["auto", "clear"] | None = None
     logo: bool | None = None
+    layout: Literal["whole", "line", "steps"] | None = None
+    picture: str | None = None
+    picture_alt: str | None = Field(default=None, max_length=PICTURE_ALT_MAX)
 
-    @field_validator("headline", "intro", "button")
+    @field_validator("headline", "intro", "button", "picture_alt")
     @classmethod
     def _words(cls, value: str | None) -> str | None:
         if value is None:
@@ -98,12 +111,22 @@ class FormDesign(BaseModel):
             raise ValueError("A colour is # and six of 0 to 9 and a to f, for example #1a7f5a.")
         return value.lower()
 
+    @field_validator("picture")
+    @classmethod
+    def _picture(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        if not _ID_RE.match(value.lower()):
+            raise ValueError("This is not the id of a picture.")
+        return value.lower()
+
 
 #: The keys of :class:`FormDesign`, in the order of the model.
 DESIGN_KEYS: tuple[str, ...] = tuple(FormDesign.model_fields)
 
 #: A value that says the same as no key.
-_DEFAULTS: dict[str, Any] = {"look": "clean", "columns": 1, "background": "auto", "logo": False}
+_DEFAULTS: dict[str, Any] = {"look": "clean", "columns": 1, "background": "auto", "logo": False,
+                             "layout": "whole"}
 
 
 def stored_design(design: FormDesign | None) -> dict[str, Any]:
@@ -139,6 +162,18 @@ def design_of(raw: Any) -> dict[str, Any]:
         except ValidationError:
             continue
     return out
+
+
+def picture_id(design: Mapping[str, Any]) -> str | None:
+    """The picture that the page of *design* draws, or None. The id stays in the
+    design of another look, so a member who comes back to it finds it."""
+    return design.get("picture") if design.get("look") == KIT_LOOK else None
+
+
+def adds_kit(new: Mapping[str, Any], old: Mapping[str, Any]) -> bool:
+    """True when *new* has a look or a layout of WF-3e that *old* does not have."""
+    return (new.get("look") == KIT_LOOK != old.get("look")) or any(
+        new.get(k) and new[k] != old.get(k) for k in KIT_KEYS)
 
 
 def headline(design: Mapping[str, Any], name: Any) -> str:
@@ -216,11 +251,14 @@ _LOOK_VARS: dict[str, dict[str, str]] = {
     "night": {"bg": "#10161d", "fg": "#f0f3f6", "mut": "#a9b4c0", "err": "#ffa198",
               "ring": "#79c0ff", "fbg": "#1b242e", "fbd": "#7d8996",
               "pg": "#070b0f", "cb": "1px solid #26313c", "cs": "none"},
+    # The colours of ``clean``. ``form_layout`` puts the picture beside the form.
+    "picture": {},
 }
 
 #: The corners that a look has when the member picks none.
 _LOOK_CORNERS: dict[str, str] = {
-    "clean": "soft", "soft": "round", "bold": "square", "quiet": "square", "night": "soft"}
+    "clean": "soft", "soft": "round", "bold": "square", "quiet": "square", "night": "soft",
+    "picture": "soft"}
 #: The corners: of a field, of a text area, of a button.
 _CORNERS: dict[str, tuple[str, str, str]] = {
     "square": ("0", "0", "0"), "soft": ("10px", "10px", "10px"), "round": ("24px", "20px", "999px")}
@@ -232,6 +270,7 @@ _LOOK_CSS: dict[str, str] = {
     "quiet": ("button{border-bottom:2px solid currentColor}"
               "textarea{border-width:1px;padding:8px 10px}"),
     "night": "input,select,textarea{color-scheme:dark}",
+    "picture": "",
 }
 
 #: Two columns, from 520 px. ``:not([hidden])`` keeps the form hidden after a
@@ -300,7 +339,7 @@ def look_css(design: Mapping[str, Any]) -> str:
         out += "a{color:inherit}::placeholder{color:var(--mut);opacity:1}" + _LOOK_CSS[look]
     if look != "clean" or design.get("color"):
         out += "input[type=checkbox]{accent-color:var(--acc)}"
-    if design.get("columns") == 2:
+    if design.get("columns") == 2 and design.get("layout") not in ("line", "steps"):
         out += _TWO_COLUMNS
     return out
 
@@ -394,10 +433,14 @@ __all__ = [
     "DESIGN_KEYS",
     "HEADLINE_MAX",
     "INTRO_MAX",
+    "KIT_KEYS",
+    "KIT_LOOK",
     "LOOKS",
+    "PICTURE_ALT_MAX",
     "SANS",
     "FormDesign",
     "Logo",
+    "adds_kit",
     "contrast",
     "design_of",
     "headline",
@@ -406,6 +449,7 @@ __all__ = [
     "page_css",
     "page_vars",
     "pick_logo",
+    "picture_id",
     "read_logo",
     "safe_image",
     "stored_design",

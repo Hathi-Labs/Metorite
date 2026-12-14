@@ -1,0 +1,49 @@
+{
+  "studio": 1,
+  "id": "leave-planner",
+  "name": "Team leave planner",
+  "purpose": "See who is away this month, keep each person's balance, and approve leave without clashes.",
+  "team": "people",
+  "objects": [
+    {
+      "name": "teammate",
+      "label": "Person",
+      "fields": [
+        {"key": "name", "type": "text", "label": "Name", "required": true},
+        {"key": "team", "type": "text", "label": "Team"},
+        {"key": "email", "type": "email", "label": "Email"},
+        {"key": "allowance_days", "type": "number", "label": "Leave days a year"}
+      ]
+    },
+    {
+      "name": "leave",
+      "label": "Leave",
+      "fields": [
+        {"key": "teammate", "type": "relation", "label": "Person", "to": "teammate", "required": true},
+        {"key": "kind", "type": "select", "label": "Type", "options": ["annual", "casual", "sick", "unpaid"]},
+        {"key": "starts_on", "type": "date", "label": "First day", "required": true},
+        {"key": "ends_on", "type": "date", "label": "Last day", "required": true},
+        {"key": "status", "type": "select", "label": "Status", "options": ["requested", "approved", "declined", "cancelled"]},
+        {"key": "reason", "type": "longText", "label": "Reason"},
+        {"key": "decided_by", "type": "text", "label": "Decided by"}
+      ]
+    }
+  ],
+  "actions": [
+    {"id": "find_people", "uses": "object:teammate.list"},
+    {"id": "person_create", "uses": "object:teammate.create"},
+    {"id": "person_update", "uses": "object:teammate.update"},
+    {"id": "find_leave", "uses": "object:leave.list"},
+    {"id": "leave_get", "uses": "object:leave.get"},
+    {"id": "leave_create", "uses": "object:leave.create"},
+    {"id": "leave_update", "uses": "object:leave.update"}
+  ],
+  "views": [
+    {"id": "main", "block": "code", "screen": "leave"}
+  ],
+  "skill": {
+    "description": "Use for team leave: who is away on a day, a person's balance, and a new leave request.",
+    "instructions": "Ask for the person, the first day and the last day. Count working days, Monday to Friday. Never approve or decline leave for the member.",
+    "actions": ["object:leave.create"]
+  }
+}

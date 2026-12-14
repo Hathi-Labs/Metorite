@@ -57,6 +57,7 @@ _CRM = (
 _GUARDED = (
     ("records.py", "ListParams", "__init__"),
     ("records.py", None, "search_records"),
+    ("merge.py", None, "compare_records"),
     ("export.py", "ExportParams", "__init__"),
     ("pipeline.py", None, "get_pipeline"),
     ("modules.py", None, "list_module_records"),

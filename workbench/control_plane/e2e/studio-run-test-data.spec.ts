@@ -154,10 +154,12 @@ test.describe("the bar of a published app", () => {
   test.describe.configure({ timeout: 180_000 });
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test("names the version, and has no Open live app link", async ({ page }) => {
+  test("names the version once, in the Draft / Live switch, and offers the live app only in Live", async ({ page }) => {
     await open(page, SCREEN_ONLY, 1);
-    await expect(page.getByRole("link", { name: "Open live app" })).toHaveCount(0);
-    await expect(page.getByText("Live v1")).toBeVisible();
+    await expect(page.getByText("Live v1")).toHaveCount(1);
+    await expect(page.getByRole("tab", { name: "Draft" })).toHaveAttribute("aria-selected", "true");
+    // The whole story of the switch is in `studio-draft-live.spec.ts`.
+    await expect(page.getByRole("link", { name: "Open the live app" })).toHaveCount(0);
   });
 });
 

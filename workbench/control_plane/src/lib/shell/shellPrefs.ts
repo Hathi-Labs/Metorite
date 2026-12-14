@@ -115,6 +115,12 @@ onClear(() => {
   setStudioLogo(false);
   // A new member: the file upload of a Studio screen is off until their own read says so (STU-FILE).
   setStudioFileUpload(false);
+  // A new member: the click write of a Studio screen is off until their own read says so (STU-L1e).
+  setStudioScreenClickWrites(false);
+  // A new member: the map of a Studio screen is off until their own read says so (STU-MAPS MAPS-1a).
+  setStudioMaps(false);
+  // A new member: the road route of a Studio screen is off until their own read says so (STU-MAPS MAPS-2).
+  setStudioMapsRoute(false);
 });
 
 /** Tests only: start a new page. */
@@ -775,6 +781,142 @@ export function __setStudioFileUploadForTests(on: boolean): void {
   setStudioFileUpload(on);
 }
 
+// ── The click write of a Studio screen (STU-L1e, task 6191, `ai_studio_rows/L1.md`) ──
+//
+// `studio_screen_click_writes` is a fact of the server, as `studio_file_upload` is:
+// `STUDIO_SCREEN_CLICK_WRITES_ORGS` and `STUDIO_ORGS` on the gateway hold the
+// member's org. On, a real click on Save in a custom screen stores a create or
+// an update at once. Off, each screen write draws the card of L1c. Before the
+// read answers, after a member change and after a FAILED read, it reads as off.
+
+let studioScreenClickWritesHere = false;
+const studioScreenClickWritesListeners = new Set<() => void>();
+
+function setStudioScreenClickWrites(on: boolean): void {
+  if (studioScreenClickWritesHere === on) return;
+  studioScreenClickWritesHere = on;
+  studioScreenClickWritesListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `studio_screen_click_writes: true`. A missing field is off. */
+export function studioScreenClickWritesOn(body: unknown): boolean {
+  return !!body && typeof body === "object"
+    && (body as { studio_screen_click_writes?: unknown }).studio_screen_click_writes === true;
+}
+
+/** What the last shell read of this page said about the click write of a screen. */
+export function studioScreenClickWritesAllowed(): boolean {
+  return studioScreenClickWritesHere;
+}
+
+/** Live: whether a real click on Save in a Studio screen stores at once (STU-L1e). */
+export function useStudioScreenClickWritesOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioScreenClickWritesListeners.add(l);
+      return () => {
+        studioScreenClickWritesListeners.delete(l);
+      };
+    },
+    studioScreenClickWritesAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the click write of a screen. */
+export function __setStudioScreenClickWritesForTests(on: boolean): void {
+  setStudioScreenClickWrites(on);
+}
+
+// ── The map of a Studio screen (STU-MAPS MAPS-1a D1, task 6249, `ai_studio_rows/STU-MAPS.md`) ──
+//
+// `studio_maps` is a fact of the server, as `studio_file_upload` is:
+// `MAPS_ORGS` and `STUDIO_CODE_FIRST_ORGS` on the gateway hold the member's
+// org. On, the frame of a screen may draw a map (MAPS-1a D2 to D4). Before the
+// read answers, after a member change and after a FAILED read, it reads as off.
+
+let studioMapsHere = false;
+const studioMapsListeners = new Set<() => void>();
+
+function setStudioMaps(on: boolean): void {
+  if (studioMapsHere === on) return;
+  studioMapsHere = on;
+  studioMapsListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `studio_maps: true`. A missing field is off. */
+export function studioMapsOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_maps?: unknown }).studio_maps === true;
+}
+
+/** What the last shell read of this page said about the map of a screen. */
+export function studioMapsAllowed(): boolean {
+  return studioMapsHere;
+}
+
+/** Live: whether the frame of a Studio screen may draw a map (STU-MAPS MAPS-1a). */
+export function useStudioMapsOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioMapsListeners.add(l);
+      return () => {
+        studioMapsListeners.delete(l);
+      };
+    },
+    studioMapsAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the map of a screen. */
+export function __setStudioMapsForTests(on: boolean): void {
+  setStudioMaps(on);
+}
+
+// ── The road route of a Studio screen (STU-MAPS MAPS-2 D1, task 6250) ──
+//
+// `studio_maps_route` is a fact of the server: `MAPS_ROUTE_ORGS` (with the tiles on), `MAPS_ORGS` and
+// `STUDIO_CODE_FIRST_ORGS` hold the member's org. On, the SDK of a screen frame has `cc.maps.route`. Before the read
+// answers, after a member change and after a FAILED read, it reads as off.
+
+let studioMapsRouteHere = false;
+const studioMapsRouteListeners = new Set<() => void>();
+
+function setStudioMapsRoute(on: boolean): void {
+  if (studioMapsRouteHere === on) return;
+  studioMapsRouteHere = on;
+  studioMapsRouteListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `studio_maps_route: true`. A missing field is off. */
+export function studioMapsRouteOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_maps_route?: unknown }).studio_maps_route === true;
+}
+
+/** What the last shell read of this page said about the road route of a screen. */
+export function studioMapsRouteAllowed(): boolean {
+  return studioMapsRouteHere;
+}
+
+/** Live: whether the frame of a Studio screen may ask for a road route (STU-MAPS MAPS-2). */
+export function useStudioMapsRouteOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioMapsRouteListeners.add(l);
+      return () => {
+        studioMapsRouteListeners.delete(l);
+      };
+    },
+    studioMapsRouteAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the road route of a screen. */
+export function __setStudioMapsRouteForTests(on: boolean): void {
+  setStudioMapsRoute(on);
+}
+
 /**
  * "Open on" of one app in a layout (§4.6.5). Home is the default, so a
  * missing layout, a missing map and a missing app all read as Home.
@@ -823,6 +965,9 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioCodeFirst(false);
     setStudioLogo(false);
     setStudioFileUpload(false);
+    setStudioScreenClickWrites(false);
+    setStudioMaps(false);
+    setStudioMapsRoute(false);
     throw new Error(`shell layout ${res.status}`);
   }
   const body: unknown = await res.json();
@@ -832,6 +977,9 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioCodeFirst(false);
     setStudioLogo(false);
     setStudioFileUpload(false);
+    setStudioScreenClickWrites(false);
+    setStudioMaps(false);
+    setStudioMapsRoute(false);
     throw new Error("shell layout: not a layout");
   }
   confirmed = layout;
@@ -866,6 +1014,12 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setStudioLogo(studioLogoOn(body));
   // And it tells the frame of a Studio screen whether it may take a file (STU-FILE).
   setStudioFileUpload(studioFileUploadOn(body));
+  // And it tells a Studio screen whether a real click on Save stores at once (STU-L1e).
+  setStudioScreenClickWrites(studioScreenClickWritesOn(body));
+  // And it tells the frame of a Studio screen whether it may draw a map (STU-MAPS MAPS-1a).
+  setStudioMaps(studioMapsOn(body));
+  // And whether it may ask for a road route (STU-MAPS MAPS-2).
+  setStudioMapsRoute(studioMapsRouteOn(body));
   return layout;
 }
 
@@ -916,7 +1070,7 @@ export function keepDroppedHidden(saved: StoredShell, href: string): StoredShell
 
 export function bodyFor(
   next: StoredShell | null,
-): (Omit<StoredShell, "chat_first_message_at" | "tour_seen_at" | "buddy_hello_at" | "openOn"> & { chat_first_message_at?: string }) | null {
+): (Omit<StoredShell, "chat_first_message_at" | "tour_seen_at" | "buddy_hello_at" | "crm_start_closed_at" | "openOn"> & { chat_first_message_at?: string }) | null {
   if (!next) return null;
   const { preset, answered, pins, known, cardOrder, newOrder, chat_first_message_at } = next;
   const rest = { preset, answered, pins: capSystemFirst(pins), known: capSystemFirst(known), cardOrder, newOrder };
@@ -1167,6 +1321,40 @@ export async function markTourSeen(): Promise<void> {
     if (settledSeq === saveSeq) put(SHELL_PREFS_PATH, saved);
   } catch {
     /* a lost record: the tour itself is not affected */
+  }
+}
+
+// ── The CRM start mark (CRM-SET SET-2, task 6265) ──────────────────────────
+//
+// `crm_start_closed_at` is one field of the layout, a first mark on the path of
+// the tour mark. The empty CRM shows its start panel until it is set. The member
+// owns it on the server, so it follows them to each device.
+
+/**
+ * The member chose "I'll set it up myself". The server takes the time once,
+ * as a KEY-ONLY write, and keeps the first. It shows at once, and a refusal
+ * puts the panel back and throws, so the caller can say so.
+ */
+export async function closeCrmStart(): Promise<void> {
+  const latest = latestShell() ?? confirmed;
+  if (latest?.crm_start_closed_at) return;
+  const stamp = new Date().toISOString();
+  if (latest) put(SHELL_PREFS_PATH, { ...latest, crm_start_closed_at: stamp });
+  try {
+    const res = await fetch(SHELL_PREFS_PATH, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ crm_start_closed_at: stamp }),
+    });
+    if (!res.ok) throw new Error(`shell layout ${res.status}`);
+    const saved = asLayout(await res.json());
+    if (!saved) throw new Error("shell layout: not a layout");
+    confirmed = saved;
+    if (settledSeq === saveSeq) put(SHELL_PREFS_PATH, saved);
+  } catch (err) {
+    const back = confirmed ?? latest;
+    if (back && settledSeq === saveSeq) put(SHELL_PREFS_PATH, back);
+    throw err;
   }
 }
 

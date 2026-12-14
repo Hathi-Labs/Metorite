@@ -2618,6 +2618,9 @@ def _thread_page_line(total: int, start: int, shown: int) -> str:
 #: Messages a page in read_thread, and urgent mails a page in find_urgent.
 _THREAD_PAGE = 50
 _URGENT_PAGE = 10
+#: Task 6176: the urgent list reads the last 14 days, and 90 at most.
+_URGENT_DAYS = 14
+_URGENT_DAYS_MAX = 90
 
 
 def _page_start(offset: Any, size: int) -> tuple[int, int]:
@@ -2654,15 +2657,28 @@ def _reply_state(e: dict[str, Any]) -> str:
 
 
 @_annotate_risk(open_world=False)
-async def find_urgent(account_id: str | None = None, offset: int = 0) -> str:
-    """Find emails that look urgent / need attention soon. A mail that the
-    member answered later in its thread is left out."""
+async def find_urgent(account_id: str | None = None, offset: int = 0,
+                      days: int = _URGENT_DAYS) -> str:
+    """Find recent emails that read as urgent. A mail that the member answered
+    later in its thread is left out, and so is mail of newsletter, marketing,
+    notification and cold-email senders. ``days`` sets the window, 14 by
+    default, 90 at most."""
     start, size = _page_start(offset, _URGENT_PAGE)
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        days = _URGENT_DAYS
+    days = max(1, min(days, _URGENT_DAYS_MAX))
+    since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
     params: dict[str, Any] = {
         "query": "urgent OR deadline OR ASAP OR action required OR by EOD",
         "page_size": str(size), "page": str(start // size + 1),
         # EMR-1: the list holds open mail only.
         "unanswered": "true",
+        # Task 6176: a window, and no bulk sender. The keyword alone matched
+        # mail from years back (9,965 mails on one mailbox).
+        "received_after": since,
+        "exclude_bulk": "true",
     }
     if account_id:
         params["account_id"] = account_id
@@ -2670,12 +2686,13 @@ async def find_urgent(account_id: str | None = None, offset: int = 0) -> str:
     emails = data.get("emails", [])
     total = int(data.get("total") or len(emails))
     if not emails:
-        return page_line(total, start, 0) or "No urgent emails found."
+        return page_line(total, start, 0) or f"No emails from the last {days} days read as urgent."
     # Tag each result with its account when the query spans multiple accounts
     # (no account_id given) so cross-account results aren't ambiguous.
     labels = {} if account_id else await _account_labels()
     multi = len(labels) > 1
-    lines = ["Urgent / needs attention:"]
+    lines = [f"{total} mail{'s' if total != 1 else ''} from the last {days} days "
+             "read as urgent. This is a keyword match, not a flag. Urgent / needs attention:"]
     for e in emails:
         frm = e.get("from_address", {}) or {}
         acct = f" [{labels.get(str(e.get('account_id')), '?')}]" if multi else ""
@@ -2740,7 +2757,7 @@ async def _find_needs_reply_one(account_id: str, offset: int = 0) -> str:
 
 @_annotate_risk(open_world=False)
 async def find_priority(account_id: str | None = None, kind: str = "needs_reply",
-                        offset: int = 0) -> str:
+                        offset: int = 0, days: int | None = None) -> str:
     """Surface the emails that most need attention, by ``kind``:
 
       • ``needs_reply`` (default) — threads whose latest message is inbound and
@@ -2748,7 +2765,10 @@ async def find_priority(account_id: str | None = None, kind: str = "needs_reply"
       • ``important`` — the ranked "what should I check?" list (needs-reply +
         unread + high-importance + starred + personal/support senders, minus
         newsletters/marketing/notifications/cold email).
-      • ``urgent`` — mail that reads as time-sensitive (deadline / ASAP / EOD…).
+      • ``urgent`` — recent mail that reads as time-sensitive (deadline / ASAP /
+        EOD…), no bulk senders. ``days`` sets the window: 14 by default, 90 at
+        most. The answer names the window. Say "read as urgent" and never
+        "flagged".
 
     Results render as an interactive card. For a categorized breakdown across
     departments/projects, gather ids here and pass them to present_email_groups.
@@ -2760,7 +2780,9 @@ async def find_priority(account_id: str | None = None, kind: str = "needs_reply"
     if k in ("important", "priority", "check"):
         return await get_important_emails(account_id, offset=offset)
     if k in ("urgent", "time_sensitive", "urgent_or_important"):
-        return await find_urgent(account_id, offset=offset)
+        if days is None:
+            return await find_urgent(account_id, offset=offset)
+        return await find_urgent(account_id, offset=offset, days=days)
     # Default and any unknown value → needs-reply (the most common ask).
     return await find_needs_reply(account_id, offset=offset)
 
@@ -8817,28 +8839,38 @@ async def send_email(
         if head:
             payload["expect_thread"] = head
     _bind_thread_head(head)
+    # A mail body can ask the model to add a hidden recipient or a file. Each
+    # target sits in ``context``, which no subject and no file name can push
+    # off the card. The files close ``detail`` (EM-T8e-2 review, verifier F1).
+    card_detail = _card_detail(
+        sender, to=to,
+        files=detail_files if detail_files else None,
+        subject=(subject or "(none)")[:120],
+    )
+    card_context = _card_context(
+        _card_head(
+            sender, to=to, cc=cc, bcc=bcc,
+            # A workspace path keeps its extension when it is long. A
+            # Metorite file shows its name and its size (H-392).
+            files=card_files if card_files else None,
+        ) + "".join(f"\n{n}" for n in reply_notices),
+        body,
+    )
+    # Task 6226 (§18.9.2): the gateway records the exact mail of a new mail's
+    # card under the card's id, so a late Approve of a parked card sends it
+    # once. With no record, the card is the card of before.
+    plain = await _record_plain_card(payload, card_detail, card_context,
+                                     reply=bool(reply_to_email_id))
     approved = await request_confirmation(
         title=f"Send this {verb}?",
-        # A mail body can ask the model to add a hidden recipient or a file.
-        # Each target sits in ``context``, which no subject and no file name
-        # can push off the card. The files close ``detail`` (EM-T8e-2 review,
-        # verifier F1).
-        detail=_card_detail(
-            sender, to=to,
-            files=detail_files if detail_files else None,
-            subject=(subject or "(none)")[:120],
-        ),
-        context=_card_context(
-            _card_head(
-                sender, to=to, cc=cc, bcc=bcc,
-                # A workspace path keeps its extension when it is long. A
-                # Metorite file shows its name and its size (H-392).
-                files=card_files if card_files else None,
-            ) + "".join(f"\n{n}" for n in reply_notices),
-            body,
-        ),
+        detail=card_detail,
+        context=card_context,
         close_on_steer=True,
+        **({"request_id": plain[0]} if plain else {}),
     )
+    # The run took the answer, so no late press may send this card. Only a
+    # card that parked keeps its record (it never returns here).
+    await _spend_plain_card(plain, approved=approved is True)
     if not approved:
         if _revised(approved):
             # HRD-8a: the act of this card is a send_email, never a reply card.
@@ -8861,6 +8893,118 @@ async def send_email(
     tail = f" {usual}" if usual else ""
     return (f"{lead} {', '.join(to)} from {sender}{note} "
             f"(id={res.get('id', '')}).{tail}")
+
+
+# ── The record of the plain card of a new mail (task 6226, §18.9.2) ─────────
+
+#: The shape of a card id that the gateway mints (``uuid4().hex``).
+_CARD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+#: The most time that the record or the spend of a plain card may take
+#: (review of 8967bc7b, P2). Past it, the card of before draws, and the live
+#: send goes on. A gateway or a Redis that hangs then never holds the card.
+_PLAIN_CARD_TIMEOUT_S = 2.0
+
+
+async def _record_plain_card(payload: dict[str, Any], detail: str, context: str, *,
+                             reply: bool) -> tuple[str, str] | None:
+    """The card id under which the gateway recorded this new mail, and the
+    chat thread of the record, or None.
+
+    ``POST /email/new-card/plain`` records the exact mail of the plain card:
+    the mailbox, the people, the subject, the text and the Metorite files with
+    their digests. The card then takes the id as its ``request_id``, so its
+    ask row and the record share one key. A late Approve of the parked card
+    sends exactly that record, once (``late_card.act_parked_card``).
+
+    It records nothing, and the card is the card of before, when:
+
+    * ``CHAT_LATE_PLAIN_SEND_ORGS`` leaves the run's org out
+      (``reply_card.late_plain_send_on``), so with the flag off the tool
+      makes no call at all;
+    * the mail is a reply;
+    * ``ask_tools.rows_card_channel_open`` is False: the run has no chat
+      card channel, or it is a WhatsApp run. A fault of the WhatsApp read
+      counts as WhatsApp. ``reply_card_channel_open`` would not do here: it
+      is True for a WhatsApp run with writes on (H-391), whose card parks for
+      a reply code and not for a late press in a chat;
+    * the run has no chat thread (``_run_thread``);
+    * the mail has a workspace file, which carries no digest, so a late send
+      could not prove it unchanged (review P3);
+    * the card does not show the whole mail: each person, the subject and
+      the text (:func:`_card_shows_mail`).
+
+    Each fault gives None too, and so does an answer slower than
+    :data:`_PLAIN_CARD_TIMEOUT_S`. A record that the gateway writes after
+    that time has an id that no ask row takes, so no press can send it. It
+    never sends."""
+    try:
+        from acb_skills.ask_tools import rows_card_channel_open
+        from acb_skills.reply_card import late_plain_send_on
+
+        if reply or not late_plain_send_on() or not rows_card_channel_open():
+            return None
+    except Exception:
+        return None
+    thread = _run_thread()
+    if not thread or payload.get("artifacts") or not _card_shows_mail(payload, detail, context):
+        return None
+    try:
+        out = await asyncio.wait_for(_post("/email/new-card/plain", {
+            "account_id": payload["account_id"], "to": list(payload.get("to") or []),
+            "cc": list(payload.get("cc") or []), "bcc": list(payload.get("bcc") or []),
+            "subject": str(payload.get("subject") or ""),
+            "body": str(payload.get("body_text") or ""),
+            "metorite_files": list(payload.get("metorite_files") or []),
+            "card_thread_id": thread,
+        }), _PLAIN_CARD_TIMEOUT_S)
+    except Exception as exc:  # the class only: the mail stays out of the log
+        _log.info("email.plain_card_unrecorded", error=type(exc).__name__)
+        return None
+    card_id = str((out or {}).get("card_id") or "") if isinstance(out, dict) else ""
+    return (card_id, thread) if _CARD_ID_RE.fullmatch(card_id) else None
+
+
+def _card_shows_mail(payload: dict[str, Any], detail: str, context: str) -> bool:
+    """True when the plain card shows the whole mail that a late send would
+    send: no field of the card is clipped, ``detail`` holds the whole
+    subject, and ``context`` holds each person and the whole text."""
+    if len(detail) > _CARD_DETAIL_LIMIT or len(context) > _CARD_CONTEXT_MAX:
+        return False
+    subject = str(payload.get("subject") or "")
+    if f"Subject: {subject or '(none)'}" not in detail:
+        return False
+    people = [*(payload.get("to") or []), *(payload.get("cc") or []),
+              *(payload.get("bcc") or [])]
+    text = str(payload.get("body_text") or "").strip()
+    # A person counts only as a whole address: "a@b.test" inside
+    # "xa@b.test" is not shown.
+    shown = all(re.search(rf"(?<![\w.+@-]){re.escape(str(p))}(?![\w.@-])", context)
+                for p in people)
+    return shown and text in context
+
+
+async def _spend_plain_card(plain: tuple[str, str] | None, *, approved: bool) -> None:
+    """Spend the record of a plain card that this run answered (task 6226).
+
+    After an Approve, a decline or a close, the run acts or stops itself, so
+    no later press may send the record. On an Approve the gateway first keeps
+    the mail key of the record as the card's live mark, so the late act of an
+    older card of the same mail refuses (review P1). None (no record) does
+    nothing. A fault, or an answer slower than :data:`_PLAIN_CARD_TIMEOUT_S`,
+    only logs, and the live send goes on. The record can stay, but the card's
+    ask row no longer waits (``pending_ask.read_ask`` reads only ``open`` and
+    ``parked``), so a late press finds no card to claim. An older card with no
+    live mark to read refuses."""
+    if not plain:
+        return
+    card_id, thread = plain
+    try:
+        await asyncio.wait_for(_request(
+            "DELETE", f"/email/new-card/plain/{card_id}", timeout=_PLAIN_CARD_TIMEOUT_S,
+            params={"card_thread_id": thread, "approved": str(approved).lower()}),
+            _PLAIN_CARD_TIMEOUT_S)
+    except Exception as exc:  # the class only
+        _log.warning("email.plain_card_unspent", error=type(exc).__name__)
 
 
 # ── The one email card of a new mail (§18.10, owner 2026-11-03) ──────────────

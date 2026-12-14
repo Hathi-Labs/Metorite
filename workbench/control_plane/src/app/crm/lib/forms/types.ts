@@ -53,7 +53,9 @@ export type ThankYou =
 
 export type FormStatus = "draft" | "live" | "paused" | "closed";
 
-export type FormLook = "clean" | "soft" | "bold" | "quiet" | "night";
+export type FormLook = "clean" | "soft" | "bold" | "quiet" | "night" | "picture";
+/** One question at a time, or the questions and the button in one row (WF-3e). */
+export type FormLayout = "whole" | "line" | "steps";
 
 /** The words and the look of the public page (WF-1a). No key is the plain page. */
 export type FormDesign = {
@@ -67,6 +69,10 @@ export type FormDesign = {
   color?: string | null;
   background?: "auto" | "clear" | null;
   logo?: boolean | null;
+  layout?: FormLayout | null;
+  /** The id of a picture of the company (`crm_form_pictures`), for the look `picture`. */
+  picture?: string | null;
+  picture_alt?: string | null;
 };
 
 /**
@@ -209,6 +215,9 @@ export type FormEmbed = {
   hosted_url: string;
   script_snippet: string;
   iframe_snippet: string;
+  /** The script for a button, or a tab at the side, that opens the form (WF-3e). Absent: `form_kit` is off. */
+  popup_snippet?: string;
+  tab_snippet?: string;
   links: { tag: string | null; url: string }[];
   qr: { tag: string | null; svg_url: string }[];
 };

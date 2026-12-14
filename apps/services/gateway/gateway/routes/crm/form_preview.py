@@ -81,11 +81,12 @@ def draft_fields(raw: Any) -> list[dict[str, Any]]:
 
 def draft_page(raw: dict[str, Any], org_name: str, nonce: str,
                logo: form_design.Logo | None = None, org: str | None = None,
-               pictures: Mapping[str, form_pictures.Picture] | None = None) -> bytes:
+               pictures: Mapping[str, form_pictures.Picture] | None = None,
+               picture: form_pictures.Picture | None = None) -> bytes:
     """The preview of a form that is not saved. *raw* is the body of the
     member, with the keys of ``forms.FormIn``. Each part that is valid shows.
     *org* is the bound tenant, which the flag of a landing page reads, and
-    *pictures* are the pictures of the page."""
+    *pictures* are the pictures of the page. *picture* is the one of the look."""
     name = raw.get("name")
     contact = raw.get("privacy_contact")
     # A letter that UTF-8 has not becomes "?", as the page does it.
@@ -96,7 +97,7 @@ def draft_page(raw: dict[str, Any], org_name: str, nonce: str,
         draft_fields(raw.get("fields")), raw.get("show_marketing_box", True) is True,
         contact if form_consent.is_email(contact) else "", org_name, nonce,
         form_design.design_of(raw.get("design")), logo,
-        _landing(form_landing.shown(raw.get("landing"), org), org_name, pictures))
+        _landing(form_landing.shown(raw.get("landing"), org), org_name, pictures), picture)
 
 
 def _landing(landing: dict[str, Any] | None, org_name: str,
@@ -107,13 +108,14 @@ def _landing(landing: dict[str, Any] | None, org_name: str,
 def _preview_page(name: str, fields: list[dict[str, Any]], show_box: bool, contact: str,
                   org_name: str, nonce: str, design: dict[str, Any],
                   logo: form_design.Logo | None,
-                  landing: form_landing.Page | None) -> bytes:
+                  landing: form_landing.Page | None,
+                  picture: form_pictures.Picture | None = None) -> bytes:
     """The page of a preview: the hosted page with submit off and no script."""
     wording = form_consent.render(org_name, contact or PREVIEW_NO_CONTACT)
     box = wording.box if form_consent.box_shows(fields, show_box) else None
     return form_page.render_form(name, fields, nonce, None, notice=wording.notice, box=box,
                                  design=design, logo=logo,
-                                 landing=landing)
+                                 landing=landing, picture=picture)
 
 
 def _preview_answer(page: bytes, nonce: str, *, image: bool) -> Response:
@@ -146,11 +148,13 @@ async def preview_form(form_id: str, user: UserContext = Depends(get_current_use
         logo = await form_design.read_logo(db, org, name, design)
         landing = form_landing.shown(getattr(row, "landing", None), org)
         pictures = await form_pictures.read(db, org, landing)
+        picture = await form_pictures.of_look(db, org, design) if landing is None else None
     nonce = secrets.token_urlsafe(16)
     page = _preview_page(row.name, list(_json(row.fields) or []), row.show_marketing_box,
                          str(row.privacy_contact or "").strip(), name, nonce, design, logo,
-                         _landing(landing, name, pictures))
-    return _preview_answer(page, nonce, image=logo is not None or bool(pictures))
+                         _landing(landing, name, pictures), picture)
+    return _preview_answer(page, nonce, image=logo is not None or picture is not None
+                           or bool(pictures))
 
 
 @router.post("/forms/preview", dependencies=_GATE)
@@ -166,12 +170,14 @@ async def preview_draft(request: Request,
     async with _tenant_session() as db:
         org = current_tenant()
         name = await form_consent.org_name(db, org)
-        logo = await form_design.read_logo(db, org, name,
-                                           form_design.design_of(raw.get("design")))
-        pictures = await form_pictures.read(db, org, form_landing.shown(raw.get("landing"), org))
+        design = form_design.design_of(raw.get("design"))
+        logo = await form_design.read_logo(db, org, name, design)
+        landing = form_landing.shown(raw.get("landing"), org)
+        pictures = await form_pictures.read(db, org, landing)
+        picture = await form_pictures.of_look(db, org, design) if landing is None else None
     nonce = secrets.token_urlsafe(16)
-    return _preview_answer(draft_page(raw, name, nonce, logo, org, pictures), nonce,
-                           image=logo is not None or bool(pictures))
+    return _preview_answer(draft_page(raw, name, nonce, logo, org, pictures, picture), nonce,
+                           image=logo is not None or picture is not None or bool(pictures))
 
 
 __all__ = ["PREVIEW_NO_CONTACT", "draft_fields", "draft_page", "preview_draft", "preview_form"]

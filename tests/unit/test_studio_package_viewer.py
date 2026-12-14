@@ -261,12 +261,12 @@ def test_each_caller_reads_the_owner_first() -> None:
     route = inspect.getsource(packages.get_package)
     assert route.index("store.get_package(") < route.index(
         "package_host_allowed(user.organization_id)") < route.index("viewer.installed_app(")
-    # STU-L1b: the screen read is a viewer read only. It has no owner branch, because the
-    # owner reads the draft files (G8a), so it asks the host flag before the viewer read.
+    # STU-RUN-2 (task 6019): the screen read asks for the owner first too. The owner gets
+    # the files of the published version, and a viewer still needs the two flags.
     screen = inspect.getsource(packages.get_screen_files)
-    assert "store.get_package(" not in screen
-    assert screen.index("package_host_allowed(user.organization_id)") < screen.index(
-        "viewer.installed_app(")
+    assert screen.index("flags.code_screens_allowed(org) and package_host_allowed(org)") \
+        < screen.index("store.get_package(") < screen.index("_owner_screen(") \
+        < screen.index("if not viewers:") < screen.index("viewer.installed_app(")
     assert Path(packages.__file__).read_text(encoding="utf-8").count(
         "viewer.installed_app(") == 2
 
@@ -325,9 +325,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     async def no_write(*_: Any, **__: Any) -> Any:
         raise AssertionError("a viewer reached a write")
 
+    async def live(db: Any, owned: Any) -> Any:
+        # STU-RUN-2: the published version of this package equals its draft.
+        return owned
+
     for module in (packages, invoke):
         monkeypatch.setattr(module, "_tenant_session", session)
     monkeypatch.setattr(packages_store, "get_package", get_package)
+    monkeypatch.setattr(invoke, "live_package", live)
     monkeypatch.setattr(viewer, "installed_app", installed_app)
     monkeypatch.setattr(objects_store, "list_objects", list_objects)
     monkeypatch.setattr(objects_store, "get_object_by_name", by_name)

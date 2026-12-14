@@ -65,6 +65,7 @@
     "crm_search_notes",
     "crm_change_history",
     "crm_create_pipeline",
+    "crm_apply_setup",
     "crm_edit_status",
     "crm_edit_lost_reason",
     "crm_delete_status",
@@ -133,6 +134,10 @@
     "crm_module_from_form",
     "crm_publish_form_changes",
     "crm_restore_form",
-    "crm_funnel"
+    "crm_funnel",
+    "crm_list_products",
+    "crm_list_prices",
+    "crm_add_price",
+    "crm_change_price"
   ]
 }
