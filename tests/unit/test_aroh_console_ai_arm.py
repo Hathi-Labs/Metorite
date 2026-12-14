@@ -30,8 +30,11 @@ Mutations (R7):
 | M2 | the render keeps the org key when armed | ``test_render_on_and_proven_presents_the_deployment_key`` |
 | M3 | the render takes a file that is not a deployment key | ``test_render_refuses_a_bad_key_file`` |
 | M4 | ``mirror`` says armed while a member does not resolve | ``test_mirror_holds_when_a_member_is_in_a_second_org`` |
-| M5 | ``mirror`` changes an existing membership | ``test_mirror_adds_and_never_changes_a_membership`` |
+| M5 | ``mirror`` lowers or revives a membership | ``test_mirror_never_lowers_or_revives_a_membership`` |
 | M6 | ``mirror`` moves a placement | ``test_mirror_holds_on_a_placement_elsewhere`` |
+| M7 | Kaveri gets a Console org of its own | ``test_mirror_arms_dewin_and_kaveri_and_a_self_signup_resolves_to_nothing`` |
+| M8 | ``check_key`` keeps a key with an extra ``provision`` | ``test_check_key_reads_live_box_and_capabilities`` |
+| M9 | ``mirror`` arms an app box | ``test_mirror_holds_on_an_app_box`` |
 """
 from __future__ import annotations
 
@@ -375,13 +378,15 @@ def test_mirror_arms_dewin_and_kaveri_and_a_self_signup_resolves_to_nothing(engi
                             slug_orgs=[kaveri], org_key=org_key)
     assert ok, lines
     assert lines[-1] == "armed"
-    assert f"AROH-CC-AI tenant={dewin} console_org={dewin_cc} placement=new members=4 added=4 resolved=4" in lines
+    assert f"AROH-CC-AI tenant={dewin} console_org={dewin_cc} placement=new members=4 added=4 resolved=4 raised=0" in lines
+    assert f"AROH-CC-AI tenant={kaveri} console_org={dewin_cc} placement=present members=1 added=1 resolved=1 raised=0" in lines
     with cc.begin() as c:
         for e in (owner, admin, member, invited):
             vis = store.deployment_visible_orgs(c, deployment_id=dep, email=e)
             assert [v["organization_id"] for v in vis] == [dewin_cc]
+        # Kaveri joins the org of the org key, which paid for it before the arm.
         k_vis = store.deployment_visible_orgs(c, deployment_id=dep, email=k_owner)
-        assert len(k_vis) == 1 and k_vis[0]["organization_id"] != dewin_cc
+        assert [v["organization_id"] for v in k_vis] == [dewin_cc]
         # The self-signup org was not named, so its member resolves to nothing:
         # the Router answers 403 for it.
         assert store.deployment_visible_orgs(c, deployment_id=dep, email=stranger) == []
@@ -396,7 +401,27 @@ def test_mirror_arms_dewin_and_kaveri_and_a_self_signup_resolves_to_nothing(engi
     # A second run is a no-op that still says armed.
     ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
                             slug_orgs=[kaveri], org_key=org_key)
-    assert ok and "placement=present members=4 added=0 resolved=4" in lines[0]
+    assert ok and "placement=present members=4 added=0 resolved=4 raised=0" in lines[0]
+
+    # The tenant moves on: the invited member is active, and the member is an
+    # admin. The next boot raises both rows.
+    with tenant.begin() as t:
+        t.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": dewin})
+        t.execute(text("UPDATE app_user SET status = 'active' WHERE lower(email) = :e"),
+                  {"e": invited})
+        t.execute(text(
+            "INSERT INTO user_role (user_id, role_id) SELECT u.id, r.id FROM app_user u, org_role r "
+            "WHERE lower(u.email) = :e AND r.organization_id = CAST(:o AS uuid) AND r.slug = 'admin'"),
+            {"e": member, "o": dewin})
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
+                            slug_orgs=[kaveri], org_key=org_key)
+    assert ok and "added=0 resolved=4 raised=2" in lines[0]
+    with cc.begin() as c:
+        rows = dict(c.execute(text(
+            "SELECT ui.email::text, m.role || '/' || m.status FROM org_membership m "
+            "JOIN user_identity ui ON ui.id = m.user_identity_id "
+            "WHERE m.organization_id = CAST(:o AS uuid)"), {"o": dewin_cc}).all())
+    assert rows[member] == "admin/active" and rows[invited] == "member/active"
 
 
 @r8
@@ -425,30 +450,34 @@ def test_mirror_writes_no_credit_and_no_seat(engines):
 
 
 @r8
-def test_mirror_adds_and_never_changes_a_membership(engines):
+def test_mirror_never_lowers_or_revives_a_membership(engines):
     from sqlalchemy import text
 
     tool = _tool()
     cc, tenant = engines
     label, dep = _box(cc)
-    (owner,) = _emails(1)
-    dewin = _tenant_org(tenant, [(owner, "owner", "active")])
+    owner, boss = _emails(2)
+    dewin = _tenant_org(tenant, [(owner, "owner", "active"), (boss, "member", "active")])
     dewin_cc, org_key = _console_org_with_key(cc, deployment_id=dep)
     from customer_console import store
 
     with cc.begin() as c:
-        ident = store.ensure_identity(c, email=owner)
-        c.execute(text(
-            "INSERT INTO org_membership (organization_id, user_identity_id, role, status) "
-            "VALUES (CAST(:o AS uuid), CAST(:i AS uuid), 'member', 'suspended')"),
-            {"o": dewin_cc, "i": ident})
+        for email, role, status in ((owner, "member", "suspended"), (boss, "owner", "active")):
+            ident = store.ensure_identity(c, email=email)
+            c.execute(text(
+                "INSERT INTO org_membership (organization_id, user_identity_id, role, status) "
+                "VALUES (CAST(:o AS uuid), CAST(:i AS uuid), :r, :s)"),
+                {"o": dewin_cc, "i": ident, "r": role, "s": status})
     ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin, org_key=org_key)
-    assert "added=0" in lines[0]
+    assert "added=0" in lines[0] and "raised=0" in lines[0]
     with cc.begin() as c:
-        row = c.execute(text(
-            "SELECT role, status FROM org_membership WHERE organization_id = CAST(:o AS uuid)"),
-            {"o": dewin_cc}).one()
-    assert tuple(row) == ("member", "suspended")
+        rows = dict(c.execute(text(
+            "SELECT ui.email::text, m.role || '/' || m.status FROM org_membership m "
+            "JOIN user_identity ui ON ui.id = m.user_identity_id "
+            "WHERE m.organization_id = CAST(:o AS uuid)"), {"o": dewin_cc}).all())
+    # A suspended row stays suspended even though the tenant says owner, and
+    # an owner on the Console stays owner though the tenant says member.
+    assert rows[owner] == "member/suspended" and rows[boss] == "owner/active"
     # deployment_visible_orgs does not read the status, so the proof passes.
     assert ok and lines[-1] == "armed"
 
@@ -523,16 +552,67 @@ def test_check_key_reads_live_box_and_capabilities(engines):
     cc, _ = engines
     label, dep = _box(cc)
     other_label, other_dep = _box(cc)
-    caps = ["resolve", "provision", "serve", "member_admin"]
+    caps = ["resolve", "serve", "member_admin"]
     with cc.begin() as c:
         token = mint_deployment_key(c, deployment_id=dep, capabilities=caps)
+        wide = mint_deployment_key(c, deployment_id=dep, capabilities=[*caps, "provision"])
         narrow = mint_deployment_key(c, deployment_id=dep, capabilities=["resolve"])
         foreign = mint_deployment_key(c, deployment_id=other_dep, capabilities=caps)
     with cc.begin() as c:
         assert tool.check_key(c, token=token, deployment_label=label, capabilities=caps)
+        # An old key with provision is absent, so the box mints a narrow one.
+        assert not tool.check_key(c, token=wide, deployment_label=label, capabilities=caps)
+        assert tool.check_key(c, token=wide, deployment_label=label,
+                              capabilities=[*caps, "provision"])
         assert not tool.check_key(c, token=narrow, deployment_label=label, capabilities=caps)
         assert not tool.check_key(c, token=foreign, deployment_label=label, capabilities=caps)
         assert not tool.check_key(c, token=token[:-2] + "xx", deployment_label=label, capabilities=caps)
         assert not tool.check_key(c, token="", deployment_label=label, capabilities=caps)
         assert not tool.check_key(c, token=FAKE_ORG_KEY, deployment_label=label, capabilities=caps)
     _ = other_label
+
+
+@r8
+def test_retire_revokes_only_a_key_of_this_box(engines):
+    from tests.unit._customer_console_ladder import mint_deployment_key
+
+    tool = _tool()
+    cc, _ = engines
+    label, dep = _box(cc)
+    _, other_dep = _box(cc)
+    caps = ["resolve", "serve"]
+    with cc.begin() as c:
+        old = mint_deployment_key(c, deployment_id=dep, capabilities=caps)
+        foreign = mint_deployment_key(c, deployment_id=other_dep, capabilities=caps)
+    with cc.begin() as c:
+        assert not tool.retire_key(c, token=foreign, deployment_label=label)
+        assert not tool.retire_key(c, token=FAKE_ORG_KEY, deployment_label=label)
+        assert tool.retire_key(c, token=old, deployment_label=label)
+        assert not tool.retire_key(c, token=old, deployment_label=label)
+    with cc.begin() as c:
+        assert not tool.check_key(c, token=old, deployment_label=label, capabilities=caps)
+
+
+@r8
+def test_mirror_holds_on_an_app_box(engines):
+    from sqlalchemy import text
+
+    tool = _tool()
+    cc, tenant = engines
+    label, dep = _box(cc)
+    with cc.begin() as c:
+        cols = {r[0] for r in c.execute(text(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'deployment'"))}
+        if "app" not in cols:
+            pytest.fail("deployment.app is missing from the Console ladder")
+        app = "arm" + uuid.uuid4().hex[:8]
+        c.execute(text(
+            "INSERT INTO plan_catalog (slug, name, kind, price_inr, active, sort_order) "
+            "VALUES (:a, :a, 'app', 0, FALSE, 999)"), {"a": app})
+        c.execute(text("UPDATE deployment SET app = :a WHERE id = CAST(:d AS uuid)"),
+                  {"a": app, "d": dep})
+    (owner,) = _emails(1)
+    dewin = _tenant_org(tenant, [(owner, "owner", "active")])
+    _, org_key = _console_org_with_key(cc, deployment_id=None)
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin, org_key=org_key)
+    assert not ok and lines == [f"held: {label} is an app box"]

@@ -20,8 +20,10 @@
 #      5999, 2026-12-14).
 #   2. The members. scripts/aroh_console_ai_arm.py mirrors the members of
 #      Dewin (aroh-cc-key-org: its Console org is the org of the org key) and
-#      of the Kaveri demo (when aroh-demo-playground-prod is on) onto the
-#      Console, and proves that each one resolves to one org with AI.
+#      of the Kaveri demo (when aroh-demo-playground-prod is on) into the ONE
+#      Console org of the org key, so that org pays as before. It proves that
+#      each member resolves to that org with AI. A key that a new key replaces
+#      is revoked.
 #   3. The state. Only when every member resolves does it write
 #      /run/aroh/cc-ai-arm with the word `armed`. render_env.sh renders the
 #      deployment key and CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY=true only
@@ -107,7 +109,15 @@ if [ -s "$key_file" ] && [ ! -L "$key_file" ]; then
     < "$key_file" 2>>"$err" | tr -d '\r' | tail -1)" || live=absent
 fi
 minted=0
+old_key="$AROH_ETC/cc-deployment-key.old"
+rm -f "$old_key"
 if [ "$live" != live ]; then
+  # Keep the key that the new one replaces, to revoke it after the new key is
+  # proven (review of task 5999): nobody holds a replaced secret, so its live
+  # row is only sprawl.
+  if [ -s "$key_file" ] && [ ! -L "$key_file" ]; then
+    ( umask 077; cp "$key_file" "$old_key" )
+  fi
   tmp="$(mktemp -p "$AROH_ETC")"
   # The token goes to $tmp (root, 0600) and nowhere else. stderr holds the
   # prefix and the capabilities, which are not secret.
@@ -133,6 +143,16 @@ if [ "$live" != live ]; then
   fi
   rm -f "$tmp"
 fi
+if [ "$minted" = 1 ] && [ -s "$old_key" ]; then
+  now_live="$(tool check-key --deployment-label "$label" --capabilities "$CC_KEY_CAPS" \
+    < "$key_file" 2>>"$err" | tr -d '\r' | tail -1)" || now_live=absent
+  if [ "$now_live" = live ]; then
+    retired="$(tool retire --deployment-label "$label" < "$old_key" 2>>"$err" \
+      | tr -d '\r' | tail -1)" || retired=failed
+    note "the replaced deployment key: ${retired:-failed}"
+  fi
+fi
+rm -f "$old_key"
 if [ "$live" != live ]; then
   why="$(grep -a -E '^(refused|[A-Za-z_.]*(Error|Exception)):' "$err" | tail -1 | sed -E 's#://[^@[:space:]]*@#://***@#g' | cut -c1-200 || true)"
   note "no live deployment key, so the org key stays: ${why:-no error text}"

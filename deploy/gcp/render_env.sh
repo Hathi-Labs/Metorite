@@ -137,7 +137,8 @@ if [ "${cc_switch:-off}" = on ]; then
   ( umask 077; printf '%s' "${cache[cc-org-key]}" > "$AROH_RUN/cc-org-key" )
   if [ "$(cat "$AROH_RUN/cc-ai-arm" 2>/dev/null || true)" = armed ] \
      && [ -s "$AROH_ETC/cc-deployment-key" ] && [ ! -L "$AROH_ETC/cc-deployment-key" ]; then
-    cc_depl_key="$(cat "$AROH_ETC/cc-deployment-key")"
+    # The tool strips the space around the token, so the render does too.
+    cc_depl_key="$(tr -d '[:space:]' < "$AROH_ETC/cc-deployment-key")"
     [[ "$cc_depl_key" =~ ^cc_depl_[A-Za-z0-9_-]+$ ]] || fail "$AROH_ETC/cc-deployment-key does not hold a deployment key"
     cc_router_depl=true
     cache[cc-org-key]=""

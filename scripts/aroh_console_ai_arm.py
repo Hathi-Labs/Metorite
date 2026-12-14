@@ -19,22 +19,29 @@ self-signup organization: no AI until an operator places it and enables it.
 A member of Dewin or of the Kaveri demo must keep chat, so this tool mirrors
 their members first and then proves each one resolves.
 
-Two commands:
+Three commands:
 
 ``check-key``
     Read a deployment token on stdin. Print ``live`` when it is a live key of
-    the named box with every named capability, else ``absent``. It prints
-    nothing of the token.
+    the named box with every named capability and no extra ``provision``,
+    else ``absent``. It prints nothing of the token.
+
+``retire``
+    Read the token of a key that a new key replaced. Revoke it when it is a
+    live key of the named box. Print ``retired`` or ``kept``.
 
 ``mirror``
-    Read the org key of the box on stdin (it may be empty). Mirror the named
-    tenant organizations onto the Console, then prove each of their members
-    resolves to exactly one organization that may use AI. Print one
-    ``AROH-CC-AI`` line for each organization, then ``armed`` or
-    ``held: <reason>`` as the last line. The writes only ADD rows: an
-    organization (``--slug-org`` only), a placement where none exists, and a
-    membership where none exists. It never changes or removes a row, never
-    moves a placement, and writes no credit and no seat.
+    Read the org key of the box on stdin. Every named tenant organization
+    (``--key-org`` and each ``--slug-org``) joins the ONE Console organization
+    of that org key, so that organization pays as it did before the arm. Then
+    prove each member resolves to exactly that organization, with AI. Print
+    one ``AROH-CC-AI`` line for each tenant organization, then ``armed`` or
+    ``held: <reason>`` as the last line. The writes: a placement where none
+    exists, a membership where none exists, and a RAISE of a membership to
+    the tenant's facts (``invited`` to ``active``, a lower role to a higher
+    one). It never lowers a role or a status, never touches a suspended or
+    removed membership, never moves a placement, makes no organization, and
+    writes no credit and no seat. It holds on an app box.
 
 Each value it prints is an id or a count. It prints no email and no token.
 
@@ -99,12 +106,13 @@ class OrgResult:
     members: int
     added: int
     resolved: int
+    raised: int = 0
 
     def line(self) -> str:
         return (
             f"AROH-CC-AI tenant={self.tenant_org} console_org={self.console_org or 'none'} "
             f"placement={self.placement} members={self.members} added={self.added} "
-            f"resolved={self.resolved}"
+            f"resolved={self.resolved} raised={self.raised}"
         )
 
 
@@ -162,7 +170,26 @@ def check_key(conn: Connection, *, token: str, deployment_label: str,
     key_dep, key_hash, caps = found
     if str(key_dep) != dep or not verify_secret(secret, key_hash):
         return False
-    return set(capabilities) <= set(caps or [])
+    need, have = set(capabilities), set(caps or [])
+    # 🔴 A key with provision that this box did not ask for counts as absent,
+    # so the box mints a narrow key (review of task 5999): with provision, a
+    # self-signup would be placed here as a trial org that may use AI.
+    return need <= have and not ({"provision"} & (have - need))
+
+
+def retire_key(conn: Connection, *, token: str, deployment_label: str) -> bool:
+    """Revoke *token* when it is a live key of this box. True when revoked."""
+    from customer_console import store
+    from customer_console.keys import is_deployment_key
+
+    parsed = _split(token)
+    if parsed is None or not is_deployment_key(parsed[0]):
+        return False
+    dep = store.deployment_by_label(conn, label=deployment_label)
+    found = store.resolve_deployment_key(conn, prefix=parsed[0])
+    if dep is None or found is None or str(found[0]) != dep:
+        return False
+    return store.revoke_deployment_key(conn, prefix=parsed[0])
 
 
 def org_of_org_key(conn: Connection, token: str) -> str:
@@ -194,29 +221,55 @@ def ensure_placed(conn: Connection, *, org_id: str, deployment_id: str) -> str:
     return "new"
 
 
+#: The rank of a Console role. The mirror only ever raises a role.
+_RANK_SQL = "CASE {col} WHEN 'owner' THEN 2 WHEN 'admin' THEN 1 ELSE 0 END"
+
+#: Insert a membership, or RAISE an existing one to the tenant's facts:
+#: ``invited`` to ``active``, and a lower role to a higher one. It never lowers
+#: a role or a status, and it never touches a ``suspended`` or ``removed`` row,
+#: because those are an operator's acts.
+_UPSERT_SQL = f"""
+INSERT INTO org_membership AS m
+    (organization_id, user_identity_id, role, status, joined_at)
+VALUES (CAST(:org AS uuid), CAST(:identity AS uuid), :role, :status,
+        CASE WHEN :status = 'active' THEN now() END)
+ON CONFLICT (organization_id, user_identity_id) DO UPDATE SET
+    status = CASE WHEN m.status = 'invited' AND EXCLUDED.status = 'active'
+                  THEN 'active' ELSE m.status END,
+    joined_at = CASE WHEN m.status = 'invited' AND EXCLUDED.status = 'active'
+                     THEN coalesce(m.joined_at, now()) ELSE m.joined_at END,
+    role = CASE WHEN {_RANK_SQL.format(col='EXCLUDED.role')} > {_RANK_SQL.format(col='m.role')}
+                THEN EXCLUDED.role ELSE m.role END
+WHERE m.status IN ('active', 'invited')
+  AND ((m.status = 'invited' AND EXCLUDED.status = 'active')
+       OR {_RANK_SQL.format(col='EXCLUDED.role')} > {_RANK_SQL.format(col='m.role')})
+RETURNING (xmax = 0) AS inserted
+"""
+
+
 def add_memberships(conn: Connection, *, org_id: str,
-                    members: Iterable[TenantMember]) -> int:
-    """Add a membership for each member that has none. Never changes a row."""
+                    members: Iterable[TenantMember]) -> tuple[int, int]:
+    """Add a membership for each member that has none, and raise the rest.
+
+    Returns ``(added, raised)``. A raise follows the tenant: an invited member
+    who became active, or a member who became an admin (review of task 5999).
+    """
     from customer_console import store
 
-    added = 0
+    added = raised = 0
     for m in members:
         identity = store.ensure_identity(conn, email=m.email)
         row = conn.execute(
-            text(
-                """
-                INSERT INTO org_membership
-                    (organization_id, user_identity_id, role, status, joined_at)
-                VALUES (CAST(:org AS uuid), CAST(:identity AS uuid), :role, :status,
-                        CASE WHEN :status = 'active' THEN now() END)
-                ON CONFLICT (organization_id, user_identity_id) DO NOTHING
-                RETURNING organization_id
-                """
-            ),
+            text(_UPSERT_SQL),
             {"org": org_id, "identity": identity, "role": m.role, "status": m.status},
         ).first()
-        added += row is not None
-    return added
+        if row is None:
+            continue
+        if row[0]:
+            added += 1
+        else:
+            raised += 1
+    return added, raised
 
 
 def resolved_count(conn: Connection, *, deployment_id: str, org_id: str,
@@ -224,8 +277,8 @@ def resolved_count(conn: Connection, *, deployment_id: str, org_id: str,
     """How many members resolve to exactly *org_id*, with AI allowed.
 
     The predicate is the Router's own read (``store.deployment_visible_orgs``)
-    and its own lifecycle gate (``lifecycle.capabilities_of``), so this proof
-    and the Router cannot disagree.
+    and its own lifecycle gate (``lifecycle.capabilities_of``) for a box with
+    no app. ``mirror`` holds on an app box, where the Router reads app seats.
     """
     from customer_console import store
     from customer_console.lifecycle import capabilities_of
@@ -244,13 +297,6 @@ def resolved_count(conn: Connection, *, deployment_id: str, org_id: str,
     return ok
 
 
-def ensure_slug_org(conn: Connection, *, slug: str, name: str) -> str:
-    """The Console org with the tenant's slug, made when it is missing."""
-    from customer_console import store
-
-    return store.ensure_organization(conn, slug=slug, name=name)
-
-
 # ── The commands ────────────────────────────────────────────────────────────
 
 
@@ -263,17 +309,24 @@ def mirror(console: Engine, tenant: Engine, *, deployment_label: str,
     held: list[str] = []
     with console.begin() as cc:
         dep = store.deployment_by_label(cc, label=deployment_label)
+        app = store.deployment_app(cc, deployment_id=dep) if dep else None
     if dep is None:
         print(f"held: no Console deployment {deployment_label}", file=out)
         return False
-
-    jobs: list[tuple[str, str]] = []
-    if key_org:
-        jobs.append(("key", key_org))
-    jobs.extend(("slug", o) for o in slug_orgs if o != key_org)
-    if not jobs:
-        print("held: no tenant organization is named for the deployment arm", file=out)
+    if app is not None:
+        # The Router reads app seats on an app box, not this proof.
+        print(f"held: {deployment_label} is an app box", file=out)
         return False
+    if not key_org:
+        print("held: no tenant organization of the org key is named", file=out)
+        return False
+
+    # 🔴 Every named org joins the ONE Console org of the org key (review of
+    # task 5999). Before the arm, the Kaveri demo spent through the org key, so
+    # that org paid. A Console org of its own would start with no credits and
+    # answer 402 once a tier is priced, and this tool never moves credits.
+    jobs: list[tuple[str, str]] = [("key", key_org)]
+    jobs.extend(("slug", o) for o in slug_orgs if o != key_org)
 
     for kind, org in jobs:
         with tenant.begin() as tc:
@@ -287,12 +340,9 @@ def mirror(console: Engine, tenant: Engine, *, deployment_label: str,
         try:
             # One transaction for each org: its writes and its proof.
             with console.begin() as cc:
-                if kind == "key":
-                    console_org = org_of_org_key(cc, org_key)
-                else:
-                    console_org = ensure_slug_org(cc, slug=facts[0], name=facts[1])
+                console_org = org_of_org_key(cc, org_key)
                 placement = ensure_placed(cc, org_id=console_org, deployment_id=dep)
-                added = add_memberships(cc, org_id=console_org, members=members)
+                added, raised = add_memberships(cc, org_id=console_org, members=members)
                 resolved = resolved_count(
                     cc, deployment_id=dep, org_id=console_org, members=members
                 )
@@ -300,8 +350,8 @@ def mirror(console: Engine, tenant: Engine, *, deployment_label: str,
             held.append(str(exc))
             print(OrgResult(org, None, "held", len(members), 0, 0).line(), file=out)
             continue
-        print(OrgResult(org, console_org, placement, len(members), added, resolved).line(),
-              file=out)
+        print(OrgResult(org, console_org, placement, len(members), added, resolved,
+                        raised).line(), file=out)
         if not members:
             held.append(f"the tenant org {org} has no active member to prove")
         elif resolved != len(members):
@@ -345,6 +395,8 @@ def _parser() -> argparse.ArgumentParser:
     c = sub.add_parser("check-key")
     c.add_argument("--deployment-label", required=True)
     c.add_argument("--capabilities", required=True)
+    r = sub.add_parser("retire")
+    r.add_argument("--deployment-label", required=True)
     m = sub.add_parser("mirror")
     m.add_argument("--deployment-label", required=True)
     m.add_argument("--key-org", type=_org_id)
@@ -364,6 +416,11 @@ def main(argv: list[str] | None = None, *, stdin: TextIO = sys.stdin,
             live = check_key(cc, token=secret_in, deployment_label=args.deployment_label,
                              capabilities=caps)
         print("live" if live else "absent", file=out)
+        return 0
+    if args.command == "retire":
+        with console.begin() as cc:
+            gone = retire_key(cc, token=secret_in, deployment_label=args.deployment_label)
+        print("retired" if gone else "kept", file=out)
         return 0
     tenant = tenant or _tenant_engine()
     mirror(console, tenant, deployment_label=args.deployment_label, key_org=args.key_org,
