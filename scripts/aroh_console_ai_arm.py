@@ -33,7 +33,8 @@ Three commands:
 ``mirror``
     Read the org key of the box on stdin. Every named tenant organization
     (``--key-org`` and each ``--slug-org``) joins the ONE Console organization
-    of that org key, so that organization pays as it did before the arm. Then
+    of that org key, so that organization pays as it did before the arm. A
+    member of a ``--slug-org`` joins as a plain ``member`` only. Then
     prove each member resolves to exactly that organization, with AI. Print
     one ``AROH-CC-AI`` line for each tenant organization, then ``armed`` or
     ``held: <reason>`` as the last line. The writes: a placement where none
@@ -247,12 +248,28 @@ RETURNING (xmax = 0) AS inserted
 """
 
 
-def add_memberships(conn: Connection, *, org_id: str,
-                    members: Iterable[TenantMember]) -> tuple[int, int]:
+#: A member of a guest org (the Kaveri demo) joins the paying org as a plain
+#: member, and an existing row is never changed.
+_GUEST_INSERT_SQL = """
+INSERT INTO org_membership (organization_id, user_identity_id, role, status, joined_at)
+VALUES (CAST(:org AS uuid), CAST(:identity AS uuid), 'member', :status,
+        CASE WHEN :status = 'active' THEN now() END)
+ON CONFLICT (organization_id, user_identity_id) DO NOTHING
+RETURNING true AS inserted
+"""
+
+
+def add_memberships(conn: Connection, *, org_id: str, members: Iterable[TenantMember],
+                    guest: bool = False) -> tuple[int, int]:
     """Add a membership for each member that has none, and raise the rest.
 
     Returns ``(added, raised)``. A raise follows the tenant: an invited member
     who became active, or a member who became an admin (review of task 5999).
+
+    With *guest*, the members come from another tenant org (the Kaveri demo)
+    and the Console org is Dewin's. 🔴 Then each new row is a plain ``member``
+    and no row is raised, so a Kaveri owner never becomes an owner or a seat
+    admin of the paying org (second review of task 5999).
     """
     from customer_console import store
 
@@ -260,7 +277,7 @@ def add_memberships(conn: Connection, *, org_id: str,
     for m in members:
         identity = store.ensure_identity(conn, email=m.email)
         row = conn.execute(
-            text(_UPSERT_SQL),
+            text(_GUEST_INSERT_SQL if guest else _UPSERT_SQL),
             {"org": org_id, "identity": identity, "role": m.role, "status": m.status},
         ).first()
         if row is None:
@@ -342,7 +359,8 @@ def mirror(console: Engine, tenant: Engine, *, deployment_label: str,
             with console.begin() as cc:
                 console_org = org_of_org_key(cc, org_key)
                 placement = ensure_placed(cc, org_id=console_org, deployment_id=dep)
-                added, raised = add_memberships(cc, org_id=console_org, members=members)
+                added, raised = add_memberships(cc, org_id=console_org, members=members,
+                                                guest=kind == "slug")
                 resolved = resolved_count(
                     cc, deployment_id=dep, org_id=console_org, members=members
                 )

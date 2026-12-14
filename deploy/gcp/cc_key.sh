@@ -53,7 +53,16 @@ CC_KEY_CAPS="${CC_KEY_CAPS:-resolve,serve,member_admin}"
 key_file="$AROH_ETC/cc-deployment-key"
 state_file="$AROH_RUN/cc-ai-arm"
 org_key_file="$AROH_RUN/cc-org-key"
-rm -f "$state_file"
+#: A key that a new key replaced. It is revoked only by `cc_key.sh retire`,
+#: which deploy.sh runs after step 7 started the services on the new env.
+#: Before that, the running gateway may still present it (review of task 5999).
+old_key="$AROH_ETC/cc-deployment-key.old"
+mode="${1:-arm}"
+case "$mode" in
+  arm) rm -f "$state_file" ;;
+  retire) ;;
+  *) fail "usage: cc_key.sh [retire]" ;;
+esac
 
 report() {  # STATE MINTED
   printf 'AROH-CC-KEY deployment=%s state=%s minted=%s\n' "${label:-unknown}" "$1" "$2"
@@ -61,7 +70,8 @@ report() {  # STATE MINTED
 
 switch="$(md_key instance/attributes/aroh-cc-deployment-key)" || exit 1
 case "${switch:-off}" in
-  off) rm -f "$org_key_file"; label=""; report off 0; exit 0 ;;
+  off) [ "$mode" = retire ] && exit 0
+       rm -f "$org_key_file"; label=""; report off 0; exit 0 ;;
   on) ;;
   *) fail "aroh-cc-deployment-key must be on or off" ;;
 esac
@@ -102,6 +112,29 @@ tool() {
 
 err="$AROH_RUN/cc-key.err"
 : > "$err"
+
+if [ "$mode" = retire ]; then
+  # Revoke the replaced key once the services run on the new one. A pending
+  # key stays when the new key is not live, or when the two are one key.
+  if [ -s "$old_key" ] && [ ! -L "$old_key" ] && ! cmp -s "$old_key" "$key_file"; then
+    now_live=absent
+    if [ -s "$key_file" ] && [ ! -L "$key_file" ]; then
+      now_live="$(tool check-key --deployment-label "$label" --capabilities "$CC_KEY_CAPS" \
+        < "$key_file" 2>>"$err" | tr -d '\r' | tail -1)" || now_live=absent
+    fi
+    if [ "$now_live" = live ]; then
+      retired="$(tool retire --deployment-label "$label" < "$old_key" 2>>"$err" \
+        | tr -d '\r' | tail -1)" || retired=failed
+      if [ "$retired" = retired ] || [ "$retired" = kept ]; then rm -f "$old_key"; fi
+      printf 'AROH-CC-KEY deployment=%s retire=%s\n' "$label" "${retired:-failed}"
+    else
+      printf 'AROH-CC-KEY deployment=%s retire=pending\n' "$label"
+    fi
+  elif [ -e "$old_key" ]; then
+    rm -f "$old_key"
+  fi
+  exit 0
+fi
 # 1. The key.
 live=absent
 if [ -s "$key_file" ] && [ ! -L "$key_file" ]; then
@@ -109,14 +142,15 @@ if [ -s "$key_file" ] && [ ! -L "$key_file" ]; then
     < "$key_file" 2>>"$err" | tr -d '\r' | tail -1)" || live=absent
 fi
 minted=0
-old_key="$AROH_ETC/cc-deployment-key.old"
-rm -f "$old_key"
+made_old=0
 if [ "$live" != live ]; then
-  # Keep the key that the new one replaces, to revoke it after the new key is
-  # proven (review of task 5999): nobody holds a replaced secret, so its live
-  # row is only sprawl.
-  if [ -s "$key_file" ] && [ ! -L "$key_file" ]; then
+  # Keep the key that the new one replaces, for `cc_key.sh retire` after step
+  # 7: nobody holds a replaced secret, so its live row is only sprawl. A key
+  # that still waits for its retire stays the one kept, because the running
+  # gateway may present it.
+  if [ -s "$key_file" ] && [ ! -L "$key_file" ] && [ ! -e "$old_key" ]; then
     ( umask 077; cp "$key_file" "$old_key" )
+    made_old=1
   fi
   tmp="$(mktemp -p "$AROH_ETC")"
   # The token goes to $tmp (root, 0600) and nowhere else. stderr holds the
@@ -143,16 +177,8 @@ if [ "$live" != live ]; then
   fi
   rm -f "$tmp"
 fi
-if [ "$minted" = 1 ] && [ -s "$old_key" ]; then
-  now_live="$(tool check-key --deployment-label "$label" --capabilities "$CC_KEY_CAPS" \
-    < "$key_file" 2>>"$err" | tr -d '\r' | tail -1)" || now_live=absent
-  if [ "$now_live" = live ]; then
-    retired="$(tool retire --deployment-label "$label" < "$old_key" 2>>"$err" \
-      | tr -d '\r' | tail -1)" || retired=failed
-    note "the replaced deployment key: ${retired:-failed}"
-  fi
-fi
-rm -f "$old_key"
+# No new key: the copy is the key of the box, so it is not a replaced key.
+if [ "$minted" = 0 ] && [ "$made_old" = 1 ]; then rm -f "$old_key"; fi
 if [ "$live" != live ]; then
   why="$(grep -a -E '^(refused|[A-Za-z_.]*(Error|Exception)):' "$err" | tail -1 | sed -E 's#://[^@[:space:]]*@#://***@#g' | cut -c1-200 || true)"
   note "no live deployment key, so the org key stays: ${why:-no error text}"

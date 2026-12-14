@@ -35,6 +35,7 @@ Mutations (R7):
 | M7 | Kaveri gets a Console org of its own | ``test_mirror_arms_dewin_and_kaveri_and_a_self_signup_resolves_to_nothing`` |
 | M8 | ``check_key`` keeps a key with an extra ``provision`` | ``test_check_key_reads_live_box_and_capabilities`` |
 | M9 | ``mirror`` arms an app box | ``test_mirror_holds_on_an_app_box`` |
+| M10 | a Kaveri owner gets a role in the paying org | ``test_a_kaveri_owner_is_a_plain_member_of_the_paying_org`` |
 """
 from __future__ import annotations
 
@@ -126,6 +127,17 @@ def test_deploy_drops_the_org_key_copy_after_the_box_step():
     text = _read(GCP / "deploy.sh")
     step = text.index('bash "$GCP_DIR/cc_key.sh"')
     assert text.index('rm -f "$AROH_RUN/cc-org-key"', step) < text.index('say "7. The services"')
+
+
+def test_a_replaced_key_is_revoked_only_after_the_services_restart():
+    """The running gateway may present the replaced key until step 7."""
+    deploy = _read(GCP / "deploy.sh")
+    assert deploy.index('say "7. The services"') < deploy.index('bash "$GCP_DIR/cc_key.sh" retire')
+    box = _read(GCP / "cc_key.sh")
+    # The only `tool retire` call sits in the retire branch, which exits.
+    assert box.count("tool retire") == 1
+    branch = box.index('if [ "$mode" = retire ]; then')
+    assert branch < box.index("tool retire") < box.index("# 1. The key.")
 
 
 def test_the_box_step_keeps_the_token_off_every_output():
@@ -616,3 +628,37 @@ def test_mirror_holds_on_an_app_box(engines):
     _, org_key = _console_org_with_key(cc, deployment_id=None)
     ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin, org_key=org_key)
     assert not ok and lines == [f"held: {label} is an app box"]
+
+
+@r8
+def test_a_kaveri_owner_is_a_plain_member_of_the_paying_org(engines):
+    """The Kaveri job never makes an owner or an admin of Dewin's Console org."""
+    from sqlalchemy import text
+
+    tool = _tool()
+    cc, tenant = engines
+    label, _ = _box(cc)
+    d_owner, k_owner, k_admin = _emails(3)
+    dewin = _tenant_org(tenant, [(d_owner, "owner", "active")])
+    kaveri = _tenant_org(tenant, [(k_owner, "owner", "active"), (k_admin, "admin", "active")])
+    dewin_cc, org_key = _console_org_with_key(cc, deployment_id=None)
+    from customer_console import store
+
+    # The Kaveri owner is already a plain member of Dewin on the Console.
+    with cc.begin() as c:
+        ident = store.ensure_identity(c, email=k_owner)
+        c.execute(text(
+            "INSERT INTO org_membership (organization_id, user_identity_id, role, status) "
+            "VALUES (CAST(:o AS uuid), CAST(:i AS uuid), 'member', 'active')"),
+            {"o": dewin_cc, "i": ident})
+    for _ in range(2):  # a second boot raises nothing either
+        ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
+                                slug_orgs=[kaveri], org_key=org_key)
+        assert ok, lines
+    assert "raised=0" in lines[1]
+    with cc.begin() as c:
+        rows = dict(c.execute(text(
+            "SELECT ui.email::text, m.role FROM org_membership m "
+            "JOIN user_identity ui ON ui.id = m.user_identity_id "
+            "WHERE m.organization_id = CAST(:o AS uuid)"), {"o": dewin_cc}).all())
+    assert rows == {d_owner: "owner", k_owner: "member", k_admin: "member"}

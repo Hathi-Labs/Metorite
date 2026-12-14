@@ -18,6 +18,7 @@
 #   7. the services, in order, each waited for. The MCP edge comes last,
 #      and it runs dark (AROH-7b, task 4927): its failure does not stop
 #      the deploy. Its checks run at step 4, before anything changes,
+#   7b. the retire of a replaced Console key (cc_key.sh retire, task 5999),
 #   8. the demo seed, once: two made-up organizations, as dev_up.sh seeds,
 #      and nothing at all when the metadata says aroh-seed=none (production),
 #      8e. the Kaveri demo playground (AROH-DEMO), on the test VM when the
@@ -243,6 +244,13 @@ else
   note "acb-agent-edge did not come up (http=${edge_code:-none}). The edge is dark, so the deploy goes on."
 fi
 printf 'AROH-EDGE state=%s http=%s\n' "$edge_state" "${edge_code:-none}"
+
+# ── 7b. Retire a replaced Console key (task 5999) ───────────────────────────
+# Only now: the services run on the env of step 5b, so no running process
+# presents the key that a new key replaced. A failure never stops the deploy.
+if [ "${cc_switch:-off}" = on ]; then
+  bash "$GCP_DIR/cc_key.sh" retire || printf 'AROH-CC-KEY retire=failed\n'
+fi
 
 # ── 8. The demo seed, once ──────────────────────────────────────────────────
 # scripts/demo_seed/seed_demo.py refuses a database that is not on 127.0.0.1,
