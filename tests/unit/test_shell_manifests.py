@@ -552,7 +552,7 @@ def test_anchors_are_the_shell_parts_and_the_crm_parts():
         "crm.convert", "crm.new-pipeline", "crm.stage-list", "crm.add-stage",
         "crm.win-chance", "crm.new-form", "crm.import", "crm.save-view", "crm.bulk-bar",
         "home.app-list", "home.ask",
-        "home.my-day", "home.account-menu", "integrations.add",
+        "home.my-day", "home.account-menu", "integrations.add", "integrations.onprem",
     ]
     assert all(a.route.startswith("/") and a.label and a.does for a in got)
 

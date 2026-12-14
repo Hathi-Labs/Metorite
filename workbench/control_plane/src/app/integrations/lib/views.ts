@@ -12,7 +12,7 @@ import { productName } from "@/lib/brand";
 // need `feature:integrations`, and a member without it sees AI agents only
 // (`external_agent_access.md` §5.4).
 
-export type ViewId = "browse" | "connections" | "mcp" | "apis" | "keys" | "plugins" | "skills" | "agents";
+export type ViewId = "browse" | "connections" | "onprem" | "mcp" | "apis" | "keys" | "plugins" | "skills" | "agents";
 
 export interface RailView {
   id: ViewId;
@@ -48,13 +48,30 @@ export const CATALOG_VIEWS: RailView[] = [
   { id: "agents", label: "AI agents", icon: "Bot", line: "Outside AI agents that act as you", org: false },
 ];
 
-function rail(catalog: boolean): RailView[] {
-  return catalog ? CATALOG_VIEWS : INTEGRATION_VIEWS;
+/**
+ * CONN-10c (task 6331): the office computers of the org, and Connect for Tally
+ * and Business Central. The page passes `onprem` only while the guide entries
+ * show (`LINK_CONNECTOR_ORGS` and `CONNECT_GUIDE_ORGS`, `integrations:manage`).
+ * It sits after Connections in each rail.
+ */
+export const ONPREM_VIEW: RailView = {
+  id: "onprem",
+  label: "On-prem",
+  icon: "Monitor",
+  line: "Office computers that connect Tally and Business Central",
+  org: true,
+};
+
+function rail(catalog: boolean, onprem: boolean = false): RailView[] {
+  const base = catalog ? CATALOG_VIEWS : INTEGRATION_VIEWS;
+  if (!onprem) return base;
+  const at = base.findIndex((v) => v.id === "connections") + 1;
+  return [...base.slice(0, at), ONPREM_VIEW, ...base.slice(at)];
 }
 
 /** The views a member may open. Without `feature:integrations`, AI agents only. */
-export function visibleViews(hasFeature: boolean, catalog: boolean = false): RailView[] {
-  return rail(catalog).filter((v) => hasFeature || !v.org);
+export function visibleViews(hasFeature: boolean, catalog: boolean = false, onprem: boolean = false): RailView[] {
+  return rail(catalog, onprem).filter((v) => hasFeature || !v.org);
 }
 
 /** The view a member opens on when `?view=` names none, or one they lack. */
@@ -90,8 +107,9 @@ export function parseView(
   value: string | null | undefined,
   hasFeature: boolean = true,
   catalog: boolean = false,
+  onprem: boolean = false,
 ): ViewId {
-  return visibleViews(hasFeature, catalog).find((v) => v.id === value)?.id ?? homeView(hasFeature, catalog);
+  return visibleViews(hasFeature, catalog, onprem).find((v) => v.id === value)?.id ?? homeView(hasFeature, catalog);
 }
 
 /**
@@ -110,5 +128,5 @@ export function viewHref(view: ViewId, extra: Record<string, string> = {}, catal
 }
 
 export function viewLine(view: ViewId, catalog: boolean = false): string {
-  return rail(catalog).find((v) => v.id === view)!.line;
+  return rail(catalog, true).find((v) => v.id === view)!.line;
 }
