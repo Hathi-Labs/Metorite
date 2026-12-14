@@ -55,6 +55,11 @@ org (``routes/workflows/channel_post.py``). The caller passes a
 decision payload binds :data:`POST_DIGEST`. The step reads it again with
 :func:`approved_post_digest` before the send.
 
+**The report (CH-TEAM-2c).** :func:`file_owner_report` makes one private
+task for the owner on the same seam, with ``announce=False``: the report of a
+post at Act and report, and the report of a level that went back to Ask each
+run.
+
 **No score for any person (ALN-Q5).** Nothing here counts, groups or ranks a
 person.
 
@@ -585,6 +590,55 @@ async def approved_post_digest(
         decision_id=decision_id, run_id=run_id, pause_id=pause_id)
 
 
+#: The post decisions of one gate that break a row of approved runs
+#: (CH-TEAM-2d-2). The window starts at the oldest decision of the row. A
+#: decision outside the row breaks it when an answer other than the
+#: decider's ``yes`` came, or when it expired with no answer. The org is
+#: bound by the session, and the predicate names it again.
+_STREAK_BREAK_SQL = (
+    "WITH approved AS ("
+    "  SELECT id, created_at FROM pm_decisions "
+    "   WHERE organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid "
+    "     AND id = ANY(CAST(:ids AS uuid[])) AND source = 'auto' "
+    "     AND payload ->> 'workflow_id' = :wid AND payload ->> 'node_id' = :gate "
+    "     AND (payload ->> :key) IS NOT NULL) "
+    "SELECT (SELECT array_agg(id::text) FROM approved) AS found, EXISTS ("
+    "  SELECT 1 FROM pm_decisions d "
+    "   WHERE d.organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid "
+    "     AND d.source = 'auto' "
+    "     AND d.payload ->> 'workflow_id' = :wid AND d.payload ->> 'node_id' = :gate "
+    "     AND (d.payload ->> :key) IS NOT NULL "
+    "     AND NOT (d.id = ANY(CAST(:ids AS uuid[]))) "
+    "     AND d.created_at >= (SELECT min(created_at) FROM approved) "
+    "     AND ((d.answered_at IS NOT NULL "
+    "           AND NOT (d.answer_key = :yes "
+    "                    AND lower(d.answered_by) = lower(d.decider))) "
+    "          OR (d.answered_at IS NULL AND d.expires_at <= now()))"
+    ") AS broken"
+)
+
+
+async def post_streak_broken(
+    db: Any, *, workflow_id: str, gate: str, decision_ids: tuple[str, ...],
+) -> bool:
+    """True when a post decision of the gate *gate* breaks the row of
+    *decision_ids* (CH-TEAM-2d-2, D131.5). *db* binds the run's org.
+
+    A rejected or expired decision of the same gate, asked on or after the
+    oldest decision of the row, breaks it. A decision of the row that does
+    not read back breaks it too (fail closed). Only the ledger of the post
+    names *decision_ids*, so no request input reaches this read (R5)."""
+    ids = [str(uuid.UUID(str(i))) for i in decision_ids]
+    if not ids:
+        return True
+    row = (await db.execute(text(_STREAK_BREAK_SQL), {
+        "ids": ids, "wid": str(workflow_id), "gate": str(gate), "key": POST_DIGEST,
+        "yes": YES})).first()
+    if row is None or {str(f) for f in (row.found or [])} != set(ids):
+        return True
+    return bool(row.broken)
+
+
 async def _approved_value(
     db: Any,
     key: str,
@@ -695,6 +749,38 @@ async def _tell_expired(
             )
     except Exception as exc:  # the end of the run commits without the tell
         _log.warning("workflows.parked_tell_failed", error=type(exc).__name__)
+
+
+async def file_owner_report(db: Any, *, owner: str, title: str, description: str) -> str:
+    """One private report task in the owner's personal project, on *db*
+    (CH-TEAM-2c, D131.3 and D131.6).
+
+    The report of a post at Act and report, and the report of a level that
+    went back to Ask each run. It takes the seam of the park:
+    ``create_personal_task(..., announce=False)``, so no ``pm.task.created``
+    event starts a workflow that could post and report again with no end.
+    Nothing here commits. The caller calls :func:`bump_owner_my_day` after
+    its commit. Returns the task id.
+    """
+    from gateway.routes.projects.core import load_default_status
+    from gateway.routes.projects.personal import (
+        create_personal_task,
+        ensure_personal_project,
+    )
+
+    who = str(owner or "").strip().lower()
+    if "@" not in who:
+        raise ParkRefused("no_owner")
+    project = await ensure_personal_project(db, who)
+    project_id = str(project.id)
+    status = await load_default_status(db, project_id)
+    task = await create_personal_task(
+        db, who, project_id, project_id, str(status.id),
+        {"title": _clip(title, QUESTION_MAX), "description": description,
+         "source": "automation"},
+        announce=False,
+    )
+    return str(task.id)
 
 
 async def bump_owner_my_day(organization_id: str, owner: str) -> None:
