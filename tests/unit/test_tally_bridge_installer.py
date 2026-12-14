@@ -492,3 +492,31 @@ def test_bj2_a_server_2022_job_installs_the_build_and_runs_the_bc_reader():
     assert "smoke.ps1 -Setup apps/connectors/tally_bridge/dist/ArohConnectorSetup-0.0.1.exe" in run
     assert "tests/unit/test_bc_*.py" in run
     assert "test_real_dpapi_round_trip_of_bc_bin" in run
+
+
+def test_a_metorite_build_says_metorite_in_each_name():
+    """CONN-10a (task 6329): with ``brand: metorite`` no shown name says Aroh,
+    and an Aroh build keeps "Aroh Connector"."""
+    from tally_bridge import brand as brand_mod
+
+    assert brand_mod.build_connector_name("metorite") == "Metorite Connector"
+    assert brand_mod.build_connector_name("aroh") == "Aroh Connector"
+    # The window title, the tray and the menu bar read connector_name().
+    saved = brand_mod._build_default
+    try:
+        brand_mod._build_default = lambda: "metorite"
+        brand_mod.use_setting(None)
+        assert brand_mod.connector_name() == "Metorite Connector"
+        assert "Aroh" not in brand_mod.connector_name()
+        brand_mod._build_default = lambda: "aroh"
+        assert brand_mod.connector_name() == "Aroh Connector"
+    finally:
+        brand_mod._build_default = saved
+    # The workflow dispatch offers metorite first and takes it by default.
+    inputs = _workflow().get("on", _workflow().get(True))["workflow_dispatch"]["inputs"]
+    assert inputs["brand"]["default"] == "metorite"
+    assert set(inputs["brand"]["options"]) == {"metorite", "aroh"}
+    # The smoke script holds no brand word: the title comes from the setup name.
+    smoke = (INSTALLER / "smoke.ps1").read_text(encoding="utf-8")
+    assert '$WindowTitle = ""' in smoke
+    assert "if (-not $WindowTitle) { $WindowTitle = $Shown }" in smoke
