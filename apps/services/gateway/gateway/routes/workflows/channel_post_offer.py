@@ -37,7 +37,9 @@ Rules that must stay true:
 * It runs inside the time budget of the post node
   (``engine.handlers.NODE_TIMEOUTS["channel_post"]``). The send comes first,
   so :func:`offer_window` gives the offer only the time that is left, less
-  ``OFFER_MARGIN``, and at most ``OFFER_TIMEOUT``. With less than
+  ``OFFER_MARGIN``, and at most ``OFFER_TIMEOUT``. It calls
+  ``channel_post.after_send_window``, the one window of the offer and of
+  the report at Act and report (CH-TEAM-2e). With less than
   ``OFFER_MIN`` left, the offer does not run. It marks nothing, and the next
   approved run offers again, because the row of approved runs stays. If the
   node timeout cancelled the offer, a post that went would fail the run, and
@@ -55,13 +57,12 @@ Fences: ``tests/unit/test_workflow_channel_post_offer.py`` and
 from __future__ import annotations
 
 import asyncio
-import time
 
 from acb_common import get_logger
 from fastapi import HTTPException
 from gateway.routes.workflows import park
+from gateway.routes.workflows.channel_post import after_send_window
 from gateway.routes.workflows.core import _tenant_session
-from gateway.routes.workflows.engine.handlers import DEFAULT_NODE_TIMEOUT, NODE_TIMEOUTS
 
 _log = get_logger("gateway.workflows.channel_post_offer")
 
@@ -108,10 +109,9 @@ def offer_window(started: float, now: float | None = None) -> float:
     """The seconds that the offer may use. *started* is the
     ``time.monotonic()`` of the start of the post node. The window is the
     rest of the node budget less ``OFFER_MARGIN``, and at most
-    ``OFFER_TIMEOUT``."""
-    budget = NODE_TIMEOUTS.get("channel_post", DEFAULT_NODE_TIMEOUT)
-    used = (time.monotonic() if now is None else now) - started
-    return min(OFFER_TIMEOUT, budget - used - OFFER_MARGIN)
+    ``OFFER_TIMEOUT``. The report at Act and report uses the same window
+    (``channel_post.after_send_window``)."""
+    return after_send_window(started, cap=OFFER_TIMEOUT, margin=OFFER_MARGIN, now=now)
 
 
 async def offer_next_level(
