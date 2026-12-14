@@ -311,6 +311,12 @@ describe("the wiring", () => {
     expect(page).toContain("parseView(asked, accessLoading || hasFeature, catalog, onprem)");
   });
 
+  it("waits for ?view=onprem only while the gate reads can run (task 6331)", () => {
+    // Without canRead the reads have no key and never settle: the wait must not
+    // hold the pane blank, so the member reaches the lock state.
+    expect(read("../page.tsx")).toMatch(/const onpremWaits =\s*asked === "onprem" && canRead && canManage && !onprem/);
+  });
+
   it("opens the one consent dialog from a card, never a second one", () => {
     const view = read("ConnectionsView.tsx");
     expect(view).toContain('askConnect(name, searchParams.get("own") === "1")');

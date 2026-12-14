@@ -131,8 +131,10 @@ function IntegrationsPageInner() {
   // CONN-10c (task 6331): the On-prem rail entry and the on-prem cards of Browse ride the same gate.
   const onprem = guides.length > 0;
   // `?view=onprem` waits for the reads that decide the gate, so it does not flash the home view first.
+  // It waits only while those reads can run: without `canRead` their keys are null, they never
+  // settle, and the pane would stay blank. Such a member falls through to the lock state.
   const onpremWaits =
-    asked === "onprem" && canManage && !onprem && ((list.data === undefined && !list.error) || (linkFlag.data === undefined && !linkFlag.error));
+    asked === "onprem" && canRead && canManage && !onprem && ((list.data === undefined && !list.error) || (linkFlag.data === undefined && !linkFlag.error));
   const view = parseView(asked, accessLoading || hasFeature, catalog, onprem);
   // No rail rows until the access resolves, so a member never sees the org
   // views flash and go.
