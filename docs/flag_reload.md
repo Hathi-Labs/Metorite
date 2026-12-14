@@ -2483,6 +2483,13 @@ no `channel_post` entry, and a publish, a rollback or a run with the step is
 refused. The pause route `/admin/team-channel-posts/pause` answers 404 off the
 flag. Each call asks the lists again, so a reload applies at once.
 
+CH-TEAM-2c (task 6009) adds no flag. The level route
+`/workflows/{id}/channel-posts/{node}/level` answers 404 while
+`channel_post.org_allowed` refuses the org. The cap route
+`/admin/team-channel-posts/level-cap` answers 404 off `TEAM_CHANNELS_ORGS`.
+A run reads the level and the cap only for an org that the three lists open.
+Each call asks the lists again, so a reload applies at once.
+
 `TEAM_CHATS_CONNECT_ORGS` opens Connect WhatsApp for each listed org
 (`team_chats.md` §7.12, D272). It needs `TEAM_CHATS_ORGS` too. On, an admin
 connects the company number from the page Team chats, and the door
