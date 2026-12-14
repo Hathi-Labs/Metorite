@@ -751,6 +751,13 @@ def _spawn_report(facts: Any, post: PinnedPost, *, unsure: bool) -> asyncio.Task
     return task
 
 
+def live_report_count() -> int:
+    """The held report tasks of this process that still run. The restart
+    drain (``routes.drain``) waits for them, because a cut report cannot
+    run again."""
+    return sum(1 for task in _REPORT_TASKS if not task.done())
+
+
 async def _report_detached(facts: Any, post: PinnedPost, *, unsure: bool) -> None:
     """:func:`_report_sent` after the node returned. It never raises, and it
     never runs the report a second time after a fault, because
