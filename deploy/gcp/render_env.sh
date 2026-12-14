@@ -321,6 +321,8 @@ fi
 # because the orgs stay. Only a person removes it, after removing those orgs.
 signup_marker="$AROH_ETC/signup-was-on"
 if [ "$signup_key" = true ] && [ ! -e "$signup_marker" ]; then
+  # A new VM has no $AROH_ETC yet (the render makes it further down).
+  install -d -m 0755 "$AROH_ETC"
   ( umask 022; : > "$signup_marker" )
 fi
 if [ "${cc_router_depl:-false}" != true ] && { [ "$signup_key" = true ] || [ -e "$signup_marker" ]; }; then

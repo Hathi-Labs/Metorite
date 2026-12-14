@@ -242,3 +242,22 @@ def test_the_fail_closed_step_runs_after_every_router_write():
     last_router_write = text.rindex("  router_serving=true\n", 0, block)
     assert last_router_write < block < text.index("declare -A var=(", block)
     assert text.index('signup_key="$signup"') < text.index("# Public sign-up needs the proven deployment arm")
+
+
+@needs_bash
+def test_the_marker_is_written_on_a_new_vm_with_no_etc_folder(tmp_path: Path):
+    etc = tmp_path / "etc" / "aroh"  # does not exist yet
+    script = tmp_path / "fresh.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        "note() { :; }\n"
+        "declare -A cache=([cc-org-key]=KEEP)\n"
+        f"AROH_ETC='{etc.as_posix()}'\n"
+        "signup_key=true\ncc_router_depl=true\nrouter_serving=true\n"
+        + _fail_closed_block(),
+        encoding="utf-8", newline="\n",
+    )
+    r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True,
+                       encoding="utf-8", env=dict(os.environ), timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert (etc / "signup-was-on").exists()
