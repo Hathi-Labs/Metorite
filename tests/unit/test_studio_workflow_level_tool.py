@@ -21,10 +21,19 @@ The fences (R7), each with its mutation:
 * An up-move ALWAYS shows ONE card, in a clear chat too, that names the
   workflow, the step, the version, the channel and the whole post text, and
   says that posts go with no ask. Only ``approved`` sends ONE PUT with
-  ``{"level": "act_and_report"}`` and no other key. Mutation: send the PUT
-  whatever the decision -> red.
-* After ``approved`` the tool reads again, and sends nothing when the level,
-  the version or the digest changed. Mutation: drop the second read -> red.
+  ``{"level": "act_and_report", "digest": <the digest of the card>}`` and no
+  other key. Mutation: send the PUT whatever the decision -> red.
+* After ``approved`` of an up-move the tool reads again, and sends nothing
+  when the level, the version or the digest changed. Mutation: drop the
+  second read -> red.
+* A down-move is the safe way. A new version after its card does not block
+  it, and a step that the live version dropped (``in_version`` false) still
+  comes down. Mutation: compare the snapshot on a down-move too -> red
+  (``test_a_new_version_after_the_card_of_a_down_move_still_sends_it``).
+* The PUT binds the digest of the card: a digest that differs from the live
+  post is a 409 ``digest_changed`` of the route, and no level is written.
+  Mutation: drop the compare in ``put_channel_post_level`` -> red
+  (``test_the_put_binds_the_digest_of_the_card``).
 * A 409 ``scope_not_post_only`` comes back with the code and the words of
   the route, before a card and at the PUT. Mutation: answer the 409 with
   ``_wf_fail`` (it drops a dict detail) -> red.
@@ -263,7 +272,8 @@ async def test_an_up_move_shows_one_card_and_approved_sends_one_put(
     assert out["level"] == st.POST_LEVEL_ACT and out["version"] == 3
     [shown] = card.shown
     [put] = gw.puts()
-    assert put["body"] == {"level": "act_and_report"}  # no other key: no owner, no org
+    # The digest of the card, and no other key: no owner, no org.
+    assert put["body"] == {"level": "act_and_report", "digest": "a" * 64}
     assert put["path"] == f"/workflows/{wid}/channel-posts/{STEP}/level"
     assert put["headers"].get("Authorization") == "Bearer test-internal-token"
     assert shown["context"].split("\n")[0] == st._WFA_NOTE["level_up"]
@@ -397,6 +407,110 @@ async def test_a_down_move_in_a_held_chat_shows_one_card(
     gw.levels[wid]["level"] = st.POST_LEVEL_ACT
     out = await _down(wid)
     assert out["decision"] == "stopped" and len(gw.puts()) == 1
+
+
+async def test_a_new_version_after_the_card_of_a_down_move_still_sends_it(
+    gw: Gateway, card: Card, mark: Mark,
+) -> None:
+    """A down-move is the safe way, so a publish while its card is open
+    does not block it."""
+    mark.held = True
+    wid = gw.add(level=st.POST_LEVEL_ACT)
+
+    def published(w: str) -> None:
+        gw.posts[w]["version"] = 4
+        gw.posts[w]["post"]["digest"] = "b" * 64
+
+    gw.after_first_read = published
+    out = await _down(wid)
+    assert out["ok"] is True and out["decision"] == "approved", out
+    assert len(card.shown) == 1
+    [put] = gw.puts()
+    assert put["body"] == {"level": "ask_each_run"}
+    assert gw.levels[wid]["level"] == st.POST_LEVEL_ASK
+
+
+async def test_a_down_move_of_a_step_that_the_live_version_dropped_sends_it(
+    gw: Gateway, card: Card,
+) -> None:
+    wid = gw.add(level=st.POST_LEVEL_ACT)
+    gw.posts[wid].update(in_version=False, post=None)
+    out = await _down(wid)
+    assert out["ok"] is True and out["level"] == st.POST_LEVEL_ASK, out
+    assert len(gw.puts()) == 1
+    gone = gw.add()
+    gw.posts[gone].update(in_version=False, post=None)
+    out = await _up(gone)
+    assert out["ok"] is False and out["errors"][0]["message"] == st._WFL_NO_POST, out
+
+
+@pytest.mark.parametrize(("sent", "status"), [("b" * 64, 409), ("a" * 64, 200), (None, 200)])
+def test_the_put_binds_the_digest_of_the_card(monkeypatch, sent: Any, status: int) -> None:
+    """The route compares the digest of the card with the digest of
+    ``_up_facts`` under the workflow lock. No digest keeps CH-TEAM-2c."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    from gateway.team_channels import post_levels
+
+    from tests.unit import test_workflow_channel_post_ladder as lad
+
+    lad._flags(monkeypatch)
+    lad._fake_session(monkeypatch, SimpleNamespace(
+        owner_email=lad.OWNER, name="w", status="published", latest_version=3))
+    written: list[dict[str, Any]] = []
+
+    async def facts(*_a: Any) -> dict[str, Any]:
+        return {"channel_id": CHANNEL, "version": 3, "digest": "a" * 64,
+                "cap": post_levels.CapState(level=post_levels.ACT_AND_REPORT)}
+
+    async def raise_level(_db: Any, **kw: Any) -> post_levels.Level:
+        written.append(kw)
+        return post_levels.Level(node_id=STEP, channel_id=CHANNEL, level=post_levels.ACT_AND_REPORT,
+                                 config_digest=kw["digest"], version=3, set_by=lad.OWNER,
+                                 set_at=None, reason="")
+
+    async def audit(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(channel_post_level, "_up_facts", facts)
+    monkeypatch.setattr(post_levels, "raise_level", raise_level)
+    monkeypatch.setattr(channel_post_level, "record_app_audit_in", audit)
+    body: dict[str, Any] = {"level": "act_and_report"}
+    if sent is not None:
+        body["digest"] = sent
+    run = channel_post_level.put_channel_post_level(
+        str(uuid.uuid4()), STEP, lad._Request(body), lad._user())
+    if status == 409:
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(run)
+        assert refused.value.status_code == 409
+        assert refused.value.detail == {
+            "code": channel_post_level.DIGEST_CHANGED,
+            "message": channel_post_level._WORDS[channel_post_level.DIGEST_CHANGED]}
+        assert written == []
+        return
+    out = asyncio.run(run)
+    assert out["level"] == post_levels.ACT_AND_REPORT
+    assert [w["digest"] for w in written] == ["a" * 64]
+
+
+@pytest.mark.parametrize("digest", ["A" * 64, "a" * 63, 5, "", "a" * 64 + "\n"])
+def test_a_digest_of_another_shape_is_a_422(monkeypatch, digest: Any) -> None:
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from tests.unit import test_workflow_channel_post_ladder as lad
+
+    lad._flags(monkeypatch)
+    lad._no_session(monkeypatch)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(channel_post_level.put_channel_post_level(
+            str(uuid.uuid4()), STEP, lad._Request({"level": "act_and_report", "digest": digest}),
+            lad._user()))
+    assert refused.value.status_code == 422
 
 
 async def test_the_same_level_shows_no_card_and_sends_nothing(gw: Gateway, card: Card) -> None:

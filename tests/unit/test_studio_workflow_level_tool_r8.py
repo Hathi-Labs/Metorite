@@ -25,6 +25,7 @@ a pass.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -54,6 +55,8 @@ from tests.unit.test_workflow_channel_post_ladder_r8 import (  # noqa: F401
     _audits,
     _cap,
     _level,
+    _put,
+    _user,
     _version,
     _with_hook,
     lw,
@@ -64,7 +67,11 @@ from tests.unit.test_workflow_channel_post_r8 import (  # noqa: F401
     TITLE,
     _admin_sql,
     _email,
+    _node,
+    _posts,
+    _run,
     _serialized,
+    _start,
     w,
     world,
 )
@@ -110,7 +117,7 @@ def tool(lw, monkeypatch):  # noqa: F811 - the fixture of the ladder tests
 
     monkeypatch.setattr(ask_tools, "request_confirmation", card)
     monkeypatch.setattr(ask_tools, "confirmation_channel_open", lambda: True)
-    return SimpleNamespace(w=lw, chat=chat, cards=cards, hooks=hooks)
+    return SimpleNamespace(w=lw, chat=chat, cards=cards, hooks=hooks, app=app)
 
 
 async def _move(t: Any, level: str, *, email: str = OWNER, org: str | None = None) -> Any:
@@ -241,3 +248,114 @@ async def test_r8_the_owner_undo_in_a_clear_chat_sends_one_put_with_no_card(tool
     assert tool.cards == []
     row = _level(tool.w)
     assert (row.level, row.reason) == (post_levels.ASK_EACH_RUN, post_levels.OWNER_UNDO)
+
+
+# ── The fix round of task 6314: the view, the Undo and the digest ──────────
+
+async def _view(t: Any, email: str, org: str | None = None) -> httpx.Response:
+    """``GET /workflows/{id}/channel-posts/post`` over HTTP, so each route
+    dependency runs. The fixture routes ``httpx.AsyncClient`` into the app."""
+    async def call() -> httpx.Response:
+        async with httpx.AsyncClient(base_url="http://gw") as client:
+            return await client.get(f"/workflows/{t.w.wf}/channel-posts/post",
+                                    headers={"X-User-Email": email})
+
+    t.chat.org = org or t.w.a
+    return await _as(t.w, t.chat.org, call)
+
+
+def _publish(ws: Any, version: int, serialized: dict) -> None:
+    """Publish *version* of the workflow with *serialized*."""
+    _admin_sql(ws.p, ws.a,
+               "INSERT INTO workflow_versions (workflow_id, version, serialized, published_by, "
+               "organization_id) VALUES (:w, :v, CAST(:s AS jsonb), 'seed', CAST(:o AS uuid))",
+               w=ws.wf, v=version, s=json.dumps(serialized))
+    _admin_sql(ws.p, ws.a, "UPDATE workflows SET latest_version = :v WHERE id = :w",
+               w=ws.wf, v=version)
+
+
+def _no_post_step() -> dict:
+    from gateway.routes.workflows.engine.graph import compile_graph
+
+    nodes = [_node("start", "trigger", {"kind": "schedule"}), _node("done", "output",
+                                                                    {"value": "end"})]
+    return compile_graph({"nodes": nodes,
+                          "edges": [{"id": "start->done", "source": "start", "target": "done"}]})
+
+
+async def test_r8_the_undo_of_a_step_that_the_live_version_dropped(tool) -> None:
+    """Review P1. The owner moves the step up on v1. v2 drops the step, and
+    the stored level stays Act and report. The chat Undo must still set it
+    back. Else a rollback to the v1 snapshot posts with no ask, because the
+    grant reads the stored level, the channel and the digest. Mutation: the
+    view answers 404 for a dropped step -> red."""
+    await _cap(tool.w, post_levels.ACT_AND_REPORT)
+    assert (await _move(tool, st.POST_LEVEL_ACT))["ok"] is True
+    _publish(tool.w, 2, _no_post_step())
+    seen = await _view(tool, OWNER)
+    assert seen.status_code == 200, seen.text
+    assert (seen.json()["in_version"], seen.json()["post"]) == (False, None)
+    tool.cards.clear()
+    out = await _move(tool, st.POST_LEVEL_ASK)
+    assert out["ok"] is True and out["level"] == post_levels.ASK_EACH_RUN, out
+    assert tool.cards == []  # a clear chat: no card for a down-move
+    row = _level(tool.w)
+    assert (row.level, row.reason) == (post_levels.ASK_EACH_RUN, post_levels.OWNER_UNDO)
+    _publish(tool.w, 3, tool.w.serialized)  # the rollback to the v1 snapshot
+    run_id = await _start(tool.w)
+    assert _run(tool.w, run_id).status == "paused", _run(tool.w, run_id)
+    assert _posts(tool.w) == [] and tool.w.state["sends"] == []
+
+
+async def test_r8_a_dropped_step_with_no_stored_level_is_a_404(tool) -> None:
+    _publish(tool.w, 2, _no_post_step())
+    seen = await _view(tool, OWNER)
+    assert (seen.status_code, seen.json()["detail"]) == (404, "Step not found")
+
+
+async def test_r8_a_member_who_may_not_move_it_reads_no_post(tool) -> None:
+    """Review F1. Only the owner or an admin gets the post. Mutation: give
+    the post to each member -> red."""
+    await _cap(tool.w, post_levels.ACT_AND_REPORT)
+    mine = (await _view(tool, OWNER)).json()
+    assert mine["post"]["text"] == TEXT and mine["may_lower"] is True
+    seen = await _view(tool, BEN)
+    assert seen.status_code == 200, seen.text
+    body = seen.json()
+    assert (body["owner"], body["may_lower"], body["post"]) == (False, False, None)
+    assert body["up_refusal"] is None  # only the owner moves it up
+    assert TEXT not in seen.text and TITLE not in seen.text
+
+
+async def test_r8_an_org_off_the_flag_reads_a_404(tool, monkeypatch) -> None:
+    """Review F2. Mutation: depend on ``get_current_user`` and not on
+    ``require_channel_post_flag`` -> red."""
+    monkeypatch.setattr(get_settings(), "team_channels_orgs", "", raising=False)
+    seen = await _view(tool, OWNER)
+    assert (seen.status_code, seen.json()["detail"]) == (404, "Not Found")
+
+
+async def test_r8_the_put_stores_the_digest_of_the_card(tool) -> None:
+    await _cap(tool.w, post_levels.ACT_AND_REPORT)
+    digest = (await _view(tool, OWNER)).json()["post"]["digest"]
+    done = await _put(tool.w, _user(OWNER, tool.w.a),
+                      {"level": post_levels.ACT_AND_REPORT, "digest": digest})
+    assert done["level"] == post_levels.ACT_AND_REPORT
+    assert _level(tool.w).config_digest == digest
+
+
+async def test_r8_a_publish_after_the_read_gives_the_409_digest_changed(tool) -> None:
+    """Review P2. A publish between the read of the card and the PUT changes
+    the post. The PUT names the digest of the card, so the route refuses it
+    under the workflow lock and stores nothing."""
+    from fastapi import HTTPException
+
+    await _cap(tool.w, post_levels.ACT_AND_REPORT)
+    digest = (await _view(tool, OWNER)).json()["post"]["digest"]
+    _version(tool.w, _serialized(tool.w.ch, [tool.w.t1], "Another text."))
+    with pytest.raises(HTTPException) as refused:
+        await _put(tool.w, _user(OWNER, tool.w.a),
+                   {"level": post_levels.ACT_AND_REPORT, "digest": digest})
+    assert refused.value.status_code == 409
+    assert refused.value.detail["code"] == route.DIGEST_CHANGED
+    assert _level(tool.w) is None

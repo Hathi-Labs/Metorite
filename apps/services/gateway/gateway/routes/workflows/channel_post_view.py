@@ -22,14 +22,22 @@ Rules that must stay true:
   org of the session, as the level route does. A workflow of another org is
   a 404 under FORCE RLS.
 * The facts of an up-move are the facts of the level route: it calls
-  ``channel_post_level._up_facts``, so the two can never differ.
+  ``channel_post_level._up_facts``, so the two can never differ. Only the
+  owner gets ``up_refusal``, because only the owner moves a level up.
 * The post (the channel, its title and the text) goes only to a caller who
   may move the level: the owner (``publish._is_owner``), or an admin with
-  ``admin:access:manage``. Another member gets ``post: null``.
+  ``admin:access:manage``. Another member gets ``post: null``. Fence: R8
+  ``test_r8_a_member_who_may_not_move_it_reads_no_post``.
+* A step that the latest version no longer holds, but that has a stored
+  level, is NOT a 404. The read gives ``in_version: false`` and
+  ``post: null``, so the chat Undo can still set the level back. A rollback
+  to an old version must never find the step at Act and report. Fence: R8
+  ``test_r8_the_undo_of_a_step_that_the_live_version_dropped``.
 * The request never names the owner or the org (R5).
 
 Fences: ``tests/unit/test_studio_workflow_level_tool.py`` and
-``tests/unit/test_studio_workflow_level_tool_r8.py`` (R8).
+``tests/unit/test_studio_workflow_level_tool_r8.py`` (R8). The 404 of an org
+off the flag: R8 ``test_r8_an_org_off_the_flag_reads_a_404``.
 """
 
 from __future__ import annotations
@@ -53,24 +61,26 @@ from gateway.routes.workflows.core import (
     router,
 )
 from gateway.routes.workflows.publish import _is_owner
+from gateway.team_channels import post_levels
 from sqlalchemy import text
 
 _PATH = "/{workflow_id}/channel-posts/{node_id}"
 
 
-async def _post_of(db: Any, row: Any, node_id: str) -> channel_post.PinnedPost | None:
-    """The pinned post of *node_id* in the latest version, or None. A version
-    with no such step is a 404, as in ``_up_facts``."""
+async def _post_of(db: Any, row: Any,
+                   node_id: str) -> tuple[bool, channel_post.PinnedPost | None]:
+    """``(dropped, post)``. *dropped* is True when the latest version holds no
+    such step. *post* is the pinned post of *node_id* in that version, or None."""
     if not row.latest_version:
-        return None
+        return False, None
     found = (await db.execute(text(_VERSION_SQL),
                               {"wid": str(row.id), "v": int(row.latest_version)})).first()
     if found is None:
-        return None
+        return False, None
     serialized = parse_jsonb(found.serialized, {})
     if node_id not in channel_post.post_nodes(serialized):
-        raise HTTPException(status_code=404, detail="Step not found")
-    return channel_post.pinned_post(serialized, node_id)
+        return True, None
+    return False, channel_post.pinned_post(serialized, node_id)
 
 
 @router.get(_PATH, summary="Read the live post of a channel post step")
@@ -87,15 +97,19 @@ async def get_channel_post_view(
         row = await load_workflow_or_404(db, wid)
         owner = _is_owner(row, user)
         may_lower = owner or user.has_permission(ACCESS_MANAGE)
-        post = await _post_of(db, row, node_id)
+        dropped, post = await _post_of(db, row, node_id)
+        # A dropped step with no stored level is a step that never was.
+        if dropped and await post_levels.read_level(db, wid, node_id) is None:
+            raise HTTPException(status_code=404, detail="Step not found")
         refusal: dict[str, Any] | None = None
-        try:
-            await _up_facts(db, row, node_id, org)
-        except HTTPException as exc:
-            if exc.status_code != 409:
-                raise
-            refusal = exc.detail if isinstance(exc.detail, dict) else {"code": "", "message":
-                                                                       str(exc.detail)}
+        if owner and not dropped:
+            try:
+                await _up_facts(db, row, node_id, org)
+            except HTTPException as exc:
+                if exc.status_code != 409:
+                    raise
+                refusal = exc.detail if isinstance(exc.detail, dict) else {
+                    "code": "", "message": str(exc.detail)}
         shown: dict[str, Any] | None = None
         if post is not None and may_lower:
             channel = await resolve_channel(db, post.channel_id)
@@ -116,6 +130,7 @@ async def get_channel_post_view(
         "version": int(row.latest_version) if row.latest_version else None,
         "owner": owner,
         "may_lower": may_lower,
+        "in_version": not dropped,
         "post": shown,
         "up_refusal": refusal,
     }

@@ -11092,8 +11092,11 @@ STUDIO_WORKFLOW_ACT_TOOLS = (
 # * It reads ``GET /workflows/{id}/channel-posts/{step}`` (the live post of
 #   the step, who may move it, and the 409 that an up-move gets now) and
 #   ``GET .../level`` (the stored level). It sends ONE
-#   ``PUT .../level`` with ``{"level": ...}`` and no other key. The route
-#   keeps each gate: the flag, the owner, the facts of an up-move and the cap.
+#   ``PUT .../level`` with ``{"level": ...}``. An up-move also sends the
+#   ``digest`` of the post on the card, and the route answers 409
+#   ``digest_changed`` under the workflow lock when the live post differs.
+#   The route keeps each gate: the flag, the owner, the facts of an up-move
+#   and the cap.
 # * An up-move (Act and report) ALWAYS shows ONE card, in a clear chat too.
 #   The card names the workflow, the step, the live version, the channel and
 #   the whole post text, and says that each run then posts with no ask.
@@ -11102,9 +11105,12 @@ STUDIO_WORKFLOW_ACT_TOOLS = (
 # * No card shows for a move that the route refuses: a member who may not
 #   move the level gets the 403 words of the route, and an up-move that the
 #   route refuses now gets its 409 code and words.
-# * Only ``approved`` sends the PUT. After ``approved`` the tool reads both
-#   again, and sends nothing when the level, the version or the digest of the
-#   post changed.
+# * Only ``approved`` sends the PUT. After ``approved`` of an up-move the
+#   tool reads both again, and sends nothing when the level, the version or
+#   the digest of the post changed. A down-move is the safe way, so a new
+#   version never blocks it. It also goes on when the live version no longer
+#   holds the step (``in_version`` false): the stored level must still come
+#   down, or a rollback finds the step at Act and report.
 # * The tool takes no org, no owner and no confirm argument. The route reads
 #   each from the session (R5).
 #
@@ -11247,7 +11253,8 @@ def _wfl_before_card(post: dict[str, Any], level: dict[str, Any],
         if isinstance(refused, dict):
             return _wfl_fail(_Reply(409, {"detail": refused}))
         shown = post.get("post")
-        if not isinstance(shown, dict) or not isinstance(shown.get("text"), str):
+        if (not isinstance(shown, dict) or not isinstance(shown.get("text"), str)
+                or not isinstance(shown.get("digest"), str)):
             return _refusal(_WFL_NO_POST)
         return _wfa_hidden_refusal([("post text", shown["text"]),
                                     ("channel name", shown.get("channel_title") or "")])
@@ -11274,14 +11281,18 @@ async def _wfl_move(wid: str, step: str, target: str) -> dict[str, Any]:
         if decision != "approved":
             return _wfa_not_done(act, decision, context)
         asked = {"decision": decision}
-        # The route takes no expected version, so read again and compare.
+    sent: dict[str, Any] = {"level": target}
+    if target == POST_LEVEL_ACT:
+        # Read again and compare. The PUT also binds the digest of the card,
+        # so a publish after this read gets the 409 of the route.
         second = await _wfl_read(wid, step)
         if isinstance(second, dict):
             return {**second, **asked}
         if _wfl_snapshot(*second) != _wfl_snapshot(post, level):
             return _refusal(_WFL_CHANGED, **asked)
+        sent["digest"] = post["post"]["digest"]
     _post_path, level_path = _level_paths(wid, step)
-    reply = await _send("PUT", level_path, {"level": target}, miss=_WFL_MAYBE)
+    reply = await _send("PUT", level_path, sent, miss=_WFL_MAYBE)
     if not reply.ok:
         return _wfl_fail(reply, **asked)
     body = reply.data if isinstance(reply.data, dict) else {}
