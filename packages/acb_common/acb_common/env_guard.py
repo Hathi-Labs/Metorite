@@ -119,6 +119,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # an address and never refuses a sign-in (acb_auth deps.py, task 6315).
     "ALLOWED_EMAIL_DOMAIN", "EXECUTIVE_EMAILS", "ACCESS_LEGACY_FALLBACK",
     "IDENTITY_CUTOVER", "SELF_MUTATION_DISABLED", "WORKSPACE_BASE_DOMAIN",
+    # Task 6336: a box that does not mirror sign-ups onto the Customer Console.
+    "SELF_SERVE_SIGNUP_CONSOLE_MIRROR",
     "SHARED_TOKEN",
     # LD-8b: the member a local dev_up.sh --data prod stack signs in as. It is read
     # only when auth is off (gateway.ts), and no chat setup may write it.
