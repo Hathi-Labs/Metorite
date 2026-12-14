@@ -48,7 +48,7 @@
 > 🔨 **CONN-10b is BUILT** (2026-12-14, task 6330) and dark behind `LINK_CONNECTOR_ORGS` and
 > `LINK_DOWNLOAD_ON`. The app bar of Integrations shows "Download for Windows" (§3.8.17).
 > 🔨 **CONN-10c is BUILT** (2026-12-14, task 6331) and dark behind `CONNECT_GUIDE_ORGS`, with two
-> shapes for Ishaan to choose: a Tally tile in Browse, and an On-prem rail entry (§3.8.17).
+> shapes: a Tally tile in Browse, and an On-prem rail entry. Ishaan kept both on 2026-12-14 (§3.8.17).
 > 🔨 **LCJ-1 is BUILT** (2026-12-09, task 5677) and dark behind `CONNECT_GUIDE_ORGS`.
 > The Add menu shows "Connect Tally" and "Connect Business Central
 > (on-premises)". Each dialog shows the steps and opens the approval of LNK-4.
@@ -2155,6 +2155,18 @@ Only a person can do these. The comment of 2026-12-08 on task 5626 lists them. U
 | CONN-5 | 5632 | LOW | AGENT-SAFE | CONN-R1 | `test_connector_testing_docs.py` passes. ste-lint is clean | CONN-4 |
 | CONN-6 | 5633 | HIGH | OWNER-GATE (person: the testers install and pair, and §3.8.16.7) | CONN-R1 | Each tester has the steps and the download link on the task, and no secret is on a task. Each tester reports the three numbers | CONN-5. For BC: BC-OP-4a and BC-OP-4b released, and the flags of §3.8.16.6 |
 
+##### 3.8.16.9 The Metorite name (CONN-10)
+
+On 2026-12-12 the owner asked: "for Metorite, call it the Metorite connector." A build with `brand: metorite` shows "Metorite Connector" in each place, and an Aroh build keeps "Aroh Connector". CONN-9 (PR 4184) and CONN-9b (PR 4190) made the Windows names follow the brand. CONN-10a removes the last hard-coded brand word in the build files.
+
+| Slice | Task | Tier | Gate | Done when | Needs |
+|---|---|---|---|---|---|
+| CONN-10a | 6329 | LOW | AGENT-SAFE | The smoke script takes the window title from the setup file name. The installer dispatch takes `metorite` by default. A test fails when a Metorite name says Aroh. The console words come from `programName()` | CONN-9b |
+| CONN-10b | 6330 | STANDARD | AGENT-SAFE | The Integrations page offers the download of the installer through `getLinkDownloadFlag` | CONN-10a |
+| CONN-10c | 6331 | STANDARD | AGENT-SAFE | The Integrations search shows a Tally tile and a Business Central tile. The rail has an On-prem option | CONN-10a |
+
+Fence: `test_a_metorite_build_says_metorite_in_each_name` in `tests/unit/test_tally_bridge_installer.py`.
+
 **The verification commands.**
 
 ```bash
@@ -2177,9 +2189,7 @@ slice rows in §3.8.16.
 download button. The app bar, the pairing dialog and the guide draw it, with
 the label "Download for Windows". The page reads `getLinkDownloadFlag` once.
 The button shows when `linkOn` holds and `link_download` is true. The address
-comes from `downloadUrl()`.
-
-No macOS button shows, because the edge serves
+comes from `downloadUrl()`. No macOS button shows, because the edge serves
 only `tally-bridge-setup.exe`. The route takes no sign-in. No public page links
 to it, and it answers 404 while `LINK_DOWNLOAD_ON` is off. The installer has no signature
 until LNK-Q3. Fences: `ConnectorPairModal.test.tsx`, `connectGuide.test.ts`
@@ -2197,7 +2207,7 @@ and `api.test.ts`.
    Connect for each kind. The anchor `integrations.onprem` of the shell
    manifest names the rail row. No new handler, job or palette is added.
 
-Ishaan chooses one shape. The pull request that keeps it removes the other.
+Ishaan kept both shapes (2026-12-14, in chat).
 
 **A failed read is not "off".** `getLinkConnectorsFlag` throws on a failed
 read, and a 404 still reads as off. The Add menu then shows the row "Connect a
