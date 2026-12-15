@@ -30,30 +30,12 @@ const SRC = join(__dirname, "..");
 /** Each file that may use `arohLook`, with the number of uses, and why. */
 const ALLOWED: Record<string, { uses: number; why: string }> = {
   "lib/brand.ts": { uses: 1, why: "the definition" },
-  "components/Sidebar.tsx": {
-    uses: 3,
-    why: "the Aroh tone of the open row (§8.1)",
-  },
-  "components/onboarding/ForcedLight.tsx": {
-    uses: 1,
-    why: "the colour mode of onboarding (§8.3)",
-  },
-  "lib/designRefresh.ts": {
-    uses: 1,
-    why: "the colour mode of onboarding (§8.3)",
-  },
-  "lib/theme/storage.ts": {
-    uses: 1,
-    why: "the default colour mode of the brand (§3)",
-  },
-  "components/onboarding/OnboardingAct.tsx": {
-    uses: 1,
-    why: "the pill buttons of onboarding (§8.3)",
-  },
-  "components/WelcomeDialog.tsx": {
-    uses: 2,
-    why: "the glass frame of the welcome, and a new Aroh founder skips the layout question for Connect my email (task 6341, Ishaan 2026-12-15)",
-  },
+  "components/Sidebar.tsx": { uses: 3, why: "the Aroh tone of the open row (§8.1)" },
+  "components/onboarding/ForcedLight.tsx": { uses: 1, why: "the colour mode of onboarding (§8.3)" },
+  "lib/designRefresh.ts": { uses: 1, why: "the colour mode of onboarding (§8.3)" },
+  "lib/theme/storage.ts": { uses: 1, why: "the default colour mode of the brand (§3)" },
+  "components/onboarding/OnboardingAct.tsx": { uses: 1, why: "the pill buttons of onboarding (§8.3)" },
+  "components/WelcomeDialog.tsx": { uses: 2, why: "the welcome frame, and a new Aroh founder goes to Connect my email (task 6341)" },
 };
 
 function sourceFiles(dir: string): string[] {
@@ -62,10 +44,7 @@ function sourceFiles(dir: string): string[] {
     const path = join(dir, name);
     if (statSync(path).isDirectory()) {
       out.push(...sourceFiles(path));
-    } else if (
-      /\.(ts|tsx)$/.test(name) &&
-      !/\.(test|spec)\.(ts|tsx)$/.test(name)
-    ) {
+    } else if (/\.(ts|tsx)$/.test(name) && !/\.(test|spec)\.(ts|tsx)$/.test(name)) {
       out.push(path);
     }
   }
@@ -74,18 +53,13 @@ function sourceFiles(dir: string): string[] {
 
 /** The source with its comments removed, so a word in a comment never counts. */
 export function stripComments(text: string): string {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
 }
 
 /** The uses of `arohLook` in code, not counting the line that imports it. */
 export function usesOf(text: string): number {
   // An import statement can span lines, so remove each one whole.
-  const code = stripComments(text).replace(
-    /^\s*import\s[\s\S]*?\sfrom\s*["'][^"']+["'];?/gm,
-    "",
-  );
+  const code = stripComments(text).replace(/^\s*import\s[\s\S]*?\sfrom\s*["'][^"']+["'];?/gm, "");
   return (code.match(/\barohLook\b/g) ?? []).length;
 }
 
@@ -100,9 +74,7 @@ function counts(): Record<string, number> {
 
 describe("arohLook() is skin only (AROH-11, aroh_look.md §1)", () => {
   it("is used only in the allowed files, and as many times as the list says", () => {
-    const expected = Object.fromEntries(
-      Object.entries(ALLOWED).map(([f, v]) => [f, v.uses]),
-    );
+    const expected = Object.fromEntries(Object.entries(ALLOWED).map(([f, v]) => [f, v.uses]));
     expect(counts()).toEqual(expected);
   });
 
@@ -114,19 +86,11 @@ describe("arohLook() is skin only (AROH-11, aroh_look.md §1)", () => {
   });
 
   it("counts a call, and never a word in a comment or the import line", () => {
-    expect(
-      usesOf('import { arohLook } from "@/lib/brand";\nconst a = arohLook();'),
-    ).toBe(1);
-    expect(usesOf("// arohLook() here\n/* arohLook() */\nconst b = 1;")).toBe(
-      0,
-    );
+    expect(usesOf('import { arohLook } from "@/lib/brand";\nconst a = arohLook();')).toBe(1);
+    expect(usesOf("// arohLook() here\n/* arohLook() */\nconst b = 1;")).toBe(0);
     expect(usesOf("const c = arohLook() && arohLook(brand());")).toBe(2);
     expect(usesOf("const pick = arohLook;")).toBe(1);
-    expect(
-      usesOf(
-        'import {\n  arohLook,\n  brand,\n} from "@/lib/brand";\nconst d = arohLook();',
-      ),
-    ).toBe(1);
+    expect(usesOf('import {\n  arohLook,\n  brand,\n} from "@/lib/brand";\nconst d = arohLook();')).toBe(1);
   });
 });
 
@@ -139,15 +103,11 @@ describe("arohLook() is skin only (AROH-11, aroh_look.md §1)", () => {
  * brand. A read of a field of the brand that is passed in (`b.mcp_host`) is
  * not counted: it follows the data and tests no brand.
  */
-const DIRECT_BRAND_CHECK =
-  /\bbrand\(\)|\bNEXT_PUBLIC_BRAND\b|\bkey\s*[!=]==?\s*(?:["'](?:aroh|metorite)["']|DEFAULT_BRAND\b)|\bBRAND_ATTRIBUTE\b/g;
+const DIRECT_BRAND_CHECK = /\bbrand\(\)|\bNEXT_PUBLIC_BRAND\b|\bkey\s*[!=]==?\s*(?:["'](?:aroh|metorite)["']|DEFAULT_BRAND\b)|\bBRAND_ATTRIBUTE\b/g;
 
 /** The direct brand checks in code, not counting a comment or an import line. */
 export function directChecksOf(text: string): number {
-  const code = stripComments(text).replace(
-    /^\s*import\s[\s\S]*?\sfrom\s*["'][^"']+["'];?/gm,
-    "",
-  );
+  const code = stripComments(text).replace(/^\s*import\s[\s\S]*?\sfrom\s*["'][^"']+["'];?/gm, "");
   return (code.match(DIRECT_BRAND_CHECK) ?? []).length;
 }
 
@@ -168,112 +128,31 @@ function directCounts(): Record<string, number> {
  * screen, a panel, a feature or a flow for one brand is a defect, and it
  * converges to the Metorite code for both brands (task 6217).
  */
-const DIRECT_ALLOWED: Record<
-  string,
-  { uses: number; kind: "skin" | "plumbing"; why: string }
-> = {
-  "lib/brand.ts": {
-    uses: 15,
-    kind: "skin",
-    why: "the definition: `brand()`, its defaults and the attribute, and `legalPages()`, the Terms and Privacy links of the sign-in card (task 6341)",
-  },
-  "lib/brandIcons.ts": {
-    uses: 1,
-    kind: "skin",
-    why: "the favicon files of the brand; the default brand gets no rewrite",
-  },
-  "app/layout.tsx": {
-    uses: 4,
-    kind: "skin",
-    why: "the product name, the description and `data-brand` on <html>",
-  },
-  "app/manifest.ts": {
-    uses: 3,
-    kind: "skin",
-    why: "the product name and the description of the web manifest",
-  },
-  "components/ProductMark.tsx": {
-    uses: 2,
-    kind: "skin",
-    why: "picks the mark",
-  },
-  "components/OrgBrandLockup.tsx": {
-    uses: 2,
-    kind: "skin",
-    why: "picks the lockup (AROH-10c)",
-  },
-  "components/onboarding/OnboardingFrame.tsx": {
-    uses: 5,
-    kind: "skin",
-    why: "picks the photographs and the lockup (§8.3)",
-  },
-  "lib/shell/RefreshHero.tsx": {
-    uses: 1,
-    kind: "skin",
-    why: "picks the home photograph",
-  },
-  "lib/icons.tsx": {
-    uses: 3,
-    kind: "skin",
-    why: "picks the icon pack and the weight (§6)",
-  },
-  "lib/brandText.ts": {
-    uses: 3,
-    kind: "skin",
-    why: "the sample company name and the email placeholder",
-  },
-  "lib/theme/storage.ts": {
-    uses: 1,
-    kind: "skin",
-    why: "the default colour mode (§3)",
-  },
-  "lib/push.ts": {
-    uses: 3,
-    kind: "plumbing",
-    why: "the service worker URL carries `?brand=`, and the title word follows it",
-  },
-  "app/integrations/lib/agentKit.ts": {
-    uses: 1,
-    kind: "skin",
-    why: "the brand key in the zip file name",
-  },
-  "lib/studio/outsideKit/download.ts": {
-    uses: 1,
-    kind: "skin",
-    why: "the brand key in the zip file name",
-  },
-  "app/integrations/lib/box.ts": {
-    uses: 4,
-    kind: "skin",
-    why: "the default argument: the brand of this build (task 6275 converged the fork)",
-  },
-  "lib/connectBoxScripts.ts": {
-    uses: 2,
-    kind: "skin",
-    why: "the default argument: the brand of this build (task 6275)",
-  },
-  "app/integrations/lib/connectorPairing.ts": {
-    uses: 1,
-    kind: "skin",
-    why: "the default argument: the brand of this build",
-  },
-  "lib/compileArtifact.ts": {
-    uses: 1,
-    kind: "plumbing",
-    why: "sets the variable to an empty string in an artifact bundle",
-  },
-  "lib/studio/frameBuild.ts": {
-    uses: 1,
-    kind: "plumbing",
-    why: "sets the variable to an empty string in an artifact bundle",
-  },
+const DIRECT_ALLOWED: Record<string, { uses: number; kind: "skin" | "plumbing"; why: string }> = {
+  "lib/brand.ts": { uses: 15, kind: "skin", why: "the definition, and the legal links of the sign-in card (task 6341)" },
+  "lib/brandIcons.ts": { uses: 1, kind: "skin", why: "the favicon files of the brand; the default brand gets no rewrite" },
+  "app/layout.tsx": { uses: 4, kind: "skin", why: "the product name, the description and `data-brand` on <html>" },
+  "app/manifest.ts": { uses: 3, kind: "skin", why: "the product name and the description of the web manifest" },
+  "components/ProductMark.tsx": { uses: 2, kind: "skin", why: "picks the mark" },
+  "components/OrgBrandLockup.tsx": { uses: 2, kind: "skin", why: "picks the lockup (AROH-10c)" },
+  "components/onboarding/OnboardingFrame.tsx": { uses: 5, kind: "skin", why: "picks the photographs and the lockup (§8.3)" },
+  "lib/shell/RefreshHero.tsx": { uses: 1, kind: "skin", why: "picks the home photograph" },
+  "lib/icons.tsx": { uses: 3, kind: "skin", why: "picks the icon pack and the weight (§6)" },
+  "lib/brandText.ts": { uses: 3, kind: "skin", why: "the sample company name and the email placeholder" },
+  "lib/theme/storage.ts": { uses: 1, kind: "skin", why: "the default colour mode (§3)" },
+  "lib/push.ts": { uses: 3, kind: "plumbing", why: "the service worker URL carries `?brand=`, and the title word follows it" },
+  "app/integrations/lib/agentKit.ts": { uses: 1, kind: "skin", why: "the brand key in the zip file name" },
+  "lib/studio/outsideKit/download.ts": { uses: 1, kind: "skin", why: "the brand key in the zip file name" },
+  "app/integrations/lib/box.ts": { uses: 4, kind: "skin", why: "the default argument: the brand of this build (task 6275 converged the fork)" },
+  "lib/connectBoxScripts.ts": { uses: 2, kind: "skin", why: "the default argument: the brand of this build (task 6275)" },
+  "app/integrations/lib/connectorPairing.ts": { uses: 1, kind: "skin", why: "the default argument: the brand of this build" },
+  "lib/compileArtifact.ts": { uses: 1, kind: "plumbing", why: "sets the variable to an empty string in an artifact bundle" },
+  "lib/studio/frameBuild.ts": { uses: 1, kind: "plumbing", why: "sets the variable to an empty string in an artifact bundle" },
 };
 
 describe("a direct brand check is held to an allow-list (AROH-11 step 3b, task 6269)", () => {
   it("is used only in the allowed files, and as many times as the list says", () => {
-    const expected = Object.fromEntries(
-      Object.entries(DIRECT_ALLOWED).map(([f, v]) => [f, v.uses]),
-    );
+    const expected = Object.fromEntries(Object.entries(DIRECT_ALLOWED).map(([f, v]) => [f, v.uses]));
     expect(directCounts()).toEqual(expected);
   });
 
@@ -286,26 +165,12 @@ describe("a direct brand check is held to an allow-list (AROH-11 step 3b, task 6
 
   it("counts a check, and never a word in a comment, a field read or the import line", () => {
     expect(directChecksOf('const a = brand().key === "aroh";')).toBe(2);
-    expect(
-      directChecksOf('const b = process.env.NEXT_PUBLIC_BRAND === "aroh";'),
-    ).toBe(1);
+    expect(directChecksOf('const b = process.env.NEXT_PUBLIC_BRAND === "aroh";')).toBe(1);
     expect(directChecksOf('if (key === "metorite") return 1;')).toBe(1);
     expect(directChecksOf("const c = BRAND_ATTRIBUTE;")).toBe(1);
-    expect(
-      directChecksOf(
-        'import { brand } from "@/lib/brand";\nconst d = b.mcp_host;',
-      ),
-    ).toBe(0);
-    expect(
-      directChecksOf(
-        '// brand().key === "aroh"\n/* NEXT_PUBLIC_BRAND */\nconst e = 1;',
-      ),
-    ).toBe(0);
-    expect(
-      directChecksOf(
-        "return b.key === DEFAULT_BRAND && b.app_host ? MCP_URL : null;",
-      ),
-    ).toBe(1);
+    expect(directChecksOf('import { brand } from "@/lib/brand";\nconst d = b.mcp_host;')).toBe(0);
+    expect(directChecksOf('// brand().key === "aroh"\n/* NEXT_PUBLIC_BRAND */\nconst e = 1;')).toBe(0);
+    expect(directChecksOf("return b.key === DEFAULT_BRAND && b.app_host ? MCP_URL : null;")).toBe(1);
     expect(directChecksOf('const f = publisher === "aroh";')).toBe(0);
   });
 });
