@@ -467,6 +467,7 @@ SECRETS=(
   "db-app-password:gen"
   "acb-master-key:gen"
   "gateway-internal-token:gen"
+  "gateway-operator-token:gen"
   "litellm-master-key:gen"
   "gateway-session-secret:gen"
   "auth-secret:gen"
