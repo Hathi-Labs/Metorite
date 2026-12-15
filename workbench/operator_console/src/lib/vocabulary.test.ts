@@ -63,13 +63,14 @@ describe("the seven vocabularies know decide", () => {
 
 describe("the verb follows the job (mirrors check_invocation_for_task)", () => {
   it("offers only the native verbs for decide", () => {
-    expect(verbsForTask("decide")).toEqual(["native_typesafe", "native_aimlapi"]);
+    expect(verbsForTask("decide")).toEqual(["native_typesafe", "native_aimlapi", "native_gemini"]);
   });
 
   it("never offers a native verb for any other job", () => {
     for (const task of ["chat", "transcribe", "speak", "image", "embed"]) {
       expect(verbsForTask(task)).not.toContain("native_typesafe");
       expect(verbsForTask(task)).not.toContain("native_aimlapi");
+      expect(verbsForTask(task)).not.toContain("native_gemini");
       expect(verbsForTask(task).length).toBeGreaterThan(0);
     }
   });

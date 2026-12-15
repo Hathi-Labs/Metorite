@@ -1308,8 +1308,9 @@ class TestAimlApiIsRegistered:
             if isinstance(h, handlers.SystemOneHandler)
         }
         assert system_one == {"typesafe", "aimlapi"}
+        # Task 6347 (2026-12-15): Gemini joined on `decide`, on its own wire.
         assert handlers.native_vendors() == frozenset(
-            {"typesafe", "aimlapi", "sarvam", "assemblyai"}
+            {"typesafe", "aimlapi", "sarvam", "assemblyai", "gemini"}
         )
 
     def test_the_pairing_refuses_it_for_chat(self):
@@ -1869,6 +1870,114 @@ class TestTryADecisionOnTheReseller:
         assert Decimal(r.json()["vendor_cost_usd"]) == CALL_COST
         [(_, detail)] = _try_audits(db, email)
         assert detail["cost_source"] == "computed"
+
+
+# ── Task 6347: native_gemini end to end (dark) ──────────────────────────────
+# The unit fences are in `test_customer_console_decide_gemini.py`. This class
+# proves the door, the credential lookup and the meter with a real database.
+
+GEMINI_MODEL = "gemini/gemini-decide-fence"
+
+
+def _gemini_body(text_: str, tops: list[tuple[str, float]]) -> dict:
+    """One `generateContent` body in the documented shape."""
+    return {
+        "candidates": [{
+            "content": {"role": "model", "parts": [{"text": text_}]},
+            "finishReason": "STOP",
+            "logprobsResult": {"topCandidates": [{"candidates": [
+                {"token": t, "logProbability": lp} for t, lp in tops]}]},
+        }],
+        "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 1},
+    }
+
+
+class _GeminiVendor:
+    """Google behind `httpx.MockTransport`. The body depends on the question."""
+
+    def __init__(self) -> None:
+        self.status = 200
+        self.requests: list[httpx.Request] = []
+
+    def transport(self) -> httpx.MockTransport:
+        import math
+
+        bodies = {
+            QUESTIONS["cold"]["instructions"]: _gemini_body(
+                "yes", [("yes", math.log(0.9)), ("no", math.log(0.1))]),
+            QUESTIONS["rule"]["instructions"]: _gemini_body(
+                "fyi", [("fy", math.log(0.8)), ("needs", math.log(0.2))]),
+            QUESTIONS["urgency"]["instructions"]: _gemini_body(
+                "high", [("high", 0.0)]),
+        }
+
+        def _reply(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            sent = json.loads(request.content)
+            data = json.loads(sent["contents"][0]["parts"][0]["text"])
+            if self.status != 200:
+                return httpx.Response(self.status, json={"error": {"message": "x"}})
+            return httpx.Response(200, json=bodies[data["question"]])
+        return httpx.MockTransport(_reply)
+
+
+@pytest.fixture
+def gemini_bound(db, monkeypatch):
+    """The operator's path for task 6347: declare `gemini/...` with
+    `native_gemini`, bind `tier-decide`, install a `gemini` key."""
+    google = _GeminiVendor()
+    monkeypatch.setitem(handlers.NATIVE_HANDLERS, "native_gemini",
+                        handlers.GeminiHandler(transport=google.transport()))
+    since = _bind_decide(db, [GEMINI_MODEL], invocation="native_gemini", provider="gemini")
+    yield google
+    _unbind_decide(db, [GEMINI_MODEL], since, provider="gemini")
+
+
+@_DB
+class TestGeminiEndToEnd:
+    """R8: a real call through `POST /v1/decide` on the Gemini handler."""
+
+    def test_the_door_answers_our_shape_and_meters_tokens(
+        self, client, db, org, gemini_bound
+    ):
+        r = _decide(client, org["key"])
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["tier"] == "tier-decide"
+        answers = body["answers"]
+        assert answers["cold"] == {"type": "boolean", "probability": pytest.approx(0.9)}
+        assert answers["rule"]["choice"] == "fyi"
+        assert answers["urgency"]["level"] == "high"
+        assert "gemini" not in r.text.lower()
+        [row] = _rows(db, org["id"])
+        assert row.model == GEMINI_MODEL
+        assert (row.prompt_tokens, row.completion_tokens) == (300, 3)
+        assert row.metering_fault is None
+        # Google saw the credential in the header and the bare model in the URL.
+        request = gemini_bound.requests[-1]
+        assert request.headers["x-goog-api-key"] == "sk-gemini-fence"
+        assert "sk-gemini-fence" not in str(request.url)
+        assert str(request.url).endswith("/models/gemini-decide-fence:generateContent")
+
+    @pytest.mark.parametrize("vendor_status, ours", [(429, 429), (500, 502)])
+    def test_a_vendor_failure_maps_as_jev_does(
+        self, client, db, org, gemini_bound, vendor_status, ours
+    ):
+        gemini_bound.status = vendor_status
+        r = _decide(client, org["key"])
+        assert r.status_code == ours, r.text
+        assert _rows(db, org["id"]) == []
+
+    def test_the_capability_write_accepts_the_pair_for_decide_only(self, client, db):
+        model = f"gemini/pair-{uuid.uuid4().hex[:6]}"
+        r = client.post("/catalog/capabilities", headers=OP, json={
+            "model": model, "task": "chat", "invocation": "native_gemini"})
+        assert r.status_code == 400, r.text
+        r = client.post("/catalog/capabilities", headers=OP, json={
+            "model": "aimlapi/typesafe/jev", "task": "decide",
+            "invocation": "native_gemini"})
+        assert r.status_code == 400, r.text
+        assert "'gemini'" in r.json()["detail"]
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard():

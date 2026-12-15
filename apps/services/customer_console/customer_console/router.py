@@ -766,6 +766,8 @@ SERVING_INVOCATIONS = frozenset(
         "native_sarvam",
         # VOX-6 (2026-11-08): AssemblyAI Sync speech to text, same door.
         "native_assemblyai",
+        # Task 6347 (2026-12-15): Gemini on the decide door.
+        "native_gemini",
     }
 )
 

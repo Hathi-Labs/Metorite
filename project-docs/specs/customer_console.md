@@ -10053,11 +10053,23 @@ nothing.
 **Verification:** `uv run pytest tests/unit/test_customer_console_credit_price.py`
 against a real Postgres (R8).
 
-### 6A.14 The `decide` task — System One decisions through the Router (CP-13, D75) — CP-13a BUILT 2026-09-23 · CP-13b BUILT 2026-09-23 · CP-13c BUILT 2026-09-24 · CP-13d BUILT 2026-09-24 · CP-13h BUILT 2026-09-24 · CP-13e to CP-13g SPEC ONLY
+### 6A.14 The `decide` task — System One decisions through the Router (CP-13, D75) — CP-13a BUILT 2026-09-23 · CP-13b BUILT 2026-09-23 · CP-13c BUILT 2026-09-24 · CP-13d BUILT 2026-09-24 · CP-13h BUILT 2026-09-24 · `native_gemini` BUILT dark 2026-12-15 (task 6347) · CP-13e to CP-13g SPEC ONLY
 
 ✅ **CP-13h is BUILT, on branch `cp13-aimlapi`.** TypeSafe paused signups, so
 `native_aimlapi` reaches the same Jev through the AI/ML API reseller. The
 subsection "CP-13h" below holds the facts, the design and the fences.
+
+✅ **`native_gemini` is BUILT and dark (task 6347, 2026-12-15).** It is the
+second `decide` vendor, beside Jev, and Aroh and Metorite share it. The
+handler sends one Gemini `generateContent` call for each question, with the
+key in `x-goog-api-key`. It asks for one `text/x.enum` label at temperature 0,
+with logprobs. It answers in the Jev shape. Its probability is the model's raw
+logprob of the first token, and it is not calibrated. With no logprobs, the
+label gets 1.0 and `handlers.gemini_uncalibrated` logs it. A failure after one
+paid answer is terminal, so a failover never pays twice. Nothing binds it. An
+eval against Jev must pass before an operator binds `tier-decide` to a
+`gemini/` model. The fences are `tests/unit/test_customer_console_decide_gemini.py`
+and `TestGeminiEndToEnd` in `tests/unit/test_customer_console_decide.py`.
 
 ✅ **CP-13a is BUILT and on main.** Migration `033` seeds
 the task and the hidden tier. `handlers.py` holds the handler table, and
