@@ -97,8 +97,10 @@ ALREADY_MEMBER = "AlreadyMember"
 SLUG_TAKEN = "SlugTaken"
 #: A required registered state was blank (400). ⚠️ No longer issued (task 6341,
 #: founder decision 2026-12-15): the form asks only for the company name, and
-#: the state is asked at the first purchase. Kept so the wire vocabulary and
-#: the copy that renders it do not lose a code a cached client may know.
+#: the state is optional at signup. A follow-up task collects the state and the
+#: GSTIN before the first invoice. No step collects them today. Kept so the wire
+#: vocabulary and the copy that renders it do not lose a code a cached client
+#: may know.
 MISSING_STATE = "MissingState"
 #: A GSTIN was present but structurally invalid (400).
 INVALID_GSTIN = "InvalidGstin"
@@ -145,12 +147,13 @@ _GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 
 #: The upper bound on a team size that a caller DOES send. Task 6341 (founder
 #: decision, 2026-12-15) removed the old cap of ten, which the owner set on
-#: 2026-09-15. This bound is only a sanity limit on a wire integer, so that a
-#: typo of extra digits is a 400 and not ten million trial seats.
+#: 2026-09-15. This bound is an abuse limit on a wire integer in shared code,
+#: so that a typo of extra digits or a scripted signup is a 400 and not
+#: thousands of trial seats. It is 250, ten times the default of 25.
 #:
 #: D19.3's hard cap is a DIFFERENT rule. It governs assignment beyond what the
 #: customer bought, never how many a signup may ask for.
-MAX_TEAM_SIZE = 10000
+MAX_TEAM_SIZE = 250
 
 #: A team size sent as a STRING must be plain ASCII digits. See ``_team_size``
 #: for why neither ``str.isdigit`` nor ``str.isdecimal`` expresses this: one
@@ -280,9 +283,10 @@ def _gst_refusal(gstin: str) -> JSONResponse | None:
     """The GST gate: GSTIN optional, but structural when present.
 
     Task 6341 (founder decision, 2026-12-15): the registered state is optional
-    too. The form asks only for the company name, and the state and the GSTIN
-    are asked at the first purchase or in Settings, Billing. An absent state
-    reaches the tenant row and the Console as NULL. A GSTIN that IS sent is
+    too. The form asks only for the company name, so the state and the GSTIN
+    are optional at signup. No step collects them yet. A follow-up task
+    collects them before the first invoice. An absent state reaches the tenant
+    row and the Console as NULL. A GSTIN that IS sent is
     still checked here, so a typo is a 400 and never a bad invoice.
     """
     if gstin and not _GSTIN_RE.match(gstin):

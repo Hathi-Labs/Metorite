@@ -35,7 +35,7 @@ import CodeForm from "../../app/signin/code/CodeForm";
 import SignUpForm from "../../app/signup/SignUpForm";
 import { OnboardingFrame, onboardingPictures, type OnboardingScene } from "./OnboardingFrame";
 import { OnboardingAct } from "./OnboardingAct";
-import { NoMembership } from "./NoMembership";
+import { NoMembership, NoMembershipActs } from "./NoMembership";
 import styles from "./onboarding.module.css";
 
 // The frame is on in this file: the refresh flag is the one gate of the frame,
@@ -281,11 +281,15 @@ describe("1. one frame for both brands", () => {
       "../../app/signin/code/CodeForm.tsx",
       "../../app/signup/SignUpForm.tsx",
       "../../app/signup/page.tsx",
+      "../../app/signup/SignupOffActs.tsx",
       "./NoMembership.tsx",
     ]) {
       expect(read(f), f).not.toMatch(/arohLook|NEXT_PUBLIC_BRAND|brand\(\)|OnboardingNotice/);
     }
-    expect(read("../../app/signup/page.tsx")).not.toContain("Back to start");
+    // The signup-off page has "Back to start" in BOTH brands (review of task
+    // 6341), from one component with no brand branch. Task 6222 removed an
+    // Aroh-only copy of it, and `signupOff.aroh.test.tsx` renders both brands.
+    expect(read("../../app/signup/page.tsx").match(/<SignupOffActs\b/g)?.length).toBe(2);
     expect(read("./NoMembership.tsx")).not.toMatch(/Welcome to \$\{productName\(\)\}/);
   });
 });
@@ -518,7 +522,12 @@ describe("5. one control, one main act", () => {
     expect(mains(renderToStaticMarkup(<CodeForm />))).toBe(1);
     expect(renderToStaticMarkup(<SignInForm providers={[email]} />)).toContain('aria-label="Work email"');
     expect(renderToStaticMarkup(<CodeForm />)).toContain('aria-label="Sign-in code"');
-    const noCompany = renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={async () => undefined} />);
+    // Before the signup answer comes, the Start card is a placeholder: its
+    // main act is a disabled button with no link (review, task 6341).
+    const waiting = renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={async () => undefined} />);
+    expect(mains(waiting)).toBe(1);
+    expect(waiting).not.toContain('href="/signup"');
+    const noCompany = renderToStaticMarkup(<NoMembershipActs email="dana@example.com" onCheckAgain={async () => undefined} offerSignup="show" />);
     expect(mains(noCompany)).toBe(1);
     // Task 6341: the main act starts a company. It is a link to `/signup`.
     const mainAct = noCompany.match(/<(button|a)\b[^>]*data-variant="primary"[^>]*>([\s\S]*?)<\/\1>/);
@@ -540,7 +549,7 @@ describe("5. one control, one main act", () => {
     // Task 6341: "Create my company" is the main act. "Copy a message for
     // your admin" is a second act, and the main one when signup is off.
     expect(welcome.match(/<OnboardingAct\b/g)?.length).toBe(2);
-    expect(welcome.match(/rank=\{offerSignup \? "second" : "main"\}/g)?.length).toBe(1);
+    expect(welcome.match(/rank=\{joinIsMain \? "main" : "second"\}/g)?.length).toBe(1);
     expect(read("../../app/signin/code/CodeForm.tsx").match(/<OnboardingAct\b/g)?.length).toBe(1);
   });
 });

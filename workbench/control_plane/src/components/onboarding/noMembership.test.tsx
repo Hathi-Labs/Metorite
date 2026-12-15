@@ -91,11 +91,13 @@ describe("a person who is a member of no company", () => {
     expect(t.indexOf("Start my company on Metorite")).toBeLessThan(t.indexOf("Join my company"));
     expect(t).toContain("You'll be the owner. Takes about a minute.");
     expect(t).toContain("Your company already uses Metorite? Ask your admin to invite someone@example.com .");
-    // Start is offered before the signup answer comes (task 6341): the
-    // `/signup` page says so itself when signup is off.
-    expect(html).toMatch(/<a [^>]*href="\/signup"[^>]*>[\s\S]*?Create my company/);
+    // Before the signup answer comes, Start keeps its place as an invisible
+    // placeholder with no link, so the layout does not move when the answer
+    // comes (review, task 6341). `noMembershipSignup.test.tsx` covers the rest.
+    expect(html).toContain('data-signup-start="pending"');
+    expect(html).not.toContain('href="/signup"');
     const buttons = [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => text(m[1]));
-    expect(buttons).toEqual(["Not you?", "Copy a message for your admin", "I was invited — check again", "Sign out"]);
+    expect(buttons).toEqual(["Not you?", "Create my company", "Copy a message for your admin", "I was invited — check again", "Sign out"]);
     // The one address on the screen is the person's own.
     expect(new Set(html.match(/[\w.+-]+@[\w-]+\.[\w.]+/g))).toEqual(new Set(["someone@example.com"]));
   });

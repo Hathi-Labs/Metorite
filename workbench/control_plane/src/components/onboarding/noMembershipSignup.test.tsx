@@ -6,8 +6,11 @@
  *
  * - The screen hides "Start my company" only when `GET /api/signup/status`
  *   says, in so many words, that signup is off.
- * - While the answer waits, and on any error, the card shows. The `/signup`
- *   page itself says so when signup is off.
+ * - On any error, the card shows. The `/signup` page itself says so when
+ *   signup is off.
+ * - While the answer waits, the card is an invisible placeholder of the same
+ *   size, with no link and a disabled act. So nothing draws and then vanishes
+ *   under the cursor (review of task 6341).
  * - With signup off, "Copy a message for your admin" is the main act, so the
  *   view still has one.
  * - No brand check (task 6217: Aroh is Metorite with a skin).
@@ -24,7 +27,7 @@ vi.mock("next-auth/react", () => ({ useSession: () => ({ data: null }), signOut:
 vi.mock("@/components/AccountSwitcher", () => ({ OrglessAccounts: () => null }));
 
 import { NoMembership, NoMembershipActs } from "./NoMembership";
-import { SIGNUP_STATUS_PATH, offersSignup, readSignupOpen } from "@/lib/signupStatus";
+import { SIGNUP_PENDING, SIGNUP_STATUS_PATH, offersSignup, readSignupOpen } from "@/lib/signupStatus";
 import { readFileSync } from "node:fs";
 
 const CREATE = /<a [^>]*href="\/signup"[^>]*>[\s\S]*?Create my company/;
@@ -34,8 +37,8 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("Start my company follows the signup flag (tasks 6206, 6232, 6341)", () => {
   it("is absent with signup off and present with signup on", () => {
-    const off = renderToStaticMarkup(<NoMembershipActs email="dana@example.com" onCheckAgain={noop} offerSignup={false} />);
-    const on = renderToStaticMarkup(<NoMembershipActs email="dana@example.com" onCheckAgain={noop} offerSignup />);
+    const off = renderToStaticMarkup(<NoMembershipActs email="dana@example.com" onCheckAgain={noop} offerSignup="hide" />);
+    const on = renderToStaticMarkup(<NoMembershipActs email="dana@example.com" onCheckAgain={noop} offerSignup="show" />);
     expect(off).not.toMatch(CREATE);
     expect(off).not.toContain('href="/signup"');
     expect(off).not.toContain("Start my company");
@@ -49,8 +52,8 @@ describe("Start my company follows the signup flag (tasks 6206, 6232, 6341)", ()
   });
 
   it("with signup off, the copy act is the main act, so the view keeps one", () => {
-    const off = renderToStaticMarkup(<NoMembershipActs email="dana@example.com" onCheckAgain={noop} offerSignup={false} />);
-    const on = renderToStaticMarkup(<NoMembershipActs email="dana@example.com" onCheckAgain={noop} offerSignup />);
+    const off = renderToStaticMarkup(<NoMembershipActs email="dana@example.com" onCheckAgain={noop} offerSignup="hide" />);
+    const on = renderToStaticMarkup(<NoMembershipActs email="dana@example.com" onCheckAgain={noop} offerSignup="show" />);
     const mainOf = (html: string) =>
       [...html.matchAll(/<(?:button|a)\b[^>]*data-variant="primary"[^>]*>([\s\S]*?)<\/(?:button|a)>/g)].map((m) =>
         m[1].replace(/<[^>]*>/g, "").trim(),
@@ -59,12 +62,30 @@ describe("Start my company follows the signup flag (tasks 6206, 6232, 6341)", ()
     expect(mainOf(off)).toEqual(["Copy a message for your admin"]);
   });
 
+  it("while the answer waits, Start is a same-size placeholder with no link", () => {
+    const html = renderToStaticMarkup(<NoMembershipActs email="dana@example.com" onCheckAgain={noop} offerSignup="pending" />);
+    const on = renderToStaticMarkup(<NoMembershipActs email="dana@example.com" onCheckAgain={noop} offerSignup="show" />);
+    expect(html).not.toMatch(CREATE);
+    expect(html).not.toContain('href="/signup"');
+    // The place is kept: the same two-column grid and the same card, drawn
+    // invisible and hidden from assistive tech, with the act disabled.
+    expect(html).toMatch(/<div aria-busy="true" class="[^"]*sm:grid-cols-2/);
+    expect(html).toMatch(/<div data-signup-start="pending" aria-hidden="true" class="invisible h-full">/);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?Create my company/);
+    expect(on).toContain('data-signup-start="ready"');
+    expect(on).not.toContain("aria-busy");
+    // Join keeps its look, so it does not change when Start appears.
+    const joinOf = (h: string) => h.slice(h.indexOf("Join my company"));
+    expect(joinOf(html)).toBe(joinOf(on));
+  });
+
   for (const brand of ["", "aroh"]) {
-    it(`brand "${brand || "default"}": the card shows before the server answers`, () => {
+    it(`brand "${brand || "default"}": before the server answers, the screen holds the placeholder`, () => {
       vi.stubEnv("NEXT_PUBLIC_BRAND", brand);
-      // The first render has no answer yet (an effect asks), so the card shows.
+      // The first render has no answer yet (an effect asks).
       const html = renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={noop} />);
-      expect(html).toMatch(CREATE);
+      expect(html).toContain('data-signup-start="pending"');
+      expect(html).not.toMatch(CREATE);
       expect(html).toContain("Not you?");
       expect(html).toContain("I was invited — check again");
     });
@@ -72,10 +93,12 @@ describe("Start my company follows the signup flag (tasks 6206, 6232, 6341)", ()
 });
 
 describe("offersSignup: the one rule from the answer to the act", () => {
-  it("hides the card only on an explicit off", () => {
-    expect(offersSignup(true)).toBe(true);
-    expect(offersSignup(false)).toBe(false);
-    expect(offersSignup(null)).toBe(true);
+  it("hides the card only on an explicit off, and holds its place while it waits", () => {
+    expect(offersSignup(true)).toBe("show");
+    expect(offersSignup(false)).toBe("hide");
+    // No answer (an error) still shows the card (task 6341).
+    expect(offersSignup(null)).toBe("show");
+    expect(offersSignup(SIGNUP_PENDING)).toBe("pending");
   });
 
   it("NoMembership passes the hook's answer through offersSignup, with no brand check", () => {
