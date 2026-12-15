@@ -19,11 +19,13 @@
 #      it is never on a command line. Ishaan approved this mint (D270, task
 #      5999, 2026-12-14).
 #   2. The members. scripts/aroh_console_ai_arm.py mirrors the members of
-#      Dewin (aroh-cc-key-org: its Console org is the org of the org key) and
-#      of the Kaveri demo (when aroh-demo-playground-prod is on) into the ONE
-#      Console org of the org key, so that org pays as before. It proves that
-#      each member resolves to that org with AI. A key that a new key replaces
-#      is revoked.
+#      each tenant org into its OWN Console org, as on Metorite (task 6350).
+#      Dewin (aroh-cc-key-org) keeps the org of the org key. The Kaveri demo
+#      (when aroh-demo-playground-prod is on) maps to the Console org with its
+#      slug, and the Console's provision door makes it when it is missing.
+#      The tool deletes the old Kaveri rows in Dewin's org. It proves that
+#      each member resolves to exactly one org with AI. A key that a new key
+#      replaces is revoked.
 #   3. The state. Only when every member resolves does it write
 #      /run/aroh/cc-ai-arm with the word `armed`. render_env.sh renders the
 #      deployment key and CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY=true only
