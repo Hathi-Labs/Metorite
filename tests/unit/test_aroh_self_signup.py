@@ -103,16 +103,15 @@ def test_infra_always_writes_the_keys() -> None:
     assert "AROH_SELF_SIGNUP must be on or off" in infra
 
 
-def test_aroh_prod_keeps_signup_dark_until_the_console_split() -> None:
-    """Ishaan, 2026-12-15: "keep building", and ship it dark.
+def test_aroh_prod_has_signup_on_after_the_console_split() -> None:
+    """Ishaan, 2026-12-15: public sign-up on aroh-prod (release 3, #4626).
 
-    Dewin and the Kaveri demo share one Console org and its Core seats. With
-    resolve on, a member with no seat gets a 409 at the seat limit. So aroh-prod
-    keeps sign-up and resolve off until each tenant has its own Console org.
-    infra.sh always writes the key, so `configure` clears the live `on`.
+    Task 6350 gave each tenant its own Console org, so sign-up is on.
+    Resolve stays off: it changes every Aroh sign-in, so it gets its own step.
+    infra.sh always writes the key, so `off` here turns sign-up off again.
     """
     conf = _env_of(GCP / "gcp.prod.conf")
-    assert conf.get("AROH_SELF_SIGNUP") == "off"
+    assert conf.get("AROH_SELF_SIGNUP") == "on"
     wb = _env_of(GCP / "env" / "workbench.env.local.template")
     assert wb.get("CUSTOMER_CONSOLE_RESOLVE_ENABLED") == "false"
 
