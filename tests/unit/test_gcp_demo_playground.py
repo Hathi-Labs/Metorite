@@ -358,12 +358,14 @@ def test_step_8e_gives_the_seed_only_the_allowed_names(tmp_path: Path):
 
 
 @needs_bash
-def test_step_8e_stops_the_deploy_when_the_seed_fails(tmp_path: Path):
+def test_step_8e_reports_a_failed_seed_and_the_deploy_goes_on(tmp_path: Path):
+    """Task 6336: a failed seed never stops the deploy. Once signups exist,
+    the production guard refuses a re-seed, and a stop skipped every later
+    step (the signup mirror, the Console row, the evidence)."""
     r = _run_step(tmp_path, rc=3)
-    assert r.returncode != 0
     assert f"AROH-DEMO org={KAVERI_ORG} state=failed rc=3" in r.stdout.splitlines()
-    assert "FAIL 8e: the Kaveri demo seed failed (exit 3)" in r.stderr
-    assert "THE-DEPLOY-GOES-ON" not in r.stdout
+    assert "8e: the Kaveri demo seed failed (exit 3). The deploy goes on." in r.stdout
+    assert "THE-DEPLOY-GOES-ON" in r.stdout
     assert FAKE_PASSWORD not in r.stdout + r.stderr
 
 

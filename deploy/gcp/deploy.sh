@@ -425,8 +425,12 @@ if [ -n "$demo_go" ]; then
     if [ "$demo_rc" = 0 ]; then
       demo_state=seeded
     else
+      # Task 6336: never fatal. Once self-serve signups exist, the production
+      # guard refuses a re-seed (it wants exactly one other org), and a stop
+      # here skipped every later step. The seed that ran before stays.
       printf 'AROH-DEMO org=%s state=failed rc=%s\n' "$AROH_DEMO_ORG_ID" "$demo_rc"
-      fail "8e: the Kaveri demo seed failed (exit $demo_rc). Read the lines above."
+      demo_state=failed
+      note "8e: the Kaveri demo seed failed (exit $demo_rc). The deploy goes on. Read the lines above."
     fi
 fi
 printf 'AROH-DEMO org=%s state=%s\n' "${AROH_DEMO_ORG_ID:-none}" "$demo_state"
