@@ -151,7 +151,7 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-router-serving` | `off` (always written) | `on` renders `ROUTER_SERVING_ENABLED=true`: the gateway sends each AI call through the AI Router of this box (task 5952). Set `AROH_ROUTER_SERVING` in the conf file. It needs the secret `cc-org-key`, and the operator console needs a vendor key and tiers. Off, or with no key, each AI call fails, because a box that is not `ACB_ENV=dev` has no direct model arm. ⚠️ The Router meters each call. An unpriced tier bills nothing |
 | `aroh-outlook-connect` | `off` (always written) | `on` renders the secrets `outlook-oauth-id` and `outlook-oauth-secret` as `MSFT_OAUTH_CLIENT_ID` and `MSFT_OAUTH_CLIENT_SECRET`, and `EMAIL_SYNC_ENABLED=true` (task 6209). Set `AROH_OUTLOOK_CONNECT` in the conf file. `off` renders both blank, and the gateway then offers no Outlook connect. ⚠️ The code has no member list for Outlook: `on` lets every member of every org on the box connect an Outlook mailbox, with `Mail.Send` |
 | `aroh-gmail-connect-members` | `none` (always written) | The members who may connect Gmail, separated by `;`. Set `AROH_GMAIL_CONNECT_MEMBERS` in the conf file. A list renders `EMAIL_GMAIL_CONNECT=true`, `EMAIL_GMAIL_CONNECT_MEMBERS` and `EMAIL_SYNC_ENABLED=true`. `none` renders all three off. No value turns Gmail on for every member (task 5935). ⚠️ `EMAIL_SYNC_ENABLED` applies to the whole box: it starts the sync of every mailbox of every organization at gateway start. An empty list stops that start sweep for all of them |
-| `aroh-crm-orgs` | `none` (always written) | The org ids that may reach CRM, separated by `;`. Set `AROH_CRM_ORGS` in the conf file. A list renders `CRM_ENABLED=true` and `CRM_ORGS`. `none` renders CRM off. Each entry must be an org id: `infra.sh` and the render refuse `*` and a typo (task 5936). The `AROH-ORG` line of a release prints the id |
+| `aroh-crm-orgs` | `none` (always written) | The org ids that may reach CRM, separated by `;`. Set `AROH_CRM_ORGS` in the conf file. A list renders `CRM_ENABLED=true` and `CRM_ORGS`. `none` renders CRM off. Each entry must be an org id: `infra.sh` and the render refuse `*` and a typo (task 5936). The `AROH-ORG` line of a release prints the id. ⚠️ Ignored while `aroh-metorite-parity` is `on` (§5c) |
 | `aroh-knowledge-orgs` | `none` (always written) | The org ids that may reach Knowledge, the same way: `KNOWLEDGE_ENABLED` and `KNOWLEDGE_ORGS`. `KNOWLEDGE_EMBED` stays empty, so the index stays lexical and spends no embed credits (task 5936) |
 | `aroh-metorite-parity` | `off` (always written) | `on` merges `parity/metorite_flags.env` into the gateway env (§5c). Set `AROH_METORITE_PARITY` in the conf file |
 | `aroh-decide` | `off` (always written) | `on` merges `parity/decide.env`: Jev decide (§5c). Set `AROH_DECIDE` in the conf file |
@@ -210,6 +210,22 @@ a flag that Metorite opens for HathiLabs only, and a list of Metorite customer
 orgs. It also skips `AGENT_ACCESS_ORGS`, because agent access on Aroh is its
 own owner act. Two lists spend model credits, so they stay with the owner:
 `ASSISTANT_CHAT_SUMMARY_ORGS` and `EMAIL_INSIGHTS_ORGS` (task 6305).
+
+**Parity waits for the deployment arm.** Each overlay opens paid AI paths for
+every org of the box. While the Router hop presents the org key of Dewin, the
+Console bills Dewin for each org. So the render merges no overlay until it
+presents the deployment key (task 5999). `deploy.sh` step 5b renders again
+after it proves the arm.
+
+**A flag flip on Aroh lasts until the next render.** The render writes `.env`
+again at each boot and each `redeploy`. So `flag_flip.sh --off` of a parity
+key comes back as `*` at the next boot. To close a flag for good, take it out
+of the overlay, or turn `aroh-metorite-parity` off.
+
+**Credit stops email triage.** With decide on, `email.rule_match` and
+`email.thread_status` run in `on` for every org, as on Metorite. When the
+AI/ML API key has no credit, each email stays undecided until the credit comes
+back (D-EM-8). Watch the balance of that key.
 
 **What it does not copy.** The outbound switches stay off, as on staging
 (`test_every_staging_off_switch_is_off_here`). Public sign-up is task 6336.

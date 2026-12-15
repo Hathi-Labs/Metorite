@@ -404,12 +404,14 @@ render() {
 # carries a placeholder, a quote or a space.
 overlay() {
   local out="$1" file="$2" line key merged
-  [ -f "$file" ] || fail "the overlay $file is missing"
+  [ -f "$file" ] || { rm -f "$out"; fail "the overlay $file is missing"; }
   merged="$(mktemp -p "$AROH_RUN")"
   cp "$out" "$merged"
   while IFS= read -r line || [ -n "$line" ]; do
     [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
-    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_.,=*:-]*)$ ]] || fail "$file: not KEY=VALUE: ${line:0:60}"
+    # The files hold the secrets of the render, so none stays behind a fail.
+    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_.,=*:-]*)$ ]] \
+      || { rm -f "$merged" "$merged.n" "$out"; fail "$file: not KEY=VALUE: ${line:0:60}"; }
     key="${BASH_REMATCH[1]}"
     if grep -q "^$key=" "$merged"; then
       awk -v k="$key" -v l="$line" 'index($0, k "=") == 1 { print l; next } { print }' "$merged" > "$merged.n"
@@ -421,6 +423,16 @@ overlay() {
   mv "$merged" "$out"
 }
 
+# The parity guard (task 6346, review P1). The overlays open paid AI paths for
+# every org of the box. While the Router hop presents the org key of Dewin,
+# the Console bills Dewin for each org (router_credential() returns the org
+# key first). So no overlay is merged until this render presents the
+# deployment key. deploy.sh step 5b renders again after it proves the arm.
+if [ "${cc_router_depl:-false}" != true ] && [ -n "${parity_overlays[*]+x}${parity_wb[*]+x}" ]; then
+  parity_overlays=()
+  parity_wb=()
+  note "the parity overlays wait for the deployment arm: no overlay this render (deploy.sh step 5b)"
+fi
 render "$GCP_DIR/env/app.env.template" "$APP/.env" ${parity_overlays[@]+"${parity_overlays[@]}"}
 render "$GCP_DIR/env/customer_console.env.template" "$APP/apps/services/customer_console/.env"
 render "$GCP_DIR/env/workbench.env.local.template" "$APP/workbench/control_plane/.env.local" ${parity_wb[@]+"${parity_wb[@]}"}

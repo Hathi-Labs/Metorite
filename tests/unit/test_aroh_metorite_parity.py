@@ -349,7 +349,8 @@ def _render_tail() -> str:
     return text[start:end]
 
 
-def _render_with(tmp_path: Path, parity: str, decide: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+def _render_with(tmp_path: Path, parity: str, decide: str,
+                 armed: bool = True) -> tuple[subprocess.CompletedProcess[str], Path]:
     out = tmp_path / "out"
     out.mkdir()
     run = tmp_path / "run"
@@ -384,7 +385,7 @@ def _render_with(tmp_path: Path, parity: str, decide: str) -> tuple[subprocess.C
         "demo_email='' email_otp=false gmail_connect=false gmail_members=''\n"
         "email_sync=false router_serving=true seed=none\n"
         + _parity_block()
-        + "cc_depl_key='' cc_router_depl=false\n"
+        + f"cc_depl_key='' cc_router_depl={'true' if armed else 'false'}\n"
         + _render_tail() + "\n"
         + app_call + "\n" + wb_call + "\n",
         encoding="utf-8", newline="\n",
@@ -444,3 +445,27 @@ def test_a_bad_key_value_stops_the_render(tmp_path: Path, which: str):
     r, _ = _render_with(tmp_path, "yes" if which == "parity" else "", "yes" if which == "decide" else "")
     assert r.returncode != 0
     assert "must be on or off" in r.stderr
+
+
+@needs_bash4
+@pytest.mark.parametrize(("parity", "decide"), [("on", "off"), ("off", "on"), ("on", "on")])
+def test_no_overlay_while_the_org_key_of_dewin_serves(tmp_path: Path, parity: str, decide: str):
+    """Review P1: with the org key, the Console bills Dewin for every org."""
+    r, out = _render_with(tmp_path, parity, decide, armed=False)
+    assert r.returncode == 0, r.stderr
+    app = _env_of(out / ".env")
+    assert "DECIDE_ENABLED" not in app
+    assert app.get("TOOL_PACKS_ORGS") is None
+    assert app.get("CRM_ORGS") != "*"
+    assert "ACCOUNT_SWITCHER_ENABLED" not in _env_of(out / "workbench" / "control_plane" / ".env.local")
+    assert "the parity overlays wait for the deployment arm" in r.stderr
+
+
+@needs_bash4
+def test_a_bad_overlay_line_leaves_no_file_behind(tmp_path: Path):
+    """Review P2: the temporary files hold the secrets of the render."""
+    r = _merge(tmp_path, "SECRET=abc\n", "CRM_ORGS='*'\n")
+    assert r.returncode != 0
+    left = [p.name for p in tmp_path.iterdir() if p.name.startswith("tmp")]
+    assert not left, left
+    assert not (tmp_path / "out").exists()
