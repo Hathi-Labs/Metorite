@@ -218,6 +218,25 @@ def _stub_mirror_writes(monkeypatch):
     (`test_signup_reconciler.py`)."""
     monkeypatch.setattr(route, "persist_org_billing_profile", _areturn(None))
     monkeypatch.setattr(route, "mark_console_mirrored", _areturn(None))
+    _stub_the_undo(monkeypatch)
+
+
+def _stub_the_undo(monkeypatch, *, before=None, after="org-id"):
+    """Task 6336: the slug read before step 1, and the undo after a refusal.
+
+    The slug reads *before* first and *after* next. It returns the list of
+    slugs that the undo purged.
+    """
+    answers = iter([before, after])
+    monkeypatch.setattr(route, "organization_id_for_slug", lambda _s: _areturn(next(answers))())
+    purged: list[str] = []
+
+    async def _purge(*, slug):
+        purged.append(slug)
+        return {"slug": slug}
+
+    monkeypatch.setattr(route, "purge_tenant_organization", _purge)
+    return purged
 
 
 @pytest.mark.usefixtures("_stub_mirror_writes")
@@ -285,11 +304,73 @@ class TestTheOutcomeCodes:
             route, "provision_org_on_console",
             _araise(ConsoleProvisionUnavailable("503")),
         )
+        purged = _stub_the_undo(monkeypatch)
 
         r = _client().post("/signup/provision", json=_body())
 
         assert r.status_code == 200
         assert r.json() == {"admit": False, "code": "ConsoleUnavailable"}
+        # Task 6336: a refused sign-up leaves no tenant org.
+        assert purged == ["acme"]
+
+    def test_a_Console_409_answers_SlugTaken_and_removes_the_tenant_org(
+        self, flag_on, monkeypatch
+    ):
+        """Task 6336 (Fault 2): a Console org of another tenant holds the slug."""
+        from acb_auth.console_resolve import ConsoleProvisionSlugTaken
+
+        purged = _stub_the_undo(monkeypatch)
+        monkeypatch.setattr(route, "membership_of", _areturn(None))
+        monkeypatch.setattr(route, "org_owner_of", _areturn(None))
+        monkeypatch.setattr(
+            route, "provision_local_organization", _areturn("org-id")
+        )
+        monkeypatch.setattr(
+            route, "provision_org_on_console",
+            _araise(ConsoleProvisionSlugTaken("HTTP 409")),
+        )
+
+        r = _client().post("/signup/provision", json=_body())
+
+        assert r.json() == {"admit": False, "code": "SlugTaken"}
+        assert purged == ["acme"]
+
+    def test_a_slug_that_had_a_tenant_org_before_is_never_removed(
+        self, flag_on, monkeypatch
+    ):
+        purged = _stub_the_undo(monkeypatch, before="org-id")
+        monkeypatch.setattr(route, "membership_of", _areturn(None))
+        monkeypatch.setattr(route, "org_owner_of", _areturn(None))
+        monkeypatch.setattr(
+            route, "provision_local_organization", _areturn("org-id")
+        )
+        monkeypatch.setattr(
+            route, "provision_org_on_console",
+            _araise(ConsoleProvisionUnavailable("503")),
+        )
+
+        r = _client().post("/signup/provision", json=_body())
+
+        assert r.json() == {"admit": False, "code": "ConsoleUnavailable"}
+        assert purged == []
+
+    def test_the_undo_skips_an_org_that_is_not_this_requests(
+        self, flag_on, monkeypatch
+    ):
+        purged = _stub_the_undo(monkeypatch, after="another-org")
+        monkeypatch.setattr(route, "membership_of", _areturn(None))
+        monkeypatch.setattr(route, "org_owner_of", _areturn(None))
+        monkeypatch.setattr(
+            route, "provision_local_organization", _areturn("org-id")
+        )
+        monkeypatch.setattr(
+            route, "provision_org_on_console",
+            _araise(ConsoleProvisionUnavailable("503")),
+        )
+
+        _client().post("/signup/provision", json=_body())
+
+        assert purged == []
 
     def test_the_happy_path_admits(self, flag_on, monkeypatch):
         monkeypatch.setattr(route, "membership_of", _areturn(None))
@@ -308,6 +389,7 @@ class TestTheOutcomeCodes:
         assert r.json() == {"admit": True, "code": None, "slug": "acme"}
 
 
+@pytest.mark.usefixtures("_stub_mirror_writes")
 class TestStepOnesTypedRaisesAreTheBackstop:
     """The TOCTOU-safe backstop: a signup that raced its own pre-flight is
     mapped to the SAME codes, never a raw-prose parse.
@@ -912,6 +994,21 @@ class TestTheConsoleProvisionClient:
         with pytest.raises(ConsoleProvisionUnavailable):
             await provision_org_on_console("s", "N", "o@x.example")
 
+    async def test_a_409_becomes_ConsoleProvisionSlugTaken(
+        self, wired, monkeypatch
+    ):
+        """Task 6336: another org holds the slug. Permanent, never transient."""
+        from acb_auth.console_resolve import (
+            ConsoleProvisionRefused,
+            ConsoleProvisionSlugTaken,
+            provision_org_on_console,
+        )
+
+        self._mock(monkeypatch, lambda req: httpx.Response(409, json={"detail": "slug unavailable"}))
+        with pytest.raises(ConsoleProvisionSlugTaken) as caught:
+            await provision_org_on_console("s", "N", "o@x.example")
+        assert isinstance(caught.value, ConsoleProvisionRefused)
+
     async def test_a_network_error_becomes_ConsoleProvisionUnavailable(
         self, wired, monkeypatch
     ):
@@ -1163,38 +1260,69 @@ class TestTheFounderResolvesFresh:
 
 @_TENANT_GATE
 class TestTheTenantPlaneConverges:
-    """done-when 5(a), tenant half: a transient Console failure leaves the
-    tenant org created, and a resubmit converges (idempotent on the slug)."""
+    """done-when 5(a), tenant half, as task 6336 changed it.
 
-    async def test_a_transient_console_failure_leaves_the_tenant_org_and_converges(
+    A refused step 2 leaves NO tenant org (Fault 2): a tenant org that the
+    Console did not confirm can share its slug with a Console org of another
+    tenant. The founder resubmits, and both planes are idempotent on the slug.
+    """
+
+    async def _signup(self, slug: str, email: str) -> dict:
+        return await route.provision_signup(
+            _Req({"slug": slug, "display_name": "Carol Co",
+                  "registered_state": STATE}),
+            _person(email),
+        )
+
+    async def test_a_transient_console_failure_leaves_no_tenant_org_and_converges(
         self, tenant_db, flag_on, monkeypatch
     ):
-        # Step 2 fails transiently AFTER the tenant commit.
         monkeypatch.setattr(
             route, "provision_org_on_console",
             _araise(ConsoleProvisionUnavailable("503")),
         )
-
         slug = f"cp2c5conv-{uuid.uuid4().hex[:8]}"
         carol = f"carol-{uuid.uuid4().hex[:8]}@c.example"
 
         async with tenant_engine_scope(_TENANT_URL):
-            from acb_common.provisioning import provision_local_organization
-
-            out = await route.provision_signup(
-                _Req({"slug": slug, "display_name": "Carol Co",
-                      "registered_state": STATE}),
-                _person(carol),
-            )
+            out = await self._signup(slug, carol)
             assert out == {"admit": False, "code": "ConsoleUnavailable"}
+            with tenant_db.connect() as c:
+                assert _org_count(c, slug) == 0
+                assert _app_user_count(c, carol) == 0
 
-            # Resubmit — both planes are idempotent on the slug, so a re-run of
-            # the tenant provision converges to ONE org / ONE owner.
-            await provision_local_organization(slug, "Carol Co", carol)
+            # Resubmit with the Console back: one org, one owner.
+            monkeypatch.setattr(
+                route, "provision_org_on_console",
+                _areturn({"organization_id": "cid", "slug": slug}),
+            )
+            again = await self._signup(slug, carol)
 
+        assert again["admit"] is True
         with tenant_db.connect() as c:
             assert _org_count(c, slug) == 1
             assert _owner_emails(c, slug) == {carol}
+
+    async def test_a_console_409_answers_SlugTaken_and_leaves_no_tenant_org(
+        self, tenant_db, flag_on, monkeypatch
+    ):
+        """The slug is a Console org of another tenant (task 6336, Fault 2)."""
+        from acb_auth.console_resolve import ConsoleProvisionSlugTaken
+
+        monkeypatch.setattr(
+            route, "provision_org_on_console",
+            _araise(ConsoleProvisionSlugTaken("HTTP 409")),
+        )
+        slug = f"cp2c5taken-{uuid.uuid4().hex[:8]}"
+        erin = f"erin-{uuid.uuid4().hex[:8]}@e.example"
+
+        async with tenant_engine_scope(_TENANT_URL):
+            out = await self._signup(slug, erin)
+
+        assert out == {"admit": False, "code": "SlugTaken"}
+        with tenant_db.connect() as c:
+            assert _org_count(c, slug) == 0
+            assert _app_user_count(c, erin) == 0
 
 
 # ══ The Console ladder — GST landing + Console-plane idempotence (R8) ═════════

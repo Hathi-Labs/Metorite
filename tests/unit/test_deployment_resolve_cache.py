@@ -230,20 +230,38 @@ class Recorder:
 
 # ── Fixture helpers — the tenant side, built the way PROVISIONING would ─────
 
-def _provision_org(db, slug: str) -> str:
+def _provision_org(db, slug: str, *members: str, status: str = "active") -> str:
     """Create the local ``organization`` row an operator's provisioning would.
 
     ⚠️ **Explicitly, and never by the code under test.** §6(k) names creating
     that row out of scope for CP-2b — it belongs to provisioning — so a fixture
     that let the resolve path create it would be testing a path this ticket
     refuses to build.
+
+    Each of *members* gets the identity shadow and a membership of *status*,
+    with ``resolved_at`` NULL, as the tenant's own member write makes it
+    (``mirror_identity_membership``). Task 6336: the resolve never makes a
+    membership, so a test of the cache names the members it admits.
     """
     with db.begin() as c:
-        return str(c.execute(
+        org_id = str(c.execute(
             text("INSERT INTO organization (slug, display_name) "
                  "VALUES (:s, :d) RETURNING id"),
             {"s": slug, "d": slug.upper()},
         ).scalar_one())
+        for email in members:
+            uid = c.execute(
+                text("INSERT INTO user_identity (email, display_name) "
+                     "VALUES (:e, '') ON CONFLICT (lower(email)) "
+                     "DO UPDATE SET updated_at = now() RETURNING id"),
+                {"e": email},
+            ).scalar_one()
+            c.execute(
+                text("INSERT INTO org_membership (organization_id, user_id, status) "
+                     "VALUES (CAST(:o AS uuid), :u, :st)"),
+                {"o": org_id, "u": uid, "st": status},
+            )
+    return org_id
 
 
 def _org_row(db, slug: str) -> dict:
@@ -377,7 +395,7 @@ class TestFailClosedDegradeBounded:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         assert (await console_resolve.resolve_for_signin(email)).admit
         asked_once = len(wired.requests)
@@ -402,7 +420,7 @@ class TestFailClosedDegradeBounded:
         from acb_common.settings import get_settings
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         assert (await console_resolve.resolve_for_signin(email)).admit
 
@@ -428,7 +446,7 @@ class TestFailClosedDegradeBounded:
         from acb_common.settings import get_settings
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         assert (await console_resolve.resolve_for_signin(email)).admit
 
@@ -460,7 +478,7 @@ class TestFailClosedDegradeBounded:
         from acb_common.settings import get_settings
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         assert (await console_resolve.resolve_for_signin(email)).admit
 
@@ -497,7 +515,7 @@ class TestFailClosedDegradeBounded:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug, status="suspended", sign_in=True,
                               write_seats=False, use_ai=False))
 
@@ -533,7 +551,7 @@ class TestFailClosedDegradeBounded:
         from acb_common.settings import get_settings
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         await console_resolve.resolve_for_signin(email)
         wired.refuses("deleted")
@@ -572,7 +590,7 @@ class TestFailClosedDegradeBounded:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug, status="active"))
         await console_resolve.resolve_for_signin(email)
         assert _org_row(db, slug)["registry_status"] == "active"
@@ -611,8 +629,8 @@ class TestTheFourOutcomes:
 
         email = _email()
         one, two = _slug(), _slug()
-        _provision_org(db, one)
-        _provision_org(db, two)
+        _provision_org(db, one, email)
+        _provision_org(db, two, email)
 
         if outcome == "200-with-one":
             wired.answers(_answer(one))
@@ -632,7 +650,9 @@ class TestTheFourOutcomes:
         elif outcome == "200-with-many":
             assert decision.admit is False
             assert decision.code == console_resolve.WORKSPACE_CHOOSER_REQUIRED
-            assert _membership(db, email) == [], "it cached an ambiguous answer"
+            assert all(r["resolved_at"] is None for r in _membership(db, email)), (
+                "it cached an ambiguous answer"
+            )
         else:
             assert decision.admit is False
             assert decision.code == console_resolve.ACCESS_DENIED
@@ -654,7 +674,7 @@ class TestTheFourOutcomes:
 
         email = _email()
         one, two = _slug(), _slug()
-        _provision_org(db, one)
+        _provision_org(db, one, email)
         _provision_org(db, two)
         wired.answers(_answer(one))
         assert (await console_resolve.resolve_for_signin(email)).admit
@@ -735,7 +755,7 @@ class TestSignupEligibleIsZeroOrgOnly:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.refuses("suspended")
 
         decision = await console_resolve.resolve_for_signin(email)
@@ -756,7 +776,7 @@ class TestSignupEligibleIsZeroOrgOnly:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         assert (await console_resolve.resolve_for_signin(email)).admit
         wired.refuses("suspended")
@@ -778,7 +798,7 @@ class TestSignupEligibleIsZeroOrgOnly:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.is_at_cap()
 
         decision = await console_resolve.resolve_for_signin(email)
@@ -793,7 +813,7 @@ class TestSignupEligibleIsZeroOrgOnly:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
 
         decision = await console_resolve.resolve_for_signin(email)
@@ -848,7 +868,7 @@ class TestTheDeadStateIsBoundedByTheCeiling:
         from acb_common.settings import get_settings
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         await self._make_dead(wired, db, email, slug)
 
         ceiling = get_settings().customer_console_resolve_max_staleness_seconds
@@ -877,7 +897,7 @@ class TestTheDeadStateIsBoundedByTheCeiling:
         from acb_common.settings import get_settings
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         await self._make_dead(wired, db, email, slug)
 
         ceiling = get_settings().customer_console_resolve_max_staleness_seconds
@@ -901,7 +921,7 @@ class TestTheDeadStateIsBoundedByTheCeiling:
         from acb_common.settings import get_settings
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         await self._make_dead(wired, db, email, slug)
 
         ceiling = get_settings().customer_console_resolve_max_staleness_seconds
@@ -930,7 +950,7 @@ class TestTheDeadStateIsBoundedByTheCeiling:
         from acb_common.settings import get_settings
 
         colleague, refused, slug = _email(), _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, colleague, refused)
         wired.answers(_answer(slug))
         assert (await console_resolve.resolve_for_signin(colleague)).admit
         await self._make_dead(wired, db, refused, slug)
@@ -978,7 +998,7 @@ class TestABackwardsClockDoesNotMakeARecordFRESH:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         assert (await console_resolve.resolve_for_signin(email)).admit
 
@@ -1001,7 +1021,7 @@ class TestABackwardsClockDoesNotMakeARecordFRESH:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         assert (await console_resolve.resolve_for_signin(email)).admit
 
@@ -1031,7 +1051,7 @@ class TestABackwardsClockDoesNotMakeARecordFRESH:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         assert (await console_resolve.resolve_for_signin(email)).admit
 
@@ -1056,7 +1076,7 @@ class TestABackwardsClockDoesNotMakeARecordFRESH:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         assert (await console_resolve.resolve_for_signin(email)).admit
         wired.refuses("deleted")
@@ -1099,7 +1119,7 @@ class TestATransportFailureIsNotAnAuthorizationFailure:
         from acb_common.settings import get_settings
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         assert (await console_resolve.resolve_for_signin(email)).admit
 
@@ -1185,7 +1205,7 @@ class TestTheRecord:
         from acb_common.settings import get_settings
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug, status="active"))
         await console_resolve.resolve_for_signin(email)
         assert _org_row(db, slug)["registry_capabilities"]["write_seats"] is True
@@ -1212,7 +1232,7 @@ class TestTheRecord:
         from acb_common.settings import get_settings
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         await console_resolve.resolve_for_signin(email)
 
@@ -1243,7 +1263,7 @@ class TestTheRecord:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug, status="suspended", write_seats=False,
                               use_ai=False))
         await console_resolve.resolve_for_signin(email)
@@ -1281,7 +1301,7 @@ class TestTheRecord:
 
         email = _email()
         named, other = _slug(), _slug()
-        _provision_org(db, named)
+        _provision_org(db, named, email)
         other_id = _provision_org(db, other)
         console_uuid = str(uuid.uuid4())
         wired.answers(_answer(named, organization_id=console_uuid))
@@ -1310,7 +1330,7 @@ class TestProjectionUpsert:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
 
         stamps = []
@@ -1338,7 +1358,7 @@ class TestProjectionUpsert:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        local_id = _provision_org(db, slug)
+        local_id = _provision_org(db, slug, email)
         wired.answers(_answer(slug, organization_id=str(uuid.uuid4())))
 
         await console_resolve.resolve_for_signin(email)
@@ -1365,7 +1385,7 @@ class TestProjectionUpsert:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         console_uuid = str(uuid.uuid4())
         wired.answers(_answer(slug, organization_id=console_uuid))
 
@@ -1410,7 +1430,9 @@ class TestProjectionUpsert:
         monkeypatch.setattr(console_resolve, "_log", recorder)
 
         email, slug = _email(), _slug()
-        org_id = await provision_local_organization(slug, "Seam Org")
+        # Task 6336: the resolve writes only for a member of the org, so the
+        # seam makes this person the owner, as a sign-up does.
+        org_id = await provision_local_organization(slug, "Seam Org", owner_email=email)
         wired.answers(_answer(slug))
 
         decision = await console_resolve.resolve_for_signin(email)
@@ -1481,7 +1503,7 @@ class TestProjectionUpsert:
         from acb_auth import console_resolve
 
         email, left, joined = _email(), _slug(), _slug()
-        _provision_org(db, left)          # `joined` deliberately NOT provisioned
+        _provision_org(db, left, email)   # `joined` deliberately NOT provisioned
         wired.answers(_answer(left))
         assert (await console_resolve.resolve_for_signin(email)).admit
         assert _membership(db, email)[0]["resolved_at"] is not None
@@ -1559,7 +1581,7 @@ class TestInvalidate:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         await console_resolve.resolve_for_signin(email)
 
@@ -1588,12 +1610,12 @@ class TestInvalidate:
 
         email = _email()
         moved, kept = _slug(), _slug()
-        _provision_org(db, moved)
-        _provision_org(db, kept)
+        _provision_org(db, moved, email)
+        _provision_org(db, kept, email)
 
         wired.answers(_answer(moved))
         await console_resolve.resolve_for_signin(email)
-        assert [r["slug"] for r in _membership(db, email)] == [moved]
+        assert [r["slug"] for r in _membership(db, email) if r["resolved_at"]] == [moved]
 
         wired.answers(_answer(kept))
         _expire(db, email)
@@ -1614,7 +1636,7 @@ class TestInvalidate:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
         await console_resolve.resolve_for_signin(email)
         assert _membership(db, email)[0]["resolved_at"] is not None
@@ -1625,6 +1647,96 @@ class TestInvalidate:
         assert (await console_resolve.resolve_for_signin(email)).admit is False
 
         assert _membership(db, email)[0]["resolved_at"] is None
+
+
+# ══ Task 6336 (Fault 2) — a resolve never makes a tenant membership ══════════
+#
+# The slug is the join key (§6(k)), and it is not a grant. Two layouts give a
+# Console slug that names a tenant org the person is not in: two tenants that
+# share one Console org (an Aroh box), and a public sign-up that took the slug of
+# a Console org of another tenant. The old INSERT took the column default
+# 'active', and with IDENTITY_CUTOVER on an active row IS tenant access.
+
+def _statuses(db, email: str) -> dict[str, str]:
+    with db.begin() as c:
+        return {
+            r[0]: r[1] for r in c.execute(
+                text("SELECT o.slug, m.status FROM user_identity ui "
+                     "  JOIN org_membership m ON m.user_id = ui.id "
+                     "  JOIN organization o ON o.id = m.organization_id "
+                     " WHERE lower(ui.email) = :e"),
+                {"e": email.lower()},
+            )
+        }
+
+
+class TestAResolveNeverMakesAMembership:
+    async def test_a_stranger_to_the_org_gets_no_row_and_no_org_write(
+        self, wired, db, monkeypatch
+    ):
+        from acb_auth import console_resolve
+
+        recorder = Recorder()
+        monkeypatch.setattr(console_resolve, "_log", recorder)
+        email, slug = _email(), _slug()
+        _provision_org(db, slug)
+        wired.answers(_answer(slug))
+
+        decision = await console_resolve.resolve_for_signin(email)
+
+        # The Console's answer stands. The tenant gate decides access.
+        assert decision.admit is True
+        assert _membership(db, email) == [], "a resolve made a membership"
+        assert _org_row(db, slug)["registry_status"] is None
+        assert recorder.names().count("console_resolve.not_a_member") == 1
+
+    async def test_a_shared_console_slug_adds_no_second_active_membership(
+        self, wired, db
+    ):
+        """The Kaveri shape: a member of org A, and the Console answers org B."""
+        from acb_auth import console_resolve
+
+        email, own, other = _email(), _slug(), _slug()
+        _provision_org(db, own, email)
+        _provision_org(db, other)
+        wired.answers(_answer(own))
+        assert (await console_resolve.resolve_for_signin(email)).admit
+
+        wired.answers(_answer(other))
+        _expire(db, email)
+        console_resolve.invalidate()
+        await console_resolve.resolve_for_signin(email)
+
+        assert _statuses(db, email) == {own: "active"}
+        assert _org_row(db, other)["registry_status"] is None
+        # Answered elsewhere, so the old admission is forgotten: fail closed.
+        assert _membership(db, email)[0]["resolved_at"] is None
+
+    @pytest.mark.parametrize("status", ["suspended", "removed"])
+    async def test_a_suspended_or_removed_member_gets_no_write(
+        self, wired, db, status
+    ):
+        from acb_auth import console_resolve
+
+        email, slug = _email(), _slug()
+        _provision_org(db, slug, email, status=status)
+        wired.answers(_answer(slug))
+        await console_resolve.resolve_for_signin(email)
+
+        assert _statuses(db, email) == {slug: status}
+        assert _membership(db, email)[0]["resolved_at"] is None
+
+    async def test_an_invited_member_is_cached_and_stays_invited(self, wired, db):
+        """The resolve caches an invitee. Promotion is not its act."""
+        from acb_auth import console_resolve
+
+        email, slug = _email(), _slug()
+        _provision_org(db, slug, email, status="invited")
+        wired.answers(_answer(slug))
+        assert (await console_resolve.resolve_for_signin(email)).admit
+
+        assert _statuses(db, email) == {slug: "invited"}
+        assert _membership(db, email)[0]["resolved_at"] is not None
 
 
 # ══ The wire, and the DSN discipline ═════════════════════════════════════════
@@ -1641,7 +1753,7 @@ class TestTheWireAndTheDsn:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug))
 
         await console_resolve.resolve_for_signin(email, display_name="Ada L")
@@ -1795,7 +1907,7 @@ class TestTheTrialDeadlineIsCached:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         deadline = "2026-10-01T00:00:00+00:00"
         wired.answers(_answer(slug, status="trial", trial_ends_at=deadline))
 
@@ -1825,7 +1937,7 @@ class TestTheTrialDeadlineIsCached:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(_answer(slug, status="active"))  # no trial_ends_at
 
         await console_resolve.resolve_for_signin(email)
@@ -1850,7 +1962,7 @@ class TestTheTrialDeadlineIsCached:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
 
         wired.answers(_answer(slug, status="trial",
                               trial_ends_at="2026-10-01T00:00:00+00:00"))
@@ -1892,7 +2004,7 @@ class TestTheTrialDeadlineIsCached:
         from acb_auth import console_resolve
 
         email, slug = _email(), _slug()
-        _provision_org(db, slug)
+        _provision_org(db, slug, email)
         wired.answers(
             _answer(slug, status="trial",
                     trial_ends_at="2020-01-01T00:00:00+00:00")

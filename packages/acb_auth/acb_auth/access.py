@@ -1049,6 +1049,32 @@ async def mirror_membership_status(
 # per-request access path (the same farmable-surface argument that keeps the
 # resolve itself off `_with_resolved_access`).
 
+#: Is this person an ``active`` or ``invited`` member of this tenant org?
+#: Task 6336 (Fault 2). ``console_resolve._record_answer`` writes its
+#: projection only for a "yes", and touches the row with the UPDATE below.
+OWN_MEMBERSHIP_SQL = """
+    SELECT ui.id::text AS uid
+      FROM user_identity ui
+      JOIN org_membership m ON m.user_id = ui.id
+     WHERE lower(ui.email) = :email
+       AND m.organization_id = CAST(:org AS UUID)
+       AND m.status IN ('active', 'invited')
+     LIMIT 1
+"""
+
+#: `resolved_at` moves and NOTHING else is rewritten — clause 8. An UPDATE of
+#: the row that exists, never an INSERT (task 6336, Fault 2). The column
+#: default of `org_membership.status` is `'active'` (159_control_plane.sql),
+#: and with IDENTITY_CUTOVER on, an active row IS tenant access. So an INSERT
+#: in the resolve made a Console answer into a tenant grant.
+TOUCH_OWN_MEMBERSHIP_SQL = """
+    UPDATE org_membership
+       SET resolved_at = now()
+     WHERE organization_id = CAST(:org AS UUID)
+       AND user_id = CAST(:uid AS UUID)
+       AND status IN ('active', 'invited')
+"""
+
 #: The orgs this address is INVITED to, read UNBOUND from the RLS-EXEMPT shadow
 #: (`user_identity ⋈ org_membership` — the identity-plane tables, readable
 #: pre-bind by design). `status = 'invited'` is load-bearing: suspended, removed

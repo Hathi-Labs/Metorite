@@ -183,6 +183,8 @@ __all__ = [
     "ConsoleBillingUnavailable",
     "ConsoleMemberWriteUnavailable",
     "ConsoleProviderHealthUnavailable",
+    "ConsoleProvisionRefused",
+    "ConsoleProvisionSlugTaken",
     "ConsoleProvisionUnavailable",
     "ConsoleRouterUnavailable",
     "ConsoleSandboxUnavailable",
@@ -282,6 +284,20 @@ class ConsoleProvisionRefused(Exception):
 
     Nothing retries its way out of a malformed body. The reconciler counts this
     as a refusal and reports it at ERROR, so somebody can fix the row.
+    """
+
+
+class ConsoleProvisionSlugTaken(ConsoleProvisionRefused):
+    """The Console answered 409: another org holds this slug. Permanent.
+
+    Task 6336 (Fault 2). The deployment-key arm answers 409 "slug unavailable"
+    when the slug is placed on another box, or has an owner who is not this
+    request's owner. The class docstring of :class:`ConsoleProvisionUnavailable`
+    said a fresh slug cannot meet that. It can: a tenant slug is unique only on
+    its own box, and a Console org of another tenant can hold the same slug. The
+    signup route answers ``SlugTaken`` and removes the tenant org it made, so no
+    tenant org shares a slug with the Console org of another tenant. A subclass
+    of :class:`ConsoleProvisionRefused`, so the reconciler counts it as refused.
     """
 
 
@@ -611,6 +627,8 @@ async def _post_provision(
     # Nothing retries its way out of a malformed body, so it is raised as a
     # distinct type the reconciler counts as REFUSED and reports, rather than
     # burying at warning level in a retry loop nobody reads.
+    if response.status_code == 409:
+        raise ConsoleProvisionSlugTaken("HTTP 409: the slug is held by another org")
     if response.status_code in (400, 422):
         raise ConsoleProvisionRefused(
             f"HTTP {response.status_code}: {response.text[:200]}"
@@ -2059,13 +2077,10 @@ _WRITE_REFUSAL_SQL = """
      WHERE id = CAST(:org AS UUID)
 """
 
-#: `resolved_at` moves and NOTHING else is rewritten — clause 8.
-_UPSERT_MEMBERSHIP_SQL = """
-    INSERT INTO org_membership (organization_id, user_id, resolved_at)
-    VALUES (CAST(:org AS UUID), CAST(:uid AS UUID), now())
-    ON CONFLICT (organization_id, user_id) DO UPDATE
-       SET resolved_at = now()
-"""
+#: The projection's membership read and touch live in ``acb_auth.access``
+#: (task 6336, Fault 2): ``OWN_MEMBERSHIP_SQL`` and ``TOUCH_OWN_MEMBERSHIP_SQL``.
+#: They name MEMBERSHIP statuses, the vocabulary of the identity plane. This
+#: module names no status word (``test_console_dependency_boundary.py``).
 
 _RESOLVED_ORGS_SQL = """
     SELECT o.id::text AS id, o.slug AS slug
@@ -2252,6 +2267,35 @@ async def _record_answer(
                 return
 
             org_id = org_row["id"]
+            # ⚠️ Task 6336 (Fault 2): the slug is a join key, not a grant. Two
+            # cases give a Console slug that names a tenant org the person is
+            # not in. One: two tenants share one Console org (an Aroh box). Two:
+            # a public sign-up took the slug of a Console org of another tenant.
+            # So the write runs only for an ACTIVE or INVITED member of the
+            # org. For anyone else it writes nothing and forgets the old
+            # admission, as for an unprovisioned slug. The tenant gate decides
+            # access, and this write never makes a membership.
+            from acb_auth.access import OWN_MEMBERSHIP_SQL, TOUCH_OWN_MEMBERSHIP_SQL
+
+            member = (
+                await session.execute(
+                    text(OWN_MEMBERSHIP_SQL), {"email": email, "org": org_id},
+                )
+            ).mappings().first()
+            if member is None:
+                await _forget_others(session, email, keep=set())
+                await session.commit()
+                _log.warning(
+                    "console_resolve.not_a_member",
+                    slug=slug,
+                    detail=(
+                        "the Customer Console answered a slug whose local "
+                        "organization does not hold this person as a member. "
+                        "NOTHING is written: a resolve never makes a tenant "
+                        "membership (task 6336)."
+                    ),
+                )
+                return
             identity = (
                 await session.execute(
                     text(_UPSERT_IDENTITY_SQL),
@@ -2270,7 +2314,7 @@ async def _record_answer(
                  "org": org_id},
             )
             await session.execute(
-                text(_UPSERT_MEMBERSHIP_SQL),
+                text(TOUCH_OWN_MEMBERSHIP_SQL),
                 {"org": org_id, "uid": identity["id"]},
             )
             await _forget_others(session, email, keep={org_id})

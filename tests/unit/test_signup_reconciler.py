@@ -529,6 +529,12 @@ class TestSignupConsoleFailureLeavesMarkerNull:
     it up and re-drives faithfully — the end-to-end proof that the CP-2c dark
     window is closed.
 
+    ⚠️ Task 6336 (Fault 2): the route now REMOVES the tenant org after a
+    step-2 refusal, so in the normal case nothing is left to re-drive
+    (``test_a_step2_failure_leaves_no_tenant_org_for_the_sweep``). The sweep
+    still re-drives an org whose removal failed, and the first test makes the
+    removal fail to prove that path.
+
     ⚠️ Red-first / mutation: removing the route's step-2 marker write leaves a
     CLEAN signup reading NULL too, so the sweep would re-drive an already-mirrored
     org (the marker would no longer distinguish success from failure). Here the
@@ -553,6 +559,12 @@ class TestSignupConsoleFailureLeavesMarkerNull:
             raise ConsoleProvisionUnavailable("503")
 
         monkeypatch.setattr(route, "provision_org_on_console", _raise)
+
+        # Task 6336: the removal of the tenant org fails, so the org stays.
+        async def _purge_fails(**_k):
+            raise RuntimeError("the purge failed")
+
+        monkeypatch.setattr(route, "purge_tenant_organization", _purge_fails)
 
         async with tenant_engine_scope(_TENANT_URL):
             out = await route.provision_signup(
@@ -580,3 +592,37 @@ class TestSignupConsoleFailureLeavesMarkerNull:
             "gstin": VALID_GSTIN, "billing_state": STATE,
         }
         assert _console_owner_emails(console_db, slug) == [owner]
+
+    async def test_a_step2_failure_leaves_no_tenant_org_for_the_sweep(
+        self, tenant_db, console_db, wired, clean_sweep, monkeypatch
+    ):
+        """Task 6336 (Fault 2): a refused sign-up leaves no tenant org."""
+        from acb_common.settings import get_settings
+
+        monkeypatch.setenv("SELF_SERVE_SIGNUP_ENABLED", "true")
+        get_settings.cache_clear()
+        from gateway.routes import signup as route
+
+        slug, owner = _new_org()
+
+        async def _raise(*_a, **_k):
+            raise ConsoleProvisionUnavailable("503")
+
+        monkeypatch.setattr(route, "provision_org_on_console", _raise)
+
+        async with tenant_engine_scope(_TENANT_URL):
+            out = await route.provision_signup(
+                _Req({"slug": slug, "display_name": "Acme Inc",
+                      "registered_state": STATE, "gstin": VALID_GSTIN}),
+                _person(owner),
+            )
+            await reconcile()
+
+        get_settings.cache_clear()
+        assert out == {"admit": False, "code": "ConsoleUnavailable"}
+        with tenant_db.connect() as c:
+            assert c.execute(
+                text("SELECT count(*) FROM organization WHERE slug = :s"),
+                {"s": slug},
+            ).scalar_one() == 0
+        assert _console_org(console_db, slug) is None

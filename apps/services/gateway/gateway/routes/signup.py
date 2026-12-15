@@ -64,9 +64,11 @@ from acb_auth.access import membership_of, org_owner_of
 from acb_auth.console_resolve import (
     CONSOLE_UNAVAILABLE,
     ConsoleProvisionRefused,
+    ConsoleProvisionSlugTaken,
     ConsoleProvisionUnavailable,
     provision_org_on_console,
 )
+from acb_auth.offboard import organization_id_for_slug, purge_tenant_organization
 from acb_common import get_logger, get_settings
 from acb_common.provisioning import (
     OwnerBelongsElsewhere,
@@ -361,10 +363,11 @@ async def _mirror_to_console(
 ) -> dict[str, Any] | None:
     """Step 2 — mirror the new org onto the Console. A refusal, or ``None``.
 
-    A fresh tenant-born slug cannot be permanently refused by the create-only
-    guard (it passes for the same owner), so the ordinary failure here is
-    transient — unwired, unreachable, a 5xx — and a resubmit converges because
-    both planes are idempotent on the slug.
+    The ordinary failure here is transient — unwired, unreachable, a 5xx —
+    and a resubmit converges because both planes are idempotent on the slug.
+    ⚠️ Task 6336: a fresh tenant-born slug CAN be refused for good. A Console
+    org of another tenant can hold it, and the Console answers 409. That is
+    ``SlugTaken``. The caller removes the tenant org after every refusal.
 
     Extracted for the reason :func:`_slug_shape_refusal` and
     :func:`_gst_refusal` were: the handler sits against the ``C901`` complexity
@@ -383,6 +386,11 @@ async def _mirror_to_console(
             # every colleague they invited refused at the cap.
             core_seats=team_size,
         )
+    except ConsoleProvisionSlugTaken:
+        # Task 6336 (Fault 2): a Console org of another tenant holds this slug.
+        # The answer names nothing, as step 0b's does.
+        _log.info("signup.refused", code=SLUG_TAKEN)
+        return _refuse(SLUG_TAKEN)
     except ConsoleProvisionRefused as exc:
         # The Console refused this body's SHAPE. Unreachable from THIS route by
         # construction — `_slug_shape_refusal` applies the same rule first, and
@@ -396,6 +404,46 @@ async def _mirror_to_console(
         _log.warning("signup.console_unavailable", error=str(exc)[:200])
         return _refuse(CONSOLE_UNAVAILABLE)
     return None
+
+
+async def _slug_has_a_tenant_org(slug: str) -> bool:
+    """True when a tenant org holds *slug* before step 1, or the read failed.
+
+    A failed read answers True, so the undo below never removes an org that
+    this request did not make. Step 1 then meets the same database.
+    """
+    try:
+        return await organization_id_for_slug(slug) is not None
+    except Exception as exc:
+        _log.warning("signup.slug_read_failed", error=str(exc)[:200])
+        return True
+
+
+async def _undo_tenant_org(slug: str, org_id: str, existed: bool) -> None:
+    """Remove the tenant org that step 1 made, after a Console refusal.
+
+    Task 6336 (Fault 2). The slug joins the two planes (§6(k)). A tenant org
+    that the Console did not confirm can share its slug with a Console org of
+    another tenant. Then a sign-in resolve of that tenant names this org. So a
+    refused sign-up leaves no tenant org. The founder resubmits, and both
+    planes are idempotent on the slug.
+
+    It removes only an org that this request made: the slug was free before
+    step 1, and it still names the id that step 1 returned. A failure is
+    logged at ERROR and never changes the refusal. ``console_resolve``
+    refuses to write a membership for a person who is not a member of the
+    org, so a row left here grants nothing.
+    """
+    if existed:
+        return
+    try:
+        if await organization_id_for_slug(slug) != org_id:
+            _log.error("signup.tenant_undo_skipped", slug=slug)
+            return
+        await purge_tenant_organization(slug=slug)
+        _log.info("signup.tenant_undone", slug=slug)
+    except Exception as exc:
+        _log.error("signup.tenant_undo_failed", slug=slug, error=str(exc)[:200])
 
 
 @router.post("/provision")
@@ -488,16 +536,17 @@ async def provision_signup(
         _log.info("signup.refused", code=SLUG_TAKEN)
         return _refuse(SLUG_TAKEN)
 
+    # Task 6336: a refused step 2 removes only an org that step 1 made.
+    existed = await _slug_has_a_tenant_org(slug)
     # ── Step 1 · the TENANT plane, FIRST — the hard one-email-one-org guard ──
     # slice 7's typed raises are the TOCTOU-safe backstop for a signup that
     # raced its own pre-flight, mapped to the SAME two codes so a race is
     # indistinguishable from the pre-flighted case at the wire.
     try:
-        # The return value is no longer bound: it existed only to pass the
-        # organization to the founder's directory-row write, and migration
-        # 206's trigger does that now, inside the same statement that creates
-        # the `app_user` row.
-        await provision_local_organization(
+        # Migration 206's trigger writes the founder's directory row, inside
+        # the statement that creates the `app_user` row. The id is bound for
+        # the undo of task 6336 only: it proves that the org is this request's.
+        org_id = await provision_local_organization(
             slug, display_name or None, owner_email=email
         )
     except OwnerBelongsElsewhere:
@@ -542,6 +591,9 @@ async def provision_signup(
     # sweep to re-drive on — they thread to the Console below and are persisted
     # NOWHERE else on the tenant plane. Best-effort (never raises); a miss only
     # degrades them to NULL, which the sweep tolerates (customer_console.md CP-2e).
+    # ⚠️ Task 6336: the route now removes the tenant org after any step-2
+    # refusal (`_undo_tenant_org`), so the reconciler re-drives only an org that
+    # an undo failed to remove, or one made before the change.
     # ⚠️ `core_seats` is persisted HERE and nowhere else on the tenant plane, and
     # leaving it out made this repair undo itself. Step 0a's `AlreadyMember`
     # blocks every resubmit once step 1 has committed, so the CP-2e reconciler is
@@ -565,6 +617,8 @@ async def provision_signup(
         team_size=team_size,
     )
     if console_refusal is not None:
+        # Task 6336 (Fault 2): no tenant org outlives a Console refusal.
+        await _undo_tenant_org(slug, org_id, existed)
         return console_refusal
 
     # ── Step 2.5 · stamp the Console-mirror marker (CP-2e) ───────────────────

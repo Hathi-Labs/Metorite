@@ -4331,6 +4331,14 @@ split the tenant in half.
   `test_a_move_to_an_unprovisioned_org_clears_the_OLD_admission`. Fence:
   `test_a_resolve_for_an_unprovisioned_org_signs_in_and_writes_nothing`, asserting
   the sign-in succeeds, the projection is untouched, and the warning fired once.
+- ⚠️ **Changed 2026-12-15 (task 6336, Fault 2): the slug is a join key, not a
+  grant.** The membership half is now an UPDATE of an `active` or `invited`
+  row. It never inserts one. The column default of `org_membership.status` is
+  `'active'`, and with `IDENTITY_CUTOVER` on an active row is tenant access. So
+  the old INSERT made a Console answer into a tenant membership. For a person
+  who is not a member of the org, the write is SKIPPED, earlier admissions are
+  forgotten, and `console_resolve.not_a_member` is logged. Fence:
+  `test_deployment_resolve_cache.py::TestAResolveNeverMakesAMembership`.
 - ⚠️ **Creating the local `organization` row is out of scope, by name.**
   It belongs to **provisioning** — CP-2a's lifecycle/`provisioning_run` path and
   **WS-29 `saas_multitenancy.md` §11 MT-1j slice 3** *(the referent this bullet
@@ -5205,6 +5213,15 @@ overrule any numbered item)*:
    transient-Console-failure resubmit converges to one org/one owner on both
    planes; a permanent-refusal attempt (either cause) refuses with nothing
    written on EITHER plane.
+
+   ⚠️ **Changed 2026-12-15 (task 6336, Fault 2).** A fresh tenant slug CAN
+   meet a permanent Console refusal. A Console org of another tenant can hold
+   the same slug, and the Console then answers 409. The client raises
+   `ConsoleProvisionSlugTaken`, and the route answers `SlugTaken`. After
+   EVERY step-2 refusal, the route removes the tenant org that step 1 made
+   (`_undo_tenant_org`), and the founder resubmits. Fences:
+   `test_signup_provision_route.py::TestTheTenantPlaneConverges` and
+   `test_signup_reconciler.py::TestSignupConsoleFailureLeavesMarkerNull`.
 
    ⚠️ **Adjudicated 2026-08-19 (D46.6, after slice 4's NO-GO
    audit): the provision route has TWO arms, and each ticket owns exactly

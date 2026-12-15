@@ -29,6 +29,7 @@ Mutations:
 | M3 | the database fact is not read | ``test_the_database_fact_keeps_the_org_key_closed_after_a_rebuild`` |
 | M4 | a database error reads as "no sign-up" | ``test_signup_db_fact_answers`` |
 | M5 | sign-up changes a "*" | ``test_signup_on_keeps_each_star_as_on_metorite`` |
+| M6 | aroh-prod turns sign-up or resolve on before the Console split | ``test_aroh_prod_keeps_signup_dark_until_the_console_split`` |
 """
 from __future__ import annotations
 
@@ -100,6 +101,20 @@ def test_infra_always_writes_the_keys() -> None:
     infra = _read(GCP / "infra.sh")
     assert 'm="$m,aroh-self-signup=${AROH_SELF_SIGNUP:-off}"' in infra
     assert "AROH_SELF_SIGNUP must be on or off" in infra
+
+
+def test_aroh_prod_keeps_signup_dark_until_the_console_split() -> None:
+    """Ishaan, 2026-12-15: "keep building", and ship it dark.
+
+    Dewin and the Kaveri demo share one Console org and its Core seats. With
+    resolve on, a member with no seat gets a 409 at the seat limit. So aroh-prod
+    keeps sign-up and resolve off until each tenant has its own Console org.
+    infra.sh always writes the key, so `configure` clears the live `on`.
+    """
+    conf = _env_of(GCP / "gcp.prod.conf")
+    assert conf.get("AROH_SELF_SIGNUP") == "off"
+    wb = _env_of(GCP / "env" / "workbench.env.local.template")
+    assert wb.get("CUSTOMER_CONSOLE_RESOLVE_ENABLED") == "false"
 
 
 def test_the_signup_always_mirrors_onto_the_console() -> None:

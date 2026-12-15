@@ -232,6 +232,13 @@ back (D-EM-8). Watch the balance of that key.
 "keep it same as Metorite").** A sign-up org gets every parity flag, Jev
 included, and the normal trial of the Console.
 
+**Sign-up is off on aroh-prod until the Console split.** `gcp.prod.conf` sets
+`AROH_SELF_SIGNUP=off`, and the workbench keeps
+`CUSTOMER_CONSOLE_RESOLVE_ENABLED=false`. Dewin and the Kaveri demo share one
+Console org and its Core seats. With resolve on, each member without a seat
+gets a refusal at the seat limit. Sign-up goes on when each tenant has its own
+Console org, with the slug of the tenant and its own seats.
+
 **The org key fails closed once sign-up has been on.** The org key bills every
 org of the box to Dewin. So on a boot where the deployment arm is not proven,
 the render blanks the org key and turns the Router hop off. It does this while
