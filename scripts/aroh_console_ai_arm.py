@@ -338,6 +338,11 @@ def provision_console_org(*, deployment_id: str, slug: str, name: str,
         body = provision(req, caller, None)  # type: ignore[arg-type]
     except HTTPException as exc:
         raise Held(f"the Console refused to provision {slug}: HTTP {exc.status_code}") from exc
+    except Exception as exc:
+        # A validation or database error would otherwise end the tool with a
+        # traceback and no verdict line. The arm still holds, but the line
+        # names the cause (verifier note, task 6350).
+        raise Held(f"the provision of {slug} failed: {type(exc).__name__}") from exc
     return str(body["organization_id"])
 
 
