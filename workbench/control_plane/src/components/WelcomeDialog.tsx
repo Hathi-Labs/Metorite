@@ -68,10 +68,12 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
 import Modal from "@/components/ui/Modal";
+import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { useToast } from "@/components/ui/Toast";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { canSeePath } from "@/lib/access";
-import { productName } from "@/lib/brand";
+import { arohLook, productName } from "@/lib/brand";
+import { onboardingFrameOn } from "@/lib/designRefresh";
 import { visibleSections, type NavSection } from "@/lib/nav";
 import { chatFirstOn } from "@/lib/shell/chatFlag";
 import { TOUR_GUIDE_ID, startGuide, useGuideAllowed } from "@/lib/shell/guide";
@@ -137,6 +139,15 @@ export function newCompanyLead(): string {
  * Every act closes the dialog first (`onDone`), and a link then navigates in
  * the same click (OB-0).
  */
+/**
+ * True when the founder's welcome takes the act system of the sign-in card
+ * (task 6341): an Aroh build with the onboarding frame. The default brand
+ * keeps the stock dialog, byte for byte.
+ */
+export function welcomeInFrame(): boolean {
+  return arohLook() && onboardingFrameOn();
+}
+
 export function InviteBody({
   onDone,
   onTour,
@@ -146,6 +157,32 @@ export function InviteBody({
   onTour?: () => void;
   canConnect?: boolean;
 }) {
+  if (welcomeInFrame()) {
+    // Task 6341: the acts of the sign-in card. The main act is the dark
+    // pill with the seed, each other act is the outlined pill, and "Look
+    // around first" is a muted text act. `OnboardingAct` draws each pill.
+    // The popup carries `rf-frame` (below), so the pills take their colours.
+    return (
+      <div className="flex flex-col gap-3 px-6 pb-6 pt-5" data-testid="welcome-acts">
+        {canConnect && (
+          <OnboardingAct href={CONNECT_EMAIL_HREF} onClick={onDone}>
+            Connect my email
+          </OnboardingAct>
+        )}
+        <OnboardingAct href="/settings/organization" onClick={onDone} rank={canConnect ? "second" : "main"}>
+          Invite my team
+        </OnboardingAct>
+        {onTour ? (
+          <OnboardingAct rank="second" onClick={onTour}>
+            Show me around
+          </OnboardingAct>
+        ) : null}
+        <Button size="lg" variant="text" className="w-full font-normal" onClick={onDone}>
+          Look around first
+        </Button>
+      </div>
+    );
+  }
   return (
     <div className="flex flex-col gap-4 p-4">
       {/* Three or more buttons do not fit one row in this dialog, so they
@@ -473,13 +510,19 @@ function WelcomeDialogInner() {
     );
   }
 
+  // Task 6341: on Aroh the welcome has the hierarchy of the sign-in card.
+  // `rf-frame` on the popup gives the acts their colours and the title and
+  // lead their type (`globals.css`, "the founder's welcome"). The shared
+  // Modal stays the dialog.
+  const inFrame = welcomeInFrame();
   return (
     <Modal
       open={inviteOpen}
       onClose={close}
-      title={NEW_COMPANY_TITLE}
-      description={newCompanyLead()}
+      title={inFrame ? <span className="rf-display">{NEW_COMPANY_TITLE}</span> : NEW_COMPANY_TITLE}
+      description={inFrame ? <span className="rf-lead">{newCompanyLead()}</span> : newCompanyLead()}
       size="sm"
+      className={inFrame ? "rf-frame" : ""}
     >
       {/* The Modal primitive renders children bare — every consumer pads its
           own body (owner report 2026-08-24: this one didn't, and the text sat

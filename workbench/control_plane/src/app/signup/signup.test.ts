@@ -241,7 +241,8 @@ describe("the form asks ONE thing, the company name (task 6341)", () => {
 
   it("asks the company name as a question, with one button", () => {
     expect(form).toContain("What is your company called?");
-    expect(form).toContain('placeholder="Kaveri Engineering Works"');
+    // Task 6341: "e.g." marks the example, so an empty field reads empty.
+    expect(form).toContain('placeholder="e.g. Kaveri Engineering Works"');
     expect(form).toContain("Create my company");
     expect(form).not.toContain("Create new organization");
   });
@@ -270,6 +271,22 @@ describe("the form asks ONE thing, the company name (task 6341)", () => {
     expect(form).toContain("RESERVED.has(");
     expect(form).toMatch(/showSlugField = editingSlug \|\| \(nameGiven && !slugOk\)/);
     expect(form).toMatch(/canSubmit = nameGiven && slugOk && !pending/);
+  });
+
+  it("asks no colour mode, and records the shown mode as the answer (task 6341)", () => {
+    // The form asks one thing. Without the marker, "Light or dark?" would
+    // open over the founder's welcome at the first sign-in.
+    for (const gone of ["ModeTiles", "MODE_QUESTION", "modeQuestionLead"]) expect(form).not.toContain(gone);
+    const submit = form.slice(form.indexOf("async function onSubmit"), form.indexOf('window.location.assign("/?welcome=new-org")'));
+    expect(submit).toContain("saveModeChoice(email, mode)");
+    expect(submit).toContain("markModeAsked(email, mode)");
+  });
+
+  it("keeps the main act in full colour, and checks the form on submit (task 6341)", () => {
+    expect(form).toMatch(/<OnboardingAct type="submit" loading=\{pending\}>/);
+    expect(form).not.toContain("disabled={!canSubmit}");
+    expect(form).toMatch(/if \(!canSubmit\) \{[\s\S]{0,400}nameRef\.current\?\.focus\(\)[\s\S]{0,200}slugRef\.current\?\.focus\(\)/);
+    expect(form).toContain('aria-describedby={nameMissing ? "signup-name-error" : undefined}');
   });
 
   it("opens the address field on an address refusal, and names a taken address", async () => {
