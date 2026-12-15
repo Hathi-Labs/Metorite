@@ -105,11 +105,11 @@ zdr_cand_health() {
   wait_code "candidate customer console" 18090 10 && wait_code "candidate gateway" 18080 10 \
     && wait_code "candidate app" 13001 10 && wait_code "candidate operator console" 13002 10
 }
-zdr_cand_stop() { svc_stop cand-op; svc_stop cand-wb; svc_stop cand-gw; svc_stop cand-cc; }
-zdr_live_restart() {
-  svc_stop live-wb; svc_stop live-op
-  svc_stop live-gw 2
-  svc_stop live-cc; svc_start live-cc cc 8090 "$ZDR_LINK"; wait_code acb-customer-console 8090 10 || return 1
+zdr_cand_stop() { svc_stop cand-op; svc_stop cand-wb; svc_stop cand-gw 2; svc_stop cand-cc; }
+zdr_cand_keep() { :; }
+zdr_live_stop() { svc_stop live-wb; svc_stop live-op; svc_stop live-gw 2; svc_stop live-cc; }
+zdr_live_start() {
+  svc_start live-cc cc 8090 "$ZDR_LINK"; wait_code acb-customer-console 8090 10 || return 1
   svc_start live-gw gw 8080 "$ZDR_LINK"; wait_code acb-gateway 8080 10 || return 1
   svc_start live-wb wb 3001 "$ZDR_LINK"; wait_code acb-workbench 3001 10 || return 1
   svc_start live-op op 3002 "$ZDR_LINK"; wait_code acb-operator-console 3002 10 || return 1

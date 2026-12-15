@@ -623,6 +623,7 @@ redeploy() {
 REMOTE_RELEASE='set -euo pipefail
 cmd="$1"; sha="${2:-}"; backup="${3:-}"
 src=/usr/local/lib/aroh/src
+src_before="$(git -C "$src" rev-parse HEAD)"
 case "$cmd" in
   release)
     [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "!! not a full sha" >&2; exit 2; }
@@ -642,23 +643,31 @@ rcf="/run/aroh/$unit.rc"
 systemd-run --quiet --unit="$unit" --collect -p Type=exec --setenv=AROH_BACKUP_ID="$backup"   /bin/bash -c "bash \"\$1\" \"\$2\" \"\$3\"; echo \$? > \"\$4\"" sh "$src/deploy/gcp/release.sh" "$cmd" "$sha" "$rcf"
 journalctl -u "$unit" -n all -f -o cat &
 jp=$!
-while [ ! -s "$rcf" ]; do sleep 2; done
+# The unit writes its rc as its last act. A unit that dies first (an OOM
+# kill, a stop) writes none: the loop ends when the unit is gone.
+while [ ! -s "$rcf" ]; do
+  st="$(systemctl show -p ActiveState --value "$unit" 2>/dev/null || true)"
+  case "$st" in active|activating|deactivating|reloading) sleep 2 ;; *) sleep 2; [ -s "$rcf" ] || echo 99 > "$rcf" ;; esac
+done
 sleep 2; kill "$jp" 2>/dev/null || true
 rc="$(cat "$rcf")"; rm -f "$rcf"
-# After a rollback, the root clone follows the live folder, so a boot and
-# the next release read the scripts of the commit that serves.
-if [ "$cmd" = rollback ] && [ "$rc" = 0 ]; then
-  live="$(basename "$(readlink /opt/acb/app)")"
-  [[ "$live" =~ ^[0-9a-f]{40}$ ]] && git -C "$src" checkout -q --detach --force "$live" && git -C "$src" clean -q -fdx
+# A release that did not switch puts the root clone back where it was, so a
+# rollback never runs the scripts of a refused commit. A rollback leaves the
+# root clone at the newest scripts: an older commit may have no release.sh.
+if [ "$cmd" = release ] && [ "$rc" != 0 ] && [ "$(basename "$(readlink /opt/acb/app)")" != "$sha" ]; then
+  git -C "$src" checkout -q --detach --force "$src_before" && git -C "$src" clean -q -fdx
 fi
+echo "AROH-LIVE sha=$(basename "$(readlink /opt/acb/app)")"
 echo "AROH-REMOTE cmd=$cmd rc=$rc"
 exit "$rc"'
 
 # vm_release CMD SHA BACKUP: run REMOTE_RELEASE on the VM, keep its output in
-# the file $RELEASE_OUT, and copy each AROH-* line to Cloud Logging.
+# the file $RELEASE_OUT, and copy each AROH-* line to Cloud Logging. The file
+# holds member addresses (AROH-ORG), so it goes at the exit.
 vm_release() {
   local rc=0 line
   RELEASE_OUT="$(mktemp)"
+  trap 'rm -f "${RELEASE_OUT:-}"' EXIT
   gcloud compute ssh "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --tunnel-through-iap \
     --command="sudo bash -s -- $1 $2 $3" <<<"$REMOTE_RELEASE" 2>&1 | tee "$RELEASE_OUT" || rc=$?
   grep -aE '^AROH-[A-Z-]+ ' "$RELEASE_OUT" | while IFS= read -r line; do
@@ -686,22 +695,42 @@ release() {
   printf 'AROH-BACKUP instance=%s id=%s status=%s sha=%s\n' "$AROH_SQL_INSTANCE" "$bid" "$bstatus" "$sha"
   gcloud logging write aroh-release "$AROH_VM: AROH-BACKUP instance=$AROH_SQL_INSTANCE id=$bid status=$bstatus sha=$sha" \
     "${P[@]}" --severity=NOTICE >/dev/null 2>&1 || note "!! could not write AROH-BACKUP to Cloud Logging"
-  say "2. aroh-ref=$sha, so a later boot deploys the same commit (no restart now)"
+  say "2. The startup script of this checkout (aroh-ref stays until the switch)"
   gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
-    --metadata="aroh-ref=$sha" --metadata-from-file=startup-script="$here/startup.sh" >/dev/null
+    --metadata-from-file=startup-script="$here/startup.sh" >/dev/null
   say "3. release.sh on $AROH_VM, over IAP SSH"
-  vm_release release "$sha" "$bid" || fail "the release did not switch, or its after phase failed. Read the output above. The AROH-SWITCH line says which."
+  local rc=0
+  vm_release release "$sha" "$bid" || rc=$?
+  ref_follows_live
+  [ "$rc" = 0 ] || fail "the release did not switch, or its after phase failed. Read the output above. The AROH-SWITCH line says which."
+}
+
+# ref_follows_live: aroh-ref names the commit that serves, so a boot deploys
+# what serves and never a refused commit. It reads the live folder from the
+# VM (AROH-LIVE), or over a new SSH call when the first one dropped.
+ref_follows_live() {
+  local live
+  live="$(tr -d '\r' < "$RELEASE_OUT" | sed -nE 's/^AROH-LIVE sha=([0-9a-f]{40})$/\1/p' | tail -1)"
+  if ! [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
+    live="$(gcloud compute ssh "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --tunnel-through-iap \
+      --command='basename "$(readlink /opt/acb/app)"' 2>/dev/null | tr -d '\r' | tail -1 || true)"
+  fi
+  if [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
+    gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --metadata="aroh-ref=$live" >/dev/null
+    note "aroh-ref=$live: the commit that serves, so a later boot deploys it"
+  else
+    note "!! could not read the live commit of $AROH_VM. aroh-ref is NOT changed. Set it by hand to the live sha before any restart:"
+    note "   ssh, then readlink /opt/acb/app"
+  fi
 }
 
 rollback() {
-  local to
+  local rc=0
   mode=apply; check
   say "Rollback on $AROH_VM, over IAP SSH"
-  vm_release rollback - - || fail "the rollback did not switch. Read the output above."
-  to="$(sed -nE 's/^AROH-SWITCH from=[0-9a-f]{40} to=([0-9a-f]{40}) state=switched .*/\1/p' "$RELEASE_OUT" | tail -1)"
-  [[ "$to" =~ ^[0-9a-f]{40}$ ]] || fail "no AROH-SWITCH state=switched line in the output"
-  gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --metadata="aroh-ref=$to" >/dev/null
-  note "aroh-ref=$to, so a later boot keeps the rolled-back commit"
+  vm_release rollback - - || rc=$?
+  ref_follows_live
+  [ "$rc" = 0 ] || fail "the rollback did not switch. Read the output above."
 }
 
 case "$cmd" in

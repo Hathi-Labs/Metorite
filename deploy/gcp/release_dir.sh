@@ -67,6 +67,30 @@ if [ -d "$APP_LINK" ] && [ ! -L "$APP_LINK" ]; then
   fi
   as_acb mkdir -p "$AROH_SHARED/data"
   [ -L "$dest/data" ] || as_acb ln -s "$AROH_SHARED/data" "$dest/data"
+  # uv wrote the venv when the folder was /opt/acb/app, so its scripts and
+  # its .pth files name that path. After the next switch that path names the
+  # NEW folder, and a rollback here would run the new code (review of task
+  # 6345). So each such path now names the folder itself. A process that
+  # runs already read these files at its start. acb runs the system Python
+  # on its own files, and the script text is this file's own.
+  # shellcheck disable=SC2016  # the text is Python
+  as_acb /usr/bin/python3 -I -c '
+import pathlib, sys
+dest = sys.argv[1]
+old, new = b"/opt/acb/app/", dest.encode() + b"/"
+venv = pathlib.Path(dest, ".venv")
+files = [p for p in (venv / "bin").glob("*") if p.is_file() and not p.is_symlink()]
+for sp in venv.glob("lib/python3*/site-packages"):
+    files += list(sp.glob("*.pth")) + list(sp.glob("*editable*.py"))
+n = 0
+for f in files:
+    data = f.read_bytes()
+    if b"\0" in data[:4096] or old not in data:
+        continue
+    f.write_bytes(data.replace(old, new))
+    n += 1
+print(f"    adopt: {n} venv files now name {dest}")
+' "$dest"
   printf 'AROH-ADOPT sha=%s folder=%s\n' "$old_sha" "$dest"
 fi
 as_acb mkdir -p "$AROH_SHARED/data"
@@ -117,7 +141,9 @@ fi
 [ -L "$dir/data" ] || { [ ! -e "$dir/data" ] || as_acb rm -rf --one-file-system -- "$dir/data"; as_acb ln -s "$AROH_SHARED/data" "$dir/data"; }
 
 if [ "$cmd" = boot ]; then
-  # At a boot nothing serves yet, so the link moves with no candidate.
+  # A boot restarts every unit in deploy.sh step 7 anyway, so the link
+  # moves with no candidate. A unit that crashes before step 7 starts on the
+  # new folder before its build: a boot is not a zero-downtime path.
   if [ "$live" != "$dir" ]; then
     zdr_point "$APP_LINK" "$dir"
     [ -z "$live" ] || zdr_point "$ZDR_PREVIOUS" "$live"

@@ -123,7 +123,11 @@ say "3. Redis"
 # A release (phase build) keeps a running Redis: a restart stops the live
 # gateway's queue for some seconds. A change of the compose file takes effect
 # at the next boot, or at `infra.sh redeploy`.
-if [ "$phase" = build ] && docker exec acb-redis redis-cli ping 2>/dev/null | grep -qx PONG; then
+if [ "$phase" = build ]; then
+  # A restart of acb.service restarts the live gateway too (Requires=), with
+  # no candidate. So a release never restarts it: it stops instead.
+  docker exec acb-redis redis-cli ping 2>/dev/null | grep -qx PONG \
+    || fail "Redis does not answer, and a release does not restart it. Use infra.sh redeploy."
   note "Redis runs, kept (phase build)"
 else
   systemctl restart acb.service

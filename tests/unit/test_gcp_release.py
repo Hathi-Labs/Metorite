@@ -56,11 +56,12 @@ def _code(text: str) -> str:
 
 def test_release_and_rollback_never_restart_the_vm() -> None:
     infra = _read(GCP / "infra.sh")
-    for name in ("release", "rollback", "vm_release"):
+    for name in ("release", "rollback", "vm_release", "ref_follows_live"):
         body = _code(_function(infra, name))
         for verb in ("reset", "stop", "start", "delete"):
             assert not re.search(rf"instances\s+{verb}\b", body), f"{name} calls instances {verb}"
-    remote = _code(infra.split("REMOTE_RELEASE='", 1)[1].split("\n'\n", 1)[0])
+    remote = _code(infra.split("REMOTE_RELEASE='", 1)[1].split("exit \"$rc\"'\n", 1)[0])
+    assert remote.strip().endswith('echo "AROH-REMOTE cmd=$cmd rc=$rc"'), remote[-200:]
     assert "reboot" not in remote and "shutdown" not in remote and "poweroff" not in remote
 
 
@@ -73,6 +74,23 @@ def test_release_takes_the_backup_before_the_vm_step() -> None:
     # release.sh refuses to start with no backup id.
     rel = _code(_read(GCP / "release.sh"))
     assert rel.index("AROH_BACKUP_ID") < rel.index('bash "$GCP_DIR/deploy.sh"')
+
+
+def test_aroh_ref_follows_the_live_folder_only_after_the_vm_step() -> None:
+    """A refused release must not leave aroh-ref at the refused sha (review B2)."""
+    infra = _read(GCP / "infra.sh")
+    for name in ("release", "rollback"):
+        body = _code(_function(infra, name))
+        assert "aroh-ref=" not in body, name
+        assert body.index("vm_release ") < body.index("ref_follows_live"), name
+        # ref_follows_live runs on failure too: rc is kept, not fatal at once.
+        assert "|| rc=$?" in body, name
+    follow = _code(_function(infra, "ref_follows_live"))
+    assert "AROH-LIVE sha=" in follow and "readlink /opt/acb/app" in follow
+    remote = infra.split("REMOTE_RELEASE='", 1)[1]
+    assert 'src_before="$(git -C "$src" rev-parse HEAD)"' in remote
+    assert 'checkout -q --detach --force "$src_before"' in remote
+    assert "echo 99 > \"$rcf\"" in remote  # no endless wait on a dead unit
 
 
 def test_release_pins_a_sha_on_every_stack() -> None:
@@ -103,7 +121,7 @@ def test_release_builds_and_migrates_before_the_switch() -> None:
 
 def test_deploy_build_phase_runs_the_migrations_and_no_restart_of_a_live_unit() -> None:
     deploy = _read(GCP / "deploy.sh")
-    build_end = deploy.index('if [ "$phase" = build ]; then')
+    build_end = deploy.index('fi  # phase != after: steps 1 to 6')
     build = _code(deploy[:build_end])
     assert 'bash "$GCP_DIR/db_init.sh"' in build
     for unit in ("acb-gateway", "acb-workbench", "acb-operator-console", "acb-customer-console"):
@@ -111,6 +129,10 @@ def test_deploy_build_phase_runs_the_migrations_and_no_restart_of_a_live_unit() 
     # The four live units restart only in phase all.
     step7 = deploy[deploy.index('if [ "$phase" = all ]; then'):]
     assert step7.index("systemctl restart acb-gateway.service") < step7.index("fi  # phase all")
+    # The build phase never restarts Redis: acb.service is Required by the gateway.
+    redis = deploy[deploy.index('say "3. Redis"'):deploy.index("# ── 4. Python")]
+    build_branch = redis[redis.index('if [ "$phase" = build ]; then'):redis.index("else")]
+    assert "systemctl restart acb.service" not in build_branch
 
 
 @needs_bash
@@ -162,10 +184,33 @@ def test_the_candidates_use_the_side_ports_and_run_no_timed_loop() -> None:
     start = _function(rel, "zdr_cand_start")
     for port in ("18090", "18080", "13001", "13002"):
         assert f"--port {port}" in start or f"-p {port}" in start, port
-    for flag in ("EMAIL_SYNC_ENABLED=false", "WORKFLOW_SCHEDULER_ENABLED=false", "CONSOLE_BOOTSTRAP_ENABLED=false"):
-        assert flag in start
+    for flag in ("EMAIL_SYNC_ENABLED=false", "WORKFLOW_SCHEDULER_ENABLED=false", "CONSOLE_BOOTSTRAP_ENABLED=false",
+                 "MY_DAY_LOOP_ENABLED=false", "GATEWAY_DRAIN_URL=http://127.0.0.1:18080/internal/drain"):
+        assert flag in start, flag
     assert "--host 127.0.0.1 --port 18080" in start
     assert "RuntimeMaxSec=" in rel
+
+
+def test_the_candidate_gateway_has_the_sandbox_and_the_drain_of_the_live_one() -> None:
+    props = _function(_read(GCP / "release.sh"), "cand_gw_props")
+    live = _read(ROOT / "deploy" / "hostinger" / "acb-gateway.service.d" / "50-hardening.conf")
+    for key in ("ProtectSystem=strict", "ProtectHome=read-only", "ProtectProc=invisible", "CapabilityBoundingSet=",
+                "LockPersonality=yes", "RestrictRealtime=yes", "ProtectKernelModules=yes"):
+        assert key in live and key in props, key
+    assert "/etc/acb" in props and "/run/docker.sock" in props
+    assert "gateway-drain.sh" in props and "TimeoutStopSec=75" in props
+
+
+def test_the_live_units_stop_before_the_flip() -> None:
+    sw = _code(_read(GCP / "switch.sh"))
+    body = sw[sw.index("zdr_switch() {"):sw.index("zdr_rollback() {")]
+    assert body.index("zdr_live_stop") < body.index('zdr_point "$ZDR_LINK" "$new"') < body.index("zdr_live_start")
+
+
+def test_adopt_rewrites_the_venv_paths() -> None:
+    rd = _read(GCP / "release_dir.sh")
+    adopt = rd[rd.index("# ── Adopt the old layout"):rd.index("AROH-ADOPT sha=")]
+    assert 'b"/opt/acb/app/"' in adopt and "*.pth" in adopt and '"bin"' in adopt
 
 
 # ── 3 and 4. switch.sh with fake hooks ──────────────────────────────────────
@@ -181,9 +226,11 @@ log() { printf '%s\n' "$*" >> "$T/calls"; }
 zdr_cand_start() { log "cand_start $(basename "$1")"; [ "${FAIL:-}" != cand_start ]; }
 zdr_cand_health() { log "cand_health $(basename "$1") live=$(basename "$(readlink "$ZDR_LINK")")"; [ "${FAIL:-}" != health ]; }
 zdr_cand_stop() { log "cand_stop"; }
-zdr_live_restart() {
+zdr_cand_keep() { log "cand_keep"; }
+zdr_live_stop() { log "live_stop $(basename "$(readlink "$ZDR_LINK")")"; [ "${FAIL:-}" != stop ]; }
+zdr_live_start() {
   local now; now="$(basename "$(readlink "$ZDR_LINK")")"
-  log "live_restart $now"
+  log "live_start $now"
   [ "${FAIL:-}" != live ] || [ "$now" != "${FAIL_ON:-}" ]
 }
 zdr_settle() { log settle; }
@@ -233,7 +280,7 @@ def test_switch_moves_the_live_path_after_the_health_check(tmp_path: Path) -> No
     calls = _calls(tmp_path)
     # The health check ran while the OLD folder was live, before the flip.
     assert calls[:2] == [f"cand_start {SHA_B}", f"cand_health {SHA_B} live={SHA_A}"]
-    assert calls[2:] == [f"live_restart {SHA_B}", "settle", "cand_stop"]
+    assert calls[2:] == [f"live_stop {SHA_A}", f"live_start {SHA_B}", "settle", "cand_stop"]
 
 
 @needs_bash
@@ -246,7 +293,7 @@ def test_no_switch_when_a_candidate_fails(tmp_path: Path, fail: str) -> None:
     assert Path(str((tmp_path / "previous").readlink())).name == SHA_C
     assert "state=refused" in _switch_line(r.stdout)
     calls = _calls(tmp_path)
-    assert not any(c.startswith("live_restart") for c in calls), calls
+    assert not any(c.startswith("live_") for c in calls), calls
     assert calls[-1] == "cand_stop"
 
 
@@ -257,18 +304,30 @@ def test_a_live_unit_that_fails_on_the_new_folder_goes_back(tmp_path: Path) -> N
     assert r.returncode == 1
     assert _live(tmp_path) == SHA_A
     assert "state=rolled-back" in _switch_line(r.stdout)
-    assert _calls(tmp_path)[-4:] == [f"live_restart {SHA_B}", f"live_restart {SHA_A}", "settle", "cand_stop"]
+    assert _calls(tmp_path)[-6:] == [f"live_stop {SHA_A}", f"live_start {SHA_B}", f"live_stop {SHA_B}",
+                                     f"live_start {SHA_A}", "settle", "cand_stop"]
+
+
+@needs_bash
+def test_a_live_unit_that_does_not_stop_keeps_the_old_folder(tmp_path: Path) -> None:
+    _tree(tmp_path, SHA_A, extra=(SHA_B,))
+    r = _run(tmp_path, f'zdr_switch "$T/releases/{SHA_B}"', FAIL="stop")
+    assert r.returncode == 1 and _live(tmp_path) == SHA_A
+    assert "state=refused" in _switch_line(r.stdout)
+    assert _calls(tmp_path)[-3:] == [f"live_start {SHA_A}", "settle", "cand_stop"]
 
 
 @needs_bash
 def test_candidates_keep_serving_when_neither_folder_comes_up(tmp_path: Path) -> None:
     _tree(tmp_path, SHA_A, extra=(SHA_B,))
-    script = f'''zdr_live_restart() {{ log "live_restart $(basename "$(readlink "$ZDR_LINK")")"; return 1; }}
+    script = f'''zdr_live_start() {{ log "live_start $(basename "$(readlink "$ZDR_LINK")")"; return 1; }}
 zdr_switch "$T/releases/{SHA_B}"'''
     r = _run(tmp_path, script)
     assert r.returncode == 1
     assert "state=failed-candidates-serve" in _switch_line(r.stdout)
-    assert "cand_stop" not in _calls(tmp_path)[2:]
+    calls = _calls(tmp_path)
+    assert "cand_stop" not in calls[2:] and calls[-1] == "cand_keep"
+    assert _live(tmp_path) == SHA_A
 
 
 @needs_bash

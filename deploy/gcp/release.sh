@@ -92,9 +92,8 @@ cand_env() {
   chmod 0600 "$dest"
 }
 
-# cand_unit NAME DIR ENVFILE CMD...: a transient unit as acb, with the
-# sandbox of its live unit that matters for a few minutes. RuntimeMaxSec
-# ends a candidate that a crashed release left behind.
+# cand_unit NAME DIR ENVFILE CMD...: a transient unit as acb. RuntimeMaxSec
+# ends a candidate that a crashed release left behind (zdr_cand_keep lifts it).
 cand_unit() {
   local name="$1" dir="$2" envf="$3"
   shift 3
@@ -106,6 +105,29 @@ cand_unit() {
     "${CAND_PROPS[@]}" -- "$@"
 }
 
+# The sandbox of the live gateway (deploy/hostinger/acb-gateway.service.d/
+# 40-agent-site.conf and 50-hardening.conf), for the candidate of folder $1.
+# The candidate serves real requests for a minute, agent tools included.
+cand_gw_props() {
+  local d="$1"
+  CAND_PROPS=(
+    -p "Environment=PATH=$d/.venv/bin:/home/acb/.local/bin:/usr/local/bin:/usr/bin:/bin VIRTUAL_ENV=$d/.venv PYTHONUTF8=1"
+    -p "Environment=MEM0_DIR=/var/lib/acb-gateway/mem0 UV_CACHE_DIR=/var/cache/acb-gateway/uv"
+    -p "Environment=npm_config_cache=/var/cache/acb-gateway/npm CUSTOM_APPS_T2_VENDOR_DIR=/opt/acb/t2-vendor"
+    -p ProtectSystem=strict -p ProtectHome=read-only
+    -p "ReadWritePaths=$d/.env $d/data $d/infra/provider_models_cache.json $d/apps/services/gateway/agents.json"
+    -p "ReadWritePaths=-/home/acb/.acb -/home/acb/.copilot -/home/acb/.cache/copilot -/home/acb/.cache/github-copilot-sdk"
+    -p "ReadWritePaths=-/var/lib/acb-gateway -/var/cache/acb-gateway"
+    -p "InaccessiblePaths=-/run/user -/run/docker.sock -/var/run/docker.sock -/etc/acb -/etc/sudoers.d"
+    -p ProtectProc=invisible -p CapabilityBoundingSet= -p AmbientCapabilities= -p LockPersonality=yes
+    -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes
+    -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes -p RestrictRealtime=yes
+    # The drain of the live unit: a run that started on the candidate ends
+    # there before the stop (gateway-drain.sh, GATEWAY_DRAIN_URL in gw.env).
+    -p "ExecStop=/bin/bash $d/deploy/hostinger/gateway-drain.sh" -p TimeoutStopSec=75
+  )
+}
+
 zdr_cand_start() {
   local d="$1" p
   zdr_cand_stop
@@ -113,25 +135,29 @@ zdr_cand_start() {
   for p in 18090 18080 13001 13002; do
     ! ss -Hltn "sport = :$p" | grep -q . || { note "the side port $p is in use. Stop and look."; return 1; }
   done
-  # The candidate gateway runs no timed loop: the live one runs them, and two
-  # would fire each job twice. Each flag gates its loop inside the gateway
-  # (gateway/main.py, WS-29). GATEWAY_PORT is the port its agents call back.
+  # Four loops of the gateway have an off flag (gateway/main.py, WS-29), and
+  # the candidate turns them off: the live gateway runs them. Its other loops
+  # (the job worker, reminders, send-later, form mail) claim each row with
+  # FOR UPDATE SKIP LOCKED, so two gateways do not send twice. GATEWAY_PORT
+  # is the port its agents call back.
   cand_env "$d/.env" "$CAND/gw.env" -e 's#127\.0\.0\.1:8090#127.0.0.1:18090#g' -e 's#^GATEWAY_PORT=.*#GATEWAY_PORT=18080#' || return 1
   printf '%s\n' EMAIL_SYNC_ENABLED=false WORKFLOW_SCHEDULER_ENABLED=false CONSOLE_BOOTSTRAP_ENABLED=false \
-    MY_DAY_LOOP_ENABLED=false >> "$CAND/gw.env"
+    MY_DAY_LOOP_ENABLED=false GATEWAY_DRAIN_URL=http://127.0.0.1:18080/internal/drain >> "$CAND/gw.env"
   cand_env "$d/apps/services/customer_console/.env" "$CAND/cc.env" -e 's#127\.0\.0\.1:8090#127.0.0.1:18090#g' || return 1
+  # The chat routes of the app default to the gateway's /v1 on 8080
+  # (COPILOT_LLM_BASE_URL, LITELLM_BASE_URL), so the candidate names 18080.
   cand_env "$d/workbench/control_plane/.env.local" "$CAND/wb.env" \
     -e 's#127\.0\.0\.1:8080#127.0.0.1:18080#g' -e 's#127\.0\.0\.1:8090#127.0.0.1:18090#g' || return 1
+  grep -q '^COPILOT_LLM_BASE_URL=' "$CAND/wb.env" || grep -q '^LITELLM_BASE_URL=' "$CAND/wb.env" \
+    || printf 'LITELLM_BASE_URL=http://127.0.0.1:18080/v1\n' >> "$CAND/wb.env"
   cand_env "$d/workbench/operator_console/.env.local" "$CAND/op.env" -e 's#127\.0\.0\.1:8090#127.0.0.1:18090#g' || return 1
-  local py_path="PATH=$d/.venv/bin:/home/acb/.local/bin:/usr/local/bin:/usr/bin:/bin"
-  local node_path="PATH=/usr/local/bin:/usr/bin:/bin"
-  CAND_PROPS=(-p "Environment=$py_path VIRTUAL_ENV=$d/.venv PYTHONUTF8=1")
+  CAND_PROPS=(-p "Environment=PATH=$d/.venv/bin:/home/acb/.local/bin:/usr/local/bin:/usr/bin:/bin VIRTUAL_ENV=$d/.venv PYTHONUTF8=1")
   cand_unit aroh-cand-cc "$d" "$CAND/cc.env" \
     "$d/.venv/bin/uvicorn" customer_console.main:app --host 127.0.0.1 --port 18090 || return 1
-  CAND_PROPS=(-p "Environment=$py_path VIRTUAL_ENV=$d/.venv PYTHONUTF8=1 MEM0_DIR=/var/lib/acb-gateway/mem0 UV_CACHE_DIR=/var/cache/acb-gateway/uv")
+  cand_gw_props "$d"
   cand_unit aroh-cand-gw "$d" "$CAND/gw.env" \
     "$d/.venv/bin/uvicorn" gateway.main:app --host 127.0.0.1 --port 18080 --timeout-graceful-shutdown 5 || return 1
-  CAND_PROPS=(-p "Environment=$node_path NODE_ENV=production")
+  CAND_PROPS=(-p "Environment=PATH=/usr/local/bin:/usr/bin:/bin NODE_ENV=production")
   cand_unit aroh-cand-wb "$d/workbench/control_plane" "$CAND/wb.env" \
     /usr/local/bin/node "$d/workbench/control_plane/node_modules/next/dist/bin/next" start -p 13001 || return 1
   cand_unit aroh-cand-op "$d/workbench/operator_console" "$CAND/op.env" \
@@ -156,6 +182,7 @@ zdr_cand_health() {
   wait_code "candidate operator console" http://127.0.0.1:13002/ 90 '^[23][0-9][0-9]$' || return 1
 }
 
+# The front ends stop first, then the gateway, which drains (its ExecStop).
 zdr_cand_stop() {
   local u
   for u in "${CAND_UNITS[@]}"; do
@@ -165,16 +192,31 @@ zdr_cand_stop() {
   rm -rf "$CAND"
 }
 
-# The live units, on the folder that /opt/acb/app names now. The two
-# front ends stop first, so Caddy sends app and operator to the candidates,
-# which call the candidate gateway. Then the gateway drains and stops, and
-# Caddy sends api to the candidate gateway. Then each unit starts again on
-# the new folder, back ends first.
-zdr_live_restart() {
+# Nothing else serves: the candidates run with no time limit until a person
+# looks. A next release refuses while one runs (the check at the start).
+zdr_cand_keep() {
+  local u
+  for u in "${CAND_UNITS[@]}"; do
+    systemctl set-property --runtime "$u.service" RuntimeMaxSec=infinity 2>/dev/null || true
+  done
+}
+
+# The live units stop while /opt/acb/app still names the OLD folder, so no
+# process of the old release loads a file of the new one. The two front ends
+# stop first: Caddy sends app and operator to the candidates, which call the
+# candidate gateway. Then the gateway drains and stops (its ExecStop), and
+# Caddy sends api to the candidate gateway. The customer console stops last.
+zdr_live_stop() {
+  systemctl stop acb-workbench.service acb-operator-console.service || return 1
+  systemctl stop acb-gateway.service || return 1
+  systemctl stop acb-customer-console.service || return 1
+}
+
+# The live units start on the folder that /opt/acb/app names now, back
+# ends first, each one waited for.
+zdr_live_start() {
   systemctl daemon-reload
-  systemctl stop acb-workbench.service acb-operator-console.service
-  systemctl stop acb-gateway.service
-  systemctl restart acb-customer-console.service
+  systemctl start acb-customer-console.service
   wait_code acb-customer-console http://127.0.0.1:8090/health 90 '^200$' || return 1
   systemctl start acb-gateway.service
   wait_code acb-gateway http://127.0.0.1:8080/health 120 '^200$' || return 1
@@ -187,6 +229,13 @@ zdr_live_restart() {
 # Caddy marks a down upstream for 2 s (fail_duration). Then it sends to the
 # live units again, and the candidates may stop.
 zdr_settle() { sleep 3; }
+
+# A candidate that still runs is a failed-candidates-serve state, or a
+# release that runs now. Either way, a person looks first.
+for u in "${CAND_UNITS[@]}"; do
+  ! systemctl is-active --quiet "$u.service" \
+    || fail "$u runs: a release left its candidates serving. Read the journal, then stop them by hand."
+done
 
 # ── The evidence after a rollback ───────────────────────────────────────────
 # The same check as deploy.sh step 9, through Caddy on this VM.

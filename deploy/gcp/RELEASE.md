@@ -29,8 +29,12 @@ AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback        # production
    unit. A dropped SSH session does not stop the release.
 4. It copies each `AROH-*` line of the VM to Cloud Logging, log `aroh-release`.
 
-`rollback` runs `release.sh rollback`. Then it writes `aroh-ref` for the
-commit that serves now.
+`rollback` runs `release.sh rollback`.
+
+After each `release` or `rollback`, `infra.sh` reads the live folder from the
+VM and writes `aroh-ref` for it. A boot then deploys the commit that serves,
+never a refused one. A release that did not switch also puts the root clone
+back.
 
 ## 2. What you need first
 
@@ -48,7 +52,13 @@ commit that serves now.
 | `/opt/aroh/shared/data` | The `data` folder. Each release links to it |
 
 The first `release` adopts the old layout. It moves `/opt/acb/app` to
-`/opt/aroh/releases/<its sha>` in one rename, and prints `AROH-ADOPT`.
+`/opt/aroh/releases/<its sha>` in one rename, and prints `AROH-ADOPT`. The
+venv of that folder named `/opt/acb/app`, so adopt changes each such path in
+its scripts and `.pth` files to the folder itself.
+
+⚠️ The `.next` builds of the adopted folder are not changed. On the test VM,
+after the first release, run a rollback and check the app pages. Until that
+check passes, use `redeploy <sha>` to go back to the adopted commit.
 `release_dir.sh` prunes each other folder. It keeps the live one, the one
 before it and the new one.
 
@@ -70,6 +80,13 @@ before it and the new one.
 (expand/contract) makes that safe. A migration that breaks the old code
 breaks the live site before the switch.
 
+⚠️ **Step 4 also sets the password of the app role** from the new env files
+(`db_init.sh`). The old gateway keeps the old password. So after you rotate
+`<prefix>-db-app-password`, use `infra.sh redeploy`, not `release`.
+
+⚠️ **Step 4 never restarts Redis.** A restart of `acb.service` restarts the
+live gateway too. A change of the compose file needs `infra.sh redeploy`.
+
 ## 5. The switch
 
 Caddy names a second upstream for `api`, `app` and `operator`: the side ports
@@ -78,16 +95,23 @@ upstream that is up.
 
 1. The candidates start from the new folder on the side ports. The customer
    console uses 18090 and the gateway uses 18080. The app uses 13001 and the
-   operator console uses 13002. The candidate gateway runs no timed loop.
+   operator console uses 13002. The candidate gateway has the sandbox and
+   the drain of the live one. It turns off the four loops that have an off
+   flag. Its other loops claim each row with `FOR UPDATE SKIP LOCKED`.
 2. The health check reads `/health` of the two back ends and `/signin` of the
    app. It reads `/` of the operator console and the build sha of the
    gateway. A failure stops the candidates. The live path does not change.
-3. `/opt/acb/app` moves to the new folder, in one rename.
-4. The live units restart on it. The two front ends stop first, so Caddy
-   sends to the candidates. Then the gateway drains and starts again, then
-   the front ends. A unit that does not come up moves the path back
-   (`state=rolled-back`).
-5. After 3 s, Caddy sends to the live units again. The candidates stop.
+3. The live units stop while `/opt/acb/app` still names the OLD folder. So a
+   draining process never loads a file of the new folder. The front ends
+   stop first, then the gateway drains, then the customer console stops.
+   Caddy sends each request to a candidate from now on.
+4. `/opt/acb/app` moves to the new folder, in one rename.
+5. The live units start on it, back ends first. A unit that does not come
+   up moves the path back (`state=rolled-back`).
+6. After 3 s, Caddy sends to the live units again. The candidates stop.
+   They never stop while no live unit answers. When neither folder comes up,
+   they serve with no time limit (`state=failed-candidates-serve`). The next
+   release refuses until a person stops them.
 
 The evidence line:
 
