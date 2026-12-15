@@ -1,4 +1,4 @@
-"""The operator door — four acts on the tenant plane, all staff-only.
+"""The operator door — five acts on the tenant plane, all staff-only.
 
 1. **Organization purge (CP-2g).** ``DELETE /internal/operator/organizations/
    {slug}`` destroys every tenant-plane row an organization owns. Since WS-17
@@ -24,6 +24,12 @@
    organizations/{slug}/forms/{form_id}/close`` takes that ONE form off the
    public host for good (``routes/crm/forms.py`` ``take_down``). All companies
    share the host, so one bad page can harm each of them.
+
+5. **Member add (task 6348, Ishaan, 2026-12-15).** ``POST /internal/operator/
+   organizations/{slug}/members`` makes one person an ACTIVE member, through
+   ``provision_member``, the one member writer of the in-app invite. "Assign
+   seat" on the operator console calls it after the Console seated the
+   person, so one operator act lets the person in.
 
 The operator console's BFF is the ONLY intended caller. It holds
 ``GATEWAY_OPERATOR_TOKEN`` server-side (the ``CUSTOMER_CONSOLE_OPERATOR_TOKEN``
@@ -74,14 +80,21 @@ import uuid
 from functools import partial
 from typing import Annotated, Any
 
-from acb_auth.access import mirror_membership_status, purge_identity_shadow
+from acb_auth import EffectiveAccess, UserContext, UserRole
+from acb_auth.access import (
+    mirror_identity_membership,
+    mirror_membership_status,
+    purge_identity_shadow,
+)
 from acb_common import get_logger
 from fastapi import APIRouter, Header, HTTPException
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.admin._common import (
     find_member,
     invalidate_for,
+    provision_member,
     record_admin_change,
+    roles_for_user,
 )
 from gateway.routes.admin.members import (
     PurgeResult,
@@ -441,6 +454,157 @@ async def close_public_form(
         record_admin_change(_OPERATOR_ACTOR, "crm.form_taken_down", f"form:{form_id}",
                             organization_id=org_id, reason=reason, staff=staff, via="operator")
     return {"slug": slug.strip(), "organization_id": org_id, **done}
+
+
+class MemberSeat(BaseModel):
+    """The body of the member-add door (task 6348). It names the person only.
+
+    ⚠️ **Extra fields are refused (422).** The tenant comes from the PATH slug
+    (R11). A ``role`` here would let the operator console mint a role, and a
+    ``status`` would let it un-suspend somebody. Neither is a thing this door
+    does: it writes the ``member`` role and the ``active`` status, and nothing
+    else.
+    """
+
+    model_config = {"extra": "forbid"}
+
+    email: str = Field(min_length=3, max_length=254)
+    display_name: str = Field(default="", max_length=200)
+
+
+#: The statuses the add door refuses to change. An admin of the org removed or
+#: suspended this person. An operator seat must not undo that in silence, so
+#: the door answers 409 and writes nothing.
+_HELD_BACK_STATUSES = ("removed", "suspended")
+
+#: The roles a NEW member gets from the add door: the role an in-app invite
+#: gives by default (``InviteRequest``).
+_ADD_DOOR_ROLES = ["member"]
+
+
+def _operator_context() -> UserContext:
+    """The acting context of the add door, for ``provision_member`` only.
+
+    ``provision_member`` asks :func:`resolve_assignable_roles` whether the
+    caller outranks the roles it hands out. The operator is not a member, so
+    an ordinary context has no rank and could not give even ``member``. This
+    context holds ``*`` so that the rank check passes. It is safe because the
+    door alone chooses the roles: ``member`` for a new person, and the roles
+    the person already holds for an invited one. The body cannot name a role
+    (``MemberSeat`` forbids it). The context never leaves this module.
+    """
+    return UserContext(
+        email=_OPERATOR_ACTOR,
+        role=UserRole.EMPLOYEE,
+        access=EffectiveAccess(roles=frozenset({"owner"}), role_granted=frozenset({"*"})),
+    )
+
+
+@router.post("/organizations/{slug}/members")
+async def add_organization_member(
+    slug: str,
+    body: MemberSeat,
+    x_operator_token: Annotated[
+        str | None, Header(alias="X-Operator-Token")
+    ] = None,
+) -> dict[str, Any]:
+    """Make one person an ACTIVE member of one organization (task 6348).
+
+    The operator console calls it when an operator seats a person by email on
+    the People & seats tab. Before this door, the seat landed on the Console
+    only, and the person still saw the no-company screen of the app: a seat
+    is not a membership (``customer_console`` ``POST /billing/seats``).
+
+    **The seam.** The ONE member writer of the tenant plane,
+    ``provision_member``, which the in-app invite (``members.invite_member``)
+    and the sign-in approval (``access_requests``) use. Then the same
+    post-commit mirrors as those two doors. This door writes no second
+    INSERT.
+
+    **Active, not invited.** An invite of the app writes ``invited``, and the
+    first sign-in promotes it only when sign-in resolve is on
+    (``routes/signin.py``). An operator who seats a person has approved them,
+    as an admin who approves a sign-in request has. So the door writes
+    ``active``, and the next sign-in or "check again" lets the person in.
+
+    **The answers.**
+
+    * A new address: 200 ``{"created": true, "status": "active"}``, role
+      ``member``.
+    * An ``invited`` member: activated, with the roles they hold. 200
+      ``{"created": false, "status": "active"}``.
+    * An ``active`` member: nothing is written. 200 ``{"created": false,
+      "status": "active", "already_member": true}``. So a retry is safe.
+    * A ``removed`` or ``suspended`` member: 409, nothing written. An admin
+      of the org made that decision, and the operator must hear it.
+    * An address that is a member of ANOTHER organization: 404 from
+      ``provision_member``, the answer the in-app invite gives.
+
+    The org comes from the PATH slug (R11), as at the other doors. The door
+    does not call the Customer Console. The BFF writes the registry half
+    itself, with its own operator credential (module docstring).
+    """
+    _require_operator_token(x_operator_token)
+    email = (body.email or "").strip().lower()
+    if "@" not in email:
+        raise HTTPException(status_code=400, detail="A valid email is required.")
+
+    from acb_auth.offboard import organization_id_for_slug
+
+    org_id = await organization_id_for_slug((slug or "").strip())
+    if org_id is None:
+        raise HTTPException(status_code=404, detail=f"no organization {slug!r}")
+
+    actor = _operator_context()
+    async with _tenant_session(org_id) as db:
+        existing = await find_member(db, org_id, email)
+        if existing is not None and existing["status"] == "active":
+            return {"email": existing["email"], "created": False,
+                    "status": "active", "already_member": True}
+        if existing is not None and existing["status"] in _HELD_BACK_STATUSES:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "reason": f"member_{existing['status']}",
+                    "status": existing["status"],
+                    "message": (
+                        f"{existing['email']} is {existing['status']} in this "
+                        "organization. An admin of the organization must "
+                        "reinstate them in the app first. Nothing was changed."
+                    ),
+                },
+            )
+        roles = _ADD_DOOR_ROLES
+        if existing is not None:
+            roles = await roles_for_user(db, existing["id"]) or _ADD_DOOR_ROLES
+        member, roles = await provision_member(
+            db, org_id,
+            email=email,
+            display_name=body.display_name or "",
+            roles=roles,
+            admin=actor,
+            status="active",
+        )
+
+    # After the commit, as `members.invite_member` does: the identity shadow,
+    # then its status, then the cached access.
+    await mirror_identity_membership(
+        email=member["email"],
+        display_name=member.get("display_name") or "",
+        org_id=org_id,
+        status=member["status"],
+    )
+    await mirror_membership_status(
+        email=member["email"], org_id=org_id, status=member["status"],
+    )
+    invalidate_for(member["email"])
+    _log.warning("operator_member_added", slug=slug, email=member["email"],
+                 status=member["status"], created=existing is None)
+    record_admin_change(_OPERATOR_ACTOR, "org.member_added", f"user:{member['email']}",
+                        organization_id=org_id, roles=roles,
+                        status=member["status"], via="operator")
+    return {"email": member["email"], "created": existing is None,
+            "status": member["status"], "roles": roles}
 
 
 @router.delete("/organizations/{slug}/members/{email}")
