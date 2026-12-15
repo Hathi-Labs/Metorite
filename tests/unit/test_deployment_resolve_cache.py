@@ -1726,6 +1726,43 @@ class TestAResolveNeverMakesAMembership:
         assert _statuses(db, email) == {slug: status}
         assert _membership(db, email)[0]["resolved_at"] is None
 
+    @pytest.mark.parametrize("status", ["active", "invited"])
+    async def test_a_real_app_user_with_no_shadow_row_is_repaired_and_binds(
+        self, wired, db, monkeypatch, status
+    ):
+        """The verifier's P1 (task 6336). Every app_user writer makes the
+        shadow row only through the best-effort mirror. When it failed, the
+        resolve is the repair: under IDENTITY_CUTOVER the person binds again.
+        A person who is NOT an app_user of the org still gets nothing (the
+        stranger test above)."""
+        from acb_auth import access, console_resolve
+        from acb_common.provisioning import provision_local_organization
+
+        email, slug = _email(), _slug()
+        org_id = await provision_local_organization(slug, "Repair Org", owner_email=email)
+        with db.begin() as c:
+            # The failed mirror: an app_user, an identity, and NO membership.
+            c.execute(
+                text("DELETE FROM org_membership m USING user_identity ui "
+                     " WHERE m.user_id = ui.id AND lower(ui.email) = :e"),
+                {"e": email.lower()},
+            )
+            c.execute(
+                text("UPDATE app_user SET status = :st WHERE lower(email) = :e"),
+                {"st": status, "e": email.lower()},
+            )
+        assert _membership(db, email) == []
+        assert _identity_rows(db, email) == 1
+        wired.answers(_answer(slug))
+
+        assert (await console_resolve.resolve_for_signin(email)).admit
+
+        assert _statuses(db, email) == {slug: status}
+        assert _membership(db, email)[0]["resolved_at"] is not None
+        monkeypatch.setenv("IDENTITY_CUTOVER", "true")
+        if status == "active":
+            assert (await access.resolve_identity(email))[1] == org_id
+
     async def test_an_invited_member_is_cached_and_stays_invited(self, wired, db):
         """The resolve caches an invitee. Promotion is not its act."""
         from acb_auth import console_resolve

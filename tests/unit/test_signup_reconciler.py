@@ -459,8 +459,20 @@ class TestReconcilerCannotHijack:
     here."""
 
     async def test_a_stranger_owned_console_slug_is_refused_marker_stays_null(
-        self, tenant_db, console_db, wired, clean_sweep
+        self, tenant_db, console_db, wired, clean_sweep, monkeypatch
     ):
+        from acb_auth import console_resolve
+
+        errors: list[tuple[str, dict]] = []
+
+        class _Log:
+            def error(self, event, **kw):
+                errors.append((event, kw))
+
+            def __getattr__(self, _name):
+                return lambda *_a, **_k: None
+
+        monkeypatch.setattr(console_resolve, "_log", _Log())
         slug, tenant_owner = _new_org()
         stranger = f"stranger-{uuid.uuid4().hex[:8]}@x.example"
 
@@ -482,6 +494,11 @@ class TestReconcilerCannotHijack:
         assert summary.unavailable >= 1
         assert _console_owner_emails(console_db, slug) == [stranger]
         assert _tenant_marker(tenant_db, slug) is None
+        # Task 6336: the 409 is logged as a taken slug, never as a bad SHAPE.
+        refused = [kw for ev, kw in errors
+                   if ev == "console_resolve.reconcile_refused" and kw.get("slug") == slug]
+        assert refused and refused[0]["cause"] == "slug_taken"
+        assert "SHAPE" not in refused[0]["detail"]
 
 
 # ══ done-when 5 · signup marker on success; NULL on failure, then swept ══════

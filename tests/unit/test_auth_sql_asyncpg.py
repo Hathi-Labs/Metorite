@@ -308,6 +308,11 @@ def _cases() -> list[tuple[str, str, dict]]:
             {"caps": json.dumps({"sign_in": False}), "org": NOWHERE},
         ),
         (
+            "access._APP_USER_STATUS_IN_ORG_SQL",
+            A._APP_USER_STATUS_IN_ORG_SQL,
+            {"email": WHO, "org": ORG},
+        ),
+        (
             "access.OWN_MEMBERSHIP_SQL",
             A.OWN_MEMBERSHIP_SQL,
             {"email": WHO, "org": ORG},

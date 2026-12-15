@@ -1232,10 +1232,11 @@ def test_the_deploy_registers_its_box_and_mints_no_key():
     # The token goes to a root-only temp file, then to the key file. Never stdout.
     assert '> "$tmp" 2>>"$err" </dev/null; then' in cc_key
     assert "umask 077" in cc_key and 'mv -f "$tmp" "$key_file"' in cc_key
-    # Task 6336: it asks for provision, because the signup mirrors a new org
-    # onto the Console, as on Metorite (Ishaan 2026-12-15).
-    caps = re.search(r'CC_KEY_CAPS="\$\{CC_KEY_CAPS:-([a-z_,]+)\}"', cc_key)
-    assert caps and "provision" in caps.group(1).split(",")
+    # Task 6336: it asks for provision only while aroh-self-signup is on,
+    # because then the signup mirrors a new org onto the Console.
+    base = re.search(r'CC_KEY_BASE_CAPS="([a-z_,]+)"', cc_key)
+    assert base and "provision" not in base.group(1).split(",")
+    assert 'on) CC_KEY_CAPS="${CC_KEY_CAPS:-$CC_KEY_BASE_CAPS,provision}" ;;' in cc_key
     assert '"$console_label" "$API_URL"' in step, "the label and the address of THIS stack"
     # The database URL holds a password. It never goes on a command line.
     assert "export_names" in step and "--database" not in step

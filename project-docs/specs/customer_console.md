@@ -197,6 +197,14 @@ drift job, invoice rendering. **OWNER-GATE go-live:** deploy the app, wire a
 hostname/Caddy route, set the operator token in its env, stand up the staff
 Entra app.
 
+◐ **Updated 2026-12-15, task 6336 (built on branch
+`aroh-signup-6336-mt-ef2fc8be`, not merged): two changes to CP-2c and
+§6(k).** A refused sign-up now leaves no tenant org, and a Console 409 answers
+`SlugTaken`. The sign-in resolve no longer inserts a membership. It writes only
+for an `active` or `invited` member, and it repairs a missing shadow row only
+for an `app_user` of that org. The dated notes at CP-2c done-when 5 and at
+§6(k) give the detail.
+
 **CP-2c (the self-serve signup flow — the form over CP-2a's API) MINTED
 2026-08-19 (D46, owner directive); CP-2d (passwordless email OTP via Resend)
 MINTED + FIRST SLICE BUILT 2026-08-22 (owner directive) — the provider + flag
@@ -4333,12 +4341,16 @@ split the tenant in half.
   the sign-in succeeds, the projection is untouched, and the warning fired once.
 - ⚠️ **Changed 2026-12-15 (task 6336, Fault 2): the slug is a join key, not a
   grant.** The membership half is now an UPDATE of an `active` or `invited`
-  row. It never inserts one. The column default of `org_membership.status` is
+  row. The resolve itself never inserts one. When the org holds an `active` or
+  `invited` `app_user` row for the email but no shadow row, it calls
+  `access.repair_shadow_membership`. That function mirrors the row through the
+  one seam, `mirror_identity_membership`. The column default of `org_membership.status` is
   `'active'`, and with `IDENTITY_CUTOVER` on an active row is tenant access. So
   the old INSERT made a Console answer into a tenant membership. For a person
   who is not a member of the org, the write is SKIPPED, earlier admissions are
   forgotten, and `console_resolve.not_a_member` is logged. Fence:
-  `test_deployment_resolve_cache.py::TestAResolveNeverMakesAMembership`.
+  `test_deployment_resolve_cache.py::TestAResolveNeverMakesAMembership`, with
+  `test_a_real_app_user_with_no_shadow_row_is_repaired_and_binds`.
 - ⚠️ **Creating the local `organization` row is out of scope, by name.**
   It belongs to **provisioning** — CP-2a's lifecycle/`provisioning_run` path and
   **WS-29 `saas_multitenancy.md` §11 MT-1j slice 3** *(the referent this bullet

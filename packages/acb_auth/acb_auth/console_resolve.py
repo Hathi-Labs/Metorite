@@ -1619,21 +1619,29 @@ async def reconcile() -> ReconcileSummary:
             # `unavailable` because the marker stays NULL either way and this
             # summary's fields are the operator's, not a taxonomy; the LOG is
             # what distinguishes the two, and it is the thing somebody reads.
+            # Task 6336: a 409 (`ConsoleProvisionSlugTaken`) arrives here too.
+            # Then another Console org holds the slug, and the detail says so.
             summary["unavailable"] += 1
+            taken = isinstance(exc, ConsoleProvisionSlugTaken)
             _log.error(
                 "console_resolve.reconcile_refused",
                 slug=slug, error=str(exc)[:200],
+                cause="slug_taken" if taken else "shape",
                 detail=(
+                    "another Console org holds this slug (409), and the "
+                    "Console will refuse it on every future pass. A human has "
+                    "to rename or remove the tenant org"
+                    if taken else
                     "the Console refused this org's SHAPE and will refuse it "
                     "on every future pass — a human has to fix the row"
                 ),
             )
             continue
         except ConsoleProvisionUnavailable as exc:
-            # Transient (unwired mid-sweep, network, 5xx) OR the create-only guard
-            # refusing a slug owned by a DIFFERENT identity on the Console — a
-            # forced hijack. Either way: marker stays NULL, no second org/owner is
-            # written, the pass continues.
+            # Transient (unwired mid-sweep, network, 5xx). Task 6336: the
+            # create-only guard's 409 (a slug owned by a DIFFERENT identity) is
+            # `ConsoleProvisionSlugTaken` now, in the branch above. The marker
+            # stays NULL, no second org/owner is written, the pass continues.
             summary["unavailable"] += 1
             _log.warning(
                 "console_resolve.reconcile_unavailable",
@@ -2275,13 +2283,29 @@ async def _record_answer(
             # org. For anyone else it writes nothing and forgets the old
             # admission, as for an unprovisioned slug. The tenant gate decides
             # access, and this write never makes a membership.
-            from acb_auth.access import OWN_MEMBERSHIP_SQL, TOUCH_OWN_MEMBERSHIP_SQL
+            from acb_auth.access import (
+                OWN_MEMBERSHIP_SQL,
+                TOUCH_OWN_MEMBERSHIP_SQL,
+                repair_shadow_membership,
+            )
 
             member = (
                 await session.execute(
                     text(OWN_MEMBERSHIP_SQL), {"email": email, "org": org_id},
                 )
             ).mappings().first()
+            # The verifier's P1: a real app_user of the org whose best-effort
+            # shadow mirror failed has no row here. Under IDENTITY_CUTOVER they
+            # then cannot bind. The repair mirrors their row through the one
+            # seam, and only for an app_user of THIS org.
+            if member is None and await repair_shadow_membership(
+                email=email, org_id=org_id, display_name=display_name or "",
+            ):
+                member = (
+                    await session.execute(
+                        text(OWN_MEMBERSHIP_SQL), {"email": email, "org": org_id},
+                    )
+                ).mappings().first()
             if member is None:
                 await _forget_others(session, email, keep=set())
                 await session.commit()
