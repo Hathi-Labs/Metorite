@@ -1248,7 +1248,9 @@ class Settings(FlagRegistry):
     # size. The form asks only for the company name now. Without this the
     # Console grants its default of 1, and the first invited colleague is
     # refused at the seat cap.
-    signup_default_core_seats: int = 25
+    # Bounded to the signup route's MAX_TEAM_SIZE (250): a 0, a negative or a
+    # value over the cap fails at start, never at a customer's sign-up.
+    signup_default_core_seats: int = Field(default=25, ge=1, le=250)
 
     # ── The INBOUND Console bootstrap (2026-09-15) ────────────────────────────
     #
