@@ -1231,9 +1231,12 @@ def test_the_deploy_registers_its_box_and_mints_no_key():
     # The token goes to a root-only temp file, then to the key file. Never stdout.
     assert '> "$tmp" 2>>"$err" </dev/null; then' in cc_key
     assert "umask 077" in cc_key and 'mv -f "$tmp" "$key_file"' in cc_key
-    # It never asks for provision: a self-signup org must start with no AI.
+    # Task 6336: it asks for provision, because the signup mirrors a new org.
+    # The Console starts that org suspended, so it still has no AI.
     caps = re.search(r'CC_KEY_CAPS="\$\{CC_KEY_CAPS:-([a-z_,]+)\}"', cc_key)
-    assert caps and "provision" not in caps.group(1).split(",")
+    assert caps and "provision" in caps.group(1).split(",")
+    cc_env = _read(ENV / "customer_console.env.template")
+    assert "CUSTOMER_CONSOLE_SIGNUP_STARTS_SUSPENDED=true" in cc_env
     assert '"$console_label" "$API_URL"' in step, "the label and the address of THIS stack"
     # The database URL holds a password. It never goes on a command line.
     assert "export_names" in step and "--database" not in step

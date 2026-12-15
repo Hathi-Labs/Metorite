@@ -49,7 +49,9 @@ umask 077
 #: 🔴 NOT provision. With provision, a self-signup would be placed on this box
 #: as a trial org, and a trial org may use AI at once. Task 6336 adds it only
 #: together with a hold that makes a self-signup org start with no AI.
-CC_KEY_CAPS="${CC_KEY_CAPS:-resolve,serve,member_admin}"
+# `provision` (task 6336): the signup mirrors a new org, which the Console
+# starts suspended, so it gets no AI until an operator resumes it.
+CC_KEY_CAPS="${CC_KEY_CAPS:-resolve,serve,member_admin,provision}"
 key_file="$AROH_ETC/cc-deployment-key"
 state_file="$AROH_RUN/cc-ai-arm"
 org_key_file="$AROH_RUN/cc-org-key"

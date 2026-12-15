@@ -1529,7 +1529,7 @@ class ReconcileSummary:
     skipped_no_owner: int = 0
 
 
-async def reconcile() -> ReconcileSummary:
+async def reconcile(*, signup_only: bool = False) -> ReconcileSummary:
     """Re-drive the Console mirror for every tenant org that is missing one.
 
     One idempotent pass: select the unmirrored non-first-party orgs, reconstruct
@@ -1558,7 +1558,14 @@ async def reconcile() -> ReconcileSummary:
     factory = _get_session_factory()
     async with factory() as session:
         rows = (
-            await session.execute(text(_SELECT_UNMIRRORED_ORGS_SQL))
+            await session.execute(text(
+                # Task 6336: `signup_only` keeps the pass to signup-born orgs
+                # (only a signup writes signup_core_seats), so a seeded org
+                # such as the Kaveri demo is never provisioned twice.
+                _SELECT_UNMIRRORED_ORGS_SQL.replace(
+                    "ORDER BY slug", "AND signup_core_seats IS NOT NULL\n     ORDER BY slug"
+                ) if signup_only else _SELECT_UNMIRRORED_ORGS_SQL
+            ))
         ).mappings().all()
 
     # Imported at call time (not module scope) so importing this module drags in

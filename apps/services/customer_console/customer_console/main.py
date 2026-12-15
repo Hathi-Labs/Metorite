@@ -6036,6 +6036,20 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
             {"org": org_id},
         ).first()
 
+        # Task 6336: on an Aroh box a self-serve signup starts SUSPENDED. The
+        # org is visible in the operator console and its members can sign in,
+        # but the Router refuses AI (`can_use_ai` is false) until an operator
+        # resumes it. Only the deployment-key arm, only on first provision.
+        if (
+            caller is not None
+            and new_subscription is not None
+            and os.environ.get("CUSTOMER_CONSOLE_SIGNUP_STARTS_SUSPENDED", "") == "true"
+        ):
+            conn.execute(
+                text("UPDATE organization SET status = 'suspended' WHERE id = CAST(:org AS UUID)"),
+                {"org": org_id},
+            )
+
         # 🔴 **Starter credits for every NEW organization** (owner decision,
         # 2026-09-29: "assign about 500 credits as starting credits for every
         # organization that newly joins"). Without them the spend gate refuses

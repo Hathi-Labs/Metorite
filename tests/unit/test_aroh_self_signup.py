@@ -25,8 +25,10 @@ def test_both_envs_render_the_signup_flag_from_one_var() -> None:
     assert "SELF_SERVE_SIGNUP_ENABLED=false" not in wb
 
 
-def test_the_gateway_env_skips_the_console_mirror() -> None:
-    assert "SIGNUP_CONSOLE_MIRROR=false" in _read(GCP / "env" / "app.env.template")
+def test_signup_mirrors_and_the_console_starts_it_suspended() -> None:
+    assert "SIGNUP_CONSOLE_MIRROR" not in _read(GCP / "env" / "app.env.template")
+    cc = _read(GCP / "env" / "customer_console.env.template")
+    assert "CUSTOMER_CONSOLE_SIGNUP_STARTS_SUSPENDED=true" in cc
 
 
 def test_the_render_reads_the_key_and_defaults_off() -> None:
