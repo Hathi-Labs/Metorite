@@ -175,6 +175,6 @@ describe("the code page is reachable, and only while OTP is armed", () => {
     );
     // The provider is also called with the canonical value, so the address the
     // send leg normalises is already normal.
-    expect(signInForm).toMatch(/signIn\(p\.id,\s*\{\s*email:\s*canonical/);
+    expect(signInForm).toMatch(/signIn\(emailProvider\.id,\s*\{\s*email:\s*canonical/);
   });
 });

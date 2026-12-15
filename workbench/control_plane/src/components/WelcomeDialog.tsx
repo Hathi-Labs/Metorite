@@ -149,26 +149,29 @@ export function InviteBody({
   return (
     <div className="flex flex-col gap-4 p-4">
       {/* Three or more buttons do not fit one row in this dialog, so they
-          stand in ONE column, each the full width (WS-OB GD-5a repair). */}
-      <div className="flex flex-col gap-2">
+          stand in ONE column, each the full width (WS-OB GD-5a repair).
+          Task 6341: one height and one radius for each act, and one clear
+          order. The main act, then the second acts, then the quiet way out.
+          No icon on an act, and none on the dialog: type leads (Ishaan). */}
+      <div className="flex flex-col gap-3">
         {canConnect && (
           <Link href={CONNECT_EMAIL_HREF} onClick={onDone} className="block">
-            <Button className="w-full" icon="Mail">
+            <Button size="lg" className="h-11! w-full">
               Connect my email
             </Button>
           </Link>
         )}
         <Link href="/settings/organization" onClick={onDone} className="block">
-          <Button variant={canConnect ? "secondary" : "primary"} className="w-full" icon="UserPlus">
+          <Button size="lg" variant={canConnect ? "secondary" : "primary"} className="h-11! w-full">
             Invite my team
           </Button>
         </Link>
         {onTour ? (
-          <Button variant="secondary" className="w-full" onClick={onTour}>
+          <Button size="lg" variant="secondary" className="h-11! w-full" onClick={onTour}>
             Show me around
           </Button>
         ) : null}
-        <Button variant="ghost" className="w-full" onClick={onDone}>
+        <Button size="lg" variant="text" className="h-11! w-full" onClick={onDone}>
           Look around first
         </Button>
       </div>
@@ -476,7 +479,6 @@ function WelcomeDialogInner() {
       onClose={close}
       title={NEW_COMPANY_TITLE}
       description={newCompanyLead()}
-      icon="Sparkles"
       size="sm"
     >
       {/* The Modal primitive renders children bare — every consumer pads its

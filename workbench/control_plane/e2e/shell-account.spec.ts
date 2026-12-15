@@ -705,7 +705,7 @@ test.describe("no organization", () => {
     await page.goto("/");
     await expect(page.getByRole("heading", { name: title })).toBeVisible();
     await expect(page.getByText("vjvarada@hathilabs.com")).toBeVisible();
-    for (const name of ["Not you? Sign in with another address", "Copy a message for your admin", "I was invited — check again", "Sign out"]) {
+    for (const name of ["Not you? Sign in with another address", "Copy invite request", "I was invited — check again", "Sign out"]) {
       await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
     }
     await expect(page.getByRole("link", { name: "Create my company", exact: true })).toBeVisible();

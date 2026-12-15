@@ -627,7 +627,9 @@ describe("the email OTP provider ships dark and rides the one session (CP-2d)", 
     // one-click button. The field is the themed `Input` primitive, not a bare
     // hand-rolled control (DESIGN_SYSTEM rule 3).
     expect(form).toContain('p.kind === "email"');
-    expect(form).toMatch(/signIn\(p\.id,\s*\{\s*email/);
+    // Task 6341: the email provider is found once (`emailProvider`), and the
+    // one-click providers draw through `ProviderButtons`.
+    expect(form).toMatch(/signIn\(emailProvider\.id,\s*\{\s*email/);
     expect(form).toContain('from "@/components/ui/Input"');
   });
 });

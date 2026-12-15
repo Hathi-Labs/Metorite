@@ -4017,18 +4017,22 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   font-weight: 650;
   letter-spacing: -0.01em;
 }
+/* The heading of an onboarding view (task 6341): 28 to 30 px, semibold, with
+   a tight leading. A sign-in card is a quiet place. The heading leads it, and
+   it does not shout. */
 .rf-display {
-  font-size: clamp(2rem, 3.2vw, 2.75rem);
-  font-weight: 720;
-  letter-spacing: -0.035em;
-  line-height: 1.08;
+  font-size: clamp(1.75rem, 2.2vw, 1.875rem);
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
   text-wrap: balance;
 }
 .rf-lead {
-  margin-top: 0.75rem;
-  font-size: 1rem;
+  margin-top: 0.5rem;
+  font-size: 0.9375rem;
   line-height: 1.55;
   color: var(--rf-ink-2);
+  text-wrap: pretty;
 }
 .rf-panel {
   border-radius: calc(var(--radius) * 2.5);
@@ -4046,10 +4050,41 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   height: 3rem;
   font-size: 0.9375rem;
 }
+/* A field of the frame has the height of its acts (task 6341), so a field
+   and the act under it read as one column of equal controls. */
+.rf-frame input.cc-control {
+  height: 3rem;
+  padding-inline: 1rem;
+  font-size: 0.9375rem;
+}
 .rf-note {
   font-size: 0.875rem;
   line-height: 1.55;
   color: var(--rf-ink-2);
+}
+/* The entrance of onboarding (task 6341): a short rise and fade of the card,
+   and of each chooser card after it. Only for a member who did not ask for
+   less motion. Under reduced motion the content is simply there. */
+@keyframes onboarding-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .onboarding-enter {
+    animation: onboarding-rise 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .onboarding-enter-late {
+    animation: onboarding-rise 520ms cubic-bezier(0.2, 0.8, 0.2, 1) 90ms both;
+  }
+  .onboarding-enter-later {
+    animation: onboarding-rise 520ms cubic-bezier(0.2, 0.8, 0.2, 1) 160ms both;
+  }
 }
 
 /* AROH-ONBOARDING-LAYOUT-START ── The Aroh onboarding acts: shape and motion
@@ -4062,8 +4097,11 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
    onboarding block in the brand layer above.
    Fence: `components/onboarding/arohOnboarding.test.tsx`. */
 /* The acts. `OnboardingAct` puts `ao-act` on its button, and that button is
-   a pill, 52 px tall or more. The main act (`data-variant="primary"`) is the
-   forest pill with the seed. Each other act is the ghost pill. Each other
+   a pill, 48 px tall or more (task 6341: the height of a field and of each
+   provider button). The main act (`data-variant="primary"`) is the forest
+   pill with the seed, and its label sits in the centre: the left inset is the
+   seed, its gap and its inset, so the label centres on the pill. Each other
+   act is the ghost pill. Each other
    button of the frame keeps the app's shape.
    The label wraps and the pill grows: on a 320 px phone, and at 400% zoom,
    a long label has two lines and is never cut. Each rule starts with
@@ -4074,10 +4112,10 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   --button-radius: 999px;
   gap: 0.75rem;
   height: auto;
-  min-height: 3.25rem;
-  padding: 0.5rem 1.5rem;
+  min-height: 3rem;
+  padding: 0.375rem 1.5rem;
   border: 0;
-  font-size: 1rem;
+  font-size: 0.9375rem;
   font-weight: 500;
   line-height: 1.25;
   white-space: normal;
@@ -4093,8 +4131,8 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
 }
 .rf-frame .ao-act.cc-button:is(button, a)[data-variant="primary"] {
   justify-content: space-between;
-  padding: 0.5rem 0.5rem 0.5rem 1.5rem;
-  text-align: left;
+  padding: 0.375rem 0.375rem 0.375rem 3.375rem;
+  text-align: center;
   color: var(--ao-pill-ink);
   background: var(--ao-pill);
   box-shadow: var(--ao-pill-shadow);
@@ -4114,6 +4152,7 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   box-shadow: inset 0 0 0 1px var(--ao-off-line);
 }
 .ao-act-label {
+  flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
 }

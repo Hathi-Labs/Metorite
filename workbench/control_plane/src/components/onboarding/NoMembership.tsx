@@ -51,7 +51,9 @@ import styles from "./onboarding.module.css";
 /** The heading of the screen: a greeting, never what the person is not. */
 export function welcomeHeading(name?: string | null): string {
   const first = firstName(name);
-  return first ? `Welcome, ${first}` : "Welcome";
+  // Ishaan, 2026-12-15: a bare "Welcome" is weak. With no first name the
+  // heading names the product.
+  return first ? `Welcome, ${first}` : `Welcome to ${productName()}`;
 }
 
 /** The first word of a display name, or "" when there is none, or it is an address. */
@@ -80,6 +82,9 @@ function othersOf(email: string, { enabled, others }: Accounts): Accounts["other
  * `active` at the next sign-in (`routes/signin.py`), and never from a read.
  * So a check that finds no access says what does work.
  */
+/** The act of the Join card: it copies a message that asks an admin for an invite. */
+export const COPY_INVITE_REQUEST = "Copy invite request";
+
 export const STILL_NO_ACCESS = "Still no access. If an admin invited you, sign out and sign in again.";
 
 type Busy = "switch" | "signout" | "check" | null;
@@ -181,7 +186,7 @@ export function NoMembershipActs({
   // its act is disabled, so it takes no press and no focus (review, task 6341).
   const start = (
     <div data-signup-start={pending ? "pending" : "ready"} aria-hidden={pending || undefined} className={pending ? "invisible h-full" : "contents"}>
-      <GlassPanel className={`h-full ${styles.enterLate}`} bodyClassName={styles.option}>
+      <GlassPanel className="h-full onboarding-enter-late" bodyClassName={styles.option}>
         <h2 className={styles.optionTitle}>Start my company on {product}</h2>
         <p className={styles.optionText}>You&apos;ll be the owner. Takes about a minute.</p>
         <div className={styles.optionAct}>
@@ -193,20 +198,21 @@ export function NoMembershipActs({
     </div>
   );
   const join = (
-    <GlassPanel className={`h-full ${joinIsMain ? styles.enterLate : styles.enterLater}`} bodyClassName={styles.option}>
+    <GlassPanel className={`h-full ${joinIsMain ? "onboarding-enter-late" : "onboarding-enter-later"}`} bodyClassName={styles.option}>
       <h2 className={styles.optionTitle}>Join my company</h2>
       <p className={styles.optionText}>
         Your company already uses {product}? Ask your admin to invite{" "}
         <span className="break-words font-medium text-foreground">{email}</span>.
       </p>
       <div className={styles.optionAct}>
+        {/* Task 6341: one act system. No icon on either act, and a label that
+            sits on one line at 390 px. The status line below says it copied. */}
         <OnboardingAct
           rank={joinIsMain ? "main" : "second"}
           variant={joinIsMain ? "primary" : "secondary"}
-          icon={copied === "yes" ? "Check" : "Copy"}
           onClick={() => void copyMessage()}
         >
-          Copy a message for your admin
+          {COPY_INVITE_REQUEST}
         </OnboardingAct>
         {copied !== "no" && (
           <p role="status" className="mt-2 text-center text-xs text-muted-foreground">
@@ -226,19 +232,24 @@ export function NoMembershipActs({
 
   return (
     <div data-no-membership-acts="">
-      <p className="mt-3 text-center text-[15px] leading-relaxed text-muted-foreground">
-        You signed in as <span className="break-words font-medium text-foreground">{email}</span>
-        <span aria-hidden="true"> · </span>
-        <Button
-          variant="text"
-          size="none"
-          loading={busy === "switch"}
-          disabled={busy !== null}
-          onClick={() => void anotherAddress()}
-          aria-label="Not you? Sign in with another address"
-        >
-          Not you?
-        </Button>
+      <p className="mt-2 text-center text-sm leading-relaxed text-muted-foreground">
+        You signed in as{" "}
+        {/* The address and "Not you?" wrap as one unit, so on a phone they
+            share the second line and nothing is left alone on a line. */}
+        <span className="inline-block max-w-full">
+          <span className="break-words font-medium text-foreground">{email}</span>
+          <span aria-hidden="true"> · </span>
+          <Button
+            variant="text"
+            size="none"
+            loading={busy === "switch"}
+            disabled={busy !== null}
+            onClick={() => void anotherAddress()}
+            aria-label="Not you? Sign in with another address"
+          >
+            Not you?
+          </Button>
+        </span>
       </p>
       {/* "Not you?" signs in with another address. The accounts this browser
           holds show here after the press, each with its own sign-out. */}
@@ -247,7 +258,7 @@ export function NoMembershipActs({
           <OrglessAccounts />
         </div>
       )}
-      <div aria-busy={pending || undefined} className={`mt-10 grid gap-4 ${joinIsMain ? "mx-auto max-w-sm" : "sm:grid-cols-2"}`}>
+      <div aria-busy={pending || undefined} className={`mt-10 grid gap-4 sm:gap-6 ${joinIsMain ? "mx-auto max-w-sm" : "sm:grid-cols-2"}`}>
         {!joinIsMain && start}
         {join}
       </div>
@@ -256,7 +267,7 @@ export function NoMembershipActs({
           {error}
         </p>
       )}
-      <div className="mt-8 flex flex-col items-center gap-2">
+      <div className="mt-6 flex flex-col items-center gap-2">
         <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-1">
           <Button variant="text" loading={busy === "check"} disabled={busy !== null} onClick={() => void checkAgain()}>
             I was invited — check again

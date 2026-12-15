@@ -140,6 +140,8 @@ const SCENES: OnboardingScene[] = ["signin", "welcome", "setup"];
  * does not change by accident. Its base is the frame before AROH-11d
  * (origin/main 602c357e89). Task 6341 changed it on purpose: the soft wash
  * of the accent, and the content on a glass panel (a frost layer under it).
+ * The second pass of task 6341 (Ishaan, 2026-12-15) moved the brand into the
+ * top of the card, at a 420 px card, with a smaller heading gap.
  */
 function MetoriteFrameBefore({
   heading,
@@ -161,19 +163,19 @@ function MetoriteFrameBefore({
           <Image src={picture} alt="" fill priority sizes="100vw" className="object-cover" />
           <div className="rf-band-fade absolute inset-0" />
         </div>
-        <div className="flex items-center gap-2.5 px-6 pt-6 sm:px-10">
-          <span className="rf-tile" aria-hidden="true">
-            <ProductMark size={18} mode="dark" />
-          </span>
-          <span className="rf-wordmark">Metorite</span>
-        </div>
-        <div className="flex flex-1 items-center px-4 pb-12 pt-8 sm:px-10">
-          <div className={`${styles.panel} mx-auto w-full max-w-[440px] ${styles.enter}`}>
+        <div className="flex flex-1 items-center px-4 pb-12 pt-4 sm:px-10 lg:pt-8">
+          <div className={`${styles.panel} mx-auto w-full max-w-[420px] onboarding-enter`}>
             <div className={styles.frost} aria-hidden="true" />
             <div className={styles.body}>
+              <div data-brand-row="" className={styles.cardBrand}>
+                <span className="rf-tile" aria-hidden="true">
+                  <ProductMark size={18} mode="dark" />
+                </span>
+                <span className="rf-wordmark">Metorite</span>
+              </div>
               {createElement("h1", { className: "rf-display" }, heading)}
               {lead && <p className="rf-lead">{lead}</p>}
-              {children && <div className="mt-8">{children}</div>}
+              {children && <div className="mt-6">{children}</div>}
             </div>
           </div>
         </div>
@@ -195,12 +197,15 @@ function frameOf(brand: "" | "aroh", scene: OnboardingScene = "welcome") {
   );
 }
 
-const BRAND_ROW = '<div class="flex items-center gap-2.5 px-6 pt-6 sm:px-10">';
+/** The brand row of the frame: on the page for the chooser, and at the top of a card. */
+const BRAND_ROW = /<div data-brand-row=""[^>]*>[\s\S]*?<\/div>/;
 /** The markup without the brand row of the frame: the lockup of a brand is skin. */
 function withoutBrandRow(html: string): string {
-  const head = html.indexOf(BRAND_ROW);
-  if (head === -1) return html;
-  return html.slice(0, head) + html.slice(html.indexOf('<div class="flex flex-1', head));
+  return html.replace(BRAND_ROW, "");
+}
+/** The Terms and Privacy line of the card. It is skin too: a brand with no pages has none. */
+function withoutLegal(html: string): string {
+  return html.replace(/<p data-legal=""[^>]*>[\s\S]*?<\/p>/, "");
 }
 
 afterEach(() => {
@@ -224,7 +229,7 @@ describe("1. one frame for both brands", () => {
         .replace(/(<img[^>]*>)+/g, "PICTURE")
         .replace(/(<link rel="preload"[^>]*>)+/g, "PRELOAD");
     };
-    expect(frameOf("aroh").indexOf(BRAND_ROW)).toBeGreaterThan(-1);
+    expect(frameOf("aroh")).toMatch(BRAND_ROW);
     expect(shape(frameOf("aroh"))).toBe(shape(frameOf("")));
   });
 
@@ -248,13 +253,13 @@ describe("1. one frame for both brands", () => {
     };
     /** The visible text of a view: its words, in order, with the markup taken out. */
     const words = (html: string) =>
-      withoutBrandRow(html)
+      withoutLegal(withoutBrandRow(html))
         .replace(/<svg[\s\S]*?<\/svg>/g, " ")
         .replace(/<[^>]+>/g, " ")
         .replace(/\b(Aroh|Metorite)\b/g, "BRAND")
         .replace(/\s+/g, " ")
         .trim();
-    const controls = (html: string) => html.match(/<(button|a|input|select|textarea)\b/g)?.length ?? 0;
+    const controls = (html: string) => withoutLegal(html).match(/<(button|a|input|select|textarea)\b/g)?.length ?? 0;
     for (const [name, view] of Object.entries(views)) {
       vi.stubEnv("NEXT_PUBLIC_BRAND", "");
       const metorite = renderToStaticMarkup(view());
@@ -268,7 +273,8 @@ describe("1. one frame for both brands", () => {
     vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
     const noCompany = renderToStaticMarkup(views.noCompany());
     // Task 6341: the heading greets, and never says what the person is not.
-    expect(noCompany.split(/<h1\b[^>]*>/)[1]?.split("</h1>")[0]).toBe("Welcome");
+    // Ishaan, 2026-12-15: with no first name it names the product.
+    expect(noCompany.split(/<h1\b[^>]*>/)[1]?.split("</h1>")[0]).toBe("Welcome to Aroh");
     expect(noCompany).not.toMatch(/not a member/i);
     expect(noCompany).not.toContain("data-onboarding-notice");
   });
@@ -290,14 +296,13 @@ describe("1. one frame for both brands", () => {
     // 6341), from one component with no brand branch. Task 6222 removed an
     // Aroh-only copy of it, and `signupOff.aroh.test.tsx` renders both brands.
     expect(read("../../app/signup/page.tsx").match(/<SignupOffActs\b/g)?.length).toBe(2);
-    expect(read("./NoMembership.tsx")).not.toMatch(/Welcome to \$\{productName\(\)\}/);
   });
 });
 
 describe("2. the skin of Aroh", () => {
   it("draws the Aroh lockup, named for assistive technology, and no tile", () => {
     const html = frameOf("aroh");
-    const brandRow = html.split(BRAND_ROW)[1]?.split('<div class="flex flex-1')[0] ?? "";
+    const brandRow = html.match(BRAND_ROW)?.[0] ?? "";
     expect(brandRow).toMatch(/<svg[^>]*role="img"[^>]*aria-label="Aroh"[^>]*data-aroh-lockup=""/);
     expect(brandRow).not.toContain("rf-tile");
     expect(brandRow).not.toContain("rf-wordmark");
@@ -386,10 +391,13 @@ describe("3. the colours of the acts stay in the brand layer, and the shape hold
     }
   });
 
-  it("an act is a pill, 52 px tall, that wraps its label and grows", () => {
+  it("an act is a pill, 48 px tall, that wraps its label and grows", () => {
+    // Task 6341: 48 px, the height of a field and of each provider button, so
+    // the controls of a card read as one column. The 36 px seed and its 6 px
+    // inset fill it exactly.
     const act = layoutRule(ACT);
     expect(act).toContain("--button-radius: 999px;");
-    expect(act).toContain("min-height: 3.25rem;");
+    expect(act).toContain("min-height: 3rem;");
     expect(act).toContain("height: auto;");
     expect(act).toContain("white-space: normal;");
     expect(LAYOUT).not.toMatch(/white-space:\s*nowrap|text-overflow\s*:/);
@@ -510,17 +518,28 @@ describe("5. one control, one main act", () => {
     expect(renderToStaticMarkup(<OnboardingAct icon="UserPlus">Go</OnboardingAct>)).not.toBe(renderToStaticMarkup(<OnboardingAct>Go</OnboardingAct>));
   });
 
-  it("Aroh: each rendered view has one main act", () => {
+  it("Aroh: each rendered view has one main act at most", () => {
     vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
     const mains = (html: string) => html.match(/data-variant="primary"/g)?.length ?? 0;
     const google = { id: "google", label: "Continue with Google" } as const;
     const microsoft = { id: "microsoft-entra-id", label: "Continue with Microsoft" } as const;
     const email = { id: "resend", label: "Email me a sign-in code", kind: "email" } as const;
-    for (const providers of [[google], [google, microsoft], [google, microsoft, email], [email], [microsoft, email]]) {
+    // Task 6341 (Ishaan, 2026-12-15): Google and Microsoft carry EQUAL weight,
+    // so neither is the main act. With the email path, its act is the one main
+    // act. With the providers alone, the view has none, and two equal doors.
+    for (const providers of [[google, microsoft, email], [email], [microsoft, email]]) {
       expect(mains(renderToStaticMarkup(<SignInForm providers={providers} />)), providers.map((p) => p.id).join()).toBe(1);
     }
+    for (const providers of [[google], [google, microsoft]]) {
+      const html = renderToStaticMarkup(<SignInForm providers={providers} />);
+      expect(mains(html), providers.map((p) => p.id).join()).toBe(0);
+      expect(html.match(/data-variant="secondary"/g)?.length, providers.map((p) => p.id).join()).toBe(providers.length);
+    }
     expect(mains(renderToStaticMarkup(<CodeForm />))).toBe(1);
-    expect(renderToStaticMarkup(<SignInForm providers={[email]} />)).toContain('aria-label="Work email"');
+    // The email field has a visible label, "Email", and no second name.
+    const withEmail = renderToStaticMarkup(<SignInForm providers={[email]} />);
+    expect(withEmail).toMatch(/<label for="signin-email"[^>]*>Email<\/label>/);
+    expect(withEmail).toContain('id="signin-email"');
     expect(renderToStaticMarkup(<CodeForm />)).toContain('aria-label="Sign-in code"');
     // Before the signup answer comes, the Start card is a placeholder: its
     // main act is a disabled button with no link (review, task 6341).
@@ -538,12 +557,15 @@ describe("5. one control, one main act", () => {
   });
 
   it("each view gives the main rank to one act, in the source too", () => {
+    // Task 6341: the providers draw through `ProviderButtons`, each a second
+    // act. The form act of the view is the one main act.
+    expect(read("./ProviderButtons.tsx").match(/<OnboardingAct\b/g)?.length).toBe(1);
+    expect(read("./ProviderButtons.tsx")).toContain('rank="second"');
+    expect(read("./ProviderButtons.tsx")).not.toContain('rank="main"');
     for (const f of ["../../app/signin/SignInForm.tsx", "../../app/signup/SignUpForm.tsx"]) {
       const src = read(f);
-      const ranked = src.match(/rank=\{i === 0 \? "main" : "second"\}/g) ?? [];
-      const acts = src.match(/<OnboardingAct\b/g) ?? [];
-      expect(ranked.length, f).toBeGreaterThan(0);
-      expect(acts.length - ranked.length, f).toBeLessThanOrEqual(1);
+      expect(src, f).toContain("<ProviderButtons");
+      expect(src.match(/<OnboardingAct\b/g)?.length, f).toBe(1);
     }
     const welcome = read("./NoMembership.tsx");
     // Task 6341: "Create my company" is the main act. "Copy a message for

@@ -42,7 +42,7 @@ import type { ReactNode } from "react";
 import { ProductMark } from "@/components/ProductMark";
 import { ArohLockup } from "@/components/ArohLockup";
 import { useForceLight } from "@/components/onboarding/ForcedLight";
-import { brand, productName } from "@/lib/brand";
+import { brand, legalPages, productName } from "@/lib/brand";
 
 import styles from "./onboarding.module.css";
 
@@ -122,6 +122,7 @@ export function OnboardingFrame({
   full = false,
   scene = "signin",
   wide = false,
+  legal = false,
 }: {
   heading: ReactNode;
   lead?: ReactNode;
@@ -136,12 +137,32 @@ export function OnboardingFrame({
    * bring their own glass cards. The phone band stays.
    */
   wide?: boolean;
+  /**
+   * The Terms and Privacy line at the foot of the card (task 6341), when the
+   * brand has the pages (`legalPages`). It is skin, as the lockup is, so the
+   * frame draws it and a view only asks for it.
+   */
+  legal?: boolean;
 }) {
   // A no-op in an Aroh build, so the hook order is the same for both brands.
   useForceLight();
   const name = productName();
   const key = brand().key;
   const pictures = onboardingPictures(key, scene);
+  const legalLinks = legalPages();
+  const mark =
+    key === "aroh" ? (
+      // The Aroh lockup of AROH-10c: the mark and the word, as the brand
+      // draws them (task 6142). It follows the colour mode.
+      <ArohLockup height={wide ? 32 : 28} label={name} />
+    ) : (
+      <>
+        <span className="rf-tile" aria-hidden="true">
+          <ProductMark size={18} mode="dark" />
+        </span>
+        <span className="rf-wordmark">{name}</span>
+      </>
+    );
   return (
     <div
       data-design-refresh=""
@@ -153,23 +174,18 @@ export function OnboardingFrame({
           <FramePicture pictures={pictures} sizes="100vw" />
           <div className="rf-band-fade absolute inset-0" />
         </div>
-        <div className="flex items-center gap-2.5 px-6 pt-6 sm:px-10">
-          {key === "aroh" ? (
-            // The Aroh lockup of AROH-10c: the mark and the word, as the brand
-            // draws them (task 6142). It follows the colour mode.
-            <ArohLockup height={32} label={name} />
-          ) : (
-            <>
-              <span className="rf-tile" aria-hidden="true">
-                <ProductMark size={18} mode="dark" />
-              </span>
-              <span className="rf-wordmark">{name}</span>
-            </>
-          )}
-        </div>
-        <div className="flex flex-1 items-center px-4 pb-12 pt-8 sm:px-10">
+        {/* The chooser stands on the wash, so its brand row is on the page,
+            centred on the one axis of its centred heading. A card scene
+            carries the brand at the top of its card, on the card's left edge
+            (task 6341). */}
+        {wide && (
+          <div data-brand-row="" className="flex items-center justify-center gap-2.5 px-6 pt-6 sm:px-10">
+            {mark}
+          </div>
+        )}
+        <div className="flex flex-1 items-center px-4 pb-12 pt-4 sm:px-10 lg:pt-8">
           {wide ? (
-            <div className={`mx-auto w-full max-w-[760px] ${styles.enter}`}>
+            <div className="mx-auto w-full max-w-[760px] onboarding-enter">
               <div className="px-2 text-center">
                 <h1 className="rf-display">{heading}</h1>
                 {lead && <p className="rf-lead">{lead}</p>}
@@ -177,10 +193,19 @@ export function OnboardingFrame({
               {children && <div className={lead ? "mt-10" : undefined}>{children}</div>}
             </div>
           ) : (
-            <GlassPanel className={`mx-auto w-full max-w-[440px] ${styles.enter}`}>
+            <GlassPanel className="mx-auto w-full max-w-[420px] onboarding-enter">
+              <div data-brand-row="" className={styles.cardBrand}>
+                {mark}
+              </div>
               <h1 className="rf-display">{heading}</h1>
               {lead && <p className="rf-lead">{lead}</p>}
-              {children && <div className="mt-8">{children}</div>}
+              {children && <div className="mt-6">{children}</div>}
+              {legal && legalLinks && (
+                <p data-legal="" className="mt-3 flex gap-4 text-xs text-muted-foreground">
+                  <a href={legalLinks.terms} className="hover:text-foreground hover:underline">Terms</a>
+                  <a href={legalLinks.privacy} className="hover:text-foreground hover:underline">Privacy</a>
+                </p>
+              )}
             </GlassPanel>
           )}
         </div>
