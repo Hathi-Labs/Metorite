@@ -112,6 +112,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "TENANT_SESSION_ABORT_MODE",
     # What a service does at start with an empty or public secret (task 574).
     "SECRET_STARTUP_CHECK",
+    # The sign-up rules of a deployment (task 6341): the seats of a signup with
+    # no team size, the max team size, and whether the state is optional.
+    "SIGNUP_DEFAULT_CORE_SEATS",
+    "SIGNUP_MAX_TEAM_SIZE",
+    "SIGNUP_STATE_OPTIONAL",
     # What the agent import gate does with a spawn off the env allowlist (task 691).
     "AGENT_ENV_GATE",
     # Sign-in and access. EXECUTIVE_EMAILS grants the EXECUTIVE role, and

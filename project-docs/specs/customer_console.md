@@ -6028,6 +6028,8 @@ forty signs up for ten, and an operator raises the count at activation. D19.3's
 hard cap is a different rule, and governs assignment beyond what the customer
 bought.
 
+**Task 6341 (2026-12-16): Aroh sets three gateway settings.** They are `SIGNUP_MAX_TEAM_SIZE=250`, `SIGNUP_DEFAULT_CORE_SEATS=25` and `SIGNUP_STATE_OPTIONAL=true`, with the one-field form `NEXT_PUBLIC_SIGNUP_ONE_FIELD=1`. Metorite keeps the defaults: ten, one, and a required state (D123.3, D33.4a).
+
 **Migration 198 — `organization.signup_core_seats`.** This is not cosmetic. CP-2c
 now asks the founder for a team size, and step 0a's `AlreadyMember` blocks every
 resubmit once step 1 has committed. So **the CP-2e reconciler is the only repair

@@ -28,6 +28,10 @@
  *    `?welcome=new-org`, which `SignUpForm` appends to its post-create
  *    redirect. It says "your organization is ready" and "here is where you
  *    add your team". With the question on, it is the step after the apps.
+ *    An Aroh build says "Your company is ready" and leads to the first win,
+ *    "Connect my email", then "Invite my team" (task 6341, `ArohInviteBody`).
+ *    Its founder is never asked the layout question. The default brand keeps
+ *    this step as it was.
  *    With the guide's switch on for the org (`GUIDE_ORGS`, WS-OB GD-5a), it
  *    also offers "Show me around", which closes the dialog and starts the
  *    tour (`assistant_guide.md` §4.1).
@@ -68,8 +72,12 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
 import Modal from "@/components/ui/Modal";
+import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { useToast } from "@/components/ui/Toast";
 import { useViewMode } from "@/components/ViewModeProvider";
+import { canSeePath } from "@/lib/access";
+import { arohLook, productName } from "@/lib/brand";
+import { onboardingFrameOn } from "@/lib/designRefresh";
 import { visibleSections, type NavSection } from "@/lib/nav";
 import { chatFirstOn } from "@/lib/shell/chatFlag";
 import { TOUR_GUIDE_ID, startGuide, useGuideAllowed } from "@/lib/shell/guide";
@@ -116,7 +124,20 @@ export function appChoices(sections: readonly NavSection[]): NavSection[] {
  * dialog by the same path as "Explore on my own first", then starts the
  * tour. The tour never starts by itself (D-GD-1, `assistant_guide.md` §4.1).
  */
-export function InviteBody({ onDone, onTour }: { onDone: () => void; onTour?: () => void }) {
+export function InviteBody({
+  onDone,
+  onTour,
+  canConnect = true,
+}: {
+  onDone: () => void;
+  onTour?: () => void;
+  /** Aroh only (task 6341): false when the member cannot open the Email app. */
+  canConnect?: boolean;
+}) {
+  // Task 6341: an Aroh build leads to "Connect my email". The default brand
+  // keeps the body below, unchanged. `InviteBody` has no hook, so the early
+  // return keeps the order of hooks.
+  if (arohLook()) return <ArohInviteBody onDone={onDone} onTour={onTour} canConnect={canConnect} />;
   return (
     <div className="flex flex-col gap-4 p-4">
       <p className="text-sm text-muted-foreground">
@@ -145,8 +166,112 @@ export function InviteBody({ onDone, onTour }: { onDone: () => void; onTour?: ()
   );
 }
 
+/** Where "Connect my email" goes: the connect choices of the Email app. */
+export const CONNECT_EMAIL_HREF = "/email?connect=1";
+
+/** The title of the founder's welcome (task 6341). */
+export const NEW_COMPANY_TITLE = "Your company is ready";
+
+/** The lead of the founder's welcome: the first win is the member's email. */
+export function newCompanyLead(): string {
+  return `Start by connecting your email. ${productName()} brings all your inboxes into one place and sorts them for you.`;
+}
+
+/**
+ * True when the founder's welcome takes the act system of the sign-in card
+ * (task 6341): an Aroh build with the onboarding frame. The default brand
+ * never draws `ArohInviteBody`, so it keeps main's `InviteBody`.
+ */
+export function welcomeInFrame(): boolean {
+  return arohLook() && onboardingFrameOn();
+}
+
+/**
+ * The founder's welcome of an Aroh build (task 6341). The first win is the email: "Connect my
+ * email" is the main act, "Invite my team" the second, and "Look around
+ * first" the quiet way out. With `canConnect` false (the member cannot open
+ * the Email app), "Invite my team" is the main act instead.
+ *
+ * With `onTour` (the guide's switch is on for the org, WS-OB GD-5a), it also
+ * offers "Show me around". That button closes the dialog by the same path as
+ * "Look around first", then starts the tour. The tour never starts by itself
+ * (D-GD-1, `assistant_guide.md` §4.1).
+ *
+ * Every act closes the dialog first (`onDone`), and a link then navigates in
+ * the same click (OB-0).
+ */
+export function ArohInviteBody({
+  onDone,
+  onTour,
+  canConnect = true,
+}: {
+  onDone: () => void;
+  onTour?: () => void;
+  canConnect?: boolean;
+}) {
+  if (welcomeInFrame()) {
+    // Task 6341: the acts of the sign-in card. The main act is the dark
+    // pill with the seed, each other act is the outlined pill, and "Look
+    // around first" is a muted text act. `OnboardingAct` draws each pill.
+    // The popup carries `rf-frame` (below), so the pills take their colours.
+    return (
+      <div className="flex flex-col gap-3 px-6 pb-6 pt-5" data-testid="welcome-acts">
+        {canConnect && (
+          <OnboardingAct href={CONNECT_EMAIL_HREF} onClick={onDone}>
+            Connect my email
+          </OnboardingAct>
+        )}
+        <OnboardingAct href="/settings/organization" onClick={onDone} rank={canConnect ? "second" : "main"}>
+          Invite my team
+        </OnboardingAct>
+        {onTour ? (
+          <OnboardingAct rank="second" onClick={onTour}>
+            Show me around
+          </OnboardingAct>
+        ) : null}
+        <Button size="lg" variant="text" className="w-full font-normal" onClick={onDone}>
+          Look around first
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-4 p-4">
+      {/* Three or more buttons do not fit one row in this dialog, so they
+          stand in ONE column, each the full width (WS-OB GD-5a repair).
+          Task 6341: one height and one radius for each act, and one clear
+          order. The main act, then the second acts, then the quiet way out.
+          No icon on an act, and none on the dialog: type leads (Ishaan). */}
+      <div className="flex flex-col gap-3">
+        {canConnect && (
+          <Link href={CONNECT_EMAIL_HREF} onClick={onDone} className="block">
+            <Button size="lg" className="h-11! w-full">
+              Connect my email
+            </Button>
+          </Link>
+        )}
+        <Link href="/settings/organization" onClick={onDone} className="block">
+          <Button size="lg" variant={canConnect ? "secondary" : "primary"} className="h-11! w-full">
+            Invite my team
+          </Button>
+        </Link>
+        {onTour ? (
+          <Button size="lg" variant="secondary" className="h-11! w-full" onClick={onTour}>
+            Show me around
+          </Button>
+        ) : null}
+        <Button size="lg" variant="text" className="h-11! w-full" onClick={onDone}>
+          Look around first
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function WelcomeDialogInner() {
   const params = useSearchParams();
+  // Task 6341: the brand is fixed for a build. Each Aroh-only step below reads it.
+  const aroh = arohLook();
   // OB-0: a way out sets `dismissed` first, so the dialog never waits on the
   // address to change.
   const [dismissed, setDismissed] = useState(false);
@@ -175,7 +300,13 @@ function WelcomeDialogInner() {
   const [asking, setAsking] = useState(false);
   const [reopened, setReopened] = useState(false);
   const [handled, setHandled] = useState(false);
-  if (neverAsked && !asking && !handled && !askedInThisPage()) setAsking(true);
+  // Task 6341 (Ishaan, 2026-12-15): on Aroh a new company's owner is never
+  // asked "What will you do most here?". Connecting email is the first win,
+  // so the owner gets the "Run the company" layout and goes straight to the
+  // welcome. The layout can still change from "Change my layout". The
+  // default brand still asks.
+  const autoFounder = newOrg && aroh && neverAsked;
+  if (neverAsked && !autoFounder && !asking && !handled && !askedInThisPage()) setAsking(true);
   useEffect(() => {
     if (asking) markAsked();
   }, [asking]);
@@ -205,7 +336,13 @@ function WelcomeDialogInner() {
   // It waits for the layout read, or it would show first and then give way
   // to the question it should follow.
   const inviteOpen =
-    newOrg && !questionOpen && !(navOn && shell.loading) && (step === "invite" || !(asking || reopened));
+    newOrg &&
+    !questionOpen &&
+    !(navOn && shell.loading) &&
+    // Task 6341, Aroh only: wait for access, so the main act ("Connect my
+    // email" or "Invite my team") never changes under the cursor.
+    !(aroh && loading) &&
+    (step === "invite" || !(asking || reopened));
   // CF-2: the chat-first landing and the nudge wait while either is open.
   useEffect(() => {
     setWelcomeOpen(questionOpen || inviteOpen);
@@ -296,6 +433,13 @@ function WelcomeDialogInner() {
     setStep("apps");
   };
   const done = () => finish(ticks);
+  // Task 6341: the Aroh founder's layout is saved once, with no question.
+  useEffect(() => {
+    if (!autoFounder || handled || loading) return;
+    setHandled(true);
+    finish(answerStars(presetById("founder")!, sections), "founder");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoFounder, handled, loading]);
   // On a first visit the X and Escape on step 2 keep the answer, with the
   // ticks it started with. Asked again, they change nothing.
   const leaveApps = () => (again ? close() : finish(defaults));
@@ -350,7 +494,7 @@ function WelcomeDialogInner() {
           apps
             ? "A ticked app shows in your sidebar, under its own category."
             : newOrg
-              ? `Your organization is ready, and you are its owner. ${intro}`
+              ? `${aroh ? "Your company is ready" : "Your organization is ready"}, and you are its owner. ${intro}`
               : `${intro} It changes the layout only, never what you can open.`
         }
         icon="Sparkles"
@@ -433,20 +577,43 @@ function WelcomeDialogInner() {
     );
   }
 
+  // Task 6341: an Aroh build has its own title and lead, and its acts lead to
+  // "Connect my email". With the onboarding frame, `rf-frame` on the popup
+  // gives the acts their colours and the title and lead their type
+  // (`globals.css`, "the founder's welcome"). The default brand keeps the
+  // dialog as it was.
+  const inFrame = welcomeInFrame();
   return (
     <Modal
       open={inviteOpen}
       onClose={close}
-      title="Your organization is ready"
-      description="You're signed in as its owner — everything you see here is yours to set up."
-      icon="Sparkles"
+      title={
+        aroh
+          ? inFrame
+            ? <span className="rf-display">{NEW_COMPANY_TITLE}</span>
+            : NEW_COMPANY_TITLE
+          : "Your organization is ready"
+      }
+      description={
+        aroh
+          ? inFrame
+            ? <span className="rf-lead">{newCompanyLead()}</span>
+            : newCompanyLead()
+          : "You're signed in as its owner — everything you see here is yours to set up."
+      }
+      icon={aroh ? undefined : "Sparkles"}
       size="sm"
+      className={inFrame ? "rf-frame" : undefined}
     >
       {/* The Modal primitive renders children bare — every consumer pads its
           own body (owner report 2026-08-24: this one didn't, and the text sat
           flush against the dialog edges). */}
       <InviteBody
         onDone={close}
+        // Aroh only: the first win needs the Email app. A member who cannot
+        // open it gets "Invite my team" as the main act, and never a door that
+        // refuses. The default brand's body does not read it.
+        canConnect={!loading && canSeePath(access, "/email")}
         // GD-5a: only with the guide's switch on for the org. The same
         // instant close as "Explore on my own first" (OB-0), then the tour.
         onTour={

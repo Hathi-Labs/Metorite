@@ -81,6 +81,29 @@ def test_both_envs_render_the_signup_flag_from_one_var() -> None:
     assert "SELF_SERVE_SIGNUP_ENABLED=false" not in wb
 
 
+def test_aroh_sets_its_signup_rules_and_metorite_does_not() -> None:
+    """Task 6341 (Ishaan, 2026-12-16): the one-field form and its rules are
+    Aroh's settings. Metorite keeps D123.3 and D33.4a, the gateway defaults."""
+    app = _env_of(GCP / "env" / "app.env.template")
+    assert app["SIGNUP_MAX_TEAM_SIZE"] == "250"
+    assert app["SIGNUP_DEFAULT_CORE_SEATS"] == "25"
+    assert app["SIGNUP_STATE_OPTIONAL"] == "true"
+    wb = _env_of(GCP / "env" / "workbench.env.local.template")
+    assert wb["NEXT_PUBLIC_SIGNUP_ONE_FIELD"] == "1"
+    names = ("SIGNUP_MAX_TEAM_SIZE", "SIGNUP_DEFAULT_CORE_SEATS",
+             "SIGNUP_STATE_OPTIONAL", "NEXT_PUBLIC_SIGNUP_ONE_FIELD")
+    metorite = [ROOT / "deploy" / "hostinger", ROOT / "scripts" / "dev_up"]
+    paths = [ROOT / "scripts" / "dev_up.sh"]
+    for folder in metorite:
+        paths += [p for p in folder.rglob("*") if p.is_file()]
+    assert ROOT / "scripts" / "dev_up.sh" in paths and paths[0].is_file()
+    for path in paths:
+        if path.suffix not in {".pyc"}:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for name in names:
+                assert name not in text, (path, name)
+
+
 def test_signup_has_no_hold() -> None:
     """Same as Metorite: no suspended start, and no mirror switch."""
     assert "SIGNUP_CONSOLE_MIRROR" not in _read(GCP / "env" / "app.env.template")
@@ -166,6 +189,10 @@ def test_signup_on_keeps_each_star_as_on_metorite(tmp_path: Path) -> None:
     wb = _env_of(out / "workbench" / "control_plane" / ".env.local")
     assert wb["SELF_SERVE_SIGNUP_ENABLED"] == "true"
     assert (tmp_path / "run" / "signup-was-on").exists()
+    # Task 6341: the rendered files carry Aroh's sign-up rules.
+    assert (app["SIGNUP_MAX_TEAM_SIZE"], app["SIGNUP_DEFAULT_CORE_SEATS"]) == ("250", "25")
+    assert app["SIGNUP_STATE_OPTIONAL"] == "true"
+    assert wb["NEXT_PUBLIC_SIGNUP_ONE_FIELD"] == "1"
 
 
 @needs_bash4
