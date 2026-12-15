@@ -792,12 +792,14 @@ class TestTheTeamSizeGateRefusesWhatIntRefuses:
         from acb_common.settings import get_settings
         from gateway.routes import signup as route
 
-        # Task 6341: the default is the gateway setting, 25 out of the box.
+        # Task 6341: the default is the gateway setting
+        # `signup_default_core_seats`, 1 on Metorite (D123.3) and 25 on Aroh.
         default = get_settings().signup_default_core_seats
         assert route._team_size("") == default
         assert route._team_size("   ") == default
         assert route._team_size(None) == default
         assert route._team_size(None, 3) == 3
+        assert route._team_size("  ", 25, 250) == 25
 
 
 class TestTheLoopTaskIsHeld:
@@ -924,23 +926,30 @@ class TestTheTeamSizeGateCannotBeCrashed:
         assert answer.status_code == 400
 
     def test_the_digit_bound_is_DERIVED_from_the_range(self):
-        """Two constants that must agree are one constant. `MAX_TEAM_SIZE` is
-        the rule; the digit bound is read off it."""
+        """Two constants that must agree are one constant. The ceiling of the
+        max setting is the rule; the digit bound is read off it (task 6341).
+        """
         from gateway.routes import signup as route
 
-        assert len(str(route.MAX_TEAM_SIZE)) == route._MAX_TEAM_SIZE_DIGITS
+        assert len(str(route.TEAM_SIZE_CEILING)) == route._MAX_TEAM_SIZE_DIGITS
 
     def test_every_value_in_range_still_passes(self):
         """Non-vacuity: a length bound set one digit too tight would refuse
         real answers, and every case above would still pass."""
         from gateway.routes import signup as route
 
-        for n in (1, 5, 9, 10, 11, 99, 100, 249, 250):
-            assert route._team_size(str(n)) == n
-            assert route._team_size(n) == n
-        # The bound is 250 (task 6341 review): one past it is a 400.
+        # Metorite's max of ten (D123.3): eleven is a 400.
+        for n in (1, 5, 9, 10):
+            assert route._team_size(str(n), 1, 10) == n
+            assert route._team_size(n, 1, 10) == n
+        for n in (11, "11", 99):
+            assert not isinstance(route._team_size(n, 1, 10), int), n
+        # Aroh's max of 250 (task 6341): one past it is a 400.
+        for n in (1, 10, 11, 99, 100, 249, 250):
+            assert route._team_size(str(n), 25, 250) == n
+            assert route._team_size(n, 25, 250) == n
         for n in (251, "251", 999, 10000):
-            assert not isinstance(route._team_size(n), int), n
+            assert not isinstance(route._team_size(n, 25, 250), int), n
 
 
 class TestTheLifecycleGateIsItsOwnQuestion:
