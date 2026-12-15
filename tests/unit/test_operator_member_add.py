@@ -293,6 +293,10 @@ async def test_a_member_of_another_org_is_404_and_gains_no_row_here(world) -> No
     assert err.value.status_code == 404
     row = _row(world, a)
     assert row["org"] == world.org_b, "the add moved a member of another org"
+    # Postgres 16.16 refuses the upsert with 42501, where 16.13 skips the row.
+    # Both minors must answer 404, with no mirror and no audit entry.
+    assert world.hops["mirrors"] == []
+    assert world.hops["audit"] == []
 
 
 @_DB_GATE
@@ -390,3 +394,41 @@ def test_every_door_route_names_a_known_act():
     src = Path(op.__file__).read_text(encoding="utf-8")
     named = re.findall(r'_require_operator_token\(x_operator_token, "([a-z_]+)"\)', src)
     assert len(named) == 7 and set(named) == op.OPERATOR_ACTS
+
+
+# ── The hidden-conflict test of provision_member (task 6348, fix round) ─────
+
+
+class _Orig(Exception):
+    def __init__(self, message: str, sqlstate: str) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
+def _dbapi_error(message: str, sqlstate: str):
+    from sqlalchemy.exc import DBAPIError
+
+    return DBAPIError("INSERT INTO app_user ...", {}, _Orig(message, sqlstate))
+
+
+def test_a_using_refusal_on_the_conflict_row_is_a_hidden_conflict():
+    from gateway.routes.admin._common import _is_hidden_conflict
+
+    err = _dbapi_error(
+        "new row violates row-level security policy (USING expression) "
+        "for table \"app_user\"", "42501")
+    assert _is_hidden_conflict(err) is True
+
+
+@pytest.mark.parametrize(("message", "sqlstate"), [
+    # A WITH CHECK refusal of the NEW row: a session bound to the wrong tenant.
+    ('new row violates row-level security policy for table "app_user"', "42501"),
+    # A missing grant has the same code and is a defect too.
+    ("permission denied for table app_user", "42501"),
+    # Another error that names USING is not a row-security refusal.
+    ("(USING expression) in some other text", "23505"),
+])
+def test_every_other_error_stays_an_error(message, sqlstate):
+    from gateway.routes.admin._common import _is_hidden_conflict
+
+    assert _is_hidden_conflict(_dbapi_error(message, sqlstate)) is False

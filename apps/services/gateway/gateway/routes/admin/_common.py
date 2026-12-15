@@ -78,6 +78,7 @@ from gateway.db import tenant_session as _tenant_session  # noqa: F401
 # question it answers belongs to no package.
 from gateway.routes.projects.core import NO_ORGANIZATION, resolve_organization_id
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 _log = get_logger("gateway.admin")
 
@@ -689,6 +690,25 @@ _ADDRESS_TENANT_SQL = (
 )
 
 
+#: The SQLSTATE of a row-security refusal (``insufficient_privilege``).
+_RLS_REFUSED = "42501"
+
+
+def _is_hidden_conflict(exc: DBAPIError) -> bool:
+    """True when the upsert hit a row that row security hides (task 6348).
+
+    Postgres 16.16 checks the ``USING`` expression of the policy on the
+    conflicting row of ``ON CONFLICT DO UPDATE``. A row of another tenant
+    fails it with SQLSTATE 42501, and the message names the ``USING``
+    expression. A ``WITH CHECK`` refusal of the NEW row has the same code
+    and a different message. That is a session bound to the wrong tenant,
+    which is a defect, so it stays an error and is never a 404.
+    """
+    orig = getattr(exc, "orig", None)
+    code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return str(code or "") == _RLS_REFUSED and "USING expression" in str(orig or exc)
+
+
 async def provision_member(
     db: Any,
     org_id: str,
@@ -775,16 +795,28 @@ async def provision_member(
     ):
         await assert_owner_survives(db, org_id, excluding_user_id=existing["id"])
 
-    await db.execute(
-        text(_PROVISION_MEMBER_SQL),
-        {
-            "email": stored_email,
-            "name": display_name or "",
-            "org": org_id,
-            "by": admin.email,
-            "status": status,
-        },
-    )
+    try:
+        await db.execute(
+            text(_PROVISION_MEMBER_SQL),
+            {
+                "email": stored_email,
+                "name": display_name or "",
+                "org": org_id,
+                "by": admin.email,
+                "status": status,
+            },
+        )
+    except DBAPIError as exc:
+        if not _is_hidden_conflict(exc):
+            raise
+        # The address has a row that row security hides from this tenant:
+        # a member of another org, or an unattached row. Postgres 16.16
+        # refuses the upsert here, where 16.13 skipped the row in silence.
+        # Both minors must give the same answer as `get_member` below: 404,
+        # and no row written. The raise ends the transaction, and the
+        # caller's session rolls it back (task 6348).
+        _log.warning("provision_member_hidden_conflict", org_id=org_id)
+        raise HTTPException(status_code=404, detail=f"No member '{email}'.") from None
     # Re-read through the SAME tenant predicate the fence uses. When the upsert
     # declined a foreign row this is the 404 the caller receives, and it is
     # raised before `set_roles` — so no role is granted to a person the caller
