@@ -10,7 +10,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  *   b. A member opens the account menu and presses "Take the tour". The menu
  *      closes, the tour runs to the end, and End ends it. A reload starts
  *      nothing.
- *   c. A founder who presses "Explore on my own first" gets no tour.
+ *   c. A founder who presses "Look around first" gets no tour.
  *   d. With `guide` false, or not in the answer, no entry shows, and
  *      `?guide=home.tour` starts nothing.
  *
@@ -102,7 +102,7 @@ async function stub(
 const ring = (page: Page) => page.locator("[data-guide-ring]");
 const card = (page: Page) => page.locator("[data-guide-card]");
 const stored = (page: Page) => page.evaluate(() => sessionStorage.getItem("metorite.guide.v1"));
-const welcome = (page: Page) => page.getByRole("dialog", { name: "Your organization is ready" });
+const welcome = (page: Page) => page.getByRole("dialog", { name: "Your company is ready" });
 const aside = (page: Page) => page.locator("aside[data-collapsed]");
 const accountTrigger = (page: Page) => aside(page).getByRole("button", { name: /^Account and settings: / });
 const accountMenu = (page: Page) => page.getByRole("dialog", { name: "Account and settings" });
@@ -113,7 +113,7 @@ const tourPuts = (store: Store) => store.puts.filter((p) => "tour_seen_at" in p)
  * so none stands alone (desktop and 390 px).
  */
 async function expectCleanButtons(page: Page): Promise<void> {
-  const names = ["Explore on my own first", "Show me around", "Invite my team"];
+  const names = ["Invite my team", "Show me around", "Look around first"];
   const boxes = [];
   for (const name of names) boxes.push((await welcome(page).getByRole("button", { name }).boundingBox())!);
   for (let i = 1; i < boxes.length; i++) {
@@ -152,8 +152,8 @@ test("a founder: Show me around closes the welcome, runs to 5 of 5, and a chip o
   await expectCleanButtons(page);
   await welcome(page).getByRole("button", { name: "Show me around" }).click();
 
-  // The dialog closes at once, by the path of "Explore on my own first".
-  await expect(page.getByRole("dialog", { name: "Your organization is ready" })).toHaveCount(0, { timeout: 1_000 });
+  // The dialog closes at once, by the path of "Look around first".
+  await expect(page.getByRole("dialog", { name: "Your company is ready" })).toHaveCount(0, { timeout: 1_000 });
   await expect(page).toHaveURL(/localhost:\d+\/$/);
   await expect(ring(page)).toBeVisible();
   await expect(card(page)).toContainText("Your apps live here");
@@ -260,7 +260,7 @@ test("a founder who explores on their own first gets no tour", async ({ page }) 
   const store = await stub(page, { me: FOUNDER });
   await page.goto("/?welcome=new-org");
   await expect(welcome(page).getByRole("button", { name: "Show me around" })).toBeVisible();
-  await welcome(page).getByRole("button", { name: "Explore on my own first" }).click();
+  await welcome(page).getByRole("button", { name: "Look around first" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 1_000 });
   await page.waitForTimeout(800);
   await expect(ring(page)).toHaveCount(0);
@@ -273,9 +273,9 @@ for (const guide of [false, "missing"] as const) {
     const store = await stub(page, { me: FOUNDER, guide });
     await page.goto("/?welcome=new-org");
     await expect(welcome(page)).toBeVisible();
-    await expect(welcome(page).getByRole("button", { name: "Explore on my own first" })).toBeVisible();
+    await expect(welcome(page).getByRole("button", { name: "Look around first" })).toBeVisible();
     await expect(welcome(page).getByRole("button", { name: "Show me around" })).toHaveCount(0);
-    await welcome(page).getByRole("button", { name: "Explore on my own first" }).click();
+    await welcome(page).getByRole("button", { name: "Look around first" }).click();
 
     await accountTrigger(page).click();
     await expect(accountMenu(page).getByRole("button", { name: "Change my layout" })).toBeVisible();
@@ -388,7 +388,7 @@ test.describe("phone", () => {
     await page.goto("/?welcome=new-org");
     await expectCleanButtons(page);
     await welcome(page).getByRole("button", { name: "Show me around" }).click();
-    await expect(page.getByRole("dialog", { name: "Your organization is ready" })).toHaveCount(0, { timeout: 1_000 });
+    await expect(page.getByRole("dialog", { name: "Your company is ready" })).toHaveCount(0, { timeout: 1_000 });
     // ONE card carries every stop on a phone too.
     for (let i = 0; i < 4; i++) {
       await expect(card(page)).toContainText(`${i + 1} of 5`);
