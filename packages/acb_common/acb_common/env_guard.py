@@ -114,6 +114,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "SECRET_STARTUP_CHECK",
     # Whether the signup mirrors a new org onto the Console (task 6336).
     "SIGNUP_CONSOLE_MIRROR",
+    # The Core seats a signup with no team size gets (task 6341).
+    "SIGNUP_DEFAULT_CORE_SEATS",
     # What the agent import gate does with a spawn off the env allowlist (task 691).
     "AGENT_ENV_GATE",
     # Sign-in and access. EXECUTIVE_EMAILS grants the EXECUTIVE role, and

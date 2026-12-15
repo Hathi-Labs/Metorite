@@ -93,7 +93,10 @@ ALREADY_MEMBER = "AlreadyMember"
 #: Step 0b / step 1's ``SlugOwnedByAnother`` — the requested slug is owned by
 #: someone else. Names NOTHING beyond "this name is unavailable".
 SLUG_TAKEN = "SlugTaken"
-#: A required registered state was blank (400).
+#: A required registered state was blank (400). ⚠️ No longer issued (task 6341,
+#: founder decision 2026-12-15): the form asks only for the company name, and
+#: the state is asked at the first purchase. Kept so the wire vocabulary and
+#: the copy that renders it do not lose a code a cached client may know.
 MISSING_STATE = "MissingState"
 #: A GSTIN was present but structurally invalid (400).
 INVALID_GSTIN = "InvalidGstin"
@@ -131,27 +134,21 @@ _FORBIDDEN_BODY_KEYS = frozenset({"email", "org", "deployment_label"})
 #: than at the first invoice.
 _GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 
-#: The Core seats a signup grants when the founder says nothing. ONE was the old
-#: behaviour and it was a dead end: the founder took the only seat, and the first
-#: colleague they invited was refused at the cap with *"ask your admin for an
-#: invite"*. One is still the right FLOOR — a solo founder buys nothing they do
-#: not need — so the form asks instead of guessing, and this is only the fallback
-#: for a body that omits the field.
-DEFAULT_TEAM_SIZE = 1
+#: The Core seats a signup grants when the body sends no team size is NOT a
+#: constant here. It is the gateway setting ``signup_default_core_seats``
+#: (``SIGNUP_DEFAULT_CORE_SEATS``, default 25, task 6341). The form asks only
+#: for the company name now (founder decision, 2026-12-15). ONE seat was the old
+#: fallback and it was a dead end: the founder took the only seat, and the
+#: first colleague they invited was refused at the cap.
 
-#: The upper bound on a self-serve team size. **OWNER-RULED 2026-09-15: TEN.**
-#: An agent proposed fifty and the owner set it here, so this is a decision and
-#: not a default any more — do not re-argue it in code.
-#:
-#: Every Core seat granted here is a free TRIAL seat on an unpaid organization,
-#: because the Console opens a 14-day trial in the same transaction. So the
-#: number is an abuse bound on a public form, and a bigger team is a sales
-#: conversation. The OPERATOR arm has no cap at all, which is the release valve:
-#: a company of forty signs up for ten and an operator raises it at activation.
+#: The upper bound on a team size that a caller DOES send. Task 6341 (founder
+#: decision, 2026-12-15) removed the old cap of ten, which the owner set on
+#: 2026-09-15. This bound is only a sanity limit on a wire integer, so that a
+#: typo of extra digits is a 400 and not ten million trial seats.
 #:
 #: D19.3's hard cap is a DIFFERENT rule. It governs assignment beyond what the
 #: customer bought, never how many a signup may ask for.
-MAX_TEAM_SIZE = 10
+MAX_TEAM_SIZE = 10000
 
 #: A team size sent as a STRING must be plain ASCII digits. See ``_team_size``
 #: for why neither ``str.isdigit`` nor ``str.isdecimal`` expresses this: one
@@ -227,6 +224,12 @@ _RESERVED_SLUGS = frozenset(
 )
 
 
+def _optional(value: str) -> str | None:
+    """A blank optional field is NULL on both planes (task 6341). A helper
+    and not an inline ``or None`` so the handler stays under ``C901``."""
+    return value or None
+
+
 def _refuse(code: str, **extra: Any) -> dict[str, Any]:
     """A 200 outcome refusal — the refusal is the ANSWER, carried as a code."""
     body: dict[str, Any] = {"admit": False, "code": code}
@@ -271,27 +274,26 @@ def _slug_shape_refusal(slug: str) -> JSONResponse | None:
     return None
 
 
-def _gst_refusal(registered_state: str, gstin: str) -> JSONResponse | None:
-    """The GST gate: state REQUIRED, GSTIN optional but structural when present.
+def _gst_refusal(gstin: str) -> JSONResponse | None:
+    """The GST gate: GSTIN optional, but structural when present.
 
-    Extracted 2026-09-15 for the reason :func:`_slug_shape_refusal` was — the
-    handler sits against the ``C901`` complexity fence (15), and the team-size
-    gate added a branch. Both refusals keep their codes, their ordering and
-    their shape-violation class; only their home moved.
+    Task 6341 (founder decision, 2026-12-15): the registered state is optional
+    too. The form asks only for the company name, and the state and the GSTIN
+    are asked at the first purchase or in Settings, Billing. An absent state
+    reaches the tenant row and the Console as NULL. A GSTIN that IS sent is
+    still checked here, so a typo is a 400 and never a bad invoice.
     """
-    if not registered_state:
-        return _bad_request(MISSING_STATE, "a registered billing state is required")
     if gstin and not _GSTIN_RE.match(gstin):
         return _bad_request(INVALID_GSTIN, "the GSTIN is structurally invalid")
     return None
 
 
-def _team_size(raw_value: Any) -> int | JSONResponse:
+def _team_size(raw_value: Any, default: int | None = None) -> int | JSONResponse:
     """The team size the founder gave, or a 400 for anything that is not one.
 
-    Absent/blank ⇒ :data:`DEFAULT_TEAM_SIZE`, so a body that never learned about
-    this field keeps the old behaviour exactly. Otherwise it must be a whole
-    number in ``1..MAX_TEAM_SIZE``.
+    Absent/blank ⇒ ``default``, or the gateway setting
+    ``signup_default_core_seats`` when no default is passed (task 6341).
+    Otherwise it must be a whole number in ``1..MAX_TEAM_SIZE``.
 
     ⚠️ **``bool`` is refused before ``int``, and that ordering is the whole
     reason this is not a one-liner.** ``isinstance(True, int)`` is True in
@@ -318,7 +320,7 @@ def _team_size(raw_value: Any) -> int | JSONResponse:
     absent and ``"  "`` as malformed would be one rule with two answers.
     """
     if raw_value is None or (isinstance(raw_value, str) and raw_value.strip() == ""):
-        return DEFAULT_TEAM_SIZE
+        return default if default is not None else get_settings().signup_default_core_seats
     if isinstance(raw_value, bool):
         return _bad_request(INVALID_TEAM_SIZE, "the team size must be a whole number")
     if isinstance(raw_value, int):
@@ -330,9 +332,9 @@ def _team_size(raw_value: Any) -> int | JSONResponse:
         # ValueError — so `int("1" * 4301)` crashed out of this function and
         # FastAPI answered 500, breaking this route's promise that every shape
         # violation is a 400. `isdigit()` had the identical hole before it.
-        # `MAX_TEAM_SIZE` is two digits, so anything longer is out of range
-        # anyway and the bound below would refuse it: this only decides
-        # WHETHER IT IS ASKED AS A 400 OR A CRASH.
+        # A literal longer than `MAX_TEAM_SIZE` is out of range anyway, and
+        # the bound below would refuse it: this only decides WHETHER IT IS
+        # ASKED AS A 400 OR A CRASH.
         digits = raw_value.strip()
         if len(digits) > _MAX_TEAM_SIZE_DIGITS:
             return _bad_request(
@@ -356,7 +358,7 @@ async def _mirror_to_console(
     display_name: str,
     email: str,
     gstin: str | None,
-    registered_state: str,
+    registered_state: str | None,
     team_size: int,
 ) -> dict[str, Any] | None:
     """Step 2 — mirror the new org onto the Console. A refusal, or ``None``.
@@ -407,8 +409,9 @@ async def provision_signup(
 
     Always 200 for an OUTCOME (admit, or a refusal code the form renders), and
     400 only for a SHAPE violation (a body that asserts a tenant/identity, a
-    missing/malformed slug, a missing registered state, a malformed GSTIN, a
-    team size that is not a whole number in range). A
+    missing/malformed slug, a malformed GSTIN, a team size that is not a whole
+    number in range). The registered state, the GSTIN and the team size are
+    all optional (task 6341). A
     4xx for an outcome would make "signup says no" indistinguishable from "the
     route is broken".
     """
@@ -456,16 +459,17 @@ async def provision_signup(
     if slug_refusal is not None:
         return slug_refusal
 
-    # ── GST: registered state REQUIRED; GSTIN optional but structural when
-    # present. Both 400s, both thread to the Console org row below.
-    gst_refusal = _gst_refusal(registered_state, gstin)
+    # ── GST: the registered state and the GSTIN are optional (task 6341). A
+    # GSTIN that is sent must be structural (400). Both thread to the Console
+    # org row below, as NULL when absent.
+    gst_refusal = _gst_refusal(gstin)
     if gst_refusal is not None:
         return gst_refusal
 
     # ── Team size → the Core seats step 2 buys. Validated in the SAME
     # shape-violation class as the three above, and BEFORE either plane is
     # touched, so a bad number never leaves a tenant org behind.
-    team_size = _team_size(raw.get("team_size"))
+    team_size = _team_size(raw.get("team_size"), settings.signup_default_core_seats)
     if isinstance(team_size, JSONResponse):
         return team_size
 
@@ -551,7 +555,7 @@ async def provision_signup(
     await persist_org_billing_profile(
         slug,
         gstin=gstin or None,
-        billing_state=registered_state,
+        billing_state=_optional(registered_state),
         core_seats=team_size,
     )
 
@@ -569,7 +573,7 @@ async def provision_signup(
         display_name=display_name or slug,
         email=email,
         gstin=gstin or None,
-        registered_state=registered_state,
+        registered_state=_optional(registered_state),
         team_size=team_size,
     )
     if console_refusal is not None:

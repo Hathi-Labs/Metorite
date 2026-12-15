@@ -789,11 +789,15 @@ class TestTheTeamSizeGateRefusesWhatIntRefuses:
     def test_blank_and_whitespace_are_the_SAME_answer(self):
         """Both say "I did not answer". One rule, one outcome — treating "" as
         absent and "  " as malformed was one rule with two answers."""
+        from acb_common.settings import get_settings
         from gateway.routes import signup as route
 
-        assert route._team_size("") == route.DEFAULT_TEAM_SIZE
-        assert route._team_size("   ") == route.DEFAULT_TEAM_SIZE
-        assert route._team_size(None) == route.DEFAULT_TEAM_SIZE
+        # Task 6341: the default is the gateway setting, 25 out of the box.
+        default = get_settings().signup_default_core_seats
+        assert route._team_size("") == default
+        assert route._team_size("   ") == default
+        assert route._team_size(None) == default
+        assert route._team_size(None, 3) == 3
 
 
 class TestTheLoopTaskIsHeld:
@@ -931,7 +935,7 @@ class TestTheTeamSizeGateCannotBeCrashed:
         real answers, and every case above would still pass."""
         from gateway.routes import signup as route
 
-        for n in (1, 5, 9, 10):
+        for n in (1, 5, 9, 10, 11, 250, 9999, 10000):
             assert route._team_size(str(n)) == n
             assert route._team_size(n) == n
 

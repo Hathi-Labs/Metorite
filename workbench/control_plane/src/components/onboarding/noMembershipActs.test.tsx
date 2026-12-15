@@ -83,10 +83,10 @@ beforeEach(() => {
   h.addAccount.mockClear();
 });
 
-describe("I was invited. Check again", () => {
+describe("I was invited — check again", () => {
   it("with no access, leads to the act that works", async () => {
     const { tree, sets } = acts();
-    await press(tree, "I was invited. Check again");
+    await press(tree, "I was invited — check again");
     expect(sets[CHECKED]).toEqual([false, true]);
     expect(sets[ERROR]).toEqual([null]);
 
@@ -105,7 +105,7 @@ describe("I was invited. Check again", () => {
     const { tree, sets } = acts(async () => {
       throw new Error("unavailable");
     });
-    await press(tree, "I was invited. Check again");
+    await press(tree, "I was invited — check again");
     expect(sets[CHECKED]).toEqual([false]);
     expect(sets[ERROR]).toEqual([null, "Could not check. Check your connection, then try again."]);
   });
@@ -122,12 +122,12 @@ describe("I was invited. Check again", () => {
   });
 });
 
-describe("Sign in with another address", () => {
+describe("Not you? (sign in with another address)", () => {
   // Mutation: read the accounts with `fetchAccounts`, and this signs out.
   it.each([500, 503])("a %i of the accounts read signs nobody out, and says why", async (status) => {
     accounts(status, {});
     const { tree, sets } = acts();
-    await press(tree, "Sign in with another address");
+    await press(tree, "Not you?");
     expect(h.signOutAll).not.toHaveBeenCalled();
     expect(h.addAccount).not.toHaveBeenCalled();
     expect(sets[ERROR]).toEqual([null, "Could not open the sign-in page. Check your connection, then try again."]);
@@ -135,14 +135,14 @@ describe("Sign in with another address", () => {
 
   it("with the switcher on, keeps this account and opens the sign-in", async () => {
     accounts(200, { enabled: true, active: { email: "someone@example.com" }, others: [] });
-    await press(acts().tree, "Sign in with another address");
+    await press(acts().tree, "Not you?");
     expect(h.addAccount).toHaveBeenCalledTimes(1);
     expect(h.signOutAll).not.toHaveBeenCalled();
   });
 
   it("with the switcher off, signs out, because there is no slot", async () => {
     accounts(200, { enabled: false });
-    await press(acts().tree, "Sign in with another address");
+    await press(acts().tree, "Not you?");
     expect(h.signOutAll).toHaveBeenCalledTimes(1);
   });
 });

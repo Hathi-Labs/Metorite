@@ -8,7 +8,7 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { forgetThisDevice } from "@/lib/push";
 import { clearOutbox } from "@/lib/chatOutbox";
-import { Input, Select } from "@/components/ui/Input";
+import { Input } from "@/components/ui/Input";
 import { RESERVED_LABELS, SLUG_RE, suggestSlug } from "@/lib/subdomain";
 
 import { signInErrorMessage } from "../signin/errorCopy";
@@ -21,72 +21,13 @@ import { markModeAsked, saveModeChoice } from "@/lib/theme/storage";
 import type { ThemeMode } from "@/lib/theme/types";
 
 /**
- * India's GST-registered states and union territories, keyed by the two-letter
- * code the Console org row stores as `billing_state` (slice 2's fixtures use
- * `"KA"`).
- *
- * AGENT-PROPOSED DEFAULT (D16/D17 — the owner may overrule the exact codes and
- * list): the gateway (`signup.py`) is the fence for the value; this Select is
- * only the affordance, so a two-letter code is the pragmatic wire form. Kept a
- * plain data table, not chrome — no colour, no theme decision.
+ * Task 6341 (founder decision, 2026-12-15): the form asks ONE thing, the
+ * company name. The registered state, the GSTIN and the team size left this
+ * step. The first purchase, or Settings, Billing, asks for them. The gateway
+ * (`signup.py`) takes all three as optional, and a body with no team size gets
+ * the gateway setting `signup_default_core_seats`, so invited colleagues are
+ * not refused at a cap of one seat.
  */
-const REGISTERED_STATES: readonly { code: string; name: string }[] = [
-  { code: "AN", name: "Andaman and Nicobar Islands" },
-  { code: "AP", name: "Andhra Pradesh" },
-  { code: "AR", name: "Arunachal Pradesh" },
-  { code: "AS", name: "Assam" },
-  { code: "BR", name: "Bihar" },
-  { code: "CH", name: "Chandigarh" },
-  { code: "CT", name: "Chhattisgarh" },
-  { code: "DN", name: "Dadra and Nagar Haveli and Daman and Diu" },
-  { code: "DL", name: "Delhi" },
-  { code: "GA", name: "Goa" },
-  { code: "GJ", name: "Gujarat" },
-  { code: "HR", name: "Haryana" },
-  { code: "HP", name: "Himachal Pradesh" },
-  { code: "JK", name: "Jammu and Kashmir" },
-  { code: "JH", name: "Jharkhand" },
-  { code: "KA", name: "Karnataka" },
-  { code: "KL", name: "Kerala" },
-  { code: "LA", name: "Ladakh" },
-  { code: "LD", name: "Lakshadweep" },
-  { code: "MP", name: "Madhya Pradesh" },
-  { code: "MH", name: "Maharashtra" },
-  { code: "MN", name: "Manipur" },
-  { code: "ML", name: "Meghalaya" },
-  { code: "MZ", name: "Mizoram" },
-  { code: "NL", name: "Nagaland" },
-  { code: "OD", name: "Odisha" },
-  { code: "PY", name: "Puducherry" },
-  { code: "PB", name: "Punjab" },
-  { code: "RJ", name: "Rajasthan" },
-  { code: "SK", name: "Sikkim" },
-  { code: "TN", name: "Tamil Nadu" },
-  { code: "TG", name: "Telangana" },
-  { code: "TR", name: "Tripura" },
-  { code: "UP", name: "Uttar Pradesh" },
-  { code: "UK", name: "Uttarakhand" },
-  { code: "WB", name: "West Bengal" },
-];
-
-// Client-side MIRROR of the gateway's GSTIN shape (advisory UX only —
-// `signup.py`'s `_GSTIN_RE` is the real fence). Kept byte-identical so a typo is
-// caught before the round-trip, never to REPLACE the server check.
-const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
-
-/**
- * The upper bound on the team size this form will submit.
- *
- * ⚠️ A MIRROR of `gateway/routes/signup.py`'s `MAX_TEAM_SIZE`, which is the
- * fence. Kept here only so the field can refuse before the round trip, exactly
- * as `GSTIN_RE` above mirrors `_GSTIN_RE`. Every Core seat granted at signup is
- * a free trial seat, so the bound is an abuse limit rather than a product
- * limit — a larger team is a sales conversation, and an operator can raise the
- * count at activation.
- *
- * OWNER-RULED 2026-09-15: ten.
- */
-const MAX_TEAM_SIZE = 10;
 
 /**
  * The slug vocabulary — **both halves imported, neither mirrored** (repair round
@@ -121,6 +62,16 @@ export function alreadyMemberMessage(email: string | null, orgName: string | nul
     "only one organization. To create a new organization, use a different " +
     "email. To use the existing one, sign in."
   );
+}
+
+/** The refusals that name the address, so the form opens the address field. */
+const SLUG_CODES = new Set(["SlugTaken", "ReservedSlug", "InvalidSlug", "MissingSlug"]);
+
+/** The SlugTaken refusal, with the address named (task 6341). */
+export function slugTakenMessage(slug: string): string {
+  return slug
+    ? `Another company already uses the address ${slug}. Choose another one below.`
+    : "Another company already uses that address. Choose another one below.";
 }
 
 /**
@@ -194,16 +145,9 @@ export default function SignUpForm({
   // clearing the field hands it back to the suggestion (owner feedback
   // 2026-08-24: the empty field made people guess what an "address" is).
   const [slugTouched, setSlugTouched] = useState(false);
-  const [state, setState] = useState("");
-  const [gstin, setGstin] = useState("");
-  // How many people will use Metorite — the Core seats the new organization is
-  // born with. It exists because the answer used to be ONE, silently: the
-  // Console's default, which this flow never overrode. The founder took that
-  // seat, the WelcomeDialog told them to invite their team, and the first
-  // colleague's sign-in was refused at the cap with "ask your admin for an
-  // invite" — to the admin who had just invited them. Defaults to 1, so a solo
-  // founder is charged for nothing they did not ask for.
-  const [teamSize, setTeamSize] = useState("1");
+  // The address is one quiet line under the name. "Change" opens the field,
+  // and so does an address that the name cannot make (task 6341).
+  const [editingSlug, setEditingSlug] = useState(false);
   // THEME-1 (task 4966): the answer to "Light or dark?". Light is preselected.
   // It saves only when the organization is made, so a refusal saves nothing.
   const [mode, setMode] = useState<ThemeMode>("light");
@@ -216,24 +160,14 @@ export default function SignUpForm({
   const [providerPending, setProviderPending] = useState<string | null>(null);
 
   const trimmedSlug = slug.trim();
-  const trimmedGstin = gstin.trim().toUpperCase();
   const slugShapeOk = SLUG_RE.test(trimmedSlug);
   const slugReserved = RESERVED.has(trimmedSlug.toLowerCase());
   const slugOk = slugShapeOk && !slugReserved;
-  const gstinOk = trimmedGstin === "" || GSTIN_RE.test(trimmedGstin);
-  // Advisory UX only — `signup.py`'s `_team_size` is the fence, and it owns the
-  // bound. Mirrored here so a typo is caught before the round trip.
-  const teamSizeOk =
-    /^[0-9]+$/.test(teamSize.trim()) &&
-    Number(teamSize.trim()) >= 1 &&
-    Number(teamSize.trim()) <= MAX_TEAM_SIZE;
-  const canSubmit =
-    displayName.trim() !== "" &&
-    slugOk &&
-    state !== "" &&
-    gstinOk &&
-    teamSizeOk &&
-    !pending;
+  const nameGiven = displayName.trim() !== "";
+  // A name such as "Admin", or one with no Latin letters, makes an address
+  // that cannot be used. Then the field opens by itself, with the reason.
+  const showSlugField = editingSlug || (nameGiven && !slugOk);
+  const canSubmit = nameGiven && slugOk && !pending;
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -243,19 +177,15 @@ export default function SignUpForm({
     try {
       // POSTs to the NEXT hop, never the gateway directly: the gateway's
       // provision route is BFF-internal and session-email-only, so the hop is
-      // what attaches the acting identity. The body carries only these five
-      // fields — the owner is the session email, added server-side (R11).
+      // what attaches the acting identity. The body carries only the name and
+      // the address — the owner is the session email, added server-side (R11).
+      // No team size: the gateway grants its `signup_default_core_seats`.
       const res = await fetch("/api/signup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           slug: trimmedSlug,
           display_name: displayName.trim(),
-          registered_state: state,
-          gstin: trimmedGstin,
-          // A NUMBER on the wire, not the input's string: the gateway accepts
-          // both, and sending the typed value keeps the contract obvious.
-          team_size: Number(teamSize.trim()),
         }),
       });
 
@@ -300,6 +230,12 @@ export default function SignUpForm({
       if (data.code === "AlreadyMember") {
         setError(alreadyMemberMessage(session?.user?.email ?? null, data.org_name ?? null));
         setWrongAddress(true);
+        return;
+      }
+      // An address refusal opens the address field, so the fix is in reach.
+      if (typeof data.code === "string" && SLUG_CODES.has(data.code)) setEditingSlug(true);
+      if (data.code === "SlugTaken") {
+        setError(slugTakenMessage(trimmedSlug));
         return;
       }
       setError(
@@ -417,9 +353,9 @@ export default function SignUpForm({
         </div>
       ) : (
         <form className="mt-6 flex flex-col gap-4" onSubmit={onSubmit}>
-          <label className="flex flex-col gap-1 text-left">
-            <span className="text-xs font-medium text-muted-foreground">
-              Organization name
+          <label className="flex flex-col gap-1.5 text-left">
+            <span className="text-sm font-medium text-foreground">
+              What is your company called?
             </span>
             <Input
               inputSize="lg"
@@ -428,133 +364,82 @@ export default function SignUpForm({
                 setDisplayName(e.target.value);
                 if (!slugTouched) setSlug(suggestSlug(e.target.value));
               }}
-              placeholder="Acme Inc"
+              placeholder="Kaveri Engineering Works"
               autoComplete="organization"
             />
           </label>
 
-          <label className="flex flex-col gap-1 text-left">
-            <span className="text-xs font-medium text-muted-foreground">
-              Workspace address
-            </span>
-            <Input
-              inputSize="lg"
-              icon="Globe"
-              value={slug}
-              onChange={(e) => {
-                setSlug(e.target.value);
-                // Typing marks the field hand-edited; emptying it un-marks,
-                // so the suggestion resumes rather than leaving a hole.
-                setSlugTouched(e.target.value !== "");
-              }}
-              placeholder="acme"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-            />
-            {trimmedSlug !== "" && !slugShapeOk && (
-              <span className="text-xs text-destructive">
-                Lowercase letters, numbers and hyphens only — no leading or
-                trailing hyphen, up to 63 characters.
-              </span>
-            )}
-            {trimmedSlug !== "" && slugShapeOk && slugReserved && (
-              // A reserved label is well-formed, so the shape message above
-              // would be a lie. Two causes, two sentences — the same split
-              // the route makes between `InvalidSlug` and `ReservedSlug`.
-              <span className="text-xs text-destructive">
-                That address is reserved. Please choose a different one.
-              </span>
-            )}
-            {(trimmedSlug === "" || slugOk) && (
-              // The standing explanation, not an error: this field used to
-              // sit silent until you typed something invalid, and a single
-              // typed letter is valid — so nothing ever told the founder
-              // what an "address" is (owner feedback, 2026-08-24).
-              <span className="text-xs text-muted-foreground">
-                {frame ? (
-                  // AROH-8 (task 4947): the refresh keeps one short line.
-                  <>Your permanent ID, such as <span className="font-medium">acme</span>.</>
-                ) : (
-                  <>
-                    Your organization&apos;s short, permanent ID on {productName()} —
-                    filled in from your company name, e.g.{" "}
-                    <span className="font-medium">acme</span> for Acme Inc.
-                  </>
-                )}
-              </span>
-            )}
-          </label>
-
-          <label className="flex flex-col gap-1 text-left">
-            <span className="text-xs font-medium text-muted-foreground">
-              Registered state
-            </span>
-            <Select
-              inputSize="lg"
-              value={state}
-              onChange={(e) => setState(e.target.value)}
-              required
+          {/* The web address, made from the name. One quiet line, and the
+              field opens only on "Change" or when the address cannot be used. */}
+          {!showSlugField && trimmedSlug !== "" && (
+            <div
+              data-testid="signup-slug-line"
+              className="-mt-2 flex min-w-0 items-center gap-1.5 text-left text-xs text-muted-foreground"
             >
-              <option value="" disabled>
-                Select a state…
-              </option>
-              {REGISTERED_STATES.map((s) => (
-                <option key={s.code} value={s.code}>
-                  {s.name}
-                </option>
-              ))}
-            </Select>
-          </label>
+              <span className="min-w-0 truncate">
+                Your address: <span className="font-medium text-foreground">{trimmedSlug}</span>
+              </span>
+              <span aria-hidden="true">·</span>
+              <Button
+                type="button"
+                variant="text"
+                size="none"
+                className="shrink-0 text-xs font-medium text-primary"
+                onClick={() => setEditingSlug(true)}
+              >
+                Change
+              </Button>
+            </div>
+          )}
 
-          <label className="flex flex-col gap-1 text-left">
-            <span className="text-xs font-medium text-muted-foreground">
-              How many people will use {productName()}?
-            </span>
-            <Input
-              inputSize="lg"
-              type="number"
-              min={1}
-              max={MAX_TEAM_SIZE}
-              value={teamSize}
-              onChange={(e) => setTeamSize(e.target.value)}
-              autoComplete="off"
-            />
-            {teamSize.trim() !== "" && !teamSizeOk ? (
-              <span className="text-xs text-destructive">
-                Enter a whole number between 1 and {MAX_TEAM_SIZE}.
+          {showSlugField && (
+            <label className="flex flex-col gap-1 text-left">
+              <span className="text-xs font-medium text-muted-foreground">
+                Your address
               </span>
-            ) : (
-              // The standing explanation. It has to say that inviting people
-              // LATER is fine, or the founder reads the field as a permanent
-              // commitment and picks a number to be safe.
-              <span className="text-xs text-muted-foreground">
-                {frame
-                  ? "You can change this later."
-                  : "Sets how many seats your workspace starts with, you included. You can change this later from Settings."}
-              </span>
-            )}
-          </label>
-
-          <label className="flex flex-col gap-1 text-left">
-            <span className="text-xs font-medium text-muted-foreground">
-              GSTIN <span className="opacity-70">(optional)</span>
-            </span>
-            <Input
-              inputSize="lg"
-              value={gstin}
-              onChange={(e) => setGstin(e.target.value)}
-              placeholder="27AAPFU0939F1ZV"
-              autoCapitalize="characters"
-              autoCorrect="off"
-              spellCheck={false}
-            />
-            {trimmedGstin !== "" && !gstinOk && (
-              <span className="text-xs text-destructive">
-                That GSTIN does not look valid.
-              </span>
-            )}
-          </label>
+              <Input
+                inputSize="lg"
+                icon="Globe"
+                value={slug}
+                onChange={(e) => {
+                  setSlug(e.target.value);
+                  // Typing marks the field hand-edited; emptying it un-marks,
+                  // so the suggestion resumes rather than leaving a hole.
+                  setSlugTouched(e.target.value !== "");
+                  // A field that opened by itself stays open while typed in.
+                  setEditingSlug(true);
+                }}
+                placeholder="kaveri-engineering-works"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+              {trimmedSlug === "" && nameGiven && (
+                <span className="text-xs text-destructive">
+                  Choose an address for your company.
+                </span>
+              )}
+              {trimmedSlug !== "" && !slugShapeOk && (
+                <span className="text-xs text-destructive">
+                  Use only lowercase letters, numbers and hyphens. Do not start
+                  or end with a hyphen.
+                </span>
+              )}
+              {trimmedSlug !== "" && slugShapeOk && slugReserved && (
+                // A reserved label is well-formed, so the shape message above
+                // would be a lie. Two causes, two sentences — the same split
+                // the route makes between `InvalidSlug` and `ReservedSlug`.
+                <span className="text-xs text-destructive">
+                  That address is reserved. Choose another one.
+                </span>
+              )}
+              {slugOk && (
+                <span className="text-xs text-muted-foreground">
+                  Your company&apos;s short, permanent ID on {productName()}.
+                </span>
+              )}
+            </label>
+          )}
 
           {/* THEME-1 (task 4966): the colour mode, with the design refresh
               only. The first screen after this page uses the answer. With
@@ -570,7 +455,7 @@ export default function SignUpForm({
           )}
 
           <OnboardingAct type="submit" loading={pending} disabled={!canSubmit}>
-            Create new organization
+            Create my company
           </OnboardingAct>
           <p className="text-center text-xs text-muted-foreground">
             Next: you land in your new workspace, ready to invite your team.
@@ -585,7 +470,7 @@ export default function SignUpForm({
       <OnboardingFrame
         full
         scene="setup"
-        heading="Create your organization"
+        heading="Create your company"
         lead="You will be its owner."
       >
         <div className="[&>*:first-child]:mt-0">{body}</div>
@@ -599,7 +484,7 @@ export default function SignUpForm({
         <Stepper email={session?.user?.email ?? null} />
         <div className="rounded-lg border border-border bg-card p-8">
         <h1 className="text-center text-xl font-semibold">
-          Create a new organization
+          Create your company
         </h1>
         <p className="mt-2 text-center text-sm text-muted-foreground">
           A brand-new workspace on {productName()}, with you as its owner.

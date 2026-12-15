@@ -5,38 +5,58 @@
  * (D51, WS-35, task 6025). `AccessGate` draws it, and `AppShell` draws no app
  * around it: no sidebar, no command bar, no assistant and no polls.
  *
- * The person reads one fact and gets three acts: sign in with another
- * address, ask an admin, or sign out. "Check again" and the self-serve signup
- * (D51) stay below, as quiet links.
+ * A welcoming chooser (task 6341, 2026-12-15). A real prospect got stuck on
+ * the old screen, whose heading said what the person is NOT, and whose way to
+ * start a company was a quiet link at the foot. Now:
+ *
+ * - The heading greets the person ("Welcome, Dana"). It never says what the
+ *   person is not.
+ * - Two cards, side by side (stacked on a phone, Start first): "Start my
+ *   company" (the main act, to `/signup`) and "Join my company" (copy a
+ *   message for an admin).
+ * - "Not you?" beside the address signs in with another address.
+ * - Quiet links at the foot: check again, and sign out.
+ *
+ * Start shows unless the server said that signup is OFF (`offersSignup`). While
+ * the answer waits, and on an error, it shows: the `/signup` page itself says
+ * so when signup is off. With signup off, "Copy a message for your admin"
+ * becomes the main act, so the view still has one.
  *
  * ⚠️ It never says which company or which address would work, because that
  * tells a stranger about a member. The one address on it is the one that the
  * person signed in with. The accounts that this browser already holds show
  * only after a press, because each of them signed in here.
  *
- * The design refresh (AROH-8, `NEXT_PUBLIC_DESIGN_REFRESH=1`) puts the same
- * screen in its onboarding frame. An Aroh build does it with no flag
- * (AROH-10f, task 6050), and its three acts are the pills of the look: one
- * main act, and each other act a second one. With the default brand an
- * `OnboardingAct` is the shared `Button` at size `lg`. In an Aroh build the
- * place of the heading holds the title of the page, and the fact is a notice
- * in the card, above the acts (owner, 2026-12-11).
+ * The design refresh (`NEXT_PUBLIC_DESIGN_REFRESH=1`) puts the chooser in the
+ * glass onboarding frame. With the flag off, the same chooser stands on the
+ * plain page.
  *
  * Fence: `noMembership.test.tsx`.
  */
 import { useState } from "react";
 
-import Icon from "@/components/Icon";
 import { OrglessAccounts } from "@/components/AccountSwitcher";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
-import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
+import { GlassPanel, OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import Button from "@/components/ui/Button";
 import { addAccount, fetchAccounts, readAccounts, signOutAll, signOutThis, type Accounts } from "@/lib/accountSwitch";
 import { productName } from "@/lib/brand";
 import { onboardingFrameOn } from "@/lib/designRefresh";
 import { offersSignup, useSignupOpen } from "@/lib/signupStatus";
 
-export const NO_MEMBERSHIP_TITLE = "This address is not a member of any company here";
+import styles from "./onboarding.module.css";
+
+/** The heading of the screen: a greeting, never what the person is not. */
+export function welcomeHeading(name?: string | null): string {
+  const first = firstName(name);
+  return first ? `Welcome, ${first}` : "Welcome";
+}
+
+/** The first word of a display name, or "" when there is none, or it is an address. */
+export function firstName(name?: string | null): string {
+  const first = (name ?? "").trim().split(/\s+/)[0] ?? "";
+  return first.includes("@") ? "" : first.slice(0, 40);
+}
 
 /** The message that "Ask an admin" copies. It names only the person's own address. */
 export function adminMessage(email: string): string {
@@ -69,7 +89,7 @@ export function NoMembershipActs({
 }: {
   email: string;
   onCheckAgain: () => Promise<void>;
-  /** Tasks 6206 and 6232: false hides "Create a new organization". */
+  /** False only when the server said signup is off: it hides "Start my company" (task 6341). */
   offerSignup?: boolean;
 }) {
   const [busy, setBusy] = useState<Busy>(null);
@@ -146,61 +166,91 @@ export function NoMembershipActs({
     );
   };
 
-  return (
-    <div>
-      <div className="space-y-2">
-        <OnboardingAct
-          icon="UserPlus"
-          loading={busy === "switch"}
-          disabled={busy !== null}
-          onClick={() => void anotherAddress()}
-        >
-          Sign in with another address
+  const product = productName();
+  const start = (
+    <GlassPanel className={`h-full ${styles.enterLate}`} bodyClassName={styles.option}>
+      <h2 className={styles.optionTitle}>Start my company on {product}</h2>
+      <p className={styles.optionText}>You&apos;ll be the owner. Takes about a minute.</p>
+      <div className={styles.optionAct}>
+        <OnboardingAct href="/signup" disabled={busy !== null}>
+          Create my company
         </OnboardingAct>
-        {/* The accounts this browser holds, each with its own sign-out. */}
-        {showHeld && <OrglessAccounts />}
+      </div>
+    </GlassPanel>
+  );
+  const join = (
+    <GlassPanel className={`h-full ${offerSignup ? styles.enterLater : styles.enterLate}`} bodyClassName={styles.option}>
+      <h2 className={styles.optionTitle}>Join my company</h2>
+      <p className={styles.optionText}>
+        Your company already uses {product}? Ask your admin to invite{" "}
+        <span className="break-words font-medium text-foreground">{email}</span>.
+      </p>
+      <div className={styles.optionAct}>
         <OnboardingAct
-          rank="second"
-          variant="secondary"
+          rank={offerSignup ? "second" : "main"}
+          variant={offerSignup ? "secondary" : "primary"}
           icon={copied === "yes" ? "Check" : "Copy"}
           onClick={() => void copyMessage()}
         >
-          Ask an admin
+          Copy a message for your admin
         </OnboardingAct>
-        <p role="status" className="text-center text-xs text-muted-foreground">
-          {copied === "yes"
-            ? "Message copied. Send it to an admin of your company."
-            : copied === "failed"
-              ? "Could not copy. Select the message below, and copy it by hand."
-              : "This copies a short message that you can send."}
-        </p>
+        {copied !== "no" && (
+          <p role="status" className="mt-2 text-center text-xs text-muted-foreground">
+            {copied === "yes"
+              ? "Message copied. Send it to an admin of your company."
+              : "Could not copy. Select the message below, and copy it by hand."}
+          </p>
+        )}
         {copied === "failed" && (
-          <p data-admin-message="" className="select-all break-words rounded-lg border border-border bg-secondary p-3 text-left text-xs text-foreground">
+          <p data-admin-message="" className="mt-2 select-all break-words rounded-lg border border-border bg-secondary p-3 text-left text-xs text-foreground">
             {adminMessage(email)}
           </p>
         )}
-        {!showHeld && (
-          <OnboardingAct
-            rank="second"
-            variant="secondary"
-            icon="LogOut"
-            loading={busy === "signout"}
-            disabled={busy !== null}
-            onClick={() => void signOut()}
-          >
-            Sign out
-          </OnboardingAct>
-        )}
+      </div>
+    </GlassPanel>
+  );
+
+  return (
+    <div data-no-membership-acts="">
+      <p className="mt-3 text-center text-[15px] leading-relaxed text-muted-foreground">
+        You signed in as <span className="break-words font-medium text-foreground">{email}</span>
+        <span aria-hidden="true"> · </span>
+        <Button
+          variant="text"
+          size="none"
+          loading={busy === "switch"}
+          disabled={busy !== null}
+          onClick={() => void anotherAddress()}
+          aria-label="Not you? Sign in with another address"
+        >
+          Not you?
+        </Button>
+      </p>
+      {/* "Not you?" signs in with another address. The accounts this browser
+          holds show here after the press, each with its own sign-out. */}
+      {showHeld && (
+        <div className="mx-auto mt-6 max-w-sm">
+          <OrglessAccounts />
+        </div>
+      )}
+      <div className={`mt-10 grid gap-4 ${offerSignup ? "sm:grid-cols-2" : "mx-auto max-w-sm"}`}>
+        {offerSignup && start}
+        {join}
       </div>
       {error && (
-        <p role="alert" className="mt-3 text-center text-xs text-destructive">
+        <p role="alert" className="mt-4 text-center text-xs text-destructive">
           {error}
         </p>
       )}
-      <div className="mt-6 flex flex-col items-center gap-3 border-t border-border pt-4">
-        <Button variant="text" loading={busy === "check"} disabled={busy !== null} onClick={() => void checkAgain()}>
-          I was invited. Check again
-        </Button>
+      <div className="mt-8 flex flex-col items-center gap-2">
+        <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-1">
+          <Button variant="text" loading={busy === "check"} disabled={busy !== null} onClick={() => void checkAgain()}>
+            I was invited — check again
+          </Button>
+          <Button variant="text" loading={busy === "signout"} disabled={busy !== null} onClick={() => void signOut()}>
+            Sign out
+          </Button>
+        </div>
         {checked && busy !== "check" && (
           <div className="flex flex-col items-center gap-2">
             <p role="status" className="text-center text-xs text-muted-foreground">
@@ -211,44 +261,39 @@ export function NoMembershipActs({
             </Button>
           </div>
         )}
-        {offerSignup && (
-          <Button variant="text" href="/signup">
-            Create a new organization
-          </Button>
-        )}
       </div>
     </div>
   );
 }
 
-export function NoMembership({ email, onCheckAgain }: { email: string; onCheckAgain: () => Promise<void> }) {
-  const lead = (
-    <>
-      You signed in as <span className="break-words font-medium text-foreground">{email}</span>.
-    </>
-  );
-  // Task 6232 (AROH-11f): the screen offers "Create a new organization" only
-  // when signup is open here, in both brands. With signup off the act led to
-  // the signup-off page, which has no way back. Until the answer comes, and on
-  // any error, the act stays hidden (`lib/signupStatus.ts`).
+export function NoMembership({
+  email,
+  name,
+  onCheckAgain,
+}: {
+  email: string;
+  /** The display name of the session, for the greeting. */
+  name?: string | null;
+  onCheckAgain: () => Promise<void>;
+}) {
+  // Task 6341: "Start my company" shows unless the server said that signup is
+  // off. While the answer waits, and on an error, it shows, and the `/signup`
+  // page says so when signup is off (`lib/signupStatus.ts`).
   const signupOpen = useSignupOpen();
+  const heading = welcomeHeading(name);
   const acts = <NoMembershipActs email={email} onCheckAgain={onCheckAgain} offerSignup={offersSignup(signupOpen)} />;
   if (onboardingFrameOn()) {
     return (
-      <OnboardingFrame full scene="welcome" heading={NO_MEMBERSHIP_TITLE} lead={lead}>
+      <OnboardingFrame full wide scene="welcome" heading={heading}>
         {acts}
       </OnboardingFrame>
     );
   }
   return (
     <div data-no-membership="" className="flex min-h-full items-center justify-center p-4 sm:p-8">
-      <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 sm:p-8">
-        <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-muted">
-          <Icon name="Building2" size={20} className="text-muted-foreground" />
-        </div>
-        <h1 className="text-center text-base font-semibold text-foreground">{NO_MEMBERSHIP_TITLE}</h1>
-        <p className="mt-2 text-center text-sm text-muted-foreground">{lead}</p>
-        <div className="mt-6">{acts}</div>
+      <div className="w-full max-w-[760px]">
+        <h1 className="text-center text-2xl font-semibold tracking-tight text-foreground">{heading}</h1>
+        {acts}
       </div>
     </div>
   );

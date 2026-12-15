@@ -26,8 +26,8 @@
  *      different answer ticks that answer's defaults instead.
  * 3. **The founder's welcome** (CP-2c, owner directive 2026-08-24). Armed by
  *    `?welcome=new-org`, which `SignUpForm` appends to its post-create
- *    redirect. It says "your organization is ready" and "here is where you
- *    add your team". With the question on, it is the step after the apps.
+ *    redirect. It says "Your company is ready", and leads to the first win:
+ *    "Connect my email" (task 6341), then "Invite my team". With the question on, it is the step after the apps.
  *    With the guide's switch on for the org (`GUIDE_ORGS`, WS-OB GD-5a), it
  *    also offers "Show me around", which closes the dialog and starts the
  *    tour (`assistant_guide.md` §4.1).
@@ -70,6 +70,8 @@ import Checkbox from "@/components/ui/Checkbox";
 import Modal from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
 import { useViewMode } from "@/components/ViewModeProvider";
+import { canSeePath } from "@/lib/access";
+import { productName } from "@/lib/brand";
 import { visibleSections, type NavSection } from "@/lib/nav";
 import { chatFirstOn } from "@/lib/shell/chatFlag";
 import { TOUR_GUIDE_ID, startGuide, useGuideAllowed } from "@/lib/shell/guide";
@@ -110,36 +112,65 @@ export function appChoices(sections: readonly NavSection[]): NavSection[] {
     .filter((g) => g.items.length > 0);
 }
 
+/** Where "Connect my email" goes: the connect choices of the Email app. */
+export const CONNECT_EMAIL_HREF = "/email?connect=1";
+
+/** The title of the founder's welcome (task 6341). */
+export const NEW_COMPANY_TITLE = "Your company is ready";
+
+/** The lead of the founder's welcome: the first win is the member's email. */
+export function newCompanyLead(): string {
+  return `Start by connecting your email. ${productName()} brings all your inboxes into one place and sorts them for you.`;
+}
+
 /**
- * The founder's welcome. With `onTour` (the guide's switch is on for the
- * org, WS-OB GD-5a), it offers "Show me around". That button closes the
- * dialog by the same path as "Explore on my own first", then starts the
- * tour. The tour never starts by itself (D-GD-1, `assistant_guide.md` §4.1).
+ * The founder's welcome (task 6341). The first win is the email: "Connect my
+ * email" is the main act, "Invite my team" the second, and "Look around
+ * first" the quiet way out. With `canConnect` false (the member cannot open
+ * the Email app), "Invite my team" is the main act instead.
+ *
+ * With `onTour` (the guide's switch is on for the org, WS-OB GD-5a), it also
+ * offers "Show me around". That button closes the dialog by the same path as
+ * "Look around first", then starts the tour. The tour never starts by itself
+ * (D-GD-1, `assistant_guide.md` §4.1).
+ *
+ * Every act closes the dialog first (`onDone`), and a link then navigates in
+ * the same click (OB-0).
  */
-export function InviteBody({ onDone, onTour }: { onDone: () => void; onTour?: () => void }) {
+export function InviteBody({
+  onDone,
+  onTour,
+  canConnect = true,
+}: {
+  onDone: () => void;
+  onTour?: () => void;
+  canConnect?: boolean;
+}) {
   return (
     <div className="flex flex-col gap-4 p-4">
-      <p className="text-sm text-muted-foreground">
-        Working with a team? Invite them from{" "}
-        <span className="font-medium text-foreground">Settings → Organization</span>{" "}
-        — each teammate gets an email, signs in with their own address, and lands
-        straight in your workspace.
-      </p>
-      {/* Three buttons do not fit one row in this dialog, and a wrapped row
-          left "Invite my team" alone. With the tour button they stand in ONE
-          column, each the full width. Two buttons keep the row. */}
-      <div className={onTour ? "flex flex-col gap-2" : "flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end"}>
-        <Button variant="secondary" className={onTour ? "w-full" : ""} onClick={onDone}>
-          Explore on my own first
-        </Button>
+      {/* Three or more buttons do not fit one row in this dialog, so they
+          stand in ONE column, each the full width (WS-OB GD-5a repair). */}
+      <div className="flex flex-col gap-2">
+        {canConnect && (
+          <Link href={CONNECT_EMAIL_HREF} onClick={onDone} className="block">
+            <Button className="w-full" icon="Mail">
+              Connect my email
+            </Button>
+          </Link>
+        )}
+        <Link href="/settings/organization" onClick={onDone} className="block">
+          <Button variant={canConnect ? "secondary" : "primary"} className="w-full" icon="UserPlus">
+            Invite my team
+          </Button>
+        </Link>
         {onTour ? (
           <Button variant="secondary" className="w-full" onClick={onTour}>
             Show me around
           </Button>
         ) : null}
-        <Link href="/settings/organization" onClick={onDone} className={onTour ? "block" : undefined}>
-          <Button className="w-full">Invite my team</Button>
-        </Link>
+        <Button variant="ghost" className="w-full" onClick={onDone}>
+          Look around first
+        </Button>
       </div>
     </div>
   );
@@ -205,7 +236,13 @@ function WelcomeDialogInner() {
   // It waits for the layout read, or it would show first and then give way
   // to the question it should follow.
   const inviteOpen =
-    newOrg && !questionOpen && !(navOn && shell.loading) && (step === "invite" || !(asking || reopened));
+    newOrg &&
+    !questionOpen &&
+    !(navOn && shell.loading) &&
+    // Task 6341: wait for access, so the main act ("Connect my email" or
+    // "Invite my team") never changes under the cursor.
+    !loading &&
+    (step === "invite" || !(asking || reopened));
   // CF-2: the chat-first landing and the nudge wait while either is open.
   useEffect(() => {
     setWelcomeOpen(questionOpen || inviteOpen);
@@ -350,7 +387,7 @@ function WelcomeDialogInner() {
           apps
             ? "A ticked app shows in your sidebar, under its own category."
             : newOrg
-              ? `Your organization is ready, and you are its owner. ${intro}`
+              ? `Your company is ready, and you are its owner. ${intro}`
               : `${intro} It changes the layout only, never what you can open.`
         }
         icon="Sparkles"
@@ -437,8 +474,8 @@ function WelcomeDialogInner() {
     <Modal
       open={inviteOpen}
       onClose={close}
-      title="Your organization is ready"
-      description="You're signed in as its owner — everything you see here is yours to set up."
+      title={NEW_COMPANY_TITLE}
+      description={newCompanyLead()}
       icon="Sparkles"
       size="sm"
     >
@@ -447,8 +484,11 @@ function WelcomeDialogInner() {
           flush against the dialog edges). */}
       <InviteBody
         onDone={close}
+        // The first win needs the Email app. A member who cannot open it gets
+        // "Invite my team" as the main act, and never a door that refuses.
+        canConnect={!loading && canSeePath(access, "/email")}
         // GD-5a: only with the guide's switch on for the org. The same
-        // instant close as "Explore on my own first" (OB-0), then the tour.
+        // instant close as "Look around first" (OB-0), then the tour.
         onTour={
           tourOn
             ? () => {

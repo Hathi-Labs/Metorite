@@ -8,28 +8,28 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/designRefresh", () => ({ DESIGN_REFRESH: true, onboardingFrameOn: () => true, refreshForcesLight: () => false }));
 
-import { NO_MEMBERSHIP_TITLE, NoMembership } from "./NoMembership";
+import { NoMembership } from "./NoMembership";
 
 const text = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 
 describe("the no-company screen with the refresh on", () => {
-  it("shows the same words and acts, once, in the onboarding frame", () => {
+  it("shows the chooser once, in the wide glass frame, with no picture panel", () => {
     const html = renderToStaticMarkup(
-      createElement(NoMembership, { email: "someone@example.com", onCheckAgain: async () => {} }),
+      createElement(NoMembership, { email: "someone@example.com", name: "Dana Rao", onCheckAgain: async () => {} }),
     );
     expect(html).toContain('data-design-refresh=""');
     expect(html.match(/<h1/g)).toHaveLength(1);
-    expect(text(html)).toContain(NO_MEMBERSHIP_TITLE);
-    expect(html.match(/[\w.+-]+@[\w-]+\.[\w.]+/g)).toEqual(["someone@example.com"]);
-    const buttons = [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => text(m[1]));
-    expect(buttons).toEqual([
-      "Sign in with another address",
-      "Ask an admin",
-      "Sign out",
-      "I was invited. Check again",
+    expect(html).toMatch(/<h1[^>]*>Welcome, Dana<\/h1>/);
+    // Two option cards, each a heading of the second level.
+    expect([...html.matchAll(/<h2[^>]*>([\s\S]*?)<\/h2>/g)].map((m) => text(m[1]))).toEqual([
+      "Start my company on Metorite",
+      "Join my company",
     ]);
-    // The signup link waits for the answer of the server (task 6232).
-    // `noMembershipSignup.test.tsx` proves the open case.
-    expect(html).not.toContain('href="/signup"');
+    // The wide frame drops the picture panel, so the two cards stand side by side.
+    expect(html).not.toContain("rf-panel");
+    expect(new Set(html.match(/[\w.+-]+@[\w-]+\.[\w.]+/g))).toEqual(new Set(["someone@example.com"]));
+    const buttons = [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => text(m[1]));
+    expect(buttons).toEqual(["Not you?", "Copy a message for your admin", "I was invited — check again", "Sign out"]);
+    expect(html).toContain('href="/signup"');
   });
 });

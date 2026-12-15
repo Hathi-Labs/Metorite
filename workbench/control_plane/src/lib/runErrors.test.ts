@@ -15,8 +15,10 @@ import { describe, expect, it } from "vitest";
 import { ErrorCardView } from "@/components/ChatErrorCard";
 import { canRetry, retryPlan } from "@/lib/chatRetry";
 import {
+  AI_SETUP_WORDS,
   ChatRunError,
   RUN_ERROR_WORDS,
+  aiSetupWordsFor,
   codeForGatewayRefusal,
   codeForStatus,
   forwardedThreadOf,
@@ -268,5 +270,49 @@ describe("Retry re-sends the member's last message", () => {
     expect(render(view("permission"))).not.toContain(">Retry<");
     expect(render(view("credit_cap"))).not.toContain(">Retry<");
     expect(render(view("connection"), { retry: false })).not.toContain(">Retry<");
+  });
+});
+
+describe("AI that is not on yet for a new company is a calm notice (task 6341)", () => {
+  const detail = (raw: string, status?: number): RunErrorView => ({
+    code: "permission",
+    ref: null,
+    raw,
+    ...(status ? { status } : {}),
+  });
+
+  it("has the founder's words, with no product name", () => {
+    expect(AI_SETUP_WORDS.title).toBe("Your AI assistant is being set up");
+    expect(AI_SETUP_WORDS.body).toBe(
+      "We turn on AI for each new company by hand, usually within one working day. " +
+        "Meanwhile, connect your email so it is ready to sort your inbox.",
+    );
+    expect(AI_SETUP_WORDS.tone).toBe("notice");
+    expect(AI_SETUP_WORDS.retry).toBe(false);
+  });
+
+  it("replaces Not allowed for the two details, in a stream and as a 403", () => {
+    for (const raw of [
+      'Error code: 403 - {"detail": "no organization for this member"}',
+      'Error code: 403 - {"detail": "organization is suspended"}',
+    ]) {
+      for (const v of [detail(raw), detail(raw, 403)]) {
+        expect(aiSetupWordsFor(v), raw).toBe(AI_SETUP_WORDS);
+        const html = render(v);
+        expect(html).toContain("Your AI assistant is being set up");
+        expect(html).not.toContain("Not allowed");
+        expect(html).not.toContain("spending limit");
+      }
+    }
+  });
+
+  // Mutation: match any 403, and these fail.
+  it("keeps every other permission error unchanged", () => {
+    expect(aiSetupWordsFor(view("permission"))).toBeNull();
+    expect(aiSetupWordsFor(detail("feature_off"))).toBeNull();
+    expect(aiSetupWordsFor({ code: "unknown", raw: "no organization for this member" })).toBeNull();
+    const html = render(view("permission"));
+    expect(html).toContain("Not allowed");
+    expect(html).not.toContain("being set up");
   });
 });

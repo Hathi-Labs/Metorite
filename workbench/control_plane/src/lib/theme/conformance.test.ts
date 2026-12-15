@@ -929,7 +929,7 @@ describe("selects and file pickers go through the primitives", () => {
     "app/people/components/ProfilePanels.tsx": 1,
     "app/people/components/SkillsPanel.tsx": 2,
     "app/settings/billing/page.tsx": 1,
-    "app/signup/SignUpForm.tsx": 1,
+    // Task 6341: the sign-up form lost its state select, so its debt left.
     // STU-LAND (task 5554). Not a bare <select>: the studio kit's own compositional `Select`
     // (`lib/studio/kit/select.tsx`), which draws `SelectButton` of the app. The regex cannot tell
     // the two apart, so the one use in the kit's record panel is pinned here.
