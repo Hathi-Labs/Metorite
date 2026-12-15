@@ -42,12 +42,9 @@ vi.mock("@/lib/shell/ChatBar", () => ({ AssistantWorkArea: ({ children }: { chil
 vi.mock("@/lib/shell/chatFlag", async (real) => ({ ...(await real<Record<string, unknown>>()), shellChatOn: () => true }));
 
 import AppShell from "@/components/AppShell";
-import { adminMessage, firstName, welcomeHeading } from "./NoMembership";
+import { NO_MEMBERSHIP_TITLE, adminMessage } from "./NoMembership";
 
-/** The mark of the chooser (task 6341). The heading greets, so it is no detector. */
-const CHOOSER = "data-no-membership-acts";
-
-const text = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
+const text = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 
 function member(over: Partial<Access>): void {
   h.access = { ...NO_ACCESS, email: "someone@example.com", authenticated: true, ...over };
@@ -72,44 +69,28 @@ describe("a person who is a member of no company", () => {
     h.isMobile = isMobile;
     h.pathname = pathname;
     const html = shell();
-    expect(html).toContain(CHOOSER);
+    expect(text(html)).toContain(NO_MEMBERSHIP_TITLE);
     expect(html).not.toMatch(/THE-PAGE|SIDEBAR|COMMAND-BAR|ASSISTANT/);
     expect(html).not.toMatch(/data-app-shell|data-phone-nav-bar/);
     // One heading: the app bar, which holds the first one, is not there.
     expect(html.match(/<h1/g)).toHaveLength(1);
   });
 
-  it("greets the person, and offers to start or join, with no other address or company", () => {
+  it("reads the address and three acts, and no other address or company", () => {
     const html = shell();
-    // The heading greets. It never says what the person is not (task 6341).
-    // Ishaan, 2026-12-15: with no first name the heading names the product.
-    expect(html).toMatch(/<h1[^>]*>Welcome to Metorite<\/h1>/);
-    expect(text(html)).not.toMatch(/not a member/i);
-    expect(text(html)).toContain("You signed in as someone@example.com · Not you?");
-    // Start first, then Join, then the quiet links.
-    const t = text(html);
-    expect(t.indexOf("Start my company on Metorite")).toBeGreaterThan(-1);
-    expect(t.indexOf("Start my company on Metorite")).toBeLessThan(t.indexOf("Join my company"));
-    expect(t).toContain("You'll be the owner. Takes about a minute.");
-    expect(t).toContain("Your company already uses Metorite? Ask your admin to invite someone@example.com .");
-    // Before the signup answer comes, Start keeps its place as an invisible
-    // placeholder with no link, so the layout does not move when the answer
-    // comes (review, task 6341). `noMembershipSignup.test.tsx` covers the rest.
-    expect(html).toContain('data-signup-start="pending"');
-    expect(html).not.toContain('href="/signup"');
+    expect(text(html)).toContain("You signed in as someone@example.com .");
     const buttons = [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => text(m[1]));
-    expect(buttons).toEqual(["Not you?", "Create my company", "Copy invite request", "I was invited — check again", "Sign out"]);
-    // The one address on the screen is the person's own.
-    expect(new Set(html.match(/[\w.+-]+@[\w-]+\.[\w.]+/g))).toEqual(new Set(["someone@example.com"]));
-  });
-
-  it("greets by the first name of the session, and never by an address", () => {
-    expect(welcomeHeading("Dana Rao")).toBe("Welcome, Dana");
-    expect(welcomeHeading("  Dana  ")).toBe("Welcome, Dana");
-    expect(welcomeHeading("")).toBe("Welcome to Metorite");
-    expect(welcomeHeading(null)).toBe("Welcome to Metorite");
-    expect(welcomeHeading(undefined)).toBe("Welcome to Metorite");
-    expect(firstName("dana@example.com")).toBe("");
+    expect(buttons).toEqual([
+      "Sign in with another address",
+      "Ask an admin",
+      "Sign out",
+      "I was invited. Check again",
+    ]);
+    expect(html.match(/[\w.+-]+@[\w-]+\.[\w.]+/g)).toEqual(["someone@example.com"]);
+    // The self-serve signup stays (D51), as a quiet link, but only where
+    // signup is open (task 6232). The first render has no answer yet, so the
+    // link waits. `noMembershipSignup.test.tsx` proves the open case.
+    expect(html).not.toContain('href="/signup"');
   });
 
   it("copies a message that names only the person's own address", () => {
@@ -124,7 +105,7 @@ describe("a member", () => {
   it("gets the app", () => {
     member({ no_membership: false, organization: { id: "org-a", slug: "a", display_name: "A" }, features: ["chat"] });
     const html = shell();
-    expect(html).not.toContain(CHOOSER);
+    expect(text(html)).not.toContain(NO_MEMBERSHIP_TITLE);
     expect(html).toContain("THE-PAGE");
   });
 
@@ -133,6 +114,6 @@ describe("a member", () => {
   // Mutation: let `isOrgless` read the slug alone, and this fails.
   it("keeps the app when only the read of the organization failed", () => {
     member({ no_membership: false, organization: {}, features: ["chat"] });
-    expect(shell()).not.toContain(CHOOSER);
+    expect(text(shell())).not.toContain(NO_MEMBERSHIP_TITLE);
   });
 });

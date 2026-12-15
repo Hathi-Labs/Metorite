@@ -5,8 +5,9 @@
  * Aroh build draws the page of Metorite, with the same words and acts. Only
  * the brand name differs. The refresh flag alone picks the frame or the card.
  *
- * Both have two acts (review of task 6341): "Back to start", a link to `/`,
- * and "Sign out".
+ * Task 6341: an Aroh build adds two acts, "Back to start", a link to `/`,
+ * and "Sign out". The default brand keeps the page with no act (Ishaan,
+ * 2026-12-16: the new onboarding is Aroh only).
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -60,13 +61,15 @@ describe("the signup-off page", () => {
     const metorite = await signupOffPage("");
     const aroh = await signupOffPage("aroh");
     expect(aroh).toContain("If your company already uses Aroh");
-    expect(aroh.replaceAll("Aroh", "Metorite")).toBe(metorite);
-    // Two acts, as in Metorite: back to the start page, and sign out.
+    // Metorite keeps the page with no act. Aroh adds two, and nothing else.
+    expect(metorite).not.toMatch(/<(a|button)\b/);
     expect(acts(aroh)).toEqual(["Back to start", "Sign out"]);
+    const withoutActs = aroh.replace(/<div class="mt-6"><div data-signup-off-acts[\s\S]*$/, "");
+    expect(withoutActs.replaceAll("Aroh", "Metorite")).toBe(metorite.replace(/<\/div><\/div>$/, ""));
     expect(aroh).toMatch(/<a [^>]*href="\/"[^>]*>[\s\S]*?Back to start/);
   });
 
-  it("with the refresh flag on: the same frame page in both brands, with two acts", async () => {
+  it("with the refresh flag on: the same frame page in both brands, and the acts in Aroh only", async () => {
     // The Aroh test stack and app.aroh.si build with the flag on
     // (`deploy/gcp/env/workbench.env.local.template`), so this is the page that Aroh ships.
     vi.resetModules();
@@ -87,12 +90,12 @@ describe("the signup-off page", () => {
     expect(headingOf(metorite)).toBe("Signup is off here");
     expect(aroh).toContain('class="rf-frame');
     expect(aroh).not.toContain("data-onboarding-notice");
-    for (const html of [aroh, metorite]) {
-      expect(acts(html)).toEqual(["Back to start", "Sign out"]);
-      expect(html).toMatch(/<a [^>]*href="\/"[^>]*>[\s\S]*?Back to start/);
-      // In the frame, "Back to start" is the one main act.
-      expect(html.match(/data-variant="primary"/g)?.length ?? 0).toBe(1);
-    }
+    expect(acts(aroh)).toEqual(["Back to start", "Sign out"]);
+    expect(aroh).toMatch(/<a [^>]*href="\/"[^>]*>[\s\S]*?Back to start/);
+    // In the frame, "Back to start" is the one main act.
+    expect(aroh.match(/data-variant="primary"/g)?.length ?? 0).toBe(1);
+    // Metorite keeps the frame page with no act, as on main.
+    expect(metorite).not.toMatch(/<(a|button)\b/);
     vi.doUnmock("@/lib/designRefresh");
   });
 });

@@ -182,7 +182,7 @@ async function stub(page: Page, server: Server, opts: { me?: unknown; stale?: bo
   });
 }
 
-const welcome = (page: Page) => page.getByRole("dialog", { name: "Your company is ready" });
+const welcome = (page: Page) => page.getByRole("dialog", { name: "Your organization is ready" });
 const picker = (page: Page) => page.getByRole("dialog", { name: "What will you do most here?" });
 const panel = (page: Page) => page.locator("[data-assistant]");
 const chip = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
@@ -213,7 +213,7 @@ for (const width of [1280, 390]) {
       // Nothing opens under the dialog.
       await page.waitForTimeout(600);
       expect(server.helloCalls).toHaveLength(0);
-      await welcome(page).getByRole("button", { name: "Look around first" }).click();
+      await welcome(page).getByRole("button", { name: "Explore on my own first" }).click();
       await expect(welcome(page)).toHaveCount(0, { timeout: 2_000 });
       await expectHello(page);
       expect(server.helloCalls.map((c) => c.status)).toEqual([200]);

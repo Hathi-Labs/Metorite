@@ -35,7 +35,17 @@ const ALLOWED: Record<string, { uses: number; why: string }> = {
   "lib/designRefresh.ts": { uses: 1, why: "the colour mode of onboarding (§8.3)" },
   "lib/theme/storage.ts": { uses: 1, why: "the default colour mode of the brand (§3)" },
   "components/onboarding/OnboardingAct.tsx": { uses: 1, why: "the pill buttons of onboarding (§8.3)" },
-  "components/WelcomeDialog.tsx": { uses: 2, why: "the welcome frame, and a new Aroh founder goes to Connect my email (task 6341)" },
+  // Task 6341 (Ishaan, 2026-12-16): the new onboarding is Aroh only. Each
+  // view below has one check, which picks its Aroh arm or the view of before,
+  // so a Metorite build draws main's view.
+  "components/WelcomeDialog.tsx": {
+    uses: 3,
+    why: "task 6341: the welcome frame, the Aroh body of the welcome, and one read for the Aroh-only steps of the dialog",
+  },
+  "components/onboarding/NoMembership.tsx": { uses: 1, why: "task 6341: the Aroh chooser, or the screen of before" },
+  "app/signin/SignInForm.tsx": { uses: 1, why: "task 6341: the Aroh sign-in card, or the card of before" },
+  "app/signup/SignUpForm.tsx": { uses: 1, why: "task 6341: the Aroh sign-up form, or the form of before" },
+  "app/signup/page.tsx": { uses: 2, why: "task 6341: the two acts of the signup-off page, in the frame and on the card, Aroh only" },
 };
 
 function sourceFiles(dir: string): string[] {

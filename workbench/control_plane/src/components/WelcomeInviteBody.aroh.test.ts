@@ -68,7 +68,7 @@ describe("the founder's welcome on Aroh", () => {
 
   it("puts the popup in the frame, and gives the title and the lead the card's type", () => {
     const src = readFileSync(new URL("./WelcomeDialog.tsx", import.meta.url), "utf8");
-    expect(src).toContain('className={inFrame ? "rf-frame" : ""}');
+    expect(src).toContain('className={inFrame ? "rf-frame" : undefined}');
     expect(src).toContain('<span className="rf-display">{NEW_COMPANY_TITLE}</span>');
     expect(src).toContain('<span className="rf-lead">{newCompanyLead()}</span>');
     const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");

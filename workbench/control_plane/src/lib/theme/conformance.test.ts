@@ -933,9 +933,11 @@ describe("selects and file pickers go through the primitives", () => {
     "app/people/components/ProfilePanels.tsx": 1,
     "app/people/components/SkillsPanel.tsx": 2,
     "app/settings/billing/page.tsx": 1,
-    // The registered-state select of the form without the one-field flag.
-    // Task 6341 keeps it for Metorite, so the debt is main's, unchanged.
-    "app/signup/SignUpForm.tsx": 1,
+    // The registered-state select, once in each arm of the form. Task 6341
+    // (Ishaan, 2026-12-16) keeps main's form for the default brand, verbatim,
+    // and the Aroh form has the same select for a build without its one-field
+    // flag. Aroh ships with the flag, so a member never sees the second one.
+    "app/signup/SignUpForm.tsx": 2,
     // STU-LAND (task 5554). Not a bare <select>: the studio kit's own compositional `Select`
     // (`lib/studio/kit/select.tsx`), which draws `SelectButton` of the app. The regex cannot tell
     // the two apart, so the one use in the kit's record panel is pinned here.

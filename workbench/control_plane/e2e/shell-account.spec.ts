@@ -684,10 +684,10 @@ test.describe("no organization", () => {
   const ORGLESS = { ...MEMBER, features: [], organization: {} };
   const TWO = { ...THREE, others: [THREE.others[0]] };
   const card = (page: Page) => page.locator("[data-orgless-accounts]");
-  const title = /^Welcome(, \S+)?$/;
+  const title = "This address is not a member of any company here";
   // Task 6025: the screen names no other address until the person asks.
   const openCard = async (page: Page) => {
-    await page.getByRole("button", { name: "Not you? Sign in with another address", exact: true }).click();
+    await page.getByRole("button", { name: "Sign in with another address" }).click();
     await expect(card(page)).toBeVisible();
   };
 
@@ -705,10 +705,9 @@ test.describe("no organization", () => {
     await page.goto("/");
     await expect(page.getByRole("heading", { name: title })).toBeVisible();
     await expect(page.getByText("vjvarada@hathilabs.com")).toBeVisible();
-    for (const name of ["Not you? Sign in with another address", "Copy invite request", "I was invited — check again", "Sign out"]) {
+    for (const name of ["Sign in with another address", "Ask an admin", "Sign out"]) {
       await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
     }
-    await expect(page.getByRole("link", { name: "Create my company", exact: true })).toBeVisible();
     // No other address, and no part of the app.
     await expect(page.getByText(TWO.others[0].email)).toHaveCount(0);
     await expect(page.locator("[data-app-shell], [data-phone-nav-bar]")).toHaveCount(0);

@@ -6,7 +6,7 @@ import { currentIdentity } from "@/lib/gateway";
 import { signInErrorMessage } from "../signin/errorCopy";
 import SignUpForm from "./SignUpForm";
 import { SignupOffActs } from "./SignupOffActs";
-import { productName } from "@/lib/brand";
+import { arohLook, productName } from "@/lib/brand";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import { onboardingFrameOn } from "@/lib/designRefresh";
 
@@ -38,8 +38,9 @@ export const dynamic = "force-dynamic";
  * `errorCopy`'s `SignupDisabled` gives, because it is the same fact, and a
  * second phrasing of one refusal is how two surfaces come to disagree.
  *
- * It has two acts (review of task 6341): "Back to start" and "Sign out"
- * (`SignupOffActs`). Before, it had none, and the browser was the only way out.
+ * In an Aroh build it has two acts (review of task 6341): "Back to start" and
+ * "Sign out" (`SignupOffActs`). Before, it had none, and the browser was the
+ * only way out. The default brand keeps the page with no act, as before.
  */
 function SignupOff() {
   // AROH-8 (task 4947): the design refresh, stage 8a. Off, the card below.
@@ -52,7 +53,7 @@ function SignupOff() {
         heading="Signup is off here"
         lead="Ask your admin to invite you, then sign in."
       >
-        <SignupOffActs frame />
+        {arohLook() ? <SignupOffActs frame /> : undefined}
       </OnboardingFrame>
     );
   }
@@ -69,9 +70,11 @@ function SignupOff() {
           If your company already uses {productName()}, ask your organization&apos;s
           admin to invite your email address. Then sign in as usual.
         </p>
-        <div className="mt-6">
-          <SignupOffActs frame={false} />
-        </div>
+        {arohLook() && (
+          <div className="mt-6">
+            <SignupOffActs frame={false} />
+          </div>
+        )}
       </div>
     </div>
   );

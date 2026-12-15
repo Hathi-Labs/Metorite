@@ -396,15 +396,15 @@ test("a founder's welcome follows the question and the apps, one dialog at a tim
   await page.goto("/settings/appearance?welcome=new-org");
   await expect(question(page)).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(1);
-  await expect(question(page)).toContainText("Your company is ready, and you are its owner.");
+  await expect(question(page)).toContainText("Your organization is ready");
   await question(page).getByRole("button", { name: /Run the company/ }).click();
   await expect(appsStep(page)).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await appsStep(page).getByRole("button", { name: "Done" }).click();
-  const welcome = page.getByRole("dialog", { name: "Your company is ready" });
+  const welcome = page.getByRole("dialog", { name: "Your organization is ready" });
   await expect(welcome).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(1);
-  await welcome.getByRole("button", { name: "Look around first" }).click();
+  await welcome.getByRole("button", { name: "Explore on my own first" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page).toHaveURL(/\/settings\/appearance$/);
 });
@@ -417,14 +417,14 @@ test("a founder's welcome follows the question and the apps, one dialog at a tim
 // server's does. Mutation, seen to fail first: put `router.replace(pathname)`
 // back in `close`, and all three cases fail with the dialog still open.
 
-const founderWelcome = (page: Page) => page.getByRole("dialog", { name: "Your company is ready" });
+const founderWelcome = (page: Page) => page.getByRole("dialog", { name: "Your organization is ready" });
 const FOUNDER = { ...MEMBER, is_admin: true, roles: ["owner"] };
 
 test.describe("a slow server never holds the founder's welcome open", () => {
   const ways: Array<[string, (page: Page) => Promise<void>]> = [
     ["the header's X", (page) => founderWelcome(page).getByRole("button", { name: "Close" }).click()],
     ["Escape", (page) => page.keyboard.press("Escape")],
-    ["Look around first", (page) => founderWelcome(page).getByRole("button", { name: "Look around first" }).click()],
+    ["Explore on my own first", (page) => founderWelcome(page).getByRole("button", { name: "Explore on my own first" }).click()],
   ];
   for (const [name, leave] of ways) {
     test(`${name} closes it at once on My Day`, async ({ page }) => {
