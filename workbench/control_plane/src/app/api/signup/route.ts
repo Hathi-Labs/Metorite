@@ -66,11 +66,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     gstin: str(body.gstin),
     // How many people will use Metorite — the Core seats the new organization
     // is born with. Relayed as the caller sent it and deliberately NOT coerced
-    // here: the gateway owns the range (`_team_size`, 1..MAX_TEAM_SIZE), and a
-    // second opinion in this hop is a second fence that can drift from the real
-    // one. Absent stays absent, so the gateway applies its own default
-    // (`signup_default_core_seats`, task 6341). The form sends no team size,
-    // state or GSTIN now, and the gateway takes all three as optional.
+    // here: the gateway owns the range (`_team_size`, 1..signup_max_team_size),
+    // and a second opinion in this hop is a second fence that can drift from
+    // the real one. Absent stays absent, so the gateway applies its own default
+    // (`signup_default_core_seats`, task 6341). Aroh's one-field form sends no
+    // team size, state or GSTIN, and Aroh's gateway settings take all three as
+    // optional. Metorite's form sends all three, as before.
     team_size: body.team_size,
   };
 

@@ -8,7 +8,7 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { forgetThisDevice } from "@/lib/push";
 import { clearOutbox } from "@/lib/chatOutbox";
-import { Input } from "@/components/ui/Input";
+import { Input, Select } from "@/components/ui/Input";
 import { RESERVED_LABELS, SLUG_RE, suggestSlug } from "@/lib/subdomain";
 
 import { signInErrorMessage } from "../signin/errorCopy";
@@ -21,14 +21,95 @@ import { markModeAsked, saveModeChoice } from "@/lib/theme/storage";
 import type { ThemeMode } from "@/lib/theme/types";
 
 /**
- * Task 6341 (founder decision, 2026-12-15): the form asks ONE thing, the
- * company name. The registered state, the GSTIN and the team size left this
- * step, so they are optional at signup. No step collects them yet. A
- * follow-up task collects the state and the GSTIN before the first invoice.
- * The gateway (`signup.py`) takes all three as optional, and a body with no team size gets
- * the gateway setting `signup_default_core_seats`, so invited colleagues are
- * not refused at a cap of one seat.
+ * True when the form asks ONE thing, the company name (task 6341). This is
+ * Aroh's setting (Ishaan, 2026-12-16): `NEXT_PUBLIC_SIGNUP_ONE_FIELD=1` in
+ * `deploy/gcp/env/workbench.env.local.template`. The gateway half sets
+ * `SIGNUP_STATE_OPTIONAL=true`, `SIGNUP_MAX_TEAM_SIZE=250` and
+ * `SIGNUP_DEFAULT_CORE_SEATS=25`, so a body with only the name provisions
+ * with 25 seats.
+ *
+ * Unset, the form asks what it asked before: the registered state, the
+ * GSTIN and the team size. Metorite keeps D33.4a (a required state, a checked
+ * GSTIN) and D123.3 (a cap of ten, one seat by default).
+ *
+ * ⚠️ Read the literal `process.env.NEXT_PUBLIC_SIGNUP_ONE_FIELD`. Next inlines
+ * only that form into the browser bundle (`publicFlags.test.ts`). It is read
+ * at render, so a test can set it with `vi.stubEnv`.
  */
+export function signupOneField(): boolean {
+  return process.env.NEXT_PUBLIC_SIGNUP_ONE_FIELD === "1";
+}
+
+/**
+ * India's GST-registered states and union territories, keyed by the two-letter
+ * code the Console org row stores as `billing_state` (slice 2's fixtures use
+ * `"KA"`).
+ *
+ * AGENT-PROPOSED DEFAULT (D16/D17 — the owner may overrule the exact codes and
+ * list): the gateway (`signup.py`) is the fence for the value; this Select is
+ * only the affordance, so a two-letter code is the pragmatic wire form. Kept a
+ * plain data table, not chrome — no colour, no theme decision.
+ */
+const REGISTERED_STATES: readonly { code: string; name: string }[] = [
+  { code: "AN", name: "Andaman and Nicobar Islands" },
+  { code: "AP", name: "Andhra Pradesh" },
+  { code: "AR", name: "Arunachal Pradesh" },
+  { code: "AS", name: "Assam" },
+  { code: "BR", name: "Bihar" },
+  { code: "CH", name: "Chandigarh" },
+  { code: "CT", name: "Chhattisgarh" },
+  { code: "DN", name: "Dadra and Nagar Haveli and Daman and Diu" },
+  { code: "DL", name: "Delhi" },
+  { code: "GA", name: "Goa" },
+  { code: "GJ", name: "Gujarat" },
+  { code: "HR", name: "Haryana" },
+  { code: "HP", name: "Himachal Pradesh" },
+  { code: "JK", name: "Jammu and Kashmir" },
+  { code: "JH", name: "Jharkhand" },
+  { code: "KA", name: "Karnataka" },
+  { code: "KL", name: "Kerala" },
+  { code: "LA", name: "Ladakh" },
+  { code: "LD", name: "Lakshadweep" },
+  { code: "MP", name: "Madhya Pradesh" },
+  { code: "MH", name: "Maharashtra" },
+  { code: "MN", name: "Manipur" },
+  { code: "ML", name: "Meghalaya" },
+  { code: "MZ", name: "Mizoram" },
+  { code: "NL", name: "Nagaland" },
+  { code: "OD", name: "Odisha" },
+  { code: "PY", name: "Puducherry" },
+  { code: "PB", name: "Punjab" },
+  { code: "RJ", name: "Rajasthan" },
+  { code: "SK", name: "Sikkim" },
+  { code: "TN", name: "Tamil Nadu" },
+  { code: "TG", name: "Telangana" },
+  { code: "TR", name: "Tripura" },
+  { code: "UP", name: "Uttar Pradesh" },
+  { code: "UK", name: "Uttarakhand" },
+  { code: "WB", name: "West Bengal" },
+];
+
+// Client-side MIRROR of the gateway's GSTIN shape (advisory UX only —
+// `signup.py`'s `_GSTIN_RE` is the real fence). Kept byte-identical so a typo is
+// caught before the round-trip, never to REPLACE the server check.
+const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+
+/**
+ * The upper bound on the team size this form will submit.
+ *
+ * ⚠️ A MIRROR of the gateway setting `signup_max_team_size`, whose default of
+ * ten is the fence on Metorite (`gateway/routes/signup.py`, D123.3). Kept here
+ * only so the field can refuse before the round trip, exactly as `GSTIN_RE`
+ * above mirrors `_GSTIN_RE`. Every Core seat granted at signup is a free trial
+ * seat, so the bound is an abuse limit rather than a product limit — a larger
+ * team is a sales conversation, and an operator can raise the count at
+ * activation. The one-field form (Aroh) has no team-size field, so Aroh's max
+ * of 250 needs no mirror here.
+ *
+ * OWNER-RULED 2026-09-15: ten.
+ */
+const MAX_TEAM_SIZE = 10;
+
 
 /**
  * The slug vocabulary — **both halves imported, neither mirrored** (repair round
@@ -140,6 +221,9 @@ export default function SignUpForm({
   const { data: session } = useSession();
   // The refresh frame (AROH-8), or the Aroh look of it (AROH-10f, task 6050).
   const frame = onboardingFrameOn();
+  // Task 6341: the one-field form of Aroh. Unset, the form asks the
+  // registered state, the team size and the GSTIN too, as before.
+  const oneField = signupOneField();
   const [displayName, setDisplayName] = useState("");
   const [slug, setSlug] = useState("");
   // The address follows the company name until the founder edits it by hand —
@@ -155,6 +239,21 @@ export default function SignUpForm({
   const [nameMissing, setNameMissing] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
   const slugRef = useRef<HTMLInputElement>(null);
+  const [state, setState] = useState("");
+  const [gstin, setGstin] = useState("");
+  // How many people will use the product — the Core seats the new
+  // organization is born with. It exists because the answer used to be ONE,
+  // silently: the Console's default, which this flow never overrode. The
+  // founder took that seat, the WelcomeDialog told them to invite their team,
+  // and the first colleague's sign-in was refused at the cap with "ask your
+  // admin for an invite" — to the admin who had just invited them. Defaults to
+  // 1, so a solo founder is charged for nothing they did not ask for.
+  const [teamSize, setTeamSize] = useState("1");
+  // A submit with a blank state shows its error under the field.
+  const [stateMissing, setStateMissing] = useState(false);
+  const stateRef = useRef<HTMLSelectElement>(null);
+  const teamSizeRef = useRef<HTMLInputElement>(null);
+  const gstinRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   // The refusal that means "this address already has an organization". The
   // box then carries the way out itself (owner request, 2026-10-09).
@@ -171,7 +270,18 @@ export default function SignUpForm({
   // A name such as "Admin", or one with no Latin letters, makes an address
   // that cannot be used. Then the field opens by itself, with the reason.
   const showSlugField = editingSlug || (nameGiven && !slugOk);
-  const canSubmit = nameGiven && slugOk && !pending;
+  const trimmedGstin = gstin.trim().toUpperCase();
+  const stateOk = state !== "";
+  const gstinOk = trimmedGstin === "" || GSTIN_RE.test(trimmedGstin);
+  // Advisory UX only — `signup.py`'s `_team_size` is the fence, and it owns the
+  // bound. Mirrored here so a typo is caught before the round trip.
+  const teamSizeOk =
+    /^[0-9]+$/.test(teamSize.trim()) &&
+    Number(teamSize.trim()) >= 1 &&
+    Number(teamSize.trim()) <= MAX_TEAM_SIZE;
+  // The one-field form asks none of the three, so none can block it.
+  const detailsOk = oneField || (stateOk && gstinOk && teamSizeOk);
+  const canSubmit = nameGiven && slugOk && detailsOk && !pending;
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -182,9 +292,14 @@ export default function SignUpForm({
       if (!nameGiven) {
         setNameMissing(true);
         nameRef.current?.focus();
-      } else {
+      } else if (!slugOk) {
         setEditingSlug(true);
         slugRef.current?.focus();
+      } else {
+        // The form without the flag: the first of the state, the team size
+        // and the GSTIN that needs a fix takes the focus.
+        setStateMissing(!stateOk);
+        (!stateOk ? stateRef : !teamSizeOk ? teamSizeRef : gstinRef).current?.focus();
       }
       return;
     }
@@ -194,16 +309,28 @@ export default function SignUpForm({
     try {
       // POSTs to the NEXT hop, never the gateway directly: the gateway's
       // provision route is BFF-internal and session-email-only, so the hop is
-      // what attaches the acting identity. The body carries only the name and
-      // the address — the owner is the session email, added server-side (R11).
-      // No team size: the gateway grants its `signup_default_core_seats`.
+      // what attaches the acting identity. The owner is the session email,
+      // added server-side (R11). The one-field form (Aroh) sends only the name
+      // and the address, and the gateway grants its
+      // `signup_default_core_seats`. The form without the flag sends the
+      // state, the GSTIN and the team size too.
       const res = await fetch("/api/signup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          slug: trimmedSlug,
-          display_name: displayName.trim(),
-        }),
+        body: JSON.stringify(
+          oneField
+            ? { slug: trimmedSlug, display_name: displayName.trim() }
+            : {
+                slug: trimmedSlug,
+                display_name: displayName.trim(),
+                registered_state: state,
+                gstin: trimmedGstin,
+                // A NUMBER on the wire, not the input's string: the gateway
+                // accepts both, and sending the typed value keeps the
+                // contract obvious.
+                team_size: Number(teamSize.trim()),
+              },
+        ),
       });
 
       // No session behind the form (e.g. reached directly) — the hop answers
@@ -466,9 +593,99 @@ export default function SignUpForm({
             </label>
           )}
 
+          {/* Task 6341: the form without the flag (Metorite) asks the three
+              that it asked before, with the same checks (D33.4a, D123.3).
+              The one-field form of Aroh asks none of them. */}
+          {!oneField && (
+            <>
+              <label className="flex flex-col gap-2 text-left">
+                <span className="text-sm font-medium text-foreground">Registered state</span>
+                <Select
+                  ref={stateRef}
+                  inputSize="lg"
+                  value={state}
+                  onChange={(e) => {
+                    setState(e.target.value);
+                    if (e.target.value !== "") setStateMissing(false);
+                  }}
+                  aria-required="true"
+                  aria-invalid={stateMissing || undefined}
+                  aria-describedby={stateMissing ? "signup-state-error" : undefined}
+                >
+                  <option value="" disabled>
+                    Select a state…
+                  </option>
+                  {REGISTERED_STATES.map((s) => (
+                    <option key={s.code} value={s.code}>
+                      {s.name}
+                    </option>
+                  ))}
+                </Select>
+                {stateMissing && (
+                  <span id="signup-state-error" className="text-xs text-destructive">
+                    Choose the state where your company is registered.
+                  </span>
+                )}
+              </label>
+
+              <label className="flex flex-col gap-2 text-left">
+                <span className="text-sm font-medium text-foreground">
+                  How many people will use {productName()}?
+                </span>
+                <Input
+                  ref={teamSizeRef}
+                  inputSize="lg"
+                  type="number"
+                  min={1}
+                  max={MAX_TEAM_SIZE}
+                  value={teamSize}
+                  onChange={(e) => setTeamSize(e.target.value)}
+                  autoComplete="off"
+                  aria-invalid={(teamSize.trim() !== "" && !teamSizeOk) || undefined}
+                />
+                {teamSize.trim() !== "" && !teamSizeOk ? (
+                  <span className="text-xs text-destructive">
+                    Enter a whole number between 1 and {MAX_TEAM_SIZE}.
+                  </span>
+                ) : (
+                  // The standing explanation. It has to say that inviting
+                  // people LATER is fine, or the founder reads the field as a
+                  // permanent commitment and picks a number to be safe.
+                  <span className="text-xs text-muted-foreground">
+                    {frame
+                      ? "You can change this later."
+                      : "Sets how many seats your workspace starts with, you included. You can change this later from Settings."}
+                  </span>
+                )}
+              </label>
+
+              <label className="flex flex-col gap-2 text-left">
+                <span className="text-sm font-medium text-foreground">
+                  GSTIN <span className="font-normal text-muted-foreground">(optional)</span>
+                </span>
+                <Input
+                  ref={gstinRef}
+                  inputSize="lg"
+                  value={gstin}
+                  onChange={(e) => setGstin(e.target.value)}
+                  placeholder="e.g. 27AAPFU0939F1ZV"
+                  autoCapitalize="characters"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  aria-invalid={(trimmedGstin !== "" && !gstinOk) || undefined}
+                />
+                {trimmedGstin !== "" && !gstinOk && (
+                  <span className="text-xs text-destructive">
+                    That GSTIN does not look valid.
+                  </span>
+                )}
+              </label>
+            </>
+          )}
+
           <div className="flex flex-col gap-3">
             {/* Never disabled before a submit: a grey act reads as broken.
-                The submit checks the name and the address (task 6341). */}
+                The submit checks each field that the form asks (task 6341). */}
             <OnboardingAct type="submit" loading={pending}>
               Create my company
             </OnboardingAct>

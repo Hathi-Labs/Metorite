@@ -232,12 +232,12 @@ describe("the /api/signup Next hop is the one door to the gateway (R11)", () => 
   });
 });
 
-describe("the form asks ONE thing, the company name (task 6341)", () => {
-  // Founder decision, 2026-12-15. The registered state, the GSTIN and the team
-  // size left the sign-up form, so they are optional at signup. A follow-up
-  // task collects the state and the GSTIN before the first invoice. No step
-  // collects them yet. The gateway takes all three as optional, and a body
-  // with no team size gets `signup_default_core_seats` (25), never one seat.
+describe("the form asks the company name first (task 6341)", () => {
+  // Ishaan, 2026-12-16: the one-field form is Aroh's setting
+  // (`NEXT_PUBLIC_SIGNUP_ONE_FIELD=1`), with the gateway settings 250, 25 and
+  // an optional state. Without the flag, the form asks the registered state,
+  // the GSTIN and the team size too, as Metorite did (D33.4a, D123.3).
+  // `signupFields.test.tsx` renders both positions.
 
   it("asks the company name as a question, with one button", () => {
     expect(form).toContain("What is your company called?");
@@ -247,17 +247,27 @@ describe("the form asks ONE thing, the company name (task 6341)", () => {
     expect(form).not.toContain("Create new organization");
   });
 
-  it("sends only the name and the address", () => {
-    const send = form.slice(form.indexOf("body: JSON.stringify({"), form.indexOf("}),", form.indexOf("body: JSON.stringify({")));
-    expect(send).toContain("slug: trimmedSlug");
-    expect(send).toContain("display_name: displayName.trim()");
-    for (const gone of ["registered_state", "gstin", "team_size"]) expect(send).not.toContain(gone);
+  it("reads the flag as the literal that Next inlines", () => {
+    expect(form).toContain('process.env.NEXT_PUBLIC_SIGNUP_ONE_FIELD === "1"');
   });
 
-  it("has no state, GSTIN or team-size field, and no cap of ten", () => {
-    for (const gone of ["Registered state", "REGISTERED_STATES", "GSTIN_RE", "teamSize", "How many people", "MAX_TEAM_SIZE", "<Select"]) {
-      expect(form).not.toContain(gone);
+  it("sends only the name and the address with the flag, and the three fields without it", () => {
+    const start = form.indexOf("body: JSON.stringify(");
+    const send = form.slice(start, form.indexOf("});", start));
+    const [one, full] = send.split(/\n\s*: \{/);
+    expect(full).toBeDefined();
+    expect(one).toMatch(/oneField\s*\?\s*\{ slug: trimmedSlug, display_name: displayName\.trim\(\) \}/);
+    for (const gone of ["registered_state", "gstin", "team_size"]) expect(one).not.toContain(gone);
+    for (const key of ["registered_state: state", "gstin: trimmedGstin", "team_size: Number(teamSize.trim())"]) {
+      expect(full).toContain(key);
     }
+  });
+
+  it("keeps Metorite's checks without the flag: a cap of ten, a GSTIN shape and a state", () => {
+    // A MIRROR of the gateway default `signup_max_team_size` (D123.3).
+    expect(form).toContain("const MAX_TEAM_SIZE = 10;");
+    expect(form).toContain("const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;");
+    expect(form).toMatch(/detailsOk = oneField \|\| \(stateOk && gstinOk && teamSizeOk\)/);
   });
 
   it("shows the address as one quiet line, with Change", () => {
@@ -270,7 +280,7 @@ describe("the form asks ONE thing, the company name (task 6341)", () => {
     expect(form).toContain("SLUG_RE.test(trimmedSlug)");
     expect(form).toContain("RESERVED.has(");
     expect(form).toMatch(/showSlugField = editingSlug \|\| \(nameGiven && !slugOk\)/);
-    expect(form).toMatch(/canSubmit = nameGiven && slugOk && !pending/);
+    expect(form).toMatch(/canSubmit = nameGiven && slugOk && detailsOk && !pending/);
   });
 
   it("asks no colour mode, and records the shown mode as the answer (task 6341)", () => {
@@ -286,6 +296,8 @@ describe("the form asks ONE thing, the company name (task 6341)", () => {
     expect(form).toMatch(/<OnboardingAct type="submit" loading=\{pending\}>/);
     expect(form).not.toContain("disabled={!canSubmit}");
     expect(form).toMatch(/if \(!canSubmit\) \{[\s\S]{0,400}nameRef\.current\?\.focus\(\)[\s\S]{0,200}slugRef\.current\?\.focus\(\)/);
+    // Without the flag, the first of the three that needs a fix takes the focus.
+    expect(form).toMatch(/\(!stateOk \? stateRef : !teamSizeOk \? teamSizeRef : gstinRef\)\.current\?\.focus\(\)/);
     expect(form).toContain('aria-describedby={nameMissing ? "signup-name-error" : undefined}');
   });
 
