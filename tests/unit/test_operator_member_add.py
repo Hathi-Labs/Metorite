@@ -375,7 +375,7 @@ def test_aroh_template_leaves_purge_out():
 
     text = Path(__file__).resolve().parents[2].joinpath(
         "deploy/gcp/env/app.env.template").read_text(encoding="utf-8")
-    line = next(l for l in text.splitlines() if l.startswith("GATEWAY_OPERATOR_ACTS="))
+    line = next(ln for ln in text.splitlines() if ln.startswith("GATEWAY_OPERATOR_ACTS="))
     acts = {a.strip() for a in line.split("=", 1)[1].split(",")}
     assert "purge" not in acts
     assert "member_add" in acts
@@ -384,6 +384,7 @@ def test_aroh_template_leaves_purge_out():
 def test_every_door_route_names_a_known_act():
     import re
     from pathlib import Path
+
     from gateway.routes import operator as op
 
     src = Path(op.__file__).read_text(encoding="utf-8")
