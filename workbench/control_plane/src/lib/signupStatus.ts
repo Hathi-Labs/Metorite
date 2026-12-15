@@ -13,7 +13,7 @@
  * the fail-closed rule of task 6232, and the functions above, unchanged.
  *
  * Fence: `components/onboarding/noMembershipSignup.test.tsx`, and
- * `noMembershipChooser.aroh.test.tsx` for the Aroh answer.
+ * `noMembershipChooserSignup.aroh.test.tsx` for the Aroh answer.
  */
 import { useEffect, useState } from "react";
 

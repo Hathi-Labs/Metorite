@@ -6,7 +6,10 @@
  *
  * 1. One frame. Both brands draw `OnboardingFrame`, with one layout, one
  *    heading, the same words and the same acts. The Metorite frame is the
- *    frame of before, byte for byte.
+ *    frame of before, byte for byte. Task 6341 (Ishaan, 2026-12-16) makes
+ *    one exception: the sign-in card, the sign-up form and the no-company
+ *    screen have new words and acts in an Aroh build only. Each has one
+ *    brand check, and a Metorite build draws the view of before.
  * 2. The skin of Aroh: its lockup, its photographs of the scene in the light
  *    and the dark mode, its tokens and its pill acts. Nothing else differs.
  * 3. The colours of the acts sit in the brand layer of `globals.css`, under

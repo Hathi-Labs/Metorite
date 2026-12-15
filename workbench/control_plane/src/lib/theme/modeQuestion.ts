@@ -17,10 +17,10 @@
  * come before the read, and never writes over a saved server copy.
  *
  * Only a member who joined after the cut-over gets it (`defaultMode.ts`),
- * and only with the design refresh flag on. The sign-up form does not ask
- * (task 6341). At the create, it records the mode that the form shows as the
- * founder's answer and sets the marker. So a founder never sees the question,
- * and it never opens over the founder's welcome.
+ * and only with the design refresh flag on. A founder answers on the sign-up
+ * form, and that answer sets the marker, so a founder never sees it.
+ * The Aroh form does not ask (task 6341). At the create, it records the mode
+ * that the form shows as the founder's answer and sets the marker.
  *
  * Three states. `ThemeProvider` HOLDS the question at the bind when the
  * member may get it, then opens it or lets it go after the read.
