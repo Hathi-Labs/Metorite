@@ -802,6 +802,15 @@ production. `deploy/gcp/parity/` holds the overlays, and
 Jev decide has its own key, `aroh-decide`. Turn it on only after the operator
 console binds `tier-decide`. A Gemini vendor for decide is task 6347.
 
+## 7c. Microsoft sign-in needs a verified domain (task 6349)
+
+Microsoft sign-in takes any Entra directory, so the `email` claim alone does
+not prove who signs in. The switch `aroh-microsoft-verified-domain` makes the
+app refuse a token without `xms_edov: true`. It is off by default. Before you
+turn it on, add the optional claim `xms_edov` to the Entra app, and set
+`removeUnverifiedEmailClaim` to `true` through Microsoft Graph.
+`deploy/gcp/README.md` §5d owns the steps.
+
 ## 8. The coding eval of 2026-11-18 and 19
 
 The eval replayed four merged PRs: #2490, #2349, #2561 and #2566. Each tool got

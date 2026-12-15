@@ -223,7 +223,7 @@ def _render(tmp_path: Path, *, switch: str, state: str | None,
         "load() { [ -n \"${cache[$1]+x}\" ] && return 0; "
         "if [ \"$1\" = cc-org-key ]; then cache[$1]=\"$ORG_KEY\"; else cache[$1]=\"fake-$1\"; fi; }\n"
         "prefix=aroh-prod base=example.test sql_ip=10.44.0.10 sslmode=verify-ca\n"
-        "demo_email='' email_otp=false gmail_connect=false gmail_members=''\n"
+        "demo_email='' email_otp=false ms_verified=false gmail_connect=false gmail_members=''\n"
         "email_sync=false router_serving=true\n"
         "seed='none'\n"
         + _render_code()
