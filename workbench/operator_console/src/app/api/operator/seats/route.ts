@@ -110,21 +110,35 @@ export async function POST(request: Request): Promise<Response> {
     const seated = await assignSeat({ org_slug: slug, plan_slug: plan, email }, d);
     if (seated.status !== 200) return relay(seated);
     const seat = readBody(seated.body) as { seat?: unknown } | null;
-    const tookSeat = seat?.seat !== "already_held";
+    // Fail closed: only an explicit "allocated" says this call took the seat.
+    // A missing field (an older Console) keeps the seat on a refusal.
+    const tookSeat = seat?.seat === "allocated";
 
-    // 2 — the tenant plane. A gateway that does not answer (a restart, a
-    // dropped connection) is a refusal like any other: the seat goes back.
-    let tenant: { status: number; body: string };
-    try {
-      tenant = await addTenantMember(slug, email);
-    } catch (e) {
-      if (e instanceof TenantDoorUnconfigured) throw e;
-      tenant = {
-        status: 502,
-        body: JSON.stringify({ detail: "the gateway did not answer" }),
-      };
-    }
+    // 2 — the tenant plane. The door is idempotent, so a gateway that does
+    // not answer (a throw or a 5xx) gets one retry. After that the result is
+    // UNKNOWN: the gateway may have made the member, or a second press may
+    // rely on this seat. So the seat stays, and only a clear 4xx refusal
+    // gives it back.
+    const callDoor = async (): Promise<{ status: number; body: string }> => {
+      try {
+        return await addTenantMember(slug, email);
+      } catch (e) {
+        if (e instanceof TenantDoorUnconfigured) throw e;
+        return { status: 502, body: JSON.stringify({ detail: "the gateway did not answer" }) };
+      }
+    };
+    let tenant = await callDoor();
+    if (tenant.status >= 500) tenant = await callDoor();
     const member = readBody(tenant.body);
+    if (tenant.status >= 500) {
+      return json(502, {
+        error:
+          `the app did not confirm that ${email} is a member: ${tenantReason(member)}. ` +
+          "The seat stays. Press Assign seat again: a repeat is safe.",
+        refused_by: "tenant",
+        tenant: member,
+      });
+    }
     if (tenant.status !== 200) {
       let given: string;
       if (tookSeat) {

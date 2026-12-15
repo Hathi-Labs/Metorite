@@ -155,7 +155,7 @@ def world(promoted, monkeypatch):  # noqa: F811 — a fixture
     async def _org_for(slug: str):
         return {"h3rls-a": promoted.org_a, "h3rls-b": promoted.org_b}.get(slug)
 
-    monkeypatch.setattr(op, "_require_operator_token", lambda _t: None)
+    monkeypatch.setattr(op, "_require_operator_token", lambda *_a: None)
     monkeypatch.setattr(offboard, "organization_id_for_slug", _org_for)
     monkeypatch.setattr(op, "mirror_identity_membership", _mirror)
     monkeypatch.setattr(op, "mirror_membership_status", _status)
@@ -319,3 +319,73 @@ async def test_an_org_made_by_signup_has_the_member_role_the_door_gives(world, m
     assert out["roles"] == ["member"]
     assert _row(world, a)["org"] == org
     assert _roles(world, a) == ["member"]
+
+
+# ── GATEWAY_OPERATOR_ACTS: the per-deployment act list (task 6348) ──────────
+
+def _arm(monkeypatch, acts: str | None) -> None:
+    monkeypatch.setenv("GATEWAY_OPERATOR_TOKEN", "t" * 40)
+    if acts is None:
+        monkeypatch.delenv("GATEWAY_OPERATOR_ACTS", raising=False)
+    else:
+        monkeypatch.setenv("GATEWAY_OPERATOR_ACTS", acts)
+
+
+def test_unset_act_list_allows_every_act(monkeypatch):
+    from fastapi import HTTPException  # noqa: F401
+    from gateway.routes import operator as op
+
+    _arm(monkeypatch, None)
+    for act in sorted(op.OPERATOR_ACTS):
+        op._require_operator_token("t" * 40, act)
+
+
+def test_blank_act_list_allows_every_act(monkeypatch):
+    from gateway.routes import operator as op
+
+    _arm(monkeypatch, "  ")
+    op._require_operator_token("t" * 40, "purge")
+
+
+def test_act_list_refuses_a_left_out_act_with_403(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from gateway.routes import operator as op
+
+    _arm(monkeypatch, "member_add, rename")
+    op._require_operator_token("t" * 40, "member_add")
+    with pytest.raises(HTTPException) as e:
+        op._require_operator_token("t" * 40, "purge")
+    assert e.value.status_code == 403
+
+
+def test_bad_token_is_401_before_the_act_check(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from gateway.routes import operator as op
+
+    _arm(monkeypatch, "member_add")
+    with pytest.raises(HTTPException) as e:
+        op._require_operator_token("x" * 40, "purge")
+    assert e.value.status_code == 401
+
+
+def test_aroh_template_leaves_purge_out():
+    from pathlib import Path
+
+    text = Path(__file__).resolve().parents[2].joinpath(
+        "deploy/gcp/env/app.env.template").read_text(encoding="utf-8")
+    line = next(l for l in text.splitlines() if l.startswith("GATEWAY_OPERATOR_ACTS="))
+    acts = {a.strip() for a in line.split("=", 1)[1].split(",")}
+    assert "purge" not in acts
+    assert "member_add" in acts
+
+
+def test_every_door_route_names_a_known_act():
+    import re
+    from pathlib import Path
+    from gateway.routes import operator as op
+
+    src = Path(op.__file__).read_text(encoding="utf-8")
+    named = re.findall(r'_require_operator_token\(x_operator_token, "([a-z_]+)"\)', src)
+    assert len(named) == 7 and set(named) == op.OPERATOR_ACTS

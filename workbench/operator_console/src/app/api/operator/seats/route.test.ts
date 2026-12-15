@@ -139,22 +139,39 @@ describe("Aroh, Core seat — the seat AND the membership", () => {
 
   it("a tenant refusal keeps a seat the person already held", async () => {
     assignSeat.mockResolvedValue(ok({ assigned: true, seat: "already_held" }));
-    addTenantMember.mockResolvedValue({ status: 503, body: JSON.stringify({ detail: "GATEWAY_OPERATOR_TOKEN is not configured" }) });
+    addTenantMember.mockResolvedValue({ status: 409, body: JSON.stringify({ detail: { reason: "member_removed", message: "removed" } }) });
     const res = await POST(req(good()));
-    expect(res.status).toBe(502);
-    expect(calls).toEqual(["seat", "tenant"]);
+    expect(res.status).toBe(409);
+    expect(releaseSeat).not.toHaveBeenCalled();
     expect((await res.json()).error).toContain("They keep the seat they already held.");
   });
 
-  it("a gateway that does not answer is a refusal, and the seat goes back", async () => {
+  it("a Console answer with no seat field keeps the seat on a refusal (fail closed)", async () => {
+    assignSeat.mockResolvedValue(ok({ assigned: true }));
+    addTenantMember.mockResolvedValue({ status: 409, body: JSON.stringify({ detail: { reason: "member_removed", message: "removed" } }) });
+    const res = await POST(req(good()));
+    expect(res.status).toBe(409);
+    expect(releaseSeat).not.toHaveBeenCalled();
+  });
+
+  it("a gateway that does not answer gets one retry, and then the seat stays", async () => {
     addTenantMember.mockRejectedValue(new TypeError("fetch failed"));
     const res = await POST(req(good()));
     expect(res.status).toBe(502);
-    expect(calls).toEqual(["seat", "tenant", "release"]);
+    expect(addTenantMember).toHaveBeenCalledTimes(2);
+    expect(releaseSeat).not.toHaveBeenCalled();
     const body = await res.json();
-    expect(body.error).toBe(
-      `the app did not make ${EMAIL} a member: the gateway did not answer. The seat was given back.`,
-    );
+    expect(body.error).toContain("The seat stays. Press Assign seat again");
+  });
+
+  it("a 5xx then a success on the retry makes the member", async () => {
+    addTenantMember
+      .mockResolvedValueOnce({ status: 502, body: "{}" })
+      .mockResolvedValueOnce(ok({ status: "added" }));
+    const res = await POST(req(good()));
+    expect(res.status).toBe(200);
+    expect(addTenantMember).toHaveBeenCalledTimes(2);
+    expect(releaseSeat).not.toHaveBeenCalled();
   });
 
   it("a roster failure still answers 200, because the person can sign in", async () => {
