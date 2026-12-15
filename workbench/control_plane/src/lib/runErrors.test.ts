@@ -10,22 +10,18 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { ErrorCardView } from "@/components/ChatErrorCard";
-import { brandFor } from "@/lib/brand";
 import { canRetry, retryPlan } from "@/lib/chatRetry";
 import {
-  AI_SETUP_WORDS,
   ChatRunError,
   RUN_ERROR_WORDS,
-  aiSetupWordsFor,
   codeForGatewayRefusal,
   codeForStatus,
   forwardedThreadOf,
   noticeBody,
   parseStoredRunError,
-  refusalWordsFor,
   runErrorView,
   type RunErrorCode,
   type RunErrorView,
@@ -272,82 +268,5 @@ describe("Retry re-sends the member's last message", () => {
     expect(render(view("permission"))).not.toContain(">Retry<");
     expect(render(view("credit_cap"))).not.toContain(">Retry<");
     expect(render(view("connection"), { retry: false })).not.toContain(">Retry<");
-  });
-});
-
-describe("AI that is not on for the company is a calm notice, on Aroh only (task 6341)", () => {
-  const detail = (raw: string, status?: number): RunErrorView => ({
-    code: "permission",
-    ref: null,
-    raw,
-    ...(status ? { status } : {}),
-  });
-  const SETUP_RAWS = [
-    'Error code: 403 - {"detail": "no organization for this member"}',
-    'Error code: 403 - {"detail": "organization is suspended"}',
-  ];
-  const aroh = brandFor("aroh");
-  const metorite = brandFor("metorite");
-  /** The title the card drew before task 6341: the refusal words, else the code's own. */
-  const oldTitle = (v: RunErrorView) => (refusalWordsFor(v) ?? RUN_ERROR_WORDS[v.code]).title;
-
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
-  it("has words that are true for a new company and for a suspended one", () => {
-    expect(AI_SETUP_WORDS.title).toBe("AI is not on for your company yet");
-    expect(AI_SETUP_WORDS.body).toBe(
-      "We turn on AI for each new company by hand, usually within one working day. " +
-        "If your company used AI before, ask your admin or write to support.",
-    );
-    expect(AI_SETUP_WORDS.title + AI_SETUP_WORDS.body).not.toMatch(/being set up/i);
-    expect(AI_SETUP_WORDS.tone).toBe("notice");
-    expect(AI_SETUP_WORDS.retry).toBe(false);
-  });
-
-  it("Aroh: replaces Not allowed for the two details, in a stream and as a 403", () => {
-    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
-    for (const raw of SETUP_RAWS) {
-      for (const v of [detail(raw), detail(raw, 403)]) {
-        expect(aiSetupWordsFor(v, aroh), raw).toBe(AI_SETUP_WORDS);
-        expect(aiSetupWordsFor(v), raw).toBe(AI_SETUP_WORDS);
-        const html = render(v);
-        expect(html).toContain("AI is not on for your company yet");
-        expect(html).not.toContain("Not allowed");
-        expect(html).not.toContain("spending limit");
-      }
-    }
-  });
-
-  // Mutation: drop the brand check, and this fails.
-  it("Metorite: the two details keep the old permission words", () => {
-    vi.stubEnv("NEXT_PUBLIC_BRAND", "");
-    for (const raw of SETUP_RAWS) {
-      for (const v of [detail(raw), detail(raw, 403)]) {
-        expect(aiSetupWordsFor(v, metorite), raw).toBeNull();
-        expect(aiSetupWordsFor(v), raw).toBeNull();
-        const html = render(v);
-        expect(html).toContain(oldTitle(v));
-        expect(html).not.toContain("AI is not on for your company yet");
-      }
-    }
-    // The stream form (no status) draws the permission words, "Not allowed".
-    expect(render(detail(SETUP_RAWS[1]))).toContain("Not allowed");
-  });
-
-  // Mutation: match any 403, and these fail.
-  it("Aroh: every other permission error and 403 keeps its own words", () => {
-    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
-    expect(aiSetupWordsFor(view("permission"), aroh)).toBeNull();
-    expect(aiSetupWordsFor(detail("feature_off"), aroh)).toBeNull();
-    expect(aiSetupWordsFor(detail('Error code: 403 - {"detail": "feature_off"}', 403), aroh)).toBeNull();
-    expect(aiSetupWordsFor({ code: "unknown", raw: "no organization for this member" }, aroh)).toBeNull();
-    for (const v of [view("permission"), detail('Error code: 403 - {"detail": "feature_off"}', 403)]) {
-      const html = render(v);
-      expect(html).toContain(oldTitle(v));
-      expect(html).not.toContain("AI is not on for your company yet");
-    }
-    expect(render(view("permission"))).toContain("Not allowed");
   });
 });

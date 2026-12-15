@@ -1,4 +1,4 @@
-import { brand, productName, type Brand } from "@/lib/brand";
+import { productName } from "@/lib/brand";
 
 /**
  * What a failed chat turn says to the member: one stable code, and our words.
@@ -403,59 +403,6 @@ export const CHAT_REFUSAL_WORDS = {
     retry: true,
   },
 } as const satisfies Record<string, RunErrorWords>;
-
-/**
- * The words while AI is not on for the company (task 6341), on Aroh only.
- *
- * On Aroh a self-serve company starts with AI OFF. An operator resumes it by
- * hand (task 6336). Until then each AI call is refused with a 403 whose detail
- * is "no organization for this member" (the Console has no organization for
- * the member) or "organization is suspended" (it has one, not resumed yet).
- * Those two drew the `permission` words, "Not allowed ... spending limit",
- * which read as a fault to a founder on day one.
- *
- * The server sends the same two details for a company that an operator
- * suspended, for example for non-payment, and for a member who was removed.
- * So the words are true in both cases: they do not say "being set up", and
- * they send a company that used AI before to its admin or to support.
- *
- * Off Aroh no sign-up starts suspended, so these details keep the old
- * `permission` words (`aiSetupWordsFor` returns null).
- *
- * It is a distinct KIND of the `permission` code, not a new code, because the
- * code list is shared with the server (`RUN_ERROR_CODES`, fence
- * `tests/unit/test_run_errors.py`) and the server cannot tell this case apart.
- * Every other refusal keeps its own words. Fence: `runErrors.test.ts`.
- */
-export const AI_SETUP_WORDS: RunErrorWords = {
-  title: "AI is not on for your company yet",
-  body:
-    "We turn on AI for each new company by hand, usually within one working day. " +
-    "If your company used AI before, ask your admin or write to support.",
-  retry: false,
-  tone: "notice",
-};
-
-/** The two refusal details that mean "AI is not on for this company". */
-const AI_SETUP_DETAIL = /\b(?:no organization for this member|organization is suspended)\b/i;
-
-/** True for a `permission` failure whose raw text is one of the two details. */
-export function isAiSetupPending(view: Pick<RunErrorView, "code" | "raw" | "status">): boolean {
-  const refused = view.code === "permission" || view.status === 403;
-  return refused && AI_SETUP_DETAIL.test(view.raw);
-}
-
-/**
- * {@link AI_SETUP_WORDS} for that case on brand `b` = Aroh, the product where
- * a new sign-up starts suspended. Null on every other brand and for every
- * other failure, so those keep their old words.
- */
-export function aiSetupWordsFor(
-  view: Pick<RunErrorView, "code" | "raw" | "status">,
-  b: Brand = brand(),
-): RunErrorWords | null {
-  return b.key === "aroh" && isAiSetupPending(view) ? AI_SETUP_WORDS : null;
-}
 
 /**
  * A 403 that names the member's ROLE in a room the member can read, such as
