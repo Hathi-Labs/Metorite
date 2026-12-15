@@ -148,7 +148,7 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-sql-sslmode` | `verify-ca` | `require` if `verify-ca` fails on Cloud SQL |
 | `aroh-demo-email` | `dev@fracktal.in` | The seeded executive, as in `dev_up.sh` |
 | `aroh-email-otp` | `off` (always written) | `on` arms email sign-in, if `resend-api-key` exists. Set `AROH_EMAIL_OTP` in the conf file. The sender is `no-reply@<base host>`, so Resend must verify that domain first |
-| `aroh-microsoft-verified-domain` | `off` (always written) | `on` renders `AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN=true`: the app refuses a Microsoft sign-in unless the token says that the email domain is verified (task 6349). Set `AROH_MICROSOFT_VERIFIED_DOMAIN` in the conf file. ⚠️ Do §5d steps 1 and 2 first. Without the claim `xms_edov`, `on` refuses every Microsoft sign-in |
+| `aroh-microsoft-verified-domain` | `off` (always written) | `on` renders `AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN=true`: the app refuses a Microsoft sign-in unless the token says that the owner of the email domain verified it (task 6349). Set `AROH_MICROSOFT_VERIFIED_DOMAIN` in the conf file. ⚠️ Do §5d steps 1 and 2 first. Without the claim `xms_edov`, `on` refuses every Microsoft sign-in |
 | `aroh-router-serving` | `off` (always written) | `on` renders `ROUTER_SERVING_ENABLED=true`: the gateway sends each AI call through the AI Router of this box (task 5952). Set `AROH_ROUTER_SERVING` in the conf file. It needs the secret `cc-org-key`, and the operator console needs a vendor key and tiers. Off, or with no key, each AI call fails, because a box that is not `ACB_ENV=dev` has no direct model arm. ⚠️ The Router meters each call. An unpriced tier bills nothing |
 | `aroh-outlook-connect` | `off` (always written) | `on` renders the secrets `outlook-oauth-id` and `outlook-oauth-secret` as `MSFT_OAUTH_CLIENT_ID` and `MSFT_OAUTH_CLIENT_SECRET`, and `EMAIL_SYNC_ENABLED=true` (task 6209). Set `AROH_OUTLOOK_CONNECT` in the conf file. `off` renders both blank, and the gateway then offers no Outlook connect. ⚠️ The code has no member list for Outlook: `on` lets every member of every org on the box connect an Outlook mailbox, with `Mail.Send` |
 | `aroh-gmail-connect-members` | `none` (always written) | The members who may connect Gmail, separated by `;`. Set `AROH_GMAIL_CONNECT_MEMBERS` in the conf file. A list renders `EMAIL_GMAIL_CONNECT=true`, `EMAIL_GMAIL_CONNECT_MEMBERS` and `EMAIL_SYNC_ENABLED=true`. `none` renders all three off. No value turns Gmail on for every member (task 5935). ⚠️ `EMAIL_SYNC_ENABLED` applies to the whole box: it starts the sync of every mailbox of every organization at gateway start. An empty list stops that start sweep for all of them |
@@ -257,11 +257,12 @@ the directory of the Entra app does steps 1 and 2.
    Select the token type ID, select `xms_edov`, and save. If the portal asks,
    also add `email`. Microsoft sends `xms_edov` only when the token has an
    email claim.
-2. **Remove unverified addresses at the source.** Microsoft removes an email of
-   an unverified domain by default, but not for a single-tenant app or for a
-   multitenant app that already had a sign-in with an unverified email
+2. **Remove unverified addresses at the source.** By default, Microsoft
+   removes an email of an unverified domain from the token. Two kinds of app
+   keep it. One is a single-tenant app. The other is a multitenant app that
+   had a sign-in with an unverified email before
    ([authenticationBehaviors](https://learn.microsoft.com/en-us/graph/applications-authenticationbehaviors)).
-   So check it, and do not assume it. In Graph Explorer, with
+   So check the setting, and do not assume it. In Graph Explorer, with
    `Application.ReadWrite.All`, read the value:
    `GET https://graph.microsoft.com/v1.0/applications(appId='<client ID>')/authenticationBehaviors`.
    If `removeUnverifiedEmailClaim` is not `true`, set it:
@@ -269,6 +270,8 @@ the directory of the Entra app does steps 1 and 2.
    with the body `{"removeUnverifiedEmailClaim": true}`. A `204` is success.
 3. **Check one token.** Sign in once with a work account of a verified domain.
    Decode the ID token (for example at `jwt.ms`) and confirm `"xms_edov": true`.
+   If the token has no such claim, or its value is not the boolean `true`,
+   do not flip the switch. The app refuses every other form.
 4. **Flip the switch.** A PR sets `AROH_MICROSOFT_VERIFIED_DOMAIN=on` in the
    conf file. Then run `infra.sh configure` and `infra.sh redeploy`. The render
    writes `AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN=true`, and the workbench reads
