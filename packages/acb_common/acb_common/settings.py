@@ -1244,6 +1244,12 @@ class Settings(FlagRegistry):
     # (§8 gate 8).
     self_serve_signup_enabled: str = ""
 
+    # Task 6341: the Core seats a signup gets when the form sends no team
+    # size. The form asks only for the company name now. Without this the
+    # Console grants its default of 1, and the first invited colleague is
+    # refused at the seat cap.
+    signup_default_core_seats: int = 25
+
     # ── The INBOUND Console bootstrap (2026-09-15) ────────────────────────────
     #
     # Gates the periodic sweep that provisions, on the TENANT plane, every

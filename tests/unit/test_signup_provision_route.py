@@ -505,17 +505,48 @@ class TestTheShapeClasses:
         assert r.status_code == 400
         assert r.json()["code"] == "InvalidBody"
 
-    def test_a_missing_registered_state_is_400_MissingState(self, flag_on):
+    # Task 6341 (founder decision, 2026-12-15): the form asks only for the
+    # company name. The registered state is asked at the first purchase, so a
+    # body without one provisions, and the state reaches both planes as NULL.
+
+    @pytest.mark.parametrize("state", [None, "", "   "])
+    def test_a_missing_registered_state_provisions_with_NULL_state(
+        self, flag_on, monkeypatch, _stub_mirror_writes, state
+    ):
+        capture = self._admits(monkeypatch)
         body = _body()
+        if state is None:
+            del body["registered_state"]
+        else:
+            body["registered_state"] = state
+        r = _client().post("/signup/provision", json=body)
+        assert r.status_code == 200
+        assert r.json()["admit"] is True
+        assert capture.calls[0][4] is None  # billing_state
+        assert r.json().get("code") != "MissingState"
+
+    def test_the_name_and_slug_alone_provision(
+        self, flag_on, monkeypatch, _stub_mirror_writes
+    ):
+        """The one-question form's body: no state, no GSTIN, no team size."""
+        from acb_common.settings import get_settings
+
+        capture = self._admits(monkeypatch)
+        r = _client().post(
+            "/signup/provision", json={"slug": "acme", "display_name": "Acme Inc"}
+        )
+        assert r.json()["admit"] is True
+        slug, name, _email, gstin, state, seats = capture.calls[0]
+        assert (slug, name, gstin, state) == ("acme", "Acme Inc", None, None)
+        assert seats == get_settings().signup_default_core_seats == 25
+
+    def test_a_GSTIN_without_a_state_is_still_checked(self, flag_on):
+        """Optional is not unchecked: a GSTIN that IS sent keeps its gate."""
+        body = _body(gstin=BAD_GSTIN)
         del body["registered_state"]
         r = _client().post("/signup/provision", json=body)
         assert r.status_code == 400
-        assert r.json()["code"] == "MissingState"
-
-    def test_a_blank_registered_state_is_400_MissingState(self, flag_on):
-        r = _client().post("/signup/provision", json=_body(registered_state=""))
-        assert r.status_code == 400
-        assert r.json()["code"] == "MissingState"
+        assert r.json()["code"] == "InvalidGstin"
 
     def test_a_structurally_invalid_gstin_is_400_InvalidGstin(self, flag_on):
         r = _client().post("/signup/provision", json=_body(gstin=BAD_GSTIN))
@@ -568,20 +599,45 @@ class TestTheShapeClasses:
         assert r.json()["admit"] is True
         assert capture.calls[0][5] == 7
 
-    def test_a_body_with_no_team_size_still_provisions_ONE(
+    def test_a_body_with_no_team_size_provisions_the_SETTING_default(
         self, flag_on, monkeypatch, _stub_mirror_writes
     ):
-        """The old wire shape keeps working, and keeps meaning what it meant.
+        """Task 6341: the form no longer asks the team size, so a body without
+        one gets ``signup_default_core_seats`` (25), never the Console's 1.
+        One seat left the first invited colleague refused at the cap."""
+        from acb_common.settings import get_settings
 
-        A caller that predates the field must not start failing, and must not
-        silently start buying seats either.
-        """
         capture = self._admits(monkeypatch)
 
         r = _client().post("/signup/provision", json=_body())
 
         assert r.json()["admit"] is True
-        assert capture.calls[0][5] == route.DEFAULT_TEAM_SIZE == 1
+        assert capture.calls[0][5] == get_settings().signup_default_core_seats == 25
+
+    def test_the_default_seats_follow_the_env(
+        self, flag_on, monkeypatch, _stub_mirror_writes
+    ):
+        from acb_common.settings import get_settings
+
+        monkeypatch.setenv("SIGNUP_DEFAULT_CORE_SEATS", "40")
+        get_settings.cache_clear()
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body())
+
+        assert r.json()["admit"] is True
+        assert capture.calls[0][5] == 40
+
+    def test_the_old_cap_of_ten_is_gone(
+        self, flag_on, monkeypatch, _stub_mirror_writes
+    ):
+        """Task 6341: the founder removed the cap of ten (2026-12-15)."""
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body(team_size=40))
+
+        assert r.json()["admit"] is True
+        assert capture.calls[0][5] == 40
 
     def test_a_digit_STRING_is_accepted(
         self, flag_on, monkeypatch, _stub_mirror_writes
@@ -599,7 +655,7 @@ class TestTheShapeClasses:
     @pytest.mark.parametrize(
         "bad",
         [
-            0, -1, 11, 9999, "abc", "7.5", 7.5, [], {},
+            0, -1, 10001, "100000", "abc", "7.5", 7.5, [], {},
             # `isdigit()` admits these two and `int()` crashes on the first,
             # which let a shape violation escape as a 500 (review finding).
             "²",
@@ -630,7 +686,9 @@ class TestTheShapeClasses:
 
         assert r.status_code == 200
         assert r.json()["admit"] is True
-        assert capture.calls[0][5] == route.DEFAULT_TEAM_SIZE
+        from acb_common.settings import get_settings
+
+        assert capture.calls[0][5] == get_settings().signup_default_core_seats
 
     def test_a_JSON_true_is_refused_rather_than_read_as_ONE(self, flag_on):
         """``isinstance(True, int)`` is True in Python.
@@ -665,8 +723,8 @@ class TestTheShapeClasses:
     def test_the_bound_is_named_rather_than_a_literal(self):
         """`MAX_TEAM_SIZE` is mirrored by `SignUpForm.tsx`, which can only
         mirror something that has a name."""
-        assert route.MAX_TEAM_SIZE == 10
-        assert route.DEFAULT_TEAM_SIZE == 1
+        # Task 6341: a sanity bound on a wire integer, not a product cap.
+        assert route.MAX_TEAM_SIZE == 10000
 
     # ── The slug SHAPE gate (P2 repair) — a missing/blank/whitespace or
     # non-DNS-label-safe slug is a 400 shape refusal, never the transient

@@ -405,6 +405,44 @@ export const CHAT_REFUSAL_WORDS = {
 } as const satisfies Record<string, RunErrorWords>;
 
 /**
+ * The words while AI is not on yet for a new company (task 6341).
+ *
+ * A self-serve company starts with AI OFF. An operator resumes it by hand
+ * (task 6336). Until then each AI call is refused with a 403 whose detail is
+ * "no organization for this member" (the Console has no organization for the
+ * member) or "organization is suspended" (it has one, not resumed yet). Those
+ * two drew the `permission` words, "Not allowed ... spending limit", which
+ * read as a fault to a founder on day one.
+ *
+ * It is a distinct KIND of the `permission` code, not a new code, because the
+ * code list is shared with the server (`RUN_ERROR_CODES`, fence
+ * `tests/unit/test_run_errors.py`) and the server cannot tell this case apart.
+ * Every other refusal keeps its own words. Fence: `runErrors.test.ts`.
+ */
+export const AI_SETUP_WORDS: RunErrorWords = {
+  title: "Your AI assistant is being set up",
+  body:
+    "We turn on AI for each new company by hand, usually within one working day. " +
+    "Meanwhile, connect your email so it is ready to sort your inbox.",
+  retry: false,
+  tone: "notice",
+};
+
+/** The two refusal details that mean "AI is not on yet for this company". */
+const AI_SETUP_DETAIL = /\b(?:no organization for this member|organization is suspended)\b/i;
+
+/** True for a `permission` failure whose raw text is one of the two details. */
+export function isAiSetupPending(view: Pick<RunErrorView, "code" | "raw" | "status">): boolean {
+  const refused = view.code === "permission" || view.status === 403;
+  return refused && AI_SETUP_DETAIL.test(view.raw);
+}
+
+/** {@link AI_SETUP_WORDS} for that case, or null for every other failure. */
+export function aiSetupWordsFor(view: Pick<RunErrorView, "code" | "raw" | "status">): RunErrorWords | null {
+  return isAiSetupPending(view) ? AI_SETUP_WORDS : null;
+}
+
+/**
  * A 403 that names the member's ROLE in a room the member can read, such as
  * a viewer who may not send (`RoomAccess.denied` in `gateway/rooms.py`). It
  * is not a refusal of the chat, so the chat words do not fit it.

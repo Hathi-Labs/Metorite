@@ -68,7 +68,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // is born with. Relayed as the caller sent it and deliberately NOT coerced
     // here: the gateway owns the range (`_team_size`, 1..MAX_TEAM_SIZE), and a
     // second opinion in this hop is a second fence that can drift from the real
-    // one. Absent stays absent, so the gateway applies its own default.
+    // one. Absent stays absent, so the gateway applies its own default
+    // (`signup_default_core_seats`, task 6341). The form sends no team size,
+    // state or GSTIN now, and the gateway takes all three as optional.
     team_size: body.team_size,
   };
 

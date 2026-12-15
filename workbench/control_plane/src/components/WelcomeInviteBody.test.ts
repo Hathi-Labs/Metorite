@@ -1,37 +1,65 @@
 /**
- * The founder's welcome buttons (WS-OB GD-5a repair, item 10). Three buttons
- * did not fit one row in the dialog. "Invite my team" wrapped and stood alone
- * on a second row. With the tour button they now stand in ONE column, each the
- * full width, at every window width. Two buttons keep the row.
+ * The founder's welcome (task 6341; layout from WS-OB GD-5a repair, item 10).
+ *
+ * The first win is the email. "Connect my email" is the main act, "Invite my
+ * team" the second, and "Look around first" the quiet way out. The buttons
+ * stand in ONE column, each the full width, so nothing wraps and nothing
+ * stands alone on a row.
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { InviteBody } from "./WelcomeDialog";
+import { CONNECT_EMAIL_HREF, InviteBody, NEW_COMPANY_TITLE, newCompanyLead } from "./WelcomeDialog";
 
-const html = (onTour?: () => void) =>
-  renderToStaticMarkup(createElement(InviteBody, { onDone: () => {}, onTour }));
+const html = (onTour?: () => void, canConnect?: boolean) =>
+  renderToStaticMarkup(createElement(InviteBody, { onDone: () => {}, onTour, canConnect }));
 
-describe("InviteBody layout", () => {
-  it("with the tour button, the three buttons stand in one column of full-width buttons", () => {
-    const h = html(() => {});
-    for (const t of ["Explore on my own first", "Show me around", "Invite my team"]) expect(h).toContain(t);
-    const row = h.match(/<div class="([^"]*)"><button/)?.[1] ?? "";
-    expect(row).toContain("flex-col");
-    // No row layout at any width, so nothing wraps and nothing stands alone.
-    expect(row).not.toMatch(/flex-row|flex-wrap/);
-    // Every button is the full width of the column.
-    const buttons = h.match(/<button[^>]*class="[^"]*"/g) ?? [];
-    expect(buttons).toHaveLength(3);
-    for (const b of buttons) expect(b).toContain("w-full");
-    // The link around "Invite my team" fills the column too.
-    expect(h).toMatch(/<a [^>]*class="block"/);
+const text = (s: string) => s.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+/** The label of each button, in order. */
+const labels = (h: string) => [...h.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => text(m[1]));
+/** The labels of the primary buttons. */
+const mains = (h: string) => [...h.matchAll(/<button[^>]*data-variant="primary"[^>]*>([\s\S]*?)<\/button>/g)].map((m) => text(m[1]));
+
+afterEach(() => vi.unstubAllEnvs());
+
+describe("the founder's welcome", () => {
+  it("says the company is ready, and leads to the email, by the brand", () => {
+    expect(NEW_COMPANY_TITLE).toBe("Your company is ready");
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "");
+    expect(newCompanyLead()).toBe(
+      "Start by connecting your email. Metorite brings all your inboxes into one place and sorts them for you.",
+    );
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    expect(newCompanyLead()).toContain("Aroh brings all your inboxes");
   });
 
-  it("without the tour button, the two keep the row from the small breakpoint up", () => {
+  it("offers Connect my email first, as the one main act, and links it to the connect choices", () => {
     const h = html();
-    expect(h).not.toContain("Show me around");
-    expect(h).toMatch(/sm:flex-row/);
+    expect(labels(h)).toEqual(["Connect my email", "Invite my team", "Look around first"]);
+    expect(mains(h)).toEqual(["Connect my email"]);
+    expect(CONNECT_EMAIL_HREF).toBe("/email?connect=1");
+    expect(h).toContain(`href="${CONNECT_EMAIL_HREF.replace("&", "&amp;")}"`);
+    expect(h).toContain('href="/settings/organization"');
+  });
+
+  it("with no Email app, Invite my team is the main act, and no link leads to a refusal", () => {
+    const h = html(undefined, false);
+    expect(labels(h)).toEqual(["Invite my team", "Look around first"]);
+    expect(mains(h)).toEqual(["Invite my team"]);
+    expect(h).not.toContain("/email");
+  });
+
+  it("with the tour button, every button stands in one column, the full width", () => {
+    const h = html(() => {});
+    expect(labels(h)).toEqual(["Connect my email", "Invite my team", "Show me around", "Look around first"]);
+    const column = h.match(/<div class="([^"]*)"><a /)?.[1] ?? "";
+    expect(column).toContain("flex-col");
+    expect(column).not.toMatch(/flex-row|flex-wrap/);
+    const buttons = h.match(/<button[^>]*class="[^"]*"/g) ?? [];
+    expect(buttons).toHaveLength(4);
+    for (const b of buttons) expect(b).toContain("w-full");
+    // Each link around a button fills the column too.
+    expect(h.match(/<a [^>]*class="block"/g)).toHaveLength(2);
   });
 });

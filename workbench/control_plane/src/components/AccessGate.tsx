@@ -14,6 +14,7 @@
 
 import Icon from "@/components/Icon";
 import { usePathname } from "next/navigation";
+import { useSession } from "next-auth/react";
 import Link from "next/link";
 import { useAccess } from "@/components/AccessProvider";
 import { canSeePath, checkAccessAgain, isOrgless } from "@/lib/access";
@@ -37,6 +38,9 @@ export default function AccessGate({ children }: { children: React.ReactNode }) 
 function RouteGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() ?? "/";
   const { access, loading, refresh } = useAccess();
+  // The display name of the session greets an org-less person (task 6341).
+  // `AppShell` reads the same session, so a provider is always above.
+  const { data: session } = useSession();
 
   // Don't flash "no access" before the first resolution lands.
   if (loading) return <>{children}</>;
@@ -61,7 +65,13 @@ function RouteGate({ children }: { children: React.ReactNode }) {
   // like. (An INVITED colleague never lands here — their first admitted
   // sign-in activates them on both planes, D50.3.)
   if (isOrgless(access)) {
-    return <NoMembership email={access.email ?? ""} onCheckAgain={() => checkAccessAgain(refresh)} />;
+    return (
+      <NoMembership
+        email={access.email ?? ""}
+        name={session?.user?.name}
+        onCheckAgain={() => checkAccessAgain(refresh)}
+      />
+    );
   }
 
   if (canSeePath(access, pathname)) return <>{children}</>;

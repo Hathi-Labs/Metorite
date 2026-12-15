@@ -232,39 +232,52 @@ describe("the /api/signup Next hop is the one door to the gateway (R11)", () => 
   });
 });
 
-describe("the form ASKS how many people, instead of silently meaning one", () => {
-  // ⚠️ The defect this closes. `_post_provision` never sent `core_seats`, so
-  // the Console applied its default of 1. The founder took that seat at their
-  // own first resolve. The WelcomeDialog then said "invite your team", the
-  // colleague's first sign-in hit `_allocate_core_seat`'s cap 409, and
-  // `resolve_for_signin` rendered it as *"ask your admin for an invite"* — to
-  // the admin who had just invited them. A dead end with friendly copy.
+describe("the form asks ONE thing, the company name (task 6341)", () => {
+  // Founder decision, 2026-12-15. The registered state, the GSTIN and the team
+  // size left the sign-up form. They are asked at the first purchase, or in
+  // Settings, Billing. The gateway takes all three as optional, and a body
+  // with no team size gets `signup_default_core_seats` (25), never one seat.
 
-  it("carries a team-size field and submits it as a number", () => {
-    // AROH-3: the product name comes from the brand (`lib/brand.ts`).
-    expect(form).toContain("How many people will use {productName()}?");
-    expect(form).toMatch(/team_size: Number\(teamSize\.trim\(\)\),/);
+  it("asks the company name as a question, with one button", () => {
+    expect(form).toContain("What is your company called?");
+    expect(form).toContain('placeholder="Kaveri Engineering Works"');
+    expect(form).toContain("Create my company");
+    expect(form).not.toContain("Create new organization");
   });
 
-  it("defaults to ONE, so a solo founder buys nothing extra", () => {
-    // The floor was never wrong — only the silence was. A default above 1 would
-    // hand every solo signup seats they did not ask for.
-    expect(form).toMatch(/useState\("1"\)/);
+  it("sends only the name and the address", () => {
+    const send = form.slice(form.indexOf("body: JSON.stringify({"), form.indexOf("}),", form.indexOf("body: JSON.stringify({")));
+    expect(send).toContain("slug: trimmedSlug");
+    expect(send).toContain("display_name: displayName.trim()");
+    for (const gone of ["registered_state", "gstin", "team_size"]) expect(send).not.toContain(gone);
   });
 
-  it("blocks submit on a team size the gateway would refuse", () => {
-    // Advisory UX in front of the real fence, exactly as GSTIN_RE sits in front
-    // of `_GSTIN_RE`: a typo is caught before the round trip, never instead of
-    // the server check.
-    expect(form).toContain("teamSizeOk");
-    expect(form).toMatch(/teamSizeOk &&/);
-    expect(form).toContain("MAX_TEAM_SIZE");
+  it("has no state, GSTIN or team-size field, and no cap of ten", () => {
+    for (const gone of ["Registered state", "REGISTERED_STATES", "GSTIN_RE", "teamSize", "How many people", "MAX_TEAM_SIZE", "<Select"]) {
+      expect(form).not.toContain(gone);
+    }
   });
 
-  it("states the bound as a constant, not a literal buried in the markup", () => {
-    // It is a MIRROR of `signup.py`'s `MAX_TEAM_SIZE`, and naming it is what
-    // lets a reader find the fence it mirrors.
-    expect(form).toMatch(/const MAX_TEAM_SIZE = 10;/);
+  it("shows the address as one quiet line, with Change", () => {
+    expect(form).toContain('data-testid="signup-slug-line"');
+    expect(form).toContain("Your address:");
+    expect(form).toMatch(/onClick=\{\(\) => setEditingSlug\(true\)\}[\s\S]{0,40}Change/);
+  });
+
+  it("keeps the address checks, and opens the field when the address cannot be used", () => {
+    expect(form).toContain("SLUG_RE.test(trimmedSlug)");
+    expect(form).toContain("RESERVED.has(");
+    expect(form).toMatch(/showSlugField = editingSlug \|\| \(nameGiven && !slugOk\)/);
+    expect(form).toMatch(/canSubmit = nameGiven && slugOk && !pending/);
+  });
+
+  it("opens the address field on an address refusal, and names a taken address", async () => {
+    expect(form).toMatch(/SLUG_CODES\.has\(data\.code\)\) setEditingSlug\(true\)/);
+    const { slugTakenMessage } = await import("./SignUpForm");
+    expect(slugTakenMessage("kaveri")).toBe(
+      "Another company already uses the address kaveri. Choose another one below.",
+    );
+    expect(slugTakenMessage("")).not.toContain("  ");
   });
 });
 

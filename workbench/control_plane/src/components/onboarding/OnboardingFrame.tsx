@@ -29,6 +29,12 @@
  * aura, and the night field in dark mode), the colour tokens, and the pill
  * acts of `OnboardingAct`. An Aroh build keeps the member's colour mode
  * (`useForceLight` is a no-op there).
+ *
+ * The glass (task 6341, a welcoming first run). A soft wash of the accent
+ * fills the page, and the content sits on a frosted panel (`GlassPanel`).
+ * Each colour is a shared token at an opacity (`onboarding.module.css`), so
+ * it holds in light and dark, in both brands, and under a member's accent.
+ * The content rises in once, only when the member did not ask for less motion.
  */
 import Image from "next/image";
 import type { ReactNode } from "react";
@@ -37,6 +43,8 @@ import { ProductMark } from "@/components/ProductMark";
 import { ArohLockup } from "@/components/ArohLockup";
 import { useForceLight } from "@/components/onboarding/ForcedLight";
 import { brand, productName } from "@/lib/brand";
+
+import styles from "./onboarding.module.css";
 
 /** The three moments of onboarding. In an Aroh build each has its own photograph. */
 export type OnboardingScene = "signin" | "welcome" | "setup";
@@ -92,12 +100,28 @@ export function homePictures(key: string): { light: string; dark: string } {
   return { light: one, dark: one };
 }
 
+/**
+ * A glass panel of onboarding (task 6341): a frost layer, and the content
+ * above it. The frost is a sibling of the content, never its ancestor, so a
+ * `position: fixed` child of the content stays placed by the window (the
+ * containing-block rule, `onboarding.module.css`).
+ */
+export function GlassPanel({ className = "", bodyClassName, children }: { className?: string; bodyClassName?: string; children?: ReactNode }) {
+  return (
+    <div className={`${styles.panel} ${className}`.trim()}>
+      <div className={styles.frost} aria-hidden="true" />
+      <div className={bodyClassName ?? styles.body}>{children}</div>
+    </div>
+  );
+}
+
 export function OnboardingFrame({
   heading,
   lead,
   children,
   full = false,
   scene = "signin",
+  wide = false,
 }: {
   heading: ReactNode;
   lead?: ReactNode;
@@ -106,6 +130,12 @@ export function OnboardingFrame({
   full?: boolean;
   /** The moment of onboarding. It picks the Aroh photograph. Metorite has one picture. */
   scene?: OnboardingScene;
+  /**
+   * One wide column with no picture panel (the chooser of the no-company
+   * screen, task 6341). The heading stands on the wash, and the children
+   * bring their own glass cards. The phone band stays.
+   */
+  wide?: boolean;
 }) {
   // A no-op in an Aroh build, so the hook order is the same for both brands.
   useForceLight();
@@ -115,9 +145,10 @@ export function OnboardingFrame({
   return (
     <div
       data-design-refresh=""
-      className={`rf-frame flex ${full ? "min-h-dvh" : "min-h-full"} lg:gap-4 lg:p-4`}
+      className={`rf-frame relative flex ${full ? "min-h-dvh" : "min-h-full"} lg:gap-4 lg:p-4`}
     >
-      <div className="flex w-full flex-col lg:w-1/2">
+      <div className={styles.wash} aria-hidden="true" />
+      <div className={`relative flex w-full flex-col${wide ? "" : " lg:w-1/2"}`}>
         <div className="relative h-36 overflow-hidden lg:hidden" aria-hidden="true">
           <FramePicture pictures={pictures} sizes="100vw" />
           <div className="rf-band-fade absolute inset-0" />
@@ -136,17 +167,29 @@ export function OnboardingFrame({
             </>
           )}
         </div>
-        <div className="flex flex-1 items-center px-6 pb-12 pt-10 sm:px-10">
-          <div className="mx-auto w-full max-w-[380px]">
-            <h1 className="rf-display">{heading}</h1>
-            {lead && <p className="rf-lead">{lead}</p>}
-            {children && <div className="mt-8">{children}</div>}
-          </div>
+        <div className="flex flex-1 items-center px-4 pb-12 pt-8 sm:px-10">
+          {wide ? (
+            <div className={`mx-auto w-full max-w-[760px] ${styles.enter}`}>
+              <div className="px-2 text-center">
+                <h1 className="rf-display">{heading}</h1>
+                {lead && <p className="rf-lead">{lead}</p>}
+              </div>
+              {children && <div className={lead ? "mt-10" : undefined}>{children}</div>}
+            </div>
+          ) : (
+            <GlassPanel className={`mx-auto w-full max-w-[440px] ${styles.enter}`}>
+              <h1 className="rf-display">{heading}</h1>
+              {lead && <p className="rf-lead">{lead}</p>}
+              {children && <div className="mt-8">{children}</div>}
+            </GlassPanel>
+          )}
         </div>
       </div>
-      <div className="rf-panel relative hidden overflow-hidden lg:block lg:w-1/2" aria-hidden="true">
-        <FramePicture pictures={pictures} sizes="50vw" />
-      </div>
+      {!wide && (
+        <div className="rf-panel relative hidden overflow-hidden lg:block lg:w-1/2" aria-hidden="true">
+          <FramePicture pictures={pictures} sizes="50vw" />
+        </div>
+      )}
     </div>
   );
 }

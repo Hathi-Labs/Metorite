@@ -15,6 +15,12 @@ import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import { onboardingFrameOn } from "@/lib/designRefresh";
 
+/** The lead of the sign-in page (task 6341): one door for a member and a founder. */
+export const SIGN_IN_LEAD = "Sign in or start your company. Any Gmail, Outlook or work email works.";
+
+/** The small line under the acts, for a person who is new here. */
+export const NEW_HERE_LINE = "New here? Sign in first — you'll set up your company in the next step, in about a minute.";
+
 function Form({ providers }: { providers: ConfiguredProvider[] }) {
   const searchParams = useSearchParams();
   const callbackUrl = searchParams.get("callbackUrl") ?? "/";
@@ -136,6 +142,14 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
   );
   const cancel = (
     <>
+      {/* D51 / WS-35: signing in is the SAME act for a member and a founder.
+          An invited member lands in their company. Anyone else lands on the
+          chooser (AccessGate's org-less arm), and starts a company there. */}
+      {!adding && providers.length > 0 && (
+        <p data-new-here="" className="mt-6 text-xs leading-relaxed text-muted-foreground">
+          {NEW_HERE_LINE}
+        </p>
+      )}
       {adding && (
         // A full load, not a client route: the session cookie never changed,
         // and the shell should start clean in the account it returns to.
@@ -153,7 +167,7 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
         full
         scene="signin"
         heading={adding ? "Add an account" : `Welcome to ${productName()}`}
-        lead={adding ? "Your other accounts stay signed in." : "Sign in with your work account."}
+        lead={adding ? "Your other accounts stay signed in." : SIGN_IN_LEAD}
       >
         <div className="[&>*:first-child]:mt-0">
           {body}
@@ -168,24 +182,13 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
       <div className="w-full max-w-sm rounded-lg border border-border bg-card p-8 text-center">
         <h1 className="text-xl font-semibold">{adding ? "Add another account" : productName()}</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          {adding
-            ? "Sign in with another work account. Your other accounts stay signed in."
-            : "Sign in with your work account."}
+          {adding ? "Sign in with another work account. Your other accounts stay signed in." : SIGN_IN_LEAD}
         </p>
 
         {body}
 
         {cancel}
 
-        {/* D51 / WS-35 — the join-vs-create fork, stated at the first door.
-            Signing in is the SAME act for both: an invited member lands in
-            their organization; anyone else lands on the explicit chooser
-            (AccessGate's org-less arm), never silently in a create form. */}
-        <p className="mt-6 text-xs text-muted-foreground">
-          New to {productName()}? If your company already uses it, ask your admin to
-          invite your email — then just sign in. Otherwise you can create a
-          new organization after signing in.
-        </p>
       </div>
     </div>
   );

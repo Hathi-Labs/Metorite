@@ -35,7 +35,8 @@ import CodeForm from "../../app/signin/code/CodeForm";
 import SignUpForm from "../../app/signup/SignUpForm";
 import { OnboardingFrame, onboardingPictures, type OnboardingScene } from "./OnboardingFrame";
 import { OnboardingAct } from "./OnboardingAct";
-import { NO_MEMBERSHIP_TITLE, NoMembership } from "./NoMembership";
+import { NoMembership } from "./NoMembership";
+import styles from "./onboarding.module.css";
 
 // The frame is on in this file: the refresh flag is the one gate of the frame,
 // for both brands. `lib/designRefresh.test.ts` holds the flag itself.
@@ -135,8 +136,10 @@ function ratio(a: Rgb, b: Rgb): number {
 const SCENES: OnboardingScene[] = ["signin", "welcome", "setup"];
 
 /**
- * The Metorite frame as it was before AROH-11d (origin/main 602c357e89),
- * copied here, so the test proves that the Metorite frame did not change.
+ * The Metorite frame, copied here, so the test proves that the Metorite frame
+ * does not change by accident. Its base is the frame before AROH-11d
+ * (origin/main 602c357e89). Task 6341 changed it on purpose: the soft wash
+ * of the accent, and the content on a glass panel (a frost layer under it).
  */
 function MetoriteFrameBefore({
   heading,
@@ -151,8 +154,9 @@ function MetoriteFrameBefore({
 }) {
   const picture = "/onboarding/metorite.webp";
   return (
-    <div data-design-refresh="" className={`rf-frame flex ${full ? "min-h-dvh" : "min-h-full"} lg:gap-4 lg:p-4`}>
-      <div className="flex w-full flex-col lg:w-1/2">
+    <div data-design-refresh="" className={`rf-frame relative flex ${full ? "min-h-dvh" : "min-h-full"} lg:gap-4 lg:p-4`}>
+      <div className={styles.wash} aria-hidden="true" />
+      <div className="relative flex w-full flex-col lg:w-1/2">
         <div className="relative h-36 overflow-hidden lg:hidden" aria-hidden="true">
           <Image src={picture} alt="" fill priority sizes="100vw" className="object-cover" />
           <div className="rf-band-fade absolute inset-0" />
@@ -163,11 +167,14 @@ function MetoriteFrameBefore({
           </span>
           <span className="rf-wordmark">Metorite</span>
         </div>
-        <div className="flex flex-1 items-center px-6 pb-12 pt-10 sm:px-10">
-          <div className="mx-auto w-full max-w-[380px]">
-            {createElement("h1", { className: "rf-display" }, heading)}
-            {lead && <p className="rf-lead">{lead}</p>}
-            {children && <div className="mt-8">{children}</div>}
+        <div className="flex flex-1 items-center px-4 pb-12 pt-8 sm:px-10">
+          <div className={`${styles.panel} mx-auto w-full max-w-[440px] ${styles.enter}`}>
+            <div className={styles.frost} aria-hidden="true" />
+            <div className={styles.body}>
+              {createElement("h1", { className: "rf-display" }, heading)}
+              {lead && <p className="rf-lead">{lead}</p>}
+              {children && <div className="mt-8">{children}</div>}
+            </div>
           </div>
         </div>
       </div>
@@ -260,7 +267,9 @@ describe("1. one frame for both brands", () => {
     // The no-company heading is the fact, in both brands. No notice, no other title.
     vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
     const noCompany = renderToStaticMarkup(views.noCompany());
-    expect(noCompany.split(/<h1\b[^>]*>/)[1]?.split("</h1>")[0]).toBe(NO_MEMBERSHIP_TITLE);
+    // Task 6341: the heading greets, and never says what the person is not.
+    expect(noCompany.split(/<h1\b[^>]*>/)[1]?.split("</h1>")[0]).toBe("Welcome");
+    expect(noCompany).not.toMatch(/not a member/i);
     expect(noCompany).not.toContain("data-onboarding-notice");
   });
 
@@ -511,8 +520,11 @@ describe("5. one control, one main act", () => {
     expect(renderToStaticMarkup(<CodeForm />)).toContain('aria-label="Sign-in code"');
     const noCompany = renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={async () => undefined} />);
     expect(mains(noCompany)).toBe(1);
-    const mainAct = noCompany.split("<button").find((part) => part.includes('data-variant="primary"')) ?? "";
-    expect(mainAct.split("</button>")[0]).toContain("Sign in with another address");
+    // Task 6341: the main act starts a company. It is a link to `/signup`.
+    const mainAct = noCompany.match(/<(button|a)\b[^>]*data-variant="primary"[^>]*>([\s\S]*?)<\/\1>/);
+    expect(mainAct?.[1]).toBe("a");
+    expect(mainAct?.[0]).toContain('href="/signup"');
+    expect(mainAct?.[2]).toContain("Create my company");
     expect(mains(renderToStaticMarkup(<SignUpForm providers={[google, microsoft]} />))).toBe(1);
   });
 
@@ -525,8 +537,10 @@ describe("5. one control, one main act", () => {
       expect(acts.length - ranked.length, f).toBeLessThanOrEqual(1);
     }
     const welcome = read("./NoMembership.tsx");
-    expect(welcome.match(/<OnboardingAct\b/g)?.length).toBe(3);
-    expect(welcome.match(/rank="second"/g)?.length).toBe(2);
+    // Task 6341: "Create my company" is the main act. "Copy a message for
+    // your admin" is a second act, and the main one when signup is off.
+    expect(welcome.match(/<OnboardingAct\b/g)?.length).toBe(2);
+    expect(welcome.match(/rank=\{offerSignup \? "second" : "main"\}/g)?.length).toBe(1);
     expect(read("../../app/signin/code/CodeForm.tsx").match(/<OnboardingAct\b/g)?.length).toBe(1);
   });
 });
