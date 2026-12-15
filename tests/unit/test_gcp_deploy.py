@@ -137,6 +137,8 @@ def test_every_staging_off_switch_is_off_here():
 RENDER_OFF_BY_DEFAULT = {
     "{{var:EMAIL_OTP_ENABLED}}": "false",
     "{{var:EMAIL_SYNC_ENABLED}}": "false",
+    # Task 6336: the metadata key aroh-self-signup. A missing key is off.
+    "{{var:SELF_SERVE_SIGNUP}}": "false",
 }
 
 

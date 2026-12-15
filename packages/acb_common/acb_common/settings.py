@@ -1244,6 +1244,12 @@ class Settings(FlagRegistry):
     # (§8 gate 8).
     self_serve_signup_enabled: str = ""
 
+    # Task 6336: exactly "false" skips step 2 of the signup (the Console
+    # mirror). An Aroh box sets it: its deployment key has no `provision`
+    # capability, so the mirror can only fail, and the new org must stay
+    # without AI until an operator enables it. Unset keeps the mirror.
+    signup_console_mirror: str = ""
+
     # ── The INBOUND Console bootstrap (2026-09-15) ────────────────────────────
     #
     # Gates the periodic sweep that provisions, on the TENANT plane, every

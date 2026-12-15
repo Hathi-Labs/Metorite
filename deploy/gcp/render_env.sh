@@ -170,6 +170,12 @@ outlook_connect="$(md_key instance/attributes/aroh-outlook-connect)" || exit 1
 case "${outlook_connect:-off}" in on) outlook_connect=true ;; off) outlook_connect=false ;; *) fail "aroh-outlook-connect must be on or off" ;; esac
 if [ "$outlook_connect" != true ]; then cache[outlook-oauth-id]=""; cache[outlook-oauth-secret]=""; fi
 if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; then email_sync=true; else email_sync=false; fi
+
+# Public self-serve signup (task 6336). `on` renders SELF_SERVE_SIGNUP_ENABLED=true
+# in BOTH the workbench and the gateway env, so the two halves agree. A missing
+# key is off.
+self_signup="$(md_key instance/attributes/aroh-self-signup)" || exit 1
+case "${self_signup:-off}" in on) self_signup=true ;; off) self_signup=false ;; *) fail "aroh-self-signup must be on or off" ;; esac
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
 # refuses it, so this path never turns either on for every org.
@@ -319,6 +325,7 @@ declare -A var=(
   [EMAIL_GMAIL_CONNECT]="$gmail_connect"
   [EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"
   [EMAIL_SYNC_ENABLED]="$email_sync"
+  [SELF_SERVE_SIGNUP]="$self_signup"
   [ROUTER_SERVING_ENABLED]="$router_serving"
   [CC_DEPLOYMENT_KEY]="${cc_depl_key:-}"
   [CC_ROUTER_USES_DEPLOYMENT_KEY]="${cc_router_depl:-false}"

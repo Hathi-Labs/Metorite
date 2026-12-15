@@ -555,6 +555,14 @@ async def provision_signup(
         core_seats=team_size,
     )
 
+    # ── Step 2 skipped on a box that never mirrors (task 6336) ──────────────
+    # An Aroh box sets SIGNUP_CONSOLE_MIRROR=false. Its key cannot provision,
+    # so the org stays on the tenant plane only, with no AI, until an operator
+    # enables it. The marker stays NULL, so a later mirror can still run.
+    if settings.signup_console_mirror == "false":
+        _log.info("signup.provisioned_tenant_only", slug=slug, core_seats=team_size)
+        return {"admit": True, "code": None, "slug": slug}
+
     # ── Step 2 · the CONSOLE plane, SECOND — the registry mirror ─────────────
     console_refusal = await _mirror_to_console(
         slug=slug,
