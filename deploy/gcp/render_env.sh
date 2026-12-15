@@ -176,6 +176,13 @@ if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; then email_sync
 # key is off.
 self_signup="$(md_key instance/attributes/aroh-self-signup)" || exit 1
 case "${self_signup:-off}" in on) self_signup=true ;; off) self_signup=false ;; *) fail "aroh-self-signup must be on or off" ;; esac
+# A new org gets no AI only while the Router presents the deployment key: the
+# Console cannot resolve a stranger then. With the org key, a stranger's chat
+# would bill Dewin. So signup stays off until this boot proved the arm.
+if [ "$self_signup" = true ] && [ "$cc_router_depl" != true ]; then
+  self_signup=false
+  note "aroh-self-signup is on, but the deployment-key arm is not armed. Signup stays off, so no stranger bills the org key."
+fi
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
 # refuses it, so this path never turns either on for every org.

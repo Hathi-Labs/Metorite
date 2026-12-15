@@ -48,3 +48,12 @@ def test_the_route_skips_step_2_only_on_exact_false() -> None:
     mirror = route.index("console_refusal = await _mirror_to_console(")
     gate = route.index('if settings.self_serve_signup_enabled != "true":')
     assert gate < skip < mirror
+
+
+def test_signup_stays_off_unless_the_deployment_key_arm_is_armed() -> None:
+    """Review P0: with the org key, a stranger's chat bills Dewin."""
+    render = _read(GCP / "render_env.sh")
+    arm = render.index("cc_router_depl=true")
+    guard = render.index('if [ "$self_signup" = true ] && [ "$cc_router_depl" != true ]; then')
+    assert arm < guard
+    assert "  self_signup=false\n" in render[guard:guard + 200]
