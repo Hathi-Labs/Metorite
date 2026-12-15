@@ -115,7 +115,7 @@ def _render(tmp_path: Path, *, ai: str, seed: str = "demo", play: str = "on",
         "demo_email=dev@example.test email_otp=false gmail_connect=false gmail_members=''\n"
         # Task 6336: the sign-up block runs above the extracted code. Sign-up
         # is off and never was (no marker in the temp AROH_ETC).
-        "self_signup=false signup_key=false home_orgs=''\n"
+        "self_signup=false signup_key=false home_orgs='' signup_db=no\n"
         f"AROH_ETC='{run.as_posix()}'\n"
         'email_sync=false router_serving="$ROUTER"\n'
         f"seed='{seed}'\n"

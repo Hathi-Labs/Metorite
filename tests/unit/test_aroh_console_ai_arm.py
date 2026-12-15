@@ -215,6 +215,13 @@ def _render(tmp_path: Path, *, switch: str, state: str | None,
         f". '{(GCP / 'gcp.conf').as_posix()}'\n"
         f"AROH_RUN='{run.as_posix()}'\n"
         f"AROH_ETC='{etc.as_posix()}'\n"
+        f". '{(GCP / 'signup_limit.conf').as_posix()}'\n"
+        # Task 6336: the window holds the CA write and the sign-up check of
+        # the database. The stubs give a CA and a database with no sign-up org.
+        "fetch() { printf -- '-----BEGIN CERTIFICATE-----\\nX\\n'; }\n"
+        f"err_file='{(run / 'err').as_posix()}'\n"
+        "timeout() { shift; \"$@\"; }\n"
+        "psql() { cat >/dev/null; echo 0; }\n"
         "fail() { printf 'FAIL %s\\n' \"$*\" >&2; exit 1; }\n"
         "note() { printf 'NOTE %s\\n' \"$*\" >&2; }\n"
         'as_acb() { "$@"; }\n'

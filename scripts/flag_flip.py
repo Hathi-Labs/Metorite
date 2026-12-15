@@ -28,6 +28,10 @@ same set of checked steps.
    ``WILDCARD_OFF_UNDER_SIGNUP`` refuses ``*`` while the box env has
    ``SELF_SERVE_SIGNUP_ENABLED=true``. Their readers drop ``*`` or read it as
    empty, so the flip would open no org.
+   (Task 6336.) On an Aroh box that limits ``*`` to its home orgs (the render
+   wrote ``/etc/aroh/signup-limit``, or sign-up is or was on), ``*`` is refused
+   for each per-org list but the Jev decide lists (``STAR_KEEP_RE`` of
+   ``deploy/gcp/signup_limit.conf``).
 4. The value must be the same in each env file that holds the key, so
    ``--add`` and ``--remove`` start from one known value.
 5. A key in an env file of a unit that the tool does not restart (the
@@ -155,6 +159,49 @@ def check_star(app: Path, key: str, new: list[str]) -> None:
     if key in off_under_signup and signup_on(app):
         raise Refused(f"{key}: while SELF_SERVE_SIGNUP_ENABLED is true the reader reads * as empty, so * opens "
                       "no org. List the org ids")
+    home = aroh_star_limit(app)
+    if home is not None and not star_keep_re(app).match(key):
+        raise Refused(f"{key}: this Aroh box limits * to its home orgs while sign-up is or was on (task 6336). "
+                      f"A * would reach each sign-up org. List the org ids: {home}")
+
+
+#: Task 6336. The table of the "*" limit of an Aroh box. render_env.sh sources
+#: the same file, so the render and this tool follow one rule.
+LIMIT_TABLE = "deploy/gcp/signup_limit.conf"
+
+
+def _aroh_etc() -> Path:
+    """The /etc/aroh of an Aroh box. A test points it elsewhere."""
+    return Path(os.environ.get("FLAG_FLIP_AROH_ETC", "/etc/aroh"))
+
+
+def aroh_star_limit(app: Path) -> str | None:
+    """The home orgs when this box limits ``*`` (an Aroh box with sign-up), else None.
+
+    The render writes ``signup-limit`` (the home orgs) while it limits ``*``.
+    The marker ``signup-was-on``, or sign-up on in the root .env, counts too,
+    so the guard errs on the side of refusing. Only an Aroh box (a box with
+    /etc/aroh) has the limit. Metorite production opens ``*`` with sign-up on,
+    by design.
+    """
+    etc = _aroh_etc()
+    if not etc.is_dir():
+        return None
+    limit = etc / "signup-limit"
+    if limit.is_file():
+        return limit.read_text(encoding="utf-8").strip() or "the home orgs"
+    if (etc / "signup-was-on").exists() or signup_on(app):
+        return "the home orgs"
+    return None
+
+
+def star_keep_re(app: Path) -> re.Pattern[str]:
+    """STAR_KEEP_RE of the limit table: the lists that keep ``*`` (the Jev decide lists)."""
+    table = app / LIMIT_TABLE
+    m = re.search(r"^STAR_KEEP_RE='([^']*)'$", table.read_text(encoding="utf-8") if table.is_file() else "", re.M)
+    if m is None:
+        raise Refused(f"{LIMIT_TABLE} holds no STAR_KEEP_RE, so the tool cannot tell which lists keep *")
+    return re.compile(m.group(1))
 
 
 def signup_on(app: Path) -> bool:

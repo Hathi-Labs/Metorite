@@ -20,6 +20,10 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=deploy/gcp/gcp.conf
 . "$GCP_DIR/gcp.conf"
+# The rules of the "*" limit (task 6336): one table for this render and for
+# scripts/flag_flip.py.
+# shellcheck source=deploy/gcp/signup_limit.conf
+. "$GCP_DIR/signup_limit.conf"
 umask 077
 
 require_aroh_vm
@@ -196,6 +200,19 @@ case "${outlook_connect:-off}" in on) outlook_connect=true ;; off) outlook_conne
 if [ "$outlook_connect" != true ]; then cache[outlook-oauth-id]=""; cache[outlook-oauth-secret]=""; fi
 if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; then email_sync=true; else email_sync=false; fi
 
+# The server CA of Cloud SQL: a public certificate, so 0644. It is written
+# before the env files, because the sign-up check below asks the database.
+install -d -m 0755 "$AROH_ETC"
+if ca="$(fetch sql-server-ca)"; then
+  case "$ca" in -----BEGIN\ CERTIFICATE-----*) ;; *) fail "the secret $prefix-sql-server-ca is not a PEM certificate" ;; esac
+  printf '%s\n' "$ca" > "$AROH_ETC/sql-server-ca.pem.tmp"
+  chmod 0644 "$AROH_ETC/sql-server-ca.pem.tmp"
+  mv "$AROH_ETC/sql-server-ca.pem.tmp" "$AROH_ETC/sql-server-ca.pem"
+  note "wrote $AROH_ETC/sql-server-ca.pem"
+else
+  missing="$missing $prefix-sql-server-ca(HTTP $(cat "$err_file"))"
+fi
+
 # Public self-serve signup (task 6336). `on` renders SELF_SERVE_SIGNUP_ENABLED=true
 # in BOTH the workbench and the gateway env, so the two halves agree. A missing
 # key is off.
@@ -207,6 +224,35 @@ signup_key="$self_signup"
 # The home orgs (task 6336): org ids, joined with ",". With sign-up on, each
 # "*" of an org list becomes this list (limit_stars, below).
 home_orgs="$(org_ids aroh-home-orgs)" || exit 1
+# signup_db_fact: does the tenant database hold a sign-up org? It prints
+# `yes`, `no` or `unknown`, and it never stops the render. A sign-up org is a
+# row with signup_core_seats set (only the sign-up writes it, migration 198).
+# The fact lives in Cloud SQL, so it outlives a rebuilt VM and its marker.
+#   - no tenant database, or no organization table yet (a new stack): `no`,
+#   - a query that cannot run (no route, no CA, a bad password): `unknown`.
+# The caller reads `unknown` as "sign-up has been on" (fail closed).
+signup_db_fact() {
+  local ca="$AROH_ETC/sql-server-ca.pem" out
+  [ -s "$ca" ] && [ -n "${cache[db-owner-password]:-}" ] || { printf unknown; return 0; }
+  # q DB: the SQL on stdin, the one value on stdout. The password goes in the
+  # env of psql, never on its command line.
+  q() {
+    PGHOST="$sql_ip" PGPORT=5432 PGUSER="$AROH_SQL_OWNER" PGPASSWORD="${cache[db-owner-password]}" \
+      PGSSLMODE="$sslmode" PGSSLROOTCERT="$ca" PGCONNECT_TIMEOUT=10 \
+      timeout 30 psql -X -tA -q -v ON_ERROR_STOP=1 -v db="$AROH_SQL_TENANT_DB" -d "$1" 2>/dev/null | tr -d '\r' | tail -1
+  }
+  out="$(q postgres <<< "SELECT count(*) FROM pg_database WHERE datname = :'db';")" || { printf unknown; return 0; }
+  case "$out" in 0) printf no; return 0 ;; 1) ;; *) printf unknown; return 0 ;; esac
+  out="$(q "$AROH_SQL_TENANT_DB" <<< "SELECT to_regclass('public.organization') IS NOT NULL;")" || { printf unknown; return 0; }
+  case "$out" in f) printf no; return 0 ;; t) ;; *) printf unknown; return 0 ;; esac
+  out="$(q "$AROH_SQL_TENANT_DB" <<< "SELECT EXISTS (SELECT 1 FROM organization WHERE signup_core_seats IS NOT NULL);")" \
+    || { printf unknown; return 0; }
+  case "$out" in t) printf yes ;; f) printf no ;; *) printf unknown ;; esac
+}
+load db-owner-password 0
+signup_db="$(signup_db_fact)"
+case "$signup_db" in yes|no) ;; *) signup_db=unknown ;; esac
+[ "$signup_db" = no ] || note "the tenant database says sign-up orgs: $signup_db"
 # A new org gets no AI only while the Router presents the deployment key: the
 # Console cannot resolve a stranger then. With the org key, a stranger's chat
 # would bill Dewin. So signup stays off until this boot proved the arm.
@@ -344,13 +390,19 @@ fi
 # Sign-up was on (task 6336). The marker stays when sign-up goes off, because
 # the sign-up orgs stay. Only a person removes it, after removing those orgs.
 # A new VM has no $AROH_ETC yet (the render makes it further down).
+# Three sources say "sign-up is or was on": the key, the marker, and the
+# tenant database (signup_db above). The database outlives a rebuilt VM. A
+# `yes` there writes the marker again.
 signup_marker="$AROH_ETC/signup-was-on"
-if [ "$signup_key" = true ] && [ ! -e "$signup_marker" ]; then
+if { [ "$signup_key" = true ] || [ "$signup_db" = yes ]; } && [ ! -e "$signup_marker" ]; then
   install -d -m 0755 "$AROH_ETC"
   ( umask 022; : > "$signup_marker" )
 fi
-star_limit=false
-if [ "$signup_key" = true ] || [ -e "$signup_marker" ]; then star_limit=true; fi
+signup_seen=false
+if [ "$signup_key" = true ] || [ -e "$signup_marker" ] || [ "$signup_db" = yes ]; then signup_seen=true; fi
+# An `unknown` database answer turns the limit on too (fail closed).
+star_limit="$signup_seen"
+[ "$signup_db" != unknown ] || star_limit=true
 # The org key fails CLOSED once sign-up has been on (task 6336, review P0 of
 # PR #4614). The Router bills every org of the box to the Console org of the
 # org key (Dewin). So on a boot where the deployment arm is not proven, the
@@ -367,8 +419,14 @@ fi
 # stay for the home orgs only. So limit_stars (below) writes the home orgs in
 # place of each "*" in the gateway and workbench env. With no home orgs it
 # cannot, so the render refuses.
+# An `unknown` database answer alone (no key, no marker) does not stop the
+# render: a stack with no home orgs then limits each "*" to Kaveri only, which
+# never opens more than before.
 if [ "$star_limit" = true ] && [ -z "$home_orgs" ]; then
-  fail "sign-up is or was on, but aroh-home-orgs names no org. Set AROH_HOME_ORGS (README.md §5c), then run infra.sh configure."
+  if [ "$signup_seen" = true ]; then
+    fail "sign-up is or was on, but aroh-home-orgs names no org. Set AROH_HOME_ORGS (README.md §5c), then run infra.sh configure."
+  fi
+  note "the sign-up check could not ask the database, and aroh-home-orgs names no org: each \"*\" goes to Kaveri only on this render"
 fi
 # The Kaveri demo is always a home org while the limit is on. Its id lives in
 # gcp.conf only (test_the_demo_org_id_is_in_gcp_conf_only), so the conf of
@@ -379,6 +437,14 @@ if [ "$star_limit" = true ]; then
   [[ "${AROH_DEMO_ORG_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
     || fail "AROH_DEMO_ORG_ID in gcp.conf is not an org id"
   home_orgs="$(with_org "$home_orgs" "$AROH_DEMO_ORG_ID")"
+fi
+# The limit file tells scripts/flag_flip.py that this box limits "*" (and to
+# which orgs), so a flip cannot open what the render closed. Public, 0644.
+install -d -m 0755 "$AROH_ETC"
+if [ "$star_limit" = true ]; then
+  ( umask 022; printf '%s\n' "$home_orgs" > "$AROH_ETC/signup-limit" )
+else
+  rm -f "$AROH_ETC/signup-limit"
 fi
 declare -A var=(
   [APP_URL]="https://app.$base"
@@ -486,21 +552,14 @@ overlay() {
   mv "$merged" "$out"
 }
 
-# The flags whose EMPTY value means every org (the reader returns
-# `not orgs or org in orgs`). The same set as EMPTY_MEANS_ALL of
-# scripts/flag_flip.py. Fence: tests/unit/test_aroh_self_signup.py.
-EMPTY_MEANS_ALL_KEYS="ASSISTANT_PROFILE_ORGS"
-# The flags whose reader drops a "*" (NO_WILDCARD_FLAGS of flag_registry.py).
-# A "*" there opens no org, so the limit refuses it: a home list would open a
-# feature that the "*" never opened. Same fence.
-NO_WILDCARD_KEYS="BRIEF_ORGS PROVIDER_ALERT_ORGS WORKFLOW_STOP_ORGS WORKFLOW_UNATTENDED_ORGS"
-
 # limit_stars OUT: with sign-up on (task 6336), no "*" and no empty
-# every-org list stays in OUT. In each KEY=VALUE line that is not a comment:
+# every-org list stays in OUT. The rules come from signup_limit.conf. In each
+# KEY=VALUE line that is not a comment:
+#   - a key that matches STAR_KEEP_RE (the Jev decide lists) stays as it is,
 #   - a "*" item of a *_ORGS value becomes the home orgs, once each,
 #   - another "*" stops the render (a *_MODES pair, a glob, a key that is not
-#     an org list, or a NO_WILDCARD_KEYS flag): the render cannot know what it
-#     means, so it fails closed,
+#     an org list, or a key of STAR_REFUSED_KEYS): the render cannot limit it,
+#     so it fails closed,
 #   - a key of EMPTY_MEANS_ALL_KEYS with an empty value, or with no line,
 #     takes the home orgs.
 limit_stars() {
@@ -511,8 +570,11 @@ limit_stars() {
       printf '%s\n' "$line" >> "$limited"; continue
     fi
     key="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
+    if [[ "$key" =~ $STAR_KEEP_RE ]]; then
+      printf '%s\n' "$line" >> "$limited"; continue
+    fi
     if [[ "$value" == *"*"* ]]; then
-      if [[ "$key" != *_ORGS ]] || [[ " $NO_WILDCARD_KEYS " == *" $key "* ]]; then bad="$key"; break; fi
+      if [[ "$key" != *_ORGS ]] || [[ " $STAR_REFUSED_KEYS " == *" $key "* ]]; then bad="$key"; break; fi
       new=""
       IFS=, read -r -a items <<< "$value"
       for item in "${items[@]}" ${home_orgs//,/ }; do
@@ -555,18 +617,6 @@ render "$GCP_DIR/env/operator_console.env.local.template" "$APP/workbench/operat
 # The MCP edge (AROH-7b, task 4927). systemd reads this file as root, and the
 # edge, a DynamicUser, cannot open it.
 render "$GCP_DIR/env/agent_edge.env.template" "$APP/apps/services/agent_edge/.env"
-
-# The server CA of Cloud SQL: a public certificate, so 0644.
-install -d -m 0755 "$AROH_ETC"
-if ca="$(fetch sql-server-ca)"; then
-  case "$ca" in -----BEGIN\ CERTIFICATE-----*) ;; *) fail "the secret $prefix-sql-server-ca is not a PEM certificate" ;; esac
-  printf '%s\n' "$ca" > "$AROH_ETC/sql-server-ca.pem.tmp"
-  chmod 0644 "$AROH_ETC/sql-server-ca.pem.tmp"
-  mv "$AROH_ETC/sql-server-ca.pem.tmp" "$AROH_ETC/sql-server-ca.pem"
-  note "wrote $AROH_ETC/sql-server-ca.pem"
-else
-  missing="$missing $prefix-sql-server-ca(HTTP $(cat "$err_file"))"
-fi
 
 # The public facts that deploy.sh prints. No secret.
 {

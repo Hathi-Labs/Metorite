@@ -231,29 +231,47 @@ back (D-EM-8). Watch the balance of that key.
 
 **Sign-up limits the `*` (task 6336, Ishaan 2026-12-15).** The parity
 features are for the home orgs, Dewin and Kaveri, and never for a sign-up
-org. With sign-up on, a `*` would reach each sign-up org. So while
-`aroh-self-signup` is `on`, or the marker `/etc/aroh/signup-was-on` exists,
-the render limits the gateway env and the workbench env after the merge:
+org. With sign-up on, a `*` would reach each sign-up org. So the render limits
+the gateway env and the workbench env after the merge. It does this while one
+of three sources says that sign-up is or was on:
+
+1. The key `aroh-self-signup` is `on`.
+2. The marker `/etc/aroh/signup-was-on` exists.
+3. The tenant database holds a sign-up org (a row with `signup_core_seats`).
+   This source outlives a rebuilt VM, and a `yes` writes the marker again.
+
+When the render cannot ask the database, it reads the answer as "sign-up has
+been on" (fail closed). With no home list, that render limits each `*` to
+Kaveri only, so a test stack still boots.
+
+One table holds the rules: `deploy/gcp/signup_limit.conf`. The render and
+`scripts/flag_flip.py` both read it.
 
 - A `*` in a `*_ORGS` value becomes the home orgs. They are the list of
   `aroh-home-orgs` (Dewin) and the Kaveri id of `gcp.conf`. The render always
   adds Kaveri, because with `*` Kaveri has each parity flag today.
+- The Jev decide lists keep `*` (`STAR_KEEP_RE`). Ishaan, 2026-12-15: "jev is
+  on by default on every plan and organisation". A sign-up org still gets no
+  decide: the Console refuses a suspended org on `/v1/decide`.
 - `ASSISTANT_PROFILE_ORGS` reads empty as every org, so an empty value takes
-  the list too. The list of such flags is `EMPTY_MEANS_ALL` of
-  `scripts/flag_flip.py`.
-- Any other `*` stops the render: a `*_MODES` pair, a key that is not an org
-  list, or a flag whose reader drops `*` (`NO_WILDCARD_FLAGS`).
-- With no home orgs, the render stops. A stopped render is safer than a `*`
-  that reaches a stranger.
+  the home orgs too (`EMPTY_MEANS_ALL_KEYS`).
+- A `*` stops the render for a flag whose reader drops `*`, or reads `*` as
+  off while sign-up is on (`STAR_REFUSED_KEYS`). A home list would open what
+  the `*` never opened.
+- Any other `*` stops the render too: a `*_MODES` pair, or a key that is not
+  an org list.
+- With sign-up on, or the marker, and no home list, the render stops.
+
+The overlays stay as `aroh_parity_snapshot.py` writes them: the render limits
+them, not the files. With all three sources off, each `*` renders as before.
+While the limit is on, the render writes `/etc/aroh/signup-limit`, and
+`flag_flip.sh` then refuses `*` for each per-org list but the decide lists.
+Fence: `tests/unit/test_aroh_self_signup.py`.
 
 The marker stays when sign-up goes off, because the sign-up orgs stay. Only a
-person removes it, after the sign-up orgs are gone. The overlays stay as
-`aroh_parity_snapshot.py` writes them: the render limits them, not the files.
-With sign-up off and no marker, each `*` renders as before. Fence:
-`tests/unit/test_aroh_self_signup.py`.
-
-With the marker or the key, a boot with no proven arm blanks the org key. It
-also turns the Router hop off, so no org chats on the credits of Dewin.
+person removes it, after the sign-up orgs are gone. While a source says
+sign-up is or was on, a boot with no proven arm blanks the org key. It also
+turns the Router hop off, so no org chats on the credits of Dewin.
 
 **What it does not copy.** The outbound switches stay off, as on staging
 (`test_every_staging_off_switch_is_off_here`). Public sign-up is task 6336.
