@@ -226,7 +226,7 @@ signup_key="$self_signup"
 # The caller reads `unknown` as "sign-up has been on" (fail closed).
 signup_db_fact() {
   local ca="$AROH_ETC/sql-server-ca.pem" out
-  [ -s "$ca" ] && [ -n "${cache[db-owner-password]:-}" ] || { printf unknown; return 0; }
+  if [ ! -s "$ca" ] || [ -z "${cache[db-owner-password]:-}" ]; then printf unknown; return 0; fi
   # q DB: the SQL on stdin, the one value on stdout. The password goes in the
   # env of psql, never on its command line.
   q() {
