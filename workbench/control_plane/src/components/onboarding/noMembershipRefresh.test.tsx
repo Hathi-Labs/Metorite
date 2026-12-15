@@ -31,7 +31,7 @@ describe("the no-company screen with the refresh on", () => {
     const buttons = [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => text(m[1]));
     // Before the signup answer comes, Start is an invisible placeholder of the
     // same size: a disabled button with no link (review, task 6341).
-    expect(buttons).toEqual(["Not you?", "Create my company", "Copy a message for your admin", "I was invited — check again", "Sign out"]);
+    expect(buttons).toEqual(["Not you?", "Create my company", "Copy invite request", "I was invited — check again", "Sign out"]);
     expect(html).toContain('data-signup-start="pending"');
     expect(html).toContain('aria-busy="true"');
     expect(html).not.toContain('href="/signup"');

@@ -244,6 +244,10 @@ const COLOR_EXCEPTIONS: Record<string, string> = {
     "the Aroh lockup's own fills, white or the Forest to Sky gradient with the ink " +
     "word, copied once from brand/aroh-lockup.svg and its -dark twin. A brand mark " +
     "keeps its colours under every accent, or it stops being the mark",
+  "components/ProviderLogo.tsx":
+    "the Google 'G' and the Microsoft four squares on the sign-in buttons, in the " +
+    "colours that each provider's own button rules require. A brand mark keeps its " +
+    "colours under every accent, or it stops being the mark",
   "app/manifest.ts":
     "the web manifest's splash and frame colours: the browser reads this JSON " +
     "outside the page, where no CSS token exists, so it can only take a literal",

@@ -11,7 +11,7 @@
  * - While the answer waits, the card is an invisible placeholder of the same
  *   size, with no link and a disabled act. So nothing draws and then vanishes
  *   under the cursor (review of task 6341).
- * - With signup off, "Copy a message for your admin" is the main act, so the
+ * - With signup off, "Copy invite request" is the main act, so the
  *   view still has one.
  * - No brand check (task 6217: Aroh is Metorite with a skin).
  */
@@ -45,7 +45,7 @@ describe("Start my company follows the signup flag (tasks 6206, 6232, 6341)", ()
     expect(on).toMatch(CREATE);
     // The acts that still work stay, in both.
     for (const html of [off, on]) {
-      for (const act of ["Not you?", "Copy a message for your admin", "Sign out", "I was invited — check again"]) {
+      for (const act of ["Not you?", "Copy invite request", "Sign out", "I was invited — check again"]) {
         expect(html, act).toContain(act);
       }
     }
@@ -59,7 +59,7 @@ describe("Start my company follows the signup flag (tasks 6206, 6232, 6341)", ()
         m[1].replace(/<[^>]*>/g, "").trim(),
       );
     expect(mainOf(on)).toEqual(["Create my company"]);
-    expect(mainOf(off)).toEqual(["Copy a message for your admin"]);
+    expect(mainOf(off)).toEqual(["Copy invite request"]);
   });
 
   it("while the answer waits, Start is a same-size placeholder with no link", () => {

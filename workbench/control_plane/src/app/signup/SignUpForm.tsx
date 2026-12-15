@@ -15,6 +15,7 @@ import { signInErrorMessage } from "../signin/errorCopy";
 import { productName } from "@/lib/brand";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
+import { ProviderButtons } from "@/components/onboarding/ProviderButtons";
 import { DESIGN_REFRESH, onboardingFrameOn } from "@/lib/designRefresh";
 import { MODE_QUESTION, ModeTiles, modeQuestionLead } from "@/components/onboarding/ModeQuestion";
 import { markModeAsked, saveModeChoice } from "@/lib/theme/storage";
@@ -327,34 +328,29 @@ export default function SignUpForm({
       )}
 
       {needsSignIn ? (
-        <div className="mt-6 flex flex-col gap-2">
-          <p className="text-center text-sm text-muted-foreground">
+        <div className="mt-6 flex flex-col gap-3">
+          <p className="text-sm text-muted-foreground">
             Sign in with your work account to create an organization.
           </p>
           {providers.length === 0 ? (
-            <p className="text-center text-sm text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               No sign-in provider is configured for this deployment.
             </p>
           ) : (
-            providers.map((p, i) => (
-              <OnboardingAct
-                key={p.id}
-                rank={i === 0 ? "main" : "second"}
-                loading={providerPending === p.id}
-                disabled={providerPending !== null}
-                onClick={() => {
-                  setProviderPending(p.id);
-                  signIn(p.id, { callbackUrl: "/signup" });
-                }}
-              >
-                {p.label}
-              </OnboardingAct>
-            ))
+            // Task 6341: the same provider buttons as sign-in, of equal weight.
+            <ProviderButtons
+              providers={providers.filter((p) => p.kind !== "email")}
+              pending={providerPending}
+              onPick={(id) => {
+                setProviderPending(id);
+                signIn(id, { callbackUrl: "/signup" });
+              }}
+            />
           )}
         </div>
       ) : (
-        <form className="mt-6 flex flex-col gap-4" onSubmit={onSubmit}>
-          <label className="flex flex-col gap-1.5 text-left">
+        <form className="mt-6 flex flex-col gap-6" onSubmit={onSubmit}>
+          <label className="flex flex-col gap-2 text-left">
             <span className="text-sm font-medium text-foreground">
               What is your company called?
             </span>
@@ -375,7 +371,7 @@ export default function SignUpForm({
           {!showSlugField && trimmedSlug !== "" && (
             <div
               data-testid="signup-slug-line"
-              className="-mt-2 flex min-w-0 items-center gap-1.5 text-left text-xs text-muted-foreground"
+              className="-mt-3 flex min-w-0 items-center gap-1.5 text-left text-xs text-muted-foreground"
             >
               <span className="min-w-0 truncate">
                 Your address: <span className="font-medium text-foreground">{trimmedSlug}</span>
@@ -455,12 +451,14 @@ export default function SignUpForm({
             </div>
           )}
 
-          <OnboardingAct type="submit" loading={pending} disabled={!canSubmit}>
-            Create my company
-          </OnboardingAct>
-          <p className="text-center text-xs text-muted-foreground">
-            Next: you land in your new workspace, ready to invite your team.
-          </p>
+          <div className="flex flex-col gap-3">
+            <OnboardingAct type="submit" loading={pending} disabled={!canSubmit}>
+              Create my company
+            </OnboardingAct>
+            <p className="text-pretty text-left text-xs leading-relaxed text-muted-foreground">
+              Next: you land in your new workspace, ready to invite your team.
+            </p>
+          </div>
         </form>
       )}
     </>

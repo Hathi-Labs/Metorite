@@ -82,7 +82,8 @@ describe("a person who is a member of no company", () => {
   it("greets the person, and offers to start or join, with no other address or company", () => {
     const html = shell();
     // The heading greets. It never says what the person is not (task 6341).
-    expect(html).toMatch(/<h1[^>]*>Welcome<\/h1>/);
+    // Ishaan, 2026-12-15: with no first name the heading names the product.
+    expect(html).toMatch(/<h1[^>]*>Welcome to Metorite<\/h1>/);
     expect(text(html)).not.toMatch(/not a member/i);
     expect(text(html)).toContain("You signed in as someone@example.com · Not you?");
     // Start first, then Join, then the quiet links.
@@ -97,7 +98,7 @@ describe("a person who is a member of no company", () => {
     expect(html).toContain('data-signup-start="pending"');
     expect(html).not.toContain('href="/signup"');
     const buttons = [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => text(m[1]));
-    expect(buttons).toEqual(["Not you?", "Create my company", "Copy a message for your admin", "I was invited — check again", "Sign out"]);
+    expect(buttons).toEqual(["Not you?", "Create my company", "Copy invite request", "I was invited — check again", "Sign out"]);
     // The one address on the screen is the person's own.
     expect(new Set(html.match(/[\w.+-]+@[\w-]+\.[\w.]+/g))).toEqual(new Set(["someone@example.com"]));
   });
@@ -105,9 +106,9 @@ describe("a person who is a member of no company", () => {
   it("greets by the first name of the session, and never by an address", () => {
     expect(welcomeHeading("Dana Rao")).toBe("Welcome, Dana");
     expect(welcomeHeading("  Dana  ")).toBe("Welcome, Dana");
-    expect(welcomeHeading("")).toBe("Welcome");
-    expect(welcomeHeading(null)).toBe("Welcome");
-    expect(welcomeHeading(undefined)).toBe("Welcome");
+    expect(welcomeHeading("")).toBe("Welcome to Metorite");
+    expect(welcomeHeading(null)).toBe("Welcome to Metorite");
+    expect(welcomeHeading(undefined)).toBe("Welcome to Metorite");
     expect(firstName("dana@example.com")).toBe("");
   });
 
