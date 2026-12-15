@@ -341,10 +341,6 @@ if [ "$demo_ai" != off ]; then
     || note "the demo AI is $demo_ai, but the secret $prefix-cc-org-key is missing. Every AI call fails until a person adds it (DEMO_PLAYGROUND.md §5)."
   note "the demo AI is $demo_ai: the AI lists name Kaveri only, and the Router hop and the job worker serve every org of the box"
 fi
-# The Kaveri demo is a home org where its playground gate is open (above). Its
-# id lives in gcp.conf only (test_the_demo_org_id_is_in_gcp_conf_only), so the
-# conf of production names Dewin, and the render adds Kaveri here.
-home_orgs="$(with_org "$home_orgs" "$demo_org")"
 # Sign-up was on (task 6336). The marker stays when sign-up goes off, because
 # the sign-up orgs stay. Only a person removes it, after removing those orgs.
 # A new VM has no $AROH_ETC yet (the render makes it further down).
@@ -373,6 +369,16 @@ fi
 # cannot, so the render refuses.
 if [ "$star_limit" = true ] && [ -z "$home_orgs" ]; then
   fail "sign-up is or was on, but aroh-home-orgs names no org. Set AROH_HOME_ORGS (README.md §5c), then run infra.sh configure."
+fi
+# The Kaveri demo is always a home org while the limit is on. Its id lives in
+# gcp.conf only (test_the_demo_org_id_is_in_gcp_conf_only), so the conf of
+# production names Dewin, and the render adds Kaveri here, after the check
+# above. It does not wait for the playground gate: with "*", Kaveri has each
+# parity flag today, gate or not. An id with no org on the box opens nothing.
+if [ "$star_limit" = true ]; then
+  [[ "${AROH_DEMO_ORG_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+    || fail "AROH_DEMO_ORG_ID in gcp.conf is not an org id"
+  home_orgs="$(with_org "$home_orgs" "$AROH_DEMO_ORG_ID")"
 fi
 declare -A var=(
   [APP_URL]="https://app.$base"

@@ -236,8 +236,8 @@ org. With sign-up on, a `*` would reach each sign-up org. So while
 the render limits the gateway env and the workbench env after the merge:
 
 - A `*` in a `*_ORGS` value becomes the home orgs. They are the list of
-  `aroh-home-orgs` (Dewin). The Kaveri id of `gcp.conf` joins them while the
-  Kaveri demo gate of production is open.
+  `aroh-home-orgs` (Dewin) and the Kaveri id of `gcp.conf`. The render always
+  adds Kaveri, because with `*` Kaveri has each parity flag today.
 - `ASSISTANT_PROFILE_ORGS` reads empty as every org, so an empty value takes
   the list too. The list of such flags is `EMPTY_MEANS_ALL` of
   `scripts/flag_flip.py`.

@@ -125,6 +125,19 @@ def test_signup_stays_off_unless_the_deployment_key_arm_is_armed() -> None:
     assert "  self_signup=false\n" in render[guard:guard + 200]
 
 
+def test_the_signup_only_reconcile_really_narrows_the_select() -> None:
+    """Step 8f runs reconcile(signup_only=True), which adds its clause with a
+    str.replace on "ORDER BY slug". A reformat of the SQL would make the
+    replace a no-op, and step 8f would then provision a seeded org too."""
+    import inspect
+
+    from acb_auth import console_resolve as cr
+
+    assert cr._SELECT_UNMIRRORED_ORGS_SQL.count("ORDER BY slug") == 1
+    src = inspect.getsource(cr.reconcile)
+    assert '"ORDER BY slug", "AND signup_core_seats IS NOT NULL' in src
+
+
 def test_google_must_have_verified_the_address() -> None:
     """Ported from PR #4614. With public sign-up, an unverified Google address
     could take an org in the name of a person who does not own it."""
@@ -188,19 +201,10 @@ def test_signup_on_with_parity_renders_no_star_and_no_empty_every_org_list(tmp_p
 
 
 @needs_bash4
-def test_the_render_adds_kaveri_where_its_gate_is_open(tmp_path: Path) -> None:
-    """The production Kaveri gate open (aroh-prod-1, aroh-prod, ACB_ENV=prod):
-    the home orgs of the metadata (Dewin) take the Kaveri id of gcp.conf."""
-    from tests.unit import test_aroh_metorite_parity as par
-
-    gate = (
-        "md_key() { case \"$1\" in "
-        "instance/attributes/aroh-metorite-parity) printf on ;; "
-        "instance/attributes/aroh-demo-playground-prod) printf on ;; "
-        "project/project-id) printf aroh-prod ;; "
-        "instance/name) printf 'aroh-prod-1' ;; *) printf '' ;; esac; }\n"
-    )
-    r, out = par._render_with(tmp_path, "on", "off", signup="true", home=DEWIN, pre=gate)
+def test_the_render_always_adds_kaveri(tmp_path: Path) -> None:
+    """The metadata names Dewin only. The render adds the Kaveri id of
+    gcp.conf, with no playground gate (the harness keeps the gate shut)."""
+    r, out = _render(tmp_path, home=DEWIN)
     assert r.returncode == 0, r.stderr
     assert _env_of(out / ".env")["TOOL_PACKS_ORGS"] == HOME
 
@@ -369,7 +373,7 @@ def test_the_home_orgs_reach_the_metadata_only_from_the_conf(tmp_path: Path, con
     # The plan prints each command quoted (printf %q), so "," and ";" carry a "\\".
     out = r.stdout.replace("\\,", ",").replace("\\;", ";")
     # Kaveri is not in the conf: its id lives in gcp.conf only, and the render
-    # adds it (test_the_render_adds_kaveri_where_its_gate_is_open).
+    # adds it (test_the_render_always_adds_kaveri).
     want = DEWIN if conf == "gcp.prod.conf" else "none"
     assert f"aroh-home-orgs={want}" in out
     assert OTHER not in out
