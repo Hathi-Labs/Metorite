@@ -362,7 +362,7 @@ def _render_tail() -> str:
 
 
 def _render_with(tmp_path: Path, parity: str, decide: str,
-                 armed: bool = True, signup: str = "false", home: str = "",
+                 armed: bool = True, signup: str = "false",
                  pre: str = "", db: str = "no") -> tuple[subprocess.CompletedProcess[str], Path]:
     out = tmp_path / "out"
     out.mkdir()
@@ -378,7 +378,6 @@ def _render_with(tmp_path: Path, parity: str, decide: str,
         f". '{(GCP / 'lib.sh').as_posix()}'\n"
         f"GCP_DIR='{GCP.as_posix()}'\n"
         f". '{(GCP / 'gcp.conf').as_posix()}'\n"
-        f". '{(GCP / 'signup_limit.conf').as_posix()}'\n"
         f"AROH_RUN='{run.as_posix()}'\n"
         f"APP='{out.as_posix()}'\n"
         "mkdir -p \"$APP/workbench/control_plane\"\n"
@@ -400,7 +399,7 @@ def _render_with(tmp_path: Path, parity: str, decide: str,
         # Task 6336: the sign-up block runs above the extracted code, so the
         # harness sets what it reads. AROH_ETC is a temp dir (the marker).
         # The render keeps sign-up off with no proven arm (self_signup).
-        f"self_signup={signup if armed else 'false'} signup_key={signup} home_orgs='{home}' signup_db={db}\n"
+        f"self_signup={signup if armed else 'false'} signup_key={signup} signup_db={db}\n"
         f"AROH_ETC='{run.as_posix()}'\n"
         "email_sync=false router_serving=true seed=none\n"
         + pre

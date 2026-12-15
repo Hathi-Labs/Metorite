@@ -2732,17 +2732,6 @@ the Aroh VM writes `.env` again at each boot and each `redeploy`, and the
 parity overlay sets many flags to `*`. To close a flag for good on Aroh, change
 `deploy/gcp/parity/` or the metadata key (`deploy/gcp/README.md` §5c).
 
-⚠️ **On an Aroh box with sign-up, the tool refuses `*`** (task 6336). The
-render limits each `*` to the home orgs while sign-up is or was on, and it
-writes `/etc/aroh/signup-limit`. The tool looks for that file, the marker
-`/etc/aroh/signup-was-on` and `SELF_SERVE_SIGNUP_ENABLED=true`. With any of
-them, it refuses `*` for each per-org list, and it names the home orgs to list
-instead. The Jev decide lists keep `*`.
-
-One table holds the rule for the render and the tool:
-`deploy/gcp/signup_limit.conf`. A box with no `/etc/aroh`, such as Metorite
-production, keeps `*`. Fence: `tests/unit/test_aroh_self_signup.py`.
-
 The tool takes the deploy lock, because a release writes `.env` too. It writes
 each env file in place, so the file keeps its inode. It writes the root `.env`.
 For a flag in `EDGE_FLAGS`, it also writes `apps/services/agent_edge/.env`,

@@ -134,25 +134,19 @@ def test_every_console_db_call_exports_the_sql_root_cert():
     assert re.search(r"(?m)^PGSSLROOTCERT=/etc/aroh/", _read(GCP / "env" / "customer_console.env.template"))
 
 
-def test_the_box_key_provisions_a_signup_only_with_the_hold():
-    """A key with ``provision`` places a self-signup org on the box as a trial
-    org, which may use AI at once. Task 6336 owns the hold, so the fence moved
-    from "no provision" to "provision only with the hold": the Console env
-    starts each deployment-key provision suspended, and the Console code
-    reads that switch on the deployment-key path, on a first provision only.
-    Changed in task 6336 (PR #4619): the signup now mirrors onto the Console."""
+def test_the_box_key_provisions_a_signup_as_on_metorite():
+    """The box key holds ``provision`` (task 6336). The fence used to say "no
+    provision", because a sign-up org placed with it starts on a trial with
+    AI. Ishaan decided on 2026-12-15: "keep it same as Metorite". So an Aroh
+    sign-up mirrors onto the Console with the box key and starts on the normal
+    trial, as on metorite.com, and there is no hold. What stays: the render
+    turns sign-up on only with the proven deployment arm, so each org bills
+    its own Console org and never the org key of Dewin."""
     m = re.search(r'^CC_KEY_CAPS="\$\{CC_KEY_CAPS:-([a-z_,]+)\}"$', _read(GCP / "cc_key.sh"), re.M)
     assert m is not None
     caps = m.group(1).split(",")
-    assert "serve" in caps and "resolve" in caps
-    if "provision" in caps:
-        cc_env = _read(GCP / "env" / "customer_console.env.template")
-        assert re.search(r"(?m)^CUSTOMER_CONSOLE_SIGNUP_STARTS_SUSPENDED=true$", cc_env)
-        main = _read(ROOT / "apps" / "services" / "customer_console" / "customer_console" / "main.py")
-        hold = main.index('os.environ.get("CUSTOMER_CONSOLE_SIGNUP_STARTS_SUSPENDED", "") == "true"')
-        block = main[hold - 200:hold + 400]
-        assert "caller is not None" in block and "new_subscription is not None" in block
-        assert "SET status = 'suspended'" in block
+    assert "serve" in caps and "resolve" in caps and "provision" in caps
+    assert "SIGNUP_STARTS_SUSPENDED" not in _read(GCP / "env" / "customer_console.env.template")
 
 
 def test_deploy_drops_the_org_key_copy_after_the_box_step():
@@ -215,7 +209,6 @@ def _render(tmp_path: Path, *, switch: str, state: str | None,
         f". '{(GCP / 'gcp.conf').as_posix()}'\n"
         f"AROH_RUN='{run.as_posix()}'\n"
         f"AROH_ETC='{etc.as_posix()}'\n"
-        f". '{(GCP / 'signup_limit.conf').as_posix()}'\n"
         # Task 6336: the window holds the CA write and the sign-up check of
         # the database. The stubs give a CA and a database with no sign-up org.
         "fetch() { printf -- '-----BEGIN CERTIFICATE-----\\nX\\n'; }\n"

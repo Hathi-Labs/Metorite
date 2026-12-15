@@ -296,39 +296,6 @@ class TestWhatItRefuses:
                     {"s": slug},
                 )
 
-    def test_a_SUSPENDED_org_gets_no_decide_through_this_door(self, client, db):
-        """Task 6336 (Ishaan 2026-12-15: "jev is on by default on every plan and
-        organisation"). The decide lists of an Aroh box keep ``*`` while
-        sign-up is on, so the box asks /v1/decide for a sign-up org too. The
-        Console must still refuse it while the org is suspended: "decide on
-        for every org" never means decide for a suspended org.
-
-        Mutation: drop the ``can_use_ai`` gate of ``_caller_for_member``, or
-        move /v1/decide off ``ServingCaller``, and this test fails."""
-        owner = f"susp-d-{uuid.uuid4().hex[:6]}@example.com"
-        slug = _provision(client, owner=owner)
-        token = _mint_deployment_key(db, capabilities=["serve"])
-        try:
-            with db.begin() as conn:
-                conn.execute(
-                    text("UPDATE organization SET status = 'suspended' WHERE slug = :s"),
-                    {"s": slug},
-                )
-            r = client.post(
-                "/v1/decide",
-                headers={"Authorization": f"Bearer {token}", "X-CC-Member": owner,
-                         "X-CC-Member-Proven": "1"},
-                json={},
-            )
-            assert r.status_code == 403, r.text
-            assert "suspended" in r.json()["detail"]
-        finally:
-            with db.begin() as conn:
-                conn.execute(
-                    text("UPDATE organization SET status = 'active' WHERE slug = :s"),
-                    {"s": slug},
-                )
-
 
 class TestOnlyAPROVENMemberChoosesTheOrganization:
     """🔴 2026-09-28. On the deployment arm the member IS the tenant decision,

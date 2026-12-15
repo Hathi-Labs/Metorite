@@ -46,11 +46,11 @@ umask 077
 #: The capabilities of the key: resolve, serve for the Router, and
 #: member_admin so that an invite mirrors the new member onto the Console
 #: (acb_auth.console_resolve.invite_member_on_console).
-#: `provision` (task 6336): the signup mirrors a new org onto the Console.
-#: The hold comes with it: customer_console.env sets
-#: CUSTOMER_CONSOLE_SIGNUP_STARTS_SUSPENDED=true, so the Console starts that
-#: org suspended, and it gets no AI until an operator resumes it. A key of an
-#: older box without `provision` fails check-key, so step 5b mints a new one.
+#: `provision` (task 6336, Ishaan 2026-12-15: "keep it same as Metorite"):
+#: the self-serve signup mirrors the new org onto the Console with this key,
+#: as on Metorite. The Console then starts it on its normal trial, with AI.
+#: A key of an older box without `provision` fails check-key, so step 5b
+#: mints a new one.
 CC_KEY_CAPS="${CC_KEY_CAPS:-resolve,serve,member_admin,provision}"
 key_file="$AROH_ETC/cc-deployment-key"
 state_file="$AROH_RUN/cc-ai-arm"

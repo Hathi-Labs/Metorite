@@ -551,19 +551,6 @@ SQL
   fi
 fi
 
-# ── 8f. Mirror signup orgs onto the Console (task 6336) ────────────────────
-# One reconcile pass, signup-born orgs only (signup_core_seats is set), so a
-# seeded org is never provisioned twice. The Console starts each one
-# suspended. Idempotent. A failure never stops the deploy.
-say "8f. Signup orgs onto the Console"
-# shellcheck disable=SC2016  # $1 and $2 expand in the acb shell
-mirror_line="$(as_acb timeout 180 bash -c '. "$2"
-  export_names "$1/.env" PGSSLROOTCERT
-  export PGCONNECT_TIMEOUT=10
-  cd "$1" && exec /home/acb/.local/bin/uv run python -c "import asyncio; from acb_auth.console_resolve import reconcile; print(asyncio.run(reconcile(signup_only=True)))"' \
-  sh "$APP" "$GCP_DIR/envfile.sh" 2>>"$AROH_RUN/signup-mirror.err" </dev/null | tr -d '\r' | tail -1)" || mirror_line="failed"
-printf 'AROH-SIGNUP-MIRROR %s\n' "${mirror_line:-failed}"
-
 # ── 8d. This box in the Console registry (task 6003) ────────────────────────
 # "New customer" in the operator console places an organization on a box by its
 # label, and it answers 404 while the Console has no row for that label. This

@@ -155,8 +155,7 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-knowledge-orgs` | `none` (always written) | The org ids that may reach Knowledge, the same way: `KNOWLEDGE_ENABLED` and `KNOWLEDGE_ORGS`. `KNOWLEDGE_EMBED` stays empty, so the index stays lexical and spends no embed credits (task 5936) |
 | `aroh-metorite-parity` | `off` (always written) | `on` merges `parity/metorite_flags.env` into the gateway env (§5c). Set `AROH_METORITE_PARITY` in the conf file |
 | `aroh-decide` | `off` (always written) | `on` merges `parity/decide.env`: Jev decide (§5c). Set `AROH_DECIDE` in the conf file |
-| `aroh-self-signup` | `off` (always written) | `on` renders `SELF_SERVE_SIGNUP_ENABLED=true` in the gateway and the workbench env: public sign-up (task 6336). Set `AROH_SELF_SIGNUP` in the conf file. The render keeps it off on a boot where the deployment arm is not proven. A sign-up org mirrors onto the Console, which starts it suspended, so it gets no AI until an operator resumes it on the operator console. `on` also writes the marker `/etc/aroh/signup-was-on`, and needs `aroh-home-orgs` (§5c, "Sign-up limits the `*`") |
-| `aroh-home-orgs` | `none` (always written) | The home orgs of the box, separated by `;`. Set `AROH_HOME_ORGS` in the conf file. Each entry must be an org id. While sign-up is or was on, the render writes this list in place of each `*` (§5c). With sign-up on and no list, `infra.sh` and the render refuse |
+| `aroh-self-signup` | `off` (always written) | `on` renders `SELF_SERVE_SIGNUP_ENABLED=true` in the gateway and the workbench env: public sign-up, as on Metorite (task 6336). Set `AROH_SELF_SIGNUP` in the conf file. A sign-up org mirrors onto the Console with the box key, and it starts on the normal trial, with AI. The render keeps sign-up off on a boot where the deployment arm is not proven, because with the org key every org would bill Dewin. `on` also writes the marker `/etc/aroh/signup-was-on` (§5c) |
 
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
 --project=metorite-513907 --metadata=<key>=<value>`. Then run `infra.sh redeploy`.
@@ -221,7 +220,7 @@ after it proves the arm.
 
 **A flag flip on Aroh lasts until the next render.** The render writes `.env`
 again at each boot and each `redeploy`. So `flag_flip.sh --off` of a parity
-key comes back as `*` at the next boot, or as the home orgs while sign-up is on. To close a flag for good, take it out
+key comes back as `*` at the next boot. To close a flag for good, take it out
 of the overlay, or turn `aroh-metorite-parity` off.
 
 **Credit stops email triage.** With decide on, `email.rule_match` and
@@ -229,49 +228,23 @@ of the overlay, or turn `aroh-metorite-parity` off.
 AI/ML API key has no credit, each email stays undecided until the credit comes
 back (D-EM-8). Watch the balance of that key.
 
-**Sign-up limits the `*` (task 6336, Ishaan 2026-12-15).** The parity
-features are for the home orgs, Dewin and Kaveri, and never for a sign-up
-org. With sign-up on, a `*` would reach each sign-up org. So the render limits
-the gateway env and the workbench env after the merge. It does this while one
-of three sources says that sign-up is or was on:
+**Sign-up gets each `*`, as on Metorite (task 6336, Ishaan 2026-12-15:
+"keep it same as Metorite").** A sign-up org gets every parity flag, Jev
+included, and the normal trial of the Console.
+
+**The org key fails closed once sign-up has been on.** The org key bills every
+org of the box to Dewin. So on a boot where the deployment arm is not proven,
+the render blanks the org key and turns the Router hop off. It does this while
+one of three sources says that sign-up is or was on:
 
 1. The key `aroh-self-signup` is `on`.
 2. The marker `/etc/aroh/signup-was-on` exists.
 3. The tenant database holds a sign-up org (a row with `signup_core_seats`).
-   This source outlives a rebuilt VM, and a `yes` writes the marker again.
+   This source outlives a rebuilt VM, and a `yes` writes the marker again. A
+   database that cannot answer counts as `yes`.
 
-When the render cannot ask the database, it reads the answer as "sign-up has
-been on" (fail closed). With no home list, that render limits each `*` to
-Kaveri only, so a test stack still boots.
-
-One table holds the rules: `deploy/gcp/signup_limit.conf`. The render and
-`scripts/flag_flip.py` both read it.
-
-- A `*` in a `*_ORGS` value becomes the home orgs. They are the list of
-  `aroh-home-orgs` (Dewin) and the Kaveri id of `gcp.conf`. The render always
-  adds Kaveri, because with `*` Kaveri has each parity flag today.
-- The Jev decide lists keep `*` (`STAR_KEEP_RE`). Ishaan, 2026-12-15: "jev is
-  on by default on every plan and organisation". A sign-up org still gets no
-  decide: the Console refuses a suspended org on `/v1/decide`.
-- `ASSISTANT_PROFILE_ORGS` reads empty as every org, so an empty value takes
-  the home orgs too (`EMPTY_MEANS_ALL_KEYS`).
-- A `*` stops the render for a flag whose reader drops `*`, or reads `*` as
-  off while sign-up is on (`STAR_REFUSED_KEYS`). A home list would open what
-  the `*` never opened.
-- Any other `*` stops the render too: a `*_MODES` pair, or a key that is not
-  an org list.
-- With sign-up on, or the marker, and no home list, the render stops.
-
-The overlays stay as `aroh_parity_snapshot.py` writes them: the render limits
-them, not the files. With all three sources off, each `*` renders as before.
-While the limit is on, the render writes `/etc/aroh/signup-limit`, and
-`flag_flip.sh` then refuses `*` for each per-org list but the decide lists.
-Fence: `tests/unit/test_aroh_self_signup.py`.
-
-The marker stays when sign-up goes off, because the sign-up orgs stay. Only a
-person removes it, after the sign-up orgs are gone. While a source says
-sign-up is or was on, a boot with no proven arm blanks the org key. It also
-turns the Router hop off, so no org chats on the credits of Dewin.
+Only a person removes the marker, after the sign-up orgs are gone. Fence:
+`tests/unit/test_aroh_self_signup.py`.
 
 **What it does not copy.** The outbound switches stay off, as on staging
 (`test_every_staging_off_switch_is_off_here`). Public sign-up is task 6336.

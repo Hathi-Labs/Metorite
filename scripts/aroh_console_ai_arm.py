@@ -174,11 +174,9 @@ def check_key(conn: Connection, *, token: str, deployment_label: str,
     need, have = set(capabilities), set(caps or [])
     # A key with provision that this box did not ask for counts as absent, so
     # the box mints a key with exactly the asked set (review of task 5999).
-    # Task 6336: the Aroh box now asks for provision on purpose. The signup
-    # mirrors the new org, and CUSTOMER_CONSOLE_SIGNUP_STARTS_SUSPENDED=true
-    # in the Console env starts it suspended, so it gets no AI until an
-    # operator resumes it. A box that does not ask for provision keeps a
-    # narrow key.
+    # Task 6336: the Aroh box now asks for provision, because the signup
+    # mirrors each new org onto the Console, as on Metorite. A box that does
+    # not ask for provision keeps a narrow key.
     return need <= have and not ({"provision"} & (have - need))
 
 
