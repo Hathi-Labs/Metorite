@@ -128,6 +128,31 @@ esac
 # and each AI call fails as it does with the hop off.
 router_serving="$(md_key instance/attributes/aroh-router-serving)" || exit 1
 case "${router_serving:-off}" in on) router_serving=true ;; off) router_serving=false ;; *) fail "aroh-router-serving must be on or off" ;; esac
+# Metorite parity (task 6346, Ishaan 2026-12-15). Two metadata keys, each
+# `on` or `off`, and a missing key is OFF. `on` merges an overlay of
+# deploy/gcp/parity/ into the env file of the gateway (README.md §5c):
+#   aroh-metorite-parity  parity/metorite_flags.env: the per-org flags that
+#                         Metorite production opens for every org, and its AI
+#                         box switches.
+#   aroh-decide           parity/decide.env: Jev decide. Turn it on only after
+#                         tier-decide has a binding on the operator console.
+#                         Before that, an email feature in `on` leaves each
+#                         email undecided (D-EM-8).
+# aroh-metorite-parity also merges parity/workbench.env into the workbench
+# env. A line of an overlay replaces the line of the same key in the template.
+parity_overlays=()
+parity_wb=()
+for pk in aroh-metorite-parity:metorite_flags.env aroh-decide:decide.env; do
+  pv="$(md_key "instance/attributes/${pk%%:*}")" || exit 1
+  case "${pv:-off}" in
+    on)
+      parity_overlays+=("$GCP_DIR/parity/${pk#*:}")
+      [ "${pk%%:*}" = aroh-metorite-parity ] && parity_wb+=("$GCP_DIR/parity/workbench.env")
+      note "${pk%%:*} is on: the gateway gets parity/${pk#*:}" ;;
+    off) ;;
+    *) fail "${pk%%:*} must be on or off" ;;
+  esac
+done
 # The deployment-key arm of the Router (task 5999). The metadata key
 # aroh-cc-deployment-key turns it on. deploy/gcp/cc_key.sh mints the key into
 # /etc/aroh/cc-deployment-key (root, 0600), mirrors the members of Dewin and
@@ -334,9 +359,11 @@ declare -A var=(
   [VERTEX_LOCATION]="$vertex_location"
 )
 
-# render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.
+# render TEMPLATE TARGET [OVERLAY...]: fill each placeholder, merge each
+# OVERLAY (overlay above), then write TARGET in place.
 render() {
-  local tpl="$1" target="$2" out line pre kind arg rest val
+  local tpl="$1" target="$2" out line pre kind arg rest val ov
+  shift 2
   out="$(mktemp -p "$AROH_RUN")"
   while IFS= read -r line || [ -n "$line" ]; do
     # A comment passes as it is. The header of each template names the
@@ -358,6 +385,7 @@ render() {
     printf '%s\n' "$rest$line" >> "$out"
   done < "$tpl"
   if [ -n "$missing" ]; then rm -f "$out"; return 0; fi
+  for ov in "$@"; do overlay "$out" "$ov"; done
   # acb writes the file, not root. The target is in a tree that acb owns, so
   # a symlink there could point root at any file. As acb, it can reach only
   # what acb can write already. `cat >` writes in place: the inode stays (see
@@ -369,9 +397,45 @@ render() {
   note "wrote $target"
 }
 
-render "$GCP_DIR/env/app.env.template" "$APP/.env"
+# overlay OUT FILE: each KEY=VALUE line of FILE replaces the line of KEY in
+# OUT, or goes at the end when OUT has no such line. A comment and a blank
+# line of FILE pass over. A line that is not KEY=VALUE, or a value with a
+# character outside the closed set, stops the render: an overlay never
+# carries a placeholder, a quote or a space.
+overlay() {
+  local out="$1" file="$2" line key merged
+  [ -f "$file" ] || { rm -f "$out"; fail "the overlay $file is missing"; }
+  merged="$(mktemp -p "$AROH_RUN")"
+  cp "$out" "$merged"
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
+    # The files hold the secrets of the render, so none stays behind a fail.
+    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_.,=*:-]*)$ ]] \
+      || { rm -f "$merged" "$merged.n" "$out"; fail "$file: not KEY=VALUE: ${line:0:60}"; }
+    key="${BASH_REMATCH[1]}"
+    if grep -q "^$key=" "$merged"; then
+      awk -v k="$key" -v l="$line" 'index($0, k "=") == 1 { print l; next } { print }' "$merged" > "$merged.n"
+      mv "$merged.n" "$merged"
+    else
+      printf '%s\n' "$line" >> "$merged"
+    fi
+  done < "$file"
+  mv "$merged" "$out"
+}
+
+# The parity guard (task 6346, review P1). The overlays open paid AI paths for
+# every org of the box. While the Router hop presents the org key of Dewin,
+# the Console bills Dewin for each org (router_credential() returns the org
+# key first). So no overlay is merged until this render presents the
+# deployment key. deploy.sh step 5b renders again after it proves the arm.
+if [ "${cc_router_depl:-false}" != true ] && [ -n "${parity_overlays[*]+x}${parity_wb[*]+x}" ]; then
+  parity_overlays=()
+  parity_wb=()
+  note "the parity overlays wait for the deployment arm: no overlay this render (deploy.sh step 5b)"
+fi
+render "$GCP_DIR/env/app.env.template" "$APP/.env" ${parity_overlays[@]+"${parity_overlays[@]}"}
 render "$GCP_DIR/env/customer_console.env.template" "$APP/apps/services/customer_console/.env"
-render "$GCP_DIR/env/workbench.env.local.template" "$APP/workbench/control_plane/.env.local"
+render "$GCP_DIR/env/workbench.env.local.template" "$APP/workbench/control_plane/.env.local" ${parity_wb[@]+"${parity_wb[@]}"}
 render "$GCP_DIR/env/operator_console.env.local.template" "$APP/workbench/operator_console/.env.local"
 # The MCP edge (AROH-7b, task 4927). systemd reads this file as root, and the
 # edge, a DynamicUser, cannot open it.

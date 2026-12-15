@@ -2727,6 +2727,11 @@ refuses a flag in `OWNER_ONLY_FLAGS` without `--owner-approved <answer id>`.
 `--off` and `--remove` need no answer id, because closing a flag is the safe
 way. Each refusal comes before any write.
 
+⚠️ **On Aroh, a flip lasts until the next render** (task 6346). The render of
+the Aroh VM writes `.env` again at each boot and each `redeploy`, and the
+parity overlay sets many flags to `*`. To close a flag for good on Aroh, change
+`deploy/gcp/parity/` or the metadata key (`deploy/gcp/README.md` §5c).
+
 The tool takes the deploy lock, because a release writes `.env` too. It writes
 each env file in place, so the file keeps its inode. It writes the root `.env`.
 For a flag in `EDGE_FLAGS`, it also writes `apps/services/agent_edge/.env`,
