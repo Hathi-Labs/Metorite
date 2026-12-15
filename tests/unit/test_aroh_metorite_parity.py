@@ -395,7 +395,7 @@ def _render_with(tmp_path: Path, parity: str, decide: str,
         'missing=""\n'
         'load() { [ -n "${cache[$1]+x}" ] && return 0; cache[$1]="fake-$1"; }\n'
         "prefix=aroh-prod base=example.test sql_ip=10.44.0.10 sslmode=verify-ca\n"
-        "demo_email='' email_otp=false gmail_connect=false gmail_members=''\n"
+        "demo_email='' email_otp=false ms_verified=false gmail_connect=false gmail_members=''\n"
         # Task 6336: the sign-up block runs above the extracted code, so the
         # harness sets what it reads. AROH_ETC is a temp dir (the marker).
         # The render keeps sign-up off with no proven arm (self_signup).

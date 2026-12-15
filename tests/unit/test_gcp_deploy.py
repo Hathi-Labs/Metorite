@@ -152,6 +152,25 @@ def test_email_sign_in_is_off_unless_the_metadata_says_on():
     assert '[EMAIL_OTP_FROM]="no-reply@$base"' in render
 
 
+def test_microsoft_verified_domain_is_off_unless_the_metadata_says_on():
+    """Task 6349 (nOAuth). The render writes the Entra check as true only for
+    aroh-microsoft-verified-domain=on. A missing key is OFF, and any other
+    value stops it. Production does not set it: the Entra app must emit the
+    optional claim xms_edov first (README.md §5d)."""
+    render = _read(GCP / "render_env.sh")
+    assert 'ms_verified="$(md_key instance/attributes/aroh-microsoft-verified-domain)" || exit 1' in render
+    assert ('case "${ms_verified:-off}" in on) ms_verified=true ;; off) ms_verified=false ;; *) fail'
+            in render)
+    assert '[MICROSOFT_VERIFIED_DOMAIN]="$ms_verified"' in render
+    wb = _names(_read(ENV / "workbench.env.local.template"), commented=False)
+    assert wb["AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN"] == "{{var:MICROSOFT_VERIFIED_DOMAIN}}"
+    infra = _read(GCP / "infra.sh")
+    assert 'm="$m,aroh-microsoft-verified-domain=${AROH_MICROSOFT_VERIFIED_DOMAIN:-off}"' in infra
+    for conf in ("gcp.conf", "gcp.prod.conf"):
+        active = [ln for ln in _read(GCP / conf).splitlines() if ln.startswith("AROH_MICROSOFT_VERIFIED_DOMAIN=")]
+        assert active == [], (conf, active)
+
+
 def test_microsoft_and_email_sign_in_read_optional_secrets():
     """AROH-8 (task 5001). A missing secret leaves its value blank, so the
     deploy and the sign-in page do not break. auth.ts then shows no button."""
