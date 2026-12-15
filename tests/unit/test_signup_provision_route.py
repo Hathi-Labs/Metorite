@@ -1076,6 +1076,14 @@ def _app_user_count(conn, email: str) -> int:
     ).scalar_one()
 
 
+def _people_count(conn, email: str) -> int:
+    """The founder's directory row (migration 206's trigger on ``app_user``)."""
+    return conn.execute(
+        text("SELECT count(*) FROM people WHERE lower(email) = :e"),
+        {"e": email.lower()},
+    ).scalar_one()
+
+
 def _org_count(conn, slug: str) -> int:
     return conn.execute(
         text("SELECT count(*) FROM organization WHERE slug = :s"),
@@ -1290,6 +1298,7 @@ class TestTheTenantPlaneConverges:
             with tenant_db.connect() as c:
                 assert _org_count(c, slug) == 0
                 assert _app_user_count(c, carol) == 0
+                assert _people_count(c, carol) == 0
 
             # Resubmit with the Console back: one org, one owner.
             monkeypatch.setattr(
@@ -1302,6 +1311,9 @@ class TestTheTenantPlaneConverges:
         with tenant_db.connect() as c:
             assert _org_count(c, slug) == 1
             assert _owner_emails(c, slug) == {carol}
+            # The directory row exists after a success, so the zero below
+            # (and in the 409 case) is a removal, not a row never written.
+            assert _people_count(c, carol) == 1
 
     async def test_a_console_409_answers_SlugTaken_and_leaves_no_tenant_org(
         self, tenant_db, flag_on, monkeypatch
@@ -1323,6 +1335,7 @@ class TestTheTenantPlaneConverges:
         with tenant_db.connect() as c:
             assert _org_count(c, slug) == 0
             assert _app_user_count(c, erin) == 0
+            assert _people_count(c, erin) == 0
 
 
 # ══ The Console ladder — GST landing + Console-plane idempotence (R8) ═════════
