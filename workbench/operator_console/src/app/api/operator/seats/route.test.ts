@@ -126,15 +126,34 @@ describe("Aroh, Core seat — the seat AND the membership", () => {
   it("a tenant refusal gives back the seat this call took", async () => {
     addTenantMember.mockResolvedValue({
       status: 409,
-      body: JSON.stringify({ detail: { reason: "member_removed", message: `${EMAIL} is removed in this organization.` } }),
+      // The gateway's own words, as `operator.add_organization_member` sends them.
+      body: JSON.stringify({ detail: { reason: "member_removed", message:
+        `${EMAIL} is removed in this organization. An admin of the organization must ` +
+        "reinstate them in the app first. Nothing was changed." } }),
     });
     const res = await POST(req(good()));
     expect(res.status).toBe(409);
     expect(calls).toEqual(["seat", "tenant", "release"]);
     const body = await res.json();
     expect(body.refused_by).toBe("tenant");
-    expect(body.error).toContain("is removed in this organization");
-    expect(body.error).toContain("The seat was given back.");
+    // One full stop between the reason and the seat, and no claim that
+    // nothing changed: this route gave the seat back.
+    expect(body.error).toBe(
+      `the app did not make ${EMAIL} a member: ${EMAIL} is removed in this organization. ` +
+      "An admin of the organization must reinstate them in the app first. The seat was given back.",
+    );
+    expect(body.error).not.toContain("..");
+    expect(body.error).not.toContain("Nothing was changed");
+  });
+
+  it("a 404 from the gateway names the reason once and gives the seat back", async () => {
+    addTenantMember.mockResolvedValue({ status: 404, body: JSON.stringify({ detail: `No member '${EMAIL}'.` }) });
+    const res = await POST(req(good()));
+    expect(res.status).toBe(404);
+    expect(calls).toEqual(["seat", "tenant", "release"]);
+    expect((await res.json()).error).toBe(
+      `the app did not make ${EMAIL} a member: No member '${EMAIL}'. The seat was given back.`,
+    );
   });
 
   it("a tenant refusal keeps a seat the person already held", async () => {

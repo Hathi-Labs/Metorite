@@ -62,16 +62,24 @@ function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
 }
 
-/** The words of a gateway refusal, for the operator's sentence. */
+/** The words of a gateway refusal, for the operator's sentence.
+ *
+ * The caller adds the full stop and says what became of the seat. So the
+ * gateway's own last full stop goes, and so does its "Nothing was changed":
+ * this route may have given a seat back, which is a change. */
 function tenantReason(body: unknown): string {
   const detail =
     body && typeof body === "object" ? (body as { detail?: unknown }).detail : body;
-  if (typeof detail === "string" && detail) return detail;
-  if (detail && typeof detail === "object") {
+  let words = "";
+  if (typeof detail === "string") words = detail;
+  else if (detail && typeof detail === "object") {
     const m = (detail as { message?: unknown }).message;
-    if (typeof m === "string" && m) return m;
+    if (typeof m === "string") words = m;
   }
-  return "no reason was given";
+  words = words
+    .replace(/\s*Nothing was changed\.?\s*$/i, "")
+    .replace(/[\s.]+$/, "");
+  return words || "no reason was given";
 }
 
 export async function POST(request: Request): Promise<Response> {
