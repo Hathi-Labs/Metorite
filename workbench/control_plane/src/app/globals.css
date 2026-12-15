@@ -4057,6 +4057,33 @@ html[data-look="glass"] main .h-full.bg-background:not(aside):not([class*="glass
   padding-inline: 1rem;
   font-size: 0.9375rem;
 }
+/* An empty field of the frame must read empty (task 6341). The placeholder
+   is the second text colour, mixed a fifth of the way to the card, so it is
+   lighter than a typed value. It keeps 4.5 : 1 on the field in both modes. */
+.rf-frame input.cc-control::placeholder {
+  color: color-mix(in srgb, var(--muted-foreground) 80%, var(--card));
+  opacity: 1;
+}
+/* The founder's welcome (task 6341). In an Aroh build it is the shared Modal
+   with `rf-frame` on its popup (`WelcomeDialog.tsx`), so its acts are the
+   pills of the sign-in card. The title and the lead keep the hierarchy of
+   the card, scaled for a dialog: a 24 px title. With the default brand no
+   popup carries `rf-frame`, so these rules match nothing. */
+[role="dialog"].rf-frame > header {
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 1.5rem 1rem 0 1.5rem;
+  border-bottom-width: 0;
+}
+[role="dialog"].rf-frame .rf-display {
+  display: block;
+  font-size: 1.5rem;
+  white-space: normal;
+}
+[role="dialog"].rf-frame .rf-lead {
+  display: block;
+  white-space: normal;
+}
 .rf-note {
   font-size: 0.875rem;
   line-height: 1.55;

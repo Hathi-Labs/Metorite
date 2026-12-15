@@ -1,7 +1,7 @@
 "use client";
 
 import { signIn, signOut, useSession } from "next-auth/react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { ConfiguredProvider } from "@/authPosture";
 import Icon from "@/components/Icon";
@@ -17,7 +17,6 @@ import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import { ProviderButtons } from "@/components/onboarding/ProviderButtons";
 import { DESIGN_REFRESH, onboardingFrameOn } from "@/lib/designRefresh";
-import { MODE_QUESTION, ModeTiles, modeQuestionLead } from "@/components/onboarding/ModeQuestion";
 import { markModeAsked, saveModeChoice } from "@/lib/theme/storage";
 import type { ThemeMode } from "@/lib/theme/types";
 
@@ -150,9 +149,12 @@ export default function SignUpForm({
   // The address is one quiet line under the name. "Change" opens the field,
   // and so does an address that the name cannot make (task 6341).
   const [editingSlug, setEditingSlug] = useState(false);
-  // THEME-1 (task 4966): the answer to "Light or dark?". Light is preselected.
-  // It saves only when the organization is made, so a refusal saves nothing.
-  const [mode, setMode] = useState<ThemeMode>("light");
+  // Task 6341: the form validates on submit, so the main act stays in full
+  // colour. An empty name shows its error under the field, and the focus
+  // moves to the field that needs the fix.
+  const [nameMissing, setNameMissing] = useState(false);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const slugRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   // The refusal that means "this address already has an organization". The
   // box then carries the way out itself (owner request, 2026-10-09).
@@ -173,6 +175,19 @@ export default function SignUpForm({
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (pending) return;
+    if (!canSubmit) {
+      // No name: say so under the field. A name that makes no usable address
+      // has opened the address field, with its reason, so the focus goes there.
+      if (!nameGiven) {
+        setNameMissing(true);
+        nameRef.current?.focus();
+      } else {
+        setEditingSlug(true);
+        slugRef.current?.focus();
+      }
+      return;
+    }
     setError(null);
     setWrongAddress(false);
     setPending(true);
@@ -207,14 +222,17 @@ export default function SignUpForm({
         // navigation re-runs the auth path against the freshly created org.
         // `?welcome=new-org` arms the one-time WelcomeDialog — step 3 of the
         // onboarding narration ("you're in; here's where you add your team").
-        // THEME-1: keep the answer for the first bind of THIS email, and
-        // record the answer in the marker, so the dialog never asks again
-        // and a sign-out does not lose the answer.
+        // THEME-1: the form no longer asks "Light or dark?" (task 6341, the
+        // form asks one thing). The founder keeps the mode that this page
+        // shows, and the marker records it as the answer. So the question
+        // dialog never opens over the welcome, and a sign-out does not lose
+        // the answer. The member changes it later in Settings.
         // The first screen then paints it (`boot.ts`, `scope.ts`).
         // Only with the refresh flag: `ThemeProvider` and `boot.ts` read the
         // answer only then. The Aroh frame alone does not switch it on.
         if (DESIGN_REFRESH) {
           const email = session?.user?.email ?? null;
+          const mode: ThemeMode = document.documentElement.classList.contains("dark") ? "dark" : "light";
           saveModeChoice(email, mode);
           markModeAsked(email, mode);
         }
@@ -355,15 +373,24 @@ export default function SignUpForm({
               What is your company called?
             </span>
             <Input
+              ref={nameRef}
               inputSize="lg"
               value={displayName}
               onChange={(e) => {
                 setDisplayName(e.target.value);
+                if (e.target.value.trim() !== "") setNameMissing(false);
                 if (!slugTouched) setSlug(suggestSlug(e.target.value));
               }}
-              placeholder="Kaveri Engineering Works"
+              placeholder="e.g. Kaveri Engineering Works"
               autoComplete="organization"
+              aria-invalid={nameMissing || undefined}
+              aria-describedby={nameMissing ? "signup-name-error" : undefined}
             />
+            {nameMissing && (
+              <span id="signup-name-error" className="text-xs text-destructive">
+                Type the name of your company.
+              </span>
+            )}
           </label>
 
           {/* The web address, made from the name. One quiet line, and the
@@ -395,6 +422,7 @@ export default function SignUpForm({
                 Your address
               </span>
               <Input
+                ref={slugRef}
                 inputSize="lg"
                 icon="Globe"
                 value={slug}
@@ -438,21 +466,10 @@ export default function SignUpForm({
             </label>
           )}
 
-          {/* THEME-1 (task 4966): the colour mode, with the design refresh
-              only. The first screen after this page uses the answer. With
-              the default brand this page stays light. An Aroh build shows
-              it in the stored mode, or in the first mode of the brand
-              (AROH-10f, task 6050). */}
-          {DESIGN_REFRESH && (
-            <div className="flex flex-col gap-1.5 text-left">
-              <span className="text-xs font-medium text-muted-foreground">{MODE_QUESTION}</span>
-              <ModeTiles value={mode} onChange={setMode} />
-              <span className="text-xs text-muted-foreground">{modeQuestionLead()}</span>
-            </div>
-          )}
-
           <div className="flex flex-col gap-3">
-            <OnboardingAct type="submit" loading={pending} disabled={!canSubmit}>
+            {/* Never disabled before a submit: a grey act reads as broken.
+                The submit checks the name and the address (task 6341). */}
+            <OnboardingAct type="submit" loading={pending}>
               Create my company
             </OnboardingAct>
             <p className="text-pretty text-left text-xs leading-relaxed text-muted-foreground">
