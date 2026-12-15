@@ -201,6 +201,12 @@ if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; then email_sync
 # key is off.
 self_signup="$(md_key instance/attributes/aroh-self-signup)" || exit 1
 case "${self_signup:-off}" in on) self_signup=true ;; off) self_signup=false ;; *) fail "aroh-self-signup must be on or off" ;; esac
+# What the metadata asks for, before the arm gate below. The limit of the "*"
+# and the fail-closed org key read it (below the demo AI).
+signup_key="$self_signup"
+# The home orgs (task 6336): org ids, joined with ",". With sign-up on, each
+# "*" of an org list becomes this list (limit_stars, below).
+home_orgs="$(org_ids aroh-home-orgs)" || exit 1
 # A new org gets no AI only while the Router presents the deployment key: the
 # Console cannot resolve a stranger then. With the org key, a stranger's chat
 # would bill Dewin. So signup stays off until this boot proved the arm.
@@ -335,6 +341,39 @@ if [ "$demo_ai" != off ]; then
     || note "the demo AI is $demo_ai, but the secret $prefix-cc-org-key is missing. Every AI call fails until a person adds it (DEMO_PLAYGROUND.md §5)."
   note "the demo AI is $demo_ai: the AI lists name Kaveri only, and the Router hop and the job worker serve every org of the box"
 fi
+# The Kaveri demo is a home org where its playground gate is open (above). Its
+# id lives in gcp.conf only (test_the_demo_org_id_is_in_gcp_conf_only), so the
+# conf of production names Dewin, and the render adds Kaveri here.
+home_orgs="$(with_org "$home_orgs" "$demo_org")"
+# Sign-up was on (task 6336). The marker stays when sign-up goes off, because
+# the sign-up orgs stay. Only a person removes it, after removing those orgs.
+# A new VM has no $AROH_ETC yet (the render makes it further down).
+signup_marker="$AROH_ETC/signup-was-on"
+if [ "$signup_key" = true ] && [ ! -e "$signup_marker" ]; then
+  install -d -m 0755 "$AROH_ETC"
+  ( umask 022; : > "$signup_marker" )
+fi
+star_limit=false
+if [ "$signup_key" = true ] || [ -e "$signup_marker" ]; then star_limit=true; fi
+# The org key fails CLOSED once sign-up has been on (task 6336, review P0 of
+# PR #4614). The Router bills every org of the box to the Console org of the
+# org key (Dewin). So on a boot where the deployment arm is not proven, the
+# render blanks the org key and turns the Router hop off. Every org, Dewin
+# too, then gets no AI until a good step 5b renders again. The file
+# $AROH_RUN/cc-org-key for cc_key.sh is written above, so step 5b still runs.
+if [ "$star_limit" = true ] && [ "${cc_router_depl:-false}" != true ]; then
+  cache[cc-org-key]=""
+  router_serving=false
+  note "sign-up is or was on, and the deployment arm is not proven on this boot: the org key is not rendered and the Router hop is off, so no org gets AI"
+fi
+# The limit of the "*" (task 6336, Ishaan 2026-12-15). With sign-up on, a "*"
+# of a per-org flag reaches each sign-up org, and the Metorite parity features
+# stay for the home orgs only. So limit_stars (below) writes the home orgs in
+# place of each "*" in the gateway and workbench env. With no home orgs it
+# cannot, so the render refuses.
+if [ "$star_limit" = true ] && [ -z "$home_orgs" ]; then
+  fail "sign-up is or was on, but aroh-home-orgs names no org. Set AROH_HOME_ORGS (README.md §5c), then run infra.sh configure."
+fi
 declare -A var=(
   [APP_URL]="https://app.$base"
   [API_URL]="https://api.$base"
@@ -400,6 +439,10 @@ render() {
   done < "$tpl"
   if [ -n "$missing" ]; then rm -f "$out"; return 0; fi
   for ov in "$@"; do overlay "$out" "$ov"; done
+  # The limit of the "*" (above): the gateway and the workbench env only.
+  if [ "$star_limit" = true ]; then
+    case "$tpl" in */app.env.template|*/workbench.env.local.template) limit_stars "$out" ;; esac
+  fi
   # acb writes the file, not root. The target is in a tree that acb owns, so
   # a symlink there could point root at any file. As acb, it can reach only
   # what acb can write already. `cat >` writes in place: the inode stays (see
@@ -435,6 +478,58 @@ overlay() {
     fi
   done < "$file"
   mv "$merged" "$out"
+}
+
+# The flags whose EMPTY value means every org (the reader returns
+# `not orgs or org in orgs`). The same set as EMPTY_MEANS_ALL of
+# scripts/flag_flip.py. Fence: tests/unit/test_aroh_self_signup.py.
+EMPTY_MEANS_ALL_KEYS="ASSISTANT_PROFILE_ORGS"
+# The flags whose reader drops a "*" (NO_WILDCARD_FLAGS of flag_registry.py).
+# A "*" there opens no org, so the limit refuses it: a home list would open a
+# feature that the "*" never opened. Same fence.
+NO_WILDCARD_KEYS="BRIEF_ORGS PROVIDER_ALERT_ORGS WORKFLOW_STOP_ORGS WORKFLOW_UNATTENDED_ORGS"
+
+# limit_stars OUT: with sign-up on (task 6336), no "*" and no empty
+# every-org list stays in OUT. In each KEY=VALUE line that is not a comment:
+#   - a "*" item of a *_ORGS value becomes the home orgs, once each,
+#   - another "*" stops the render (a *_MODES pair, a glob, a key that is not
+#     an org list, or a NO_WILDCARD_KEYS flag): the render cannot know what it
+#     means, so it fails closed,
+#   - a key of EMPTY_MEANS_ALL_KEYS with an empty value, or with no line,
+#     takes the home orgs.
+limit_stars() {
+  local out="$1" line key value item items new k limited bad=""
+  limited="$(mktemp -p "$AROH_RUN")"
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ "$line" =~ ^[[:space:]]*# ]] || [[ ! "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]]; then
+      printf '%s\n' "$line" >> "$limited"; continue
+    fi
+    key="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
+    if [[ "$value" == *"*"* ]]; then
+      if [[ "$key" != *_ORGS ]] || [[ " $NO_WILDCARD_KEYS " == *" $key "* ]]; then bad="$key"; break; fi
+      new=""
+      IFS=, read -r -a items <<< "$value"
+      for item in "${items[@]}" ${home_orgs//,/ }; do
+        [ "$item" = "*" ] && continue
+        [[ "$item" == *"*"* ]] && { bad="$key"; break 2; }
+        [ -n "$item" ] || continue
+        case ",$new," in *",$item,"*) ;; *) new="${new:+$new,}$item" ;; esac
+      done
+      line="$key=$new"
+    elif [ -z "$value" ] && [[ " $EMPTY_MEANS_ALL_KEYS " == *" $key "* ]]; then
+      line="$key=$home_orgs"
+    fi
+    printf '%s\n' "$line" >> "$limited"
+  done < "$out"
+  # The files hold the secrets of the render, so none stays behind a fail.
+  if [ -n "$bad" ]; then
+    rm -f "$limited" "$out"
+    fail "sign-up is on, and $bad holds a \"*\" that the render cannot limit to the home orgs"
+  fi
+  for k in $EMPTY_MEANS_ALL_KEYS; do
+    grep -q "^$k=" "$limited" || printf '%s=%s\n' "$k" "$home_orgs" >> "$limited"
+  done
+  mv "$limited" "$out"
 }
 
 # The parity guard (task 6346, review P1). The overlays open paid AI paths for

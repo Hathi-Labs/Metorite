@@ -78,6 +78,9 @@ AROH_OUTLOOK_CONNECT="${AROH_OUTLOOK_CONNECT:-}"
 # Public self-serve signup (task 6336): `on` renders SELF_SERVE_SIGNUP_ENABLED=true
 # for the workbench and the gateway.
 AROH_SELF_SIGNUP="${AROH_SELF_SIGNUP:-}"
+# The home orgs of the box (task 6336): Dewin and Kaveri, as org ids separated
+# by ";". With sign-up on, the render writes this list in place of each "*".
+AROH_HOME_ORGS="${AROH_HOME_ORGS:-}"
 # The deployment-key arm (task 5999): `on` lets deploy.sh step 5b mint the box
 # key and arm it. AROH_CC_ARM_ORG is the tenant org of the org key (Dewin).
 AROH_CC_DEPLOYMENT_KEY="${AROH_CC_DEPLOYMENT_KEY:-}"
@@ -116,7 +119,7 @@ case "$AROH_ACB_ENV" in ""|staging|prod) ;; *) fail "AROH_ACB_ENV must be stagin
 # A metadata value may hold no comma: gcloud --metadata splits on it. A list
 # of admins uses ";" (lib.sh org_admins).
 for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" "$AROH_DEMO_PROD_OWNER" \
-         "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS"; do
+         "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS" "$AROH_HOME_ORGS"; do
   case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
 done
 # Check each Gmail address here too, with the regex of lib.sh. Else a typo
@@ -127,10 +130,15 @@ done
 # Each CRM and Knowledge entry is an org id, with the regex of lib.sh org_ids.
 # A "*" or a typo fails here, before `configure`, and not at the boot.
 set -f
-for e in ${AROH_CRM_ORGS//;/ } ${AROH_KNOWLEDGE_ORGS//;/ }; do
-  [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "AROH_CRM_ORGS or AROH_KNOWLEDGE_ORGS holds '$e', which is not an org id"
+for e in ${AROH_CRM_ORGS//;/ } ${AROH_KNOWLEDGE_ORGS//;/ } ${AROH_HOME_ORGS//;/ }; do
+  [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "AROH_CRM_ORGS, AROH_KNOWLEDGE_ORGS or AROH_HOME_ORGS holds '$e', which is not an org id"
 done
 set +f
+# Sign-up needs the home orgs (task 6336). The render refuses too, but a
+# refusal here comes before `configure`, and not at the boot of the VM.
+if [ "$AROH_SELF_SIGNUP" = on ] && [ -z "${AROH_HOME_ORGS//;/}" ]; then
+  fail "AROH_SELF_SIGNUP is on, so AROH_HOME_ORGS must name the home orgs (README.md §5c)"
+fi
 
 cmd="${1:-plan}"
 shift || true
@@ -245,6 +253,9 @@ vm_metadata() {  # SQL_IP [REF]
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
+  # The home orgs (task 6336). Always written, for the same reason: `none`
+  # clears an old list. With sign-up on, the render then refuses.
+  m="$m,aroh-home-orgs=${AROH_HOME_ORGS:-none}"
   m="$m,aroh-knowledge-orgs=${AROH_KNOWLEDGE_ORGS:-none}"
   [ -z "$AROH_ACB_ENV" ] || m="$m,aroh-acb-env=$AROH_ACB_ENV"
   [ -z "$AROH_ORG_NAME" ] || m="$m,aroh-org-name=$AROH_ORG_NAME"

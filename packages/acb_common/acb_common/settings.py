@@ -1245,9 +1245,10 @@ class Settings(FlagRegistry):
     self_serve_signup_enabled: str = ""
 
     # Task 6336: exactly "false" skips step 2 of the signup (the Console
-    # mirror). An Aroh box sets it: its deployment key has no `provision`
-    # capability, so the mirror can only fail, and the new org must stay
-    # without AI until an operator enables it. Unset keeps the mirror.
+    # mirror), for a box whose deployment key has no `provision` capability.
+    # The new org then stays without AI until an operator enables it. Unset
+    # keeps the mirror. No Aroh env sets it today: the Aroh key has
+    # `provision`, and its Console starts a signup org suspended.
     signup_console_mirror: str = ""
 
     # ── The INBOUND Console bootstrap (2026-09-15) ────────────────────────────

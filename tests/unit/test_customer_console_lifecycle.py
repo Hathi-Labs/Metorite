@@ -637,6 +637,36 @@ class TestTheDeploymentKeyProvisionArm:
         assert answer.status_code == 200, answer.text
         assert [o["slug"] for o in answer.json()["organizations"]] == [slug]
 
+    def test_the_signup_hold_starts_a_key_provision_suspended(
+        self, client, db, keyed_box, monkeypatch
+    ):
+        """Task 6336: on an Aroh box, a self-serve signup reaches the Console
+        through the deployment key, and ``CUSTOMER_CONSOLE_SIGNUP_STARTS_SUSPENDED``
+        starts that org SUSPENDED, so it gets no AI until an operator resumes
+        it. The operator's own provision is never held, and with the switch
+        unset the key provision stays as before.
+
+        Mutation: drop the ``UPDATE ... status = 'suspended'`` in ``provision``,
+        or run it for the operator too, and this test fails."""
+        def status(slug: str) -> str:
+            with db.connect() as c:
+                return c.execute(text("SELECT status FROM organization WHERE slug = :s"),
+                                 {"s": slug}).scalar_one()
+
+        plain = f"plain-{uuid.uuid4().hex[:8]}"
+        assert _provision_as(client, keyed_box["wide"], slug=plain).status_code == 200
+        assert status(plain) != "suspended"
+
+        monkeypatch.setenv("CUSTOMER_CONSOLE_SIGNUP_STARTS_SUSPENDED", "true")
+        held = f"held-{uuid.uuid4().hex[:8]}"
+        r = _provision_as(client, keyed_box["wide"], slug=held)
+        assert r.status_code == 200, r.text
+        assert status(held) == "suspended"
+
+        by_operator = f"oper-{uuid.uuid4().hex[:8]}"
+        assert _provision(client, by_operator, keyed_box["label"]).status_code == 200
+        assert status(by_operator) != "suspended"
+
     def test_a_deployment_key_may_not_name_a_deployment_label(
         self, client, db, keyed_box
     ):

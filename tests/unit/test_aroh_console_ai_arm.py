@@ -134,14 +134,25 @@ def test_every_console_db_call_exports_the_sql_root_cert():
     assert re.search(r"(?m)^PGSSLROOTCERT=/etc/aroh/", _read(GCP / "env" / "customer_console.env.template"))
 
 
-def test_the_box_key_cannot_provision_a_signup():
-    """A key with ``provision`` would place a self-signup org on the box as a
-    trial org, which may use AI at once (task 6336 owns the hold first)."""
+def test_the_box_key_provisions_a_signup_only_with_the_hold():
+    """A key with ``provision`` places a self-signup org on the box as a trial
+    org, which may use AI at once. Task 6336 owns the hold, so the fence moved
+    from "no provision" to "provision only with the hold": the Console env
+    starts each deployment-key provision suspended, and the Console code
+    reads that switch on the deployment-key path, on a first provision only.
+    Changed in task 6336 (PR #4619): the signup now mirrors onto the Console."""
     m = re.search(r'^CC_KEY_CAPS="\$\{CC_KEY_CAPS:-([a-z_,]+)\}"$', _read(GCP / "cc_key.sh"), re.M)
     assert m is not None
     caps = m.group(1).split(",")
     assert "serve" in caps and "resolve" in caps
-    assert "provision" not in caps
+    if "provision" in caps:
+        cc_env = _read(GCP / "env" / "customer_console.env.template")
+        assert re.search(r"(?m)^CUSTOMER_CONSOLE_SIGNUP_STARTS_SUSPENDED=true$", cc_env)
+        main = _read(ROOT / "apps" / "services" / "customer_console" / "customer_console" / "main.py")
+        hold = main.index('os.environ.get("CUSTOMER_CONSOLE_SIGNUP_STARTS_SUSPENDED", "") == "true"')
+        block = main[hold - 200:hold + 400]
+        assert "caller is not None" in block and "new_subscription is not None" in block
+        assert "SET status = 'suspended'" in block
 
 
 def test_deploy_drops_the_org_key_copy_after_the_box_step():

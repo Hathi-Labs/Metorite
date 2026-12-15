@@ -46,11 +46,11 @@ umask 077
 #: The capabilities of the key: resolve, serve for the Router, and
 #: member_admin so that an invite mirrors the new member onto the Console
 #: (acb_auth.console_resolve.invite_member_on_console).
-#: 🔴 NOT provision. With provision, a self-signup would be placed on this box
-#: as a trial org, and a trial org may use AI at once. Task 6336 adds it only
-#: together with a hold that makes a self-signup org start with no AI.
-# `provision` (task 6336): the signup mirrors a new org, which the Console
-# starts suspended, so it gets no AI until an operator resumes it.
+#: `provision` (task 6336): the signup mirrors a new org onto the Console.
+#: The hold comes with it: customer_console.env sets
+#: CUSTOMER_CONSOLE_SIGNUP_STARTS_SUSPENDED=true, so the Console starts that
+#: org suspended, and it gets no AI until an operator resumes it. A key of an
+#: older box without `provision` fails check-key, so step 5b mints a new one.
 CC_KEY_CAPS="${CC_KEY_CAPS:-resolve,serve,member_admin,provision}"
 key_file="$AROH_ETC/cc-deployment-key"
 state_file="$AROH_RUN/cc-ai-arm"

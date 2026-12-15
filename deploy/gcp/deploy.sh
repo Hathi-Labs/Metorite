@@ -556,6 +556,7 @@ fi
 # seeded org is never provisioned twice. The Console starts each one
 # suspended. Idempotent. A failure never stops the deploy.
 say "8f. Signup orgs onto the Console"
+# shellcheck disable=SC2016  # $1 and $2 expand in the acb shell
 mirror_line="$(as_acb timeout 180 bash -c '. "$2"
   export_names "$1/.env" PGSSLROOTCERT
   export PGCONNECT_TIMEOUT=10
