@@ -58,6 +58,8 @@
 
 /* An option card of the chooser: the same glass, with a smaller inset. */
 .option {
+  /* Above the frost: the frost is absolute, so a static body paints under it. */
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
