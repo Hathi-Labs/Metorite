@@ -974,18 +974,19 @@ def test_a_setting_in_the_shell_never_reaches_the_metadata(tmp_path: Path, conf:
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
 def test_email_sign_in_switch_is_off_in_the_metadata_by_default(tmp_path: Path, conf: str):
-    """AROH-8 (task 5001). Neither settings file turns email sign-in on, and
-    an exported AROH_EMAIL_OTP never reaches the metadata. The key is always
-    written: add-metadata never removes a key, so an absent key would keep
-    an old `on` after a revert (review finding P2)."""
+    """AROH-8 (task 5001). Only the conf sets email sign-in: prod is on (task
+    6336, 2026-12-15) and the test stack is off. An exported AROH_EMAIL_OTP
+    never reaches the metadata. The key is always written: add-metadata never
+    removes a key, so an absent key would keep an old `on` after a revert."""
+    want, other = ("on", "off") if conf == "gcp.prod.conf" else ("off", "on")
     bin_dir = _fake_gcloud(tmp_path)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
-           "AROH_EMAIL_OTP": "on"}
+           "AROH_EMAIL_OTP": other}
     r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
                        encoding="utf-8", env=env, timeout=60)
     assert r.returncode == 0, r.stderr
     out = r.stdout.replace("\\,", ",")
-    assert "aroh-email-otp=off" in out and "aroh-email-otp=on" not in out
+    assert f"aroh-email-otp={want}" in out and f"aroh-email-otp={other}" not in out
 
 
 # ── AROH-7b (task 4927): the MCP edge, dark, behind mcp.<base> ───────────────
