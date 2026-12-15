@@ -735,6 +735,9 @@ class TestTheShapeClasses:
         "bad",
         [
             0, -1, 11, "11", 9999, "abc", "7.5", 7.5, [], {},
+            # Main refused these on the digit count, and Metorite still
+            # must (task 6341): the cap is the digits of the max of ten.
+            "010", "001",
             # `isdigit()` admits these two and `int()` crashes on the first,
             # which let a shape violation escape as a 500 (review finding).
             "²",
@@ -750,13 +753,28 @@ class TestTheShapeClasses:
         assert r.status_code == 400, bad
         assert r.json()["code"] == "InvalidTeamSize", bad
 
-    @pytest.mark.parametrize("bad", [0, 251, "251", 10001, "100000", "²"])
+    @pytest.mark.parametrize(
+        "bad", [0, 251, "251", 10001, "100000", "²", "0250", "0010", "0001"]
+    )
     def test_aroh_a_team_size_over_250_is_400_InvalidTeamSize(
         self, aroh_signup, bad
     ):
         r = _client().post("/signup/provision", json=_body(team_size=bad))
         assert r.status_code == 400, bad
         assert r.json()["code"] == "InvalidTeamSize", bad
+
+    @pytest.mark.parametrize("given,seats", [("010", 10), ("001", 1), ("250", 250)])
+    def test_aroh_a_three_digit_string_is_parsed(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes, given, seats
+    ):
+        """Aroh's max is 250, so its digit cap is three (task 6341). "010" is
+        ten there, and the same string is a 400 on Metorite."""
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body(team_size=given))
+
+        assert r.json()["admit"] is True, given
+        assert capture.calls[0][5] == seats
 
     @pytest.mark.parametrize("blank", ["", "   ", None])
     def test_a_blank_team_size_is_the_DEFAULT_not_a_refusal(

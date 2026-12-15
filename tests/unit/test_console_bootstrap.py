@@ -925,13 +925,19 @@ class TestTheTeamSizeGateCannotBeCrashed:
         assert not isinstance(answer, int)
         assert answer.status_code == 400
 
-    def test_the_digit_bound_is_DERIVED_from_the_range(self):
-        """Two constants that must agree are one constant. The ceiling of the
-        max setting is the rule; the digit bound is read off it (task 6341).
+    def test_the_digit_bound_is_DERIVED_from_the_live_max(self):
+        """The digit cap is the digit count of the live max, as on main
+        (task 6341). Metorite's max of ten refuses "010" and "001", and
+        Aroh's max of 250 refuses "0250" and takes "250".
         """
         from gateway.routes import signup as route
 
-        assert len(str(route.TEAM_SIZE_CEILING)) == route._MAX_TEAM_SIZE_DIGITS
+        for bad in ("010", "001", "0010"):
+            assert not isinstance(route._team_size(bad, 1, 10), int), bad
+        for bad in ("0250", "0010", "0001"):
+            assert not isinstance(route._team_size(bad, 25, 250), int), bad
+        assert route._team_size("010", 25, 250) == 10
+        assert route._team_size("250", 25, 250) == 250
 
     def test_every_value_in_range_still_passes(self):
         """Non-vacuity: a length bound set one digit too tight would refuse

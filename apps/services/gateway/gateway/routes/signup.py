@@ -170,15 +170,6 @@ TEAM_SIZE_CEILING = 250
 #: scripts. A wire integer has one spelling.
 _ASCII_DIGITS_RE = re.compile(r"[0-9]+")
 
-#: How many digits a team size may carry before it is refused WITHOUT being
-#: parsed. It exists because ``int()`` RAISES rather than returns for a very
-#: long literal. Derived from the CEILING and not the live max, for two
-#: reasons. It stays a constant that no setting can make too small, so a legal
-#: 250 on Aroh is never cut at the digit count. And it adds no second answer:
-#: a short literal over the live max (``"100"`` on Metorite) is parsed, and the
-#: range check refuses it with the same 400.
-_MAX_TEAM_SIZE_DIGITS = len(str(TEAM_SIZE_CEILING))
-
 #: The slug's shape: a DNS-label-safe subdomain, forward-compatible with MT-1f's
 #: per-tenant ``<slug>.metorite.com`` — lowercase alphanumeric plus internal
 #: hyphens, no leading/trailing hyphen, at most 63 characters. Applied with
@@ -368,11 +359,14 @@ def _team_size(
         # ValueError — so `int("1" * 4301)` crashed out of this function and
         # FastAPI answered 500, breaking this route's promise that every shape
         # violation is a 400. `isdigit()` had the identical hole before it.
-        # A literal longer than `TEAM_SIZE_CEILING` is out of range anyway,
-        # and the bound below would refuse it: this only decides WHETHER IT IS
-        # ASKED AS A 400 OR A CRASH.
+        # The digit cap is read off the LIVE max, as main read it off
+        # `MAX_TEAM_SIZE`. So Metorite (max 10) keeps main's answer: two
+        # digits at most, and "010" or "001" is a 400. Aroh (max 250) takes
+        # three digits, so "0250" is a 400 and "250" passes. A cap read off
+        # the ceiling let "010" provision on Metorite (task 6341). The max is
+        # at most `TEAM_SIZE_CEILING`, so `int()` never sees a long literal.
         digits = raw_value.strip()
-        if len(digits) > _MAX_TEAM_SIZE_DIGITS:
+        if len(digits) > len(str(maximum)):
             return _bad_request(
                 INVALID_TEAM_SIZE,
                 f"the team size must be between 1 and {maximum}",
