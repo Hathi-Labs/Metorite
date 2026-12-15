@@ -140,14 +140,34 @@ def test_every_console_db_call_exports_the_sql_root_cert():
     assert re.search(r"(?m)^PGSSLROOTCERT=/etc/aroh/", _read(GCP / "env" / "customer_console.env.template"))
 
 
+def _key_caps(signup: str) -> list[str]:
+    """The CC_KEY_CAPS that cc_key.sh asks for, with aroh-self-signup = *signup*."""
+    sh = _read(GCP / "cc_key.sh")
+    base = re.search(r'^CC_KEY_BASE_CAPS="([a-z_,]+)"$', sh, re.M)
+    arm = re.search(rf'^  {signup}\) CC_KEY_CAPS="\$\{{CC_KEY_CAPS:-\$CC_KEY_BASE_CAPS([a-z_,]*)\}}" ;;$', sh, re.M)
+    assert base is not None and arm is not None
+    return (base.group(1) + arm.group(1)).split(",")
+
+
 def test_the_box_key_cannot_provision_a_signup():
-    """A key with ``provision`` would place a self-signup org on the box as a
-    trial org, which may use AI at once (task 6336 owns the hold first)."""
-    m = re.search(r'^CC_KEY_CAPS="\$\{CC_KEY_CAPS:-([a-z_,]+)\}"$', _read(GCP / "cc_key.sh"), re.M)
-    assert m is not None
-    caps = m.group(1).split(",")
+    """With sign-up off, the box key holds no ``provision`` (review of task
+    5999). A sign-up org placed with it would start on a trial with AI."""
+    caps = _key_caps("off")
     assert "serve" in caps and "resolve" in caps
     assert "provision" not in caps
+
+
+def test_the_box_key_provisions_a_signup_only_while_signup_is_on():
+    """Task 6336, Ishaan 2026-12-15: "keep it same as Metorite". With the key
+    aroh-self-signup on, a sign-up mirrors onto the Console with the box key
+    and starts on the normal trial, with no hold. The render turns sign-up on
+    only with the proven deployment arm, so each org bills its own Console org
+    and never the org key of Dewin."""
+    assert "provision" in _key_caps("on")
+    sh = _read(GCP / "cc_key.sh")
+    assert 'signup="$(md_key instance/attributes/aroh-self-signup)" || exit 1' in sh
+    assert '*) fail "aroh-self-signup must be on or off" ;;' in sh
+    assert "SIGNUP_STARTS_SUSPENDED" not in _read(GCP / "env" / "customer_console.env.template")
 
 
 def test_deploy_drops_the_org_key_copy_after_the_box_step():
@@ -210,6 +230,12 @@ def _render(tmp_path: Path, *, switch: str, state: str | None,
         f". '{(GCP / 'gcp.conf').as_posix()}'\n"
         f"AROH_RUN='{run.as_posix()}'\n"
         f"AROH_ETC='{etc.as_posix()}'\n"
+        # Task 6336: the window holds the CA write and the sign-up check of
+        # the database. The stubs give a CA and a database with no sign-up org.
+        "fetch() { printf -- '-----BEGIN CERTIFICATE-----\\nX\\n'; }\n"
+        f"err_file='{(run / 'err').as_posix()}'\n"
+        "timeout() { shift; \"$@\"; }\n"
+        "psql() { cat >/dev/null; echo 0; }\n"
         "fail() { printf 'FAIL %s\\n' \"$*\" >&2; exit 1; }\n"
         "note() { printf 'NOTE %s\\n' \"$*\" >&2; }\n"
         'as_acb() { "$@"; }\n'

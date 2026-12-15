@@ -113,6 +113,10 @@ def _render(tmp_path: Path, *, ai: str, seed: str = "demo", play: str = "on",
         "if [ \"$1\" = cc-org-key ]; then cache[$1]=\"$ORG_KEY\"; else cache[$1]=\"fake-$1\"; fi; }\n"
         "prefix=aroh-test base=example.test sql_ip=10.41.0.5 sslmode=verify-ca\n"
         "demo_email=dev@example.test email_otp=false ms_verified=false gmail_connect=false gmail_members=''\n"
+        # Task 6336: the sign-up block runs above the extracted code. Sign-up
+        # is off and never was (no marker in the temp AROH_ETC).
+        "self_signup=false signup_key=false signup_db=no\n"
+        f"AROH_ETC='{run.as_posix()}'\n"
         'email_sync=false router_serving="$ROUTER"\n'
         f"seed='{seed}'\n"
         + _render_code()

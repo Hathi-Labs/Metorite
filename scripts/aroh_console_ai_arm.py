@@ -193,9 +193,11 @@ def check_key(conn: Connection, *, token: str, deployment_label: str,
     if str(key_dep) != dep or not verify_secret(secret, key_hash):
         return False
     need, have = set(capabilities), set(caps or [])
-    # 🔴 A key with provision that this box did not ask for counts as absent,
-    # so the box mints a narrow key (review of task 5999): with provision, a
-    # self-signup would be placed here as a trial org that may use AI.
+    # A key with provision that this box did not ask for counts as absent, so
+    # the box mints a key with exactly the asked set (review of task 5999).
+    # Task 6336: the Aroh box asks for provision only while the key
+    # aroh-self-signup is on, because then the signup mirrors each new org onto
+    # the Console, as on Metorite. With sign-up off it keeps a narrow key.
     return need <= have and not ({"provision"} & (have - need))
 
 

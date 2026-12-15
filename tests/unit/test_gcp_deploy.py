@@ -137,6 +137,8 @@ def test_every_staging_off_switch_is_off_here():
 RENDER_OFF_BY_DEFAULT = {
     "{{var:EMAIL_OTP_ENABLED}}": "false",
     "{{var:EMAIL_SYNC_ENABLED}}": "false",
+    # Task 6336: the metadata key aroh-self-signup. A missing key is off.
+    "{{var:SELF_SERVE_SIGNUP}}": "false",
 }
 
 
@@ -991,18 +993,19 @@ def test_a_setting_in_the_shell_never_reaches_the_metadata(tmp_path: Path, conf:
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
 def test_email_sign_in_switch_is_off_in_the_metadata_by_default(tmp_path: Path, conf: str):
-    """AROH-8 (task 5001). Neither settings file turns email sign-in on, and
-    an exported AROH_EMAIL_OTP never reaches the metadata. The key is always
-    written: add-metadata never removes a key, so an absent key would keep
-    an old `on` after a revert (review finding P2)."""
+    """AROH-8 (task 5001). Only the conf sets email sign-in: prod is on (task
+    6336, 2026-12-15) and the test stack is off. An exported AROH_EMAIL_OTP
+    never reaches the metadata. The key is always written: add-metadata never
+    removes a key, so an absent key would keep an old `on` after a revert."""
+    want, other = ("on", "off") if conf == "gcp.prod.conf" else ("off", "on")
     bin_dir = _fake_gcloud(tmp_path)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
-           "AROH_EMAIL_OTP": "on"}
+           "AROH_EMAIL_OTP": other}
     r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
                        encoding="utf-8", env=env, timeout=60)
     assert r.returncode == 0, r.stderr
     out = r.stdout.replace("\\,", ",")
-    assert "aroh-email-otp=off" in out and "aroh-email-otp=on" not in out
+    assert f"aroh-email-otp={want}" in out and f"aroh-email-otp={other}" not in out
 
 
 # ── AROH-7b (task 4927): the MCP edge, dark, behind mcp.<base> ───────────────
@@ -1248,9 +1251,11 @@ def test_the_deploy_registers_its_box_and_mints_no_key():
     # The token goes to a root-only temp file, then to the key file. Never stdout.
     assert '> "$tmp" 2>>"$err" </dev/null; then' in cc_key
     assert "umask 077" in cc_key and 'mv -f "$tmp" "$key_file"' in cc_key
-    # It never asks for provision: a self-signup org must start with no AI.
-    caps = re.search(r'CC_KEY_CAPS="\$\{CC_KEY_CAPS:-([a-z_,]+)\}"', cc_key)
-    assert caps and "provision" not in caps.group(1).split(",")
+    # Task 6336: it asks for provision only while aroh-self-signup is on,
+    # because then the signup mirrors a new org onto the Console.
+    base = re.search(r'CC_KEY_BASE_CAPS="([a-z_,]+)"', cc_key)
+    assert base and "provision" not in base.group(1).split(",")
+    assert 'on) CC_KEY_CAPS="${CC_KEY_CAPS:-$CC_KEY_BASE_CAPS,provision}" ;;' in cc_key
     assert '"$console_label" "$API_URL"' in step, "the label and the address of THIS stack"
     # The database URL holds a password. It never goes on a command line.
     assert "export_names" in step and "--database" not in step
@@ -1757,14 +1762,16 @@ def test_outlook_connect_is_on_only_when_the_metadata_says_on():
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
 def test_outlook_connect_reaches_the_metadata_only_from_the_conf(tmp_path: Path, conf: str):
-    """Both confs keep Outlook off today. An exported AROH_OUTLOOK_CONNECT
-    never reaches the metadata, and the key is always written."""
+    """The conf alone sets Outlook: prod is on (task 6336, 2026-12-15) and the
+    test stack is off. An exported AROH_OUTLOOK_CONNECT never reaches the
+    metadata, and the key is always written."""
+    want, other = ("on", "off") if conf == "gcp.prod.conf" else ("off", "on")
     bin_dir = _fake_gcloud(tmp_path)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
-           "AROH_OUTLOOK_CONNECT": "on"}
+           "AROH_OUTLOOK_CONNECT": other}
     r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
                        encoding="utf-8", env=env, timeout=60)
     assert r.returncode == 0, r.stderr
     out = r.stdout.replace("\\,", ",")
-    assert "aroh-outlook-connect=off" in out
-    assert "aroh-outlook-connect=on" not in out
+    assert f"aroh-outlook-connect={want}" in out
+    assert f"aroh-outlook-connect={other}" not in out

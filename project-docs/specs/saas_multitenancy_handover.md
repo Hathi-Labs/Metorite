@@ -1109,6 +1109,10 @@ two active orgs and denies, and flag OFF binds the `app_user` org. `_REVERSE_GAP
 rehearsal suite finds this shape. Its fence is `test_the_reverse_gap_finds_a_stale_active_membership`.
 Run that query on the live box before the flip (the pre-flip checklist below).
 
+Task 6336 (2026-12-15) closed the source. The projection write is now an UPDATE of an active or
+invited row (`access.TOUCH_OWN_MEMBERSHIP_SQL`), and it never inserts a membership. Rows from before
+the change can still exist, so the query stays on the checklist.
+
 ⚠️ **SLICE 1 SHIPPED 2026-08-22 (WS-29, DARK — no read moved).** The shadow tables were
 COMPLETE only for members present at 159 and STALE for every invite/bootstrap since. Slice
 1 closes that so H6's read cutover has current tables to move onto, WITHOUT moving any read:

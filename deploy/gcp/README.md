@@ -156,6 +156,7 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-knowledge-orgs` | `none` (always written) | The org ids that may reach Knowledge, the same way: `KNOWLEDGE_ENABLED` and `KNOWLEDGE_ORGS`. `KNOWLEDGE_EMBED` stays empty, so the index stays lexical and spends no embed credits (task 5936) |
 | `aroh-metorite-parity` | `off` (always written) | `on` merges `parity/metorite_flags.env` into the gateway env (§5c). Set `AROH_METORITE_PARITY` in the conf file |
 | `aroh-decide` | `off` (always written) | `on` merges `parity/decide.env`: Jev decide (§5c). Set `AROH_DECIDE` in the conf file |
+| `aroh-self-signup` | `off` (always written) | `on` renders `SELF_SERVE_SIGNUP_ENABLED=true` in the gateway and the workbench env: public sign-up, as on Metorite (task 6336). Set `AROH_SELF_SIGNUP` in the conf file. A sign-up org mirrors onto the Console with the box key, and it starts on the normal trial, with AI. The box key holds `provision` only while this key is `on` (`cc_key.sh`). The render keeps sign-up off on a boot where the deployment arm is not proven, because with the org key every org would bill Dewin. `on` also writes the marker `/etc/aroh/signup-was-on` (§5c) |
 
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
 --project=metorite-513907 --metadata=<key>=<value>`. Then run `infra.sh redeploy`.
@@ -227,6 +228,31 @@ of the overlay, or turn `aroh-metorite-parity` off.
 `email.thread_status` run in `on` for every org, as on Metorite. When the
 AI/ML API key has no credit, each email stays undecided until the credit comes
 back (D-EM-8). Watch the balance of that key.
+
+**Sign-up gets each `*`, as on Metorite (task 6336, Ishaan 2026-12-15:
+"keep it same as Metorite").** A sign-up org gets every parity flag, Jev
+included, and the normal trial of the Console.
+
+**Sign-up is off on aroh-prod until the Console split.** `gcp.prod.conf` sets
+`AROH_SELF_SIGNUP=off`, and the workbench keeps
+`CUSTOMER_CONSOLE_RESOLVE_ENABLED=false`. Dewin and the Kaveri demo share one
+Console org and its Core seats. With resolve on, each member without a seat
+gets a refusal at the seat limit. Sign-up goes on when each tenant has its own
+Console org, with the slug of the tenant and its own seats.
+
+**The org key fails closed once sign-up has been on.** The org key bills every
+org of the box to Dewin. So on a boot where the deployment arm is not proven,
+the render blanks the org key and turns the Router hop off. It does this while
+one of three sources says that sign-up is or was on:
+
+1. The key `aroh-self-signup` is `on`.
+2. The marker `/etc/aroh/signup-was-on` exists.
+3. The tenant database holds a sign-up org (a row with `signup_core_seats`).
+   This source outlives a rebuilt VM, and a `yes` writes the marker again. A
+   database that cannot answer counts as `yes`.
+
+Only a person removes the marker, after the sign-up orgs are gone. Fence:
+`tests/unit/test_aroh_self_signup.py`.
 
 **What it does not copy.** The outbound switches stay off, as on staging
 (`test_every_staging_off_switch_is_off_here`). Public sign-up is task 6336.

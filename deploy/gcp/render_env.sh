@@ -200,6 +200,66 @@ outlook_connect="$(md_key instance/attributes/aroh-outlook-connect)" || exit 1
 case "${outlook_connect:-off}" in on) outlook_connect=true ;; off) outlook_connect=false ;; *) fail "aroh-outlook-connect must be on or off" ;; esac
 if [ "$outlook_connect" != true ]; then cache[outlook-oauth-id]=""; cache[outlook-oauth-secret]=""; fi
 if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; then email_sync=true; else email_sync=false; fi
+
+# The server CA of Cloud SQL: a public certificate, so 0644. It is written
+# before the env files, because the sign-up check below asks the database.
+install -d -m 0755 "$AROH_ETC"
+if ca="$(fetch sql-server-ca)"; then
+  case "$ca" in -----BEGIN\ CERTIFICATE-----*) ;; *) fail "the secret $prefix-sql-server-ca is not a PEM certificate" ;; esac
+  printf '%s\n' "$ca" > "$AROH_ETC/sql-server-ca.pem.tmp"
+  chmod 0644 "$AROH_ETC/sql-server-ca.pem.tmp"
+  mv "$AROH_ETC/sql-server-ca.pem.tmp" "$AROH_ETC/sql-server-ca.pem"
+  note "wrote $AROH_ETC/sql-server-ca.pem"
+else
+  missing="$missing $prefix-sql-server-ca(HTTP $(cat "$err_file"))"
+fi
+
+# Public self-serve signup (task 6336). `on` renders SELF_SERVE_SIGNUP_ENABLED=true
+# in BOTH the workbench and the gateway env, so the two halves agree. A missing
+# key is off.
+self_signup="$(md_key instance/attributes/aroh-self-signup)" || exit 1
+case "${self_signup:-off}" in on) self_signup=true ;; off) self_signup=false ;; *) fail "aroh-self-signup must be on or off" ;; esac
+# What the metadata asks for, before the arm gate below. The fail-closed org
+# key reads it (below the demo AI).
+signup_key="$self_signup"
+# signup_db_fact: does the tenant database hold a sign-up org? It prints
+# `yes`, `no` or `unknown`, and it never stops the render. A sign-up org is a
+# row with signup_core_seats set (only the sign-up writes it, migration 198).
+# The fact lives in Cloud SQL, so it outlives a rebuilt VM and its marker.
+#   - no tenant database, or no organization table yet (a new stack): `no`,
+#   - a query that cannot run (no route, no CA, a bad password): `unknown`.
+# The caller reads `unknown` as "sign-up has been on" (fail closed).
+signup_db_fact() {
+  local ca="$AROH_ETC/sql-server-ca.pem" out
+  if [ ! -s "$ca" ] || [ -z "${cache[db-owner-password]:-}" ]; then printf unknown; return 0; fi
+  # q DB: the SQL on stdin, the one value on stdout. The password goes in the
+  # env of psql, never on its command line.
+  q() {
+    PGHOST="$sql_ip" PGPORT=5432 PGUSER="$AROH_SQL_OWNER" PGPASSWORD="${cache[db-owner-password]}" \
+      PGSSLMODE="$sslmode" PGSSLROOTCERT="$ca" PGCONNECT_TIMEOUT=10 \
+      timeout 30 psql -X -tA -q -v ON_ERROR_STOP=1 -v db="$AROH_SQL_TENANT_DB" -d "$1" 2>/dev/null | tr -d '\r' | tail -1
+  }
+  out="$(q postgres <<< "SELECT count(*) FROM pg_database WHERE datname = :'db';")" || { printf unknown; return 0; }
+  case "$out" in 0) printf no; return 0 ;; 1) ;; *) printf unknown; return 0 ;; esac
+  out="$(q "$AROH_SQL_TENANT_DB" <<< "SELECT to_regclass('public.organization') IS NOT NULL;")" || { printf unknown; return 0; }
+  case "$out" in f) printf no; return 0 ;; t) ;; *) printf unknown; return 0 ;; esac
+  out="$(q "$AROH_SQL_TENANT_DB" <<< "SELECT EXISTS (SELECT 1 FROM organization WHERE signup_core_seats IS NOT NULL);")" \
+    || { printf unknown; return 0; }
+  case "$out" in t) printf yes ;; f) printf no ;; *) printf unknown ;; esac
+}
+load db-owner-password 0
+signup_db="$(signup_db_fact)"
+case "$signup_db" in yes|no) ;; *) signup_db=unknown ;; esac
+[ "$signup_db" = no ] || note "the tenant database says sign-up orgs: $signup_db"
+# Each org pays for its own AI only while the Router presents the deployment
+# key: the Console then bills the Console org of each member, as on Metorite.
+# With the org key, every org's chat would bill Dewin. So signup stays off
+# until this boot proved the arm. (An Aroh difference that the infra forces:
+# Metorite has no org key in the Router hop.)
+if [ "$self_signup" = true ] && [ "$cc_router_depl" != true ]; then
+  self_signup=false
+  note "aroh-self-signup is on, but the deployment-key arm is not armed. Signup stays off, so no stranger bills the org key."
+fi
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
 # refuses it, so this path never turns either on for every org.
@@ -327,6 +387,30 @@ if [ "$demo_ai" != off ]; then
     || note "the demo AI is $demo_ai, but the secret $prefix-cc-org-key is missing. Every AI call fails until a person adds it (DEMO_PLAYGROUND.md §5)."
   note "the demo AI is $demo_ai: the AI lists name Kaveri only, and the Router hop and the job worker serve every org of the box"
 fi
+# Sign-up is or was on (task 6336). Three sources say so: the key, the marker
+# and the tenant database (signup_db above). The database outlives a rebuilt
+# VM, and a `yes` there writes the marker again. The marker stays when sign-up
+# goes off, because the sign-up orgs stay. Only a person removes it, after
+# removing those orgs. A new VM has no $AROH_ETC yet (the render makes it).
+signup_marker="$AROH_ETC/signup-was-on"
+if { [ "$signup_key" = true ] || [ "$signup_db" = yes ]; } && [ ! -e "$signup_marker" ]; then
+  install -d -m 0755 "$AROH_ETC"
+  ( umask 022; : > "$signup_marker" )
+fi
+signup_seen=false
+if [ "$signup_key" = true ] || [ -e "$signup_marker" ] || [ "$signup_db" != no ]; then signup_seen=true; fi
+# The org key fails CLOSED once sign-up has been on (task 6336, review P0 of
+# PR #4614). The Router bills every org of the box to the Console org of the
+# org key (Dewin). So on a boot where the deployment arm is not proven, the
+# render blanks the org key and turns the Router hop off. A database that
+# cannot answer counts as "has been on". Every org, Dewin too, then gets no AI
+# until a good step 5b renders again. The file $AROH_RUN/cc-org-key for
+# cc_key.sh is written above, so step 5b still runs.
+if [ "$signup_seen" = true ] && [ "${cc_router_depl:-false}" != true ]; then
+  cache[cc-org-key]=""
+  router_serving=false
+  note "sign-up is or was on, and the deployment arm is not proven on this boot: the org key is not rendered and the Router hop is off, so no org gets AI"
+fi
 declare -A var=(
   [APP_URL]="https://app.$base"
   [API_URL]="https://api.$base"
@@ -350,6 +434,7 @@ declare -A var=(
   [EMAIL_GMAIL_CONNECT]="$gmail_connect"
   [EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"
   [EMAIL_SYNC_ENABLED]="$email_sync"
+  [SELF_SERVE_SIGNUP]="$self_signup"
   [ROUTER_SERVING_ENABLED]="$router_serving"
   [CC_DEPLOYMENT_KEY]="${cc_depl_key:-}"
   [CC_ROUTER_USES_DEPLOYMENT_KEY]="${cc_router_depl:-false}"
@@ -446,18 +531,6 @@ render "$GCP_DIR/env/operator_console.env.local.template" "$APP/workbench/operat
 # The MCP edge (AROH-7b, task 4927). systemd reads this file as root, and the
 # edge, a DynamicUser, cannot open it.
 render "$GCP_DIR/env/agent_edge.env.template" "$APP/apps/services/agent_edge/.env"
-
-# The server CA of Cloud SQL: a public certificate, so 0644.
-install -d -m 0755 "$AROH_ETC"
-if ca="$(fetch sql-server-ca)"; then
-  case "$ca" in -----BEGIN\ CERTIFICATE-----*) ;; *) fail "the secret $prefix-sql-server-ca is not a PEM certificate" ;; esac
-  printf '%s\n' "$ca" > "$AROH_ETC/sql-server-ca.pem.tmp"
-  chmod 0644 "$AROH_ETC/sql-server-ca.pem.tmp"
-  mv "$AROH_ETC/sql-server-ca.pem.tmp" "$AROH_ETC/sql-server-ca.pem"
-  note "wrote $AROH_ETC/sql-server-ca.pem"
-else
-  missing="$missing $prefix-sql-server-ca(HTTP $(cat "$err_file"))"
-fi
 
 # The public facts that deploy.sh prints. No secret.
 {

@@ -1810,10 +1810,13 @@ _PARITY_GAP_SQL = """
 
 #: The reverse gap (H6a review P2): an ACTIVE membership whose email has no
 #: active ``app_user`` row in the same org. The Console upsert
-#: (``console_resolve._UPSERT_MEMBERSHIP_SQL``) writes one when it places an
-#: email in a second org: the row takes the DEFAULT 'active'. Then flag ON
+#: (``console_resolve._UPSERT_MEMBERSHIP_SQL``) wrote one when it placed an
+#: email in a second org: the row took the DEFAULT 'active'. Then flag ON
 #: sees two active orgs and denies, and flag OFF binds the ``app_user`` org.
 #: The forward read above cannot see this shape. Run it before the flip.
+#: Task 6336 closed that source: the projection write is now an UPDATE of an
+#: active or invited row (``access.TOUCH_OWN_MEMBERSHIP_SQL``). Rows written before
+#: it can still exist, so this read stays.
 _REVERSE_GAP_SQL = """
     SELECT lower(ui.email)          AS email,
            m.organization_id::text  AS org

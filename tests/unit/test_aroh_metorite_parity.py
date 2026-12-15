@@ -362,7 +362,8 @@ def _render_tail() -> str:
 
 
 def _render_with(tmp_path: Path, parity: str, decide: str,
-                 armed: bool = True) -> tuple[subprocess.CompletedProcess[str], Path]:
+                 armed: bool = True, signup: str = "false",
+                 pre: str = "", db: str = "no") -> tuple[subprocess.CompletedProcess[str], Path]:
     out = tmp_path / "out"
     out.mkdir()
     run = tmp_path / "run"
@@ -395,7 +396,13 @@ def _render_with(tmp_path: Path, parity: str, decide: str,
         'load() { [ -n "${cache[$1]+x}" ] && return 0; cache[$1]="fake-$1"; }\n'
         "prefix=aroh-prod base=example.test sql_ip=10.44.0.10 sslmode=verify-ca\n"
         "demo_email='' email_otp=false ms_verified=false gmail_connect=false gmail_members=''\n"
+        # Task 6336: the sign-up block runs above the extracted code, so the
+        # harness sets what it reads. AROH_ETC is a temp dir (the marker).
+        # The render keeps sign-up off with no proven arm (self_signup).
+        f"self_signup={signup if armed else 'false'} signup_key={signup} signup_db={db}\n"
+        f"AROH_ETC='{run.as_posix()}'\n"
         "email_sync=false router_serving=true seed=none\n"
+        + pre
         + _parity_block()
         + f"cc_depl_key='' cc_router_depl={'true' if armed else 'false'}\n"
         + _render_tail() + "\n"

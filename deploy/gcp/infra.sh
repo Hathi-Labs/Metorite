@@ -79,6 +79,9 @@ AROH_METORITE_PARITY="${AROH_METORITE_PARITY:-}"
 AROH_DECIDE="${AROH_DECIDE:-}"
 # The Outlook connect (task 6209): `on` renders the two outlook-oauth-* secrets.
 AROH_OUTLOOK_CONNECT="${AROH_OUTLOOK_CONNECT:-}"
+# Public self-serve signup (task 6336): `on` renders SELF_SERVE_SIGNUP_ENABLED=true
+# for the workbench and the gateway.
+AROH_SELF_SIGNUP="${AROH_SELF_SIGNUP:-}"
 # The deployment-key arm (task 5999): `on` lets deploy.sh step 5b mint the box
 # key and arm it. AROH_CC_ARM_ORG is the tenant org of the org key (Dewin).
 AROH_CC_DEPLOYMENT_KEY="${AROH_CC_DEPLOYMENT_KEY:-}"
@@ -100,6 +103,7 @@ case "$AROH_ROUTER_SERVING" in ""|on|off) ;; *) fail "AROH_ROUTER_SERVING must b
 case "$AROH_METORITE_PARITY" in ""|on|off) ;; *) fail "AROH_METORITE_PARITY must be on or off" ;; esac
 case "$AROH_DECIDE" in ""|on|off) ;; *) fail "AROH_DECIDE must be on or off" ;; esac
 case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must be on or off" ;; esac
+case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on or off" ;; esac
 case "$AROH_CC_DEPLOYMENT_KEY" in ""|on|off) ;; *) fail "AROH_CC_DEPLOYMENT_KEY must be on or off" ;; esac
 case "$AROH_GMAIL_CONNECT" in ""|members|all) ;; *) fail "AROH_GMAIL_CONNECT must be members or all" ;; esac
 [ -z "$AROH_CC_ARM_ORG" ] || [[ "$AROH_CC_ARM_ORG" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
@@ -244,6 +248,8 @@ vm_metadata() {  # SQL_IP [REF]
   # The Outlook connect (task 6209). Always written, for the same reason:
   # `off` clears an old `on`, and the render then blanks the two secrets.
   m="$m,aroh-outlook-connect=${AROH_OUTLOOK_CONNECT:-off}"
+  # Public signup (task 6336). Always written: `off` clears an old `on`.
+  m="$m,aroh-self-signup=${AROH_SELF_SIGNUP:-off}"
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"

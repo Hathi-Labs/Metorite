@@ -48,10 +48,12 @@ umask 077
 #: The capabilities of the key: resolve, serve for the Router, and
 #: member_admin so that an invite mirrors the new member onto the Console
 #: (acb_auth.console_resolve.invite_member_on_console).
-#: 🔴 NOT provision. With provision, a self-signup would be placed on this box
-#: as a trial org, and a trial org may use AI at once. Task 6336 adds it only
-#: together with a hold that makes a self-signup org start with no AI.
-CC_KEY_CAPS="${CC_KEY_CAPS:-resolve,serve,member_admin}"
+#: `provision` (task 6336) is added below ONLY while the key aroh-self-signup
+#: is on: the self-serve signup mirrors the new org onto the Console with this
+#: key, as on Metorite. With sign-up off the key holds no provision. check-key
+#: counts a key with an unasked provision as absent, so a flip either way
+#: makes step 5b mint a key with exactly the asked set.
+CC_KEY_BASE_CAPS="resolve,serve,member_admin"
 key_file="$AROH_ETC/cc-deployment-key"
 state_file="$AROH_RUN/cc-ai-arm"
 org_key_file="$AROH_RUN/cc-org-key"
@@ -76,6 +78,12 @@ case "${switch:-off}" in
        rm -f "$org_key_file"; label=""; report off 0; exit 0 ;;
   on) ;;
   *) fail "aroh-cc-deployment-key must be on or off" ;;
+esac
+signup="$(md_key instance/attributes/aroh-self-signup)" || exit 1
+case "${signup:-off}" in
+  on) CC_KEY_CAPS="${CC_KEY_CAPS:-$CC_KEY_BASE_CAPS,provision}" ;;
+  off) CC_KEY_CAPS="${CC_KEY_CAPS:-$CC_KEY_BASE_CAPS}" ;;
+  *) fail "aroh-self-signup must be on or off" ;;
 esac
 label="$(deployment_label)" || exit 1
 key_org="$(md_key instance/attributes/aroh-cc-key-org)" || exit 1
