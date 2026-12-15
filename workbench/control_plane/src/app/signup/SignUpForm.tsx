@@ -349,11 +349,12 @@ export default function SignUpForm({
         // navigation re-runs the auth path against the freshly created org.
         // `?welcome=new-org` arms the one-time WelcomeDialog — step 3 of the
         // onboarding narration ("you're in; here's where you add your team").
-        // THEME-1: the form no longer asks "Light or dark?" (task 6341, the
-        // form asks one thing). The founder keeps the mode that this page
-        // shows, and the marker records it as the answer. So the question
-        // dialog never opens over the welcome, and a sign-out does not lose
-        // the answer. The member changes it later in Settings.
+        // THEME-1: the form no longer asks "Light or dark?" (task 6341, a
+        // short form in both positions of the flag). The founder keeps the
+        // mode that this page shows, and the marker records it as the
+        // answer. So the question dialog never opens over the welcome, and a
+        // sign-out does not lose the answer. The member changes it later in
+        // Settings.
         // The first screen then paints it (`boot.ts`, `scope.ts`).
         // Only with the refresh flag: `ThemeProvider` and `boot.ts` read the
         // answer only then. The Aroh frame alone does not switch it on.

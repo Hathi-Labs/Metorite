@@ -284,7 +284,7 @@ describe("the form asks the company name first (task 6341)", () => {
   });
 
   it("asks no colour mode, and records the shown mode as the answer (task 6341)", () => {
-    // The form asks one thing. Without the marker, "Light or dark?" would
+    // The form asks no colour mode. Without the marker, "Light or dark?" would
     // open over the founder's welcome at the first sign-in.
     for (const gone of ["ModeTiles", "MODE_QUESTION", "modeQuestionLead"]) expect(form).not.toContain(gone);
     const submit = form.slice(form.indexOf("async function onSubmit"), form.indexOf('window.location.assign("/?welcome=new-org")'));
