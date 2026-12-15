@@ -1740,14 +1740,16 @@ def test_outlook_connect_is_on_only_when_the_metadata_says_on():
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
 def test_outlook_connect_reaches_the_metadata_only_from_the_conf(tmp_path: Path, conf: str):
-    """Both confs keep Outlook off today. An exported AROH_OUTLOOK_CONNECT
-    never reaches the metadata, and the key is always written."""
+    """The conf alone sets Outlook: prod is on (task 6336, 2026-12-15) and the
+    test stack is off. An exported AROH_OUTLOOK_CONNECT never reaches the
+    metadata, and the key is always written."""
+    want, other = ("on", "off") if conf == "gcp.prod.conf" else ("off", "on")
     bin_dir = _fake_gcloud(tmp_path)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
-           "AROH_OUTLOOK_CONNECT": "on"}
+           "AROH_OUTLOOK_CONNECT": other}
     r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
                        encoding="utf-8", env=env, timeout=60)
     assert r.returncode == 0, r.stderr
     out = r.stdout.replace("\\,", ",")
-    assert "aroh-outlook-connect=off" in out
-    assert "aroh-outlook-connect=on" not in out
+    assert f"aroh-outlook-connect={want}" in out
+    assert f"aroh-outlook-connect={other}" not in out
