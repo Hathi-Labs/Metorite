@@ -696,7 +696,7 @@ release() {
   read -r bid bstatus < <(gcloud sql backups list --instance="$AROH_SQL_INSTANCE" "${P[@]}" \
     --filter="description='aroh release ${sha:0:12}'" --sort-by=~windowStartTime --limit=1 \
     --format='value(id,status)' 2>/dev/null || true) || true
-  [ "${bstatus:-}" = SUCCESSFUL ] && [[ "${bid:-}" =~ ^[0-9]+$ ]] \
+  { [ "${bstatus:-}" = SUCCESSFUL ] && [[ "${bid:-}" =~ ^[0-9]+$ ]]; } \
     || fail "the backup is not SUCCESSFUL (id '${bid:-none}', status '${bstatus:-none}'). Nothing changed on the VM."
   printf 'AROH-BACKUP instance=%s id=%s status=%s sha=%s\n' "$AROH_SQL_INSTANCE" "$bid" "$bstatus" "$sha"
   gcloud logging write aroh-release "$AROH_VM: AROH-BACKUP instance=$AROH_SQL_INSTANCE id=$bid status=$bstatus sha=$sha" \

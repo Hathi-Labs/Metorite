@@ -110,7 +110,7 @@ zdr_switch() {
   local new="$1" old old_sha new_sha t0 flip state
   t0="$SECONDS"
   new_sha="$(zdr_sha_of "$new")"
-  [ -n "$new_sha" ] && [ -d "$new" ] && [ "$(dirname "$new")" = "$ZDR_RELEASES" ] \
+  { [ -n "$new_sha" ] && [ -d "$new" ] && [ "$(dirname "$new")" = "$ZDR_RELEASES" ]; } \
     || { printf '!! [aroh-switch] %s is not a release folder\n' "$new" >&2; return 1; }
   old="$(zdr_live_dir)"
   [ -n "$old" ] || { printf '!! [aroh-switch] %s is not a symlink to a release folder. Adopt it first.\n' "$ZDR_LINK" >&2; return 1; }
@@ -186,7 +186,7 @@ zdr_prune() {
   local d live prev k skip
   live="$(zdr_live_dir)"; prev="$(zdr_previous_dir)"
   for d in "$ZDR_RELEASES"/*; do
-    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    { [ -d "$d" ] && [ ! -L "$d" ]; } || continue
     [ -n "$(zdr_sha_of "$d")" ] || continue
     skip=""
     for k in "$live" "$prev" "$@"; do [ "$d" = "$k" ] && skip=1; done

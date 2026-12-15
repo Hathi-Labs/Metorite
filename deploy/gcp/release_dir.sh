@@ -74,7 +74,7 @@ fi
 # It runs at each call, not only at adopt, so a failed run is repaired by the
 # next one. It changes nothing in a folder that names no /opt/acb/app/.
 for dest in "$AROH_RELEASES"/*; do
-  [ -d "$dest/.venv" ] && [ -n "$(zdr_sha_of "$dest")" ] || continue
+  { [ -d "$dest/.venv" ] && [ -n "$(zdr_sha_of "$dest")" ]; } || continue
   # uv wrote the venv when the folder was /opt/acb/app, so its scripts and
   # its .pth files name that path. After the next switch that path names the
   # NEW folder, and a rollback here would run the new code (review of task

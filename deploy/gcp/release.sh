@@ -281,7 +281,7 @@ printf 'AROH-RELEASE sha=%s backup=%s\n' "$sha" "$AROH_BACKUP_ID"
 say "1. The release folder"
 dir="$(zdr_release_dir "$sha")"
 bash "$GCP_DIR/release_dir.sh" prepare "$sha" || fail "release_dir.sh failed. Nothing switched."
-[ -d "$dir" ] && [ "$(as_acb git -C "$dir" rev-parse HEAD)" = "$sha" ] || fail "$dir is not at ${sha:0:12}"
+{ [ -d "$dir" ] && [ "$(as_acb git -C "$dir" rev-parse HEAD)" = "$sha" ]; } || fail "$dir is not at ${sha:0:12}"
 old="$(zdr_live_dir)"
 [ -n "$old" ] || fail "$APP_LINK is not a symlink to a release folder after release_dir.sh"
 

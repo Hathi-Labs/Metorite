@@ -43,7 +43,7 @@ done
 
 cleanup() {
   local f
-  for f in "$PIDS"/*; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null || true; done
+  for f in "$PIDS"/*; do if [ -f "$f" ]; then kill "$(cat "$f")" 2>/dev/null || true; fi; done
   [ -z "${LOOP_PID:-}" ] || kill "$LOOP_PID" 2>/dev/null || true
   rm -rf "$T"
 }
