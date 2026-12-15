@@ -170,12 +170,31 @@ class FormClose(BaseModel):
 _LINK_RE = re.compile(r"(?:\A|/f/)([A-Za-z0-9_-]{43})(?:\Z|[/?#])")
 
 
-def _require_operator_token(presented: str | None) -> None:
+#: The acts of the operator door. ``GATEWAY_OPERATOR_ACTS`` names the acts
+#: that one deployment allows (task 6348). Unset or blank allows every act, so
+#: Metorite does not change. Aroh leaves ``purge`` out of the list.
+OPERATOR_ACTS = frozenset(
+    {"purge", "rename", "form_find", "form_read", "form_close", "member_add", "member_remove"}
+)
+
+
+def _operator_act_enabled(act: str) -> bool:
+    raw = os.environ.get("GATEWAY_OPERATOR_ACTS", "").strip()
+    if not raw:
+        return True
+    return act in {a.strip() for a in raw.split(",") if a.strip()}
+
+
+def _require_operator_token(presented: str | None, act: str) -> None:
     """Constant-time check of ``X-Operator-Token`` against the env.
 
     Reads the env per-request (not module-load) so tests and env reloads see
     the current value — and because a cached secret is a rotation hazard.
+    Then it refuses an act that ``GATEWAY_OPERATOR_ACTS`` leaves out (403).
+    Fence: tests/unit/test_operator_member_add.py.
     """
+    if act not in OPERATOR_ACTS:
+        raise ValueError(f"unknown operator act {act!r}")
     expected = os.environ.get("GATEWAY_OPERATOR_TOKEN", "").strip()
     if not expected:
         raise HTTPException(
@@ -185,6 +204,8 @@ def _require_operator_token(presented: str | None) -> None:
     presented = (presented or "").strip()
     if not presented or not secrets.compare_digest(presented, expected):
         raise HTTPException(status_code=401, detail="operator token refused")
+    if not _operator_act_enabled(act):
+        raise HTTPException(status_code=403, detail="act not enabled on this deployment")
 
 
 async def plan_org_teardown(db: Any, org_id: str) -> list[TeardownPlan]:
@@ -250,7 +271,7 @@ async def purge_organization(
     keys. The door waits ``TEARDOWN_WAIT_S`` at most, and the receipt carries
     the ``mailboxes`` counts. The plans never reach the receipt.
     """
-    _require_operator_token(x_operator_token)
+    _require_operator_token(x_operator_token, "purge")
     if confirm != slug:
         raise HTTPException(
             status_code=400,
@@ -320,7 +341,7 @@ async def rename_organization(
     A repeat with the same name writes the same value, so the BFF may tell
     the operator that a retry is safe.
     """
-    _require_operator_token(x_operator_token)
+    _require_operator_token(x_operator_token, "rename")
     name = clean_display_name(body.name)
 
     from acb_auth.offboard import organization_id_for_slug
@@ -360,7 +381,7 @@ async def find_public_form(
     The operator token comes first. Then 400 for a text that holds no link, and
     404 for a link that opens no form now. The org is the one of the door row
     (``public_door.resolve``), never a value of the body."""
-    _require_operator_token(x_operator_token)
+    _require_operator_token(x_operator_token, "form_find")
     found = _LINK_RE.search(body.link.strip())
     if found is None:
         raise HTTPException(status_code=400, detail="This is not the link of a form.")
@@ -401,7 +422,7 @@ async def read_public_form(
     """One form as it is now: its name, its status, and ``up``, which says if
     its link opens it (task 5900). The console reads it before a close, and
     after a close whose answer it lost. It changes nothing."""
-    _require_operator_token(x_operator_token)
+    _require_operator_token(x_operator_token, "form_read")
     from gateway.routes.crm import forms
 
     org_id = await _form_org(slug)
@@ -429,7 +450,7 @@ async def close_public_form(
     closes, its link opens nothing, the Change history says why, and the CRM
     admins of the company read it in their bell. A repeat changes nothing and
     answers ``already_closed``, so a retry is safe."""
-    _require_operator_token(x_operator_token)
+    _require_operator_token(x_operator_token, "form_close")
 
     from acb_common.db import bind_tenant, release_tenant
     from gateway.routes.crm import forms
@@ -544,7 +565,7 @@ async def add_organization_member(
     does not call the Customer Console. The BFF writes the registry half
     itself, with its own operator credential (module docstring).
     """
-    _require_operator_token(x_operator_token)
+    _require_operator_token(x_operator_token, "member_add")
     email = (body.email or "").strip().lower()
     if "@" not in email:
         raise HTTPException(status_code=400, detail="A valid email is required.")
@@ -648,7 +669,7 @@ async def remove_organization_member(
     and the answer carries the ``mailboxes`` counts. Neither mode calls the
     Customer Console, as the module docstring explains.
     """
-    _require_operator_token(x_operator_token)
+    _require_operator_token(x_operator_token, "member_remove")
     if confirm != email:
         raise HTTPException(
             status_code=400,
