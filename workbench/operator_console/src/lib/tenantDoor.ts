@@ -22,8 +22,12 @@
 //      shared forms host (`crm_conversational.md` CRM-M10 "WF-4 build notes",
 //      "The takedown", task 5900). One bad page harms every customer.
 //
+//   5. `addTenantMember` makes one person an active member, when an operator
+//      seats them by email (task 6348, Ishaan, 2026-12-15). A seat with no
+//      membership left the person at the no-company screen of the app.
+//
 // Everything else the console does stays Console-only (CP-8's "no
-// per-deployment round trip" rule). A fifth gateway act added here is a
+// per-deployment round trip" rule). A sixth gateway act added here is a
 // defect until a spec says otherwise.
 
 import type { ConsoleResult, FetchLike } from "./console";
@@ -128,6 +132,42 @@ export async function removeTenantMember(
         Authorization: `Bearer ${env.internalToken}`,
         "X-Operator-Token": env.operatorToken,
       },
+    },
+  );
+  return { status: res.status, body: await res.text() };
+}
+
+// POST one member onto the tenant plane (task 6348). The same two tokens as
+// the acts above. The slug goes in the PATH, because the gateway takes the
+// tenant from the path. The body names the person and nothing else: the
+// gateway writes the `member` role and the `active` status, through the one
+// member writer of the in-app invite. A repeat answers `already_member`, so a
+// retry is safe. A removed or suspended person answers 409.
+//
+// Fails CLOSED when unconfigured, before any request.
+export async function addTenantMember(
+  slug: string,
+  email: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> {
+  const env = deps.env ?? readTenantDoorEnv();
+  if (!env.url || !env.internalToken || !env.operatorToken) {
+    throw new TenantDoorUnconfigured(
+      "the gateway URL, internal token and operator-door token must all be " +
+        "set server-side before the operator console can add a member",
+    );
+  }
+  const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  const res = await fetchImpl(
+    `${env.url}/internal/operator/organizations/${encodeURIComponent(slug)}/members`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.internalToken}`,
+        "X-Operator-Token": env.operatorToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ email }),
     },
   );
   return { status: res.status, body: await res.text() };

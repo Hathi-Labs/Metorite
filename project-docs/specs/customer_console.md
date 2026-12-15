@@ -3369,9 +3369,10 @@ recorded so the next reader does not discover them in a billing incident:
    arms of resolve** through the single `_allocate_core_seat` path that takes
    it, fenced by
    `test_two_concurrent_first_resolves_cannot_oversubscribe_the_cap`.
-   `POST /billing/seats` remains unserialised; closing it is one call and one
+   ~~`POST /billing/seats` remains unserialised; closing it is one call and one
    ticket, and `seats.py`'s `oversubscribed` docstring names the gap rather than
-   claiming a guarantee the tree does not have.
+   claiming a guarantee the tree does not have.~~ **Closed 2026-12-16 (task
+   6348).** `POST /billing/seats` takes `lock_seat_capacity` before the count.
 
 The 2026-08-18 audit found **three undecided questions** blocking dispatch, and
 the **second** audit that day — of the deployment half alone, after the Console
@@ -6646,6 +6647,35 @@ The rule as built:
   acting admin inherits. It logs `member_remove_console_owner_transferred`.
 - Fence: `TestTheLastOwnerIsHandedOn` (R8). Its tests also prove that the
   heir can open `/registry/seats/overview`.
+
+**BUILT on branch `aroh-seat-6348` (2026-12-16, task 6348): "Assign seat" makes the person a member on
+Aroh, and the operator door has an act list.** Ishaan seated a person on an
+Aroh company on 2026-12-15. The Console wrote the seat, and the person still
+saw the no-company screen. A seat is not a membership.
+
+- The gateway door `POST /internal/operator/organizations/{slug}/members` is
+  the fifth act. It takes the two tokens of the purge. The org comes from
+  the path slug. The body holds only `email` and `display_name`, and other
+  fields get 422.
+- The door writes through `provision_member`, with the `member` role and the
+  `active` status. An `active` member gets `already_member` and no write. A
+  `removed` or `suspended` member gets 409 and no write.
+- The operator BFF `POST /api/operator/seats` does three steps on the Aroh
+  brand for the Core plan. First the Console seat, then the gateway door,
+  then `POST /registry/members`. On Metorite, and for another plan, it writes
+  the seat only.
+- The BFF gives a seat back only after a clear 4xx from the door, and only
+  when the Console said `allocated`. After a 5xx or no answer, it tries one
+  more time, and then the seat stays.
+- `GATEWAY_OPERATOR_ACTS` names the acts that one box allows. Unset allows
+  every act, so Metorite does not change. The Aroh template leaves out
+  `purge`, and the door then answers 403 for it.
+- `POST /billing/seats` now takes `lock_seat_capacity` before the count. It
+  answers `seat: "allocated"` or `seat: "already_held"`, and a repeat writes
+  no audit row.
+- Fences: `test_operator_member_add.py` (R8),
+  `test_customer_console_operator_seat_6348.py` (R8),
+  `seats/route.test.ts` and `lib/seatAssign.test.ts`.
 
 **CP-2d · Passwordless email OTP via Resend — MINTED + SLICE 1 BUILT 2026-08-22,
 SLICE 2 BUILT 2026-08-23, SLICE 2 REPAIRED (review rounds 1 and 2) 2026-08-23
