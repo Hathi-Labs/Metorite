@@ -67,6 +67,14 @@ if [ -d "$APP_LINK" ] && [ ! -L "$APP_LINK" ]; then
   fi
   as_acb mkdir -p "$AROH_SHARED/data"
   [ -L "$dest/data" ] || as_acb ln -s "$AROH_SHARED/data" "$dest/data"
+  printf 'AROH-ADOPT sha=%s folder=%s\n' "$old_sha" "$dest"
+fi
+
+# ── The venv of a folder that was /opt/acb/app ──────────────────────────────
+# It runs at each call, not only at adopt, so a failed run is repaired by the
+# next one. It changes nothing in a folder that names no /opt/acb/app/.
+for dest in "$AROH_RELEASES"/*; do
+  [ -d "$dest/.venv" ] && [ -n "$(zdr_sha_of "$dest")" ] || continue
   # uv wrote the venv when the folder was /opt/acb/app, so its scripts and
   # its .pth files name that path. After the next switch that path names the
   # NEW folder, and a rollback here would run the new code (review of task
@@ -89,10 +97,10 @@ for f in files:
         continue
     f.write_bytes(data.replace(old, new))
     n += 1
-print(f"    adopt: {n} venv files now name {dest}")
-' "$dest"
-  printf 'AROH-ADOPT sha=%s folder=%s\n' "$old_sha" "$dest"
-fi
+if n:
+    print(f"    {n} venv files now name {dest}")
+' "$dest" || fail "the venv paths of $dest were not rewritten"
+done
 as_acb mkdir -p "$AROH_SHARED/data"
 
 live="$(zdr_live_dir)"

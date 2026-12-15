@@ -92,8 +92,10 @@ cand_env() {
   chmod 0600 "$dest"
 }
 
-# cand_unit NAME DIR ENVFILE CMD...: a transient unit as acb. RuntimeMaxSec
-# ends a candidate that a crashed release left behind (zdr_cand_keep lifts it).
+# cand_unit NAME DIR ENVFILE CMD...: a transient unit as acb. It has NO time
+# limit: when the candidates are all that serves, a limit would take the
+# site down (systemd 255 cannot lift RuntimeMaxSec of a running unit). The
+# check at the start of release.sh refuses while a candidate runs.
 cand_unit() {
   local name="$1" dir="$2" envf="$3"
   shift 3
@@ -101,7 +103,6 @@ cand_unit() {
     -p User=acb -p WorkingDirectory="$dir" -p EnvironmentFile="$envf" \
     -p NoNewPrivileges=yes -p PrivateTmp=yes -p RestrictSUIDSGID=yes \
     -p "IPAddressDeny=169.254.169.254/32 fd20:ce::254/128" \
-    -p RuntimeMaxSec=1800 \
     "${CAND_PROPS[@]}" -- "$@"
 }
 
@@ -138,9 +139,16 @@ zdr_cand_start() {
   # Four loops of the gateway have an off flag (gateway/main.py, WS-29), and
   # the candidate turns them off: the live gateway runs them. Its other loops
   # (the job worker, reminders, send-later, form mail) claim each row with
-  # FOR UPDATE SKIP LOCKED, so two gateways do not send twice. GATEWAY_PORT
-  # is the port its agents call back.
-  cand_env "$d/.env" "$CAND/gw.env" -e 's#127\.0\.0\.1:8090#127.0.0.1:18090#g' -e 's#^GATEWAY_PORT=.*#GATEWAY_PORT=18080#' || return 1
+  # FOR UPDATE SKIP LOCKED, so two gateways do not send twice.
+  # Its agents call the gateway back for LLM calls (LITELLM_BASE_URL, default
+  # 127.0.0.1:8080) and for tools (GATEWAY_URL, default localhost:8080).
+  # Port 8080 is closed while the live gateway restarts, so the candidate
+  # names itself. A value that names another host stays.
+  cand_env "$d/.env" "$CAND/gw.env" -e 's#127\.0\.0\.1:8090#127.0.0.1:18090#g' \
+    -e 's#127\.0\.0\.1:8080#127.0.0.1:18080#g' -e 's#localhost:8080#127.0.0.1:18080#g' \
+    -e 's#^GATEWAY_PORT=.*#GATEWAY_PORT=18080#' || return 1
+  grep -q '^LITELLM_BASE_URL=' "$CAND/gw.env" || printf 'LITELLM_BASE_URL=http://127.0.0.1:18080\n' >> "$CAND/gw.env"
+  grep -q '^GATEWAY_URL=' "$CAND/gw.env" || printf 'GATEWAY_URL=http://127.0.0.1:18080\n' >> "$CAND/gw.env"
   printf '%s\n' EMAIL_SYNC_ENABLED=false WORKFLOW_SCHEDULER_ENABLED=false CONSOLE_BOOTSTRAP_ENABLED=false \
     MY_DAY_LOOP_ENABLED=false GATEWAY_DRAIN_URL=http://127.0.0.1:18080/internal/drain >> "$CAND/gw.env"
   cand_env "$d/apps/services/customer_console/.env" "$CAND/cc.env" -e 's#127\.0\.0\.1:8090#127.0.0.1:18090#g' || return 1
@@ -192,13 +200,11 @@ zdr_cand_stop() {
   rm -rf "$CAND"
 }
 
-# Nothing else serves: the candidates run with no time limit until a person
-# looks. A next release refuses while one runs (the check at the start).
+# Nothing else serves: the candidates have no time limit (cand_unit), so
+# they serve until a person looks. A next release refuses while one runs.
 zdr_cand_keep() {
-  local u
-  for u in "${CAND_UNITS[@]}"; do
-    systemctl set-property --runtime "$u.service" RuntimeMaxSec=infinity 2>/dev/null || true
-  done
+  printf '!! [aroh] ONLY THE CANDIDATES SERVE: %s. Read the journal of the acb-* units.\n' "${CAND_UNITS[*]}" >&2
+  printf 'AROH-CANDIDATES-SERVE units=%s\n' "${CAND_UNITS[*]// /,}"
 }
 
 # The live units stop while /opt/acb/app still names the OLD folder, so no

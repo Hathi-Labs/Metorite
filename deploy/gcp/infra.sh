@@ -623,6 +623,11 @@ redeploy() {
 REMOTE_RELEASE='set -euo pipefail
 cmd="$1"; sha="${2:-}"; backup="${3:-}"
 src=/usr/local/lib/aroh/src
+# One release at a time: a second one must not move the root clone under a
+# release that runs. The unit takes the lock itself, so this is the early check.
+if [ -n "$(systemctl list-units --plain --no-legend --state=active,activating "aroh-release-*" 2>/dev/null)" ]; then
+  echo "!! a release runs on this VM. Wait for it." >&2; exit 3
+fi
 src_before="$(git -C "$src" rev-parse HEAD)"
 case "$cmd" in
   release)
@@ -645,9 +650,10 @@ journalctl -u "$unit" -n all -f -o cat &
 jp=$!
 # The unit writes its rc as its last act. A unit that dies first (an OOM
 # kill, a stop) writes none: the loop ends when the unit is gone.
+# A failed read of the state (D-Bus under load) waits and reads again.
 while [ ! -s "$rcf" ]; do
-  st="$(systemctl show -p ActiveState --value "$unit" 2>/dev/null || true)"
-  case "$st" in active|activating|deactivating|reloading) sleep 2 ;; *) sleep 2; [ -s "$rcf" ] || echo 99 > "$rcf" ;; esac
+  st="$(systemctl show -p ActiveState --value "$unit" 2>/dev/null)" || { sleep 2; continue; }
+  case "$st" in inactive|failed) sleep 2; [ -s "$rcf" ] || echo 99 > "$rcf" ;; *) sleep 2 ;; esac
 done
 sleep 2; kill "$jp" 2>/dev/null || true
 rc="$(cat "$rcf")"; rm -f "$rcf"
@@ -712,11 +718,18 @@ ref_follows_live() {
   local live
   live="$(tr -d '\r' < "$RELEASE_OUT" | sed -nE 's/^AROH-LIVE sha=([0-9a-f]{40})$/\1/p' | tail -1)"
   if ! [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
+    # The SSH session dropped. The release unit may still run, and the live
+    # folder changes at its switch. So read it only when no release runs:
+    # the VM prints "busy" while one does, and then nothing is written.
+    note "the SSH session gave no AROH-LIVE line. Reading the live folder once no release runs (up to 60 min)"
+    # shellcheck disable=SC2016  # the text runs on the VM
     live="$(gcloud compute ssh "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --tunnel-through-iap \
-      --command='basename "$(readlink /opt/acb/app)"' 2>/dev/null | tr -d '\r' | tail -1 || true)"
+      --command='for i in $(seq 1 720); do [ -z "$(systemctl list-units --plain --no-legend --state=active,activating "aroh-release-*")" ] && { basename "$(readlink /opt/acb/app)"; exit 0; }; sleep 5; done; echo busy' \
+      2>/dev/null | tr -d '\r' | tail -1 || true)"
   fi
   if [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
-    gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --metadata="aroh-ref=$live" >/dev/null
+    gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --metadata="aroh-ref=$live" >/dev/null \
+      || { note "!! could not write aroh-ref=$live. Set it by hand before any restart."; return 0; }
     note "aroh-ref=$live: the commit that serves, so a later boot deploys it"
   else
     note "!! could not read the live commit of $AROH_VM. aroh-ref is NOT changed. Set it by hand to the live sha before any restart:"

@@ -91,6 +91,11 @@ def test_aroh_ref_follows_the_live_folder_only_after_the_vm_step() -> None:
     assert 'src_before="$(git -C "$src" rev-parse HEAD)"' in remote
     assert 'checkout -q --detach --force "$src_before"' in remote
     assert "echo 99 > \"$rcf\"" in remote  # no endless wait on a dead unit
+    assert "inactive|failed)" in remote and "|| { sleep 2; continue; }" in remote
+    # A second release never moves the root clone under one that runs.
+    assert remote.index('"aroh-release-*"') < remote.index('git -C "$src" fetch')
+    # After an SSH drop, the live folder is read only once no release runs.
+    assert "aroh-release-*" in follow and "busy" in follow
 
 
 def test_release_pins_a_sha_on_every_stack() -> None:
@@ -188,7 +193,11 @@ def test_the_candidates_use_the_side_ports_and_run_no_timed_loop() -> None:
                  "MY_DAY_LOOP_ENABLED=false", "GATEWAY_DRAIN_URL=http://127.0.0.1:18080/internal/drain"):
         assert flag in start, flag
     assert "--host 127.0.0.1 --port 18080" in start
-    assert "RuntimeMaxSec=" in rel
+    # The candidate gateway's agents call the candidate, not the closed 8080.
+    assert "LITELLM_BASE_URL=http://127.0.0.1:18080" in start and "GATEWAY_URL=http://127.0.0.1:18080" in start
+    # No time limit: systemd 255 cannot lift it when only the candidates serve.
+    assert "RuntimeMaxSec" not in _code(_function(rel, "cand_unit"))
+    assert "a release left its candidates serving" in rel
 
 
 def test_the_candidate_gateway_has_the_sandbox_and_the_drain_of_the_live_one() -> None:
@@ -209,8 +218,11 @@ def test_the_live_units_stop_before_the_flip() -> None:
 
 def test_adopt_rewrites_the_venv_paths() -> None:
     rd = _read(GCP / "release_dir.sh")
-    adopt = rd[rd.index("# ── Adopt the old layout"):rd.index("AROH-ADOPT sha=")]
-    assert 'b"/opt/acb/app/"' in adopt and "*.pth" in adopt and '"bin"' in adopt
+    # It runs at each call, after adopt, so a failed run is repaired by the next one.
+    assert rd.index("AROH-ADOPT sha=") < rd.index("# ── The venv of a folder that was /opt/acb/app")
+    part = rd[rd.index("# ── The venv of a folder that was /opt/acb/app"):rd.index("# ── Prune")]
+    assert 'b"/opt/acb/app/"' in part and "*.pth" in part and '"bin"' in part
+    assert '|| fail "the venv paths' in part
 
 
 # ── 3 and 4. switch.sh with fake hooks ──────────────────────────────────────
