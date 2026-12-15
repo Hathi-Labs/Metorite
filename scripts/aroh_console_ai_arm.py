@@ -17,7 +17,8 @@ only when the Console holds:
 A member with neither gets a 403 from the Router. That is the rule for a
 self-signup organization: no AI until an operator places it and enables it.
 A member of Dewin or of the Kaveri demo must keep chat, so this tool mirrors
-their members first and then proves each one resolves.
+their members first and then proves each one resolves. Every organization has
+the same rules, so Kaveri has a Console org of its own (task 6350).
 
 Three commands:
 
@@ -31,18 +32,25 @@ Three commands:
     live key of the named box. Print ``retired`` or ``kept``.
 
 ``mirror``
-    Read the org key of the box on stdin. Every named tenant organization
-    (``--key-org`` and each ``--slug-org``) joins the ONE Console organization
-    of that org key, so that organization pays as it did before the arm. A
-    member of a ``--slug-org`` joins as a plain ``member`` only. Then
-    prove each member resolves to exactly that organization, with AI. Print
-    one ``AROH-CC-AI`` line for each tenant organization, then ``armed`` or
-    ``held: <reason>`` as the last line. The writes: a placement where none
-    exists, a membership where none exists, and a RAISE of a membership to
-    the tenant's facts (``invited`` to ``active``, a lower role to a higher
-    one). It never lowers a role or a status, never touches a suspended or
-    removed membership, never moves a placement, makes no organization, and
-    writes no credit and no seat. It holds on an app box.
+    Read the org key of the box on stdin. Each tenant organization maps to
+    its OWN Console organization, as on Metorite. The key org (``--key-org``,
+    Dewin) keeps the Console org of the org key. Each ``--slug-org`` (the
+    Kaveri demo) maps to the Console org with its tenant slug, the join key of
+    ``console_resolve._ORG_BY_SLUG_SQL``. When no such org exists, the tool
+    makes it through the Console's own provision door
+    (``customer_console.main.provision``, the deployment arm). That door
+    writes the trial, the core seats and the starter credits once. Then each
+    member mirrors with their own tenant role. Last, the tool deletes each row
+    of a slug org member in the Console org of the key org, unless that person
+    is also a key org member (Ishaan, task 6350). Then it proves each member
+    resolves to exactly one Console org, with AI. Print one ``AROH-CC-AI``
+    line for each tenant organization, then ``armed`` or ``held: <reason>``
+    as the last line. The other writes: a placement where none exists, a
+    membership where none exists, and a RAISE of a membership to the tenant's
+    facts (``invited`` to ``active``, a lower role to a higher one). It never
+    lowers a role or a status, never touches a suspended or removed
+    membership, never moves a placement, and writes no credit and no seat
+    outside the provision door. It holds on an app box.
 
 Each value it prints is an id or a count. It prints no email and no token.
 
@@ -108,12 +116,13 @@ class OrgResult:
     added: int
     resolved: int
     raised: int = 0
+    deleted: int = 0
 
     def line(self) -> str:
         return (
             f"AROH-CC-AI tenant={self.tenant_org} console_org={self.console_org or 'none'} "
             f"placement={self.placement} members={self.members} added={self.added} "
-            f"resolved={self.resolved} raised={self.raised}"
+            f"resolved={self.resolved} raised={self.raised} deleted={self.deleted}"
         )
 
 
@@ -143,6 +152,18 @@ def tenant_members(conn: Connection, org: str) -> list[TenantMember]:
         role = "owner" if is_owner else "admin" if is_admin else "member"
         out.append(TenantMember(email=str(email), status=str(status), role=role))
     return out
+
+
+def tenant_emails(conn: Connection, org: str) -> set[str]:
+    """Every email of *org*, in any status. A row of one of them is never deleted."""
+    _bind_tenant(conn, org)
+    return {
+        str(e) for (e,) in conn.execute(
+            text("SELECT DISTINCT lower(email) FROM app_user "
+                 "WHERE organization_id = CAST(:org AS uuid) AND email IS NOT NULL"),
+            {"org": org},
+        )
+    }
 
 
 # ── The Console plane ───────────────────────────────────────────────────────
@@ -248,28 +269,12 @@ RETURNING (xmax = 0) AS inserted
 """
 
 
-#: A member of a guest org (the Kaveri demo) joins the paying org as a plain
-#: member, and an existing row is never changed.
-_GUEST_INSERT_SQL = """
-INSERT INTO org_membership (organization_id, user_identity_id, role, status, joined_at)
-VALUES (CAST(:org AS uuid), CAST(:identity AS uuid), 'member', :status,
-        CASE WHEN :status = 'active' THEN now() END)
-ON CONFLICT (organization_id, user_identity_id) DO NOTHING
-RETURNING true AS inserted
-"""
-
-
-def add_memberships(conn: Connection, *, org_id: str, members: Iterable[TenantMember],
-                    guest: bool = False) -> tuple[int, int]:
+def add_memberships(conn: Connection, *, org_id: str,
+                    members: Iterable[TenantMember]) -> tuple[int, int]:
     """Add a membership for each member that has none, and raise the rest.
 
     Returns ``(added, raised)``. A raise follows the tenant: an invited member
     who became active, or a member who became an admin (review of task 5999).
-
-    With *guest*, the members come from another tenant org (the Kaveri demo)
-    and the Console org is Dewin's. 🔴 Then each new row is a plain ``member``
-    and no row is raised, so a Kaveri owner never becomes an owner or a seat
-    admin of the paying org (second review of task 5999).
     """
     from customer_console import store
 
@@ -277,7 +282,7 @@ def add_memberships(conn: Connection, *, org_id: str, members: Iterable[TenantMe
     for m in members:
         identity = store.ensure_identity(conn, email=m.email)
         row = conn.execute(
-            text(_GUEST_INSERT_SQL if guest else _UPSERT_SQL),
+            text(_UPSERT_SQL),
             {"org": org_id, "identity": identity, "role": m.role, "status": m.status},
         ).first()
         if row is None:
@@ -287,6 +292,94 @@ def add_memberships(conn: Connection, *, org_id: str, members: Iterable[TenantMe
         else:
             raised += 1
     return added, raised
+
+
+def console_org_by_slug(conn: Connection, slug: str) -> str | None:
+    """The Console org with this slug, or ``None``. The slug is the join key of
+    Metorite (``acb_auth.console_resolve._ORG_BY_SLUG_SQL``, spec §6(k))."""
+    row = conn.execute(text("SELECT id FROM organization WHERE slug = :s"), {"s": slug}).first()
+    return str(row[0]) if row else None
+
+
+def provision_owner(members: Iterable[TenantMember]) -> str | None:
+    """The owner for the provision door: the first owner by email, else the
+    first admin by email. Active before invited. ``None`` when neither exists."""
+    ranked = sorted(members, key=lambda m: (m.status != "active", m.email))
+    for role in ("owner", "admin"):
+        for m in ranked:
+            if m.role == role:
+                return m.email
+    return None
+
+
+def provision_console_org(*, deployment_id: str, slug: str, name: str,
+                          members: list[TenantMember]) -> str:
+    """Make the Console org of a tenant through the Console's own provision door.
+
+    🔴 The SAME function that ``POST /orgs/provision`` runs for a self-signup
+    on Metorite, in its deployment arm: it places the org on this box, grants
+    the core seats once, writes the owner, the trial and the starter credits
+    once. The box key has no ``provision`` capability (task 6336 owns that
+    hold), so the tool calls the function in this process, as the deployment.
+    The core seats are the count of the tenant's active and invited members.
+    """
+    from customer_console.auth import DeploymentCaller
+    from customer_console.main import ProvisionRequest, provision
+    from fastapi import HTTPException
+
+    owner = provision_owner(members)
+    if owner is None:
+        raise Held(f"the tenant org {slug} has no owner and no admin to provision")
+    caller = DeploymentCaller(deployment_id=deployment_id, key_prefix="aroh_console_ai_arm",
+                              capabilities=frozenset({"provision"}))
+    req = ProvisionRequest(slug=slug, name=name, owner_email=owner,
+                           core_seats=max(1, len(members)))
+    try:
+        body = provision(req, caller, None)  # type: ignore[arg-type]
+    except HTTPException as exc:
+        raise Held(f"the Console refused to provision {slug}: HTTP {exc.status_code}") from exc
+    return str(body["organization_id"])
+
+
+#: The rows of the slug org members in the Console org of the key org. 🔴 A
+#: person who is also a key org member keeps the row, in any status.
+_STALE_ROWS_SQL = """
+SELECT m.user_identity_id
+  FROM org_membership m
+  JOIN user_identity ui ON ui.id = m.user_identity_id
+ WHERE m.organization_id = CAST(:org AS uuid)
+   AND lower(ui.email::text) = ANY(:drop)
+   AND NOT (lower(ui.email::text) = ANY(:keep))
+"""
+
+
+def drop_slug_rows(conn: Connection, *, key_console_org: str, members: Iterable[TenantMember],
+                   keep_emails: set[str]) -> int:
+    """Delete the rows of slug org members in the Console org of the key org.
+
+    Ishaan decided it (task 6350): one Console org for each tenant org. A
+    ``removed`` row is not enough, because ``deployment_visible_orgs`` does
+    not read the status. A live seat of such a row is released first, as
+    ``store.remove_member`` does, so it does not count against the cap.
+    Returns how many rows it deleted.
+    """
+    drop = sorted({m.email for m in members} - keep_emails)
+    if not drop:
+        return 0
+    ids = [str(r[0]) for r in conn.execute(
+        text(_STALE_ROWS_SQL),
+        {"org": key_console_org, "drop": drop, "keep": sorted(keep_emails)},
+    )]
+    if not ids:
+        return 0
+    params = {"org": key_console_org, "ids": ids}
+    conn.execute(text(
+        "UPDATE seat_assignment SET released_at = now() "
+        "WHERE organization_id = CAST(:org AS uuid) "
+        "AND user_identity_id = ANY(CAST(:ids AS uuid[])) AND released_at IS NULL"), params)
+    return conn.execute(text(
+        "DELETE FROM org_membership WHERE organization_id = CAST(:org AS uuid) "
+        "AND user_identity_id = ANY(CAST(:ids AS uuid[]))"), params).rowcount
 
 
 def resolved_count(conn: Connection, *, deployment_id: str, org_id: str,
@@ -338,29 +431,46 @@ def mirror(console: Engine, tenant: Engine, *, deployment_label: str,
         print("held: no tenant organization of the org key is named", file=out)
         return False
 
-    # 🔴 Every named org joins the ONE Console org of the org key (review of
-    # task 5999). Before the arm, the Kaveri demo spent through the org key, so
-    # that org paid. A Console org of its own would start with no credits and
-    # answer 402 once a tier is priced, and this tool never moves credits.
+    # 🔴 Each tenant org maps to its OWN Console org, as on Metorite (Ishaan,
+    # task 6350). The key org runs first, so the slug jobs know its emails.
     jobs: list[tuple[str, str]] = [("key", key_org)]
     jobs.extend(("slug", o) for o in slug_orgs if o != key_org)
+    keep_emails: set[str] | None = None
 
     for kind, org in jobs:
         with tenant.begin() as tc:
             facts = tenant_org(tc, org)
             members = tenant_members(tc, org) if facts else []
+            if facts and kind == "key":
+                keep_emails = tenant_emails(tc, org)
         if facts is None:
             if kind == "key":
                 held.append(f"the tenant org {org} of the org key is not in the database")
             print(OrgResult(org, None, "absent", 0, 0, 0).line(), file=out)
             continue
+        deleted = 0
         try:
+            if kind == "key":
+                with console.begin() as cc:
+                    console_org = org_of_org_key(cc, org_key)
+                placement = None
+            else:
+                with console.begin() as cc:
+                    console_org = console_org_by_slug(cc, facts[0])
+                placement = None
+                if console_org is None:
+                    # Its own transaction, as on the door. A second run finds it.
+                    console_org = provision_console_org(
+                        deployment_id=dep, slug=facts[0], name=facts[1], members=members)
+                    placement = "provisioned"
             # One transaction for each org: its writes and its proof.
             with console.begin() as cc:
-                console_org = org_of_org_key(cc, org_key)
-                placement = ensure_placed(cc, org_id=console_org, deployment_id=dep)
-                added, raised = add_memberships(cc, org_id=console_org, members=members,
-                                                guest=kind == "slug")
+                now = ensure_placed(cc, org_id=console_org, deployment_id=dep)
+                placement = placement or now
+                added, raised = add_memberships(cc, org_id=console_org, members=members)
+                if kind == "slug" and keep_emails is not None:
+                    deleted = drop_slug_rows(cc, key_console_org=org_of_org_key(cc, org_key),
+                                             members=members, keep_emails=keep_emails)
                 resolved = resolved_count(
                     cc, deployment_id=dep, org_id=console_org, members=members
                 )
@@ -369,7 +479,7 @@ def mirror(console: Engine, tenant: Engine, *, deployment_label: str,
             print(OrgResult(org, None, "held", len(members), 0, 0).line(), file=out)
             continue
         print(OrgResult(org, console_org, placement, len(members), added, resolved,
-                        raised).line(), file=out)
+                        raised, deleted).line(), file=out)
         if not members:
             held.append(f"the tenant org {org} has no active member to prove")
         elif resolved != len(members):
