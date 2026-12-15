@@ -26,7 +26,8 @@
  *  calls it through its own handler. `native_aimlapi` joined on 2026-09-24
  *  (CP-13h): the same Jev through the AI/ML API reseller. `native_sarvam`
  *  joined on 2026-11-08 (VOX-2): Sarvam speech to text. `native_assemblyai`
- *  joined the same day (VOX-6): AssemblyAI Sync speech to text. */
+ *  joined the same day (VOX-6): AssemblyAI Sync speech to text.
+ *  `native_gemini` joined on 2026-12-15 (task 6347): Gemini on `decide`. */
 export const VERBS = [
   "acompletion",
   "aembedding",
@@ -37,6 +38,7 @@ export const VERBS = [
   "native_aimlapi",
   "native_sarvam",
   "native_assemblyai",
+  "native_gemini",
 ] as const;
 
 export type Verb = (typeof VERBS)[number];
@@ -62,6 +64,7 @@ export const NATIVE_PROVIDER: Readonly<Record<string, string>> = {
   native_aimlapi: "aimlapi",
   native_sarvam: "sarvam",
   native_assemblyai: "assemblyai",
+  native_gemini: "gemini",
 };
 
 /** The ONE job each native verb serves (VOX-2). A copy of each handler's
@@ -71,6 +74,7 @@ export const NATIVE_TASK_OF: Readonly<Record<string, string>> = {
   native_aimlapi: "decide",
   native_sarvam: "transcribe",
   native_assemblyai: "transcribe",
+  native_gemini: "decide",
 };
 
 const isNative = (verb: string) => verb.startsWith(NATIVE_PREFIX);
