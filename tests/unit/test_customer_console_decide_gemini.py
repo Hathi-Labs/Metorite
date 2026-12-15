@@ -315,6 +315,51 @@ class TestTheFallback:
         assert _run({"cold": BOOL}, _Google(body)).body["answers"]["cold"]["probability"] == 1.0
 
 
+class TestTheLabelSet:
+    """Review P1. A label set the enum cannot hold is refused BEFORE any
+    call, and a label that is not trimmed still reads back as itself."""
+
+    @pytest.mark.parametrize("qtype, criteria", [
+        ("choice", {}),
+        ("score", {}),
+        ("choice", {"  ": "blank", "a": "A"}),
+        ("choice", {"''": "only quotes", "a": "A"}),
+        ("choice", {"a": "A", " a": "A again"}),
+        ("choice", {"'b'": "B", "b": "B again"}),
+    ])
+    def test_a_set_the_enum_cannot_hold_makes_zero_calls(self, qtype, criteria):
+        google = _Google(_body("a", None))
+        q = Question(type=qtype, instructions="x", criteria=criteria)
+        with pytest.raises(NativeProviderError) as exc:
+            _run({"q": q}, google)
+        assert google.requests == []
+        assert exc.value.terminal is False
+        assert exc.value.paid_usage is None
+
+    @pytest.mark.parametrize("text", [" high", "high", "'high'", " high\n"])
+    def test_a_padded_key_reads_back_as_the_raw_key(self, text):
+        q = Question(type="score", instructions="pad",
+                     criteria={" low": "L", " high": "H"})
+        google = _Google(_body(text, [(" high", LN(0.75)), ("low", LN(0.25))]))
+        answer = _run({"q": q}, google).body["answers"]["q"]
+        assert answer["level"] == " high"
+        assert answer["probabilities"] == {" low": pytest.approx(0.25),
+                                           " high": pytest.approx(0.75)}
+
+    def test_a_quoted_key_reads_back_as_the_raw_key(self):
+        q = Question(type="choice", instructions="quoted",
+                     criteria={"'a'": "A", "b": "B"})
+        google = _Google(_body("a", [("a", LN(0.6)), ("b", LN(0.4))]))
+        answer = _run({"q": q}, google).body["answers"]["q"]
+        assert answer["choice"] == "'a'"
+        assert answer["probabilities"] == {"'a'": pytest.approx(0.6), "b": pytest.approx(0.4)}
+
+    def test_the_raw_text_wins_over_the_trimmed_text(self):
+        q = Question(type="choice", instructions="raw", criteria={"x ": "X", "y": "Y"})
+        google = _Google(_body("x ", None))
+        assert _run({"q": q}, google).body["answers"]["q"]["choice"] == "x "
+
+
 class TestAMismatchedPrefixNeverLeavesTheBox:
     @pytest.mark.parametrize("model", [
         "aimlapi/typesafe/jev", "typesafe/jev-1.13.0", "gemini-3.6-flash",
@@ -365,6 +410,43 @@ class TestTheErrorCarriesTheStatus:
         assert exc.value.status_code == 429
         assert exc.value.terminal is True
         assert [r for r in caplog.records if r.getMessage() == "handlers.vendor_unreadable"]
+        # Review P1: the paid answer travels, so the door can meter it.
+        assert exc.value.paid_model == MODEL
+        assert exc.value.paid_usage.prompt_tokens == 120
+        assert exc.value.paid_usage.completion_tokens == 1
+
+    def test_a_refusal_with_no_paid_answer_carries_no_usage(self):
+        google = _Google({"error": {}}, status=429)
+        with pytest.raises(NativeProviderError) as exc:
+            _run({"cold": BOOL, "urgency": SCORE}, google)
+        assert exc.value.paid_usage is None
+        assert exc.value.terminal is False
+
+    def test_an_unreadable_200_carries_its_paid_usage(self):
+        body = {"candidates": [], "usageMetadata": _usage(prompt=40, out=0, thoughts=3)}
+        with pytest.raises(NativeProviderError) as exc:
+            _run({"cold": BOOL}, _Google(body))
+        assert exc.value.terminal is True
+        assert (exc.value.paid_usage.prompt_tokens,
+                exc.value.paid_usage.completion_tokens) == (40, 3)
+
+    @pytest.mark.parametrize("status", [301, 302, 307])
+    def test_a_3xx_is_a_refusal_and_is_not_paid(self, status):
+        google = _Google({}, status=status)
+        with pytest.raises(NativeProviderError) as exc:
+            _run({"cold": BOOL}, google)
+        assert exc.value.status_code == status
+        assert exc.value.terminal is False
+        assert exc.value.paid_usage is None
+
+    def test_a_3xx_after_a_paid_answer_meters_only_the_2xx(self):
+        google = _Google(lambda data: BODIES[data["question"]],
+                         status=lambda data: 302 if data["question"] == SCORE.instructions else 200)
+        with pytest.raises(NativeProviderError) as exc:
+            _run({"cold": BOOL, "urgency": SCORE}, google)
+        assert exc.value.status_code == 302
+        assert exc.value.terminal is True
+        assert exc.value.paid_usage.prompt_tokens == 120
 
     def test_a_dropped_connection_carries_no_status(self):
         def _drop(request: httpx.Request) -> httpx.Response:

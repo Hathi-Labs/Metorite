@@ -161,12 +161,29 @@ class NativeProviderError(Exception):
 
     The message never quotes the vendor's body. That body can quote the
     request, and the request carries customer content.
+
+    🔴 **``paid_usage`` is the usage the vendor already charged for** (task
+    6347). A handler that sends several requests can fail after some of them
+    were paid. It sets ``paid_usage`` and ``paid_model``, and the decide door
+    writes one ``usage_event`` row for them through ``_record_completion``.
+    So the spend cap sees every token we paid for. None means nothing was paid.
     """
 
-    def __init__(self, status_code: int | None, reason: str, *, terminal: bool = False) -> None:
+    def __init__(
+        self,
+        status_code: int | None,
+        reason: str,
+        *,
+        terminal: bool = False,
+        paid_usage: ExtractedUsage | None = None,
+        paid_model: str | None = None,
+    ) -> None:
         super().__init__(f"native provider failed with {status_code}: {reason}")
         self.status_code = status_code
+        self.reason = reason
         self.terminal = terminal
+        self.paid_usage = paid_usage
+        self.paid_model = paid_model
 
 
 @dataclass(frozen=True)
@@ -778,23 +795,64 @@ def _gemini_text(data: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
     return "".join(texts), first
 
 
-def _gemini_label_of(text: str, labels: list[str]) -> str:
-    """The one label the model chose. Whitespace and quotes are stripped."""
-    cleaned = text.strip().strip("\"'").strip()
-    if cleaned in labels:
-        return cleaned
+def _gemini_norm(text: str) -> str:
+    """One label or one answer, with outer whitespace and quote marks cut."""
+    return text.strip().strip("\"'").strip()
+
+
+def _gemini_label_map(question: Question) -> dict[str, str]:
+    """Each normalised label → the caller's RAW label, or a refusal.
+
+    🔴 **Checked BEFORE any network call** (task 6347 review P1). The model
+    can echo a label with a space or a quote mark cut. So the answer is read
+    through this map, and the map must be one to one. A set the enum cannot
+    hold is refused here, not paid for and then found unreadable:
+
+    * no label at all (``enum: []``),
+    * a label that is empty after normalisation,
+    * two labels that are the same after normalisation.
+
+    The refusal is not terminal, because no vendor saw the request.
+    """
+    labels = list(_gemini_labels(question))
+    if not labels:
+        raise NativeProviderError(None, "a question has no labels")
+    mapping: dict[str, str] = {}
+    for label in labels:
+        norm = _gemini_norm(label)
+        if not norm:
+            raise NativeProviderError(None, "a label is empty after trimming")
+        if norm in mapping:
+            raise NativeProviderError(None, "two labels are the same after trimming")
+        mapping[norm] = label
+    return mapping
+
+
+def _gemini_label_of(text: str, mapping: Mapping[str, str]) -> str:
+    """The caller's RAW label that the model chose.
+
+    The raw text is compared first, so a caller key such as ``" high"`` is
+    found as it is. Then the normalised text is read through the one to one
+    map of :func:`_gemini_label_map`.
+    """
+    if text in mapping.values():
+        return text
+    raw = mapping.get(_gemini_norm(text))
+    if raw is not None:
+        return raw
     raise NativeProviderError(None, "the answer is not one of the labels")
 
 
 def _gemini_probabilities(
-    candidate: Mapping[str, Any], labels: list[str], chosen: str
+    candidate: Mapping[str, Any], mapping: Mapping[str, str], chosen: str
 ) -> dict[str, float] | None:
-    """Each label's probability, from the first decoding step, or None.
+    """Each RAW label's probability, from the first decoding step, or None.
 
     The vendor gives the top tokens of each step. A label can be more than
-    one token, so a top token counts for the ONE label it starts. A token
-    that starts two labels is ambiguous, and its mass is dropped. The mass
-    that remains is scaled to sum to 1.
+    one token, so a top token counts for the ONE normalised label it starts.
+    It uses the same map as :func:`_gemini_label_of`, so the two agree. A
+    token that starts two labels is ambiguous, and its mass is dropped. The
+    mass that remains is scaled to sum to 1.
 
     None means the probabilities cannot be read. The block is missing, or
     the chosen label got no mass. The caller then uses the fallback.
@@ -817,10 +875,10 @@ def _gemini_probabilities(
             continue
         if not isinstance(logp, int | float) or not math.isfinite(logp):
             continue
-        token = token.strip().strip("\"'")
+        token = _gemini_norm(token)
         if not token:
             continue
-        owners = [label for label in labels if label.startswith(token)]
+        owners = [raw for norm, raw in mapping.items() if norm.startswith(token)]
         if len(owners) != 1:
             continue
         mass[owners[0]] = mass.get(owners[0], 0.0) + math.exp(min(logp, 0.0))
@@ -828,7 +886,7 @@ def _gemini_probabilities(
     total = sum(mass.values())
     if mass.get(chosen, 0.0) <= 0.0 or total <= 0.0:
         return None
-    return {label: mass.get(label, 0.0) / total for label in labels}
+    return {raw: mass.get(raw, 0.0) / total for raw in mapping.values()}
 
 
 def _gemini_raw(question: Question, chosen: str, probabilities: dict[str, float]) -> Any:
@@ -852,6 +910,32 @@ def _gemini_raw(question: Question, chosen: str, probabilities: dict[str, float]
         "confidence": None,
     }
 
+
+def _gemini_usage(responses: list[httpx.Response]) -> ExtractedUsage:
+    """The summed usage of the paid responses. It never raises.
+
+    ⚠️ A thinking model bills its thought tokens as output, so
+    ``thoughtsTokenCount`` counts as completion tokens too. A body we cannot
+    read counts zero, which ``_record_completion`` flags as unreadable.
+    """
+    input_tokens = 0
+    output_tokens = 0
+    for response in responses:
+        try:
+            data = response.json()
+        except ValueError:
+            continue
+        usage = data.get("usageMetadata") if isinstance(data, Mapping) else None
+        if not isinstance(usage, Mapping):
+            continue
+        input_tokens += _token_count(usage.get("promptTokenCount"))
+        output_tokens += _token_count(usage.get("candidatesTokenCount"))
+        output_tokens += _token_count(usage.get("thoughtsTokenCount"))
+    return ExtractedUsage(
+        prompt_tokens=input_tokens,
+        completion_tokens=output_tokens,
+        vendor_reported_cost_usd=None,
+    )
 
 class GeminiHandler:
     """``native_gemini``: the Gemini API as a ``decide`` vendor (task 6347).
@@ -920,6 +1004,8 @@ class GeminiHandler:
         for question in payload.questions.values():
             if question.type not in QUESTION_TYPES:
                 raise NativeProviderError(None, f"unknown question type {question.type!r}")
+            # Refuses a label set the enum cannot hold, before any call.
+            _gemini_label_map(question)
 
         url = self._url(payload)
         qids = list(payload.questions)
@@ -931,42 +1017,48 @@ class GeminiHandler:
                 return_exceptions=True,
             )
 
-        # 🔴 **A failure after a paid answer is TERMINAL.** One question's
-        # 200 has charged us. A failover would pay the next vendor for it
-        # again. A failure with no paid answer keeps the normal rule.
-        paid = any(
-            isinstance(outcome, httpx.Response) and outcome.status_code < 400
-            for outcome in outcomes
-        )
-        responses: list[httpx.Response] = []
+        # 🔴 **Only a 2xx is paid.** httpx follows no redirect, so a 3xx
+        # comes back as it is. It is a refusal with its status, like a 4xx.
+        paid_responses = [
+            outcome for outcome in outcomes
+            if isinstance(outcome, httpx.Response) and 200 <= outcome.status_code < 300
+        ]
+        # 🔴 **A failure after a paid answer is TERMINAL, and it carries the
+        # paid usage** (task 6347 review P1). A failover would pay the next
+        # vendor for the paid questions again. The door meters the paid
+        # tokens, so the spend cap sees them.
+        paid_usage = _gemini_usage(paid_responses) if paid_responses else None
+
+        def _failed(status: int | None, reason: str, alarm: str) -> NativeProviderError:
+            if paid_usage is None:
+                return NativeProviderError(status, reason)
+            self._alarm(alarm, payload, status)
+            return NativeProviderError(
+                status, reason, terminal=True,
+                paid_usage=paid_usage, paid_model=payload.model,
+            )
+
         for outcome in outcomes:
             if isinstance(outcome, NativeProviderError):
-                if paid:
-                    self._alarm("a question failed after a paid answer", payload, None)
-                    raise NativeProviderError(
-                        outcome.status_code, str(outcome), terminal=True
-                    ) from outcome
-                raise outcome
+                if paid_usage is None:
+                    raise outcome
+                raise _failed(outcome.status_code, "a question failed",
+                              "a question failed after a paid answer") from outcome
             if isinstance(outcome, BaseException):
                 # Our bug, not the vendor's. It travels as it is.
                 raise outcome
-            if outcome.status_code >= 400:
-                # 400 key or body, 429 rate limit, 500 or 503 at Google. The
-                # status travels, and the body does not.
+            if not 200 <= outcome.status_code < 300:
+                # 3xx, 400 key or body, 429 rate limit, 500 or 503 at Google.
+                # The status travels, and the body does not.
                 _log.warning(
                     "handlers.vendor_refused",
                     extra={"vendor": self.provider, "vendor_status": outcome.status_code},
                 )
-                if paid:
-                    self._alarm("a question failed after a paid answer", payload,
-                                outcome.status_code)
-                raise NativeProviderError(outcome.status_code, "vendor refused", terminal=paid)
-            responses.append(outcome)
+                raise _failed(outcome.status_code, "vendor refused",
+                              "a question failed after a paid answer")
 
         answers: dict[str, Any] = {}
-        input_tokens = 0
-        output_tokens = 0
-        for qid, response in zip(qids, responses, strict=True):
+        for qid, response in zip(qids, paid_responses, strict=True):
             question = payload.questions[qid]
             try:
                 data = response.json()
@@ -975,37 +1067,32 @@ class GeminiHandler:
                 answers[qid] = self._answer(question, data, payload)
             except (ValueError, OverflowError, NativeProviderError) as exc:
                 # 🔴 A 200 we cannot read is terminal, as in SystemOneHandler.
-                reason = str(exc) if isinstance(exc, NativeProviderError) else "body is not JSON"
-                self._alarm("unreadable body", payload, response.status_code)
-                raise NativeProviderError(None, reason, terminal=True) from exc
-            usage = data.get("usageMetadata")
-            usage = usage if isinstance(usage, Mapping) else {}
-            input_tokens += _token_count(usage.get("promptTokenCount"))
-            # ⚠️ A thinking model bills its thought tokens as output, so
-            # they count as completion tokens too.
-            output_tokens += _token_count(usage.get("candidatesTokenCount"))
-            output_tokens += _token_count(usage.get("thoughtsTokenCount"))
+                # The paid usage still travels, so the door meters it.
+                reason = exc.reason if isinstance(exc, NativeProviderError) else "body is not JSON"
+                raise _failed(None, reason, "unreadable body") from exc
 
+        # Every outcome was a paid 2xx here. With no question at all, the
+        # usage is zero, and `_record_completion` flags it as unreadable.
+        usage = paid_usage or _gemini_usage([])
         return ProviderResult(
             body={
                 "answers": answers,
-                "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
+                "usage": {
+                    "input_tokens": usage.prompt_tokens,
+                    "output_tokens": usage.completion_tokens,
+                },
             },
-            usage=ExtractedUsage(
-                prompt_tokens=input_tokens,
-                completion_tokens=output_tokens,
-                vendor_reported_cost_usd=None,
-            ),
+            usage=usage,
         )
 
     def _answer(
         self, question: Question, data: Mapping[str, Any], payload: DecidePayload
     ) -> dict[str, Any]:
         """One Gemini body → one answer in OUR shape."""
-        labels = list(_gemini_labels(question))
+        mapping = _gemini_label_map(question)
         text, candidate = _gemini_text(data)
-        chosen = _gemini_label_of(text, labels)
-        probabilities = _gemini_probabilities(candidate, labels, chosen)
+        chosen = _gemini_label_of(text, mapping)
+        probabilities = _gemini_probabilities(candidate, mapping, chosen)
         if probabilities is None:
             # The fallback. The answer is still the model's label, and the
             # log line says that its probability means nothing.
@@ -1017,13 +1104,14 @@ class GeminiHandler:
                     "router_request": payload.request_id,
                 },
             )
-            probabilities = {label: (1.0 if label == chosen else 0.0) for label in labels}
+            probabilities = {raw: (1.0 if raw == chosen else 0.0) for raw in mapping.values()}
         return _answer(question, _gemini_raw(question, chosen, probabilities),
                        vendor=self.provider)
 
     def _alarm(self, what: str, payload: DecidePayload, status: int | None) -> None:
-        """The one record of a paid call that no usage row will hold.
+        """The log line of a paid call that failed.
 
+        The door meters the paid tokens. This line says why the call failed.
         It names the status, the organization and the request. It never
         names the body or the key.
         """

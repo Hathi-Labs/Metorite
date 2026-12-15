@@ -1888,7 +1888,9 @@ def _gemini_body(text_: str, tops: list[tuple[str, float]]) -> dict:
             "logprobsResult": {"topCandidates": [{"candidates": [
                 {"token": t, "logProbability": lp} for t, lp in tops]}]},
         }],
-        "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 1},
+        # Thought tokens bill as output, so the usage row must carry them.
+        "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 1,
+                          "thoughtsTokenCount": 4},
     }
 
 
@@ -1897,6 +1899,8 @@ class _GeminiVendor:
 
     def __init__(self) -> None:
         self.status = 200
+        #: Question text → a status for that question only (a partial failure).
+        self.status_of: dict[str, int] = {}
         self.requests: list[httpx.Request] = []
 
     def transport(self) -> httpx.MockTransport:
@@ -1915,8 +1919,9 @@ class _GeminiVendor:
             self.requests.append(request)
             sent = json.loads(request.content)
             data = json.loads(sent["contents"][0]["parts"][0]["text"])
-            if self.status != 200:
-                return httpx.Response(self.status, json={"error": {"message": "x"}})
+            status = self.status_of.get(data["question"], self.status)
+            if status != 200:
+                return httpx.Response(status, json={"error": {"message": "x"}})
             return httpx.Response(200, json=bodies[data["question"]])
         return httpx.MockTransport(_reply)
 
@@ -1951,7 +1956,8 @@ class TestGeminiEndToEnd:
         assert "gemini" not in r.text.lower()
         [row] = _rows(db, org["id"])
         assert row.model == GEMINI_MODEL
-        assert (row.prompt_tokens, row.completion_tokens) == (300, 3)
+        # 3 x (1 answer token + 4 thought tokens).
+        assert (row.prompt_tokens, row.completion_tokens) == (300, 15)
         assert row.metering_fault is None
         # Google saw the credential in the header and the bare model in the URL.
         request = gemini_bound.requests[-1]
@@ -1967,6 +1973,18 @@ class TestGeminiEndToEnd:
         r = _decide(client, org["key"])
         assert r.status_code == ours, r.text
         assert _rows(db, org["id"]) == []
+
+    def test_a_partial_failure_meters_the_paid_tokens(self, client, db, org, gemini_bound):
+        """Review P1. Two questions were paid and one got a 429. The walk is
+        terminal, and the door writes ONE row with the paid tokens, so the
+        spend cap sees them. The caller still reads the 429."""
+        gemini_bound.status_of = {QUESTIONS["urgency"]["instructions"]: 429}
+        r = _decide(client, org["key"])
+        assert r.status_code == 429, r.text
+        [row] = _rows(db, org["id"])
+        assert row.model == GEMINI_MODEL
+        assert (row.prompt_tokens, row.completion_tokens) == (200, 10)
+        assert len(gemini_bound.requests) == 3
 
     def test_the_capability_write_accepts_the_pair_for_decide_only(self, client, db):
         model = f"gemini/pair-{uuid.uuid4().hex[:6]}"

@@ -10066,10 +10066,27 @@ key in `x-goog-api-key`. It asks for one `text/x.enum` label at temperature 0,
 with logprobs. It answers in the Jev shape. Its probability is the model's raw
 logprob of the first token, and it is not calibrated. With no logprobs, the
 label gets 1.0 and `handlers.gemini_uncalibrated` logs it. A failure after one
-paid answer is terminal, so a failover never pays twice. Nothing binds it. An
-eval against Jev must pass before an operator binds `tier-decide` to a
-`gemini/` model. The fences are `tests/unit/test_customer_console_decide_gemini.py`
-and `TestGeminiEndToEnd` in `tests/unit/test_customer_console_decide.py`.
+paid answer is terminal, so a failover never pays twice. That error carries
+the paid usage, and the door writes one `usage_event` row for it through
+`_record_completion`. So the spend cap sees every paid token. Only a 2xx
+counts as paid. The handler refuses a label set that the enum cannot hold
+before any call: no label, a blank label, or two labels that are the same
+after the trim. Nothing binds it. An eval against Jev must pass before an
+operator binds `tier-decide` to a `gemini/` model. The fences are
+`tests/unit/test_customer_console_decide_gemini.py` and `TestGeminiEndToEnd`
+in `tests/unit/test_customer_console_decide.py`.
+
+Verification for `native_gemini`. Start the database first, as for CP-13a.
+
+```bash
+uv run pytest tests/unit/test_customer_console_decide.py \
+  tests/unit/test_customer_console_decide_gemini.py \
+  tests/unit/test_operator_console_vendor_slugs.py \
+  tests/unit/test_operator_console_invocations.py \
+  tests/unit/test_provider_registry.py -q -rs
+cd workbench/operator_console && npx tsc --noEmit \
+  && npx vitest run src/lib/invocation.test.ts src/lib/vocabulary.test.ts
+```
 
 ✅ **CP-13a is BUILT and on main.** Migration `033` seeds
 the task and the hidden tier. `handlers.py` holds the handler table, and
