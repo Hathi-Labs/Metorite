@@ -6646,7 +6646,7 @@ The rule as built:
 - Fence: `TestTheLastOwnerIsHandedOn` (R8). Its tests also prove that the
   heir can open `/registry/seats/overview`.
 
-**BUILT 2026-12-16 (task 6348): "Assign seat" makes the person a member on
+**BUILT on branch `aroh-seat-6348` (2026-12-16, task 6348): "Assign seat" makes the person a member on
 Aroh, and the operator door has an act list.** Ishaan seated a person on an
 Aroh company on 2026-12-15. The Console wrote the seat, and the person still
 saw the no-company screen. A seat is not a membership.
