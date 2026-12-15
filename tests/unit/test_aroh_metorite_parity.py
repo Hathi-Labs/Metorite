@@ -136,8 +136,8 @@ def test_no_star_that_its_reader_drops_or_reads_as_off(snap):
 def test_no_overlay_names_a_metorite_org(snap):
     for name in ("metorite_flags.env", "decide.env"):
         text = _read(PARITY / name)
-        assert snap.HATHILABS_ORG not in text
-        assert not re.search(r"=[^\n]*[0-9a-f]{8}-[0-9a-f]{4}-", text), name
+        assert snap.HATHILABS_ORG not in text.lower()
+        assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", text, re.I), name
 
 
 # ── 3. Decide has its own key ────────────────────────────────────────────────
@@ -162,6 +162,10 @@ def test_decide_is_in_decide_env_only(snap):
     ("CRM_DECIDE_ORGS", "*", "decide"),
     ("SANDBOX_DOOR_ORGS", "*", "skip"),
     ("BRIEF_ORGS", "*", "skip"),
+    ("X_ORGS", "*,11111111-2222-3333-4444-555555555555", "skip"),
+    ("X_ORGS", "02CF1F16-10FE-4B99-8A22-7DFA7C2E5978", "skip"),
+    ("X_ORGS", "AAAAAAAA-2222-3333-4444-555555555555", "skip"),
+    ("DECIDE_FEATURE_ORGS", "11111111-2222-3333-4444-555555555555", "skip"),
 ])
 def test_classify(snap, name: str, value: str, where: str):
     assert snap.classify(name, value)[0] == where
@@ -173,9 +177,17 @@ def test_parse_reads_the_dry_run_line(snap):
     assert snap.parse(dump) == {"TOOL_PACKS_ORGS": "*", "CRM_ORGS": ""}
 
 
-def test_parse_refuses_a_line_with_no_value(snap):
+def test_parse_skips_a_refused_flag_and_write_names_it(snap, tmp_path: Path, monkeypatch):
+    values = snap.parse("ASSISTANT_PROFILE_ORGS|flag_flip: refused: never empty\n")
+    assert values == {"ASSISTANT_PROFILE_ORGS": None}
+    monkeypatch.setattr(snap, "OUT", tmp_path)
+    skipped = snap.write(values, "2026-12-15")
+    assert skipped == ["ASSISTANT_PROFILE_ORGS: the dry run printed no value, so it was not read"]
+
+
+def test_parse_refuses_a_value_the_overlay_cannot_hold(snap):
     with pytest.raises(SystemExit):
-        snap.parse("TOOL_PACKS_ORGS|flag_flip: refused: not a flag\n")
+        snap.parse("X_ORGS|flag_flip: X_ORGS: 'a b' -> ''\n")
 
 
 # ── 4. The merge of render_env.sh ────────────────────────────────────────────

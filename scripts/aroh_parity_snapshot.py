@@ -89,7 +89,8 @@ DECIDE_SWITCHES: dict[str, str] = {"DECIDE_ENABLED": "true"}
 WORKBENCH_SWITCHES: dict[str, str] = {"ACCOUNT_SWITCHER_ENABLED": "true"}
 
 _ORG_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-_ORG_LIST = re.compile(rf"^{_ORG_ID}(,{_ORG_ID})*$")
+#: Any org id, in any case, anywhere in a value.
+_ANY_ORG_ID = re.compile(_ORG_ID, re.I)
 _VALUE = re.compile(r"^[A-Za-z0-9_.,=*:-]*$")
 
 
@@ -103,16 +104,22 @@ def _registry_set(name: str) -> frozenset[str]:
     return frozenset(x.upper() for x in m.group(1).split())
 
 
-def parse(dump: str) -> dict[str, str]:
-    """NAME -> the current value that the dry run printed."""
-    out: dict[str, str] = {}
+def parse(dump: str) -> dict[str, str | None]:
+    """NAME -> the current value that the dry run printed.
+
+    A flag whose dry run printed no value (the tool refused it) maps to None.
+    :func:`write` then skips it and names it, so one refusal does not stop
+    the whole refresh.
+    """
+    out: dict[str, str | None] = {}
     for line in dump.splitlines():
         if not line.strip():
             continue
         name, _, rest = line.partition("|")
         m = re.search(r": '(.*?)' -> ", rest)
         if not m:
-            raise SystemExit(f"snapshot: no value for {name}: {rest[:120]}")
+            out[name] = None
+            continue
         if not _VALUE.match(m.group(1)):
             raise SystemExit(f"snapshot: {name} has a value that the overlay cannot hold")
         out[name] = m.group(1)
@@ -123,11 +130,15 @@ def classify(name: str, value: str) -> tuple[str, str]:
     """Return (where, reason). where is parity, decide or skip."""
     if name in EXCLUDED:
         return "skip", EXCLUDED[name]
+    # An org id of Metorite never crosses, in any case and in any mix with
+    # `*` (verifier finding, task 6346).
+    if _ANY_ORG_ID.search(value):
+        if value.lower() == HATHILABS_ORG:
+            return "skip", "HathiLabs only on Metorite (internal)"
+        return "skip", "names Metorite orgs: choose the Aroh orgs by hand"
     if value == "":
         return "skip", "off on Metorite"
     if DECIDE_RE.match(name):
-        if _ORG_LIST.match(value):
-            return "skip", "names Metorite orgs"
         return "decide", ""
     if value == "*":
         if name in _registry_set("NO_WILDCARD_FLAGS"):
@@ -135,10 +146,6 @@ def classify(name: str, value: str) -> tuple[str, str]:
         if name in _registry_set("WILDCARD_OFF_UNDER_SIGNUP"):
             return "skip", "'*' reads as off under sign-up, as on Metorite"
         return "parity", ""
-    if value == HATHILABS_ORG:
-        return "skip", "HathiLabs only on Metorite (internal)"
-    if _ORG_LIST.match(value):
-        return "skip", "names Metorite customer orgs: choose the Aroh orgs by hand"
     return "parity", ""
 
 
@@ -151,16 +158,20 @@ HEADER = """\
 """
 
 
-def write(values: dict[str, str], when: str) -> list[str]:
+def write(values: dict[str, str | None], when: str) -> list[str]:
     parity: dict[str, str] = dict(BOX_SWITCHES)
     decide: dict[str, str] = dict(DECIDE_SWITCHES)
     skipped: list[str] = []
     for name in sorted(values):
-        where, reason = classify(name, values[name])
+        value = values[name]
+        if value is None:
+            skipped.append(f"{name}: the dry run printed no value, so it was not read")
+            continue
+        where, reason = classify(name, value)
         if where == "parity":
-            parity[name] = values[name]
+            parity[name] = value
         elif where == "decide":
-            decide[name] = values[name]
+            decide[name] = value
         elif reason != "off on Metorite":
             skipped.append(f"{name}: {reason}")
     for fname, body, what, key, target in (
