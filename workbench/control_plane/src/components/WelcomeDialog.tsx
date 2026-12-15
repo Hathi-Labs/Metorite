@@ -246,7 +246,12 @@ function WelcomeDialogInner() {
   const [asking, setAsking] = useState(false);
   const [reopened, setReopened] = useState(false);
   const [handled, setHandled] = useState(false);
-  if (neverAsked && !asking && !handled && !askedInThisPage()) setAsking(true);
+  // Task 6341 (Ishaan, 2026-12-15): on Aroh a new company's owner is never
+  // asked "What will you do most here?". Connecting email is the first win,
+  // so the owner gets the "Run the company" layout and goes straight to the
+  // welcome. The layout can still change from "Change my layout".
+  const autoFounder = newOrg && arohLook() && neverAsked;
+  if (neverAsked && !autoFounder && !asking && !handled && !askedInThisPage()) setAsking(true);
   useEffect(() => {
     if (asking) markAsked();
   }, [asking]);
@@ -373,6 +378,13 @@ function WelcomeDialogInner() {
     setStep("apps");
   };
   const done = () => finish(ticks);
+  // Task 6341: the Aroh founder's layout is saved once, with no question.
+  useEffect(() => {
+    if (!autoFounder || handled || loading) return;
+    setHandled(true);
+    finish(answerStars(presetById("founder")!, sections), "founder");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoFounder, handled, loading]);
   // On a first visit the X and Escape on step 2 keep the answer, with the
   // ticks it started with. Asked again, they change nothing.
   const leaveApps = () => (again ? close() : finish(defaults));
