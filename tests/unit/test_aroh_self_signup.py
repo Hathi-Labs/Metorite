@@ -93,12 +93,15 @@ def test_aroh_sets_its_signup_rules_and_metorite_does_not() -> None:
     names = ("SIGNUP_MAX_TEAM_SIZE", "SIGNUP_DEFAULT_CORE_SEATS",
              "SIGNUP_STATE_OPTIONAL", "NEXT_PUBLIC_SIGNUP_ONE_FIELD")
     metorite = [ROOT / "deploy" / "hostinger", ROOT / "scripts" / "dev_up"]
+    paths = [ROOT / "scripts" / "dev_up.sh"]
     for folder in metorite:
-        for path in folder.rglob("*"):
-            if path.is_file() and path.suffix not in {".pyc"}:
-                text = path.read_text(encoding="utf-8", errors="ignore")
-                for name in names:
-                    assert name not in text, (path, name)
+        paths += [p for p in folder.rglob("*") if p.is_file()]
+    assert ROOT / "scripts" / "dev_up.sh" in paths and paths[0].is_file()
+    for path in paths:
+        if path.suffix not in {".pyc"}:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for name in names:
+                assert name not in text, (path, name)
 
 
 def test_signup_has_no_hold() -> None:
