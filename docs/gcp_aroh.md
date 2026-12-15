@@ -793,6 +793,15 @@ it a price, and binds it to a tier. Do those steps before the first call.
 - ⚠️ The gateway has a direct litellm arm for a dev box. `google-auth` lets
   that arm sign a `vertex_ai` model too, and that call skips this allow list.
 
+## 7b. Metorite parity of the flags (task 6346)
+
+Aroh production runs the code of Metorite and copies the flags of Metorite
+production. `deploy/gcp/parity/` holds the overlays, and
+`scripts/aroh_parity_snapshot.py` makes them from a dry-run snapshot.
+`deploy/gcp/README.md` §5c owns the keys, the merge, the guard and the steps.
+Jev decide has its own key, `aroh-decide`. Turn it on only after the operator
+console binds `tier-decide`. A Gemini vendor for decide is task 6347.
+
 ## 8. The coding eval of 2026-11-18 and 19
 
 The eval replayed four merged PRs: #2490, #2349, #2561 and #2566. Each tool got

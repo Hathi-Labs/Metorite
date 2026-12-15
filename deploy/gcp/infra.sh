@@ -69,6 +69,10 @@ AROH_DEPLOYMENT_LABEL="${AROH_DEPLOYMENT_LABEL:-}"
 AROH_EMAIL_OTP="${AROH_EMAIL_OTP:-}"
 # The AI Router hop (task 5952): `on` renders ROUTER_SERVING_ENABLED=true.
 AROH_ROUTER_SERVING="${AROH_ROUTER_SERVING:-}"
+# Metorite parity (task 6346): `on` merges deploy/gcp/parity/metorite_flags.env
+# into the gateway env. AROH_DECIDE `on` merges parity/decide.env (Jev).
+AROH_METORITE_PARITY="${AROH_METORITE_PARITY:-}"
+AROH_DECIDE="${AROH_DECIDE:-}"
 # The Outlook connect (task 6209): `on` renders the two outlook-oauth-* secrets.
 AROH_OUTLOOK_CONNECT="${AROH_OUTLOOK_CONNECT:-}"
 # Public self-serve signup (task 6336): `on` renders SELF_SERVE_SIGNUP_ENABLED=true
@@ -91,6 +95,8 @@ AROH_KNOWLEDGE_ORGS="${AROH_KNOWLEDGE_ORGS:-}"
 case "$AROH_SEED" in ""|demo|none) ;; *) fail "AROH_SEED must be demo or none" ;; esac
 case "$AROH_EMAIL_OTP" in ""|on|off) ;; *) fail "AROH_EMAIL_OTP must be on or off" ;; esac
 case "$AROH_ROUTER_SERVING" in ""|on|off) ;; *) fail "AROH_ROUTER_SERVING must be on or off" ;; esac
+case "$AROH_METORITE_PARITY" in ""|on|off) ;; *) fail "AROH_METORITE_PARITY must be on or off" ;; esac
+case "$AROH_DECIDE" in ""|on|off) ;; *) fail "AROH_DECIDE must be on or off" ;; esac
 case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must be on or off" ;; esac
 case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on or off" ;; esac
 case "$AROH_CC_DEPLOYMENT_KEY" in ""|on|off) ;; *) fail "AROH_CC_DEPLOYMENT_KEY must be on or off" ;; esac
@@ -223,6 +229,10 @@ vm_metadata() {  # SQL_IP [REF]
   # The AI Router hop (task 5952). Always written, for the same reason:
   # `off` clears an old `on`, and the render then turns the hop off.
   m="$m,aroh-router-serving=${AROH_ROUTER_SERVING:-off}"
+  # Metorite parity and Jev decide (task 6346). Always written, for the same
+  # reason: `off` clears an old `on`, and the render then merges no overlay.
+  m="$m,aroh-metorite-parity=${AROH_METORITE_PARITY:-off}"
+  m="$m,aroh-decide=${AROH_DECIDE:-off}"
   # The deployment-key arm (task 5999). Always written, for the same reason:
   # `off` clears an old `on`, and `none` clears an old org.
   m="$m,aroh-cc-deployment-key=${AROH_CC_DEPLOYMENT_KEY:-off}"
