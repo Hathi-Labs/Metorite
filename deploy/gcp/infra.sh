@@ -12,7 +12,10 @@
 #   bash deploy/gcp/infra.sh secrets       make each missing secret (no value printed)
 #   bash deploy/gcp/infra.sh dbuser        make the Cloud SQL user acb with its secret password
 #   bash deploy/gcp/infra.sh vm            make the VM. It deploys at its first boot
-#   bash deploy/gcp/infra.sh redeploy REF  point the VM at REF, then reset it
+#   bash deploy/gcp/infra.sh redeploy REF  point the VM at REF, then reset it (downtime)
+#   bash deploy/gcp/infra.sh release REF   build REF beside the live release, then
+#                                          switch, with NO VM restart (AROH-REL, RELEASE.md)
+#   bash deploy/gcp/infra.sh rollback      switch back to the previous release
 #   bash deploy/gcp/infra.sh status        read the VM, the rules and the secrets
 #   bash deploy/gcp/infra.sh psc           make the PSC endpoint of the Cloud SQL instance
 #   bash deploy/gcp/infra.sh configure [REF]  write the metadata of a VM that exists, attach
@@ -606,6 +609,101 @@ redeploy() {
   note "gcloud compute instances tail-serial-port-output $AROH_VM --zone=$AROH_ZONE --project=$AROH_PROJECT"
 }
 
+# ── release / rollback: no VM restart (AROH-REL, task 6345) ─────────────────
+# The VM runs deploy/gcp/release.sh as a transient unit, over IAP SSH. This
+# side takes the Cloud SQL backup first (CLAUDE.md §3a rule 1), writes aroh-ref
+# so that a later boot deploys the same commit, and copies each AROH-* line
+# of the VM to Cloud Logging (log aroh-release). It never calls
+# `instances reset`, `stop` or `start`. RELEASE.md is the runbook.
+
+# The script that runs as root on the VM. $1 is release or rollback, $2 the
+# sha, $3 the backup id. It moves the root clone to the sha, then starts
+# release.sh as a transient unit and follows its journal until it ends.
+# shellcheck disable=SC2016  # the text runs on the VM
+REMOTE_RELEASE='set -euo pipefail
+cmd="$1"; sha="${2:-}"; backup="${3:-}"
+src=/usr/local/lib/aroh/src
+case "$cmd" in
+  release)
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "!! not a full sha" >&2; exit 2; }
+    [[ "$backup" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "!! no backup id" >&2; exit 2; }
+    git -C "$src" fetch -q --prune origin "+refs/heads/*:refs/remotes/origin/*"
+    git -C "$src" cat-file -e "$sha^{commit}" 2>/dev/null || git -C "$src" fetch -q origin "$sha"
+    git -C "$src" checkout -q --detach --force "$sha"
+    git -C "$src" clean -q -fdx
+    chown -R root:root "$src" ;;
+  rollback) ;;
+  *) echo "!! unknown command" >&2; exit 2 ;;
+esac
+[ -f "$src/deploy/gcp/release.sh" ] || { echo "!! the root clone has no release.sh" >&2; exit 2; }
+install -d -m 0700 /run/aroh
+unit="aroh-release-$(date +%s)"
+rcf="/run/aroh/$unit.rc"
+systemd-run --quiet --unit="$unit" --collect -p Type=exec --setenv=AROH_BACKUP_ID="$backup"   /bin/bash -c "bash \"\$1\" \"\$2\" \"\$3\"; echo \$? > \"\$4\"" sh "$src/deploy/gcp/release.sh" "$cmd" "$sha" "$rcf"
+journalctl -u "$unit" -n all -f -o cat &
+jp=$!
+while [ ! -s "$rcf" ]; do sleep 2; done
+sleep 2; kill "$jp" 2>/dev/null || true
+rc="$(cat "$rcf")"; rm -f "$rcf"
+# After a rollback, the root clone follows the live folder, so a boot and
+# the next release read the scripts of the commit that serves.
+if [ "$cmd" = rollback ] && [ "$rc" = 0 ]; then
+  live="$(basename "$(readlink /opt/acb/app)")"
+  [[ "$live" =~ ^[0-9a-f]{40}$ ]] && git -C "$src" checkout -q --detach --force "$live" && git -C "$src" clean -q -fdx
+fi
+echo "AROH-REMOTE cmd=$cmd rc=$rc"
+exit "$rc"'
+
+# vm_release CMD SHA BACKUP: run REMOTE_RELEASE on the VM, keep its output in
+# the file $RELEASE_OUT, and copy each AROH-* line to Cloud Logging.
+vm_release() {
+  local rc=0 line
+  RELEASE_OUT="$(mktemp)"
+  gcloud compute ssh "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --tunnel-through-iap \
+    --command="sudo bash -s -- $1 $2 $3" <<<"$REMOTE_RELEASE" 2>&1 | tee "$RELEASE_OUT" || rc=$?
+  grep -aE '^AROH-[A-Z-]+ ' "$RELEASE_OUT" | while IFS= read -r line; do
+    gcloud logging write aroh-release "$AROH_VM: $line" "${P[@]}" --severity=NOTICE >/dev/null 2>&1 \
+      || note "!! could not write to Cloud Logging: ${line:0:80}"
+  done
+  return "$rc"
+}
+
+release() {
+  local ref="${1:?release needs a git ref, such as a commit SHA}" sha bid bstatus
+  [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "the ref '$ref' holds a character that is not allowed"
+  # A release always pins a sha, on test and on production (pin_ref).
+  sha="$(pin_ref "$ref")"
+  mode=apply; check
+  say "1. The Cloud SQL backup of $AROH_SQL_INSTANCE, before any migration"
+  gcloud sql backups create --instance="$AROH_SQL_INSTANCE" "${P[@]}" \
+    --description="aroh release ${sha:0:12}" >/dev/null \
+    || fail "the backup failed. Nothing changed on the VM."
+  read -r bid bstatus < <(gcloud sql backups list --instance="$AROH_SQL_INSTANCE" "${P[@]}" \
+    --filter="description='aroh release ${sha:0:12}'" --sort-by=~windowStartTime --limit=1 \
+    --format='value(id,status)' 2>/dev/null || true) || true
+  [ "${bstatus:-}" = SUCCESSFUL ] && [[ "${bid:-}" =~ ^[0-9]+$ ]] \
+    || fail "the backup is not SUCCESSFUL (id '${bid:-none}', status '${bstatus:-none}'). Nothing changed on the VM."
+  printf 'AROH-BACKUP instance=%s id=%s status=%s sha=%s\n' "$AROH_SQL_INSTANCE" "$bid" "$bstatus" "$sha"
+  gcloud logging write aroh-release "$AROH_VM: AROH-BACKUP instance=$AROH_SQL_INSTANCE id=$bid status=$bstatus sha=$sha" \
+    "${P[@]}" --severity=NOTICE >/dev/null 2>&1 || note "!! could not write AROH-BACKUP to Cloud Logging"
+  say "2. aroh-ref=$sha, so a later boot deploys the same commit (no restart now)"
+  gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+    --metadata="aroh-ref=$sha" --metadata-from-file=startup-script="$here/startup.sh" >/dev/null
+  say "3. release.sh on $AROH_VM, over IAP SSH"
+  vm_release release "$sha" "$bid" || fail "the release did not switch, or its after phase failed. Read the output above. The AROH-SWITCH line says which."
+}
+
+rollback() {
+  local to
+  mode=apply; check
+  say "Rollback on $AROH_VM, over IAP SSH"
+  vm_release rollback - - || fail "the rollback did not switch. Read the output above."
+  to="$(sed -nE 's/^AROH-SWITCH from=[0-9a-f]{40} to=([0-9a-f]{40}) state=switched .*/\1/p' "$RELEASE_OUT" | tail -1)"
+  [[ "$to" =~ ^[0-9a-f]{40}$ ]] || fail "no AROH-SWITCH state=switched line in the output"
+  gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --metadata="aroh-ref=$to" >/dev/null
+  note "aroh-ref=$to, so a later boot keeps the rolled-back commit"
+}
+
 case "$cmd" in
   plan)     say "PLAN: nothing runs. Each command that apply and vm run:"; mode=plan; infra; vm ;;
   check)    check ;;
@@ -617,5 +715,7 @@ case "$cmd" in
   psc)      mode=apply; check; psc ;;
   configure) mode=apply; check; configure "${1:-}" ;;
   redeploy) redeploy "${1:-}" ;;
-  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status or redeploy." ;;
+  release)  release "${1:-}" ;;
+  rollback) rollback ;;
+  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status, redeploy, release or rollback." ;;
 esac

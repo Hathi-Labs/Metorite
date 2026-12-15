@@ -20,6 +20,15 @@
 # agent connection. Fence: tests/unit/test_gcp_deploy.py compares this list
 # with the list of deploy/hostinger/caddy/Caddyfile.
 #
+# The side ports (AROH-REL, task 6345). api, app and operator each name a
+# second upstream: 18080, 13001 and 13002. Nothing listens there, except for
+# the minute of a release, when deploy/gcp/release.sh runs the NEW build there
+# as a candidate. `lb_policy first` sends each request to the first upstream
+# that is up. While release.sh restarts a live unit on the new folder, a dial
+# to it fails, `fail_duration` marks it down for 2 s, and the retry goes to
+# the candidate. So the site keeps answering during the switch. With no
+# candidate, a down unit gives the same 30 s retry as before.
+#
 # No ACME email: Let's Encrypt does not need one, and it would mail a person.
 {
 	admin off
@@ -31,7 +40,9 @@ api.{{BASE}} {
 	@internal path /internal/*
 	respond @internal 404
 	encode zstd gzip
-	reverse_proxy 127.0.0.1:8080 {
+	reverse_proxy 127.0.0.1:8080 127.0.0.1:18080 {
+		lb_policy first
+		fail_duration 2s
 		header_up X-Real-IP {remote_host}
 		header_up -X-User-Email
 		header_up -X-User-Role
@@ -48,7 +59,9 @@ api.{{BASE}} {
 app.{{BASE}} {
 	{{TLS}}
 	encode zstd gzip
-	reverse_proxy 127.0.0.1:3001 {
+	reverse_proxy 127.0.0.1:3001 127.0.0.1:13001 {
+		lb_policy first
+		fail_duration 2s
 		lb_try_duration 30s
 		lb_try_interval 250ms
 	}
@@ -122,7 +135,9 @@ mcp.{{BASE}} {
 # httpOnly Secure cookie), as on production.
 operator.{{BASE}} {
 	{{TLS}}
-	reverse_proxy 127.0.0.1:3002 {
+	reverse_proxy 127.0.0.1:3002 127.0.0.1:13002 {
+		lb_policy first
+		fail_duration 2s
 		lb_try_duration 30s
 		lb_try_interval 250ms
 	}
