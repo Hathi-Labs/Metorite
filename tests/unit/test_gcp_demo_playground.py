@@ -634,7 +634,7 @@ def _render_app(tmp_path: Path, *, prod_play: str, ai: str = "vertex", boxwide: 
         'missing=""\n'
         "load() { cache[$1]=\"fake-$1\"; }\n"
         "prefix=aroh-prod base=example.test sql_ip=10.44.0.10 sslmode=verify-ca\n"
-        "demo_email=owner@example.test email_otp=false gmail_connect=false gmail_members=''\n"
+        "demo_email=owner@example.test email_otp=false ms_verified=false gmail_connect=false gmail_members=''\n"
         "email_sync=false router_serving=true\n"
         "seed=none\n"
         + code
