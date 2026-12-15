@@ -234,8 +234,9 @@ describe("the /api/signup Next hop is the one door to the gateway (R11)", () => 
 
 describe("the form asks ONE thing, the company name (task 6341)", () => {
   // Founder decision, 2026-12-15. The registered state, the GSTIN and the team
-  // size left the sign-up form. They are asked at the first purchase, or in
-  // Settings, Billing. The gateway takes all three as optional, and a body
+  // size left the sign-up form, so they are optional at signup. A follow-up
+  // task collects the state and the GSTIN before the first invoice. No step
+  // collects them yet. The gateway takes all three as optional, and a body
   // with no team size gets `signup_default_core_seats` (25), never one seat.
 
   it("asks the company name as a question, with one button", () => {

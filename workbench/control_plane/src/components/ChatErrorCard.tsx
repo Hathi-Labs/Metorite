@@ -123,8 +123,8 @@ function InfoNotice({
  *   Its button carries the code's own verb, such as "Continue".
  * - A refused request (a 403, a 503 or a 5xx, task 5635) takes the words of
  *   `refusalWordsFor`, and keeps its Retry.
- * - A new company whose AI is not on yet (task 6341) takes `AI_SETUP_WORDS`,
- *   a calm notice in place of "Not allowed".
+ * - On Aroh, a company whose AI is not on (task 6341) takes `AI_SETUP_WORDS`,
+ *   a calm notice in place of "Not allowed". Off Aroh, it keeps "Not allowed".
  * - An info-only notice (`isInfoOnlyNotice`: no retry, no action) draws as
  *   {@link InfoNoticeView}, a slim line with a Dismiss control (owner
  *   report, 2026-10-17). A notice with an action keeps its card.
@@ -161,7 +161,7 @@ export function ErrorCardView({
   const [copied, setCopied] = React.useState(false);
   const [expanded, setExpanded] = React.useState(defaultOpen);
   // A refused request has its own words (task 5635, `refusalWordsFor`). AI
-  // that is not on yet for a new company comes first (task 6341).
+  // that is not on for the company comes first, on Aroh only (task 6341).
   const words = override ?? aiSetupWordsFor(error) ?? refusalWordsFor(error) ?? RUN_ERROR_WORDS[error.code];
   const notice = words.tone === "notice";
   if (isInfoOnlyNotice(words)) return <InfoNotice error={error} words={words} dismissKey={dismissKey} />;

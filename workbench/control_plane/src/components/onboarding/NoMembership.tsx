@@ -17,9 +17,11 @@
  * - "Not you?" beside the address signs in with another address.
  * - Quiet links at the foot: check again, and sign out.
  *
- * Start shows unless the server said that signup is OFF (`offersSignup`). While
- * the answer waits, and on an error, it shows: the `/signup` page itself says
- * so when signup is off. With signup off, "Copy a message for your admin"
+ * Start shows unless the server said that signup is OFF (`offersSignup`). On
+ * an error it shows: the `/signup` page itself says so when signup is off.
+ * While the answer waits, the Start card keeps its place as an invisible
+ * placeholder of the same size, with no link, so nothing draws and then
+ * vanishes under the cursor. With signup off, "Copy a message for your admin"
  * becomes the main act, so the view still has one.
  *
  * ⚠️ It never says which company or which address would work, because that
@@ -42,7 +44,7 @@ import Button from "@/components/ui/Button";
 import { addAccount, fetchAccounts, readAccounts, signOutAll, signOutThis, type Accounts } from "@/lib/accountSwitch";
 import { productName } from "@/lib/brand";
 import { onboardingFrameOn } from "@/lib/designRefresh";
-import { offersSignup, useSignupOpen } from "@/lib/signupStatus";
+import { offersSignup, useSignupOpen, type SignupOffer } from "@/lib/signupStatus";
 
 import styles from "./onboarding.module.css";
 
@@ -85,12 +87,16 @@ type Busy = "switch" | "signout" | "check" | null;
 export function NoMembershipActs({
   email,
   onCheckAgain,
-  offerSignup = true,
+  offerSignup = "show",
 }: {
   email: string;
   onCheckAgain: () => Promise<void>;
-  /** False only when the server said signup is off: it hides "Start my company" (task 6341). */
-  offerSignup?: boolean;
+  /**
+   * `hide` only when the server said signup is off: no "Start my company"
+   * (task 6341). `pending` while the answer waits: a placeholder that keeps
+   * the place of the card, with no link (`lib/signupStatus.ts`).
+   */
+  offerSignup?: SignupOffer;
 }) {
   const [busy, setBusy] = useState<Busy>(null);
   const [copied, setCopied] = useState<"no" | "yes" | "failed">("no");
@@ -167,19 +173,27 @@ export function NoMembershipActs({
   };
 
   const product = productName();
+  const pending = offerSignup === "pending";
+  // The Join card is the main act only when the server said that signup is off.
+  const joinIsMain = offerSignup === "hide";
+  // While the answer waits, the Start card is drawn invisible: it keeps its
+  // size, so the grid does not move when the answer comes. It has no link and
+  // its act is disabled, so it takes no press and no focus (review, task 6341).
   const start = (
-    <GlassPanel className={`h-full ${styles.enterLate}`} bodyClassName={styles.option}>
-      <h2 className={styles.optionTitle}>Start my company on {product}</h2>
-      <p className={styles.optionText}>You&apos;ll be the owner. Takes about a minute.</p>
-      <div className={styles.optionAct}>
-        <OnboardingAct href="/signup" disabled={busy !== null}>
-          Create my company
-        </OnboardingAct>
-      </div>
-    </GlassPanel>
+    <div data-signup-start={pending ? "pending" : "ready"} aria-hidden={pending || undefined} className={pending ? "invisible h-full" : "contents"}>
+      <GlassPanel className={`h-full ${styles.enterLate}`} bodyClassName={styles.option}>
+        <h2 className={styles.optionTitle}>Start my company on {product}</h2>
+        <p className={styles.optionText}>You&apos;ll be the owner. Takes about a minute.</p>
+        <div className={styles.optionAct}>
+          <OnboardingAct href={pending ? undefined : "/signup"} disabled={pending || busy !== null}>
+            Create my company
+          </OnboardingAct>
+        </div>
+      </GlassPanel>
+    </div>
   );
   const join = (
-    <GlassPanel className={`h-full ${offerSignup ? styles.enterLater : styles.enterLate}`} bodyClassName={styles.option}>
+    <GlassPanel className={`h-full ${joinIsMain ? styles.enterLate : styles.enterLater}`} bodyClassName={styles.option}>
       <h2 className={styles.optionTitle}>Join my company</h2>
       <p className={styles.optionText}>
         Your company already uses {product}? Ask your admin to invite{" "}
@@ -187,8 +201,8 @@ export function NoMembershipActs({
       </p>
       <div className={styles.optionAct}>
         <OnboardingAct
-          rank={offerSignup ? "second" : "main"}
-          variant={offerSignup ? "secondary" : "primary"}
+          rank={joinIsMain ? "main" : "second"}
+          variant={joinIsMain ? "primary" : "secondary"}
           icon={copied === "yes" ? "Check" : "Copy"}
           onClick={() => void copyMessage()}
         >
@@ -233,8 +247,8 @@ export function NoMembershipActs({
           <OrglessAccounts />
         </div>
       )}
-      <div className={`mt-10 grid gap-4 ${offerSignup ? "sm:grid-cols-2" : "mx-auto max-w-sm"}`}>
-        {offerSignup && start}
+      <div aria-busy={pending || undefined} className={`mt-10 grid gap-4 ${joinIsMain ? "mx-auto max-w-sm" : "sm:grid-cols-2"}`}>
+        {!joinIsMain && start}
         {join}
       </div>
       {error && (
@@ -277,8 +291,8 @@ export function NoMembership({
   onCheckAgain: () => Promise<void>;
 }) {
   // Task 6341: "Start my company" shows unless the server said that signup is
-  // off. While the answer waits, and on an error, it shows, and the `/signup`
-  // page says so when signup is off (`lib/signupStatus.ts`).
+  // off. On an error it shows, and the `/signup` page says so when signup is
+  // off. While the answer waits, a placeholder keeps its place (`lib/signupStatus.ts`).
   const signupOpen = useSignupOpen();
   const heading = welcomeHeading(name);
   const acts = <NoMembershipActs email={email} onCheckAgain={onCheckAgain} offerSignup={offersSignup(signupOpen)} />;

@@ -935,9 +935,12 @@ class TestTheTeamSizeGateCannotBeCrashed:
         real answers, and every case above would still pass."""
         from gateway.routes import signup as route
 
-        for n in (1, 5, 9, 10, 11, 250, 9999, 10000):
+        for n in (1, 5, 9, 10, 11, 99, 100, 249, 250):
             assert route._team_size(str(n)) == n
             assert route._team_size(n) == n
+        # The bound is 250 (task 6341 review): one past it is a 400.
+        for n in (251, "251", 999, 10000):
+            assert not isinstance(route._team_size(n), int), n
 
 
 class TestTheLifecycleGateIsItsOwnQuestion:

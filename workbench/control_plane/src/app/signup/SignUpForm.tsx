@@ -23,8 +23,9 @@ import type { ThemeMode } from "@/lib/theme/types";
 /**
  * Task 6341 (founder decision, 2026-12-15): the form asks ONE thing, the
  * company name. The registered state, the GSTIN and the team size left this
- * step. The first purchase, or Settings, Billing, asks for them. The gateway
- * (`signup.py`) takes all three as optional, and a body with no team size gets
+ * step, so they are optional at signup. No step collects them yet. A
+ * follow-up task collects the state and the GSTIN before the first invoice.
+ * The gateway (`signup.py`) takes all three as optional, and a body with no team size gets
  * the gateway setting `signup_default_core_seats`, so invited colleagues are
  * not refused at a cap of one seat.
  */

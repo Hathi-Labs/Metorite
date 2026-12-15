@@ -573,7 +573,7 @@ class TestTheShapeClasses:
     @pytest.mark.parametrize(
         "bad",
         [
-            0, -1, 10001, "100000", "abc", "7.5", 7.5, [], {},
+            0, -1, 251, "251", 10001, "100000", "abc", "7.5", 7.5, [], {},
             # `isdigit()` admits these two and `int()` crashes on the first,
             # which let a shape violation escape as a 500 (review finding).
             "²",
@@ -641,8 +641,30 @@ class TestTheShapeClasses:
     def test_the_bound_is_named_rather_than_a_literal(self):
         """`MAX_TEAM_SIZE` is mirrored by `SignUpForm.tsx`, which can only
         mirror something that has a name."""
-        # Task 6341: a sanity bound on a wire integer, not a product cap.
-        assert route.MAX_TEAM_SIZE == 10000
+        # Task 6341: an abuse bound on a wire integer, not a product cap.
+        assert route.MAX_TEAM_SIZE == 250
+
+    def test_the_default_seats_fit_under_the_bound(self):
+        """The default of 25 seats must stay inside ``1..MAX_TEAM_SIZE``.
+
+        It reads the field default, so an env that sets
+        ``SIGNUP_DEFAULT_CORE_SEATS`` does not change the answer."""
+        from acb_common.settings import Settings
+
+        default = Settings.model_fields["signup_default_core_seats"].default
+        assert default == 25
+        assert 1 <= default <= route.MAX_TEAM_SIZE
+
+    @pytest.mark.parametrize("edge", [250, "250"])
+    def test_the_bound_itself_is_accepted(
+        self, flag_on, monkeypatch, _stub_mirror_writes, edge
+    ):
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body(team_size=edge))
+
+        assert r.status_code == 200
+        assert capture.calls[0][5] == 250
 
     # ── The slug SHAPE gate (P2 repair) — a missing/blank/whitespace or
     # non-DNS-label-safe slug is a 400 shape refusal, never the transient
