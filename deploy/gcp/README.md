@@ -153,6 +153,8 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-gmail-connect-members` | `none` (always written) | The members who may connect Gmail, separated by `;`. Set `AROH_GMAIL_CONNECT_MEMBERS` in the conf file. A list renders `EMAIL_GMAIL_CONNECT=true`, `EMAIL_GMAIL_CONNECT_MEMBERS` and `EMAIL_SYNC_ENABLED=true`. `none` renders all three off. No value turns Gmail on for every member (task 5935). ⚠️ `EMAIL_SYNC_ENABLED` applies to the whole box: it starts the sync of every mailbox of every organization at gateway start. An empty list stops that start sweep for all of them |
 | `aroh-crm-orgs` | `none` (always written) | The org ids that may reach CRM, separated by `;`. Set `AROH_CRM_ORGS` in the conf file. A list renders `CRM_ENABLED=true` and `CRM_ORGS`. `none` renders CRM off. Each entry must be an org id: `infra.sh` and the render refuse `*` and a typo (task 5936). The `AROH-ORG` line of a release prints the id |
 | `aroh-knowledge-orgs` | `none` (always written) | The org ids that may reach Knowledge, the same way: `KNOWLEDGE_ENABLED` and `KNOWLEDGE_ORGS`. `KNOWLEDGE_EMBED` stays empty, so the index stays lexical and spends no embed credits (task 5936) |
+| `aroh-metorite-parity` | `off` (always written) | `on` merges `parity/metorite_flags.env` into the gateway env (§5c). Set `AROH_METORITE_PARITY` in the conf file |
+| `aroh-decide` | `off` (always written) | `on` merges `parity/decide.env`: Jev decide (§5c). Set `AROH_DECIDE` in the conf file |
 
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
 --project=metorite-513907 --metadata=<key>=<value>`. Then run `infra.sh redeploy`.
@@ -161,6 +163,59 @@ To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-
 writes it as `BRAND` into each env file, and `deploy.sh` gives it to each
 Next.js build, which inlines it as `NEXT_PUBLIC_BRAND`. A change of brand
 builds both apps again. Metorite's own deploy sets no `BRAND`.
+
+## 5c. Metorite parity (task 6346)
+
+Ishaan, 2026-12-15: "let's give Aroh the same setup as Metorite". Aroh runs
+the same code as Metorite. What differs is the flags. So two overlays in
+`deploy/gcp/parity/` copy the flags of Metorite production.
+
+| Overlay | Key | What it holds |
+|---|---|---|
+| `metorite_flags.env` | `aroh-metorite-parity` | Each per-org flag that Metorite production opens for every org (`*`), and the AI box switches of Metorite |
+| `decide.env` | `aroh-decide` | `DECIDE_ENABLED` and the decide flags (Jev) |
+
+**The merge.** `render_env.sh` fills `app.env.template` first. Then, for each
+overlay whose key is `on`, each `KEY=VALUE` line replaces the line of the same
+key, or goes at the end. So with parity on, `CRM_ORGS` of the template gives
+way to the `*` of Metorite. The render refuses a line that is not `KEY=VALUE`
+or that holds a quote, a space or a placeholder.
+
+**Turn decide on last.** `aroh-decide` sends tenant content to TypeSafe Jev
+through AI/ML API, as Metorite does (H-166). First, on the operator console:
+
+1. On Providers, connect an AI/ML API key.
+2. On `/tiers`, bind the `decide` task of `tier-decide` to
+   `aimlapi/typesafe/jev`.
+
+Then set `AROH_DECIDE=on` in `gcp.prod.conf`, merge, and run `infra.sh
+configure`, then `infra.sh redeploy <commit SHA>`. With decide on and no
+binding, an email feature in `on` leaves each email undecided (D-EM-8).
+
+**Refresh the snapshot.** Run this from a machine with the support access of
+Metorite production (`ssh metorite-prod`). Each call is a dry run, and it
+writes nothing on the box:
+
+    python3 - <<'PY' > /tmp/flags.txt
+    import re; t = open("packages/acb_common/acb_common/flag_registry.py").read()
+    print("\n".join(x.upper() for x in re.findall(r"^    ([a-z_]+): str", t, re.M)))
+    PY
+    ssh metorite-prod 'cd /tmp; while read f; do echo "$f|$(sudo -n -u acb \
+      /opt/acb/app/scripts/flag_flip.sh "$f" --off --task 6346 --dry-run 2>&1 | head -1)"; done' \
+      < /tmp/flags.txt > /tmp/dump.txt
+    python3 scripts/aroh_parity_snapshot.py /tmp/dump.txt <date>
+
+The script prints each flag that it does not copy, with the reason. It skips
+a flag that Metorite opens for HathiLabs only, and a list of Metorite customer
+orgs. It also skips `AGENT_ACCESS_ORGS`, because agent access on Aroh is its
+own owner act. Two lists spend model credits, so they stay with the owner:
+`ASSISTANT_CHAT_SUMMARY_ORGS` and `EMAIL_INSIGHTS_ORGS` (task 6305).
+
+**What it does not copy.** The outbound switches stay off, as on staging
+(`test_every_staging_off_switch_is_off_here`). Public sign-up is task 6336.
+The look (`NEXT_PUBLIC_UI_LOOK`) is the Aroh skin. The vendor keys and the
+tier bindings live in each Console database, so set them on the operator
+console. Fence: `tests/unit/test_aroh_metorite_parity.py`.
 
 ## 6. How to open the stack
 
