@@ -48,11 +48,14 @@ describe("the native verb follows the model prefix", () => {
   it("offers only the matching native verb", () => {
     expect(verbsForTask("decide", "aimlapi/typesafe/jev")).toEqual(["native_aimlapi"]);
     expect(verbsForTask("decide", "typesafe/jev-1.13.0")).toEqual(["native_typesafe"]);
+    // Task 6347: a gemini model on decide takes native_gemini only.
+    expect(verbsForTask("decide", "gemini/gemini-3.6-flash")).toEqual(["native_gemini"]);
   });
 
   it("offers every native verb while the model is empty or unknown", () => {
-    expect(verbsForTask("decide", "")).toEqual(["native_typesafe", "native_aimlapi"]);
-    expect(verbsForTask("decide", "foo/bar")).toEqual(["native_typesafe", "native_aimlapi"]);
+    const all = ["native_typesafe", "native_aimlapi", "native_gemini"];
+    expect(verbsForTask("decide", "")).toEqual(all);
+    expect(verbsForTask("decide", "foo/bar")).toEqual(all);
   });
 
   it("refuses the mismatched pairs in both directions", () => {

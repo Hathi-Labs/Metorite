@@ -12229,6 +12229,49 @@ def embeddings(req: EmbeddingRequest, caller: ServingCaller) -> dict[str, Any]:
 DECIDE_INVALID_REQUEST = "invalid_request"
 
 
+def _record_paid_failure(
+    failed: router_mod.UpstreamFailed,
+    attempts: list[ResolvedTier],
+    *,
+    org_id: str,
+    caller: Any,
+    client_ref: str | None,
+    byok: Callable[[ResolvedTier], bool],
+    started_at: datetime,
+    request_id: str,
+) -> None:
+    """Meter the paid part of a failed decide call. It never raises.
+
+    🔴 **Task 6347 review P1.** ``native_gemini`` sends one request for each
+    question. When one fails after others were paid, the error is terminal
+    and carries ``paid_usage``. This writes ONE row for those tokens through
+    :func:`_record_completion`, the one meter. No second writer exists.
+
+    Nothing happens when the cause carries no paid usage, which is every
+    other failure. The step is the one whose model the error names.
+    """
+    cause = failed.__cause__
+    usage = getattr(cause, "paid_usage", None)
+    model = getattr(cause, "paid_model", None)
+    if not isinstance(usage, router_mod.ExtractedUsage) or not isinstance(model, str):
+        return
+    step = next((s for s in attempts if s.model == model), None)
+    if step is None:
+        _log.error("router.decide_paid_unmetered", extra={"router_model": model,
+                                                          "router_org": org_id})
+        return
+    _record_completion(
+        usage,
+        org_id=org_id,
+        caller=caller,
+        resolved=step,
+        client_ref=client_ref,
+        byok=byok(step),
+        started_at=started_at,
+        request_id=request_id,
+    )
+
+
 @app.post("/v1/decide")
 def decide(req: DecideRequest, caller: ServingCaller) -> dict[str, Any]:
     """Answer typed questions about a state, gate the call, and meter tokens.
@@ -12336,6 +12379,19 @@ def decide(req: DecideRequest, caller: ServingCaller) -> dict[str, Any]:
     except HTTPException:
         raise
     except router_mod.UpstreamFailed as failed:
+        # Task 6347: a handler that failed after paid answers carries the paid
+        # usage. It is metered through the ONE writer, so the spend cap sees
+        # it. The caller still reads the same refusal.
+        _record_paid_failure(
+            failed,
+            attempts,
+            org_id=org_id,
+            caller=caller,
+            client_ref=req.client_ref,
+            byok=_byok_served,
+            started_at=started_at,
+            request_id=request_id,
+        )
         # ONE mapping, shared with every serving route (clause 12).
         raise _upstream_refusal(failed) from failed
 

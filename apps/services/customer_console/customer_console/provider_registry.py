@@ -83,7 +83,7 @@ JOB_VERBS: dict[str, frozenset[str]] = {
     "speak": frozenset({"aspeech"}),
     "image": frozenset({"aimage_generation"}),
     "embed": frozenset({"aembedding"}),
-    "decide": frozenset({"native_typesafe", "native_aimlapi"}),
+    "decide": frozenset({"native_typesafe", "native_aimlapi", "native_gemini"}),
 }
 
 #: The prefix of every native verb (``catalog.NATIVE_INVOCATION_PREFIX``).
