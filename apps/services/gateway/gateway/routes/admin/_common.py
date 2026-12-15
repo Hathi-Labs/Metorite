@@ -795,17 +795,20 @@ async def provision_member(
     ):
         await assert_owner_survives(db, org_id, excluding_user_id=existing["id"])
 
+    # A SAVEPOINT holds the upsert, so a refusal rolls back only this
+    # statement and the caller's transaction stays usable.
     try:
-        await db.execute(
-            text(_PROVISION_MEMBER_SQL),
-            {
-                "email": stored_email,
-                "name": display_name or "",
-                "org": org_id,
-                "by": admin.email,
-                "status": status,
-            },
-        )
+        async with db.begin_nested():
+            await db.execute(
+                text(_PROVISION_MEMBER_SQL),
+                {
+                    "email": stored_email,
+                    "name": display_name or "",
+                    "org": org_id,
+                    "by": admin.email,
+                    "status": status,
+                },
+            )
     except DBAPIError as exc:
         if not _is_hidden_conflict(exc):
             raise
@@ -813,8 +816,7 @@ async def provision_member(
         # a member of another org, or an unattached row. Postgres 16.16
         # refuses the upsert here, where 16.13 skipped the row in silence.
         # Both minors must give the same answer as `get_member` below: 404,
-        # and no row written. The raise ends the transaction, and the
-        # caller's session rolls it back (task 6348).
+        # and no row written (task 6348).
         _log.warning("provision_member_hidden_conflict", org_id=org_id)
         raise HTTPException(status_code=404, detail=f"No member '{email}'.") from None
     # Re-read through the SAME tenant predicate the fence uses. When the upsert
