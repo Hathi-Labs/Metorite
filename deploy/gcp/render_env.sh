@@ -103,6 +103,11 @@ sql_ip="$(sql_host)"
 # metadata blip never turns the switch on or off by accident.
 email_otp="$(md_key instance/attributes/aroh-email-otp)" || exit 1
 case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fail "aroh-email-otp must be on or off" ;; esac
+# The Microsoft verified-domain check (task 6349): ON only when the metadata
+# says `on`. A missing key is OFF. On, auth.ts refuses an Entra sign-in with
+# no xms_edov claim of true, so the Entra app must emit that claim first.
+ms_verified="$(md_key instance/attributes/aroh-microsoft-verified-domain)" || exit 1
+case "${ms_verified:-off}" in on) ms_verified=true ;; off) ms_verified=false ;; *) fail "aroh-microsoft-verified-domain must be on or off" ;; esac
 # The Gmail connect (task 5935): ON only for the members that the metadata
 # names. No list is OFF. The gateway reads the flag with an empty list as
 # "every member", so only the explicit mode `all` (task 6336, Ishaan
@@ -339,6 +344,7 @@ declare -A var=(
   [BRAND]="$AROH_BRAND"
   [DEPLOYMENT_LABEL]="$label"
   [EMAIL_OTP_ENABLED]="$email_otp"
+  [MICROSOFT_VERIFIED_DOMAIN]="$ms_verified"
   [EMAIL_OTP_FROM]="no-reply@$base"
   [ACB_ENV]="$env_name"
   [EMAIL_GMAIL_CONNECT]="$gmail_connect"

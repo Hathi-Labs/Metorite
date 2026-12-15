@@ -394,7 +394,7 @@ def _render_with(tmp_path: Path, parity: str, decide: str,
         'missing=""\n'
         'load() { [ -n "${cache[$1]+x}" ] && return 0; cache[$1]="fake-$1"; }\n'
         "prefix=aroh-prod base=example.test sql_ip=10.44.0.10 sslmode=verify-ca\n"
-        "demo_email='' email_otp=false gmail_connect=false gmail_members=''\n"
+        "demo_email='' email_otp=false ms_verified=false gmail_connect=false gmail_members=''\n"
         "email_sync=false router_serving=true seed=none\n"
         + _parity_block()
         + f"cc_depl_key='' cc_router_depl={'true' if armed else 'false'}\n"

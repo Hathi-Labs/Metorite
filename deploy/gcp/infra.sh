@@ -67,6 +67,10 @@ AROH_DEMO_EMAIL="${AROH_DEMO_EMAIL:-}"
 AROH_SEED="${AROH_SEED:-}"
 AROH_DEPLOYMENT_LABEL="${AROH_DEPLOYMENT_LABEL:-}"
 AROH_EMAIL_OTP="${AROH_EMAIL_OTP:-}"
+# The Microsoft verified-domain check (task 6349): `on` renders
+# AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN=true. Arm it only after the Entra
+# app emits the optional claim xms_edov (README.md §5d).
+AROH_MICROSOFT_VERIFIED_DOMAIN="${AROH_MICROSOFT_VERIFIED_DOMAIN:-}"
 # The AI Router hop (task 5952): `on` renders ROUTER_SERVING_ENABLED=true.
 AROH_ROUTER_SERVING="${AROH_ROUTER_SERVING:-}"
 # Metorite parity (task 6346): `on` merges deploy/gcp/parity/metorite_flags.env
@@ -91,6 +95,7 @@ AROH_KNOWLEDGE_ORGS="${AROH_KNOWLEDGE_ORGS:-}"
 [[ "$AROH_SQL_ADDRESS_PREFIX" =~ ^10\.[0-9]{1,3}\.$ ]] || fail "AROH_SQL_ADDRESS_PREFIX must look like 10.41."
 case "$AROH_SEED" in ""|demo|none) ;; *) fail "AROH_SEED must be demo or none" ;; esac
 case "$AROH_EMAIL_OTP" in ""|on|off) ;; *) fail "AROH_EMAIL_OTP must be on or off" ;; esac
+case "$AROH_MICROSOFT_VERIFIED_DOMAIN" in ""|on|off) ;; *) fail "AROH_MICROSOFT_VERIFIED_DOMAIN must be on or off" ;; esac
 case "$AROH_ROUTER_SERVING" in ""|on|off) ;; *) fail "AROH_ROUTER_SERVING must be on or off" ;; esac
 case "$AROH_METORITE_PARITY" in ""|on|off) ;; *) fail "AROH_METORITE_PARITY must be on or off" ;; esac
 case "$AROH_DECIDE" in ""|on|off) ;; *) fail "AROH_DECIDE must be on or off" ;; esac
@@ -216,6 +221,9 @@ vm_metadata() {  # SQL_IP [REF]
   # Always written: `configure` merges keys (add-metadata) and never removes
   # one, so a key left out would keep an old `on` (AROH-8, task 5001).
   m="$m,aroh-email-otp=${AROH_EMAIL_OTP:-off}"
+  # The Microsoft verified-domain check (task 6349). Always written, for the
+  # same reason: `off` clears an old `on`.
+  m="$m,aroh-microsoft-verified-domain=${AROH_MICROSOFT_VERIFIED_DOMAIN:-off}"
   # The Gmail connect list (task 5935). Always written, for the same reason:
   # `none` clears an old list, and the render then turns Gmail off.
   m="$m,aroh-gmail-connect-members=${AROH_GMAIL_CONNECT_MEMBERS:-none}"

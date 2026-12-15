@@ -117,7 +117,7 @@ secret. Each name starts with `aroh-test-`. No value is in git.
 | `auth-google-id` | operator, optional | Google sign-in for the app |
 | `auth-google-secret` | operator, optional | Google sign-in for the app |
 | `auth-microsoft-id` | operator, optional | Microsoft sign-in for the app: the client ID of the Entra app (AROH-8, task 5001) |
-| `auth-microsoft-secret` | operator, optional | Microsoft sign-in for the app: the client secret of the Entra app. Keep the Entra default that removes an email of an unverified domain from the token. The app reads the `email` claim |
+| `auth-microsoft-secret` | operator, optional | Microsoft sign-in for the app: the client secret of the Entra app. The app reads the `email` claim. Before production, add the optional claim `xms_edov`, check `removeUnverifiedEmailClaim`, and arm `aroh-microsoft-verified-domain` (§5d) |
 | `resend-api-key` | operator, optional | Email sign-in by a code. It works only when `aroh-email-otp` is `on` (§5) |
 | `gmail-oauth-id` | operator, optional | Gmail mailbox connect: the client ID of the OAuth client of the mail app (task 5935). Its redirect URI is `https://app.<base>/api/email/oauth/gmail/callback`. Its scopes are `gmail.modify` and `gmail.settings.basic`. It works only when `aroh-gmail-connect-members` names a member (§5) |
 | `gmail-oauth-secret` | operator, optional | Gmail mailbox connect: the client secret of the same OAuth client |
@@ -148,6 +148,7 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-sql-sslmode` | `verify-ca` | `require` if `verify-ca` fails on Cloud SQL |
 | `aroh-demo-email` | `dev@fracktal.in` | The seeded executive, as in `dev_up.sh` |
 | `aroh-email-otp` | `off` (always written) | `on` arms email sign-in, if `resend-api-key` exists. Set `AROH_EMAIL_OTP` in the conf file. The sender is `no-reply@<base host>`, so Resend must verify that domain first |
+| `aroh-microsoft-verified-domain` | `off` (always written) | `on` renders `AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN=true`: the app refuses a Microsoft sign-in unless the token says that the email domain is verified (task 6349). Set `AROH_MICROSOFT_VERIFIED_DOMAIN` in the conf file. ⚠️ Do §5d steps 1 and 2 first. Without the claim `xms_edov`, `on` refuses every Microsoft sign-in |
 | `aroh-router-serving` | `off` (always written) | `on` renders `ROUTER_SERVING_ENABLED=true`: the gateway sends each AI call through the AI Router of this box (task 5952). Set `AROH_ROUTER_SERVING` in the conf file. It needs the secret `cc-org-key`, and the operator console needs a vendor key and tiers. Off, or with no key, each AI call fails, because a box that is not `ACB_ENV=dev` has no direct model arm. ⚠️ The Router meters each call. An unpriced tier bills nothing |
 | `aroh-outlook-connect` | `off` (always written) | `on` renders the secrets `outlook-oauth-id` and `outlook-oauth-secret` as `MSFT_OAUTH_CLIENT_ID` and `MSFT_OAUTH_CLIENT_SECRET`, and `EMAIL_SYNC_ENABLED=true` (task 6209). Set `AROH_OUTLOOK_CONNECT` in the conf file. `off` renders both blank, and the gateway then offers no Outlook connect. ⚠️ The code has no member list for Outlook: `on` lets every member of every org on the box connect an Outlook mailbox, with `Mail.Send` |
 | `aroh-gmail-connect-members` | `none` (always written) | The members who may connect Gmail, separated by `;`. Set `AROH_GMAIL_CONNECT_MEMBERS` in the conf file. A list renders `EMAIL_GMAIL_CONNECT=true`, `EMAIL_GMAIL_CONNECT_MEMBERS` and `EMAIL_SYNC_ENABLED=true`. `none` renders all three off. No value turns Gmail on for every member (task 5935). ⚠️ `EMAIL_SYNC_ENABLED` applies to the whole box: it starts the sync of every mailbox of every organization at gateway start. An empty list stops that start sweep for all of them |
@@ -232,6 +233,60 @@ back (D-EM-8). Watch the balance of that key.
 The look (`NEXT_PUBLIC_UI_LOOK`) is the Aroh skin. The vendor keys and the
 tier bindings live in each Console database, so set them on the operator
 console. Fence: `tests/unit/test_aroh_metorite_parity.py`.
+
+## 5d. Microsoft sign-in: refuse an unverified domain (task 6349)
+
+**The risk.** Sign-in uses the tenant `organizations`, so any Entra directory
+can sign in. An admin of any directory can set the `mail` of a user to an
+address of another company. Without this check, the app trusts the `email`
+claim, and the gateway binds the member on that address. This is the "nOAuth"
+account takeover.
+
+**The fix.** `workbench/control_plane/src/lib/entraEmailVerified.ts` refuses
+the sign-in unless the ID token holds `xms_edov: true`. Microsoft sets that
+claim when the owner of the email domain verified it
+([optional claims reference](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference)).
+The switch is `aroh-microsoft-verified-domain` (§5). It is off by default.
+
+Do these steps in order. A person with the Application Administrator role in
+the directory of the Entra app does steps 1 and 2.
+
+1. **Add the optional claim.** In the Entra admin center, open App
+   registrations, then the sign-in app (the client ID of
+   `auth-microsoft-id`). Open Token configuration, then Add optional claim.
+   Select the token type ID, select `xms_edov`, and save. If the portal asks,
+   also add `email`. Microsoft sends `xms_edov` only when the token has an
+   email claim.
+2. **Remove unverified addresses at the source.** Microsoft removes an email of
+   an unverified domain by default, but not for a single-tenant app or for a
+   multitenant app that already had a sign-in with an unverified email
+   ([authenticationBehaviors](https://learn.microsoft.com/en-us/graph/applications-authenticationbehaviors)).
+   So check it, and do not assume it. In Graph Explorer, with
+   `Application.ReadWrite.All`, read the value:
+   `GET https://graph.microsoft.com/v1.0/applications(appId='<client ID>')/authenticationBehaviors`.
+   If `removeUnverifiedEmailClaim` is not `true`, set it:
+   `PATCH https://graph.microsoft.com/v1.0/applications(appId='<client ID>')/authenticationBehaviors`
+   with the body `{"removeUnverifiedEmailClaim": true}`. A `204` is success.
+3. **Check one token.** Sign in once with a work account of a verified domain.
+   Decode the ID token (for example at `jwt.ms`) and confirm `"xms_edov": true`.
+4. **Flip the switch.** A PR sets `AROH_MICROSOFT_VERIFIED_DOMAIN=on` in the
+   conf file. Then run `infra.sh configure` and `infra.sh redeploy`. The render
+   writes `AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN=true`, and the workbench reads
+   it at request time.
+5. **Test the refusal.** A Microsoft sign-in with no `xms_edov: true` goes to
+   `/signin?error=EntraDomainUnverified`.
+
+**To disarm it,** set `AROH_MICROSOFT_VERIFIED_DOMAIN=off`, or remove the line.
+`infra.sh` writes `off` when the name is absent.
+
+**Metorite.** The same flag works on the Hostinger box. Set
+`AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN=true` in
+`/opt/acb/app/workbench/control_plane/.env.local`, the `EnvironmentFile` of
+`acb-workbench.service`, and restart that unit. Do steps 1 to 3 on the Entra app
+of Metorite first.
+
+Fences: `src/lib/entraEmailVerified.test.ts`, `src/app/signin/signin.test.ts`
+and `tests/unit/test_gcp_deploy.py`.
 
 ## 6. How to open the stack
 
