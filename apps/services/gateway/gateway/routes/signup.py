@@ -95,7 +95,9 @@ ALREADY_MEMBER = "AlreadyMember"
 #: Step 0b / step 1's ``SlugOwnedByAnother`` — the requested slug is owned by
 #: someone else. Names NOTHING beyond "this name is unavailable".
 SLUG_TAKEN = "SlugTaken"
-#: A required registered state was blank (400).
+#: A required registered state was blank (400). Metorite requires the state
+#: (D33.4a). A deployment that sets ``signup_state_optional`` never issues it:
+#: Aroh does, because its form asks only for the company name (task 6341).
 MISSING_STATE = "MissingState"
 #: A GSTIN was present but structurally invalid (400).
 INVALID_GSTIN = "InvalidGstin"
@@ -117,10 +119,10 @@ INVALID_SLUG = "InvalidSlug"
 #: about any organization, which is precisely what "taken" would if the two
 #: shared one code.
 RESERVED_SLUG = "ReservedSlug"
-#: A team size was present but is not a whole number in ``1..MAX_TEAM_SIZE``
-#: (400). Same shape-violation class as ``InvalidGstin``: the form offers a
-#: number input, so a value outside the range is a malformed REQUEST and never a
-#: signup outcome.
+#: A team size was present but is not a whole number in
+#: ``1..signup_max_team_size`` (400). Same shape-violation class as
+#: ``InvalidGstin``: the form offers a number input, so a value outside the
+#: range is a malformed REQUEST and never a signup outcome.
 INVALID_TEAM_SIZE = "InvalidTeamSize"
 
 #: R11: the tenant/identity claims a caller must not assert in the body. The
@@ -133,38 +135,40 @@ _FORBIDDEN_BODY_KEYS = frozenset({"email", "org", "deployment_label"})
 #: than at the first invoice.
 _GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 
-#: The Core seats a signup grants when the founder says nothing. ONE was the old
-#: behaviour and it was a dead end: the founder took the only seat, and the first
-#: colleague they invited was refused at the cap with *"ask your admin for an
-#: invite"*. One is still the right FLOOR — a solo founder buys nothing they do
-#: not need — so the form asks instead of guessing, and this is only the fallback
-#: for a body that omits the field.
-DEFAULT_TEAM_SIZE = 1
-
-#: The upper bound on a self-serve team size. **OWNER-RULED 2026-09-15: TEN.**
-#: An agent proposed fifty and the owner set it here, so this is a decision and
-#: not a default any more — do not re-argue it in code.
+#: The team-size rules are DEPLOY SETTINGS, read at request time (task 6341):
+#:
+#: * ``signup_max_team_size`` (``SIGNUP_MAX_TEAM_SIZE``) is the upper bound on a
+#:   self-serve team size. Metorite keeps the default of **TEN, OWNER-RULED
+#:   2026-09-15 (D123.3)**. An agent proposed fifty and the owner set ten, so
+#:   it is a decision and not a default. Do not re-argue it in code.
+#: * ``signup_default_core_seats`` (``SIGNUP_DEFAULT_CORE_SEATS``) is the Core
+#:   seats of a body that sends no team size. Metorite keeps ONE (D123.3). One
+#:   is the right FLOOR there: a solo founder buys nothing they do not need, so
+#:   the Metorite form asks instead of guessing.
+#:
+#: Aroh sets 250 and 25 (``deploy/gcp/env/app.env.template``, Ishaan's setting
+#: of 2026-12-15). Its form asks only for the company name, and one seat was a
+#: dead end there: the founder took the only seat, and the first colleague
+#: they invited was refused at the cap.
 #:
 #: Every Core seat granted here is a free TRIAL seat on an unpaid organization,
 #: because the Console opens a 14-day trial in the same transaction. So the
-#: number is an abuse bound on a public form, and a bigger team is a sales
+#: max is an abuse bound on a public form, and a bigger team is a sales
 #: conversation. The OPERATOR arm has no cap at all, which is the release valve:
 #: a company of forty signs up for ten and an operator raises it at activation.
 #:
 #: D19.3's hard cap is a DIFFERENT rule. It governs assignment beyond what the
 #: customer bought, never how many a signup may ask for.
-MAX_TEAM_SIZE = 10
+#:
+#: The CEILING of both settings. ``Settings`` bounds each field with
+#: ``le=250``, and ``test_signup_provision_route.py`` pins the two together.
+TEAM_SIZE_CEILING = 250
 
 #: A team size sent as a STRING must be plain ASCII digits. See ``_team_size``
 #: for why neither ``str.isdigit`` nor ``str.isdecimal`` expresses this: one
 #: admits characters ``int()`` crashes on, the other admits digits from other
 #: scripts. A wire integer has one spelling.
 _ASCII_DIGITS_RE = re.compile(r"[0-9]+")
-
-#: How many digits a team size may carry before it is refused WITHOUT being
-#: parsed. Derived from ``MAX_TEAM_SIZE`` so the two cannot drift, and it exists
-#: because ``int()`` RAISES rather than returns for a very long literal.
-_MAX_TEAM_SIZE_DIGITS = len(str(MAX_TEAM_SIZE))
 
 #: The slug's shape: a DNS-label-safe subdomain, forward-compatible with MT-1f's
 #: per-tenant ``<slug>.metorite.com`` — lowercase alphanumeric plus internal
@@ -229,6 +233,14 @@ _RESERVED_SLUGS = frozenset(
 )
 
 
+def _optional(value: str) -> str | None:
+    """A blank optional field is NULL on both planes (task 6341). With
+    ``signup_state_optional`` off, ``_gst_refusal`` refuses a blank state, so
+    the value is never blank here. A helper and not an inline ``or None`` so
+    the handler stays under ``C901``."""
+    return value or None
+
+
 def _refuse(code: str, **extra: Any) -> dict[str, Any]:
     """A 200 outcome refusal — the refusal is the ANSWER, carried as a code."""
     body: dict[str, Any] = {"admit": False, "code": code}
@@ -273,27 +285,40 @@ def _slug_shape_refusal(slug: str) -> JSONResponse | None:
     return None
 
 
-def _gst_refusal(registered_state: str, gstin: str) -> JSONResponse | None:
-    """The GST gate: state REQUIRED, GSTIN optional but structural when present.
+def _gst_refusal(
+    registered_state: str, gstin: str, *, state_optional: bool
+) -> JSONResponse | None:
+    """The GST gate: the state REQUIRED, the GSTIN optional but structural.
 
     Extracted 2026-09-15 for the reason :func:`_slug_shape_refusal` was — the
     handler sits against the ``C901`` complexity fence (15), and the team-size
     gate added a branch. Both refusals keep their codes, their ordering and
     their shape-violation class; only their home moved.
+
+    ``state_optional`` is the setting ``signup_state_optional`` (task 6341).
+    False, the default, is Metorite's rule (D33.4a): a blank state is
+    ``MissingState``, checked before the GSTIN. True is Aroh's setting: its
+    form asks only for the company name, so a blank state reaches the tenant
+    row and the Console as NULL. A GSTIN that IS sent is checked in both
+    positions, so a typo is a 400 and never a bad invoice.
     """
-    if not registered_state:
+    if not registered_state and not state_optional:
         return _bad_request(MISSING_STATE, "a registered billing state is required")
     if gstin and not _GSTIN_RE.match(gstin):
         return _bad_request(INVALID_GSTIN, "the GSTIN is structurally invalid")
     return None
 
 
-def _team_size(raw_value: Any) -> int | JSONResponse:
+def _team_size(
+    raw_value: Any, default: int | None = None, maximum: int | None = None
+) -> int | JSONResponse:
     """The team size the founder gave, or a 400 for anything that is not one.
 
-    Absent/blank ⇒ :data:`DEFAULT_TEAM_SIZE`, so a body that never learned about
-    this field keeps the old behaviour exactly. Otherwise it must be a whole
-    number in ``1..MAX_TEAM_SIZE``.
+    Absent/blank ⇒ ``default``. Otherwise it must be a whole number in
+    ``1..maximum``. Each that is not passed is the live gateway setting:
+    ``signup_default_core_seats`` and ``signup_max_team_size`` (task 6341).
+    Metorite's defaults are 1 and 10 (D123.3), so a body that never learned
+    about this field keeps the old behaviour exactly.
 
     ⚠️ **``bool`` is refused before ``int``, and that ordering is the whole
     reason this is not a one-liner.** ``isinstance(True, int)`` is True in
@@ -319,8 +344,10 @@ def _team_size(raw_value: Any) -> int | JSONResponse:
     — *"I did not answer"* — so both take the default. Treating ``""`` as
     absent and ``"  "`` as malformed would be one rule with two answers.
     """
+    if maximum is None:
+        maximum = get_settings().signup_max_team_size
     if raw_value is None or (isinstance(raw_value, str) and raw_value.strip() == ""):
-        return DEFAULT_TEAM_SIZE
+        return default if default is not None else get_settings().signup_default_core_seats
     if isinstance(raw_value, bool):
         return _bad_request(INVALID_TEAM_SIZE, "the team size must be a whole number")
     if isinstance(raw_value, int):
@@ -332,22 +359,25 @@ def _team_size(raw_value: Any) -> int | JSONResponse:
         # ValueError — so `int("1" * 4301)` crashed out of this function and
         # FastAPI answered 500, breaking this route's promise that every shape
         # violation is a 400. `isdigit()` had the identical hole before it.
-        # `MAX_TEAM_SIZE` is two digits, so anything longer is out of range
-        # anyway and the bound below would refuse it: this only decides
-        # WHETHER IT IS ASKED AS A 400 OR A CRASH.
+        # The digit cap is read off the LIVE max, as main read it off
+        # `MAX_TEAM_SIZE`. So Metorite (max 10) keeps main's answer: two
+        # digits at most, and "010" or "001" is a 400. Aroh (max 250) takes
+        # three digits, so "0250" is a 400 and "250" passes. A cap read off
+        # the ceiling let "010" provision on Metorite (task 6341). The max is
+        # at most `TEAM_SIZE_CEILING`, so `int()` never sees a long literal.
         digits = raw_value.strip()
-        if len(digits) > _MAX_TEAM_SIZE_DIGITS:
+        if len(digits) > len(str(maximum)):
             return _bad_request(
                 INVALID_TEAM_SIZE,
-                f"the team size must be between 1 and {MAX_TEAM_SIZE}",
+                f"the team size must be between 1 and {maximum}",
             )
         size = int(digits)
     else:
         return _bad_request(INVALID_TEAM_SIZE, "the team size must be a whole number")
-    if size < 1 or size > MAX_TEAM_SIZE:
+    if size < 1 or size > maximum:
         return _bad_request(
             INVALID_TEAM_SIZE,
-            f"the team size must be between 1 and {MAX_TEAM_SIZE}",
+            f"the team size must be between 1 and {maximum}",
         )
     return size
 
@@ -358,7 +388,7 @@ async def _mirror_to_console(
     display_name: str,
     email: str,
     gstin: str | None,
-    registered_state: str,
+    registered_state: str | None,
     team_size: int,
 ) -> dict[str, Any] | None:
     """Step 2 — mirror the new org onto the Console. A refusal, or ``None``.
@@ -456,7 +486,8 @@ async def provision_signup(
     Always 200 for an OUTCOME (admit, or a refusal code the form renders), and
     400 only for a SHAPE violation (a body that asserts a tenant/identity, a
     missing/malformed slug, a missing registered state, a malformed GSTIN, a
-    team size that is not a whole number in range). A
+    team size that is not a whole number in range). A deployment that sets
+    ``signup_state_optional`` takes a blank state (task 6341, Aroh). A
     4xx for an outcome would make "signup says no" indistinguishable from "the
     route is broken".
     """
@@ -505,15 +536,23 @@ async def provision_signup(
         return slug_refusal
 
     # ── GST: registered state REQUIRED; GSTIN optional but structural when
-    # present. Both 400s, both thread to the Console org row below.
-    gst_refusal = _gst_refusal(registered_state, gstin)
+    # present. Both 400s, both thread to the Console org row below. A
+    # deployment that sets `signup_state_optional` (Aroh, task 6341) takes a
+    # blank state, and it threads as NULL.
+    gst_refusal = _gst_refusal(
+        registered_state, gstin, state_optional=settings.signup_state_optional
+    )
     if gst_refusal is not None:
         return gst_refusal
 
     # ── Team size → the Core seats step 2 buys. Validated in the SAME
     # shape-violation class as the three above, and BEFORE either plane is
     # touched, so a bad number never leaves a tenant org behind.
-    team_size = _team_size(raw.get("team_size"))
+    team_size = _team_size(
+        raw.get("team_size"),
+        settings.signup_default_core_seats,
+        settings.signup_max_team_size,
+    )
     if isinstance(team_size, JSONResponse):
         return team_size
 
@@ -603,7 +642,7 @@ async def provision_signup(
     await persist_org_billing_profile(
         slug,
         gstin=gstin or None,
-        billing_state=registered_state,
+        billing_state=_optional(registered_state),
         core_seats=team_size,
     )
 
@@ -613,7 +652,7 @@ async def provision_signup(
         display_name=display_name or slug,
         email=email,
         gstin=gstin or None,
-        registered_state=registered_state,
+        registered_state=_optional(registered_state),
         team_size=team_size,
     )
     if console_refusal is not None:

@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import SettingsConfigDict
 
 from acb_common.flag_registry import FlagRegistry
@@ -1244,6 +1244,30 @@ class Settings(FlagRegistry):
     # (§8 gate 8).
     self_serve_signup_enabled: str = ""
 
+    # ── The sign-up rules of a deployment (task 6341) ─────────────────────────
+    #
+    # Three settings, one per rule. Metorite keeps every default: D123.3 (a cap
+    # of ten, and one seat when the body sends no team size) and D33.4a (the
+    # registered state is required, and a GSTIN is checked). Aroh sets all
+    # three in `deploy/gcp/env/app.env.template`: 250, 25 and true. Its form
+    # asks only for the company name (NEXT_PUBLIC_SIGNUP_ONE_FIELD).
+    #
+    # The upper bound on a team size that a signup may ask for. The `le` is the
+    # signup route's TEAM_SIZE_CEILING (250), and
+    # `tests/unit/test_signup_provision_route.py` pins the two together.
+    signup_max_team_size: int = Field(default=10, ge=1, le=250)
+
+    # The Core seats a signup gets when the body sends no team size. A 0, a
+    # negative or a value over the ceiling fails at start, never at a
+    # customer's sign-up. `_signup_seats_fit` refuses a value over
+    # `signup_max_team_size` at start too.
+    signup_default_core_seats: int = Field(default=1, ge=1, le=250)
+
+    # True: a blank registered state provisions, as NULL. False (the default,
+    # D33.4a): a blank state is a 400 `MissingState`. A GSTIN that is sent is
+    # checked in both positions.
+    signup_state_optional: bool = False
+
     # ── The INBOUND Console bootstrap (2026-09-15) ────────────────────────────
     #
     # Gates the periodic sweep that provisions, on the TENANT plane, every
@@ -2331,6 +2355,24 @@ class Settings(FlagRegistry):
     # the read cache covers the value. 🔴 A change on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_shell_feed.py.
     my_day_providers: str = ""
+
+    # ── Checks across fields ──────────────────────────────────────────────
+
+    @model_validator(mode="after")
+    def _signup_seats_fit(self) -> Settings:
+        """The default seats of a signup never pass the live max (task 6341).
+
+        A box with ``SIGNUP_DEFAULT_CORE_SEATS=25`` and no
+        ``SIGNUP_MAX_TEAM_SIZE`` grants more seats than a founder may ask for.
+        So the service refuses to start, and no customer meets the error.
+        """
+        if self.signup_default_core_seats > self.signup_max_team_size:
+            raise ValueError(
+                "SIGNUP_DEFAULT_CORE_SEATS "
+                f"({self.signup_default_core_seats}) is above SIGNUP_MAX_TEAM_SIZE "
+                f"({self.signup_max_team_size})"
+            )
+        return self
 
     # ── Token accessors ────────────────────────────────────────────────────
 

@@ -35,6 +35,17 @@ const ALLOWED: Record<string, { uses: number; why: string }> = {
   "lib/designRefresh.ts": { uses: 1, why: "the colour mode of onboarding (§8.3)" },
   "lib/theme/storage.ts": { uses: 1, why: "the default colour mode of the brand (§3)" },
   "components/onboarding/OnboardingAct.tsx": { uses: 1, why: "the pill buttons of onboarding (§8.3)" },
+  // Task 6341 (Ishaan, 2026-12-16): the new onboarding is Aroh only. Each
+  // view below has one check, which picks its Aroh arm or the view of before,
+  // so a Metorite build draws main's view.
+  "components/WelcomeDialog.tsx": {
+    uses: 3,
+    why: "task 6341: the welcome frame, the Aroh body of the welcome, and one read for the Aroh-only steps of the dialog",
+  },
+  "components/onboarding/NoMembership.tsx": { uses: 1, why: "task 6341: the Aroh chooser, or the screen of before" },
+  "app/signin/SignInForm.tsx": { uses: 1, why: "task 6341: the Aroh sign-in card, or the card of before" },
+  "app/signup/SignUpForm.tsx": { uses: 1, why: "task 6341: the Aroh sign-up form, or the form of before" },
+  "app/signup/page.tsx": { uses: 2, why: "task 6341: the two acts of the signup-off page, in the frame and on the card, Aroh only" },
 };
 
 function sourceFiles(dir: string): string[] {
@@ -128,7 +139,7 @@ function directCounts(): Record<string, number> {
  * converges to the Metorite code for both brands (task 6217).
  */
 const DIRECT_ALLOWED: Record<string, { uses: number; kind: "skin" | "plumbing"; why: string }> = {
-  "lib/brand.ts": { uses: 13, kind: "skin", why: "the definition: `brand()`, its defaults and the attribute" },
+  "lib/brand.ts": { uses: 15, kind: "skin", why: "the definition, and the legal links of the sign-in card (task 6341)" },
   "lib/brandIcons.ts": { uses: 1, kind: "skin", why: "the favicon files of the brand; the default brand gets no rewrite" },
   "app/layout.tsx": { uses: 4, kind: "skin", why: "the product name, the description and `data-brand` on <html>" },
   "app/manifest.ts": { uses: 3, kind: "skin", why: "the product name and the description of the web manifest" },

@@ -14,6 +14,7 @@ import {
   parseSalesforceStatus,
   pickErrorText,
   pickIsOver,
+  startErrorText,
   type ResultCard,
 } from "../lib/apiConnect";
 import {
@@ -320,5 +321,43 @@ describe("the intro of Connect an API (API-11 review)", () => {
     expect(withSf).toContain("Salesforce:");
     expect(withSf).toContain("Run As user");
     expect(withSf).not.toMatch(/signs in to Zoho as you\. The connection reads what your Zoho account can read\. When/);
+  });
+});
+
+// ── AROH-API-CONNECT (task 6361): each card shows only its own start error ──
+
+describe("the start error of Connect an API", () => {
+  const apis = [books, connector(SALESFORCE_PROVIDER)!];
+  const zohoError = startErrorText("zoho_not_configured");
+  const body = (errorFor?: string) =>
+    html(
+      createElement(ConnectApiBody, {
+        apis,
+        status: null,
+        salesforce: parseSalesforceStatus({ connected: false }),
+        busyId: null,
+        error: zohoError,
+        ...(errorFor ? { errorFor } : {}),
+        onConnect: noop,
+        onCustom: noop,
+      }),
+    );
+  const rowOf = (out: string, provider: string) => {
+    const start = out.indexOf(`data-api-connector="${provider}"`);
+    const next = out.indexOf("data-api-connector=", start + 1);
+    return out.slice(start, next === -1 ? undefined : next);
+  };
+
+  it("shows the Zoho error under the Zoho Books card only", () => {
+    const out = body();
+    expect(rowOf(out, BOOKS_PROVIDER)).toContain("Zoho sign-in");
+    expect(rowOf(out, SALESFORCE_PROVIDER)).not.toContain("Zoho");
+    expect(rowOf(out, SALESFORCE_PROVIDER)).not.toContain('role="alert"');
+  });
+
+  it("shows an error that names Salesforce under the Salesforce card only", () => {
+    const out = body(SALESFORCE_PROVIDER);
+    expect(rowOf(out, SALESFORCE_PROVIDER)).toContain("Zoho sign-in");
+    expect(rowOf(out, BOOKS_PROVIDER)).not.toContain('role="alert"');
   });
 });

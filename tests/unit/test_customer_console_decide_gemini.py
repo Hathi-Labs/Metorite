@@ -495,10 +495,17 @@ class TestTheDeclarePairing:
         assert repr(model.partition("/")[0]) in str(exc.value)
         assert repr(handlers.native_provider_of(verb)) in str(exc.value)
 
-    def test_a_gemini_model_on_decide_takes_native_gemini_only(self):
-        with pytest.raises(catalog.CatalogRefused) as exc:
-            catalog.check_model_for_invocation(MODEL, "acompletion", task="decide")
-        assert "native_gemini" in str(exc.value)
+    def test_a_gemini_model_on_decide_takes_a_native_verb_only(self):
+        """Task 6360: two verbs call ``gemini`` on ``decide``, so the prefix
+        ties the model to neither. ``decide`` still refuses a litellm verb,
+        through ``NATIVE_ONLY_TASKS`` and the declare guard."""
+        from customer_console import catalog_health
+
+        assert handlers.native_verb_for("gemini", "decide") is None
+        with pytest.raises(catalog.CatalogRefused):
+            catalog.check_invocation_for_task("acompletion", "decide")
+        assert catalog_health.pair_refusal(MODEL, "decide", "acompletion") is not None
+        assert catalog_health.pair_refusal(MODEL, "decide", "native_gemini") is None
 
     def test_a_gemini_model_on_chat_still_takes_litellm(self):
         assert catalog.check_model_for_invocation(MODEL, "acompletion", task="chat") is None

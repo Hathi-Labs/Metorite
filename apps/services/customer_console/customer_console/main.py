@@ -7359,6 +7359,9 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 status_code=403, detail=f"organization is {state}; seats are locked"
             )
 
+        # Task 6348: BEFORE the count, as every other seat writer does. Two
+        # operator presses at once could otherwise both pass the cap.
+        store.lock_seat_capacity(conn, org_id=org_id, plan_slug=req.plan_slug)
         identity_id = store.ensure_identity(conn, email=req.email)
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=identity_id
@@ -7374,22 +7377,30 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 status_code=decision.status,
                 detail={"reason": decision.reason, "buy_more": decision.buy_more},
             )
-        store.try_assign_seat(
-            conn,
-            org_id=org_id,
-            plan_slug=req.plan_slug,
-            identity_id=identity_id,
-            source=req.source,
-        )
-        _audit(
-            conn,
-            org_id,
-            "seat.assign",
-            {"email": req.email, "plan": req.plan_slug},
-            actor=staff.actor,
-        )
+        if not held:
+            store.try_assign_seat(
+                conn,
+                org_id=org_id,
+                plan_slug=req.plan_slug,
+                identity_id=identity_id,
+                source=req.source,
+            )
+            _audit(
+                conn,
+                org_id,
+                "seat.assign",
+                {"email": req.email, "plan": req.plan_slug},
+                actor=staff.actor,
+            )
 
-    return {"assigned": True, "plan_slug": req.plan_slug}
+    # ⚠️ This writes a SEAT, never a membership. The operator console adds the
+    # membership itself (task 6348). `seat` says whether this call took the
+    # seat, so the console gives back only a seat that it took.
+    return {
+        "assigned": True,
+        "plan_slug": req.plan_slug,
+        "seat": _SEAT_ALREADY_HELD if held else _SEAT_ALLOCATED,
+    }
 
 
 def _write_seat_count(
@@ -8227,8 +8238,8 @@ def assign_seat_admin(
     the door: org and actor are DERIVED from the credential
     (``_admin_scheme_context`` with ``_SEAT_ADMIN_ROLES``), the target is
     validated against membership rather than minted,
-    and this writer takes ``lock_seat_capacity`` BEFORE the count — closing the
-    race the operator twin still carries.
+    and this writer takes ``lock_seat_capacity`` BEFORE the count, as the
+    operator twin does since task 6348.
 
     **Refuses at the cap (no self-serve oversubscription):** ``available == 0``
     and not already-assigned → 409 with the ``buy_more`` payload, byte-compatible
@@ -8283,8 +8294,8 @@ def assign_seat_admin(
                 detail=f"organization is {state}; seats are locked",
             )
 
-        # BEFORE the count — this new writer takes the advisory lock the operator
-        # `assign_seat` twin still does not (store.lock_seat_capacity's note).
+        # BEFORE the count — the advisory lock that the operator `assign_seat`
+        # twin takes too since task 6348 (store.lock_seat_capacity's note).
         store.lock_seat_capacity(conn, org_id=org_id, plan_slug=req.plan_slug)
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=target_id

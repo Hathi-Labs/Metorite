@@ -470,6 +470,7 @@ SECRETS=(
   "db-app-password:gen"
   "acb-master-key:gen"
   "gateway-internal-token:gen"
+  "gateway-operator-token:gen"
   "litellm-master-key:gen"
   "gateway-session-secret:gen"
   "auth-secret:gen"
@@ -490,6 +491,8 @@ SECRETS=(
   "gmail-oauth-secret:operator"
   "outlook-oauth-id:operator"
   "outlook-oauth-secret:operator"
+  "zoho-client-id:operator"
+  "zoho-client-secret:operator"
   "cc-org-key:operator"
 )
 

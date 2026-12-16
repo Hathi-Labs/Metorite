@@ -6,7 +6,10 @@
  *
  * 1. One frame. Both brands draw `OnboardingFrame`, with one layout, one
  *    heading, the same words and the same acts. The Metorite frame is the
- *    frame of before, byte for byte.
+ *    frame of before, byte for byte. Task 6341 (Ishaan, 2026-12-16) makes
+ *    one exception: the sign-in card, the sign-up form and the no-company
+ *    screen have new words and acts in an Aroh build only. Each has one
+ *    brand check, and a Metorite build draws the view of before.
  * 2. The skin of Aroh: its lockup, its photographs of the scene in the light
  *    and the dark mode, its tokens and its pill acts. Nothing else differs.
  * 3. The colours of the acts sit in the brand layer of `globals.css`, under
@@ -35,7 +38,8 @@ import CodeForm from "../../app/signin/code/CodeForm";
 import SignUpForm from "../../app/signup/SignUpForm";
 import { OnboardingFrame, onboardingPictures, type OnboardingScene } from "./OnboardingFrame";
 import { OnboardingAct } from "./OnboardingAct";
-import { NO_MEMBERSHIP_TITLE, NoMembership } from "./NoMembership";
+import { NO_MEMBERSHIP_TITLE, NoMembership, NoMembershipChooserActs } from "./NoMembership";
+import styles from "./onboarding.module.css";
 
 // The frame is on in this file: the refresh flag is the one gate of the frame,
 // for both brands. `lib/designRefresh.test.ts` holds the flag itself.
@@ -135,8 +139,12 @@ function ratio(a: Rgb, b: Rgb): number {
 const SCENES: OnboardingScene[] = ["signin", "welcome", "setup"];
 
 /**
- * The Metorite frame as it was before AROH-11d (origin/main 602c357e89),
- * copied here, so the test proves that the Metorite frame did not change.
+ * The Metorite frame, copied here, so the test proves that the Metorite frame
+ * does not change by accident. Its base is the frame before AROH-11d
+ * (origin/main 602c357e89). Task 6341 changed it on purpose: the soft wash
+ * of the accent, and the content on a glass panel (a frost layer under it).
+ * The second pass of task 6341 (Ishaan, 2026-12-15) moved the brand into the
+ * top of the card, at a 420 px card, with a smaller heading gap.
  */
 function MetoriteFrameBefore({
   heading,
@@ -151,23 +159,27 @@ function MetoriteFrameBefore({
 }) {
   const picture = "/onboarding/metorite.webp";
   return (
-    <div data-design-refresh="" className={`rf-frame flex ${full ? "min-h-dvh" : "min-h-full"} lg:gap-4 lg:p-4`}>
-      <div className="flex w-full flex-col lg:w-1/2">
+    <div data-design-refresh="" className={`rf-frame relative flex ${full ? "min-h-dvh" : "min-h-full"} lg:gap-4 lg:p-4`}>
+      <div className={styles.wash} aria-hidden="true" />
+      <div className="relative flex w-full flex-col lg:w-1/2">
         <div className="relative h-36 overflow-hidden lg:hidden" aria-hidden="true">
           <Image src={picture} alt="" fill priority sizes="100vw" className="object-cover" />
           <div className="rf-band-fade absolute inset-0" />
         </div>
-        <div className="flex items-center gap-2.5 px-6 pt-6 sm:px-10">
-          <span className="rf-tile" aria-hidden="true">
-            <ProductMark size={18} mode="dark" />
-          </span>
-          <span className="rf-wordmark">Metorite</span>
-        </div>
-        <div className="flex flex-1 items-center px-6 pb-12 pt-10 sm:px-10">
-          <div className="mx-auto w-full max-w-[380px]">
-            {createElement("h1", { className: "rf-display" }, heading)}
-            {lead && <p className="rf-lead">{lead}</p>}
-            {children && <div className="mt-8">{children}</div>}
+        <div className="flex flex-1 items-center px-4 pb-12 pt-4 sm:px-10 lg:pt-8">
+          <div className={`${styles.panel} mx-auto w-full max-w-[420px] onboarding-enter`}>
+            <div className={styles.frost} aria-hidden="true" />
+            <div className={styles.body}>
+              <div data-brand-row="" className={styles.cardBrand}>
+                <span className="rf-tile" aria-hidden="true">
+                  <ProductMark size={18} mode="dark" />
+                </span>
+                <span className="rf-wordmark">Metorite</span>
+              </div>
+              {createElement("h1", { className: "rf-display" }, heading)}
+              {lead && <p className="rf-lead">{lead}</p>}
+              {children && <div className="mt-6">{children}</div>}
+            </div>
           </div>
         </div>
       </div>
@@ -188,12 +200,15 @@ function frameOf(brand: "" | "aroh", scene: OnboardingScene = "welcome") {
   );
 }
 
-const BRAND_ROW = '<div class="flex items-center gap-2.5 px-6 pt-6 sm:px-10">';
+/** The brand row of the frame: on the page for the chooser, and at the top of a card. */
+const BRAND_ROW = /<div data-brand-row=""[^>]*>[\s\S]*?<\/div>/;
 /** The markup without the brand row of the frame: the lockup of a brand is skin. */
 function withoutBrandRow(html: string): string {
-  const head = html.indexOf(BRAND_ROW);
-  if (head === -1) return html;
-  return html.slice(0, head) + html.slice(html.indexOf('<div class="flex flex-1', head));
+  return html.replace(BRAND_ROW, "");
+}
+/** The Terms and Privacy line of the card. It is skin too: a brand with no pages has none. */
+function withoutLegal(html: string): string {
+  return html.replace(/<p data-legal=""[^>]*>[\s\S]*?<\/p>/, "");
 }
 
 afterEach(() => {
@@ -217,7 +232,7 @@ describe("1. one frame for both brands", () => {
         .replace(/(<img[^>]*>)+/g, "PICTURE")
         .replace(/(<link rel="preload"[^>]*>)+/g, "PRELOAD");
     };
-    expect(frameOf("aroh").indexOf(BRAND_ROW)).toBeGreaterThan(-1);
+    expect(frameOf("aroh")).toMatch(BRAND_ROW);
     expect(shape(frameOf("aroh"))).toBe(shape(frameOf("")));
   });
 
@@ -229,7 +244,7 @@ describe("1. one frame for both brands", () => {
     expect(read("./OnboardingFrame.tsx")).not.toContain("arohLook");
   });
 
-  it("Aroh: each view has the words and the acts of Metorite", () => {
+  it("Aroh: the code view has the words and the acts of Metorite, and the three new views are Aroh only", () => {
     const google = { id: "google", label: "Continue with Google" } as const;
     const microsoft = { id: "microsoft-entra-id", label: "Continue with Microsoft" } as const;
     const email = { id: "resend", label: "Email me a sign-in code", kind: "email" } as const;
@@ -241,50 +256,75 @@ describe("1. one frame for both brands", () => {
     };
     /** The visible text of a view: its words, in order, with the markup taken out. */
     const words = (html: string) =>
-      withoutBrandRow(html)
+      withoutLegal(withoutBrandRow(html))
         .replace(/<svg[\s\S]*?<\/svg>/g, " ")
         .replace(/<[^>]+>/g, " ")
         .replace(/\b(Aroh|Metorite)\b/g, "BRAND")
         .replace(/\s+/g, " ")
         .trim();
-    const controls = (html: string) => html.match(/<(button|a|input|select|textarea)\b/g)?.length ?? 0;
+    const controls = (html: string) => withoutLegal(html).match(/<(button|a|input|select|textarea)\b/g)?.length ?? 0;
+    // Task 6341 (Ishaan, 2026-12-16): the new onboarding of sign-in, the
+    // sign-up form and the no-company screen is Aroh only. Each of the three
+    // views has one brand check, and the default brand draws the view of
+    // before. The code view is still one view for both brands.
+    const arohOnly: Record<string, [string, string]> = {
+      signin: ["Sign in with your work account.", "Sign in or start your company."],
+      setup: ["Create your organization", "Create your company"],
+      noCompany: [NO_MEMBERSHIP_TITLE, "Start my company on BRAND"],
+    };
     for (const [name, view] of Object.entries(views)) {
       vi.stubEnv("NEXT_PUBLIC_BRAND", "");
       const metorite = renderToStaticMarkup(view());
       vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
       const aroh = renderToStaticMarkup(view());
+      expect(aroh, name).toContain('class="rf-frame');
+      const own = arohOnly[name];
+      if (own) {
+        expect(words(metorite), name).toContain(own[0]);
+        expect(words(aroh), name).toContain(own[1]);
+        expect(words(metorite), name).not.toContain(own[1]);
+        continue;
+      }
       expect(words(aroh), name).toBe(words(metorite));
       expect(controls(aroh), name).toBe(controls(metorite));
-      expect(aroh, name).toContain('class="rf-frame');
     }
     // The no-company heading is the fact, in both brands. No notice, no other title.
     vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
     const noCompany = renderToStaticMarkup(views.noCompany());
-    expect(noCompany.split(/<h1\b[^>]*>/)[1]?.split("</h1>")[0]).toBe(NO_MEMBERSHIP_TITLE);
+    // Task 6341: the heading greets, and never says what the person is not.
+    // Ishaan, 2026-12-15: with no first name it names the product.
+    expect(noCompany.split(/<h1\b[^>]*>/)[1]?.split("</h1>")[0]).toBe("Welcome to Aroh");
+    expect(noCompany).not.toMatch(/not a member/i);
     expect(noCompany).not.toContain("data-onboarding-notice");
   });
 
-  it("no onboarding view has a branch of the brand", () => {
+  it("each onboarding view has one brand check at most, and only the views of task 6341", () => {
     // The skin lives in OnboardingFrame (the brand key) and OnboardingAct (the pill).
     // A view that reads the look again is a fork (task 6217).
-    for (const f of [
-      "../../app/signin/SignInForm.tsx",
-      "../../app/signin/code/CodeForm.tsx",
-      "../../app/signup/SignUpForm.tsx",
-      "../../app/signup/page.tsx",
-      "./NoMembership.tsx",
-    ]) {
+    for (const f of ["../../app/signin/code/CodeForm.tsx", "../../app/signup/SignupOffActs.tsx"]) {
       expect(read(f), f).not.toMatch(/arohLook|NEXT_PUBLIC_BRAND|brand\(\)|OnboardingNotice/);
     }
-    expect(read("../../app/signup/page.tsx")).not.toContain("Back to start");
-    expect(read("./NoMembership.tsx")).not.toMatch(/Welcome to \$\{productName\(\)\}/);
+    // Task 6341 (Ishaan, 2026-12-16): the new onboarding is Aroh only, so a
+    // Metorite build draws the views of before. Each of these views has ONE
+    // check, at its top, that picks the Aroh arm or the view of before.
+    for (const f of ["../../app/signin/SignInForm.tsx", "../../app/signup/SignUpForm.tsx", "./NoMembership.tsx"]) {
+      const src = read(f);
+      expect(src.match(/arohLook\(\)/g)?.length, f).toBe(1);
+      expect(src, f).not.toMatch(/NEXT_PUBLIC_BRAND|brand\(\)|OnboardingNotice/);
+    }
+    // The signup-off page adds "Back to start" and "Sign out" in an Aroh
+    // build only (task 6341): one check in the frame and one on the card.
+    // `signupOff.aroh.test.tsx` renders both brands.
+    const off = read("../../app/signup/page.tsx");
+    expect(off.match(/<SignupOffActs\b/g)?.length).toBe(2);
+    expect(off.match(/arohLook\(\)/g)?.length).toBe(2);
   });
 });
 
 describe("2. the skin of Aroh", () => {
   it("draws the Aroh lockup, named for assistive technology, and no tile", () => {
     const html = frameOf("aroh");
-    const brandRow = html.split(BRAND_ROW)[1]?.split('<div class="flex flex-1')[0] ?? "";
+    const brandRow = html.match(BRAND_ROW)?.[0] ?? "";
     expect(brandRow).toMatch(/<svg[^>]*role="img"[^>]*aria-label="Aroh"[^>]*data-aroh-lockup=""/);
     expect(brandRow).not.toContain("rf-tile");
     expect(brandRow).not.toContain("rf-wordmark");
@@ -373,10 +413,13 @@ describe("3. the colours of the acts stay in the brand layer, and the shape hold
     }
   });
 
-  it("an act is a pill, 52 px tall, that wraps its label and grows", () => {
+  it("an act is a pill, 48 px tall, that wraps its label and grows", () => {
+    // Task 6341: 48 px, the height of a field and of each provider button, so
+    // the controls of a card read as one column. The 36 px seed and its 6 px
+    // inset fill it exactly.
     const act = layoutRule(ACT);
     expect(act).toContain("--button-radius: 999px;");
-    expect(act).toContain("min-height: 3.25rem;");
+    expect(act).toContain("min-height: 3rem;");
     expect(act).toContain("height: auto;");
     expect(act).toContain("white-space: normal;");
     expect(LAYOUT).not.toMatch(/white-space:\s*nowrap|text-overflow\s*:/);
@@ -497,36 +540,65 @@ describe("5. one control, one main act", () => {
     expect(renderToStaticMarkup(<OnboardingAct icon="UserPlus">Go</OnboardingAct>)).not.toBe(renderToStaticMarkup(<OnboardingAct>Go</OnboardingAct>));
   });
 
-  it("Aroh: each rendered view has one main act", () => {
+  it("Aroh: each rendered view has one main act at most", () => {
     vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
     const mains = (html: string) => html.match(/data-variant="primary"/g)?.length ?? 0;
     const google = { id: "google", label: "Continue with Google" } as const;
     const microsoft = { id: "microsoft-entra-id", label: "Continue with Microsoft" } as const;
     const email = { id: "resend", label: "Email me a sign-in code", kind: "email" } as const;
-    for (const providers of [[google], [google, microsoft], [google, microsoft, email], [email], [microsoft, email]]) {
+    // Task 6341 (Ishaan, 2026-12-15): Google and Microsoft carry EQUAL weight,
+    // so neither is the main act. With the email path, its act is the one main
+    // act. With the providers alone, the view has none, and two equal doors.
+    for (const providers of [[google, microsoft, email], [email], [microsoft, email]]) {
       expect(mains(renderToStaticMarkup(<SignInForm providers={providers} />)), providers.map((p) => p.id).join()).toBe(1);
     }
+    for (const providers of [[google], [google, microsoft]]) {
+      const html = renderToStaticMarkup(<SignInForm providers={providers} />);
+      expect(mains(html), providers.map((p) => p.id).join()).toBe(0);
+      expect(html.match(/data-variant="secondary"/g)?.length, providers.map((p) => p.id).join()).toBe(providers.length);
+    }
     expect(mains(renderToStaticMarkup(<CodeForm />))).toBe(1);
-    expect(renderToStaticMarkup(<SignInForm providers={[email]} />)).toContain('aria-label="Work email"');
+    // The email field has a visible label, "Email", and no second name.
+    const withEmail = renderToStaticMarkup(<SignInForm providers={[email]} />);
+    expect(withEmail).toMatch(/<label for="signin-email"[^>]*>Email<\/label>/);
+    expect(withEmail).toContain('id="signin-email"');
     expect(renderToStaticMarkup(<CodeForm />)).toContain('aria-label="Sign-in code"');
-    const noCompany = renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={async () => undefined} />);
+    // Before the signup answer comes, the Start card is a placeholder: its
+    // main act is a disabled button with no link (review, task 6341).
+    const waiting = renderToStaticMarkup(<NoMembership email="dana@example.com" onCheckAgain={async () => undefined} />);
+    expect(mains(waiting)).toBe(1);
+    expect(waiting).not.toContain('href="/signup"');
+    const noCompany = renderToStaticMarkup(<NoMembershipChooserActs email="dana@example.com" onCheckAgain={async () => undefined} offerSignup="show" />);
     expect(mains(noCompany)).toBe(1);
-    const mainAct = noCompany.split("<button").find((part) => part.includes('data-variant="primary"')) ?? "";
-    expect(mainAct.split("</button>")[0]).toContain("Sign in with another address");
+    // Task 6341: the main act starts a company. It is a link to `/signup`.
+    const mainAct = noCompany.match(/<(button|a)\b[^>]*data-variant="primary"[^>]*>([\s\S]*?)<\/\1>/);
+    expect(mainAct?.[1]).toBe("a");
+    expect(mainAct?.[0]).toContain('href="/signup"');
+    expect(mainAct?.[2]).toContain("Create my company");
     expect(mains(renderToStaticMarkup(<SignUpForm providers={[google, microsoft]} />))).toBe(1);
   });
 
   it("each view gives the main rank to one act, in the source too", () => {
+    // Task 6341: the providers draw through `ProviderButtons`, each a second
+    // act. The form act of the view is the one main act.
+    expect(read("./ProviderButtons.tsx").match(/<OnboardingAct\b/g)?.length).toBe(1);
+    expect(read("./ProviderButtons.tsx")).toContain('rank="second"');
+    expect(read("./ProviderButtons.tsx")).not.toContain('rank="main"');
+    // Task 6341: the Aroh arm of each view, after its marker. The arm of the
+    // default brand is the view of before.
+    const arohArm = (f: string) => read(f).split("// ══ The Aroh ")[1] ?? "";
     for (const f of ["../../app/signin/SignInForm.tsx", "../../app/signup/SignUpForm.tsx"]) {
-      const src = read(f);
-      const ranked = src.match(/rank=\{i === 0 \? "main" : "second"\}/g) ?? [];
-      const acts = src.match(/<OnboardingAct\b/g) ?? [];
-      expect(ranked.length, f).toBeGreaterThan(0);
-      expect(acts.length - ranked.length, f).toBeLessThanOrEqual(1);
+      const src = arohArm(f);
+      expect(src, f).toContain("<ProviderButtons");
+      // Sign-in: the email act. Sign-up: the submit, and "Continue with
+      // email" when the email path is the only door (task 6341).
+      expect(src.match(/<OnboardingAct\b/g)?.length, f).toBe(f.includes("signup") ? 2 : 1);
     }
-    const welcome = read("./NoMembership.tsx");
-    expect(welcome.match(/<OnboardingAct\b/g)?.length).toBe(3);
-    expect(welcome.match(/rank="second"/g)?.length).toBe(2);
+    const welcome = arohArm("./NoMembership.tsx");
+    // Task 6341: "Create my company" is the main act. "Copy a message for
+    // your admin" is a second act, and the main one when signup is off.
+    expect(welcome.match(/<OnboardingAct\b/g)?.length).toBe(2);
+    expect(welcome.match(/rank=\{joinIsMain \? "main" : "second"\}/g)?.length).toBe(1);
     expect(read("../../app/signin/code/CodeForm.tsx").match(/<OnboardingAct\b/g)?.length).toBe(1);
   });
 });
