@@ -93,9 +93,9 @@ def test_aroh_ref_follows_the_live_folder_only_after_the_vm_step() -> None:
     assert "echo 99 > \"$rcf\"" in remote  # no endless wait on a dead unit
     assert "inactive|failed)" in remote and "|| { sleep 2; continue; }" in remote
     # A second release never moves the root clone under one that runs.
-    assert remote.index('"aroh-release-*"') < remote.index('git -C "$src" fetch')
+    assert remote.index('"aroh-release-[0-9]*"') < remote.index('git -C "$src" fetch')
     # After an SSH drop, the live folder is read only once no release runs.
-    assert "aroh-release-*" in follow and "busy" in follow
+    assert "aroh-release-[0-9]*" in follow and "busy" in follow
 
 
 def test_release_pins_a_sha_on_every_stack() -> None:

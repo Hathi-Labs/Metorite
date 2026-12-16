@@ -5,7 +5,7 @@
 #
 # It runs as root on the VM, by one of two channels, and the text is the same:
 #   - ssh:      infra.sh sends this file over IAP SSH (`sudo bash -s`),
-#   - metadata: aroh-release-agent.sh runs a copy of it, on a request in the
+#   - metadata: aroh-ops-agent.sh runs a copy of it, on a request in the
 #               instance metadata (no SSH, no OS Login role).
 # $1 is release or rollback, $2 the sha, $3 the backup id. It moves the root
 # clone to the sha, then starts release.sh as a transient unit and follows its
@@ -18,7 +18,10 @@ cmd="$1"; sha="${2:-}"; backup="${3:-}"
 src=/usr/local/lib/aroh/src
 # One release at a time: a second one must not move the root clone under a
 # release that runs. The unit takes the lock itself, so this is the early check.
-if [ -n "$(systemctl list-units --plain --no-legend --state=active,activating "aroh-release-*" 2>/dev/null)" ]; then
+# The glob names only the transient units aroh-release-<epoch>. The ops agent
+# (aroh-ops-agent.service) is always active, so a glob that matched it would
+# refuse every release (review of PR 4638).
+if [ -n "$(systemctl list-units --plain --no-legend --state=active,activating "aroh-release-[0-9]*" 2>/dev/null)" ]; then
   echo "!! a release runs on this VM. Wait for it." >&2; exit 3
 fi
 src_before="$(git -C "$src" rev-parse HEAD)"

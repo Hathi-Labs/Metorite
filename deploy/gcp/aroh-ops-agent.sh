@@ -35,22 +35,23 @@ set -uo pipefail
 
 MD="${AROH_AGENT_MD:-http://metadata.google.internal/computeMetadata/v1}"
 H='Metadata-Flavor: Google'
-STATE="${AROH_AGENT_STATE:-/var/lib/aroh/release-agent}"
+STATE="${AROH_AGENT_STATE:-/var/lib/aroh/ops-agent}"
 RUN="${AROH_AGENT_RUN:-/run/aroh}"
 LIB="${AROH_AGENT_LIB:-/usr/local/lib/aroh}"
 SERIAL="${AROH_AGENT_SERIAL:-/dev/ttyS0}"
 LIVE_LINK="${AROH_AGENT_LIVE_LINK:-/opt/acb/app}"
 MAX_AGE=900
-UNITS="acb-gateway acb-workbench acb-operator-console acb-customer-console acb acb-agent-edge caddy aroh-release-agent"
+UNITS="acb-gateway acb-workbench acb-operator-console acb-customer-console acb acb-agent-edge caddy aroh-ops-agent"
 
 install -d -m 0700 "$STATE" "$RUN"
 { exec 3>>"$SERIAL"; } 2>/dev/null || exec 3>/dev/null
 touch "$STATE/done"
-me="$(sha256sum "$LIB/release-agent.sh" 2>/dev/null | cut -c1-12)"
+me="$(sha256sum "$LIB/ops-agent.sh" 2>/dev/null | cut -c1-12)"
 
 # redact: the one filter in front of the serial port and the guest attributes.
 redact() {
   sed -u -E \
+    -e 's#(://[^:/@ ]+:)[^@ ]+@#\1<redacted>@#g' \
     -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<email>/g' \
     -e 's/(Bearer|Basic) [A-Za-z0-9._~+\/=-]+/\1 <redacted>/g' \
     -e 's/(mbt_|sk-|ghp_|gho_|ghs_|github_pat_|xox[abp]-|ya29\.|AIza)[A-Za-z0-9._-]+/<token>/g' \
@@ -121,8 +122,22 @@ run_req() {  # ID CMD SHA BACKUP
 }
 
 by=agent
-# No request while the boot deploy runs: it builds the same folder.
-while systemctl is-active --quiet google-startup-scripts.service 2>/dev/null; do sleep 5; done
+# No request while the boot deploy runs: it builds the same folder. startup.sh
+# holds $RUN/boot-running while it runs. A runner that died (a kill) leaves
+# the mark, so the mark counts only while google_metadata_script_runner lives.
+boot_runs() {
+  [ -e "$RUN/boot-running" ] && pgrep -f "google_metadata_script_runner.* startup" >/dev/null 2>&1 && return 0
+  # On an image that runs the boot script in this unit: a oneshot reads
+  # "activating" while it runs, and is-active says no to that.
+  case "$(systemctl show -p ActiveState --value google-startup-scripts.service 2>/dev/null)" in
+    active|activating) return 0 ;;
+  esac
+  return 1
+}
+if boot_runs; then
+  ga aroh-release/agent "boot-wait $me $(date +%s)"
+  while boot_runs; do sleep 5; done
+fi
 # A run that the agent did not finish (a stop, a crash) ends as rc 98.
 if [ -s "$STATE/current" ]; then
   old="$(cat "$STATE/current")"
@@ -153,7 +168,7 @@ while true; do
     run_req "$f2" "$f3" "$f4" "$f5"
     by=agent
     # A release installs a new copy of this file. Restart on it, between runs.
-    [ "$(sha256sum "$LIB/release-agent.sh" 2>/dev/null | cut -c1-12)" = "$me" ] || { say "a new agent is installed. Restarting."; exit 0; }
+    [ "$(sha256sum "$LIB/ops-agent.sh" 2>/dev/null | cut -c1-12)" = "$me" ] || { say "a new agent is installed. Restarting."; exit 0; }
   elif [ -n "${f3:-}" ] && ! grep -qxF -e "$f3" "$STATE/done"; then
     printf '%s\n' "$f3" >> "$STATE/done"
     ops "$f3" refused "${f2// /_}" 2

@@ -1,6 +1,6 @@
 """Check one request of the Aroh release agent (AROH-ZDT, task 6362).
 
-aroh-release-agent.sh runs ``python3 -I release_request.py FILE MAX_AGE`` on
+aroh-ops-agent.sh runs ``python3 -I release_request.py FILE MAX_AGE`` on
 the JSON of the metadata key ``aroh-release-request``. It prints one line,
 with tabs between the fields:
 

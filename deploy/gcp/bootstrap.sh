@@ -191,13 +191,19 @@ rm -f "$tmp"
 # agent restarts itself between two runs when its file changed.
 say "10. The release agent"
 install -d -m 0755 -o root -g root /usr/local/lib/aroh
-for f in aroh-release-agent.sh:release-agent.sh remote_release.sh:remote_release.sh release_request.py:release_request.py; do
+for f in aroh-ops-agent.sh:ops-agent.sh remote_release.sh:remote_release.sh release_request.py:release_request.py; do
   install -m 0755 -o root -g root "$GCP_DIR/${f%%:*}" "/usr/local/lib/aroh/.${f#*:}.new"
   mv -f "/usr/local/lib/aroh/.${f#*:}.new" "/usr/local/lib/aroh/${f#*:}"
 done
-install -m 0644 "$GCP_DIR/units/aroh-release-agent.service" /etc/systemd/system/
+# The first test install (2026-12-17) named the unit aroh-release-agent. That
+# name matched the busy glob of remote_release.sh, so it goes.
+if [ -f /etc/systemd/system/aroh-release-agent.service ]; then
+  systemctl disable --now aroh-release-agent.service >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/aroh-release-agent.service /usr/local/lib/aroh/release-agent.sh
+fi
+install -m 0644 "$GCP_DIR/units/aroh-ops-agent.service" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable aroh-release-agent.service >/dev/null 2>&1
-systemctl start aroh-release-agent.service
-note "aroh-release-agent: $(systemctl is-active aroh-release-agent.service)"
+systemctl enable aroh-ops-agent.service >/dev/null 2>&1
+systemctl start aroh-ops-agent.service
+note "aroh-ops-agent: $(systemctl is-active aroh-ops-agent.service)"
 say "Bootstrap done"

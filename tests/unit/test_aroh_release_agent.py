@@ -1,6 +1,6 @@
 """AROH-ZDT (task 6362): the ops agent of an Aroh VM, with no SSH.
 
-``deploy/gcp/aroh-release-agent.sh`` long-polls the instance metadata key
+``deploy/gcp/aroh-ops-agent.sh`` long-polls the instance metadata key
 ``aroh-release-request`` and runs ``release``, ``rollback`` and ``status`` as
 root. These tests run the REAL agent in bash against a fake metadata server
 and a fake ``remote_release.sh``. They fence:
@@ -193,7 +193,7 @@ def agent(tmp_path: Path):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     lib = tmp_path / "lib"
     lib.mkdir()
-    shutil.copy(GCP / "aroh-release-agent.sh", lib / "release-agent.sh")
+    shutil.copy(GCP / "aroh-ops-agent.sh", lib / "ops-agent.sh")
     shutil.copy(GCP / "release_request.py", lib / "release_request.py")
     (lib / "remote_release.sh").write_text(FAKE_REMOTE, encoding="utf-8")
     (tmp_path / "releases" / SHA).mkdir(parents=True)
@@ -213,7 +213,7 @@ def agent(tmp_path: Path):
     def start() -> None:
         procs.append(
             subprocess.Popen(
-                ["bash", str(lib / "release-agent.sh")],
+                ["bash", str(lib / "ops-agent.sh")],
                 env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -308,7 +308,7 @@ def test_nothing_secret_reaches_the_serial_port_or_a_guest_attribute(agent) -> N
 def test_agent_reads_no_env_file_and_prints_no_environment() -> None:
     text = "\n".join(
         line
-        for line in (GCP / "aroh-release-agent.sh").read_text(encoding="utf-8").splitlines()
+        for line in (GCP / "aroh-ops-agent.sh").read_text(encoding="utf-8").splitlines()
         if not line.lstrip().startswith("#")
     )
     for bad in (".env", "environ", "printenv", "secrets ", "set -x", "declare -p"):
@@ -316,3 +316,42 @@ def test_agent_reads_no_env_file_and_prints_no_environment() -> None:
     # Every write to a guest attribute goes through redact.
     ga = text.split("ga() {", 1)[1].split("\n}", 1)[0]
     assert "redact" in ga
+
+
+# ── the busy check of the REAL remote_release.sh ────────────────────────────
+
+FAKE_SYSTEMCTL = """#!/usr/bin/env bash
+# list-units ... PATTERN: print each unit of $AROH_TEST_UNITS that matches.
+[ "$1" = list-units ] || exit 0
+pat="${@: -1}"
+for u in $AROH_TEST_UNITS; do [[ "$u" == $pat ]] && echo "$u loaded active running x"; done
+exit 0
+"""
+
+
+@pytest.mark.parametrize(
+    ("units", "busy"),
+    [
+        ("aroh-ops-agent.service caddy.service", False),
+        ("aroh-release-agent.service", False),
+        ("aroh-release-1797446050.service aroh-ops-agent.service", True),
+    ],
+)
+def test_the_busy_check_sees_only_a_release_unit(tmp_path: Path, units: str, busy: bool) -> None:
+    """Review of PR 4638, BLOCKER: the glob aroh-release-* matched the agent's
+    own unit, which is always active, so every release stopped with rc 3."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "systemctl").write_text(FAKE_SYSTEMCTL, encoding="utf-8")
+    (bindir / "systemctl").chmod(0o755)
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "AROH_TEST_UNITS": units}
+    r = subprocess.run(
+        ["bash", str(GCP / "remote_release.sh"), "nothing", "-", "-"],
+        env=env, capture_output=True, text=True, timeout=30,
+    )
+    said_busy = "a release runs on this VM" in r.stderr
+    assert said_busy is busy, (r.returncode, r.stderr[-300:])
+    if busy:
+        assert r.returncode == 3
+    else:
+        assert r.returncode != 3
