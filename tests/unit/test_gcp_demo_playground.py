@@ -116,7 +116,10 @@ def test_playground_template_lines():
     for name in ("TEAM_CHATS_ORGS", "STUDIO_ORGS", "COMPANY_MAP_ORGS"):
         assert app[name] == "{{var:DEMO_ORGS}}", name
     assert app["ARTIFACT_REGISTRY_ENABLED"] == "{{var:DEMO_ON}}"
-    assert app["CALENDAR_EVENTS"] == "{{var:DEMO_ON}}"
+    # Task 6359: calendars are on for every org, not a demo switch.
+    assert app["CALENDAR_EVENTS"] == "true"
+    assert app["CALENDAR_SYNC_READ"] == "*"
+    assert "CALENDAR_SYNC_WRITE" not in app
     assert app["ASSISTANT_CHAT_SUMMARY_ORGS"] != "{{var:DEMO_ORGS}}"
     render = _read(GCP / "render_env.sh")
     assert '[DEMO_ORGS]="$demo_org"' in render and '[DEMO_ON]="$demo_on"' in render
@@ -652,7 +655,8 @@ def _render_app(tmp_path: Path, *, prod_play: str, ai: str = "vertex", boxwide: 
     return _names(_read(out / "app.env"))
 
 
-BOX_SWITCHES = ("ARTIFACT_REGISTRY_ENABLED", "CALENDAR_EVENTS")
+# Task 6359: CALENDAR_EVENTS left the box switches. It is on for every org.
+BOX_SWITCHES = ("ARTIFACT_REGISTRY_ENABLED",)
 AI_LINES = ("ASSISTANT_PROFILE_ENABLED", "ASSISTANT_PROFILE_ORGS", "ASSISTANT_CHAT_SUMMARY_ORGS",
             "EMAIL_INSIGHTS", "EMAIL_INSIGHTS_ORGS", "JOB_QUEUE")
 
@@ -669,8 +673,11 @@ def test_production_app_env_off_is_value_equal_and_on_never_has_ai(tmp_path: Pat
     assert off == unset
     for name in ("TEAM_CHATS_ORGS", "STUDIO_ORGS", "COMPANY_MAP_ORGS", "CRM_ORGS", "KNOWLEDGE_ORGS"):
         assert unset[name] == "", name
-    for name in ("ARTIFACT_REGISTRY_ENABLED", "CALENDAR_EVENTS", "CRM_ENABLED", "KNOWLEDGE_ENABLED"):
+    for name in ("ARTIFACT_REGISTRY_ENABLED", "CRM_ENABLED", "KNOWLEDGE_ENABLED"):
         assert unset[name] == "false", name
+    # Task 6359: calendars render on, with or without the demo keys.
+    assert unset["CALENDAR_EVENTS"] == on["CALENDAR_EVENTS"] == "true"
+    assert unset["CALENDAR_SYNC_READ"] == on["CALENDAR_SYNC_READ"] == "*"
     # On: the same Kaveri lines as the test path, and only those. With no
     # boxwide key, the two box switches stay as main renders them.
     for name in ("TEAM_CHATS_ORGS", "STUDIO_ORGS", "COMPANY_MAP_ORGS", "CRM_ORGS", "KNOWLEDGE_ORGS"):
@@ -705,7 +712,7 @@ def test_the_prod_owner_goes_to_the_metadata_only_when_set(tmp_path: Path):
 
 
 @needs_bash
-def test_prod_boxwide_on_with_the_demo_key_turns_both_switches_on(tmp_path: Path):
+def test_prod_boxwide_on_with_the_demo_key_turns_the_box_switch_on(tmp_path: Path):
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     base = _render_app(tmp_path / "a", prod_play="on")
