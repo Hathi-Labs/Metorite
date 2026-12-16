@@ -2160,6 +2160,24 @@ class TestGeminiDecisionsEndToEnd:
         [row] = _rows(db, org["id"])
         assert row.model == JEV
 
+    def test_a_dead_gemini_key_fails_over_to_jev(
+        self, client, db, org, gd_ahead_of_jev
+    ):
+        """Google refuses a wrong or expired key with a 400. The handler
+        makes it a 401, so the walk goes on to Jev (task 6360 review P1)."""
+        jev, google = gd_ahead_of_jev
+        google.status = 400
+        google.body = {"error": {
+            "code": 400, "message": "API key not valid.", "status": "INVALID_ARGUMENT",
+            "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                         "reason": "API_KEY_INVALID"}]}}
+        r = _decide(client, org["key"])
+        assert r.status_code == 200, r.text
+        assert len(google.requests) == 1
+        assert len(jev.requests) == 1
+        [row] = _rows(db, org["id"])
+        assert row.model == JEV
+
     def test_a_paid_unreadable_answer_never_pays_jev_too(
         self, client, db, org, gd_ahead_of_jev
     ):

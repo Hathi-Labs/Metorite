@@ -472,3 +472,56 @@ class TestNativeGeminiRefusesADecisionsModel:
     def test_a_generate_content_model_still_passes(self):
         assert handlers.GeminiHandler.model_refusal("gemini/gemini-3.6-flash") is None
         assert handlers.GeminiHandler.model_refusal("typesafe/jev-1.13.0") is None
+
+
+#: Google's envelope for a wrong key: HTTP 400, not 401 (task 6360 review).
+KEY_INVALID_ENVELOPE = {"error": {
+    "code": 400, "message": "API key not valid. Please pass a valid API key.",
+    "status": "INVALID_ARGUMENT",
+    "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                 "reason": "API_KEY_INVALID", "domain": "googleapis.com"}],
+}}
+
+
+class TestReviewFindings:
+    """The two P1 findings of the diff review of task 6360."""
+
+    @pytest.mark.parametrize("choice", [["fyi"], {"fyi": 1}, 7, None])
+    def test_an_unhashable_or_odd_choice_is_terminal_with_the_paid_usage(self, choice):
+        body = _body(input_tokens=50)
+        body["answers"]["q1"]["choice"] = choice
+        with pytest.raises(NativeProviderError) as exc:
+            _run(_Google(body))
+        assert exc.value.terminal is True
+        assert exc.value.paid_usage.prompt_tokens == 50
+
+    @pytest.mark.parametrize("reason", ["API_KEY_INVALID", "API_KEY_EXPIRED"])
+    def test_a_dead_key_is_a_401_so_the_walk_goes_on(self, caplog, reason):
+        envelope = json.loads(json.dumps(KEY_INVALID_ENVELOPE))
+        envelope["error"]["details"][0]["reason"] = reason
+        with caplog.at_level(logging.WARNING, logger="customer_console.handlers"), \
+                pytest.raises(NativeProviderError) as exc:
+            _run(_Google(envelope, status=400))
+        assert exc.value.status_code == 401
+        assert exc.value.terminal is False
+        assert exc.value.paid_usage is None
+        assert router_mod.is_retryable(router_mod.effective_status(exc.value, "gemini"))
+        assert "not valid" not in str(exc.value) and "not valid" not in caplog.text
+
+    def test_another_400_stays_terminal(self):
+        envelope = json.loads(json.dumps(KEY_INVALID_ENVELOPE))
+        envelope["error"]["details"][0]["reason"] = "SOMETHING_ELSE"
+        with pytest.raises(NativeProviderError) as exc:
+            _run(_Google(envelope, status=400))
+        assert exc.value.status_code == 400
+
+    def test_native_gemini_maps_a_dead_key_to_401_too(self):
+        payload = DecidePayload(model="gemini/gemini-3.6-flash", state=STATE,
+                                questions={"cold": BOOL}, api_key=KEY,
+                                organization_id="org-1", request_id="req-1")
+        google = _Google(KEY_INVALID_ENVELOPE, status=400)
+        handler = handlers.GeminiHandler(transport=google.transport())
+        with pytest.raises(NativeProviderError) as exc:
+            asyncio.run(handler.call("decide", payload))
+        assert exc.value.status_code == 401
+        assert exc.value.terminal is False

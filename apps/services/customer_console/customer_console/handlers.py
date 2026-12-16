@@ -1082,12 +1082,14 @@ class GeminiHandler:
                 raise outcome
             if not 200 <= outcome.status_code < 300:
                 # 3xx, 400 key or body, 429 rate limit, 500 or 503 at Google.
-                # The status travels, and the body does not.
+                # The status travels, and the body does not. A dead key is a
+                # 401, so the walk goes on to the backup (task 6360 review).
+                status = 401 if _google_key_refused(outcome) else outcome.status_code
                 _log.warning(
                     "handlers.vendor_refused",
                     extra={"vendor": self.provider, "vendor_status": outcome.status_code},
                 )
-                raise _failed(outcome.status_code, "vendor refused",
+                raise _failed(status, "vendor refused",
                               "a question failed after a paid answer")
 
         answers: dict[str, Any] = {}
@@ -1299,18 +1301,53 @@ def _gd_usage(data: Any) -> ExtractedUsage:
     )
 
 
+#: The ``error.details[].reason`` values with which Google refuses the KEY
+#: on a 400 (task 6360 review P1). Google answers a wrong or expired key
+#: with 400, not 401. A 400 is terminal, so without this list a dead key
+#: stops the walk at Gemini and the backup vendor never runs.
+GEMINI_KEY_REFUSED_REASONS = frozenset({
+    "API_KEY_INVALID",
+    "API_KEY_EXPIRED",
+})
+
+
+def _google_error(response: httpx.Response) -> Mapping[str, Any] | None:
+    """The ``error`` object of a Google error body, or None. It never raises."""
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    error = data.get("error") if isinstance(data, Mapping) else None
+    return error if isinstance(error, Mapping) else None
+
+
+def _google_key_refused(response: httpx.Response) -> bool:
+    """True when a Google 400 refuses the key itself. It never raises.
+
+    The handler then raises a 401, so the walk strikes the vendor off and
+    goes on to the next step. Only a reason from the closed list
+    :data:`GEMINI_KEY_REFUSED_REASONS` counts, and no vendor text travels.
+    """
+    if response.status_code != 400:
+        return False
+    error = _google_error(response)
+    details = error.get("details") if error is not None else None
+    if not isinstance(details, list):
+        return False
+    return any(
+        isinstance(item, Mapping) and item.get("reason") in GEMINI_KEY_REFUSED_REASONS
+        for item in details
+    )
+
+
 def _gd_safety_code(response: httpx.Response) -> str | None:
     """The safety-block code of a 400, or None. It never raises.
 
     Only a code from :data:`GEMINI_DECISIONS_SAFETY_CODES` comes back. So
     vendor text that is not on the list never reaches a log line or an error.
     """
-    try:
-        data = response.json()
-    except ValueError:
-        return None
-    error = data.get("error") if isinstance(data, Mapping) else None
-    if not isinstance(error, Mapping):
+    error = _google_error(response)
+    if error is None:
         return None
     for field_name in ("code", "status"):
         value = error.get(field_name)
@@ -1409,6 +1446,10 @@ class GeminiDecisionsHandler:
         if not 200 <= status < 300:
             # 3xx, 400 limit or key, 429 rate or spend limit, 5xx at Google.
             # The status travels, and the body does not.
+            if _google_key_refused(response):
+                # 🔴 A dead key is a credential failure, not a bad request.
+                # 401 strikes Gemini off, and the walk goes on to the backup.
+                status = 401
             code = _gd_safety_code(response) if status == 400 else None
             _log.warning(
                 "handlers.vendor_refused",
@@ -1433,7 +1474,10 @@ class GeminiDecisionsHandler:
         usage = _gd_usage(data)
         try:
             answers = self._answers(data, qids, payload)
-        except (ValueError, OverflowError, NativeProviderError) as exc:
+        except Exception as exc:
+            # 🔴 EVERY failure after a paid 2xx is terminal (task 6360 review
+            # P1). An odd shape can raise TypeError or AttributeError, and an
+            # escape here would fail over and pay the backup vendor too.
             reason = exc.reason if isinstance(exc, NativeProviderError) else "unreadable answer"
             raise self._paid_failure(reason, payload, usage, status) from exc
 
@@ -1468,7 +1512,7 @@ class GeminiDecisionsHandler:
                 # 🔴 The option keys went out as the caller's own keys. A
                 # choice that is not one of them is unreadable, never a guess.
                 choice = raw.get("choice") if isinstance(raw, Mapping) else None
-                if choice not in question.criteria:
+                if not isinstance(choice, str) or choice not in question.criteria:
                     raise NativeProviderError(None, "the choice is not one of the options")
             answers[qid] = _answer(question, raw, vendor=self.provider)
         return answers
