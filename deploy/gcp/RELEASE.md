@@ -26,7 +26,8 @@ AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback        # production
 1. It takes a Cloud SQL backup of the instance and waits for `SUCCESSFUL`.
    It prints `AROH-BACKUP`. A failed backup stops it, and the VM does not
    change.
-2. It writes `aroh-ref=<sha>`, so that a later boot deploys the same commit.
+2. It writes the startup script. It writes `aroh-ref` only after the run,
+   from the `AROH-LIVE` line, so that a later boot deploys the sha that serves.
 3. It runs `deploy/gcp/release.sh` on the VM, over IAP SSH, as a transient
    unit. A dropped SSH session does not stop the release.
 4. It copies each `AROH-*` line of the VM to Cloud Logging, log `aroh-release`.
@@ -280,7 +281,7 @@ It makes only what is missing.
 
 | What you see | Do this |
 |---|---|
-| `state=refused` | Nothing changed. The old sha serves. Fix the build, then release again |
+| `state=refused` | The old sha serves. ⚠️ The units, Node and the Caddyfile of the refused sha stay installed (step 2 ran). If the refused sha changed a unit file, run `redeploy <live sha>` at a quiet time. Otherwise fix the build, then release again |
 | `state=rolled-back` | The new units did not start. The old sha serves. Read `journalctl -u aroh-release-*` on the VM |
 | `state=switched`, but the new sha is bad | `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback`. It does no migration. ⚠️ On the FIRST release, the rollback goes to the adopted folder (§3). Use it only when the app-page check of §8 step 4 passed on the test VM. Otherwise use `redeploy <old sha>`, which has the old outage |
 | `state=failed-candidates-serve` | The candidates serve. Ask before the next act. The next release refuses until a person stops the candidates |
