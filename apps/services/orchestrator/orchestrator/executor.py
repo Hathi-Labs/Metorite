@@ -45,7 +45,8 @@ from acb_common.child_env import child_env, copilot_env
 from acb_common.no_person import no_person_present
 from acb_common.settings import internal_auth_headers, internal_service_token
 from acb_llm.context import MAX_HISTORY_TURNS as _MAX_HISTORY_TURNS
-from acb_llm.run_errors import classify_run_error, run_error_event
+from acb_llm import budget_stop as _budget_stop
+from acb_llm.run_errors import budget_code, classify_run_error, run_error_event
 from acb_skills import run_phase as _run_phase
 from acb_skills import step_narration as _step_narration
 from acb_skills.ask_tools import QUESTION_HEADER_MAX as _QUESTION_HEADER_MAX
@@ -4858,6 +4859,8 @@ async def _run_sub_agent_streaming(
             )
 
     except Exception as exc:
+        # Task 6368: a budget refusal in a sub-run stops the whole turn.
+        _budget_stop.note(budget_code(exc))
         await _emit_sub_event({
             "type": "SUB_AGENT_ERROR",
             "agentName": agent_name,
@@ -7049,6 +7052,9 @@ async def run_agent(
             original=ValueError(_worker_refused),
         )
     _identity = _bind_run_identity(event_payload, agent_name)
+    # Task 6368: a top run opens the turn, and a nested run joins its
+    # parent's. A budget refusal in any run of the turn stops them all.
+    _turn = _budget_stop.open_turn()
     # WS-63 PZ-2: closed in the same finally as the identity.
     _solo_token = _bind_solo_room(solo_room)
     # WS-63 PZ-6a: True only for a solo run. ``_run_agent_inner`` closes it
@@ -7085,6 +7091,7 @@ async def run_agent(
             _close_profile_writes()
         _release_solo_room(_solo_token)
         _unbind_run_identity(_identity)
+        _budget_stop.close_turn(_turn)
 
 
 async def _run_agent_inner(
@@ -7790,7 +7797,9 @@ async def _run_agent_inner(
             )
         )
         # WS-67 OA-9b hardening item 5: a worker never mutates a repo.
-        if _is_internal_agent(agent_name):
+        # Task 6368: a budget refusal never starts a repair either.
+        if _is_internal_agent(agent_name) or budget_code(exc) is not None:
+            _budget_stop.note(budget_code(exc))
             raise AgentRunError(
                 str(exc), agent_name=agent_name, run_id=run_id, original=exc,
             ) from exc
@@ -7832,12 +7841,48 @@ async def _run_agent_inner(
             _tb.format_exception(type(exc), exc, exc.__traceback__)
         )[:8000]
 
+        # Task 6368: a budget refusal ends the turn. It is noted first, so the
+        # sibling sub-runs and the parent send nothing more. Then no retry, no
+        # recovery call and no repair. The member reads one line that the
+        # server writes, with no model call.
+        _budget = budget_code(exc) or _budget_stop.stopped()
+        _budget_stop.note(_budget)
+
         # WS-67 OA-9b hardening item 5: a worker (spawn child) has a fixed
         # number of model calls. It never self-anneals and never mutates a
         # repo. The error is the answer of the child.
         if _is_internal_agent(agent_name):
             raise AgentRunError(
                 str(exc), agent_name=agent_name, run_id=run_id, original=exc,
+            ) from exc
+
+        if _budget is not None:
+            _log.warning(
+                "executor.budget_stop", agent=agent_name, run_id=run_id,
+                code=_budget, error_type=type(exc).__name__,
+            )
+            record(
+                AuditEvent(
+                    actor=f"agent:{agent_name}",
+                    action="agent_run_error",
+                    target=f"agent:{agent_name}",
+                    payload={
+                        "run_id": run_id,
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                        "error_class": "budget",
+                        "budget_code": _budget,
+                        "traceback": _run_tb,
+                        "mutation_pr": None,
+                    },
+                    organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
+                )
+            )
+            from orchestrator.answer_cap import budget_line
+
+            raise AgentRunError(
+                budget_line(_budget), agent_name=agent_name, run_id=run_id,
+                original=exc,
             ) from exc
 
         # ── Self-annealing: detect → fix in-process → retry → LLM recovery ──
@@ -8515,6 +8560,9 @@ async def run_agent_stream(
     # its run is the next run's identity, which is the bug this shape exists to
     # prevent (see _bind_memory_user_id).
     _identity_binding = _bind_run_identity(event_payload, agent_name)
+    # Task 6368: the turn of the budget stop. A top run opens it, and a
+    # nested run joins it. Closed in this generator's finally.
+    _budget_turn = _budget_stop.open_turn()
 
     # ── Run correlation (E2 observability) ─────────────────────────────────
     # Bind run_id/thread_id/agent/user into structlog contextvars so EVERY log
@@ -8568,6 +8616,7 @@ async def run_agent_stream(
             # Before the generator's try, so undo what is bound so far: the
             # acting user and the run correlation.
             _unbind_run_identity(_identity_binding)
+            _budget_stop.close_turn(_budget_turn)
             with contextlib.suppress(Exception):
                 from acb_common import clear_run_context
                 clear_run_context()
@@ -10133,6 +10182,31 @@ async def run_agent_stream(
                             _nexc, run_id=run_id, where="native_maf_stream",
                         ))
                         return
+                    _n_budget = budget_code(_nexc)
+                    if _n_budget is not None:
+                        # Task 6368: the budget refused the first send. Tier 2
+                        # would send the same turn again, so the turn ends
+                        # here. The RUN_ERROR carries the budget code, and the
+                        # chat shows its one line. An answer cap ends with the
+                        # server's own stop line first (RUN-CEIL-1).
+                        _held_routes.clear()
+                        _budget_stop.note(_n_budget)
+                        _log.warning(
+                            "executor.native_maf_budget_stop",
+                            agent=agent_name, run_id=run_id, code=_n_budget,
+                            error_type=type(_nexc).__name__,
+                        )
+                        for _ev in _close_text_message(_t_state):
+                            yield _sse(_ev)
+                        for _ev in await _answer_cap_end(
+                            _nexc, _n_steps, _session_turn, _n_updates,
+                        ):
+                            yield _sse(_ev)
+                        yield _sse(run_error_event(
+                            _nexc, run_id=run_id, code=_n_budget,
+                            where="native_maf_stream",
+                        ))
+                        return
                     if classify_run_error(_nexc) == "ai_unavailable":
                         # AO-3 (incident 2026-11-17): the Router could not
                         # answer (a 502 or a 503), so every step of its chain
@@ -11461,6 +11535,7 @@ async def run_agent_stream(
             # Same reason, for the thing that says WHO this run was: an acting user
             # left bound is inherited by whatever runs next on this task (S1-4).
             _unbind_run_identity(_identity_binding)
+            _budget_stop.close_turn(_budget_turn)
             # Same rule for the tenant (WS-29 MT-1d / H4): drop this run's
             # worker-thread org record and release the async tenant binding, so a
             # tenant left bound is never inherited by whatever runs next on this task.
@@ -11519,7 +11594,15 @@ async def run_agent_stream(
 # ---------------------------------------------------------------------------
 
 def _classify_error(exc: Exception) -> str:
-    """Return a short error class label used to pick the right fix strategy."""
+    """Return a short error class label used to pick the right fix strategy.
+
+    ``budget`` (task 6368) comes first: a 402, a 403 ``run_ceiling_exceeded``
+    or a 403 ``build_cap_exceeded`` anywhere in the chain
+    (``acb_llm.run_errors.budget_code``). It is terminal. Nothing retries it,
+    nothing asks a model to explain it, and nothing repairs the agent.
+    """
+    if budget_code(exc) is not None:
+        return "budget"
     msg = str(exc).lower()
     etype = type(exc).__name__
     if isinstance(exc, UnicodeDecodeError):
@@ -11605,6 +11688,12 @@ async def _self_anneal(
     5. Return None only when even the LLM call fails — caller then raises.
     """
     error_class = _classify_error(error)
+    if error_class == "budget" or _budget_stop.stopped() is not None:
+        # Task 6368: a budget refusal is terminal. No retry, and no recovery
+        # call to a second model. The caller raises the first error.
+        _budget_stop.note(budget_code(error))
+        _log.info("self_anneal.budget_stop", agent=agent_name, run_id=run_id)
+        return None
     _log.info(
         "self_anneal.start",
         agent=agent_name, run_id=run_id,
@@ -11705,6 +11794,12 @@ async def _self_anneal(
                 error = retry_exc
 
     # ── LLM recovery: explain the error in plain language ─────────────────
+    # Task 6368: a retry that met a budget refusal ends here too, with no
+    # recovery call.
+    if _classify_error(error) == "budget" or _budget_stop.stopped() is not None:
+        _budget_stop.note(budget_code(error))
+        _log.info("self_anneal.budget_stop", agent=agent_name, run_id=run_id)
+        return None
     return await _llm_recovery(agent_name, event_payload, error, error_class)
 
 
