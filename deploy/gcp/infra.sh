@@ -754,7 +754,7 @@ vm_release_md() {
       case "$(ga_get state | head -1)" in
         "$id "*) taken=1; continue ;;
       esac
-      note "!! the agent did not take request $id in 180 s. The request is removed, and the agent refuses it after 15 min anyway."
+      note "!! the agent did not take request $id in 180 s. The request is removed, or the key holds another request now. The agent refuses $id after 15 min."
       return 5
     fi
     if [ $(( $(date +%s) - t0 )) -gt 3600 ]; then

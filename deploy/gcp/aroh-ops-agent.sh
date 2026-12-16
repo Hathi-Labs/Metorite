@@ -164,6 +164,9 @@ while true; do
   IFS=$'\t' read -r ok f2 f3 f4 f5 f6 < <(python3 -I "$LIB/release_request.py" "$body" "$MAX_AGE")
   if [ "$ok" = ok ]; then
     grep -qxF -e "$f2" "$STATE/done" && continue
+    # At a reboot the agent can start before the boot runner, so check again
+    # right before each run, not only at the start (review round 2).
+    while boot_runs; do sleep 5; done
     by="$f6"
     run_req "$f2" "$f3" "$f4" "$f5"
     by=agent
