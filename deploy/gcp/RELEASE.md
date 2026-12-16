@@ -69,9 +69,10 @@ before it and the new one.
 ## 4. The order of `release.sh release <sha>`
 
 1. `release_dir.sh prepare`: the folder of the new sha.
-2. `bootstrap.sh`: the units and Caddy, as at a boot. ⚠️ Caddy restarts once,
-   on the first release, because its file gets the side ports. That is a
-   blip of about 1 s.
+2. `bootstrap.sh`: the units and Caddy, as at a boot. ⚠️ Caddy restarts when
+   its rendered file changed. That is the first release (the side ports).
+   It is also the first release after each change of the template. Each
+   restart is a blip of about 1 to 2 seconds on all sites.
 3. `render_env.sh` for the new folder (render one).
 4. `deploy.sh`, phase `build`, in the new folder. It runs `uv sync`, the
    migrations, the deployment key with render two, and the two Next.js
@@ -120,9 +121,13 @@ upstream that is up.
 ⚠️ **The api site has an active health check (task 6362).** A gateway that
 starts accepts on port 8080 about 10 seconds before it serves. On the test
 VM on 2026-12-16, each switch held api requests for about 10 seconds in step
-5. So Caddy reads `/health` of each api upstream each second. It sends to an
-upstream only after two answers in 2 seconds. Three misses in a row take it
-out.
+5. So Caddy reads `/health` of each api upstream each second, with a limit of
+2 seconds for each check. It sends to an upstream only after two checks
+pass. Three failed checks take it out. While no api upstream passes, Caddy
+holds each request and tries again for up to 30 seconds
+(`lb_try_duration`). So a false "down" costs a wait of about 2 seconds,
+not an error. The side port 18080 fails its check each second outside a
+release. Caddy writes each failure to its journal, and nothing reads it.
 
 The evidence line:
 
@@ -257,9 +262,11 @@ It makes only what is missing.
    Step 1 of it takes the Cloud SQL backup and prints `AROH-BACKUP`. That is
    the backup of CLAUDE.md §3a rule 1. Without `status=SUCCESSFUL`, nothing
    changes on the VM.
-4. ⚠️ The first release adopts the old layout (§3), and Caddy restarts once
-   (§4 step 2). Expect one gap of about 1 s in the probe on this first run
-   only. Write it down as expected. Each later release must show `failed=0`.
+4. ⚠️ The first release adopts the old layout (§3). Caddy restarts in §4
+   step 2 when its file changed. That is the first release, and the first
+   release after each change of the Caddyfile. Expect one gap of 1 to 2
+   seconds in the probe on such a run. Write it down as expected. Each
+   other release must show `failed=0`.
 5. Read the output for `AROH-SWITCH ... state=switched` and `AROH-LIVE`.
    Then stop the probe and read its summary.
 6. Report on the task, in one comment. Give the act and the box `aroh-prod-1`.
