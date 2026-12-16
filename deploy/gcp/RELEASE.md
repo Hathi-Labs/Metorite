@@ -161,9 +161,9 @@ refusal of a broken build and the rollback worked. Each `AROH-SWITCH` line
 said `switched` or `refused`. The probe found two gaps:
 
 - Each switch held api requests for about 10 seconds. The active health
-  check of §5 is the fix. A second run on the same day proved it. A release
-  and a rollback each showed `failed=0 gaps=0`, and the slowest second took
-  1150 ms. The release that installed the new Caddyfile had one failed line
+  check of §5 is the fix, and a second run on the same day proved it. A
+  release and a rollback each showed `failed=0 gaps=0`. The slowest second
+  took 1.15 seconds. The release that installed the new Caddyfile had one failed line
   at the Caddy restart, as §4 step 2 says.
 - The rollback took 92 seconds, not 30. The candidates start the whole stack
   before the switch.
