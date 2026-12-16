@@ -43,6 +43,17 @@ api.{{BASE}} {
 	reverse_proxy 127.0.0.1:8080 127.0.0.1:18080 {
 		lb_policy first
 		fail_duration 2s
+		# AROH-ZDT (task 6362): a gateway that starts accepts on its port
+		# about 10 s before it serves. A passive check sees an open port
+		# and sends the request there, and the request waits. The active
+		# check keeps a gateway out until /health answers in 2 s, twice.
+		# Three misses in a row take it out. With no candidate, Caddy then
+		# answers 503, so health_fails is 3, not 1.
+		health_uri /health
+		health_interval 1s
+		health_timeout 2s
+		health_passes 2
+		health_fails 3
 		header_up X-Real-IP {remote_host}
 		header_up -X-User-Email
 		header_up -X-User-Role
