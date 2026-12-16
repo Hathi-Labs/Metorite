@@ -36,6 +36,10 @@ say() { printf '\n==> [aroh-startup] %s\n' "$*"; }
 fail() { printf '\n!! [aroh-startup] %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || fail "run as root (the guest agent does)"
+# The ops agent takes no request while this boot deploy runs (task 6362).
+install -d -m 0700 /run/aroh
+touch /run/aroh/boot-running
+trap 'rm -f /run/aroh/boot-running' EXIT
 name="$(md instance/name)"
 case "$name" in aroh-*) ;; *) fail "this is not an aroh-* VM on Google Cloud (name '${name:-none}'). Refusing." ;; esac
 

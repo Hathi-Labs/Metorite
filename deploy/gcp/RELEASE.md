@@ -28,8 +28,11 @@ AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback        # production
    change.
 2. It writes the startup script. It writes `aroh-ref` only after the run,
    from the `AROH-LIVE` line. A later boot then deploys the sha that serves.
-3. It runs `deploy/gcp/release.sh` on the VM, over IAP SSH, as a transient
-   unit. A dropped SSH session does not stop the release.
+3. It runs `deploy/gcp/release.sh` on the VM as a transient unit, through
+   `remote_release.sh`. The channel is `AROH_RELEASE_VIA`. On production it
+   is `metadata`: the ops agent of the VM takes the request, and no SSH runs
+   (§11). On the test stack the default is `ssh`, over IAP. A dropped session
+   does not stop the release.
 4. It copies each `AROH-*` line of the VM to Cloud Logging, log `aroh-release`.
 
 `rollback` runs `release.sh rollback`.
@@ -41,11 +44,14 @@ back.
 
 ## 2. What you need first
 
-- The firewall rule for SSH from IAP (`infra.sh apply --with-iap-ssh`).
 - An account that may make a Cloud SQL backup and write a log entry
   (`roles/logging.logWriter`). Without that role, `infra.sh` prints
   `could not write to Cloud Logging` and goes on.
-- Your own SSH identity. Never use a key or a sign-in of the owner.
+- With `AROH_RELEASE_VIA=metadata` (production): the project rights of §11.
+  You need no SSH, no IAP role and no OS Login role.
+- With `AROH_RELEASE_VIA=ssh` (the test default): the firewall rule for SSH
+  from IAP (`infra.sh apply --with-iap-ssh`) and your own SSH identity.
+- Never use a key or a sign-in of the owner.
 
 ## 3. The layout on the VM
 
@@ -220,41 +226,30 @@ release on task 6362.
 
 ### 9.1 What a person checks once (the operator machine)
 
-The release needs no new VM, no load balancer and no new IAM role for the VM.
-The operator account needs the rights that `redeploy` already uses, plus IAP
-SSH, a Cloud SQL backup and a log write. Run these on your own machine, as
-yourself. They only read:
+⚠️ **No step on `aroh-prod-1` uses SSH (task 6362).** The VM has OS Login,
+and the operator is an account outside the organization of `aroh-prod`. SSH
+would need an organization role. So production uses the ops channel of §11,
+which needs project rights only:
+
+| Right | For |
+|---|---|
+| `compute.instances.setMetadata` | the request, the startup script and `aroh-ref` |
+| `compute.instances.getGuestAttributes` | the state, the live sha and the AROH-* lines |
+| `compute.instances.getSerialPortOutput` | each output line of the run |
+| `compute.instances.reset` | the one bootstrap of §9.4, and `redeploy` |
+| `cloudsql.backupRuns.create` | the backup before each release |
+
+Check the VM and its agent. These commands only read:
 
 ```bash
-ME="$(gcloud config get-value account)"
-gcloud projects get-iam-policy aroh-prod --flatten='bindings[].members' \
-  --filter="bindings.members:user:$ME" --format='value(bindings.role)'
-gcloud compute firewall-rules describe aroh-prod-vpc-allow-iap-ssh --project=aroh-prod \
-  --format='value(sourceRanges.list(),allowed[].map().firewall_rule().list(),targetTags.list())'
 gcloud compute instances describe aroh-prod-1 --zone=asia-south1-a --project=aroh-prod \
   --format='value(machineType.basename(),status)'
+gcloud compute instances get-guest-attributes aroh-prod-1 --zone=asia-south1-a \
+  --project=aroh-prod --query-path=aroh-release/
 ```
 
-The first command passes when it lists `roles/owner`. It also passes when it
-lists both `roles/editor` and `roles/iap.tunnelResourceAccessor`. The owner
-role, or the editor role, gives the backup (`cloudsql.backupRuns.create`), the
-log write, the metadata write and the SSH key in the instance metadata. The
-IAP role gives only the tunnel. The VM blocks project SSH keys, so
-`gcloud compute ssh` puts your key in the instance metadata.
-
-The second command passes when it shows `35.235.240.0/20`, `tcp:22` and
-`prod`.
-
-Only the Google admin grants a role. Ishaan asks. When the operator has
-`roles/editor` and no IAP role, the admin runs this one grant:
-
-```bash
-gcloud projects add-iam-policy-binding aroh-prod \
-  --member="user:<operator email>" --role=roles/iap.tunnelResourceAccessor
-```
-
-If the rule does not exist: `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh apply --with-iap-ssh`.
-It makes only what is missing.
+The second command shows `agent  ready <version> <time>` when the agent runs.
+When it shows nothing, do §9.4 once.
 
 ### 9.2 The release
 
@@ -282,10 +277,29 @@ It makes only what is missing.
 | What you see | Do this |
 |---|---|
 | `state=refused` | The old sha serves. ⚠️ The units, Node and the Caddyfile of the refused sha stay installed (step 2 ran). If the refused sha changed a unit file, run `redeploy <live sha>` at a quiet time. Otherwise fix the build, then release again |
-| `state=rolled-back` | The new units did not start. The old sha serves. Read `journalctl -u aroh-release-*` on the VM |
+| `state=rolled-back` | The new units did not start. The old sha serves. Read the lines of the run in the serial port: `gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod --port=1 \| grep 'aroh-release\['`, and run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh status` |
 | `state=switched`, but the new sha is bad | `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback`. It does no migration. ⚠️ On the FIRST release, the rollback goes to the adopted folder (§3). Use it only when the app-page check of §8 step 4 passed on the test VM. Otherwise use `redeploy <old sha>`, which has the old outage |
 | `state=failed-candidates-serve` | The candidates serve. Ask before the next act. The next release refuses until a person stops the candidates |
 | The VM does not answer at all | `redeploy <live sha>` restarts the VM and builds it. That is the old path, with its outage |
+
+### 9.4 The one bootstrap of the ops agent (once for each VM)
+
+The agent comes with a boot of a commit that has it. After that, each release
+installs the newest agent, and the agent restarts itself between two runs. So
+this bootstrap runs ONCE for each VM. It has the old outage of about 10
+minutes. Post on the task 15 minutes before it.
+
+1. Take a backup, and check that it says `SUCCESSFUL`:
+   `gcloud sql backups create --instance=aroh-sql-prod --project=aroh-prod --description="aroh bootstrap <sha>"`,
+   then `gcloud sql backups list --instance=aroh-sql-prod --project=aroh-prod --limit=1`.
+2. Start the probe of §9.2 step 2.
+3. Run the redeploy with the newest sha of main:
+   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh redeploy <sha>`. It writes `aroh-ref`, `enable-guest-attributes=TRUE` and the startup
+   script, and then it resets the VM.
+4. Wait until `https://api.aroh.si/version` gives the new sha. Then check
+   the agent with the second command of §9.1.
+5. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh status`. Report the
+   backup id, the sha of `/version`, the probe summary and the agent line.
 
 ## 10. Why this design, and not two VMs (task 6362)
 
@@ -317,3 +331,46 @@ the site up when a VM fails. But a person must make its infra. It also needs
 a move of `data` off the box, and a check of each loop. Take (b) only when Aroh needs a
 second VM for load or for failover. Then the switch of (a) still runs on each
 VM.
+
+## 11. The ops channel of an Aroh VM, with no SSH (task 6362)
+
+`infra.sh` and the VM talk through the Compute API only:
+
+1. `infra.sh` writes the request as the metadata key `aroh-release-request`.
+   It is JSON: `id`, `cmd`, `sha`, `backup`, `at` and `by`.
+2. On the VM, `aroh-ops-agent.service` long-polls that key. It checks
+   each field with `release_request.py`: the allow-list of commands, the
+   patterns, and an age under 15 minutes. It runs each id once.
+3. The agent runs the command as root. Each output line goes to serial port 1
+   as `aroh-release[<id>]: ...`. The state, the live sha and the AROH-* lines
+   go to the guest attributes `aroh-release/*`.
+4. `infra.sh` follows the serial port and the guest attributes until the
+   state says `done`. It prints the lines and copies the AROH-* lines to Cloud
+   Logging. Then `aroh-ref` follows the live sha.
+
+| Command | What it does |
+|---|---|
+| `infra.sh release <sha>` | The backup, then the release of §4 |
+| `infra.sh rollback` | The rollback of §6 |
+| `infra.sh status` | The live sha, the units, the disk, the memory and the last AROH-* lines (guest attribute `aroh-ops/status`) |
+
+Each command writes an `AROH-OPS` line, with its id, command, operator, phase
+and rc, to the journal and to the serial port. The audit log of `setMetadata`
+names the Google account.
+
+⚠️ **Project viewers read the serial port and the guest attributes.** So the
+agent sends each byte through one filter. It replaces each e-mail address,
+each token, and each value of a key with a name such as `SECRET`, `TOKEN` or
+`PASSWORD`. The agent reads no `.env` file and prints no environment.
+`tests/unit/test_aroh_release_agent.py` is the fence. It runs the real agent
+against a fake metadata server, and it fails when an address, a token or a
+secret value comes out.
+
+**Why it adds no privilege.** A person who may write the instance metadata
+already has root on the VM, through `startup-script` and a reset. The agent
+takes only the commands of its allow-list.
+
+**Later commands.** `logs`, `sql <template>`, `restart <unit>` and `flags`
+come in later slices of task 6362. Each one reaches the VM with an ordinary
+release, because the release installs the new agent. No second bootstrap is
+needed.

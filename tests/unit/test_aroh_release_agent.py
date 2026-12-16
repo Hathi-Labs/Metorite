@@ -1,0 +1,357 @@
+"""AROH-ZDT (task 6362): the ops agent of an Aroh VM, with no SSH.
+
+``deploy/gcp/aroh-ops-agent.sh`` long-polls the instance metadata key
+``aroh-release-request`` and runs ``release``, ``rollback`` and ``status`` as
+root. These tests run the REAL agent in bash against a fake metadata server
+and a fake ``remote_release.sh``. They fence:
+
+1. the allow-list and the patterns of ``release_request.py``: a bad field, a
+   stale request and an unknown command are refused and run nothing,
+2. an id runs once: the same request again runs nothing,
+3. the release runs the copy of ``remote_release.sh`` with the right args,
+   and the state, the live sha and the AROH-* lines reach the guest
+   attributes, with an AROH-OPS line for each command,
+4. ⚠️ project viewers read the serial port and the guest attributes: no
+   e-mail address, no token and no secret value reaches either one.
+
+Nothing reaches Google, systemd or a VM.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+GCP = ROOT / "deploy" / "gcp"
+sys.path.insert(0, str(GCP))
+import release_request  # noqa: E402
+
+SHA = "a" * 40
+BAD_SHA = "f" * 40  # the fake remote_release.sh fails on this one
+# Fake secrets, built at run time so that no literal reaches the secret scan.
+FAKE_TOKEN = "mbt_" + "x" * 32
+FAKE_SECRET = "s3cr3t" * 4
+FAKE_MAIL = "person" + "@" + "example.com"
+
+pytestmark = pytest.mark.skipif(
+    not (shutil.which("bash") and shutil.which("curl") and shutil.which("sha256sum")),
+    reason="needs bash, curl and sha256sum",
+)
+
+
+# ── release_request.py: the allow-list and the patterns ─────────────────────
+
+
+def _req(**kw: object) -> str:
+    base: dict[str, object] = {"id": "r1", "cmd": "release", "sha": SHA, "backup": "123", "at": 1000, "by": "dev.box"}
+    base.update(kw)
+    return json.dumps({k: v for k, v in base.items() if v is not None})
+
+
+@pytest.mark.parametrize(
+    ("raw", "first", "reason"),
+    [
+        (_req(), "ok", ""),
+        (_req(cmd="rollback", sha="-", backup="-"), "ok", ""),
+        (_req(cmd="status", sha="-", backup="-"), "ok", ""),
+        (_req(cmd="restart", sha="-", backup="-"), "bad", "unknown cmd"),
+        (_req(cmd="sh -c id"), "bad", "unknown cmd"),
+        (_req(sha="A" * 40), "bad", "sha is not 40 hex"),
+        (_req(sha=SHA + ";id"), "bad", "sha is not 40 hex"),
+        (_req(backup="1;rm"), "bad", "no backup id"),
+        (_req(backup=None), "bad", "no backup id"),
+        (_req(cmd="rollback"), "bad", "rollback takes sha - and backup -"),
+        (_req(id="-rf"), "bad", "no valid id"),
+        (_req(id="a/b"), "bad", "no valid id"),
+        (_req(at="1000"), "bad", "no at"),
+        (_req(at=True), "bad", "no at"),
+        (_req(at=1000 - 901), "bad", "stale request"),
+        ("not json", "bad", "not JSON"),
+        ("[1]", "bad", "not an object"),
+    ],
+)
+def test_request_check(raw: str, first: str, reason: str) -> None:
+    out = release_request.check(raw, 900, 1000.0)
+    assert out[0] == first, out
+    if reason:
+        assert out[1].startswith(reason), out
+
+
+def test_by_never_holds_an_address() -> None:
+    out = release_request.check(_req(by=FAKE_MAIL), 900, 1000.0)
+    assert out[0] == "ok" and out[5] == "unknown"
+
+
+# ── the agent, end to end, against a fake metadata server ───────────────────
+
+
+class FakeMetadata:
+    def __init__(self) -> None:
+        self.cond = threading.Condition()
+        self.request: str | None = None
+        self.etag = 0
+        self.guest: dict[str, str] = {}
+        self.puts: list[str] = []
+
+    def set_request(self, body: str) -> None:
+        with self.cond:
+            self.request = body
+            self.etag += 1
+            self.cond.notify_all()
+
+    def wait_guest(self, key: str, want: str, timeout: float = 30.0) -> str:
+        end = time.time() + timeout
+        while time.time() < end:
+            v = self.guest.get(key, "")
+            if v.startswith(want):
+                return v
+            time.sleep(0.1)
+        raise AssertionError(f"{key} never became {want!r}; it is {self.guest.get(key)!r}")
+
+
+def _handler(md: FakeMetadata) -> type[BaseHTTPRequestHandler]:
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a: object) -> None:  # quiet
+            pass
+
+        def _ok_flavor(self) -> bool:
+            if self.headers.get("Metadata-Flavor") != "Google":
+                self.send_response(403)
+                self.end_headers()
+                return False
+            return True
+
+        def do_GET(self) -> None:  # noqa: N802
+            if not self._ok_flavor():
+                return
+            u = urlparse(self.path)
+            if u.path != "/computeMetadata/v1/instance/attributes/aroh-release-request":
+                self.send_response(404)
+                self.end_headers()
+                return
+            q = parse_qs(u.query)
+            last = q.get("last_etag", ["NONE"])[0]
+            with md.cond:
+                if md.request is not None and last == f"e{md.etag}":
+                    md.cond.wait(timeout=0.5)
+                if md.request is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                body, tag = md.request.encode(), f"e{md.etag}"
+            self.send_response(200)
+            self.send_header("ETag", tag)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_PUT(self) -> None:  # noqa: N802
+            if not self._ok_flavor():
+                return
+            n = int(self.headers.get("Content-Length", "0"))
+            v = self.rfile.read(n).decode()
+            key = self.path.split("/instance/guest-attributes/", 1)[1]
+            md.guest[key] = v
+            md.puts.append(f"{key}={v}")
+            self.send_response(200)
+            self.end_headers()
+
+    return H
+
+
+FAKE_REMOTE = f"""#!/usr/bin/env bash
+echo "$1 $2 $3" >> "$AROH_TEST_CALLS"
+echo "==> [aroh] build for $2"
+echo "    admin {FAKE_MAIL} gets the invite"
+echo "    header Authorization: Bearer {FAKE_TOKEN}"
+echo "    the key {FAKE_TOKEN} in a log line"
+echo "    CRM_ZOHO_CLIENT_SECRET={FAKE_SECRET}"
+echo "AROH-ORG slug=default admins={FAKE_MAIL}"
+[ "$2" = "{BAD_SHA}" ] && {{ echo "AROH-SWITCH from=- to=$2 state=refused seconds=0 flip_at=-"; echo "AROH-REMOTE cmd=$1 rc=1"; exit 1; }}
+echo "AROH-SWITCH from=- to=$2 state=switched seconds=3 flip_at=1"
+echo "AROH-LIVE sha=$2"
+echo "AROH-REMOTE cmd=$1 rc=0"
+"""
+
+
+@pytest.fixture()
+def agent(tmp_path: Path):
+    md = FakeMetadata()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _handler(md))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    shutil.copy(GCP / "aroh-ops-agent.sh", lib / "ops-agent.sh")
+    shutil.copy(GCP / "release_request.py", lib / "release_request.py")
+    (lib / "remote_release.sh").write_text(FAKE_REMOTE, encoding="utf-8")
+    (tmp_path / "releases" / SHA).mkdir(parents=True)
+    (tmp_path / "app").symlink_to(tmp_path / "releases" / SHA)
+    env = {
+        **os.environ,
+        "AROH_AGENT_MD": f"http://127.0.0.1:{srv.server_address[1]}/computeMetadata/v1",
+        "AROH_AGENT_STATE": str(tmp_path / "state"),
+        "AROH_AGENT_RUN": str(tmp_path / "run"),
+        "AROH_AGENT_LIB": str(lib),
+        "AROH_AGENT_SERIAL": str(tmp_path / "serial.log"),
+        "AROH_AGENT_LIVE_LINK": str(tmp_path / "app"),
+        "AROH_TEST_CALLS": str(tmp_path / "calls"),
+    }
+    procs: list[subprocess.Popen[bytes]] = []
+
+    def start() -> None:
+        procs.append(
+            subprocess.Popen(
+                ["bash", str(lib / "ops-agent.sh")],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        )
+        md.wait_guest("aroh-release/agent", "ready ")
+
+    yield md, tmp_path, start
+    for p in procs:
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGTERM)
+            p.wait(timeout=10)
+    srv.shutdown()
+
+
+def _send(md: FakeMetadata, rid: str, **kw: object) -> None:
+    md.set_request(_req(id=rid, at=int(time.time()), **kw))
+
+
+def _calls(tmp: Path) -> list[str]:
+    p = tmp / "calls"
+    return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
+def test_agent_runs_a_release_once_and_reports_it(agent) -> None:
+    md, tmp, start = agent
+    _send(md, "rel-1")
+    start()
+    md.wait_guest("aroh-release/state", "rel-1 done 0")
+    assert _calls(tmp) == [f"release {SHA} 123"]
+    assert md.guest["aroh-release/live"] == SHA
+    lines = md.guest["aroh-release/lines"]
+    assert f"AROH-SWITCH from=- to={SHA} state=switched" in lines and "AROH-REMOTE cmd=release rc=0" in lines
+    serial = (tmp / "serial.log").read_text(encoding="utf-8")
+    assert f"aroh-release[rel-1]: AROH-LIVE sha={SHA}" in serial
+    assert "AROH-OPS id=rel-1 cmd=release by=dev.box phase=start rc=-" in serial
+    assert "AROH-OPS id=rel-1 cmd=release by=dev.box phase=done rc=0" in serial
+    # The same id again (a new etag, the same request) runs nothing.
+    md.set_request(md.request or "")
+    time.sleep(2)
+    assert _calls(tmp) == [f"release {SHA} 123"]
+    # A failed release reports its rc.
+    _send(md, "rel-2", sha=BAD_SHA)
+    md.wait_guest("aroh-release/state", "rel-2 done 1")
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"sha": "A" * 40},
+        {"cmd": "restart", "sha": "-", "backup": "-"},
+        {"backup": "1;id"},
+        {"at": 1},
+    ],
+)
+def test_agent_refuses_a_bad_request_and_runs_nothing(agent, kw: dict[str, object]) -> None:
+    md, tmp, start = agent
+    start()
+    md.set_request(_req(id="bad-1", **({"at": int(time.time())} | kw)))
+    md.wait_guest("aroh-release/state", "bad-1 done 2")
+    assert _calls(tmp) == []
+    assert "AROH-OPS id=bad-1 cmd=refused" in (tmp / "serial.log").read_text(encoding="utf-8")
+
+
+def test_agent_status_reports_the_box_and_runs_no_release(agent) -> None:
+    md, tmp, start = agent
+    start()
+    _send(md, "st-1", cmd="status", sha="-", backup="-")
+    md.wait_guest("aroh-release/state", "st-1 done 0")
+    status = md.guest["aroh-ops/status"]
+    assert f"live {SHA}" in status and "unit acb-gateway " in status and "disk / " in status
+    assert _calls(tmp) == []
+
+
+def test_nothing_secret_reaches_the_serial_port_or_a_guest_attribute(agent) -> None:
+    """⚠️ Project viewers read both. The fake release prints an address, a token
+    in a header and in text, and a secret value. None may come out."""
+    md, tmp, start = agent
+    start()
+    _send(md, "sec-1")
+    md.wait_guest("aroh-release/state", "sec-1 done 0")
+    _send(md, "sec-2", cmd="status", sha="-", backup="-")
+    md.wait_guest("aroh-release/state", "sec-2 done 0")
+    out = (tmp / "serial.log").read_text(encoding="utf-8") + "\n".join(md.puts)
+    assert "admin <email> gets the invite" in out  # the line came, redacted
+    for leak in (FAKE_MAIL, FAKE_TOKEN, FAKE_SECRET, "@example"):
+        assert leak not in out, leak
+    assert "Bearer <redacted>" in out and "CRM_ZOHO_CLIENT_SECRET=<redacted>" in out
+
+
+def test_agent_reads_no_env_file_and_prints_no_environment() -> None:
+    text = "\n".join(
+        line
+        for line in (GCP / "aroh-ops-agent.sh").read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    for bad in (".env", "environ", "printenv", "secrets ", "set -x", "declare -p"):
+        assert bad not in text, bad
+    # Every write to a guest attribute goes through redact.
+    ga = text.split("ga() {", 1)[1].split("\n}", 1)[0]
+    assert "redact" in ga
+
+
+# ── the busy check of the REAL remote_release.sh ────────────────────────────
+
+FAKE_SYSTEMCTL = """#!/usr/bin/env bash
+# list-units ... PATTERN: print each unit of $AROH_TEST_UNITS that matches.
+[ "$1" = list-units ] || exit 0
+pat="${@: -1}"
+for u in $AROH_TEST_UNITS; do [[ "$u" == $pat ]] && echo "$u loaded active running x"; done
+exit 0
+"""
+
+
+@pytest.mark.parametrize(
+    ("units", "busy"),
+    [
+        ("aroh-ops-agent.service caddy.service", False),
+        ("aroh-release-agent.service", False),
+        ("aroh-release-1797446050.service aroh-ops-agent.service", True),
+    ],
+)
+def test_the_busy_check_sees_only_a_release_unit(tmp_path: Path, units: str, busy: bool) -> None:
+    """Review of PR 4638, BLOCKER: the glob aroh-release-* matched the agent's
+    own unit, which is always active, so every release stopped with rc 3."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "systemctl").write_text(FAKE_SYSTEMCTL, encoding="utf-8")
+    (bindir / "systemctl").chmod(0o755)
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "AROH_TEST_UNITS": units}
+    r = subprocess.run(
+        ["bash", str(GCP / "remote_release.sh"), "nothing", "-", "-"],
+        env=env, capture_output=True, text=True, timeout=30,
+    )
+    said_busy = "a release runs on this VM" in r.stderr
+    assert said_busy is busy, (r.returncode, r.stderr[-300:])
+    if busy:
+        assert r.returncode == 3
+    else:
+        assert r.returncode != 3
