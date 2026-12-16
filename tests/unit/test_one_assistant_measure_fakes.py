@@ -152,3 +152,18 @@ def test_a_new_mail_card_answer_parses_and_the_fake_sends_it() -> None:
     assert gateway.unknown == []
     assert _run(gateway.get("/email/contacts/sent-from", {"emails": mb.KIRAN})) == {
         mb.KIRAN: mb.WORK}
+
+
+def test_a_cc_with_a_name_counts_as_its_address() -> None:
+    """``kiran_in_cc``: the gateway reads "Kiran <kiran@...>" with ``parseaddr``."""
+    from evals.one_assistant_measure import checks as ck
+
+    named = ck.Observation(arm="pack", email_calls=[
+        ("compose_reply", {"email_id": "e1", "cc": [f"Kiran <{mb.KIRAN}>"]}, "ok")])
+    assert ck.KINDS["cc"](named, mb.KIRAN) is True
+    in_card = ck.Observation(arm="pack", gateway=[
+        ("POST", "/email/reply-card", {"message_id": "e1", "cc": [mb.KIRAN.upper()]})])
+    assert ck.KINDS["cc"](in_card, mb.KIRAN) is True
+    other = ck.Observation(arm="pack", email_calls=[
+        ("compose_reply", {"email_id": "e1", "cc": ["Kiran <kiran@elsewhere.test>"]}, "ok")])
+    assert ck.KINDS["cc"](other, mb.KIRAN) is False
