@@ -488,6 +488,8 @@ SECRETS=(
   "gmail-oauth-secret:operator"
   "outlook-oauth-id:operator"
   "outlook-oauth-secret:operator"
+  "zoho-client-id:operator"
+  "zoho-client-secret:operator"
   "cc-org-key:operator"
 )
 
