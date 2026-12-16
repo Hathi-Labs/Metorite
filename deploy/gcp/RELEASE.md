@@ -353,6 +353,15 @@ VM.
 | `infra.sh release <sha>` | The backup, then the release of §4 |
 | `infra.sh rollback` | The rollback of §6 |
 | `infra.sh status` | The live sha, the units, the disk, the memory and the last AROH-* lines (guest attribute `aroh-ops/status`) |
+| `infra.sh logs <since> [unit]` | The allow-listed events of one unit since `30m`, `6h` or up to `7d` (default `acb-gateway`). Only their numbers and a few plain words. Rows on serial port 2 (task 6365) |
+| `infra.sh sql <template>` | One fixed read-only query of `deploy/gcp/ops_sql/`: `agent_run_timings` or `agent_run_summary`. Rows on serial port 2 (task 6365) |
+
+`logs` keeps only the events of `ops_logs.py`, which are the events of the
+Metorite eval. Of each event it keeps the fields with a number. It also keeps
+a few named fields, such as `model` and `tier`, when the value is one plain word. An address, an id of a person and free text never
+pass. `sql` runs as `acb`, with only the `PG*` names of the app `.env`, in a
+read-only session and a `BEGIN READ ONLY` block. A new query is a new file in
+`ops_sql/` and a new name in `release_request.py`, in a reviewed pull request.
 
 Each command writes an `AROH-OPS` line, with its id, command, operator, phase
 and rc, to the journal and to the serial port. The audit log of `setMetadata`
@@ -370,7 +379,7 @@ secret value comes out.
 already has root on the VM, through `startup-script` and a reset. The agent
 takes only the commands of its allow-list.
 
-**Later commands.** `logs`, `sql <template>`, `restart <unit>` and `flags`
-come in later slices of task 6362. Each one reaches the VM with an ordinary
+**Later commands.** `restart <unit>` and `flags` come in a later slice
+(task 6366). Each one reaches the VM with an ordinary
 release, because the release installs the new agent. No second bootstrap is
 needed.
