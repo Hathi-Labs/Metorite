@@ -392,7 +392,7 @@ def test_one_hand_started_workflow_builds_for_both_systems():
     flow = _workflow()
     # YAML reads the key `on` as True.
     assert list(flow[True]) == ["workflow_dispatch"]
-    assert set(flow[True]["workflow_dispatch"]["inputs"]) == {"brand", "link_url", "version"}
+    assert set(flow[True]["workflow_dispatch"]["inputs"]) == {"brand", "version"}
     jobs = flow["jobs"]
     assert {name: job["runs-on"] for name, job in jobs.items()} == {
         "windows": "windows-latest",
@@ -451,6 +451,7 @@ def test_the_macos_job_names_the_package_of_the_brand():
         "apps/connectors/tally_bridge/dist/*Connector-${{",
         "steps.ver.outputs.version",
         "}}-arm64.pkg.sha256",
+        "apps/connectors/tally_bridge/dist/dist-macos.json",
     ]
 
 
@@ -471,11 +472,12 @@ def test_each_smoke_run_installs_a_file_that_the_build_makes():
     assert "dist/ArohConnectorSetup-0.0.1.exe" in pr
 
 
-def test_both_builds_take_the_link_default_of_the_dispatch():
+def test_both_builds_take_the_link_url_of_the_brand():
     text = (REPO / WORKFLOW).read_text(encoding="utf-8")
     assert "-LinkUrl $env:BRIDGE_LINK_URL" in text
     assert '-b "$BRIDGE_BRAND" -l "$BRIDGE_LINK_URL"' in text
-    assert text.count("BRIDGE_LINK_URL: ${{ inputs.link_url }}") == 3
+    assert text.count("BRIDGE_LINK_URL: ${{ steps.link.outputs.link_url }}") == 4
+    assert "inputs.link_url" not in text
 
 
 def test_bj2_a_server_2022_job_installs_the_build_and_runs_the_bc_reader():
