@@ -484,6 +484,13 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         ("2026-12-17T01:00:01Z [info     ] agent.stream_run_start actor=jo@x.com user_id=7 run_id=9", None),
         ("not a log line", None),
         ('{"event":{"a":1},"ms":3}', None),
+        # The two forms seen on aroh-app-test (task 6365): ANSI console, and a time with a space.
+        ("\x1b[2m2026-12-16T19:22:18.882949Z\x1b[0m [\x1b[32m\x1b[1minfo     \x1b[0m] "
+         "\x1b[1magent.run_timing              \x1b[0m \x1b[36mtotal_ms\x1b[0m=\x1b[35m4120\x1b[0m "
+         "\x1b[36mactor\x1b[0m=\x1b[35mjo@x.com\x1b[0m",
+         "2026-12-16T19:22:18.882949Z agent.run_timing total_ms=4120"),
+        ("2026-12-16 19:22:17 [info     ] ai_route.chosen tier=2 kind=chat request=r-1 user_id=9",
+         "2026-12-16T19:22:17 ai_route.chosen tier=2 kind=chat request=r-1"),
         ("2026-12-17T01:00:01Z [info     ] mcp.attached servers=[1,{2:3}] n=1",
          "2026-12-17T01:00:01Z mcp.attached n=1"),
     ],
