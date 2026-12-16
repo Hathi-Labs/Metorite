@@ -58,7 +58,9 @@ case "$conf" in gcp.conf|gcp.prod.conf) ;; *) fail "AROH_CONF must be gcp.conf o
 # Every setting comes from the file, never from the operator's shell: an
 # exported AROH_DEMO_EMAIL, for one, must not reach production's metadata
 # and then EXECUTIVE_EMAILS. So each inherited AROH_* name goes, except AROH_CONF.
-for v in $(compgen -v AROH_); do [ "$v" = AROH_CONF ] || unset "$v"; done
+# AROH_RELEASE_VIA stays too: it picks the channel, and it holds no value of
+# the stack (task 6362). The check below allows only ssh or metadata.
+for v in $(compgen -v AROH_); do case "$v" in AROH_CONF|AROH_RELEASE_VIA) ;; *) unset "$v" ;; esac; done
 # shellcheck source=deploy/gcp/gcp.conf
 . "$here/$conf"
 # Optional settings. gcp.prod.conf sets them, and gcp.conf leaves them out.
