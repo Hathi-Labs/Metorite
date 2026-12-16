@@ -338,7 +338,7 @@ VM.
 
 1. `infra.sh` writes the request as the metadata key `aroh-release-request`.
    It is JSON: `id`, `cmd`, `sha`, `backup`, `at` and `by`.
-2. On the VM, `aroh-release-agent.service` long-polls that key. It checks
+2. On the VM, `aroh-ops-agent.service` long-polls that key. It checks
    each field with `release_request.py`: the allow-list of commands, the
    patterns, and an age under 15 minutes. It runs each id once.
 3. The agent runs the command as root. Each output line goes to serial port 1

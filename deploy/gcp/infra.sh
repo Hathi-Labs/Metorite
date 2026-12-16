@@ -64,7 +64,7 @@ for v in $(compgen -v AROH_); do [ "$v" = AROH_CONF ] || unset "$v"; done
 # Optional settings. gcp.prod.conf sets them, and gcp.conf leaves them out.
 AROH_SQL_ADDRESS_PREFIX="${AROH_SQL_ADDRESS_PREFIX:-10.41.}"
 # How `release` and `rollback` reach the VM (task 6362): ssh (IAP SSH, needs
-# the OS Login role on an OS Login VM) or metadata (aroh-release-agent.sh,
+# the OS Login role on an OS Login VM) or metadata (aroh-ops-agent.sh,
 # needs only project rights). gcp.prod.conf sets metadata.
 AROH_RELEASE_VIA="${AROH_RELEASE_VIA:-ssh}"
 case "$AROH_RELEASE_VIA" in ssh|metadata) ;; *) fail "AROH_RELEASE_VIA must be ssh or metadata" ;; esac
@@ -608,7 +608,7 @@ status() {
   if [[ "$(ga_get agent | head -1)" == ready* ]]; then
     say "The VM, from its ops agent (live sha, units, disk, memory, last AROH-* lines)"
     local rc=0
-    RELEASE_OUT="$(mktemp)"; trap 'rm -f "${RELEASE_OUT:-}" "${REQ_FILE:-}"' EXIT
+    RELEASE_OUT="$(mktemp)"; trap 'rm -f "${RELEASE_OUT:-}" "${REQ_FILE:-}"; rm -rf "${RUN_DIR:-}"' EXIT
     vm_release_md status - - || rc=$?
     [ -s "$RELEASE_OUT" ] || ga_get status aroh-ops
     [ "$rc" = 0 ] || note "!! the status request ended with rc $rc"
@@ -640,7 +640,7 @@ redeploy() {
 
 # The script that runs as root on the VM is deploy/gcp/remote_release.sh.
 # Over SSH this side sends it on stdin. Over metadata the agent on the VM runs
-# its own copy of it (aroh-release-agent.sh).
+# its own copy of it (aroh-ops-agent.sh).
 
 # vm_release CMD SHA BACKUP: run remote_release.sh on the VM over the channel
 # of AROH_RELEASE_VIA, keep its output in the file $RELEASE_OUT, and copy each
@@ -649,7 +649,7 @@ redeploy() {
 vm_release() {
   local rc=0 line
   RELEASE_OUT="$(mktemp)"
-  trap 'rm -f "${RELEASE_OUT:-}" "${REQ_FILE:-}"' EXIT
+  trap 'rm -f "${RELEASE_OUT:-}" "${REQ_FILE:-}"; rm -rf "${RUN_DIR:-}"' EXIT
   if [ "$AROH_RELEASE_VIA" = metadata ]; then
     vm_release_md "$1" "$2" "$3" || rc=$?
   else
@@ -707,7 +707,11 @@ print(start + cut)
 # getSerialPortOutput on the project.
 vm_release_md() {
   local cmd="$1" sha="$2" backup="$3" id agent st t0 rc="" taken=0
-  agent="$(ga_get agent)"
+  agent="$(ga_get agent | head -1)"
+  if [[ "$agent" == boot-wait* ]]; then
+    note "!! the boot deploy of $AROH_VM still runs. The agent takes requests after it. Wait, then run again. Nothing changed."
+    return 4
+  fi
   if [[ "$agent" != ready* ]]; then
     note "!! no release agent answers on $AROH_VM (the guest attribute aroh-release/agent is empty)."
     note "   The agent comes with the boot of a commit that has it: run ONE redeploy (RELEASE.md §9.4). Nothing changed on the VM."
@@ -740,7 +744,16 @@ vm_release_md() {
       "$id "*) taken=1 ;;
     esac
     if [ "$taken" = 0 ] && [ $(( $(date +%s) - t0 )) -gt 180 ]; then
-      gcloud compute instances remove-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --keys=aroh-release-request >/dev/null 2>&1 || true
+      # Remove the key only while it still holds this id: a second operator
+      # may have written a newer request. Then read the state once more: the
+      # agent may have taken it just before the removal.
+      if gcloud compute instances describe "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+           --format='value(metadata.items.aroh-release-request)' 2>/dev/null | grep -qF "\"$id\""; then
+        gcloud compute instances remove-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --keys=aroh-release-request >/dev/null 2>&1 || true
+      fi
+      case "$(ga_get state | head -1)" in
+        "$id "*) taken=1; continue ;;
+      esac
       note "!! the agent did not take request $id in 180 s. The request is removed, and the agent refuses it after 15 min anyway."
       return 5
     fi
@@ -807,7 +820,7 @@ ref_follows_live() {
     note "the SSH session gave no AROH-LIVE line. Reading the live folder once no release runs (up to 60 min)"
     # shellcheck disable=SC2016  # the text runs on the VM
     live="$(gcloud compute ssh "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --tunnel-through-iap \
-      --command='for i in $(seq 1 720); do [ -z "$(systemctl list-units --plain --no-legend --state=active,activating "aroh-release-*")" ] && { basename "$(readlink /opt/acb/app)"; exit 0; }; sleep 5; done; echo busy' \
+      --command='for i in $(seq 1 720); do [ -z "$(systemctl list-units --plain --no-legend --state=active,activating "aroh-release-[0-9]*")" ] && { basename "$(readlink /opt/acb/app)"; exit 0; }; sleep 5; done; echo busy' \
       2>/dev/null | tr -d '\r' | tail -1 || true)"
   fi
   if [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
