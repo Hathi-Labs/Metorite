@@ -12,7 +12,10 @@
 #   bash deploy/gcp/infra.sh secrets       make each missing secret (no value printed)
 #   bash deploy/gcp/infra.sh dbuser        make the Cloud SQL user acb with its secret password
 #   bash deploy/gcp/infra.sh vm            make the VM. It deploys at its first boot
-#   bash deploy/gcp/infra.sh redeploy REF  point the VM at REF, then reset it
+#   bash deploy/gcp/infra.sh redeploy REF  point the VM at REF, then reset it (downtime)
+#   bash deploy/gcp/infra.sh release REF   build REF beside the live release, then
+#                                          switch, with NO VM restart (AROH-REL, RELEASE.md)
+#   bash deploy/gcp/infra.sh rollback      switch back to the previous release
 #   bash deploy/gcp/infra.sh status        read the VM, the rules and the secrets
 #   bash deploy/gcp/infra.sh psc           make the PSC endpoint of the Cloud SQL instance
 #   bash deploy/gcp/infra.sh configure [REF]  write the metadata of a VM that exists, attach
@@ -609,6 +612,143 @@ redeploy() {
   note "gcloud compute instances tail-serial-port-output $AROH_VM --zone=$AROH_ZONE --project=$AROH_PROJECT"
 }
 
+# ── release / rollback: no VM restart (AROH-REL, task 6345) ─────────────────
+# The VM runs deploy/gcp/release.sh as a transient unit, over IAP SSH. This
+# side takes the Cloud SQL backup first (CLAUDE.md §3a rule 1), writes aroh-ref
+# so that a later boot deploys the same commit, and copies each AROH-* line
+# of the VM to Cloud Logging (log aroh-release). It never calls
+# `instances reset`, `stop` or `start`. RELEASE.md is the runbook.
+
+# The script that runs as root on the VM. $1 is release or rollback, $2 the
+# sha, $3 the backup id. It moves the root clone to the sha, then starts
+# release.sh as a transient unit and follows its journal until it ends.
+# shellcheck disable=SC2016  # the text runs on the VM
+REMOTE_RELEASE='set -euo pipefail
+cmd="$1"; sha="${2:-}"; backup="${3:-}"
+src=/usr/local/lib/aroh/src
+# One release at a time: a second one must not move the root clone under a
+# release that runs. The unit takes the lock itself, so this is the early check.
+if [ -n "$(systemctl list-units --plain --no-legend --state=active,activating "aroh-release-*" 2>/dev/null)" ]; then
+  echo "!! a release runs on this VM. Wait for it." >&2; exit 3
+fi
+src_before="$(git -C "$src" rev-parse HEAD)"
+case "$cmd" in
+  release)
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "!! not a full sha" >&2; exit 2; }
+    [[ "$backup" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "!! no backup id" >&2; exit 2; }
+    git -C "$src" fetch -q --prune origin "+refs/heads/*:refs/remotes/origin/*"
+    git -C "$src" cat-file -e "$sha^{commit}" 2>/dev/null || git -C "$src" fetch -q origin "$sha"
+    git -C "$src" checkout -q --detach --force "$sha"
+    git -C "$src" clean -q -fdx
+    chown -R root:root "$src" ;;
+  rollback) ;;
+  *) echo "!! unknown command" >&2; exit 2 ;;
+esac
+[ -f "$src/deploy/gcp/release.sh" ] || { echo "!! the root clone has no release.sh" >&2; exit 2; }
+install -d -m 0700 /run/aroh
+unit="aroh-release-$(date +%s)"
+rcf="/run/aroh/$unit.rc"
+systemd-run --quiet --unit="$unit" --collect -p Type=exec --setenv=AROH_BACKUP_ID="$backup"   /bin/bash -c "bash \"\$1\" \"\$2\" \"\$3\"; echo \$? > \"\$4\"" sh "$src/deploy/gcp/release.sh" "$cmd" "$sha" "$rcf"
+journalctl -u "$unit" -n all -f -o cat &
+jp=$!
+# The unit writes its rc as its last act. A unit that dies first (an OOM
+# kill, a stop) writes none: the loop ends when the unit is gone.
+# A failed read of the state (D-Bus under load) waits and reads again.
+while [ ! -s "$rcf" ]; do
+  st="$(systemctl show -p ActiveState --value "$unit" 2>/dev/null)" || { sleep 2; continue; }
+  case "$st" in inactive|failed) sleep 2; [ -s "$rcf" ] || echo 99 > "$rcf" ;; *) sleep 2 ;; esac
+done
+sleep 2; kill "$jp" 2>/dev/null || true
+rc="$(cat "$rcf")"; rm -f "$rcf"
+# A release that did not switch puts the root clone back where it was, so a
+# rollback never runs the scripts of a refused commit. A rollback leaves the
+# root clone at the newest scripts: an older commit may have no release.sh.
+if [ "$cmd" = release ] && [ "$rc" != 0 ] && [ "$(basename "$(readlink /opt/acb/app)")" != "$sha" ]; then
+  git -C "$src" checkout -q --detach --force "$src_before" && git -C "$src" clean -q -fdx
+fi
+echo "AROH-LIVE sha=$(basename "$(readlink /opt/acb/app)")"
+echo "AROH-REMOTE cmd=$cmd rc=$rc"
+exit "$rc"'
+
+# vm_release CMD SHA BACKUP: run REMOTE_RELEASE on the VM, keep its output in
+# the file $RELEASE_OUT, and copy each AROH-* line to Cloud Logging. The file
+# holds member addresses (AROH-ORG), so it goes at the exit.
+vm_release() {
+  local rc=0 line
+  RELEASE_OUT="$(mktemp)"
+  trap 'rm -f "${RELEASE_OUT:-}"' EXIT
+  gcloud compute ssh "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --tunnel-through-iap \
+    --command="sudo bash -s -- $1 $2 $3" <<<"$REMOTE_RELEASE" 2>&1 | tee "$RELEASE_OUT" || rc=$?
+  grep -aE '^AROH-[A-Z-]+ ' "$RELEASE_OUT" | while IFS= read -r line; do
+    gcloud logging write aroh-release "$AROH_VM: $line" "${P[@]}" --severity=NOTICE >/dev/null 2>&1 \
+      || note "!! could not write to Cloud Logging: ${line:0:80}"
+  done
+  return "$rc"
+}
+
+release() {
+  local ref="${1:?release needs a git ref, such as a commit SHA}" sha bid bstatus
+  [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "the ref '$ref' holds a character that is not allowed"
+  # A release always pins a sha, on test and on production (pin_ref).
+  sha="$(pin_ref "$ref")"
+  mode=apply; check
+  say "1. The Cloud SQL backup of $AROH_SQL_INSTANCE, before any migration"
+  gcloud sql backups create --instance="$AROH_SQL_INSTANCE" "${P[@]}" \
+    --description="aroh release ${sha:0:12}" >/dev/null \
+    || fail "the backup failed. Nothing changed on the VM."
+  read -r bid bstatus < <(gcloud sql backups list --instance="$AROH_SQL_INSTANCE" "${P[@]}" \
+    --filter="description='aroh release ${sha:0:12}'" --sort-by=~windowStartTime --limit=1 \
+    --format='value(id,status)' 2>/dev/null || true) || true
+  { [ "${bstatus:-}" = SUCCESSFUL ] && [[ "${bid:-}" =~ ^[0-9]+$ ]]; } \
+    || fail "the backup is not SUCCESSFUL (id '${bid:-none}', status '${bstatus:-none}'). Nothing changed on the VM."
+  printf 'AROH-BACKUP instance=%s id=%s status=%s sha=%s\n' "$AROH_SQL_INSTANCE" "$bid" "$bstatus" "$sha"
+  gcloud logging write aroh-release "$AROH_VM: AROH-BACKUP instance=$AROH_SQL_INSTANCE id=$bid status=$bstatus sha=$sha" \
+    "${P[@]}" --severity=NOTICE >/dev/null 2>&1 || note "!! could not write AROH-BACKUP to Cloud Logging"
+  say "2. The startup script of this checkout (aroh-ref stays until the switch)"
+  gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+    --metadata-from-file=startup-script="$here/startup.sh" >/dev/null
+  say "3. release.sh on $AROH_VM, over IAP SSH"
+  local rc=0
+  vm_release release "$sha" "$bid" || rc=$?
+  ref_follows_live
+  [ "$rc" = 0 ] || fail "the release did not switch, or its after phase failed. Read the output above. The AROH-SWITCH line says which."
+}
+
+# ref_follows_live: aroh-ref names the commit that serves, so a boot deploys
+# what serves and never a refused commit. It reads the live folder from the
+# VM (AROH-LIVE), or over a new SSH call when the first one dropped.
+ref_follows_live() {
+  local live
+  live="$(tr -d '\r' < "$RELEASE_OUT" | sed -nE 's/^AROH-LIVE sha=([0-9a-f]{40})$/\1/p' | tail -1)"
+  if ! [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
+    # The SSH session dropped. The release unit may still run, and the live
+    # folder changes at its switch. So read it only when no release runs:
+    # the VM prints "busy" while one does, and then nothing is written.
+    note "the SSH session gave no AROH-LIVE line. Reading the live folder once no release runs (up to 60 min)"
+    # shellcheck disable=SC2016  # the text runs on the VM
+    live="$(gcloud compute ssh "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --tunnel-through-iap \
+      --command='for i in $(seq 1 720); do [ -z "$(systemctl list-units --plain --no-legend --state=active,activating "aroh-release-*")" ] && { basename "$(readlink /opt/acb/app)"; exit 0; }; sleep 5; done; echo busy' \
+      2>/dev/null | tr -d '\r' | tail -1 || true)"
+  fi
+  if [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
+    gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --metadata="aroh-ref=$live" >/dev/null \
+      || { note "!! could not write aroh-ref=$live. Set it by hand before any restart."; return 0; }
+    note "aroh-ref=$live: the commit that serves, so a later boot deploys it"
+  else
+    note "!! could not read the live commit of $AROH_VM. aroh-ref is NOT changed. Set it by hand to the live sha before any restart:"
+    note "   ssh, then readlink /opt/acb/app"
+  fi
+}
+
+rollback() {
+  local rc=0
+  mode=apply; check
+  say "Rollback on $AROH_VM, over IAP SSH"
+  vm_release rollback - - || rc=$?
+  ref_follows_live
+  [ "$rc" = 0 ] || fail "the rollback did not switch. Read the output above."
+}
+
 case "$cmd" in
   plan)     say "PLAN: nothing runs. Each command that apply and vm run:"; mode=plan; infra; vm ;;
   check)    check ;;
@@ -620,5 +760,7 @@ case "$cmd" in
   psc)      mode=apply; check; psc ;;
   configure) mode=apply; check; configure "${1:-}" ;;
   redeploy) redeploy "${1:-}" ;;
-  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status or redeploy." ;;
+  release)  release "${1:-}" ;;
+  rollback) rollback ;;
+  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status, redeploy, release or rollback." ;;
 esac

@@ -32,9 +32,18 @@
 #      (AROH-DEPLOYED), then the database read (AROH-PROBE). Step 7 prints
 #      the edge line (AROH-EDGE).
 #
-# Fence: tests/unit/test_gcp_deploy.py.
+# THE PHASES (AROH-REL, task 6345). AROH_DEPLOY_PHASE picks the steps:
+#   all     (the default, the boot path of startup.sh) every step, 1 to 9,
+#   build   steps 1 to 6, in the NEW release folder (AROH_APP_DIR), while the
+#           live release keeps serving. Step 3 keeps a running Redis,
+#   after   steps 7b to 9, after release.sh switched the live path to the
+#           new folder. release.sh does step 7 itself, with the candidates.
+#
+# Fence: tests/unit/test_gcp_deploy.py, tests/unit/test_gcp_release.py.
 # ════════════════════════════════════════════════════════════════════════════
 set -euo pipefail
+phase="${AROH_DEPLOY_PHASE:-all}"
+case "$phase" in all|build|after) ;; *) printf '!! AROH_DEPLOY_PHASE must be all, build or after\n' >&2; exit 1 ;; esac
 # shellcheck source=deploy/gcp/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_aroh_vm
@@ -47,7 +56,12 @@ export_names "$AROH_ETC/stack.conf" APP_URL API_URL OPERATOR_URL DEMO_EMAIL BRAN
 cd "$APP"
 sha="$(src_sha)"
 [ "$(as_acb git -C "$APP" rev-parse HEAD)" = "$sha" ] || fail "the app clone is not at the commit of the root clone (${sha:0:12})"
-say "Deploying ${sha:0:12}"
+say "Deploying ${sha:0:12} (phase $phase, folder $APP)"
+# build runs in a release folder, and after runs on the live path.
+case "$phase" in
+  build) [ "$APP" != "$APP_LINK" ] || fail "the build phase runs in a release folder (AROH_APP_DIR), never on the live path" ;;
+  after) [ "$APP" = "$APP_LINK" ] || fail "the after phase runs on the live path $APP_LINK" ;;
+esac
 
 wait_ready() {  # NAME URL SECONDS
   local _
@@ -77,6 +91,7 @@ wait_up() {
   fail "$1 did not answer on $2 in $3 s"
 }
 
+if [ "$phase" != after ]; then
 # ── 1. The write paths of the gateway sandbox ───────────────────────────────
 # deploy/hostinger/acb-gateway.service.d/50-hardening.conf binds each path,
 # and a path that does not exist stops the start. scripts/vps_apply.sh makes
@@ -105,7 +120,18 @@ bash /usr/local/lib/acb/root_env.sh
 
 # ── 3. Redis ────────────────────────────────────────────────────────────────
 say "3. Redis"
-systemctl restart acb.service
+# A release (phase build) keeps a running Redis: a restart stops the live
+# gateway's queue for some seconds. A change of the compose file takes effect
+# at the next boot, or at `infra.sh redeploy`.
+if [ "$phase" = build ]; then
+  # A restart of acb.service restarts the live gateway too (Requires=), with
+  # no candidate. So a release never restarts it: it stops instead.
+  docker exec acb-redis redis-cli ping 2>/dev/null | grep -qx PONG \
+    || fail "Redis does not answer, and a release does not restart it. Use infra.sh redeploy."
+  note "Redis runs, kept (phase build)"
+else
+  systemctl restart acb.service
+fi
 for _ in $(seq 1 30); do
   docker exec acb-redis redis-cli ping 2>/dev/null | grep -qx PONG && break
   sleep 1
@@ -200,7 +226,18 @@ build_next() {  # DIR NAME
 say "6. The Next.js builds"
 build_next "$APP/workbench/control_plane" "the app"
 build_next "$APP/workbench/operator_console" "the operator console"
+fi  # phase != after: steps 1 to 6
 
+if [ "$phase" = build ]; then
+  say "Build phase done for ${sha:0:12} in $APP. release.sh starts the candidates next."
+  exit 0
+fi
+if [ "$phase" = after ]; then
+  # Step 5b ran in the build phase. Step 7b needs its switch.
+  cc_switch="$(md_key instance/attributes/aroh-cc-deployment-key)" || exit 1
+fi
+
+if [ "$phase" = all ]; then
 # ── 7. The services ─────────────────────────────────────────────────────────
 say "7. The services"
 systemctl restart acb-customer-console.service
@@ -216,6 +253,8 @@ if [ "$(cat "$AROH_RUN/acb-workbench.code")" = 503 ]; then
 fi
 systemctl restart acb-operator-console.service
 wait_ready acb-operator-console http://127.0.0.1:3002/ 90
+
+fi  # phase all: the four services of step 7. The edge below runs in all and after.
 
 # The MCP edge (AROH-7b, task 4927). Its env file sets no
 # AGENT_ACCESS_ENABLED, so it is DARK: every route answers 404, and a 404
