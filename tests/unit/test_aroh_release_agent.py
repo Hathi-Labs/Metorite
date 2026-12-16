@@ -39,8 +39,13 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 GCP = ROOT / "deploy" / "gcp"
 sys.path.insert(0, str(GCP))
+# Write no deploy/gcp/__pycache__: other tests walk deploy/gcp and read each
+# file as UTF-8, and a .pyc there fails them when they share a shard (PR 4639).
+_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
 import ops_logs  # noqa: E402
 import release_request  # noqa: E402
+
+sys.dont_write_bytecode = _bytecode
 
 SHA = "a" * 40
 BAD_SHA = "f" * 40  # the fake remote_release.sh fails on this one
