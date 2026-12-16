@@ -275,8 +275,9 @@ fi
 # none, the render reads only the key aroh-demo-playground-prod, never the
 # test key. Exactly `on`, on the VM aroh-prod-1 in the project aroh-prod
 # with ACB_ENV=prod, turns on the same Kaveri lines. The demo AI is never
-# read there. ARTIFACT_REGISTRY_ENABLED and CALENDAR_EVENTS stay off there
-# unless the key aroh-demo-prod-boxwide is `on` too (below).
+# read there. The key aroh-demo-prod-boxwide (below) sets DEMO_ON, which no
+# template line reads now: the artifact registry and the calendar events are
+# on for every org (task 6359).
 demo_org=""
 demo_where=""
 if [ "$seed" = none ]; then
@@ -314,11 +315,11 @@ if [ "$seed" = demo ]; then
     fi
   fi
 fi
-# The two box switches ARTIFACT_REGISTRY_ENABLED and CALENDAR_EVENTS have no
-# org list. The test path turns them on with the Kaveri flags. On production
-# they would reach the live org Dewin too, so the production path turns them
-# on only when a SECOND key, aroh-demo-prod-boxwide, is exactly `on`. The key
-# is read only inside the open production path. infra.sh never writes it.
+# DEMO_ON: true on the test path, and on the production path only when a
+# SECOND key, aroh-demo-prod-boxwide, is exactly `on`. The key is read only
+# inside the open production path. infra.sh never writes it. Since task 6359
+# no template line reads DEMO_ON: the artifact registry and the calendar
+# events are on for every org of every box.
 demo_on=false
 if [ "$demo_where" = test ]; then
   demo_on=true
@@ -327,7 +328,7 @@ elif [ "$demo_where" = prod ]; then
   boxwide="${boxwide%x}"
   if [ "$boxwide" = on ]; then
     demo_on=true
-    note "aroh-demo-prod-boxwide is on: the artifact registry and the calendar events reach every org of the box, Dewin too"
+    note "aroh-demo-prod-boxwide is on: DEMO_ON is true"
   fi
 fi
 # with_org LIST ORG: the comma LIST with ORG added once. An empty ORG keeps LIST.
