@@ -13,7 +13,8 @@
 #   1. release_dir.sh: the folder /opt/aroh/releases/<sha>. The first run
 #      adopts the old layout (release_dir.sh, ADOPT),
 #   2. bootstrap.sh: the units, Caddy and the packages, as at a boot. Caddy
-#      restarts only when its file changed (once, for the side ports),
+#      restarts only when its file changed (the side ports on the first
+#      release, then each change of caddy/Caddyfile.template),
 #   3. render_env.sh: the env files of the NEW folder (render one),
 #   4. deploy.sh, phase build, in the NEW folder: uv sync, the migrations
 #      (db_init.sh), the deployment key (step 5b, render two), the two

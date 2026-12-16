@@ -2,7 +2,9 @@
 
 <!-- ste-tier: strict -->
 
-**Task:** 6345. **Status:** built 2026-12-15, not yet run on a VM.
+**Tasks:** 6345 (the build) and 6362 (the probe, the choice of design, the
+production runbook). **Status:** built 2026-12-15, not yet run on a VM.
+§10 says why this design and not two VMs.
 
 `infra.sh redeploy <sha>` restarts the whole VM. The site is down for 10 to 15
 minutes. `infra.sh release <sha>` builds the new commit beside the live one,
@@ -24,7 +26,8 @@ AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback        # production
 1. It takes a Cloud SQL backup of the instance and waits for `SUCCESSFUL`.
    It prints `AROH-BACKUP`. A failed backup stops it, and the VM does not
    change.
-2. It writes `aroh-ref=<sha>`, so that a later boot deploys the same commit.
+2. It writes the startup script. It writes `aroh-ref` only after the run,
+   from the `AROH-LIVE` line. A later boot then deploys the sha that serves.
 3. It runs `deploy/gcp/release.sh` on the VM, over IAP SSH, as a transient
    unit. A dropped SSH session does not stop the release.
 4. It copies each `AROH-*` line of the VM to Cloud Logging, log `aroh-release`.
@@ -39,7 +42,9 @@ back.
 ## 2. What you need first
 
 - The firewall rule for SSH from IAP (`infra.sh apply --with-iap-ssh`).
-- An account that may make a Cloud SQL backup and write a log entry.
+- An account that may make a Cloud SQL backup and write a log entry
+  (`roles/logging.logWriter`). Without that role, `infra.sh` prints
+  `could not write to Cloud Logging` and goes on.
 - Your own SSH identity. Never use a key or a sign-in of the owner.
 
 ## 3. The layout on the VM
@@ -65,9 +70,10 @@ before it and the new one.
 ## 4. The order of `release.sh release <sha>`
 
 1. `release_dir.sh prepare`: the folder of the new sha.
-2. `bootstrap.sh`: the units and Caddy, as at a boot. ⚠️ Caddy restarts once,
-   on the first release, because its file gets the side ports. That is a
-   blip of about 1 s.
+2. `bootstrap.sh`: the units and Caddy, as at a boot. ⚠️ Caddy restarts when
+   its rendered file changed. That is the first release (the side ports).
+   It is also the first release after each change of the template. Each
+   restart is a blip of about 1 to 2 seconds on all sites.
 3. `render_env.sh` for the new folder (render one).
 4. `deploy.sh`, phase `build`, in the new folder. It runs `uv sync`, the
    migrations, the deployment key with render two, and the two Next.js
@@ -113,6 +119,17 @@ upstream that is up.
    they serve with no time limit (`state=failed-candidates-serve`). The next
    release refuses until a person stops them.
 
+⚠️ **The api site has an active health check (task 6362).** A gateway that
+starts accepts on port 8080 about 10 seconds before it serves. On the test
+VM on 2026-12-16, each switch held api requests for about 10 seconds in step
+5. So Caddy reads `/health` of each api upstream each second, with a limit of
+2 seconds for each check. It sends to an upstream only after two checks
+pass. Three failed checks take it out. While no api upstream passes, Caddy
+holds each request and tries again for up to 30 seconds
+(`lb_try_duration`). So a false "down" costs a wait of about 2 seconds,
+not an error. The side port 18080 fails its check each second outside a
+release. Caddy writes each failure to its journal, and nothing reads it.
+
 The evidence line:
 
 ```
@@ -140,23 +157,163 @@ rollback.
 | The order keeps an upstream up for each site at each moment | `bash scripts/aroh/zdr_rehearsal.sh <out>` | Any Linux machine |
 | Caddy falls back to the side port, the build, the migrations, the `AROH-*` lines in Cloud Logging | The run of §8 | The test VM |
 
+**The run of 2026-12-16 on the test VM (task 6362).** The release, the
+refusal of a broken build and the rollback worked. Each `AROH-SWITCH` line
+said `switched` or `refused`. The probe found two gaps:
+
+- Each switch held api requests for about 10 seconds. The active health
+  check of §5 is the fix, and a second run on the same day proved it. A
+  release and a rollback each showed `failed=0 gaps=0`. The slowest second
+  took 1.15 seconds. The release that installed the new Caddyfile had one failed line
+  at the Caddy restart, as §4 step 2 says.
+- The rollback took 92 seconds, not 30. The candidates start the whole stack
+  before the switch.
+
+The account of the run could not write to Cloud Logging
+(`IAM_PERMISSION_DENIED`). The `AROH-*` lines are in the output of
+`infra.sh` only.
+
 ## 8. Prove it on the test VM
 
-Run each step from your own machine, in the test project only.
+Two people, or one person and the fleet. The person who has signed gcloud in
+runs the release. Any machine runs the probe, because it only reads.
 
-1. In one terminal, start the loop. It keeps its log:
+1. The probe. It reads `api /version`, `app /signin` and `operator /` once a
+   second, and writes one line for each second:
 
    ```bash
-   while :; do printf '%s %s\n' "$(date -u +%T)" \
-     "$(curl -s -o /dev/null -w '%{http_code} %{time_total}' -m 30 https://app.<base>/signin)"; \
-     sleep 1; done | tee zdr_curl.log
+   bash scripts/aroh/zdt_probe.sh 34-180-1-64.sslip.io zdt_probe.log 1800
    ```
 
-2. In a second terminal: `bash deploy/gcp/infra.sh release <new sha>`.
+   To stop it early, make the file `zdt_probe.log.stop`. At the end it writes
+   `zdt_probe.log.summary`:
+
+   ```
+   ZDT-PROBE lines=<n> failed=<n> gaps=<n> slowest_ms=<n> slow_limit_ms=2000 first_sha=<sha> last_sha=<sha>
+   ZDT-SWITCH at=<UTC time> from=<sha> to=<sha>
+   ```
+
+   A line fails on a bad code, on a curl error such as a cut body, and when a
+   request takes more than 2 seconds. Caddy holds a request for up to 30
+   seconds while no upstream is up, so a slow 200 counts as downtime. A gap is
+   a step of more than 2 seconds between two lines. The exit code is 0 only when the run has lines,
+   `failed=0` and `gaps=0`.
+
+2. In a second terminal: `bash deploy/gcp/infra.sh release <new sha>`. The new
+   sha must hold `deploy/gcp/release.sh`, because the VM runs the scripts of
+   the sha that it releases.
 3. For a broken build, push a branch whose `workbench/control_plane` build
    fails. Run `release` with it. Expect `state=refused`, and the old sha in
    `https://api.<base>/version`.
 4. Run `bash deploy/gcp/infra.sh rollback`. Expect `state=switched` with
-   `seconds` under 30.
-5. Check that the loop log holds no code other than 200. Then read the
-   lines in Cloud Logging: `gcloud logging read 'logName:"aroh-release"' --project=<project> --limit=50`.
+   `seconds` under 30. The first rollback goes to the adopted folder (§3).
+   So open the app pages after it, and sign in. Write down the result. The
+   production runbook (§9.3) needs it.
+5. Stop the probe. The summary must say `failed=0` and `gaps=0`. It must hold
+   one `ZDT-SWITCH` line for each switch. Then read the lines in Cloud Logging:
+   `gcloud logging read 'logName:"aroh-release"' --project=<project> --limit=50`.
+
+## 9. Production: `aroh-prod-1`
+
+First, §8 must pass on the test VM. Then Ishaan must approve the production
+release on task 6362.
+
+### 9.1 What a person checks once (the operator machine)
+
+The release needs no new VM, no load balancer and no new IAM role for the VM.
+The operator account needs the rights that `redeploy` already uses, plus IAP
+SSH, a Cloud SQL backup and a log write. Run these on your own machine, as
+yourself. They only read:
+
+```bash
+ME="$(gcloud config get-value account)"
+gcloud projects get-iam-policy aroh-prod --flatten='bindings[].members' \
+  --filter="bindings.members:user:$ME" --format='value(bindings.role)'
+gcloud compute firewall-rules describe aroh-prod-vpc-allow-iap-ssh --project=aroh-prod \
+  --format='value(sourceRanges.list(),allowed[].map().firewall_rule().list(),targetTags.list())'
+gcloud compute instances describe aroh-prod-1 --zone=asia-south1-a --project=aroh-prod \
+  --format='value(machineType.basename(),status)'
+```
+
+The first command passes when it lists `roles/owner`. It also passes when it
+lists both `roles/editor` and `roles/iap.tunnelResourceAccessor`. The owner
+role, or the editor role, gives the backup (`cloudsql.backupRuns.create`), the
+log write, the metadata write and the SSH key in the instance metadata. The
+IAP role gives only the tunnel. The VM blocks project SSH keys, so
+`gcloud compute ssh` puts your key in the instance metadata.
+
+The second command passes when it shows `35.235.240.0/20`, `tcp:22` and
+`prod`.
+
+Only the Google admin grants a role. Ishaan asks. When the operator has
+`roles/editor` and no IAP role, the admin runs this one grant:
+
+```bash
+gcloud projects add-iam-policy-binding aroh-prod \
+  --member="user:<operator email>" --role=roles/iap.tunnelResourceAccessor
+```
+
+If the rule does not exist: `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh apply --with-iap-ssh`.
+It makes only what is missing.
+
+### 9.2 The release
+
+1. Check out the commit to release. It must hold `deploy/gcp/release.sh`.
+2. On any machine, start the probe:
+   `bash scripts/aroh/zdt_probe.sh aroh.si zdt_prod.log 3600`.
+3. On the operator machine:
+   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh release <sha>`.
+   Step 1 of it takes the Cloud SQL backup and prints `AROH-BACKUP`. That is
+   the backup of CLAUDE.md §3a rule 1. Without `status=SUCCESSFUL`, nothing
+   changes on the VM.
+4. ⚠️ The first release adopts the old layout (§3). Caddy restarts in §4
+   step 2 when its file changed. That is the first release, and the first
+   release after each change of the Caddyfile. Expect one gap of 1 to 2
+   seconds in the probe on such a run. Write it down as expected. Each
+   other release must show `failed=0`.
+5. Read the output for `AROH-SWITCH ... state=switched` and `AROH-LIVE`.
+   Then stop the probe and read its summary.
+6. Report on the task, in one comment. Give the act and the box `aroh-prod-1`.
+   Give the `AROH-BACKUP` and `AROH-SWITCH` lines. Give the sha of
+   `https://api.aroh.si/version` and the probe summary.
+
+### 9.3 When it goes wrong
+
+| What you see | Do this |
+|---|---|
+| `state=refused` | The old sha serves. ⚠️ The units, Node and the Caddyfile of the refused sha stay installed (step 2 ran). If the refused sha changed a unit file, run `redeploy <live sha>` at a quiet time. Otherwise fix the build, then release again |
+| `state=rolled-back` | The new units did not start. The old sha serves. Read `journalctl -u aroh-release-*` on the VM |
+| `state=switched`, but the new sha is bad | `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback`. It does no migration. ⚠️ On the FIRST release, the rollback goes to the adopted folder (§3). Use it only when the app-page check of §8 step 4 passed on the test VM. Otherwise use `redeploy <old sha>`, which has the old outage |
+| `state=failed-candidates-serve` | The candidates serve. Ask before the next act. The next release refuses until a person stops the candidates |
+| The VM does not answer at all | `redeploy <live sha>` restarts the VM and builds it. That is the old path, with its outage |
+
+## 10. Why this design, and not two VMs (task 6362)
+
+Ishaan asked for a deploy with no downtime on 2026-12-16. Two designs fit.
+
+| | (a) On the box: build beside, then switch (this file) | (b) Two VMs behind a load balancer, one at a time |
+|---|---|---|
+| Downtime | None. Caddy sends each request to the side port while the live units restart. The first release has one gap of about 1 s. A rotation of the app database password and a change of the compose file still need `redeploy` (§4), with its outage | None, when the health check of the load balancer is right |
+| Cost a month | Nothing new | About USD 130 for a second `e2-standard-4`, about USD 18 for the forwarding rule, plus the traffic. About USD 150 or more |
+| New infra | None | An instance template, a managed instance group, a health check, a backend service, a URL map, an HTTPS proxy with a Google certificate, a global IP, a firewall rule for `35.191.0.0/16` and `130.211.0.0/22`, and new DNS records. All of it is the work of a person |
+| New IAM | None | The admin role for the load balancer and the group, for the person who makes it |
+| State on the box | `data` moves to `/opt/aroh/shared/data`, and each release links to it. Redis stays in its compose unit | `data` must move off the box first (a bucket), because two VMs do not share a disk. Redis runs on the box in docker compose, so it must move to a shared Redis (Memorystore), at more cost |
+| Background loops | The candidate turns off the 4 loops with an off flag. The other loops claim with `FOR UPDATE SKIP LOCKED` | Every loop runs on two VMs all the time. Each loop must be safe to run twice, or run on one VM only |
+| Memory | The build and the candidate run beside the live units. The prod box has 16 GB. The test box has 8 GB, so watch it there | Each VM builds alone |
+| Built | Yes, PR 4627 | No |
+
+**Migrations (R6), the same in both.** The migrations run once, before the
+new code takes traffic, while the old code serves. So each migration must be
+an expand step that the old code survives: nullable, with a default, never a
+rename in place. A contract step (a drop, a NOT NULL) ships in a later
+release, after no live code reads the old shape. A rollback runs no
+migration. So the old code meets the new schema, and R6 makes that safe.
+
+**The choice: (a).** It removes the outage now, with no cost, no new infra and
+no IAM grant. It is one release path, the one of PR 4627.
+
+(b) also keeps
+the site up when a VM fails. But a person must make its infra. It also needs
+a move of `data` off the box, and a check of each loop. Take (b) only when Aroh needs a
+second VM for load or for failover. Then the switch of (a) still runs on each
+VM.
