@@ -168,19 +168,19 @@ def test_a_run_stops_before_a_chat_that_would_start_in_a_peak_band(monkeypatch, 
     assert data["rows"] and data["stopped"] is None
 
 
-# ── the owner ceiling of USD 10 (task 3649) ──────────────────────────────────
+# ── the owner ceiling of USD 60 (task 3649, raised for task 6364) ────────────
 
 
-def test_the_owner_ceiling_is_ten_dollars() -> None:
+def test_the_owner_ceiling_is_sixty_dollars() -> None:
     """Mutation: raise ``OWNER_SPEND_CEILING_USD`` -> red."""
-    assert spend.OWNER_SPEND_CEILING_USD == 10.0 == run.OWNER_SPEND_CEILING_USD
+    assert spend.OWNER_SPEND_CEILING_USD == 60.0 == run.OWNER_SPEND_CEILING_USD
 
 
-def test_the_ceiling_gate_allows_up_to_ten_and_refuses_above() -> None:
-    """Mutation: drop the ``> ceiling`` check in ``ceiling_gate`` -> 6+5 passes -> red."""
-    assert spend.ceiling_gate(5.0, 0.0) == (True, "")
-    assert spend.ceiling_gate(5.0, 5.0) == (True, "")
-    ok, why = spend.ceiling_gate(6.0, 5.0)
+def test_the_ceiling_gate_allows_up_to_sixty_and_refuses_above() -> None:
+    """Mutation: drop the ``> ceiling`` check in ``ceiling_gate`` -> 31+30 passes -> red."""
+    assert spend.ceiling_gate(30.0, 0.0) == (True, "")
+    assert spend.ceiling_gate(30.0, 30.0) == (True, "")
+    ok, why = spend.ceiling_gate(31.0, 30.0)
     assert not ok and "ceiling" in why
 
 
@@ -197,7 +197,7 @@ def test_live_main_refuses_above_the_ceiling_before_any_credential(monkeypatch, 
 
     monkeypatch.setattr(run, "router_env", boom)
     monkeypatch.setattr(run, "_preflight", boom)
-    code = run.main(["--live", "--budget-usd", "6", "--spent-before", "5"])
+    code = run.main(["--live", "--budget-usd", "31", "--spent-before", "30"])
     assert code == run.EXIT_NO_GO == 2
     assert "ceiling" in capsys.readouterr().out
 

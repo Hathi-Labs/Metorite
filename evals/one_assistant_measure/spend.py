@@ -115,9 +115,10 @@ def peak_gate(now: datetime, allow_peak: bool) -> tuple[bool, str]:
                    "Pass --allow-peak to run now.")
 
 
-#: The owner approved USD 10 of live eval spend in total (task 3649). A run
-#: whose budget plus the spend of earlier chunks is above it does not start.
-OWNER_SPEND_CEILING_USD = 10.0
+#: The owner ceiling of live eval spend in total (task 3649). A run whose
+#: budget plus the spend of earlier chunks is above it does not start.
+# 2026-12-17: raised from 10 to 60 by Ishaan (Aroh decider, D270) for the task 6364 full comparative run; see task 6364.
+OWNER_SPEND_CEILING_USD = 60.0
 
 
 def ceiling_gate(budget: float, spent_before: float) -> tuple[bool, str]:
