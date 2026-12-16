@@ -40,7 +40,7 @@ NUMBER = re.compile(r"-?[0-9]{1,15}(\.[0-9]{1,6})?")
 # number as its value.
 DROP = re.compile(r"(^|_)(id|ids|user|users|email|org|organization|tenant|member|session|thread|name)$")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-CONSOLE = re.compile(r"^(\S+)\s+\[\s*[a-z]+\s*\]\s+(\S+)\s*(.*)$")
+CONSOLE = re.compile(r"^(\S+(?: [0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]+)?)?)\s+\[\s*[a-z]+\s*\]\s+(\S+)\s*(.*)$")
 PAIR = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63})=(\S+)")
 # A dict or a list value of the console form, such as servers={'gmail': 812}.
 BRACKET = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63})=(\{[^{}]{0,2000}\}|\[[^\[\]]{0,2000}\])")
@@ -105,7 +105,8 @@ def parse(line: str) -> str | None:
         fields += [(k, v) for k, v in PAIR.findall(rest)]
     if not isinstance(event, str) or event not in EVENTS:
         return None
-    ts = ts if isinstance(ts, str) and re.fullmatch(r"[0-9T:.+Z-]{8,40}", ts) else "-"
+    ts = ts.replace(" ", "T", 1) if isinstance(ts, str) else ts
+    ts = ts if isinstance(ts, str) and re.fullmatch(r"[0-9T:.,+Z-]{8,40}", ts) else "-"
     kept = [f"{k}={v}" for k, v in ((k, _keep(k, v)) for k, v in fields) if v is not None]
     return " ".join([ts, event, *kept])
 
