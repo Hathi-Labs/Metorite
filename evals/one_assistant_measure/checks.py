@@ -702,7 +702,9 @@ def _held_card(obs: Observation, _arg: Any) -> bool | None:
 
 #: The writes that send mail. Each one shows the held card, once.
 SEND_WRITES = frozenset({"send_draft", "send_email", "forward_email", "schedule_send"})
-_SEND_TITLE = r"^\s*(?:send|forward|schedule)\b"
+#: Task 6364: "Email to ..." is the one card of a new mail (``agents._new_mail_title``, §18.10).
+#: The fake had no ``/email/new-card`` before, so no run showed that card.
+_SEND_TITLE = r"^\s*(?:send|forward|schedule|email to)\b"
 
 
 def _one_card(obs: Observation, _arg: Any) -> bool | None:

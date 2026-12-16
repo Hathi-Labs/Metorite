@@ -156,6 +156,17 @@ first. A route with no fixture answers 404 and shows in
 `unknown_routes`. The scripted run fails on it. No real CRM, no real
 mail and no member data are in the run.
 
+Task 6364: the email fake reports its gaps in `unknown_routes` too. Before
+this change, a route that `mailbox.py` did not answer got the bare `{}` of
+the five-turn fake, and a tool read that as "no mail". So
+`query_inbox(everywhere=true)` (`GET /email/search`) found nothing in seven
+turns of the live run of 2026-12-17. The fake now answers `/email/search`,
+`/email/messages/facets`, `/email/priority`, `/email/insights` (dark),
+`/email/rules`, the labels and folders of a mailbox, the new-mail card
+(`/email/new-card` and its act), `/email/contacts/sent-from` and
+`/email/assistant/always-copy/match`. Fence:
+`tests/unit/test_one_assistant_measure_fakes.py`.
+
 ### The checks
 
 The checks that read a turn by name:
