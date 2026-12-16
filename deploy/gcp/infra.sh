@@ -17,6 +17,10 @@
 #                                          switch, with NO VM restart (AROH-REL, RELEASE.md)
 #   bash deploy/gcp/infra.sh rollback      switch back to the previous release
 #   bash deploy/gcp/infra.sh status        read the VM, the rules and the secrets
+#   bash deploy/gcp/infra.sh logs SINCE [UNIT]  the allow-listed events of a unit
+#                                          (default acb-gateway), SINCE like 6h
+#   bash deploy/gcp/infra.sh sql TEMPLATE  one fixed read-only query
+#                                          (agent_run_timings, agent_run_summary)
 #   bash deploy/gcp/infra.sh psc           make the PSC endpoint of the Cloud SQL instance
 #   bash deploy/gcp/infra.sh configure [REF]  write the metadata of a VM that exists, attach
 #                                          its static IP. It never starts the VM. On
@@ -672,43 +676,51 @@ ga_get() {
     --query-path="${2:-aroh-release}/$1" --format='value(value)' 2>/dev/null || true
 }
 
-# serial_follow ID: print the new lines "aroh-release[ID]: ..." of serial
-# port 1, without the prefix, from the byte offset in $SERIAL_OFF. Only whole
-# lines count, so a line that the port is still writing waits for the next call.
+# serial_follow ID [PORT PREFIX]: print the new lines "aroh-release[ID]: ..."
+# of serial port 1 (or "PREFIX[ID]: ..." of PORT), without the prefix, from the
+# byte offset in $SERIAL_OFF (port 1) or $SERIAL2_OFF (another port). Only
+# whole lines count, so a line that the port still writes waits for the next call.
 serial_follow() {
-  local out
+  local out port="${2:-1}" pre="${3:-aroh-release}" off
+  if [ "$port" = 1 ]; then off="$SERIAL_OFF"; else off="$SERIAL2_OFF"; fi
   out="$(gcloud compute instances get-serial-port-output "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
-    --port=1 --start="$SERIAL_OFF" --format=json 2>/dev/null)" || return 0
+    --port="$port" --start="$off" --format=json 2>/dev/null)" || return 0
   python3 -I -c '
 import json, sys
-rid, off = sys.argv[1], int(sys.argv[2])
+rid, off, prefix = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 try:
     d = json.loads(sys.stdin.read())
 except Exception:
     print(off); sys.exit(0)
 data = (d.get("contents") or "").encode("utf-8", "replace")
 start = int(d.get("start") or off)
+if start > off:
+    sys.stderr.write("!! the serial port dropped %d bytes before this read (its buffer is about 1 MB)\n" % (start - off))
 cut = data.rfind(b"\n") + 1
-pre = "aroh-release[%s]: " % rid
+pre = "%s[%s]: " % (prefix, rid)
 for raw in data[:cut].decode("utf-8", "replace").splitlines():
     line = raw.strip("\r")
     i = line.find(pre)
     if i >= 0:
         sys.stderr.write(line[i + len(pre):] + "\n")
 print(start + cut)
-' "$1" "$SERIAL_OFF" <<<"$out" 2> "$RUN_DIR/new" > "$RUN_DIR/off" || true
+' "$1" "$off" "$pre" <<<"$out" 2> "$RUN_DIR/new" > "$RUN_DIR/off" || true
   tee -a "$RELEASE_OUT" < "$RUN_DIR/new"
   local next; next="$(cat "$RUN_DIR/off" 2>/dev/null)"
-  [[ "$next" =~ ^[0-9]+$ ]] && SERIAL_OFF="$next"
+  if [[ "$next" =~ ^[0-9]+$ ]]; then
+    if [ "$port" = 1 ]; then SERIAL_OFF="$next"; else SERIAL2_OFF="$next"; fi
+  fi
   return 0
 }
 
-# vm_release_md CMD SHA BACKUP: the metadata channel (task 6362). Write the
-# request, then follow serial port 1 and the guest attributes until the agent
-# says done. It needs no SSH: setMetadata, getGuestAttributes and
+# vm_release_md CMD SHA BACKUP [FIELDS]: the metadata channel (task 6362). Write
+# the request, then follow serial port 1 and the guest attributes until the
+# agent says done. FIELDS is more JSON for logs and sql (task 6365), checked by
+# the caller, such as ,"since":"6h","unit":"acb-gateway". Their rows come on
+# serial port 2, read once the agent says done. It needs no SSH: setMetadata, getGuestAttributes and
 # getSerialPortOutput on the project.
 vm_release_md() {
-  local cmd="$1" sha="$2" backup="$3" id agent st t0 rc="" taken=0
+  local cmd="$1" sha="$2" backup="$3" fields="${4:-}" id agent st t0 rc="" taken=0
   agent="$(ga_get agent | head -1)"
   if [[ "$agent" == boot-wait* ]]; then
     note "!! the boot deploy of $AROH_VM still runs. The agent takes requests after it. Wait, then run again. Nothing changed."
@@ -725,13 +737,19 @@ vm_release_md() {
   SERIAL_OFF="$(gcloud compute instances get-serial-port-output "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
     --port=1 --start=0 --format='value(next)' 2>/dev/null || echo 0)"
   [[ "$SERIAL_OFF" =~ ^[0-9]+$ ]] || SERIAL_OFF=0
+  SERIAL2_OFF=0
+  if [ -n "$fields" ]; then
+    SERIAL2_OFF="$(gcloud compute instances get-serial-port-output "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+      --port=2 --start=0 --format='value(next)' 2>/dev/null || echo 0)"
+    [[ "$SERIAL2_OFF" =~ ^[0-9]+$ ]] || SERIAL2_OFF=0
+  fi
   id="$(date -u +%Y%m%dT%H%M%SZ)-$cmd-${sha:0:12}"
   REQ_FILE="$RUN_DIR/request.json"
   # "by" names the operator with no e-mail address: project viewers read the
   # console. The audit log of setMetadata holds the Google identity.
   local by; by="$(printf '%s.%s' "$(id -un)" "$(hostname -s)" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-64)"
-  printf '{"id":"%s","cmd":"%s","sha":"%s","backup":"%s","at":%s,"by":"%s"}\n' \
-    "$id" "$cmd" "$sha" "$backup" "$(date +%s)" "$by" > "$REQ_FILE"
+  printf '{"id":"%s","cmd":"%s","sha":"%s","backup":"%s","at":%s,"by":"%s"%s}\n' \
+    "$id" "$cmd" "$sha" "$backup" "$(date +%s)" "$by" "$fields" > "$REQ_FILE"
   note "request $id (agent: $agent)"
   gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
     --metadata-from-file=aroh-release-request="$REQ_FILE" >/dev/null \
@@ -764,8 +782,19 @@ vm_release_md() {
       return 6
     fi
   done
+  # logs and sql: the rows on serial port 2, up to the end line of this id.
+  if [ -n "$fields" ]; then
+    local _
+    for _ in $(seq 1 60); do
+      serial_follow "$id" 2 aroh-ops
+      grep -q '^AROH-OPS-END ' "$RELEASE_OUT" && break
+      sleep 3
+    done
+    grep -q '^AROH-OPS-END ' "$RELEASE_OUT" \
+      || note "!! serial port 2 gave no end line. The agent says: $(ga_get result aroh-ops | head -1)"
+  fi
   # The serial port can lose a line. The guest attribute holds the AROH-* lines.
-  if [ "$cmd" != status ] && ! grep -q '^AROH-REMOTE ' "$RELEASE_OUT"; then
+  if [ "$cmd" = release ] || [ "$cmd" = rollback ] && ! grep -q '^AROH-REMOTE ' "$RELEASE_OUT"; then
     note "the serial port gave no AROH-REMOTE line. The AROH-* lines of the guest attribute:"
     ga_get lines | tee -a "$RELEASE_OUT"
   fi
@@ -835,6 +864,29 @@ ref_follows_live() {
   fi
 }
 
+# ops CMD ARG [UNIT]: logs and sql over the metadata channel (task 6365). The
+# rows print on stdout. They come from serial port 2, which project viewers
+# read, so the agent sends only allow-listed fields, through its redact filter.
+ops() {
+  local cmd="$1" fields rc=0
+  mode=apply; check
+  case "$cmd" in
+    logs)
+      [[ "${2:-}" =~ ^[1-9][0-9]{0,3}[mhd]$ ]] || fail "logs SINCE [UNIT]: SINCE like 30m, 6h or 2d (at most 7d)"
+      [[ "${3:-acb-gateway}" =~ ^(acb|acb-[a-z-]+|caddy)$ ]] || fail "logs: UNIT is acb, acb-* or caddy"
+      fields=",\"since\":\"$2\",\"unit\":\"${3:-acb-gateway}\"" ;;
+    sql)
+      [[ "${2:-}" =~ ^[a-z_]{1,64}$ ]] || fail "sql TEMPLATE: agent_run_timings or agent_run_summary"
+      fields=",\"template\":\"$2\"" ;;
+  esac
+  [ "$AROH_RELEASE_VIA" = metadata ] || [[ "$(ga_get agent | head -1)" == ready* ]] \
+    || fail "$cmd needs the ops agent of $AROH_VM (RELEASE.md §11)"
+  say "$cmd on $AROH_VM, over metadata (rows from serial port 2)"
+  RELEASE_OUT="$(mktemp)"; trap 'rm -f "${RELEASE_OUT:-}" "${REQ_FILE:-}"; rm -rf "${RUN_DIR:-}"' EXIT
+  vm_release_md "$cmd" - - "$fields" || rc=$?
+  [ "$rc" = 0 ] || fail "$cmd ended with rc $rc. Read the output above."
+}
+
 rollback() {
   local rc=0
   mode=apply; check
@@ -857,5 +909,7 @@ case "$cmd" in
   redeploy) redeploy "${1:-}" ;;
   release)  release "${1:-}" ;;
   rollback) rollback ;;
-  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status, redeploy, release or rollback." ;;
+  logs)     ops logs "${1:-}" "${2:-}" ;;
+  sql)      ops sql "${1:-}" ;;
+  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status, redeploy, release, rollback, logs or sql." ;;
 esac

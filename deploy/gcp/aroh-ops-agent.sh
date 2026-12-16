@@ -19,6 +19,12 @@
 #        aroh-ops/status (cmd status). Each output line also goes to serial
 #        port 1 as "aroh-release[<id>]: ...". Each command writes an AROH-OPS
 #        line (id, cmd, by, phase, rc, at) to the journal and the console.
+#        logs and sql (task 6365) write their rows to serial port 2 as
+#        "aroh-ops[<id>]: ...", and the count to aroh-ops/result:
+#          logs SINCE UNIT  the journal of one unit, only the allow-listed
+#                           events and their numeric fields (ops_logs.py)
+#          sql TEMPLATE     one fixed read-only template of ops_sql/, as acb
+#                           (ops_sql.sh)
 #
 # ⚠️ Project VIEWERS read the serial port and the guest attributes. So every
 # byte goes through redact(): no e-mail address, no token, no secret value.
@@ -39,12 +45,18 @@ STATE="${AROH_AGENT_STATE:-/var/lib/aroh/ops-agent}"
 RUN="${AROH_AGENT_RUN:-/run/aroh}"
 LIB="${AROH_AGENT_LIB:-/usr/local/lib/aroh}"
 SERIAL="${AROH_AGENT_SERIAL:-/dev/ttyS0}"
+SERIAL2="${AROH_AGENT_SERIAL2:-/dev/ttyS1}"
+JOURNALCTL="${AROH_AGENT_JOURNALCTL:-journalctl}"
 LIVE_LINK="${AROH_AGENT_LIVE_LINK:-/opt/acb/app}"
 MAX_AGE=900
 UNITS="acb-gateway acb-workbench acb-operator-console acb-customer-console acb acb-agent-edge caddy aroh-ops-agent"
 
 install -d -m 0700 "$STATE" "$RUN"
 { exec 3>>"$SERIAL"; } 2>/dev/null || exec 3>/dev/null
+# Port 2 carries the rows of logs and sql. A fast line, so 3000 rows take
+# seconds, not minutes.
+[ -c "$SERIAL2" ] && timeout 5 stty -F "$SERIAL2" 115200 raw -echo clocal 2>/dev/null
+{ exec 4>>"$SERIAL2"; } 2>/dev/null || exec 4>/dev/null
 touch "$STATE/done"
 me="$(sha256sum "$LIB/ops-agent.sh" 2>/dev/null | cut -c1-12)"
 
@@ -56,8 +68,14 @@ redact() {
     -e 's/(Bearer|Basic) [A-Za-z0-9._~+\/=-]+/\1 <redacted>/g' \
     -e 's/(mbt_|sk-|ghp_|gho_|ghs_|github_pat_|xox[abp]-|ya29\.|AIza)[A-Za-z0-9._-]+/<token>/g' \
     -e 's/(-----BEGIN [A-Z ]*PRIVATE KEY-----).*/\1 <redacted>/g' \
-    -e 's/([A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|CLIENT_KEY|DSN)[A-Za-z0-9_]*["]?[=:] *)[^ ,;]+/\1<redacted>/gI'
+    -e 's/\x1f//g' \
+    -e 's/\b([A-Za-z0-9_]*(tokens|token_ms)[A-Za-z0-9_]*)=([0-9]+([.][0-9]+)?)([ ,;|]|$)/\1\x1f=\3\5/g' \
+    -e 's/([A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|CLIENT_KEY|DSN)[A-Za-z0-9_]*["]?[=:] *)[^ ,;]+/\1<redacted>/gI' \
+    -e 's/\x1f=/=/g'
 }
+# The two \x1f lines (task 6365): a count of tokens (tokens=, total_tokens=,
+# first_token_ms=) with a plain number stays, so the numbers of logs survive.
+# A singular token=, and every SECRET, PASSWORD or KEY value, still goes.
 say() { printf 'aroh-release[agent]: %s\n' "$*" | redact >&3; }
 # ga NS/KEY VALUE: one guest attribute, through redact. A failure is logged.
 ga() {
@@ -107,6 +125,23 @@ run_req() {  # ID CMD SHA BACKUP
       done
       rc="${PIPESTATUS[0]}"
       rm -f "$copy" ;;
+    logs|sql)
+      # $3 and $4 are the checked slots of release_request.py: the seconds
+      # and the unit for logs, the template for sql. Rows go to port 2 only.
+      if [ "$cmd" = logs ]; then
+        "$JOURNALCTL" -u "$4.service" --since "@$(( $(date +%s) - $3 ))" -o cat --no-pager 2>/dev/null \
+          | python3 -I "$LIB/ops_logs.py" 4000 > "$RUN/ops.out"
+        ps=("${PIPESTATUS[@]}"); rc=$(( ps[0] | ps[1] ))
+      else
+        bash "$LIB/ops_sql.sh" "$3" > "$RUN/ops.out"
+        rc=$?
+      fi
+      redact < "$RUN/ops.out" | while IFS= read -r line; do
+        printf 'aroh-ops[%s]: %s\n' "$id" "$line" >&4
+      done
+      printf 'aroh-ops[%s]: AROH-OPS-END rc=%s\n' "$id" "$rc" >&4
+      ga aroh-ops/result "$id lines=$(wc -l < "$RUN/ops.out") rc=$rc"
+      rm -f "$RUN/ops.out" ;;
     status)
       do_status | redact > "$RUN/status.txt"
       while IFS= read -r line; do printf 'aroh-release[%s]: %s\n' "$id" "$line" >&3; done < "$RUN/status.txt"
