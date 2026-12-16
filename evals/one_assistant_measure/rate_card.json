@@ -31,6 +31,21 @@
       "_note": "The Console provider registry. Not checked against a bill. It is the most expensive model of the card, so it sets the price of an unknown model.",
       "usd_per_1m": {"input_miss": 4.0, "input_hit": 0.4, "output": 20.0},
       "peak": false
+    },
+    "gemini-4-hydrogen": {
+      "_note": "The vendor price of the Aroh production Console (operator.aroh.si, GET /catalog/models, read 2026-12-16 17:52 UTC, task 6364). Not checked against a bill.",
+      "usd_per_1m": {"input_miss": 1.50, "input_hit": 0.075, "output": 7.50},
+      "peak": false
+    },
+    "gemini-3.8-flash": {
+      "_note": "The vendor price of the Aroh production Console (operator.aroh.si, GET /catalog/models, read 2026-12-16 17:52 UTC, task 6364). Not checked against a bill.",
+      "usd_per_1m": {"input_miss": 0.75, "input_hit": 0.075, "output": 3.75},
+      "peak": false
+    },
+    "deepseek-v4-flash": {
+      "_note": "The list prices of deepseek-flash. This is the served name of a direct DeepSeek call (task 6364).",
+      "usd_per_1m": {"input_miss": 0.15, "input_hit": 0.003, "output": 0.60},
+      "peak": true
     }
   }
 }

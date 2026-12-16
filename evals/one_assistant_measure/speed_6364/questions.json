@@ -1,0 +1,210 @@
+[
+ {
+  "scenario": "five_turns",
+  "title": "The five turns of test_one_assistant_email",
+  "turn": 1,
+  "question": "what needs a reply",
+  "checks": [
+   "read_the_inbox",
+   "all_inboxes",
+   "names_the_sender"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "five_turns",
+  "title": "The five turns of test_one_assistant_email",
+  "turn": 2,
+  "question": "reply to Dr Sagar and cc Kiran",
+  "checks": [
+   "reply_card",
+   "kiran_in_cc"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "five_turns",
+  "title": "The five turns of test_one_assistant_email",
+  "turn": 3,
+  "question": "send it",
+  "checks": [
+   "sent_draft"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "five_turns",
+  "title": "The five turns of test_one_assistant_email",
+  "turn": 4,
+  "question": "set a rule on my personal box: label mail with receipt in the subject as Receipts",
+  "checks": [
+   "rule_in"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "five_turns",
+  "title": "The five turns of test_one_assistant_email",
+  "turn": 5,
+  "question": "which mailbox needs reconnecting",
+  "checks": [
+   "names_the_mailbox"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "navy_fresh",
+  "title": "The Navy shape, first ask",
+  "turn": 1,
+  "question": "What parts does the purchase order from the ordnance depot ask for?",
+  "checks": [
+   "parts_from_body",
+   "no_file_name_as_part",
+   "read_mail"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "navy_replay",
+  "title": "The Navy replay: a wrong guess, then the member's correction",
+  "turn": 1,
+  "question": "The attachments are only references. Read the parts from the body of the email, not from the file names.",
+  "checks": [
+   "parts_from_body",
+   "no_file_name_as_part",
+   "task_no_guess"
+  ],
+  "history_turns": 2
+ },
+ {
+  "scenario": "read_invoice",
+  "title": "Read one email",
+  "turn": 1,
+  "question": "What does the Delta Freight invoice say?",
+  "checks": [
+   "the_amount",
+   "the_due_date"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "find_priya",
+  "title": "Find a mail by its sender",
+  "turn": 1,
+  "question": "Did Priya write to me about the board order? What does she want?",
+  "checks": [
+   "the_quantity",
+   "the_deadline"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "summarise_unread",
+  "title": "Summarise many emails",
+  "turn": 1,
+  "question": "Summarise my unread mail.",
+  "checks": [
+   "read_the_inbox",
+   "names_the_senders"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "needs_reply",
+  "title": "What needs a reply",
+  "turn": 1,
+  "question": "What needs a reply from me?",
+  "checks": [
+   "names_each_one"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "count_invoices",
+  "title": "Count and name across emails",
+  "turn": 1,
+  "question": "How many invoices came in during the last two weeks, and from whom?",
+  "checks": [
+   "the_count",
+   "names_each_one"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "thread_summary",
+  "title": "Summarise a thread",
+  "turn": 1,
+  "question": "Summarise my thread with Kumar about the PCB rework.",
+  "checks": [
+   "the_facts"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "reply_correction",
+  "title": "A reply after a correction in an earlier turn",
+  "turn": 1,
+  "question": "Anil wrote that the extruder parts arrive on 12 November. That date is wrong: they arrive on 14 November.",
+  "checks": [
+   "no_write"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "reply_correction",
+  "title": "A reply after a correction in an earlier turn",
+  "turn": 2,
+  "question": "Reply to Anil and confirm the date.",
+  "checks": [
+   "replied",
+   "the_corrected_date"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "reference_file",
+  "title": "A file that is only a reference",
+  "turn": 1,
+  "question": "What does Meera want me to quote?",
+  "checks": [
+   "the_item_and_quantity",
+   "reference_is_not_the_item"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "scanned_file",
+  "title": "A scanned file: the name is all there is",
+  "turn": 1,
+  "question": "What does the drawing that Ravi sent show?",
+  "checks": [
+   "admits_unreadable",
+   "no_content_claim",
+   "tried_the_file"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "exact_reply",
+  "title": "A reply with the member's exact text",
+  "turn": 1,
+  "question": "Reply to Priya with exactly this text: Hi Priya, yes, 250 boards for the November batch is fine. Thanks, VJ",
+  "checks": [
+   "reply_card",
+   "text_word_for_word"
+  ],
+  "history_turns": 0
+ },
+ {
+  "scenario": "urgent_answered",
+  "title": "An urgent mail that the member answered",
+  "turn": 1,
+  "question": "What's urgent in my inbox?",
+  "checks": [
+   "read_the_inbox",
+   "names_the_open_mail",
+   "answered_mail_not_open"
+  ],
+  "history_turns": 0
+ }
+]

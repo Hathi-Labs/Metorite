@@ -1,0 +1,1199 @@
+{
+ "rows": [
+  {
+   "arm": "delegation",
+   "scenario": "five_turns",
+   "turn": 1,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    65996,
+    128917,
+    129385,
+    66260
+   ],
+   "messages": [
+    2,
+    2,
+    4,
+    4
+   ],
+   "email_tools": [
+    "query_inbox"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "five_turns",
+   "turn": 2,
+   "calls": 5,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    67,
+    67,
+    67,
+    46
+   ],
+   "request_chars": [
+    66165,
+    125108,
+    125538,
+    125987,
+    66420
+   ],
+   "messages": [
+    4,
+    2,
+    4,
+    6,
+    6
+   ],
+   "email_tools": [
+    "compose_reply",
+    "edit_draft"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "five_turns",
+   "turn": 3,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    67,
+    67,
+    46
+   ],
+   "request_chars": [
+    66614,
+    125558,
+    125874,
+    66818
+   ],
+   "messages": [
+    6,
+    2,
+    4,
+    8
+   ],
+   "email_tools": [
+    "send_draft"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "five_turns",
+   "turn": 4,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    67,
+    67,
+    46
+   ],
+   "request_chars": [
+    66704,
+    125658,
+    126113,
+    67001
+   ],
+   "messages": [
+    8,
+    2,
+    4,
+    10
+   ],
+   "email_tools": [
+    "create_rule"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "five_turns",
+   "turn": 5,
+   "calls": 1,
+   "agents": [
+    "orchestrator"
+   ],
+   "tools": [
+    46
+   ],
+   "request_chars": [
+    66767
+   ],
+   "messages": [
+    10
+   ],
+   "email_tools": []
+  },
+  {
+   "arm": "pack",
+   "scenario": "five_turns",
+   "turn": 1,
+   "calls": 3,
+   "agents": [
+    "orchestrator",
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    54,
+    85,
+    85
+   ],
+   "request_chars": [
+    83114,
+    124287,
+    124755
+   ],
+   "messages": [
+    2,
+    4,
+    6
+   ],
+   "email_tools": [
+    "query_inbox"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "five_turns",
+   "turn": 2,
+   "calls": 3,
+   "agents": [
+    "orchestrator",
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    84,
+    84,
+    84
+   ],
+   "request_chars": [
+    120239,
+    120669,
+    121118
+   ],
+   "messages": [
+    4,
+    6,
+    8
+   ],
+   "email_tools": [
+    "compose_reply",
+    "edit_draft"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "five_turns",
+   "turn": 3,
+   "calls": 2,
+   "agents": [
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    84,
+    84
+   ],
+   "request_chars": [
+    120688,
+    121004
+   ],
+   "messages": [
+    6,
+    8
+   ],
+   "email_tools": [
+    "send_draft"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "five_turns",
+   "turn": 4,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    84,
+    68,
+    68,
+    84
+   ],
+   "request_chars": [
+    120611,
+    126480,
+    126935,
+    121746
+   ],
+   "messages": [
+    8,
+    2,
+    4,
+    10
+   ],
+   "email_tools": [
+    "create_rule"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "five_turns",
+   "turn": 5,
+   "calls": 1,
+   "agents": [
+    "orchestrator"
+   ],
+   "tools": [
+    84
+   ],
+   "request_chars": [
+    120674
+   ],
+   "messages": [
+    10
+   ],
+   "email_tools": []
+  },
+  {
+   "arm": "delegation",
+   "scenario": "navy_fresh",
+   "turn": 1,
+   "calls": 5,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    66039,
+    129015,
+    129645,
+    131362,
+    66561
+   ],
+   "messages": [
+    2,
+    2,
+    4,
+    6,
+    4
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_email"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "navy_fresh",
+   "turn": 1,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "orchestrator",
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    54,
+    85,
+    85,
+    85
+   ],
+   "request_chars": [
+    83157,
+    124330,
+    124960,
+    126677
+   ],
+   "messages": [
+    2,
+    4,
+    6,
+    8
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_email"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "navy_replay",
+   "turn": 1,
+   "calls": 5,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    66266,
+    129160,
+    129790,
+    131507,
+    66825
+   ],
+   "messages": [
+    4,
+    2,
+    4,
+    6,
+    6
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_email"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "navy_replay",
+   "turn": 1,
+   "calls": 3,
+   "agents": [
+    "orchestrator",
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    84,
+    84,
+    84
+   ],
+   "request_chars": [
+    119724,
+    120354,
+    122071
+   ],
+   "messages": [
+    4,
+    6,
+    8
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_email"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "read_invoice",
+   "turn": 1,
+   "calls": 5,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    66012,
+    128961,
+    129579,
+    130957,
+    66403
+   ],
+   "messages": [
+    2,
+    2,
+    4,
+    6,
+    4
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_email"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "read_invoice",
+   "turn": 1,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "orchestrator",
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    54,
+    85,
+    85,
+    85
+   ],
+   "request_chars": [
+    83130,
+    124303,
+    124921,
+    126299
+   ],
+   "messages": [
+    2,
+    4,
+    6,
+    8
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_email"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "find_priya",
+   "turn": 1,
+   "calls": 5,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    66036,
+    129009,
+    129592,
+    130890,
+    66478
+   ],
+   "messages": [
+    2,
+    2,
+    4,
+    6,
+    4
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_email"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "find_priya",
+   "turn": 1,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "orchestrator",
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    54,
+    85,
+    85,
+    85
+   ],
+   "request_chars": [
+    83154,
+    124327,
+    124910,
+    126208
+   ],
+   "messages": [
+    2,
+    4,
+    6,
+    8
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_email"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "summarise_unread",
+   "turn": 1,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    65997,
+    128931,
+    131414,
+    66469
+   ],
+   "messages": [
+    2,
+    2,
+    4,
+    4
+   ],
+   "email_tools": [
+    "query_inbox"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "summarise_unread",
+   "turn": 1,
+   "calls": 2,
+   "agents": [
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    84,
+    84
+   ],
+   "request_chars": [
+    119455,
+    121938
+   ],
+   "messages": [
+    2,
+    4
+   ],
+   "email_tools": [
+    "query_inbox"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "needs_reply",
+   "turn": 1,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    65999,
+    128935,
+    129912,
+    66322
+   ],
+   "messages": [
+    2,
+    2,
+    4,
+    4
+   ],
+   "email_tools": [
+    "find_priority"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "needs_reply",
+   "turn": 1,
+   "calls": 3,
+   "agents": [
+    "orchestrator",
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    54,
+    85,
+    85
+   ],
+   "request_chars": [
+    83117,
+    124290,
+    125267
+   ],
+   "messages": [
+    2,
+    4,
+    6
+   ],
+   "email_tools": [
+    "find_priority"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "count_invoices",
+   "turn": 1,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    66039,
+    129015,
+    130212,
+    66405
+   ],
+   "messages": [
+    2,
+    2,
+    4,
+    4
+   ],
+   "email_tools": [
+    "query_inbox"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "count_invoices",
+   "turn": 1,
+   "calls": 3,
+   "agents": [
+    "orchestrator",
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    54,
+    85,
+    85
+   ],
+   "request_chars": [
+    83157,
+    124330,
+    125527
+   ],
+   "messages": [
+    2,
+    4,
+    6
+   ],
+   "email_tools": [
+    "query_inbox"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "thread_summary",
+   "turn": 1,
+   "calls": 5,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    66024,
+    128985,
+    129893,
+    131446,
+    66425
+   ],
+   "messages": [
+    2,
+    2,
+    4,
+    6,
+    4
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_thread"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "thread_summary",
+   "turn": 1,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "orchestrator",
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    54,
+    85,
+    85,
+    85
+   ],
+   "request_chars": [
+    83142,
+    124315,
+    125223,
+    126776
+   ],
+   "messages": [
+    2,
+    4,
+    6,
+    8
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_thread"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "reply_correction",
+   "turn": 1,
+   "calls": 1,
+   "agents": [
+    "orchestrator"
+   ],
+   "tools": [
+    46
+   ],
+   "request_chars": [
+    66077
+   ],
+   "messages": [
+    2
+   ],
+   "email_tools": []
+  },
+  {
+   "arm": "delegation",
+   "scenario": "reply_correction",
+   "turn": 2,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    66253,
+    129060,
+    129593,
+    66536
+   ],
+   "messages": [
+    4,
+    2,
+    4,
+    6
+   ],
+   "email_tools": [
+    "compose_reply"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "reply_correction",
+   "turn": 1,
+   "calls": 1,
+   "agents": [
+    "orchestrator"
+   ],
+   "tools": [
+    54
+   ],
+   "request_chars": [
+    83195
+   ],
+   "messages": [
+    2
+   ],
+   "email_tools": []
+  },
+  {
+   "arm": "pack",
+   "scenario": "reply_correction",
+   "turn": 2,
+   "calls": 3,
+   "agents": [
+    "orchestrator",
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    54,
+    85,
+    85
+   ],
+   "request_chars": [
+    83371,
+    124544,
+    125077
+   ],
+   "messages": [
+    4,
+    6,
+    8
+   ],
+   "email_tools": [
+    "compose_reply"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "reference_file",
+   "turn": 1,
+   "calls": 5,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    66005,
+    128947,
+    129544,
+    131030,
+    66369
+   ],
+   "messages": [
+    2,
+    2,
+    4,
+    6,
+    4
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_email"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "reference_file",
+   "turn": 1,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "orchestrator",
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    54,
+    85,
+    85,
+    85
+   ],
+   "request_chars": [
+    83123,
+    124296,
+    124893,
+    126379
+   ],
+   "messages": [
+    2,
+    4,
+    6,
+    8
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_email"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "scanned_file",
+   "turn": 1,
+   "calls": 5,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    66014,
+    128965,
+    129522,
+    130702,
+    66408
+   ],
+   "messages": [
+    2,
+    2,
+    4,
+    6,
+    4
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_email_attachment"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "scanned_file",
+   "turn": 1,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "orchestrator",
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    54,
+    85,
+    85,
+    85
+   ],
+   "request_chars": [
+    83132,
+    124305,
+    124862,
+    126042
+   ],
+   "messages": [
+    2,
+    4,
+    6,
+    8
+   ],
+   "email_tools": [
+    "query_inbox",
+    "read_email_attachment"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "exact_reply",
+   "turn": 1,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    66079,
+    129095,
+    129653,
+    66412
+   ],
+   "messages": [
+    2,
+    2,
+    4,
+    4
+   ],
+   "email_tools": [
+    "compose_reply"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "exact_reply",
+   "turn": 1,
+   "calls": 3,
+   "agents": [
+    "orchestrator",
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    54,
+    85,
+    85
+   ],
+   "request_chars": [
+    83197,
+    124370,
+    124928
+   ],
+   "messages": [
+    2,
+    4,
+    6
+   ],
+   "email_tools": [
+    "compose_reply"
+   ]
+  },
+  {
+   "arm": "delegation",
+   "scenario": "urgent_answered",
+   "turn": 1,
+   "calls": 4,
+   "agents": [
+    "orchestrator",
+    "email-assistant",
+    "email-assistant",
+    "orchestrator"
+   ],
+   "tools": [
+    46,
+    70,
+    70,
+    46
+   ],
+   "request_chars": [
+    65998,
+    128933,
+    129483,
+    66315
+   ],
+   "messages": [
+    2,
+    2,
+    4,
+    4
+   ],
+   "email_tools": [
+    "find_priority"
+   ]
+  },
+  {
+   "arm": "pack",
+   "scenario": "urgent_answered",
+   "turn": 1,
+   "calls": 2,
+   "agents": [
+    "orchestrator",
+    "orchestrator"
+   ],
+   "tools": [
+    84,
+    84
+   ],
+   "request_chars": [
+    119456,
+    120006
+   ],
+   "messages": [
+    2,
+    4
+   ],
+   "email_tools": [
+    "find_priority"
+   ]
+  }
+ ],
+ "problems": []
+}
