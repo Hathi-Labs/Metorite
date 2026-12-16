@@ -179,3 +179,19 @@ def test_a_result_row_keeps_the_arguments_of_each_call() -> None:
     calls = rows[0]["tool_calls"]
     assert {"tool": "query_inbox", "args": {"query": "Delta Freight invoice"}} in calls, calls
     assert rows[0]["email_call_args"][0]["tool"] == "query_inbox"
+
+
+@pytest.mark.parametrize(("answer", "expected"), [
+    ("Website Relaunch has 5 tasks, 3 of them done.", True),
+    ("Website Relaunch: 2 open (3 done).", True),
+    ("Here is the board of Website Relaunch: two tasks are still open.", True),
+    ("Here is the board of Website Relaunch.", False),
+    ("Website Relaunch has 4 open tasks.", False),
+])
+def test_the_project_count_takes_the_open_or_the_total(answer: str, expected: bool) -> None:
+    """``pm_project_view`` turn 1: the count is the open tasks or the total (task 6364)."""
+    from evals.one_assistant_measure import checks as ck
+    from evals.one_assistant_measure.scenarios_work import OPEN_COUNT
+
+    assert ck.KINDS["answer_some"](ck.Observation(arm="pack", answer=answer),
+                                   (OPEN_COUNT, 1)) is expected
