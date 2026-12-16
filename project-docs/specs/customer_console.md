@@ -10114,7 +10114,7 @@ nothing.
 **Verification:** `uv run pytest tests/unit/test_customer_console_credit_price.py`
 against a real Postgres (R8).
 
-### 6A.14 The `decide` task — System One decisions through the Router (CP-13, D75) — CP-13a BUILT 2026-09-23 · CP-13b BUILT 2026-09-23 · CP-13c BUILT 2026-09-24 · CP-13d BUILT 2026-09-24 · CP-13h BUILT 2026-09-24 · `native_gemini` BUILT dark 2026-12-15 (task 6347) · CP-13e to CP-13g SPEC ONLY
+### 6A.14 The `decide` task — System One decisions through the Router (CP-13, D75) — CP-13a BUILT 2026-09-23 · CP-13b BUILT 2026-09-23 · CP-13c BUILT 2026-09-24 · CP-13d BUILT 2026-09-24 · CP-13h BUILT 2026-09-24 · `native_gemini` BUILT dark 2026-12-15 (task 6347) · `native_gemini_decisions` BUILT dark 2026-12-16 (task 6360) · CP-13e to CP-13g SPEC ONLY
 
 ✅ **CP-13h is BUILT, on branch `cp13-aimlapi`.** TypeSafe paused signups, so
 `native_aimlapi` reaches the same Jev through the AI/ML API reseller. The
@@ -10143,6 +10143,52 @@ Verification for `native_gemini`. Start the database first, as for CP-13a.
 uv run pytest tests/unit/test_customer_console_decide.py \
   tests/unit/test_customer_console_decide_gemini.py \
   tests/unit/test_operator_console_vendor_slugs.py \
+  tests/unit/test_operator_console_invocations.py \
+  tests/unit/test_provider_registry.py -q -rs
+cd workbench/operator_console && npx tsc --noEmit \
+  && npx vitest run src/lib/invocation.test.ts src/lib/vocabulary.test.ts
+```
+
+✅ **`native_gemini_decisions` is BUILT and dark (task 6360, 2026-12-16).**
+It calls the Gemini Decisions API (`POST /v1beta/decisions`), and it is the
+planned backup behind Jev on Aroh's `tier-decide`. The operator binds
+`gemini/gemini-decision-2` or `gemini/gemini-decision-1`. The handler sends
+ONE call for every question, with the key in `x-goog-api-key`. The meter
+reads `usage.total_input_tokens`, and the output is 0.
+
+The request sends the shared input once. Each question goes under a
+positional key (`q0`, `q1`), so a caller id never travels. A boolean goes as
+`noul`, with `true_description` and `false_description`. A choice sends the
+caller's own option keys. A score sends an ordered array of levels. The
+answers come back in the Jev shape through `_answer`, and a score keeps the
+Jev meaning.
+
+The handler refuses a request that the vendor cannot hold before any call,
+and the refusal is not terminal. These are the cases: no question or more
+than 1000, and fewer than 2 or more than 255 options. An option key that is
+empty or longer than 128 characters is refused too. So are a blank score
+level, an empty input, and a model id that is not `gemini-decision-*`.
+
+A 429 or a 5xx carries its status, so the walk can fail over. A 400 safety
+block is terminal, and its reason names the code from a closed list. The
+vendor message never travels. A paid 2xx that the handler cannot read is
+terminal, and the door meters its paid tokens through `_record_paid_failure`.
+
+The prefix `gemini` now names two `decide` verbs, so
+`handlers.native_verb_for("gemini", "decide")` ties to neither. The declared
+verb stands, and each handler's `model_refusal` judges the model id. Nothing
+binds it and nothing prices it. An eval against Jev must pass before an
+operator binds it. The fences are
+`tests/unit/test_customer_console_decide_gemini_decisions.py` and
+`TestGeminiDecisionsEndToEnd` in `tests/unit/test_customer_console_decide.py`.
+
+Verification for `native_gemini_decisions`. Start the database first, as
+for CP-13a.
+
+```bash
+uv run pytest tests/unit/test_customer_console_decide.py \
+  tests/unit/test_customer_console_decide_gemini.py \
+  tests/unit/test_customer_console_decide_gemini_decisions.py \
   tests/unit/test_operator_console_invocations.py \
   tests/unit/test_provider_registry.py -q -rs
 cd workbench/operator_console && npx tsc --noEmit \

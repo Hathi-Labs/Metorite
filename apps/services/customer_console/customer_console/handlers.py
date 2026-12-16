@@ -45,6 +45,14 @@ through :func:`_answer`. Its probability is the model's raw logprob, and it
 is not calibrated. It is dark: no migration binds it, and an eval against Jev
 must pass before an operator binds ``tier-decide`` to it.
 
+🔴 **A third decide wire, on the Gemini Decisions API** (task 6360,
+2026-12-16). ``native_gemini_decisions`` (:class:`GeminiDecisionsHandler`)
+sends ONE call for every question, like Jev. Its keys are positional, and
+its answers map back to the Jev shape through :func:`_answer`. It shares the
+``gemini`` key with ``native_gemini``, so the prefix cannot tie a model to
+one verb (:func:`native_verb_for`). It is dark, and it is the planned backup
+behind Jev.
+
 🔴 **A second task since VOX-2** (``projects_ai_chat.md`` §31, 2026-11-08).
 ``native_sarvam`` serves ``transcribe``, because litellm 1.103.0 has no Sarvam
 transcription. Its wire lives in ``stt_sarvam.py``. ``native_assemblyai``
@@ -80,6 +88,7 @@ __all__ = [
     "AimlApiHandler",
     "AssemblyAIHandler",
     "DecidePayload",
+    "GeminiDecisionsHandler",
     "GeminiHandler",
     "NativeHandler",
     "NativePayload",
@@ -1127,6 +1136,344 @@ class GeminiHandler:
         )
 
 
+#: Task 6360 (2026-12-16). The Gemini Decisions API on ``decide``. The
+#: operator binds ``gemini/gemini-decision-2``. The prefix names the same
+#: Gemini key as ``native_gemini``, and the vendor sees the rest.
+GEMINI_DECISIONS_PATH = "/decisions"
+
+#: The vendor ids this API serves (``gemini-decision-1``, ``-2``). The
+#: handler refuses any other id, so a ``generateContent`` model cannot reach
+#: this endpoint by a wrong declare.
+GEMINI_DECISIONS_MODEL_PREFIX = "gemini-decision-"
+
+#: The vendor limits (``aistudio.google.com/docs/decisions-api``, read
+#: 2026-12-16). A request outside them is refused before any call.
+GEMINI_DECISIONS_MAX_QUESTIONS = 1000
+GEMINI_DECISIONS_MIN_OPTIONS = 2
+GEMINI_DECISIONS_MAX_OPTIONS = 255
+GEMINI_DECISIONS_MAX_OPTION_KEY = 128
+
+#: The vendor's safety-block codes on a 400. Only a code from this closed
+#: list goes into the reason. The vendor message never does.
+GEMINI_DECISIONS_SAFETY_CODES = frozenset({
+    "safety",
+    "prohibited_content",
+    "blocklist",
+    "image_safety",
+    "content_blocked",
+})
+
+
+def _gd_key(index: int) -> str:
+    """The vendor key of the question at ``index``.
+
+    🔴 **Our question ids never travel.** The vendor accepts keys of
+    ``[A-Za-z0-9_-]`` only, up to 64 characters, and a caller id can break
+    that rule. So each question goes out as ``q0``, ``q1`` and so on, and the
+    handler maps each answer back by its position.
+    """
+    return f"q{index}"
+
+
+def _gd_input(state: Any) -> str:
+    """The shared input. A string goes as it is, and other data as JSON."""
+    if isinstance(state, str):
+        return state
+    return json.dumps(state, ensure_ascii=False, default=str)
+
+
+def _gd_criteria(question: Question) -> Any:
+    """Our criteria, in the vendor's words, or a refusal before any call.
+
+    * A boolean sends ``true_description`` and ``false_description``. A
+      blank meaning is left out, because the vendor makes both optional.
+    * A choice sends the caller's OWN option keys, with their meanings. A
+      key the vendor cannot hold (empty, or longer than 128 characters) is
+      refused. No other key replaces it, so an answer never maps back to a
+      wrong option.
+    * A score sends an ordered array of levels, lowest first. A blank
+      meaning sends its key, the same rule as :func:`_to_typesafe_questions`.
+
+    Returns None when a boolean has no meaning to send.
+    """
+    if question.type == "boolean":
+        out = {}
+        for ours, theirs in (("true", "true_description"), ("false", "false_description")):
+            text = question.criteria.get(ours, "")
+            if isinstance(text, str) and text.strip():
+                out[theirs] = text
+        return out or None
+
+    count = len(question.criteria)
+    if not GEMINI_DECISIONS_MIN_OPTIONS <= count <= GEMINI_DECISIONS_MAX_OPTIONS:
+        raise NativeProviderError(
+            None,
+            f"a {question.type} question needs {GEMINI_DECISIONS_MIN_OPTIONS} to "
+            f"{GEMINI_DECISIONS_MAX_OPTIONS} options, not {count}",
+        )
+
+    if question.type == "choice":
+        for key in question.criteria:
+            if not 1 <= len(key) <= GEMINI_DECISIONS_MAX_OPTION_KEY:
+                raise NativeProviderError(
+                    None,
+                    f"a choice option key must have 1 to "
+                    f"{GEMINI_DECISIONS_MAX_OPTION_KEY} characters",
+                )
+        return {key: desc or "" for key, desc in question.criteria.items()}
+
+    levels = [desc if desc.strip() else key for key, desc in question.criteria.items()]
+    if any(not level.strip() for level in levels):
+        raise NativeProviderError(None, "a score level is empty")
+    return levels
+
+
+def _gd_body(payload: DecidePayload, vendor_model: str) -> tuple[dict[str, Any], list[str]]:
+    """One Decisions body, and our question ids in vendor-key order.
+
+    🔴 **Checked BEFORE any network call.** Every refusal here is not
+    terminal, because no vendor saw the request and nothing was charged.
+    """
+    qids = list(payload.questions)
+    if not 1 <= len(qids) <= GEMINI_DECISIONS_MAX_QUESTIONS:
+        raise NativeProviderError(
+            None, f"the call needs 1 to {GEMINI_DECISIONS_MAX_QUESTIONS} questions"
+        )
+    text = _gd_input(payload.state)
+    if not text.strip():
+        raise NativeProviderError(None, "the input is empty")
+
+    questions: dict[str, Any] = {}
+    for index, qid in enumerate(qids):
+        question = payload.questions[qid]
+        vendor_type = _TO_TYPESAFE_TYPE.get(question.type)
+        if vendor_type is None:
+            raise NativeProviderError(None, f"unknown question type {question.type!r}")
+        out: dict[str, Any] = {"type": vendor_type, "instructions": question.instructions}
+        criteria = _gd_criteria(question)
+        if criteria is not None:
+            out["criteria"] = criteria
+        questions[_gd_key(index)] = out
+
+    body = {"model": vendor_model, "input": text, "questions": questions}
+    return body, qids
+
+
+def _gd_usage(data: Any) -> ExtractedUsage:
+    """The vendor's usage block, read for the meter. It never raises.
+
+    The vendor counts input tokens only, and its output count is always 0.
+    A body we cannot read counts zero, which ``_record_completion`` flags as
+    unreadable.
+    """
+    raw = data.get("usage") if isinstance(data, Mapping) else None
+    raw = raw if isinstance(raw, Mapping) else {}
+    return ExtractedUsage(
+        prompt_tokens=_token_count(raw.get("total_input_tokens")),
+        completion_tokens=_token_count(raw.get("total_output_tokens")),
+        vendor_reported_cost_usd=None,
+    )
+
+
+def _gd_safety_code(response: httpx.Response) -> str | None:
+    """The safety-block code of a 400, or None. It never raises.
+
+    Only a code from :data:`GEMINI_DECISIONS_SAFETY_CODES` comes back. So
+    vendor text that is not on the list never reaches a log line or an error.
+    """
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    error = data.get("error") if isinstance(data, Mapping) else None
+    if not isinstance(error, Mapping):
+        return None
+    for field_name in ("code", "status"):
+        value = error.get(field_name)
+        if isinstance(value, str) and value.lower() in GEMINI_DECISIONS_SAFETY_CODES:
+            return value.lower()
+    return None
+
+
+class GeminiDecisionsHandler:
+    """``native_gemini_decisions``: the Gemini Decisions API (task 6360).
+
+    ONE call answers every question, as with Jev. The shared input goes once,
+    and each question goes under a positional key. The vendor gives a
+    probability for each answer, and :func:`_answer` reads it in the Jev
+    shape, so a failover between the two changes nothing for the caller.
+
+    ⚠️ **Dark.** No migration binds it. An operator binds it behind Jev on
+    ``tier-decide`` after an eval.
+
+    ``transport`` exists so a test can answer with a recorded body and no
+    network. Production passes none.
+    """
+
+    task = DECIDE_TASK
+    requires_wav = False
+    provider = GEMINI_PROVIDER
+
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self.api_base = GEMINI_API_BASE
+        self._transport = transport
+
+    @staticmethod
+    def model_refusal(model: str) -> str | None:
+        """Why this handler cannot call ``model``, or None.
+
+        The declare check and the call both read it. A model with another
+        prefix is left to the prefix check, which names both vendors.
+        """
+        if _model_prefix(model) != GEMINI_PROVIDER:
+            return None
+        if _vendor_model(model, GEMINI_PROVIDER).startswith(GEMINI_DECISIONS_MODEL_PREFIX):
+            return None
+        return (
+            f"model {model!r} is not a Gemini Decisions model. "
+            f"'native_gemini_decisions' calls gemini/{GEMINI_DECISIONS_MODEL_PREFIX}* "
+            f"only. Declare another Gemini model with 'native_gemini'"
+        )
+
+    def _url(self, payload: DecidePayload) -> str:
+        base = (payload.api_base or self.api_base).rstrip("/")
+        if not base.endswith(GEMINI_VERSION):
+            base += GEMINI_VERSION
+        return base + GEMINI_DECISIONS_PATH
+
+    async def call(self, task: str, payload: NativePayload) -> ProviderResult:
+        if task != DECIDE_TASK or not isinstance(payload, DecidePayload):
+            raise NativeProviderError(
+                None, f"{self.provider} serves {DECIDE_TASK!r}, not {task!r}"
+            )
+
+        # 🔴 The same refusal as SystemOneHandler. The prefix picked the key,
+        # so a foreign prefix would post another vendor's key to Google.
+        if _model_prefix(payload.model) != self.provider:
+            _log.error(
+                "handlers.model_prefix_mismatch",
+                extra={
+                    "vendor": self.provider,
+                    "router_model": payload.model,
+                    "router_org": payload.organization_id,
+                    "router_request": payload.request_id,
+                },
+            )
+            raise NativeProviderError(None, "model prefix does not match handler")
+        refusal = self.model_refusal(payload.model)
+        if refusal is not None:
+            raise NativeProviderError(None, "model is not a Gemini Decisions model")
+
+        body, qids = _gd_body(payload, _vendor_model(payload.model, self.provider))
+
+        try:
+            async with httpx.AsyncClient(
+                transport=self._transport, timeout=payload.timeout
+            ) as client:
+                # 🔴 The key goes in the header, and never in the URL. A URL
+                # reaches access logs and error text.
+                response = await client.post(
+                    self._url(payload),
+                    json=body,
+                    headers={"x-goog-api-key": payload.api_key},
+                )
+        except httpx.HTTPError as exc:
+            # No status: a timeout or a dropped connection. Retryable.
+            raise NativeProviderError(None, type(exc).__name__) from exc
+
+        status = response.status_code
+        if not 200 <= status < 300:
+            # 3xx, 400 limit or key, 429 rate or spend limit, 5xx at Google.
+            # The status travels, and the body does not.
+            code = _gd_safety_code(response) if status == 400 else None
+            _log.warning(
+                "handlers.vendor_refused",
+                extra={"vendor": self.provider, "vendor_status": status,
+                       "safety_code": code},
+            )
+            if code is not None:
+                # 🔴 A safety block is terminal. Another vendor would read
+                # the same content. The reason names the code from our
+                # closed list, and never the vendor message.
+                raise NativeProviderError(status, f"vendor safety block: {code}",
+                                          terminal=True)
+            raise NativeProviderError(status, "vendor refused")
+
+        # 🔴 **A 2xx is paid.** A body we cannot read is TERMINAL, so a
+        # failover never pays twice. The error carries the paid usage, and
+        # the door meters it through `_record_paid_failure`.
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise self._paid_failure("body is not JSON", payload, None, status) from exc
+        usage = _gd_usage(data)
+        try:
+            answers = self._answers(data, qids, payload)
+        except (ValueError, OverflowError, NativeProviderError) as exc:
+            reason = exc.reason if isinstance(exc, NativeProviderError) else "unreadable answer"
+            raise self._paid_failure(reason, payload, usage, status) from exc
+
+        return ProviderResult(
+            body={
+                "answers": answers,
+                "usage": {
+                    "input_tokens": usage.prompt_tokens,
+                    "output_tokens": usage.completion_tokens,
+                },
+            },
+            usage=usage,
+        )
+
+    def _answers(
+        self, data: Any, qids: list[str], payload: DecidePayload
+    ) -> dict[str, Any]:
+        """The vendor's answers → OUR answers, keyed by OUR question ids."""
+        if not isinstance(data, Mapping):
+            raise NativeProviderError(None, "unreadable body")
+        raw_answers = data.get("answers")
+        if not isinstance(raw_answers, Mapping):
+            raise NativeProviderError(None, "no answers in the body")
+        answers: dict[str, Any] = {}
+        for index, qid in enumerate(qids):
+            key = _gd_key(index)
+            if key not in raw_answers:
+                raise NativeProviderError(None, "an answer is missing")
+            question = payload.questions[qid]
+            raw = raw_answers[key]
+            if question.type == "choice":
+                # 🔴 The option keys went out as the caller's own keys. A
+                # choice that is not one of them is unreadable, never a guess.
+                choice = raw.get("choice") if isinstance(raw, Mapping) else None
+                if choice not in question.criteria:
+                    raise NativeProviderError(None, "the choice is not one of the options")
+            answers[qid] = _answer(question, raw, vendor=self.provider)
+        return answers
+
+    def _paid_failure(
+        self, reason: str, payload: DecidePayload, usage: ExtractedUsage | None,
+        status: int,
+    ) -> NativeProviderError:
+        """The terminal error of a paid 2xx that we cannot read.
+
+        The log line names the organization and the request. It never names
+        the body or the key.
+        """
+        _log.error(
+            "handlers.vendor_unreadable",
+            extra={
+                "vendor": self.provider,
+                "reason": reason,
+                "upstream_status": status,
+                "router_org": payload.organization_id,
+                "router_request": payload.request_id,
+            },
+        )
+        return NativeProviderError(
+            None, reason, terminal=True,
+            paid_usage=usage or _gd_usage(None), paid_model=payload.model,
+        )
+
+
 #: The handler table (§6A.10b clause 1). The key is the value an operator
 #: writes into ``model_capability.invocation``, and ``KNOWN_INVOCATIONS`` and
 #: ``SERVING_INVOCATIONS`` must both hold it.
@@ -1136,6 +1483,9 @@ NATIVE_HANDLERS: dict[str, NativeHandler] = {
     # Task 6347 (2026-12-15): Gemini, the second decide vendor. Dark: no
     # migration binds it.
     "native_gemini": GeminiHandler(),
+    # Task 6360 (2026-12-16): the Gemini Decisions API, the planned backup
+    # behind Jev. Dark: no migration binds it.
+    "native_gemini_decisions": GeminiDecisionsHandler(),
     # VOX-2 (2026-11-08): Sarvam speech to text, on the `transcribe` task.
     "native_sarvam": SarvamHandler(),
     # VOX-6 (2026-11-08): AssemblyAI Sync speech to text, on `transcribe`.
@@ -1165,11 +1515,18 @@ def native_verb_for(provider: str, task: str) -> str | None:
     VOX-2 Do 1: the prefix ``sarvam/`` ties a ``transcribe`` model to
     ``native_sarvam``, because litellm cannot call Sarvam for that task.
     None means litellm may call the pair, as before.
+
+    🔴 **Two verbs for one pair tie to neither** (task 6360). ``gemini`` on
+    ``decide`` has ``native_gemini`` and ``native_gemini_decisions``. The
+    prefix cannot pick one, so this answers None, and the declared verb
+    stands. ``decide`` takes a native verb only (``NATIVE_ONLY_TASKS``), and
+    each handler's ``model_refusal`` judges the model id.
     """
-    for verb in NATIVE_HANDLERS:
-        if native_provider_of(verb) == provider and native_task_of(verb) == task:
-            return verb
-    return None
+    verbs = [
+        verb for verb in NATIVE_HANDLERS
+        if native_provider_of(verb) == provider and native_task_of(verb) == task
+    ]
+    return verbs[0] if len(verbs) == 1 else None
 
 
 def native_requires_wav(invocation: str) -> bool:

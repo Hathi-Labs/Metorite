@@ -47,6 +47,9 @@ KNOWN_INVOCATIONS = frozenset({
     # Task 6347 (2026-12-15): Gemini on `decide`, the second decide vendor.
     # litellm has no decide verb. Dark until an operator binds it.
     "native_gemini",
+    # Task 6360 (2026-12-16): the Gemini Decisions API on `decide`. Dark
+    # until an operator binds it.
+    "native_gemini_decisions",
 })
 
 #: Only these tasks stream (§6A.9 rule 4). A `transcribe` capability claiming
