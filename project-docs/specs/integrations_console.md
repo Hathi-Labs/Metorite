@@ -2191,7 +2191,7 @@ Ishaan asked on 2026-12-17: Tally connect must be live on both products. Aroh sh
 - The installer workflow takes `link_url` as a free input that defaults to Metorite. An Aroh build with the default pairs with Metorite.
 - The workflow builds an unsigned installer and keeps it for 7 days. It publishes nothing to a box.
 
-**The design.** Each brand has one build. It writes `dist.json` with the brand, the link URL, the version, the SHA-256, the size, the commit and the run id.
+**The design.** Each brand has one build. It writes a record (`dist-windows.json` or `dist-macos.json`) with the brand, the link URL, the version, the SHA-256, the size, the commit and the run id.
 
 A GitHub Release holds the file of each brand and version. One pin file for each box names the asset and its SHA-256. The placement step of the deploy downloads the asset and checks the SHA-256 and the brand. It writes the file as `tally-bridge-setup.exe` in the dist folder of the box.
 
@@ -2199,7 +2199,7 @@ The edge reads only its own env file, so `CONNECTOR_DIST_DIR` goes in the edge f
 
 | Slice | Task | Tier | Gate | Done when | Needs |
 |---|---|---|---|---|---|
-| CONN-11a | 6372 | STANDARD | AGENT-SAFE | The workflow takes `LINK_URL` from the brand, drops the free input and writes `dist.json`. A test fails when the brand and the link URL disagree | CONN-10a |
+| CONN-11a | 6372 | STANDARD | AGENT-SAFE | The workflow takes `LINK_URL` from the brand, drops the free input and writes the record of each build. A test fails when the brand and the link URL disagree | CONN-10a |
 | CONN-11b | 6373 | STANDARD | AGENT-SAFE (deploy-write) | A release asset for each brand, a pin file for each box and a placement script. `test_connector_dist_brand.py` fails on a wrong brand or a wrong SHA-256 | CONN-11a |
 | CONN-11c | 6374 | HIGH | PRODUCTION ACT (deploy, env-write) | The Metorite box places the file and turns the download on. `curl -sI` answers 200 with the pinned size | CONN-11b, LNK-Q4 |
 | CONN-11d | 6375 | HIGH | PRODUCTION ACT (deploy, secrets) | The Aroh edge starts with the deploy and its template holds the keys of the door. A fence test reads the template | Answers of Ishaan |
