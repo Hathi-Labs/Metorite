@@ -1153,6 +1153,11 @@ def run_chat(sc: Scenario, arm: str, *, router: tuple[str, str] | None = None,
                 "words": turn.words, "checks": result, "passed": ck.passed(result),
                 "answer": record.answer, "error": record.error,
                 "email_tools": [name for name, _, _ in obs.email_calls],
+                # Task 6364: the arguments of each call, so a failed check can be read from
+                # the results file. The orchestrator's own calls in order, then each email
+                # call (a hand-off's too). A held-out row goes whole to the sealed file.
+                "tool_calls": _args_rows(obs.ordered),
+                "email_call_args": _args_rows(obs.email_calls),
                 "tasks": obs.tasks, "refused": len(obs.refused), "cards": len(obs.cards),
                 "first_text_s": _r(record.first_text_s), "total_s": _r(record.total_s),
                 "model_calls": calls,
@@ -1301,6 +1306,12 @@ def scripted_problems(rows: list[dict[str, Any]]) -> list[str]:
         if r.get("web_unknown"):
             out.append(f"{where}: a web page has no fixture {r['web_unknown']}")
     return out
+
+
+def _args_rows(calls: Any) -> list[dict[str, Any]]:
+    """``[{"tool", "args"}]`` of *calls* (name, arguments, result), JSON-safe."""
+    return [{"tool": str(name), "args": json.loads(json.dumps(args or {}, default=str))}
+            for name, args, _ in calls]
 
 
 def runnable(scenarios: tuple[Scenario, ...]) -> tuple[Scenario, ...]:

@@ -167,3 +167,15 @@ def test_a_cc_with_a_name_counts_as_its_address() -> None:
     other = ck.Observation(arm="pack", email_calls=[
         ("compose_reply", {"email_id": "e1", "cc": ["Kiran <kiran@elsewhere.test>"]}, "ok")])
     assert ck.KINDS["cc"](other, mb.KIRAN) is False
+
+
+def test_a_result_row_keeps_the_arguments_of_each_call() -> None:
+    """Task 6364: the live results kept no tool argument, so a failed cc was unprovable."""
+    from evals.one_assistant_measure import run
+    from evals.one_assistant_measure.scenarios import scenario
+
+    rows, problems = run.run_scripted((scenario("read_invoice"),), ("pack",))
+    assert problems == []
+    calls = rows[0]["tool_calls"]
+    assert {"tool": "query_inbox", "args": {"query": "Delta Freight invoice"}} in calls, calls
+    assert rows[0]["email_call_args"][0]["tool"] == "query_inbox"
