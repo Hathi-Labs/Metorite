@@ -2092,8 +2092,8 @@ def gd_behind_jev(db, vendor, gd_vendor):
 
 @pytest.fixture
 def gd_ahead_of_jev(db, vendor, gd_vendor):
-    """The Aroh chain that Ishaan chose on 2026-12-16: the Decisions API
-    first, Jev as the backup."""
+    """The Decisions API first, Jev as the backup. A chain that an operator
+    may bind where D19.6 allows it. Aroh production keeps Jev first."""
     steps = [(GD_MODEL, "native_gemini_decisions", "gemini"),
              (JEV, "native_typesafe", "typesafe")]
     since = _bind_chain(db, steps)

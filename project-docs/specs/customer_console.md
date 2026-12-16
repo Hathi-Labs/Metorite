@@ -10150,9 +10150,9 @@ cd workbench/operator_console && npx tsc --noEmit \
 ```
 
 ✅ **`native_gemini_decisions` is BUILT and dark (task 6360, 2026-12-16).**
-It calls the Gemini Decisions API (`POST /v1beta/decisions`). On Aroh's
-`tier-decide` it is planned first, and Jev is the backup (Ishaan,
-2026-12-16). `native_gemini` refuses a `gemini-decision-*` id. The operator binds
+It calls the Gemini Decisions API (`POST /v1beta/decisions`). Aroh production
+does not bind it. Google offers no India endpoint for it, and D19.6 keeps
+Aroh data in India, so Jev stays first (Ishaan, 2026-12-16). `native_gemini` refuses a `gemini-decision-*` id. The operator binds
 `gemini/gemini-decision-2` or `gemini/gemini-decision-1`. The handler sends
 ONE call for every question, with the key in `x-goog-api-key`. The meter
 reads `usage.total_input_tokens`, and the output is 0.
