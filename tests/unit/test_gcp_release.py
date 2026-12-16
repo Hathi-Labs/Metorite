@@ -56,12 +56,12 @@ def _code(text: str) -> str:
 
 def test_release_and_rollback_never_restart_the_vm() -> None:
     infra = _read(GCP / "infra.sh")
-    for name in ("release", "rollback", "vm_release", "ref_follows_live"):
+    for name in ("release", "rollback", "vm_release", "vm_release_md", "ref_follows_live", "status"):
         body = _code(_function(infra, name))
         for verb in ("reset", "stop", "start", "delete"):
             assert not re.search(rf"instances\s+{verb}\b", body), f"{name} calls instances {verb}"
-    remote = _code(infra.split("REMOTE_RELEASE='", 1)[1].split("exit \"$rc\"'\n", 1)[0])
-    assert remote.strip().endswith('echo "AROH-REMOTE cmd=$cmd rc=$rc"'), remote[-200:]
+    remote = _code(_read(GCP / "remote_release.sh"))
+    assert remote.strip().endswith('echo "AROH-REMOTE cmd=$cmd rc=$rc"\nexit "$rc"'), remote[-200:]
     assert "reboot" not in remote and "shutdown" not in remote and "poweroff" not in remote
 
 
@@ -87,7 +87,7 @@ def test_aroh_ref_follows_the_live_folder_only_after_the_vm_step() -> None:
         assert "|| rc=$?" in body, name
     follow = _code(_function(infra, "ref_follows_live"))
     assert "AROH-LIVE sha=" in follow and "readlink /opt/acb/app" in follow
-    remote = infra.split("REMOTE_RELEASE='", 1)[1]
+    remote = _read(GCP / "remote_release.sh")
     assert 'src_before="$(git -C "$src" rev-parse HEAD)"' in remote
     assert 'checkout -q --detach --force "$src_before"' in remote
     assert "echo 99 > \"$rcf\"" in remote  # no endless wait on a dead unit

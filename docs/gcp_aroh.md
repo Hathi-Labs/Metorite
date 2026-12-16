@@ -486,6 +486,14 @@ failure and its cause.
 
 ## 4c. The production box `aroh-prod-1` (task 4257)
 
+> ⚠️ **No SSH to `aroh-prod-1` (task 6362, 2026-12-17).** The box has OS
+> Login, and the operator is an account outside the organization of
+> `aroh-prod`. So every act on the box goes through the ops channel of
+> `deploy/gcp/RELEASE.md` §11, with project rights only: `infra.sh release`,
+> `rollback` and `status`. The serial port and the guest attributes carry the
+> result. The fallback is `infra.sh redeploy`, which resets the VM. SSH to
+> `aroh-prod-1` is no step in any runbook.
+
 > **Moved, 2026-11-30.** Production now lives in its own project, `aroh-prod`.
 > The box `aroh-prod-1`, the VPC `aroh-prod-vpc`, Cloud NAT, `aroh-sql-prod`
 > (PSC endpoint `10.44.0.10`), the secrets `aroh-prod-*` and the static IP
