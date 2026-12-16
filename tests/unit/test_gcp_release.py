@@ -400,3 +400,17 @@ def test_prune_keeps_the_live_the_previous_and_the_new_folder(tmp_path: Path) ->
     left = sorted(p.name for p in (tmp_path / "releases").iterdir())
     assert left == sorted([SHA_A, SHA_B, sha_d, "not-a-release"])
     assert sha_e not in left
+
+
+def test_the_channel_can_come_from_the_environment() -> None:
+    """infra.sh unsets each inherited AROH_* name. AROH_RELEASE_VIA must stay,
+    or `AROH_RELEASE_VIA=metadata infra.sh release` goes over ssh (task 6362,
+    the test-VM rehearsal)."""
+    import subprocess
+    script = (
+        'AROH_RELEASE_VIA=metadata; AROH_OTHER=x; '
+        + next(l for l in _read(GCP / "infra.sh").splitlines() if l.startswith("for v in $(compgen -v AROH_)"))
+        + '; echo "${AROH_RELEASE_VIA:-gone} ${AROH_OTHER:-gone}"'
+    )
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30).stdout.strip()
+    assert out == "metadata gone"
