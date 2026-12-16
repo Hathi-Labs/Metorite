@@ -19,7 +19,11 @@ Mutations this file catches (each one turns a test red):
 * the AgentLoadError clause repairs a budget refusal ->
   ``test_a_budget_refusal_in_the_load_clause_starts_no_repair``;
 * ``attributed_openai`` drops the budget transport -> ``test_after_the_stop_no_send_leaves_the_process``;
-* ``_fan_out`` waits for every branch -> ``test_a_budget_refusal_in_one_branch_cancels_its_siblings``.
+* ``_fan_out`` waits for every branch -> ``test_a_budget_refusal_in_one_branch_cancels_its_siblings``;
+* a retry that meets a 402 still repairs -> ``test_a_budget_refusal_on_a_retry_starts_no_repair``;
+* ``call_agent_background`` shares the parent's turn ->
+  ``test_a_background_run_stop_does_not_stop_its_parent`` and
+  ``test_a_parent_stop_does_not_stop_a_background_run``.
 """
 from __future__ import annotations
 
@@ -193,6 +197,57 @@ def test_another_failure_still_reaches_the_anneal(monkeypatch, counted) -> None:
     assert counted.mutate == 1
 
 
+def test_a_budget_refusal_on_a_retry_starts_no_repair(monkeypatch, counted) -> None:
+    """Review round 1, P1. The first error is a timeout, so the anneal
+    retries. The retry meets the eval-cap 402. Then the loop stops after one
+    retry, no model explains it, no repair starts, and the member reads the
+    budget line, not the timeout."""
+    from acb_llm.routed import OUT_OF_CREDITS
+    from acb_skills import loader
+
+    retries: list[str] = []
+
+    def _load_again(*_a: Any, **_k: Any) -> Any:
+        retries.append("retry")
+        raise _eval_cap()
+
+    monkeypatch.setattr(loader, "load_agent", _load_again)
+    err = _run_batch(monkeypatch, TimeoutError("upstream timeout"))
+    assert retries == ["retry"]
+    assert counted.anneal == 1
+    assert counted.complete == 0
+    assert counted.mutate == 0
+    assert str(err) == OUT_OF_CREDITS
+
+
+def test_a_stopped_turn_in_the_load_clause_starts_no_repair(monkeypatch, counted) -> None:
+    """A load error after a sibling stopped the turn opens no repair PR."""
+    from orchestrator import executor
+
+    async def go() -> None:
+        tok = budget_stop.open_turn()
+        try:
+            budget_stop.note("credits")
+            async def _load(*_a: Any, **_k: Any):
+                raise executor.AgentLoadError("agents.py exec failed")
+
+            monkeypatch.setattr(executor, "_load_agent_off_loop", _load)
+            with pytest.raises(executor.AgentRunError):
+                await executor.run_agent(
+                    "some-agent", {"message": "x", "mode": "chat"}, run_id="run-402")
+        finally:
+            budget_stop.close_turn(tok)
+
+    from acb_common.db import bind_tenant, release_tenant
+
+    token = bind_tenant(ORG)
+    try:
+        asyncio.run(go())
+    finally:
+        release_tenant(token)
+    assert counted.mutate == 0
+
+
 def test_self_anneal_returns_at_once_on_a_budget_refusal(counted) -> None:
     from orchestrator import executor
 
@@ -350,6 +405,79 @@ def test_a_fan_out_with_no_stop_still_waits_for_each_branch() -> None:
     assert asyncio.run(go()) == [("a", "done"), ("b", "done")]
 
 
+# -- A background run has its own turn --------------------------------------
+
+
+def _background(monkeypatch, child: Any) -> None:
+    """Patch ``run_agent`` so ``call_agent_background`` starts *child*."""
+    from orchestrator import executor
+
+    async def _fake_run_agent(*_a: Any, **_k: Any) -> dict[str, Any]:
+        tok = budget_stop.open_turn()  # as the real run_agent does
+        try:
+            await child(tok)
+        finally:
+            budget_stop.close_turn(tok)
+        return {"result": "ok"}
+
+    monkeypatch.setattr(executor, "run_agent", _fake_run_agent)
+
+
+def test_a_background_run_stop_does_not_stop_its_parent(monkeypatch) -> None:
+    """Review round 1, P2. The background child has its own run and its own
+    cap. Its answer cap leaves the parent's turn live."""
+    from acb_skills import agent_tools as at
+
+    seen: dict[str, Any] = {}
+
+    async def child(tok: Any) -> None:
+        seen["opened"] = tok.opened
+        budget_stop.note("answer_cap")
+        seen["child"] = budget_stop.stopped()
+
+    _background(monkeypatch, child)
+
+    async def go() -> str | None:
+        tok = budget_stop.open_turn()
+        try:
+            await at.call_agent_background("some-agent", "do it")
+            await asyncio.sleep(0.05)  # the detached task runs
+            return budget_stop.stopped()
+        finally:
+            budget_stop.close_turn(tok)
+
+    assert asyncio.run(go()) is None
+    assert seen == {"opened": True, "child": "answer_cap"}
+
+
+def test_a_parent_stop_does_not_stop_a_background_run(monkeypatch) -> None:
+    from acb_skills import agent_tools as at
+
+    seen: dict[str, Any] = {}
+    gate = asyncio.Event
+
+    async def go() -> str | None:
+        parent_stopped = gate()
+
+        async def child(_tok: Any) -> None:
+            await parent_stopped.wait()
+            seen["child"] = budget_stop.stopped()
+
+        _background(monkeypatch, child)
+        tok = budget_stop.open_turn()
+        try:
+            await at.call_agent_background("some-agent", "do it")
+            budget_stop.note("answer_cap")
+            parent_stopped.set()
+            await asyncio.sleep(0.05)
+            return budget_stop.stopped()
+        finally:
+            budget_stop.close_turn(tok)
+
+    assert asyncio.run(go()) == "answer_cap"
+    assert seen == {"child": None}
+
+
 # -- The stream path ---------------------------------------------------------
 
 
@@ -362,5 +490,12 @@ def test_the_stream_path_never_falls_to_tier_2_on_a_budget_refusal() -> None:
 
     src = inspect.getsource(executor.run_agent_stream)
     budget_at = src.index("_n_budget = budget_code(_nexc)")
+    unavailable_at = src.index('if classify_run_error(_nexc) == "ai_unavailable":')
     fallthrough_at = src.index("Nothing emitted yet — fall through to Tier 2 batch.")
-    assert budget_at < fallthrough_at
+    assert budget_at < unavailable_at < fallthrough_at
+    clause = src[budget_at:unavailable_at]
+    # The clause stops the turn, ends with the budget code, and returns.
+    assert "_budget_stop.note(_n_budget)" in clause
+    assert "_answer_cap_end(" in clause
+    assert "code=_n_budget" in clause
+    assert clause.rstrip().endswith("return")

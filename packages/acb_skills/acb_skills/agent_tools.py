@@ -1066,6 +1066,11 @@ async def call_agent_background(agent_name: str, message: str) -> str:
         _held.enter_context(_delegate_held(await _session_marked()))
         # H-444 gap 5: the task copies the child's own name, so it keeps it.
         _held.enter_context(_child_run_agent(agent_name))
+        # Task 6368: the task copies no budget turn, so it opens its own. It
+        # has its own run and its own cap, so no stop crosses between them.
+        from acb_llm import budget_stop as _budget_stop
+
+        _held.enter_context(_budget_stop.detached())
         try:
             _task = asyncio.create_task(
                 run_agent(

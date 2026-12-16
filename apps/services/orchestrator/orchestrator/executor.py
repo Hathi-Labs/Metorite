@@ -7798,8 +7798,9 @@ async def _run_agent_inner(
         )
         # WS-67 OA-9b hardening item 5: a worker never mutates a repo.
         # Task 6368: a budget refusal never starts a repair either.
-        if _is_internal_agent(agent_name) or budget_code(exc) is not None:
-            _budget_stop.note(budget_code(exc))
+        _load_budget = budget_code(exc) or _budget_stop.stopped()
+        if _is_internal_agent(agent_name) or _load_budget is not None:
+            _budget_stop.note(_load_budget)
             raise AgentRunError(
                 str(exc), agent_name=agent_name, run_id=run_id, original=exc,
             ) from exc
@@ -7886,6 +7887,8 @@ async def _run_agent_inner(
             ) from exc
 
         # ── Self-annealing: detect → fix in-process → retry → LLM recovery ──
+        # Task 6368: the budget code that a retry met, if one did.
+        _anneal_budget: list[str] = []
         recovery = await _self_anneal(
             agent_name=agent_name,
             run_id=run_id,
@@ -7899,9 +7902,44 @@ async def _run_agent_inner(
             inputs=_anneal_inputs,
             # WS-45 S4: a retry of a covered native run keeps its policy.
             tier_policy=None if _is_copilot_agent else _batch_tier,
+            budget_seen=_anneal_budget,
         )
         if recovery is not None:
             return recovery
+
+        # Task 6368: a retry met a budget refusal, or a sibling stopped the
+        # turn. No repair, and the member reads the budget line.
+        _late_budget = (budget_code(exc) or (_anneal_budget[0] if _anneal_budget else None)
+                        or _budget_stop.stopped())
+        if _late_budget is not None:
+            _budget_stop.note(_late_budget)
+            _log.warning(
+                "executor.budget_stop", agent=agent_name, run_id=run_id,
+                code=_late_budget, error_type=type(exc).__name__, after_retry=True,
+            )
+            record(
+                AuditEvent(
+                    actor=f"agent:{agent_name}",
+                    action="agent_run_error",
+                    target=f"agent:{agent_name}",
+                    payload={
+                        "run_id": run_id,
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                        "error_class": "budget",
+                        "budget_code": _late_budget,
+                        "traceback": _run_tb,
+                        "mutation_pr": None,
+                    },
+                    organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
+                )
+            )
+            from orchestrator.answer_cap import budget_line
+
+            raise AgentRunError(
+                budget_line(_late_budget), agent_name=agent_name, run_id=run_id,
+                original=exc,
+            ) from exc
 
         # All anneal attempts exhausted — attempt self-mutation (ADR-021)
         from orchestrator.mutation import \
@@ -11667,8 +11705,13 @@ async def _self_anneal(
     no_egress: bool,
     inputs: _BatchRunInputs | None = None,
     tier_policy: Any = None,
+    budget_seen: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Self-annealing loop.
+
+    *budget_seen* (task 6368): when a retry meets a budget refusal, its code
+    goes in this list, and the loop stops at once. The caller then starts no
+    repair, also with no open turn.
 
     *no_egress* is the H-236 answer of the run that failed. Every retry
     injects with it, so a retry can never hold more tools than the run did.
@@ -11688,10 +11731,9 @@ async def _self_anneal(
     5. Return None only when even the LLM call fails — caller then raises.
     """
     error_class = _classify_error(error)
-    if error_class == "budget" or _budget_stop.stopped() is not None:
+    if _anneal_budget_stop(error, budget_seen):
         # Task 6368: a budget refusal is terminal. No retry, and no recovery
-        # call to a second model. The caller raises the first error.
-        _budget_stop.note(budget_code(error))
+        # call to a second model. The caller raises the budget line.
         _log.info("self_anneal.budget_stop", agent=agent_name, run_id=run_id)
         return None
     _log.info(
@@ -11775,6 +11817,8 @@ async def _self_anneal(
                                  agent=agent_name, attempt=attempt + 1,
                                  error=str(retry_exc)[:200])
                     error = retry_exc  # update for LLM recovery below
+                    if _anneal_budget_stop(retry_exc, budget_seen):
+                        break
 
     elif error_class in ("transient", "rate_limit", "empty_choices"):
         for attempt in range(_MAX_ANNEAL_ATTEMPTS):
@@ -11792,15 +11836,31 @@ async def _self_anneal(
                              agent=agent_name, attempt=attempt + 1,
                              error=str(retry_exc)[:200])
                 error = retry_exc
+                # Task 6368: a budget refusal on a retry ends the loop.
+                if _anneal_budget_stop(retry_exc, budget_seen):
+                    break
 
     # ── LLM recovery: explain the error in plain language ─────────────────
     # Task 6368: a retry that met a budget refusal ends here too, with no
     # recovery call.
-    if _classify_error(error) == "budget" or _budget_stop.stopped() is not None:
-        _budget_stop.note(budget_code(error))
+    if _anneal_budget_stop(error, budget_seen):
         _log.info("self_anneal.budget_stop", agent=agent_name, run_id=run_id)
         return None
     return await _llm_recovery(agent_name, event_payload, error, error_class)
+
+
+def _anneal_budget_stop(exc: BaseException, seen: list[str] | None) -> bool:
+    """True when *exc* is a budget refusal or the turn is stopped (task 6368).
+
+    It notes the stop for the turn, and it puts the code in *seen* for the
+    caller of :func:`_self_anneal`."""
+    code = budget_code(exc) or _budget_stop.stopped()
+    if code is None:
+        return False
+    _budget_stop.note(code)
+    if seen is not None and not seen:
+        seen.append(code)
+    return True
 
 
 async def _llm_recovery(

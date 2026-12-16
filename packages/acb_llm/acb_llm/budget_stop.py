@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import httpx
@@ -41,6 +42,7 @@ __all__ = [
     "BudgetStopTransport",
     "TurnToken",
     "close_turn",
+    "detached",
     "note",
     "open_turn",
     "stopped",
@@ -104,6 +106,22 @@ def close_turn(tok: TurnToken | None) -> None:
     if tok.token is not None:
         with contextlib.suppress(Exception):
             _TURN.reset(tok.token)
+
+
+@contextlib.contextmanager
+def detached() -> Iterator[None]:
+    """Clear the turn on this context for the length of the block.
+
+    A detached run (``call_agent_background``) is started inside the block.
+    Its task copies a context with no turn, so it opens a turn of its own.
+    The parent's stop does not stop it, and its stop does not stop the
+    parent. The parent's turn comes back when the block ends."""
+    token = _TURN.set(None)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(Exception):
+            _TURN.reset(token)
 
 
 def note(code: str | None) -> None:
