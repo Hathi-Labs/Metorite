@@ -176,11 +176,36 @@ def _client(user: UserContext = None) -> TestClient:
     return TestClient(app)
 
 
+#: The three sign-up settings of a deployment (task 6341). Unset, each is
+#: Metorite's rule: a cap of ten and one seat (D123.3), and a required state
+#: (D33.4a). ``aroh_signup`` sets the values of ``deploy/gcp/env/app.env.template``.
+_SIGNUP_RULE_ENVS = (
+    "SIGNUP_MAX_TEAM_SIZE",
+    "SIGNUP_DEFAULT_CORE_SEATS",
+    "SIGNUP_STATE_OPTIONAL",
+)
+
+
 @pytest.fixture
 def flag_on(monkeypatch):
     from acb_common.settings import get_settings
 
     monkeypatch.setenv("SELF_SERVE_SIGNUP_ENABLED", "true")
+    for name in _SIGNUP_RULE_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def aroh_signup(flag_on, monkeypatch):
+    """Aroh's sign-up settings (task 6341): 250, 25 and an optional state."""
+    from acb_common.settings import get_settings
+
+    monkeypatch.setenv("SIGNUP_MAX_TEAM_SIZE", "250")
+    monkeypatch.setenv("SIGNUP_DEFAULT_CORE_SEATS", "25")
+    monkeypatch.setenv("SIGNUP_STATE_OPTIONAL", "true")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -505,6 +530,8 @@ class TestTheShapeClasses:
         assert r.status_code == 400
         assert r.json()["code"] == "InvalidBody"
 
+    # ── Metorite's rule (D33.4a): the registered state is REQUIRED. ──
+
     def test_a_missing_registered_state_is_400_MissingState(self, flag_on):
         body = _body()
         del body["registered_state"]
@@ -516,6 +543,57 @@ class TestTheShapeClasses:
         r = _client().post("/signup/provision", json=_body(registered_state=""))
         assert r.status_code == 400
         assert r.json()["code"] == "MissingState"
+
+    def test_the_state_is_checked_before_the_GSTIN(self, flag_on):
+        """Main's order: a bad GSTIN with no state is ``MissingState``."""
+        body = _body(gstin=BAD_GSTIN)
+        del body["registered_state"]
+        r = _client().post("/signup/provision", json=body)
+        assert r.status_code == 400
+        assert r.json()["code"] == "MissingState"
+
+    # ── Aroh's setting (task 6341): `SIGNUP_STATE_OPTIONAL=true`. Its form
+    # asks only for the company name, so a body without a state provisions,
+    # and the state reaches both planes as NULL.
+
+    @pytest.mark.parametrize("state", [None, "", "   "])
+    def test_aroh_a_missing_registered_state_provisions_with_NULL_state(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes, state
+    ):
+        capture = self._admits(monkeypatch)
+        body = _body()
+        if state is None:
+            del body["registered_state"]
+        else:
+            body["registered_state"] = state
+        r = _client().post("/signup/provision", json=body)
+        assert r.status_code == 200
+        assert r.json()["admit"] is True
+        assert capture.calls[0][4] is None  # billing_state
+        assert r.json().get("code") != "MissingState"
+
+    def test_aroh_the_name_and_slug_alone_provision(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes
+    ):
+        """The one-question form's body: no state, no GSTIN, no team size."""
+        from acb_common.settings import get_settings
+
+        capture = self._admits(monkeypatch)
+        r = _client().post(
+            "/signup/provision", json={"slug": "acme", "display_name": "Acme Inc"}
+        )
+        assert r.json()["admit"] is True
+        slug, name, _email, gstin, state, seats = capture.calls[0]
+        assert (slug, name, gstin, state) == ("acme", "Acme Inc", None, None)
+        assert seats == get_settings().signup_default_core_seats == 25
+
+    def test_aroh_a_GSTIN_without_a_state_is_still_checked(self, aroh_signup):
+        """Optional is not unchecked: a GSTIN that IS sent keeps its gate."""
+        body = _body(gstin=BAD_GSTIN)
+        del body["registered_state"]
+        r = _client().post("/signup/provision", json=body)
+        assert r.status_code == 400
+        assert r.json()["code"] == "InvalidGstin"
 
     def test_a_structurally_invalid_gstin_is_400_InvalidGstin(self, flag_on):
         r = _client().post("/signup/provision", json=_body(gstin=BAD_GSTIN))
@@ -574,14 +652,71 @@ class TestTheShapeClasses:
         """The old wire shape keeps working, and keeps meaning what it meant.
 
         A caller that predates the field must not start failing, and must not
-        silently start buying seats either.
+        silently start buying seats either. Metorite's default is ONE (D123.3).
         """
+        from acb_common.settings import get_settings
+
         capture = self._admits(monkeypatch)
 
         r = _client().post("/signup/provision", json=_body())
 
         assert r.json()["admit"] is True
-        assert capture.calls[0][5] == route.DEFAULT_TEAM_SIZE == 1
+        assert capture.calls[0][5] == get_settings().signup_default_core_seats == 1
+
+    def test_metorite_keeps_the_cap_of_ten(
+        self, flag_on, monkeypatch, _stub_mirror_writes
+    ):
+        """D123.3: ten is accepted, and eleven is a 400 that names ten."""
+        capture = self._admits(monkeypatch)
+        assert _client().post(
+            "/signup/provision", json=_body(team_size=10)
+        ).json()["admit"] is True
+        assert capture.calls[0][5] == 10
+
+        r = _client().post("/signup/provision", json=_body(team_size=11))
+        assert r.status_code == 400
+        assert r.json()["code"] == "InvalidTeamSize"
+        assert "between 1 and 10" in r.json()["detail"]
+
+    def test_aroh_a_body_with_no_team_size_provisions_25(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes
+    ):
+        """Aroh's setting (task 6341): its form does not ask the team size, so
+        a body without one gets ``SIGNUP_DEFAULT_CORE_SEATS=25``, never one.
+        One seat left the first invited colleague refused at the cap."""
+        from acb_common.settings import get_settings
+
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body())
+
+        assert r.json()["admit"] is True
+        assert capture.calls[0][5] == get_settings().signup_default_core_seats == 25
+
+    def test_the_default_seats_follow_the_env(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes
+    ):
+        from acb_common.settings import get_settings
+
+        monkeypatch.setenv("SIGNUP_DEFAULT_CORE_SEATS", "40")
+        get_settings.cache_clear()
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body())
+
+        assert r.json()["admit"] is True
+        assert capture.calls[0][5] == 40
+
+    def test_aroh_has_no_cap_of_ten(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes
+    ):
+        """Aroh's setting (task 6341): `SIGNUP_MAX_TEAM_SIZE=250`."""
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body(team_size=40))
+
+        assert r.json()["admit"] is True
+        assert capture.calls[0][5] == 40
 
     def test_a_digit_STRING_is_accepted(
         self, flag_on, monkeypatch, _stub_mirror_writes
@@ -599,7 +734,10 @@ class TestTheShapeClasses:
     @pytest.mark.parametrize(
         "bad",
         [
-            0, -1, 11, 9999, "abc", "7.5", 7.5, [], {},
+            0, -1, 11, "11", 9999, "abc", "7.5", 7.5, [], {},
+            # Main refused these on the digit count, and Metorite still
+            # must (task 6341): the cap is the digits of the max of ten.
+            "010", "001",
             # `isdigit()` admits these two and `int()` crashes on the first,
             # which let a shape violation escape as a 500 (review finding).
             "²",
@@ -614,6 +752,29 @@ class TestTheShapeClasses:
         r = _client().post("/signup/provision", json=_body(team_size=bad))
         assert r.status_code == 400, bad
         assert r.json()["code"] == "InvalidTeamSize", bad
+
+    @pytest.mark.parametrize(
+        "bad", [0, 251, "251", 10001, "100000", "²", "0250", "0010", "0001"]
+    )
+    def test_aroh_a_team_size_over_250_is_400_InvalidTeamSize(
+        self, aroh_signup, bad
+    ):
+        r = _client().post("/signup/provision", json=_body(team_size=bad))
+        assert r.status_code == 400, bad
+        assert r.json()["code"] == "InvalidTeamSize", bad
+
+    @pytest.mark.parametrize("given,seats", [("010", 10), ("001", 1), ("250", 250)])
+    def test_aroh_a_three_digit_string_is_parsed(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes, given, seats
+    ):
+        """Aroh's max is 250, so its digit cap is three (task 6341). "010" is
+        ten there, and the same string is a 400 on Metorite."""
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body(team_size=given))
+
+        assert r.json()["admit"] is True, given
+        assert capture.calls[0][5] == seats
 
     @pytest.mark.parametrize("blank", ["", "   ", None])
     def test_a_blank_team_size_is_the_DEFAULT_not_a_refusal(
@@ -630,7 +791,9 @@ class TestTheShapeClasses:
 
         assert r.status_code == 200
         assert r.json()["admit"] is True
-        assert capture.calls[0][5] == route.DEFAULT_TEAM_SIZE
+        from acb_common.settings import get_settings
+
+        assert capture.calls[0][5] == get_settings().signup_default_core_seats == 1
 
     def test_a_JSON_true_is_refused_rather_than_read_as_ONE(self, flag_on):
         """``isinstance(True, int)`` is True in Python.
@@ -662,11 +825,49 @@ class TestTheShapeClasses:
         assert r.status_code == 400
         assert called == []
 
-    def test_the_bound_is_named_rather_than_a_literal(self):
-        """`MAX_TEAM_SIZE` is mirrored by `SignUpForm.tsx`, which can only
-        mirror something that has a name."""
-        assert route.MAX_TEAM_SIZE == 10
-        assert route.DEFAULT_TEAM_SIZE == 1
+    def test_metorite_keeps_its_defaults(self):
+        """D123.3 and D33.4a are the field defaults: ten, one, and a required
+        state. `SignUpForm.tsx` mirrors the ten. Reads the field defaults, so
+        an env of the box does not change the answer."""
+        from acb_common.settings import Settings
+
+        fields = Settings.model_fields
+        assert fields["signup_max_team_size"].default == 10
+        assert fields["signup_default_core_seats"].default == 1
+        assert fields["signup_state_optional"].default is False
+
+    def test_the_ceiling_is_the_bound_of_both_settings(self):
+        """The route's ceiling and the `le` of each setting are one number."""
+        from acb_common.settings import Settings
+
+        for name in ("signup_max_team_size", "signup_default_core_seats"):
+            bounds = {
+                type(m).__name__: m
+                for m in Settings.model_fields[name].metadata
+            }
+            assert bounds["Ge"].ge == 1, name
+            assert bounds["Le"].le == route.TEAM_SIZE_CEILING == 250, name
+
+    def test_default_seats_above_the_max_fail_at_start(self):
+        """25 seats with Metorite's cap of ten is a bad box, refused at start."""
+        from acb_common.settings import Settings
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError, match="SIGNUP_DEFAULT_CORE_SEATS"):
+            Settings(signup_default_core_seats=25, signup_max_team_size=10)
+        ok = Settings(signup_default_core_seats=25, signup_max_team_size=250)
+        assert (ok.signup_default_core_seats, ok.signup_max_team_size) == (25, 250)
+
+    @pytest.mark.parametrize("edge", [250, "250"])
+    def test_aroh_the_bound_itself_is_accepted(
+        self, aroh_signup, monkeypatch, _stub_mirror_writes, edge
+    ):
+        capture = self._admits(monkeypatch)
+
+        r = _client().post("/signup/provision", json=_body(team_size=edge))
+
+        assert r.status_code == 200
+        assert capture.calls[0][5] == 250
 
     # ── The slug SHAPE gate (P2 repair) — a missing/blank/whitespace or
     # non-DNS-label-safe slug is a 400 shape refusal, never the transient

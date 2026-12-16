@@ -105,6 +105,7 @@ secret. Each name starts with `aroh-test-`. No value is in git.
 | `db-app-password` | gen | The gateway, as `acb_app` |
 | `acb-master-key` | gen | The provider key store |
 | `gateway-internal-token` | gen | The gateway and the app |
+| `gateway-operator-token` | gen | The gateway operator door, for the operator console (task 6348). Without it, "Assign seat" on an Aroh company answers 503 and changes nothing |
 | `litellm-master-key` | gen | The gateway |
 | `gateway-session-secret` | gen | The gateway |
 | `auth-secret` | gen | The app sign-in (Auth.js) |

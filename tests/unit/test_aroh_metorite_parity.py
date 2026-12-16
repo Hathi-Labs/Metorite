@@ -105,6 +105,28 @@ def test_the_box_switches_are_in_the_parity_overlay(snap):
         assert flags.get(k) == v
 
 
+def test_the_crm_mirror_box_switch_goes_with_its_org_list(snap):
+    """CRM_MIRROR_ORGS=* with no CRM_MIRROR gives a 404 on GET /crm/connection.
+
+    The /crm page then shows only "Use Aroh as your CRM", with no Zoho CRM
+    card (task 6361). The two lines go together.
+    """
+    flags = _overlay("metorite_flags.env")
+    assert flags.get("CRM_MIRROR_ORGS") == "*"
+    assert flags.get("CRM_MIRROR") == "true"
+    assert snap.BOX_SWITCHES["CRM_MIRROR"] == "true"
+
+
+def test_no_overlay_turns_on_a_crm_write_to_a_live_zoho():
+    for name in ("metorite_flags.env", "decide.env"):
+        flags = _overlay(name)
+        for k in ("CRM_ZOHO_SYNC", "CRM_AUTO_LEAD"):
+            assert flags.get(k, "") in ("", "false"), f"{name} turns on {k}"
+    template = _read(ENV / "app.env.template")
+    for k in ("CRM_ZOHO_SYNC", "CRM_AUTO_LEAD"):
+        assert not re.search(rf"^{k}=(true|1|\*)", template, re.M | re.I)
+
+
 # ── 2. What an overlay must never open ───────────────────────────────────────
 
 def _staging_off() -> set[str]:

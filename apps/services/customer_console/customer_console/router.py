@@ -768,6 +768,8 @@ SERVING_INVOCATIONS = frozenset(
         "native_assemblyai",
         # Task 6347 (2026-12-15): Gemini on the decide door.
         "native_gemini",
+        # Task 6360 (2026-12-16): the Gemini Decisions API, same door.
+        "native_gemini_decisions",
     }
 )
 

@@ -336,3 +336,91 @@ describe("the AlreadyMember refusal names the address and the organization", () 
     expect(form).toMatch(/data\.code === "AlreadyMember"[\s\S]{0,400}alreadyMemberMessage\(/);
   });
 });
+
+/** The Aroh arm of the form (task 6341): the source after its marker. */
+const wholeForm = form;
+const arohForm = form.split("// ══ The Aroh form (task 6341)")[1] ?? "";
+
+describe("the Aroh form asks the company name first (task 6341)", () => {
+  // Ishaan, 2026-12-16: the new form is Aroh only. These read the Aroh arm
+  // (`ArohSignUpForm`, after its marker). The default brand keeps the form
+  // of before, and the block above holds it.
+  const form = arohForm;
+  // Ishaan, 2026-12-16: the one-field form is Aroh's setting
+  // (`NEXT_PUBLIC_SIGNUP_ONE_FIELD=1`), with the gateway settings 250, 25 and
+  // an optional state. Without the flag, the form asks the registered state,
+  // the GSTIN and the team size too, as Metorite did (D33.4a, D123.3).
+  // `signupFields.test.tsx` renders both positions.
+
+  it("asks the company name as a question, with one button", () => {
+    expect(form).toContain("What is your company called?");
+    // Task 6341: "e.g." marks the example, so an empty field reads empty.
+    expect(form).toContain('placeholder="e.g. Kaveri Engineering Works"');
+    expect(form).toContain("Create my company");
+    expect(form).not.toContain("Create new organization");
+  });
+
+  it("reads the flag as the literal that Next inlines", () => {
+    expect(form).toContain('process.env.NEXT_PUBLIC_SIGNUP_ONE_FIELD === "1"');
+  });
+
+  it("sends only the name and the address with the flag, and the three fields without it", () => {
+    const start = form.indexOf("body: JSON.stringify(");
+    const send = form.slice(start, form.indexOf("});", start));
+    const [one, full] = send.split(/\n\s*: \{/);
+    expect(full).toBeDefined();
+    expect(one).toMatch(/oneField\s*\?\s*\{ slug: trimmedSlug, display_name: displayName\.trim\(\) \}/);
+    for (const gone of ["registered_state", "gstin", "team_size"]) expect(one).not.toContain(gone);
+    for (const key of ["registered_state: state", "gstin: trimmedGstin", "team_size: Number(teamSize.trim())"]) {
+      expect(full).toContain(key);
+    }
+  });
+
+  it("keeps Metorite's checks without the flag: a cap of ten, a GSTIN shape and a state", () => {
+    // A MIRROR of the gateway default `signup_max_team_size` (D123.3).
+    // The two constants are shared with the default brand's form, above the marker.
+    expect(wholeForm).toContain("const MAX_TEAM_SIZE = 10;");
+    expect(wholeForm).toContain("const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;");
+    expect(form).toMatch(/detailsOk = oneField \|\| \(stateOk && gstinOk && teamSizeOk\)/);
+  });
+
+  it("shows the address as one quiet line, with Change", () => {
+    expect(form).toContain('data-testid="signup-slug-line"');
+    expect(form).toContain("Your address:");
+    expect(form).toMatch(/onClick=\{\(\) => setEditingSlug\(true\)\}[\s\S]{0,40}Change/);
+  });
+
+  it("keeps the address checks, and opens the field when the address cannot be used", () => {
+    expect(form).toContain("SLUG_RE.test(trimmedSlug)");
+    expect(form).toContain("RESERVED.has(");
+    expect(form).toMatch(/showSlugField = editingSlug \|\| \(nameGiven && !slugOk\)/);
+    expect(form).toMatch(/canSubmit = nameGiven && slugOk && detailsOk && !pending/);
+  });
+
+  it("asks no colour mode, and records the shown mode as the answer (task 6341)", () => {
+    // The form asks no colour mode. Without the marker, "Light or dark?" would
+    // open over the founder's welcome at the first sign-in.
+    for (const gone of ["ModeTiles", "MODE_QUESTION", "modeQuestionLead"]) expect(form).not.toContain(gone);
+    const submit = form.slice(form.indexOf("async function onSubmit"), form.indexOf('window.location.assign("/?welcome=new-org")'));
+    expect(submit).toContain("saveModeChoice(email, mode)");
+    expect(submit).toContain("markModeAsked(email, mode)");
+  });
+
+  it("keeps the main act in full colour, and checks the form on submit (task 6341)", () => {
+    expect(form).toMatch(/<OnboardingAct type="submit" loading=\{pending\}>/);
+    expect(form).not.toContain("disabled={!canSubmit}");
+    expect(form).toMatch(/if \(!canSubmit\) \{[\s\S]{0,400}nameRef\.current\?\.focus\(\)[\s\S]{0,200}slugRef\.current\?\.focus\(\)/);
+    // Without the flag, the first of the three that needs a fix takes the focus.
+    expect(form).toMatch(/\(!stateOk \? stateRef : !teamSizeOk \? teamSizeRef : gstinRef\)\.current\?\.focus\(\)/);
+    expect(form).toContain('aria-describedby={nameMissing ? "signup-name-error" : undefined}');
+  });
+
+  it("opens the address field on an address refusal, and names a taken address", async () => {
+    expect(form).toMatch(/SLUG_CODES\.has\(data\.code\)\) setEditingSlug\(true\)/);
+    const { slugTakenMessage } = await import("./SignUpForm");
+    expect(slugTakenMessage("kaveri")).toBe(
+      "Another company already uses the address kaveri. Choose another one below.",
+    );
+    expect(slugTakenMessage("")).not.toContain("  ");
+  });
+});

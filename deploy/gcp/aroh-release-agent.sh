@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# ════════════════════════════════════════════════════════════════════════════
+# The ops agent of an Aroh VM (AROH-ZDT, task 6362).
+#
+# The ops channel of aroh-prod-1 needs NO SSH and no OS Login role, only
+# project rights. `infra.sh release`, `rollback` and `status` with
+# AROH_RELEASE_VIA=metadata write a request into the instance metadata, and
+# this agent runs it as root. That adds no privilege: a person who may write
+# the instance metadata already has root through `startup-script` and a reset.
+#
+# The channel:
+#   in   instance/attributes/aroh-release-request, JSON:
+#        {"id", "cmd", "sha", "backup", "at" (epoch s), "by" (no @)}.
+#        release_request.py holds the allow-list and the patterns.
+#   out  guest attributes: aroh-release/agent (ready, the version),
+#        aroh-release/state ("<id> running -" or "<id> done <rc>"),
+#        aroh-release/live (the sha that serves), aroh-release/lines (the
+#        AROH-* lines of the last release, newest 3500 bytes), and
+#        aroh-ops/status (cmd status). Each output line also goes to serial
+#        port 1 as "aroh-release[<id>]: ...". Each command writes an AROH-OPS
+#        line (id, cmd, by, phase, rc, at) to the journal and the console.
+#
+# ⚠️ Project VIEWERS read the serial port and the guest attributes. So every
+# byte goes through redact(): no e-mail address, no token, no secret value.
+# The agent reads no .env file and prints no environment.
+#
+# It refuses a request with a bad field, a stale request (older than 15 min),
+# and an id that it ran before. It takes no request while the boot deploy
+# runs. It runs a COPY of remote_release.sh, because that script moves the
+# root clone. bootstrap.sh installs this file, remote_release.sh,
+# release_request.py and the unit.
+# Fence: tests/unit/test_aroh_release_agent.py.
+# ════════════════════════════════════════════════════════════════════════════
+set -uo pipefail
+
+MD="${AROH_AGENT_MD:-http://metadata.google.internal/computeMetadata/v1}"
+H='Metadata-Flavor: Google'
+STATE="${AROH_AGENT_STATE:-/var/lib/aroh/release-agent}"
+RUN="${AROH_AGENT_RUN:-/run/aroh}"
+LIB="${AROH_AGENT_LIB:-/usr/local/lib/aroh}"
+SERIAL="${AROH_AGENT_SERIAL:-/dev/ttyS0}"
+LIVE_LINK="${AROH_AGENT_LIVE_LINK:-/opt/acb/app}"
+MAX_AGE=900
+UNITS="acb-gateway acb-workbench acb-operator-console acb-customer-console acb acb-agent-edge caddy aroh-release-agent"
+
+install -d -m 0700 "$STATE" "$RUN"
+{ exec 3>>"$SERIAL"; } 2>/dev/null || exec 3>/dev/null
+touch "$STATE/done"
+me="$(sha256sum "$LIB/release-agent.sh" 2>/dev/null | cut -c1-12)"
+
+# redact: the one filter in front of the serial port and the guest attributes.
+redact() {
+  sed -u -E \
+    -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<email>/g' \
+    -e 's/(Bearer|Basic) [A-Za-z0-9._~+\/=-]+/\1 <redacted>/g' \
+    -e 's/(mbt_|sk-|ghp_|gho_|ghs_|github_pat_|xox[abp]-|ya29\.|AIza)[A-Za-z0-9._-]+/<token>/g' \
+    -e 's/(-----BEGIN [A-Z ]*PRIVATE KEY-----).*/\1 <redacted>/g' \
+    -e 's/([A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|CLIENT_KEY|DSN)[A-Za-z0-9_]*["]?[=:] *)[^ ,;]+/\1<redacted>/gI'
+}
+say() { printf 'aroh-release[agent]: %s\n' "$*" | redact >&3; }
+# ga NS/KEY VALUE: one guest attribute, through redact. A failure is logged.
+ga() {
+  local v; v="$(printf '%s' "$2" | redact)"
+  curl -fsS -m 10 -X PUT -H "$H" --data-binary "$v" "$MD/instance/guest-attributes/$1" >/dev/null 2>&1 \
+    || say "!! could not write the guest attribute $1"
+}
+ops() {  # ID CMD PHASE RC
+  local l; l="AROH-OPS id=$1 cmd=$2 by=$by phase=$3 rc=$4 at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  logger -t aroh-ops "$l" 2>/dev/null || true
+  printf 'aroh-release[%s]: %s\n' "$1" "$l" | redact >&3
+}
+publish_live() {
+  local live
+  live="$(basename "$(readlink "$LIVE_LINK" 2>/dev/null)" 2>/dev/null || true)"
+  [[ "$live" =~ ^[0-9a-f]{40}$ ]] && ga aroh-release/live "$live"
+  return 0
+}
+
+# do_status: what serves and how the box is. No file content, no environment.
+do_status() {
+  local u s
+  printf 'live %s\n' "$(basename "$(readlink "$LIVE_LINK" 2>/dev/null)" 2>/dev/null || echo none)"
+  for u in $UNITS; do
+    s="$(systemctl is-active "$u.service" 2>/dev/null)"; printf 'unit %s %s\n' "$u" "${s:-unknown}"
+  done
+  df -P / 2>/dev/null | awk 'NR==2{printf "disk / %d MB free of %d MB\n", $4/1024, $2/1024}'
+  free -m 2>/dev/null | awk '/^Mem:/{printf "memory %d MB available of %d MB\n", $7, $2}'
+  printf 'uptime %s\n' "$(cut -d' ' -f1 /proc/uptime 2>/dev/null)"
+  tail -n 20 "$STATE/lines" 2>/dev/null
+}
+
+run_req() {  # ID CMD SHA BACKUP
+  local id="$1" cmd="$2" rc copy="$RUN/remote_release.$1.sh"
+  printf '%s\n' "$id" > "$STATE/current"
+  ga aroh-release/state "$id running -"
+  ops "$id" "$cmd" start -
+  case "$cmd" in
+    release|rollback)
+      : > "$STATE/lines"
+      install -m 0700 "$LIB/remote_release.sh" "$copy"
+      bash "$copy" "$cmd" "$3" "$4" 2>&1 | redact | while IFS= read -r line; do
+        printf 'aroh-release[%s]: %s\n' "$id" "$line" >&3
+        case "$line" in
+          AROH-*) printf '%s\n' "$line" >> "$STATE/lines"; ga aroh-release/lines "$(tail -c 3500 "$STATE/lines")" ;;
+        esac
+      done
+      rc="${PIPESTATUS[0]}"
+      rm -f "$copy" ;;
+    status)
+      do_status | redact > "$RUN/status.txt"
+      while IFS= read -r line; do printf 'aroh-release[%s]: %s\n' "$id" "$line" >&3; done < "$RUN/status.txt"
+      ga aroh-ops/status "$(tail -c 3500 "$RUN/status.txt")"
+      rc=0 ;;
+    *) rc=2 ;;
+  esac
+  publish_live
+  printf '%s\n' "$id" >> "$STATE/done"
+  rm -f "$STATE/current"
+  ops "$id" "$cmd" "done" "$rc"
+  ga aroh-release/state "$id done $rc"
+}
+
+by=agent
+# No request while the boot deploy runs: it builds the same folder.
+while systemctl is-active --quiet google-startup-scripts.service 2>/dev/null; do sleep 5; done
+# A run that the agent did not finish (a stop, a crash) ends as rc 98.
+if [ -s "$STATE/current" ]; then
+  old="$(cat "$STATE/current")"
+  printf '%s\n' "$old" >> "$STATE/done"; rm -f "$STATE/current"
+  ga aroh-release/state "$old done 98"
+  say "$old: the agent stopped during this run. Read journalctl -u 'aroh-release-*'."
+fi
+publish_live
+ga aroh-release/agent "ready $me $(date +%s)"
+say "ready $me"
+
+etag=NONE
+while true; do
+  hdr="$RUN/agent.hdr"; body="$RUN/agent.req"
+  code="$(curl -sS -m 330 -D "$hdr" -o "$body" -w '%{http_code}' -H "$H" \
+    "$MD/instance/attributes/aroh-release-request?wait_for_change=true&timeout_sec=300&last_etag=$etag" 2>/dev/null || true)"
+  case "$code" in
+    200) ;;
+    404) etag=NONE; sleep 15; continue ;;
+    *) sleep 5; continue ;;
+  esac
+  etag="$(tr -d '\r' < "$hdr" | sed -nE 's/^[Ee][Tt][Aa][Gg]: *([A-Za-z0-9]+)$/\1/p' | tail -1)"
+  [ -n "$etag" ] || etag=NONE
+  IFS=$'\t' read -r ok f2 f3 f4 f5 f6 < <(python3 -I "$LIB/release_request.py" "$body" "$MAX_AGE")
+  if [ "$ok" = ok ]; then
+    grep -qxF -e "$f2" "$STATE/done" && continue
+    by="$f6"
+    run_req "$f2" "$f3" "$f4" "$f5"
+    by=agent
+    # A release installs a new copy of this file. Restart on it, between runs.
+    [ "$(sha256sum "$LIB/release-agent.sh" 2>/dev/null | cut -c1-12)" = "$me" ] || { say "a new agent is installed. Restarting."; exit 0; }
+  elif [ -n "${f3:-}" ] && ! grep -qxF -e "$f3" "$STATE/done"; then
+    printf '%s\n' "$f3" >> "$STATE/done"
+    ops "$f3" refused "${f2// /_}" 2
+    ga aroh-release/state "$f3 done 2"
+  fi
+done
