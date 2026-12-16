@@ -50,9 +50,8 @@ must pass before an operator binds ``tier-decide`` to it.
 sends ONE call for every question, like Jev. Its keys are positional, and
 its answers map back to the Jev shape through :func:`_answer`. It shares the
 ``gemini`` key with ``native_gemini``, so the prefix cannot tie a model to
-one verb (:func:`native_verb_for`). It is dark. Aroh production does NOT
-bind it: Google offers no India endpoint for it, and D19.6 keeps Aroh data
-in India. Jev stays first (Ishaan, 2026-12-16, task 6360).
+one verb (:func:`native_verb_for`). It is dark. On Aroh it is planned FIRST on
+``tier-decide``, with Jev as the backup (Ishaan, 2026-12-16).
 
 🔴 **A second task since VOX-2** (``projects_ai_chat.md`` §31, 2026-11-08).
 ``native_sarvam`` serves ``transcribe``, because litellm 1.103.0 has no Sarvam
@@ -1365,8 +1364,8 @@ class GeminiDecisionsHandler:
     probability for each answer, and :func:`_answer` reads it in the Jev
     shape, so a failover between the two changes nothing for the caller.
 
-    ⚠️ **Dark.** No migration binds it. Aroh production does not bind it
-    until Google offers an India endpoint (D19.6, Ishaan, 2026-12-16).
+    ⚠️ **Dark.** No migration binds it. On Aroh, an operator binds it FIRST on
+    ``tier-decide``, with Jev as the backup, after an eval (Ishaan, 2026-12-16).
 
     ``transport`` exists so a test can answer with a recorded body and no
     network. Production passes none.
@@ -1552,8 +1551,8 @@ NATIVE_HANDLERS: dict[str, NativeHandler] = {
     # Task 6347 (2026-12-15): Gemini, the second decide vendor. Dark: no
     # migration binds it.
     "native_gemini": GeminiHandler(),
-    # Task 6360 (2026-12-16): the Gemini Decisions API. Dark: no migration
-    # binds it, and Aroh production waits for an India endpoint (D19.6).
+    # Task 6360 (2026-12-16): the Gemini Decisions API, planned first on
+    # Aroh with Jev as the backup. Dark: no migration binds it.
     "native_gemini_decisions": GeminiDecisionsHandler(),
     # VOX-2 (2026-11-08): Sarvam speech to text, on the `transcribe` task.
     "native_sarvam": SarvamHandler(),
