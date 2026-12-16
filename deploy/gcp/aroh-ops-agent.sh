@@ -55,7 +55,7 @@ install -d -m 0700 "$STATE" "$RUN"
 { exec 3>>"$SERIAL"; } 2>/dev/null || exec 3>/dev/null
 # Port 2 carries the rows of logs and sql. A fast line, so 3000 rows take
 # seconds, not minutes.
-[ -c "$SERIAL2" ] && stty -F "$SERIAL2" 115200 raw -echo 2>/dev/null
+[ -c "$SERIAL2" ] && timeout 5 stty -F "$SERIAL2" 115200 raw -echo clocal 2>/dev/null
 { exec 4>>"$SERIAL2"; } 2>/dev/null || exec 4>/dev/null
 touch "$STATE/done"
 me="$(sha256sum "$LIB/ops-agent.sh" 2>/dev/null | cut -c1-12)"
@@ -69,7 +69,7 @@ redact() {
     -e 's/(mbt_|sk-|ghp_|gho_|ghs_|github_pat_|xox[abp]-|ya29\.|AIza)[A-Za-z0-9._-]+/<token>/g' \
     -e 's/(-----BEGIN [A-Z ]*PRIVATE KEY-----).*/\1 <redacted>/g' \
     -e 's/\x1f//g' \
-    -e 's/\b([A-Za-z0-9_]*(tokens|token_ms)[A-Za-z0-9_]*)=([0-9]+([.][0-9]+)?)\b/\1\x1f=\3/g' \
+    -e 's/\b([A-Za-z0-9_]*(tokens|token_ms)[A-Za-z0-9_]*)=([0-9]+([.][0-9]+)?)([ ,;|]|$)/\1\x1f=\3\5/g' \
     -e 's/([A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|CLIENT_KEY|DSN)[A-Za-z0-9_]*["]?[=:] *)[^ ,;]+/\1<redacted>/gI' \
     -e 's/\x1f=/=/g'
 }
@@ -131,7 +131,7 @@ run_req() {  # ID CMD SHA BACKUP
       if [ "$cmd" = logs ]; then
         "$JOURNALCTL" -u "$4.service" --since "@$(( $(date +%s) - $3 ))" -o cat --no-pager 2>/dev/null \
           | python3 -I "$LIB/ops_logs.py" 4000 > "$RUN/ops.out"
-        rc=$?
+        ps=("${PIPESTATUS[@]}"); rc=$(( ps[0] | ps[1] ))
       else
         bash "$LIB/ops_sql.sh" "$3" > "$RUN/ops.out"
         rc=$?
