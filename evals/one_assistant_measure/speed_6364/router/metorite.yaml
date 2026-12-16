@@ -1,0 +1,23 @@
+# Metorite stack, from the operator note of 2026-11-16 (one_assistant_context.md §11.4).
+# NOT read live: this box cannot reach Metorite production.
+model_list:
+  - {model_name: tier-fast,        litellm_params: {model: anthropic/claude-haiku-5-5}}
+  - {model_name: tier-fast-r2,     litellm_params: {model: deepseek/deepseek-v4-flash}}
+  - {model_name: tier-balanced,    litellm_params: {model: anthropic/claude-haiku-5-5}}
+  - {model_name: tier-balanced-r2, litellm_params: {model: anthropic/claude-sonnet-5-5}}
+  - {model_name: tier-balanced-r3, litellm_params: {model: deepseek/deepseek-v4-flash}}
+  - {model_name: tier-balanced-r4, litellm_params: {model: deepseek/deepseek-v4-pro}}
+  - {model_name: tier-powerful,    litellm_params: {model: anthropic/claude-sonnet-5-5}}
+  - {model_name: tier-powerful-r2, litellm_params: {model: anthropic/claude-opus-5-5}}
+  - {model_name: tier-powerful-r3, litellm_params: {model: deepseek/deepseek-v4-pro}}
+  - {model_name: tier-code,        litellm_params: {model: anthropic/claude-sonnet-5-5}}
+router_settings:
+  fallbacks:
+    - {tier-fast: [tier-fast-r2]}
+    - {tier-balanced: [tier-balanced-r2, tier-balanced-r3, tier-balanced-r4]}
+    - {tier-powerful: [tier-powerful-r2, tier-powerful-r3]}
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+litellm_settings:
+  drop_params: true
+  num_retries: 0

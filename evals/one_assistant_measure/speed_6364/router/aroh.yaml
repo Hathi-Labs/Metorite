@@ -1,0 +1,18 @@
+# Aroh stack, read live from operator.aroh.si GET /catalog/models at 23:22 IST 2026-12-16.
+# Chat chains: fast=[flash, hydrogen], balanced=[hydrogen, flash], powerful=[hydrogen], code=[hydrogen].
+model_list:
+  - {model_name: tier-fast,       litellm_params: {model: gemini/gemini-3.8-flash}}
+  - {model_name: tier-fast-r2,    litellm_params: {model: gemini/gemini-4-hydrogen}}
+  - {model_name: tier-balanced,   litellm_params: {model: gemini/gemini-4-hydrogen}}
+  - {model_name: tier-balanced-r2, litellm_params: {model: gemini/gemini-3.8-flash}}
+  - {model_name: tier-powerful,   litellm_params: {model: gemini/gemini-4-hydrogen}}
+  - {model_name: tier-code,       litellm_params: {model: gemini/gemini-4-hydrogen}}
+router_settings:
+  fallbacks:
+    - {tier-fast: [tier-fast-r2]}
+    - {tier-balanced: [tier-balanced-r2]}
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+litellm_settings:
+  drop_params: true
+  num_retries: 0

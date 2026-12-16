@@ -1,0 +1,18 @@
+Task 6364: how to run the live arms (eval only, no key in any file here).
+
+1. Key file: ~/.metorite/secrets/llm.env, mode 600, lines GEMINI_API_KEY=, ANTHROPIC_API_KEY=, DEEPSEEK_API_KEY=.
+2. Start one router (Aroh first). WT is the worktree path.
+   MK=$(openssl rand -hex 24)
+   cd $WT && DEV_MODEL_REPO=$WT STACK_CONFIG=$WT/evals/one_assistant_measure/speed_6364/router/aroh.yaml \
+     DEV_MODEL_PORT=18471 LITELLM_MASTER_KEY=$MK LITELLM_LOCAL_MODEL_COST_MAP=True LITELLM_TELEMETRY=False \
+     uv run --no-project --python 3.12 --with "litellm[proxy]==1.103.0" python evals/one_assistant_measure/speed_6364/router/eval_router.py
+3. Run the measure (pack arm, production flags):
+   LITELLM_BASE_URL=http://127.0.0.1:18471 LITELLM_API_KEY=$MK uv run python -m evals.one_assistant_measure.run --live \
+     --arms pack --mirror-prod --repeat 2 --budget-usd 4 --timeout 240 \
+     --scenarios five_turns,navy_fresh,navy_replay,read_invoice,find_priya,summarise_unread,needs_reply,count_invoices,thread_summary,reply_correction,reference_file,scanned_file,exact_reply,urgent_answered \
+     --out evals/one_assistant_measure/speed_6364/results_aroh.json
+4. Stop the router by its PID. Repeat with metorite.yaml, --out results_metorite.json and
+   --spent-before-from evals/one_assistant_measure/speed_6364/results_aroh.json.
+   Run off the DeepSeek peak bands (01-04 and 06-10 UTC on weekdays), or pass --allow-peak.
+Notes: the Aroh chain was read live from operator.aroh.si on 2026-12-16 17:52 UTC. The Metorite chain is the
+operator note of 2026-11-16 (one_assistant_context.md 11.4), not read live.
