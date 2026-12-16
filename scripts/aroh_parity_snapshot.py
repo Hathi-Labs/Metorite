@@ -75,6 +75,13 @@ BOX_SWITCHES: dict[str, str] = {
     "ASSISTANT_PROFILE_ENABLED": "true",
     "COMPANY_SEARCH_ENABLED": "true",
     "CRM_ENABLED": "true",
+    # The kill switch of the Zoho connection routes (GET /crm/connection and
+    # its siblings answer 404 without it). CRM_MIRROR_ORGS=* below opens the
+    # orgs, and this opens the box. Without it /crm shows only "Use Aroh as
+    # your CRM" (crm/lib/connect.ts firstOpen). Ishaan, 2026-12-16, task 6361.
+    # It is read-only toward Zoho. CRM_ZOHO_SYNC and CRM_AUTO_LEAD, which
+    # write to a live Zoho, stay off (test_aroh_metorite_parity.py).
+    "CRM_MIRROR": "true",
     "JOB_QUEUE": "true",
     "KNOWLEDGE_ENABLED": "true",
     "MY_DAY_LOOP_ENABLED": "true",
