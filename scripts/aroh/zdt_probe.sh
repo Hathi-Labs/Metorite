@@ -10,13 +10,19 @@
 #
 # The probe stops after <seconds> (default 900), or when the file
 # <log file>.stop exists. Then it prints the summary and writes it to
-# <log file>.summary. The exit code is 0 only when no request failed.
+# <log file>.summary. The exit code is 0 only when the run has lines, no line
+# failed, and no second is missing (gaps=0).
 #
 # Each line:  <UTC time> api=<code> <sha12> app=<code> operator=<code> ms=<slowest>
 #   api      GET https://api.<base>/version    pass: 200 and a sha
 #   app      GET https://app.<base>/signin     pass: 200
 #   operator GET https://operator.<base>/      pass: 2xx or 3xx
-# A request that takes more than ZDT_PROBE_TIMEOUT seconds (default 10) fails.
+# A line also fails when curl reports an error (a cut body, a reset, a timeout
+# of ZDT_PROBE_TIMEOUT seconds, default 10), or when the slowest request takes
+# more than ZDT_PROBE_SLOW_MS (default 2000). Caddy can hold a request for up
+# to 30 s while no upstream is up, so a slow 200 is downtime too.
+# A gap is a step of more than 2 s between two lines. It means that some
+# seconds have no line.
 #
 # ZDT_PROBE_SCHEME (default https), ZDT_PROBE_HOSTS (default
 # "api app operator") and ZDT_PROBE_CONNECT_TO (curl --connect-to, such as
@@ -31,6 +37,8 @@ secs="${3:-900}"
 [[ "$secs" =~ ^[0-9]+$ ]] || { echo "!! seconds must be a number" >&2; exit 2; }
 scheme="${ZDT_PROBE_SCHEME:-https}"
 tmo="${ZDT_PROBE_TIMEOUT:-10}"
+slow_ms="${ZDT_PROBE_SLOW_MS:-2000}"
+[[ "$slow_ms" =~ ^[0-9]+$ ]] || { echo "!! ZDT_PROBE_SLOW_MS must be a number" >&2; exit 2; }
 conn=()
 [ -n "${ZDT_PROBE_CONNECT_TO:-}" ] && conn=(--connect-to "$ZDT_PROBE_CONNECT_TO")
 read -r -a hosts <<<"${ZDT_PROBE_HOSTS:-api app operator}"
@@ -45,10 +53,20 @@ rm -f "$log.stop" "$log.summary"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# probe URL OUTFILE: write "<code> <ms>" to OUTFILE, and the body to OUTFILE.body.
+# probe URL OUTFILE: write "<code> <seconds>" to OUTFILE, and the body to
+# OUTFILE.body. Any curl error writes the code 000, also when the headers
+# came first: a restart cuts the body of a 200, and that is a failure.
 probe() {
-  curl -s "${conn[@]}" -m "$tmo" -o "$2.body" -w '%{http_code} %{time_total}' "$1" > "$2" 2>/dev/null \
-    || [ -s "$2" ] || printf '000 %s' "$tmo" > "$2"
+  local out rc
+  out="$(curl -s "${conn[@]}" -m "$tmo" -o "$2.body" -w '%{http_code} %{time_total}' "$1" 2>/dev/null)"
+  rc=$?
+  if [ "$rc" = 0 ] && [ -n "$out" ]; then
+    printf '%s' "$out" > "$2"
+  else
+    local t="$tmo"
+    [[ "$out" =~ ^[0-9]{3}\ ([0-9.]+)$ ]] && t="${BASH_REMATCH[1]}"
+    printf '000 %s' "$t" > "$2"
+  fi
 }
 
 ms() { awk -v t="$1" 'BEGIN { printf "%d", t * 1000 }'; }
@@ -74,12 +92,15 @@ while [ "$(date +%s)" -lt "$end" ] && [ ! -e "$log.stop" ]; do
 done
 
 # The summary. A line fails when api is not 200 with a sha, app is not 200,
-# or operator is not 2xx or 3xx.
-awk '
+# operator is not 2xx or 3xx, or the slowest request took over slow_ms.
+awk -v slowms="$slow_ms" '
   {
+    split($1, hms, ":"); t = hms[1] * 3600 + hms[2] * 60 + hms[3]
+    if (n > 0) { dt = t - lastt; if (dt < 0) dt += 86400; if (dt > 2) gaps++ }
+    lastt = t
     n++
     split($2, a, "="); split($4, b, "="); split($5, c, "="); split($6, d, "=")
-    bad = (a[2] != "200" || $3 == "-" || b[2] != "200" || c[2] !~ /^[23][0-9][0-9]$/)
+    bad = (a[2] != "200" || $3 == "-" || b[2] != "200" || c[2] !~ /^[23][0-9][0-9]$/ || d[2] + 0 > slowms)
     if (bad) { fail++; if (first == "") first = $1; last = $1 }
     if (d[2] + 0 > slow) slow = d[2] + 0
     if ($3 != "-" && $3 != prev) {
@@ -89,9 +110,9 @@ awk '
     }
   }
   END {
-    printf "ZDT-PROBE lines=%d failed=%d slowest_ms=%d first_sha=%s last_sha=%s", n, fail + 0, slow, firstsha, prev
+    printf "ZDT-PROBE lines=%d failed=%d gaps=%d slowest_ms=%d slow_limit_ms=%d first_sha=%s last_sha=%s", n, fail + 0, gaps + 0, slow, slowms, firstsha, prev
     if (fail) printf " first_fail=%s last_fail=%s", first, last
     printf "\n%s", switches
   }' "$log" | tee "$log.summary"
 
-grep -q ' failed=0 ' "$log.summary"
+grep -qE '^ZDT-PROBE lines=[1-9][0-9]* failed=0 gaps=0 ' "$log.summary"
