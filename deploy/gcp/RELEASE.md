@@ -27,7 +27,7 @@ AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback        # production
    It prints `AROH-BACKUP`. A failed backup stops it, and the VM does not
    change.
 2. It writes the startup script. It writes `aroh-ref` only after the run,
-   from the `AROH-LIVE` line, so that a later boot deploys the sha that serves.
+   from the `AROH-LIVE` line. A later boot then deploys the sha that serves.
 3. It runs `deploy/gcp/release.sh` on the VM, over IAP SSH, as a transient
    unit. A dropped SSH session does not stop the release.
 4. It copies each `AROH-*` line of the VM to Cloud Logging, log `aroh-release`.
