@@ -58,6 +58,7 @@ trap 'rm -rf "$work"' EXIT
 # came first: a restart cuts the body of a 200, and that is a failure.
 probe() {
   local out rc
+  rm -f "$2.body"
   out="$(curl -s "${conn[@]}" -m "$tmo" -o "$2.body" -w '%{http_code} %{time_total}' "$1" 2>/dev/null)"
   rc=$?
   if [ "$rc" = 0 ] && [ -n "$out" ]; then

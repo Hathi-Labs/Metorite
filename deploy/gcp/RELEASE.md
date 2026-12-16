@@ -41,7 +41,9 @@ back.
 ## 2. What you need first
 
 - The firewall rule for SSH from IAP (`infra.sh apply --with-iap-ssh`).
-- An account that may make a Cloud SQL backup and write a log entry.
+- An account that may make a Cloud SQL backup and write a log entry
+  (`roles/logging.logWriter`). Without that role, `infra.sh` prints
+  `could not write to Cloud Logging` and goes on.
 - Your own SSH identity. Never use a key or a sign-in of the owner.
 
 ## 3. The layout on the VM
@@ -115,6 +117,13 @@ upstream that is up.
    they serve with no time limit (`state=failed-candidates-serve`). The next
    release refuses until a person stops them.
 
+⚠️ **The api site has an active health check (task 6362).** A gateway that
+starts accepts on port 8080 about 10 seconds before it serves. On the test
+VM on 2026-12-16, each switch held api requests for about 10 seconds in step
+5. So Caddy reads `/health` of each api upstream each second. It sends to an
+upstream only after two answers in 2 seconds. Three misses in a row take it
+out.
+
 The evidence line:
 
 ```
@@ -141,6 +150,19 @@ rollback.
 | No VM restart, build before switch, no switch on a failed health check, rollback keeps the folder of the last release | `tests/unit/test_gcp_release.py` | CI |
 | The order keeps an upstream up for each site at each moment | `bash scripts/aroh/zdr_rehearsal.sh <out>` | Any Linux machine |
 | Caddy falls back to the side port, the build, the migrations, the `AROH-*` lines in Cloud Logging | The run of §8 | The test VM |
+
+**The run of 2026-12-16 on the test VM (task 6362).** The release, the
+refusal of a broken build and the rollback worked. Each `AROH-SWITCH` line
+said `switched` or `refused`. The probe found two gaps:
+
+- Each switch held api requests for about 10 seconds. The active health
+  check of §5 is the fix. It is not proven yet.
+- The rollback took 92 seconds, not 30. The candidates start the whole stack
+  before the switch.
+
+The account of the run could not write to Cloud Logging
+(`IAM_PERMISSION_DENIED`). The `AROH-*` lines are in the output of
+`infra.sh` only.
 
 ## 8. Prove it on the test VM
 
