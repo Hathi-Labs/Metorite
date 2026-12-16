@@ -422,14 +422,43 @@ def test_each_sql_template_is_a_file_and_is_read_only() -> None:
             line for line in (GCP / "ops_sql" / f"{name}.sql").read_text(encoding="utf-8").splitlines()
             if not line.startswith("--")
         )
-        words = sql.split()
-        assert words[:3] == ["BEGIN", "READ", "ONLY;"] and words[-1] == "ROLLBACK;", name
+        # One SELECT, with the org ordinal and no transaction of its own:
+        # ops_sql.sh wraps it (BEGIN READ ONLY, one tenant at a time).
+        assert sql.lstrip().startswith("SELECT :org AS org,"), name
+        assert sql.count(";") == 1 and sql.rstrip().endswith(";"), name
         upper = sql.upper()
-        for bad in ("INSERT", "UPDATE", "DELETE", "ALTER", "DROP", "CREATE", "GRANT", "COPY", "TRUNCATE", "\\"):
+        for bad in ("INSERT", "UPDATE", "DELETE", "ALTER", "DROP", "CREATE", "GRANT", "COPY", "TRUNCATE",
+                    "BEGIN", "COMMIT", "SET_CONFIG", "\\"):
             assert bad not in upper, (name, bad)
         # No content and no person: these columns hold text or an id.
-        for col in ("error_message", "error_traceback", "trace", "tool_summary", "user_id", "thread_id", "run_id"):
+        for col in ("error_message", "error_traceback", "trace", "tool_summary", "user_id", "thread_id",
+                    "run_id", "organization_id"):
             assert col not in sql, (name, col)
+        # A tenant's own name shows only when it is one plain word.
+        assert "THEN agent_name ELSE '(other)'" in sql, name
+
+
+def test_the_sql_script_binds_each_org_in_one_read_only_transaction() -> None:
+    """Review of PR 4639, BLOCKER: agent_run is FORCE RLS and the login has no
+    BYPASSRLS, so a read with no tenant bound sees 0 rows on Aroh."""
+    o1, o2 = "1" * 8 + "-1111-1111-1111-" + "1" * 12, "2" * 8 + "-2222-2222-2222-" + "2" * 12
+    r = subprocess.run(
+        ["bash", str(GCP / "ops_sql.sh"), "--print", "agent_run_timings"],
+        input=f"{o1}\nnot-an-id'; DROP TABLE x; --\n{o2}\n", capture_output=True, text=True, timeout=30,
+        env={**os.environ, "AROH_AGENT_LIB": str(GCP)},
+    )
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    assert lines[0] == "BEGIN READ ONLY;" and "ROLLBACK;" in lines and lines[-1] == "-- organizations=2"
+    binds = [ln for ln in lines if "set_config" in ln]
+    assert binds == [f"SELECT set_config('app.tenant_id', '{o}', true) \\g /dev/null" for o in (o1, o2)]
+    assert "DROP" not in r.stdout
+    assert lines.index("\\set org 1") < lines.index("\\set org 2")
+    # The header line comes once: tuples only from the second org on.
+    assert lines.index("\\pset tuples_only on") < lines.index("\\set org 2")
+    for bad in (["--print", "../x"], ["--print", "nope"]):
+        assert subprocess.run(["bash", str(GCP / "ops_sql.sh"), *bad], capture_output=True, text=True,
+                              timeout=30, env={**os.environ, "AROH_AGENT_LIB": str(GCP)}).returncode == 2
 
 
 def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
@@ -454,6 +483,9 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         ("2026-12-17T01:00:01Z [info     ] chat.message ms=5", None),
         ("2026-12-17T01:00:01Z [info     ] agent.stream_run_start actor=jo@x.com user_id=7 run_id=9", None),
         ("not a log line", None),
+        ('{"event":{"a":1},"ms":3}', None),
+        ("2026-12-17T01:00:01Z [info     ] mcp.attached servers=[1,{2:3}] n=1",
+         "2026-12-17T01:00:01Z mcp.attached n=1"),
     ],
 )
 def test_the_log_filter_keeps_only_listed_events_and_fields(line: str, kept: str | None) -> None:
@@ -517,6 +549,9 @@ def test_nothing_secret_reaches_port_2(agent) -> None:
         ("token=123456 ACCESS_TOKEN=999 PASSWORD=1234", "token=<redacted> ACCESS_TOKEN=<redacted> PASSWORD=<redacted>"),
         ("tokens=12ab api_token=abc", "tokens=<redacted> api_token=<redacted>"),
         ("x\x1f=y SECRET=a", "x=y SECRET=<redacted>"),
+        ("bot_tokens=123456789:AAHsecretvalue", "bot_tokens=<redacted>"),
+        ("refresh_tokens=1.2.abcSECRET", "refresh_tokens=<redacted>"),
+        ("tokens=1 total_tokens=2|first_token_ms=900", "tokens=1 total_tokens=2|first_token_ms=900"),
     ],
 )
 def test_redact_keeps_token_counts_and_nothing_else(line: str, out: str) -> None:

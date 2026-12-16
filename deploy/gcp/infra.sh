@@ -694,6 +694,8 @@ except Exception:
     print(off); sys.exit(0)
 data = (d.get("contents") or "").encode("utf-8", "replace")
 start = int(d.get("start") or off)
+if start > off:
+    sys.stderr.write("!! the serial port dropped %d bytes before this read (its buffer is about 1 MB)\n" % (start - off))
 cut = data.rfind(b"\n") + 1
 pre = "%s[%s]: " % (prefix, rid)
 for raw in data[:cut].decode("utf-8", "replace").splitlines():

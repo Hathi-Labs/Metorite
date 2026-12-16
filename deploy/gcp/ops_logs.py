@@ -99,11 +99,11 @@ def parse(line: str) -> str | None:
         for k, v in BRACKET.findall(rest):
             try:
                 fields.append((k, ast.literal_eval(v)))
-            except (ValueError, SyntaxError, MemoryError, RecursionError):
+            except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
                 pass
         rest = BRACKET.sub(" ", rest)
         fields += [(k, v) for k, v in PAIR.findall(rest)]
-    if event not in EVENTS:
+    if not isinstance(event, str) or event not in EVENTS:
         return None
     ts = ts if isinstance(ts, str) and re.fullmatch(r"[0-9T:.+Z-]{8,40}", ts) else "-"
     kept = [f"{k}={v}" for k, v in ((k, _keep(k, v)) for k, v in fields) if v is not None]

@@ -360,7 +360,8 @@ VM.
 Metorite eval. Of each event it keeps the fields with a number. It also keeps
 a few named fields, such as `model` and `tier`, when the value is one plain word. An address, an id of a person and free text never
 pass. `sql` runs as `acb`, with only the `PG*` names of the app `.env`, in a
-read-only session and a `BEGIN READ ONLY` block. A new query is a new file in
+read-only session and a `BEGIN READ ONLY` block. `agent_run` has FORCE row level security, so the
+script binds each organization in turn. A row shows the ordinal of its organization, never its id or name. A new query is a new file in
 `ops_sql/` and a new name in `release_request.py`, in a reviewed pull request.
 
 Each command writes an `AROH-OPS` line, with its id, command, operator, phase
