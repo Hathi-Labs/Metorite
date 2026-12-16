@@ -1364,8 +1364,8 @@ class GeminiDecisionsHandler:
     probability for each answer, and :func:`_answer` reads it in the Jev
     shape, so a failover between the two changes nothing for the caller.
 
-    ⚠️ **Dark.** No migration binds it. An operator binds it behind Jev on
-    ``tier-decide`` after an eval.
+    ⚠️ **Dark.** No migration binds it. On Aroh, an operator binds it FIRST on
+    ``tier-decide``, with Jev as the backup, after an eval (Ishaan, 2026-12-16).
 
     ``transport`` exists so a test can answer with a recorded body and no
     network. Production passes none.
@@ -1469,7 +1469,7 @@ class GeminiDecisionsHandler:
         # the door meters it through `_record_paid_failure`.
         try:
             data = response.json()
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise self._paid_failure("body is not JSON", payload, None, status) from exc
         usage = _gd_usage(data)
         try:
