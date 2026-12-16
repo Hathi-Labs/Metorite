@@ -441,3 +441,34 @@ class TestTheDeclarePairing:
         assert handlers.native_verb_for("gemini", "decide") is None
         assert handlers.native_verb_for("typesafe", "decide") == "native_typesafe"
         assert handlers.native_verb_for("sarvam", "transcribe") == "native_sarvam"
+
+
+class TestNativeGeminiRefusesADecisionsModel:
+    """The other direction: ``native_gemini`` cannot call a Decisions model.
+
+    A Decisions model has no ``generateContent`` endpoint. Without this
+    guard, the declare took ``gemini/gemini-decision-2`` on
+    ``native_gemini``, and each question then failed at Google.
+    """
+
+    @pytest.mark.parametrize("model", ["gemini/gemini-decision-2", "gemini/gemini-decision-1"])
+    def test_the_declare_refuses_it_naming_the_right_verb(self, model):
+        with pytest.raises(catalog.CatalogRefused) as exc:
+            catalog.check_model_for_invocation(model, "native_gemini", task="decide")
+        assert VERB in str(exc.value)
+        assert catalog_health.pair_refusal(model, "decide", "native_gemini")
+
+    def test_a_stale_row_makes_zero_calls_and_is_not_terminal(self):
+        google = _Google()
+        payload = DecidePayload(model=MODEL, state=STATE, questions=QUESTIONS,
+                                api_key=KEY, organization_id="org-1", request_id="req-1")
+        handler = handlers.GeminiHandler(transport=google.transport())
+        with pytest.raises(NativeProviderError) as exc:
+            asyncio.run(handler.call("decide", payload))
+        assert google.requests == []
+        assert exc.value.terminal is False
+        assert KEY not in str(exc.value)
+
+    def test_a_generate_content_model_still_passes(self):
+        assert handlers.GeminiHandler.model_refusal("gemini/gemini-3.6-flash") is None
+        assert handlers.GeminiHandler.model_refusal("typesafe/jev-1.13.0") is None

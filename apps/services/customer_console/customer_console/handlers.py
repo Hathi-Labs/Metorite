@@ -50,8 +50,8 @@ must pass before an operator binds ``tier-decide`` to it.
 sends ONE call for every question, like Jev. Its keys are positional, and
 its answers map back to the Jev shape through :func:`_answer`. It shares the
 ``gemini`` key with ``native_gemini``, so the prefix cannot tie a model to
-one verb (:func:`native_verb_for`). It is dark, and it is the planned backup
-behind Jev.
+one verb (:func:`native_verb_for`). It is dark. On Aroh it is planned FIRST on
+``tier-decide``, with Jev as the backup (Ishaan, 2026-12-16).
 
 🔴 **A second task since VOX-2** (``projects_ai_chat.md`` §31, 2026-11-08).
 ``native_sarvam`` serves ``transcribe``, because litellm 1.103.0 has no Sarvam
@@ -969,6 +969,34 @@ class GeminiHandler:
         self.api_base = GEMINI_API_BASE
         self._transport = transport
 
+    @staticmethod
+    def model_refusal(model: str) -> str | None:
+        """Why this handler cannot call ``model``, or None (task 6360).
+
+        A Gemini Decisions model has no ``generateContent`` endpoint. So a
+        ``gemini/gemini-decision-*`` id on ``native_gemini`` is refused at
+        the declare, and it never fails once for each question at Google.
+        """
+        if _model_prefix(model) != GEMINI_PROVIDER:
+            return None
+        if not _vendor_model(model, GEMINI_PROVIDER).startswith(GEMINI_DECISIONS_MODEL_PREFIX):
+            return None
+        return (
+            f"model {model!r} is a Gemini Decisions model. Declare it with "
+            f"'native_gemini_decisions', not 'native_gemini'"
+        )
+
+    def _precheck(self, payload: DecidePayload) -> None:
+        """Refuse before any call. A refusal here is not terminal."""
+        if self.model_refusal(payload.model) is not None:
+            # A row older than the declare check (task 6360).
+            raise NativeProviderError(None, "model is a Gemini Decisions model")
+        for question in payload.questions.values():
+            if question.type not in QUESTION_TYPES:
+                raise NativeProviderError(None, f"unknown question type {question.type!r}")
+            # Refuses a label set the enum cannot hold, before any call.
+            _gemini_label_map(question)
+
     def _url(self, payload: DecidePayload) -> str:
         """The endpoint. The model id is quoted, so it cannot change the path."""
         base = (payload.api_base or self.api_base).rstrip("/")
@@ -1010,11 +1038,7 @@ class GeminiHandler:
                 },
             )
             raise NativeProviderError(None, "model prefix does not match handler")
-        for question in payload.questions.values():
-            if question.type not in QUESTION_TYPES:
-                raise NativeProviderError(None, f"unknown question type {question.type!r}")
-            # Refuses a label set the enum cannot hold, before any call.
-            _gemini_label_map(question)
+        self._precheck(payload)
 
         url = self._url(payload)
         qids = list(payload.questions)
@@ -1483,8 +1507,8 @@ NATIVE_HANDLERS: dict[str, NativeHandler] = {
     # Task 6347 (2026-12-15): Gemini, the second decide vendor. Dark: no
     # migration binds it.
     "native_gemini": GeminiHandler(),
-    # Task 6360 (2026-12-16): the Gemini Decisions API, the planned backup
-    # behind Jev. Dark: no migration binds it.
+    # Task 6360 (2026-12-16): the Gemini Decisions API, planned first on
+    # Aroh with Jev as the backup. Dark: no migration binds it.
     "native_gemini_decisions": GeminiDecisionsHandler(),
     # VOX-2 (2026-11-08): Sarvam speech to text, on the `transcribe` task.
     "native_sarvam": SarvamHandler(),

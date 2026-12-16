@@ -59,7 +59,7 @@ class Unreadable(Exception):
     pass
 
 
-def read_rule_match(case: dict, answers: dict) -> dict:
+def read_rule_match(case: dict, answers: dict) -> dict:  # noqa: C901 - an eval script, one linear read
     """Returns matched set (rule ids), main (rule id or None), and per-rule items."""
     rules = case["rules"]
     conv = [i for i, r in enumerate(rules) if _is_conv(r)]
@@ -209,7 +209,7 @@ def calib(pairs):
     return lines
 
 
-def score_vendor(name, cases, judged):
+def score_vendor(name, cases, judged):  # noqa: C901 - an eval report, one linear list
     L = [f"=== {name} ==="]
     ans = [(c, judged[c["id"]]) for c in cases if "error" not in judged[c["id"]]]
     errs = [(c["id"], judged[c["id"]]["error"]) for c in cases if "error" in judged[c["id"]]]
@@ -279,7 +279,7 @@ def score_vendor(name, cases, judged):
 
     lat = sorted(float(j["latency_ms"]) for c, j in ans if _num(j.get("latency_ms")) is not None)
     if lat:
-        p90 = lat[min(len(lat) - 1, int(round(0.9 * (len(lat) - 1) + 0.4999)))]
+        p90 = lat[min(len(lat) - 1, round(0.9 * (len(lat) - 1) + 0.4999))]
         L.append(f"latency ms: median {statistics.median(lat):.0f}   p90 {p90:.0f}   n={len(lat)}")
     models = Counter(j["model"] for c, j in ans)
     L.append("model that answered: " + (", ".join(f"{m} x{n}" for m, n in models.most_common()) or "none"))

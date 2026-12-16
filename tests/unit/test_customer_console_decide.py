@@ -2090,6 +2090,17 @@ def gd_behind_jev(db, vendor, gd_vendor):
     _unbind_chain(db, steps, since)
 
 
+@pytest.fixture
+def gd_ahead_of_jev(db, vendor, gd_vendor):
+    """The Aroh chain that Ishaan chose on 2026-12-16: the Decisions API
+    first, Jev as the backup."""
+    steps = [(GD_MODEL, "native_gemini_decisions", "gemini"),
+             (JEV, "native_typesafe", "typesafe")]
+    since = _bind_chain(db, steps)
+    yield vendor, gd_vendor
+    _unbind_chain(db, steps, since)
+
+
 @_DB
 class TestGeminiDecisionsEndToEnd:
     """R8: a real call through `POST /v1/decide` on the Decisions handler."""
@@ -2135,6 +2146,36 @@ class TestGeminiDecisionsEndToEnd:
         [row] = _rows(db, org["id"])
         assert row.model == GD_MODEL
         assert row.prompt_tokens == GD_INPUT_TOKENS
+
+    def test_the_decisions_api_down_fails_over_to_jev(
+        self, client, db, org, gd_ahead_of_jev
+    ):
+        jev, google = gd_ahead_of_jev
+        google.status = 503
+        google.body = {"error": {"code": 503, "message": "x"}}
+        r = _decide(client, org["key"])
+        assert r.status_code == 200, r.text
+        assert len(google.requests) == 1
+        assert len(jev.requests) == 1
+        [row] = _rows(db, org["id"])
+        assert row.model == JEV
+
+    def test_a_paid_unreadable_answer_never_pays_jev_too(
+        self, client, db, org, gd_ahead_of_jev
+    ):
+        """The Decisions API was paid. The error is terminal, so the chain
+        stops there: Jev gets no call, and ONE row meters the paid tokens."""
+        jev, google = gd_ahead_of_jev
+        body = _gd_body()
+        body["answers"]["q1"]["choice"] = "not-an-option"
+        google.body = body
+        r = _decide(client, org["key"])
+        assert r.status_code == 502, r.text
+        assert len(google.requests) == 1
+        assert jev.requests == []
+        [row] = _rows(db, org["id"])
+        assert row.model == GD_MODEL
+        assert (row.prompt_tokens, row.completion_tokens) == (GD_INPUT_TOKENS, 0)
 
     @pytest.mark.parametrize("vendor_status, ours", [(429, 429), (500, 502)])
     def test_a_vendor_failure_maps_as_jev_does(
@@ -2185,6 +2226,10 @@ class TestGeminiDecisionsEndToEnd:
         assert r.status_code == 400, r.text
         r = client.post("/catalog/capabilities", headers=OP, json={
             "model": model, "task": "chat", "invocation": "native_gemini_decisions"})
+        assert r.status_code == 400, r.text
+        # The other direction: `native_gemini` cannot call a Decisions model.
+        r = client.post("/catalog/capabilities", headers=OP, json={
+            "model": model, "task": "decide", "invocation": "native_gemini"})
         assert r.status_code == 400, r.text
 
 
