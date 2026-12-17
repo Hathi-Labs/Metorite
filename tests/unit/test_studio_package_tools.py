@@ -892,7 +892,7 @@ async def test_the_record_keeps_the_package_the_files_and_the_custom_kinds(gw, c
     assert plain["decision"] == "approved"
     [value] = redis.records().values()
     assert json.loads(value) | {"hash": "", "at": 0} == {
-        "hash": "", "at": 0, "pid": None, "files": None, "custom": []}
+        "hash": "", "at": 0, "pid": None, "files": None, "custom": [], "first": False}
 
 
 async def test_an_old_record_reads_as_no_files_approved(gw, redis) -> None:
@@ -2750,7 +2750,7 @@ async def test_off_the_code_first_flag_each_save_with_no_id_makes_a_package(gw) 
 async def test_the_plan_card_carries_its_sections_only_on_the_code_first_flag(gw, card, monkeypatch) -> None:
     """STU-LAND (task 5554), item 1 of the verifier. Off STUDIO_CODE_FIRST_ORGS the card call holds no
     ``plan`` key at all, so the event is main's and the client draws the text. On the flag it holds the
-    sections, with the parts and the tables line of the text. Mutation: pass the plan with the flag off,
+    sections of the short card, with the mark ``first``. Mutation: pass the plan with the flag off,
     or pass ``plan=None`` -> red."""
     from acb_common import get_settings
 
@@ -2759,9 +2759,15 @@ async def test_the_plan_card_carries_its_sections_only_on_the_code_first_flag(gw
     assert off["decision"] == "approved"
     assert "plan" not in card.shown[-1], card.shown[-1]
     monkeypatch.setattr(get_settings(), "studio_code_first_orgs", ORG)
-    on = await st.studio_plan(_visit(name="Install visits 2"))
+    # Another app: on the flag, a plan that the member approved already shows no second card.
+    on = await st.studio_plan(_visit("visits-2", name="Install visits 2"))
     assert on["decision"] == "approved"
     plan = card.shown[-1]["plan"]
     assert plan["name"] == "Install visits 2"
-    assert plan["parts"] == st.parts_count(_visit()) and plan["tables"] == st.structure_line(_visit())
-    assert card.shown[-1]["context"] == card.shown[-2]["context"].replace("Install visits", "Install visits 2")
+    # STU-PLAN-CARD: the short card is for a person, so it holds no parts count and no tables line. The text keeps both.
+    assert plan["first"] is True and plan["parts"] == 0 and plan["tables"] == ""
+    assert st.structure_line(_visit()) in card.shown[-1]["context"]
+    # The text is the text of before, but for its last line: on the flag the plan publishes nothing.
+    text = card.shown[-2]["context"].replace("Install visits", "Install visits 2").replace("«visits»", "«visits-2»")
+    assert card.shown[-1]["context"] == text.replace(st.PLAN_APPROVE_CLEAR, st.PLAN_APPROVE_FIRST)
+    assert plan["approve"] == "Approve starts the build. Nothing goes live: you approve the publish later, on its own card."

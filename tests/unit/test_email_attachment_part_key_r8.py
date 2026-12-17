@@ -341,6 +341,132 @@ class TestUpsert:
         assert [(r.provider_part_id, r.provider_attachment_id)
                 for r in _rows(private_db, m)] == [("P1", "H3")]
 
+    def test_an_inline_file_of_a_stored_imap_mail_adds_one_row(self, private_db):
+        """Task 6040: the mail was stored before the import knew inline files.
+        A new read of it keeps each row, its id and its file, and adds the
+        inline file once."""
+        def _part(name: str, how: str) -> str:
+            return ("--B\r\nContent-Type: application/pdf\r\n"
+                    f'Content-Disposition: {how}; filename="{name}"\r\n\r\n%PDF {name}\r\n')
+
+        raw = ("From: a@b.test\r\nTo: c@d.test\r\nSubject: s\r\nMessage-ID: <x@y>\r\n"
+               'Content-Type: multipart/mixed; boundary="B"\r\n\r\n'
+               + _part("inline.pdf", "inline") + _part("a.pdf", "attachment")
+               + _part("b.pdf", "attachment") + "--B--\r\n")
+        msg = _parse_imap_raw_message(raw, "42", [], "")
+        assert msg is not None and msg.has_attachments
+        m = _message(private_db, _tenant(private_db, "imap"))
+        for att in msg.attachments:
+            if att.filename != "inline.pdf":
+                _sync_store(private_db, m, att)
+        old = {r.filename: (r.id, r.provider_part_id) for r in _rows(private_db, m)}
+        assert {n: part for n, (_i, part) in old.items()} == {"a.pdf": "1", "b.pdf": "2"}
+        for _ in range(2):
+            for att in msg.attachments:
+                _sync_store(private_db, m, att)
+                _hydrate_store(private_db, m, att)
+        rows = {r.filename: (r.id, r.provider_part_id) for r in _rows(private_db, m)}
+        assert {n: rows[n] for n in old} == old
+        assert len(_rows(private_db, m)) == 3
+        assert rows["inline.pdf"][1] == "i1"
+
+    @pytest.mark.parametrize("provider", ["gmail", "microsoft", "imap"])
+    @pytest.mark.parametrize("store", ["sync", "hydrate"])
+    @pytest.mark.parametrize("inline_only", [False, True])
+    def test_an_inline_file_never_takes_an_old_row(
+        self, private_db, provider, store, inline_only,
+    ):
+        """Task 6040. The row of an attachment is from before migration 660, so
+        it has no part id. An inline file of the same name and size comes
+        FIRST in the mail, and it took that row: a stored id then served other
+        bytes. *inline_only* is the backfill with a list of inline files."""
+        put = _sync_store if store == "sync" else _hydrate_store
+        m = _message(private_db, _tenant(private_db, provider))
+        old = _legacy_row(private_db, m, "old-handle", "scan.pdf", 3000)
+        inline = _att("new-inline", "1", "scan.pdf", 3000)
+        inline.inline = True
+        files = [inline] if inline_only else [inline, _att("new-real", "2", "scan.pdf", 3000)]
+        for _ in range(2):
+            for att in files:
+                put(private_db, m, att)
+        rows = {r.id: (r.provider_part_id, r.provider_attachment_id)
+                for r in _rows(private_db, m)}
+        assert rows.pop(old) == ((None, "old-handle") if inline_only else ("2", "new-real"))
+        assert list(rows.values()) == [("1", "new-inline")]
+
+    @pytest.mark.parametrize("inline", [False, True])
+    @pytest.mark.parametrize("old", [False, True])
+    def test_a_file_with_no_part_id_never_adds_a_second_row(self, private_db, inline, old):
+        """A Gmail mail that IS the file (a scanner, a fax gateway) has one
+        part with no id, and each fetch gives a new handle. Five fetches once
+        gave five rows, and a forward sent each copy to the outside person.
+        *inline* is the row with no help of the provider."""
+        m = _message(private_db, _tenant(private_db, "gmail"))
+        if old:
+            _legacy_row(private_db, m, "old-handle", "fax.pdf", 3000)
+        for n in range(5):
+            att = _att(f"handle-{n}", None, "fax.pdf", 3000)
+            att.inline = inline
+            (_sync_store if n % 2 else _hydrate_store)(private_db, m, att)
+        [row] = _rows(private_db, m)
+        assert (row.provider_part_id, row.provider_attachment_id) == (None, "handle-4")
+
+    def test_the_gmail_mail_that_is_one_file_has_one_row(self, private_db):
+        """The same through the parse of Gmail."""
+        m = _message(private_db, _tenant(private_db, "gmail"))
+        for n in range(3):
+            for att in _collect_gmail_attachments({
+                "partId": "", "mimeType": "application/pdf", "filename": "fax.pdf",
+                "headers": [{"name": "Content-Disposition", "value": "inline"}],
+                "body": {"size": 3000, "attachmentId": f"h{n}"},
+            }, "m1"):
+                _sync_store(private_db, m, att)
+        assert [r.provider_attachment_id for r in _rows(private_db, m)] == ["h2"]
+
+    @pytest.mark.parametrize("store", ["sync", "hydrate"])
+    def test_every_file_of_the_three_providers_is_stored_once(self, private_db, store):
+        """No file of a provider adds a row on a second fetch, inline or not."""
+        raw = ("From: a@b.test\r\nMessage-ID: <x@y>\r\nSubject: s\r\n"
+               'Content-Type: multipart/mixed; boundary="B"\r\n\r\n'
+               + "".join("--B\r\nContent-Type: application/pdf\r\nContent-Disposition: "
+                         f'{how}; filename="scan.pdf"\r\n\r\n%PDF\r\n'
+                         for how in ("inline", "attachment", "inline")) + "--B--\r\n")
+
+        def _imap(_n: int) -> list[Attachment]:
+            msg = _parse_imap_raw_message(raw, "42", [], "")
+            assert msg is not None
+            return msg.attachments
+
+        def _graph(_n: int) -> list[Attachment]:
+            return _outlook_attachments({"attachments": [
+                {"id": f"A{k}", "name": "scan.pdf", "contentType": "application/pdf",
+                 "size": 5, "isInline": k != 1} for k in range(3)]})
+
+        def _gmail(n: int) -> list[Attachment]:
+            return _collect_gmail_attachments({"partId": "", "mimeType": "multipart/mixed", "parts": [
+                {"partId": f"{k}", "mimeType": "application/pdf", "filename": "scan.pdf",
+                 "headers": [{"name": "Content-Disposition",
+                              "value": "attachment" if k == 1 else "inline"}],
+                 "body": {"size": 5, "attachmentId": f"h{k}-{n}"}} for k in range(3)]}, "m1")
+
+        put = _sync_store if store == "sync" else _hydrate_store
+        for provider, files in (("imap", _imap), ("microsoft", _graph), ("gmail", _gmail)):
+            m = _message(private_db, _tenant(private_db, provider))
+            for n in range(3):
+                for att in files(n):
+                    put(private_db, m, att)
+            rows = _rows(private_db, m)
+            assert len(rows) == 3 and len({r.provider_part_id for r in rows}) == 3, provider
+
+    def test_an_inline_file_keeps_the_old_row_of_its_own_handle(self, private_db):
+        """Outlook gives one stable id, so the same handle is the same file."""
+        m = _message(private_db, _tenant(private_db, "microsoft"))
+        old = _legacy_row(private_db, m, "AAMk1", "scan.pdf", 3000)
+        att = _att("AAMk1", "AAMk1", "scan.pdf", 3000)
+        att.inline = True
+        _sync_store(private_db, m, att)
+        assert [(r.id, r.provider_part_id) for r in _rows(private_db, m)] == [(old, "AAMk1")]
+
     def test_two_real_files_stay_two_rows(self, private_db):
         m = _message(private_db, _tenant(private_db, "gmail"))
         for _ in range(2):
@@ -514,3 +640,44 @@ class TestReadGuard:
             await eng.dispose()
         assert sorted(x.id for x in one) == sorted([a, b])
         assert sorted(x.id for x in many[m.id]) == sorted([a, b])
+
+    @pytest.mark.parametrize("folder", ["inbox", "drafts"])
+    @pytest.mark.parametrize("attached_first", [True, False])
+    async def test_an_inline_and_an_attached_file_both_show(
+        self, private_db, attached_first, folder,
+    ):
+        """Task 6040: one name, size and type, and one instant. The reader
+        showed one of the two at random. A copy with no part id still hides. A
+        draft keeps one row, because an edit can move its file to another part."""
+        from gateway.routes.email.core import (
+            _fetch_attachments,
+            _fetch_attachments_batch,
+        )
+        from sqlalchemy import text
+        from sqlalchemy.ext.asyncio import create_async_engine
+
+        db = private_db
+        m = _message(db, _tenant(db, "gmail"))
+        for part in ("1", "2") if attached_first else ("2", "1"):
+            _sync_store(db, m, _att(f"h{part}", part))
+        _legacy_row(db, m, "copy")
+        with db.engine.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": m.t.org})
+            c.execute(text("UPDATE email_messages SET folder = :f WHERE id = :m"),
+                      {"f": folder, "m": m.id})
+            c.execute(text("UPDATE email_attachments SET created_at = now() - CASE WHEN "
+                           "provider_part_id IS NULL THEN interval '0' ELSE interval '1 hour' "
+                           "END WHERE message_id = :m"), {"m": m.id})
+        parts = {r.id: r.provider_part_id for r in _rows(db, m)}
+        eng = create_async_engine(db.url.render_as_string(hide_password=False))
+        try:
+            async with eng.connect() as conn:
+                one = await _fetch_attachments(conn, m.id)
+                many = await _fetch_attachments_batch(conn, [m.id])
+        finally:
+            await eng.dispose()
+        for got in (one, many[m.id]):
+            if folder == "drafts":
+                assert len(got) == 1
+            else:
+                assert sorted(parts[a.id] for a in got) == ["1", "2"]

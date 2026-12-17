@@ -70,7 +70,8 @@ _SUPABASE_ROLES = ("anon", "authenticated", "service_role")
 _NO_GRANT_ROLE = "notes_mo_nogrant_r8"
 TOKEN = "bot-token-4126-r8"
 
-#: Distinct owners, because ``copilot_config`` has one key over all orgs.
+#: Distinct owners, so each setting names one member. Since task 3886 each org
+#: may hold its own ``copilot_config`` row for one address.
 A_OWNER = "ana@notes-lw-r8-a.test"
 B_OWNER = "ben@notes-lw-r8-b.test"
 AUTO_OWNER = "avi@notes-lw-r8-a.test"

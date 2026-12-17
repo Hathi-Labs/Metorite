@@ -204,7 +204,7 @@ def make_app(monkeypatch: Any, *, tripwire: Any = None, big: bool = False) -> An
     _route("/crm/leads")
     _route("/crm/leads", "POST")
     _route("/crm/export/all.zip")
-    _route("/crm/aggregate")
+    _route("/crm/terms/resolve")
     _route("/crm/owners", body=BIG_BYTE * BIG if big else None)
     _route("/crm/views", body=b"y" * 4_194_304)
     _route("/projects/tasks")

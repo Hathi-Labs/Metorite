@@ -25,6 +25,11 @@ sentence names. The prompt keeps that topic out of ``topics``, because a gated
 topic there hides the whole prompt from a refused organization. With the gate
 closed, the message is byte for byte the text of ``text``.
 
+**Gated topics (FORGE-2).** ``get`` adds the whole topic of :data:`GATED_TOPICS`
+after the text, only when the gate opens it. ``set_up_agent_team`` carries
+``foreman`` this way. With the gate closed, the message is byte for byte the
+text of ``text``.
+
 Fence: ``tests/unit/test_mcp_edge_prompts.py`` ``TestThePlaybookPrompts``.
 """
 from __future__ import annotations
@@ -237,6 +242,14 @@ POINTERS: dict[str, tuple[str, str]] = {
 }
 
 
+#: FORGE-2 (task 5953). ``{prompt name: the gated topic that the message carries}``.
+#: Unlike a pointer, the message holds the whole topic, after the other topics.
+#: With the gate closed, the message is byte for byte the text of ``text``.
+GATED_TOPICS: dict[str, str] = {
+    "set_up_agent_team": "foreman",
+}
+
+
 def offered(name: str, scopes: Iterable[str], organization_id: object) -> bool:
     """True while the prompt shows for this token."""
     prompt = PROMPTS.get(name)
@@ -316,10 +329,15 @@ def get(name: str, scopes: Iterable[str], organization_id: object,
     prompt = PROMPTS[name]
     argument = _check_argument(prompt, arguments)
     body = text(prompt, argument)
+    extra = GATED_TOPICS.get(name)
+    if extra is not None and playbook_gate.is_open(extra, organization_id):
+        topic = load_topic(extra)
+        if topic is not None:
+            body += f"\n\n--- Playbook: {topic.title} (version {topic.version}) ---\n{topic.body}"
     pointer = POINTERS.get(name)
     if pointer is not None and playbook_gate.is_open(pointer[0], organization_id):
         body += "\n\n" + pointer[1]
     return prompt.description, body
 
 
-__all__ = ["POINTERS", "PROMPTS", "PlaybookPrompt", "get", "listed", "offered", "text", "wrapper"]
+__all__ = ["GATED_TOPICS", "POINTERS", "PROMPTS", "PlaybookPrompt", "get", "listed", "offered", "text", "wrapper"]

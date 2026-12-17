@@ -71,8 +71,11 @@ async def test_ask_questions_relay_roundtrip(monkeypatch):
     await answer_task
 
     assert result == "User response: Staging"
-    assert len(frames) == 1
+    # ASK-1 (task 5887): the card, then its close (question_resolved
+    # ANSWERED), so each tab folds the card.
+    assert len(frames) == 2
     assert "elicitation_requested" in frames[0]
+    assert '"question_resolved"' in frames[1] and '"ANSWERED"' in frames[1]
     payload = json.loads(frames[0].split("data:", 1)[1].strip())
     q = payload["value"]["questions"][0]
     assert q["header"] == "Target"

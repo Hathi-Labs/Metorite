@@ -235,7 +235,8 @@ describe("ownerLabel", () => {
     expect(ownerLabel(null)).toBe("Unassigned");
     expect(ownerLabel("")).toBe("Unassigned");
     expect(ownerLabel("   ")).toBe("Unassigned");
-    expect(ownerLabel("vj@fracktal.in")).toBe("vj@fracktal.in");
+    expect(ownerLabel("vj@fracktal.in")).toBe("Vj");
+    expect(ownerLabel("sneha.rao@fracktal.in")).toBe("Sneha Rao");
   });
 });
 

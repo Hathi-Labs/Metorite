@@ -200,7 +200,8 @@ class TestTheSavepoint:
         out = await form_test.run_form_test(db, "org-a", FID, [], {}, "stall", True)
         assert out == {"outcome": "created"}
         assert db.log == ["begin_nested", "lock", "door", "write", "answer", "rollback"]
-        assert run["answer_kw"] == {"door": "draft", "mail_is_on": False}
+        assert run["answer_kw"] == {"door": "draft", "mail_is_on": False,
+                                    "post": (run["locked"], [], {})}
         kw = run["kw"]
         assert kw["idem"] is None and kw["address_hash"] is None and kw["utm"] is None
         assert kw["consent"] == {"marketing": True}
@@ -404,7 +405,7 @@ async def test_a_created_answer_shows_the_values_and_the_owner() -> None:
     assert out == {
         "outcome": "created", "record_kind": "lead",
         "record": {"values": {"first_name": "Asha", "email": "asha@shop.test", "lead_name": "Asha"},
-                   "owner_email": "rep@shop.test"},
+                   "owner_email": "rep@shop.test"}, "place": None,
         "task_to": "rep@shop.test", "consent": ["enquiry_notice", "marketing_email"],
         "mail": "queued", "mail_on": True, "door": "open"}
     assert FID not in repr(out) and "sub-1" not in repr(out)

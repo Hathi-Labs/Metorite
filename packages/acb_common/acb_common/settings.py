@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import SettingsConfigDict
 
 from acb_common.flag_registry import FlagRegistry
@@ -680,6 +680,20 @@ class Settings(FlagRegistry):
     # 🔴 OWNER-GATE: a flip on production is the owner's act only (gate
     # `enforcement-flip`), because the tick deletes member data.
     package_expiry_enabled: bool = False
+    # STU-FILE slice 5 (task 5773): STUDIO_FILE_SWEEP_ENABLED starts the daily
+    # sweep of the files that members upload to Studio apps. Default OFF. While
+    # it is false, the gateway starts no loop task, and a tick reads nothing.
+    # When it is on, the tick DELETES each staged row that no record claimed in
+    # 48 hours, each released row with its object, and each object under
+    # `<org>/studio-files/` that no row names for 30 days. The delete is
+    # one-way. 🔴 Do not turn it on before MT-1g-2 builds a copy of the bucket:
+    # there is none today. Never start it on a box whose database and bucket are not a
+    # pair: the sweep deletes each object that THIS database does not name.
+    # Set it to false before a restore (backup_and_restore.md section 3b).
+    # Reader: `gateway.studio.files_sweep.sweep_enabled`. Only a restart
+    # changes it. A flip on a box is the gate `enforcement-flip`. Spec:
+    # ai_studio_rows/STU-FILE.md Q9.
+    studio_file_sweep_enabled: bool = False
     vapid_public_key: str = ""
     vapid_private_key: str = ""
     vapid_subject: str = ""
@@ -868,21 +882,18 @@ class Settings(FlagRegistry):
 
     # ── OCR of a scanned file (WS-67 OA-3, D116) ────────────────────────────
     #
-    # ON lets the one attachment reader read a PDF with no text layer, and a
-    # .png, .jpg or .jpeg image, by OCR in a child process. The chat tool
+    # ON by default since 2026-12-11, by order of the owner (task 6040). The one
+    # attachment reader reads a PDF with no text layer, and a .png, .jpg or
+    # .jpeg image, by OCR in a confined child process. The chat tool
     # `read_attachment` and the email text route both get it, because both
-    # call `acb_skills.attachment_tools.parse_bounded`. OFF leaves both paths
-    # byte-identical: a scan answers "no text" and an image is refused. The
-    # one reader is `acb_skills.attachment_ocr.ocr_enabled`. The flip is the
-    # agent's under the dev-phase `enforcement-flip` grant. It spends CPU on
-    # the box and no money, and it sends nothing to a third party. ⚠️ Before
-    # the flip, meet the three conditions of `one_assistant_context.md` §4.1:
-    # a share of the one OCR slot for each organization (or the owner accepts
-    # one slot in writing), the three prompt texts that still say "no image",
-    # and a review of the seccomp deny list against an allow list from a
-    # syscall trace of a real OCR read on the box. Fence:
-    # tests/unit/test_attachment_ocr.py.
-    attachment_ocr: bool = False
+    # call `acb_skills.attachment_tools.parse_bounded`.
+    # To turn it off, write ATTACHMENT_OCR=false in the .env and restart the
+    # gateway. A scan then answers "no text", and an image is refused. A box
+    # that cannot confine the child reads no scan, and the member gets a plain
+    # sentence (`one_assistant_context.md` §4.1.2). The one reader is
+    # `acb_skills.attachment_ocr.ocr_enabled`. Fences:
+    # tests/unit/test_attachment_ocr.py, test_attachment_ocr_texts.py.
+    attachment_ocr: bool = True
 
     # ── The member's corrections and limits in a chat (WS-67 OA-4) ──────────
     #
@@ -1233,6 +1244,30 @@ class Settings(FlagRegistry):
     # (§8 gate 8).
     self_serve_signup_enabled: str = ""
 
+    # ── The sign-up rules of a deployment (task 6341) ─────────────────────────
+    #
+    # Three settings, one per rule. Metorite keeps every default: D123.3 (a cap
+    # of ten, and one seat when the body sends no team size) and D33.4a (the
+    # registered state is required, and a GSTIN is checked). Aroh sets all
+    # three in `deploy/gcp/env/app.env.template`: 250, 25 and true. Its form
+    # asks only for the company name (NEXT_PUBLIC_SIGNUP_ONE_FIELD).
+    #
+    # The upper bound on a team size that a signup may ask for. The `le` is the
+    # signup route's TEAM_SIZE_CEILING (250), and
+    # `tests/unit/test_signup_provision_route.py` pins the two together.
+    signup_max_team_size: int = Field(default=10, ge=1, le=250)
+
+    # The Core seats a signup gets when the body sends no team size. A 0, a
+    # negative or a value over the ceiling fails at start, never at a
+    # customer's sign-up. `_signup_seats_fit` refuses a value over
+    # `signup_max_team_size` at start too.
+    signup_default_core_seats: int = Field(default=1, ge=1, le=250)
+
+    # True: a blank registered state provisions, as NULL. False (the default,
+    # D33.4a): a blank state is a 400 `MissingState`. A GSTIN that is sent is
+    # checked in both positions.
+    signup_state_optional: bool = False
+
     # ── The INBOUND Console bootstrap (2026-09-15) ────────────────────────────
     #
     # Gates the periodic sweep that provisions, on the TENANT plane, every
@@ -1335,9 +1370,11 @@ class Settings(FlagRegistry):
     # in `gateway/routes/email/automation/insights_store.py`. It reads the
     # organization from `current_tenant()`, never from request input.
     #
-    # A member also turns Insights on for each mailbox
-    # (`email_assistant_settings.insights_enabled`, D-EM-39). The job sends
-    # mail text to a model only for a mailbox with both (D-EM-44).
+    # Each mailbox is ON by default (D-EM-76, owner 2026-12-08, amends
+    # D-EM-39). Only a member who chose OFF keeps it off
+    # (`email_assistant_settings.insights_chosen_at`, migration 682, read
+    # through `insights_store.opt_in_sql`). The job sends mail text to a
+    # model only with this switch on and the mailbox ON (D-EM-44).
     #
     # 🔴 OWNER ONLY. The §3a window does NOT open it. The job sends unread
     # mail to a model provider and costs money, so CLAUDE.md §3a rule 3
@@ -1439,6 +1476,21 @@ class Settings(FlagRegistry):
     release_record_secret: str = ""
     release_record_org: str = ""
 
+    # ── The WhatsApp link service (D272, TC-WA-1, team_chats.md §7.12) ──────
+    #
+    # OPERATOR settings. They live in /opt/acb/app/.env. The service holds the
+    # same secret in its own env file. `wa_group_trial_secret` is the key of
+    # the wire, version 2: HKDF takes the seal key and the sign key from it.
+    # Empty is the default, and then the door `/internal/team-chats/*`
+    # answers 404 and the control client calls nothing.
+    # `wa_group_trial_control` is the control address of the service. Only a
+    # loopback address works, and the client refuses each other one. The
+    # org list is TEAM_CHATS_CONNECT_ORGS (`flag_registry.py`). `env_guard`
+    # lists both names, so no tenant write can set one. Fences:
+    # tests/unit/test_wa_wire.py, tests/unit/test_wa_connect_r8.py.
+    wa_group_trial_secret: str = ""
+    wa_group_trial_control: str = "http://127.0.0.1:8096"
+
     github_org: str = "FracktalWorks"         # org that owns agent-* and skill-* repos
     # Persistent clone root for agent workspaces + generated artifacts.
     # MUST NOT live under /tmp: systemd-tmpfiles wipes /tmp on every reboot,
@@ -1462,6 +1514,25 @@ class Settings(FlagRegistry):
     # CUSTOM_APPS_T2_VENDOR_DIR. Resolution lives in
     # gateway.routes.apps.t2_vendor_dir().
     custom_apps_t2_vendor_dir: str = ""
+
+    # STU-MAPS MAPS-1a D6 (task 6249): the path of our own street map, one
+    # PMTiles v3 file (`docs/street_map.md`). On the box it is
+    # `/opt/acb/data/maps/street_map.pmtiles`. Empty (the default) means no
+    # file: each tile of `/maps/tiles` answers 503 `street_map_missing`. The
+    # gateway opens the file once, read only, and a change needs a restart.
+    # `gateway.maps.street_map` is the one reader.
+    maps_pmtiles_path: str = ""
+
+    # STU-MAPS MAPS-2 D2 (task 6250): the key of hosted openrouteservice
+    # (HeiGIT), which answers a road route until our own router (MAPS-6). An
+    # OPERATOR secret: the owner puts it in `app.env` of the drop folder, and
+    # `scripts/secrets.sh push app-env` writes it to /opt/acb/app/.env.
+    # Empty (the default) means no key: `POST /maps/route` answers 503
+    # `maps_route_unavailable` and calls nothing. `env_guard` lists the name,
+    # so no tenant write can set it. `gateway.maps.openrouteservice` is the
+    # one reader, and no log line and no answer holds the value. Fence:
+    # tests/unit/test_maps_route.py.
+    maps_ors_api_key: str = ""
 
     # Task 2464: the HOST build route (`POST /apps/{slug}/build`, `files.py`)
     # runs build_t2.mjs on the gateway box, beside every org's app dir. It
@@ -1597,6 +1668,15 @@ class Settings(FlagRegistry):
     # user_tool_repairs_per_run above 0 too. A fault reads as off. A change
     # needs a restart. Fence: tests/unit/test_user_tool_repair.py.
     user_tool_repair_writes: bool = False
+    # SBX-12c (agent_sandbox.md §12.12, SBX-12c D1; owner answer q3a,
+    # 2026-12-10). A platform setting, default OFF. True lets a member who
+    # runs a tool of another member (by an install or by a pin) get one
+    # repair of it: version N+1 goes in the package of the owner, and a
+    # private pin runs it for that member only. It needs
+    # user_tool_repairs_per_run above 0 too, and it never covers a tool with a
+    # write scope (q4a). A fault reads as off. A change needs a restart.
+    # Fence: tests/unit/test_user_tool_repair.py.
+    user_tool_repair_others: bool = False
     user_tool_max_total: int = 1
     user_tool_step_seconds_build: int = 600
     # SBX-4b2 (agent_sandbox.md §6.9 and §12.4 decision 13). The model of the
@@ -2240,7 +2320,10 @@ class Settings(FlagRegistry):
     # the edge env. 🔴 A flip on a box is gate `enforcement-flip`, and the place
     # that serves the files is the owner's choice (LNK-Q4).
     # Fence: tests/unit/test_connector_download.py.
+    # CONN-11f (task 6377): `link_download_macos_on` opens the macOS package
+    # route too. It counts only while `link_download_on` is on. Default OFF.
     link_download_on: bool = False
+    link_download_macos_on: bool = False
     connector_dist_dir: str = ""
 
     # STU-B2c-1, the direct proof of a Studio write (`ai_studio.md` §20.4).
@@ -2275,6 +2358,24 @@ class Settings(FlagRegistry):
     # the read cache covers the value. 🔴 A change on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_shell_feed.py.
     my_day_providers: str = ""
+
+    # ── Checks across fields ──────────────────────────────────────────────
+
+    @model_validator(mode="after")
+    def _signup_seats_fit(self) -> Settings:
+        """The default seats of a signup never pass the live max (task 6341).
+
+        A box with ``SIGNUP_DEFAULT_CORE_SEATS=25`` and no
+        ``SIGNUP_MAX_TEAM_SIZE`` grants more seats than a founder may ask for.
+        So the service refuses to start, and no customer meets the error.
+        """
+        if self.signup_default_core_seats > self.signup_max_team_size:
+            raise ValueError(
+                "SIGNUP_DEFAULT_CORE_SEATS "
+                f"({self.signup_default_core_seats}) is above SIGNUP_MAX_TEAM_SIZE "
+                f"({self.signup_max_team_size})"
+            )
+        return self
 
     # ── Token accessors ────────────────────────────────────────────────────
 

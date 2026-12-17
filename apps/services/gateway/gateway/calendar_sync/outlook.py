@@ -30,13 +30,14 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from gateway.calendar_sync import outlook_graph as g
-from gateway.calendar_sync.http import Http
+from gateway.calendar_sync.http import Http, log_forbidden
 from gateway.calendar_sync.provider import (
     AccountIdentity,
     CalendarInfo,
     CursorExpired,
     NeedsReconnect,
     OutEvent,
+    OutMeeting,
     OutResult,
     ProviderError,
     RemoteEvent,
@@ -77,6 +78,8 @@ _MAX_PAGES = 100
 #: A full read of a busy calendar: 400 pages of up to 50 events.
 _MAX_EVENT_PAGES = 400
 _RECONNECT = frozenset({"invalid_grant", "interaction_required"})
+#: MEET-1. The Graph name of a Teams call.
+TEAMS = "teamsForBusiness"
 
 Clock = Callable[[], datetime]
 
@@ -150,7 +153,11 @@ class OutlookProvider:
 
     # ------------------------------------------------------------ OAuth leg
 
-    def consent_url(self, *, state: str, login_hint: str | None = None) -> str:
+    def consent_url(
+        self, *, state: str, login_hint: str | None = None, send: bool = False,
+    ) -> str:
+        """*send* changes nothing: ``Calendars.ReadWrite`` already writes a
+        meeting (MEET-1, §8.5 rule 9)."""
         params = {
             "client_id": self._client_id,
             "response_type": "code",
@@ -238,8 +245,11 @@ class OutlookProvider:
     async def _graph(
         self, method: str, url: str, cred: SourceCredential, *, body: Any = None,
         ok_missing: bool = False, page_size: int = g.PAGE_SIZE,
+        if_match: str | None = None, conflict: bool = False,
     ) -> Any:
         headers = g.read_headers(cred.access_token, page_size)
+        if if_match:
+            headers["If-Match"] = if_match
         if method == "GET":
             answer = await self._http.get(url, headers=headers)
         else:
@@ -259,6 +269,10 @@ class OutlookProvider:
         if status == 401:
             raise NeedsReconnect("Microsoft Graph refused the access token")
         reason = _graph_code(parsed)
+        if conflict and (status == 412 or reason == "ErrorIrresolvableConflict"):
+            # MEET-3 (§8.5 rule 16): Graph answers a stale If-Match with 412,
+            # or with 409 ErrorIrresolvableConflict. Both mean the same.
+            raise ProviderError("conflict")
         if status in (429, 503, 504):
             raise ProviderError(f"rate_limited_{status}")
         # The writer (CE-13) speaks one vocabulary: a missing calendar or event is
@@ -269,6 +283,11 @@ class OutlookProvider:
             raise ProviderError("not_found")
         if status == 409:
             raise ProviderError("exists")
+        if status == 403:
+            # Task 5844. ``forbidden`` is the word that the sync skips a shared
+            # calendar on and that the settings explain. The Graph word is logged.
+            log_forbidden(PROVIDER, reason, url)
+            raise ProviderError("forbidden")
         raise ProviderError(reason or f"graph_{status}")
 
     # ----------------------------------------------------------- RSVP (CE-19)
@@ -474,6 +493,82 @@ class OutlookProvider:
             external_id=data["id"], etag=etag if isinstance(etag, str) else None,
             url=web if isinstance(web, str) else None,
         )
+
+    # ------------------------------------------------- meetings (MEET-1)
+
+    async def online_meeting_providers(self, cred: SourceCredential) -> tuple[str, ...]:
+        """The call services that the default calendar allows, such as
+        ``teamsForBusiness``. A personal account often has none."""
+        data = await self._graph(
+            "GET", f"{g.GRAPH_BASE}/me/calendar?$select=allowedOnlineMeetingProviders", cred)
+        raw = data.get("allowedOnlineMeetingProviders") if isinstance(data, Mapping) else None
+        return tuple(str(x) for x in raw if isinstance(x, str)) if isinstance(raw, list) else ()
+
+    async def create_meeting(self, cred: SourceCredential, meeting: OutMeeting) -> OutResult:
+        """Write *meeting* to the default calendar (``/me/events``), never to
+        "Metorite". Microsoft sends each invite.
+
+        A Teams call first reads :meth:`online_meeting_providers`, and an
+        account with no Teams raises ``no_teams`` before any invite goes. The
+        ``transactionId`` is ``meeting.client_id``: Graph answers a repeat with
+        the event that the first create made, so a lost answer makes no copy."""
+        if meeting.call == "teams" and TEAMS not in await self.online_meeting_providers(cred):
+            raise ProviderError("no_teams")
+        data = await self._graph(
+            "POST", f"{g.GRAPH_BASE}/me/events", cred, body=g.meeting_payload(meeting))
+        if not isinstance(data, Mapping) or not isinstance(data.get("id"), str):
+            raise ProviderError("event_not_saved")
+        etag = data.get("@odata.etag")
+        web = data.get("webLink")
+        link = g.conference_url(data)
+        return OutResult(
+            external_id=data["id"], etag=etag if isinstance(etag, str) else None,
+            url=web if isinstance(web, str) else None, conference_url=link,
+            call_pending=meeting.call == "teams" and link is None,
+            event=g.parse_event(data))
+
+    # ------------------------------------------ change or cancel (MEET-3)
+
+    async def update_meeting(
+        self, cred: SourceCredential, event_id: str, meeting: OutMeeting,
+        etag: str | None,
+    ) -> OutResult:
+        """``PATCH /me/events/{id}`` with ``If-Match``, never through
+        :meth:`upsert_event`. Microsoft sends the update to each attendee.
+        A stale etag raises ``conflict``. A 404 or a 410 raises ``gone``."""
+        url = f"{g.GRAPH_BASE}/me/events/{quote(event_id, safe='')}"
+        body = g.meeting_update_payload(meeting)
+        # A place that the member cleared is cleared at Microsoft too. An
+        # empty body is not sent: it would drop the Teams join text (MEET-6).
+        body.setdefault("location", {"displayName": ""})
+        data = await self._graph("PATCH", url, cred, body=body,
+                                 ok_missing=True, if_match=etag, conflict=True)
+        if data is None:
+            raise ProviderError("gone")
+        if not isinstance(data, Mapping) or not isinstance(data.get("id"), str):
+            raise ProviderError("event_not_saved")
+        new_etag = data.get("@odata.etag")
+        web = data.get("webLink")
+        return OutResult(
+            external_id=data["id"], etag=new_etag if isinstance(new_etag, str) else None,
+            url=web if isinstance(web, str) else None, conference_url=g.conference_url(data),
+            event=g.parse_event(data))
+
+    async def cancel_meeting(self, cred: SourceCredential, event_id: str) -> None:
+        """``DELETE /me/events/{id}``, with no ``If-Match``. Microsoft sends
+        the cancel to each attendee. A 404 or a 410 means that it is gone."""
+        url = f"{g.GRAPH_BASE}/me/events/{quote(event_id, safe='')}"
+        await self._graph("DELETE", url, cred, ok_missing=True)
+
+    async def read_meeting(self, cred: SourceCredential, event_id: str) -> RemoteEvent | None:
+        """The meeting as Microsoft holds it now, with the attendees and the
+        hash, or ``None`` when it is gone."""
+        data = await self._graph("GET", g.meeting_read_url(event_id), cred, ok_missing=True)
+        if not isinstance(data, Mapping):
+            return None
+        if data.get("isCancelled") is True:
+            return RemoteEvent(external_id=event_id, status="cancelled", deleted=True)
+        return g.parse_event(data)
 
     async def delete_event(
         self, cred: SourceCredential, calendar_id: str, external_id: str,

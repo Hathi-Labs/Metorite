@@ -21,7 +21,7 @@ a person whose organization did not exist yet. The membership was created at
 **So the real defect is the ordinary onboarding state**: a signed-in person who
 resolves to NO organization got a 500 on every tenant-scoped route, telling them
 it was our fault and to reload. `gateway.main._tenant_unbound` now answers that
-case with **403 `no_organization`**, and keeps the 500 for a call with no user
+case with **403 `no_membership`**, and keeps the 500 for a call with no user
 header, which really is a job or a service reaching somewhere it should not.
 
 What this file pins is the SYMPTOM being survivable: a client gets a readable
@@ -83,7 +83,7 @@ class TestTheBodyIsReadable:
 
     @pytest.mark.parametrize(
         "headers,code",
-        [({}, "tenant_unbound"), (WHO, "no_organization")],
+        [({}, "tenant_unbound"), (WHO, "no_membership")],
         ids=["service", "person"],
     )
     def test_it_carries_a_machine_readable_code(self, client, headers, code):
@@ -175,8 +175,56 @@ def _reset_identity_flag():
     import acb_auth.access as access_mod
 
     token = access_mod._identity_read_failed.set(False)
+    # Task 6025: the 403 needs the fact that the directory names no
+    # organization for this person. `TestAMemberIsNeverAccused` drops it.
+    fact = access_mod._identity_no_org.set(WHO["X-User-Email"])
     yield
+    access_mod._identity_no_org.reset(fact)
     access_mod._identity_read_failed.reset(token)
+
+
+class TestAMemberIsNeverAccused:
+    """Task 6025. A bug of ours can lose the tenant of a REAL member on the
+    way to a route. From the route it looks the same as "no organization". So
+    without the fact, the answer is our 503 and one error line."""
+
+    @pytest.fixture(autouse=True)
+    def _no_fact(self, _reset_identity_flag):
+        import acb_auth.access as access_mod
+
+        access_mod._identity_no_org.set(None)
+
+    def test_it_is_a_503_and_no_accusation(self, client):
+        r = client.get("/scoped", headers=WHO)
+        assert r.status_code == 503
+        body = r.json()
+        assert body["code"] == "tenant_unbound"
+        assert r.headers.get("Retry-After") == "2"
+        detail = body["detail"].lower()
+        assert "not a member" not in detail
+        assert "administrator" not in detail
+        assert "your account is fine" in detail
+
+    def test_the_fact_of_another_person_does_not_count(self, client):
+        import acb_auth.access as access_mod
+
+        access_mod._identity_no_org.set("other@example.com")
+        assert client.get("/scoped", headers=WHO).status_code == 503
+
+    def test_it_logs_one_error_line_that_names_the_route(self, client, monkeypatch):
+        import gateway.main as gw_main
+
+        lines: list[tuple] = []
+
+        class _Log:
+            def error(self, event, **kw):
+                lines.append((event, kw["extra"]["tenant_path"]))
+
+        monkeypatch.setattr(gw_main, "_log", _Log())
+        client.get("/scoped", headers=WHO)
+        assert [x for x in lines if x[0] == "tenant.lost_for_a_member"] == [
+            ("tenant.lost_for_a_member", "/scoped"),
+        ]
 
 
 class TestAFailedReadIsNotAnAccusation:

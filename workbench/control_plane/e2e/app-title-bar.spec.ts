@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { FIXTURE as COMPANY_MAP } from "../src/app/company-map/lib/fixture";
 import { stubApi } from "./visual/harness";
 
 /**
@@ -78,6 +79,9 @@ const CRM: Record<string, unknown> = {
   modules: [],
   "statuses/lead": [],
   "lost-reasons": [],
+  // The Company map reads its report here (MAP-2). The empty page of the
+  // fallback has no stages, so the page would draw its error and no bar.
+  "reports/company-map": COMPANY_MAP,
 };
 
 /** The Knowledge reads: the Company space and one published page in it. */
@@ -189,6 +193,10 @@ const PAGES: Array<[string, string]> = [
   ["Integrations", "/integrations"],
   // Live since 2026-10-18 (WS-61 KB-12). It was preview from KB-0.
   ["Knowledge", "/knowledge"],
+  // Live since 2026-12-11 (TC-L1, task 6161). It was preview from TC-4.
+  ["Team chats", "/team-chats"],
+  // Live since 2026-12-12 (MAP-2, task 5811). It was preview.
+  ["Company map", "/company-map"],
   ["Teams", "/settings/groups"],
   ["Roles", "/settings/roles"],
   ["Billing", "/settings/billing"],
@@ -292,15 +300,14 @@ test.describe("at 1024 with the sidebar open, nothing leaves the bar", () => {
       await expect(bar.getByRole("heading", { level: 1, name: "Calendar" })).toBeVisible();
       // The sidebar is open, as the member left it.
       await expect(page.locator("aside[data-collapsed]")).toHaveAttribute("data-collapsed", "false");
-      // The maximal state was reached: each of these is in the bar.
-      await expect(bar.locator('[title*="due within 2 weeks"]')).toBeVisible();
-      for (const name of ["Start day", "Review", "Fit what's left", "Calendar settings", "Previous", "Next"]) {
+      // The bar (CAL-UX-2): two menus, the switch and Settings, each with words.
+      for (const name of ["Plan my day", "New", "Calendar settings", "Previous", "Next"]) {
         await expect(bar.getByRole("button", { name }), name).toBeVisible();
       }
       await expect(bar.getByRole("button", { name: "Month" })).toBeVisible();
       const fit = await barFits(page, width);
       expect(fit.problems).toEqual([]);
-      expect(fit.controls).toBeGreaterThan(8);
+      expect(fit.controls).toBeGreaterThan(5);
     });
   }
 

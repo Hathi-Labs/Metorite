@@ -298,9 +298,15 @@ async def module_field_defs(module: str, org: str | None = None) -> list[FieldDe
 async def list_fields(
     entity: str,
     layout: bool = Query(False),
+    groups: bool = Query(False),
     user: UserContext = Depends(get_current_user),
 ) -> list[FieldDef] | FieldLayout:
     """The custom fields of one entity, ordered by position.
+
+    With ``?groups=1``, the plain read also lists each field with value groups
+    (CRX 2b, task 6056), first, with the names of its groups as the options.
+    The chat asks for it, because such a field is a fixed column. Off
+    ``CRM_VALUE_GROUPS_ORGS``, it changes nothing.
 
     With ``?layout=1``, the whole layout of :func:`read_layout`. The entity
     ``module:<ApiName>`` names a mirrored module (CRM-Q25). It has no layout.
@@ -328,6 +334,19 @@ async def list_fields(
             return found.model_copy(update=update)
         # CRM-Q25: the same read as the typed aggregate (`custom_defs`).
         defs = await custom_defs(db, entity)
+        if groups:
+            from gateway.routes.crm.value_groups import group_labels
+
+            known = {d.key for d in defs}
+            defs = [*(FieldDef(
+                key=f.key, label=f.label, type="select", position=0, visible=True,
+                source="native", options=[{"value": n, "label": n} for n in f.names],
+            ) for f in await group_labels(db, entity) if f.key not in known), *defs]
+            # CRX 6e: the tag filter, with the names of the tags.
+            from gateway.routes.crm.tags import chat_field
+
+            tag = await chat_field(db, entity)
+            defs = [*([tag] if tag is not None else []), *defs]
     return annotate(defs, fills)
 
 

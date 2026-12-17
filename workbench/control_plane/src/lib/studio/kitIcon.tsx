@@ -63,6 +63,12 @@ function fillShapes(el: SVGSVGElement | null, name: string): void {
   el.replaceChildren(...Array.from(root.childNodes, (n) => document.importNode(n, true)));
 }
 
+/**
+ * `components/Icon.tsx` reads this from `lib/icons.tsx` (AROH-10h, task 6080).
+ * A frame draws Lucide in each brand, so the shim has no weights.
+ */
+export const iconWeights = false;
+
 const glyphs = new Map<string, ComponentType<ShimProps>>();
 
 /** The component of one icon name. One component for each name, so a re-render keeps it. */

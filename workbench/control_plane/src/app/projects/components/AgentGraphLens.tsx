@@ -90,7 +90,7 @@ import {
   layoutGraph,
   relatedNodes,
 } from "../lib/agentGraph";
-import { type HitLine, type Pt, arrowHead, nodeHandles, roundedPath } from "../lib/agentLines";
+import { CURVE_R, type HitLine, type Pt, arrowHead, branchFromTrunk, levelEnds, nodeHandles, roundedPath } from "../lib/agentLines";
 import { limitSpoken } from "../lib/agentMachines";
 import { pausedLimitText } from "../lib/agentRuns";
 import {
@@ -981,13 +981,11 @@ interface LineData extends Record<string, unknown> {
   label: GraphEdge["label"] | null;
   loop: boolean;
   points?: Pt[] | null;
-  /** AMR-25: the trunk of the line, and the dot where its branch leaves it. */
+  /** AMR-25: the trunk of the line. AMR-27: no dot marks its branch, the branch peels off. */
   fan?: string | null;
-  dot?: Pt | null;
+  /** AMR-27: the branch starts on its trunk, so its first run is free of the half-run cap. */
+  open?: boolean;
 }
-
-/** AMR-25: the radius of the dot where a branch leaves its trunk. */
-const BRANCH_DOT_R = 2.5;
 
 /**
  * AMR-25: the nodes that the lines light. The lines under the pointer light
@@ -1034,7 +1032,7 @@ export function hitLines(graph: Pick<Graph, "edges">): HitLine[] {
 }
 
 /**
- * AMR-26: the tree lines that draw the stub and the trunk of their card: the one
+ * AMR-26: the tree lines that draw the stub and the trunk of their card (AMR-27: a dispatch trunk too, so its stem never doubles): the one
  * whose branch leaves highest and the one whose branch leaves lowest. The colour
  * of a tree line is partly transparent, so ten strokes on one run would draw it
  * near black. Each other line of the trunk draws its branch only.
@@ -1042,18 +1040,11 @@ export function hitLines(graph: Pick<Graph, "edges">): HitLine[] {
 function trunkCarriers(edges: readonly GraphEdge[]): ReadonlySet<string> {
   const ends = new Map<string, [GraphEdge, GraphEdge]>();
   for (const e of edges) {
-    if (e.kind !== "tree" || !e.route?.fan || !e.route.dot) continue;
+    if ((e.kind !== "tree" && e.kind !== "dispatch") || !e.route?.fan || !e.route.dot) continue;
     const [top, low] = ends.get(e.route.fan) ?? [e, e];
     ends.set(e.route.fan, [e.route.dot.y < top.route!.dot!.y ? e : top, e.route.dot.y > low.route!.dot!.y ? e : low]);
   }
   return new Set([...ends.values()].flat().map((e) => e.id));
-}
-
-/** AMR-26: the part of a route from the dot where its branch leaves the trunk. */
-function fromDot(points: readonly Pt[], dot: Pt): Pt[] {
-  const on = (v: number, a: number, b: number) => v >= Math.min(a, b) - 0.01 && v <= Math.max(a, b) + 0.01;
-  const at = points.findIndex((b, i) => i > 0 && on(dot.x, points[i - 1].x, b.x) && on(dot.y, points[i - 1].y, b.y));
-  return at < 0 ? [...points] : [dot, ...points.slice(at)];
 }
 
 /**
@@ -1076,14 +1067,16 @@ export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> 
     const dashed = edge.kind === "baton" || edge.waits === true;
     const stroke = toned ? agentLineStroke(toneKey(edge.tone ?? "ok")) : LINE[edge.kind];
     // A baton into a trunk node has no arrow: the trunk carries it on.
-    // AMR-23: every other line, a tree line too, ends in the one head.
-    const arrow = !edge.to.startsWith("tk:");
+    // AMR-27: a tree line has no head. A head means that work or a question moves.
+    const arrow = !edge.to.startsWith("tk:") && edge.kind !== "tree";
     // AMR-8: a line between two cards says its SW-115 kind, in the free spot of its label.
     const route = edge.route;
     const custom = Boolean(edge.label || edge.loop || route);
     // AMR-26: a tree trunk draws one time. A lit line still draws its whole route, from the card.
-    const branchOnly = edge.kind === "tree" && route?.fan && route.dot && !on && !carriers.has(edge.id);
-    const points = branchOnly ? fromDot(route.points, route.dot!) : (route?.points ?? null);
+    const branchOnly = (edge.kind === "tree" || edge.kind === "dispatch") && route?.fan && route.dot && !on && !carriers.has(edge.id);
+    // AMR-27: a branch peels off its trunk with the same curve. A tree line with level ends draws straight.
+    const peeled = branchOnly ? branchFromTrunk(route.points, route.dot!, CURVE_R) : null;
+    const points = peeled ? peeled.points : route ? (edge.kind === "tree" ? levelEnds(route.points) : route.points) : null;
     const handles = route
       ? routeHandles(edge, route)
       : {
@@ -1096,7 +1089,7 @@ export function flowEdges(graph: Pick<Graph, "edges">, lit: ReadonlySet<string> 
       target: edge.to,
       ...handles,
       ...(custom
-        ? { type: "agentLine", data: { label: edge.label ?? null, loop: !route && edge.loop === true, points, fan: route?.fan ?? null, dot: route?.dot ?? null } }
+        ? { type: "agentLine", data: { label: edge.label ?? null, loop: !route && edge.loop === true, points, fan: route?.fan ?? null, open: peeled?.open ?? false } }
         : {}),
       focusable: false,
       selectable: false,
@@ -1130,9 +1123,9 @@ const LOOP_BEND = 44;
  */
 function AgentLine({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, style, markerEnd, data }: EdgeProps<Edge<LineData>>) {
   // AMR-12: a routed line draws the points of `layoutGraph`, so the screen draws what the test checks.
-  // AMR-25: a line of a trunk turns square, so its shared run is one stroke and the dot sits on the turn.
+  // AMR-27: every turn is round, a trunk line too. A branch starts on its trunk, so there is no dot.
   const path = data?.points
-    ? roundedPath(data.points, data.fan ? 0 : undefined)
+    ? roundedPath(data.points, CURVE_R, data.open === true)
     : data?.loop
       ? `M ${sourceX},${sourceY} C ${sourceX - LOOP_BEND},${sourceY} ${targetX - LOOP_BEND},${targetY} ${targetX},${targetY}`
       : getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })[0];
@@ -1140,9 +1133,6 @@ function AgentLine({ sourceX, sourceY, targetX, targetY, sourcePosition, targetP
   return (
     <>
       <BaseEdge path={path} style={style} markerEnd={markerEnd} />
-      {data?.dot ? (
-        <circle data-branch-dot="" cx={data.dot.x} cy={data.dot.y} r={BRANCH_DOT_R} fill={style?.stroke} opacity={style?.opacity} />
-      ) : null}
       {label ? (
         <EdgeLabelRenderer>
           <span
@@ -1583,7 +1573,16 @@ export function Legend() {
         <div className="contents">
           <dt aria-hidden>
             <svg width="28" height="8">
-              <path d="M1,4 H27" fill="none" stroke={LINE.dispatch} strokeWidth={1.5} />
+              <path d="M1,4 H27" fill="none" stroke={LINE.tree} strokeWidth={1.5} />
+            </svg>
+          </dt>
+          <dd>Belongs to</dd>
+        </div>
+        <div className="contents">
+          <dt aria-hidden>
+            <svg width="28" height="8">
+              <path d="M1,4 H21" fill="none" stroke={LINE.dispatch} strokeWidth={1.5} />
+              <path d="M20,0.5 L27,4 L20,7.5 Z" fill={LINE.dispatch} />
             </svg>
           </dt>
           <dd>Dispatched</dd>

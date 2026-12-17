@@ -66,6 +66,7 @@ SOURCES: tuple[str, ...] = ("mcp", "studio")
 #: member has not decided yet.
 REFUSALS: tuple[str, ...] = (
     "not_found", "declined", "spent", "expired", "awaiting", "mismatch", "signed_out",
+    "refused",
 )
 
 #: The action of the activity that a spend writes (D7 of the audit).
@@ -357,7 +358,10 @@ _CLASSIFY_SQL = (
     "          > clock_timestamp()) AS live,"
     "       (SELECT p.content->'selected'->>0 FROM pm_agent_run_activities p"
     "         WHERE p.run_id = r.id AND p.type = 'prompt' AND p.in_reply_to = e.id"
-    "         ORDER BY p.seq DESC LIMIT 1) AS decision"
+    "         ORDER BY p.seq DESC LIMIT 1) AS decision,"
+    "       EXISTS (SELECT 1 FROM pm_agent_run_activities u"
+    "                WHERE u.run_id = r.id AND u.type = 'action'"
+    "                  AND u.content->>'action' = 'app_request_refused') AS unrun"
     "  FROM pm_agent_run_activities e"
     "  JOIN pm_agent_runs r ON r.id = e.run_id"
     " WHERE e.id = CAST(:rid AS uuid) AND e.type = 'elicitation'"
@@ -411,7 +415,8 @@ async def classify_refusal(
     if row.decision == DECLINE:
         return "declined"
     if row.decision == APPROVE and row.status == "completed":
-        return "spent"
+        # Task 5937: a request that closed on a refused write never ran.
+        return "refused" if getattr(row, "unrun", False) else "spent"
     if not row.live:
         return "expired"
     if row.decision != APPROVE:

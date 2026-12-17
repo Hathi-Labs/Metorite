@@ -45,7 +45,7 @@ _GATEWAY = _ROOT / "apps/services/gateway/gateway"
 
 #: Every module that registers a kind at import, as ``main.py`` imports them.
 _MODULES = ("gateway.jobs.worker", "gateway.brief.run", "gateway.brief.monitor",
-            "gateway.chat_summary_job", "gateway.align.check",
+            "gateway.chat_summary_job", "gateway.team_chat_insights_job", "gateway.align.check",
             "gateway.kb_entities.graph", "gateway.kb_entities.graph_connections",
             "gateway.connections.profile_job", "gateway.jobs.headless_turn",
             "gateway.provider_alerts", "gateway.failures.sync",

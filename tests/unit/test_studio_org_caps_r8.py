@@ -76,6 +76,7 @@ from gateway.studio.objects_store import BatchError, OrgCapReached, Write
 from sqlalchemy import create_engine, text
 
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -157,6 +158,7 @@ def _run(w: Any, fn: Callable[[], Awaitable[Any]]) -> Any:
 async def _package(org: str, manifest: dict[str, Any]) -> tuple[str, store.StudioObject]:
     async with tenant_session(org) as db:
         pid = (await packages_store.create_package(db, ANA, manifest, author=packages_store.NO_HISTORY)).id
+        await go_live(db, ANA, pid)
     async with tenant_session(org) as db:
         obj = await store.define_object(db, ANA, package_id=pid, name="thing", fields=FIELDS)
     assert obj is not None

@@ -11,6 +11,7 @@
  */
 import { text } from "@/lib/genUiText";
 import { type RelationNames, fieldGrid, parseFields } from "./blocks";
+import type { FileBytes, FileRef, PickedFile, PickRequest, UploadedFile } from "./fileRef";
 import type { ScreenMe } from "./screenMe";
 
 /** One row of a source. The block reads the keys it needs. */
@@ -163,6 +164,27 @@ export interface StudioDataDoor {
   /** The image address of a file, for the Gallery. Optional: a door with none draws no image. */
   fileAddress?: FileAddress;
   /**
+   * STU-FILE Q6 (task 5774). Post the bytes of one picked file to the upload route, and get the staged row.
+   * Only the PARENT page calls it, from `door.pickFile` of a screen. The frame never holds it. A door with
+   * none (the preview) sends no byte. ⚠️ The parent picked the file, so the name and the bytes agree.
+   */
+  upload?(object: string, field: string, file: Blob & { name?: string }): Promise<UploadedFile>;
+  /**
+   * STU-FILE Q6 and Q7. The bytes of one file of a record, through the serve route and its door order.
+   * The real door refuses an answer with no `Content-Disposition`, and a file over `MAX_FILE_BYTES`.
+   */
+  file?(ref: FileRef): Promise<FileBytes>;
+  /** STU-FILE Q6. The serve URL of one file of a record. Each part passed its grammar (`fileRef.ts`). */
+  fileUrl?(ref: FileRef): string;
+  /**
+   * STU-FILE Q6 (task 5775). The door of a SCREEN FRAME only: ask the parent to open its picker for one file
+   * field. The parent reads and uploads the file, and the frame gets `{id, name, mime, size, preview}`, or null
+   * when the member cancels. No byte goes from the frame to the parent.
+   */
+  pickFile?(req: PickRequest): Promise<PickedFile | null>;
+  /** STU-FILE Q6. The door of a screen frame only: ask the parent to save the file to the disk of the member. */
+  download?(ref: FileRef): Promise<boolean>;
+  /**
    * Run a typed action. ⚠️ `action` and `args` are written by a model.
    * The server side of the door (B2) must refuse an id that the package did
    * not declare, with 403. The client check is only a courtesy.
@@ -217,6 +239,23 @@ export type AskAnswer = AskAwaiting | DoorAnswer;
 export interface RunOptions {
   /** The id of the form view that sends its submit. */
   view?: string;
+  /**
+   * STU-L1e (task 6191). The key of ONE click write of a custom screen, a UUID that the parent made for
+   * one activation. The real door sends it as the query `click=<key>`, only for {@link isClickAction}, and
+   * the gateway writes one row for a key. A door that has no use for it ignores it.
+   */
+  click?: string;
+}
+
+/**
+ * STU-L1e (task 6191, `ai_studio_rows/L1.md` D4). The only writes that a real click in a custom screen
+ * stores at once: the create and the update of an object. A delete, a render and a declared id keep the card.
+ */
+const CLICK_ACTION = /^object:[a-z][a-z0-9_]{0,47}\.(?:create|update)$/;
+
+/** STU-L1e. Is `action` a write that a real click may store at once? */
+export function isClickAction(action: unknown): action is string {
+  return typeof action === "string" && CLICK_ACTION.test(action);
 }
 
 /** JSON with sorted keys at every depth. Null stays. Two equal reads give one string. */

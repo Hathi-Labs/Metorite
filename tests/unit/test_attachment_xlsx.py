@@ -647,5 +647,6 @@ class TestTheRefusals:
             "did not read it. Ask the member for a PDF or a text copy."
         )
         assert at._too_large(at._WORD) == (
-            "This Word document is too large once unpacked, so I did not read it."
+            "This Word document is too large once unpacked, so I did not read it. "
+            "Attach a smaller file, or a PDF of it."
         )

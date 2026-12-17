@@ -179,13 +179,16 @@ class TestTheRouteRule:
 
         person = SimpleNamespace(agent=None, organization_id=None)
         attachments._agent_upload_refusal(person)
-        attachments._agent_image_refusal(person, "application/pdf", 9_000_000)
+        # FORGE-W6: `_agent_type` took the place of `_agent_image_refusal`.
+        assert attachments._agent_type(
+            person, "x.pdf", "application/pdf", b"x" * 9_000_000) == "application/pdf"
         agent = SimpleNamespace(agent=object(), organization_id=None)
         with pytest.raises(HTTPException) as caught:
-            attachments._agent_image_refusal(agent, "application/pdf", 10)
+            attachments._agent_type(agent, "x.pdf", "application/pdf", b"x" * 10)
         assert caught.value.status_code == 415
         with pytest.raises(HTTPException) as caught:
-            attachments._agent_image_refusal(agent, "image/png", tools.UPLOAD_IMAGE_MAX_BYTES + 1)
+            attachments._agent_type(agent, "x.png", "image/png",
+                                    b"x" * (tools.UPLOAD_IMAGE_MAX_BYTES + 1))
         assert caught.value.status_code == 413
         with pytest.raises(HTTPException) as caught:
             attachments._agent_upload_refusal(agent)

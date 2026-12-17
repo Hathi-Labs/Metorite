@@ -1526,6 +1526,31 @@ compile_bytecode() {  # <app dir>
   return 0
 }
 
+# Task 6072: the gateway process reads no attachment itself. Each read starts a
+# confined child. When that child cannot confine itself on this box, EVERY read
+# of an attachment stops. So the deploy reads two tiny files with the new code,
+# as the owner of the checkout, before the restart. It tries three times, so
+# that a busy box does not stop a release. It takes about 2 s.
+attachment_reader_check() {  # <app dir>
+  local app="$1" owner py
+  owner="$(stat -c '%U' "$app")"
+  py="${BH2_PYTHON:-$app/.venv/bin/python}"
+  # In the app dir, so that the settings read its .env as the gateway does.
+  local -a cmd=(timeout 180 "$py" "$app/scripts/attachment_reader_check.py")
+  if [ "$(id -un)" != "$owner" ]; then cmd=(sudo -u "$owner" -H "${cmd[@]}"); fi
+  if (cd "$app" && "${cmd[@]}"); then return 0; fi
+  echo "    !! no attachment reads in the confined child (task 6072)."
+  echo "       Look for attachment.reader_unavailable above. The cause is Landlock, seccomp or a package."
+  # The way out for a hotfix: ATTACHMENT_CHECK=warn in the environment of this
+  # script, or as a line of the .env, which a release reads.
+  if [ "${ATTACHMENT_CHECK:-}" = "warn" ] || grep -qx 'ATTACHMENT_CHECK=warn' "$app/.env" 2>/dev/null; then
+    echo "    WARN ATTACHMENT_CHECK=warn: the release goes on, and NO attachment reads after it."
+    return 0
+  fi
+  echo "       To ship a hotfix first, set ATTACHMENT_CHECK=warn in $app/.env."
+  return 1
+}
+
 # On a failure it sets BH2_FAIL_WHY to the reason, for the deploy's last line.
 bh2_strict_check() {
   local active nnp psys rb_out rb_rc=0
@@ -1832,6 +1857,12 @@ ensure_gateway_rw_paths "$APP_DIR" || {
   echo "    The gateway that runs now keeps serving. Fix the cause above, then deploy again."
   exit 1
 }
+echo "==> Task 6072: one read through the confined attachment reader"
+attachment_reader_check "$APP_DIR" || {
+  echo "GATEWAY NOT RESTARTED: no attachment can be read with the new code."
+  echo "    The gateway that runs now keeps serving. Fix the cause above, then deploy again."
+  exit 1
+}
 sudo cp "$APP_DIR/deploy/hostinger/acb-gateway.service" /etc/systemd/system/acb-gateway.service
 sudo cp "$APP_DIR/deploy/hostinger/acb-workbench.service" /etc/systemd/system/acb-workbench.service
 # WS-49 BH-6, step 4. Here, after ensure_gateway_rw_paths: acb-gateway holds
@@ -1902,6 +1933,32 @@ else
   echo "    $edge_unit is not enabled here — skipping restart (the edge stays off)"
 fi
 # <<< ea10 edge restart
+
+echo "==> The WhatsApp link service (systemd, TC-WA-2)"
+# One linked device for each org (team_chats.md section 7.12, D272). The
+# owner's first `systemctl enable --now` is the last TR10 act. After it, each
+# release builds the binary of this commit, and `systemctl try-restart` loads
+# it. A unit that the owner stopped stays stopped.
+#
+# 🔴 **ONLY WHEN THE UNIT IS ENABLED.** On a box where the owner has not
+# enabled it, this step builds nothing and starts nothing, and the BO-23 loop
+# below copies the unit file only. `release` checks the same thing again.
+#
+# A failure here does not fail the deploy: the service is a side door of
+# Team chats, and its devices hold each message until it is back. The line
+# below says it loudly. Fence: tests/unit/test_wa_trial_isolation.py.
+# >>> tc-wa release
+wa_unit="acb-wa-group-trial"
+if systemctl is-enabled --quiet "$wa_unit" 2>/dev/null; then
+  if sudo env APP_DIR="$APP_DIR" bash "$APP_DIR/deploy/hostinger/wa_group_trial.sh" release; then
+    echo "    $wa_unit released with this commit (try-restart: a stopped unit stays stopped)"
+  else
+    echo "!! $wa_unit FAILED to build or start: sudo journalctl -u $wa_unit -n 40"
+  fi
+else
+  echo "    $wa_unit is not enabled here — skipping (the owner enables it once)"
+fi
+# <<< tc-wa release
 
 echo "==> Restarting the Customer Console (systemd)"
 # The unit FILE arrives via the BO-23 sync loop below, which deliberately does
@@ -2015,8 +2072,26 @@ fi
 # of the 13:30 release died with the same "Ineffective mark-compacts" and
 # SIGABRT, and round 2 only passed by luck at the same cap. 4096 MB still leaves
 # 4 GB of the 8 GB box for the running servers (under 1.5 GB) and the kernel.
+# 2026-12-13 (task 6303): a new failure. In 2 of 5 releases, round 1 died in
+# "Running TypeScript" with SIGKILL, not SIGABRT. Round 2 passed. SIGKILL with
+# no V8 message points at the kernel OOM killer, not at this cap. Next 16 runs
+# the type check in a SECOND Node process, and that process gets this same
+# cap. The build process keeps its own memory while the check runs. So two
+# processes could each grow to 4096 MB on an 8 GB box with no swap.
+# The fix: the box build skips the type check (NEXT_SKIP_TYPECHECK=1 below).
+# The `workbench-types` job of deploy.yml type-checks the same commit before `release`
+# or `staging` can move to it. Then only one Node process builds. The cap
+# stays at 4096 MB, because the one build process needed more than 3072 MB.
+# `build_next_staged` logs MemAvailable before the build and after a failure.
 # Fence: test_deploy_next_build_swap.py::test_the_build_heap_cap_fits_the_app.
 NEXT_BUILD_HEAP_MB="${NEXT_BUILD_HEAP_MB:-4096}"
+# One log line with the free memory of the box, for the build log. It reads
+# only /proc/meminfo, so it holds no secret. It never fails the apply.
+log_mem_available() {
+  lma_kb="$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo 2>/dev/null || true)"
+  echo "    $1: MemAvailable ${lma_kb:-unknown} kB ($2)"
+  return 0
+}
 # Remove a build-tree directory without ever aborting the deploy.
 #
 # 🔴 **A HOUSEKEEPING `rm` KILLED TWO PRODUCTION DEPLOYS ON 2026-09-20.**
@@ -2179,11 +2254,18 @@ build_next_staged() {
   #
   # `run_tethered_build` adds the `timeout`, and it is the ONLY step that an
   # ended CI session may kill. See `tether_to_session`.
+  #
+  # Task 6303: NEXT_SKIP_TYPECHECK=1 skips the type check, and with it the
+  # second Node process that the kernel killed. See NEXT_BUILD_HEAP_MB above.
+  # Only the workbench config reads it. The operator console still checks.
+  log_mem_available "$name" "before the build"
   build_rc=0
   run_tethered_build env NEXT_DIST_DIR=".next.staging" \
+    NEXT_SKIP_TYPECHECK=1 \
     NODE_OPTIONS="--max-old-space-size=$NEXT_BUILD_HEAP_MB" \
     npm run build || build_rc=$?
   if [ "$build_rc" != "0" ]; then
+    log_mem_available "$name" "after the failed build"
     if [ "$build_rc" = "124" ] || [ "$build_rc" = "137" ]; then
       echo "    !! $name: build TIMED OUT after ${NEXT_BUILD_TIMEOUT_S}s and was killed"
     fi

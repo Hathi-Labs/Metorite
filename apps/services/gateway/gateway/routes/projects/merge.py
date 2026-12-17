@@ -57,6 +57,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from gateway.db import current_tenant
+from gateway.routes.projects.agent_review import close_review_bells_many
 from gateway.routes.projects.bulk import MAX_BULK
 from gateway.routes.projects.core import (
     MAX_DEPTH,
@@ -484,6 +485,12 @@ async def merge_tasks(
         # here too, before the first row write, so that one lock order holds.
         await lock_block_graph(db)
         bumped: list[str] = []
+        # SW-18h (task 6006). Each source is archived below, so it asks for no
+        # more review. An unread bell would move to the survivor, which may not
+        # wait: a card whose approve is refused. So the bells of ALL sources
+        # close ONCE, before the first move, in one lock order (SW-18f). The
+        # survivor keeps its own bell.
+        bells = await close_review_bells_many(db, [str(s.id) for s in sources])
         for source in sources:
             await _move_links(db, str(source.id), task_id)
             bumped += await _reparent_children(db, str(source.id), target)
@@ -561,6 +568,11 @@ async def merge_tasks(
     # this router.
     from gateway.routes.projects import agent_notices
 
+    if bells:
+        # SW-18h. Move the My Day of each member whose bell closed.
+        from gateway.routes.projects.agent_runs import bump_cleared
+
+        await bump_cleared(user, sorted(set(bells)))
     await agent_notices.notify_task_changed(
         user, [(task_id, [f for f in ("description",) if f in values])])
     for source in sources:

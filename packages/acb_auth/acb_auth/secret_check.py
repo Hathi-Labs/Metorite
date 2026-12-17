@@ -144,6 +144,10 @@ OPTIONAL: MappingProxyType[str, str] = MappingProxyType({
     "github_app_client_secret": "GitHub App; empty means the App is not set up",
     "github_app_webhook_secret": "its reader refuses: the GitHub webhook answers 503",
     "release_record_secret": "its reader refuses: POST /releases answers 404 when empty",
+    "wa_group_trial_secret": (
+        "its readers refuse: /internal/team-chats/* answers 404 and the control "
+        "client calls nothing when empty"
+    ),
     "mutation_pr_token": "self-mutation PRs; falls back to github_token, gated",
     "object_store_secret_access_key": "object store; a call with no key fails at use",
     "object_store_auth_password": "object store; a call with no password fails at use",
@@ -155,6 +159,7 @@ OPTIONAL: MappingProxyType[str, str] = MappingProxyType({
     "neo4j_password": "its reader refuses: Graphiti does not connect when empty",
     "agent_edge_signing_key_previous": "only set during a key rotation",
     "studio_direct_key": "its reader refuses: acb_auth.direct_proof writes nothing",
+    "maps_ors_api_key": "its reader refuses: POST /maps/route answers 503 when empty",
     # Not secrets: the name matches, the value is public.
     "vapid_public_key": "not a secret: the public half of the VAPID pair",
     "object_store_access_key_id": "not a secret: the project ref of the store",

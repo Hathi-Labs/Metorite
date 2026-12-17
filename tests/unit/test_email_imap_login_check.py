@@ -583,7 +583,7 @@ def test_an_imap_send_refusal_answers_502_with_the_reason() -> None:
     from gateway.routes.email.transport import send as send_mod
 
     class IMAPProvider:  # the name is what the mapper reads
-        pass
+        mail_started = False
 
     with pytest.raises(HTTPException) as caught:
         with send_mod._mail_server_refused(IMAPProvider()):

@@ -55,12 +55,12 @@ from gateway.routes.projects.core import (
     archive_note,
     assert_assignable_here,
     can_manage_settings,
-    project_is_archived,
     clean_payload,
     emit,
     lift_subtasks_to_grandparent,
     load_visible_task,
     now,
+    project_is_archived,
     record_activity,
     resolve_visibility,
     router,
@@ -481,6 +481,9 @@ async def _act_on_one(
         # the lane in the activity, which is what keeps the history readable
         # once the status stops implying the outcome.
         await update_row(db, "pm_tasks", task_id, {"archived_at": now()})
+        # WS-MCP SW-18e (task 5932): an archived task's review bell asks no
+        # more. SW-18f: `bulk_edit` closes the bells of the whole selection
+        # once, after its loop, so the bells lock in one order.
         await record_activity(
             db, activity_type="system", created_by=by, task_id=task_id,
             body=archive_note(
@@ -581,6 +584,15 @@ async def bulk_edit(
     archived_by_cascade = 0
     #: project id -> whether it carries ``archived_at`` (ARC-2b), one read each.
     archived_projects: dict[str, bool] = {}
+    #: SW-18f. The tasks that this call shelved, for one close of their bells,
+    #: and the members whose My Day moves after the commit.
+    shelved_ids: list[str] = []
+    woken: list[str] = []
+    # Imported here: `agent_review` imports the projects package.
+    from gateway.routes.projects.agent_review import (
+        close_review_bells_many,
+        restore_review_bell,
+    )
 
     async with _tenant_session() as db:
         # RX-5. A date with no time is local noon of the member who writes,
@@ -632,6 +644,12 @@ async def bulk_edit(
                 if verdict == "applied":
                     applied.append({"task_id": task_id, "changed": [detail]})
                     changed_ids.append(task_id)
+                    if detail == "archived":
+                        shelved_ids.append(task_id)
+                    elif detail == "unarchived":
+                        # SW-18f (task 5946): a task that still waits asks
+                        # again, so its bell goes out again, once.
+                        woken.extend(await restore_review_bell(db, task_id, user=user))
                 elif verdict == "skipped":
                     skipped.append({"task_id": task_id, "reason": detail})
                 else:
@@ -643,6 +661,7 @@ async def bulk_edit(
                     # its own turn comes, because it is already shelved.
                     shelved = await archive_subtree(db, vis, task_id, by=who)
                     archived_by_cascade += len(shelved.ids)
+                    shelved_ids.extend(shelved.ids)
                     cascaded.ids.extend(shelved.ids)
                     cascaded.events.extend(shelved.events)
                 continue
@@ -681,6 +700,10 @@ async def bulk_edit(
             else:
                 skipped.append({"task_id": task_id, "reason": "unchanged"})
 
+        # SW-18f (task 5946). An archived task asks for no review, so ONE
+        # close covers the selection and its subtasks, in one lock order.
+        woken.extend(await close_review_bells_many(db, shelved_ids))
+
         # ONE notification per person, not one per task. Being handed fifty
         # tasks should ring once and say fifty — fifty bells is a bell people
         # turn off, and a bell nobody reads notifies about nothing (WS-27j's
@@ -705,6 +728,11 @@ async def bulk_edit(
     for task_id in changed_ids:
         await emit("pm.task.updated", {"task_id": task_id})
     await emit_all(cascaded.events)
+    if woken:
+        # Imported here: `agent_runs` imports the projects package.
+        from gateway.routes.projects.agent_runs import bump_cleared
+
+        await bump_cleared(user, sorted(set(woken)))
     # WS-57 TR-5 — a bulk patch that writes a title or a description names
     # the same tasks and URLs for each task it changed. Each task reads them
     # against its OWN root, and only what is new against the task's old text

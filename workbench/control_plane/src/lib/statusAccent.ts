@@ -252,14 +252,17 @@ export function hueOfHex(value: string): AccentHue | null {
  * The type is a closed CHECK vocabulary (`crm_*_statuses.type`), so it says
  * what a lane means even where nobody chose a colour. That matters most in
  * Mirror mode, where the sync never writes a colour and every row is `gray`.
- * `open` is not here: an open stage means only "not closed", so it falls
- * through to its name and its position.
+ * `open` is gray (CRM clean-up 3b, `crm_complete.md`): when a stage has a
+ * type, the KIND decides the hue and its words do not. "Discovery Meeting
+ * Done" is open, so it is not green. Only a colour that a member chose beats
+ * the kind. A stage with no type still falls through to its name.
  */
 const STAGE_TYPE_HUES: Record<string, AccentHue> = {
   won: "green",
   lost: "red",
   on_hold: "amber",
   ongoing: "blue",
+  open: "gray",
 };
 
 /**
@@ -551,6 +554,8 @@ export const AGENT_STATES: Record<string, AgentStateVisual> = {
   // AMR-4: a session whose last run completed, drawn by the Agents view only.
   // ⚠️ The key is not a state of the server. A `completed` run keeps the gray
   // chip on every surface outside `AGENT_LENSES_ORGS`.
+  // FORGE-W8: the Ready chip of a card (`AgentReady.tsx`) uses this look too.
+  // Ready is a finished run, so it needs no new colour.
   [AGENT_DONE_KEY]: { hue: "green", icon: "CircleCheck" },
 };
 

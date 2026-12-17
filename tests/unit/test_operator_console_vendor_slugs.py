@@ -107,7 +107,12 @@ def _native_vendors() -> set[str]:
 #: "Unmapped provider passed in", and the generic OpenAI route answers 404.
 #: The slug rule holds for them. They skip only the "litellm must not know it"
 #: half of the exemption check.
-_NATIVE_AND_LITELLM_KNOWS = frozenset({"assemblyai"})
+#:
+#: Task 6347 (2026-12-15): ``gemini`` is native for ``decide`` only
+#: (``native_gemini``), because litellm has no decide verb. Chat, embed,
+#: image and speech on a ``gemini/`` model stay on litellm, so litellm must
+#: know the slug.
+_NATIVE_AND_LITELLM_KNOWS = frozenset({"assemblyai", "gemini"})
 
 
 def test_every_offered_vendor_is_a_litellm_provider() -> None:

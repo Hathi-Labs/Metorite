@@ -88,7 +88,7 @@ describe("CRM-Z10d UI: the lock follows the mode", () => {
     expect(html).not.toContain("Edit qty");
     expect(html).not.toMatch(/aria-label="Edit /);
     expect(html).not.toContain("<input");
-    expect(html).toContain("priya@fracktal.in");
+    expect(html).toContain("Priya");
   });
 
   it("Mirror mode sends no PATCH", () => {

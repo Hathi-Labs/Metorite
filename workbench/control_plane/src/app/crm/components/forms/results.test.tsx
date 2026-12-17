@@ -8,9 +8,9 @@ import { CrmError } from "../../lib/api";
 import { createFormsStub, LEAD_PIPELINES, OWNERS, PIPELINES, seedForms, TARGETS } from "../../lib/forms/__fixtures__/formsStub";
 import { getFormsApi } from "../../lib/forms/formsApi";
 import { CHOICES, PLATFORMS, shareText, UNKNOWN_ID } from "../../lib/forms/platforms";
-import { answerRows, outcomeLabel, pageText, recordLink, testWords, whoOf } from "../../lib/forms/resultsModel";
+import { answerRows, outcomeLabel, pageText, rangeNote, recordLink, RESULT_RANGES, sinceOf, testWords, whoOf } from "../../lib/forms/resultsModel";
 import type { FormEmbed, FormTestResult, FormsLists, Submission } from "../../lib/forms/types";
-import { parseView, serializeView } from "../../lib/urlState";
+import { FORM_RANGES, openForm, parseView, selectFormRange, selectFormTab, serializeView, type FormRange } from "../../lib/urlState";
 import LeadPipelinePicker, { NO_LEAD_PIPELINES, PLACE_LOCKED } from "./LeadPipelinePicker";
 import { ResultRow, ResultsView, RESULTS_EMPTY } from "./ResultsTab";
 import SharePicker, { SHARE_QUESTION } from "./SharePicker";
@@ -41,7 +41,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("the Results model", () => {
   it("says each real outcome in plain words", () => {
     expect(["created", "linked", "duplicate", "retrying", "failed", "needs_fix", "spam", "new_thing"].map(outcomeLabel)).toEqual([
-      "Created", "Linked to existing", "Duplicate", "Failed, retrying", "Failed", "Needs a fix", "Blocked as spam", "Other",
+      "Created", "Linked to existing", "Duplicate", "Retrying", "Failed", "Needs a fix", "Blocked as spam", "Other",
     ]);
   });
   it("names the sender from the mapped name, then the email, then a plain line", () => {
@@ -79,6 +79,28 @@ describe("ResultsView", () => {
     expect(out).toContain("poster: <span");
     expect(out).toContain("No tag: ");
     expect(view([item()])).not.toContain("answers</span>");
+  });
+  it("shows deals and won for the form and for each source when the route sends them (WF-5a)", () => {
+    const counts = {
+      total: 128,
+      deals: 12,
+      won: 1,
+      by_tag: [
+        { tag: "poster", count: 90, deals: 9, won: 1 },
+        { tag: null, count: 38, deals: 1, won: 0 },
+      ],
+    };
+    const out = view([item()], { counts });
+    expect(out).toContain("12 deals, 1 won");
+    expect(out).toContain("</span> answers<span>, 9 deals, 1 won</span>");
+    expect(out).toContain("flex-col");
+    expect(out).toContain("<span>, 1 deal, 0 won</span>");
+    expect(out).toContain("Answers and deals for each source tag");
+  });
+  it("draws no deal text when the route sends no deal counts", () => {
+    const out = view([item()], { counts: { total: 3, by_tag: [{ tag: "poster", count: 3 }] } });
+    expect(out).not.toContain("deal");
+    expect(out).not.toContain("won");
   });
   it("opens a row to every answer with its question", () => {
     const out = html(createElement(ResultRow, { item: item(), fields: form.fields, defaultOpen: true }));
@@ -127,6 +149,75 @@ describe("the submissions client against the stub", () => {
     const second = await getFormsApi().submissions("form-live", first.next_cursor);
     expect(second.items.map((x) => x.id)).toEqual(["s2", "s3"]);
     expect(stub.calls.at(-1)?.path).toContain("detail=1&cursor=2");
+  });
+});
+
+describe("the range of dates (task 6103)", () => {
+  const counts = { total: 3, deals: 1, won: 1, by_tag: [{ tag: "poster", count: 3, deals: 1, won: 1 }] };
+  it("starts at the first of its days, in UTC", () => {
+    const at = new Date("2026-12-10T20:00:00Z"); // 11 December in India
+    expect(["all", "7", "30", "90"].map((r) => sinceOf(r as FormRange, at))).toEqual(["", "2026-12-04", "2026-11-11", "2026-09-12"]);
+    expect(rangeNote("7", at)).toBe("Since 4 Dec 2026, with days in UTC. A deal counts by the day of its answer, also when it was won later.");
+    expect(rangeNote("all", at)).toBe("");
+  });
+  it("sends the range with each page, and nothing for all time", async () => {
+    const stub = createFormsStub({ submissions: { "form-live": [item()] } });
+    vi.stubGlobal("fetch", stub.fetch);
+    await getFormsApi().submissions("form-live", null, false, "2026-12-04");
+    expect(stub.calls.at(-1)?.path).toContain("detail=1&since=2026-12-04");
+    await getFormsApi().submissions("form-live", "2", true, "2026-12-04");
+    expect(stub.calls.at(-1)?.path).toContain("detail=1&failed=1&since=2026-12-04&cursor=2");
+    await getFormsApi().submissions("form-live", null, false, "");
+    expect(stub.calls.at(-1)?.path).not.toContain("since");
+  });
+  it("shows the choice and what it counts, only when the results are on", () => {
+    const out = view([item()], { counts, range: "7", onRange: noop });
+    expect(out).toContain("Last 7 days");
+    expect(out).toContain("with days in UTC");
+    expect(out).toContain("3 answers");
+    expect(view([item()], { counts, range: "7" })).not.toContain("data-forms-range");
+    expect(RESULT_RANGES.map((r) => r.value)).toEqual([...FORM_RANGES]);
+  });
+  it("keeps the choice while it loads, fails or finds nothing", () => {
+    for (const items of [null, []]) expect(view(items, { range: "7", onRange: noop })).toContain("data-forms-range");
+    expect(view(null, { range: "7", onRange: noop, error: "Down." })).toContain("data-forms-range");
+    const none = view([], { range: "7", onRange: noop });
+    expect(none).toContain("No answers in the last 7 days.");
+    expect(none).toContain("Show all time");
+    expect(none).not.toContain(RESULTS_EMPTY);
+    expect(view([], { range: "all", onRange: noop })).toContain(RESULTS_EMPTY);
+  });
+  it("says the rule of a deal with a range only", () => {
+    const rule = "A deal counts by the day of its answer";
+    expect(view([item()], { counts, range: "7", onRange: noop })).toContain(rule);
+    expect(view([item()], { counts, range: "all", onRange: noop })).not.toContain(rule);
+  });
+  it("holds its space until the first answers say whether there is a range", () => {
+    const wait = view(null, { range: "all", rangePending: true });
+    expect(wait).toContain("data-forms-range-pending");
+    expect(view(null, { range: "all", onRange: noop, rangePending: true })).not.toContain("data-forms-range-pending");
+    expect(view([item()], { range: "all" })).not.toContain("data-forms-range-pending");
+  });
+  it("holds together with the failed answers only", () => {
+    const some = view([item({ outcome: "failed" })], { counts, range: "7", onRange: noop, failedOnly: true, onAll: noop });
+    for (const words of ["Last 7 days", "1 of 3 answers", "Showing the failed answers only."]) expect(some).toContain(words);
+    const none = view([], { range: "7", onRange: noop, failedOnly: true, onAll: noop });
+    expect(none).toContain("No failed answers in the last 7 days.");
+    expect(none).toContain("Show all time");
+    const v = parseView("tab=forms&form=form-live&ftab=results&answers=failed&fdays=7");
+    expect([v.failedAnswers, v.formRange]).toEqual([true, "7"]);
+    expect(selectFormRange(v, "30").failedAnswers).toBe(true);
+    expect(parseView(serializeView(v))).toMatchObject({ failedAnswers: true, formRange: "7" });
+  });
+  it("is in the link of the form, and goes when another form opens", () => {
+    const v = parseView("tab=forms&form=form-live&ftab=results&fdays=30");
+    expect(v.formRange).toBe("30");
+    expect(serializeView(v)).toBe("tab=forms&form=form-live&ftab=results&fdays=30");
+    expect(serializeView(selectFormRange(v, "all"))).toBe("tab=forms&form=form-live&ftab=results");
+    expect(parseView("tab=forms&form=form-live&fdays=31").formRange).toBe("all");
+    expect(parseView("tab=leads&fdays=30").formRange).toBe("all");
+    expect(openForm(v, "form-draft").formRange).toBe("all");
+    expect(selectFormTab(v, "edit").formRange).toBe("30");
   });
 });
 
@@ -215,16 +306,22 @@ describe("the lead pipeline picker", () => {
   });
   it("is off when the form is locked", () => {
     expect(draw({ locked: true })).toContain("disabled");
-    expect(PLACE_LOCKED).toContain("live or has answers");
+    expect(PLACE_LOCKED).toContain("closed");
   });
-  it("reads the lead pipelines through the client and the server refuses a move once a form has answers", async () => {
-    const stub = createFormsStub({ submissions: { "form-draft": [item()] } });
+  it("reads the lead pipelines through the client, and a live form moves with the same token (WF-2a)", async () => {
+    const stub = createFormsStub({ submissions: { "form-live": [item()] } });
     vi.stubGlobal("fetch", stub.fetch);
     const lists = await getFormsApi().lists();
     expect(lists.leadPipelines?.map((p) => p.id)).toEqual(["lp-web", "lp-fair"]);
     expect(TARGETS.length).toBeGreaterThan(0);
     const f = await getFormsApi().get("form-live");
-    await expect(getFormsApi().update(f.id, { ...f, lead_pipeline_id: "lp-web" }, f.version)).rejects.toMatchObject({ status: 409, code: "form_live" });
+    const moved = await getFormsApi().update(f.id, { ...f, lead_pipeline_id: "lp-web" }, f.version);
+    expect([moved.lead_pipeline_id, moved.status, moved.token]).toEqual(["lp-web", "live", f.token]);
+    vi.stubGlobal("fetch", createFormsStub({ admin: false }).fetch);
+    await expect(getFormsApi().update(f.id, { ...f, lead_pipeline_id: "lp-web" }, 1)).rejects.toMatchObject({ status: 403, code: "not_crm_admin" });
+    const closed = await getFormsApi().get("form-closed");
+    vi.stubGlobal("fetch", createFormsStub().fetch);
+    await expect(getFormsApi().update(closed.id, { ...closed, lead_pipeline_id: "lp-web" }, 1)).rejects.toMatchObject({ status: 409, code: "form_closed" });
   });
 });
 

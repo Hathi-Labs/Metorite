@@ -256,6 +256,7 @@ def _tool(m: SimpleNamespace, s: _Session, monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setattr(get_settings(), "email_send_later", True, raising=False)
     monkeypatch.setattr(agents, "_current_user_email", lambda: m.owner)
     monkeypatch.setattr(agents, "httpx", SimpleNamespace(
+        TransportError=httpx.TransportError,
         AsyncClient=lambda **_kw: _Routed(s.client, calls)))
     monkeypatch.setattr(agents, "_held_card_mode", lambda: False)
 

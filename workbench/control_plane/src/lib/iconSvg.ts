@@ -15,18 +15,24 @@
  * part of a theme. With one theme there is one pack, Lucide, and a sandboxed
  * app draws the same glyphs as the shell around it by construction rather than
  * by threading a parameter through three layers.
+ *
+ * ⚠️ **A frame draws Lucide in each brand** (AROH-10h, task 6080). An Aroh build
+ * draws Phosphor in the shell, but this file calls `resolveLucideIcon`. The kit
+ * shim of a custom screen (`lib/studio/kitIcon.tsx`) puts the shapes into an
+ * `<svg>` with Lucide geometry, so a Phosphor shape would draw wrong there.
+ * Fence: `lib/iconPack.test.ts`.
  */
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { resolveIcon } from "@/lib/icons";
+import { resolveLucideIcon } from "@/lib/icons";
 
 /** Render one Lucide icon to an SVG string. Returns "" for a bad name (caller
  *  decides the fallback). Size in px; stroke inherits `currentColor`. */
 export function iconToSvg(name: string, size = 18): string {
   try {
-    const Icon = resolveIcon(name);
+    const Icon = resolveLucideIcon(name);
     return renderToStaticMarkup(createElement(Icon, { size, strokeWidth: 1.75 }));
   } catch {
     return "";

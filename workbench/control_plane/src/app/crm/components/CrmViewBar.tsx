@@ -52,11 +52,13 @@ export type CrmViewBarProps = {
   /** The pipeline picker, when the org has two or more pipelines. */
   picker?: ReactNode;
   /** The List and Board switch, for a list that has a board. */
-  layout?: { mode: CrmLayout; label: string; onPick: (next: CrmLayout) => void } | null;
+  layout?: { mode: CrmLayout; label: string; onPick: (next: CrmLayout) => void; map?: boolean; board?: boolean } | null;
   /** The Deals board toggles. */
   board?: BoardOptions | null;
   /** The member's choices for the board on screen (CRM-X8b). A board only. */
   shape?: BoardShapeControl | null;
+  /** CRX 4e: offer the conversion strip. Only an org with the funnel gets the choice. */
+  strip?: boolean;
   /** The custom fields that a card can show. */
   cardDefs?: FieldDef[] | null;
   /** Open the columns dialog. A list only. */
@@ -64,6 +66,8 @@ export type CrmViewBarProps = {
   /** Export what is on screen. A list only. */
   onExport?: ((format: ExportFormat) => Promise<void> | void) | null;
   exporting?: boolean;
+  /** CRX 6a: open Settings → Import data. Only an admin of an org with the import gets it. */
+  onImport?: (() => void) | null;
 };
 
 export default function CrmViewBar({
@@ -76,10 +80,12 @@ export default function CrmViewBar({
   layout = null,
   board = null,
   shape = null,
+  strip = false,
   cardDefs = null,
   onColumns = null,
   onExport = null,
   exporting = false,
+  onImport = null,
 }: CrmViewBarProps) {
   const { isMobile } = useViewMode();
   const size = isMobile ? "icon-sm" : "sm";
@@ -97,15 +103,20 @@ export default function CrmViewBar({
       {picker}
       {layout ? (
         // The shared control that Projects and My Tasks draw (CRM-Q3).
+        <span data-guide="crm.view-switch" className="inline-flex shrink-0">
         <ModeSwitch<CrmLayout>
+          // CRX 11d: Map beside the others, for an org on `CRM_MAP_ORGS`. A tab with no
+          // board draws List and Map only.
           modes={[
             { id: "list", icon: "List" },
-            { id: "board", icon: "Kanban" },
+            ...(layout.board === false ? [] : [{ id: "board" as const, icon: "Kanban" }]),
+            ...(layout.map ? [{ id: "map" as const, icon: "Map" }] : []),
           ]}
           mode={layout.mode}
           onPick={layout.onPick}
           label={layout.label}
         />
+        </span>
       ) : null}
       {board || shape ? (
         <>
@@ -129,7 +140,7 @@ export default function CrmViewBar({
             anchor={anchor}
             open={optionsOpen}
             align="end"
-            className="w-56"
+            className="w-72"
             // Eight rows and a heading. The default of 256 px cut the sort
             // choices off (CRM-X8b). The panel still stops at the window edge.
             maxHeight={360}
@@ -156,18 +167,32 @@ export default function CrmViewBar({
                   Empty stages
                 </Button>
               ) : null}
-              {shape?.entity === "deals" ? (
+              {shape && strip ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-start"
+                  icon="Filter"
+                  selected={shape.shape.conversionStrip}
+                  aria-pressed={shape.shape.conversionStrip}
+                  title="Draw the conversion between the stages above the board"
+                  onClick={() => shape.change({ conversionStrip: !shape.shape.conversionStrip })}
+                >
+                  Conversion strip
+                </Button>
+              ) : null}
+              {shape ? (
                 <Button
                   variant="ghost"
                   size="sm"
                   className="w-full justify-start"
                   icon="Archive"
-                  selected={shape.shape.mergeClosed}
-                  aria-pressed={shape.shape.mergeClosed}
-                  title="Show the won and the lost stages in one lane at the end"
-                  onClick={() => shape.change({ mergeClosed: !shape.shape.mergeClosed })}
+                  selected={shape.shape.closedAtEnd}
+                  aria-pressed={shape.shape.closedAtEnd}
+                  title="Draw the Won and Lost stages apart, at the end of the board"
+                  onClick={() => shape.change({ closedAtEnd: !shape.shape.closedAtEnd })}
                 >
-                  Won and lost in one lane
+                  Won and Lost at the end
                 </Button>
               ) : null}
               {shape ? (
@@ -224,6 +249,19 @@ export default function CrmViewBar({
           {isMobile ? null : "Columns"}
         </Button>
       ) : null}
+      {onImport ? (
+        <Button
+          variant="ghost"
+          size={size}
+          icon="Upload"
+          data-guide="crm.import"
+          aria-label="Import"
+          title="Import a CSV or an Excel file"
+          onClick={onImport}
+        >
+          {isMobile ? null : "Import"}
+        </Button>
+      ) : null}
       {onExport ? (
         // WS-26i-export, task 4139 — the records of the filter on screen, as
         // Excel or CSV. The server reads every matching record, not a page,
@@ -263,6 +301,7 @@ export default function CrmViewBar({
       onRename={actions.rename}
       onShare={actions.toggleShare}
       onDelete={actions.remove}
+      guideSave
       deleteCopy={actions.deleteCopy}
       trailing={trailing}
       counts={counts}

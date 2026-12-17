@@ -186,10 +186,15 @@ def test_the_wrapper_keeps_the_name_the_doc_and_the_risk(module: Any) -> None:
     reads ``__tool_risk__`` (H-236)."""
     import inspect
 
+    from acb_skills.attachment_ocr import ocr_words
+
     held = _registered(module)
+    # One docstring of the email agent says what OCR reads (task 6040).
+    words = (getattr(module, "_OCR_OFF", ""), getattr(module, "_OCR_ON", ""))
     for raw in module._TOOLS:
         fn = held[raw.__name__]
-        assert fn.__doc__ == raw.__doc__, raw.__name__
+        want = ocr_words(raw.__doc__, *words) if all(words) else raw.__doc__
+        assert fn.__doc__ == want, raw.__name__
         assert inspect.signature(fn) == inspect.signature(raw), raw.__name__
         assert getattr(fn, "__tool_risk__", None) == getattr(raw, "__tool_risk__", None)
 

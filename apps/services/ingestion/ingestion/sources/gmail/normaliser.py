@@ -12,6 +12,13 @@ from .client import GmailMessageRaw, _extract_body, _header
 _ADDRESS_RX = re.compile(r"<([^>]+)>")
 
 
+def _in_angles(value: str) -> str | None:
+    """The text in the first ``<...>`` of *value*, or None. No ``<`` after the
+    last ``>`` counts, and the pattern would look to the end for each one."""
+    m = _ADDRESS_RX.search(value, 0, value.rfind(">") + 1)
+    return m.group(1) if m else None
+
+
 def _split_addresses(value: str) -> list[str]:
     """Split an RFC-5322 header value (\"Vijay <vijay@x>, Other <o@y>\") into addresses."""
     if not value:
@@ -21,8 +28,7 @@ def _split_addresses(value: str) -> list[str]:
         raw = raw.strip()
         if not raw:
             continue
-        m = _ADDRESS_RX.search(raw)
-        out.append((m.group(1) if m else raw).strip().lower())
+        out.append((_in_angles(raw) or raw).strip().lower())
     return [a for a in out if "@" in a]
 
 
@@ -30,9 +36,9 @@ def _split_name_addr(value: str) -> tuple[str, str]:
     """Return (display_name, address) for the first address in a header value."""
     if not value:
         return ("", "")
-    m = _ADDRESS_RX.search(value)
-    if m:
-        addr = m.group(1).strip().lower()
+    inner = _in_angles(value)
+    if inner is not None:
+        addr = inner.strip().lower()
         name = value.split("<", 1)[0].strip(' "')
         return (name, addr)
     return ("", value.strip().lower())

@@ -131,6 +131,23 @@ def world(promoted, app_engine):  # noqa: F811 — fixtures
                                    at=now - timedelta(hours=3))
         _status(c, box=box, org=p.org_a, thread=t_mislabelled, status="AWAITING",
                 last=ids["mislabelled"])
+        # Task 6176: an old keyword mail, and a recent one from a newsletter.
+        ids["old"] = _mail(c, box=box, org=p.org_a, thread=f"old-{TAG}",
+                           folder="inbox", subject="Old deadline notice",
+                           at=now - timedelta(days=400))
+        ids["bulk"] = _mail(c, box=box, org=p.org_a, thread=f"bulk-{TAG}",
+                            folder="inbox", subject="Newsletter: last chance ASAP",
+                            at=now - timedelta(hours=2))
+        c.execute(text(
+            "UPDATE email_messages SET from_address = CAST(:f AS jsonb) "
+            "WHERE id = CAST(:i AS uuid)"),
+            {"f": json.dumps({"name": "News", "email": f"news-{TAG}@bulk.test"}),
+             "i": ids["bulk"]})
+        c.execute(text(
+            "INSERT INTO email_senders (account_id, email, name, category, "
+            "organization_id) VALUES (CAST(:a AS uuid), :e, 'News', 'Newsletter', "
+            "CAST(:o AS uuid))"),
+            {"a": box, "e": f"news-{TAG}@bulk.test", "o": p.org_a})
         # Another member's mailbox reports the same thread id, as DONE.
         ids["theirs"] = _mail(c, box=other, org=p.org_a, thread=t_open, folder="inbox",
                               subject="Their copy", at=now - timedelta(hours=4))
@@ -141,6 +158,8 @@ def world(promoted, app_engine):  # noqa: F811 — fixtures
     finally:
         with p.admin_engine.begin() as c:
             c.execute(text("DELETE FROM email_thread_status WHERE account_id = "
+                           "ANY(CAST(:b AS uuid[]))"), {"b": [box, other]})
+            c.execute(text("DELETE FROM email_senders WHERE account_id = "
                            "ANY(CAST(:b AS uuid[]))"), {"b": [box, other]})
             c.execute(text("DELETE FROM email_messages WHERE id = ANY(CAST(:i AS uuid[]))"),
                       {"i": list(ids.values())})
@@ -161,14 +180,16 @@ async def _list(w: Any, **kw: Any) -> dict[str, dict[str, Any]]:
 async def test_r8_unanswered_leaves_out_the_mail_that_the_member_answered(world) -> None:
     w = world
     rows = await _list(w, unanswered=True)
-    assert set(rows) == {w.ids["open"], w.ids["mislabelled"]}, rows.keys()
+    assert set(rows) == {w.ids["open"], w.ids["mislabelled"], w.ids["old"],
+                         w.ids["bulk"]}, rows.keys()
 
 
 @pytest.mark.asyncio
 async def test_r8_each_row_carries_the_thread_state(world) -> None:
     w = world
     rows = await _list(w)
-    assert set(rows) == {w.ids["answered"], w.ids["open"], w.ids["mislabelled"]}
+    assert set(rows) == {w.ids["answered"], w.ids["open"], w.ids["mislabelled"],
+                         w.ids["old"], w.ids["bulk"]}
     assert rows[w.ids["answered"]]["reply_status"] == "AWAITING"
     assert rows[w.ids["answered"]]["answered_later"] is True
     # The status of this mailbox, never the DONE of the other mailbox.
@@ -187,7 +208,7 @@ async def test_r8_the_count_agrees_with_the_filter(world) -> None:
         got = await _direct(messages.list_messages, account_id=w.box, folder="INBOX",
                             query=_QUERY, unanswered=True, collapse=True,
                             user=_user(ME, w.p.org_a))
-    assert got["total"] == 2
+    assert got["total"] == 4
 
 
 @pytest.mark.asyncio
@@ -206,8 +227,9 @@ async def test_r8_find_priority_urgent_omits_the_answered_mail(world, monkeypatc
         assert path == "/email/messages", path
         kw = dict(params or {})
         kw["page"], kw["page_size"] = int(kw["page"]), int(kw["page_size"])
-        if "unanswered" in kw:
-            kw["unanswered"] = kw["unanswered"] == "true"
+        for flag in ("unanswered", "exclude_bulk"):
+            if flag in kw:
+                kw[flag] = kw[flag] == "true"
         async with _as_member(w.p, w.p.org_a):
             return await _direct(messages.list_messages, user=_user(ME, w.p.org_a), **kw)
 
@@ -217,3 +239,16 @@ async def test_r8_find_priority_urgent_omits_the_answered_mail(world, monkeypatc
     assert "Invoice due ASAP" in out and "[needs reply]" in out, out
     audit = next(line for line in out.splitlines() if "Deadline for the audit" in line)
     assert "awaiting" not in audit, audit
+
+
+@pytest.mark.asyncio
+async def test_r8_urgent_window_and_bulk_senders(world, monkeypatch) -> None:
+    """Task 6176: the route takes the window (received_after) and leaves out
+    bulk senders (exclude_bulk). The old mail and the newsletter drop out."""
+    w = world
+    since = (datetime.now(UTC) - timedelta(days=14)).isoformat()
+    rows = await _list(w, unanswered=True, exclude_bulk=True, received_after=since)
+    assert set(rows) == {w.ids["open"], w.ids["mislabelled"]}, rows.keys()
+    # Each filter alone cuts one mail only.
+    assert w.ids["bulk"] not in await _list(w, exclude_bulk=True)
+    assert w.ids["old"] not in await _list(w, received_after=since)

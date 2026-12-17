@@ -46,6 +46,9 @@ from gateway.routes.projects.agent_dispatch import MEMBER_KEY, assigning_member
 from gateway.routes.projects.agent_review import (
     attach_review_outcome,
     attach_review_wait,
+    close_review_bells_many,
+    end_waits_out_of_lane,
+    restore_review_bell,
     review_target,
     settle_review,
 )
@@ -102,7 +105,6 @@ from gateway.routes.projects.core import (
     assert_holds_tasks,
     assert_move_keeps_privacy,
     assert_no_task_cycle,
-    assert_not_archived,
     assert_project_open_for_writes,
     assert_task_is_epic,
     assert_task_project_open,
@@ -163,6 +165,7 @@ from gateway.routes.projects.epic_contract import (
 from gateway.routes.projects.filters import (
     UPDATED_AGE_SQL,
     agent_filter_clauses,
+    attach_agent_ready,
     attach_agent_state,
     attach_assignees,
     attach_parent_context,
@@ -173,6 +176,7 @@ from gateway.routes.projects.filters import (
     task_closed_sql,
     unheld_clause,
 )
+from gateway.routes.projects.forge_checks import FIX_NEEDS_PINNED_CONNECTION
 from gateway.routes.projects.landing import (
     completion_correction,
     land_custom_fields,
@@ -1065,6 +1069,9 @@ async def list_tasks(
             await attach_assignees(db, page_rows)
             # WS-55 EA-12a — the agent pill, in one query for the page.
             await attach_agent_state(db, page_rows)
+            # FORGE-W8 — Ready for the viewer, in one query for the page.
+            # Off (`AGENT_READY_ORGS`), no key and no query.
+            await attach_agent_ready(db, page_rows, user)
             # SW-23 — the Check of each row, in one query. `my_work` reads
             # `check.due`. No key while the flag is off.
             await attach_check(db, page_rows)
@@ -2088,6 +2095,12 @@ async def move_task_in(
         return unchanged
 
     row = await update_row(db, "pm_tasks", task_id, values) if values else task
+    # WS-MCP SW-18e (task 5932). A move across two status sets writes
+    # `status_id` with no `apply_status_transition`. A wait that the new set
+    # leaves out of its review lane ends here, with its bells, and the row is
+    # read again so the answer shows no wait.
+    if "status_id" in values and await end_waits_out_of_lane(db, [task_id]):
+        row = await require_row(db, "pm_tasks", task_id, "Task")
     # WS-27ae / P-27 — SUBTASK MEMBERSHIP is a satellite of the PARENT, and
     # it is the one satellite that lives on the child's own row. Re-parenting
     # changes what both parents contain (`attach_relation_counts` draws
@@ -2751,6 +2764,15 @@ async def archive_task_in(
         await archive_subtree(db, vis, task_id, by=actor(user))
         if include_subtasks else None
     )
+    # WS-MCP SW-18e (task 5932). No person decides the review of an archived
+    # task (both decisions refuse it), so its bell asks no more. The wait
+    # stays: a restore puts the task back, and `unarchive_task` sends the
+    # bell again (SW-18f). SW-18f: ONE close for the task and the subtasks it
+    # shelved, in one lock order. The recipients move their My Day after the
+    # commit, with the members of the closed runs.
+    shelved = ([] if was_archived else [task_id]) + (cascade.ids if cascade else [])
+    closed = await close_review_bells_many(db, shelved)
+    runs_cleared = sorted({*runs_cleared, *closed})
     result = row_to_dict(row, TaskModel)
     await attach_agent_state(db, [result])
     return ArchiveOutcome(result, was_archived, cascade, tuple(runs_cleared))
@@ -2892,7 +2914,7 @@ async def unarchive_task(
         # WS-SF SF-1. An unarchive opens the vector row again. Fence:
         # `test_task_vectors.py`.
         await enqueue_embed(db, task_id, current_tenant(), row=row)
-        await record_activity(
+        line = await record_activity(
             db, activity_type="system", created_by=actor(user),
             task_id=task_id,
             body=(
@@ -2902,6 +2924,10 @@ async def unarchive_task(
             ),
         )
         bells = await _reopen_after_unarchive(db, row, user)
+        # SW-18f (task 5946). The archive closed the review bell and kept the
+        # wait. The wait asks again now, so its bell goes out again, once.
+        bells = sorted({*bells, *await restore_review_bell(
+            db, task_id, user=user, line=line)})
         result = await _with_agent_state(db, row_to_dict(row, TaskModel))
 
     await _bump_closed_runs(user, bells)
@@ -3102,6 +3128,14 @@ async def set_assignees(
         # the PUT picks the bucket. With none, the PRs bound to no label.
         if self_add:
             await check_claim_gate(db, user, task_id, vis, label)
+            # FORGE-12 (metorite_forge.md §9 rule B4): a self-add holds the
+            # task as a claim does, so a task with an open fix order takes it
+            # only from the pinned box connection. Before any write.
+            from gateway.routes.projects import agent_run_starts as forge_starts
+
+            await forge_starts.check_fix_claim(
+                db, task_id, connection=agent_runs._agent_connection(user),
+                organization_id=getattr(user, "organization_id", None))
         assigned = await _write_assignees(
             db, user, task_id=task_id, project_id=str(task.project_id),
             wanted=wanted, current=current,
@@ -3151,13 +3185,19 @@ async def set_assignees(
 #: EA3-34). Each refusal is a 422 whose detail is ``{"error": <code>,
 #: "message": <text>}``. The MCP edge maps each code to a fixed text of its
 #: own (``agent_edge.tools.CLAIM_TEXTS``) and never shows the message. A test
-#: pins the two sets equal.
+#: pins the two sets equal. FORGE-5: :data:`CLAIM_START_ORDER_REFUSED` is the
+#: one code of a 409, not a 422 (``agent_run_starts.claim_with_order``).
+#: FORGE-12: :data:`CLAIM_FIX_NEEDS_PINNED` is the code of a 403
+#: (``agent_run_starts.check_fix_claim``, rule B4 of ``metorite_forge.md`` §9).
 CLAIM_CLOSED = "claim_closed"
 CLAIM_TRIAGE = "claim_triage"
 CLAIM_ARCHIVED = "claim_archived"
 CLAIM_NO_STARTED_STATUS = "claim_no_started_status"
+CLAIM_START_ORDER_REFUSED = "start_order_refused"
+CLAIM_FIX_NEEDS_PINNED = FIX_NEEDS_PINNED_CONNECTION
 CLAIM_REFUSALS: frozenset[str] = frozenset({
     CLAIM_CLOSED, CLAIM_TRIAGE, CLAIM_ARCHIVED, CLAIM_NO_STARTED_STATUS,
+    CLAIM_START_ORDER_REFUSED, CLAIM_FIX_NEEDS_PINNED,
 })
 
 
@@ -3227,6 +3267,13 @@ class ClaimIn(BaseModel):
     # agent, and the edge shows it as untrusted text.
     skip_reason: str | None = Field(default=None, max_length=300,
                                     pattern=r"^[^\x00-\x1f\x7f-\x9f]+$")
+    # FORGE-5 (metorite_forge.md §4.6): the id of the start order that
+    # started this session. Only an agent claim reads it, and only while
+    # FORGE_ORGS holds the org. The server checks the order itself: its
+    # member, its task and its state (``agent_run_starts.claim_with_order``).
+    start_order: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
 #: EOS-7. ``meta.kind`` of the timeline row that holds a ``skip_reason``.
@@ -3374,8 +3421,17 @@ async def claim_task(
     not matter, because no run writer takes an assignee key, so no cycle can
     pass through the key. The answer carries ``agent_run_id``, which is None
     for a member and with the flag off.
+
+    **FORGE-5 (metorite_forge.md §4.6).** An agent claim may send
+    ``start_order``. While ``FORGE_ORGS`` holds the org, the order must be of
+    the session member and of this task, and its derived state must be
+    ``taken`` or ``running``. Else the claim is 409 ``start_order_refused``.
+    A run that still holds the stamp of its seat then takes the caller's
+    connection and session. The lock order is the run, then the order, then
+    the task row. The claim only reads the order.
     """
     me = actor(user).strip().lower()
+    from gateway.routes.projects import agent_run_starts as forge_starts
     from gateway.routes.projects import agent_runs
 
     link = agent_runs.check_run_link(payload.external_link)
@@ -3436,6 +3492,14 @@ async def claim_task(
         # the claim keeps that order (O-M9). Its place after the key does not
         # matter: no run writer takes an assignee key. A refusal below rolls
         # the run back with the claim. None for a member.
+        # FORGE-5 (§4.6): a claim with a start order first takes the run from
+        # the stamp of its seat. It locks the run, then reads the order, all
+        # before the task row. A refused order is 409 `start_order_refused`,
+        # and the keys of step 2 roll back. With FORGE_ORGS off it does nothing.
+        # FORGE-12 (§9 rule B4): with FORGE_FIX_ORGS on, a claim of a task with
+        # an open fix order from a connection that reaches more than its one
+        # project is 403 `fix_needs_pinned_connection`, with or without an order.
+        await forge_starts.claim_with_order(db, user, str(seen.id), payload.start_order)
         run_id = await agent_runs.open_run_for_claim(db, task_id, user, link, label,
                                                     place)
         # SW-107: the run's dispatcher, read in this tenant session, so RLS

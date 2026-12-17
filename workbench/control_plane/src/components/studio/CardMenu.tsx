@@ -32,12 +32,14 @@ export interface CardMenuProps {
   note?: string;
   busy?: boolean;
   className?: string;
+  /** A words button (secondary, with a plus) in place of the round "…" button. */
+  label?: string;
 }
 
 /** The width that `ContextMenu` takes at the least. The menu hangs by its right edge. */
 const MENU_WIDTH = 196;
 
-export default function CardMenu({ name, items, note, busy = false, className }: CardMenuProps) {
+export default function CardMenu({ name, items, note, busy = false, className, label }: CardMenuProps) {
   const trigger = useRef<HTMLSpanElement>(null);
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
 
@@ -48,16 +50,28 @@ export default function CardMenu({ name, items, note, busy = false, className }:
   const toggle = () => {
     const rect = trigger.current?.getBoundingClientRect();
     if (at || !rect) { setAt(null); return; }
-    setAt({ x: Math.max(4, rect.right - MENU_WIDTH), y: rect.bottom + 4 });
+    // A round "…" hangs by its right edge. A words button hangs by its left edge.
+    setAt({ x: label ? rect.left : Math.max(4, rect.right - MENU_WIDTH), y: rect.bottom + 4 });
   };
 
   return (
     <span ref={trigger} className={`inline-flex shrink-0 ${className ?? ""}`}>
-      <Button type="button" variant="ghost" size="icon-sm" icon="MoreHorizontal" loading={busy}
-        aria-label={`More for ${name}`} aria-haspopup="menu" aria-expanded={at !== null} onClick={toggle} />
+      {label ? (
+        <Button type="button" variant="secondary" size="sm" icon="Plus" loading={busy} disabled={busy}
+          aria-haspopup="menu" aria-expanded={at !== null} onClick={toggle}>
+          {label}
+        </Button>
+      ) : (
+        <Button type="button" variant="ghost" size="icon-sm" icon="MoreHorizontal" loading={busy}
+          aria-label={`More for ${name}`} aria-haspopup="menu" aria-expanded={at !== null} onClick={toggle} />
+      )}
       {at
         ? createPortal(
-          <div onKeyDown={(e) => { if (e.key === "Tab") { e.preventDefault(); close(); } }}>
+          <div onKeyDown={(e) => {
+            if (e.key === "Tab") { e.preventDefault(); close(); }
+            // Inside a dialog, one Escape closes the menu and not the dialog behind it.
+            else if (e.key === "Escape") { e.stopPropagation(); close(); }
+          }}>
             <ContextMenu x={at.x} y={at.y} autoFocus onClose={close}
               items={[
                 ...(note ? [{ kind: "label" as const, label: note }] : []),

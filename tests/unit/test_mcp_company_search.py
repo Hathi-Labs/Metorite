@@ -463,21 +463,26 @@ class TestTheGatewayForAnAgent:
         monkeypatch.setattr(settings, "email_semantic_search_enabled", True, raising=False)
         monkeypatch.setattr(settings, "agent_door_apps", "knowledge", raising=False)
         started: list[str] = []
+        meant: list[list[str]] = []
+
+        async def ask_meaning(_user, _words, keys, _per_app, **_kw):
+            meant.append(list(keys))
+            return {}
+
         monkeypatch.setattr(company, "_start_embed", lambda user, words: started.append(words))
+        monkeypatch.setattr(company, "_ask_meaning", ask_meaning)
         _search(_agent("projects:read", "knowledge:read"))
-        assert started == []
+        assert started == [] and meant == [[]]
         assert fake_apps.calls, "non-vacuity: the open apps were asked"
         for _key, _q, options in fake_apps.calls:
-            assert options.get("hybrid") is not True and "vectors" not in options
+            assert options.get("hybrid") is not True
         # The member's own search still embeds once and asks both halves.
         from tests.unit.test_company_search_sources import ALL, member
 
         fake_apps.calls.clear()
         _search(member(*ALL))
         assert started == ["Attero"]
-        asked = {key: options for key, _q, options in fake_apps.calls}
-        assert asked["knowledge"].get("hybrid") is True
-        assert asked["email"].get("vectors") is True
+        assert meant[1:] == [["email", "knowledge"]]
 
     def test_an_agent_schedules_no_gap(self, fake_apps, monkeypatch):
         from gateway.retrieval import company

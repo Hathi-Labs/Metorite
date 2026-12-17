@@ -30,6 +30,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, Header, HTTPException, Query
+from gateway.routes.projects.agent_review import close_review_bells_many, restore_review_bell
 from gateway.routes.projects.authority import (
     assert_may_change_lead,
     assert_may_convert_node,
@@ -97,6 +98,7 @@ from gateway.routes.projects.core import (
 )
 from gateway.routes.projects.cycles import detach_moved_tasks
 from gateway.routes.projects.due_day import not_overdue_sql, overdue_sql
+from gateway.routes.projects.filters import BOUND_ORG_SQL
 from gateway.routes.projects.notifications import project_audience
 from gateway.routes.projects.tasks import _narrow_agent_body
 from gateway.routes.projects.team_scope import TeamScope, resolve_team_scope
@@ -2177,6 +2179,36 @@ WITH RECURSIVE sub AS (
 """
 
 
+#: SW-18f (task 5946). The tasks of a subtree that hold a wait for review, in
+#: id order. ``{open_nodes}`` keeps the tasks of a node with no ``archived_at``.
+#: The org arm is defence in depth beside FORCE RLS (R5).
+_WAITING_IN_SUBTREE_SQL = (
+    "SELECT t.id FROM pm_tasks t JOIN pm_projects p ON p.id = t.project_id"
+    " WHERE t.project_id IN ({sub}) AND t.agent_review_requested_at IS NOT NULL"
+    "   AND t.archived_at IS NULL {open_nodes}"
+    f"  AND t.organization_id = {BOUND_ORG_SQL}"
+    " ORDER BY t.id"
+)
+
+
+async def _bump_review(user: UserContext, recipients: list[str]) -> None:
+    """After the commit, move the My Day of each member whose review bell
+    changed. Imported here: `agent_runs` imports the projects package."""
+    if recipients:
+        from gateway.routes.projects.agent_runs import bump_cleared
+
+        await bump_cleared(user, recipients)
+
+
+async def _waiting_tasks(db: Any, project_id: str, *, open_nodes: bool = False) -> list[str]:
+    """The ids of the tasks that wait for review in the subtree of *project_id*."""
+    sql = _WAITING_IN_SUBTREE_SQL.format(
+        sub=_SUBTREE_SQL, open_nodes="AND p.archived_at IS NULL" if open_nodes else "",
+    )
+    rows = (await db.execute(text(sql), {"pid": project_id})).fetchall()
+    return [str(r.id) for r in rows]
+
+
 class ArchiveResponse(BaseModel):
     """What the archive touched, per table — the same honesty `DeleteResponse`
     owes, for the same reason: a route that changes what a caller can see says
@@ -2263,6 +2295,11 @@ async def archive_node(
             {"pid": project_id},
         )).fetchall()
         stamped = len(touched)
+        # SW-18f (task 5946). A task that waits for review stays as it is
+        # (D-PM-26), but both decisions refuse it in an archived project. So
+        # its bell asks no more. The restore below sends the bell again.
+        bells = await close_review_bells_many(db, await _waiting_tasks(db, project_id)) \
+            if stamped else []
         root_stamp = next(
             (wire(r.updated_at) for r in touched if str(r.id) == project_id), None,
         )
@@ -2280,6 +2317,7 @@ async def archive_node(
         )
 
     if stamped:
+        await _bump_review(user, bells)
         await emit("pm.project.archived", {"project_id": project_id})
     return result
 
@@ -2349,18 +2387,25 @@ async def unarchive_node(
             {"pid": project_id},
         )).rowcount or 0
 
+        woken: list[str] = []
         if cleared:
             await record_activity(
                 db, activity_type="system", created_by=actor(user),
                 project_id=project_id,
                 body=f"Project '{row.name}' unarchived",
             )
+            # SW-18f (task 5946). The archive closed the review bells and kept
+            # the waits. Each task of a node that is open again, and not on
+            # the shelf, asks again, with one new bell (never a second one).
+            for task_id in await _waiting_tasks(db, project_id, open_nodes=True):
+                woken.extend(await restore_review_bell(db, task_id, user=user))
         result = ArchiveResponse(
             project_id=project_id, archived=False, projects=int(cleared),
             open_tasks=await _subtree_open_tasks(db, project_id),
         )
 
     if cleared:
+        await _bump_review(user, sorted(set(woken)))
         await emit("pm.project.unarchived", {"project_id": project_id})
     return result
 

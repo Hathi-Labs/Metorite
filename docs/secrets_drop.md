@@ -22,7 +22,7 @@ script refuses to use a folder inside a checkout.
 | `README.txt` | none | What each file is for |
 | `backup-gpg-public.asc` | `backup-gpg-public` | The PUBLIC key of the backup |
 | `backup-offbox.env` | `backup-offbox` | The seven `BACKUP_S3_*` and `BACKUP_GPG_*` keys |
-| `app.env` | `app-env` | Keys for the app env file, as `allowed_keys` of `app-env` lists them in `deploy/secrets/manifest.json`. They include the web push keys `VAPID_*` and `WEB_PUSH_ENABLED` |
+| `app.env` | `app-env` | Keys for the app env file, as `allowed_keys` of `app-env` lists them in `deploy/secrets/manifest.json`. They include the web push keys `VAPID_*` and `WEB_PUSH_ENABLED`, and `MAPS_ORS_API_KEY`, the key of the road route (STU-MAPS MAPS-2) |
 | `github-app-staging.pem` | `github-app-staging-key` | The private key of the staging GitHub App. Push it to the staging box only |
 | `github-app-staging.env` | `github-app-staging` | The eight settings of the staging GitHub App. Push it to the staging box only |
 | `github-app.pem` | `github-app-key` | The private key of the production GitHub App |
@@ -363,7 +363,9 @@ Each other secret-like setting of `Settings` is optional. `OPTIONAL` in
 | `neo4j_password` | Graphiti does not connect when the value is empty |
 | `agent_edge_signing_key_previous` | It is set only during a key rotation |
 | `studio_direct_key` | `acb_auth.direct_proof` makes no write direct with no usable key |
+| `maps_ors_api_key` | `POST /maps/route` answers 503 when the value is empty (STU-MAPS MAPS-2, task 6250) |
 | `release_record_secret` | `POST /releases` answers 404 when the value is empty (SW-72, §7) |
+| `wa_group_trial_secret` | `/internal/team-chats/*` answers 404, and the control client of the WhatsApp link service calls nothing, when the value is empty (TC-WA-1) |
 | `vapid_public_key`, `object_store_access_key_id`, `zoho_token_expiry`, `github_app_private_key_path`, `secret_startup_check` | Not secrets. The name matches, and the value is public |
 
 ### Secrets that the check does not see

@@ -32,6 +32,18 @@
  * session cookie is `SameSite=Lax`, so a page of another host of the same site
  * can make the browser send this POST. Such a POST goes on unsigned, and the
  * gateway answers 403 `approval_required`.
+ *
+ * STU-FILE Q6 (task 5774): the upload of a file. ONE exact path takes bytes, a `POST` to
+ * `packages/<uuid>/objects/<name>/files` ({@link isUploadPath}). Its branch runs these steps in order, and
+ * each refusal comes before the body read:
+ *  1. A request that is not from a page of this origin gets 403.
+ *  2. No `Content-Length`, or one past `upload_bytes` (15 MiB), gets 413 `file_too_large`.
+ *  3. A member with 2 uploads in flight, or a process with 8, gets 503 `store_busy` with `Retry-After`
+ *     (`uploadSlots.ts`). The slot goes back when the request ends.
+ * Then it reads the body (`req.arrayBuffer()`) and forwards it as `application/octet-stream`, with a
+ * timeout of 120 s. It signs NO proof: an upload changes no record, and `studioActionPath` does not list the
+ * path. It does not stream the body, because Next already buffers each body for `src/proxy.ts`, and a
+ * stream would stop the retry of `gatewayFetch`.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { sameOrigin } from "@/lib/accountsServer";
@@ -44,7 +56,9 @@ import {
   STUDIO_VIEW_HEADER,
 } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
+import { STUDIO_LIMITS } from "@/lib/studio/limits";
 import { LOGO_PENDING, LOGO_PENDING_CODE } from "@/lib/studio/logoApi";
+import { takeUploadSlot } from "@/lib/studio/uploadSlots";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +69,72 @@ function buildUpstreamUrl(path: string[], req: NextRequest): string {
       : `${GATEWAY_URL}/studio`;
   const qs = req.nextUrl.searchParams.toString();
   return qs ? `${base}?${qs}` : base;
+}
+
+/** STU-FILE Q6. A package id, and an object name of `NAME_PATTERN` (`acb_common/studio_fields.py`). */
+const UPLOAD_PACKAGE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const UPLOAD_OBJECT = /^[a-z][a-z0-9_]{0,47}$/;
+/** STU-FILE Q5. The bytes of one upload, in: `MAX_CAPTURE_UPLOAD_BYTES` of D24a. */
+const UPLOAD_BYTES = STUDIO_LIMITS.browser.upload_bytes;
+/** The wait of a busy upload, in seconds. */
+const UPLOAD_RETRY_AFTER = "2";
+
+/**
+ * STU-FILE Q6. True for `packages/<uuid>/objects/<name>/files`, the one path whose POST body is the bytes of a
+ * file. Any other shape, such as a fourth part after `files`, takes the JSON path.
+ */
+function isUploadPath(path: string[]): boolean {
+  return path.length === 5 && path[0] === "packages" && UPLOAD_PACKAGE.test(path[1]) && path[2] === "objects"
+    && UPLOAD_OBJECT.test(path[3]) && path[4] === "files";
+}
+
+function refusal(status: number, code: string, message: string, headers?: Record<string, string>): NextResponse {
+  const res = NextResponse.json({ detail: { code, message } }, { status });
+  for (const [k, v] of Object.entries(headers ?? {})) res.headers.set(k, v);
+  return res;
+}
+
+/**
+ * STU-FILE Q6. The upload branch: the origin, the size and the slots, each before the body read. Then the
+ * bytes go on whole, with no proof. The gateway runs the door order of Q2.
+ */
+async function forwardUpload(
+  req: NextRequest, path: string[], member: string, headers: () => Promise<Record<string, string>>,
+): Promise<NextResponse> {
+  if (!sameOrigin(req)) {
+    return refusal(403, "cross_origin", "Upload the file from a page of this app.");
+  }
+  const raw = req.headers.get("content-length");
+  const length = raw === null || raw.trim() === "" ? NaN : Number(raw);
+  if (!Number.isFinite(length) || length < 0 || length > UPLOAD_BYTES) {
+    return refusal(413, "file_too_large", "A file is at most 15 MB. Pick a smaller file.");
+  }
+  const slot = takeUploadSlot(member);
+  if (!slot) {
+    return refusal(503, "store_busy", "Other uploads are still running. Try again in a moment.",
+      { "Retry-After": UPLOAD_RETRY_AFTER });
+  }
+  try {
+    const body = await req.arrayBuffer();
+    // A body longer than its Content-Length never goes on.
+    if (body.byteLength > UPLOAD_BYTES || body.byteLength !== length) {
+      return refusal(413, "file_too_large", "A file is at most 15 MB. Pick a smaller file.");
+    }
+    const res = await gatewayFetch(buildUpstreamUrl(path, req), {
+      method: "POST",
+      headers: await headers(),
+      body,
+      signal: AbortSignal.timeout(120_000),
+    });
+    const answer = NextResponse.json(await res.json().catch(() => ({})), { status: res.status });
+    const wait = res.headers.get("Retry-After");
+    if (wait) answer.headers.set("Retry-After", wait);
+    return answer;
+  } catch (err) {
+    return NextResponse.json({ error: String(err) }, { status: 502 });
+  } finally {
+    slot.release();
+  }
 }
 
 /**
@@ -117,6 +197,10 @@ async function forward(
   const { path = [] } = await params;
   const refused = refuseUnsafePath(path);
   if (refused) return refused;
+  // The identity is resolved above. The upload builds its gateway headers only after its own checks.
+  if (method === "POST" && isUploadPath(path)) {
+    return forwardUpload(req, path, me.email, () => gatewayHeaders({ "Content-Type": "application/octet-stream" }));
+  }
   const upstream = buildUpstreamUrl(path, req);
   let sent = false;
   try {

@@ -38,12 +38,14 @@ import {
   hubNote,
   hubState,
   modeLabel,
+  removesRecords,
   type HubAction,
   type HubState,
   type RecordCounts,
 } from "../lib/setup";
-import { invalidateCrmMode, useRecordCounts } from "../lib/useCrmMode";
+import { invalidateCrmMode, useRecordCounts, useSourceLabels } from "../lib/useCrmMode";
 import CutoverCard, { PREVIEW_KEY } from "./CutoverCard";
+import { SetupImproveRow } from "./SetupStart";
 import StartOverDialog from "./StartOverDialog";
 
 const STATUS_TONE: Record<string, BadgeTone> = {
@@ -126,7 +128,9 @@ export function SetupHubView({
           {plan.main.map((action) => (
             <Button
               key={action.id}
-              variant="primary"
+              // An action with a dialog empties the CRM, so it wears the
+              // danger style (CRM clean-up 1c, `removesRecords`).
+              variant={removesRecords(action) ? "destructive" : "primary"}
               size="sm"
               loading={
                 (action.id === "sync-now" && (busy.syncing || running)) ||
@@ -172,7 +176,7 @@ export function SetupHubView({
             <li key={action.id} className="flex flex-wrap items-center gap-3 px-4 py-2">
               <p className="min-w-0 flex-1 basis-60 text-[11px] text-muted-foreground">{action.explain}</p>
               <Button
-                variant="secondary"
+                variant={removesRecords(action) ? "destructive" : "secondary"}
                 size="sm"
                 disabled={busy.syncing || busy.connecting}
                 onClick={() => onAction(action)}
@@ -263,6 +267,8 @@ export default function SetupHubSection({
     }
   }
 
+  const labels = useSourceLabels(mode === "native");
+
   return (
     <>
       <SetupHubView
@@ -275,6 +281,7 @@ export default function SetupHubSection({
         onAction={act}
         switchInCard={switchInCard}
       />
+      <SetupImproveRow mode={mode} labels={labels} />
       {/* CRM-Z10b: in Native mode too, for "Finish closing Zoho". */}
       {(mode === "mirror" || mode === "native") && (
         <CutoverCard

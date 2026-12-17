@@ -390,6 +390,62 @@ class TestPermanentRefusals:
         _run(Docs(world, {"a": (b"this is not a zip", ".docx")}))
         self._only_a_refusal(world)
 
+    def test_a_file_whose_reader_ends_waits_and_is_refused_at_the_third_try(
+        self, world, monkeypatch,
+    ) -> None:
+        """Task 6072. The file is first in each run, so it must not run each tick."""
+        real = index._read_file
+
+        def poison(data: bytes, suffix: str, name: str) -> Any:
+            if data == b"poison":
+                raise index.attachment_child.ReaderEnded("ended")
+            return real(data, suffix, name)
+
+        now = [1_000.0]
+        monkeypatch.setattr(index, "_read_file", poison)
+        monkeypatch.setattr(index, "_read_tries", {})
+        monkeypatch.setattr(index, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        docs = {"a": (b"poison", ".txt"), "b": (b"y", ".txt")}
+
+        def turn() -> Any:
+            world.pending = [_row("a"), _row("b")]
+            return _run(Docs(world, docs))
+
+        # Three in a minute (a release, an out-of-memory kill) count once.
+        for _ in range(3):
+            out = turn()
+            now[0] += 20
+            # ``stopped`` is what makes the loop wait its 15 minutes.
+            assert (out.status, out.error) == (runs.STATUS_STOPPED, "files_skipped")
+            assert out.counts["skipped"] == 1 and "node-a" not in world.docs
+            assert world.docs["node-b"]["parser"] == "txt", "the next file did not read"
+        now[0] += index.READ_TRY_GAP_SECONDS
+        assert turn().error == "files_skipped"
+        now[0] += index.READ_TRY_GAP_SECONDS
+        out = turn()
+        assert out.status == runs.STATUS_OK and out.counts["refused"] == 1
+        self._only_a_refusal(world, alone=False)
+        assert index._read_tries == {}
+
+    def test_a_stop_of_the_gateway_counts_no_try(self, world, monkeypatch) -> None:
+        stop = [False]
+
+        def ended(*_a: Any) -> Any:
+            stop[0] = True
+            raise index.attachment_child.ReaderEnded("ended")
+
+        monkeypatch.setattr(index, "_read_file", ended)
+        monkeypatch.setattr(index, "_read_tries", {})
+        world.pending = [_row("a")]
+        out = _run(Docs(world, {"a": (b"x", ".txt")}), should_stop=lambda: stop[0])
+        assert out.error == "shutdown" and index._read_tries == {}
+
+    def test_the_count_of_tries_is_bounded(self, monkeypatch) -> None:
+        monkeypatch.setattr(index, "_read_tries", {})
+        for n in range(index._MAX_READ_TRIES + 50):
+            assert not index._last_try(SimpleNamespace(id=str(n), stamp="s"))
+        assert len(index._read_tries) == index._MAX_READ_TRIES
+
     def test_a_parser_bug_is_a_refusal_and_not_a_stalled_source(
         self, world, monkeypatch,
     ) -> None:

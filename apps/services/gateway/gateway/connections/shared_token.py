@@ -49,8 +49,14 @@ async def fresh_credential(
     accept: Callable[[store.Connection], bool] | None = None,
     scope_kind: str = store.SCOPE_ORG,
     member_email: str | None = None,
+    connection_id: str | None = None,
 ) -> SourceCredential | None:
     """The credential of the connection, refreshed and stored when due.
+
+    *connection_id* (CE-10i-2) names ONE row. A member may hold several
+    calendar accounts of one provider, so the provider and the member do not
+    name a row there. The row must still have the given provider, app, scope
+    and member, else the answer is ``None``: an id alone opens no token.
 
     *scope_kind* and *member_email* (WS-61 KC-1a) name a member connection,
     such as the Google Drive source of one member. The defaults are the org
@@ -69,10 +75,18 @@ async def fresh_credential(
     stop: SourceError | None = None
     code = ""
     async with tenant_session(org) as db:
-        row = await store.get(
-            db, org, provider, owning_app,
-            scope_kind=scope_kind, member_email=member_email,
-        )
+        if connection_id is not None:
+            row = await store.get_by_id(db, org, connection_id)
+            if row is not None and (
+                row.provider, row.owning_app, row.scope_kind,
+                (row.member_email or "").strip().lower(),
+            ) != (provider, owning_app, scope_kind, (member_email or "").strip().lower()):
+                row = None
+        else:
+            row = await store.get(
+                db, org, provider, owning_app,
+                scope_kind=scope_kind, member_email=member_email,
+            )
         if row is None or row.status == store.STATUS_DISCONNECTED:
             return None
         if accept is not None and not accept(row):

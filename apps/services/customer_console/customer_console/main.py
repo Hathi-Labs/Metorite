@@ -39,8 +39,8 @@ threadpool alongside the sync engine (see :mod:`customer_console.db`). ⚠️ CP
 shipped ``/v1/chat/completions`` as ``async def`` while still opening the sync
 engine inside it, which blocked the event loop for two round trips on the
 highest-QPS endpoint on the plane *and* contradicted this paragraph. It is
-``def`` again; the provider coroutine is driven with ``asyncio.run`` inside the
-threadpool worker.
+``def`` again. The threadpool worker hands the provider coroutine to the
+serving loop through ``_call_chain`` (task 5675: never ``asyncio.run``).
 """
 
 from __future__ import annotations
@@ -4180,15 +4180,13 @@ def _try_one(model: str, job: str, invocation: str, *, staff: StaffIdentity) -> 
     started_at = datetime.now(UTC)
     clock = time.perf_counter()
     try:
-        response, _ = asyncio.run(
-            router_mod.call_chain(
-                [step],
-                lambda s: _single_try_kwargs(
-                    s, job=job, invocation=invocation, cred=cred, request_id=request_id
-                ),
-                None,
-                *_chain_watch(credentials),
-            )
+        response, _ = _call_chain(
+            [step],
+            lambda s: _single_try_kwargs(
+                s, job=job, invocation=invocation, cred=cred, request_id=request_id
+            ),
+            None,
+            *_chain_watch(credentials),
         )
     except router_mod.UpstreamFailed as failed:
         terminal = getattr(failed.__cause__, "terminal", False) is True
@@ -6195,6 +6193,47 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
     return body
 
 
+#: The steps of taking a public form down (task 5900), and their audit actions.
+#: ``asked`` is written BEFORE the act, so a fault after it still leaves a name.
+_FORM_TAKEDOWN_ACTIONS = {
+    "asked": "org.form_close_asked",
+    "closed": "org.form_closed",
+    "not_closed": "org.form_close_failed",
+    "unconfirmed": "org.form_close_unconfirmed",
+}
+
+
+class FormTakedownRequest(BaseModel):
+    """The body of ``POST /orgs/forms/takedown`` (task 5900)."""
+
+    model_config = {"extra": "forbid"}
+
+    org_slug: str
+    form_id: str = Field(min_length=1, max_length=64)
+    form: str = Field(default="", max_length=200)
+    reason: str = Field(min_length=3, max_length=300)
+    step: Literal["asked", "closed", "not_closed", "unconfirmed"]
+
+
+@app.post("/orgs/forms/takedown")
+def record_form_takedown(req: FormTakedownRequest, staff: Operator) -> dict[str, Any]:
+    """Record one step of taking ONE public form of a customer off the host.
+
+    The gateway's operator door does the act. The operator BFF calls this first
+    with ``asked``, then runs the act, then calls it with what came of it. So
+    the ``control_audit`` rows name the operator and the reason, also when the
+    act or the answer of it is lost. It writes the row and nothing else."""
+    with get_engine().begin() as conn:
+        _audit(
+            conn,
+            _org_id(conn, req.org_slug),
+            _FORM_TAKEDOWN_ACTIONS[req.step],
+            {"form_id": req.form_id, "form": req.form, "reason": req.reason},
+            actor=staff.actor,
+        )
+    return {"slug": req.org_slug, "recorded": True}
+
+
 @app.post("/orgs/lifecycle")
 def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
     """Move an organization through the lifecycle. Transitions only, never sets.
@@ -7320,6 +7359,9 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 status_code=403, detail=f"organization is {state}; seats are locked"
             )
 
+        # Task 6348: BEFORE the count, as every other seat writer does. Two
+        # operator presses at once could otherwise both pass the cap.
+        store.lock_seat_capacity(conn, org_id=org_id, plan_slug=req.plan_slug)
         identity_id = store.ensure_identity(conn, email=req.email)
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=identity_id
@@ -7335,22 +7377,30 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 status_code=decision.status,
                 detail={"reason": decision.reason, "buy_more": decision.buy_more},
             )
-        store.try_assign_seat(
-            conn,
-            org_id=org_id,
-            plan_slug=req.plan_slug,
-            identity_id=identity_id,
-            source=req.source,
-        )
-        _audit(
-            conn,
-            org_id,
-            "seat.assign",
-            {"email": req.email, "plan": req.plan_slug},
-            actor=staff.actor,
-        )
+        if not held:
+            store.try_assign_seat(
+                conn,
+                org_id=org_id,
+                plan_slug=req.plan_slug,
+                identity_id=identity_id,
+                source=req.source,
+            )
+            _audit(
+                conn,
+                org_id,
+                "seat.assign",
+                {"email": req.email, "plan": req.plan_slug},
+                actor=staff.actor,
+            )
 
-    return {"assigned": True, "plan_slug": req.plan_slug}
+    # ⚠️ This writes a SEAT, never a membership. The operator console adds the
+    # membership itself (task 6348). `seat` says whether this call took the
+    # seat, so the console gives back only a seat that it took.
+    return {
+        "assigned": True,
+        "plan_slug": req.plan_slug,
+        "seat": _SEAT_ALREADY_HELD if held else _SEAT_ALLOCATED,
+    }
 
 
 def _write_seat_count(
@@ -8188,8 +8238,8 @@ def assign_seat_admin(
     the door: org and actor are DERIVED from the credential
     (``_admin_scheme_context`` with ``_SEAT_ADMIN_ROLES``), the target is
     validated against membership rather than minted,
-    and this writer takes ``lock_seat_capacity`` BEFORE the count — closing the
-    race the operator twin still carries.
+    and this writer takes ``lock_seat_capacity`` BEFORE the count, as the
+    operator twin does since task 6348.
 
     **Refuses at the cap (no self-serve oversubscription):** ``available == 0``
     and not already-assigned → 409 with the ``buy_more`` payload, byte-compatible
@@ -8244,8 +8294,8 @@ def assign_seat_admin(
                 detail=f"organization is {state}; seats are locked",
             )
 
-        # BEFORE the count — this new writer takes the advisory lock the operator
-        # `assign_seat` twin still does not (store.lock_seat_capacity's note).
+        # BEFORE the count — the advisory lock that the operator `assign_seat`
+        # twin takes too since task 6348 (store.lock_seat_capacity's note).
         store.lock_seat_capacity(conn, org_id=org_id, plan_slug=req.plan_slug)
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=target_id
@@ -9003,6 +9053,42 @@ class UsageReadRequest(AdminSchemeRequest):
     """
 
     scope: Literal["self", "org"] = "self"
+
+    model_config = {"extra": "forbid"}
+
+
+class UsageActivityRequest(UsageReadRequest):
+    """The body of the activity read: the scope, and an optional window.
+
+    ORG-USAGE-3 (``launch_surface.md`` §12.8). ``start`` and ``end`` are
+    inclusive calendar days in India, parsed by ``_usage_window``, as in
+    ``UsageMembersRequest``. The member's own usage page sends the 7 days of
+    the report with ``scope = self``. With no window, the door answers as
+    before. Only the activity door takes a window. The by-app door keeps
+    ``UsageReadRequest``, so a window there is 422.
+    """
+
+    start: date | None = None
+    end: date | None = None
+
+    model_config = {"extra": "forbid"}
+
+
+class UsageMembersRequest(AdminSchemeRequest):
+    """The body of the per-member spend read: the acting member and a window.
+
+    ORG-USAGE-1 (``launch_surface.md`` §12.8). ``start`` and ``end`` are
+    inclusive calendar days in India (``store.RANGE_TZ``), parsed by the one
+    window rule, ``_usage_window``. With no window the door answers as before:
+    the last 30 days and a page of 100, for the Billing page. With a window it
+    answers every member who spent, with no page cut, for the usage report.
+
+    It names no member and no org (R11). ``extra: forbid``, so ``scope`` or a
+    member email is 422, and ``org_slug`` is 400 at the shared derivation.
+    """
+
+    start: date | None = None
+    end: date | None = None
 
     model_config = {"extra": "forbid"}
 
@@ -10317,6 +10403,44 @@ def _open_stream_chain(
     )
 
 
+def _call_chain(
+    attempts: list[ResolvedTier],
+    kwargs_for: Callable[[ResolvedTier], dict[str, Any]],
+    on_failover: Any,
+    on_refusal: Callable[[ResolvedTier, int | None], None],
+    on_success: Callable[[ResolvedTier], None],
+) -> tuple[Any, ResolvedTier]:
+    """Walk the chain for a BUFFERED call ON THE SERVING LOOP. Every ``def``
+    route that calls a vendor and waits for the whole answer goes through here.
+
+    🔴 **``anyio.from_thread.run``, and NOT ``asyncio.run``** (task 5675). The
+    route runs in an anyio worker thread. ``asyncio.run`` made a new event loop
+    for each call, and litellm keys its process-wide state by the loop:
+
+    - ``GLOBAL_LOGGING_WORKER`` queues the success-log coroutine of each call.
+      Its worker task ran on the private loop, and that loop closed before the
+      worker took the item. So each call left one coroutine in the queue, and
+      the coroutine holds the whole request and answer (the vectors of an
+      embedding). The queue caps at 50 000 items. On production the Console
+      grew from 335 MB to 5.8 GB in under 3 hours.
+    - ``in_memory_llm_clients_cache`` keys each client by loop id. So each call
+      made a new client and a new TLS connection. litellm caps that cache at
+      200 and closes an evicted client later, so this part is bounded. The
+      logging queue is the part with no useful bound.
+
+    On the serving loop the worker drains the queue, and the clients are made
+    once and used again. ``_open_stream_chain`` uses the same loop for a stream.
+
+    🔴 **The two watch hooks have no default.** Each route passes
+    ``*_chain_watch(credentials)``, so no walk can skip the provider watch.
+    Fences: ``tests/unit/test_console_provider_loop.py`` and
+    ``tests/unit/test_provider_balance.py``.
+    """
+    return anyio.from_thread.run(
+        router_mod.call_chain, attempts, kwargs_for, on_failover, on_refusal, on_success
+    )
+
+
 #: The reason of a stream that no step could open (AO-3). OUR word, never the
 #: vendor's. A spend refusal keeps its own reasons and statuses.
 STREAM_UNAVAILABLE = "unavailable"
@@ -10606,8 +10730,8 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
     Declared ``def``, not ``async def``: the engine is synchronous, so an async
     route would block the event loop for two round trips on what is by design
     the highest-QPS endpoint on the plane. CP-4 shipped it async and contradicted
-    both this module's and ``db.py``'s own docstrings; the provider call is
-    driven through ``asyncio.run`` inside the threadpool worker instead.
+    both this module's and ``db.py``'s own docstrings. The threadpool worker
+    hands the provider call to the serving loop through ``_call_chain``.
     """
     org_id = caller.organization_id
     # 🔴 Taken ONCE, here, before anything talks to a vendor — and carried to
@@ -10861,10 +10985,8 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
         )
 
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except BaseException as exc:
         # 🔴 The call failed, so it will never settle. Give the hold back
@@ -11239,8 +11361,8 @@ def audio_transcriptions(
     known. A request with no field gets ``{"text": ...}`` and nothing else.
 
     Declared ``def`` for the reason the module docstring gives — the engine is
-    synchronous, and the provider coroutine is driven with ``asyncio.run``
-    inside the threadpool worker.
+    synchronous, and the threadpool worker hands the provider coroutine to
+    the serving loop through ``_call_chain``.
     """
     org_id = caller.organization_id
     hint = clean_hint(language)
@@ -11373,10 +11495,8 @@ def audio_transcriptions(
         )
 
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except HTTPException:
         raise
@@ -11691,8 +11811,8 @@ def images_generations(req: ImageRequest, caller: ServingCaller) -> Any:
     reason it stays.
 
     Declared ``def`` for the reason the module docstring gives — the engine
-    is synchronous, and the provider coroutine is driven with ``asyncio.run``
-    inside the threadpool worker.
+    is synchronous, and the threadpool worker hands the provider coroutine
+    to the serving loop through ``_call_chain``.
     """
     org_id = caller.organization_id
     attempts, credentials, invocations = _serving_prelude(
@@ -11751,10 +11871,8 @@ def images_generations(req: ImageRequest, caller: ServingCaller) -> Any:
         )
 
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except HTTPException:
         raise
@@ -11877,10 +11995,8 @@ def audio_speech(req: SpeechRequest, caller: ServingCaller) -> Response:
         )
 
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except HTTPException:
         raise
@@ -12054,10 +12170,8 @@ def embeddings(req: EmbeddingRequest, caller: ServingCaller) -> dict[str, Any]:
 
     started_at = datetime.now(UTC)
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except HTTPException:
         raise
@@ -12124,6 +12238,49 @@ def embeddings(req: EmbeddingRequest, caller: ServingCaller) -> dict[str, Any]:
 #: wire code for the tenant facade, and NOT a ``usage_event`` refusal reason:
 #: clause 13 refuses before anything resolves, so it writes no row.
 DECIDE_INVALID_REQUEST = "invalid_request"
+
+
+def _record_paid_failure(
+    failed: router_mod.UpstreamFailed,
+    attempts: list[ResolvedTier],
+    *,
+    org_id: str,
+    caller: Any,
+    client_ref: str | None,
+    byok: Callable[[ResolvedTier], bool],
+    started_at: datetime,
+    request_id: str,
+) -> None:
+    """Meter the paid part of a failed decide call. It never raises.
+
+    🔴 **Task 6347 review P1.** ``native_gemini`` sends one request for each
+    question. When one fails after others were paid, the error is terminal
+    and carries ``paid_usage``. This writes ONE row for those tokens through
+    :func:`_record_completion`, the one meter. No second writer exists.
+
+    Nothing happens when the cause carries no paid usage, which is every
+    other failure. The step is the one whose model the error names.
+    """
+    cause = failed.__cause__
+    usage = getattr(cause, "paid_usage", None)
+    model = getattr(cause, "paid_model", None)
+    if not isinstance(usage, router_mod.ExtractedUsage) or not isinstance(model, str):
+        return
+    step = next((s for s in attempts if s.model == model), None)
+    if step is None:
+        _log.error("router.decide_paid_unmetered", extra={"router_model": model,
+                                                          "router_org": org_id})
+        return
+    _record_completion(
+        usage,
+        org_id=org_id,
+        caller=caller,
+        resolved=step,
+        client_ref=client_ref,
+        byok=byok(step),
+        started_at=started_at,
+        request_id=request_id,
+    )
 
 
 @app.post("/v1/decide")
@@ -12227,14 +12384,25 @@ def decide(req: DecideRequest, caller: ServingCaller) -> dict[str, Any]:
 
     started_at = datetime.now(UTC)
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except HTTPException:
         raise
     except router_mod.UpstreamFailed as failed:
+        # Task 6347: a handler that failed after paid answers carries the paid
+        # usage. It is metered through the ONE writer, so the spend cap sees
+        # it. The caller still reads the same refusal.
+        _record_paid_failure(
+            failed,
+            attempts,
+            org_id=org_id,
+            caller=caller,
+            client_ref=req.client_ref,
+            byok=_byok_served,
+            started_at=started_at,
+            request_id=request_id,
+        )
         # ONE mapping, shared with every serving route (clause 12).
         raise _upstream_refusal(failed) from failed
 
@@ -12409,10 +12577,8 @@ def try_decision(req: TryDecisionRequest, staff: Operator) -> dict[str, Any]:
     started_at = datetime.now(UTC)
     clock = time.perf_counter()
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, _kwargs_for, _note_failover, *_chain_watch(credentials)
         )
     except router_mod.UpstreamFailed as failed:
         # 🔴 The vendor was reached, and it may have charged us. So the
@@ -12740,10 +12906,8 @@ def _walk_try_chain(
     """
     clock = time.perf_counter()
     try:
-        response, resolved = asyncio.run(
-            router_mod.call_chain(
-                attempts, kwargs_for, _try_failover_note(task), *_chain_watch(credentials)
-            )
+        response, resolved = _call_chain(
+            attempts, kwargs_for, _try_failover_note(task), *_chain_watch(credentials)
         )
     except router_mod.UpstreamFailed as failed:
         terminal = getattr(failed.__cause__, "terminal", False) is True
@@ -13575,12 +13739,27 @@ def my_usage_by_activity(
     return _activity_spend_view(caller.organization_id, member)
 
 
-def _activity_spend_view(org_id: str, member: str | None) -> ActivitySpendView:
-    """The activity read's body, shared by the org-key and deployment-key doors."""
+def _activity_spend_view(
+    org_id: str,
+    member: str | None,
+    *,
+    start: date | None = None,
+    end: date | None = None,
+) -> ActivitySpendView:
+    """The activity read's body, shared by the org-key and deployment-key doors.
+
+    With no ``start``, the last 30 days, as before. With a window (ORG-USAGE-3,
+    ``launch_surface.md`` §12.8), the India days of ``_usage_window``. So the
+    member's own usage page reads the same days as the usage report.
+    """
+    days, lo, hi = _usage_window(store.SPEND_WINDOW_DAYS, start, end)
     with get_engine().begin() as conn:
         rows = store.usage_by_activity(
             conn,
             org_id=org_id,
+            days=days,
+            start=lo,
+            end=hi,
             member=member,
         )
     return ActivitySpendView(
@@ -13592,7 +13771,7 @@ def _activity_spend_view(org_id: str, member: str | None) -> ActivitySpendView:
             )
             for r in rows
         ],
-        windowDays=store.SPEND_WINDOW_DAYS,
+        windowDays=days,
         member=member,
     )
 
@@ -13609,10 +13788,24 @@ def my_usage_by_member(caller: KeyCaller) -> MemberSpendView:
     return _member_spend_view(caller.organization_id)
 
 
-def _member_spend_view(org_id: str) -> MemberSpendView:
-    """The per-member spend read's body, shared by both customer doors."""
+def _member_spend_view(
+    org_id: str,
+    *,
+    start: date | None = None,
+    end: date | None = None,
+) -> MemberSpendView:
+    """The per-member spend read's body, shared by both customer doors.
+
+    With no ``start``, the last 30 days and a page of 100, as before. With a
+    window (ORG-USAGE-1), the India days of ``_usage_window`` and every member
+    who spent, so the rows add up to the org total of those days.
+    """
+    days, lo, hi = _usage_window(store.SPEND_WINDOW_DAYS, start, end)
     with get_engine().begin() as conn:
-        rows = store.usage_by_member(conn, org_id=org_id)
+        rows = store.usage_by_member(
+            conn, org_id=org_id, days=days, start=lo, end=hi,
+            every_member=lo is not None,
+        )
     return MemberSpendView(
         rows=[
             MemberSpendRow(
@@ -13622,7 +13815,7 @@ def _member_spend_view(org_id: str) -> MemberSpendView:
             )
             for r in rows
         ],
-        windowDays=store.SPEND_WINDOW_DAYS,
+        windowDays=days,
     )
 
 
@@ -13672,14 +13865,21 @@ def _usage_member(req: UsageReadRequest, actor: str) -> str | None:
 
 @app.post("/registry/usage/activity")
 def usage_activity_for_member(
-    req: UsageReadRequest, caller: BillingReadCaller
+    req: UsageActivityRequest, caller: BillingReadCaller
 ) -> ActivitySpendView:
-    """``GET /my/usage/activity`` under the deployment key (H-152). D66 (a)."""
+    """``GET /my/usage/activity`` under the deployment key (H-152). D66 (a).
+
+    ORG-USAGE-3: an optional ``start`` and ``end`` (India days). With none,
+    the answer is as before, over 30 days. The member's own usage page sends
+    the 7 days of the report, with ``scope = self``.
+    """
     with get_engine().begin() as conn:
         org_id, actor = _billing_member_context(
             conn, req, caller, permits=_can_use_ai
         )
-    return _activity_spend_view(org_id, _usage_member(req, actor))
+    return _activity_spend_view(
+        org_id, _usage_member(req, actor), start=req.start, end=req.end
+    )
 
 
 @app.post("/registry/usage/apps")
@@ -13696,19 +13896,23 @@ def usage_apps_for_member(
 
 @app.post("/registry/usage/members")
 def usage_members_for_member(
-    req: BillingReadRequest, caller: BillingReadCaller
+    req: UsageMembersRequest, caller: BillingReadCaller
 ) -> MemberSpendView:
     """``GET /my/usage/members`` under the deployment key (H-152). D66 (b).
 
     ⚠️ **Takes no scope, because it has only one reading: the whole company.**
     The gateway refuses it to a non-admin before it gets here, exactly as the
     workbench refused the org-key twin.
+
+    ORG-USAGE-1: an optional ``start`` and ``end`` (India days). With none,
+    the answer is the org-key twin's, byte for byte. The org comes from the
+    key and the acting member (``_billing_member_context``), never the body.
     """
     with get_engine().begin() as conn:
         org_id, _actor = _billing_member_context(
             conn, req, caller, permits=_can_use_ai
         )
-    return _member_spend_view(org_id)
+    return _member_spend_view(org_id, start=req.start, end=req.end)
 
 
 # ── AUTO-8b-2d · the spend of ONE run, for the headless turn's meter ────────

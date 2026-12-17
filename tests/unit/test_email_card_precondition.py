@@ -1338,6 +1338,7 @@ def _tool_on(m: SimpleNamespace, s: _Session, monkeypatch: pytest.MonkeyPatch,
                         raising=False)
     monkeypatch.setattr(agents, "_current_user_email", lambda: m.owner)
     monkeypatch.setattr(agents, "httpx", SimpleNamespace(
+        TransportError=httpx.TransportError,
         AsyncClient=lambda **_kw: _Routed(s.client, sent)))
 
     async def label(_account_id: str) -> str:

@@ -789,11 +789,17 @@ class TestTheTeamSizeGateRefusesWhatIntRefuses:
     def test_blank_and_whitespace_are_the_SAME_answer(self):
         """Both say "I did not answer". One rule, one outcome — treating "" as
         absent and "  " as malformed was one rule with two answers."""
+        from acb_common.settings import get_settings
         from gateway.routes import signup as route
 
-        assert route._team_size("") == route.DEFAULT_TEAM_SIZE
-        assert route._team_size("   ") == route.DEFAULT_TEAM_SIZE
-        assert route._team_size(None) == route.DEFAULT_TEAM_SIZE
+        # Task 6341: the default is the gateway setting
+        # `signup_default_core_seats`, 1 on Metorite (D123.3) and 25 on Aroh.
+        default = get_settings().signup_default_core_seats
+        assert route._team_size("") == default
+        assert route._team_size("   ") == default
+        assert route._team_size(None) == default
+        assert route._team_size(None, 3) == 3
+        assert route._team_size("  ", 25, 250) == 25
 
 
 class TestTheLoopTaskIsHeld:
@@ -919,21 +925,37 @@ class TestTheTeamSizeGateCannotBeCrashed:
         assert not isinstance(answer, int)
         assert answer.status_code == 400
 
-    def test_the_digit_bound_is_DERIVED_from_the_range(self):
-        """Two constants that must agree are one constant. `MAX_TEAM_SIZE` is
-        the rule; the digit bound is read off it."""
+    def test_the_digit_bound_is_DERIVED_from_the_live_max(self):
+        """The digit cap is the digit count of the live max, as on main
+        (task 6341). Metorite's max of ten refuses "010" and "001", and
+        Aroh's max of 250 refuses "0250" and takes "250".
+        """
         from gateway.routes import signup as route
 
-        assert len(str(route.MAX_TEAM_SIZE)) == route._MAX_TEAM_SIZE_DIGITS
+        for bad in ("010", "001", "0010"):
+            assert not isinstance(route._team_size(bad, 1, 10), int), bad
+        for bad in ("0250", "0010", "0001"):
+            assert not isinstance(route._team_size(bad, 25, 250), int), bad
+        assert route._team_size("010", 25, 250) == 10
+        assert route._team_size("250", 25, 250) == 250
 
     def test_every_value_in_range_still_passes(self):
         """Non-vacuity: a length bound set one digit too tight would refuse
         real answers, and every case above would still pass."""
         from gateway.routes import signup as route
 
+        # Metorite's max of ten (D123.3): eleven is a 400.
         for n in (1, 5, 9, 10):
-            assert route._team_size(str(n)) == n
-            assert route._team_size(n) == n
+            assert route._team_size(str(n), 1, 10) == n
+            assert route._team_size(n, 1, 10) == n
+        for n in (11, "11", 99):
+            assert not isinstance(route._team_size(n, 1, 10), int), n
+        # Aroh's max of 250 (task 6341): one past it is a 400.
+        for n in (1, 10, 11, 99, 100, 249, 250):
+            assert route._team_size(str(n), 25, 250) == n
+            assert route._team_size(n, 25, 250) == n
+        for n in (251, "251", 999, 10000):
+            assert not isinstance(route._team_size(n, 25, 250), int), n
 
 
 class TestTheLifecycleGateIsItsOwnQuestion:

@@ -54,6 +54,7 @@ import type { CrmModule } from "../lib/modules";
 import type { CrmView } from "../lib/urlState";
 import {
   CRM_FORMS_VIEW,
+  CRM_PRODUCTS_VIEW,
   CRM_SETTINGS_VIEW,
   MODULE_GROUP_LABEL,
   railEntries,
@@ -71,6 +72,11 @@ export type RailModules = {
   /** The module on screen, when the view is a module list. */
   active: string | null;
   onSelect: (module: string) => void;
+  /**
+   * CRX-1b: the "New module" row, for a CRM admin of a Native org on
+   * `CRM_MODULES_ORGS`. Absent for everyone else, so nothing shows.
+   */
+  make?: { onNew: () => void } | null;
 };
 
 /** The sections of CRM settings, as child rows of its rail row (CRM-C1). */
@@ -124,6 +130,7 @@ export default function CrmRail({
   overlays = null,
   states = null,
   forms = false,
+  products = false,
   home = null,
 }: {
   /** The view on screen. Null on the CRM dashboard, so no view row is selected. */
@@ -152,6 +159,11 @@ export default function CrmRail({
    * true only for a Native org with `CRM_FORMS_ORGS` on (`showFormsRow`).
    */
   forms?: boolean;
+  /**
+   * CRX 10f-1 (task 6199): draw the Products row after Forms. The page passes
+   * true only while `prices` of `GET /crm/mode` is true (`usePricesFlag`).
+   */
+  products?: boolean;
   /**
    * AH-6 (`navigation_shell.md` §4.6.9b): the Dashboard entry, first in the
    * rail, while the Home is on for the org. `selected` is true on `/crm/home`.
@@ -193,18 +205,20 @@ export default function CrmRail({
     entry.kind === "view" ? row(entry.view, entry.module) : null;
   const activeInGroup =
     tab === "module" && sections.modules.some((m) => m.module === modules?.active);
-  const open = groupOpen ?? activeInGroup;
+  const make = modules?.make ?? null;
+  // With no module yet, the group opens by itself, so the admin finds "New module".
+  const open = groupOpen ?? (activeInGroup || (make !== null && sections.modules.length === 0));
 
   return (
     <div className="flex flex-col gap-0.5">
       {home ? <HomeNavRow selected={home.selected} onSelect={home.onOpen} /> : null}
       {sections.head.map(viewEntry)}
-      {sections.modules.length > 0 ? (
+      {sections.modules.length > 0 || make ? (
         <div className="flex flex-col gap-0.5" data-crm-module-group="">
           <RailRow
             label={MODULE_GROUP_LABEL}
             tier="group"
-            meta={sections.modules.length}
+            meta={sections.modules.length > 0 ? sections.modules.length : null}
             // Folded over the module on screen, the group holds the highlight.
             selected={!open && activeInGroup}
             icon={<Icon name="Boxes" className="h-4 w-4 shrink-0" />}
@@ -231,12 +245,23 @@ export default function CrmRail({
                   />
                 );
               })}
+              {make ? (
+                <RailRow
+                  key="module:new"
+                  label="New module"
+                  depth={1}
+                  guides
+                  icon={<Icon name="Plus" className="h-3.5 w-3.5 shrink-0" />}
+                  onSelect={make.onNew}
+                />
+              ) : null}
             </div>
           ) : null}
         </div>
       ) : null}
       {sections.tail.map(viewEntry)}
       {forms ? row(CRM_FORMS_VIEW) : null}
+      {products ? row(CRM_PRODUCTS_VIEW) : null}
       <div className="my-1.5 h-px bg-border" aria-hidden />
       {row(CRM_SETTINGS_VIEW)}
     </div>

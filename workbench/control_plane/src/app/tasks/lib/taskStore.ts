@@ -1482,7 +1482,8 @@ interface TaskState {
    *  placeholder "UTC", and no client may judge the saved zone by it (RX-7). */
   settingsLoaded: boolean;
   /** Patch settings (optimistic; persisted via PUT /tasks/settings). */
-  updateSettings: (patch: Partial<TaskSettings>) => Promise<void>;
+  /** False when the server did not take the change. The next hydrate reconciles. */
+  updateSettings: (patch: Partial<TaskSettings>) => Promise<boolean>;
   settingsModalOpen: boolean;
   openSettings: () => void;
   closeSettings: () => void;
@@ -4069,13 +4070,15 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     // Optimistic: the modal reflects the change instantly; the server is the
     // source of truth on response (and on the next hydrate if the PUT fails).
     set((s) => ({ settings: { ...s.settings, ...patch } }));
-    if (get().backend !== "live") return;
+    if (get().backend !== "live") return true;
     try {
       set({ settings: await updateTaskSettings(patch) });
       // The page's one memory of the saved zone follows (`memberZone.ts`, RX-7).
       if (patch.timezone) rememberMemberZone(patch.timezone);
+      return true;
     } catch {
-      /* next hydrate reconciles */
+      // The next hydrate reconciles. The caller can say that it did not save.
+      return false;
     }
   },
 

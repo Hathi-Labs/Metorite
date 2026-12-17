@@ -104,10 +104,11 @@ describe("the remembered pipeline", () => {
 });
 
 describe("the pipeline in the request and the URL", () => {
-  it("filters the deals list by pipeline and no other entity", () => {
+  it("filters the deals list and the leads list by pipeline, and no other entity", () => {
     const view = { ...DEFAULT_VIEW, pipelineId: "p2" };
     expect(listQuery("deals", view).pipeline_id).toBe("p2");
-    expect(listQuery("leads", view).pipeline_id).toBeUndefined();
+    // CRM-M4b: on Leads the page gives the id of a lead pipeline.
+    expect(listQuery("leads", view).pipeline_id).toBe("p2");
     expect(listQuery("contacts", view).pipeline_id).toBeUndefined();
     expect(queryString(listQuery("deals", view))).toContain("pipeline_id=p2");
   });

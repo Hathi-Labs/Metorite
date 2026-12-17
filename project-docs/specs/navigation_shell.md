@@ -779,13 +779,26 @@ sidebar's foot (`MetoriteFoot.tsx`). This change deletes both.
      measures again. The menu scrolls inside itself. The header is not
      sticky, because in a short window it would take the room that the rows
      need. The menu opens at its top, so the header shows first.
-   - **A member with no organization keeps the account acts** (review of
-     2026-10-14). The sidebar does not mount for that member, so the
-     org-less card in `AccessGate.tsx` draws `OrglessAccounts`. It holds the
+   - **A member with no organization gets one screen and no app around it**
+     (task 6025, BUILT 2026-12-10). `AppShell` draws `AccessGate` alone, and
+     `onboarding/NoMembership.tsx` draws the screen. So there is no sidebar,
+     no command bar, no assistant, no bottom bar and no poll.
+     It shows the address that the person signed in with, and it names no
+     other address, member or company. It has three acts: "Sign in with
+     another address", "Ask an admin", which copies a short message, and
+     "Sign out". "Check again" and the self-serve signup (D51) stay below.
+     An invitation opens the app at the next sign-in, and never from a read. So
+     a check with no access says "sign out and sign in again".
+     The gateway decides the state: `no_membership` of `GET /auth/me`.
+     Fences: `noMembership.test.tsx`, and "no organization" in
+     `e2e/shell-account.spec.ts`.
+   - **That person keeps the account acts** (review of 2026-10-14). When this
+     browser holds another account, "Sign in with another address" opens
+     `OrglessAccounts` on that screen. It holds the
      current account, the other accounts, "Add another account" and
      sign-out, with no You and no Settings, because those pages need an
      organization. The same rules of sign-out and the cover hold there. The
-     card is the same on the desktop and on the phone.
+     list is the same on the desktop and on the phone.
 5. **No build version shows.** The browser can reach no version that a
    member can read. `/api/health` carries the Next build id, a random name,
    and the gateway's `/version` has no proxy. A version line waits on a
@@ -1811,6 +1824,7 @@ feature, then calls the app's own read:
 | `reminders` | `feature:projects` | `my_open_cards` in `routes/projects/reminders.py` (WS-66 RM-2b) |
 | `studio_timers` | `feature:studio` | `bell_rows` in `studio/timer_bell.py`, then `timers_soon` in `studio/objects_store.py` (STU-E9c-1, `ai_studio_rows/E9c.md`). Kind `timer_soon`, app `studio`, right after `overdue`. `STUDIO_TIMER_BELL_ORGS` and `STUDIO_ORGS` gate it inside, so with either off it reads `absent` and sends no SQL |
 | `studio_connections` | `feature:studio` | `open_breaks`, then `break_audience` in `connections/attention.py` (WS-STU I10a-2b, `ai_studio_rows/I10a.md`). Kind `connection_broken`, app `integrations`, right after `connection_ask`. The member who connected the org row gets it, and so does each owner of an app that a live org install names. `STUDIO_ORGS` and `STUDIO_CONNECTION_GATE_ORGS` gate it inside, so with either off it reads `absent` and sends no SQL |
+| `mcp_health` | `feature:integrations` and `integrations:manage` | `open_notes` in `acb_common/mcp_health.py`, then `enabled_meta` in `connections/mcp.py` (CSY-12, `chat_connected_systems.md` §3.6). Kind `server_down`, app `integrations`, right after `connection_broken`. The admin in `connected_by` of the server gets it. A row with no member, or with a member who left or lost the right, goes to each holder of `integrations:manage`. A fault of the access read gives the same result. Each open note of an enabled, connected server starts one background probe. The read does not wait on it. `MCP_SERVER_HEALTH_ORGS` gates it inside, so with the flag off it reads `absent` and reads nothing |
 
 **Amendment (CRM-FORMS S8, task 4941, 2026-12-05).** A fifth app joins: source
 `crm_forms`, app `crm`, feature `crm`, kind `form_record`, id

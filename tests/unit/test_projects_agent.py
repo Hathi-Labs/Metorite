@@ -42,6 +42,7 @@ from tests.unit._projects_agent_fakes import (  # noqa: E402
     empty_list,
     fake_gateway,
     load_agent_module,
+    open_agent_chat,
     writes,
 )
 from tests.unit._sandbox_tools_fakes import (  # noqa: E402,F401 — fixtures by name (WS-43u)
@@ -57,6 +58,11 @@ _INTERNAL = "test-internal-token"
 @pytest.fixture(autouse=True)
 def _internal_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", _INTERNAL)
+
+
+@pytest.fixture(autouse=True)
+def _the_own_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    open_agent_chat(monkeypatch)
 
 
 _M = load_agent_module()
@@ -224,6 +230,9 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     "triage_verdict": [{}, {"project_id": UUID}, {"task_id": UUID}],
     # WS-AGA AGA-11: the agents at work, and the runs of one outside agent.
     "agents_list": [{}],
+    # FORGE-W4: the machines and the sessions of the member's own agents.
+    "agent_places": [{}],
+    "agent_sessions": [{}, {"offset": 25}],
     # SW-121c: who answers for the member, and with `candidates` the picker.
     "answer_stand_ins": [{}, {"candidates": True}],
     "agent_recent_runs": [{"agent_key": "external:mcp:abc"}, {"agent_key": "built_in:projects"}],

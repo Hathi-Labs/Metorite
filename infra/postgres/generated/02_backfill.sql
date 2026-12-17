@@ -345,6 +345,9 @@ UPDATE message SET organization_id = (SELECT id FROM organization WHERE slug = '
 UPDATE notes_glossary SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
+UPDATE org_group SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
 UPDATE org_group_member SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
@@ -840,6 +843,12 @@ UPDATE pm_answer_stand_ins SET organization_id = (SELECT id FROM organization WH
 UPDATE pm_agent_run_notices SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
+UPDATE pm_agent_run_starts SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
+UPDATE pm_agent_run_seen SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
 UPDATE studio_draft_revisions SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
@@ -847,4 +856,10 @@ UPDATE studio_org_account_approvals SET organization_id = (SELECT id FROM organi
  WHERE organization_id IS NULL;
 
 UPDATE studio_package_logos SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
+UPDATE crm_form_pictures SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
+UPDATE crm_form_versions SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;

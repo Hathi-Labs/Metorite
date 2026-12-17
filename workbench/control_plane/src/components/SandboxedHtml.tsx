@@ -82,6 +82,10 @@ interface SandboxedHtmlProps {
    *  marks it dead (L1a fix round, P1-1). React binds the listener when it
    *  makes the element, so the first load is never missed. */
   onFrameLoad?: (frame: HTMLIFrameElement) => void;
+  /** STU-MAPS MAPS-1a D2. The `studio_maps` fact. A `screen` frame with it gets
+   *  `SCREEN_MAP_CSP` (`FRAME_CSP` plus `worker-src blob:`). Each other frame
+   *  keeps `FRAME_CSP`. `CustomScreen` passes it. */
+  maps?: boolean;
 }
 
 function describeSubmit(payload: unknown): string {
@@ -107,6 +111,9 @@ function describeSubmit(payload: unknown): string {
   return String(payload);
 }
 
+/** The most icons in the map of a screen frame: each name of the screen, then each name of the kit. */
+export const SCREEN_ICON_CAP = 80;
+
 export default function SandboxedHtml({
   html,
   height,
@@ -116,6 +123,7 @@ export default function SandboxedHtml({
   iframeRef,
   kind = "artifact",
   onFrameLoad,
+  maps = false,
 }: SandboxedHtmlProps): React.ReactElement {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [autoHeight, setAutoHeight] = useState<number>(height ?? 120);
@@ -141,17 +149,22 @@ export default function SandboxedHtml({
   // One pack, in the bundle, resolved synchronously — so this no longer waits
   // on an Iconify collection or re-runs when one arrives (the theming engine
   // was retired 2026-08-31).
-  const icons = useMemo(() => buildIconMap(iconNames, 18, 40), [iconNames]);
+  // A screen gets a larger map: the kit draws 41 icons by itself (`KIT_ICON_NAMES`), and the names of the
+  // screen come first. At 40, a screen with its own icons lost the Download icon of the kit FileView
+  // (STU-FILE slice 8, task 5776). Each other frame keeps 40.
+  const icons = useMemo(() => buildIconMap(iconNames, 18, kind === "screen" ? SCREEN_ICON_CAP : 40), [iconNames, kind]);
 
   // `mode` and `icons` are deliberately absent: both change when somebody
   // switches colour mode, and rebuilding srcDoc remounts the document — a
   // published app would lose whatever the person had typed into it. First
   // paint reads them here; every change after that arrives as a patch in the
   // effect below.
+  // MAPS-1a D2: the map fact picks the CSP of a screen. `CustomScreen` puts the fact in its job, so a flip gives
+  // new html and a new document.
   const srcDoc = useMemo(
-    () => buildSrcDoc(html, THEME, mode, icons, look, kind),
+    () => buildSrcDoc(html, THEME, mode, icons, look, kind, maps),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [html],
+    [html, maps],
   );
 
   useEffect(() => {

@@ -35,14 +35,17 @@ import re
 import uuid
 from dataclasses import replace
 from typing import Any, Literal
+from urllib.parse import quote
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from fastapi.responses import RedirectResponse
 from gateway.calendar_sync import connections, engine, flags
+from gateway.calendar_sync.google import can_send as google_can_send
 from gateway.calendar_sync.outlook import RsvpRefused, RsvpUnknown
 from gateway.calendar_sync.provider import (
     OWNING_APP,
+    AccountIdentity,
     CalendarProvider,
     NeedsReconnect,
     ProviderError,
@@ -57,7 +60,7 @@ from gateway.routes.email.transport.signing import (
     verify_state,
 )
 from gateway.routes.tasks.core import _tenant_session, router
-from gateway.routes.tasks.entries import events_enabled
+from gateway.routes.tasks.entries import events_enabled, same_meeting
 from gateway.routes.tasks.settings import _BOUND_ORG
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import text
@@ -71,6 +74,12 @@ ROWS = connections.PROVIDER_ROWS
 
 RETURN_OK = "/calendar?calendar_connected="
 RETURN_FAILED = "/calendar?calendar_error="
+RETURN_RECONNECT = "&calendar_reconnect="
+
+#: The cap of D267: live accounts of one provider for one member. The return
+#: code and the 409 of a connect past it.
+MAX_ACCOUNTS = 5
+TOO_MANY_ACCOUNTS = "too_many_accounts"
 
 _CODE = re.compile(r"^[a-z0-9_]{1,64}$")
 _CONNECT_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
@@ -193,13 +202,19 @@ async def list_connections(user: UserContext = Depends(get_current_user)) -> dic
         rows = [c for c in await connections.member_connections(db, org, me)
                 if c.status != store.STATUS_DISCONNECTED]
         counts = await connections.entry_counts(db, org, [c.id for c in rows])
-        # One calendar connection row exists for each member and provider, so a
-        # connected or needs_reconnect row hides EVERY offer of its provider.
-        # A press on another account would swap it and delete its entries.
-        have = {connections.PROVIDER_WORDS.get(c.provider, c.provider) for c in rows}
+        multi = flags.multi_account_allowed(org, me)
+        # One account for each provider (the flag off): a connected or
+        # needs_reconnect row hides EVERY offer of its provider. A press on
+        # another account would swap it and delete its entries. With several
+        # accounts (CE-10i-2) a row hides the offer of its own address, and a
+        # provider at the cap offers nothing.
+        taken = [(connections.PROVIDER_WORDS.get(c.provider, c.provider),
+                  connections.account_address(c)) for c in rows]
+        full = {w for w in ROWS
+                if sum(t[0] == w for t in taken) >= (MAX_ACCOUNTS if multi else 1)}
         offers = [{"provider": w, "address": a}
                   for w, a in await _own_mailboxes(db, (user.email or "").strip())
-                  if w not in have]
+                  if w not in full and (w, a) not in taken]
     available: dict[str, dict[str, bool]] = {}
     for word, row in ROWS.items():
         factory = PROVIDERS.get(row)
@@ -208,6 +223,7 @@ async def list_connections(user: UserContext = Depends(get_current_user)) -> dic
         except Exception:
             available[word] = {"available": False}
     return {"enabled": True, "providers": available,
+            "multi_account": multi, "account_limit": MAX_ACCOUNTS if multi else 1,
             "connections": [connection_dict(c, counts.get(c.id, 0)) for c in rows],
             "mailbox_offers": offers[:MAX_OFFERS]}
 
@@ -229,22 +245,44 @@ async def connect(
     ``login_hint`` must be the address of one of the member's own private
     mailboxes of this provider, else 422 ``unknown_mailbox``, with no provider
     call and no state signed. A provider with a live calendar connection
-    answers 409 ``already_connected``. Mail and calendar stay separate grants (D215).
+    answers 409 ``already_connected``. With several accounts on (CE-10i-2), the
+    hint may also be the address of one of the member's own calendar accounts,
+    for a reconnect. Then the 409 is for that address only, and a new address
+    past the cap answers 409 ``too_many_accounts``. Mail and calendar stay separate grants (D215).
     """
     org, me = _scope(user)
-    hint = me
-    if body is not None and body.login_hint is not None:
+    hint: str | None = me
+    if body is None or body.login_hint is None:
+        # CE-10i-3: "Add another ... calendar". My own address as the hint would
+        # sign me in to the account that is already here, so the provider asks.
+        if flags.multi_account_allowed(org, me):
+            async with _tenant_session() as db:
+                if any(c.provider == ROWS[provider] and c.status != store.STATUS_DISCONNECTED
+                       for c in await connections.member_connections(db, org, me)):
+                    hint = None
+    else:
         want = body.login_hint.strip().lower()
         if not _EMAIL.match(want):
             raise HTTPException(status_code=422, detail="unknown_mailbox")
         async with _tenant_session() as db:
             mine = await _own_mailboxes(db, (user.email or "").strip())
-            if (provider, want) not in mine:
-                raise HTTPException(status_code=422, detail="unknown_mailbox")
             live = [c for c in await connections.member_connections(db, org, me)
                     if c.status != store.STATUS_DISCONNECTED
                     and connections.PROVIDER_WORDS.get(c.provider, c.provider) == provider]
-        if live:
+        if flags.multi_account_allowed(org, me):
+            # One address may be a personal and a work account, so two rows. The
+            # one that needs the consent is meant.
+            here = max((c for c in live if connections.account_address(c) == want),
+                       key=lambda c: _needs_consent(c, org, me), default=None)
+            if here is None and (provider, want) not in mine:
+                raise HTTPException(status_code=422, detail="unknown_mailbox")
+            if here is None and len(live) >= MAX_ACCOUNTS:
+                raise HTTPException(status_code=409, detail=TOO_MANY_ACCOUNTS)
+            if here is not None and not _needs_consent(here, org, me):
+                raise HTTPException(status_code=409, detail="already_connected")
+        elif (provider, want) not in mine:
+            raise HTTPException(status_code=422, detail="unknown_mailbox")
+        elif live:
             raise HTTPException(status_code=409, detail="already_connected")
         hint = want
     word, prov = _provider(provider)
@@ -254,7 +292,20 @@ async def connect(
         raise HTTPException(status_code=503, detail="signing_unavailable") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="invalid_member") from exc
-    return {"url": prov.consent_url(state=state, login_hint=hint)}
+    # MEET-1 (§8.5 rule 8): the Google send scope only for an org that the
+    # send flag names. Outlook asks nothing new.
+    send = flags.send_invites_allowed(org, me)
+    return {"url": prov.consent_url(state=state, login_hint=hint, send=send)}
+
+
+def _needs_consent(conn: store.Connection, org: str, me: str) -> bool:
+    """True when a new consent for this account does something: the row needs a
+    reconnect, or the org may send invites and the Google grant lacks the send
+    scope (MEET-1, ``needs_permission``)."""
+    if conn.status != store.STATUS_CONNECTED:
+        return True
+    return (conn.provider == ROWS["google"] and flags.send_invites_allowed(org, me)
+            and not google_can_send(conn.scopes))
 
 
 #: The word of the mail callback path -> the calendar provider word. The
@@ -302,6 +353,22 @@ def consent_error_code(
     return error if error != "access_denied" else "consent_declined"
 
 
+def _row_of_account(
+    rows: list[store.Connection], who: AccountIdentity,
+) -> store.Connection | None:
+    """The row of the account that consented, in any status. The account id
+    decides. A row from before the id was stored (CE-10a) matches by its
+    address, and one with no address matches any account, as it did before."""
+    for row in rows:
+        if connections.account_id(row) == who.account_id:
+            return row
+    for row in rows:
+        if not connections.account_id(row) and connections.account_address(row) in (
+                "", who.email.strip().lower()):
+            return row
+    return None
+
+
 async def finish_consent(
     user: UserContext, provider: str, code: str | None, state: str | None,
     error: str | None, *, base: str = "", error_description: str | None = None,
@@ -334,37 +401,58 @@ async def finish_consent(
             connections.META_ACCOUNT_EMAIL: who.email,
             connections.META_ACCOUNT_ID: who.account_id}
     cred = replace(cred, provider_meta=meta)
-    # 3. The token, in one transaction. Another account drops the old copies.
+    # 3. The token, in one transaction. With CALENDAR_MULTI_ACCOUNT_ORGS on, a
+    # new account adds a row (CE-10i-2). Off, it replaces the first one.
+    multi = flags.multi_account_allowed(org, me)
     async with _tenant_session() as db:
         await db.execute(text(_CONNECT_LOCK_SQL),
                          {"key": f"calendar.connect:{org}:{me}:{prov.provider}"})
-        before = await store.get(db, org, prov.provider, OWNING_APP,
-                                 scope_kind=store.SCOPE_MEMBER, member_email=me)
+        if multi:
+            # "First account" counts both providers, so a Google and an Outlook
+            # consent at the same time must not both read "no account yet".
+            await db.execute(text(_CONNECT_LOCK_SQL), {"key": f"calendar.connect:{org}:{me}"})
+        mine = await connections.member_connections(db, org, me)
+        rows = sorted((c for c in mine if c.provider == prov.provider),
+                      key=lambda c: (c.status == store.STATUS_DISCONNECTED,
+                                     str(c.created_at or ""), c.id))
+        live = [c for c in rows if c.status != store.STATUS_DISCONNECTED]
+        same = _row_of_account(rows, who)
+        back = same is not None and same.status != store.STATUS_DISCONNECTED
+        if multi and not back and len(live) >= MAX_ACCOUNTS:
+            return _failed(TOO_MANY_ACCOUNTS, base)
+        # *before* is the row whose settings carry over. *into* is the row that
+        # takes the consent BY ID, or None for a new row.
+        before = same
+        if not multi and not back:
+            # The switch of one account: the first live row goes.
+            before = live[0] if live else (same or (rows[0] if rows else None))
+        into = same or before
         switch: Any = connections.ABSENT
         unticked: Any = connections.ABSENT
         if before is not None:
-            # The row lock a PATCH takes, so a switch that commits during the
-            # callback is read here and not lost.
-            held = await store.lock_by_id(db, org, before.id)
-            switch = (held or before).provider_meta.get(connections.META_PUSH_TASKS,
-                                                       connections.ABSENT)
-            # CE-10e. The calendars the member unticked stay unticked across a
-            # reconnect of the SAME account. Another account has other ids.
-            same = (held or before).provider_meta.get(connections.META_ACCOUNT_ID)
-            if same == who.account_id:
-                unticked = (held or before).provider_meta.get(
+            # The row lock a PATCH and a sync take, so a switch that commits
+            # during the callback is read here, and an in-flight sync of an
+            # account that goes cannot add rows after the delete.
+            held = await store.lock_by_id(db, org, before.id) or before
+            switch = held.provider_meta.get(connections.META_PUSH_TASKS, connections.ABSENT)
+            old = connections.account_id(held)
+            if old == who.account_id:
+                # CE-10e. The calendars the member unticked stay unticked across
+                # a reconnect of the SAME account. Another account has other ids.
+                unticked = held.provider_meta.get(
                     connections.META_CALENDARS_OFF, connections.ABSENT)
-        if before is not None:
-            old = before.provider_meta.get(connections.META_ACCOUNT_ID)
-            if old and old != who.account_id:
-                # The row lock a sync takes before it writes, so an in-flight
-                # sync of the old account cannot add rows after the delete.
-                locked = await store.lock_by_id(db, org, before.id)
-                if locked is not None:
-                    await connections.disconnect_connection(db, org, locked)
-        saved = await store.save_credential(
-            db, org, prov.provider, OWNING_APP, cred, connected_by=me,
-            scope_kind=store.SCOPE_MEMBER, member_email=me, scopes=cred.scopes)
+            elif not multi and (old or (into is not None and into.id != before.id)):
+                await connections.disconnect_connection(db, org, held)
+        elif multi and any(c.status != store.STATUS_DISCONNECTED for c in mine):
+            switch = False  # D267: task blocks go to the first account only
+        saved = None
+        if into is not None:
+            saved = await store.save_credential_by_id(
+                db, org, into.id, cred, connected_by=me, scopes=cred.scopes)
+        if saved is None:
+            saved = await store.save_credential(
+                db, org, prov.provider, OWNING_APP, cred, connected_by=me,
+                scope_kind=store.SCOPE_MEMBER, member_email=me, scopes=cred.scopes)
         if switch is not connections.ABSENT:
             # ``save_credential`` REPLACES provider_meta. A member who switched the
             # write-out off must not get it back on by reconnecting. The value
@@ -375,7 +463,13 @@ async def finish_consent(
         if isinstance(unticked, str) and unticked:
             await store.merge_provider_meta(
                 db, org, saved.id, {connections.META_CALENDARS_OFF: unticked})
-    return RedirectResponse(f"{base}{RETURN_OK}{word}", status_code=302)
+    # The member may have picked another account at the provider than the one
+    # that needs the reconnect. The return names that one (§8.1a point 5).
+    still = "" if not multi else next(
+        (a for c in live if c.id != saved.id and c.status == store.STATUS_NEEDS_RECONNECT
+         and (a := connections.account_address(c))), "")
+    tail = f"{RETURN_RECONNECT}{quote(still, safe='')}" if still else ""
+    return RedirectResponse(f"{base}{RETURN_OK}{word}{tail}", status_code=302)
 
 
 class CalendarTick(BaseModel):
@@ -506,16 +600,22 @@ class AnswerIn(BaseModel):
     answer: Literal["accepted", "tentative", "declined"]
 
 
-#: A synced Outlook meeting that is mine and that asks ME for an answer (my
-#: attendee row, CE-18). The org is bound too, beside RLS.
+#: The synced Outlook copies of the meeting *entry* that are mine and that ask
+#: ME for an answer (my attendee row, CE-18). *entry* is the copy on screen. The
+#: copy with my seat may be in another account (CE-10i-4), so *entry* itself
+#: needs no seat. It comes first when it has one. The org is bound too, beside RLS.
 _ANSWERABLE_SQL = (
-    "SELECT e.external_id, e.connection_id FROM calendar_entries e "
+    "SELECT e.id, e.external_id, e.connection_id FROM calendar_entries s "
+    "JOIN calendar_entries e ON e.organization_id = s.organization_id "
+    f"AND e.owner_email = s.owner_email AND (e.id = s.id OR ({same_meeting('e', 's')})) "
     "JOIN calendar_entry_attendees a ON a.organization_id = e.organization_id "
     "AND a.entry_id = e.id AND a.member_email = :me "
-    "WHERE e.organization_id = CAST(:org AS uuid) AND e.id = CAST(:entry AS uuid) "
-    "AND e.owner_email = :me AND e.kind = 'external' AND e.source = 'outlook' "
+    "WHERE s.organization_id = CAST(:org AS uuid) AND s.id = CAST(:entry AS uuid) "
+    "AND s.owner_email = :me AND s.kind = 'external' AND s.status <> 'cancelled' "
+    "AND e.kind = 'external' AND e.source = 'outlook' "
     "AND e.status <> 'cancelled' AND e.external_id IS NOT NULL "
-    "AND e.connection_id IS NOT NULL")
+    "AND e.connection_id IS NOT NULL "
+    "ORDER BY (e.id = s.id) DESC, e.id")
 
 _WRITE_SCOPE = "calendars.readwrite"
 
@@ -529,12 +629,25 @@ _READ_WAIT_S = 8.0
 _reads: set[asyncio.Task[Any]] = set()
 
 
-async def _answerable(db: Any, org: str, me: str, entry_id: str) -> Any:
-    row = (await db.execute(
-        text(_ANSWERABLE_SQL), {"org": org, "me": me, "entry": entry_id})).fetchone()
-    if row is None:
+async def _answerable(
+    db: Any, org: str, me: str, entry_id: str,
+) -> tuple[Any, store.Connection]:
+    """The Outlook copy that takes my answer, and its account. A copy on screen
+    with my seat always takes it, so no answer goes out from an account that I
+    did not see. Else the first copy with an account that can send it."""
+    rows = (await db.execute(
+        text(_ANSWERABLE_SQL), {"org": org, "me": me, "entry": entry_id})).fetchall()
+    found = [(row, await _own(db, org, me, str(row.connection_id))) for row in rows]
+    if not found:
         raise HTTPException(status_code=404, detail="Meeting not found.")
-    return row
+    if str(found[0][0].id) == entry_id:
+        return found[0]
+    return next((f for f in found if _can_answer(f[1])), found[0])
+
+
+def _can_answer(conn: store.Connection) -> bool:
+    return conn.status == store.STATUS_CONNECTED and _WRITE_SCOPE in {
+        s.rsplit("/", 1)[-1].lower() for s in conn.scopes}
 
 
 @router.post("/calendar/entries/{entry_id}/rsvp", dependencies=[Depends(_require_rsvp)])
@@ -549,25 +662,26 @@ async def answer_meeting(
     """
     org, me = _scope(user)
     eid = _connection_id(entry_id)  # a bad id is the same 404
-    key = (org, me, eid)
+    async with _tenant_session() as db:
+        row, conn = await _answerable(db, org, me, eid)
+    # The seat and not the copy on screen, so two copies send one answer.
+    key = (org, me, str(row.id))
     if key in _answering:
         raise HTTPException(status_code=409, detail="in_progress")
     _answering.add(key)
     try:
-        return await _answer(org, me, eid, body.answer)
+        return await _answer(org, me, row, conn, body.answer)
     finally:
         _answering.discard(key)
 
 
-async def _answer(org: str, me: str, entry_id: str, answer: str) -> dict[str, str]:
-    async with _tenant_session() as db:
-        row = await _answerable(db, org, me, entry_id)
-        cid = str(row.connection_id)
-        conn = await _own(db, org, me, cid)
+async def _answer(
+    org: str, me: str, row: Any, conn: store.Connection, answer: str,
+) -> dict[str, str]:
+    cid = conn.id
     if conn.provider != ROWS["outlook"] or conn.status == store.STATUS_DISCONNECTED:
         raise HTTPException(status_code=404, detail="Meeting not found.")
-    if conn.status != store.STATUS_CONNECTED or _WRITE_SCOPE not in {
-            s.rsplit("/", 1)[-1].lower() for s in conn.scopes}:
+    if not _can_answer(conn):
         raise HTTPException(status_code=409, detail="needs_reconnect")
     _, prov = _provider("outlook")
     try:
@@ -589,7 +703,7 @@ async def _answer(org: str, me: str, entry_id: str, answer: str) -> dict[str, st
         if str(exc.code).startswith("rate_limited"):
             raise HTTPException(status_code=429, detail="busy") from None
         raise HTTPException(status_code=502, detail="refused") from None
-    await _store_answer(org, me, entry_id, conn, answer)
+    await _store_answer(org, me, str(row.id), conn, answer)
     # The title look (tentative) and a removed meeting change only by a read.
     # The read goes on after the wait, and the answer does not depend on it.
     task = asyncio.create_task(engine.sync_connection(org, cid, prov))
@@ -610,9 +724,9 @@ async def _store_answer(
         if (locked is None or locked.status != store.STATUS_CONNECTED
                 or locked.provider_meta.get(key) != conn.provider_meta.get(key)):
             return
-        if (await db.execute(
-                text(_ANSWERABLE_SQL),
-                {"org": org, "me": me, "entry": entry_id})).fetchone() is None:
-            return
+        held = (await db.execute(
+            text(_ANSWERABLE_SQL), {"org": org, "me": me, "entry": entry_id})).fetchall()
+        if entry_id not in {str(r.id) for r in held}:
+            return  # this copy is gone, or it has no seat of mine now
         await db.execute(text(ANSWER_SQL), {
             "org": org, "entry": entry_id, "owner": me, "rsvp": answer})

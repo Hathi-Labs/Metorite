@@ -140,11 +140,15 @@ async def test_another_organization_never_reads_the_layout(db) -> None:
     # Org B never asked this member, so the shell asks there too.
     assert b == {"preset": None, "answered": None, "pins": None, "known": None,
                  "cardOrder": None, "newOrder": None, "chat_first_message_at": None,
-                 "tour_seen_at": None, "buddy_hello_at": None, "openOn": None,
+                 "tour_seen_at": None, "buddy_hello_at": None, "crm_start_closed_at": None, "openOn": None,
                  "guide": False, "module_runs": False, "skill_offer": False,
-                 "chat_pin": False, "chat_topics": False, "agent_lenses": False,
+                 "chat_pin": False, "chat_topics": False, "chat_move": False,
+                 "chat_move_offer": False, "agent_lenses": False,
                  "integrations_catalog": False, "app_home": False, "studio_code_first": False,
-                 "studio_logo": False}
+                 "studio_logo": False, "studio_file_upload": False,
+                 "studio_screen_click_writes": False,
+                              "chat_files_stay": False, "studio_maps": False,
+                              "studio_maps_route": False}
 
 
 async def test_the_tour_mark_merges_with_the_server_s_time_and_each_save_keeps_it(db) -> None:
@@ -522,3 +526,23 @@ async def test_open_on_merges_alone_and_an_older_layout_save_keeps_it(db) -> Non
     assert other["openOn"] is None
     [(_, raw)] = _stored(db, email)
     assert raw["openOn"] == {"/projects": "last", "/crm": "last"}
+
+
+async def test_the_crm_start_mark_is_the_first_write_and_a_layout_save_keeps_it(db) -> None:
+    """CRM-SET SET-2 (task 6265): ``crm_start_closed_at`` is a first mark.
+    The client sends the key alone, the server stamps its own time, the first
+    write stays, and a layout save never clears it. Postgres runs the merge."""
+    email = _address()
+    db.made.append(email)
+    user = _member(email)
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _put(db.org_a, user, {"preset": "engineer", "answered": "answered", "pins": ["/tasks"]})
+        first = await _put(db.org_a, user, {"crm_start_closed_at": "2001-01-01T00:00:00.000Z"})
+        mark = first["crm_start_closed_at"]
+        assert mark is not None and mark != "2001-01-01T00:00:00.000Z"
+        assert first["pins"] == ["/tasks"]
+        again = await _put(db.org_a, user, {"crm_start_closed_at": "2002-02-02T00:00:00.000Z"})
+        assert again["crm_start_closed_at"] == mark
+        for extra in ({}, {"crm_start_closed_at": None}):
+            kept = await _put(db.org_a, user, {"answered": "skipped", **extra})
+            assert kept["crm_start_closed_at"] == mark

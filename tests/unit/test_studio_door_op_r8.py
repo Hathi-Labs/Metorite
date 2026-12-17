@@ -79,6 +79,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from tests.unit._tenant_ladder import tenant_engine_scope
+from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database
 from tests.unit.test_mcp_edge_writes import _DB_GATE, _URL, _drop_database
 
@@ -230,6 +231,7 @@ def world():
                                       ("pkg_b", org_b, STRANGER)):
                 async with tenant_session(org) as db:
                     made = await packages_store.create_package(db, member, MANIFEST, author=packages_store.NO_HISTORY)
+                    await go_live(db, member, made.id)
                 setattr(w, name, made.id)
             async with tenant_session(org_a) as db:
                 assert await packages_store.pause_package(db, OWNER, w.pkg_paused) is not None

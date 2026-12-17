@@ -487,7 +487,9 @@ def test_the_door_reads_no_cookie(world) -> None:
     req = world.handler.seen[0]
     fields = set(public_door.DoorRequest.__dataclass_fields__)
     # CRM-FORMS S13a adds ``path``: the URL path, never a header or a cookie.
-    assert fields == {"door", "action", "db", "body", "query", "origin", "address", "path"}
+    # CRM-M10-UX-5 adds two headers that say where a page loads. No cookie.
+    assert fields == {"door", "action", "db", "body", "query", "origin", "address", "path",
+                      "referer", "fetch_dest"}
     assert req.path == f"/f/{token}"
     assert "secret-value" not in repr(req)
 

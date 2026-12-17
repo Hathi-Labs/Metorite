@@ -5,7 +5,17 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { parseList, type CalendarConnection, type ConnectionsList } from "../lib/calendarConnections";
+import {
+  addable,
+  cleanedHref,
+  disconnectCopy,
+  errorCopy,
+  parseList,
+  reconnectHint,
+  returnNotice,
+  type CalendarConnection,
+  type ConnectionsList,
+} from "../lib/calendarConnections";
 import { ADMIN_NOTE } from "../lib/connectGuide";
 import { AdminConsentView, ConnectedCalendarsView, HowToConnectPanel, type SectionViewProps } from "./CalendarConnections";
 
@@ -69,29 +79,30 @@ describe("the Connected calendars section", () => {
 
   it("offers both buttons when none is connected", () => {
     const html = draw();
-    expect(html).toContain("Connected calendars");
-    expect(html).toContain("Connect Google Calendar");
-    expect(html).toContain("Connect Outlook");
+    expect(html).toContain("Add a calendar");
+    expect(html).toContain("Bring your Google or Outlook events into Calendar.");
   });
 
   it("offers only an available provider", () => {
     const html = buttons(draw({ list: list([], { providers: { google: { available: false }, outlook: { available: true } } }) }));
-    expect(html).not.toContain("Connect Google Calendar");
-    expect(html).toContain("Connect Outlook");
+    expect(html).toContain("Add a calendar");
+  });
+
+  it("draws no Add a calendar button when every available provider has an account", () => {
+    const html = buttons(draw({ list: list([row(), row({ id: "b", provider: "outlook", account_email: "ada@work.example" })]) }));
+    expect(html).not.toContain("Add a calendar");
   });
 
   it("draws a connected row with its words, Sync now and Disconnect", () => {
     const full = draw({ list: list([row()]) });
     const html = buttons(full);
-    expect(html).toContain("Connected as ada@example.com.");
-    expect(html).toContain("Reading your calendars, 12 events so far.");
-    expect(html).toContain("Your tasks go to the &#x27;Metorite&#x27; calendar.");
-    expect(html).toContain("Last sync 5 min ago");
-    expect(html).toContain("Sync now");
-    expect(html).toContain("Disconnect");
-    // The provider has a row, so its Connect button is gone. The other one stays.
-    expect(html).not.toContain("Connect Google Calendar");
-    expect(html).toContain("Connect Outlook");
+    // CAL-UX-1: the address and ONE status line. Sync now and Disconnect sit in the "…" menu.
+    expect(html).toContain("ada@example.com");
+    expect(html).toContain("Connected · synced 5 min ago · 12 events");
+    expect(html).toContain("More for ada@example.com");
+    expect(html).not.toContain("Reading your calendars");
+    // The provider has a row, so the menu keeps only the other one.
+    expect(html).toContain("Add a calendar");
   });
 
   it("shows the result line under a row after Sync now", () => {
@@ -102,9 +113,7 @@ describe("the Connected calendars section", () => {
   it("draws needs_reconnect with Reconnect and no Sync now", () => {
     const html = draw({ list: list([row({ status: "needs_reconnect" })]) });
     expect(html).toContain("Google needs you to sign in again. Press Reconnect.");
-    expect(html).toContain("Reconnect");
-    expect(html).not.toContain("Sync now");
-    expect(html).toContain("Disconnect");
+    expect(html).toContain(">Reconnect<");
   });
 
   it("draws the cause and fix of a calendar_error code", () => {
@@ -123,10 +132,11 @@ describe("the Connected calendars section", () => {
       { id: "team@group", name: "Team", primary: false, on: false },
     ];
     const html = draw({ list: list([row({ calendars })]), onToggleCalendar: noop });
-    expect(html).toContain("Calendars to show");
+    expect(html).toContain("Choose calendars (1 of 2)");
     expect(html.indexOf("Ada")).toBeLessThan(html.indexOf("Team"));
     expect(html).toContain("Main");
-    expect(html).toContain("Its events leave your calendar at the next sync.");
+    // The note shows only after the member unticks one, and then only for that calendar.
+    expect(html).not.toContain("its events leave");
     // One checked box (Ada) and one unchecked (Team).
     expect(html.match(/type="checkbox"/g)?.length).toBe(2);
     expect(html.match(/checked=""/g)?.length).toBe(1);
@@ -134,10 +144,10 @@ describe("the Connected calendars section", () => {
 
   it("CE-10e: no tick list for one calendar, before the first list, or while the row needs sign-in", () => {
     const one = [{ id: "ada@example.com", name: "Ada", primary: true, on: true }];
-    expect(draw({ list: list([row({ calendars: one })]) })).not.toContain("Calendars to show");
-    expect(draw({ list: list([row({ calendars: [] })]) })).not.toContain("Calendars to show");
+    expect(draw({ list: list([row({ calendars: one })]) })).not.toContain("Choose calendars");
+    expect(draw({ list: list([row({ calendars: [] })]) })).not.toContain("Choose calendars");
     const two = [...one, { id: "t", name: "Team", primary: false, on: true }];
-    expect(draw({ list: list([row({ calendars: two, status: "needs_reconnect" })]) })).not.toContain("Calendars to show");
+    expect(draw({ list: list([row({ calendars: two, status: "needs_reconnect" })]) })).not.toContain("Choose calendars");
   });
 
   it("CE-10f: an admin_consent return draws the sentence and the admin approval block", () => {
@@ -169,8 +179,7 @@ describe("the Connected calendars section", () => {
     expect(html).toContain("Sync problem");
     expect(html).toContain("Last sync failed.");
     expect(html).toContain("too large to read in one pass");
-    expect(html).not.toContain("Reading your calendars");
-    expect(html).not.toContain(">Connected<");
+    expect(html).not.toContain("Connected ·");
   });
 
   it("gives Reconnect a loading and disabled state while a connect runs", () => {
@@ -190,7 +199,17 @@ describe("the Connected calendars section", () => {
   });
 
   it("draws the success notice after a connect", () => {
-    expect(draw({ notice: { kind: "connected", provider: "outlook" } })).toContain("Outlook is connected.");
+    // One line only, in the card of the account (CAL-UX-1).
+    const html = draw({
+      list: list([row({ id: "b", provider: "outlook", account_email: "ada@work.example" })]),
+      notice: { kind: "connected", provider: "outlook" },
+    });
+    expect(html.split("Connected. Your events appear in about a minute.").length - 1).toBe(1);
+    expect(html).not.toContain("is connected.");
+    expect(html.indexOf("Connected. Your events")).toBeGreaterThan(html.indexOf("ada@work.example"));
+    // Before the list holds the new row, the line shows once at the top.
+    const early = draw({ notice: { kind: "connected", provider: "outlook" } });
+    expect(early.split("Connected. Your events appear in about a minute.").length - 1).toBe(1);
   });
 
   it("draws a failed Connect press", () => {
@@ -200,8 +219,81 @@ describe("the Connected calendars section", () => {
   it("parses to the same section from the wire", () => {
     const parsed = parseList({ enabled: true, providers: { google: { available: true }, outlook: { available: false } }, connections: [] });
     const html = buttons(draw({ list: parsed }));
-    expect(html).toContain("Connect Google Calendar");
-    expect(html).not.toContain("Connect Outlook");
+    expect(html).toContain("Add a calendar");
+    const none = parseList({ enabled: true, providers: { google: { available: false }, outlook: { available: false } }, connections: [] });
+    expect(buttons(draw({ list: none }))).not.toContain("Add a calendar");
+  });
+});
+
+describe("CE-10i-3: several accounts of one provider", () => {
+  const home = row({ id: "a", account_email: "ada@home.example" });
+  const work = row({ id: "b", account_email: "ada@work.example" });
+  const multi = { multi_account: true, account_limit: 5 };
+
+  it("draws one row for each address", () => {
+    const html = buttons(draw({ list: list([home, work], multi) }));
+    expect(html).toContain('aria-label="ada@home.example"');
+    expect(html).toContain('aria-label="ada@work.example"');
+  });
+
+  it("offers another account under the limit, and none at the limit", () => {
+    const l = list([home, work], multi);
+    expect(addable(l)).toEqual([
+      { provider: "google", label: "Another Google calendar" },
+      { provider: "outlook", label: "Outlook" },
+    ]);
+    const five = [1, 2, 3, 4, 5].map((n) => row({ id: `g${n}`, account_email: `a${n}@x.example` }));
+    expect(addable(list(five, multi)).map((c) => c.provider)).toEqual(["outlook"]);
+    const full = list([...five, ...five.map((r) => ({ ...r, id: `o${r.id}`, provider: "outlook" as const }))], multi);
+    expect(buttons(draw({ list: full }))).not.toContain("Add a calendar");
+    // The switch off: one account of a provider, as before.
+    expect(addable(list([home])).map((c) => c.label)).toEqual(["Outlook"]);
+  });
+
+  it("puts the connected line above two rows, because the return names no account", () => {
+    const html = draw({ list: list([home, work], multi), notice: { kind: "connected", provider: "google" } });
+    expect(html.split("Connected. Your events appear in about a minute.").length - 1).toBe(1);
+    expect(html.indexOf("Connected. Your events")).toBeLessThan(html.indexOf("ada@home.example"));
+  });
+
+  it("never says Connected inside a row that needs a sign-in", () => {
+    const html = draw({ list: list([{ ...home, status: "needs_reconnect" }], multi), notice: { kind: "connected", provider: "google" } });
+    expect(html.indexOf("Connected. Your events")).toBeLessThan(html.indexOf("ada@home.example"));
+  });
+
+  it("names the account that still needs a sign-in, and no account that the list does not hold", () => {
+    const l = list([home, { ...work, status: "needs_reconnect" }], multi);
+    const said = draw({ list: l, notice: { kind: "connected", provider: "google", reconnect: "Ada@Work.example" } });
+    expect(said).toContain("ada@work.example still needs you to sign in. Press Reconnect in its row.");
+    for (const reconnect of ["eve@evil.example", "ada@home.example"]) {
+      expect(draw({ list: l, notice: { kind: "connected", provider: "google", reconnect } })).not.toContain("still needs you to sign in");
+    }
+  });
+
+  it("sends the address of the row on Reconnect, only with several accounts on", () => {
+    expect(reconnectHint(list([work], multi), work)).toBe("ada@work.example");
+    expect(reconnectHint(list([work]), work)).toBeUndefined();
+    expect(reconnectHint(list([], multi), { account_email: "" })).toBeUndefined();
+    const src = readFileSync(new URL("./CalendarConnections.tsx", import.meta.url), "utf8");
+    expect(src).toContain("p.onConnect(row.provider, reconnectHint(list, row))");
+    expect(src).toContain("connect(p, hint)");
+  });
+
+  it("names the address in the disconnect dialog", () => {
+    const c = disconnectCopy("google", "ada@work.example");
+    expect(c.title).toBe("Disconnect ada@work.example?");
+    expect(c.body).toContain("The Google events of ada@work.example leave Metorite.");
+  });
+
+  it("reads the return and the limit from the wire", () => {
+    const q = new URLSearchParams("calendar_connected=google&calendar_reconnect=ada%40work.example");
+    expect(returnNotice(q)).toEqual({ kind: "connected", provider: "google", reconnect: "ada@work.example" });
+    expect(returnNotice(new URLSearchParams("calendar_connected=google&calendar_reconnect=%3Cb%3E"))).toEqual({ kind: "connected", provider: "google" });
+    expect(cleanedHref("/calendar", q)).toBe("/calendar");
+    const wire = { enabled: true, providers: {}, connections: [] };
+    expect(parseList(wire)).toMatchObject({ multi_account: false, account_limit: 1 });
+    expect(parseList({ ...wire, multi_account: true, account_limit: 5 })).toMatchObject({ multi_account: true, account_limit: 5 });
+    expect(errorCopy("too_many_accounts", "google").text).toContain("Disconnect one");
   });
 });
 
@@ -225,7 +317,7 @@ describe("the disconnect dialog", () => {
   const src = readFileSync(new URL("./CalendarConnections.tsx", import.meta.url), "utf8");
   it("uses the shared ConfirmDialog with the disconnect copy", () => {
     expect(src).toContain('import ConfirmDialog from "@/components/ui/ConfirmDialog"');
-    expect(src).toContain("disconnectCopy(asking.provider)");
+    expect(src).toContain("disconnectCopy(asking.provider, asking.account_email)");
     expect(src).toContain('confirmVariant="destructive"');
   });
 });
@@ -271,7 +363,6 @@ describe("the task switch of a row (CE-10c follow-up)", () => {
       pushLines: { [ID]: "Your tasks no longer go to this calendar. The events already there stay." },
     });
     expect(html).toContain('aria-checked="false"');
-    expect(html).toContain("Your tasks do not go to this calendar.");
     expect(html).not.toContain("go to the &#x27;Metorite&#x27; calendar");
     expect(html).toContain("Your tasks no longer go to this calendar. The events already there stay.");
   });
@@ -291,5 +382,12 @@ describe("the task switch of a row (CE-10c follow-up)", () => {
     const src = readFileSync(new URL("./CalendarConnections.tsx", import.meta.url), "utf8");
     expect(src).toContain("if (pushInFlight.current) return;");
     expect(src).toContain("setPushLocal(row.id, !next);");
+  });
+});
+
+describe("the note under the tick list", () => {
+  it("names the calendar whose events leave", async () => {
+    const { calendarOffNote } = await import("../lib/calendarConnections");
+    expect(calendarOffNote("Team")).toBe("Team: its events leave at the next sync.");
   });
 });

@@ -167,6 +167,17 @@ class TestPreviewSwitches:
         assert held.search("CRM_FORMS_MAIL_ORGS")
         assert not held.search("CRM_FORMS_ORGS")
 
+    def test_the_file_sweep_is_held(self):
+        """STU-FILE slice 5. The sweep of Studio files deletes each stored file that
+        its own database does not name. `dev_up.sh` and `staging_refresh.sh` both
+        take production's *_ENABLED switches, and both run on a reduced copy of
+        the production database. So neither may take this one. The two patterns
+        are equal (above). Mutation: take FILE_SWEEP out of HELD, and this goes
+        red."""
+        held = re.compile(_held(BODY))
+        assert held.search("STUDIO_FILE_SWEEP_ENABLED")
+        assert not held.search("STUDIO_FILE_UPLOAD_ORGS")
+
     @needs_bash
     def test_dev_up_orgs_on_skips_the_forms_mail_switch(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DEV_UP_ORGS_ON", "CRM_FORMS_MAIL_ORGS CRM_FORMS_ORGS")
@@ -303,6 +314,32 @@ class TestStudioSwitch:
         gateway = BODY.split("gateway_env() {", 1)[1].split("\n}\n", 1)[0]
         assert '"STUDIO_ORGS=*"' in gateway
         assert "STUDIO_ORGS" not in FLAGS.read_text(encoding="utf-8")
+
+
+class TestCalendarEvents:
+    """AROH-DEMO S8b. The local stack turns on the calendar event store, both
+    halves, with no hand step. Calendar sync stays off."""
+
+    @needs_bash
+    def test_both_halves_are_on(self, tmp_path):
+        env = _print_env(tmp_path)
+        assert env["gateway"]["CALENDAR_EVENTS"] == "true"
+        assert env["web"]["NEXT_PUBLIC_CALENDAR_EVENTS"] == "1"
+
+    @needs_bash
+    def test_no_calendar_sync_name_is_set(self, tmp_path):
+        env = _print_env(tmp_path)
+        for scope, names in env.items():
+            assert not [n for n in names if n.startswith("CALENDAR_SYNC")], scope
+            assert not [n for n in names if "CALENDAR" in n and "SYNC" in n], scope
+        assert not re.search(r"CALENDAR_\w*SYNC\w*=", BODY)
+        assert "CALENDAR_SYNC" not in FLAGS.read_text(encoding="utf-8")
+
+    def test_the_lines_are_fixed_in_their_own_functions(self):
+        gateway = BODY.split("gateway_env() {", 1)[1].split("\n}\n", 1)[0]
+        web = BODY.split("web_env() {", 1)[1].split("\n}\n", 1)[0]
+        assert '"CALENDAR_EVENTS=true"' in gateway
+        assert '"NEXT_PUBLIC_CALENDAR_EVENTS=1"' in web
 
 
 class TestAppRequestsSwitch:
@@ -648,6 +685,33 @@ class TestTheRestore:
         assert restore.count('bash -c "$RESTORE_SH"') == 1
         # docker cp, because pg_restore -L needs a file it can seek in.
         assert restore.index('dk cp "$host_copy/$f"') < restore.index('bash -c "$RESTORE_SH"')
+
+    @needs_bash
+    def test_an_extension_of_the_image_is_never_skipped(self, tmp_path):
+        """Task 6088. `printf | grep -q` under pipefail lost a race: grep stops
+        at the match, printf dies of SIGPIPE, and the pipe is a failure. The
+        restore then skipped pg_trgm, which the image holds. The slow `printf`
+        here makes that race certain."""
+        sh = _restore_sh()
+        start = sh.index("while IFS='|' read -r ext nsp; do")
+        done = 'done < "$d/extensions.txt"'
+        loop = sh[start: sh.index(done, start) + len(done)]
+        (tmp_path / "extensions.txt").write_text(
+            "pg_trgm|public\npg_graphql|graphql\n", encoding="utf-8", newline="\n")
+        script = tmp_path / "loop.sh"
+        script.write_text(f"""set -euo pipefail
+d='{tmp_path.as_posix()}'
+q() {{ echo "made: $2"; }}
+printf() {{ shift; while IFS= read -r line; do echo "$line"; sleep 0.3; done <<<"$1"; }}
+available=$'pg_trgm\nuuid-ossp\nvector'
+{loop}
+""", encoding="utf-8", newline="\n")
+        res = subprocess.run([_BASH, script.as_posix()], capture_output=True, text=True,
+                             encoding="utf-8", timeout=60)
+        assert res.returncode == 0, res.stderr
+        assert 'CREATE EXTENSION IF NOT EXISTS "pg_trgm"' in res.stdout, res.stdout
+        assert "extension pg_trgm is not in the image" not in res.stdout
+        assert "extension pg_graphql is not in the image, so it is skipped" in res.stdout
 
     def test_the_prod_server_has_room_for_the_ivfflat_index(self):
         """An IVFFlat index (lists = 100) on about 9,500 vector(1536) rows

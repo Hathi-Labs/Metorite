@@ -346,6 +346,16 @@ class TestOneJobList:
         # Neither: no job.
         assert "capture" not in {j.id for j in intent.held_jobs(member("email"))}
 
+    def test_the_team_chats_jobs_wait_for_the_switch(self, monkeypatch):
+        """An org off ``TEAM_CHATS_ORGS`` has no page, so no job opens it (team_chats.md §8)."""
+        from acb_common import get_settings
+
+        jobs = {"add-group", "ask-group"}
+        for value, want in (("", set()), ("org-2", set()), ("org-1", jobs)):
+            monkeypatch.setattr(get_settings(), "team_chats_orgs", value, raising=False)
+            held = {j.id for j in intent.held_jobs(member("chat"))}
+            assert held & jobs == want, value
+
     def _ts_job_features(self) -> dict[str, str]:
         """The jobs of `registry.ts` that name a `feature` of their own (EA-4b)."""
         src = REGISTRY_TS.read_text(encoding="utf-8")

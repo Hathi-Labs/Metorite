@@ -228,8 +228,8 @@ MAX_BODY_BYTES = 1024 * 1024
 #: :data:`UPLOAD_TOOL`: the base64 of a 3.75 MiB image is 5 MiB, and the rest
 #: holds its line breaks and the envelope. A body over :data:`MAX_BODY_BYTES`
 #: must declare its ``Content-Length``, and it must be such a call, or it
-#: gets 413. The ``max_size`` of ``mcp.metorite.com`` in the Caddyfile equals
-#: this cap.
+#: gets 413. The ``max_size`` of ``mcp.metorite.com`` in the Caddyfile is
+#: larger, for the upload door of FORGE-W6 (``agent_edge.file_upload``).
 MAX_UPLOAD_BODY_BYTES = 6 * 1024 * 1024
 
 #: CIV-14b. The most bodies over :data:`MAX_BODY_BYTES` that the edge holds at
@@ -479,7 +479,8 @@ OPEN_SESSION_RULE = (
 OPEN_SESSION_RULE_MAX = 250
 
 
-def instructions(scopes: Iterable[str] = (), *, handles: bool = False) -> str:
+def instructions(scopes: Iterable[str] = (), *, handles: bool = False,
+                 files: bool = False) -> str:
     """The ``instructions`` of ``initialize``.
 
     The brief rule of §9.4 always shows (EA3-37). The routine shows only
@@ -493,6 +494,10 @@ def instructions(scopes: Iterable[str] = (), *, handles: bool = False) -> str:
     EA-3c-5: with *handles*, :data:`OPEN_SESSION_RULE` follows the brief
     rule. Only :func:`discover` sends it, for a 2026-07-28 request while both
     flags are on. ``initialize`` never does.
+
+    FORGE-W6: with *files*, ``prompts.FILE_RULE`` comes after every rule that
+    must end before the cut, and before the routine. The caller passes
+    ``agent_oauth.file_upload_allowed`` of the token row's organization.
     """
     held = frozenset(scopes)
     text = _INSTRUCTIONS + prompts.BRIEF_RULE + (OPEN_SESSION_RULE if handles else "")
@@ -517,13 +522,14 @@ def instructions(scopes: Iterable[str] = (), *, handles: bool = False) -> str:
         text += prompts.LANE_RULE
         # Task 4594: the host rule follows the lane rule, before the routine.
         text += prompts.HOST_RULE
-    text += _ROUTINE_INSTRUCTIONS + prompts.PR_RULE
+    text += (prompts.FILE_RULE if files else "") + _ROUTINE_INSTRUCTIONS + prompts.PR_RULE
     if not runs:
         text += prompts.LANE_RULE_NO_RUNS
     return text + _IMAGE_INSTRUCTIONS
 
 
-def discover(scopes: Iterable[str] = (), *, handles: bool = False) -> dict[str, Any]:
+def discover(scopes: Iterable[str] = (), *, handles: bool = False,
+             files: bool = False) -> dict[str, Any]:
     """The result of ``server/discover`` (EA-3c-1, spec §5.3a P2).
 
     The field names are those of ``DiscoverResult`` in the 2026-07-28
@@ -534,11 +540,12 @@ def discover(scopes: Iterable[str] = (), *, handles: bool = False) -> dict[str, 
     identity goes in ``_meta`` with ``resultType``, ``ttlMs`` and
     ``cacheScope``. :func:`_stamp_2026` adds them to a 2026-07-28 answer.
     EA-3c-5: *handles* adds :data:`OPEN_SESSION_RULE` after the brief rule.
+    FORGE-W6: *files* adds ``prompts.FILE_RULE``.
     """
     return {
         "supportedVersions": list(SUPPORTED_VERSIONS_2026),
         "capabilities": {name: dict(value) for name, value in CAPABILITIES.items()},
-        "instructions": instructions(scopes, handles=handles),
+        "instructions": instructions(scopes, handles=handles, files=files),
     }
 
 #: The methods the route accepts, so that check 3 answers and not the router.
@@ -1250,7 +1257,8 @@ def _initialize(request_id: Any, params: dict[str, Any], caller: bearer.Caller,
         "protocolVersion": version,
         "capabilities": {name: dict(value) for name, value in CAPABILITIES.items()},
         "serverInfo": dict(SERVER_INFO),
-        "instructions": instructions(caller.scopes),
+        "instructions": instructions(caller.scopes, files=agent_oauth.file_upload_allowed(
+            caller.lookup.organization_id)),
     })
     # SW-7: each `initialize` starts a new session, with a new key, while
     # `agent_mcp_sessions_enabled` is on. Off, no id: the transport of
@@ -1322,7 +1330,9 @@ async def _answer(request_id: Any, method: str, params: dict[str, Any],
     if method == DISCOVER_METHOD and agent_oauth.mcp_2026_enabled():
         # EA-3c-1: the method joins the served methods only with the flag on.
         # Off, it keeps the -32601 below, so Claude Code falls back.
-        return _result(request_id, discover(caller.scopes, handles=handles))
+        return _result(request_id, discover(
+            caller.scopes, handles=handles,
+            files=agent_oauth.file_upload_allowed(caller.lookup.organization_id)))
     if method not in SERVED_METHODS:
         return _rpc_error(request_id, METHOD_NOT_FOUND, "Method not found")
     if method == "initialize":

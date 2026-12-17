@@ -305,6 +305,8 @@ class _FakeDB:
         #: WS-63 PZ-9: the statements that forget a removed member's
         #: assistant profile, in order, with the address each one names.
         self.profile_clears: list[tuple[str, str]] = []
+        #: TC-2a: the purge takes the member off each import of a team chat.
+        self.importer_clears: list[tuple[str, str]] = []
         #: WS-63 PZ-33a: the clears of the chat summaries by a purge, with
         #: the address each one names.
         self.summary_clears: list[tuple[str, str]] = []
@@ -537,6 +539,11 @@ class _FakeDB:
     async def commit(self) -> None:
         self.committed += 1
         self.audit_at_commit.append(len(self.audit))
+
+    def begin_nested(self) -> _FakeDB:
+        """A SAVEPOINT. ``provision_member`` holds its upsert in one (task
+        6348). The fake has no transaction, so the savepoint does nothing."""
+        return self
 
     async def execute(  # noqa: C901 — one branch per statement, by design
         self, sql: Any, params: dict | None = None
@@ -966,7 +973,7 @@ class _FakeDB:
         # and the rewrite of `zoho:questions`), so a test can assert that the
         # purge reaches it. What each statement does to real rows is proven
         # on a real Postgres in `test_crm_answer_first_r8.py` (R8).
-        if "crm_business_rules" in s or "crm_sync_cursors" in s:
+        if "crm_business_rules" in s or "crm_sync_cursors" in s or "pinned_by" in s:
             self.crm_purge.append(s)
             return _Rows([], rowcount=0)
 
@@ -982,6 +989,13 @@ class _FakeDB:
         # fake holds none. The real delete is proven in `test_kc_sources_r8.py`.
         if s.startswith("SELECT") and "FROM integration_connections" in s:
             self.registry_reads.append(s)
+            return _Rows([], rowcount=0)
+
+        # TC-2a (task 6036): a purge takes the member off each import of a team
+        # chat. What the statement does to real rows is proven on a real
+        # Postgres in `test_team_chats_r8.py` (R8).
+        if s.startswith("UPDATE team_channel_imports SET imported_by = NULL"):
+            self.importer_clears.append((s, str(p.get("email") or "")))
             return _Rows([], rowcount=0)
 
         # H-375: a removal cancels the member's queued sends, and a purge

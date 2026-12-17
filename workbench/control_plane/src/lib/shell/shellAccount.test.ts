@@ -228,7 +228,8 @@ describe("the foot's menu: the accounts, You, Settings, then sign-out", () => {
 
   it("draws its rows from accountMenu alone", () => {
     const foot = footSource();
-    expect(foot).toMatch(/accountMenu\(sections, \{ layout, switcher: accounts\.enabled, others: others\.length, pages, assistant, agents, tour \}\)/);
+    // ORG-USAGE-3a: `usage` adds "Your usage" to You, from the same list.
+    expect(foot).toMatch(/accountMenu\(sections, \{ layout, switcher: accounts\.enabled, others: others\.length, pages, assistant, agents, usage, tour \}\)/);
     // GD-5a: "Take the tour" is a row of the list (`TAKE_TOUR_ITEM`), never one drawn here.
     expect(foot).not.toMatch(/accountLinks|MY_ACCESS|"\/people\/me"|"\/settings\/appearance"|Change my layout|Take the tour/);
   });
@@ -341,10 +342,14 @@ describe("the menu never leaves the top of the window", () => {
 // Review of 2026-10-14, P1: no sidebar mounts for a member with no
 // organization, so the foot cannot carry the account acts there.
 describe("a member with no organization keeps the account acts", () => {
-  it("the org-less card draws OrglessAccounts", () => {
+  it("the org-less screen draws OrglessAccounts", () => {
     const gate = code(read("components/AccessGate.tsx"));
     const arm = gate.slice(gate.indexOf("if (isOrgless(access))"), gate.indexOf("if (canSeePath(access, pathname))"));
-    expect(arm).toMatch(/<OrglessAccounts \/>/);
+    expect(arm).toMatch(/<NoMembership\b/);
+    // Behind a press, because it names the other accounts of this browser (task 6025).
+    expect(code(read("components/onboarding/NoMembership.tsx"))).toMatch(/\{showHeld && <OrglessAccounts \/>\}/);
+    // Task 6341: the Aroh chooser wraps the list in a centred box, so the press guards a block.
+    expect(code(read("components/onboarding/NoMembership.tsx"))).toMatch(/\{showHeld && \(\s*<div[^}]*<OrglessAccounts \/>/);
   });
 
   it("draws the account and Sign out, and no page that needs an org", () => {

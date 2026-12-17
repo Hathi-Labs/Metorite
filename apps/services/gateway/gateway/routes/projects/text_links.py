@@ -139,20 +139,26 @@ class TaskRefMatch:
     number: int
 
 
-def _is_colour_at(rest: str) -> bool:
-    run = _HEX_RUN.match(rest)
+def _is_colour_at(value: str, index: int = 0) -> bool:
+    """True when the hex run that starts at ``value[index]`` has 6 or 8 digits.
+    It reads in place, so a text of many ``#N`` is not copied once for each."""
+    run = _HEX_RUN.match(value, index)
     digits = len(run.group(0)) - 1 if run else 0
     return digits in (6, 8)
 
 
-def _is_inside_url(value: str, index: int) -> bool:
+def _word_around(value: str, index: int) -> tuple[int, int]:
+    """The span of the run without white space that holds ``value[index]``."""
     start = index
     while start > 0 and not _SPACE_RE.match(value[start - 1]):
         start -= 1
     end = index
     while end < len(value) and not _SPACE_RE.match(value[end]):
         end += 1
-    word = value[start:end]
+    return start, end
+
+
+def _url_word(word: str) -> bool:
     return "://" in word or re.match(r"\(?www\.", word, re.IGNORECASE) is not None
 
 
@@ -178,11 +184,17 @@ def find_task_refs(value: str) -> list[TaskRefMatch]:
     if "#" not in value:
         return []
     out: list[TaskRefMatch] = []
+    # The word that holds a candidate is read once. ``#1,#1,#1,`` is one word
+    # of many candidates, and a rescan for each was quadratic (task 6069).
+    word = (0, 0, False)
     for m in _CANDIDATE.finditer(value):
         start = m.start()
-        if _is_colour_at(value[start:]):
+        if _is_colour_at(value, start):
             continue
-        if _is_inside_url(value, start):
+        if not word[0] <= start < word[1]:
+            first, last = _word_around(value, start)
+            word = (first, last, _url_word(value[first:last]))
+        if word[2]:
             continue
         if _is_other_kind(value, start, m.end()):
             continue
@@ -213,10 +225,20 @@ _FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")
 _LIST_ITEM = re.compile(r"^( *)([-*+]|[0-9]{1,9}[.)])( +|$)")
 _DEFINITION = re.compile(r"^ {0,3}\[([^\]\n]+)\]:[ \t]*\S")
 _CODE_SPAN = re.compile(r"(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)", re.DOTALL)
+#: Task 6069: each run is bounded and possessive. A bracket that never closes
+#: is read for at most :data:`_MD_WORDS` characters, and not to the end of its
+#: line, so a text of ``[[[[`` costs a fixed amount for each bracket. The
+#: possessive form finds the same matches: a shorter run could only end at a
+#: character that the run itself takes. A link whose words pass
+#: :data:`_MD_WORDS`, or whose URL passes :data:`_MD_URL`, hides nothing.
+_MD_WORDS = 300
+_MD_URL = 1000
 #: `[words](url)` and `![alt](url)`: the words go, the URL stays.
-_MD_LINK = re.compile(r"!?\[[^\]\n]*\]\(([^)\s]*)[^)\n]*\)")
-_MD_FULL_REF = re.compile(r"!?\[([^\]\n]*)\]\[([^\]\n]*)\]")
-_MD_SHORT_REF = re.compile(r"!?\[([^\]\n]+)\](?![\[(:])")
+_MD_LINK = re.compile(
+    rf"!?\[[^\]\n]{{0,{_MD_WORDS}}}+\]\(([^)\s]{{0,{_MD_URL}}}+)[^)\n]{{0,{_MD_URL}}}+\)")
+_MD_FULL_REF = re.compile(
+    rf"!?\[([^\]\n]{{0,{_MD_WORDS}}}+)\]\[([^\]\n]{{0,{_MD_WORDS}}}+)\]")
+_MD_SHORT_REF = re.compile(rf"!?\[([^\]\n]{{1,{_MD_WORDS}}}+)\](?![\[(:])")
 #: A URL in text. It stops at a space, a quote, an angle bracket and a
 #: bracket, so `[x](https://…)` and `<https://…>` both end at the right mark.
 _URL = re.compile(r"https?://[^\s<>()\[\]\"'`]+", re.IGNORECASE)

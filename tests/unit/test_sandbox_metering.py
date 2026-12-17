@@ -202,7 +202,7 @@ class TestTheModeOff:
             self, box: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
         monkeypatch.setattr(get_settings(), "acb_env", "prod")
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
-        assert out == sm.UNAVAILABLE_TEXT and box["calls"] == []
+        assert out == sm.BLOCKED_TEXT and box["calls"] == []
 
     @pytest.mark.sandbox_meter_guard
     async def test_off_in_dev_with_the_real_rule_runs(self, box: Any,  # noqa: F811
@@ -347,7 +347,7 @@ class TestTheModeIncluded:
         monkeypatch.setattr(get_settings(), "acb_env", "prod")
         monkeypatch.setattr(get_settings(), "sandbox_meter_mode", "off")
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
-        assert out == sm.UNAVAILABLE_TEXT and box["calls"] == []
+        assert out == sm.BLOCKED_TEXT and box["calls"] == []
         monkeypatch.setattr(get_settings(), "sandbox_meter_mode", "on")
         with pytest.raises(AssertionError):
             async with sm.metered_step("compute", 10, org=ORG):
@@ -385,6 +385,15 @@ class TestTheRefusals:
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
         assert out == sm.CAP_TEXT and box["calls"] == []
 
+    async def test_the_run_limit_has_its_own_text(self, box: Any, console: FakeConsole) -> None:  # noqa: F811
+        """Task 6028: the limit stops this run only, so no admin is named.
+
+        Mutation: answer the text of any other refusal -> red."""
+        console.admit_status, console.admit_detail = 403, {"reason": "run_ceiling_exceeded"}
+        out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
+        assert out == sm.RUN_LIMIT_TEXT and box["calls"] == []
+        assert "new message" in out and "admin" not in out
+
     async def test_an_org_at_its_cap_gets_no_tool_container(
             self, proven: Any, console: FakeConsole) -> None:
         console.admit_status = 402
@@ -399,7 +408,7 @@ class TestTheRefusals:
         monkeypatch.setattr(get_settings(), "customer_console_sandbox_key", "")
         monkeypatch.setattr(get_settings(), "customer_console_deployment_key", "cc_depl_x.y")
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
-        assert out == sm.UNAVAILABLE_TEXT
+        assert out == sm.BLOCKED_TEXT
         assert console.requests == [] and box["calls"] == []
 
     @pytest.mark.parametrize("status", [500, 503, 401, 429, 403])
@@ -407,12 +416,77 @@ class TestTheRefusals:
                                            status: int) -> None:
         console.admit_status = status
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
-        assert out == sm.UNAVAILABLE_TEXT and box["calls"] == []
+        assert out == (sm.BLOCKED_TEXT if status == 403 else sm.UNAVAILABLE_TEXT) and box["calls"] == []
 
     async def test_a_transport_fault_refuses(self, box: Any, console: FakeConsole) -> None:  # noqa: F811
         console.raise_transport = True
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
         assert out == sm.UNAVAILABLE_TEXT and box["calls"] == []
+
+    async def test_one_lost_connection_does_not_refuse(
+            self, box: Any, console: FakeConsole, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+        """Task 6028: an admit that opened no connection gets one more try.
+        A read timeout gets none, because the Console may hold the credits.
+
+        Mutations: drop the retry, or retry each fault -> red."""
+        monkeypatch.setattr(sm, "CHECK_RETRY_S", 0.0)
+        real, faults, tries = console.handler, [httpx.ConnectError("down")], []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            tries.append(request.url.path)
+            if faults:
+                raise faults.pop()
+            return real(request)
+
+        monkeypatch.setattr(console, "handler", handler)
+        out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
+        assert isinstance(out, dict) and len(box["calls"]) == 1
+        assert len(console.records()) == 1, "the run is metered"
+        faults.append(httpx.ReadTimeout("slow"))
+        tries.clear()
+        out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
+        assert out == sm.UNAVAILABLE_TEXT and len(tries) == 1
+
+    async def test_one_database_fault_of_the_slug_does_not_refuse(
+            self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Task 6028: the slug read gets one more try, and no third.
+
+        Mutation: return ``None`` on the first fault -> red."""
+        import contextlib
+
+        from acb_common import db as acb_db
+
+        opened: list[str] = []
+        fails, fault = 1, ConnectionError("gone")
+
+        class _Db:
+            async def execute(self, *a: Any) -> Any:
+                if len(opened) <= fails:
+                    raise fault
+                return type("R", (), {"first": lambda self: (SLUG,)})()
+
+        @contextlib.asynccontextmanager
+        async def session(org: str) -> Any:
+            opened.append(org)
+            yield _Db()
+
+        monkeypatch.setattr(acb_db, "tenant_session", session)
+        monkeypatch.setattr(sm, "CHECK_RETRY_S", 0.0)
+        assert await sm._bound_slug(ORG) == SLUG and opened == [ORG, ORG]
+        opened.clear()
+        fails = 9
+        assert await sm._bound_slug(ORG) is None and opened == [ORG, ORG]
+        # Postgres closed the connection in the middle of the read.
+        from sqlalchemy.exc import DBAPIError
+
+        for invalidated, tries in ((True, 2), (False, 1)):
+            fault = DBAPIError("SELECT", {}, Exception("x"), connection_invalidated=invalidated)
+            opened.clear()
+            assert await sm._bound_slug(ORG) is None and len(opened) == tries
+        # A fault that is no lost connection gets no second try.
+        fault = RuntimeError("no tenant")
+        opened.clear()
+        assert await sm._bound_slug(ORG) is None and opened == [ORG]
 
     async def test_an_unproven_member_refuses_with_no_request(
             self, box: Any, console: FakeConsole) -> None:  # noqa: F811
@@ -423,7 +497,7 @@ class TestTheRefusals:
 
         bind_run_context(user="ann@a.test", thread_id="t-1", member_verified=False)
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
-        assert out == sm.UNAVAILABLE_TEXT
+        assert out == sm.NO_MEMBER_TEXT
         assert console.requests == [] and box["calls"] == []
 
     async def test_the_client_sends_no_unproven_member(self, console: FakeConsole) -> None:
@@ -450,7 +524,7 @@ class TestTheRefusals:
         Mutation: drop the slug compare -> the step runs -> red."""
         console.slug = "another-org"
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
-        assert out == sm.UNAVAILABLE_TEXT and box["calls"] == []
+        assert out == sm.BLOCKED_TEXT and box["calls"] == []
         assert [(r["seconds"], r["outcome"]) for r in console.records()] == [
             (0, sm.REASON_MISMATCH)]
 
@@ -558,8 +632,17 @@ class TestTheRecord:
             self, box: Any, console: FakeConsole) -> None:  # noqa: F811
         box["raises"] = broker.SandboxBusy("full")
         out = await cr.compute_run("print(1)", [box["keep"](ROWS)])
-        assert "could not start" in out
+        assert out == cr.NOT_STARTED
         assert [(r["seconds"], r["outcome"]) for r in console.records()] == [(0, "fault")]
+
+    async def test_a_start_fault_tells_the_next_step(
+            self, box: Any, console: FakeConsole) -> None:  # noqa: F811
+        """Task 6028. Mutation: one text for each class -> red."""
+        for exc, want in ((broker.SandboxUnavailable, cr.NOT_STARTED),
+                          (broker.SandboxLost, cr.LOST),
+                          (broker.SandboxRefused, cr.REFUSED_START)):
+            box["raises"] = exc("did not settle")
+            assert await cr.compute_run("print(1)", [box["keep"](ROWS)]) == want
 
     async def test_a_record_tries_three_times_with_one_request_id(
             self, box: Any, console: FakeConsole) -> None:  # noqa: F811
@@ -729,7 +812,10 @@ def test_the_chat_texts_are_fixed() -> None:
                            "credits left. An admin can add credits in Billing.")
     assert sm.UNPRICED_TEXT == "The sandbox is not priced yet, so nothing ran."
     assert sm.UNAVAILABLE_TEXT == ("The sandbox could not check credits, so nothing ran. "
-                                   "Try again later.")
+                                   "Try once more in a minute. If it fails again, an admin "
+                                   "can contact support.")
+    # Task 6028: each refusal that a second try cannot repair says so.
+    assert "same answer" in sm.BLOCKED_TEXT and "Sign in" in sm.NO_MEMBER_TEXT
 
 
 # ── R8: the client against the real Console doors ───────────────────────────
@@ -872,7 +958,7 @@ async def test_r8_an_absorbed_card_bills_zero_and_a_slug_mismatch_refuses(
     assert [Decimal(r.billed_credits) for r in real_console.usage()] == [Decimal(0)]
     real_console.state["slug"] = "not-the-console-slug"
     out = await cr.compute_run("print(1)", [real_console.keep(ROWS)])
-    assert out == sm.UNAVAILABLE_TEXT and len(box["calls"]) == 1
+    assert out == sm.BLOCKED_TEXT and len(box["calls"]) == 1
     rows = real_console.usage()
     assert len(rows) == 2 and int(rows[1].quantity) == 0
     assert real_console.holds() == 0

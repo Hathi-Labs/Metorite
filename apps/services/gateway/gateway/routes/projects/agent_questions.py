@@ -47,6 +47,7 @@ from gateway.routes.projects.agent_runs import (
     _parse_uuid,
     addressee_of,
     archive_request_of,
+    gone_run_ids,
     holds_answer_role,
     listed_question_sql,
     person_may_answer_sql,
@@ -193,7 +194,7 @@ def _person(name: Any, is_you: bool) -> dict[str, Any]:
 def question_row(
     run: Any, question: Any, path: list[dict[str, str]], *, review: bool,
     me: str = "", names: dict[str, str | None] | None = None,
-    addressee_only: bool = False,
+    addressee_only: bool = False, addressee_gone: bool | None = None,
 ) -> dict[str, Any]:
     """The wire shape of one row. *question* is the whole activity row. *review*
     is the role test, folded into ``can_answer`` here and nowhere else. So a
@@ -205,7 +206,12 @@ def question_row(
     test gives no ``can_answer`` on an addressed question, as
     ``agent_runs.answer_right`` gives no ``role`` right there. ``may_answer``
     then decides alone: the addressee, the person in ``also_for`` and a
-    stand-in."""
+    stand-in.
+
+    SW-121e3. *addressee_gone* is the answer of :func:`agent_runs.gone_run_ids`
+    for the run. ``None`` (the flag off) adds no key, so the wire is the wire
+    of ``main``. ``True`` says nobody can answer: the card draws the gone line
+    and no answer control."""
     via = run.client_via
     meta = from_jsonb(question.signal_metadata) or {}
     content = with_image_urls(from_jsonb(question.content) or {})
@@ -255,6 +261,7 @@ def question_row(
             run.may_answer if addressee_only and named is not None
             else review or run.may_answer),
         "why": run.why,
+        **({} if addressee_gone is None else {"addressee_gone": bool(addressee_gone)}),
     }
 
 
@@ -282,12 +289,16 @@ async def question_rows(
         )).fetchall()
     }
     paths = await visible_project_paths(db, vis, [run.project_id for run, _ in page])
+    # SW-121e3: the one gone test of the runs read, for the runs of this page.
+    # None (flag off for the bound org) leaves the key out of each row.
+    gone = await gone_run_ids(db, list(whole))
     wanted = {a for a in map(addressee_of, whole.values()) if a}
     wanted |= {_lower(run.member_email) for run, _ in page if getattr(run, "member_email", None)}
     names = await names_of(db, wanted)
     return [
         question_row(run, whole[str(run.run_id)], paths.get(str(run.project_id), []),
-                     review=review, me=me, names=names, addressee_only=addressee_only)
+                     review=review, me=me, names=names, addressee_only=addressee_only,
+                     addressee_gone=None if gone is None else str(run.run_id) in gone)
         for run, _ in page if str(run.run_id) in whole
     ]
 

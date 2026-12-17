@@ -170,6 +170,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from acb_auth import UserContext, agent_oauth, get_current_user
+from acb_common.brand import branded
 from acb_common.priority import task_cell
 from fastapi import Depends, HTTPException
 from gateway.routes.projects.personal import NOT_NOW_DISPOSITIONS
@@ -229,15 +230,19 @@ KIND_ORDER = {
     # needs an admin, such as a Tally computer that needs a new code. It comes
     # from the `integrations` source, after the broken rows, the oldest first.
     "connection_attention": 8,
-    "due_today": 9, "notification": 10,
+    # CSY-12 (chat_connected_systems.md §3.6): an MCP server that stopped
+    # answering the chat, for the admin who connected it. It comes right after
+    # the connection rows, the oldest first, and it is not a yielding kind.
+    "server_down": 9,
+    "due_today": 10, "notification": 11,
     # CRM-FORMS S8 (crm_conversational.md "S8 build notes"): a lead, contact
     # or deal that holds an open form task of the member. It comes after
     # `notification` and before `needs_reply`, the newest first.
-    "form_record": 11,
-    "needs_reply": 12,
+    "form_record": 12,
+    "needs_reply": 13,
     # WS-66 RM-2b (calendar_events_reminders.md §5.6): a reminder that Metorite
     # stopped checking is the last of the needs kinds.
-    "reminder_unconfirmed": 13}
+    "reminder_unconfirmed": 14}
 #: The kinds that take only the room the member's own rows leave inside the
 #: limit. An admin's approvals and connection asks must never push out their
 #: own work.
@@ -249,7 +254,7 @@ NEWEST_FIRST = {"overdue": False, "approval": False, "due_today": False,
                 "reminder_unconfirmed": False, "provider_alert": True,
                 "connection_ask": False, "timer_soon": False,
                 "connection_broken": False, "form_record": True,
-                "connection_attention": False}
+                "connection_attention": False, "server_down": False}
 
 Item = dict[str, Any]
 Act = dict[str, Any]
@@ -577,6 +582,28 @@ def _who(actor: Any) -> str:
     return raw.split("@")[0] or raw
 
 
+#: Who asked a decision that no member asked, by its source. The My Day card
+#: and "Waiting" (``waiting.py``) read this one map, so neither shows a raw
+#: ``system:...`` actor. ``channel`` is FO-43c-2a.
+DECISION_SOURCE_WORDS: dict[str, str] = {
+    "align": "The alignment check",
+    "auto": "An unattended run",
+    "channel": "A team channel",
+}
+
+
+def decision_asker(row: Any) -> str:
+    """Who asked the decision *row*, in words: the directory name, the local
+    part of a member's address, or the words of its source."""
+    name = row.get("asked_by_name")
+    if name:
+        return str(name)
+    asked_by = str(row.get("asked_by") or "")
+    if "@" in asked_by:
+        return _who(asked_by)
+    return DECISION_SOURCE_WORDS.get(str(row.get("source") or ""), _who(asked_by))
+
+
 def client_name(via: Any) -> str:
     """``mcp:claude.ai:claude-code`` → "Claude Code", as ``clientName`` in
     ``agentRuns.ts`` reads it. An empty value reads "Agent".
@@ -894,6 +921,16 @@ def _words(name: str) -> str:
 def _action_title(row: dict[str, Any]) -> str:
     """What the action does, in plain words. It prints no id."""
     action = str(row.get("action") or "").strip()
+    if action == "approval.record":
+        # A recorded approval names its own subject. Show the summary.
+        rec = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        summary = rec.get("summary")
+        if isinstance(summary, str) and summary.strip():
+            summary = summary.strip()
+            return summary if len(summary) <= 120 else summary[:119].rstrip() + "…"
+        kind = _words(str(rec.get("kind") or "")) if isinstance(rec.get("kind"), str) else ""
+        if kind:
+            return kind[:1].upper() + kind[1:]
     title = _ACTION_WORDS.get(action)
     if title is None:
         if action.startswith("app.") and len(action) > len("app."):
@@ -1220,7 +1257,7 @@ async def _decisions(user: UserContext) -> Found:
                 entity=entity, title=entity["label"],
                 facts={"question": str(first.get("question") or ""),
                        # The directory name, as the task panel shows it.
-                       "who": first.get("asked_by_name") or _who(first.get("asked_by")),
+                       "who": decision_asker(first),
                        # Not `waiting_since`: that is a state fact, and the
                        # card's fingerprint must not move for a decision.
                        "asked_at": _iso(first.get("created_at")),
@@ -1690,6 +1727,111 @@ async def _connection_breaks(user: UserContext) -> Found:
                  capped=len(items) > PER_APP or len(breaks) >= attention.OPEN_BREAKS_LIMIT)
 
 
+# ── CSY-12: an MCP server that stopped answering the chat ──────────────────
+#
+# chat_connected_systems.md §3.6 and §3.7. After 3 failed turns in a row, the
+# chat writes ONE note for the server in the tenant Redis of the org
+# (`acb_common.mcp_health`, the claim is atomic in all processes). This source
+# gives one row for each open note, kind `server_down`, app `integrations`, to
+# the admin in the `connected_by` of the registry row. A row that names no
+# member (empty, or the move of an old row) goes to each member who holds
+# `integrations:manage`, the gate of the source. So does a row whose admin left
+# the org or lost the right: `resolve_access_in_org`, the one access read, says
+# so (no header). Any other member gets no row.
+# The row opens the server's panel, where the Test button is. A good turn, a
+# good call or a Test that passes deletes the note, so the row goes, and the
+# next outage writes a new one. Each open note also starts one background
+# probe (`mcp_health_probe.schedule`, §3.6 rule 5). The read does not wait on it.
+#
+# The source reads the notes first, and opens no session of its own. Only when
+# one is open does `mcp.enabled_meta` read the rows, under its own
+# `tenant_session(org)`, with no header. That read can move an old row first
+# (`migrate_legacy`), as every registry read does. A server that left the
+# registry, or is off, gets no row. The org comes from the session (R5). `MCP_SERVER_HEALTH_ORGS`
+# gates it inside (SourceAbsent). It gives no feed signal. Its Reach class is
+# `none`: no mail and no push. The client `NEEDS_SOURCE_APP` does not map it,
+# so it never overwrites the count of the `integrations` asks.
+# Fence: `TestTheServerDownSource` in `tests/unit/test_mcp_server_health.py`.
+
+SERVER_DOWN_KINDS = frozenset({"server_down"})
+#: The words of each reason code of ``mcp_health.REASONS``.
+SERVER_DOWN_REASON = {
+    "timeout": "it timed out",
+    "connect_failed": "the connection failed",
+    "server_error": "the server gave an error",
+    "no_answer": "it did not answer",
+}
+
+
+def server_href(name: str) -> str:
+    """The panel of one MCP server in the console, where the Test button is."""
+    return "/integrations?" + urlencode({"view": "connections", "server": name})
+
+
+async def _holds_connect_right(email: str, org: str) -> bool:
+    """True when *email* is an active member of *org* who holds
+    ``integrations:manage``. The one access read, by the org of the session.
+    A fault reads as no: a read error (the read fails closed) and a pool
+    timeout (``IdentityUnavailable``) alike. Then the row goes to each holder
+    of the right, so a fault never hides an outage. It never raises but a
+    cancel."""
+    from acb_auth.access import resolve_access_in_org
+
+    try:
+        access = await resolve_access_in_org(email, org)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the class only
+        logger.warning("shell.needs mcp_health owner unread",
+                       extra={"provider": "mcp_health", "error": type(exc).__name__})
+        return False
+    return bool(access.is_active and access.has(CONNECT_RIGHT))
+
+
+async def _servers_down(user: UserContext) -> Found:
+    from acb_common import mcp_health
+    from gateway.connections import mcp as mcp_registry
+    from gateway.connections import mcp_health_probe
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not mcp_health.health_org_allowed(org):
+        raise SourceAbsent("MCP_SERVER_HEALTH_ORGS does not hold the org")
+    me = str(getattr(user, "email", None) or "").strip().lower()
+    if "@" not in me:
+        return Found([], 0, capped=False)
+    notes = await mcp_health.open_notes(org)
+    if not notes:
+        return Found([], 0, capped=False)
+    rows = {srv.name: srv for srv in await mcp_registry.enabled_meta(org)}
+    # `enabled_meta` gives only connected rows. `live` checks it again, so a
+    # disabled server never gets a probe.
+    mcp_health_probe.schedule(org, [n.server for n in notes
+                                    if n.server in rows and mcp_health_probe.live(rows[n.server])])
+    items: list[Item] = []
+    holds: dict[str, bool] = {}
+    for note in notes:
+        srv = rows.get(note.server)
+        if srv is None:
+            continue
+        owner = str(srv.connected_by or "").strip().lower()
+        if "@" in owner and owner != me:
+            if owner not in holds:
+                holds[owner] = await _holds_connect_right(owner, org)
+            if holds[owner]:
+                continue
+        label = str(srv.label or srv.name)
+        why = SERVER_DOWN_REASON.get(note.reason, SERVER_DOWN_REASON["no_answer"])
+        items.append(_item(
+            id=f"mcp_health:{note.server}", app="integrations", kind="server_down",
+            title=f"{label} is not answering the chat",
+            detail=f"The chat skips it for now, because {why} in 3 turns in a row. "
+                   "Open it and run Test.",
+            href=server_href(note.server),
+            at=datetime.fromtimestamp(note.at, UTC)))
+    shown = _sort(items)[:PER_APP]
+    return Found(shown, len(items), capped=len(items) > PER_APP)
+
+
 # ── CRM: a new record from a web form (CRM-FORMS S8) ────────────────────────
 #
 # crm_conversational.md "S8 build notes", navigation_shell.md §7.2 amendment.
@@ -1748,9 +1890,30 @@ def _mail_wait_items(rows: list[dict[str, Any]]) -> list[Item]:
     return out
 
 
-def _form_notice_items(notices: list[dict[str, Any]]) -> list[Item]:
+#: The group of each form row that is no new record, by the start of its id
+#: (task 5567). The client gives each group its own words
+#: (``FORM_GROUP_LABELS`` in ``lib/shell/myDay.ts``).
+_FORM_GROUPS = (("crm_forms:failed:", "form_failed"), ("crm_forms:full:", "form_full"),
+                ("crm_forms:mail_wait:", "form_mail_wait"), ("crm_forms:taken:", "form_taken"))
+
+
+def _form_groups(items: list[Item], org: Any) -> list[Item]:
+    """Each form row with its ``group``, for an org on ``CRM_FORM_RETRY_ORGS``.
+    For each other org the rows keep their keys, so the bell draws as before."""
+    from gateway.routes.crm import flags
+
+    if flags.form_retry_allowed(org):
+        for item in items:
+            group = next((g for start, g in _FORM_GROUPS if item["id"].startswith(start)), None)
+            if group is not None:
+                item["group"] = group
+    return items
+
+
+def _form_notice_items(notices: list[dict[str, Any]], *, at_failed: bool = False) -> list[Item]:
     """The rows of the form notices. The id of a full row holds the UTC day, so
-    a form gives at most one such row for each day."""
+    a form gives at most one such row for each day. With *at_failed*, the row of
+    the failed answers opens them in the Results tab (task 5567)."""
     from gateway.retrieval.sources import crm_form_href
 
     out: list[Item] = []
@@ -1763,7 +1926,8 @@ def _form_notice_items(notices: list[dict[str, Any]]) -> list[Item]:
                 id=f"crm_forms:failed:{form_id}", app="crm", kind="form_record",
                 title=(f"{row['failed']} form answers did not reach the CRM" if many
                        else "A form answer did not reach the CRM"),
-                detail=name, href=href, at=row.get("failed_at")))
+                detail=name, href=crm_form_href(form_id, failed=True) if at_failed else href,
+                at=row.get("failed_at")))
         if row["full_today"]:
             out.append(_item(
                 id=f"crm_forms:full:{form_id}:{row['day']}", app="crm", kind="form_record",
@@ -1772,7 +1936,56 @@ def _form_notice_items(notices: list[dict[str, Any]]) -> list[Item]:
     return out
 
 
+async def _taken_down(user: UserContext) -> list[Item]:
+    """The web forms that our own staff closed (task 5900), for a CRM admin. A
+    fault costs only these rows, and the log holds the error type only."""
+    from gateway.retrieval.sources import crm_form_href
+    from gateway.routes.crm import access, forms
+
+    if not user.has_permission(access.ADMIN_PERMISSION):
+        return []
+    try:
+        rows = await asyncio.wait_for(
+            forms.my_taken_down(user, limit=PER_APP), FORM_NOTICE_TIMEOUT_S)
+    except Exception as exc:
+        logger.warning("shell.needs form takedowns failed",
+                       extra={"provider": "crm_forms", "error": type(exc).__name__})
+        return []
+    return [_item(
+        id=f"crm_forms:taken:{row['form_id']}", app="crm", kind="form_record",
+        title=branded("Metorite closed a web form"),
+        detail=f"{row.get('name') or 'A form that is gone'}: {row['reason']}",
+        href=crm_form_href(row["form_id"]), at=row.get("at")) for row in rows]
+
+
 async def _crm_forms(user: UserContext) -> Found:
+    # The two reads run at once: a form that our staff closed shows in each
+    # state of the company, and it must not make the other rows wait. The first
+    # read never raises. The fault of the second is raised here, after both end.
+    taken, rows = await asyncio.gather(
+        _taken_down(user), _crm_form_rows(user), return_exceptions=True)
+    if isinstance(taken, BaseException):
+        raise taken
+    if isinstance(rows, SourceAbsent) and taken:
+        return Found(_sort(taken), len(taken), capped=False)
+    if isinstance(rows, BaseException):
+        raise rows
+    records, others = rows
+    # A form that our staff closed comes first, then the waiting mails, then the
+    # admin notices. They come before the records, so new records never push
+    # them out.
+    notices = taken + others
+    items = notices[:FORM_NOTICE_MAX] + _sort(records)
+    shown = _form_groups(_sort(items[:PER_APP]), getattr(user, "organization_id", None))
+    # Each read asks for one row more than the cap, so more rows than the cap
+    # make the count a floor.
+    return Found(shown, len(shown),
+                 capped=len(items) > PER_APP or len(notices) > FORM_NOTICE_MAX)
+
+
+async def _crm_form_rows(user: UserContext) -> tuple[list[Item], list[Item]]:
+    """The record rows, then the notices: the waiting mails and the admin
+    notices. It raises ``SourceAbsent`` when the member has no web forms."""
     from gateway.retrieval.sources import crm_href
     from gateway.routes.crm import access, activities, flags, form_mail, forms
 
@@ -1801,7 +2014,8 @@ async def _crm_forms(user: UserContext) -> Found:
             return []
         try:
             return _sort(_form_notice_items(await asyncio.wait_for(
-                forms.my_form_notices(user, limit=PER_APP + 1), FORM_NOTICE_TIMEOUT_S)))
+                forms.my_form_notices(user, limit=PER_APP + 1), FORM_NOTICE_TIMEOUT_S),
+                at_failed=flags.form_retry_allowed(org)))
         except Exception as exc:
             logger.warning("shell.needs form notices failed",
                            extra={"provider": "crm_forms", "error": type(exc).__name__})
@@ -1820,15 +2034,7 @@ async def _crm_forms(user: UserContext) -> Found:
             return []
 
     waits, admin = await asyncio.gather(mail_waits(), admin_notices())
-    # The waiting mails come first, then the admin notices. The notices come
-    # before the records, so new records never push them out.
-    notices = waits + admin
-    items = notices[:FORM_NOTICE_MAX] + _sort(records)
-    shown = _sort(items[:PER_APP])
-    # Each read asks for one row more than the cap, so more rows than the cap
-    # make the count a floor.
-    return Found(shown, len(shown),
-                 capped=len(items) > PER_APP or len(notices) > FORM_NOTICE_MAX)
+    return records, waits + admin
 
 
 # Approvals runs LAST of the needs providers (the module note). Three of them
@@ -1853,6 +2059,12 @@ register(Provider("integrations", ("integrations",), _integrations,
 # The two flags live inside (SourceAbsent).
 register(Provider("studio_connections", ("studio",), _connection_breaks,
                   CONNECTION_BROKEN_KINDS, app="integrations"))
+# CSY-12: the MCP servers that stopped answering register right after the
+# broken connections. The gate is `feature:integrations` and the right
+# `integrations:manage` (`permission`), the right of the Test. The flag lives
+# inside (SourceAbsent).
+register(Provider("mcp_health", ("integrations",), _servers_down, SERVER_DOWN_KINDS,
+                  permission=CONNECT_RIGHT, app="integrations"))
 # WS-STU J2b-4a: Studio registers before the reminders, so approvals stays last and the reminders stay beside it. The
 # flags live inside. STU-B6c-3b: the right `studio:publish` chooses the app and
 # skill rows inside the run (`hash_permission`), so a member with no right

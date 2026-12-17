@@ -659,11 +659,20 @@ def test_f5_the_question_comes_from_two_stored_fields_only() -> None:
 
 def test_f5_the_decided_scan_lives_in_the_one_org_loop() -> None:
     """No second loop over the orgs and no second scheduler. The decided scan
-    runs inside the loop of ``scan_due_waits``, after its list check."""
+    runs inside the loop of ``scan_due_waits``, after its list check.
+
+    FO-43c-2b (task 6100) adds ONE loop: ``scan_channel_acts``. Q-B of the
+    spec says that the settle of a team channel act has its own loop, gated
+    by ``TEAM_CHANNELS_ORGS`` AND ``DECISIONS_ORGS`` and never by
+    ``WORKFLOW_UNATTENDED_ORGS``. So it cannot live in the loop of
+    ``scan_due_waits``, whose first step is the unattended list check."""
     tree = ast.parse(_SCHEDULER.read_text(encoding="utf-8"))
     org_calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
                  and _name(n.func) == "_organization_ids"]
-    assert len(org_calls) == 2, "a third loop over the orgs"
+    assert len(org_calls) == 3, "a fourth loop over the orgs"
+    channel = _function(_SCHEDULER, "scan_channel_acts")
+    assert len([n for n in ast.walk(channel) if isinstance(n, ast.Call)
+                and _name(n.func) == "_organization_ids"]) == 1
     scan = _function(_SCHEDULER, "scan_due_waits")
     loop = next(n for n in ast.walk(scan) if isinstance(n, ast.For))
     assert isinstance(loop.body[0], ast.If)  # the list check comes first
@@ -761,14 +770,19 @@ def _announce_offenders(root: Path) -> set[str]:
     return found
 
 
-def test_only_the_parked_gate_sends_no_created_event() -> None:
+def test_only_three_callers_send_no_created_event() -> None:
     """``announce=False`` takes a task out of every automation, so only the
     parked gate may pass it, and the human step of STU-E4 (the same loop
-    reason: its task could start the workflow that made it). A ``**``
-    expansion counts as a pass too."""
+    reason: its task could start the workflow that made it). And a task from a
+    team chat (TC-6): its title can hold the words of a private group, and
+    each member with Workflows reads the payload of a run. FO-43c-2a adds the
+    park of a team channel write (``team_channels/acts.py``): its task is the
+    card of the asker, not the act. A ``**`` expansion counts as a pass too."""
     assert _announce_offenders(_ROOT) == {
+        "apps/services/gateway/gateway/routes/team_chats/my_day.py",
         "apps/services/gateway/gateway/routes/workflows/human_step.py",
         "apps/services/gateway/gateway/routes/workflows/park.py",
+        "apps/services/gateway/gateway/team_channels/acts.py",
     }
 
 

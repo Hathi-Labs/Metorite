@@ -148,6 +148,35 @@ export function withoutGuideParam(pathname: string, search: string, hash: string
   return `${pathname}${q ? `?${q}` : ""}${hash}`;
 }
 
+/** Whether the path of an `open` step names a shell job (`?do=<id>`, `doJob.tsx`). */
+export function namesJob(path: string): boolean {
+  const q = path.indexOf("?");
+  if (q < 0) return false;
+  const id = new URLSearchParams(path.slice(q + 1).split("#")[0]).get("do");
+  return !!id && id.trim() !== "";
+}
+
+/**
+ * Whether the address already holds the keys that a path names. An `open`
+ * step names `?tab=leads`, and the pathname alone cannot tell Leads from
+ * Deals. Only the keys that the path names count, and the page may add
+ * others. `guide` and `do` never count: the host removes the first, and the
+ * second runs a job (`namesJob`). A `null` search means the caller did not
+ * say, so it holds.
+ */
+export function queryHeld(path: string, search: string | null): boolean {
+  if (search === null) return true;
+  const q = path.indexOf("?");
+  if (q < 0) return true;
+  const want = new URLSearchParams(path.slice(q + 1).split("#")[0]);
+  const have = new URLSearchParams(search);
+  for (const [key, value] of want) {
+    if (key === GUIDE_PARAM || key === "do") continue;
+    if (have.get(key) !== value) return false;
+  }
+  return true;
+}
+
 /** Whether a step wants a ring on the page. */
 export function stepAnchor(step: GuideStep | undefined): string | null {
   return step && step.kind === "point" ? step.anchor : null;
@@ -179,6 +208,8 @@ export function createGuideRunner(opts: GuideRunnerOptions) {
   let state: GuideState = IDLE;
   const listeners = new Set<() => void>();
   let here: string | null = null;
+  /** The query of the address, or null when the host did not say. */
+  let hereSearch: string | null = null;
   /** The switch: `true` on, `false` off, `null` not known yet. */
   let allowed: boolean | null = opts.allowed ?? null;
   /** The welcome dialog is open, or is about to open: a start or a resume waits. */
@@ -228,8 +259,16 @@ export function createGuideRunner(opts: GuideRunnerOptions) {
       opts.log("guide_anchor_missing", { guide: guide.id, step: i, anchor: null, path: step.path });
       return set({ ...base, phase: "missing" });
     }
-    // Already there: nothing to push.
-    if (here !== null && inAppPathname(step.path) === here) return set({ ...base, phase: "pointing" });
+    // Already there: nothing to push. LCJ-1e: a path that names a job
+    // (`?do=`, `doJob.tsx`) is pushed in place, because the page runs the job
+    // from the address. The pathname does not change, so the step points now.
+    // The same pathname with other keys (`/crm?tab=leads` to `/crm?tab=deals`)
+    // is pushed in place the same way. The step points at once and never waits
+    // for the key, because the page may rewrite the address.
+    if (here !== null && inAppPathname(step.path) === here) {
+      const inPlace = namesJob(step.path) || !queryHeld(step.path, hereSearch);
+      return set({ ...base, phase: "pointing", push: inPlace ? step.path : null });
+    }
     set({ ...base, phase: "opening", push: step.path });
   };
 
@@ -381,8 +420,9 @@ export function createGuideRunner(opts: GuideRunnerOptions) {
     },
 
     /** The route changed. It ends an `opening` wait, and follows a member who opens the next step's page. */
-    routeChanged(pathname: string): void {
+    routeChanged(pathname: string, search: string | null = null): void {
       here = pathname;
+      hereSearch = search;
       const guide = guideOf(state.guideId);
       if (!guide || !isActive(state)) return;
       const cur = guide.steps[state.step];
@@ -390,7 +430,7 @@ export function createGuideRunner(opts: GuideRunnerOptions) {
         return set({ ...state, phase: "pointing", push: null });
       }
       const nxt = guide.steps[state.step + 1];
-      if (nxt && nxt.kind === "open" && state.phase !== "opening" && inAppPathname(nxt.path) === pathname) {
+      if (nxt && nxt.kind === "open" && state.phase !== "opening" && inAppPathname(nxt.path) === pathname && queryHeld(nxt.path, hereSearch)) {
         // The member is already there, so `enter` pushes nothing.
         enter(guide, state.step + 1, null);
       }
@@ -456,7 +496,8 @@ export const nextStep = () => runner.next();
 export const backStep = () => runner.back();
 export const endGuide = (reason: GuideEndReason = "end") => runner.end(reason);
 export const guideAnchorMissing = (anchor: string) => runner.anchorMissing(anchor);
-export const guideRouteChanged = (pathname: string) => runner.routeChanged(pathname);
+export const guideRouteChanged = (pathname: string, search: string | null = null) =>
+  runner.routeChanged(pathname, search);
 export const guidePushed = () => runner.pushed();
 export const offerGuide = (id: string) => runner.offer(id);
 export const acceptGuideOffer = () => runner.acceptOffer();

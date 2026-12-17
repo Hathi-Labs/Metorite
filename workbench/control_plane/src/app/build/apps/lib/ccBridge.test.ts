@@ -9,13 +9,47 @@ import { DoorReadError } from "@/lib/studio/realDoor";
 
 import { READ_REFUSED_WORDS } from "@/lib/studio/screenMemberWords";
 import MAIN_SDK from "./__fixtures__/mainScreenSdk.json";
+import { createRealDoor } from "@/lib/studio/realDoor";
+import { BYTES_REASON, NOT_A_FILE, PART_REFUSED, type FileBytes, type PickRequest } from "@/lib/studio/fileRef";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+
+import { MapRequestError } from "@/lib/maps/requests";
+import { createTileLoader } from "@/lib/maps/tileLoader";
+import type { RouteDoor } from "@/lib/maps/route";
+import type { MapRequest, MapTransport, RouteRequest } from "@/lib/maps/types";
+import { MAP_CREDITS } from "@/lib/maps/words";
 import {
+  ROUTE_REPLACED_REASON,
+  CREDIT_CLICK_REASON,
+  CREDIT_REASON,
+  MAP_CACHE_BYTES,
+  MAP_FETCH_REASON,
+  MAP_REQUEST_REASON,
+  NO_ROUTE_REASON,
+  ROUTE_REQUEST_REASON,
+  createMapCache,
+  openNoOpener,
   APP_METHOD_NAMES,
+  ACCEPT_REASON,
   BridgeCallError,
   NO_ASK_REASON,
+  NO_PICKER_REASON,
+  NO_FILE_REASON,
+  jsonBytes,
+  TransferAnswer,
+  DOWNLOAD_CLICK_REASON,
+  LIVE_DOWNLOADS,
+  saveBytes,
+  type ScreenFilePicker,
   SCREEN_CALL_LIMITS,
   runSeconds,
   type ScreenAskHandler,
+  CLICK_SPAN_MS,
+  createClickGate,
+  hasActivation,
+  pageClickGate,
+  parentActivation,
   acceptsBridgeMessage,
   acceptsFrameLeft,
   bridgeErrorReply,
@@ -486,7 +520,7 @@ function nodeOf(El: typeof FakeElement, link: unknown = null, href: string | nul
 
 /** Run the screen SDK in a fake frame, and keep what it posts to its parent. */
 // STU-LAND (task 5554): the cases below run the code-first SDK unless they pass `codeFirst` false.
-function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, codeFirst = true) {
+function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, codeFirst = true, uploads = false, maps = false, mapsRoute = false) {
   // Each run gets its own Element, so a screen that changes the prototype changes only its own run.
   class Element extends FakeElement {}
   const posted: Record<string, unknown>[] = [];
@@ -525,7 +559,7 @@ function runScreenSdk(nonce = "n-screen", me?: { email: string; name: string }, 
     String,
     Element,
   };
-  const sdk = buildScreenSdk({ slug: "fixture", nonce, me, codeFirst });
+  const sdk = buildScreenSdk({ slug: "fixture", nonce, me, codeFirst, uploads, maps, mapsRoute });
   const code = sdk.replace(/^\s*<script>/, "").replace(/<\/script>\s*$/, "");
   vm.runInNewContext(code, box);
   const reply = (data: Record<string, unknown>) => listeners.message?.forEach((fn) => fn({ source: parent, data }));
@@ -542,7 +576,7 @@ describe("the screen SDK (L1a D4, D5)", () => {
     // STU-CF-R3: `rendered` reports the first paint to the render check, and it is no nav or runtime method.
     // STU-CF-R4: `me` is a value, the viewer of the screen.
     expect(Object.keys(cc)).toEqual(["door", "me", "walk", "rendered"]);
-    // STU-L1c D2: `door.read` and `door.run`, and no other method.
+    // STU-L1c D2: `door.read` and `door.run`. STU-FILE: the file methods come only with `uploads`.
     expect(Object.keys(cc.door)).toEqual(["read", "run"]);
     expect(cc.nav).toBeUndefined();
     expect(win.__ccTest).toBeUndefined();
@@ -1200,6 +1234,198 @@ describe("door.run of the screen dispatcher (STU-L1c)", () => {
   });
 });
 
+// STU-L1e (task 6191, owner answer 106acb63). A real click on Save stores a create or an update at once. The
+// dispatcher sends such a `door.run` to the ask handler with `clicked`, only when the activation of the PARENT is
+// live and began after the last use of the page gate. Mutations run on 2026-12-12, each turned a named case red:
+//   - `parentActivation` answers true with no `navigator.userActivation` -> "fails closed".
+//   - drop `t - usedAt < span` in `take` -> "one write for each activation" (and three more).
+//   - drop the mount `gate?.stamp()` -> "the activation at the mount stores nothing".
+//   - drop the `gate?.stamp()` after a card -> "a click on the card is no Save".
+// Not run: `isAskAction` in place of `isClickAction` ("a delete keeps the card"), and no per-mount cap
+// ("the cap of a mount"). Each case asserts the rule directly.
+describe("the click write of the screen dispatcher (STU-L1e)", () => {
+  /** A gate on a clock and an activation that the test moves. */
+  function world() {
+    const w = { active: false, t: 1_000_000 };
+    const gate = createClickGate({ activation: () => w.active, now: () => w.t });
+    return { w, gate };
+  }
+  /** An ask handler that keeps each call with its `clicked`, and answers at once, or holds the card. */
+  function recordingAsk(hold = false) {
+    const calls: { action: string; args: Record<string, unknown>; clicked: boolean | undefined; answer: (v: unknown) => void }[] = [];
+    const ask: ScreenAskHandler = (action, args, gone, clicked) => new Promise((resolve, reject) => {
+      calls.push({ action, args, clicked, answer: resolve });
+      gone.addEventListener("abort", () => reject(gone.reason), { once: true });
+      if (!hold || clicked) resolve({ ok: true, data: { record: { id: "r1" } } });
+    });
+    return { ask, calls };
+  }
+  const RUN = (action = "object:visit.create", args: unknown = { data: { site: "A" } }) => ({ method: "door.run", args: [action, args] });
+  const door = (): StudioDataDoor => ({ scope: "t", read: async () => [], run: async () => ({ ok: true }) });
+  const many = { calls_per_second: 1000 };
+
+  it("fails closed: the parent activation needs navigator.userActivation, and hasActivation stays as it was", () => {
+    vi.stubGlobal("navigator", {});
+    try {
+      expect(parentActivation()).toBe(false);
+      expect(hasActivation()).toBe(true);
+      vi.stubGlobal("navigator", { userActivation: { isActive: false } });
+      expect(parentActivation()).toBe(false);
+      vi.stubGlobal("navigator", { userActivation: { isActive: "yes" } });
+      expect(parentActivation()).toBe(false);
+      vi.stubGlobal("navigator", { userActivation: { isActive: true } });
+      expect(parentActivation()).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(CLICK_SPAN_MS).toBeGreaterThanOrEqual(5_000);
+    expect(SCREEN_CALL_LIMITS.click_writes_per_mount).toBe(30);
+    expect(pageClickGate()).toBe(pageClickGate());
+  });
+
+  it("one write for each activation: the gate passes once, then only an activation after the span", () => {
+    const { w, gate } = world();
+    expect(gate.take()).toBe(false);
+    w.active = true;
+    expect(gate.take()).toBe(true);
+    expect(gate.take()).toBe(false);
+    w.t += CLICK_SPAN_MS - 1;
+    expect(gate.take()).toBe(false);
+    w.t += 1;
+    expect(gate.take()).toBe(true);
+    // A stamp uses a live activation. With no live activation it does nothing.
+    w.t += CLICK_SPAN_MS;
+    gate.stamp();
+    expect(gate.take()).toBe(false);
+    w.t += CLICK_SPAN_MS;
+    w.active = false;
+    gate.stamp();
+    w.active = true;
+    expect(gate.take()).toBe(true);
+  });
+
+  it("stores a create or an update after a real click, with clicked, and takes no card of L1c", async () => {
+    const { w, gate } = world();
+    const { ask, calls } = recordingAsk();
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate, limits: many });
+    w.active = true;
+    await expect(d(RUN())).resolves.toEqual({ ok: true, data: { record: { id: "r1" } } });
+    w.t += CLICK_SPAN_MS;
+    await d(RUN("object:visit.update", { id: "r1", data: { site: "B" } }));
+    expect(calls.map((c) => [c.action, c.clicked])).toEqual([["object:visit.create", true], ["object:visit.update", true]]);
+    // A click write is no ask: the 5 asks of the mount are all still there.
+    w.active = false;
+    for (let i = 0; i < SCREEN_CALL_LIMITS.asks_per_mount; i += 1) await d(RUN());
+    expect(calls.slice(2).every((c) => c.clicked === undefined)).toBe(true);
+  });
+
+  it("a delete keeps the card, and so do a declared id, a render and an action of another source", async () => {
+    const { w, gate } = world();
+    const { ask, calls } = recordingAsk();
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate, limits: many });
+    w.active = true;
+    for (const action of ["object:visit.delete", "add", "object:visit.render", "tasks.create"]) {
+      await d(RUN(action));
+    }
+    expect(calls.map((c) => c.clicked)).toEqual([undefined, undefined, undefined, undefined]);
+    // The end of each card used the live activation. A new click after the span stores a create.
+    w.t += CLICK_SPAN_MS;
+    await d(RUN());
+    expect(calls.at(-1)?.clicked).toBe(true);
+  });
+
+  it("no activation, or a claim in the args, keeps the card", async () => {
+    const { gate } = world();
+    const { ask, calls } = recordingAsk();
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate, limits: many });
+    await d(RUN());
+    await d(RUN("object:visit.create", { data: { site: "A" }, clicked: true, isTrusted: true, click: "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b" }));
+    expect(calls.map((c) => c.clicked)).toEqual([undefined, undefined]);
+    // A third value names no click either: the frame names an action and its args only.
+    expect(await codeOf(d({ method: "door.run", args: ["object:visit.create", {}, { clicked: true }] }))).toBe("door_refused");
+  });
+
+  it("the flag off keeps L1c, with no read of the gate", async () => {
+    let reads = 0;
+    const gate = createClickGate({ activation: () => { reads += 1; return true; } });
+    const { ask, calls } = recordingAsk();
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickGate: gate });
+    await d(RUN());
+    expect(calls[0].clicked).toBeUndefined();
+    expect(reads).toBe(0);
+  });
+
+  it("the activation at the mount stores nothing: the member came to the page with a click", async () => {
+    const { w, gate } = world();
+    w.active = true;
+    const { ask, calls } = recordingAsk();
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate, limits: many });
+    await d(RUN());
+    expect(calls[0].clicked).toBeUndefined();
+    w.t += CLICK_SPAN_MS;
+    await d(RUN());
+    expect(calls[1].clicked).toBe(true);
+  });
+
+  it("a click on the card is no Save: the end of a card uses the live activation", async () => {
+    const { w, gate } = world();
+    const { ask, calls } = recordingAsk(true);
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate, limits: many });
+    const asked = d(RUN("object:visit.delete", { id: "r1" }));
+    await Promise.resolve();
+    // No click write while a card is open, also with a live activation.
+    w.active = true;
+    w.t += CLICK_SPAN_MS;
+    expect(await codeOf(d(RUN()))).toBe("runtime_busy");
+    // The member clicks Decline: a live activation of the parent, and the card ends.
+    calls[0].answer({ ok: false });
+    await asked;
+    // The screen tries again at once: the activation of the Decline stores nothing.
+    const again = d(RUN());
+    await Promise.resolve();
+    expect(calls.at(-1)?.clicked).toBeUndefined();
+    calls.at(-1)?.answer({ ok: true });
+    await again;
+  });
+
+  it("the cap of a mount: past it, each door.run takes the card", async () => {
+    const { w, gate } = world();
+    const { ask, calls } = recordingAsk();
+    const d = screenDispatcher({ door: door(), navigate: () => undefined, ask, clickWrites: true, clickGate: gate,
+      limits: { ...many, click_writes_per_mount: 2 } });
+    w.active = true;
+    for (let i = 0; i < 3; i += 1) {
+      w.t += CLICK_SPAN_MS;
+      await d(RUN());
+    }
+    expect(calls.map((c) => c.clicked)).toEqual([true, true, undefined]);
+  });
+
+  it("two cells on one page share the gate: one click gives one write", async () => {
+    const { w, gate } = world();
+    const one = recordingAsk();
+    const two = recordingAsk();
+    const a = screenDispatcher({ door: door(), navigate: () => undefined, ask: one.ask, clickWrites: true, clickGate: gate, limits: many });
+    const b = screenDispatcher({ door: door(), navigate: () => undefined, ask: two.ask, clickWrites: true, clickGate: gate, limits: many });
+    w.active = true;
+    await Promise.all([a(RUN()), b(RUN())]);
+    expect([...one.calls, ...two.calls].map((c) => c.clicked).sort()).toEqual([true, undefined]);
+  });
+
+  it("with no ask handler, a click still gets door_refused (L1c D6a)", async () => {
+    const { w, gate } = world();
+    w.active = true;
+    let direct = 0;
+    const d = screenDispatcher({ door: { scope: "t", read: async () => [], run: async () => { direct += 1; return { ok: true }; } },
+      navigate: () => undefined, clickWrites: true, clickGate: gate });
+    w.t += CLICK_SPAN_MS;
+    await expect(d(RUN())).rejects.toMatchObject({ code: "door_refused", reason: NO_ASK_REASON });
+    expect(direct).toBe(0);
+    // The refusal used no activation.
+    expect(gate.take()).toBe(true);
+  });
+});
+
 // STU-CF-R3 (task 5554). A door that names an unknown action refuses the call with the sentence as the reason,
 // before a read and before a write. Mutation: drop the `vet` call in `door.read` -> the first case turns red.
 describe("the screen dispatcher vets an action (STU-CF-R3)", () => {
@@ -1237,6 +1463,19 @@ describe("the screen SDK off STUDIO_CODE_FIRST_ORGS (STU-LAND)", () => {
     expect(buildScreenSdk({ slug, nonce, codeFirst: false, me: { email: "a@b.in", name: "A" } })).toBe(script);
     // Mutation: fill a code-first part with the flag off -> red.
     expect(script).not.toMatch(/VIEWER|MEMBER_WORDS|DEV_REASON|rendered|err\.hint|e\.hint/);
+    // STU-FILE: the file methods need the code-first fact too. Mutation: drop `on &&` of `uploads` -> red.
+    expect(buildScreenSdk({ slug, nonce, uploads: true })).toBe(script);
+  });
+
+  // STU-FILE (dark). Mutation (2026-12-10): fill the file part with `uploads` off -> red.
+  it("holds the file methods only for an org on both flags", () => {
+    const off = runScreenSdk("n-u", undefined, true, false);
+    const on = runScreenSdk("n-u", undefined, true, true);
+    const keys = (r: typeof on) => Object.keys((r.win.cc as { door: object }).door).sort();
+    expect(keys(off)).toEqual(["read", "run"]);
+    expect(keys(on)).toEqual(["download", "file", "pickFile", "read", "run"]);
+    expect(off.sdk).not.toMatch(/PICK_MS|pickFile/);
+    for (const r of [off, on]) expect(r.sdk).not.toMatch(/__(SF|CF|PICK)_[A-Z]+__/);
   });
 
   it("on the fact, holds cc.me, cc.rendered and the member words, and no marker stays", () => {
@@ -1401,5 +1640,823 @@ describe("the walk flag of the screen SDK (task 5761)", () => {
   it("off the fact the walk flag stays out of the script, so it is main's", () => {
     expect(buildScreenSdk({ slug: "s", nonce: "n", walk: true })).toBe(buildScreenSdk({ slug: "s", nonce: "n" }));
     expect(buildScreenSdk({ slug: "s", nonce: "n", walk: true })).not.toMatch(/walk|__WALK__/);
+  });
+});
+
+// ─── STU-FILE Q6 (slice 7, task 5775): the file methods of a screen ───────
+//
+// Mutations, each run once (2026-12-09), each turns a named case red:
+//   - drop `pickRequest` (the args check) of door.pickFile -> "the file methods refuse a path part that leaves the route".
+//   - drop the Content-Disposition check of the real door -> "refuses an answer with no Content-Disposition".
+//   - put an `await` before `picker.pick` -> "opens the picker before any wait".
+//   - drop the `upload_bytes` check -> "refuses a file over the cap before any read".
+//   - drop the `holdsBytes` check of `run` -> "door.run with a File is refused".
+//   - post the reply with no transfer list -> "moves the buffers of a file answer to the frame".
+describe("the file methods of a screen (STU-FILE Q6)", () => {
+  const PKG = "123e4567-e89b-12d3-a456-426614174000";
+  const FID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  const RID = "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
+  const REF = { object: "expense", record: RID, field: "receipt", id: FID };
+  const PNG = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "r.png", { type: "image/png" });
+
+  /** A picker that the test answers. `opened` counts the picks that reached it. */
+  function fakePicker(answer: () => Promise<File | null> = async () => PNG) {
+    const asked: PickRequest[] = [];
+    const picker: ScreenFilePicker = { pick: (req) => { asked.push(req); return answer(); } };
+    return { picker, asked };
+  }
+  /** A real door over a fetch that counts each call, so "no fetch runs" is a fact. */
+  function realOver(make: () => Response) {
+    const urls: string[] = [];
+    const door = createRealDoor({ packageId: PKG, actions: [], fetchImpl: (async (u: RequestInfo | URL) => { urls.push(String(u)); return make(); }) as unknown as typeof fetch });
+    return { door, urls };
+  }
+  const pick = (args: unknown) => ({ method: "door.pickFile", args: [args] });
+
+  it("the file methods refuse a path part that leaves the route", async () => {
+    const { door, urls } = realOver(() => new Response("", { status: 200 }));
+    const { picker, asked } = fakePicker();
+    const d = screenDispatcher({ door, navigate: () => undefined, picker, limits: { calls_per_second: 1000 } });
+    for (const part of ["..", "%2e%2e", "a/b", "a\\b"]) {
+      for (const args of [{ object: part, field: "receipt" }, { object: "expense", field: part }]) {
+        await expect(d(pick(args))).rejects.toMatchObject({ code: "door_refused", reason: PART_REFUSED });
+      }
+      for (const ref of [{ ...REF, object: part }, { ...REF, field: part }, { ...REF, record: part }, { ...REF, id: part }]) {
+        await expect(d({ method: "door.file", args: [ref] })).rejects.toMatchObject({ code: "door_refused", reason: PART_REFUSED });
+        await expect(d({ method: "door.download", args: [ref] })).rejects.toMatchObject({ code: "door_refused", reason: PART_REFUSED });
+      }
+    }
+    for (const id of [FID.toUpperCase(), `${FID}/..`, "not-a-uuid"]) {
+      await expect(d({ method: "door.file", args: [{ ...REF, id }] })).rejects.toMatchObject({ code: "door_refused" });
+      await expect(d({ method: "door.download", args: [{ ...REF, record: id }] })).rejects.toMatchObject({ code: "door_refused" });
+    }
+    expect(asked).toEqual([]);
+    expect(urls).toEqual([]);
+  });
+
+  it("door.file and door.download refuse an answer with no Content-Disposition", async () => {
+    const { door, urls } = realOver(() => new Response(JSON.stringify({ records: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const saved: FileBytes[] = [];
+    const d = screenDispatcher({ door, navigate: () => undefined, picker: fakePicker().picker, save: (f) => { saved.push(f); } });
+    await expect(d({ method: "door.file", args: [REF] })).rejects.toMatchObject({ code: "door_refused", reason: NOT_A_FILE });
+    await expect(d({ method: "door.download", args: [REF] })).rejects.toMatchObject({ code: "door_refused", reason: NOT_A_FILE });
+    expect(saved).toEqual([]);
+    expect(urls).toEqual([`/api/studio/packages/${PKG}/objects/expense/records/${RID}/files/${FID}`, `/api/studio/packages/${PKG}/objects/expense/records/${RID}/files/${FID}`]);
+  });
+
+  it("door.file moves the bytes to the frame, and refuses more than 10 MB", async () => {
+    const bytes = new Uint8Array([37, 80, 68, 70]).buffer;
+    const { door } = realOver(() => new Response(bytes.slice(0), { status: 200, headers: {
+      "Content-Type": "application/pdf", "Content-Length": "4", "Content-Disposition": "attachment; filename=\"a.pdf\"" } }));
+    const d = screenDispatcher({ door, navigate: () => undefined, picker: fakePicker().picker });
+    const out = await d({ method: "door.file", args: [REF] });
+    expect(out).toBeInstanceOf(TransferAnswer);
+    const t = out as TransferAnswer;
+    expect(t.value).toMatchObject({ name: "a.pdf", mime: "application/pdf", size: 4 });
+    expect(t.transfer).toEqual([(t.value as { bytes: ArrayBuffer }).bytes]);
+    const big: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      file: async () => ({ name: "a", mime: "x", size: 1, bytes: new ArrayBuffer(10_000_001) }) };
+    const d2 = screenDispatcher({ door: big, navigate: () => undefined, picker: fakePicker().picker });
+    expect(await codeOf(d2({ method: "door.file", args: [REF] }))).toBe("limit_exceeded");
+  });
+
+  it("door.file takes a slot of the read queue", async () => {
+    let running = 0;
+    let peak = 0;
+    const gates: (() => void)[] = [];
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      file: () => { running += 1; peak = Math.max(peak, running); return new Promise<FileBytes>((r) => gates.push(() => { running -= 1; r({ name: "a", mime: "x", size: 1, bytes: new ArrayBuffer(1) }); })); } };
+    const d = screenDispatcher({ door, navigate: () => undefined, picker: fakePicker().picker });
+    const all = [1, 2, 3].map(() => d({ method: "door.file", args: [REF] }));
+    await new Promise((r) => setTimeout(r, 1));
+    expect(peak).toBe(2);
+    while (gates.length) { gates.shift()!(); await new Promise((r) => setTimeout(r, 1)); }
+    await Promise.all(all);
+  });
+
+  it("door.download saves the file through the parent and answers true", async () => {
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      file: async () => ({ name: "proof.pdf", mime: "application/pdf", size: 3, bytes: new Uint8Array([1, 2, 3]).buffer }) };
+    const saved: FileBytes[] = [];
+    const d = screenDispatcher({ door, navigate: () => undefined, picker: fakePicker().picker, save: (f) => { saved.push(f); } });
+    await expect(d({ method: "door.download", args: [REF] })).resolves.toBe(true);
+    expect(saved.map((f) => [f.name, f.mime, f.bytes.byteLength])).toEqual([["proof.pdf", "application/pdf", 3]]);
+  });
+
+  it("opens the picker before any wait, so the activation of the click still holds", () => {
+    const { picker, asked } = fakePicker(() => new Promise(() => undefined));
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker });
+    void d(pick({ object: "expense", field: "receipt", accept: "image/*" })).catch(() => undefined);
+    // No await ran: the picker opened in the same task as the message.
+    expect(asked).toEqual([{ object: "expense", field: "receipt", accept: "image/*" }]);
+    d.dispose();
+  });
+
+  it("checks the rate first, then the args", async () => {
+    const { picker, asked } = fakePicker();
+    let t = 0;
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker, now: () => t, limits: { calls_per_second: 1 } });
+    await d(pick({ object: "expense", field: "receipt" }));
+    // The second call in the same second: runtime_busy, and the bad args are never read.
+    expect(await codeOf(d(pick({ object: "..", field: "receipt" })))).toBe("runtime_busy");
+    t = 2000;
+    expect(await codeOf(d(pick({ object: "..", field: "receipt" })))).toBe("door_refused");
+    expect(asked).toHaveLength(1);
+  });
+
+  it("refuses a file over the cap before any read: no thumbnail and no upload", async () => {
+    const huge = { name: "big.png", type: "image/png", size: 15 * 1024 * 1024 + 1 } as unknown as File;
+    const { picker } = fakePicker(async () => huge);
+    let thumbs = 0;
+    let uploads = 0;
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      upload: async () => { uploads += 1; return { id: FID, name: "x", mime: "image/png", size: 1 }; } };
+    const d = screenDispatcher({ door, navigate: () => undefined, picker, thumbnail: async () => { thumbs += 1; return null; } });
+    expect(await codeOf(d(pick({ object: "expense", field: "receipt" })))).toBe("limit_exceeded");
+    expect([thumbs, uploads]).toEqual([0, 0]);
+    expect(SCREEN_CALL_LIMITS.upload_bytes).toBe(15 * 1024 * 1024);
+  });
+
+  it("uploads the picked file through the door, and moves the thumbnail to the frame", async () => {
+    const { picker } = fakePicker();
+    const preview = new Uint8Array([255, 216, 255]).buffer;
+    const ups: unknown[][] = [];
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      upload: async (o, f, file) => { ups.push([o, f, file]); return { id: FID, name: "r.jpg", mime: "image/jpeg", size: 7 }; } };
+    const d = screenDispatcher({ door, navigate: () => undefined, picker, thumbnail: async () => preview });
+    const out = (await d(pick({ object: "expense", field: "receipt" }))) as TransferAnswer;
+    expect(out.value).toEqual({ id: FID, name: "r.jpg", mime: "image/jpeg", size: 7, preview });
+    expect(out.transfer).toEqual([preview]);
+    expect(ups).toEqual([["expense", "receipt", PNG]]);
+  });
+
+  it("a door with no upload still opens the picker and makes the thumbnail, sends no byte, and answers id null", async () => {
+    const { picker, asked } = fakePicker();
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker, thumbnail: async () => null });
+    const out = (await d(pick({ object: "expense", field: "receipt" }))) as TransferAnswer;
+    expect(out.value).toEqual({ id: null, name: "r.png", mime: "image/png", size: 8, preview: null });
+    expect(out.transfer).toEqual([]);
+    expect(asked).toHaveLength(1);
+  });
+
+  it("answers null for a cancel, and refuses a type that the accept does not take", async () => {
+    const cancel = fakePicker(async () => null);
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker: cancel.picker });
+    await expect(d(pick({ object: "expense", field: "receipt" }))).resolves.toBeNull();
+    const wrong = fakePicker(async () => new File([new Uint8Array([1])], "a.csv", { type: "text/csv" }));
+    const d2 = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker: wrong.picker, thumbnail: async () => null });
+    await expect(d2(pick({ object: "expense", field: "receipt", accept: "image/*,.pdf" }))).rejects.toMatchObject({ code: "door_refused", reason: ACCEPT_REASON });
+  });
+
+  it("runs one pick at a time, and at most 20 in one mount", async () => {
+    let open: (f: File | null) => void = () => undefined;
+    const { picker } = fakePicker(() => new Promise((r) => { open = r; }));
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker, limits: { calls_per_second: 1000 } });
+    const first = d(pick({ object: "expense", field: "receipt" }));
+    expect(await codeOf(d(pick({ object: "expense", field: "receipt" })))).toBe("runtime_busy");
+    open(null);
+    await first;
+    for (let i = 1; i < 20; i += 1) {
+      const p = d(pick({ object: "expense", field: "receipt" }));
+      open(null);
+      await p;
+    }
+    expect(await codeOf(d(pick({ object: "expense", field: "receipt" })))).toBe("runtime_busy");
+    expect(SCREEN_CALL_LIMITS.uploads_per_mount).toBe(20);
+  });
+
+  // Review P3-2 of PR 4227. Mutation (2026-12-10): read `opts.door.file` with no picker -> red.
+  it("with no picker, door.file and door.download get door_refused, and no file is read", async () => {
+    let reads = 0;
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      file: async () => { reads += 1; return { name: "a", mime: "x", size: 1, bytes: new ArrayBuffer(1) }; } };
+    const d = screenDispatcher({ door, navigate: () => undefined, activation: () => true, save: () => undefined });
+    for (const method of ["door.file", "door.download"]) {
+      await expect(d({ method, args: [REF] })).rejects.toMatchObject({ code: "door_refused", reason: NO_FILE_REASON });
+    }
+    expect(reads).toBe(0);
+  });
+
+  // Review P3-3 of PR 4227. Each level names one child twice, so the JSON of 40 levels holds a million million copies.
+  // Mutations (2026-12-10): drop the cap of `jsonBytes` -> red, after a long freeze. Run `holdsBytes` first -> "comes first" red.
+  it("refuses a small object with a huge JSON at once, and the size check comes first", async () => {
+    let deep: unknown = { x: 1 };
+    for (let i = 0; i < 40; i += 1) deep = { a: deep, b: deep };
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, ask: async () => ({}), picker: fakePicker().picker });
+    const start = performance.now();
+    expect(await codeOf(d({ method: "door.run", args: ["object:expense.create", { data: deep }] }))).toBe("limit_exceeded");
+    expect(performance.now() - start).toBeLessThan(5_000);
+    const both = { note: "x".repeat(2 * 1024 * 1024), photo: PNG };
+    expect(await codeOf(d({ method: "door.run", args: ["object:expense.create", { data: both }] }))).toBe("limit_exceeded");
+  });
+
+  it("jsonBytes with a cap counts what it does with none, below the cap", () => {
+    const rows = { list: Array.from({ length: 3000 }, (_, i) => i % 10), name: "Ünï\"", none: undefined, on: true, at: new Date(0) };
+    expect(jsonBytes(rows, 1024 * 1024)).toBe(jsonBytes(rows));
+    // The places of a list are no part of its JSON, so a long list of short values passes at its real length.
+    const long = Array.from({ length: 300_000 }, () => 1);
+    expect(jsonBytes(long, 1024 * 1024)).toBe(600_001);
+    expect(jsonBytes(long, 600_000)).toBeGreaterThan(600_000);
+  });
+
+  it("with no picker, a pick gets door_refused", async () => {
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined });
+    await expect(d(pick({ object: "expense", field: "receipt" }))).rejects.toMatchObject({ code: "door_refused", reason: NO_PICKER_REASON });
+  });
+
+  it("waits pick_seconds for a pick, in the SDK and in the dispatcher", async () => {
+    const { win, timeouts, posted } = runScreenSdk("n-pick", undefined, true, true);
+    const cc = win.cc as { door: { pickFile: (o: unknown) => Promise<unknown>; file: (r: unknown) => Promise<unknown> } };
+    void cc.door.pickFile({ object: "expense", field: "receipt", accept: "image/*", extra: new Uint8Array(2) }).catch(() => undefined);
+    void cc.door.file({ ...REF, extra: 1 }).catch(() => undefined);
+    expect(timeouts.map((t) => t.ms)).toEqual([300_000, 30_000]);
+    // Only the named keys go up, so no method of the SDK takes bytes from the frame.
+    expect(posted.map((m) => m.args)).toEqual([[{ object: "expense", field: "receipt", accept: "image/*" }], [REF]]);
+    const { picker } = fakePicker(() => new Promise(() => undefined));
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, picker, limits: { pick_seconds: 0.01 } });
+    expect(await codeOf(d(pick({ object: "expense", field: "receipt" })))).toBe("timeout");
+  });
+
+  it("door.run with a File is refused, and the ask handler never sees it", async () => {
+    let asked = 0;
+    const ask = async () => { asked += 1; return {}; };
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, ask, picker: fakePicker().picker });
+    for (const body of [{ data: { photo: PNG } }, { data: { photo: new ArrayBuffer(1) } }, { data: { list: [new Blob([])] } }]) {
+      await expect(d({ method: "door.run", args: ["object:expense.create", body] })).rejects.toMatchObject({ code: "door_refused", reason: BYTES_REASON });
+    }
+    expect(asked).toBe(0);
+  });
+
+  it("moves the buffers of a file answer to the frame", async () => {
+    const sent: { m: Record<string, unknown>; t?: unknown }[] = [];
+    const win = { postMessage: (m: Record<string, unknown>, _o: string, t?: unknown) => sent.push({ m, t }) } as unknown as Window;
+    const frame = { contentWindow: win } as unknown as HTMLIFrameElement;
+    const buf = new ArrayBuffer(3);
+    const dispatcher = Object.assign(async () => new TransferAnswer({ bytes: buf }, [buf]), { dispose: () => undefined });
+    const l = createBridgeListener({ slug: "s", nonce: "n", getFrame: () => frame, current: () => ({ dispatcher }) });
+    l.onMessage({ source: win, data: { __ccsdk: true, id: "r1", method: "door.file", args: [], slug: "s", nonce: "n" } } as unknown as MessageEvent);
+    await new Promise((r) => setTimeout(r, 1));
+    expect(sent).toEqual([{ m: { __ccsdk: true, id: "r1", result: { bytes: buf } }, t: [buf] }]);
+  });
+});
+
+// STU-FILE Q6. The parent saves a download from a `blob:` URL of its own origin, which carries no CSP sandbox and no
+// nosniff. So the Blob is never of the type of the file. Mutation (2026-12-09): make the Blob of `file.mime` -> red.
+describe("saveBytes (STU-FILE Q6)", () => {
+  it("saves through a hidden link with download, from an octet-stream Blob", () => {
+    const made: Blob[] = [];
+    const clicked: { href: string; download: string }[] = [];
+    const g = globalThis as unknown as Record<string, unknown>;
+    const before = { document: g.document, create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    URL.createObjectURL = ((b: Blob) => { made.push(b); return "blob:x/1"; }) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = (() => undefined) as typeof URL.revokeObjectURL;
+    const link = { href: "", download: "", rel: "", style: {} as Record<string, string>, click() { clicked.push({ href: this.href, download: this.download }); }, remove() {} };
+    g.document = { createElement: () => link, body: { appendChild: () => undefined } };
+    try {
+      saveBytes({ name: "proof.html", mime: "text/html", size: 3, bytes: new Uint8Array([60, 98, 62]).buffer });
+    } finally {
+      g.document = before.document;
+      URL.createObjectURL = before.create;
+      URL.revokeObjectURL = before.revoke;
+    }
+    expect(made.map((b) => b.type)).toEqual(["application/octet-stream"]);
+    expect(clicked).toEqual([{ href: "blob:x/1", download: "proof.html" }]);
+  });
+});
+
+// Verifier P2-2 (task 5775). A download needs the activation of a click, one runs at a time, and the frame keeps at
+// most LIVE_DOWNLOADS blob URLs alive. Mutations (2026-12-09): drop the activation check -> "refuses a download with no
+// click" turns red. Drop `downloading` -> "one download at a time" turns red. Drop the shift -> "bounds the live
+// Blobs" turns red.
+describe("door.download is bounded (STU-FILE Q6)", () => {
+  const RID = "7d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
+  const FID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
+  const REF = { object: "expense", record: RID, field: "receipt", id: FID };
+  const file = { name: "a.pdf", mime: "application/pdf", size: 1, bytes: new ArrayBuffer(1) };
+  const picker: ScreenFilePicker = { pick: async () => null };
+
+  it("refuses a download with no click, and reads nothing", async () => {
+    let reads = 0;
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }), file: async () => { reads += 1; return file; } };
+    const d = screenDispatcher({ door, navigate: () => undefined, picker, activation: () => false, save: () => undefined });
+    await expect(d({ method: "door.download", args: [REF] })).rejects.toMatchObject({ code: "door_refused", reason: DOWNLOAD_CLICK_REASON });
+    expect(reads).toBe(0);
+  });
+
+  it("runs one download at a time", async () => {
+    let open: () => void = () => undefined;
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }),
+      file: () => new Promise((r) => { open = () => r(file); }) };
+    const d = screenDispatcher({ door, navigate: () => undefined, picker, activation: () => true, save: () => undefined, limits: { calls_per_second: 1000 } });
+    const first = d({ method: "door.download", args: [REF] });
+    expect(await codeOf(d({ method: "door.download", args: [REF] }))).toBe("runtime_busy");
+    open();
+    await expect(first).resolves.toBe(true);
+    const again = d({ method: "door.download", args: [REF] });
+    await new Promise((r) => setTimeout(r, 1));
+    open();
+    await expect(again).resolves.toBe(true);
+  });
+
+  it("bounds the live Blobs, and frees each one at dispose", async () => {
+    const door: StudioDataDoor = { scope: "t", read: async () => [], run: async () => ({ ok: false }), file: async () => file };
+    const freed: number[] = [];
+    let n = 0;
+    const d = screenDispatcher({ door, navigate: () => undefined, picker, activation: () => true, limits: { calls_per_second: 1000 },
+      save: () => { const k = (n += 1); return () => freed.push(k); } });
+    for (let i = 0; i < 3; i += 1) await d({ method: "door.download", args: [REF] });
+    expect(LIVE_DOWNLOADS).toBe(2);
+    expect(freed).toEqual([1]);
+    d.dispose();
+    expect(freed).toEqual([1, 2, 3]);
+  });
+});
+
+// ── STU-MAPS MAPS-1a D2 and D4 (task 6291): the map lane and the credit opener ────────────────────────────────
+//
+// Mutations, each turns a named case red:
+//   - take from the shared bucket for `maps.tile` -> "never takes from the shared bucket".
+//   - drop a part check of `mapRequestOf` -> "a bad part gets door_refused, and no fetch runs".
+//   - drop the answer cap, or give a boundary file the cap of a tile -> "caps each answer".
+//   - cache a 404 -> "keeps only a 200 in the cache of the page".
+//   - give the kit a rejection for a 429 -> "gives the kit the status".
+//   - accept a URL in `maps.openCredit` -> "opens only the fixed href of one of the 4 credits".
+const MAP_REPO = path.resolve(__dirname, "../../../../../../..");
+const tileCall = (z: number, x: number, y: number) => ({ method: "maps.tile", args: [{ kind: "tile", z, x, y }] });
+const bytesOf = (n: number) => new ArrayBuffer(n);
+
+/** A dispatcher with the lane on, a fake fetch that counts its calls, and a cache of its own. */
+function mapDispatcher(fetch: MapTransport, extra: Parameters<typeof screenDispatcher>[0] extends infer O ? Partial<O> : never = {}) {
+  const calls: MapRequest[] = [];
+  const d = screenDispatcher({
+    door: quickDoor(async () => []),
+    navigate: () => undefined,
+    maps: true,
+    mapCache: createMapCache(MAP_CACHE_BYTES),
+    mapFetch: (r, s) => { calls.push(r); return fetch(r, s); },
+    ...extra,
+  });
+  return { d, calls };
+}
+
+describe("cc.maps in the screen SDK (MAPS-1a D4)", () => {
+  it("is absent off the fact, and the script is main's with the fact and no code-first fact", () => {
+    const { slug, nonce, script } = MAIN_SDK;
+    expect(buildScreenSdk({ slug, nonce, maps: true })).toBe(script);
+    const off = runScreenSdk("n-m", undefined, true, false, false);
+    expect(Object.keys(off.win.cc as object)).not.toContain("maps");
+    expect(off.sdk).not.toMatch(/maps\.tile|openCredit|__SM_MAPS__/);
+  });
+
+  it("on the fact, cc.maps posts only the named keys of one request, and one string for a credit", () => {
+    const on = runScreenSdk("n-m", undefined, true, false, true);
+    const maps = (on.win.cc as { maps: Record<string, (...a: unknown[]) => Promise<unknown>> }).maps;
+    expect(Object.keys(maps).sort()).toEqual(["openCredit", "tile"]);
+    expect(Object.isFrozen(maps)).toBe(true);
+    void maps.tile({ kind: "tile", z: 1, x: 0, y: 1, extra: "x", url: "https://evil.example" }).catch(() => undefined);
+    const sent = on.posted[on.posted.length - 1] as { method: string; args: Record<string, unknown>[]; nonce: string };
+    expect(sent.method).toBe("maps.tile");
+    expect(sent.nonce).toBe("n-m");
+    expect(Object.keys(sent.args[0]).sort()).toEqual(["ext", "kind", "name", "ratio", "stack", "start", "x", "y", "z"]);
+    expect(sent.args[0]).toMatchObject({ kind: "tile", z: 1, x: 0, y: 1 });
+    void maps.openCredit({ toString: () => "DataMeet" }).catch(() => undefined);
+    expect((on.posted[on.posted.length - 1] as { args: unknown[] }).args).toEqual(["DataMeet"]);
+    expect(on.sdk).not.toMatch(/__(SM|SF|CF)_[A-Z]+__/);
+  });
+});
+
+describe("the map lane of the screen dispatcher (MAPS-1a D4)", () => {
+  // D4 as written: the bucket of the lane (60 a second) is above the cap of a member at the gateway (1,200 a minute,
+  // 20 a second). So the 429 of the gateway is the real limit, and the lane passes it to the kit.
+  it("pins its limits as D4 writes them", () => {
+    expect(SCREEN_CALL_LIMITS.map_calls_per_second).toBe(60);
+    expect(SCREEN_CALL_LIMITS.map_calls_at_once).toBe(6);
+    expect(SCREEN_CALL_LIMITS.map_calls_waiting).toBe(64);
+    expect(SCREEN_CALL_LIMITS.map_fetches_per_window).toBe(3_000);
+    expect(SCREEN_CALL_LIMITS.map_window_seconds).toBe(300);
+    expect(SCREEN_CALL_LIMITS.map_tile_bytes).toBe(524_288);
+    expect(SCREEN_CALL_LIMITS.map_boundary_bytes).toBe(1_048_576);
+    expect(MAP_CACHE_BYTES).toBe(32 * 1024 * 1024);
+  });
+
+  it("is no method off the fact, and fetches nothing", async () => {
+    let fetched = 0;
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, mapFetch: async () => { fetched += 1; return bytesOf(1); } });
+    for (const call of [tileCall(0, 0, 0), { method: "maps.openCredit", args: ["DataMeet"] }]) {
+      await expect(d(call)).rejects.toMatchObject({ code: "door_refused", reason: "A screen has no such method." });
+    }
+    expect(fetched).toBe(0);
+  });
+
+  it("never takes from the shared bucket of the door", async () => {
+    const t = 1000;
+    const { d } = mapDispatcher(async () => bytesOf(8), { now: () => t });
+    // 60 map calls in one instant: the bucket of the lane.
+    const map: string[] = [];
+    for (let i = 0; i < 61; i++) map.push(await codeOf(d(tileCall(14, 10000 + i, 7000))));
+    expect(map.filter((c) => c === "ok")).toHaveLength(60);
+    expect(map[60]).toBe("runtime_busy");
+    // The door still has its 20 calls in the same instant.
+    const reads: string[] = [];
+    for (let i = 0; i < 21; i++) reads.push(await codeOf(d(READ)));
+    expect(reads.filter((c) => c === "ok")).toHaveLength(20);
+    expect(reads[20]).toBe("runtime_busy");
+  });
+
+  it("a bad part gets door_refused, and no fetch runs", async () => {
+    const { d, calls } = mapDispatcher(async () => bytesOf(8), { limits: { map_calls_per_second: 1e6, calls_per_second: 1e6 } });
+    const bad: unknown[] = [
+      null, "tile", [1, 2], {}, { kind: "file", name: "x" },
+      { kind: "tile", z: 16, x: 0, y: 0 }, { kind: "tile", z: -1, x: 0, y: 0 }, { kind: "tile", z: 1.5, x: 0, y: 0 },
+      { kind: "tile", z: "1", x: 0, y: 0 }, { kind: "tile", z: 1, x: 2, y: 0 }, { kind: "tile", z: 1, x: 0, y: -1 },
+      { kind: "boundary", name: "../countries" }, { kind: "boundary", name: "districts" },
+      { kind: "glyph", stack: "Comic Sans", start: 0 }, { kind: "glyph", stack: "Noto Sans Regular", start: 100 },
+      { kind: "glyph", stack: "Noto Sans Regular", start: 65536 },
+      { kind: "sprite", name: "evil", ratio: 1, ext: "json" }, { kind: "sprite", name: "light", ratio: 3, ext: "json" },
+      { kind: "sprite", name: "light", ratio: 1, ext: "svg" },
+    ];
+    for (const raw of bad) {
+      await expect(d({ method: "maps.tile", args: [raw] }), JSON.stringify(raw)).rejects.toMatchObject({ code: "door_refused", reason: MAP_REQUEST_REASON });
+    }
+    await expect(d({ method: "maps.tile", args: [{ kind: "tile", z: 0, x: 0, y: 0 }, "more"] })).rejects.toMatchObject({ code: "door_refused" });
+    expect(calls).toEqual([]);
+    // Each kind of the closed set goes through, with only its own keys.
+    for (const ok of [
+      { kind: "tile", z: 15, x: 32767, y: 0 }, { kind: "boundary", name: "india-outline" },
+      { kind: "glyph", stack: "Noto Sans Regular", start: 65280 }, { kind: "sprite", name: "dark", ratio: 2, ext: "png", z: 9 },
+    ]) await expect(d({ method: "maps.tile", args: [ok] })).resolves.toBeInstanceOf(TransferAnswer);
+    expect(calls).toEqual([
+      { kind: "tile", z: 15, x: 32767, y: 0 }, { kind: "boundary", name: "india-outline" },
+      { kind: "glyph", stack: "Noto Sans Regular", start: 65280 }, { kind: "sprite", name: "dark", ratio: 2, ext: "png" },
+    ]);
+  });
+
+  it("gives the kit the status of the BFF: the bytes of a 200 by transfer, a 204, a 404, a 400 and a 429 with its wait", async () => {
+    const answers: Record<string, () => Promise<ArrayBuffer | null>> = {
+      "1/0/0": async () => bytesOf(16),
+      "1/0/1": async () => null,
+      "1/1/0": async () => { throw new MapRequestError(404, "tile"); },
+      "1/1/1": async () => { throw new MapRequestError(400, "tile"); },
+      "2/0/0": async () => { throw new MapRequestError(429, "tile", 2000); },
+      "2/0/1": async () => { throw new MapRequestError(503, "tile"); },
+      "2/1/0": async () => { throw new TypeError("Failed to fetch"); },
+    };
+    const { d } = mapDispatcher(async (r) => answers[r.kind === "tile" ? `${r.z}/${r.x}/${r.y}` : ""]());
+    const ok = (await d(tileCall(1, 0, 0))) as TransferAnswer;
+    expect(ok).toBeInstanceOf(TransferAnswer);
+    expect((ok.value as { status: number }).status).toBe(200);
+    expect(((ok.value as { bytes: ArrayBuffer }).bytes).byteLength).toBe(16);
+    expect(ok.transfer).toEqual([(ok.value as { bytes: ArrayBuffer }).bytes]);
+    await expect(d(tileCall(1, 0, 1))).resolves.toEqual({ status: 204 });
+    await expect(d(tileCall(1, 1, 0))).resolves.toEqual({ status: 404 });
+    await expect(d(tileCall(1, 1, 1))).resolves.toEqual({ status: 400 });
+    await expect(d(tileCall(2, 0, 0))).resolves.toEqual({ status: 429, retryAfterMs: 2000 });
+    await expect(d(tileCall(2, 0, 1))).resolves.toEqual({ status: 503 });
+    await expect(d(tileCall(2, 1, 0))).rejects.toMatchObject({ code: "door_refused", reason: MAP_FETCH_REASON });
+  });
+
+  it("caps each answer: 512 KiB for a tile, a glyph range and a sprite, and 1 MiB for a boundary file", async () => {
+    const size: Record<string, number> = {};
+    const { d } = mapDispatcher(async (r) => bytesOf(size[r.kind]));
+    size.tile = SCREEN_CALL_LIMITS.map_tile_bytes + 1;
+    expect(await codeOf(d(tileCall(3, 1, 1)))).toBe("limit_exceeded");
+    size.glyph = SCREEN_CALL_LIMITS.map_tile_bytes + 1;
+    expect(await codeOf(d({ method: "maps.tile", args: [{ kind: "glyph", stack: "Noto Sans Regular", start: 0 }] }))).toBe("limit_exceeded");
+    size.boundary = 703_308;
+    expect(await codeOf(d({ method: "maps.tile", args: [{ kind: "boundary", name: "countries" }] }))).toBe("ok");
+    size.boundary = SCREEN_CALL_LIMITS.map_boundary_bytes + 1;
+    expect(await codeOf(d({ method: "maps.tile", args: [{ kind: "boundary", name: "india-states" }] }))).toBe("limit_exceeded");
+  });
+
+  // The countries file of 11c is past the cap of a tile, so a boundary file has its own cap. Each built file, glyph
+  // range and sprite of the repo fits its cap.
+  it("each boundary file, glyph range and sprite of the repo fits the cap of its kind", () => {
+    const data = path.join(MAP_REPO, "apps/services/gateway/gateway/maps/data");
+    const sizes = Object.fromEntries(["india-outline", "india-states", "countries"].map((n) => [n, statSync(path.join(data, `${n}.geojson`)).size]));
+    for (const [n, b] of Object.entries(sizes)) expect(b, n).toBeLessThanOrEqual(SCREEN_CALL_LIMITS.map_boundary_bytes);
+    expect(sizes.countries).toBeGreaterThan(SCREEN_CALL_LIMITS.map_tile_bytes);
+    const pub = path.join(MAP_REPO, "workbench/control_plane/public/maps");
+    let largest = 0;
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir)) {
+        const full = path.join(dir, e);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (/\.(pbf|png|json)$/.test(e) && e !== "assets.json") largest = Math.max(largest, statSync(full).size);
+      }
+    };
+    for (const sub of ["glyphs", "sprites"]) walk(path.join(pub, sub));
+    expect(largest).toBeGreaterThan(0);
+    expect(largest).toBeLessThanOrEqual(SCREEN_CALL_LIMITS.map_tile_bytes);
+    expect(readFileSync(path.join(data, "countries.geojson")).byteLength).toBe(sizes.countries);
+  });
+
+  it("runs 6 calls at once, lets 64 wait, and gives the next one runtime_busy", async () => {
+    const gates: (() => void)[] = [];
+    let running = 0;
+    let peak = 0;
+    const { d } = mapDispatcher(
+      () => new Promise((resolve) => {
+        running += 1;
+        peak = Math.max(peak, running);
+        gates.push(() => { running -= 1; resolve(bytesOf(4)); });
+      }),
+      { limits: { map_calls_per_second: 1e6 } },
+    );
+    const all = Array.from({ length: 70 }, (_, i) => d(tileCall(14, i, 0)));
+    expect(await codeOf(d(tileCall(14, 99, 0)))).toBe("runtime_busy");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(gates).toHaveLength(6);
+    while (gates.length) {
+      gates.shift()?.();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    await expect(Promise.all(all)).resolves.toHaveLength(70);
+    expect(peak).toBe(6);
+  });
+
+  // Fix round 1 of the review. Mutations: count a hit of the cache -> the first half fails. Make the window a count for
+  // the life of the frame -> the last line fails, and Try again could never recover the map.
+  it("counts only the fetches, at most 3,000 in 5 minutes, and a frame that reached the cap recovers", async () => {
+    let t = 1_000;
+    const { d, calls } = mapDispatcher(async () => bytesOf(4), { now: () => t, limits: { map_calls_per_second: 1e9 } });
+    // 4,000 asks for one tile: one fetch, and each other ask is a hit of the cache, which counts for nothing.
+    for (let i = 0; i < 4_000; i++) await d(tileCall(0, 0, 0));
+    expect(calls).toHaveLength(1);
+    // 2,999 more fetches fill the window. The next fetch is refused, and a hit still answers.
+    for (let i = 0; i < 2_999; i++) await d(tileCall(14, i, 1));
+    expect(calls).toHaveLength(3_000);
+    expect(await codeOf(d(tileCall(14, 5_000, 1)))).toBe("runtime_busy");
+    expect(await codeOf(d(tileCall(0, 0, 0)))).toBe("ok");
+    // Within the window the cap holds. When the old fetches age out, the frame fetches again.
+    t += 299_000;
+    expect(await codeOf(d(tileCall(14, 5_001, 1)))).toBe("runtime_busy");
+    t += 1_001;
+    expect(await codeOf(d(tileCall(14, 5_002, 1)))).toBe("ok");
+  });
+
+  it("keeps only a 200 in the cache of the page, which the frames of one page share", async () => {
+    const cache = createMapCache(MAP_CACHE_BYTES);
+    let n = 0;
+    const fetch: MapTransport = async (r) => {
+      n += 1;
+      if (r.kind === "tile" && r.z === 2) throw new MapRequestError(404, "tile");
+      return r.kind === "tile" && r.z === 3 ? null : new Uint8Array([1, 2, 3]).buffer;
+    };
+    const a = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, maps: true, mapCache: cache, mapFetch: fetch });
+    const b = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, maps: true, mapCache: cache, mapFetch: fetch });
+    const first = (await a(tileCall(1, 0, 0))) as TransferAnswer;
+    // The frame takes the buffer that moved. The cache keeps its own copy.
+    structuredClone(first.value, { transfer: first.transfer });
+    const second = (await b(tileCall(1, 0, 0))) as TransferAnswer;
+    expect(new Uint8Array((second.value as { bytes: ArrayBuffer }).bytes)).toEqual(new Uint8Array([1, 2, 3]));
+    expect(n).toBe(1);
+    // A 404 of a flag that is off, and a missing tile, go to the BFF each time.
+    for (const dsp of [a, b]) {
+      await dsp(tileCall(2, 0, 0));
+      await dsp(tileCall(3, 0, 0));
+    }
+    expect(n).toBe(5);
+    const small = createMapCache(10);
+    small.set("a", bytesOf(6));
+    small.set("b", bytesOf(6));
+    expect(small.get("a")).toBeUndefined();
+    expect(small.bytes).toBe(6);
+  });
+
+  // The 11c tile loader joins the asks of one page, so the ancestor ladder of a sparse source costs one lane call for
+  // each z/x/y. A view of 12 tiles at zoom 14 over Dubai, where the file holds data at zoom 6 only: each missing tile
+  // asks its ancestors up to 10 levels. With no join, that is 12 + 12 x 8 = 108 calls.
+  it("counts the sparse ladder: each z/x/y of a view of 12 tiles at zoom 14 is one lane call", async () => {
+    const { d } = mapDispatcher(async (r) => (r.kind === "tile" && r.z <= 6 ? bytesOf(8) : null), { limits: { map_calls_per_second: 1e6 } });
+    const lane: MapTransport = async (request) => {
+      const out = (await d({ method: "maps.tile", args: [request] })) as TransferAnswer | { status: number };
+      return out instanceof TransferAnswer ? (out.value as { bytes: ArrayBuffer }).bytes : null;
+    };
+    const loader = createTileLoader((key, signal) => {
+      const [z, x, y] = key.split("/").map(Number);
+      return lane({ kind: "tile", z, x, y }, signal);
+    });
+    // Dubai at zoom 14: x 10708 to 10711, y 7016 to 7018. The four columns share 2 parents at zoom 13.
+    const view: [number, number, number][] = [];
+    for (let x = 10708; x <= 10711; x++) for (let y = 7016; y <= 7018; y++) view.push([14, x, y]);
+    const ancestors = new Set<string>();
+    await Promise.all(view.map(async ([z0, x0, y0]) => {
+      if ((await loader.load(`${z0}/${x0}/${y0}`)) !== null) return;
+      for (let up = 1; up <= 10; up++) {
+        const [z, x, y] = [z0 - up, x0 >> up, y0 >> up];
+        ancestors.add(`${z}/${x}/${y}`);
+        if ((await loader.load(`${z}/${x}/${y}`)) !== null) return;
+      }
+    }));
+    expect(view).toHaveLength(12);
+    expect(loader.calls).toBe(12 + ancestors.size);
+    expect(loader.calls).toBe(23);
+  });
+});
+
+describe("the credit opener of a screen (MAPS-1a D2)", () => {
+  it("opens only the fixed href of one of the 4 credits, with noopener, and only from a click", async () => {
+    const opened: string[] = [];
+    let active = true;
+    const { d } = mapDispatcher(async () => null, { openUrl: (href) => opened.push(href), activation: () => active, limits: { calls_per_second: 1e6 } });
+    expect(MAP_CREDITS.map((c) => c.name)).toEqual(["DataMeet", "Natural Earth", "Protomaps", "© OpenStreetMap"]);
+    for (const c of MAP_CREDITS) await expect(d({ method: "maps.openCredit", args: [c.name] })).resolves.toBe(true);
+    expect(opened).toEqual(MAP_CREDITS.map((c) => c.href));
+    for (const bad of [["https://evil.example"], ["DataMeet "], [3], [], ["DataMeet", "https://evil.example"], [{ name: "DataMeet" }]]) {
+      await expect(d({ method: "maps.openCredit", args: bad }), JSON.stringify(bad)).rejects.toMatchObject({ code: "door_refused", reason: CREDIT_REASON });
+    }
+    active = false;
+    await expect(d({ method: "maps.openCredit", args: ["DataMeet"] })).rejects.toMatchObject({ code: "door_refused", reason: CREDIT_CLICK_REASON });
+    expect(opened).toHaveLength(4);
+  });
+
+  it("the parent opens a new tab with noopener and noreferrer", () => {
+    const open = vi.fn();
+    vi.stubGlobal("window", { open });
+    try {
+      openNoOpener("https://www.openstreetmap.org/copyright");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(open).toHaveBeenCalledWith("https://www.openstreetmap.org/copyright", "_blank", "noopener,noreferrer");
+  });
+});
+
+// ── STU-MAPS MAPS-2 D6 (task 6250): the road route of a screen ───────────────────────────────────────────────
+//
+// Mutations run on 2026-12-13, each turns a named case red:
+//   - drop the route fact from the marker (`maps ? MAPS_ROUTE_SDK`) -> "is absent off the route fact".
+//   - send the whole point on (`request` -> `args[0]`) -> "sends only the two numbers of each point".
+//   - take from the shared bucket for `maps.route` -> "has its own small bucket".
+//   - drop `routing` -> "runs one route at a time".
+
+describe("cc.maps.route in the screen SDK (MAPS-2 D6)", () => {
+  it("is absent off the route fact, and the script with the maps fact is the script of MAPS-1a", () => {
+    const tilesOnly = buildScreenSdk({ slug: "fixture", nonce: "n-r", codeFirst: true, maps: true });
+    expect(buildScreenSdk({ slug: "fixture", nonce: "n-r", codeFirst: true, maps: true, mapsRoute: false })).toBe(tilesOnly);
+    expect(tilesOnly).not.toMatch(/maps\.route|__SM_ROUTE__/);
+    // The route fact does nothing without the maps fact, or without the code-first fact.
+    expect(buildScreenSdk({ slug: "fixture", nonce: "n-r", codeFirst: true, mapsRoute: true }))
+      .toBe(buildScreenSdk({ slug: "fixture", nonce: "n-r", codeFirst: true }));
+    const { slug, nonce, script } = MAIN_SDK;
+    expect(buildScreenSdk({ slug, nonce, maps: true, mapsRoute: true })).toBe(script);
+    const off = runScreenSdk("n-r", undefined, true, false, true, false);
+    expect(Object.keys((off.win.cc as { maps: object }).maps).sort()).toEqual(["openCredit", "tile"]);
+  });
+
+  it("on the route fact, cc.maps.route posts only points and profile", () => {
+    const on = runScreenSdk("n-r", undefined, true, false, true, true);
+    const maps = (on.win.cc as { maps: Record<string, (...a: unknown[]) => Promise<unknown>> }).maps;
+    expect(Object.keys(maps).sort()).toEqual(["openCredit", "route", "tile"]);
+    void maps.route({ points: [{ lat: 1, lng: 2 }], profile: "bike", url: "https://evil.example" }).catch(() => undefined);
+    // Fix round 1: a route may wait in the slot of the parent, so its call has the longer limit.
+    expect(on.timeouts[on.timeouts.length - 1].ms).toBe(SCREEN_CALL_LIMITS.route_seconds * 1000);
+    const sent = on.posted[on.posted.length - 1] as { method: string; args: Record<string, unknown>[] };
+    expect(sent.method).toBe("maps.route");
+    expect(Object.keys(sent.args[0]).sort()).toEqual(["points", "profile"]);
+    expect(on.sdk).not.toMatch(/__(SM|SF|CF)_[A-Z]+__/);
+  });
+});
+
+describe("the route lane of the screen dispatcher (MAPS-2 D6)", () => {
+  const A = { lat: 12.975601, lng: 77.606543 };
+  const B = { lat: 12.950743, lng: 77.584777 };
+  const RESULT = { distance_m: 4301, duration_s: 603, line: "a", bbox: [0, 0, 1, 1], legs: [], steps: [], provider: "openrouteservice", at: "t", attribution: "x" };
+  const routeCall = (q: unknown) => ({ method: "maps.route", args: [q] });
+  /** A door with a route that records each request and answers with `answer`. */
+  function routeDoor(answer: () => Promise<unknown> = async () => RESULT) {
+    const asked: unknown[] = [];
+    const door: StudioDataDoor & RouteDoor = { ...quickDoor(async () => []), route: async (r: RouteRequest) => { asked.push(r); return (await answer()) as never; } };
+    return { door, asked };
+  }
+
+  it("pins its limits", () => {
+    expect(SCREEN_CALL_LIMITS.route_calls_per_second).toBe(2);
+    expect(SCREEN_CALL_LIMITS.routes_per_mount).toBe(100);
+  });
+
+  it("is no method off the route fact, or with the route fact and no maps fact", async () => {
+    const { door, asked } = routeDoor();
+    for (const opts of [{ maps: true }, { mapsRoute: true }, {}]) {
+      const d = screenDispatcher({ door, navigate: () => undefined, ...opts });
+      await expect(d(routeCall({ points: [A, B] }))).rejects.toMatchObject({ code: "door_refused", reason: "A screen has no such method." });
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it("sends only the two numbers of each point, at 6 decimals, and the profile", async () => {
+    const { door, asked } = routeDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true });
+    const named = { lat: 12.9756014, lng: 77.6065439, id: "r1", label: "Acme site, MG Road" };
+    await expect(d(routeCall({ points: [named, B], profile: "walk" }))).resolves.toEqual(RESULT);
+    expect(asked).toEqual([{ points: [{ lat: 12.975601, lng: 77.606544 }, B], profile: "walk" }]);
+    expect(JSON.stringify(asked)).not.toMatch(/Acme|label|r1/);
+  });
+
+  it("a bad request gets door_refused with plain words, and the door is not asked", async () => {
+    const { door, asked } = routeDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true, limits: { route_calls_per_second: 1e6 } });
+    const bad: unknown[] = [
+      null, "A to B", { points: [A] }, { points: Array(26).fill(A) }, { points: [A, { lat: 91, lng: 0 }] },
+      { points: [A, { lat: "12", lng: 77 }] }, { points: [A, B], profile: "plane" }, { points: [A, null] },
+    ];
+    for (const q of bad) {
+      await expect(d(routeCall(q)), JSON.stringify(q)).rejects.toMatchObject({ code: "door_refused", reason: ROUTE_REQUEST_REASON });
+    }
+    await expect(d({ method: "maps.route", args: [{ points: [A, B] }, "more"] })).rejects.toMatchObject({ code: "door_refused" });
+    expect(asked).toEqual([]);
+    expect(ROUTE_REQUEST_REASON).not.toMatch(/\b(actions?|args?|sources?|calls?|door|bridge|method|manifest|schema|sdk|handler|nonce)\b/i);
+  });
+
+  it("a door with no route refuses with plain words", async () => {
+    const d = screenDispatcher({ door: quickDoor(async () => []), navigate: () => undefined, maps: true, mapsRoute: true });
+    await expect(d(routeCall({ points: [A, B] }))).rejects.toMatchObject({ code: "door_refused", reason: NO_ROUTE_REASON });
+  });
+
+  it("keeps the plain sentence of a refusal of the gateway", async () => {
+    const words = "This company has used all of its road routes for today. Try again tomorrow.";
+    const { door } = routeDoor(async () => { throw Object.assign(new Error(words), { name: "MapRouteError", status: 429 }); });
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true });
+    await expect(d(routeCall({ points: [A, B] }))).rejects.toMatchObject({ code: "door_refused", reason: words });
+  });
+
+  // Fix round 1 (P1). Mutations run on 2026-12-13: refuse a call while a route runs (`runtime_busy`) -> "two quick
+  // asks give two answers". Keep the older waiter -> "a third ask replaces the waiter".
+  /** A door whose routes end only when the test releases them, in order. */
+  function heldDoor() {
+    const asked: unknown[] = [];
+    const releases: (() => void)[] = [];
+    const door: StudioDataDoor & RouteDoor = {
+      ...quickDoor(async () => []),
+      route: (r: RouteRequest) => new Promise((resolve) => {
+        asked.push(r);
+        releases.push(() => resolve({ ...RESULT, profile: r.profile } as never));
+      }),
+    };
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+    return { door, asked, releases, settle };
+  }
+
+  it("two quick asks give two answers: the second waits in the slot and runs next", async () => {
+    const { door, asked, releases, settle } = heldDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true, limits: { route_calls_per_second: 1e6 } });
+    const car = d(routeCall({ points: [A, B], profile: "car" }));
+    const walk = d(routeCall({ points: [A, B], profile: "walk" }));
+    await settle();
+    expect(asked).toHaveLength(1);
+    releases[0]();
+    await expect(car).resolves.toMatchObject({ profile: "car" });
+    await settle();
+    expect(asked).toHaveLength(2);
+    releases[1]();
+    await expect(walk).resolves.toMatchObject({ profile: "walk" });
+  });
+
+  it("a third ask replaces the waiter, which gets plain words and spends nothing", async () => {
+    const { door, asked, releases, settle } = heldDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true, limits: { route_calls_per_second: 1e6 } });
+    const first = d(routeCall({ points: [A, B], profile: "car" }));
+    const older = d(routeCall({ points: [A, B], profile: "bike" }));
+    const newer = d(routeCall({ points: [A, B], profile: "walk" }));
+    await expect(older).rejects.toMatchObject({ code: "door_refused", reason: ROUTE_REPLACED_REASON });
+    expect(ROUTE_REPLACED_REASON).not.toMatch(/\b(actions?|args?|sources?|calls?|door|bridge|method|manifest|schema|sdk|handler|nonce)\b/i);
+    releases[0]();
+    await first;
+    await settle();
+    releases[1]();
+    await expect(newer).resolves.toMatchObject({ profile: "walk" });
+    expect((asked as { profile: string }[]).map((r) => r.profile)).toEqual(["car", "walk"]);
+  });
+
+  it("runs at most 100 routes for each mount, and gives each its own time limit", async () => {
+    expect(SCREEN_CALL_LIMITS.route_seconds).toBe(45);
+    const { door } = routeDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true, limits: { route_calls_per_second: 1e6, routes_per_mount: 3 } });
+    for (let i = 0; i < 3; i++) expect(await codeOf(d(routeCall({ points: [A, B] })))).toBe("ok");
+    expect(await codeOf(d(routeCall({ points: [A, B] })))).toBe("runtime_busy");
+  });
+
+  it("has its own small bucket, and never takes from the shared bucket of the door", async () => {
+    const t = 1000;
+    const { door } = routeDoor();
+    const d = screenDispatcher({ door, navigate: () => undefined, maps: true, mapsRoute: true, now: () => t });
+    expect(await codeOf(d(routeCall({ points: [A, B] })))).toBe("ok");
+    expect(await codeOf(d(routeCall({ points: [A, B] })))).toBe("ok");
+    expect(await codeOf(d(routeCall({ points: [A, B] })))).toBe("runtime_busy");
+    const reads: string[] = [];
+    for (let i = 0; i < 21; i++) reads.push(await codeOf(d(READ)));
+    expect(reads.filter((c) => c === "ok")).toHaveLength(20);
+  });
+
+  it("the real door posts the route to the BFF, and the sample door answers a straight line with no fetch", async () => {
+    const posted: { url: string; body: unknown }[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      posted.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      return new Response(JSON.stringify(RESULT), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const real = createRealDoor({ packageId: "123e4567-e89b-12d3-a456-426614174000", actions: [], fetchImpl });
+    const d = screenDispatcher({ door: real, navigate: () => undefined, maps: true, mapsRoute: true });
+    await expect(d(routeCall({ points: [A, B] }))).resolves.toMatchObject({ distance_m: 4301, provider: "openrouteservice" });
+    expect(posted).toEqual([{ url: "/api/maps/route", body: { points: [A, B], profile: "car" } }]);
   });
 });

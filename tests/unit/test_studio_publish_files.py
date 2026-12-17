@@ -549,3 +549,15 @@ def test_the_r8_suite_is_named_in_the_ci_skip_guard() -> None:
 
     assert "tests/unit/test_studio_publish_files_r8.py" in r8_lists.must_run()
 
+
+
+async def test_one_version_gives_its_own_files() -> None:
+    """``version_files``: the files of that version, or an empty map for none. The R8 half holds the owner
+    and the org (``test_studio_publish_files_r8.py``)."""
+    db = FakeDB(draft=SCREEN, live=2, versions={1: None, 2: {"screens/Old.tsx": "x\n"}})
+    assert await store.version_files(db, ANA, PID, 2) == {"screens/Old.tsx": "x\n"}
+    assert await store.version_files(db, ANA, PID, 1) == {}
+    assert await store.version_files(db, ANA, PID, 9) == {}
+    assert db.writes == []
+    with pytest.raises(store.PackageStoreError):
+        await store.version_files(db, ANA, PID, 0)

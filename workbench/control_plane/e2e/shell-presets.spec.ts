@@ -53,7 +53,7 @@ const EMPTY = { preset: null, answered: null, pins: null, known: null, cardOrder
  * Appearance is an Admin app for every member since GL-11 (8f497e7b8,
  * 2026-11-01), so it sits in `known` too, and no answer stars it.
  */
-const KNOWN = ["/calendar", "/email", "/projects", "/people", "/chat", "/approvals", "/settings/appearance", "/integrations"];
+const KNOWN = ["/calendar", "/email", "/projects", "/people", "/team-chats", "/chat", "/approvals", "/settings/appearance", "/integrations"];
 
 /** A stored Engineer layout: Personal Center, and the preset's apps. */
 const ENGINEER_STARS = ["/calendar", "/email", "/projects", "/chat"];
@@ -170,7 +170,7 @@ async function shape(page: Page, root = sidebar(page)): Promise<[string, string[
   );
 }
 
-const tick = (page: Page, name: string) => appsStep(page).getByRole("checkbox", { name });
+const tick = (page: Page, name: string) => appsStep(page).getByRole("checkbox", { name, exact: true });
 
 test.use({ viewport: { width: 1280, height: 860 } });
 
@@ -262,7 +262,7 @@ test("Skip for now is stored, a reload does not ask again, and every app shows",
   // Personal Center first, and every category the member holds an app in.
   await expect.poll(() => shape(page)).toEqual([
     ["personal", ["Calendar", "My Email"]],
-    ["across", ["Projects", "People"]],
+    ["across", ["Projects", "People", "Team chats"]],
     ["studio", ["Chat"]],
     ["admin", ["Approvals", "Appearance", "Integrations"]],
   ]);
@@ -905,7 +905,7 @@ test("a production NS-7 row with Chat pinned: Chat sits under AI Studio, and eve
   // No `known`, so every held app shows, each under its own category.
   await expect.poll(() => shape(page)).toEqual([
     ["personal", ["Calendar", "My Email"]],
-    ["across", ["Projects", "People"]],
+    ["across", ["Projects", "People", "Team chats"]],
     ["studio", ["Chat"]],
     ["admin", ["Approvals", "Appearance", "Integrations"]],
   ]);
@@ -916,13 +916,13 @@ test("a production NS-7 row with Chat pinned: Chat sits under AI Studio, and eve
   const launcher = page.getByRole("dialog", { name: "All apps" });
   await launcher.getByRole("button", { name: "Hide Chat from sidebar" }).click();
   expect(store.puts.at(-1)).toMatchObject({
-    pins: ["/calendar", "/email", "/projects", "/people", "/approvals", "/settings/appearance", "/integrations"],
+    pins: ["/calendar", "/email", "/projects", "/people", "/team-chats", "/approvals", "/settings/appearance", "/integrations"],
     known: KNOWN,
   });
   await page.keyboard.press("Escape");
   await expect.poll(() => shape(page)).toEqual([
     ["personal", ["Calendar", "My Email"]],
-    ["across", ["Projects", "People"]],
+    ["across", ["Projects", "People", "Team chats"]],
     ["admin", ["Approvals", "Appearance", "Integrations"]],
   ]);
   // Show it again: back under AI Studio.
@@ -942,7 +942,7 @@ test("every category's apps can be hidden: Personal Center, AI Studio and Admin 
     await launcher.getByRole("button", { name: `Hide ${name} from sidebar` }).click();
   }
   await page.keyboard.press("Escape");
-  await expect.poll(() => shape(page)).toEqual([["across", ["Projects", "People"]]]);
+  await expect.poll(() => shape(page)).toEqual([["across", ["Projects", "People", "Team chats"]]]);
 });
 
 test("Undo puts back the layout from before the hide, exactly", async ({ page }) => {

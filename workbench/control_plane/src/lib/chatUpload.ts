@@ -6,7 +6,8 @@
  * - `CHAT_UPLOAD_ACCEPT`: the kinds the gateway's upload route takes
  *   (`routes/workspace.py` `_ALLOWED_EXTENSIONS`). The client refuses only
  *   what the gateway refuses. A kind that `read_attachment` cannot read
- *   still uploads, and the tool then says which kinds it reads.
+ *   still uploads, and the tool then says which kinds it reads. The gateway
+ *   refuses a `.doc`, `.xls` or `.ppt` that is no Office file by its bytes.
  * - `CHAT_UPLOAD_MAX_BYTES`: the gateway's cap of one file, so a big file is
  *   refused here before it crosses the network.
  * - `uploadErrorMessage`: the sentence a member reads when the gateway
@@ -21,10 +22,11 @@
 /** The kinds the gateway's upload route takes, in its order. */
 export const CHAT_UPLOAD_ACCEPT: readonly string[] = [
   ".md", ".txt", ".pdf", ".docx", ".pptx", ".xlsx", ".csv", ".tsv",
-  ".odt", ".ods", ".odp", ".rtf",
+  ".odt", ".ods", ".odp", ".rtf", ".eml", ".doc", ".xls", ".ppt",
   ".json", ".yaml", ".yml", ".xml", ".html", ".htm", ".css", ".js", ".ts",
   ".py", ".sh", ".ps1", ".toml", ".ini", ".cfg",
   ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
+  ".tif", ".tiff", ".bmp", ".msg", ".ics", ".vcf", ".docm", ".xlsm", ".pptm",
   ".mp3", ".wav", ".mp4", ".webm",
   ".zip", ".tar", ".gz", ".bz2", ".7z",
   ".log", ".sql", ".db", ".sqlite",

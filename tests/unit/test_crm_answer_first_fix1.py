@@ -183,7 +183,8 @@ async def test_with_an_act_and_a_crm_ask_both_pending_yes_never_saves_a_rule(
     async def has_pending(req):
         return True
 
-    async def settle(req, message):
+    async def settle(req, message, *, forwarded):
+        assert forwarded is False
         voided.append(message)
         return None  # "yes" is no Confirm: the act closes, and the message runs
 
@@ -192,7 +193,7 @@ async def test_with_an_act_and_a_crm_ask_both_pending_yes_never_saves_a_rule(
         return "Saved for you."
 
     async def thread_turns(session_id, message_id):
-        return "yes", []
+        return "yes", [], False  # task 4715: the member typed it
 
     async def nothing(*args, **kwargs):
         return None
@@ -261,6 +262,7 @@ async def test_the_purge_reaches_the_crm_in_the_admin_route(db) -> None:
     out = await purge_member(PRIYA, admin=OWNER)
     assert any(s.startswith("UPDATE crm_business_rules SET created_by") for s in db.crm_purge)
     assert any("FOR UPDATE" in s and "crm_sync_cursors" in s for s in db.crm_purge)
+    assert any("SET pinned_by" in s for s in db.crm_purge)  # CRX 5e
     # The member's own rules are a counted row of the delete list.
     assert out.deleted["crm_member_rules"] == 0
 

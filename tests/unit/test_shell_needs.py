@@ -353,7 +353,8 @@ class TestTheFeatureGate:
                                       "approvals": "absent", "projects": "absent",
                                       "email": "absent", "providers": "absent",
                                       "integrations": "absent", "studio_timers": "absent",
-                                      "studio_connections": "absent", "crm_forms": "absent"}}
+                                      "studio_connections": "absent", "mcp_health": "absent",
+                                      "crm_forms": "absent"}}
         assert fakes.calls == []
 
     def test_a_member_without_approvals_gets_no_pending_action(self, fakes):
@@ -575,7 +576,8 @@ class TestTheAnswer:
                                      "approvals": "absent", "projects": "ok",
                                      "email": "ok", "providers": "absent",
                                      "integrations": "absent", "studio_timers": "absent",
-                                     "studio_connections": "absent", "crm_forms": "absent"}
+                                     "studio_connections": "absent", "mcp_health": "absent",
+                                     "crm_forms": "absent"}
 
 
 class TestTheClock:
@@ -849,6 +851,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("studio_timers") == "absent"
         # I10a-2b: `studio_connections` is absent for a member without `feature:studio`.
         assert answer["sources"].pop("studio_connections") == "absent"
+        # CSY-12: `mcp_health` is absent without `integrations:manage`.
+        assert answer["sources"].pop("mcp_health") == "absent"
         # CRM-FORMS S8: `crm_forms` is absent for a member without `feature:crm`.
         assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
@@ -861,6 +865,7 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("integrations") == "absent"
         assert answer["sources"].pop("studio_timers") == "absent"
         assert answer["sources"].pop("studio_connections") == "absent"
+        assert answer["sources"].pop("mcp_health") == "absent"
         assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
         assert fakes.calls == []
@@ -1600,7 +1605,9 @@ class TestTheConnectionAskSource:
         assert order.index("integrations") == order.index("email") + 1
         # WS-STU I10a-2b: `studio_connections` sits between the asks and `studio`.
         assert order.index("integrations") == order.index("studio_connections") - 1
-        assert order.index("studio_connections") == order.index("studio") - 1
+        # CSY-12: `mcp_health` sits between `studio_connections` and `studio`.
+        assert order.index("studio_connections") == order.index("mcp_health") - 1
+        assert order.index("mcp_health") == order.index("studio") - 1
         assert order[-1] == "approvals"
 
 
@@ -1988,7 +1995,7 @@ class TestTheFormBell:
     @staticmethod
     def _on(monkeypatch, rows: list, *, crm: str = "*", forms: str = "*",
             refuse: int | None = None, notices: list | None = None,
-            mail: str = "", waits: list | None = None) -> dict:
+            mail: str = "", waits: list | None = None, taken: list | None = None) -> dict:
         """The settings, the access rule and the read as fakes. The answer
         records each call of the access rule and of the read."""
         from acb_common import get_settings
@@ -2017,6 +2024,12 @@ class TestTheFormBell:
             return list(notices or [])
 
         monkeypatch.setattr(crm_forms, "my_form_notices", my_form_notices)
+
+        async def my_taken_down(user, *, limit):
+            calls.setdefault("taken", []).append((user.organization_id, user.email, limit))
+            return list(taken or [])
+
+        monkeypatch.setattr(crm_forms, "my_taken_down", my_taken_down)
         settings = get_settings()
         monkeypatch.setattr(settings, "crm_enabled", bool(crm), raising=False)
         monkeypatch.setattr(settings, "crm_orgs", crm, raising=False)
@@ -2063,6 +2076,70 @@ class TestTheFormBell:
         assert rows["crm_forms:failed:f-2"]["title"] == "3 form answers did not reach the CRM"
         assert rows["crm_forms:full:f-2:2026-12-07"]["title"] == "A form is full for today"
         assert answer["totals"]["crm_forms"] == 4
+
+    # ── A form that our own staff closed (task 5900) ────────────────────────
+
+    @staticmethod
+    def _taken() -> list[dict]:
+        return [{"form_id": "f-9", "name": "Launch", "reason": "It copies a bank", "at": NOW}]
+
+    @pytest.mark.parametrize("state", [
+        {}, {"forms": ""}, {"crm": ""}, {"refuse": 403}])
+    def test_a_form_that_we_closed_shows_in_each_state(self, monkeypatch, state: dict):
+        """The company must read it, also when it is off the forms flag. Mutation:
+        read it after the flag -> red."""
+        self._on(monkeypatch, [], taken=self._taken(), **state)
+        answer = run(self._crm_admin())
+        [row] = self._mine(answer)
+        assert (row["id"], row["title"], row["detail"], row["href"]) == (
+            "crm_forms:taken:f-9", "Metorite closed a web form", "Launch: It copies a bank",
+            "/crm?tab=forms&form=f-9")
+        assert answer["sources"]["crm_forms"] == "ok"
+
+    def test_only_a_crm_admin_reads_it(self, monkeypatch):
+        calls = self._on(monkeypatch, [], taken=self._taken())
+        assert self._mine(run(self._member())) == [] and "taken" not in calls
+
+    def test_it_never_hides_behind_the_other_notices(self, monkeypatch):
+        self._on(monkeypatch, [], taken=self._taken(), notices=[
+            self._notice(form_id=f"f-{n}", failed=1, failed_at=NOW) for n in range(shell.PER_APP)])
+        assert "crm_forms:taken:f-9" in [r["id"] for r in self._mine(run(self._crm_admin()))]
+
+    def test_it_does_not_make_the_other_rows_wait(self, monkeypatch):
+        """Each read starts before the other one ends. Mutation: await the read
+        of the closed forms alone -> red (its time limit drops the row)."""
+        from gateway.routes.crm import activities
+        from gateway.routes.crm import forms as crm_forms
+
+        self._on(monkeypatch, [], taken=self._taken())
+        taken_in, records_in = asyncio.Event(), asyncio.Event()
+
+        async def my_taken_down(user, *, limit):
+            taken_in.set()
+            await records_in.wait()
+            return self._taken()
+
+        async def my_form_records(user, *, limit):
+            records_in.set()
+            await taken_in.wait()
+            return []
+
+        monkeypatch.setattr(crm_forms, "my_taken_down", my_taken_down)
+        monkeypatch.setattr(activities, "my_form_records", my_form_records)
+        assert [r["id"] for r in self._mine(run(self._crm_admin()))] == ["crm_forms:taken:f-9"]
+
+    def test_a_fault_of_it_keeps_the_other_rows(self, monkeypatch, caplog):
+        from gateway.routes.crm import forms as crm_forms
+
+        self._on(monkeypatch, [self._row("lead", "l-1", NOW)])
+
+        async def broken(user, *, limit):
+            raise RuntimeError("asha@shop.test")
+
+        monkeypatch.setattr(crm_forms, "my_taken_down", broken)
+        assert [r["id"] for r in self._mine(run(self._crm_admin()))] == ["crm_forms:lead:l-1"]
+        (line,) = [r for r in caplog.records if r.message == "shell.needs form takedowns failed"]
+        assert line.error == "RuntimeError" and "asha" not in str(line.__dict__).lower()
 
     def test_a_member_who_is_no_crm_admin_reads_no_notice(self, monkeypatch):
         calls = self._on(monkeypatch, [], notices=[self._notice(failed=1, failed_at=NOW)])
@@ -2370,7 +2447,7 @@ class TestTheFormBell:
         assert order[-1] == "approvals"
 
     def test_the_provider_writes_no_sql(self):
-        source = inspect.getsource(shell._crm_forms)
+        source = inspect.getsource(shell._crm_forms) + inspect.getsource(shell._crm_form_rows)
         assert "text(" not in source and "SELECT" not in source.upper()
         assert "my_form_records" in source
 
@@ -2455,3 +2532,42 @@ class TestTheClientKindsOfEachSource:
         kinds = _ts_source_kinds(_CONTROL_PLANE / "lib" / "shell" / "needs.ts")
         assert "studio_connections" not in kinds
         assert all("connection_broken" not in v for v in kinds.values())
+
+
+class TestApprovalRecordTitle:
+    """An ``approval.record`` card shows its payload summary (task 6288)."""
+
+    @staticmethod
+    def _title(action: str, payload: object = None) -> str:
+        row: dict = {"action": action}
+        if payload is not None:
+            row["payload"] = payload
+        return shell._action_title(row)
+
+    @pytest.mark.parametrize("summary", [
+        "PO 4471 to Kaveri Precision Industries for 1,200 bearings",
+        "Leave for Meera Nair, 3 days from 14 Jan",
+        "10 percent discount for ops@kaveri-precision.example",
+    ])
+    def test_the_summary_is_the_title(self, summary):
+        payload = {"kind": "purchase_order", "summary": f"  {summary}  ", "args": {}}
+        assert self._title("approval.record", payload) == summary
+
+    def test_a_blank_summary_falls_back_to_the_kind_in_words(self):
+        payload = {"kind": "leave_request", "summary": "   ", "args": {}}
+        assert self._title("approval.record", payload) == "Leave request"
+
+    def test_no_payload_falls_back_to_the_old_title(self):
+        assert self._title("approval.record") == "Approval record"
+        assert self._title("approval.record", {"summary": 7, "kind": 3}) == "Approval record"
+
+    def test_other_actions_keep_their_titles(self):
+        payload = {"summary": "Not a title", "targets": [{"chat_id": "c1"}]}
+        assert self._title("whatsapp.broadcast", payload) == \
+            "Send a WhatsApp broadcast to 1 chat"
+        assert self._title("app.send_quote", payload) == "Run send quote for an app"
+
+    def test_a_long_summary_is_capped(self):
+        title = self._title("approval.record", {"summary": "x" * 500})
+        assert len(title) == 120
+        assert title.endswith("…")

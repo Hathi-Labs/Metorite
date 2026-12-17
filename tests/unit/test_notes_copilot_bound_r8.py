@@ -46,9 +46,9 @@ Fences (R7):
 * ``notes-copilot-tenant-released``: after the reads, the ambient tenant is
   the one from before the call. The agent fan-out runs after the session
   closes, in the org of the meeting.
-* ``notes-copilot-unbound-path-unchanged``: ``settings.load_for_meeting``
-  with no ``db`` still reads on the unbound session. The branch stays for
-  any caller that has no bound session.
+* ``notes-settings-bound-only`` (task 3886): ``settings.load`` and
+  ``settings.load_for_meeting`` need a bound ``db``, and the settings module
+  has no unbound ``_get_db``. A bound read reads the row of its own org.
 
 Run (a PRIVATE ladder database)::
 
@@ -183,12 +183,9 @@ def rig(promoted, monkeypatch):  # noqa: F811
         b = _seed(c, p.org_b, owner_b, "bravo")
 
     log = _Log()
-    calls: dict[str, list[Any]] = {"unbound": [], "fanout": [], "open": [],
-                                   "settings_unbound": []}
+    calls: dict[str, list[Any]] = {"unbound": [], "fanout": [], "open": []}
     sessions = {"open": 0}
     real_session = copilot._tenant_session
-    real_settings_db = notes_settings._get_db
-    allow = {"settings_unbound": False}
 
     @asynccontextmanager
     async def _counted_session(*a: Any, **kw: Any) -> AsyncIterator[Any]:
@@ -206,13 +203,6 @@ def rig(promoted, monkeypatch):  # noqa: F811
             raise AssertionError(f"{where} opened the unbound get_db()")
         return _raise
 
-    async def _settings_db():
-        if allow["settings_unbound"]:
-            calls["settings_unbound"].append(current_tenant())
-            return await real_settings_db()
-        calls["unbound"].append(("settings", current_tenant()))
-        raise AssertionError("settings opened the unbound get_db()")
-
     async def _fanout(people: list[str]) -> dict[str, str]:
         calls["fanout"].append((current_tenant(), sessions["open"], list(people)))
         return {"tasks": "Open task"}
@@ -222,7 +212,6 @@ def rig(promoted, monkeypatch):  # noqa: F811
     # that is ``test_notes_copilot_persist_bound_r8.py``.
     monkeypatch.setattr(copilot_agenda, "_get_db", _no_unbound("copilot_agenda"))
     monkeypatch.setattr(copilot_context, "_get_db", _no_unbound("copilot_context"))
-    monkeypatch.setattr(notes_settings, "_get_db", _settings_db)
     monkeypatch.setattr(copilot_context, "_system_context", _fanout)
     monkeypatch.setattr(copilot, "_log", log)
     monkeypatch.setattr(live, "_log", log)
@@ -230,7 +219,7 @@ def rig(promoted, monkeypatch):  # noqa: F811
 
     yield SimpleNamespace(p=p, org_a=p.org_a, org_b=p.org_b, a=a, b=b,
                           owner_a=owner_a, owner_b=owner_b, log=log,
-                          calls=calls, allow=allow, copilot=copilot,
+                          calls=calls, copilot=copilot,
                           settings=notes_settings, ctx=copilot_context)
 
     copilot_context._CACHE.clear()
@@ -718,23 +707,26 @@ async def test_run_of_an_unresolved_meeting_stops(rig, monkeypatch) -> None:
     rig.copilot._BUSES.pop(mid, None)
 
 
-# ── notes-copilot-unbound-path-unchanged ─────────────────────────────────────
+# ── notes-settings-bound-only ────────────────────────────────────────────────
 
 
-async def test_load_for_meeting_with_no_db_keeps_the_unbound_read(rig) -> None:
-    """The db=None branch is unchanged. It opens the unbound session, so
-    FORCE RLS hides the meeting and the defaults come back, with or without
-    an ambient tenant. The bound branch reads the row."""
-    rig.allow["settings_unbound"] = True
-    for ambient in (None, rig.org_a):
-        async with _app_role(rig, ambient):
-            cfg, tpl = await rig.settings.load_for_meeting(rig.a["meeting"])
-        assert (cfg, tpl) == (rig.settings.NotesSettings(), None)
+async def test_the_settings_reads_take_only_a_bound_session(rig) -> None:
+    """Task 3886 removed the unbound branch. ``load`` and ``load_for_meeting``
+    need a ``db``, and the module holds no unbound ``_get_db``. The bound
+    read in org A reads the row of org A. The same meeting id, read bound to
+    org B, gives the defaults, because org B holds no such meeting."""
+    import inspect
+
+    for fn in (rig.settings.load, rig.settings.load_for_meeting):
+        param = inspect.signature(fn).parameters["db"]
+        assert param.default is inspect.Parameter.empty, fn.__name__
+    assert not hasattr(rig.settings, "_get_db")
     async with _app_role(rig, rig.org_a), rig.copilot._tenant_session() as db:
         cfg, tpl = await rig.settings.load_for_meeting(rig.a["meeting"], db)
     assert cfg.copilot_sensitivity == "high" and tpl == TEMPLATE
-    # Two calls with no db, so two unbound reads. The bound call made none.
-    assert rig.calls["settings_unbound"] == [None, rig.org_a]
+    async with _app_role(rig, rig.org_b), rig.copilot._tenant_session() as db:
+        cfg, tpl = await rig.settings.load_for_meeting(rig.a["meeting"], db)
+    assert (cfg, tpl) == (rig.settings.NotesSettings(), None)
     assert rig.calls["unbound"] == []
 
 

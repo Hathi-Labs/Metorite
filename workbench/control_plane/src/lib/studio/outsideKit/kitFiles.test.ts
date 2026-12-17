@@ -18,7 +18,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { kitFiles, staleFiles } from "../../../../scripts/build-studio-kit.mjs";
-import { COMPILER_VERSION, SCREEN_ALLOWED_IMPORTS, SCREEN_VENDOR_IMPORTS } from "../screenCompile";
+import { COMPILER_VERSION, SCREEN_ALLOWED_IMPORTS, SCREEN_VENDOR_IMPORTS, resolveScreenImport } from "../screenCompile";
 
 const APP = path.resolve(__dirname, "../../../..");
 
@@ -48,10 +48,21 @@ describe("the made files of the outside kit", () => {
   it("screen_imports.json holds the policy of screenCompile.ts and pins each library", () => {
     const json = JSON.parse(files["screen_imports.json"]);
     expect(json.runtime).toEqual([...SCREEN_ALLOWED_IMPORTS]);
-    expect(json.vendors).toEqual(SCREEN_VENDOR_IMPORTS.map((v) => ({ spec: v.spec, version: v.version, needs: [...v.needs] })));
+    // STU-MAPS MAPS-1a D3 and done-when 9: a dark entry stays out, so the outside kit does not change until MAPS-4.
+    // Mutation: drop the `!v.dark` filter of `screenImports` -> red.
+    const open = SCREEN_VENDOR_IMPORTS.filter((v) => !v.dark);
+    expect(open.length).toBe(SCREEN_VENDOR_IMPORTS.length - 2);
+    expect(json.vendors).toEqual(open.map((v) => ({ spec: v.spec, version: v.version, needs: [...v.needs] })));
     expect(json.compiler).toBe(COMPILER_VERSION);
     const dev = json.kit.devDependencies;
-    for (const v of SCREEN_VENDOR_IMPORTS) expect(dev[v.spec]).toBe(v.version);
+    for (const v of open) expect(dev[v.spec]).toBe(v.version);
+    for (const spec of ["maplibre-gl", "@cc/ui/maps"]) {
+      expect(dev[spec], spec).toBeUndefined();
+      // Done-when 11: the gateway check words a map import as the browser does for an org off the fact.
+      const refusal = (json.refusals as { spec: string; text: string }[]).find((r) => r.spec === spec);
+      expect(refusal?.text, spec).toBe(resolveScreenImport(spec, "index.tsx", { "index.tsx": "" }, true, false).kind === "refused"
+        ? (resolveScreenImport(spec, "index.tsx", { "index.tsx": "" }, true, false) as { why: string }).why : "no refusal");
+    }
     expect(dev.esbuild).toBe(COMPILER_VERSION.split("@").pop());
     expect(Object.keys(dev)).toEqual(expect.arrayContaining(["@types/three", "@types/papaparse", "@types/react", "typescript"]));
   });

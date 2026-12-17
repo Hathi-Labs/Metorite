@@ -130,9 +130,11 @@ DRIVE_SCOPE_URLS = 3
 #: ``calendar_sync/google.py`` and nowhere else. The mail scopes stay the two.
 CALENDAR_SCOPE_FILE = (REPO / "apps" / "services" / "gateway" / "gateway" / "calendar_sync"
                        / "google.py")
-CALENDAR_SCOPE_NAMES = ("SCOPE_READ", "SCOPE_APP", "ALLOWED_SCOPES")
-#: calendar.readonly, calendar.app.created and the two userinfo URL forms.
-CALENDAR_SCOPE_URLS = 4
+CALENDAR_SCOPE_NAMES = ("SCOPE_READ", "SCOPE_APP", "SCOPE_SEND", "SEND_SCOPES",
+                        "ALLOWED_SCOPES")
+#: calendar.readonly, calendar.app.created, the two userinfo URL forms, and
+#: MEET-1 (§8.5 rule 8): calendar.events.owned and the two wider send scopes.
+CALENDAR_SCOPE_URLS = 7
 
 
 def _scope_lines_in(path: Path, names: tuple[str, ...]) -> set[int]:

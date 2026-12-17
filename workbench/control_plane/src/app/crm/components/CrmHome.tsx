@@ -20,6 +20,8 @@
  *   computes nothing.
  * - `GET /crm/mode` gives the CRM's names of its records (`useSourceLabels`,
  *   D238.6), the read that the CRM page shares.
+ * - `GET /crm/views?entity=funnel` gives the pinned funnels (CRX 5e), for an
+ *   org on `CRM_SAVED_FUNNELS_ORGS` only. Each tile then reads its own funnel.
  *
  * The gate (§4.6.6). The page draws only while `APP_HOME_ORGS` holds the org,
  * as the shell read says (`useAppHomeOn`). With the flag off, it reads
@@ -36,6 +38,7 @@ import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 
 import { useAccess } from "@/components/AccessProvider";
+import { hasCapability } from "@/lib/access";
 import { AppHomeFrame, type AppHomeFrameProps } from "@/components/appHome/AppHomeFrame";
 import { OpenOnControl } from "@/components/appHome/OpenOnControl";
 import { homeGate, regionError, type HomePlace, type RegionRead } from "@/components/appHome/model";
@@ -46,8 +49,10 @@ import { chatScope } from "@/lib/sessions";
 import { openOnOf, saveOpenOn, useAppHomeOn, useShellPrefs } from "@/lib/shell/shellPrefs";
 import { useCachedResource } from "@/lib/useCachedResource";
 
+import HomeFunnels from "./HomeFunnels";
+import { NextStepsCards, SetupStartPanel } from "./SetupStart";
 import { HomeStageBar } from "./HomeStageBar";
-import type { CrmMode } from "../lib/connect";
+import { ADMIN_CAPABILITY, type CrmMode } from "../lib/connect";
 import { pushView, replaceView } from "../lib/history";
 import {
   ALL_PLACES_HREF,
@@ -72,7 +77,7 @@ import {
   type HomeWords,
 } from "../lib/crmHome";
 import { useCompactMoney } from "../lib/useCompactMoney";
-import { useSourceLabels } from "../lib/useCrmMode";
+import { useSavedFunnelsFlag, useSourceLabels } from "../lib/useCrmMode";
 import { viewLabel } from "../lib/views";
 
 /** A region read from the one home read, with the rows that it maps to. */
@@ -104,9 +109,12 @@ export default function CrmHome() {
     settling: accessLoading || status === "loading",
   });
   const on = gate === "on";
+  const isAdmin = hasCapability(access, ADMIN_CAPABILITY);
   const memberScope = chatScope(access.email, access.organization?.id);
   const home = useCachedResource<HomeRead>(on ? crmHomeKey(memberScope) : null, () => fetchCrmHome());
   const labels = useSourceLabels(on);
+  // CRX 5e: the member's pinned funnels. `GET /crm/mode` names the flag for a Native CRM only.
+  const savedFunnels = useSavedFunnelsFlag(on);
   const money = useCompactMoney();
   // One "now" for each mount, so a relative time does not move on a render.
   const [now] = useState(() => Date.now());
@@ -161,6 +169,8 @@ export default function CrmHome() {
       aside: <OpenOnControl appLabel="CRM" value={openOnValue} onChange={chooseOpenOn} disabled={!shell.enabled} />,
     },
     numbers: {
+      // The tiles wrap on a phone and never scroll out of sight (CRM 1c).
+      wrap: true,
       read: fromHome(read, (b) => homeNumbers(b, words), "the numbers"),
       empty: {
         message: `No ${viewLabel("deals", labels).toLowerCase()} yet.`,
@@ -192,6 +202,9 @@ export default function CrmHome() {
         action: { label: "Open the CRM", icon: "KanbanSquare", onClick: () => pushView(`${CRM_PANE}?tab=deals`) },
       },
     },
+    own: savedFunnels && body && memberScope
+      ? { what: "the saved funnels", node: <HomeFunnels zone={body.crm_zone} memberScope={memberScope} /> }
+      : null,
     needs: {
       read: fromHome(read, (b) => needsRows(b, words, now), "what needs you", needsHasMore),
       all: MY_DAY_HREF,
@@ -204,5 +217,13 @@ export default function CrmHome() {
     },
   };
 
-  return <AppHomeFrame {...props} />;
+  // CRM-SET SET-2: the start panel and the Next steps sit above the Home, and
+  // they draw nothing for an org off `CRM_SETUP_CHAT_ORGS`.
+  return (
+    <>
+      <SetupStartPanel mode={mode} isAdmin={isAdmin} quiet />
+      <NextStepsCards key={memberScope ?? "none"} mode={mode} isAdmin={isAdmin} labels={labels} memberScope={memberScope} />
+      <AppHomeFrame {...props} />
+    </>
+  );
 }

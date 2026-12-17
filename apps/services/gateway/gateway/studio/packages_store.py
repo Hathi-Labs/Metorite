@@ -116,6 +116,12 @@ runs. It reads in the caller's one tenant session, in this order:
 2. A member who is not the owner, with their OWN active private install of
    the package (the repair pin), runs the version of that install. It needs
    ``published_by`` = the member, or ``review_status`` = ``approved``.
+   SBX-12c (owner answer q1a, 2026-12-10): the pin runs only while another
+   active install still reaches the member, and only while its version is
+   above that install's version. "That install" is the widest install that
+   reaches the member, and it ends the pin only when it is approved and at
+   or above the version of the pin (the build notes of §12.12). Else branch
+   3 decides.
 3. Else the widest active install that reaches the member
    (``package_host/resolve.reaching_installs`` and ``widest_per_app``, so a
    share with people counts). Its version must be ``approved``.
@@ -295,13 +301,14 @@ its own. The chat tool of a delete is ``acb_skills.studio_tools``
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
-import difflib
 import hashlib
 import inspect
 import json
 import math
 import re
+import unicodedata
 import uuid
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -311,6 +318,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.app_manifests import crm_objects
+from acb_common.bounded_diff import Budget, TooFar, unified_diff
 from acb_common.brand import branded
 from acb_common.secret_shapes import (
     CODE_KEY_SHAPES,
@@ -432,6 +440,17 @@ _LIST_SQL = (
     f"SELECT {_PACKAGE_COLUMNS} FROM apps "
     f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
     "AND owner_email = :m ORDER BY updated_at DESC, id"
+)
+
+#: STU-RUN-2 (task 6019). The packages of the member that have a published
+#: version, with the manifest of THAT version in the place of the draft.
+_LIVE_LIST_SQL = (
+    "SELECT a.id::text, a.slug, a.name, a.description, a.owner_email, a.visibility, a.status, "
+    "v.manifest, a.live_version, a.created_at, a.updated_at, a.paused_at, a.paused_by "
+    "FROM apps a JOIN app_versions v ON v.organization_id = a.organization_id "
+    "AND v.app_id = a.id AND v.version = a.live_version "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.owner_email = :m ORDER BY a.updated_at DESC, a.id"
 )
 
 #: The summary of A5: no manifest, so a list of 100 packages never loads 100
@@ -1275,7 +1294,8 @@ async def create_package(db: Any, member: str, manifest: dict[str, Any], *,
 # need an ``apps`` row, because ``studio_objects.package_id`` names one
 # (``323_studio_objects.sql``). So the package gets ONE row in each org: the
 # owner and the slug are both ``system:<id>``, ``format = 'manifest'``, and
-# the manifest is the system manifest of the objects. A member reads it only
+# the manifest is the system manifest of the objects, and then the objects
+# that the org made for itself (CRX-1a). A member reads it only
 # through the route of its app (the CRM product routes), and every member
 # statement of this store names ``owner_email = :m``, so no member route
 # reaches it. Guard 1 keeps it out of the admin paths.
@@ -1283,6 +1303,18 @@ async def create_package(db: Any, member: str, manifest: dict[str, Any], *,
 #: The system manifests whose objects live in the Studio store, by package id.
 SYSTEM_MANIFESTS: Mapping[str, Mapping[str, Any]] = {
     crm_objects.PACKAGE: crm_objects.MANIFEST,
+}
+
+#: The objects of each system package that join an org only on two terms
+#: (CRX 10f-1). A caller of :func:`ensure_system_package` names the object in
+#: *want*, which the route of a dark feature does only behind its flag. And
+#: the hot budget of the org holds it. :func:`_sync_system` leaves such an
+#: object out until both hold. So a dark object is never made while its flag
+#: is off, and it never refuses the objects of before. An object that the org
+#: holds already stays, because the sync never drops one. Fence:
+#: ``tests/unit/test_crm_prices_r8.py``.
+SYSTEM_WAIT_FOR_ROOM: Mapping[str, frozenset[str]] = {
+    crm_objects.PACKAGE: frozenset(crm_objects.WAIT_FOR_ROOM),
 }
 
 #: The display name of the anchor row of each system package.
@@ -1302,6 +1334,13 @@ _SYSTEM_INSERT_SQL = (
 #: The anchor row of one system package in the bound org.
 _SYSTEM_GET_SQL = (
     "SELECT id::text, manifest FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND owner_email = :owner AND slug = :owner"
+)
+
+#: The id of the anchor row, for a read that needs no manifest (CRX-1a). No lock.
+_SYSTEM_ID_SQL = (
+    "SELECT id::text FROM apps "
     f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
     "AND owner_email = :owner AND slug = :owner"
 )
@@ -1327,7 +1366,83 @@ def system_owner(package: str) -> str:
     return f"{SYSTEM_OWNER_PREFIX}{package}"
 
 
-async def ensure_system_package(db: Any, package: str) -> SystemPackage:
+#: CRX-1a (task 2734). The first letters of the name of an object that an org
+#: made for itself in a system package. No object of :data:`SYSTEM_MANIFESTS`
+#: starts with it, so the name alone tells the two apart. Fence:
+#: ``test_crm_own_modules.py::test_no_code_object_takes_the_prefix_of_an_org``.
+ORG_OBJECT_PREFIX = "m_"
+#: The most objects that one org adds to one system package.
+MAX_ORG_OBJECTS = 20
+#: The part of :data:`MAX_MANIFEST_BYTES` that the objects of an org never take,
+#: so the code objects of a later release still fit beside them.
+ORG_MANIFEST_ROOM = 32 * 1024
+
+
+class OrgObjectRefused(PackageStoreError):
+    """The object that an org adds is not valid. ``errors`` says why."""
+
+
+class OrgObjectTaken(PackageStoreError):
+    """The org has an object with this label in the system package already."""
+
+
+class OrgObjectsFull(PackageStoreError):
+    """The org has no room for one more object in the system package."""
+
+
+def is_org_object(name: object) -> bool:
+    """True for the name of an object that an org made (CRX-1a)."""
+    return isinstance(name, str) and name.startswith(ORG_OBJECT_PREFIX)
+
+
+def org_label_key(label: object) -> str:
+    """*label* in one form, so "Event  sign-up" and "event sign-up" are one. A
+    character that no person sees (a joiner, a variation selector) is out of it."""
+    plain = "".join(c for c in unicodedata.normalize("NFKC", str(label or ""))
+                    if unicodedata.category(c) != "Cf" and not "\ufe00" <= c <= "\ufe0f")
+    return " ".join(plain.split()).casefold()
+
+
+def _objects_of(doc: Mapping[str, Any]) -> list[Any]:
+    objects = doc.get("objects")
+    return list(objects) if isinstance(objects, list | tuple) else []
+
+
+def _org_objects(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The objects that the org made, from the stored manifest *doc*."""
+    return [dict(o) for o in _objects_of(doc)
+            if isinstance(o, Mapping) and is_org_object(o.get("name"))]
+
+
+def _code_hash(doc: Mapping[str, Any]) -> str:
+    """The hash of *doc* with no object of the org: the part that the code owns."""
+    code = [o for o in _objects_of(doc)
+            if not (isinstance(o, Mapping) and is_org_object(o.get("name")))]
+    return manifest_hash({**doc, "objects": code})
+
+
+def _system_manifest(package: object) -> dict[str, Any]:
+    manifest = SYSTEM_MANIFESTS.get(package) if isinstance(package, str) else None
+    if manifest is None:
+        raise PackageStoreError("No system package of that id holds Studio objects.")
+    return dict(manifest)
+
+
+async def read_system_package(db: Any, package: str) -> SystemPackage | None:
+    """The anchor row of *package* in the bound org, or None (CRX-1a).
+
+    A read with no lock and no write, so a path that only reads, or that
+    holds the org lock already, calls it in place of
+    :func:`ensure_system_package`. Raises :class:`PackageStoreError` for an
+    unknown package."""
+    _system_manifest(package)
+    owner = system_owner(package)
+    row = (await db.execute(text(_SYSTEM_ID_SQL), {"owner": owner})).first()
+    return None if row is None else SystemPackage(id=str(row[0]), owner=owner)
+
+
+async def ensure_system_package(db: Any, package: str, *,
+                                want: Collection[str] = ()) -> SystemPackage:
     """Make sure that the bound org holds the anchor row of the system
     package *package* and its objects, as :data:`SYSTEM_MANIFESTS` says.
 
@@ -1335,44 +1450,228 @@ async def ensure_system_package(db: Any, package: str) -> SystemPackage:
     org comes from that session, never from the caller. Each call is safe to
     repeat: two calls give one row and one set of objects.
 
-    **The fast path.** A read of the row with no lock. When the stored
-    manifest has the hash of the system manifest, the objects are in sync:
-    only this function writes the row, and it writes the manifest and the
-    sync in one transaction. Then it answers with no lock and no write.
+    **The objects of the org** (CRX-1a). An org can hold objects of its own in
+    the same row (:func:`add_org_object`). This function keeps each one: the
+    sync gets the code objects and then the objects of the org. The flag that
+    lets an org make one is not read here, so a flip to off drops nothing.
 
-    **The slow path** (a new org, or a new system manifest). The INSERT with
-    ``ON CONFLICT DO NOTHING``, then the row again ``FOR UPDATE``, a new
-    manifest when it differs, then ``objects_store.sync_objects``. That is
-    the one lock order of a publish: the ``apps`` row, then the org lock. A
-    concurrent call waits for the row at most :data:`ROW_LOCK_WAIT_MS`, and
-    then ``objects_store.StoreBusy`` raises. A refusal of the sync raises
-    ``objects_store.ObjectsOutOfSync``, and the caller's transaction rolls
-    back, so no row stays.
+    **The fast path.** A read of the row with no lock. When the code part of
+    the stored manifest has the hash of the system manifest, the objects are
+    in sync: only this module writes the row, and it writes the manifest and
+    the sync in one transaction. Then it answers with no lock and no write.
+
+    **The slow path** (a new org, or a new system manifest) is
+    :func:`_sync_system`. A concurrent call waits for the row at most
+    :data:`ROW_LOCK_WAIT_MS`, and then ``objects_store.StoreBusy`` raises. A
+    refusal of the sync raises ``objects_store.ObjectsOutOfSync``, and the
+    caller's transaction rolls back, so no row stays.
+
+    **The waiting objects** (CRX 10f-1). An object of
+    :data:`SYSTEM_WAIT_FOR_ROOM` joins only when *want* names it and the org
+    has room. Each other call keeps the fast path while the stored manifest
+    lacks only such objects that *want* does not name.
 
     Raises :class:`PackageStoreError` for an unknown package."""
-    manifest = SYSTEM_MANIFESTS.get(package) if isinstance(package, str) else None
-    if manifest is None:
-        raise PackageStoreError("No system package of that id holds Studio objects.")
+    manifest = _system_manifest(package)
     owner = system_owner(package)
-    want = manifest_hash(dict(manifest))
+    wanted = frozenset(want)
     row = (await db.execute(text(_SYSTEM_GET_SQL), {"owner": owner})).first()
-    if row is not None and manifest_hash(_json_doc(row[1])) == want:
+    if row is not None and _in_step(package, _json_doc(row[1]), manifest, wanted):
         return SystemPackage(id=str(row[0]), owner=owner)
+    return await _sync_system(db, package, manifest, want=wanted)
+
+
+def _in_step(package: str, stored: Mapping[str, Any], manifest: Mapping[str, Any],
+             wanted: frozenset[str]) -> bool:
+    """True when the code part of *stored* is *manifest*, or *manifest* less
+    some waiting objects that *wanted* does not name (CRX 10f-1). Reads
+    nothing, so the fast path stays one statement."""
+    if _code_hash(stored) == _code_hash(manifest):
+        return True
+    waiting = SYSTEM_WAIT_FOR_ROOM.get(package, frozenset()) - wanted
+    if not waiting:
+        return False
+    have = {o.get("name") for o in _objects_of(stored) if isinstance(o, Mapping)}
+    less = [o for o in _objects_of(manifest)
+            if not (isinstance(o, Mapping) and o.get("name") in waiting and o.get("name") not in have)]
+    return _code_hash(stored) == _code_hash({**manifest, "objects": less})
+
+
+async def add_org_object(db: Any, actor: str, package: str,
+                         entry: Mapping[str, Any]) -> tuple[SystemPackage, str]:
+    """Add the object *entry* to the system package *package*, for the bound
+    org only (CRX-1a, task 2734). Answers the anchor row and the name of the
+    new object.
+
+    *entry* holds ``label`` and ``fields``, and it may hold ``rules``. Its name
+    is never from the caller: the server makes ``m_<12 hex digits>``. *actor*
+    is the member of the session, and ``created_by`` of the object names it.
+
+    **The lock order** is the one of a publish: the ``apps`` row ``FOR
+    UPDATE``, then the org lock of the sync. The cap
+    :data:`MAX_ORG_OBJECTS` and the check of the label read the row under that
+    lock, so two calls at once run one after the other, and none is lost.
+
+    Raises :class:`OrgObjectRefused` for an entry that is not valid, before
+    any statement. Raises :class:`OrgObjectTaken` for a label that the org
+    uses already, in any case, and :class:`OrgObjectsFull` at a cap. The
+    refusals of :func:`ensure_system_package` raise too."""
+    manifest = _system_manifest(package)
+    made = {**entry, "name": f"{ORG_OBJECT_PREFIX}{uuid.uuid4().hex[:12]}"}
+    try:
+        check_manifest({**manifest, "objects": [made]})
+    except PackageStoreError as exc:
+        raise OrgObjectRefused(str(exc), exc.errors) from None
+    # The code objects first, as the system owner makes them.
+    await ensure_system_package(db, package)
+    anchor = await _sync_system(db, package, manifest, add=made, actor=actor)
+    return anchor, str(made["name"])
+
+
+def _check_org_room(own: Sequence[Mapping[str, Any]], add: Mapping[str, Any]) -> None:
+    """The label and the cap of a new object of an org. The caller holds the row."""
+    key = org_label_key(add.get("label"))
+    if any(org_label_key(o.get("label")) == key for o in own):
+        raise OrgObjectTaken("The organization has an object with this name.")
+    if len(own) >= MAX_ORG_OBJECTS:
+        raise OrgObjectsFull(f"An organization makes at most {MAX_ORG_OBJECTS} of them.")
+
+
+def _merged_text(doc: dict[str, Any], *, adding: bool) -> str:
+    """The JSON text of the manifest *doc*: the code part and the objects of
+    the org. With *adding*, a text with no room left for the code objects of a
+    later release is :class:`OrgObjectsFull`.
+
+    It checks the size and the JSON, and no rule of a manifest. The code part
+    passed :func:`check_manifest` here, and each object of the org passed it
+    when the org made it. A rule of a text or of a field that a later release
+    makes stricter must not refuse a stored one: the org would get 503 on each
+    route of the package (CRX-1a review, P3)."""
+    encoded = json.dumps(doc, ensure_ascii=False)
+    if adding and len(encoded.encode("utf-8")) > MAX_MANIFEST_BYTES - ORG_MANIFEST_ROOM:
+        raise OrgObjectsFull("The objects of the organization have no room left.")
+    return _manifest_text(doc)
+
+
+async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
+                       add: Mapping[str, Any] | None = None,
+                       actor: str | None = None,
+                       want: frozenset[str] = frozenset()) -> SystemPackage:
+    """Bring the anchor row of *package* to *manifest* plus the objects of the
+    org, and the stored objects to both. The one writer of that row.
+
+    The INSERT with ``ON CONFLICT DO NOTHING``, then the row again ``FOR
+    UPDATE``, a new manifest when it differs, then
+    ``objects_store.sync_objects``. That is the one lock order of a publish:
+    the ``apps`` row, then the org lock. The objects of the org come from the
+    row that this call holds, never from an earlier read, so no other call
+    loses one. *add* is one more object of the org.
+
+    All of it is in one SAVEPOINT. So a caller that catches a refusal and then
+    commits keeps no row, no manifest and no object of a half sync."""
+    owner = system_owner(package)
     encoded = check_manifest(dict(manifest))
-    async with objects_store.bounded_wait(db, ROW_LOCK_WAIT_MS):
-        await db.execute(text(_SYSTEM_INSERT_SQL), {
-            "owner": owner, "name": _SYSTEM_NAMES.get(package, package), "manifest": encoded})
-        row = (await db.execute(text(_SYSTEM_GET_SQL + " FOR UPDATE"), {"owner": owner})).first()
-    if row is None:
-        # An App Workshop row of the org holds the slug. RLS binds the read,
-        # so this is never a row of another org.
-        raise PackageStoreError("The org holds another app with the slug of a system package.")
-    pid = str(row[0])
-    if manifest_hash(_json_doc(row[1])) != want:
-        await db.execute(text(_SYSTEM_UPDATE_SQL), {"owner": owner, "id": pid, "manifest": encoded})
-    await objects_store.sync_objects(db, owner, package_id=pid,
-                                     objects=list(manifest.get("objects") or []))
+    async with db.begin_nested():
+        async with objects_store.bounded_wait(db, ROW_LOCK_WAIT_MS):
+            await db.execute(text(_SYSTEM_INSERT_SQL), {
+                "owner": owner, "name": _SYSTEM_NAMES.get(package, package),
+                "manifest": encoded})
+            row = (await db.execute(
+                text(_SYSTEM_GET_SQL + " FOR UPDATE"), {"owner": owner})).first()
+        if row is None:
+            # An App Workshop row of the org holds the slug. RLS binds the read,
+            # so this is never a row of another org.
+            raise PackageStoreError("The org holds another app with the slug of a system package.")
+        pid = str(row[0])
+        stored = _json_doc(row[1])
+        own = _org_objects(stored)
+        if add is not None:
+            _check_org_room(own, add)
+            own.append(dict(add))
+        manifest = await _fitting(db, package, manifest, pid, add, want)
+        doc = {**manifest, "objects": [*_objects_of(manifest), *own]}
+        if manifest_hash(stored) != manifest_hash(doc):
+            encoded = _merged_text(doc, adding=add is not None)
+            await db.execute(text(_SYSTEM_UPDATE_SQL),
+                             {"owner": owner, "id": pid, "manifest": encoded})
+        # The stored objects of the org stay as they are, so the sync keeps them.
+        await objects_store.sync_objects(
+            db, actor or owner, package_id=pid,
+            objects=[*_objects_of(manifest), *([dict(add)] if add is not None else [])],
+            keep=frozenset(str(o["name"]) for o in _org_objects(stored)))
     return SystemPackage(id=pid, owner=owner)
+
+
+def _hot_of(obj: Any) -> int:
+    """The hot fields of one object of a manifest."""
+    fields = obj.get("fields") if isinstance(obj, Mapping) else None
+    return sum(1 for f in fields or [] if isinstance(f, Mapping) and f.get("hot"))
+
+
+async def _fitting(db: Any, package: str, manifest: dict[str, Any], pid: str,
+                   add: Mapping[str, Any] | None, want: frozenset[str]) -> dict[str, Any]:
+    """*manifest* with each new object of :data:`SYSTEM_WAIT_FOR_ROOM` left
+    out that *want* does not name, or that the hot budget of the org cannot
+    hold (CRX 10f-1).
+
+    The caller holds the ``apps`` row ``FOR UPDATE``, so this call takes the
+    org lock next: the one lock order. Each other new object, and *add*,
+    takes its room first. A waiting object that the org holds already stays,
+    because the sync never drops an object. The order of the manifest decides
+    between two waiting objects. A package with no waiting object reads
+    nothing and answers *manifest* as it is."""
+    waiting = SYSTEM_WAIT_FOR_ROOM.get(package, frozenset())
+    if not waiting:
+        return manifest
+    await objects_store.lock_org(db)
+    have = {o.name for o in await objects_store.list_objects(db, pid)}
+    fresh = [o for o in _objects_of(manifest)
+             if isinstance(o, Mapping) and o.get("name") not in have]
+    room = await objects_store.hot_room(db) - _hot_of(add)
+    room -= sum(_hot_of(o) for o in fresh if o.get("name") not in waiting)
+    left_out: set[str] = set()
+    for obj in fresh:
+        if obj.get("name") in waiting:
+            if obj.get("name") not in want or _hot_of(obj) > room:
+                left_out.add(str(obj.get("name")))
+            else:
+                room -= _hot_of(obj)
+    if not left_out:
+        return manifest
+    if left_out & want:
+        _log.warning("studio.system.waits_for_room", package=package,
+                     objects=sorted(left_out & want))
+    return {**manifest, "objects": [o for o in _objects_of(manifest)
+                                    if not (isinstance(o, Mapping) and o.get("name") in left_out)]}
+
+
+async def set_org_object_options(db: Any, package: str, name: str, key: str,
+                                 options: Sequence[str]) -> None:
+    """Give the select field *key* of the object *name* that the bound org made
+    a longer list of *options* (CRX-1a, the stages of a CRM module).
+
+    The manifest and the stored field change together, in one SAVEPOINT, in the
+    one lock order: the anchor row, then the org lock. A list that leaves a
+    stored option out raises ``objects_store.OptionGone``, and nothing changes.
+    Raises :class:`PackageStoreError` when the org made no such object."""
+    _system_manifest(package)
+    owner = system_owner(package)
+    async with db.begin_nested():
+        async with objects_store.bounded_wait(db, ROW_LOCK_WAIT_MS):
+            row = (await db.execute(
+                text(_SYSTEM_GET_SQL + " FOR UPDATE"), {"owner": owner})).first()
+        doc = _json_doc(row[1]) if row is not None else {}
+        found = next((f for o in _objects_of(doc) if is_org_object(name) and o.get("name") == name
+                      for f in o.get("fields") or [] if f.get("key") == key), None)
+        if row is None or found is None:
+            raise PackageStoreError("The organization made no such object.")
+        pid = str(row[0])
+        found["options"] = list(options)
+        await db.execute(text(_SYSTEM_UPDATE_SQL), {
+            "owner": owner, "id": pid, "manifest": _merged_text(doc, adding=True)})
+        obj = await objects_store.get_object_by_name(db, name, package_id=pid)
+        if obj is None or not await objects_store.set_field_options(db, obj.id, key, options):
+            raise PackageStoreError("The organization made no such field.")
 
 
 def _json_doc(value: Any) -> dict[str, Any]:
@@ -1416,6 +1715,15 @@ async def get_package(db: Any, member: str, package_id: str, *,
 async def list_packages(db: Any, member: str) -> list[Package]:
     """The packages that *member* owns in the bound org, newest change first."""
     rows = (await db.execute(text(_LIST_SQL), {"m": _member(member)})).all()
+    return [_package(r) for r in rows]
+
+
+async def list_live_packages(db: Any, member: str) -> list[Package]:
+    """The packages of *member* that have a published version, newest change
+    first, each with the manifest of that version (STU-RUN-2). A caller that
+    reads real records for an owner takes the manifest from here, never from
+    the draft of :func:`list_packages`."""
+    rows = (await db.execute(text(_LIVE_LIST_SQL), {"m": _member(member)})).all()
     return [_package(r) for r in rows]
 
 
@@ -2500,6 +2808,271 @@ async def persist_repair(db: Any, member: str, package_id: str, *, base_version:
     return version
 
 
+#: The notes of a repair version of a member who is not the owner (SBX-12c,
+#: ``agent_sandbox.md`` §12.12, SBX-12c store function).
+MEMBER_REPAIR_NOTES = (
+    "A repair of the version before it, by a member who runs the tool, after a failed run.")
+#: The op of the audit row of a member repair.
+REPAIR_PIN_OP = "package.repair_pin"
+
+#: The locked read of a member repair (SBX-12c): :data:`_REPAIR_BASE_SQL` with
+#: no owner filter, and with the owner of the package. It locks the ``apps``
+#: row ``FOR UPDATE OF a`` FIRST, so the lock order is the order of a publish
+#: (the row, then the org lock of the install store). The member is not the
+#: owner, so no other column names them. Each table names the bound org, so a
+#: package of another org gives no row.
+_MEMBER_REPAIR_BASE_SQL = (
+    "SELECT a.paused_at IS NOT NULL, a.status, a.live_version, v.manifest, "
+    "v.files_sha256, lower(a.owner_email) "
+    "FROM apps a JOIN app_versions v ON v.app_id = a.id "
+    f"AND v.version = :v AND v.organization_id = {_BOUND_ORG} "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.id = CAST(:id AS uuid) "
+    "FOR UPDATE OF a"
+)
+
+
+#: A private install row of one member for one package, in any state
+#: (SBX-12c). The gate of a repair reads it to tell a pin that is paused,
+#: archived or ended from no pin. It writes nothing and takes no lock.
+_MEMBER_PIN_ROW_SQL = (
+    "SELECT 1 FROM package_install "
+    f"WHERE organization_id = {_BOUND_ORG} AND app_id = CAST(:id AS uuid) "
+    "AND scope_kind = 'private' AND scope_subject = :m"
+)
+
+
+async def member_pin_row_exists(db: Any, member: str, package_id: str) -> bool:
+    """True when *member* holds a private install row of the package, in any
+    state (SBX-12c). With :attr:`RunnableToolFiles.pin_version` None, such a
+    row is a pin that is paused, archived or ended, and a repair refuses it
+    (``pin_not_active``). *db* is ONE session that the caller opened with
+    ``tenant_session(org)``. A read, no lock."""
+    row = (await db.execute(text(_MEMBER_PIN_ROW_SQL), {
+        "id": _package_id(package_id), "m": _member(member)})).first()
+    return row is not None
+
+
+def _member_repair_refusal(row: Sequence[Any], live: RunnableToolFiles | None, pin: Any,
+                           base: int, base_sha256: str, base_via: str) -> str | None:
+    """The code of the first refusal of a member repair that the locked read
+    and the read under both locks give, or None (SBX-12c store function,
+    step 6). A pure check: it writes nothing and reads nothing."""
+    paused, status, _live, _manifest, files_sha, _owner = row
+    if bool(paused):
+        return TOOL_PAUSED
+    if str(status) == "archived":
+        return TOOL_ARCHIVED
+    if live is None:
+        return "not_found"
+    if live.refusal is not None:
+        return str(live.refusal)
+    if live.version != base:
+        return "version_moved"
+    if (files_sha is None or str(files_sha) != base_sha256
+            or live.files_sha256 is None or str(live.files_sha256) != base_sha256):
+        return "files_hash_mismatch"
+    if live.via != base_via:
+        return "via_changed"
+    if pin is not None and live.pin_version is None:
+        # A pin row that the read does not list is paused, archived or ended.
+        # A pin that a newer approved install retired is still listed, and
+        # the repair moves it (P2-1).
+        return "pin_not_active"
+    return None
+
+
+def _writes_declared(files: Any) -> bool:
+    """True when ``tool.json`` of *files* names a write scope, or holds a
+    ``write_scopes`` value that is not an empty list. A missing key, None and
+    an empty list read as no write scope."""
+    loaded = _loaded(files)
+    if not is_tool_version(loaded):
+        return False
+    try:
+        doc = json.loads(loaded[TOOL_MARKER])
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+    return doc.get("write_scopes") not in (None, [])
+
+
+def _member_writes_refusal(live: RunnableToolFiles, stored: Mapping[str, str]) -> str | None:
+    """``not_owner_writes`` when version N or the new files name a write scope
+    (q4a: level (b) does not cover a tool that writes), else None. A pure
+    check, and the second layer under the gate of the build."""
+    if _writes_declared(live.files) or _writes_declared(stored):
+        return "not_owner_writes"
+    return None
+
+
+async def persist_member_repair(db: Any, member: str, package_id: str, *, base_version: int,
+                                base_sha256: str, base_via: str, files: Mapping[str, str],
+                                catalog: Mapping[str, str], gates: Callable[[], Any],
+                                repair_of: str) -> PackageVersion:
+    """Store version N+1 of a tool of ANOTHER member for *member*, and pin it
+    to *member* only (SBX-12c, ``agent_sandbox.md`` §12.12, level (b) of
+    §6.7). This is the one exception to D180.2 (D187.3(b)): a member who is
+    not the owner writes a version into the package of the owner.
+
+    *db* is ONE session that the caller opened with ``tenant_session(org)``,
+    with the org of the run binding. *member* is the member of the run
+    binding, never a tool argument (R5). *base_version* and *base_sha256* are
+    the version of the failed run and its files hash. *base_via* is
+    :data:`VIA_INSTALL` or :data:`VIA_PIN`, the way that the first read gave
+    the version. *gates* answers True while the switches of a member repair
+    are on, as for :func:`persist_repair`.
+
+    The order, in one transaction. First :func:`check_files`. Then
+    :data:`_MEMBER_REPAIR_BASE_SQL` locks the ``apps`` row. An owner caller
+    raises :class:`ToolPersistRefused` (``owner_path``), because the owner
+    keeps :func:`persist_repair`. Then ``install_at_scope`` takes the org lock
+    of the install store and reads the private install of *member*, and
+    :func:`runnable_tool_files` reads the version that *member* runs again,
+    under both locks. Each of these raises :class:`ToolPersistRefused` and
+    writes nothing: no row, a paused or an archived package, a refusal of the
+    read, a version that is not *base_version*, a files hash that is not
+    *base_sha256*, a way that is not *base_via*, a pin row that is not
+    active (``pin_not_active``: it is paused, archived or ended), a version N
+    or new files with a write scope (``not_owner_writes``, q4a), and *gates*
+    that do not answer True.
+
+    Then version N+1 takes the manifest of version N, with
+    ``published_by`` = *member* and ``review_status = 'auto'``. With no pin
+    row, a private install of *member* at N+1 is made. With an active pin
+    row, the install moves to N+1. This holds also when a newer approved
+    install retired the pin: N+1 is above each install, so the pin runs
+    again. One ``app_audit`` row (kind ``publish``, op
+    :data:`REPAIR_PIN_OP`, ``user_email`` = *member*) names ``repair_of``.
+
+    It never runs ``_PUBLISH_POINT_SQL`` and never calls
+    :func:`publish_version`. So ``apps.live_version``, ``apps.manifest`` and
+    ``apps.status`` of the owner stay, and no other install moves.
+    """
+    from gateway.package_host import store as install_store
+
+    m = _member(member)
+    pid = _package_id(package_id)
+    base = _version_number(base_version)
+    known = _catalog(catalog)
+    if not callable(gates):
+        raise PackageStoreError("gates is required: pass the check of the repair switches")
+    if not isinstance(base_sha256, str) or not base_sha256:
+        raise PackageStoreError("base_sha256 is required")
+    if base_via not in (VIA_PIN, VIA_INSTALL):
+        raise PackageStoreError("base_via must be the way of a member who is not the owner")
+    try:
+        failed = str(uuid.UUID(str(repair_of)))
+    except ValueError:
+        raise PackageStoreError("repair_of must be the id of the failed run") from None
+    if files is None:
+        raise _bad_files("$.files", "A stored tool needs its files.")
+    stored = check_files(files)
+    row = (await db.execute(text(_MEMBER_REPAIR_BASE_SQL), {"id": pid, "v": base})).first()
+    if row is None:
+        raise ToolPersistRefused("not_found")
+    if str(row[5] or "") == m:
+        raise ToolPersistRefused("owner_path")
+    # The org lock of the install store, after the ``apps`` row (the order of
+    # a publish). It also reads the private install of the member, if any.
+    try:
+        pin = await install_store.install_at_scope(
+            db, app_id=pid, scope_kind="private", scope_subject=m)
+    except install_store.ScopeRefused:
+        raise ToolPersistRefused("bad_member") from None
+    live = await runnable_tool_files(db, m, pid)
+    code = _member_repair_refusal(row, live, pin, base, base_sha256, base_via)
+    if code is None and live is not None:
+        code = _member_writes_refusal(live, files)
+    if code is not None:
+        raise ToolPersistRefused(code)
+    answer = gates()
+    if inspect.isawaitable(answer):
+        answer = await answer
+    if answer is not True:
+        raise ToolPersistRefused("gates_off")
+    encoded = _check_publishable(_json_doc(row[3]), known)
+    version = await _append_version(db, m, pid, encoded, MEMBER_REPAIR_NOTES, files=stored)
+    if pin is None:
+        await install_store.install(
+            db, app_id=pid, version=version.version, scope_subject=m, scope_kind="private",
+            installed_by=m, ends_at=None, contributions=())
+    elif await install_store.set_version(
+            db, app_id=pid, version=version.version, scope_subject=m, scope_kind="private",
+            contributions=()) is None:
+        raise ToolPersistRefused("pin_not_active")
+    await _audit(db, m, pid, version.version, "publish", {
+        "op": REPAIR_PIN_OP, "version": version.version, "sha256": version.bundle_sha256,
+        "notes": MEMBER_REPAIR_NOTES, "base_version": base, "repair_of": failed,
+        "via": base_via})
+    return version
+
+
+#: The op of the audit row of a pin removal (SBX-12d).
+REPAIR_PIN_REMOVE_OP = "package.repair_pin_remove"
+
+#: The package row of a pin removal (SBX-12d), ``FOR KEY SHARE``, with the
+#: owner. It has no status filter, so a pin of a paused or archived package
+#: can go. ``FOR KEY SHARE`` conflicts with the ``FOR UPDATE`` of a publish, a
+#: pause and a delete, so the lock order stays the row, then the org lock.
+_MEMBER_PIN_LOCK_SQL = (
+    "SELECT lower(owner_email) FROM apps "
+    f"WHERE organization_id = {_BOUND_ORG} AND format = 'manifest' "
+    "AND id = CAST(:id AS uuid) "
+    "FOR KEY SHARE"
+)
+
+
+async def remove_member_pin(db: Any, member: str, package_id: str) -> int:
+    """Remove the repair pin of *member* on one package, and answer the
+    version of the pin that went (SBX-12d, ``agent_sandbox.md`` §12.12).
+
+    *db* is ONE session that the caller opened with ``tenant_session(org)``.
+    *member* is the member of the session, never a request value (R5). The
+    steps run in one transaction. First :data:`_MEMBER_PIN_LOCK_SQL` locks the
+    ``apps`` row. Then ``install_at_scope`` takes the org lock and reads the
+    private install of *member*. The lock order is the order of
+    :func:`persist_member_repair`.
+
+    Each of these raises :class:`ToolPersistRefused` and writes nothing. No
+    package row gives ``not_found``. An owner caller gives ``owner_path``,
+    because the private install of the owner is not a pin and the removal
+    also deletes its share rows. No private install gives ``not_found``. An
+    install that *member* did not make gives ``not_found`` too.
+
+    One ``app_audit`` row (kind ``action``, op :data:`REPAIR_PIN_REMOVE_OP`,
+    ``user_email`` = *member*) names the version. Version N+1 stays, and no
+    other install moves.
+    """
+    from gateway.package_host import store as install_store
+
+    m = _member(member)
+    pid = _package_id(package_id)
+    row = (await db.execute(text(_MEMBER_PIN_LOCK_SQL), {"id": pid})).first()
+    if row is None:
+        raise ToolPersistRefused("not_found")
+    if str(row[0] or "") == m:
+        raise ToolPersistRefused("owner_path")
+    try:
+        pin = await install_store.install_at_scope(
+            db, app_id=pid, scope_kind="private", scope_subject=m)
+    except install_store.ScopeRefused:
+        raise ToolPersistRefused("not_found") from None
+    if pin is None:
+        raise ToolPersistRefused("not_found")
+    # A second layer under the CHECK of migration 324.
+    if str(pin.installed_by).lower() != m:
+        raise ToolPersistRefused("not_found")
+    # A repair pin always holds a version. An install with none is not a pin.
+    if pin.version is None:
+        raise ToolPersistRefused("not_found")
+    await install_store.remove_install(db, install_id=pin.id)
+    await _audit(db, m, pid, pin.version, "action", {
+        "op": REPAIR_PIN_REMOVE_OP, "version": pin.version})
+    return pin.version
+
+
 async def list_versions(db: Any, member: str, package_id: str, *,
                         limit: int = MAX_VERSIONS_PAGE,
                         before: int | None = None) -> list[PackageVersion]:
@@ -2534,6 +3107,16 @@ async def version_files_sha256(db: Any, member: str, package_id: str,
     row = (await db.execute(text(_VERSION_FILES_SHA_SQL), {
         "m": _member(member), "id": _package_id(package_id), "v": v})).first()
     return None if row is None or row[0] is None else str(row[0])
+
+
+async def version_files(db: Any, member: str, package_id: str, version: int) -> dict[str, str]:
+    """The files of one version of a package of *member*: path to text. Empty
+    when the version holds no files or no such version exists. A read: no lock.
+    The statement names the owner and the bound org, as :func:`get_version` does."""
+    v = _version_number(version)
+    row = (await db.execute(text(_ROLLBACK_TARGET_FILES_SQL), {
+        "m": _member(member), "id": _package_id(package_id), "v": v})).first()
+    return {} if row is None else _files_doc(row[0])
 
 
 #: The codes of a stored tool that a member may not run (SBX-6b, §12.7
@@ -2620,8 +3203,11 @@ class RunnableToolFiles:
 
     ``refusal`` is None, or :data:`TOOL_PAUSED`, :data:`TOOL_ARCHIVED` or
     :data:`TOOL_NOT_APPROVED` for a member who is not the owner. ``via`` says
-    how the member reaches the version. The row names no owner, so no caller
-    can mint for the owner or write a run row in the owner's name."""
+    how the member reaches the version. ``pin_version`` is the version of the
+    ACTIVE private install of the member (the repair pin), also when a newer
+    approved install retired it, else None (SBX-12c). The row names no owner,
+    so no caller can mint for the owner or write a run row in the owner's
+    name."""
 
     package_id: str
     status: str
@@ -2631,6 +3217,7 @@ class RunnableToolFiles:
     files_sha256: str | None = None
     refusal: str | None = None
     via: str = VIA_OWNER
+    pin_version: int | None = None
 
 
 def _loaded(files: Any) -> Any:
@@ -2659,8 +3246,12 @@ async def runnable_tool_files(db: Any, member: str,
 
     The order: the owner runs the live version. A member who is not the owner
     runs their own active private install (the repair pin) when its version
-    is theirs or approved. Else the widest active install that reaches them,
-    when its version is approved. Branches 2 and 3 need
+    is theirs or approved. The pin ends while no other active install reaches
+    the member, and while the widest install that reaches them (the install
+    that runs without the pin) is approved and at or above the version of the
+    pin (SBX-12c, q1a). An install that is not approved never ends the pin.
+    Else the widest active
+    install that reaches them, when its version is approved. Branches 2 and 3 need
     :func:`tool_share_open` of the bound org."""
     who = _member(member)
     pid = _package_id(package_id)
@@ -2681,7 +3272,21 @@ async def runnable_tool_files(db: Any, member: str,
     reach = [r for r in seen if r.app_id == pid and r.version is not None]
     pin = next((r for r in reach if r.scope_kind == "private" and r.scope_subject == who),
                None)
-    chosen = pin if pin is not None else (widest_per_app(reach)[0] if reach else None)
+    # SBX-12c (q1a): "that install" is the install that RUNS for the member
+    # without the pin: the widest one that reaches them, as the menus pick it.
+    # The pin ends while no other install reaches the member, and while that
+    # install is APPROVED and at or above the version of the pin. An install
+    # that is not approved never ends a working pin. An approved install at a
+    # lower version does not end it. A narrower install at a newer version
+    # does not end it either, because it is not the install that runs.
+    pin_version = None if pin is None else int(pin.version or 0)
+    rest = [r for r in reach if r is not pin]
+    other = widest_per_app(rest)[0] if rest else None
+    if pin is not None and (other is None or (
+            other.review_status == "approved"
+            and int(other.version or 0) >= int(pin.version or 0))):
+        pin = None
+    chosen = pin if pin is not None else other
     if chosen is None:
         return await _not_running(db, who, pid, status, paused, groups)
     version = int(chosen.version or 0)
@@ -2693,11 +3298,12 @@ async def runnable_tool_files(db: Any, member: str,
     via = VIA_PIN if pin is not None else VIA_INSTALL
     if not approved:
         return RunnableToolFiles(package_id=pid, status=status, paused=paused,
-                                 version=version, refusal=TOOL_NOT_APPROVED, via=via)
+                                 version=version, refusal=TOOL_NOT_APPROVED, via=via,
+                                 pin_version=pin_version)
     files, sha = _tool_files(found[0], found[1])
     return RunnableToolFiles(
         package_id=pid, status=status, paused=paused, version=version,
-        files=files, files_sha256=sha, via=via)
+        files=files, files_sha256=sha, via=via, pin_version=pin_version)
 
 
 async def _not_running(db: Any, who: str, pid: str, status: str, paused: bool,
@@ -3524,6 +4130,19 @@ async def tool_version_for_review(db: Any, package_id: str, version: int,
 
 # --- the viewer read of a screen (L1b) ----------------------------------------
 
+#: STU-RUN-2 (task 6019). The files, the stored hash and the review state of
+#: the LIVE version of a package of the member. The statement takes the number
+#: from ``a.live_version``, so no caller names a version. A paused or an
+#: archived package, a package of another member or org, and a package with no
+#: published version give no row. A read only: no lock.
+_OWNER_SCREEN_SQL = (
+    "SELECT v.files, v.files_sha256, v.review_status "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id AND v.version = a.live_version "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL "
+    "AND a.owner_email = :m AND a.id = CAST(:id AS uuid)"
+)
+
 #: L1b D4. The files and the stored hash of ONE approved version of a package
 #: of the bound org. Like :data:`_REVIEW_VERSION_SQL`, it does not filter on
 #: the member, because a viewer is not the owner. RLS and the bound org scope
@@ -3554,6 +4173,43 @@ class ScreenFiles:
     files_sha256: str | None
 
 
+class ScreenRejected(Exception):
+    """An admin rejected the live version, so its code runs for nobody. The
+    route answers 403 ``not_approved``, as for a viewer (STU-RUN-2)."""
+
+
+def _screen_files(files: object, sha: object) -> ScreenFiles | None:
+    """The :class:`ScreenFiles` of the stored *files* of one version, or None
+    when it holds no screen file. A value that is not text never shows. A tool
+    version (:func:`is_tool_version`) is never a screen, even when it holds
+    ``screens/`` paths, because its approve takes no files hash."""
+    found = _loaded(files)
+    if not isinstance(found, dict) or is_tool_version(found):
+        return None
+    shown = {k: t for k, t in found.items() if is_screen_source(k) and isinstance(t, str)}
+    if not shown:
+        return None
+    return ScreenFiles(files=shown, files_sha256=None if sha is None else str(sha))
+
+
+async def owner_screen_files(db: Any, member: str, package_id: str) -> ScreenFiles | None:
+    """The screen files of the LIVE version of the package *package_id* of
+    *member* (STU-RUN-2, task 6019).
+
+    The owner runs their own published version with no approval, as the owner
+    of a stored tool does (:func:`runnable_tool_files`). A version that an admin
+    rejected raises :class:`ScreenRejected`. None for a package of another
+    member or org, a paused or an archived package, no published version, and a
+    version with no screen file. The draft files never leave here."""
+    row = (await db.execute(text(_OWNER_SCREEN_SQL), {
+        "m": _member(member), "id": _package_id(package_id)})).first()
+    if row is None:
+        return None
+    if str(row[2]) == "rejected":
+        raise ScreenRejected
+    return _screen_files(row[0], row[1])
+
+
 async def screen_paused(db: Any) -> bool:
     """True when the code switch of the bound org is paused, for the viewer
     read of a screen (L1b D4). A fault of the read answers True too, so the
@@ -3572,22 +4228,11 @@ async def approved_screen_files(db: Any, package_id: str, version: int) -> Scree
     *db* is a session that the caller opened with ``tenant_session()``. The
     caller checks first that the viewer sees an install of this version.
     Answers None when the bound org holds no such approved version, or when
-    the version holds no screen file (:func:`is_screen_source`). A value that
-    is not text never shows.
-    A tool version (:func:`is_tool_version`) is never a screen, even when it
-    holds ``screens/`` paths, because its approve takes no files hash."""
+    the version holds no screen file (:func:`_screen_files`)."""
     pid = _package_id(package_id)
     v = _version_number(version)
     row = (await db.execute(text(_APPROVED_SCREEN_SQL), {"id": pid, "v": v})).first()
-    if row is None:
-        return None
-    files = _loaded(row[0])
-    if not isinstance(files, dict) or is_tool_version(files):
-        return None
-    shown = {k: t for k, t in files.items() if is_screen_source(k) and isinstance(t, str)}
-    if not shown:
-        return None
-    return ScreenFiles(files=shown, files_sha256=None if row[1] is None else str(row[1]))
+    return None if row is None else _screen_files(row[0], row[1])
 
 
 # --- the save history of a draft (WS-STU G17) --------------------------------
@@ -3642,6 +4287,8 @@ REVERT_SAME = "The draft already holds that revision. Nothing was written."
 #: The diff text of a diff that is too large to store.
 DIFF_TOO_LARGE = ("The diff is larger than 256 KiB, so it is not stored. Compare the two "
                   "revisions.")
+#: The text of a file whose change has no line diff (task 5988).
+DIFF_FILE_TOO_LARGE = "This change is too large to list here. Compare the two revisions."
 #: The message of a file save (G17b).
 FILES_SAVED_TEXT = "Saved the draft files."
 #: The message of a file save that clears the files (G17b).
@@ -3853,16 +4500,20 @@ _REVISION_GET_SQL = (
 )
 
 
-def _file_diff(path: str, before: str | None, after: str | None, seq: int) -> str:
+def _file_diff(path: str, before: str | None, after: str | None, seq: int,
+               budget: Budget | None = None) -> str:
     """The unified diff of one file of the draft (G17b). An added file comes
     from ``/dev/null``, and a removed file goes to it. A change of the line
     ends only, which the line diff cannot show, gives a short note."""
     old = f"revision {seq}/{path}" if before is not None else "/dev/null"
     new = f"revision {seq + 1}/{path}" if after is not None else "/dev/null"
-    out = "\n".join(difflib.unified_diff(
-        [] if before is None else before.splitlines(),
-        [] if after is None else after.splitlines(),
-        fromfile=old, tofile=new, lineterm=""))
+    try:
+        out = "\n".join(unified_diff(
+            [] if before is None else before.splitlines(),
+            [] if after is None else after.splitlines(),
+            old, new, budget or Budget(), 3))
+    except TooFar:  # task 5988: no line diff, and the text says so
+        return f"--- {old}\n+++ {new}\n@@ {DIFF_FILE_TOO_LARGE} @@"
     return out or f"--- {old}\n+++ {new}\n@@ The line ends changed. @@"
 
 
@@ -3887,9 +4538,12 @@ def revision_diff(before: dict[str, Any] | None, after: dict[str, Any],
 
     seq = before_seq or 0
     parts: list[str] = []
-    head = "\n".join(difflib.unified_diff(
-        lines(before), lines(after), fromfile=f"revision {seq}",
-        tofile=f"revision {seq + 1}", lineterm=""))
+    budget = Budget()  # task 5988: one stop for the manifest and every file
+    try:
+        head = "\n".join(unified_diff(
+            lines(before), lines(after), f"revision {seq}", f"revision {seq + 1}", budget, 3))
+    except TooFar:
+        head = f"--- revision {seq}\n+++ revision {seq + 1}\n@@ {DIFF_FILE_TOO_LARGE} @@"
     if head:
         parts.append(head)
     size = len(head.encode("utf-8", "surrogatepass"))
@@ -3898,7 +4552,7 @@ def revision_diff(before: dict[str, Any] | None, after: dict[str, Any],
         a, b = old_files.get(path), new_files.get(path)
         if a == b:
             continue
-        part = _file_diff(path, a, b, seq)
+        part = _file_diff(path, a, b, seq, budget)
         size += len(part.encode("utf-8", "surrogatepass")) + 1
         if size > MAX_DIFF_BYTES:
             return DIFF_TOO_LARGE
@@ -3945,7 +4599,10 @@ async def _insert_revision(db: Any, m: str, pid: str, manifest: dict[str, Any], 
                            restores: int | None = None) -> DraftRevision:
     """Append one revision. *before* is the newest revision, or None. *files*
     are the full draft files of the revision (G17b)."""
-    diff = revision_diff(
+    # Task 5988: in a thread, so a slow diff never stops the event loop. The function is
+    # pure: it touches no session and no context variable.
+    diff = await asyncio.to_thread(
+        revision_diff,
         None if before is None else before.manifest, manifest,
         None if before is None else before.seq,
         before_files=None if before is None or before.files is None else before.files.doc,

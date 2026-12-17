@@ -173,9 +173,9 @@ async def test_after_the_ais_buttons_a_command_word_runs_the_ai(
 
     _native(monkeypatch)
 
-    async def _turns(sid: str, mid: str) -> tuple[str, list]:
+    async def _turns(sid: str, mid: str) -> tuple[str, list, bool]:
         return "Today", [{"role": "assistant", "content": "Which?\n\n" + wui.RENDITION_MARK
-                          + "Which?\n[Buttons: Today | This week]"}]
+                          + "Which?\n[Buttons: Today | This week]"}], False
 
     monkeypatch.setattr(bot_run, "_thread_turns", _turns)
     await _post_and_run(_message("Today"))

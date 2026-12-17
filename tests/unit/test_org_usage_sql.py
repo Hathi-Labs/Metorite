@@ -1,0 +1,412 @@
+"""ORG-USAGE-1, the hermetic half: the read SQL selects no content (§12.5).
+
+Spec: ``project-docs/specs/launch_surface.md`` §12.5 rule 1 and §12.8, slice
+ORG-USAGE-1, item (e). D273. Metorite task 6259. The R8 half is
+``test_org_usage_r8.py``.
+
+⚠️ **Hermetic on purpose.** This rule must never skip: it is the rule that a
+well-meaning agent breaks by adding one useful column, such as a chat title.
+
+⚠️ **The check reads the AST, never the raw file text**, in the shape of
+``test_customer_console_spend_reads.py::TestNoModelReachesTheCustomer``. A
+docstring that says "never select ``content``" must not satisfy a check of
+the SQL, so the extractor takes the string literals of the module and drops
+each docstring.
+
+It also pins three facts that the R8 half cannot see:
+
+* The day of the report is the Console's day: ``REPORT_TZ`` equals
+  ``store.RANGE_TZ``, and the word for credits with no member equals
+  ``store.UNATTRIBUTED_ACTIVITY``.
+* The route declares the flag, the admin floor and ``admin:audit:read``, and
+  the capability is in the closed list (§12.4: no new grant word).
+* The Console client sends the window to the per-member door only, so the
+  Billing page's ``/billing/usage/members`` sends none.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import pathlib
+import re
+from datetime import date
+from typing import Any
+
+import pytest
+
+_ROOT = pathlib.Path(__file__).resolve().parents[2]
+USAGE = _ROOT / "apps/services/gateway/gateway/routes/admin/usage.py"
+STORE = _ROOT / "apps/services/customer_console/customer_console/store.py"
+
+#: The columns that §12.5 rule 1 names. The text of a message, of its
+#: reasoning and of its tool events, a title, a description or a body of any
+#: table, and the model or the tier of a usage row (D66).
+FORBIDDEN = (
+    "content", "reasoning", "tool_events", "custom_events", "agent_state",
+    "progress_lines", "title", "description", "body", "model", "tier",
+)
+
+
+def _docstring_nodes(tree: ast.Module) -> set[int]:
+    """The ids of each docstring node of the module, a class or a function."""
+    out: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            body = node.body
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+                    and isinstance(body[0].value.value, str):
+                out.add(id(body[0].value))
+    return out
+
+
+def _sql_literals(tree: ast.Module) -> str:
+    """Every string literal of the module EXCEPT the docstrings."""
+    skip = _docstring_nodes(tree)
+    return " ".join(
+        node.value for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        and id(node) not in skip
+    )
+
+
+def _constants(tree: ast.Module) -> dict[str, Any]:
+    """The module-level ``NAME = <literal>`` assignments."""
+    out: dict[str, Any] = {}
+    for node in tree.body:
+        targets: list[ast.expr] = []
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        for target in targets:
+            if isinstance(target, ast.Name) and isinstance(value, ast.Constant):
+                out[target.id] = value.value
+    return out
+
+
+@pytest.fixture(scope="module")
+def usage_tree() -> ast.Module:
+    return ast.parse(USAGE.read_text(encoding="utf-8"))
+
+
+class TestNoContentInTheRead:
+    @pytest.mark.parametrize("column", FORBIDDEN)
+    def test_the_read_sql_selects_no_content(self, usage_tree, column) -> None:
+        """🔴 §12.5 rule 1 and D273 point 2: counts only, never content."""
+        sql = _sql_literals(usage_tree)
+        assert not re.search(rf"\b{column}\b", sql, re.IGNORECASE), (
+            f"routes/admin/usage.py names {column!r} in a string literal. The "
+            "usage report counts; it never reads the text of a message, a task "
+            "or a tool run, and never a model or a tier (§12.5, D66)."
+        )
+
+    def test_the_read_statements_are_the_sql_the_fence_reads(self, usage_tree) -> None:
+        """Non-vacuity. The four statements of the read are module constants,
+        so the extractor above reads each one. The build count is the owner
+        module's (``TestTheBuildCount``)."""
+        consts = _constants(usage_tree)
+        names = ("ROSTER_SQL", "QUESTIONS_SQL", "TASKS_SQL", "LAST_ACTIVE_SQL")
+        sql = _sql_literals(usage_tree)
+        for name in names:
+            assert name in consts, f"{name} is gone from usage.py"
+            assert consts[name] in sql
+        assert "chat_message" in sql and "pm_tasks" in sql
+
+    def test_the_extractor_reads_sql_and_ignores_prose(self) -> None:
+        """The fence of the fence: it must fail on a real column, and pass on
+        prose about one."""
+        clean = ast.parse(
+            '"""This module never selects content or a title."""\n'
+            'Q = "SELECT COUNT(*) FROM chat_message"\n'
+        )
+        dirty = ast.parse(
+            '"""Innocent prose."""\n'
+            'Q = "SELECT m.content FROM chat_message m"\n'
+        )
+        assert not re.search(r"\bcontent\b", _sql_literals(clean))
+        assert re.search(r"\bcontent\b", _sql_literals(dirty))
+
+    def test_each_window_statement_carries_the_org_and_the_window(self, usage_tree) -> None:
+        consts = _constants(usage_tree)
+        for name in ("QUESTIONS_SQL", "TASKS_SQL"):
+            sql = consts[name]
+            assert "organization_id = CAST(:org AS uuid)" in sql, name
+            assert ">= :lo" in sql and "< :hi" in sql, name
+        # Fix round 1: the last-active read is bounded by the org and 90 days
+        # in both of its halves (§12.3).
+        last = consts["LAST_ACTIVE_SQL"]
+        assert last.count("organization_id = CAST(:org AS uuid)") == 2
+        assert last.count("created_at >= :since") == 2
+        assert consts["LAST_ACTIVE_DAYS"] == 90
+        assert consts["ROSTER_SQL"].count("organization_id = CAST(:org AS uuid)") == 1
+
+    def test_each_email_key_is_lower_cased(self, usage_tree) -> None:
+        """§12.8 item (m): the join on email ignores case."""
+        consts = _constants(usage_tree)
+        for name in ("QUESTIONS_SQL", "TASKS_SQL", "LAST_ACTIVE_SQL", "ROSTER_SQL"):
+            assert "lower(" in consts[name], name
+            for column in ("author_email", "created_by", "member_email"):
+                for hit in re.finditer(rf"GROUP BY ([^\n]*\b{column}\b[^\n]*)", consts[name]):
+                    assert "lower(" in hit.group(1), (name, hit.group(0))
+
+
+    def test_a_recurring_copy_is_left_out_of_both_task_reads(self, usage_tree) -> None:
+        """Fix round 2 (P1): only the first row of each ``recurrence_id`` is a
+        hand act, in the window read and in the last-active read."""
+        consts = _constants(usage_tree)
+        probe = "(f.created_at, f.id) < (t.created_at, t.id)"
+        for name in ("TASKS_SQL", "LAST_ACTIVE_SQL"):
+            sql = consts[name]
+            assert "t.recurrence_id IS NULL" in sql, name
+            assert "f.recurrence_id = t.recurrence_id" in sql, name
+            assert probe in sql, name
+
+
+class TestTheBuildCount:
+    """Fix round 2: the build count lives in the one owner of ``user_tool_runs``."""
+
+    def test_the_owner_reads_a_count_in_the_window_of_the_bound_org(self) -> None:
+        pytest.importorskip("gateway.studio.user_tool_runs", reason="gateway not installed")
+        from gateway.studio import user_tool_runs as owner
+
+        sql = owner._BUILDS_BY_MEMBER_SQL
+        for column in FORBIDDEN:
+            assert not re.search(rf"\b{column}\b", sql, re.IGNORECASE), column
+        assert "COUNT(*)" in sql and "phase = 'build'" in sql
+        assert "started_at >= :lo" in sql and "started_at < :hi" in sql
+        assert "GROUP BY lower(member_email)" in sql
+        assert "current_setting('app.tenant_id', true)" in sql
+
+    def test_the_report_calls_the_owner(self) -> None:
+        src = USAGE.read_text(encoding="utf-8")
+        assert "from gateway.studio.user_tool_runs import builds_by_member" in src
+        assert "await builds_by_member(db, lo, hi)" in src
+        assert not re.search(r"(?i)\b(?:from|join)\s+user_tool_runs\b", src)
+
+
+class TestOneDayOneWord:
+    def test_the_day_is_the_consoles_day(self, usage_tree) -> None:
+        store = _constants(ast.parse(STORE.read_text(encoding="utf-8")))
+        mine = _constants(usage_tree)
+        assert mine["REPORT_TZ"] == store["RANGE_TZ"] == "Asia/Kolkata"
+        assert mine["_UNATTRIBUTED"] == store["UNATTRIBUTED_ACTIVITY"]
+        assert mine["USAGE_WINDOW_DAYS"] == 7
+
+    def test_the_window_is_seven_india_days_today_included(self) -> None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
+        from gateway.routes.admin.usage import report_window
+
+        # 20:00 UTC on 13 December is 01:30 on 14 December in India.
+        start, end, lo, hi = report_window(datetime(2026, 12, 13, 20, 0, tzinfo=ZoneInfo("UTC")))
+        assert (start, end) == (date(2026, 12, 8), date(2026, 12, 14))
+        assert lo.isoformat() == "2026-12-08T00:00:00+05:30"
+        assert hi.isoformat() == "2026-12-15T00:00:00+05:30"
+
+    def test_last_active_reads_90_india_days_today_included(self) -> None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
+        from gateway.routes.admin.usage import last_active_since
+
+        since = last_active_since(datetime(2026, 12, 13, 20, 0, tzinfo=ZoneInfo("UTC")))
+        # 14 December in India, less 89 days, at midnight in India.
+        assert since.isoformat() == "2026-09-16T00:00:00+05:30"
+
+
+class TestTheGate:
+    def test_the_route_declares_the_flag_the_floor_and_the_audit_read(self, usage_tree) -> None:
+        """Both routes (the report and its status check) carry the same gates."""
+        src = USAGE.read_text(encoding="utf-8")
+        # Four routes carry the flag: the report, its check, the own read and
+        # its check (ORG-USAGE-3a). Only the two admin routes carry the admin
+        # gates.
+        assert src.count("Depends(require_member_usage_flag)") == 4
+        assert src.count("require_permission(AUDIT_READ)") == 2
+        assert src.count("Depends(require_admin_user)") == 2
+        assert _constants(usage_tree)["AUDIT_READ"] == "admin:audit:read"
+
+    def test_the_own_read_has_the_flag_and_no_admin_gate(self, usage_tree) -> None:
+        """ORG-USAGE-3a: a plain member reads their own row, so the own read
+        carries the flag and no admin right. The flag comes first."""
+        pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
+        from gateway.routes.admin import me_router
+        from gateway.routes.admin.usage import require_member_usage_flag
+
+        for path in ("/auth/me/usage", "/auth/me/usage/status"):
+            route = next(r for r in me_router.routes if getattr(r, "path", "") == path)
+            deps = [d.call for d in route.dependant.dependencies]
+            assert deps[0] is require_member_usage_flag, path
+        fn = next(n for n in ast.walk(usage_tree)
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name == "my_usage")
+        body = ast.unparse(fn)
+        assert "require_admin_user" not in body and "AUDIT_READ" not in body
+        # The member key of the SQL is the session email, never request input.
+        assert "member=email" in body and "user.email" in body
+
+    def test_the_status_check_runs_no_sql(self, usage_tree) -> None:
+        """Fix round 1 (cost): the page asks the check on load, so it opens
+        no session and reads no statement."""
+        fn = next(n for n in ast.walk(usage_tree)
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name == "usage_status")
+        body = ast.unparse(fn)
+        assert "_tenant_session" not in body and "execute" not in body
+        assert "_console_credits" not in body
+
+    def test_the_own_status_check_runs_no_sql(self, usage_tree) -> None:
+        """ORG-USAGE-3a fix round 1 (cost): the account menu asks the own check
+        on each load of the shell, so it opens no session, reads no statement
+        and makes no Console call."""
+        fn = next(n for n in ast.walk(usage_tree)
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name == "my_usage_status")
+        body = ast.unparse(fn)
+        for name in ("_tenant_session", "execute", "_read_counts", "_own_credits",
+                     "builds_by_member", "billing_read_on_console"):
+            assert name not in body, name
+        assert "_own_email(user)" in body
+
+    def test_the_capability_is_in_the_closed_list(self) -> None:
+        """§12.4: the report mints no grant word."""
+        from acb_auth.permissions import CAPABILITIES
+
+        assert "admin:audit:read" in CAPABILITIES
+
+    def test_no_route_parameter_names_an_org_or_a_person(self) -> None:
+        """R5 and R11: the route takes no query, path or body parameter."""
+        pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
+        from gateway.routes.admin import me_router, router
+
+        routes = list(router.routes) + list(me_router.routes)
+        for path in ("/admin/usage/members", "/admin/usage/status", "/auth/me/usage",
+                     "/auth/me/usage/status"):
+            route = next(r for r in routes if getattr(r, "path", "") == path)
+            params = route.dependant.query_params + route.dependant.path_params
+            assert params == [] and route.dependant.body_params == [], path
+
+
+class TestTheConsoleClientWindow:
+    def _capture(self, monkeypatch) -> list[tuple[str, dict[str, Any]]]:
+        import acb_auth.console_resolve as cr
+
+        sent: list[tuple[str, dict[str, Any]]] = []
+
+        async def _door(endpoint: str, payload: dict[str, Any], *, unavailable: Any) -> Any:
+            sent.append((endpoint, payload))
+            return 200, {"rows": [], "windowDays": 7}
+
+        monkeypatch.setattr(cr, "is_wired", lambda: True)
+        monkeypatch.setattr(cr, "_post_deployment_door", _door)
+        return sent
+
+    def test_the_window_goes_to_the_member_door_as_iso_days(self, monkeypatch) -> None:
+        from acb_auth.console_resolve import billing_read_on_console
+
+        sent = self._capture(monkeypatch)
+        asyncio.run(billing_read_on_console(
+            "usage_members", actor_email="a@x.test",
+            window=(date(2026, 12, 7), date(2026, 12, 13))))
+        assert sent == [("/registry/usage/members", {
+            "actor_email": "a@x.test", "start": "2026-12-07", "end": "2026-12-13"})]
+
+    def test_the_billing_page_sends_no_window(self, monkeypatch) -> None:
+        from acb_auth.console_resolve import billing_read_on_console
+
+        sent = self._capture(monkeypatch)
+        asyncio.run(billing_read_on_console("usage_members", actor_email="a@x.test"))
+        assert sent == [("/registry/usage/members", {"actor_email": "a@x.test"})]
+
+    def test_a_window_on_another_door_raises_before_any_hop(self, monkeypatch) -> None:
+        from acb_auth.console_resolve import billing_read_on_console
+
+        sent = self._capture(monkeypatch)
+        with pytest.raises(ValueError):
+            asyncio.run(billing_read_on_console(
+                "usage_apps", actor_email="a@x.test", scope="org",
+                window=(date(2026, 12, 7), date(2026, 12, 13))))
+        assert sent == []
+
+    def test_the_own_read_sends_the_self_scope_and_the_window(self, monkeypatch) -> None:
+        """ORG-USAGE-3a: the activity door takes the window with ``self``."""
+        from acb_auth.console_resolve import billing_read_on_console
+
+        sent = self._capture(monkeypatch)
+        asyncio.run(billing_read_on_console(
+            "usage_activity", actor_email="a@x.test", scope="self",
+            window=(date(2026, 12, 7), date(2026, 12, 13))))
+        assert sent == [("/registry/usage/activity", {
+            "actor_email": "a@x.test", "scope": "self",
+            "start": "2026-12-07", "end": "2026-12-13"})]
+
+    def test_the_billing_activity_read_sends_no_window(self, monkeypatch) -> None:
+        from acb_auth.console_resolve import billing_read_on_console
+
+        sent = self._capture(monkeypatch)
+        asyncio.run(billing_read_on_console("usage_activity", actor_email="a@x.test"))
+        assert sent == [("/registry/usage/activity", {
+            "actor_email": "a@x.test", "scope": "self"})]
+
+
+class TestTheOwnRead:
+    """ORG-USAGE-3a: one statement serves both routes, with the member fixed."""
+
+    def test_each_statement_takes_the_member_key(self, usage_tree) -> None:
+        consts = _constants(usage_tree)
+        probe = "CAST(:member AS text) IS NULL"
+        wants = {"ROSTER_SQL": 1, "QUESTIONS_SQL": 1, "TASKS_SQL": 1, "LAST_ACTIVE_SQL": 2}
+        for name, count in wants.items():
+            assert consts[name].count(probe) == count, name
+            assert consts[name].count("= CAST(:member AS text)") == count, name
+
+    def test_the_own_read_calls_the_one_reader(self, usage_tree) -> None:
+        """No second query: both routes call ``_read_counts``."""
+        src = USAGE.read_text(encoding="utf-8")
+        assert src.count("await _read_counts(db, org_id, lo, hi") == 2
+        assert src.count("text(QUESTIONS_SQL)") == 1
+        assert src.count("text(LAST_ACTIVE_SQL)") == 1
+
+    def test_the_own_credits_come_from_the_self_scope(self, usage_tree) -> None:
+        fn = next(n for n in ast.walk(usage_tree)
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name == "_own_credits")
+        body = ast.unparse(fn)
+        assert "'usage_activity'" in body and "scope='self'" in body
+        assert "usage_members" not in body
+
+    def test_the_activity_page_is_the_consoles_page(self, usage_tree) -> None:
+        store = _constants(ast.parse(STORE.read_text(encoding="utf-8")))
+        assert _constants(usage_tree)["_ACTIVITY_PAGE"] == store["SPEND_PAGE_SIZE"]
+
+
+def test_the_r8_half_is_named_in_the_ci_skip_guard() -> None:
+    """A skip of the R8 half is not a pass, so the guard must name it."""
+    from tests.unit import _r8_lists as r8_lists
+
+    assert "tests/unit/test_org_usage_r8.py" in r8_lists.must_run()
+    assert "tests/unit/test_org_usage_self_r8.py" in r8_lists.must_run()
+
+
+@pytest.mark.parametrize("path", ["/admin/usage/members", "/admin/usage/status",
+                                  "/auth/me/usage", "/auth/me/usage/status"])
+def test_no_session_is_401(monkeypatch, path) -> None:
+    """Fix round 2: a request with no session gets 401 from the app-wide
+    guard, before the flag, the permission and any read."""
+    pytest.importorskip("gateway.main", reason="gateway not installed")
+    import httpx
+    from acb_common import get_settings
+    from gateway.main import app as gateway_app
+
+    monkeypatch.setenv("GATEWAY_INTERNAL_TOKEN", "org-usage-internal-token")
+    monkeypatch.delenv("GATEWAY_TRUST_UNVERIFIED_SSO_HEADERS", raising=False)
+    monkeypatch.setattr(get_settings(), "member_usage_orgs", "*", raising=False)
+
+    async def _call() -> httpx.Response:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app),
+                                     base_url="http://gateway.test") as client:
+            return await client.get(path)
+
+    r = asyncio.run(_call())
+    assert r.status_code == 401, (path, r.status_code, r.text[:200])

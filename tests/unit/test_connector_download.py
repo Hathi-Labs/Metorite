@@ -25,11 +25,13 @@ PATHS = {
     "manifest": "/connectors/download/manifest",
     "signature": "/connectors/download/manifest.sig",
     "installer": "/connectors/download/installer",
+    "installer_macos": "/connectors/download/installer-macos",
 }
 BODIES = {
     "manifest": b'{"size":3,"version":"0.2.0"}',
     "signature": bytes(range(64)),
     "installer": b"MZ" + b"\x00" * 5000,
+    "installer_macos": b"xar!" + b"\x01" * 5000,
 }
 
 
@@ -40,9 +42,11 @@ def dist(tmp_path: Path, monkeypatch) -> Path:
     (tmp_path / cd.MANIFEST_FILE).write_bytes(BODIES["manifest"])
     (tmp_path / cd.SIGNATURE_FILE).write_bytes(BODIES["signature"])
     (tmp_path / cd.INSTALLER_FILE).write_bytes(BODIES["installer"])
+    (tmp_path / cd.INSTALLER_MACOS_FILE).write_bytes(BODIES["installer_macos"])
     settings = get_settings()
     monkeypatch.setattr(settings, "connector_dist_dir", str(tmp_path), raising=False)
     monkeypatch.setattr(settings, "link_download_on", True, raising=False)
+    monkeypatch.setattr(settings, "link_download_macos_on", True, raising=False)
     monkeypatch.setattr(settings, "agent_access_enabled", True, raising=False)
     return tmp_path
 
@@ -66,6 +70,25 @@ def test_the_flag_and_the_folder_are_off_by_default_and_platform_names() -> None
     assert Settings.model_fields["connector_dist_dir"].default == ""
     assert "LINK_DOWNLOAD_ON" in env_guard.PLATFORM_ENV_NAMES
     assert "CONNECTOR_DIST_DIR" in env_guard.PLATFORM_ENV_NAMES
+    assert Settings.model_fields["link_download_macos_on"].default is False
+    assert "LINK_DOWNLOAD_MACOS_ON" in env_guard.PLATFORM_ENV_NAMES
+
+
+@pytest.mark.parametrize(("base", "mac", "want"), [
+    (False, False, False), (True, False, False), (False, True, False), (True, True, True)])
+def test_the_macos_flag_counts_only_with_the_base_flag(monkeypatch, base, mac, want) -> None:
+    from acb_auth import connector_download as reader
+
+    monkeypatch.setattr(get_settings(), "link_download_on", base, raising=False)
+    monkeypatch.setattr(get_settings(), "link_download_macos_on", mac, raising=False)
+    assert reader.download_macos_on() is want
+
+
+async def test_the_macos_route_is_404_when_only_its_flag_is_off(dist, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "link_download_macos_on", False, raising=False)
+    assert (await _get(PATHS["installer_macos"])).status_code == 404
+    for kind in ("manifest", "signature", "installer"):
+        assert (await _get(PATHS[kind])).status_code == 200
 
 
 def test_the_one_reader_of_the_flag(monkeypatch) -> None:
@@ -95,11 +118,12 @@ async def test_the_manifest_bytes_leave_exactly_as_they_were_written(dist) -> No
     assert "no-cache" in res.headers["cache-control"] or "no-store" in res.headers["cache-control"]
 
 
-async def test_the_installer_is_a_download(dist) -> None:
-    res = await _get(PATHS["installer"])
+@pytest.mark.parametrize("kind", ["installer", "installer_macos"])
+async def test_the_installer_is_a_download(kind: str, dist) -> None:
+    res = await _get(PATHS[kind])
     assert res.headers["content-type"].startswith("application/octet-stream")
     assert "attachment" in res.headers.get("content-disposition", "")
-    assert res.headers["content-length"] == str(len(BODIES["installer"]))
+    assert res.headers["content-length"] == str(len(BODIES[kind]))
 
 
 @pytest.mark.parametrize("kind", list(PATHS))
@@ -201,7 +225,20 @@ def test_the_module_has_fixed_paths_and_names_no_tenant() -> None:
         assert word not in text, word
 
 
-def test_the_app_mounts_the_three_get_routes() -> None:
+async def test_the_macos_package_has_its_own_file_name(dist) -> None:
+    res = await _get(PATHS["installer_macos"])
+    assert "tally-bridge-setup.pkg" in res.headers["content-disposition"]
+
+
+async def test_the_macos_route_needs_its_own_file(dist) -> None:
+    from agent_edge import connector_download as cd
+
+    (dist / cd.INSTALLER_MACOS_FILE).unlink()
+    assert (await _get(PATHS["installer_macos"])).status_code == 404
+    assert (await _get(PATHS["installer"])).status_code == 200
+
+
+def test_the_app_mounts_the_four_get_routes() -> None:
     from agent_edge.app import create_app
 
     routes = {r.path: r.methods for r in create_app().routes if r.path.startswith("/connectors/download")}
@@ -234,3 +271,7 @@ def test_the_connections_read_says_whether_the_download_is_on(monkeypatch) -> No
     assert client.get("/integrations/connections").json()["link_download"] is False
     monkeypatch.setattr(get_settings(), "link_download_on", True, raising=False)
     assert client.get("/integrations/connections").json()["link_download"] is True
+    monkeypatch.setattr(get_settings(), "link_download_macos_on", False, raising=False)
+    assert client.get("/integrations/connections").json()["link_download_macos"] is False
+    monkeypatch.setattr(get_settings(), "link_download_macos_on", True, raising=False)
+    assert client.get("/integrations/connections").json()["link_download_macos"] is True

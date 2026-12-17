@@ -417,21 +417,141 @@ def test_r8_an_unknown_template_is_422_and_writes_nothing(world) -> None:
 def test_r8_the_route_list_is_the_registry(world, monkeypatch) -> None:
     """WS-OPS OPM-1: with `OPS_APPS_ORGS` off (the default) the route serves the
     registry less the Operations listings. With the org on the flag it serves all.
-    OPM-1c repair round 1: the Operations listings need `STUDIO_LOGIC_ORGS` too."""
+    OPM-1c repair round 1: the Operations listings need `STUDIO_LOGIC_ORGS` too.
+    Task 5554: the reference apps need `STUDIO_CODE_FIRST_ORGS`, off by default."""
+    gated = reg.OPS_TEMPLATE_IDS | reg.CODE_TEMPLATE_IDS
     status, got = _run(world, lambda: _call("list_app_templates", world.a, ANA))
     assert status == 200
-    assert got["templates"] == [dict(t) for t in reg.list_templates()
-                                if t["id"] not in reg.OPS_TEMPLATE_IDS]
+    assert got["templates"] == [dict(t) for t in reg.list_templates() if t["id"] not in gated]
     monkeypatch.setattr(get_settings(), "ops_apps_orgs", world.a)
     monkeypatch.setattr(get_settings(), "studio_logic_orgs", "")
     status, got = _run(world, lambda: _call("list_app_templates", world.a, ANA))
     assert status == 200
     assert [t["id"] for t in got["templates"]] == [
-        t["id"] for t in reg.list_templates() if t["id"] not in reg.OPS_TEMPLATE_IDS]
+        t["id"] for t in reg.list_templates() if t["id"] not in gated]
     monkeypatch.setattr(get_settings(), "studio_logic_orgs", world.a)
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", world.a)
     status, got = _run(world, lambda: _call("list_app_templates", world.a, ANA))
     assert status == 200
     assert got["templates"] == [dict(t) for t in reg.list_templates()]
+    # The reference apps come first in the gallery.
+    assert {t["id"] for t in got["templates"][:len(reg.CODE_TEMPLATE_IDS)]} == reg.CODE_TEMPLATE_IDS
+    status, got = _run(world, lambda: _call("list_app_templates", world.b, ZED))
+    assert not {t["id"] for t in got["templates"]} & reg.CODE_TEMPLATE_IDS
+
+
+# --- Task 5554 (STU-CF-EX): a reference app installs with its draft files ---------
+# M8: in `create_from_template` skip the files. The files test goes red. M9: drop the
+# files compare of a resumed draft. The changed-files test goes red. M10: drop the code
+# gate from `_template_served`. The flag-off test goes red.
+
+CODE = "quote-builder"
+
+
+def _code_first(world: Any, monkeypatch: Any, *, code_right: bool) -> None:
+    """Org A on code first. With *code_right*, each Studio member of org A writes code (D258).
+
+    This world seeds no org role, so the resolver of ``feature:studio`` (``members_holding_studio``)
+    would answer no for each member. ``test_studio_code_right_r8.py`` holds that resolver. Here the
+    member holds Studio, and the code-right gate decides on the code setting alone."""
+    async def held(_user: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(packages, "_studio_held", held)
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", world.a)
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", world.a if code_right else "")
+
+
+def _version_files(world: Any, pid: str) -> tuple[Any, Any]:
+    with world.p.admin_engine.connect() as c:
+        row = c.execute(text(
+            "SELECT files, files_sha256 FROM app_versions WHERE app_id = CAST(:p AS uuid) AND version = 1"),
+            {"p": pid}).first()
+    return (None, None) if row is None else (row[0], row[1])
+
+
+def test_r8_a_reference_app_installs_with_its_files(world, monkeypatch) -> None:
+    _code_first(world, monkeypatch, code_right=True)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": CODE}))
+    assert status == 200, got
+    pid = got["package"]["id"]
+    assert got["version"]["version"] == 1
+    assert sorted(o["name"] for o in got["objects"]) == ["quote", "quote_line"]
+    files, sha = _version_files(world, pid)
+    assert files == reg.get_template_files(CODE)
+    assert isinstance(sha, str) and len(sha) == 64
+    (inst,) = _installs(world, pid)
+    assert inst[1] == 1 and inst[4] == ANA
+
+
+def test_r8_a_member_with_no_code_right_gets_403_and_nothing_is_written(world, monkeypatch) -> None:
+    _code_first(world, monkeypatch, code_right=False)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": CODE}))
+    assert status == 403, got
+    assert got["code"] == "code_off"
+    assert _apps(world) == []
+
+
+def test_r8_off_the_flag_a_reference_app_is_422_and_writes_nothing(world, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "studio_code_open_orgs", world.a)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": CODE}))
+    assert status == 422, got
+    assert _apps(world) == []
+
+
+def test_r8_a_failed_publish_of_a_reference_app_retries_with_the_same_files(world, monkeypatch) -> None:
+    _code_first(world, monkeypatch, code_right=True)
+    real = objects_store.sync_objects
+    calls = {"n": 0}
+
+    async def flaky(*args: Any, **kwargs: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise objects_store.StoreBusy(objects_store._BUSY_MESSAGE)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(objects_store, "sync_objects", flaky)
+    status, _ = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": CODE}))
+    assert status == 503
+    (draft,) = _apps(world)
+    assert draft[4] == "draft" and _versions(world, draft[0]) == []
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": CODE}))
+    assert status == 200, got
+    assert got["package"]["id"] == draft[0]
+    assert _version_files(world, draft[0])[0] == reg.get_template_files(CODE)
+
+
+def test_r8_a_leftover_draft_with_other_files_is_not_published(world, monkeypatch) -> None:
+    _code_first(world, monkeypatch, code_right=True)
+
+    async def boom(*args: Any, **kwargs: Any) -> Any:
+        raise objects_store.StoreBusy(objects_store._BUSY_MESSAGE)
+
+    real = objects_store.sync_objects
+    monkeypatch.setattr(objects_store, "sync_objects", boom)
+    status, _ = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": CODE}))
+    assert status == 503
+    monkeypatch.setattr(objects_store, "sync_objects", real)
+    (draft,) = _apps(world)
+    changed = {**reg.get_template_files(CODE), "screens/quotes/extra.ts": "export const x = 1;\n"}
+
+    async def edit() -> None:
+        token = bind_tenant(world.a)
+        try:
+            held = await packages._studio_held(_user(world.a, ANA))
+            async with packages._tenant_session() as db:
+                found = await packages.store.get_draft_files(db, ANA, draft[0], studio_held=held)
+                assert found is not None
+                await packages.store.save_draft_files(db, ANA, draft[0], changed, author=packages.store.NO_HISTORY,
+                                                      expected_hash=found.sha256, studio_held=held)
+        finally:
+            release_tenant(token)
+
+    _run(world, edit)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": CODE}))
+    assert status == 409, got
+    assert got["code"] == packages.PACKAGE_EXISTS and got["package_id"] == draft[0]
+    assert _versions(world, draft[0]) == []
 
 
 def test_r8_the_switch_off_is_404_and_writes_nothing(world, monkeypatch) -> None:
@@ -448,3 +568,60 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     """An R8 suite that CI does not list still skips in silence when the
     database gate is disarmed. Match the argument line, not a mention."""
     assert "tests/unit/test_studio_templates_r8.py" in r8_lists.must_run()
+
+
+def test_r8_a_reference_app_is_a_private_draft_of_its_member_in_its_org_only(world, monkeypatch) -> None:
+    """Task 5554, the isolation of a code-first install. Ana installs a reference app in org A.
+    (a) The package, its draft files and its version files live in org A only: Zed of org B sees
+    nothing, by list and by id. (b) It is a private draft of Ana: one private install of hers,
+    and no grant to anyone. (c) Ben, another member of org A, sees nothing by list or by id, and
+    reads no file, because nobody shared it. A share of a code package needs an approved
+    version (SBX-6c), and the share suites hold that path."""
+    _code_first(world, monkeypatch, code_right=True)
+    # Both orgs on code first and on the folder routes, so each 404 below is the isolation, not a flag.
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", f"{world.a},{world.b}")
+    monkeypatch.setattr(get_settings(), "studio_folder_orgs", "*")
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": CODE}))
+    assert status == 200, got
+    pid = got["package"]["id"]
+
+    # (a) The rows sit in org A, and org B holds no row of a reference app.
+    with world.p.admin_engine.connect() as c:
+        org, visibility = c.execute(text(
+            "SELECT organization_id::text, visibility FROM apps WHERE id = CAST(:p AS uuid)"), {"p": pid}).one()
+        draft_files = c.execute(text(
+            "SELECT draft_files FROM apps WHERE id = CAST(:p AS uuid)"), {"p": pid}).scalar()
+        in_b = c.execute(text(
+            "SELECT count(*) FROM apps WHERE organization_id = CAST(:b AS uuid) AND slug LIKE :s"),
+            {"b": world.b, "s": f"{CODE}-%"}).scalar()
+        version_orgs = {str(r[0]) for r in c.execute(text(
+            "SELECT organization_id FROM app_versions WHERE app_id = CAST(:p AS uuid)"), {"p": pid}).all()}
+        grants = c.execute(text(
+            "SELECT count(*) FROM app_grants WHERE app_id = CAST(:p AS uuid)"), {"p": pid}).scalar()
+    assert org == world.a and version_orgs == {world.a}
+    assert draft_files == reg.get_template_files(CODE)
+    assert in_b == 0
+
+    async def reads(org_id: str, email: str) -> Any:
+        return (await _call("list_packages", org_id, email),
+                await _call("get_package", org_id, email, pid=pid),
+                await _call("get_draft_files", org_id, email, pid=pid),
+                await _call("get_draft_tree", org_id, email, pid=pid))
+
+    zed_list, zed_get, zed_files, zed_tree = _run(world, lambda: reads(world.b, ZED))
+    assert zed_list[1]["packages"] == []
+    assert zed_get[0] == 404 and zed_files[0] == 404 and zed_tree[0] == 404
+
+    # (b) A private draft of Ana: one private install, hers, and no grant.
+    assert visibility == "private" and grants == 0
+    (inst,) = _installs(world, pid)
+    assert inst[0] == world.a and inst[2] == "private" and inst[4] == ANA
+    ana_list, ana_get, ana_files, ana_tree = _run(world, lambda: reads(world.a, ANA))
+    assert [p["id"] for p in ana_list[1]["packages"]] == [pid]
+    assert ana_get[0] == 200 and ana_files[0] == 200 and ana_tree[0] == 200
+    assert ana_files[1]["files"] == reg.get_template_files(CODE)
+
+    # (c) Ben of org A sees nothing until somebody shares it.
+    ben_list, ben_get, ben_files, ben_tree = _run(world, lambda: reads(world.a, BEN))
+    assert ben_list[1]["packages"] == []
+    assert ben_get[0] == 404 and ben_files[0] == 404 and ben_tree[0] == 404

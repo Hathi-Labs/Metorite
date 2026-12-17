@@ -271,6 +271,16 @@ def _limits_three_migration_path() -> Path:
     return found[0]
 
 
+def _foreman_migration_path() -> Path:
+    """The FORGE-4a migration, found by CONTENT (R1)."""
+    found = [
+        p for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
+        if "ADD COLUMN IF NOT EXISTS foreman_seen_at" in p.read_text(encoding="utf-8")
+    ]
+    assert len(found) == 1, [p.name for p in found]
+    return found[0]
+
+
 def test_the_capacity_migration_adds_the_ten_columns() -> None:
     """MCAP-1: each field of ``agent_oauth.BOX_CAPACITY_KEYS`` is one nullable
     column, with no default and no backfill."""
@@ -408,6 +418,9 @@ def test_one_channel_writes_the_machine_record() -> None:
         # FLEET-8 (task 5089): the two account columns and their CHECK. It
         # reads and writes no row.
         _accounts_migration_path().relative_to(_REPO).as_posix(),
+        # FORGE-4a (task 5957): the four Foreman columns and their CHECKs. It
+        # reads and writes no row.
+        _foreman_migration_path().relative_to(_REPO).as_posix(),
         # AROH-1e (task 4420): the NULLIF move of every tenant policy names the
         # table once in its ALTER POLICY list. It reads and writes no row.
         # Found by name, so a renumber at merge does not break this line.
@@ -677,7 +690,7 @@ def test_the_sql_names_each_capacity_key() -> None:
     values = _sql_list(upsert, "VALUES (", "ON CONFLICT")
     values[-1] = values[-1].rstrip(")")
     assert len(columns) == len(values), (columns, values)
-    source = inspect.getsource(box_health.report_box_health)
+    source = inspect.getsource(box_health.store_report)
     for key in agent_oauth.BOX_CAPACITY_KEYS:
         assert key in columns, key
         param = values[columns.index(key)]
@@ -770,7 +783,10 @@ def world():
             ("box_a2", a, MEMBER_A2, runner, "a2-box", "1 day"),
             ("read_a2", a, MEMBER_A2, ("projects:read",), None, "1 day"),
             ("read_admin_a", a, ADMIN_A, ("projects:read",), None, "1 day"),
-            ("read_b", b, MEMBER_B, ("projects:read",), None, "1 day")):
+            ("read_b", b, MEMBER_B, ("projects:read",), None, "1 day"),
+            # FORGE-W10b: a box of the admin of org A, so the admin reads one
+            # own machine and one machine of another person.
+            ("box_admin_a", a, ADMIN_A, runner, "admin-box", "1 day")):
         ws.c[name], ws.tok[name] = _connection(seeder, member, scopes, box=box, live=live)
         ws.org[name] = seeder.org
     with eng.begin() as c:
@@ -1742,6 +1758,11 @@ BAD_ACCOUNTS: list[Any] = [
     [_account(ACC_A, weekly_resets_at="2026-13-01T00:00:00Z")],
     [_account(ACC_A, session_resets_at="2026-12-06T10:00:00")],
     [_account(ACC_A, usage_error="Not signed in")], [_account(ACC_A, usage_error=CANARY)],
+    # FORGE-W10b: the initial is one lower-case letter or digit, never more.
+    [_account(ACC_A, initial="vv")], [_account(ACC_A, initial="V")],
+    [_account(ACC_A, initial="@")], [_account(ACC_A, initial="")],
+    [_account(ACC_A, initial=f"{CANARY}@example.com")], [_account(ACC_A, initial="v\n")],
+    [_account(ACC_A, initial=7)],
 ]
 
 #: Each ``accounts`` that the route and the edge take.
@@ -1753,6 +1774,9 @@ GOOD_ACCOUNTS: list[list[dict[str, Any]]] = [
     [_account(ACC_A, plan=None, session_pct=None, session_resets_at=None, weekly_pct=0,
               weekly_resets_at=None, usage_error="token_expired")],
     [_account(ACC_A, provider="gemini", session_pct=100, weekly_pct=0.5)],
+    # FORGE-W10b: a good initial, and null.
+    [_account(ACC_A, initial="v", live=True), _account(ACC_B, initial="0")],
+    [_account(ACC_A, initial=None)],
 ]
 
 
@@ -1958,7 +1982,252 @@ def test_the_edge_keeps_each_account_in_its_shape() -> None:
     assert good["session_pct"] == 42.5 and good["weekly_pct"] == 7
     assert bad == {"id": ACC_B, "provider": None, "plan": None, "live": False,
                    "session_pct": None, "session_resets_at": None, "weekly_pct": None,
-                   "weekly_resets_at": "2026-12-10T00:00:00Z", "usage_error": None}
+                   "weekly_resets_at": "2026-12-10T00:00:00Z", "usage_error": None,
+                   "initial": None}
     assert box["accounts_at"] == "2026-12-06T08:00:00+00:00"
     (empty,) = tools.agent_machines({"machines": [{}]})["machines"]
     assert empty["accounts"] is None and empty["accounts_at"] is None
+
+
+# ── FORGE-W10b: the initial and the person-only gate (task 6154) ────────────
+#
+# Owner, answer c6f2201f (2026-12-13): "person_only". Only the person of a
+# machine reads the ``initial`` of its accounts, with no flag. While
+# ``AGENT_ACCOUNT_PRIVACY_ORGS`` holds the org, only that person also reads
+# its ``accounts``, ``accounts_at``, the names ``from`` and ``to`` of
+# ``last_switch`` and ``account_masked`` of each ``limits`` item. An admin
+# (``data:org:read``) still sees the machine and its stop state. Mutations
+# (R7), each turns the named test red. ``B`` is
+# ``gateway/routes/box_health.py``.
+#
+# * M11. ``B`` ``list_agent_machines``: drop the call of ``_person_only``.
+#   ``test_flag_on_an_admin_reads_only_own_accounts``.
+# * M12. ``B``: apply ``_person_only`` with the flag off (``if True``).
+#   ``test_flag_off_an_admin_reads_every_account``.
+# * M13. ``B``: key the gate on request input (a query or a header) and not
+#   on the session address. ``test_a_query_cannot_name_the_person``.
+# * M14. ``agent_oauth.account_privacy_allowed`` reads another field, or
+#   answers true for an org that is not listed. ``test_the_privacy_flag_reader``.
+# * M15. ``B`` ``list_agent_machines``: drop the call of ``_no_initial`` (the
+#   rule with no flag). ``test_flag_off_an_admin_reads_every_account``.
+# * M16. ``B`` ``_person_only``: drop the blank of ``last_switch`` or of
+#   ``limits``. ``test_flag_on_an_admin_reads_only_own_accounts``.
+
+
+def test_the_privacy_flag_reader(monkeypatch) -> None:
+    from acb_common.env_guard import is_platform_env
+    from acb_common.flag_registry import FlagRegistry
+    from gateway import flag_reload as fr
+
+    org = str(uuid.uuid4())
+    assert FlagRegistry.model_fields["agent_account_privacy_orgs"].default == ""
+    assert fr.reloadable("AGENT_ACCOUNT_PRIVACY_ORGS")
+    assert is_platform_env("AGENT_ACCOUNT_PRIVACY_ORGS")
+    assert "\nAGENT_ACCOUNT_PRIVACY_ORGS=\n" in (_REPO / ".env.example").read_text(
+        encoding="utf-8")
+    monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", "")
+    assert not agent_oauth.account_privacy_allowed(org)
+    monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", f"x, {org.upper()}")
+    assert agent_oauth.account_privacy_allowed(org)
+    assert not agent_oauth.account_privacy_allowed(str(uuid.uuid4()))
+    monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", "*")
+    assert agent_oauth.account_privacy_allowed(org)
+    assert not agent_oauth.account_privacy_allowed(None)
+
+
+#: FORGE-W10b. The labels of the two machines, so a FLEET-9 switch record
+#: joins each one, and the masked names of each switch and limit.
+_PRIVACY_BOXES = {"box_a": (OWNER_A, "owner-pc", "o***@example.com", "p***@example.com"),
+                  "box_admin_a": (ADMIN_A, "admin-pc", "a***@example.com", "b***@example.com")}
+_privacy_numbers = iter(range(960_000, 970_000))
+
+
+def _seed_switch(world, member: str, label: str, source: str, target: str) -> dict[str, str]:
+    """One FLEET-9 switch record of *member* on the machine *label*: a task,
+    an ended task run, and its child of kind ``account_switch``, as
+    ``report_job`` stores one (``test_agent_switch_index_r8._seed``). The
+    admin writes it in org A. Returns the ids, for the clean-up."""
+    org = world.org_a
+    ids = {"project": str(uuid.uuid4()), "status": str(uuid.uuid4()),
+           "task": str(uuid.uuid4())}
+    with world.admin.begin() as c:
+        c.execute(text(
+            "INSERT INTO pm_projects (id, organization_id, name, created_by, owns_statuses)"
+            " VALUES (CAST(:id AS uuid), CAST(:o AS uuid), 'switch', :e, true)"),
+            {"id": ids["project"], "o": org, "e": member})
+        c.execute(text(
+            "INSERT INTO pm_task_statuses (id, organization_id, project_id, name, category,"
+            " position) VALUES (CAST(:id AS uuid), CAST(:o AS uuid), CAST(:p AS uuid),"
+            " 'To do', 'todo', 10)"), {"id": ids["status"], "o": org, "p": ids["project"]})
+        c.execute(text(
+            "INSERT INTO pm_tasks (id, organization_id, project_id, root_project_id,"
+            " task_number, status_id, title, created_by) VALUES (CAST(:id AS uuid),"
+            " CAST(:o AS uuid), CAST(:p AS uuid), CAST(:p AS uuid), :n, CAST(:s AS uuid),"
+            " 'Switch the account', :e)"),
+            {"id": ids["task"], "o": org, "p": ids["project"], "n": next(_privacy_numbers),
+             "s": ids["status"], "e": member})
+        ids["parent"] = str(c.execute(text(
+            "INSERT INTO pm_agent_runs (organization_id, task_id, member_email, client_via,"
+            " status, started_by, ended_at) VALUES (CAST(:o AS uuid), CAST(:t AS uuid), :m,"
+            " 'mcp:claude-code', 'completed', :m, now() - interval '2 minutes')"
+            " RETURNING id"), {"o": org, "t": ids["task"], "m": member}).scalar_one())
+        c.execute(text(
+            "INSERT INTO pm_agent_runs (organization_id, member_email, client_via, status,"
+            " started_by, ended_at, kind, parent_run_id, job_kind, agent_label,"
+            " switch_box, switch_from, switch_to, switch_test) VALUES (CAST(:o AS uuid),"
+            " :m, 'mcp:claude-code', 'completed', :m, now() - interval '1 minute', 'child',"
+            " CAST(:p AS uuid), 'account_switch', 'switch', :box, :src, :dst, 'passed')"),
+            {"o": org, "m": member, "p": ids["parent"], "box": label, "src": source,
+             "dst": target})
+    return ids
+
+
+def _seed_limit(world, name: str, masked: str) -> None:
+    """One fresh open limit on the machine *name*, written by the admin, as
+    ``test_agent_limit_alerts_r8`` writes a stored limit."""
+    with world.admin.begin() as c:
+        c.execute(text(
+            "UPDATE agent_box_health SET limits = CAST(:l AS jsonb), limits_at = now()"
+            " WHERE connection_id = CAST(:c AS uuid)"),
+            {"c": world.c[name], "l": json.dumps([{
+                "kind": "signed_out", "since": "2026-12-13T05:00:00Z", "resets_at": None,
+                "account_masked": masked, "lanes": ["lane-1"], "sign_in": ["claude"]}])})
+
+
+@pytest.fixture
+async def two_accounts(live, monkeypatch):
+    """A box of OWNER_A and a box of ADMIN_A in org A, each with a label and a
+    stored account list, written by the real route through the edge. Each
+    box also holds a FLEET-9 switch record and a fresh LIMIT-1b limit, each
+    with masked names, and the limits flag is on."""
+    seeded = []
+    for name, ident, initial in (("box_a", ACC_A, "o"), ("box_admin_a", ACC_B, "a")):
+        member, label, source, target = _PRIVACY_BOXES[name]
+        _ok(await _call(live, name, host_label=label,
+                        accounts=[_account(ident, live=True, initial=initial)]))
+        _seed_limit(live, name, source)
+        seeded.append(_seed_switch(live, member, label, source, target))
+    monkeypatch.setattr(get_settings(), "agent_limit_alerts_orgs", "*")
+    yield live
+    with live.admin.begin() as c:
+        for ids in seeded:
+            c.execute(text("DELETE FROM pm_agent_runs WHERE parent_run_id = CAST(:p AS uuid)"),
+                      {"p": ids["parent"]})
+            c.execute(text("DELETE FROM pm_agent_runs WHERE id = CAST(:p AS uuid)"),
+                      {"p": ids["parent"]})
+            c.execute(text("DELETE FROM pm_tasks WHERE id = CAST(:t AS uuid)"), {"t": ids["task"]})
+            c.execute(text("DELETE FROM pm_task_statuses WHERE id = CAST(:s AS uuid)"),
+                      {"s": ids["status"]})
+            c.execute(text("DELETE FROM pm_projects WHERE id = CAST(:p AS uuid)"),
+                      {"p": ids["project"]})
+
+
+def _no_initial(row: dict[str, Any]) -> dict[str, Any]:
+    """*row* with ``initial`` null in each account item, the only change that
+    the rule with no flag makes."""
+    return {**row, "accounts": [{**a, "initial": None} for a in row["accounts"]]}
+
+
+def _named(row: dict[str, Any], source: str, target: str) -> None:
+    """*row* holds its switch record and its limit, each with its names."""
+    assert row["last_switch"]["from"] == source and row["last_switch"]["to"] == target
+    assert row["last_switch"]["state"] == "passed" and row["last_switch"]["test"] == "passed"
+    assert [(lim["kind"], lim["account_masked"]) for lim in row["limits"]] == [
+        ("signed_out", source)]
+
+
+@_DB_GATE
+class TestTheAccountPrivacy:
+    """FORGE-W10b. The gate on the real route, two members, one machine each."""
+
+    async def test_the_initial_rides_the_report_to_the_read(self, two_accounts, monkeypatch):
+        live = two_accounts
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", "")
+        row = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert row["accounts"][0]["initial"] == "o"
+        assert tuple(row["accounts"][0]) == agent_oauth.BOX_ACCOUNT_KEYS
+        stored = await _accounts_row(live)
+        assert stored.accounts[0]["initial"] == "o"
+        out = _ok(await _call(live, "oauth_a", "list_agent_machines"))
+        assert out["machines"][0]["accounts"][0]["initial"] == "o"
+
+    async def test_flag_off_an_admin_reads_every_account(self, two_accounts, monkeypatch):
+        """Flag off: the admin reads each key of the other row as its person
+        reads it, the switch and limit names too, EXCEPT ``initial``, which is
+        null. The admin's own row keeps its initial."""
+        live = two_accounts
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", "")
+        rows = _boxes(await _person_get(live, ADMIN_A))
+        assert set(rows) == {live.c["box_a"], live.c["box_admin_a"]}
+        other, own = rows[live.c["box_a"]], rows[live.c["box_admin_a"]]
+        person = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert person["accounts"][0]["initial"] == "o"
+        assert other == _no_initial(person)
+        assert [a["id"] for a in other["accounts"]] == [ACC_A]
+        assert other["accounts"][0]["initial"] is None and other["accounts_at"]
+        _named(other, *_PRIVACY_BOXES["box_a"][2:])
+        assert [(a["id"], a["initial"]) for a in own["accounts"]] == [(ACC_B, "a")]
+        _named(own, *_PRIVACY_BOXES["box_admin_a"][2:])
+        # The edge tool reads the same route, so it gets the same answer.
+        out = _ok(await _call(live, "read_admin_a", "list_agent_machines"))
+        assert {m["connection_id"]: [(a["id"], a["initial"]) for a in m["accounts"]]
+                for m in out["machines"]} == {
+            live.c["box_a"]: [(ACC_A, None)], live.c["box_admin_a"]: [(ACC_B, "a")]}
+
+    async def test_flag_on_an_admin_reads_only_own_accounts(self, two_accounts, monkeypatch):
+        live = two_accounts
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", "")
+        off = _boxes(await _person_get(live, ADMIN_A))
+        own_off = off[live.c["box_admin_a"]]
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", live.org_a)
+        rows = _boxes(await _person_get(live, ADMIN_A))
+        assert set(rows) == {live.c["box_a"], live.c["box_admin_a"]}
+        other, own = rows[live.c["box_a"]], rows[live.c["box_admin_a"]]
+        assert other["accounts"] is None and other["accounts_at"] is None
+        # The names of the switch and of the limit go, and the stop state stays.
+        assert other["last_switch"] == {**off[live.c["box_a"]]["last_switch"],
+                                        "from": None, "to": None}
+        assert other["last_switch"]["state"] == "passed" and other["last_switch"]["at"]
+        assert other["limits"] == [{**lim, "account_masked": None}
+                                   for lim in off[live.c["box_a"]]["limits"]]
+        assert [lim["kind"] for lim in other["limits"]] == ["signed_out"]
+        assert ACC_A not in json.dumps(rows)
+        for masked in _PRIVACY_BOXES["box_a"][2:]:
+            assert masked not in json.dumps(other)
+        # The own row of the admin does not change.
+        assert own == own_off
+        assert [a["id"] for a in own["accounts"]] == [ACC_B] and own["accounts_at"]
+        _named(own, *_PRIVACY_BOXES["box_admin_a"][2:])
+        # The machine stays for the admin: each other key of the row.
+        gated = ("accounts", "accounts_at", "last_switch", "limits")
+        keep = {k: v for k, v in off[live.c["box_a"]].items() if k not in gated}
+        assert {k: v for k, v in other.items() if k not in gated} == keep
+        # The edge tool reads the same route, so it gets the same answer.
+        out = _ok(await _call(live, "read_admin_a", "list_agent_machines"))
+        by = {m["connection_id"]: m for m in out["machines"]}
+        edge = by[live.c["box_a"]]
+        assert edge["accounts"] is None and edge["accounts_at"] is None
+        assert edge["last_switch"]["from"] is None and edge["last_switch"]["to"] is None
+        assert edge["last_switch"]["state"] == "passed"
+        assert [(lim["kind"], lim["account_masked"]) for lim in edge["limits"]] == [
+            ("signed_out", None)]
+        assert [a["id"] for a in by[live.c["box_admin_a"]]["accounts"]] == [ACC_B]
+        # The person of the other machine still reads each own name.
+        mine = _boxes(await _person_get(live, OWNER_A))[live.c["box_a"]]
+        assert [(a["id"], a["initial"]) for a in mine["accounts"]] == [(ACC_A, "o")]
+        _named(mine, *_PRIVACY_BOXES["box_a"][2:])
+        # A flag of another org does not change the read of org A.
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", live.org_b)
+        again = _boxes(await _person_get(live, ADMIN_A))
+        assert again == off
+
+    async def test_a_query_cannot_name_the_person(self, two_accounts, monkeypatch):
+        """R5: the gate reads the session address only. A query that names the
+        other person changes nothing."""
+        live = two_accounts
+        monkeypatch.setattr(get_settings(), "agent_account_privacy_orgs", "*")
+        path = f"{MACHINES}?member_email={OWNER_A}&me={OWNER_A}&email={OWNER_A}"
+        rows = _boxes(await _person_get(live, ADMIN_A, path))
+        assert rows[live.c["box_a"]]["accounts"] is None
+        assert rows[live.c["box_a"]]["last_switch"]["to"] is None
+        assert [a["id"] for a in rows[live.c["box_admin_a"]]["accounts"]] == [ACC_B]

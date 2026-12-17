@@ -73,6 +73,11 @@ answers a sentence and calls nothing, and each failure is a sentence. The
 orchestrator holds it in ``core_tools`` only for an org of ``FIND_ORGS``,
 so the tool list of every other org does not change.
 
+**The team chats** (TC-7, ``team_chats.md`` §6.4). In the member's own chat,
+the tool also looks in the group chats that the member reads
+(:mod:`acb_skills.team_chat_rows`). With no message, the answer is the same,
+byte for byte. The route knows nothing of it.
+
 **The family** (WS-FIND FIND-6, ``find_engine.md`` §5.3 and §5.4).
 :func:`find_on` is the one org rule of ``FIND_ORGS`` outside the gateway.
 :func:`with_zero_pointer` ends a zero answer of ``search_crm``,
@@ -139,6 +144,14 @@ _SPACE = re.compile(r"\s+")
 
 class _Refused(Exception):
     """The gateway, or the run, said no. The text is the tool's answer."""
+
+
+def _team_chat_look(query: str, *, after: str | None = None, narrowed: bool = False) -> Any:
+    """:class:`acb_skills.team_chat_rows.TeamChatLook`. The import is
+    late, because that module reads this one."""
+    from acb_skills import team_chat_rows
+
+    return team_chat_rows.TeamChatLook(query, after=after, narrowed=narrowed)
 
 
 def company_search_enabled() -> bool:
@@ -619,6 +632,34 @@ def _near_line(body: dict[str, Any]) -> str:
     return " ".join(clauses)
 
 
+#: The sentence of each source whose read by meaning did not answer, for each
+#: reason of the route's ``meaning_why`` (task 6027). It prints only with the
+#: mark of FIND-4 (``skipped_why``), and only when ``meaning`` reads ``ran``:
+#: another source answered, and this one did not. The route sends the key
+#: only with ``MAIL_SEARCH_VECTOR_ORGS``. A closed list: a value that is not
+#: here prints nothing.
+MEANING_WHY_WORDS: dict[str, str] = {
+    "timed_out": "The meaning search of {app} did not finish in time.",
+    "failed": "The meaning search of {app} failed.",
+}
+
+
+def _meaning_why_sentence(body: dict[str, Any]) -> str:
+    """The sentences of the route's ``meaning_why``, or ``""`` (task 6027).
+
+    Each names an app of :data:`APP_KEYS` and a reason of
+    :data:`MEANING_WHY_WORDS`, and only with ``meaning`` ``ran``. With
+    ``failed`` or ``timed_out`` the sentence of ``meaning`` says it already.
+    """
+    why = body.get("meaning_why")
+    if body.get("meaning") != "ran" or not isinstance(why, dict):
+        return ""
+    return " ".join(
+        MEANING_WHY_WORDS[reason].format(app=app) for app, reason in why.items()
+        if isinstance(app, str) and app in APP_KEYS
+        and isinstance(reason, str) and reason in MEANING_WHY_WORDS)
+
+
 def _meaning_sentence(value: Any, *, marked: bool = False) -> str:
     """The sentence of the route's ``meaning``, or ``""``. With ``FIND_ORGS``
     on (*marked*), ``off`` gives :data:`MEANING_NOT_RUN`."""
@@ -638,6 +679,11 @@ def _tried_parts(body: dict[str, Any], *, marked: bool = False) -> tuple[str, st
     if body.get("broadened"):
         tried += ", then each word alone"
     meaning = _meaning_sentence(body.get("meaning"), marked=marked)
+    # Task 6027: only with the mark of FIND-4. With no mark, the text is the
+    # text of KR-ZERO, byte for byte.
+    why = _meaning_why_sentence(body) if marked else ""
+    if why:
+        meaning = f"{meaning} {why}".strip()
     if body.get("broadened"):
         step = ("Try other words, such as a full name or an email address, "
                 "before you tell the member that no record exists.")
@@ -1089,6 +1135,11 @@ def _after_query(line: str) -> str:
     return rest[close + 1:] if close > 0 else ""
 
 
+def _no_record(body: Any) -> bool:
+    """True when the route's answer holds no record."""
+    return not isinstance(body, dict) or not (body.get("hits") or body.get("related"))
+
+
 @_read_tool
 async def search_company(query: str, apps: str | None = None) -> str:
     """Find the company's records that match the words, in every app the member holds.
@@ -1115,8 +1166,10 @@ async def search_company(query: str, apps: str | None = None) -> str:
     if not 2 <= len(words) <= 300:
         return "Give 2 to 300 characters to find."
     _close_profile_writes()
-    body = await _get("/search/company", _with_current_chat({"q": words, "apps": apps or None}))
-    return format_answer(body)
+    async with _team_chat_look(words, narrowed=bool(apps)) as look:
+        body = await _get("/search/company",
+                          _with_current_chat({"q": words, "apps": apps or None}))
+        return await look.add(format_answer(body), room=ANSWER_MAX, zero=_no_record(body))
 
 
 async def _search_company_dated(
@@ -1165,10 +1218,13 @@ async def _search_company_dated(
         # FIND-4: the route reads it only with FIND_ORGS on. Off, it sends
         # its plain answer, and the text below prints it.
         params["explain"] = "true"
-    body = await _get("/search/company", params)
-    if explain and isinstance(body, dict) and isinstance(body.get("trace"), dict):
-        return format_trace(body)
-    return format_answer(body, dated=True)
+    async with _team_chat_look(
+            words, after=since, narrowed=bool(apps or verified_only or explain)) as look:
+        body = await _get("/search/company", params)
+        if explain and isinstance(body, dict) and isinstance(body.get("trace"), dict):
+            return format_trace(body)
+        return await look.add(format_answer(body, dated=True), room=ANSWER_MAX,
+                              zero=_no_record(body))
 
 
 # The model reads the name of the function, so the dated tool has the name of

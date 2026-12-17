@@ -313,13 +313,15 @@ def test_a_second_read_of_the_admin_right_fails() -> None:
 #: STU-ONE-5 (task 5277) adds ``create_package_from_folder``, the save of a new
 #: draft from a folder. Its fix round 1 adds the two folder checks, which read
 #: the code-right gate of the save (``tree_code_refusal``).
+#: Task 5554 (STU-CF-EX) adds ``_create_template_draft``, the save of the files of a reference app.
 _FILE_ROUTES = {"get_draft_files": "get_draft_files", "save_draft_files": "save_draft_files",
                 "_publish_draft": "publish_version", "_checked_draft": "get_draft_files",
                 "revert_draft_revision": "revert_to_revision",
                 "save_draft_tree": "save_draft_tree",
                 "create_package_from_folder": "save_draft_tree",
                 "check_draft_tree": "tree_code_refusal",
-                "check_folder": "tree_code_refusal"}
+                "check_folder": "tree_code_refusal",
+                "_create_template_draft": "save_draft_files"}
 
 
 def _held_names(fn: Any) -> set[str]:
@@ -384,7 +386,7 @@ def test_a_file_route_that_asks_inside_its_session_fails_the_scan() -> None:
     publish path too. Then drop ``studio_held`` from the publish call."""
     src = _studio_sources()["packages.py"].replace("\r\n", "\n")
     ask = "    held = await _studio_held(user)\n    async with _tenant_session() as db:\n"
-    assert src.count(ask) == 8
+    assert src.count(ask) == 9
     moved = src.replace(ask, "    async with _tenant_session() as db:\n"
                              "        held = await _studio_held(user)\n")
     assert file_route_order_gaps(moved) == [
@@ -395,7 +397,9 @@ def test_a_file_route_that_asks_inside_its_session_fails_the_scan() -> None:
         "revert_draft_revision: the session opens before the feature answer",
         "save_draft_tree: the session opens before the feature answer",
         "create_package_from_folder: the session opens before the feature answer",
-        "check_draft_tree: the session opens before the feature answer"]
+        "check_draft_tree: the session opens before the feature answer",
+        # Task 5554: the install of a reference app.
+        "_create_template_draft: the session opens before the feature answer"]
     # check_folder asks inside its `if`, one indent deeper.
     deep = "        held = await _studio_held(user)\n        async with _tenant_session() as db:\n"
     assert src.count(deep) == 1
@@ -418,9 +422,10 @@ def test_a_file_route_that_passes_a_constant_fails_the_scan() -> None:
     is wrong."""
     src = _studio_sources()["packages.py"].replace("\r\n", "\n")
     keyword = "studio_held=held)"
-    assert src.count(keyword) == 9, ("the save, the read, the publish, the check read, the "
-                                     "revert, the tree, the create from a folder and the "
-                                     "two folder checks")
+    assert src.count(keyword) == 11, ("the save, the read, the publish, the check read, the "
+                                      "revert, the tree, the create from a folder, the "
+                                      "two folder checks, and the save and the read of the "
+                                      "install of a reference app (task 5554)")
     for name in _FILE_ROUTES:
         fn = src.index(f"def {name}(")
         at = src.index(keyword, fn)

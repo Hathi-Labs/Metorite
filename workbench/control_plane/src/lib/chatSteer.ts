@@ -273,7 +273,10 @@ export function followUpRetryDelay(attempt: number): number | null {
 // remount see the same timer. The server answers every tab the same way, and
 // these only decide when this tab asks.
 
-const _retries = new Map<string, { tries: number; timer: ReturnType<typeof setTimeout> | null }>();
+// `tries` counts the waits for a run that still goes on, and `outages` the
+// refusals of an app that did not take the follow-up. Each has its own end.
+
+const _retries = new Map<string, { tries: number; outages: number; timer: ReturnType<typeof setTimeout> | null }>();
 
 /** The line under a steer whose follow-up ran out of tries. */
 export const STEER_WAITING = "Your added message waits for the next reply.";
@@ -312,17 +315,33 @@ function markSteerWaiting(threadId: string): void {
   });
 }
 
+/** How many times a follow-up that an app outage refused asks again. */
+export const FOLLOW_UP_OUTAGE_TRIES = 3;
+
 /**
  * Ask again later: a run still going, or a refusal (409, 429) of the
  * follow-up. Each try waits longer (`followUpRetryDelay`). When the tries run
  * out, the newest steer says its words wait for the next reply, which
  * replays them. Returns what it did.
+ *
+ * `cause` is `"outage"` for an app that did not take the follow-up
+ * (`followUpAfterOutage`). Those count on their own, and end after
+ * `FOLLOW_UP_OUTAGE_TRIES` in a row. Any answer of the app starts them again.
  */
-export function scheduleFollowUpRetry(threadId: string): "scheduled" | "exhausted" {
-  const r = _retries.get(threadId) ?? { tries: 0, timer: null };
+export function scheduleFollowUpRetry(
+  threadId: string,
+  cause: "busy" | "outage" = "busy",
+): "scheduled" | "exhausted" {
+  const r = _retries.get(threadId) ?? { tries: 0, outages: 0, timer: null };
   if (r.timer) clearTimeout(r.timer);
-  r.tries += 1;
-  const wait = followUpRetryDelay(r.tries);
+  if (cause === "outage") {
+    r.outages += 1;
+  } else {
+    r.tries += 1;
+    r.outages = 0;
+  }
+  const spent = cause === "outage" && r.outages > FOLLOW_UP_OUTAGE_TRIES;
+  const wait = spent ? null : followUpRetryDelay(cause === "outage" ? r.outages : r.tries);
   if (wait === null) {
     _retries.delete(threadId);
     markSteerWaiting(threadId);
@@ -334,6 +353,18 @@ export function scheduleFollowUpRetry(threadId: string): "scheduled" | "exhauste
   }, wait);
   _retries.set(threadId, r);
   return "scheduled";
+}
+
+/**
+ * The app did not take the follow-up (a 502, a 503, or no answer). It asked
+ * again at once, with no wait and no end (task 6025). Now it asks
+ * `FOLLOW_UP_OUTAGE_TRIES` times, each after a longer wait. Then the steer's
+ * words wait for the next reply, which replays them.
+ */
+export function followUpAfterOutage(threadId: string): "scheduled" | "exhausted" {
+  const did = scheduleFollowUpRetry(threadId, "outage");
+  if (did === "exhausted") cancelFollowUp(threadId);
+  return did;
 }
 
 /** The follow-up's own 202: wait and ask again, stop, or settle. */
@@ -382,12 +413,16 @@ export function touchKeyboard(): boolean {
 /**
  * Should the hook ask for the follow-up now? Once, after the run it steered
  * has ended: no stream, no recovery, no update outage, and the gateway path.
+ * A Stop that waits on the server's answer holds it (task 6228). The run can
+ * end before that answer comes, and a confirmed Stop then owes nothing. A
+ * failed Stop clears `stopping`, and the follow-up is due again.
  */
 export function followUpDue(st: {
   steerOwed?: boolean;
   isLoading: boolean;
   recovering: boolean;
   outage: boolean;
+  stopping?: boolean;
 }, mode: "copilot" | "litellm"): boolean {
-  return !!st.steerOwed && !st.isLoading && !st.recovering && !st.outage && mode === "copilot";
+  return !!st.steerOwed && !st.isLoading && !st.recovering && !st.outage && !st.stopping && mode === "copilot";
 }

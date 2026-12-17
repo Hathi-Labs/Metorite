@@ -1680,10 +1680,10 @@ async def my_tasks_capture_from_mail(
         if given or time_estimate_mins:
             return ("Pass a title with the other fields. With no title, the AI picks "
                     "every field itself. Nothing changed.")
-        from acb_skills.egress import chat_is_held
+        from acb_skills.egress import chat_is_held, in_words_of_mark
 
         if await chat_is_held():
-            return MAIL_HELD_AI
+            return in_words_of_mark(MAIL_HELD_AI)
         mail = {**ids, "email_id": email_id.strip()}
         stop = await _mail_card(
             "Make a task from this mail with AI?",

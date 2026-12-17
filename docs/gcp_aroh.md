@@ -486,6 +486,14 @@ failure and its cause.
 
 ## 4c. The production box `aroh-prod-1` (task 4257)
 
+> ⚠️ **No SSH to `aroh-prod-1` (task 6362, 2026-12-17).** The box has OS
+> Login, and the operator is an account outside the organization of
+> `aroh-prod`. So every act on the box goes through the ops channel of
+> `deploy/gcp/RELEASE.md` §11, with project rights only: `infra.sh release`,
+> `rollback` and `status`. The serial port and the guest attributes carry the
+> result. The fallback is `infra.sh redeploy`, which resets the VM. SSH to
+> `aroh-prod-1` is no step in any runbook.
+
 > **Moved, 2026-11-30.** Production now lives in its own project, `aroh-prod`.
 > The box `aroh-prod-1`, the VPC `aroh-prod-vpc`, Cloud NAT, `aroh-sql-prod`
 > (PSC endpoint `10.44.0.10`), the secrets `aroh-prod-*` and the static IP
@@ -792,6 +800,24 @@ it a price, and binds it to a tier. Do those steps before the first call.
   serves chat only, so do not bind Vertex to another task.
 - ⚠️ The gateway has a direct litellm arm for a dev box. `google-auth` lets
   that arm sign a `vertex_ai` model too, and that call skips this allow list.
+
+## 7b. Metorite parity of the flags (task 6346)
+
+Aroh production runs the code of Metorite and copies the flags of Metorite
+production. `deploy/gcp/parity/` holds the overlays, and
+`scripts/aroh_parity_snapshot.py` makes them from a dry-run snapshot.
+`deploy/gcp/README.md` §5c owns the keys, the merge, the guard and the steps.
+Jev decide has its own key, `aroh-decide`. Turn it on only after the operator
+console binds `tier-decide`. A Gemini vendor for decide is task 6347.
+
+## 7c. Microsoft sign-in needs a verified domain (task 6349)
+
+Microsoft sign-in takes any Entra directory, so the `email` claim alone does
+not prove who signs in. The switch `aroh-microsoft-verified-domain` makes the
+app refuse a token without `xms_edov: true`. It is off by default. Before you
+turn it on, add the optional claim `xms_edov` to the Entra app, and set
+`removeUnverifiedEmailClaim` to `true` through Microsoft Graph.
+`deploy/gcp/README.md` §5d owns the steps.
 
 ## 8. The coding eval of 2026-11-18 and 19
 

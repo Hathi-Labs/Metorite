@@ -230,6 +230,10 @@ async def archive_subtree(
     restores exactly ``ids``, which are the tasks THIS cascade shelved.
 
     ARC-2b: a descendant in an archived project is skipped, as a hidden one is.
+
+    SW-18f (task 5946). It closes no review bell. The caller does, once, with
+    ``agent_review.close_review_bells_many`` over the task it archived and
+    ``ids`` here, so the bells lock in one order.
     """
     out = Cascade()
     filed: dict[str, bool] = {}

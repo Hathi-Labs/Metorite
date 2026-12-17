@@ -1,0 +1,13 @@
+{
+  "_comment": [
+    "CRX 9d (task 6150), S3: a deal stage that holds a company rule after CRM_STAGE_RULES_ORGS goes off.",
+    "The client writes each PATCH: crmStageRules.test.ts computes it with toggleRequirement and planStatusEdit and asserts it equals `patches`.",
+    "The gateway takes each PATCH: test_crm_stage_rules.py sends it through admin.patch_status with the flag off and asserts a 200 that keeps custom.budget."
+  ],
+  "stored": ["amount", "custom.budget"],
+  "patches": {
+    "rename": {"name": "Proposal sent"},
+    "tick_owner": {"required_fields": ["amount", "owner_email", "custom.budget"]},
+    "untick_amount": {"required_fields": ["custom.budget"]}
+  }
+}

@@ -578,6 +578,7 @@ async def delete_status(
                     "Say which status they move to."
                 ),
             )
+        handed: list[str] = []
         if in_use:
             target = await require_row(db, "pm_task_statuses", move_to, "Status")
             if str(target.project_id) != str(existing.project_id):
@@ -590,13 +591,13 @@ async def delete_status(
                     status_code=422,
                     detail="A status cannot hand its tasks to itself.",
                 )
-            await db.execute(
+            handed = [str(r.id) for r in (await db.execute(
                 text(
                     "UPDATE pm_tasks SET status_id = CAST(:new AS uuid) "
-                    " WHERE status_id = CAST(:old AS uuid)"
+                    " WHERE status_id = CAST(:old AS uuid) RETURNING id"
                 ),
                 {"new": str(target.id), "old": status_id},
-            )
+            )).fetchall()]
             # The lane they land in may close a task when the one they left did
             # not, or the other way round. Same correction the switch makes, and
             # for the same reason: `completed_at` is derived from the category.
@@ -616,6 +617,14 @@ async def delete_status(
             text("DELETE FROM pm_task_statuses WHERE id = CAST(:sid AS uuid)"),
             {"sid": status_id},
         )
+        if handed:
+            # WS-MCP SW-18e (task 5932). The hand-over skips
+            # `apply_status_transition`. AFTER the DELETE, so the review lane
+            # is the lane that stays: a wait that lands out of it ends, with
+            # its bells, and a wait that lands in it holds.
+            from gateway.routes.projects.agent_review import end_waits_out_of_lane
+
+            await end_waits_out_of_lane(db, handed)
         return {"deleted": status_id, "tasks_affected": in_use}
 
 

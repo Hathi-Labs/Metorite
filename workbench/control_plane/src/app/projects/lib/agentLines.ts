@@ -652,8 +652,18 @@ export function curvePoints(a: Pt, b: Pt, n = 24): Pt[] {
   });
 }
 
-/** The SVG path of a route, with a round turn of radius `r` at each corner. */
-export function roundedPath(points: readonly Pt[], r: number = ROUTE.radius): string {
+/** AMR-27: the radius of a turn as the map draws it. The route keeps `ROUTE.radius`, so no route changes. */
+export const CURVE_R = 24;
+/** AMR-27: two ends that differ by less than this in height draw as one straight line. */
+export const LEVEL_EPS = 6;
+
+/**
+ * The SVG path of a route, with a round turn of radius `r` at each corner. A turn
+ * never takes more than half of the shorter run beside it. With `freeStart`, the
+ * first run is free of that half: a branch that starts on its trunk, one radius
+ * before its turn, still gets the whole turn (AMR-27).
+ */
+export function roundedPath(points: readonly Pt[], r: number = ROUTE.radius, freeStart = false): string {
   const p = cleanPoints(points);
   const n = (v: number) => Math.round(v * 10) / 10;
   if (p.length === 0) return "";
@@ -662,7 +672,7 @@ export function roundedPath(points: readonly Pt[], r: number = ROUTE.radius): st
     const [a, b, c] = [p[i - 1], p[i], p[i + 1]];
     const l1 = Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
     const l2 = Math.abs(c.x - b.x) + Math.abs(c.y - b.y);
-    const k = Math.min(r, l1 / 2, l2 / 2);
+    const k = Math.min(r, freeStart && i === 1 ? l1 : l1 / 2, l2 / 2);
     const toward = (from: Pt, to: Pt, len: number) => {
       const dx = Math.sign(to.x - from.x);
       const dy = Math.sign(to.y - from.y);
@@ -674,6 +684,37 @@ export function roundedPath(points: readonly Pt[], r: number = ROUTE.radius): st
   }
   const last = p[p.length - 1];
   return `${d} L ${n(last.x)},${n(last.y)}`;
+}
+
+/**
+ * AMR-27: a route of two turns whose ends differ by less than `LEVEL_EPS` in
+ * height draws straight, along the height of its start. The other routes stay.
+ */
+export function levelEnds(points: readonly Pt[]): Pt[] {
+  const p = cleanPoints(points);
+  if (p.length !== 4) return [...points];
+  const [a, b, c, e] = p;
+  const dy = Math.abs(e.y - a.y);
+  if (dy === 0 || dy >= LEVEL_EPS || a.y !== b.y || b.x !== c.x || c.y !== e.y) return [...points];
+  return [a, { x: e.x, y: a.y }];
+}
+
+/**
+ * AMR-27: the route of a branch that peels off its trunk. It starts on the trunk
+ * one radius before the dot (or less, when the trunk is shorter), so the turn
+ * has the same curve as the turn of the line that draws the trunk. `open` is true
+ * when the first run is free (`roundedPath` with `freeStart`). With no vertical
+ * trunk before the dot, the branch starts at the dot.
+ */
+export function branchFromTrunk(points: readonly Pt[], dot: Pt, r: number = CURVE_R): { points: Pt[]; open: boolean } {
+  const on = (v: number, a: number, b: number) => v >= Math.min(a, b) - 0.01 && v <= Math.max(a, b) + 0.01;
+  const at = points.findIndex((b, i) => i > 0 && on(dot.x, points[i - 1].x, b.x) && on(dot.y, points[i - 1].y, b.y));
+  if (at < 0) return { points: [...points], open: false };
+  const prev = points[at - 1];
+  const rest = [dot, ...points.slice(at)];
+  if (Math.abs(prev.x - dot.x) > 0.01 || Math.abs(prev.y - dot.y) < 0.01) return { points: rest, open: false };
+  const len = Math.min(r, Math.abs(prev.y - dot.y));
+  return { points: [{ x: dot.x, y: dot.y + Math.sign(prev.y - dot.y) * len }, ...rest], open: true };
 }
 
 /**

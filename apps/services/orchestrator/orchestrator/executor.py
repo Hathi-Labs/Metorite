@@ -35,6 +35,7 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Iterator
 
@@ -44,7 +45,8 @@ from acb_common.child_env import child_env, copilot_env
 from acb_common.no_person import no_person_present
 from acb_common.settings import internal_auth_headers, internal_service_token
 from acb_llm.context import MAX_HISTORY_TURNS as _MAX_HISTORY_TURNS
-from acb_llm.run_errors import classify_run_error, run_error_event
+from acb_llm import budget_stop as _budget_stop
+from acb_llm.run_errors import budget_code, classify_run_error, run_error_event
 from acb_skills import run_phase as _run_phase
 from acb_skills import step_narration as _step_narration
 from acb_skills.ask_tools import QUESTION_HEADER_MAX as _QUESTION_HEADER_MAX
@@ -61,6 +63,11 @@ from acb_skills.loader import (
     refuse_copilot_specialist,
 )
 from acb_common.brand import branded, product_name
+
+from orchestrator.answer_cap import CODE as _ANSWER_CAP
+from orchestrator.answer_cap import RunSteps as _RunSteps
+from orchestrator.answer_cap import stop_line as _stop_line
+
 
 def _is_internal_agent(agent_name: object) -> bool:
     """True for an internal agent (the spawn worker), by name."""
@@ -2306,6 +2313,31 @@ def _sent_acts_block(agent_name: str) -> str:
 _PACK_AGENT = "orchestrator"
 
 
+async def _named_packs(
+    organization_id: str, member: str, words: str, allowed: frozenset[str],
+) -> frozenset[str]:
+    """The packs that *words* name by a name that only this member knows (TC-3b,
+    ``team_chats.md`` §7.4): the pack of the team chats, for the title of a
+    group that the member reads.
+
+    It reads nothing for an org or a member that has no such pack, and for
+    words that load the pack already. The org and the member come from the run
+    boundary (R5). It never raises: a fault names no pack."""
+    from acb_skills import tool_packs
+
+    slug = tool_packs.TEAM_CHATS_PACK
+    if slug not in allowed or not words or tool_packs.matched_layer(slug, words) is not None:
+        return frozenset()
+    try:
+        from gateway.team_chat_words import names_a_group
+
+        return frozenset({slug}) if await names_a_group(
+            organization_id, member, words) else frozenset()
+    except Exception as exc:  # the class only
+        _log.warning("executor.team_chat_titles_unread", error=type(exc).__name__)
+        return frozenset()
+
+
 def _start_pack_turn(
     agent_name: str,
     organization_id: str | None,
@@ -2342,8 +2374,8 @@ def _start_pack_turn(
 
     RESUME-2a review, P1-B: *resume_tool* is the tool name of the stored call
     of a continuation run, from the server's ``resume_call`` kwarg only
-    (R11). The pack that holds it (``tool_packs.pack_of_tool``, within the
-    allowed packs) goes into the turn as a pack used now
+    (R11). The pack that holds it, and a code-first pack that follows it
+    (``tool_packs.resume_packs``, within the allowed packs), go into the turn as packs used now
     (``tool_packs.with_resume_pack``), so the run holds the stored tool. It
     lifts no guard above, and an admin toggle still drops the pack.
     """
@@ -2378,7 +2410,7 @@ def _start_pack_turn(
     # run, and begin_turn cleans it again. It adds the core pack of that app
     # only when the flag allows it, and it changes no guard.
     surface = "" if whatsapp else tool_packs.current_surface()
-    hold = tool_packs.pack_of_tool(resume_tool, allowed) if resume_tool else ""
+    holds = tool_packs.resume_packs(resume_tool, allowed, organization_id) if resume_tool else ()
 
     async def _read() -> tuple[Any, frozenset[str]]:
         if whatsapp:  # G2: the sticky state of the WhatsApp channel only
@@ -2386,9 +2418,12 @@ def _start_pack_turn(
                 organization_id, thread_id, verified, words, surface,
                 namespace=tool_packs.BATCH_NAMESPACE)
         else:
-            turn = await tool_packs.begin_turn(
-                organization_id, thread_id, verified, words, surface)
-        if hold:
+            turn, named = await asyncio.gather(
+                tool_packs.begin_turn(organization_id, thread_id, verified, words, surface),
+                _named_packs(organization_id, verified, words, allowed))
+            if named:
+                turn = dataclasses.replace(turn, named=named)
+        for hold in holds:
             turn = tool_packs.with_resume_pack(turn, hold)
         return turn, allowed
 
@@ -3889,6 +3924,15 @@ def _request_id_of(fut: Any) -> str | None:
     return None
 
 
+def _ask_tools_or_none() -> Any:
+    """``acb_skills.ask_tools``, or None when the platform package is absent."""
+    try:
+        from acb_skills import ask_tools  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        return None
+    return ask_tools
+
+
 def _make_user_input_handler(thread_id: str) -> Any:
     """Build an ``on_user_input_request`` handler bound to *thread_id*.
 
@@ -3933,11 +3977,12 @@ def _make_user_input_handler(thread_id: str) -> Any:
         if isinstance(request, dict):
             question = request.get("question", "") or ""
             choices = request.get("choices") or []
-            allow_freeform = request.get("allowFreeform", True)
         else:
             question = getattr(request, "question", "") or ""
             choices = getattr(request, "choices", None) or []
-            allow_freeform = getattr(request, "allowFreeform", True)
+        # ASK-1: every question card takes typed text. The model cannot turn
+        # the text box off (an ask_user card is never a CRM card).
+        allow_freeform = True
 
         request_id = _uuid.uuid4().hex
         payload: dict[str, Any] = {
@@ -3958,18 +4003,45 @@ def _make_user_input_handler(thread_id: str) -> Any:
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         _pending_user_input.park(request_id, fut, thread_id)
 
+        # ASK-1 (task 5887): read the steers BEFORE the card reaches the
+        # member. A new steer then closes the card (``ask_tools.watch_question``).
+        _ask = _ask_tools_or_none()
+        _baseline = _ask.question_baseline(thread_id) if _ask is not None else None
         # Push to the relay so the live HTTP subscriber receives the prompt.
         await _push_sse_to_stream(thread_id, line, organization_id=_org_at_build)
 
+        _watch = _ask.watch_question(fut, _baseline, request_id) if _ask is not None else None
+        _outcome = "CANCELLED"
         try:
             result = await wait_user_future(
                 fut, _USER_INPUT_TIMEOUT, thread_id=thread_id,
                 organization_id=_org_at_build,
             )
-        except (asyncio.TimeoutError, asyncio.CancelledError):
+            _outcome = _ask.question_outcome(result) if _ask is not None else "ANSWERED"
+        except asyncio.TimeoutError:
+            _outcome = "TIMEOUT"
+            result = {"answer": "", "wasFreeform": True}
+        except asyncio.CancelledError:
             result = {"answer": "", "wasFreeform": True}
         finally:
             _pending_user_input.pop(request_id, None)
+            if _ask is not None:
+                _ask.stop_question_watch(_watch)
+                # The card closes in each tab. A parked card stays open.
+                with contextlib.suppress(Exception):
+                    if not _ask.question_was_parked(request_id):
+                        await _push_sse_to_stream(
+                            thread_id,
+                            f"data: {json.dumps(_ask.question_resolved_event(request_id, _outcome))}\n\n",
+                            organization_id=_org_at_build,
+                        )
+
+        # ASK-1: the member wrote in the chat. The Copilot SDK run reads no
+        # steer inside the run (no SteerTurns), so the model ends its turn,
+        # and the steer follow-up brings the words as the next turn.
+        if _ask is not None and _ask.question_closed_by_message(result):
+            return {"answer": _ask.closed_question_text(result) + " " + _ask.END_TURN_TEXT,
+                    "wasFreeform": True}
 
         # The member's "Not now" (owner request, 2026-10-18): the SDK hands
         # the answer to the model as the member's words, so the answer IS
@@ -4128,11 +4200,12 @@ def _sub_call_events(
 ) -> list[dict[str, Any]]:
     """The ``SUB_AGENT_TOOL_CALL_START`` and ``_RESULT`` events of a batch
     sub-run's calls, in the shape ``wrap_sub_agent_events`` gives a streamed
-    sub-run: the arguments as JSON text, the result capped at ``RESULT_CAP``.
+    sub-run: the arguments as JSON text, the result capped at ``RESULT_CAP``
+    (``capped_result``: a failed result keeps its head and its tail, task 6157).
     """
     import json as _json
 
-    from orchestrator.event_translator import RESULT_CAP
+    from orchestrator.event_translator import capped_result
 
     events: list[dict[str, Any]] = []
     for c in calls:
@@ -4147,7 +4220,7 @@ def _sub_call_events(
         events.append({
             "type": "SUB_AGENT_TOOL_CALL_RESULT", "agentName": agent_name,
             "runId": run_id, "toolCallId": cid,
-            "content": str(c.get("result") or "")[:RESULT_CAP],
+            "content": capped_result(str(c.get("result") or ""), c.get("success") is not False),
             "success": c.get("success") is not False,
         })
     return events
@@ -4786,6 +4859,8 @@ async def _run_sub_agent_streaming(
             )
 
     except Exception as exc:
+        # Task 6368: a budget refusal in a sub-run stops the whole turn.
+        _budget_stop.note(budget_code(exc))
         await _emit_sub_event({
             "type": "SUB_AGENT_ERROR",
             "agentName": agent_name,
@@ -6977,6 +7052,9 @@ async def run_agent(
             original=ValueError(_worker_refused),
         )
     _identity = _bind_run_identity(event_payload, agent_name)
+    # Task 6368: a top run opens the turn, and a nested run joins its
+    # parent's. A budget refusal in any run of the turn stops them all.
+    _turn = _budget_stop.open_turn()
     # WS-63 PZ-2: closed in the same finally as the identity.
     _solo_token = _bind_solo_room(solo_room)
     # WS-63 PZ-6a: True only for a solo run. ``_run_agent_inner`` closes it
@@ -7013,6 +7091,7 @@ async def run_agent(
             _close_profile_writes()
         _release_solo_room(_solo_token)
         _unbind_run_identity(_identity)
+        _budget_stop.close_turn(_turn)
 
 
 async def _run_agent_inner(
@@ -7130,10 +7209,12 @@ async def _run_agent_inner(
         pass
     # WS-63 PZ-6a: the profile writes stay open only for a verified member
     # in a run with no no_egress. ``run_agent`` restores the parent's value.
+    # Task 6026: this close is no read, so it never opens the carded write
+    # that may follow a read (``assistant_profile.close_writes``).
     if _no_egress or not _verified_run_member():
         from acb_common.assistant_profile import close_writes
 
-        close_writes()
+        close_writes(by_read=False)
 
     # ── Tenant binding for this batch run's writes (WS-29 acb_graph slice 6a) ──
     # The batch path now HONOURS the ``organization_id`` its callers pass, exactly
@@ -7716,7 +7797,10 @@ async def _run_agent_inner(
             )
         )
         # WS-67 OA-9b hardening item 5: a worker never mutates a repo.
-        if _is_internal_agent(agent_name):
+        # Task 6368: a budget refusal never starts a repair either.
+        _load_budget = budget_code(exc) or _budget_stop.stopped()
+        if _is_internal_agent(agent_name) or _load_budget is not None:
+            _budget_stop.note(_load_budget)
             raise AgentRunError(
                 str(exc), agent_name=agent_name, run_id=run_id, original=exc,
             ) from exc
@@ -7758,6 +7842,13 @@ async def _run_agent_inner(
             _tb.format_exception(type(exc), exc, exc.__traceback__)
         )[:8000]
 
+        # Task 6368: a budget refusal ends the turn. It is noted first, so the
+        # sibling sub-runs and the parent send nothing more. Then no retry, no
+        # recovery call and no repair. The member reads one line that the
+        # server writes, with no model call.
+        _budget = budget_code(exc) or _budget_stop.stopped()
+        _budget_stop.note(_budget)
+
         # WS-67 OA-9b hardening item 5: a worker (spawn child) has a fixed
         # number of model calls. It never self-anneals and never mutates a
         # repo. The error is the answer of the child.
@@ -7766,7 +7857,38 @@ async def _run_agent_inner(
                 str(exc), agent_name=agent_name, run_id=run_id, original=exc,
             ) from exc
 
+        if _budget is not None:
+            _log.warning(
+                "executor.budget_stop", agent=agent_name, run_id=run_id,
+                code=_budget, error_type=type(exc).__name__,
+            )
+            record(
+                AuditEvent(
+                    actor=f"agent:{agent_name}",
+                    action="agent_run_error",
+                    target=f"agent:{agent_name}",
+                    payload={
+                        "run_id": run_id,
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                        "error_class": "budget",
+                        "budget_code": _budget,
+                        "traceback": _run_tb,
+                        "mutation_pr": None,
+                    },
+                    organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
+                )
+            )
+            from orchestrator.answer_cap import budget_line
+
+            raise AgentRunError(
+                budget_line(_budget), agent_name=agent_name, run_id=run_id,
+                original=exc,
+            ) from exc
+
         # ── Self-annealing: detect → fix in-process → retry → LLM recovery ──
+        # Task 6368: the budget code that a retry met, if one did.
+        _anneal_budget: list[str] = []
         recovery = await _self_anneal(
             agent_name=agent_name,
             run_id=run_id,
@@ -7780,9 +7902,44 @@ async def _run_agent_inner(
             inputs=_anneal_inputs,
             # WS-45 S4: a retry of a covered native run keeps its policy.
             tier_policy=None if _is_copilot_agent else _batch_tier,
+            budget_seen=_anneal_budget,
         )
         if recovery is not None:
             return recovery
+
+        # Task 6368: a retry met a budget refusal, or a sibling stopped the
+        # turn. No repair, and the member reads the budget line.
+        _late_budget = (budget_code(exc) or (_anneal_budget[0] if _anneal_budget else None)
+                        or _budget_stop.stopped())
+        if _late_budget is not None:
+            _budget_stop.note(_late_budget)
+            _log.warning(
+                "executor.budget_stop", agent=agent_name, run_id=run_id,
+                code=_late_budget, error_type=type(exc).__name__, after_retry=True,
+            )
+            record(
+                AuditEvent(
+                    actor=f"agent:{agent_name}",
+                    action="agent_run_error",
+                    target=f"agent:{agent_name}",
+                    payload={
+                        "run_id": run_id,
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                        "error_class": "budget",
+                        "budget_code": _late_budget,
+                        "traceback": _run_tb,
+                        "mutation_pr": None,
+                    },
+                    organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
+                )
+            )
+            from orchestrator.answer_cap import budget_line
+
+            raise AgentRunError(
+                budget_line(_late_budget), agent_name=agent_name, run_id=run_id,
+                original=exc,
+            ) from exc
 
         # All anneal attempts exhausted — attempt self-mutation (ADR-021)
         from orchestrator.mutation import \
@@ -8140,9 +8297,9 @@ def _resume_refusal(tool: Any, agent_name: str, stored: Any) -> str | None:
 
     Each test fails closed: a stored call of another shape, no tool of that
     name in the run, a stored agent that is not this run's agent (a card of a
-    delegated child run, C8), a tool that fails the three tests of
-    ``egress.is_card_write_tool`` (so an MCP tool with a borrowed name never
-    runs), and a module that is not the stored module."""
+    delegated child run, C8), a tool that fails the tests of
+    ``late_approve.may_take_late_yes`` (so an MCP tool with a borrowed name
+    never runs), and a module that is not the stored module."""
     try:
         if not isinstance(stored, dict) or stored.get("v") != 1 \
                 or stored.get("kind") != "confirmation":
@@ -8154,10 +8311,10 @@ def _resume_refusal(tool: Any, agent_name: str, stored: Any) -> str | None:
         label = _run_agent_label(agent_name)
         if str(stored.get("agent") or "") != label:
             return "agent"
-        from acb_skills.egress import is_card_write_tool
+        from acb_skills.late_approve import may_take_late_yes
         from acb_skills.stored_call import _module_of
 
-        if not is_card_write_tool(tool):
+        if not may_take_late_yes(tool):
             return "not_card_write"
         if _module_of(tool, label) != str(stored.get("module") or ""):
             return "module"
@@ -8308,6 +8465,8 @@ async def _resume_prologue(
             except Exception as exc:  # the tool's fault is its answer
                 ok = False
                 result = f"The tool failed ({type(exc).__name__})."
+        # Task 6012: the plan that the member approved goes to the model whole, apart from the result.
+        result, plan = _plan_of_result(name, result)
         text = "" if result is None else str(result)
         yield _sse({"type": "TOOL_CALL_RESULT", "toolCallId": call_id,
                     "content": text[:2000], "success": ok})
@@ -8317,8 +8476,21 @@ async def _resume_prologue(
                    "unknown": RESUMED_UNKNOWN}.get(state.outcome, RESUMED_APPROVED)
         _log.info("executor.resume_ran", agent=agent_name, tool=name[:60],
                   outcome=state.outcome or "no_card", ok=ok)
-        note = compose_resumed_call_note(title, text, outcome)
+        note = compose_resumed_call_note(title, text, outcome, plan=plan)
     _set_run_note(event_payload, note)
+
+
+def _plan_of_result(name: str, result: Any) -> tuple[Any, Any]:
+    """*result* with no plan, and the plan that the member approved, or None (task 6012). Only a tool of
+    ``late_approve.BUILD_TOOLS`` holds one, under ``manifest``. It counts only with the ``decision``
+    ``approved``, or with ``approved_already`` (``studio_tools._plan_not_needed``: the plan is on record). The
+    note says that the member approved it, so any other answer hands over none."""
+    from acb_skills.late_approve import BUILD_TOOLS
+
+    if name not in BUILD_TOOLS or not isinstance(result, dict) or not isinstance(result.get("manifest"), dict):
+        return result, None
+    approved = result.get("decision") == "approved" or result.get("approved_already") is True
+    return {k: v for k, v in result.items() if k != "manifest"}, result["manifest"] if approved else None
 
 
 def _set_run_note(event_payload: dict[str, Any], note: str) -> None:
@@ -8426,6 +8598,9 @@ async def run_agent_stream(
     # its run is the next run's identity, which is the bug this shape exists to
     # prevent (see _bind_memory_user_id).
     _identity_binding = _bind_run_identity(event_payload, agent_name)
+    # Task 6368: the turn of the budget stop. A top run opens it, and a
+    # nested run joins it. Closed in this generator's finally.
+    _budget_turn = _budget_stop.open_turn()
 
     # ── Run correlation (E2 observability) ─────────────────────────────────
     # Bind run_id/thread_id/agent/user into structlog contextvars so EVERY log
@@ -8479,6 +8654,7 @@ async def run_agent_stream(
             # Before the generator's try, so undo what is bound so far: the
             # acting user and the run correlation.
             _unbind_run_identity(_identity_binding)
+            _budget_stop.close_turn(_budget_turn)
             with contextlib.suppress(Exception):
                 from acb_common import clear_run_context
                 clear_run_context()
@@ -8861,6 +9037,8 @@ async def run_agent_stream(
                 # HRD-14b: only a top-level streamed run gets the paste frame.
                 # A delegated run's input is a task that a model wrote.
                 paste_frame=not _delegated_run,
+                # FORGE-W4: only the member's own chat starts a coding agent.
+                member_chat=not _delegated_run,
             )  # inject call_agent / call_agent_background
             _laps.lap("inject")
             # CRM-Q32-5: the CRM facts block, read as the member.
@@ -9561,6 +9739,10 @@ async def run_agent_stream(
                 # streamed any text, for a run that ends with no closing text.
                 _n_shapes: list[list[Any]] = []
                 _n_any_text = False
+                # RUN-CEIL-1 (task 4718): what a run that its credits stop
+                # did, for its last line and for the session.
+                _n_steps = _RunSteps()
+                _n_updates: list[Any] = []
                 # Idle watchdog: if the native stream yields no update for this
                 # many seconds, treat the agent as stalled and error out rather
                 # than hold the SSE open until the HTTP-level abort (~5 min).
@@ -9780,6 +9962,7 @@ async def run_agent_stream(
                                         )
                                     _next_task = None
                                     _held_routes.clear()
+                                    _n_updates.clear()
                                     _t_state = _TranslationState(run_id)
                                     think_mode, _final_model_early = _apply_parallel_tier(
                                         agents, _tier_run, think_mode, settings,
@@ -9815,6 +9998,7 @@ async def run_agent_stream(
                                 raise
                             _next_task = None
                             _keep_shape(_n_shapes, _update_shape(_u))
+                            _n_updates.append(_u)
                             # Agent advanced (e.g. the HITL answer arrived) — no
                             # longer parked on a question.
                             _hitl_pending = False
@@ -9863,6 +10047,10 @@ async def run_agent_stream(
                                 if _hidden:
                                     # STL-7: counted above, never sent.
                                     continue
+                                if _et == "TOOL_CALL_START":
+                                    _n_steps.started(_ev)
+                                elif _et == "TOOL_CALL_RESULT":
+                                    _n_steps.ended(_ev)
                                 # WS-45 S2: the step gave output, so the held
                                 # ai.route events describe a real step. They
                                 # go out first.
@@ -10022,8 +10210,39 @@ async def run_agent_stream(
                         # doesn't hang in "streaming" before the error lands.
                         for _ev in _close_text_message(_t_state):
                             yield _sse(_ev)
+                        # RUN-CEIL-1 (task 4718): a run that its credits stop
+                        # keeps its work, and never ends on an empty reply.
+                        for _ev in await _answer_cap_end(
+                            _nexc, _n_steps, _session_turn, _n_updates,
+                        ):
+                            yield _sse(_ev)
                         yield _sse(run_error_event(
                             _nexc, run_id=run_id, where="native_maf_stream",
+                        ))
+                        return
+                    _n_budget = budget_code(_nexc)
+                    if _n_budget is not None:
+                        # Task 6368: the budget refused the first send. Tier 2
+                        # would send the same turn again, so the turn ends
+                        # here. The RUN_ERROR carries the budget code, and the
+                        # chat shows its one line. An answer cap ends with the
+                        # server's own stop line first (RUN-CEIL-1).
+                        _held_routes.clear()
+                        _budget_stop.note(_n_budget)
+                        _log.warning(
+                            "executor.native_maf_budget_stop",
+                            agent=agent_name, run_id=run_id, code=_n_budget,
+                            error_type=type(_nexc).__name__,
+                        )
+                        for _ev in _close_text_message(_t_state):
+                            yield _sse(_ev)
+                        for _ev in await _answer_cap_end(
+                            _nexc, _n_steps, _session_turn, _n_updates,
+                        ):
+                            yield _sse(_ev)
+                        yield _sse(run_error_event(
+                            _nexc, run_id=run_id, code=_n_budget,
+                            where="native_maf_stream",
                         ))
                         return
                     if classify_run_error(_nexc) == "ai_unavailable":
@@ -10399,6 +10618,11 @@ async def run_agent_stream(
                                         _entry["default"] = _card_default(_q)
                                     if _crm_tag(_q):
                                         _entry["crm_question"] = _crm_tag(_q)
+                                    else:
+                                        # ASK-1: every question card takes
+                                        # typed text. Only a CRM card keeps
+                                        # the model's choice.
+                                        _entry["allowFreeformInput"] = True
                                     _valid.append(_entry)
                             if _valid:
                                 _req_id = uuid.uuid4().hex
@@ -10625,6 +10849,8 @@ async def run_agent_stream(
                                 "executor.copilot_maf_stream_error",
                                 agent=agent_name,
                             )
+                            for _ev in await _answer_cap_end(_exc, _RunSteps()):
+                                yield _sse(_ev)
                             yield _sse(run_error_event(
                                 _exc, run_id=run_id, where="copilot_maf_stream",
                             ))
@@ -11247,6 +11473,8 @@ async def run_agent_stream(
         # the class name and the member read the raw repr.
         for _push_ev in _push_note_events(_drop_agent_push(run_id, "the turn failed")):
             yield _sse(_push_ev)
+        for _ev in await _answer_cap_end(exc, _RunSteps()):
+            yield _sse(_ev)
         yield _sse(run_error_event(exc, run_id=run_id, where="run_agent_stream"))
         return
     except asyncio.CancelledError as exc:
@@ -11345,6 +11573,7 @@ async def run_agent_stream(
             # Same reason, for the thing that says WHO this run was: an acting user
             # left bound is inherited by whatever runs next on this task (S1-4).
             _unbind_run_identity(_identity_binding)
+            _budget_stop.close_turn(_budget_turn)
             # Same rule for the tenant (WS-29 MT-1d / H4): drop this run's
             # worker-thread org record and release the async tenant binding, so a
             # tenant left bound is never inherited by whatever runs next on this task.
@@ -11403,7 +11632,15 @@ async def run_agent_stream(
 # ---------------------------------------------------------------------------
 
 def _classify_error(exc: Exception) -> str:
-    """Return a short error class label used to pick the right fix strategy."""
+    """Return a short error class label used to pick the right fix strategy.
+
+    ``budget`` (task 6368) comes first: a 402, a 403 ``run_ceiling_exceeded``
+    or a 403 ``build_cap_exceeded`` anywhere in the chain
+    (``acb_llm.run_errors.budget_code``). It is terminal. Nothing retries it,
+    nothing asks a model to explain it, and nothing repairs the agent.
+    """
+    if budget_code(exc) is not None:
+        return "budget"
     msg = str(exc).lower()
     etype = type(exc).__name__
     if isinstance(exc, UnicodeDecodeError):
@@ -11468,8 +11705,13 @@ async def _self_anneal(
     no_egress: bool,
     inputs: _BatchRunInputs | None = None,
     tier_policy: Any = None,
+    budget_seen: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Self-annealing loop.
+
+    *budget_seen* (task 6368): when a retry meets a budget refusal, its code
+    goes in this list, and the loop stops at once. The caller then starts no
+    repair, also with no open turn.
 
     *no_egress* is the H-236 answer of the run that failed. Every retry
     injects with it, so a retry can never hold more tools than the run did.
@@ -11489,6 +11731,11 @@ async def _self_anneal(
     5. Return None only when even the LLM call fails — caller then raises.
     """
     error_class = _classify_error(error)
+    if _anneal_budget_stop(error, budget_seen):
+        # Task 6368: a budget refusal is terminal. No retry, and no recovery
+        # call to a second model. The caller raises the budget line.
+        _log.info("self_anneal.budget_stop", agent=agent_name, run_id=run_id)
+        return None
     _log.info(
         "self_anneal.start",
         agent=agent_name, run_id=run_id,
@@ -11570,6 +11817,8 @@ async def _self_anneal(
                                  agent=agent_name, attempt=attempt + 1,
                                  error=str(retry_exc)[:200])
                     error = retry_exc  # update for LLM recovery below
+                    if _anneal_budget_stop(retry_exc, budget_seen):
+                        break
 
     elif error_class in ("transient", "rate_limit", "empty_choices"):
         for attempt in range(_MAX_ANNEAL_ATTEMPTS):
@@ -11587,9 +11836,31 @@ async def _self_anneal(
                              agent=agent_name, attempt=attempt + 1,
                              error=str(retry_exc)[:200])
                 error = retry_exc
+                # Task 6368: a budget refusal on a retry ends the loop.
+                if _anneal_budget_stop(retry_exc, budget_seen):
+                    break
 
     # ── LLM recovery: explain the error in plain language ─────────────────
+    # Task 6368: a retry that met a budget refusal ends here too, with no
+    # recovery call.
+    if _anneal_budget_stop(error, budget_seen):
+        _log.info("self_anneal.budget_stop", agent=agent_name, run_id=run_id)
+        return None
     return await _llm_recovery(agent_name, event_payload, error, error_class)
+
+
+def _anneal_budget_stop(exc: BaseException, seen: list[str] | None) -> bool:
+    """True when *exc* is a budget refusal or the turn is stopped (task 6368).
+
+    It notes the stop for the turn, and it puts the code in *seen* for the
+    caller of :func:`_self_anneal`."""
+    code = budget_code(exc) or _budget_stop.stopped()
+    if code is None:
+        return False
+    _budget_stop.note(code)
+    if seen is not None and not seen:
+        seen.append(code)
+    return True
 
 
 async def _llm_recovery(
@@ -12509,18 +12780,52 @@ def _close_native_session(turn: Any, line: str) -> None:
         _log.warning("native_session.closing_line_failed", error=str(exc)[:200])
 
 
-async def _finish_native_session(turn: Any) -> None:
-    """Save the session of a native run that finished. Never raises."""
+async def _finish_native_session(turn: Any) -> str:
+    """Save the session of a native run that finished. Never raises.
+
+    Returns the outcome of ``native_session_store.finish_turn``, ``saved`` for
+    a session that the next turn can load."""
     if turn is None or not getattr(turn, "usable", False):
-        return
+        return "skipped"
     try:
         from orchestrator import native_session_store
 
-        await native_session_store.finish_turn(
+        return await native_session_store.finish_turn(
             turn, token_budget=_native_history_cap(_active_run_model.get() or ""),
         )
     except Exception as exc:
         _log.warning("native_session.finish_failed", error=str(exc)[:200])
+        return "failed"
+
+
+async def _answer_cap_end(
+    exc: BaseException, steps: _RunSteps, turn: Any = None, updates: Sequence[Any] = (),
+) -> list[dict[str, Any]]:
+    """The last text of a run that used the credits of one answer, as events
+    (RUN-CEIL-1, task 4718). Empty for every other fault.
+
+    The caller sends them just before the ``RUN_ERROR``. So the saved reply
+    is never empty, and it says what the run did (``answer_cap.stop_line``).
+    First the session of *turn* keeps the tool results in *updates*, so the
+    next turn reads them as it does after a finished run. With no session
+    saved, the line says so, because a new try starts again. Never raises.
+    """
+    if classify_run_error(exc) != _ANSWER_CAP:
+        return []
+    line = _stop_line(steps, kept=True)
+    kept = False
+    if turn is not None and getattr(turn, "usable", False):
+        try:
+            from orchestrator import native_session_store
+
+            kept = (native_session_store.keep_stopped_run(turn, updates, line)
+                    and await _finish_native_session(turn) == "saved")
+        except Exception as keep_exc:
+            _log.warning("native_session.keep_stopped_failed",
+                         error=type(keep_exc).__name__)
+    from acb_skills.ask_tools import closed_card_text_events
+
+    return closed_card_text_events(line if kept else _stop_line(steps, kept=False))
 
 
 def _native_session_history(turn: Any) -> Any:
@@ -13706,6 +14011,16 @@ def _member_zones() -> tuple[str, str]:
     return (settings_zone, people_zone)
 
 
+def member_zone() -> str:
+    """The zone of the member of this run, for a tool that shows a time
+    (TC-3b, ``acb_skills.team_chat_tools``). It is the zone of the "now" line,
+    so a day in an answer is the day that the member means. From the run
+    boundary (:func:`_member_zones`), never from the payload (R5)."""
+    from acb_common.today import resolve_zone
+
+    return resolve_zone(*_member_zones())
+
+
 def _run_context_text(
     event_payload: dict[str, Any],
     integrations: dict[str, Any],
@@ -13978,9 +14293,9 @@ def _get_stored_session_id(thread_id: str) -> str | None:
 def _store_session_id(thread_id: str, service_session_id: str) -> None:
     """Persist the Copilot service_session_id for future requests."""
     _copilot_session_store[thread_id] = service_session_id
-    # Also persist to Postgres — use UPSERT so the row is created if it
-    # doesn't exist yet (the chat_session may be created by the frontend
-    # AFTER the agent finishes, or never at all for named-agent chats).
+    # Also persist to Postgres. It UPDATES only (task 6075): the gateway makes
+    # the chat row at the run start, so a row that is gone was deleted, and
+    # this must not bring it back.
     try:
         from sqlalchemy import text
 
@@ -14016,21 +14331,17 @@ def _store_session_id(thread_id: str, service_session_id: str) -> None:
             with _open() as s:
                 s.execute(
                     text(
-                        "INSERT INTO chat_session "
-                        "(id, user_id, agent_name, service_session_id) "
-                        "VALUES (:id, :uid, :agent, :sid) "
-                        "ON CONFLICT (id) DO UPDATE SET "
-                        "service_session_id = EXCLUDED.service_session_id, "
+                        "UPDATE chat_session SET "
+                        "service_session_id = :sid, "
                         # Claim system-owned rows for the real user, but never
                         # downgrade a real owner back to 'system'.
-                        "user_id = CASE WHEN chat_session.user_id = 'system' "
-                        "THEN EXCLUDED.user_id ELSE chat_session.user_id END, "
-                        "updated_at = now()"
+                        "user_id = CASE WHEN user_id = 'system' "
+                        "THEN :uid ELSE user_id END, "
+                        "updated_at = now() WHERE id = :id"
                     ),
                     {
                         "id": thread_id,
                         "uid": _uid,
-                        "agent": "unknown",
                         "sid": service_session_id,
                     },
                 )

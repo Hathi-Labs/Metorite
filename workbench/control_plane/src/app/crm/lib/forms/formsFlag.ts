@@ -25,6 +25,31 @@ export function formsOn(body: CrmModeBody | null | undefined): boolean {
   return !!body && (body as { forms?: unknown }).forms === true;
 }
 
+/** True only for an explicit `form_landing: true`: the Page card of the editor shows (WF-4). */
+export function landingOn(body: CrmModeBody | null | undefined): boolean {
+  return !!body && (body as { form_landing?: unknown }).form_landing === true;
+}
+
+/** True only for an explicit `form_studio: true`: the start box and the four steps show (WF-3a, task 6089). */
+export function studioOn(body: CrmModeBody | null | undefined): boolean {
+  return !!body && (body as { form_studio?: unknown }).form_studio === true;
+}
+
+/** True only for an explicit `form_retry: true`: the editor shows the banners of FX-7 to FX-11 (tasks 5567 and 5568). */
+export function retryOn(body: CrmModeBody | null | undefined): boolean {
+  return !!body && (body as { form_retry?: unknown }).form_retry === true;
+}
+
+/** True only for an explicit `form_draft: true`: a live form keeps its changes in a draft until Update (WF-3c, task 6092). */
+export function draftOn(body: CrmModeBody | null | undefined): boolean {
+  return !!body && (body as { form_draft?: unknown }).form_draft === true;
+}
+
+/** True only for an explicit `form_kit: true`: the editor offers choose many, a rating and "show only if" (WF-3d, task 6093). */
+export function kitOn(body: CrmModeBody | null | undefined): boolean {
+  return !!body && (body as { form_kit?: unknown }).form_kit === true;
+}
+
 /** The pure rule: mode and flag to the state of the section. */
 export function formsGate(mode: CrmMode, flagOn: boolean, loading = false): FormsGate {
   if (mode === "mirror") return "mirror";
@@ -38,8 +63,8 @@ export function showFormsRow(mode: CrmMode, flagOn: boolean): boolean {
   return mode === "native" && flagOn;
 }
 
-export function useFormsGate(mode: CrmMode): { gate: FormsGate; flagOn: boolean } {
+export function useFormsGate(mode: CrmMode): { gate: FormsGate; flagOn: boolean; landing: boolean; studio: boolean; retry: boolean; draft: boolean; kit: boolean } {
   const { body, loading } = useModeRead(mode === "native");
   const flagOn = formsOn(body);
-  return { gate: formsGate(mode, flagOn, loading), flagOn };
+  return { gate: formsGate(mode, flagOn, loading), flagOn, landing: flagOn && landingOn(body), studio: flagOn && studioOn(body), retry: flagOn && retryOn(body), draft: flagOn && draftOn(body), kit: flagOn && kitOn(body) };
 }

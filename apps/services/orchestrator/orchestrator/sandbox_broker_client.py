@@ -75,6 +75,7 @@ from orchestrator.sandbox_broker import (
     SandboxBusy,
     SandboxError,
     SandboxHandle,
+    SandboxLost,
     SandboxRefused,
     SandboxUnavailable,
     apply_pull_archive,
@@ -166,7 +167,9 @@ COPY_FAILED = "failed"
 _COPY_STATES = frozenset({COPY_NONE, COPY_PULLED, COPY_FAILED})
 
 NOT_ANSWERING = "The sandbox broker does not answer, so nothing ran."
-BAD_REPLY = "The sandbox broker gave a reply that does not parse, so nothing ran."
+BAD_REPLY = "The sandbox broker gave a reply that does not parse."
+#: Task 6028: the broker took the request, so the work may have run.
+NO_REPLY = "The sandbox broker gave no reply."
 FAILED = "The sandbox work failed in the broker."
 
 #: The wait for a short verb, and the wait added to a compute run's own limit.
@@ -381,9 +384,11 @@ async def _exchange(path: str, held: list[bytes], *, wait_s: float) -> Any:
             await writer.drain()
             reply = await read_frame(reader, cap=REPLY_MAX_BYTES)
     except FrameError:
-        raise SandboxUnavailable(BAD_REPLY) from None
+        raise SandboxLost(BAD_REPLY) from None
     except (OSError, EOFError, TimeoutError, asyncio.IncompleteReadError):
-        raise SandboxUnavailable(NOT_ANSWERING) from None
+        if writer is None:
+            raise SandboxUnavailable(NOT_ANSWERING) from None
+        raise SandboxLost(NO_REPLY) from None
     finally:
         if writer is not None:
             # Closing early tells the server that this client left, and the
@@ -434,7 +439,7 @@ async def run_compute(
     try:
         return result_from_wire(result)
     except FrameError:
-        raise SandboxUnavailable(BAD_REPLY) from None
+        raise SandboxLost(BAD_REPLY) from None
 
 
 # ── BH-3b: the tools target through the socket ──────────────────────────────
@@ -489,9 +494,11 @@ async def call_exec(
                     whole = False
             return result, whole
     except FrameError:
-        raise SandboxUnavailable(BAD_REPLY) from None
+        raise SandboxLost(BAD_REPLY) from None
     except (OSError, EOFError, TimeoutError, asyncio.IncompleteReadError):
-        raise SandboxUnavailable(NOT_ANSWERING) from None
+        if writer is None:
+            raise SandboxUnavailable(NOT_ANSWERING) from None
+        raise SandboxLost(NO_REPLY) from None
     finally:
         if writer is not None:
             # Closing early tells the server that this client left, and the
@@ -600,7 +607,12 @@ async def lease_tool(broker: SandboxBroker) -> SandboxHandle:
     broker._note_run_data(binding)
     broker._proxy_runs.add((binding.workspace, binding.thread))
     request = {"verb": VERB_TOOL_ACQUIRE, "boot": BOOT_ID, **keys}
-    result = await call(path, request, wait_s=_START_WAIT_S)
+    try:
+        result = await call(path, request, wait_s=_START_WAIT_S)
+    except BrokerRunFailed as exc:
+        # Task 6028: a lease runs no user code, so a fault of the broker here
+        # is a sandbox that did not start, and run_tool and run_module say so.
+        raise SandboxUnavailable("The sandbox broker could not start the sandbox.") from exc
     try:
         if not isinstance(result, dict):
             raise FrameError("The result is not an object.")

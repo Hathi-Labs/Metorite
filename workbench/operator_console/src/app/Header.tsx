@@ -61,6 +61,8 @@ export const NAV: NavGroup[] = [
       { href: "/", label: "Customers", icon: I("M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75") },
       // WS-50: what each customer paid us and cost us. Replaced "AI usage".
       { href: "/money", label: "Money", icon: I("M3 3v18h18M7 15l4-5 3 3 5-7") },
+      // Task 5900: take one bad public form off the shared forms host.
+      { href: "/forms", label: "Public forms", icon: I("M9 3h6l1 2h3v16H5V5h3l1-2ZM9 12l6 6M15 12l-6 6") },
     ],
   },
   {

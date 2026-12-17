@@ -73,7 +73,7 @@ LEAD_COLUMNS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("no_of_employees", "Employees", ("number",)),
     ("annual_revenue", "Annual revenue", ("number",)),
     ("lead_source", "Lead source", _TEXT),
-    ("description", "Description", ("textarea", "text", "select")),
+    ("description", "Description", ("textarea", "text", "select", "multiselect")),
 )
 
 #: The fixed fields of the deal target, as ``(key, label, types, required)``.
@@ -88,16 +88,17 @@ DEAL_COLUMNS: tuple[tuple[str, str, tuple[str, ...], bool], ...] = (
     ("deal.name", "Deal name", _TEXT, False),
     ("deal.amount", "Amount", ("number",), False),
     ("deal.expected_close_date", "Expected close date", ("date",), False),
-    ("deal.description", "Description", ("textarea", "text", "select"), False),
+    ("deal.description", "Description", ("textarea", "text", "select", "multiselect"), False),
 )
 
 #: The type of a CRM custom field (``field_studio.FIELD_TYPES``) → the form
 #: types that it takes.
 CUSTOM_TYPES: dict[str, tuple[str, ...]] = {
     "text": _TEXT,
-    "textarea": ("textarea", "text", "select"),
-    "number": ("number",),
-    "decimal": ("number",),
+    # WF-3d: choose many is saved as text, and it can be long. A rating is a number.
+    "textarea": ("textarea", "text", "select", "multiselect"),
+    "number": ("number", "rating"),
+    "decimal": ("number", "rating"),
     "percent": ("number",),
     "currency": ("number",),
     "date": ("date",),

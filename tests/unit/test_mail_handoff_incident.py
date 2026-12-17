@@ -233,6 +233,13 @@ NO_CARD_TEXTS: dict[tuple[str, str], str] = {
         "refuse_cards denies it. Finding: WhatsApp has no way to change a CRM "
         "setup answer that is in use."),
     ("apps/agents/agent-crm/agents.py",
+     "This card cannot show a picture"): (
+        "Not a refusal: a line of the card of crm_publish_form, and of "
+        "crm_update_form for a form that is not a draft. A WhatsApp run draws "
+        "no card, and neither act is in ALLOWED_ACTS, so refuse_cards denies "
+        "both. Finding: WhatsApp has no way to publish a web form, or to "
+        "change a live one."),
+    ("apps/agents/agent-crm/agents.py",
      "a hidden character that the card cannot show"): (
         "Content: a hidden character in a new name of crm_rename_records. The "
         "same answer on every channel. A WhatsApp run draws no card, and this "

@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import { RICH, RICH_LINE, richEditor, typeInWord, wordCentre } from "./email-rich-fixture";
+
 /**
  * EM-CR (`email_app_master_plan.md` §18): one email reply, done in the MAIN
  * chat. Owner request of 2026-10-20: the assistant describes the email, the
@@ -246,6 +248,50 @@ test.describe("the reply card in the main chat", () => {
     await expect.poll(() => answers(page)).toHaveLength(1);
     const [a] = await answers(page);
     expect(parsed(a.answer).body).toBe(want);
+  });
+
+  test("task 5909 PR 2: a formatted reply shows once, a click in a word and a key change that word, Send holds the other lines", async ({ page }) => {
+    await ask(page, { ...REPLY_FORM, body: RICH });
+    const card = page.locator("[data-reply-card]");
+    await expect(card).toBeVisible();
+    const body = card.locator("[data-mail-body]").first();
+    const editor = await richEditor(card, "Reply text");
+    const want = await typeInWord(page, body, editor, "plan", "X");
+    await card.locator("[data-reply-send]").click();
+    await expect.poll(() => answers(page)).toHaveLength(1);
+    const [a] = await answers(page);
+    expect(parsed(a.answer).body).toBe(want);
+  });
+
+  test("task 5909 PR 2: a link of a formatted reply opens on a click, and a click on the words puts the cursor there", async ({ page }) => {
+    await ask(page, { ...REPLY_FORM, body: "**Hi** Kim,\n\nSee the [plan](https://example.com/plan) for May." });
+    await page.evaluate(() => {
+      const w = window as unknown as { __opened: string[]; open: (u?: string) => null };
+      w.__opened = [];
+      w.open = (u?: string) => { w.__opened.push(String(u)); return null; };
+    });
+    const card = page.locator("[data-reply-card]");
+    const editor = card.locator("[data-mail-rich]");
+    await expect(editor).toBeVisible({ timeout: 20_000 });
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.waitForTimeout(300);
+    await editor.locator("a", { hasText: "plan" }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual(["https://example.com/plan"]);
+    const at = await wordCentre(editor, "for May");
+    await page.mouse.click(at.x, at.y);
+    await expect(editor).toBeFocused();
+    await expect(card.locator("textarea")).toHaveCount(0);
+  });
+
+  test("task 5909 PR 2: `__init__` in a formatted reply takes the text box", async ({ page }) => {
+    const marked = "**Hi** Kim,\n\nUse __init__ in the code.\n\n- rates";
+    await ask(page, { ...REPLY_FORM, body: marked });
+    const card = page.locator("[data-reply-card]");
+    await expect(card).toBeVisible();
+    await page.waitForTimeout(1500);
+    await expect(card.locator("[data-mail-rich]")).toHaveCount(0);
+    const text = await cardText(card, "Reply text");
+    await expect(text).toHaveValue(marked);
   });
 
   test("describe, card, every person ticked, edit, Send: the run goes on and says Sent", async ({ page }) => {

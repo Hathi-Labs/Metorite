@@ -75,7 +75,7 @@ class TestTheRefusals:
             at.extract_slides(b"x", ".docx")
 
     def test_a_file_over_the_size_cap_is_refused(self) -> None:
-        with pytest.raises(at.AttachmentRefused, match="bytes"):
+        with pytest.raises(at.AttachmentRefused, match="at most 25 MB"):
             at.extract_slides(b"a" * (at.MAX_FILE_BYTES + 1))
 
     def test_the_slide_cap_stops_the_read(self, monkeypatch: pytest.MonkeyPatch) -> None:

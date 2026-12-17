@@ -475,7 +475,8 @@ async def test_the_mailbox_redis_keys_go_and_no_other(gmail, monkeypatch):
 
 def test_the_namespaces_are_the_writers_own():
     assert teardown._mailbox_namespaces() == (
-        "email-brief", "email-status-backoff", "email-blank-rule", "email-llm")
+        "email-brief", "email-status-backoff", "email-blank-rule", "email-llm",
+        "email-inline-files")
 
 
 async def test_a_redis_failure_still_answers_204(gmail, monkeypatch):
@@ -918,6 +919,10 @@ _KNOWN_MAILBOX_DELETES = {
         "detached purge rows, and the door tears down after it (PR-G7c)",
     ("scripts/demo_seed/seed_demo.py", "DELETE FROM email_accounts"):
         "a demo seed on a dev box, which removes its own seeded mailbox",
+    ("scripts/demo_seed/aroh_mfg/email.py", "DELETE FROM email_accounts"):
+        "the Kaveri demo seed (AROH-DEMO S2) on the test stack. Its reset "
+        "removes only its own mailbox. The mailbox never syncs, so it holds "
+        "no provider link, no memory and no embedding to tear down",
 }
 
 

@@ -18,7 +18,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import LiveChart, { WEB_MAX_SCALE, buildChart, chartScrollProps, pickedIndex, webScale, withHues } from "./LiveChart";
 import { barChartSpec, TEMPLATE_REGISTRY } from "./genUITemplates";
-import { KINDS, chartOption } from "@/lib/charts/kinds.mjs";
+import { APP_KINDS, KINDS, chartOption } from "@/lib/charts/kinds.mjs";
 
 const SRC = join(__dirname, "..");
 type Spec = Record<string, unknown>;
@@ -74,7 +74,7 @@ describe("wac10g-review", () => {
     expect(src).toMatch(/const specKey = JSON\.stringify\(spec\)/);
     // `maxHeight` is a number, so it keys by value too (report fix round 2).
     // `numbering` is a string, the member's number system (§13.10).
-    expect(src).toMatch(/\[specKey, width, mode, maxHeight, numbering\]/);
+    expect(src).toMatch(/\[specKey, width, mode, maxHeight, numbering, scale\]/);
     expect(src).not.toMatch(/\[spec, /);
   });
   it("sets no px font size: the type scale follows the member's density", () => {
@@ -102,6 +102,21 @@ describe("wac10g-every-kind-loads", () => {
     waterfall: "BarChart", funnel: "FunnelChart", calendar: "HeatmapChart", gantt: "CustomChart",
   };
   const reg = readFileSync(join(SRC, "lib", "charts", "echarts.ts"), "utf8");
+  it("registers the series of each app kind", () => {
+    expect(Object.keys(APP_KINDS)).toEqual(["sankey", "valueflow"]);
+    expect(reg.match(/SankeyChart/g)).toHaveLength(2);
+    // MAP-2: the value flow of the Company map draws on the custom series.
+    expect(reg.match(/CustomChart/g)).toHaveLength(2);
+  });
+  it("a click on a mark of a value flow picks its index in [...stages, ...leaks]", () => {
+    expect(pickedIndex({ type: "valueflow" }, { componentType: "series", dataIndex: 4 })).toBe(4);
+    expect(pickedIndex({ type: "valueflow" }, { componentType: "title" })).toBeNull();
+  });
+  it("a click on a band of a sankey picks it, and a click on a node picks nothing", () => {
+    const e = { componentType: "series", dataIndex: 2 };
+    expect(pickedIndex({ type: "sankey" }, { ...e, dataType: "edge" })).toBe(2);
+    expect(pickedIndex({ type: "sankey" }, { ...e, dataType: "node" })).toBeNull();
+  });
   it("names a series for every kind", () => {
     expect(Object.keys(SERIES).sort()).toEqual(Object.keys(KINDS).sort());
   });

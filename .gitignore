@@ -72,6 +72,9 @@ out/
 data/
 # PUB-2a-3: the golden release folder holds data/ as app source, not runtime data.
 !tests/fixtures/app_release/folder/data/
+# STU-MAPS 11c (task 6242): the built boundary files of the map part are app source, and the
+# deploy ships them by git. scripts/maps/build_boundaries.py writes them.
+!apps/services/gateway/gateway/maps/data/
 logs/
 .tmp/
 tmp/

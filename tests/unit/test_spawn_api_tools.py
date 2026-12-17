@@ -24,6 +24,19 @@ Mutation table. Each mutation was made by hand, and the named test failed.
 | S4 | ``_inject_job_api_tools`` serves an agent that is not the worker | ``test_the_worker_never_widens_the_parent`` |
 | S5 | ``read_for`` drops the class check | ``test_a_class_b_or_c_op_is_refused_also_one_added_later`` |
 | S6 | the registry drops ``api_read`` | ``test_the_registry_marks_the_three_tools_read_only`` |
+
+DATA-3b-1 (task 5416, ``datasets.md`` §9): a job may name ``data_query``,
+behind ``SUBAGENT_DATA_TOOLS_ORGS``. ``data_fetch`` stays out of every child.
+The R8 half is in ``tests/unit/test_data_query_r8.py`` (cases 11 and 12).
+
+| # | Mutation | Test that fails |
+|---|---|---|
+| D1 | ``_inject_api_connections`` adds ``data_query`` with the flag off | ``test_with_the_child_flag_off_a_job_that_names_data_query_is_refused`` |
+| D2 | ``_inject_job_api_tools`` skips the flag check | ``test_the_worker_attaches_data_query_only_on_the_one_gate`` |
+| D3 | ``_inject_job_api_tools`` skips ``_api_run_gate`` for ``data_query`` | ``test_the_worker_attaches_data_query_only_on_the_one_gate`` |
+| D4 | the worker calls ``data_tools.attach`` with ``fetch=True`` | ``test_the_worker_attaches_data_query_only_on_the_one_gate`` |
+| D5 | ``_inject_api_connections`` also adds ``data_fetch`` | ``test_a_job_that_names_data_fetch_is_always_refused`` |
+| D6 | the registry drops ``data_query`` | ``test_a_job_that_names_data_query_returns_the_totals_of_the_members_set`` |
 """
 from __future__ import annotations
 
@@ -407,3 +420,197 @@ def test_the_source_adds_the_names_on_both_paths() -> None:
     assert "_run_tools = frozenset(_run_tools) | _api_names" in src
     assert "if _parent_ctx.get(\"run_id\") else None" in src
     assert src.count("_inject_job_api_tools(") == 1
+
+
+# ── DATA-3b-1 (task 5416): a job may name data_query ────────────────────────
+
+DATA_QUERY = "data_query"
+DATA_FETCH = "data_fetch"
+HANDLE = "dset_0123456789abcdef0123456789abcdef"
+QUERY_ARGS = json.dumps({"dataset": HANDLE, "query": {
+    "group_by": {"field": "customer_name"}, "measures": [{"op": "sum", "field": "balance"}]}})
+DATA_ITEMS = json.dumps({"items": [{"value": "Acme owes 1250.50", "kind": "quoted",
+                                    "source": DATA_QUERY}]})
+
+
+def _data_flags(monkeypatch: pytest.MonkeyPatch, *, child: str = ORG, sets: str = ORG) -> None:
+    """``SUBAGENT_DATA_TOOLS_ORGS`` and ``DATASETS_ORGS`` for :data:`ORG`."""
+    monkeypatch.setattr(get_settings(), "subagent_data_tools_orgs", child, raising=False)
+    monkeypatch.setattr(get_settings(), "datasets_orgs", sets, raising=False)
+
+
+#: The names that each ``data_tools.attach`` gave, in call order.
+ATTACHED: list[list[str]] = []
+
+
+@pytest.fixture
+def sets(world, monkeypatch) -> Iterator[list[Any]]:
+    """The query of the store, faked: the set :data:`HANDLE` is the set of
+    :data:`f.ADMIN` in :data:`ORG`. Each other caller gets "not found", as
+    ``store._readable`` gives it. Yields the callers of each query.
+    :data:`ATTACHED` records what each data attach gave."""
+    from gateway.datasets import query as dq
+    from gateway.datasets import store
+    from orchestrator import data_tools
+
+    callers: list[Any] = []
+    real_attach = data_tools.attach
+    ATTACHED.clear()
+
+    async def _attach(*a: Any, **k: Any) -> list[str]:
+        got = await real_attach(*a, **k)
+        ATTACHED.append(list(got))
+        return got
+
+    monkeypatch.setattr(data_tools, "attach", _attach)
+
+    async def _run_query(caller: Any, handle: Any, query: Any, **_k: Any) -> Any:
+        callers.append(caller)
+        if (str(caller.organization_id), str(caller.email), str(handle)) != (ORG, f.ADMIN, HANDLE):
+            return dq.Outcome(body=None, refusal=store.NOT_FOUND, code="not_found")
+        return dq.Outcome(body={
+            "dataset": HANDLE, "matched": 3, "rows_in_set": 3,
+            "groups": [{"key": "Acme", "rows": 3, "sum(balance)": "1250.50"}],
+            "totals": {"sum(balance)": "1250.50"}}, refusal=None, code="ok")
+
+    monkeypatch.setattr(dq, "run_query", _run_query)
+    _data_flags(monkeypatch)
+    yield callers
+
+
+def _data_names(agent: Any) -> set[str]:
+    return {getattr(t, "name", "") for t in agent.default_options.get("tools") or []
+            } & {DATA_QUERY, DATA_FETCH}
+
+
+def test_a_job_that_names_data_query_returns_the_totals_of_the_members_set(
+        world, sets, monkeypatch) -> None:
+    """All the flags on. The parent holds ``data_query``, so the job passes
+    the contract. The worker holds ``data_query`` and no ``data_fetch``, and
+    its query runs as the parent's member in the parent's org. The totals of
+    the member's set reach the parent."""
+    from orchestrator import data_tools
+
+    assert get_annotations(DATA_QUERY) == data_tools.build_tools(data_tools.Binding(
+        org="o", member="m", has=lambda _p: False))[0].func.__tool_risk__
+    worker = WireModel([completion(calls=[(DATA_QUERY, QUERY_ARGS)]),
+                        completion(text=DATA_ITEMS)])
+    run = _drive(monkeypatch, [{"job": "Sum the balance by customer.",
+                                "tools": [DATA_QUERY], "tier": "fast"}], worker)
+    answer = _spawn_answer(run)
+    assert "did not run" not in answer, answer
+    assert "Acme owes 1250.50" in answer, answer
+    first = set(worker.tool_names(0))
+    assert DATA_QUERY in first and DATA_FETCH not in first, first
+    assert not set(api_tools.TOOL_NAMES) & first, first  # the job named no API tool
+    (result,) = _tool_results(worker)
+    assert "TOOL DATA" in result and "1250.50" in result, result
+    (caller,) = sets
+    assert (caller.organization_id, caller.email) == (ORG, f.ADMIN)
+    assert world.wire.sent == []  # a query of a set sends no request out
+
+
+def test_with_the_child_flag_off_a_job_that_names_data_query_is_refused(
+        sets, monkeypatch) -> None:
+    """``SUBAGENT_DATA_TOOLS_ORGS`` off: the parent still holds the tool, but
+    the job gets the line of a tool that the chat lacks. No worker starts,
+    and no query runs."""
+    _data_flags(monkeypatch, child="")
+    worker = WireModel([completion(text=DATA_ITEMS)])
+    run = _drive(monkeypatch, [{"job": "Sum the balance.", "tools": [DATA_QUERY]}], worker)
+    answer = _spawn_answer(run)
+    line = (f"this chat has no tool '{DATA_QUERY}', and a sub-agent gets only tools "
+            "of this chat.")
+    assert f'Job 1 ("Sum the balance.") did not run: {line}' in answer, answer
+    assert worker.bodies == [] and sets == []
+    assert sc.WORKER_NAME not in run.built
+    assert ATTACHED == [[DATA_QUERY, DATA_FETCH]]  # the parent's own tools stay
+
+
+def test_a_parent_without_data_query_refuses_the_job(sets, monkeypatch) -> None:
+    """``DATASETS_ORGS`` off: the parent holds no data tool, so the job gets
+    the line of a tool that the chat lacks, with the child flag on."""
+    _data_flags(monkeypatch, sets="")
+    worker = WireModel([completion(text=DATA_ITEMS)])
+    run = _drive(monkeypatch, [{"job": "Sum the balance.", "tools": [DATA_QUERY]}], worker)
+    answer = _spawn_answer(run)
+    assert f"this chat has no tool '{DATA_QUERY}'" in answer, answer
+    assert worker.bodies == [] and sets == []
+    assert sc.WORKER_NAME not in run.built
+    assert ATTACHED == [[]]
+
+
+def test_a_job_that_names_data_fetch_is_always_refused(sets, monkeypatch) -> None:
+    """All the flags on. The parent holds ``data_fetch`` (``api_read``
+    attached), but its name never joins ``run_tools``, so the job is
+    refused. The other job runs with ``data_query`` only."""
+    worker = WireModel([completion(text=DATA_ITEMS)])
+    run = _drive(monkeypatch, [
+        {"job": "Fetch the invoices.", "tools": [DATA_FETCH]},
+        {"job": "Fetch and sum.", "tools": [DATA_QUERY, DATA_FETCH]},
+        {"job": "Sum the balance.", "tools": [DATA_QUERY]},
+    ], worker)
+    answer = _spawn_answer(run)
+    line = f"did not run: this chat has no tool '{DATA_FETCH}'"
+    assert f'Job 1 ("Fetch the invoices.") {line}' in answer, answer
+    assert f'Job 2 ("Fetch and sum.") {line}' in answer, answer
+    assert ATTACHED[0] == [DATA_QUERY, DATA_FETCH]  # the parent holds it
+    assert ATTACHED[1:] == [[DATA_QUERY]]  # the one worker that ran
+    assert worker.bodies
+    for index in range(len(worker.bodies)):
+        assert DATA_FETCH not in worker.tool_names(index)
+
+
+async def test_the_worker_attaches_data_query_only_on_the_one_gate(sets, monkeypatch) -> None:
+    """The worker step alone. ``data_query`` attaches only for a job that
+    names it, only when the gate, ``DATASETS_ORGS`` and the child flag pass,
+    and only to the worker. ``data_fetch`` never attaches, also when the job
+    names it and the API tools attach."""
+    bind_run_context(user=f.ADMIN, member_verified=True)
+    agent, held = await _worker_step(sc.WORKER_NAME, (DATA_QUERY,))
+    assert _data_names(agent) == {DATA_QUERY} and held == {"web_search", DATA_QUERY}
+    assert _api_names(agent) == set()  # the job named no API tool
+    agent, held = await _worker_step(sc.WORKER_NAME, (DATA_QUERY, DATA_FETCH, api_tools.READ_TOOL))
+    assert _data_names(agent) == {DATA_QUERY}
+    assert held == {"web_search", DATA_QUERY, api_tools.READ_TOOL}
+    agent, held = await _worker_step(sc.WORKER_NAME, (DATA_FETCH,))
+    assert _data_names(agent) == set() and held == {"web_search"}
+    for name, tools, kw in [
+        ("orchestrator", (DATA_QUERY,), {}),
+        (sc.WORKER_NAME, ("web_search",), {}),
+        (sc.WORKER_NAME, (DATA_QUERY,), {"no_egress": True}),
+        (sc.WORKER_NAME, (DATA_QUERY,), {"batch_thread": True}),
+        (sc.WORKER_NAME, (DATA_QUERY,), {"is_authorized": None}),
+        (sc.WORKER_NAME, (DATA_QUERY,), {"is_authorized": lambda _s: True}),
+    ]:
+        agent, held = await _worker_step(name, tools, **kw)
+        assert _data_names(agent) == set() and held == {"web_search"}, (name, tools, kw)
+    # The child flag off, DATASETS_ORGS off, and the API flag off.
+    for child, data, chat in [("", ORG, ORG), (ORG, "", ORG), (ORG, ORG, "")]:
+        _data_flags(monkeypatch, child=child, sets=data)
+        _flags(monkeypatch, chat=chat)
+        agent, held = await _worker_step(sc.WORKER_NAME, (DATA_QUERY,))
+        assert _data_names(agent) == set() and held == {"web_search"}, (child, data, chat)
+    # A member who is not verified.
+    _data_flags(monkeypatch)
+    _flags(monkeypatch)
+    clear_run_context()
+    bind_run_context(user=f.ADMIN, member_verified=False)
+    agent, held = await _worker_step(sc.WORKER_NAME, (DATA_QUERY,))
+    assert _data_names(agent) == set() and held == {"web_search"}
+
+
+async def test_the_chat_attach_names_data_query_only_with_the_child_flag(
+        sets, monkeypatch) -> None:
+    """``_inject_api_connections`` gives ``data_query`` with the API names
+    only when the child flag holds the org. It never gives ``data_fetch``."""
+    bind_run_context(user=f.ADMIN, member_verified=True)
+    names = await ti._inject_api_connections(native_agent(), PARENT, organization_id=ORG,
+                                             is_authorized=_authorizer())
+    assert names == frozenset(api_tools.TOOL_NAMES) | {DATA_QUERY}
+    _data_flags(monkeypatch, child="")
+    agent = native_agent()
+    names = await ti._inject_api_connections(agent, PARENT, organization_id=ORG,
+                                             is_authorized=_authorizer())
+    assert names == frozenset(api_tools.TOOL_NAMES)
+    assert _data_names(agent) == {DATA_QUERY, DATA_FETCH}  # the chat's own tools stay

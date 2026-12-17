@@ -13,8 +13,8 @@
  * pins use. An all-day entry is a DATE range. It uses no zone at all, so it
  * keeps its date for every member. `end_date` is EXCLUSIVE.
  *
- * **What is dropped.** A cancelled synced event. Any kind but `external` and
- * `invite` (Metorite events are another slice). A cancelled mailed invite
+ * **What is dropped.** A cancelled synced event. Any kind but `external`,
+ * `invite` and my own `event` (MEET-2). A cancelled mailed invite
  * stays, struck. An external entry with a `task_id` stays: the id
  * is a link ("Make a task from this"), not a copy (§3.3).
  *
@@ -23,9 +23,28 @@
 import { clockText, dateText, wallParts } from "@/lib/reminderClock";
 
 import { ANSWERS, type Answer } from "./answerMeeting";
+import { productName } from "@/lib/brand";
 
 /** `email` is a mailed invite (CE-16d). The others are synced events. */
-export type ExternalSource = "google" | "outlook" | "email";
+export type ExternalSource = "google" | "outlook" | "email" | "metorite";
+
+/** The send of one meeting that Metorite makes (MEET-2, `calendar_events_reminders.md` §8.5). */
+export type InviteState = "pending" | "sent" | "failed";
+export type CallKind = "meet" | "teams" | "link";
+
+export interface MeetingView {
+  state: InviteState;
+  /** Pending for longer than `STUCK_AFTER_MS` on this page: show the long line and Try again. */
+  stuck?: boolean;
+  /** The short code of a failure (`needs_permission`, `no_teams` ...), or null. */
+  error: string | null;
+  call: CallKind | null;
+  /** MEET-3. The guest addresses, and the account that sends it. */
+  guests: string[];
+  sendFrom: string | null;
+  /** MEET-3 fix round. The meeting reached the provider once, so a cancel tells the guests. */
+  atProvider?: boolean;
+}
 
 /** One external entry, as the grid draws it. */
 export interface ExternalView {
@@ -58,6 +77,12 @@ export interface ExternalView {
   location: string | null;
   conferenceUrl: string | null;
   externalUrl: string | null;
+  /** Which synced calendar it came from, `<connection>:<calendar>`. The side panel hides by it (CAL-UX-4). */
+  calendar?: string | null;
+  /** My own meeting that Metorite sends, with the state of its send (MEET-2). Absent on any other row. */
+  meeting?: MeetingView | null;
+  /** MEET-3. The notes of my own meeting, for the change window. */
+  notes?: string | null;
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
@@ -83,25 +108,50 @@ export function dayKey(day: Date): string {
   return dateText(day.getFullYear(), day.getMonth() + 1, day.getDate());
 }
 
+const STATES: readonly InviteState[] = ["pending", "sent", "failed"];
+const CALLS: readonly CallKind[] = ["meet", "teams", "link"];
+
+/** The send state of one of my events. Null for an event that sends nothing. */
+function readMeeting(v: Record<string, unknown>): MeetingView | null {
+  const state = STATES.find((s) => s === v.invite_state);
+  if (!state) return null;
+  return {
+    state,
+    error: typeof v.invite_error === "string" && /^[a-z0-9_]{1,64}$/.test(v.invite_error) ? v.invite_error : null,
+    call: CALLS.find((c) => c === v.call) ?? null,
+    guests: Array.isArray(v.guests) ? v.guests.filter((g): g is string => typeof g === "string" && g.length > 0) : [],
+    sendFrom: cleanText(v.send_from),
+    ...(v.at_provider === true ? { atProvider: true } : {}),
+  };
+}
+
 /** One wire row, or null when the grid must not draw it. */
 export function readExternal(value: unknown): ExternalView | null {
   if (!value || typeof value !== "object") return null;
   const v = value as Record<string, unknown>;
   const invite = v.kind === "invite";
-  if (!invite && v.kind !== "external") return null;
+  // MEET-2: my own event, made in Metorite. A colleague's event is not drawn here (CE-9).
+  const own = v.kind === "event";
+  if (!invite && !own && v.kind !== "external") return null;
+  if (own && v.is_mine === false) return null;
   const cancelled = v.status === "cancelled";
   // A cancelled synced event is gone. A cancelled invite shows struck: the
-  // server drops it after 24 hours (§8.4 rule 4).
-  if (cancelled && !invite) return null;
+  // server drops it after 24 hours (§8.4 rule 4). MEET-3 rule 18: my own
+  // cancelled meeting shows struck too, while its cancel waits or failed.
+  const meeting = own ? readMeeting(v) : null;
+  // A meeting that the provider cancelled (state sent) has nothing left to do.
+  if (cancelled && !invite && (!meeting || meeting.state === "sent")) return null;
   const id = str(v.id);
   const source: ExternalSource | null = invite
     ? v.source === "email" ? "email" : null
+    : own
+    ? v.source === "metorite" ? "metorite" : null
     : v.source === "google" || v.source === "outlook" ? v.source : null;
   if (!id || !source) return null;
   const base = {
     id,
     source,
-    title: cleanText(v.title) ?? (invite ? "Invite" : "Busy"),
+    title: cleanText(v.title) ?? (invite ? "Invite" : own ? "Event" : "Busy"),
     free: v.busy === false,
     tentative: v.status === "tentative",
     pending: !cancelled && (v.my_rsvp === "needs_action" || v.my_rsvp === "tentative"),
@@ -116,7 +166,11 @@ export function readExternal(value: unknown): ExternalView | null {
     location: cleanText(v.location),
     conferenceUrl: str(v.conference_url),
     externalUrl: str(v.external_url),
+    calendar: str(v.calendar),
+    meeting,
+    notes: meeting ? cleanText(v.notes) : null,
   };
+  if (base.meeting?.state === "pending") base.pending = true;
   if (v.all_day === true) {
     const startDate = str(v.start_date);
     if (!startDate || !DATE.test(startDate)) return null;
@@ -150,9 +204,17 @@ function compareViews(a: ExternalView, b: ExternalView): number {
 }
 
 /** The entries to draw: a declined one only when `showDeclined` is on. */
-export function shownViews(views: ExternalView[], showDeclined: boolean): ExternalView[] {
-  return showDeclined || !views.some((v) => v.declined) ? views : views.filter((v) => !v.declined);
+export function shownViews(
+  views: ExternalView[],
+  showDeclined: boolean,
+  hidden: ReadonlySet<string> = NO_HIDDEN,
+): ExternalView[] {
+  const noDeclined = showDeclined || !views.some((v) => v.declined);
+  const noHidden = hidden.size === 0 || !views.some((v) => v.calendar && hidden.has(v.calendar));
+  if (noDeclined && noHidden) return views;
+  return views.filter((v) => (showDeclined || !v.declined) && !(v.calendar && hidden.has(v.calendar)));
 }
+const NO_HIDDEN: ReadonlySet<string> = new Set();
 
 /** The words of the toggle, or null when nothing is declined. */
 export function declinedWords(views: readonly ExternalView[], showDeclined: boolean): string | null {
@@ -377,6 +439,7 @@ const PROVIDER: Record<ExternalSource, { name: string; open: string }> = {
   google: { name: "Google Calendar", open: "Open in Google Calendar" },
   outlook: { name: "Outlook", open: "Open in Outlook" },
   email: { name: "a mailed invite", open: "" },
+  metorite: { name: productName(), open: "Open in your calendar" },
 };
 
 /** The link of the provider, only when it is an https URL. */
@@ -443,7 +506,7 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
     joinUrl: v.cancelled ? null : safeHttps(v.conferenceUrl),
     joinHost: v.source === "email" && !v.cancelled ? hostOf(safeHttps(v.conferenceUrl)) : null,
     note: v.cancelled
-      ? "The organizer cancelled this."
+      ? v.source === "metorite" ? "You cancelled this." : "The organizer cancelled this."
       : v.declined
       ? "You declined this."
       : v.pending
@@ -453,7 +516,8 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
           : v.tentative
             ? "Not confirmed yet."
             : null,
-    source: v.source === "email" ? "From an invite in your mail."
+    source: v.source === "metorite" ? `Made in ${productName()}.`
+      : v.source === "email" ? "From an invite in your mail."
       : v.answer === "here" ? `From ${p.name}.` : `From ${p.name}, read only.`,
     openLabel: v.answer === "provider" ? `Answer in ${p.name}` : p.open,
     openUrl: safeHttps(v.externalUrl),
@@ -464,6 +528,7 @@ export function sheetFacts(v: ExternalView, zone: string): SheetFacts {
 
 /** The words a screen reader says for one block. */
 export function entryLabel(v: ExternalView): string {
+  if (v.source === "metorite") return `Event: ${v.title}`;
   if (v.source !== "email") return `${v.source === "google" ? "Google" : "Outlook"} event: ${v.title}`;
   return `${v.cancelled ? "Cancelled invite" : "Invite"}: ${v.title}`;
 }

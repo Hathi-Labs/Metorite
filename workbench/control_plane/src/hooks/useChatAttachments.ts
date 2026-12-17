@@ -120,5 +120,20 @@ export function useChatAttachments(sessionId: string) {
 
   const restore = useCallback((list: PendingFile[]) => dispatch({ type: "restore", items: list }), []);
 
-  return { items, add, remove, retry, clear, restore };
+  /**
+   * CO-19a: the local files of the chips, in order, so a move can upload them
+   * again in the new chat. Null when a chip has no file in hand (a chip of an
+   * edit), because that file cannot travel.
+   */
+  const filesOf = useCallback((list: readonly PendingFile[]): File[] | null => {
+    const out: File[] = [];
+    for (const p of list) {
+      const f = files.current.get(p.id);
+      if (!f) return null;
+      out.push(f);
+    }
+    return out;
+  }, []);
+
+  return { items, add, remove, retry, clear, restore, filesOf };
 }

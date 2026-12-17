@@ -24,6 +24,8 @@ Mutations this file catches (R7). Each case names its own in its docstring.
 * M9 ``parse_jobs`` runs an eleventh job, or drops it with no name.
 * M10 ``MAX_JOBS`` drifts from the cap of the one fan-out.
 * M11 a module of the platform imports the contract before OA-9b.
+* M12 the registry drops ``data_query``, marks it as a write, or gives
+  ``data_fetch`` an entry that reads only (DATA-3b-1, task 5416).
 """
 from __future__ import annotations
 
@@ -592,3 +594,30 @@ def test_the_callers_of_the_contract_are_the_known_ones() -> None:
             if re.search(r"from acb_skills(\.subagent_contract| import subagent_contract)", text):
                 callers.append(path.relative_to(ROOT).as_posix())
     assert sorted(callers) == _CONTRACT_CALLERS
+
+
+def test_data_query_reads_only_and_data_fetch_does_not() -> None:
+    """DATA-3b-1 (task 5416, ``datasets.md`` §9). ``data_query`` reads a set
+    that Metorite keeps and sends nothing out, so a job may name it.
+    ``data_fetch`` has no entry, so it never passes as read-only. The risk
+    block of an agent that does not hold the tool names neither. Catches
+    M12."""
+    from acb_skills.tool_annotations import get_annotations, risk_summary_block
+
+    assert sc.annotated_read_only("data_query")
+    assert get_annotations("data_query") == {
+        "read_only": True, "destructive": False, "idempotent": True, "open_world": False}
+    assert not sc.annotated_read_only("data_fetch")
+    assert get_annotations("data_fetch") is None
+    block = risk_summary_block()
+    assert "data_query" not in block and "data_fetch" not in block
+    plan = sc.parse_jobs(json.dumps([
+        {"job": "Sum the balance.", "tools": ["data_query"]},
+        {"job": "Fetch the invoices.", "tools": ["data_fetch"]},
+    ]), parent_tools=frozenset({"data_query", "data_fetch"}))
+    assert [j.tools for j in plan.jobs] == [("data_query",)]
+    assert plan.refused == (
+        'Job 2 ("Fetch the invoices.") did not run: \'data_fetch\' is not a '
+        "read-only tool, and a sub-agent may only read. Do that step yourself after "
+        "the sub-agents answer.",
+    )

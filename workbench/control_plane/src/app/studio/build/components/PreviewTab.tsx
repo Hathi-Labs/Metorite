@@ -23,7 +23,7 @@ import { draftObjects, type DraftObject } from "@/lib/studio/draftObjects";
 import { computedKeys } from "@/lib/studio/inlineEdit";
 import { noBoardReason, objectBoardBlock, tableFields } from "@/lib/studio/packagePreview";
 import { frameDoorActions, frameDoorSamples } from "@/lib/studio/draftFrame";
-import { SAMPLE_LABEL, makeDraftDoor } from "@/lib/studio/sampleRows";
+import { SAMPLE_LABEL, makeDraftDoor, type TestDoor } from "@/lib/studio/sampleRows";
 import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 
 import AppPreview from "./AppPreview";
@@ -47,6 +47,8 @@ export interface PreviewTabProps {
   live?: boolean;
   /** STU-CF-R2: the switch of the one IDE. Absent, each preview draws its own. */
   device?: "desktop" | "phone";
+  /** Task 6001: the test door of the Studio IDE. The app frame then runs on it and draws no sample line of its own. */
+  testDoor?: TestDoor;
 }
 
 function Drawn({ o }: { o: DraftObject }) {
@@ -79,7 +81,7 @@ function Drawn({ o }: { o: DraftObject }) {
 }
 
 export default function PreviewTab(props: PreviewTabProps) {
-  if (IDE_APP) return <AppPreview manifest={props.manifest} hash={props.hash} filesKey={props.filesKey} pkg={props.pkg} live={props.live === true} device={props.device} />;
+  if (IDE_APP) return <AppPreview manifest={props.manifest} hash={props.hash} filesKey={props.filesKey} pkg={props.pkg} live={props.live === true} device={props.device} testDoor={props.testDoor} />;
   return <ObjectPreview {...props} />;
 }
 

@@ -11,7 +11,7 @@ and CRM-M2l). The tools are in ``apps/agents/agent-crm/agents.py``:
 
 ``test_crm_agent_write.py`` holds the properties of each write: a card first,
 no write on a decline, no write with no channel. ``test_crm_agent.py`` holds
-the twelve entries of ``_LISTED_WRITES``. This file holds what each tool does:
+the entries of ``_LISTED_WRITES``. This file holds what each tool does:
 the route and the body, the refusals that send no request, the card that
 names what the server read, and the read again after the click.
 
@@ -341,6 +341,19 @@ async def test_the_view_list_reads_one_list_and_names_the_status(monkeypatch) ->
     assert "custom fields: «region» is «South»" in out
     assert "filters that the CRM cannot apply now: «old_key»" in out
     assert _STAGE_ID not in out
+
+
+async def test_a_view_of_a_lead_source_shows_the_name_and_not_the_id(monkeypatch) -> None:
+    """CRX 2b: the view holds the id of a value group, and a person reads the
+    name. A field with another key keeps its text."""
+    group = "group:0f5b6b52-8a35-4b0b-9a3a-5d2f7a3f9c01:Online"
+    state = _State()
+    state.views[0]["filters"] = {"custom": {
+        "lead_source": [group, "value:Expo hall 2"], "region": ["value:South"]}}
+    _gateway(monkeypatch, state)
+    out = await _M.crm_list_views("deal")
+    assert ("custom fields: «lead_source» is «Online» or «Expo hall 2», "
+            "«region» is «value:South»") in out
 
 
 async def test_a_new_view_names_the_status_and_sends_its_id(monkeypatch) -> None:

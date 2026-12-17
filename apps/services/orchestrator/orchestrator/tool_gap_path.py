@@ -223,10 +223,14 @@ def clean_need(query: object) -> str:
 
 
 def categories() -> tuple[str, ...]:
-    """The options of the category: each pack family, then :data:`OTHER`."""
+    """The options of the category: each pack family, then :data:`OTHER`. A pack
+    that the bound tenant must not see is not one (FORGE-W4)."""
+    from acb_common.db import current_tenant
     from acb_skills.skill_families import SKILL_FAMILIES
+    from acb_skills.tool_packs import hidden_packs
 
-    return (*SKILL_FAMILIES, OTHER)
+    hidden = hidden_packs(current_tenant())
+    return (*(slug for slug in SKILL_FAMILIES if slug not in hidden), OTHER)
 
 
 def _run_facts() -> tuple[str, str, str, str] | None:

@@ -290,7 +290,9 @@ for (const width of [768, 1024]) {
 test("a late stand-in read keeps the answer that the member types", async ({ page }) => {
   test.setTimeout(120_000);
   await stub(page, { why: "asked_you", slowRead: 6000 });
-  const answer = page.getByPlaceholder("Or type your own answer");
+  // ASK-2 (task 5888): "Something else…" opens the line.
+  await page.getByRole("button", { name: "Something else…" }).click({ timeout: 30_000 });
+  const answer = page.getByPlaceholder("Type your answer");
   await answer.fill("my half written answer", { timeout: 30_000 });
   await expect(page.locator("[data-stand-in-card-action]")).toHaveCount(0);
   await expect(page.locator("[data-stand-in-card-action]")).toBeVisible({ timeout: 30_000 });

@@ -11,6 +11,7 @@ import { productName } from "@/lib/brand";
 
 import ConnectionList from "../components/ConnectionList";
 import { GuideSteps, GuideTrouble } from "../components/ConnectGuideModal";
+import { DOWNLOAD_LABEL } from "../components/ConnectorDownloadButton";
 import {
   LIVE_POLL_DEADLINE_MS,
   LIVE_POLL_MS,
@@ -26,6 +27,8 @@ import {
   liveLine,
   reconnectTarget,
   startLivePoll,
+  TALLY_JOB,
+  tallyJobOn,
   tallySteps,
   troubleItems,
   waitingLine,
@@ -134,9 +137,9 @@ describe("the Download button", () => {
       createElement(GuideSteps, { kind: "tally", downloadHref: "https://x.test/installer", onCopy: noop }),
     );
     const off = renderToStaticMarkup(createElement(GuideSteps, { kind: "tally", downloadHref: null, onCopy: noop }));
-    expect(on).toContain(">Download<");
+    expect(on).toContain(`>${DOWNLOAD_LABEL}<`);
     expect(on).toContain('href="https://x.test/installer"');
-    expect(off).not.toContain(">Download<");
+    expect(off).not.toContain(DOWNLOAD_LABEL);
     expect(off).toContain("Copy these steps");
   });
   it("is passed only with the download signal of the connections read", () => {
@@ -145,12 +148,16 @@ describe("the Download button", () => {
 });
 
 describe("Having trouble?", () => {
-  it("lists the four top causes of Tally", () => {
+  it("lists the top causes of Tally", () => {
     expect(troubleItems("tally").map((t) => t.problem)).toEqual([
       "Windows warns about the program",
       "TallyPrime is not found",
       "The code ended",
       "No company shows",
+      "The computer is off",
+      "TallyPrime is closed, or its server setting is off",
+      "A proxy blocks the connection",
+      "The clock is wrong",
     ]);
     expect(renderToStaticMarkup(createElement(GuideTrouble, { kind: "tally" }))).toContain("Having trouble?");
   });
@@ -177,8 +184,56 @@ describe("the Add-menu entries", () => {
     const guides = PAGE_TSX.indexOf("...guides.map(");
     expect(pair).toBeGreaterThan(-1);
     expect(guides).toBeGreaterThan(pair);
-    expect(PAGE_TSX).toMatch(/const guides = guideEntries\(linkOn, api\.connectGuideOn\(list\.data\)\)/);
+    expect(PAGE_TSX).toMatch(/const guideFlag = api\.connectGuideOn\(list\.data\);/);
+    expect(PAGE_TSX).toMatch(/const guides = useMemo\(\(\) => guideEntries\(linkOn, guideFlag\), \[linkOn, guideFlag\]\);/);
     expect(PAGE_TSX).not.toMatch(/getConnectGuideFlag/);
+  });
+});
+
+describe("the connect-tally job of the guide (LCJ-1e, task 5838)", () => {
+  /**
+   * The page's own chain, line for line. The source checks below hold the page
+   * to it: `mcpOpen`, then `linkOn`, then the entries, then the job.
+   */
+  function jobMounts(a: { canManage: boolean; listRead: boolean; linkFlag: boolean; guideFlag: boolean }): boolean {
+    const canRead = true;
+    const mcpOpen = canRead && a.canManage && a.listRead;
+    const linkOn = mcpOpen && a.linkFlag;
+    return tallyJobOn(guideEntries(linkOn, a.guideFlag));
+  }
+  const ON = { canManage: true, listRead: true, linkFlag: true, guideFlag: true };
+
+  it("mounts for a manager when both flags hold the org", () => {
+    expect(jobMounts(ON)).toBe(true);
+  });
+  it("does nothing with the connect_guide flag off", () => {
+    expect(jobMounts({ ...ON, guideFlag: false })).toBe(false);
+  });
+  it("does nothing with the link_connectors flag off, the Add menu's other gate", () => {
+    expect(jobMounts({ ...ON, linkFlag: false })).toBe(false);
+  });
+  it("does nothing for a member who may not add (no integrations:manage)", () => {
+    expect(jobMounts({ ...ON, canManage: false })).toBe(false);
+  });
+  it("does nothing before the connection list is read, when the dialog has no rows", () => {
+    expect(jobMounts({ ...ON, listRead: false })).toBe(false);
+  });
+  it("needs the Tally entry itself, not any entry", () => {
+    expect(tallyJobOn([])).toBe(false);
+    expect(tallyJobOn([{ kind: "tally", label: "Connect Tally" }])).toBe(true);
+    expect(tallyJobOn(guideEntries(true, true).filter((e) => e.kind !== "tally"))).toBe(false);
+  });
+  it("the page holds the same chain, and the job opens the Tally dialog", () => {
+    expect(PAGE_TSX).toMatch(/const canManage = hasFeature && consoleGate\.canManage;/);
+    expect(PAGE_TSX).toMatch(/const mcpOpen = canRead && canManage && list\.data !== null;/);
+    expect(PAGE_TSX).toMatch(/const linkOn = mcpOpen && linkFlag\.data === true;/);
+    expect(PAGE_TSX).toMatch(
+      /\{tallyJobOn\(guides\) && \(\s*<ShellJob id=\{TALLY_JOB\} ungated onOpen=\{\(\) => setGuide\("tally"\)\} \/>\s*\)\}/,
+    );
+    // One mount, and the address never decides who may open it.
+    expect(PAGE_TSX.match(/<ShellJob id=\{TALLY_JOB\}/g)).toHaveLength(1);
+    expect(PAGE_TSX).not.toMatch(/get\("do"\)/);
+    expect(TALLY_JOB).toBe("connect-tally");
   });
 });
 

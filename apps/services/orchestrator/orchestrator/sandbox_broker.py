@@ -425,6 +425,11 @@ class SandboxUnavailable(SandboxError):
     """Docker cannot start or reach the container. There is no host fallback."""
 
 
+class SandboxLost(SandboxUnavailable):
+    """The broker took the request, and its reply is lost or bad (task 6028).
+    The work may have run, so a caller does not send it again at once."""
+
+
 # ── The scope (MAF_CODING_SCOPE) ─────────────────────────────────────────────
 
 
@@ -1237,6 +1242,25 @@ def compute_enabled(org: str | None) -> bool:
             return False
         if "*" in items or (COMPUTE_TARGET, "*") in scope:
             return False
+    return "*" in items or who in items
+
+
+def idle_evict_enabled(org: str | None) -> bool:
+    """True when ``sandbox_idle_evict_orgs`` names *org*, or ``*`` (SBX-MULTI).
+
+    The one reader of the flag. ``""`` is off for all. A missing or empty
+    *org* is never named. It reads the setting on each call, so a SIGHUP
+    reload needs no restart. The broker frees the remote box of another
+    organization only when the flag names BOTH organizations: the one that
+    starts and the one whose idle containers go (``agent_sandbox.md``
+    §0e). So an org that the flag does not name keeps the behaviour
+    of before on both sides.
+    """
+    who = str(org or "").strip()
+    if not who or who == "*":
+        return False
+    raw = str(getattr(get_settings(), "sandbox_idle_evict_orgs", "") or "")
+    items = {item for item in re.split(r"[,\s]+", raw) if item}
     return "*" in items or who in items
 
 
@@ -2190,6 +2214,11 @@ def _process_ids() -> tuple[int, int]:
 #: the command is one argv entry and no host shell ever reads it.
 EXEC_WRAPPER = 'exec timeout -s KILL "$1" bash -o pipefail -c "$2" 2>&1'
 
+#: Task 6028: the tries of the settle probe after a start, and the pause
+#: between them. One retry only, then the start refuses.
+SETTLE_TRIES = 2
+SETTLE_RETRY_S = 1.0
+
 #: Prints every PID except PID 1 and itself. At start, the one PID it prints
 #: is the keep-alive.
 PID_PROBE = (
@@ -2642,6 +2671,12 @@ class SandboxHandle:
     #: handle of this process. The broker sends each call on a leased handle
     #: through the socket, so the caller sees one interface.
     lease: str = ""
+    #: SBX-MULTI: the idle remote handles of another org that the claim of
+    #: this handle dropped. The start removes them before its admit.
+    evicted: tuple[SandboxHandle, ...] = ()
+    #: SBX-MULTI: True from a claim that evicted until its start ends. The
+    #: start then checks the box clean once more under the gate.
+    evict_check: bool = False
 
     @property
     def name(self) -> str:
@@ -4158,11 +4193,13 @@ class SandboxBroker:
         decision and the change of the registry.
         """
         async with self._registry_lock:
+            evicted: list[SandboxHandle] = []
             if remote and self._other_org_on_box(binding.org):
                 # SBX-15: one organization per remote box, across every
                 # registry, decided under the lock. `_remote_org_admit` in
-                # `_start` reads the daemon too.
-                raise SandboxBusy(ONE_ORG_BUSY)
+                # `_start` reads the daemon too. SBX-MULTI: behind the flag,
+                # the idle containers of the other org go first.
+                evicted = self._evict_idle_others(binding.org)
             victims: list[SandboxHandle] = []
             held = self._live.get(binding.name)
             if held is not None:
@@ -4184,8 +4221,8 @@ class SandboxBroker:
                 # A victim that left the registry before the refusal still
                 # holds its container. Remove it, as a start would (SBX-4b1
                 # review P3-3), so no container is left with no handle.
-                if victims:
-                    self._spawn_background(self._remove_all(list(victims)))
+                if victims or evicted:
+                    self._spawn_background(self._remove_all([*victims, *evicted]))
                 raise
             # `remote` is set here, under the lock, so a second acquire of the
             # thread joins this start, and the one-org check sees it in flight.
@@ -4193,6 +4230,8 @@ class SandboxBroker:
                 binding=binding, lock=self._lock_for(binding.mount_root),
                 leases=1, last_used=self._clock(), remote=remote,
             )
+            if evicted:
+                handle.evicted, handle.evict_check = tuple(evicted), True
             self._live[binding.name] = handle
             return handle, victims, True
 
@@ -4211,7 +4250,18 @@ class SandboxBroker:
         handle.leases = 0
         handle.starting = False
         self._drop(handle)
+        self._remove_evicted(handle)
         handle.ready.set()
+
+    def _remove_evicted(self, handle: SandboxHandle) -> None:
+        """SBX-MULTI: remove the evicted containers that a failed start left.
+
+        No await. The evicted handles left the registry at the claim, so only
+        this removal (or the orphan record of a failed one) clears the box.
+        """
+        if handle.evicted:
+            left, handle.evicted = handle.evicted, ()
+            self._spawn_background(self._remove_all(left))
 
     def _drop(self, handle: SandboxHandle) -> None:
         self._forget_grant(handle)
@@ -4733,10 +4783,16 @@ class SandboxBroker:
                 _check_tools_argv(settings, argv, remote=remote)
             handle.remote, handle.pushed = remote, frozenset()
             await asyncio.to_thread(self._record_dir, handle.binding.mount_root)
+            if handle.evict_check:
+                # SBX-MULTI: the evicted containers go, and the box is
+                # proven free of the other org, before the gate.
+                await self._confirm_eviction(handle)
             # SBX-15 review P2: the admit and `docker run` hold ONE lock, so two
             # starts of two orgs never both pass the admit.
             async with self._start_gate(remote):
                 await self._remote_org_admit(handle.org)
+                if handle.evict_check and self._eviction_blocked(handle.org):
+                    raise SandboxBusy(ONE_ORG_BUSY)
                 try:
                     await self._run_container(handle, argv)
                     handle.keepalive_pid = await self._probe_keepalive(handle.name)
@@ -4752,6 +4808,7 @@ class SandboxBroker:
                 with contextlib.suppress(OSError):
                     env_file.unlink()
         handle.init_pid = 1
+        handle.evict_check = False
         handle.started_at = handle.last_used = self._clock()
         handle.network = handle.egress.network if handle.egress is not None else "none"
         _log.info(
@@ -4782,6 +4839,90 @@ class SandboxBroker:
         ``_compute_claim``), so a start in flight counts.
         """
         return any(h.remote and h.org != org for h in self._registered_handles())
+
+    # ── SBX-MULTI: free the idle containers of another org ──────────────────
+
+    def _evictable(self, handle: SandboxHandle) -> bool:
+        """True when *handle* is idle in the strict sense of SBX-MULTI.
+
+        Idle means all of these: no lease, not starting, no failed start, the
+        dir lock free (no exec, no copy, no abort sweep, no host file call),
+        no egress grant, and no tool build that holds it. A compute handle is
+        never idle, because one run uses it from its start to its removal.
+        The host dir is the one copy of record of ``/workspace``, so such a
+        container holds no member file that the host does not hold.
+        """
+        return (
+            self._live.get(handle.name) is handle
+            and handle.leases == 0 and not handle.starting and not handle.failed
+            and not handle.removed and not handle.lock.locked()
+            and handle.egress is None and not handle.lease
+            and (handle.org, handle.binding.thread) not in self._tool_builds
+        )
+
+    def _evict_idle_others(self, org: str) -> list[SandboxHandle]:
+        """Drop each remote handle of another org, or raise :class:`SandboxBusy`.
+
+        Called under the registry lock, with no await, when a claim of *org*
+        finds another org on the remote box (SBX-MULTI). All or nothing: it
+        raises :data:`ONE_ORG_BUSY` and drops nothing unless the flag names
+        *org* and each other org, each such handle is idle
+        (:meth:`_evictable`), and no orphan, late start, leaked network or
+        grant of another org can hold data on the box. With the flag off it
+        always raises, so the claim behaves as before.
+        """
+        others = [h for h in self._registered_handles() if h.remote and h.org != org]
+        if (
+            not idle_evict_enabled(org)
+            or not all(idle_evict_enabled(h.org) for h in others)
+            or not all(self._evictable(h) for h in others)
+            or self._eviction_blocked(org)
+        ):
+            raise SandboxBusy(ONE_ORG_BUSY)
+        for handle in others:
+            self._drop(handle)
+        _log.info("sandbox_broker.idle_evicted", org=org, containers=len(others))
+        return others
+
+    def _eviction_blocked(self, org: str) -> bool:
+        """True when broker state that no registry handle shows may still hold
+        a container, a network or a grant of an org that is not *org*. No await.
+
+        A remote orphan, a late start, a leaked or spent egress network, a
+        grants file in the proxy that may be stale, and a live grant of
+        another org each block an eviction (SBX-MULTI).
+        """
+        return bool(
+            self._remote_orphans or self._late_starts or self._network_orphans
+            or self._spent_networks or self._grants_stale
+            or any(g.org != org for g in self._grants.values())
+        )
+
+    async def _confirm_eviction(self, handle: SandboxHandle) -> None:
+        """Remove the evicted containers, then prove the box holds no other org.
+
+        It runs before the start gate, because the egress flush takes the
+        egress lock. A removal that fails goes to the orphan record, and the
+        state check then refuses. The daemon read of the egress networks
+        refuses on a network of another org, and on a failed read. The
+        container read of :meth:`_remote_org_admit` stays the last gate.
+        """
+        victims, handle.evicted = handle.evicted, ()
+        await asyncio.shield(self._spawn_background(self._remove_all(victims)))
+        await asyncio.shield(self._flush_networks())
+        if self._eviction_blocked(handle.org):
+            raise SandboxBusy(ONE_ORG_BUSY)
+        found = await self._docker.run(
+            ["network", "ls", "--filter", f"label={LABEL_EGRESS}=1",
+             "--format", '{{.Label "' + LABEL_ORG + '"}}'],
+            timeout=_SMALL_TIMEOUT_SECONDS,
+        )
+        if found.rc != 0:
+            _log.warning("sandbox_broker.box_read_failed", error=found.stderr[-300:])
+            raise SandboxBusy(ONE_ORG_BUSY)
+        # A network with no org label counts as another org.
+        if {line.strip() for line in found.stdout.splitlines()} - {handle.org}:
+            raise SandboxBusy(ONE_ORG_BUSY)
 
     async def _remote_org_admit(self, org: str) -> None:
         """One organization per remote box (SBX-15). Raises :class:`SandboxBusy`.
@@ -4876,17 +5017,34 @@ class SandboxBroker:
         await self._remove_container(stale_id.strip(), "")
 
     async def _probe_keepalive(self, name: str) -> int:
-        result = await self._docker.run(
-            ["exec", name, "bash", "-c", PID_PROBE], timeout=_SMALL_TIMEOUT_SECONDS,
-        )
-        pids = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-        if result.rc != 0 or len(pids) != 1 or not pids[0].isdigit():
+        """The PID of the keep-alive of a container that just started.
+
+        Task 6028: a container can need a moment after ``docker run`` before
+        its keep-alive is the one PID (a slow runtime such as gVisor). So
+        the probe runs at most :data:`SETTLE_TRIES` times, with
+        :data:`SETTLE_RETRY_S` between them. Each try asks for exactly one
+        PID, as before. After the last try it raises the same refusal.
+
+        Only a fast failure gets the retry: no PID, or a non-zero exit. A
+        probe that timed out already held the start gate of a remote box
+        for its whole timeout, so it refuses at once (review P3).
+        """
+        for attempt in range(1, SETTLE_TRIES + 1):
+            result = await self._docker.run(
+                ["exec", name, "bash", "-c", PID_PROBE], timeout=_SMALL_TIMEOUT_SECONDS,
+            )
+            pids = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+            if result.rc == 0 and len(pids) == 1 and pids[0].isdigit():
+                return int(pids[0])
             _log.warning(
                 "sandbox_broker.probe_failed", name=name, rc=result.rc,
-                pids=pids[:5], error=result.stderr[-300:],
+                pids=pids[:5], error=result.stderr[-300:], attempt=attempt,
             )
-            raise SandboxUnavailable("The sandbox container did not settle after start.")
-        return int(pids[0])
+            if result.timed_out:
+                break
+            if attempt < SETTLE_TRIES:
+                await asyncio.sleep(SETTLE_RETRY_S)
+        raise SandboxUnavailable("The sandbox container did not settle after start.")
 
     async def _restart(self, handle: SandboxHandle, reason: str) -> None:
         """Remove the container and start it again with the SAME mounts.
@@ -6036,10 +6194,19 @@ class SandboxBroker:
         total = int(getattr(settings, "compute_max_total", 1))
         remote = self._backend() == BACKEND_REMOTE
         async with self._registry_lock:
+            mine = [h for h in self._compute_live.values() if h.org == binding.org]
             if remote and self._other_org_on_box(binding.org):
                 # SBX-15: one org per remote box, across every target.
-                raise SandboxBusy(ONE_ORG_BUSY)
-            mine = [h for h in self._compute_live.values() if h.org == binding.org]
+                # SBX-MULTI: the cap checks come first, so a refusal drops
+                # nothing. Then, behind the flag, the idle containers of the
+                # other org go.
+                if binding.name in self._compute_live or len(mine) >= per_org:
+                    raise SandboxBusy(ONE_ORG_BUSY)
+                if len(self._compute_live) >= total:
+                    raise SandboxBusy(ONE_ORG_BUSY)
+                evicted = self._evict_idle_others(binding.org)
+            else:
+                evicted = []
             if binding.name in self._compute_live or len(mine) >= per_org:
                 raise SandboxBusy("This organization runs its share of compute. Try again soon.")
             if len(self._compute_live) >= total:
@@ -6049,11 +6216,14 @@ class SandboxBroker:
                 binding=binding, lock=asyncio.Lock(), leases=1, last_used=self._clock(),
                 remote=remote,
             )
+            if evicted:
+                handle.evicted, handle.evict_check = tuple(evicted), True
             self._compute_live[binding.name] = handle
             return handle
 
     def _compute_drop(self, handle: SandboxHandle) -> None:
         handle.removed = True
+        self._remove_evicted(handle)
         if self._compute_live.get(handle.name) is handle:
             del self._compute_live[handle.name]
 
@@ -6071,11 +6241,16 @@ class SandboxBroker:
             binding=handle.binding, mounts=[], uid=uid, gid=gid,
             image=image, limits=limits, start_id=handle.start_id, runtime=runtime,
         )
+        if handle.evict_check:
+            # SBX-MULTI: as in `_start`, before the gate.
+            await self._confirm_eviction(handle)
         # SBX-15: the org admit and `docker run` hold ONE gate, as every
         # start of this broker does. The admit raises SandboxBusy or
         # SandboxUnavailable to refuse.
         async with self._start_gate(remote):
             await self._remote_org_admit(handle.org)
+            if handle.evict_check and self._eviction_blocked(handle.org):
+                raise SandboxBusy(ONE_ORG_BUSY)
             admitted = True
             if _production_mode(settings) and (
                 not remote or "--runtime=runsc" not in argv or not admitted
@@ -6085,6 +6260,7 @@ class SandboxBroker:
                     "backend, after the org admit."
                 )
             await self._run_container(handle, argv)
+        handle.evict_check = False
         if not compute_enabled(handle.org):
             raise SandboxRefused("Compute was switched off for this organization.")
         handle.started_at = handle.last_used = self._clock()

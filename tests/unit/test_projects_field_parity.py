@@ -46,6 +46,7 @@ from tests.unit._projects_agent_fakes import (
     approve,
     fake_gateway,
     form_stub,
+    open_agent_chat,
 )
 
 Route = tuple[str, str]
@@ -389,6 +390,10 @@ _BASE: dict[str, dict[str, Any]] = {
     "list_reminders": {},
     # WS-55 EA-18d: the member answers an agent question (the fake holds one open run).
     "answer_agent_question": {"run_id": UUID, "answer": "Use the staging box"},
+    # FORGE-W4: the member starts an agent on a task that no agent holds.
+    "start_agent": {"instruction": "Find the cause", "task": tw.FREE_TASK_ID},
+    "agent_places": {},
+    "agent_sessions": {},
     # SW-121c: the member names one admin of the fake org, with an end date.
     "add_answer_stand_in": {"stand_in": "Ravi", "until": "2099-12-31"},
     "set_reminder": {"title": "Call the bank", "at": "2099-10-31 09:00"},
@@ -413,6 +418,8 @@ _SAMPLE: dict[str, Any] = {
     "repository": "acme/widgets",
     # WS-SF SF-2: the text of a report, for `find_similar_tasks`.
     "text": "Pump leaks at plant 7",
+    # FORGE-W4: the words that `start_agent` sends to the agent.
+    "instruction": "Fix the extruder",
     # WS-55 EA-18d: the arguments of `agent_questions`.
     "scope": "everyone",
     "sort": "newest",
@@ -552,6 +559,11 @@ _SAMPLE: dict[str, Any] = {
 _ROW_SAMPLE: dict[str, Any] = {"name": "Spike", "is_epic": "yes"}
 #: The whole call, where the base call takes another branch of the tool.
 _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
+    # WS-AP AP-9d: the words of a reply to a person ask go as the reason.
+    ("POST", "/projects/decisions/{decision_id}/answer", "reason"): {
+        "decision_id": tw.REPLY_ASK_ID, "answer_key": "reply",
+        "reply": "Yes, the drawing is final.",
+    },
     # WS-AP AP-10a: the choices and the due date of a person ask.
     ("POST", "/projects/tasks/{task_id}/asks", "choices"): {
         "task_id": tw.LIVE, "addressee": "priya@x.io", "question": "Which one?",
@@ -791,6 +803,11 @@ def _carries(call: dict, name: str, where: str) -> bool:
 @pytest.fixture(autouse=True)
 def _a_chat_upload(monkeypatch) -> None:
     tw.stub_chat_upload(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _the_own_chat(monkeypatch) -> None:
+    open_agent_chat(monkeypatch)
 
 
 @pytest.fixture

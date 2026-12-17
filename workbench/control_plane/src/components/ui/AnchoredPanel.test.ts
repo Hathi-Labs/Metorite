@@ -222,6 +222,13 @@ describe("containFocus (task 4909)", () => {
       .filter((f) => /\.tsx$/.test(f) && !f.includes("components/ui/AnchoredPanel"))
       .filter((f) => /\bcontainFocus\b/.test(readFileSync(resolve(root, f), "utf-8")))
       .map((f) => f.split(sep).join("/"));
-    expect(users).toEqual(["app/crm/components/CrmViewBar.tsx"]);
+    // WF-2d (task 5897): the list of the places of a form ends in "New module". `SelectButton` passes the prop on.
+    expect(users.sort()).toEqual([
+      "app/crm/components/CrmViewBar.tsx",
+      // CRX-HELP (task 6300): the help popover has text and one button, and focus goes in and back.
+      "app/crm/components/ModuleHelpLine.tsx",
+      "app/crm/components/forms/PlacePicker.tsx",
+      "components/ui/SelectButton.tsx",
+    ]);
   });
 });

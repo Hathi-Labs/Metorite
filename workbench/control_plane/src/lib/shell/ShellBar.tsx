@@ -80,6 +80,7 @@ import {
   useAssistant,
 } from "./assistant";
 import { AskField, FOCUS_ASK_FIELD, type FocusAskFieldDetail, useBarKeyLabel } from "./ChatBar";
+import { isTypingTarget } from "@/lib/keyboard";
 import { shellChatOn } from "./chatFlag";
 import { CommandBar } from "./CommandBar";
 import { shellDockOn } from "./dockFlag";
@@ -91,9 +92,7 @@ import { useShellPrefs } from "./shellPrefs";
 export { FILL_PAGE_FILTER, OPEN_COMMAND_BAR } from "./registry";
 
 function isTyping(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
-  return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable;
+  return isTypingTarget(target as HTMLElement | null);
 }
 
 /**
@@ -153,7 +152,8 @@ export function ShellFrame({
 }) {
   const { open, seed, openWith, close, toggle } = useCommandBarState();
 
-  // D99: the chat bar's key. Read once, as the flags below are.
+  // D99: the chat bar's key. Read once, as the flags below are. An Aroh build
+  // draws this same row, with the one field (AROH-11c, task 6221).
   const [chatOn] = useState(() => shellChatOn());
   // D102: with the chat on, a desktop has ONE field, in the middle of this
   // row (owner, 2026-10-14). ⌘K, `/` and "search everywhere for …" put the

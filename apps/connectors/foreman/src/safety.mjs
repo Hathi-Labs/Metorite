@@ -61,6 +61,18 @@ export function scrubEnv(env) {
   return out;
 }
 
+/**
+ * The environment with no value that holds a token of Metorite. A job never
+ * needs one there, so one that another program left does not go into a job.
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function withoutTokens(env) {
+  return Object.fromEntries(Object.entries(env).filter(([, v]) => !/mbt_[A-Za-z0-9_-]{43}/.test(v || '')));
+}
+
+/** The one sentence of a job that may run commands, on a machine where the agent did not start in that mode. */
+export const MODE_ERROR = 'The agent could not start in the mode that checks each command, so the job ended: run "foreman allow <folder>" without --commands, or turn on auto mode in Claude Code.';
+
 const norm = (p) => (WIN ? p.toLowerCase() : p);
 
 /**
@@ -72,6 +84,9 @@ export function isInside(parent, child) {
   const rel = path.relative(norm(parent), norm(child));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
+
+/** True when one of two folders holds the other, or they are the same. Both must be real paths. @param {string} a @param {string} b */
+export const overlaps = (a, b) => isInside(a, b) || isInside(b, a);
 
 /**
  * Resolve a folder to its real path (links followed). Throws one sentence.

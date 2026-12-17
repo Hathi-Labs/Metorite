@@ -117,6 +117,7 @@ from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from gateway import xlsx_export
 from gateway.csv_export import csv_cell, csv_document, csv_lines
+from gateway.routes.crm import places, touch
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
     CONTACTS,
@@ -129,6 +130,7 @@ from gateway.routes.crm.core import (
     _tenant_session,
     custom_pairs,
     from_jsonb,
+    place_pairs,
     project_joined,
     qualify,
     router,
@@ -264,6 +266,8 @@ class ExportParams:
         self.closed_to = closed_to
         self.state = state
         self.custom = tuple(custom_pairs(request.query_params if request else None))
+        #: CRX 11a: the place filters, as ``records.ListParams`` reads them.
+        self.place = tuple(place_pairs(request.query_params if request else None))
         #: Read by ``records.list_query`` only. The export reads no page: its
         #: cap is a refusal (rule 2 above), and the clamp is never read here.
         self.page = 1
@@ -624,9 +628,12 @@ class _Sink(io.RawIOBase):
         return out
 
 
-async def _columns(db: Any, table: str) -> list[str]:
+async def _columns(db: Any, table: str, org: str) -> list[str]:
+    # CRX 2a and 11a: an org off the flag gets the file of before.
+    hidden = (_HIDDEN_COLUMNS | touch.hidden_columns(org, table)
+              | places.hidden_columns(org, table))
     result = await db.execute(text(f"SELECT * FROM {table} WHERE false"))
-    return [c for c in result.keys() if c not in _HIDDEN_COLUMNS]  # noqa: SIM118 - a Result, not a dict
+    return [c for c in result.keys() if c not in hidden]  # noqa: SIM118 - a Result, not a dict
 
 
 async def _pages(db: Any, table: str, org: str) -> AsyncIterator[list[Any]]:
@@ -658,7 +665,7 @@ async def zip_stream(org: str) -> AsyncIterator[bytes]:
     async with _tenant_session(org) as db:
         with zipfile.ZipFile(sink, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for filename, table in ZIP_ENTITIES:
-                columns = await _columns(db, table)
+                columns = await _columns(db, table, org)
                 with archive.open(filename, "w", force_zip64=True) as member:
                     for line in csv_lines(columns, ()):
                         member.write(line.encode("utf-8"))

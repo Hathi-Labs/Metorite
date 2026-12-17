@@ -8,7 +8,8 @@
 // 2. No value of a request reaches the text. Mutation: take the host from the
 //    Host header.
 // 3. The host and the name come from the build brand, and another brand never
-//    gets our MCP address. Mutation: drop the key rule of `boxMcpUrl`.
+//    gets the MCP address of another. Mutation: make `boxMcpUrl` return the
+//    build-wide `MCP_URL` and not `mcpUrl(b)`.
 // 4. A brand build names its own brand only.
 //
 // The open path in `proxy.ts` is fenced in `../proxy.test.ts`.
@@ -152,13 +153,32 @@ describe("the brand of the build", () => {
     });
   });
 
-  it("gives another brand no script, even with an app host: no MCP host is known", () => {
+  it("gives Aroh its own host, name, key and MCP address, and never ours", () => {
     const aroh = brandFor("aroh");
-    expect(connectBoxTarget(aroh)).toBeNull();
-    const hosted: Brand = { ...aroh, app_host: "app.aroh.example" };
-    expect(connectBoxTarget(hosted)).toBeNull();
-    expect(connectBoxScript(hosted)).toBeNull();
+    expect(connectBoxTarget(aroh)).toEqual({
+      product: "Aroh",
+      key: "aroh",
+      appHost: "app.aroh.si",
+      mcpUrl: "https://mcp.aroh.si/mcp",
+    });
+    const hosted: Brand = { ...aroh, app_host: "app.aroh.example", mcp_host: "mcp.aroh.example" };
+    expect(connectBoxTarget(hosted)?.mcpUrl).toBe("https://mcp.aroh.example/mcp");
     expect(BRAND_ATTRIBUTE).toBe("data-brand");
+  });
+
+  it("gives a brand with no app host or no MCP host no script", () => {
+    const aroh = brandFor("aroh");
+    for (const b of [{ ...aroh, app_host: "" }, { ...aroh, mcp_host: "" }] as Brand[]) {
+      expect(connectBoxTarget(b)).toBeNull();
+      expect(connectBoxScript(b)).toBeNull();
+    }
+  });
+
+  it("serves the Aroh script with the Aroh values and no Metorite line", () => {
+    const text = connectBoxScript(brandFor("aroh")) ?? "";
+    expect(text).toContain("BOX_MCP_URL='https://mcp.aroh.si/mcp'");
+    expect(text).toContain("bash <(curl -fsSL https://app.aroh.si/connect-box.sh)");
+    expect(text.split("\n").filter((l) => /metorite|hathi|fracktal/i.test(l))).toEqual([]);
   });
 
   it("answers 404 with no script text for such a brand", async () => {

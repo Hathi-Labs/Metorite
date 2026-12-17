@@ -318,7 +318,7 @@ export function StartEmptyFallback({ onStartEmpty }: { onStartEmpty: () => void 
         <p className="min-w-0 flex-1 basis-60 text-[11px] text-muted-foreground">
           {START_EMPTY.explain}
         </p>
-        <Button variant="secondary" size="sm" onClick={onStartEmpty}>
+        <Button variant="destructive" size="sm" onClick={onStartEmpty}>
           {START_EMPTY.label}
         </Button>
       </div>

@@ -216,7 +216,7 @@ describe("the wiring", () => {
     expect(hook).toContain("heldAgain = true;");
     expect(hook).toContain("if (!capped && !heldAgain) confirmTurn();");
     expect(hook).toContain(
-      "if (res.status !== 429 && !isUpdateOutage({ status: res.status, gotResponse: true })) confirmTurn();",
+      "if (res.status !== 429 && !isUpdateOutage({ status: res.status, gotResponse: true, retryAfter: resRetryAfter })) confirmTurn();",
     );
   });
 

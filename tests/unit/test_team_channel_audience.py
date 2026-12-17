@@ -203,7 +203,12 @@ _NO_CONNECTION_CALLS = {
 
 def test_the_package_opens_no_connection() -> None:
     """R5: each function runs in the caller's session. The package imports
-    no engine seam and calls no connection factory."""
+    no engine seam and calls no connection factory.
+
+    One import passes: ``from acb_common.db import current_tenant`` and
+    nothing more. It reads the ContextVar of the bound tenant and opens no
+    connection. ``acts.park_act`` checks it before its first write
+    (FO-43c-2a)."""
     files = sorted(_PACKAGE.glob("*.py"))
     assert {p.name for p in files} >= {"__init__.py", "store.py", "audience.py"}
     for path in files:
@@ -212,6 +217,8 @@ def test_the_package_opens_no_connection() -> None:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 mod = getattr(node, "module", None) or ""
                 names = {a.name for a in node.names}
+                if mod == "acb_common.db" and names == {"current_tenant"}:
+                    continue
                 assert not mod.startswith(("acb_common.db", "gateway.db", "redis")), path
                 assert "acb_common.db" not in names, path
             if isinstance(node, ast.Call):

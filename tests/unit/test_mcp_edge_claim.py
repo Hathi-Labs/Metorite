@@ -60,6 +60,10 @@ Run::
 * M30. Fix round 3. ``G/tasks.py`` ``claim_task``: a closed task returns a 422 answer instead of raising, so the transaction commits the key. ``test_c4_...[done]`` and ``[cancelled]``.
 * M31. Fix round 3. ``G/tasks.py`` ``claim_task``: ``ensure_watchers`` before the row lock. ``test_a_claim_racing_a_move_to_done_leaves_a_consistent_row`` (a ``DeadlockDetectedError``: the member's PATCH writes the row, then the editor's watcher key).
 * M32. Final fix. ``G/tasks.py`` ``claim_task``: ``added = wanted``, the set of the read before the insert. ``test_two_claims_with_no_version_write_one_assignment_row``.
+* F1 and F2 (FORGE-5, task 5958). ``E/tools.py`` ``_claim_task``: drop
+  ``start_order`` from the body, or keep ``coded_statuses=(422, 403)``. The
+  two ``test_forge5_...`` tests of ``TestClaimTaskAtTheEdge``. The R8 half is
+  ``test_forge_claim_r8.py``.
 * M25. ``G/tasks.py`` ``claim_task``: no visibility load, a plain read by id. ``test_a_task_outside_the_reach_of_the_connection_is_not_found[outside_pins]`` and ``[personal_off]``. ``[other_org]`` goes red too, but only because the plain read finds no row under RLS and the route fails before any write. RLS refuses that case as well, so ``[other_org]`` does not fence the visibility load.
 """
 from __future__ import annotations
@@ -395,6 +399,33 @@ class TestClaimTaskAtTheEdge:
         from gateway.routes.projects import tasks as gateway_tasks
 
         assert set(tools.CLAIM_TEXTS) == gateway_tasks.CLAIM_REFUSALS
+
+    async def test_forge5_the_claim_sends_the_start_order_in_the_body(self, edge):
+        """FORGE-5 (``metorite_forge.md`` §4.6). Mutation F1: ``_claim_task``
+        leaves ``start_order`` out of the body."""
+        order = str(uuid.uuid4())
+        result = await _tool("claim_task", {**_claim_args(), "start_order": order})
+        assert result["isError"] is False, result
+        [post] = edge.gateway.writes()
+        assert json.loads(post.body) == {"start_order": order}
+        assert tools._CLAIM_INPUT["properties"]["start_order"]["pattern"] == tools._UUID_PATTERN
+        assert "start_order" in tools.CLAIM_TASK.description
+
+    @pytest.mark.parametrize("order", ["not an id", "", "1" * 36])
+    async def test_forge5_a_start_order_that_is_not_an_id_sends_nothing(self, edge, order):
+        result = await _tool("claim_task", {**_claim_args(), "start_order": order})
+        assert result["isError"] is True, result
+        assert edge.gateway.writes() == []
+
+    async def test_forge5_a_refused_order_gives_the_fixed_text_of_the_409(self, edge):
+        """FORGE-5. The gateway answers 409 ``start_order_refused``. The edge
+        gives its own text, never the gateway's. Mutation F2: the claim keeps
+        ``coded_statuses=(422, 403)``, and the 409 reads as a bad request."""
+        edge.gateway.answers[("POST", CLAIM_PATH)] = (
+            409, {"detail": {"error": "start_order_refused", "message": "SECRET"}})
+        result = await _tool("claim_task", {**_claim_args(), "start_order": str(uuid.uuid4())})
+        assert _text(result) == tools.CLAIM_TEXTS["start_order_refused"]
+        assert "SECRET" not in json.dumps(result)
 
 
 # ═══════════════════════════════════════════════════════════════════════════

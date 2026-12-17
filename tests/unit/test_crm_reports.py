@@ -1013,3 +1013,28 @@ def test_reports_imports_only_the_leaf() -> None:
     ):
         assert f"from gateway.routes.crm.{sibling} import" not in source
         assert f"from gateway.routes.crm import {sibling}" not in source
+
+
+# ── CRM-M3f: the rank of a lane in one pipeline ─────────────────────────────
+
+def _lane(name: str, position: int, kind: str = "open", listed: int | None = None):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(name=name, position=position, type=kind, pipeline_position=listed)
+
+
+def test_native_ranks_follow_the_org_order_with_closing_stages_last() -> None:
+    lanes = [_lane("Proposal", 30, listed=1), _lane("Closed Won", 50, "won", 2),
+             _lane("Demo", 25, listed=3), _lane("Held A", 22), _lane("Held B", 23)]
+    ranks = crm_reports._pipeline_ranks(lanes)
+    order = sorted(ranks, key=ranks.get)
+    assert order == ["Held A", "Held B", "Demo", "Proposal", "Closed Won"]
+    assert len(set(ranks.values())) == len(ranks)
+
+
+def test_mirror_ranks_keep_the_pipeline_order_and_never_tie() -> None:
+    lanes = [_lane("Proposal", 30, listed=1), _lane("Closed Won", 50, "won", 2),
+             _lane("Held A", 35), _lane("Held B", 36)]
+    ranks = crm_reports._pipeline_ranks(lanes, mirror=True)
+    assert sorted(ranks, key=ranks.get) == ["Proposal", "Held A", "Held B", "Closed Won"]
+    assert len(set(ranks.values())) == 4

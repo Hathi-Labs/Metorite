@@ -5,7 +5,7 @@
  * `external_agent_access.md` §12.9).
  *
  * An outside agent uploads a capture to the task and puts its id on a
- * question. This strip draws each image as a small picture. A click opens it
+ * question. This strip draws each image at least 160 px high, whole, with its file name under it. A click opens it
  * at full size in the one attachment viewer (`AttachmentViewer`, which is a
  * `Modal`), the same viewer that the Files tab of a task opens.
  *
@@ -82,14 +82,15 @@ export function AgentImageStripView({
   return (
     <>
       <ul
-        className="flex flex-wrap gap-1.5"
+        // One row that scrolls sideways, so a picture is never squeezed to fit.
+        className="flex gap-2 overflow-x-auto pb-1"
         aria-label={`Images from ${agentLabel}`}
         data-agent-images={images.length}
       >
         {images.map((file, index) => {
           const gone = broken.has(file.attachment_id);
           return (
-            <li key={file.attachment_id}>
+            <li key={file.attachment_id} className="shrink-0">
               {gone ? (
                 <button
                   type="button"
@@ -99,7 +100,7 @@ export function AgentImageStripView({
                   className="block shrink-0 cursor-default"
                   data-agent-image-removed={file.attachment_id}
                 >
-                  <span className="flex h-16 w-16 flex-col items-center justify-center gap-0.5 rounded border border-border bg-muted text-muted-foreground">
+                  <span className="flex h-40 w-40 flex-col items-center justify-center gap-0.5 rounded border border-border bg-muted text-muted-foreground">
                     <Icon name="ImageOff" size={16} />
                     <span className="text-[10px]">{REMOVED_TEXT}</span>
                   </span>
@@ -110,7 +111,7 @@ export function AgentImageStripView({
                   onClick={() => onOpen(file)}
                   aria-label={imageLabel(index, images.length, file.name)}
                   title={file.name}
-                  className="block shrink-0"
+                  className="flex shrink-0 flex-col gap-1 text-left"
                   data-agent-image-open={file.attachment_id}
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -119,16 +120,26 @@ export function AgentImageStripView({
                     alt=""
                     loading="lazy"
                     onError={() => onBroken(file.attachment_id)}
-                    className="h-16 w-16 rounded border border-border bg-muted object-cover"
+                    // At least 160 px high, the whole picture in view: no crop.
+                    className="h-40 min-w-24 w-auto rounded border border-border bg-muted object-contain"
                     data-agent-image={file.attachment_id}
                   />
+                  {/* `w-0 min-w-full` keeps a long name from widening the picture. */}
+                  <span className="w-0 min-w-full line-clamp-2 break-words text-xs text-muted-foreground" data-agent-image-name>
+                    {file.name}
+                  </span>
                 </button>
               )}
             </li>
           );
         })}
       </ul>
-      <AttachmentViewer file={shown} onClose={onClose} />
+      <AttachmentViewer
+        file={shown}
+        onClose={onClose}
+        siblings={images.filter((f) => !broken.has(f.attachment_id))}
+        onNavigate={onOpen}
+      />
     </>
   );
 }

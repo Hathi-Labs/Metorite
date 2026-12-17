@@ -29,6 +29,13 @@ A refusal that ``count_refusal`` took gets no answer count, so a door call
 gives one count and at most one mark. A failed run of a user tool with a
 count above 0 gets no repair.
 
+**The mail-read count (SBX-2b-1, §12.2).** When the answer to an admitted
+call of one of the four CRM record timelines is a 200, the middleware adds 1
+to the mail-read count of the token (``sandbox_door_faults.count_mail_read``)
+BEFORE it forwards ``http.response.start``. It counts once for each request.
+A refused call gets no mail-read count. The orchestrator reads the count
+after the run and marks the run as one that read outside content (Q3).
+
 **The body cap (SBX-2d, §12.2, the slice SBX-2d).** A door request for a
 pair of ``app_manifests.SANDBOX_POST_READ_PAIRS`` carries a body of at most
 :data:`BODY_CAP_BYTES` (64 KiB). The middleware reads that body from
@@ -44,7 +51,8 @@ door keeps its 401 or its 404 for any body.
 It holds no token, no hash and no answer text. It reads no header value.
 Fence: ``tests/unit/test_sandbox_door_identity.py``,
 ``tests/unit/test_sandbox_door_log_lines.py`` and
-``tests/unit/test_sandbox_door_api.py``.
+``tests/unit/test_sandbox_door_api.py`` and
+``tests/unit/test_user_tool_repair.py::test_the_door_counts_its_mail_reads``.
 """
 from __future__ import annotations
 
@@ -160,6 +168,18 @@ async def _count_answer(state: dict[str, Any], holder: sandbox_capabilities.Door
     await sandbox_door_faults.count_answer(holder)
 
 
+async def _count_mail_read(state: dict[str, Any], holder: sandbox_capabilities.DoorCall,
+                           status: int) -> None:
+    """Add 1 to the mail-read count of the token, once for each request, and
+    only for a 200 answer of an admitted call to a pair of
+    ``sandbox_door_faults.MAIL_READ_PAIRS`` (SBX-2b-1)."""
+    if (state["mail"] or not holder.admitted
+            or not sandbox_door_faults.is_mail_read(holder.method, holder.template, status)):
+        return
+    state["mail"] = True
+    await sandbox_door_faults.count_mail_read(holder)
+
+
 class SandboxDoorLimits:
     """The 4 MB cap and the log line of each admitted sandbox call."""
 
@@ -181,7 +201,7 @@ class SandboxDoorLimits:
         holder, token = sandbox_capabilities.open_door_call()
         state: dict[str, Any] = {"start": None, "chunks": [], "size": 0, "over": False,
                                  "sent": False, "status": 0, "fault": False,
-                                 "answer": False}
+                                 "answer": False, "mail": False}
 
         async def capped_send(message: Any) -> None:
             if not holder.admitted:
@@ -217,6 +237,7 @@ class SandboxDoorLimits:
                 return
             await _count_fault(state, holder, state["status"])
             await _count_answer(state, holder, state["status"])
+            await _count_mail_read(state, holder, state["status"])
             await send(state["start"])
             await send({"type": "http.response.body", "body": b"".join(state["chunks"]),
                         "more_body": False})
