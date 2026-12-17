@@ -1099,8 +1099,10 @@ def test_no_deploy_gcp_file_turns_agent_access_on():
     files = [p for p in sorted(GCP.rglob("*")) if p.is_file()]
     files.append(HOSTINGER / "acb-agent-edge.service")
     files += sorted(p for p in (HOSTINGER / "acb-agent-edge.service.d").rglob("*") if p.is_file())
+    # A line that only READS the flag, as deploy.sh does to choose its probe, is no switch.
     hits = {str(p.relative_to(ROOT)): h for p in files
-            if p != EDGE_ENV and (h := _agent_access_hits(_read(p), p.suffix))}
+            if p != EDGE_ENV and (h := [ln for ln in _agent_access_hits(_read(p), p.suffix)
+                                        if "(val AGENT_ACCESS_ENABLED" not in ln])}
     assert not hits, f"a file other than the edge env turns agent access on: {hits}"
     assert _agent_access_hits(_read(EDGE_ENV), EDGE_ENV.suffix), "the edge env must turn it on"
 

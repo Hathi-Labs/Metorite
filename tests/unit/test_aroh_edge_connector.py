@@ -137,6 +137,11 @@ def test_no_secret_literal_in_the_changed_files():
     for p in (EDGE_TPL, GW_TPL, DEPLOY, RENDER, INFRA, PIN):
         text = _read(p)
         assert fake not in text, p.name
+        if p == PIN:
+            # The pin names the public SHA-256 of the release asset. That is no secret.
+            rest = text.replace(json.loads(text).get("sha256") or "-", "")
+            assert not re.search(r"\b[0-9a-f]{64}\b", rest), p.name
+            continue
         assert not re.search(r"\b[0-9a-f]{64}\b", text), p.name
 
 
