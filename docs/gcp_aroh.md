@@ -865,22 +865,25 @@ The gate is the eval arm `e_fastlite` of task 6393: the Aroh map with only `tier
 on `gemini/gemini-3.5-flash-lite`. Change the map only when that arm shows
 no drop in right answers and no rise in classifier timeouts or errors.
 
-The arm ran on 2026-12-17 (103 questions, 1 round), against arm `a_aroh`:
+The arm ran on 2026-12-17 and 18 (103 questions, 3 rounds), against arm
+`a_aroh`, on the same code and the same router settings:
 
 | Measure | `a_aroh` (3.8 Flash) | `e_fastlite` (Flash-Lite) |
 |---|---|---|
-| Classifier timeouts | 19 | 1 |
-| Classifier unavailable | 2 | 0 |
-| Classifier latency, median | 2232 ms | 697 ms |
-| Right answers, strict | 80 | 79 |
-| Right answers, without `no_email_delegation` | 95 | 93 |
-| Turn time, median and p90 | 14.2 s, 57.6 s | 14.1 s, 54.6 s |
-| Cost | USD 14.43 | USD 11.92 |
+| Classifier timeouts | 45 | 1 |
+| Classifier unavailable | 7 | 0 |
+| Classifier latency, median | 2157 ms | 689 ms |
+| Right answers, strict | 236 | 237 |
+| Right answers, without `no_email_delegation` | 280 | 277 |
+| Turn time, p90 | 57.0 s | 51.0 s |
+| Runaways | 36 | 30 |
+| Calls for each right answer | 7.69 | 7.42 |
+| Cost | USD 37.53 | USD 33.25 |
 
-The 6 turns where the first kind differs are all timeouts of `a_aroh` that
-`e_fastlite` answered. The turns with a different result split 4 to 4, and
-no classifier answer caused one. So the drop of 1 is inside the noise of one
-round, but it does not pass a strict "no drop" gate.
+The first kind differs on 18 of 309 turns. On 17 of them, `a_aroh` timed out
+and `e_fastlite` answered. The classifier gate passes, and the strict count
+of right answers shows no drop. The count without `no_email_delegation` is 3
+lower (1.1 %), inside the spread of the rounds (`a_aroh` 95, 93 and 92).
 
 **Check after a bind.** `operator.aroh.si` → **Tiers** shows the chain, and
 **Catalog health** shows each step. Report the bind on task 6392 with the
