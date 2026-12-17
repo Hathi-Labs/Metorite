@@ -219,6 +219,40 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
+// ─── A "text" fence as prose (task 6389, Aroh only) ─────────────────────────
+//
+// A model can put a reply draft in a ```text fence. The code block then draws
+// it in a typewriter font in a box, and a phone member reads a draft as code.
+// With the flag on, a fence whose language says "plain text" draws as the
+// chat's own prose, and the Copy action stays under it. The flag is
+// `NEXT_PUBLIC_CHAT_TEXT_FENCE_PROSE=1`, set only in Aroh's
+// `deploy/gcp/env/workbench.env.local.template`. Metorite's deploy never sets
+// it, so Metorite draws every fence as a code block, as before.
+// Fence: `src/components/textFenceProse.test.tsx`.
+
+/** The fence languages that mean plain text, not code. */
+export const PROSE_FENCE_LANGS: ReadonlySet<string> = new Set(["text", "txt", "plaintext"]);
+
+/**
+ * True when this build draws a plain-text fence as prose. Read the literal
+ * `process.env.NEXT_PUBLIC_CHAT_TEXT_FENCE_PROSE`: Next inlines only that form
+ * (`src/lib/publicFlags.test.ts`).
+ */
+export function textFenceAsProse(): boolean {
+  return process.env.NEXT_PUBLIC_CHAT_TEXT_FENCE_PROSE === "1";
+}
+
+function ProseFence({ text }: { text: string }) {
+  return (
+    <div className="my-3" data-prose-fence="">
+      <div className="whitespace-pre-wrap break-words">{text}</div>
+      <div className="mt-1 flex justify-end">
+        <CopyButton text={text} />
+      </div>
+    </div>
+  );
+}
+
 // ─── Code block ──────────────────────────────────────────────────────────────
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
@@ -645,6 +679,9 @@ export function MarkdownBody({
             // MCQ choices block — render interactive buttons instead of code.
             if (lang === "choices") {
               return <ChoiceBlock raw={codeString} onChoice={onChoice} />;
+            }
+            if (PROSE_FENCE_LANGS.has(lang) && textFenceAsProse()) {
+              return <ProseFence text={codeString} />;
             }
             return <CodeBlock lang={lang} code={codeString} />;
           }
