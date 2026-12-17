@@ -2740,7 +2740,7 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # and who sees the project of the item, as capture_intake does.
     "check_known_bug": _pin("task_id"),
     # The CRM record writes.
-    "create_lead": _pin("lead_name email phone organization_name description"),
+    "create_lead": _pin("lead_name email phone organization_name description place"),
     "update_deal_status": _pin("deal_id stage lost_reason"),
     "log_activity": _pin("entity record_id activity_type subject body due_at"),
     "convert_lead": _pin("lead_id deal_name amount expected_close_date"),
