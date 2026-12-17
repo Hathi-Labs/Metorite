@@ -560,6 +560,32 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
          "2026-12-16T19:22:17 ai_route.chosen tier=2 kind=chat request=r-1"),
         ("2026-12-17T01:00:01Z [info     ] mcp.attached servers=[1,{2:3}] n=1",
          "2026-12-17T01:00:01Z mcp.attached servers_n=2 n=1"),
+        # Task 6395: why a run failed. The code and the class leave, the ids go.
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=permission ref=ab12cd34 "
+         "run_id=r-9 error_type=PermissionDeniedError where=stream user_id=4",
+         "2026-12-17T14:57:31Z run_error code=permission error_type=PermissionDeniedError where=stream"),
+        # The free text of a Router refusal becomes one fixed slug.
+        ("2026-12-17T14:57:31Z [warning  ] acb_llm.router_refused router_tier=chat "
+         "router_status=403 router_detail='this member holds no aroh seat; take one first' stream=True",
+         "2026-12-17T14:57:31Z acb_llm.router_refused refusal=app_unseated router_tier=chat router_status=403"),
+        ('{"event":"acb_llm.router_refused","timestamp":"2026-12-17T14:57:31Z","router_status":403,'
+         '"router_detail":"organization is suspended","router_tier":"chat"}',
+         "2026-12-17T14:57:31Z acb_llm.router_refused router_status=403 refusal=org_suspended router_tier=chat"),
+        ("2026-12-17T14:57:31Z [warning  ] acb_llm.router_refused router_status=403 "
+         "router_detail=\"{'reason': 'run_ceiling_exceeded', 'run_id': 'r-9'}\"",
+         "2026-12-17T14:57:31Z acb_llm.router_refused refusal=run_ceiling_exceeded router_status=403"),
+        ("2026-12-17T14:57:31Z [warning  ] acb_llm.router_refused router_status=403 "
+         "router_detail='Mail jo@x.com about invoice 42' refusal=jo",
+         "2026-12-17T14:57:31Z acb_llm.router_refused refusal=other router_status=403"),
+        ("2026-12-17T14:57:31Z [info     ] v1.router_stream_refused status=403 elapsed_ms=41",
+         "2026-12-17T14:57:31Z v1.router_stream_refused status=403 elapsed_ms=41"),
+        ("2026-12-17T14:57:31Z [error    ] v1.router_unavailable error='boom jo@x.com' stream=True elapsed_ms=9",
+         "2026-12-17T14:57:31Z v1.router_unavailable elapsed_ms=9"),
+        # Task 6395: the status of a Router door call. No address, no id.
+        ('INFO:     127.0.0.1:5012 - "POST /v1/chat/completions HTTP/1.1" 403 Forbidden',
+         "- http.status method=POST path=/v1/chat/completions status=403"),
+        ('INFO:     10.0.0.4:5012 - "GET /v1/orgs/1f2e/seats HTTP/1.1" 200 OK', None),
+        ('INFO:     10.0.0.4:5012 - "GET /admin/x HTTP/1.1" 403 Forbidden', None),
     ],
 )
 def test_the_log_filter_keeps_only_listed_events_and_fields(line: str, kept: str | None) -> None:
