@@ -39,13 +39,15 @@ Rules that bind:
    owner. Each eviction pass logs ONE ``tool_result.evicted`` line. A read of
    an evicted ref answers :data:`NOT_FOUND`.
 7. **The cut (task 6399).** For an org of ``SMALL_MESSAGES_ORGS``, the same
-   middleware cuts the result of an MCP tool (an outside system) that did
-   not spill and is longer than ``SMALL_MESSAGES_RESULT_CHARS`` (:func:`trim`).
-   The model reads the head, one note line and, when it is safe, the last
-   line. No ref exists. Rules 3, 4 and 5 hold for the cut too. A first-party
-   tool and an MCP loader are never cut: CTX-2 (task 5890) bounds each
+   middleware cuts the result of an outside MCP tool (:func:`_cut_source`:
+   MAF's MCP client made its callable) that did not spill and is longer
+   than ``SMALL_MESSAGES_RESULT_CHARS`` (:func:`trim`). The model reads the
+   head, one note line and, when it is safe, the last line. No ref exists.
+   Rules 3, 4 and 5 hold for the cut too. A first-party tool and an MCP
+   loader are never cut: CTX-2 (task 5890) and task 5428 bound each
    first-party answer by owner decision, so a cut of it can only lose the
-   next step. ``compute_run`` keeps the full text (:data:`TRIMMED_KEY`).
+   next step. ``api_read`` and ``data_fetch`` carry the MCP key, and they
+   are first-party. ``compute_run`` keeps the full text (:data:`TRIMMED_KEY`).
 
 The logs hold the tool name, counts and flags. They hold no result text.
 """
@@ -663,14 +665,53 @@ def trim(text: str, limit: int, hint: str = "") -> str:
     return out if len(out) < len(text) else text
 
 
+def _mcp_client_module() -> str:
+    """The module of MAF's MCP client, or ``""`` with no MAF."""
+    try:
+        from agent_framework import MCPStreamableHTTPTool
+    except ImportError:  # pragma: no cover - MAF ships it
+        return ""
+    return str(getattr(MCPStreamableHTTPTool, "__module__", "") or "")
+
+
+def _server_made(function: Any) -> bool:
+    """True when MAF's MCP client made the callable of *function*.
+
+    MAF builds each tool that it reads from an MCP server with a callable of
+    its own (``_make_mcp_tool_caller``), in the module of its MCP client. No
+    first-party tool has such a callable. ``api_read`` and ``data_fetch``
+    carry the ``_mcp_is_tool`` key for the egress rules, and their callables
+    are Metorite's own, so this is False for them. It follows
+    ``__wrapped__``, because ``functools.wraps`` keeps the module."""
+    module = _mcp_client_module()
+    item = getattr(function, "func", None)
+    for _ in range(16):
+        if not module or item is None:
+            return False
+        if getattr(item, "__module__", None) == module:
+            return True
+        item = getattr(item, "__wrapped__", None)
+    return False
+
+
 def _cut_source(function: Any) -> bool:
-    """True for a tool whose result the cut may cut: an MCP tool, and not an
-    MCP loader. A first-party tool is never one, so a new first-party tool
-    is whole with no mark (task 6399, round 3)."""
+    """True for a tool whose result the cut may cut: a tool of an outside MCP
+    server (task 6399). Each of these must hold:
+
+    * it carries the MCP shape (``egress._from_mcp``),
+    * it is not an MCP loader (:data:`MCP_LOADER_KEY`),
+    * MAF's MCP client made its callable (:func:`_server_made`).
+
+    The marker alone is not enough: a first-party tool such as ``api_read``
+    sets it for the egress rules, and owner task 5428 bounds its answer. So
+    each first-party tool is whole with no mark and no list. A fault of the
+    test reads as False, so the result stays whole."""
     if not _from_mcp(function):
         return False
     props = getattr(function, "additional_properties", None)
-    return not (callable(getattr(props, "get", None)) and props.get(MCP_LOADER_KEY) is True)
+    if callable(getattr(props, "get", None)) and props.get(MCP_LOADER_KEY) is True:
+        return False
+    return _server_made(function)
 
 
 def spill_result(text: str, tool: str, limit: int, *,
@@ -744,6 +785,11 @@ class SpillToolResults(FunctionMiddleware):
         try:
             text = _plain_text(getattr(context, "result", None))
             if text is None:
+                return
+            if self.mode == "off":
+                # Task 6399: the cut only. With the spill off, no size line
+                # and no check of the session, as before the task.
+                self._trim(context, function, name, text)
                 return
             would = len(text) > self.spill_chars
             oversize = would and _stored_bytes(text) > MAX_TOTAL_BYTES

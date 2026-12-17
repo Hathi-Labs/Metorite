@@ -319,13 +319,29 @@ NEXT = "More: call again with page=2"
 LONG = _big(50_000) + "\n" + NEXT
 
 
-def _mcp(name: str, text: str, **props: Any) -> FunctionTool:
-    """A fake tool that MAF made from an MCP server (an outside system)."""
-    async def answer(page: int = 1) -> str:
-        return text
+class _Server:
+    """A fake MCP server: what MAF's tool caller calls for a tool."""
 
-    return FunctionTool(func=answer, name=name, description="An MCP stub.",
-                        additional_properties={"_mcp_is_tool": True, **props})
+    max_host_payload_size_bytes = None
+    parse_tool_results = None
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    async def call_tool(self, _remote: str, **_kwargs: Any) -> str:
+        return self.text
+
+
+def _mcp(name: str, text: str, remote: str = "rows", **props: Any) -> FunctionTool:
+    """A tool of an outside MCP server, made as MAF's MCP client makes it:
+    MAF's own caller and MAF's three keys."""
+    from agent_framework._mcp import _make_mcp_tool_caller
+
+    return FunctionTool(
+        func=_make_mcp_tool_caller(_Server(text), remote), name=name,
+        description="An MCP stub.", input_model={"type": "object", "properties": {}},
+        additional_properties={"_mcp_is_tool": True, "_mcp_remote_name": remote,
+                               "_mcp_normalized_name": remote, **props})
 
 
 async def first_party_rows(page: int = 1) -> str:
@@ -412,11 +428,17 @@ class TestFlagOn:
         assert len(cut) < len(over) and _note(cut)
 
     async def test_an_mcp_loader_is_never_cut(self, bound, monkeypatch) -> None:
+        """A loader that MAF made (its callable is in MAF's MCP module) and
+        that the orchestrator marked. Mutation: drop the loader test -> red."""
+        from agent_framework._mcp import _make_mcp_tool_caller
+
         bound()
         _run_org(monkeypatch)
         _flag(monkeypatch, "*")
-        loader = FunctionTool(func=first_party_rows, name="load_mcp_tools", description="x",
-                              additional_properties={MCP_LOADER_KEY: True})
+        loader = FunctionTool(
+            func=_make_mcp_tool_caller(_Server(LONG), "load"), name="load_mcp_tools",
+            description="x", input_model={"type": "object", "properties": {}},
+            additional_properties={MCP_LOADER_KEY: True})
         agent, client = _agent([("call", "load_mcp_tools", {}), ("text", "Done.")],
                                tools=[loader])
         await _apply(agent).run("go")
@@ -463,7 +485,7 @@ class TestFlagOn:
     async def test_an_agent_with_no_read_tool_gets_the_cut_and_no_handle(
             self, bound, monkeypatch) -> None:
         """Spill on, and the agent lacks the read tool: before this task it got
-        no provider. Now it gets the cut, in ``shadow`` for the spill part.
+        no provider. Now it gets the cut, in ``off`` for the spill part.
         Mutation: give it mode ``on`` -> a dead-end handle -> red."""
         bound()
         _run_org(monkeypatch)
@@ -472,27 +494,34 @@ class TestFlagOn:
             [("call", "mcp_100k", {}), ("text", "Done.")], tools=[_mcp("mcp_100k", _big())])
         view = _apply(agent)
         [provider] = view.context_providers
-        assert (provider.mode, provider.trim_chars) == ("shadow", CUT)
+        assert (provider.mode, provider.trim_chars) == ("off", CUT)
         await view.run("go")
         [cut] = _tool_texts(client.requests[1])
         assert "Stored result" not in cut and _note(cut)
 
-    async def test_the_size_line_stays_and_a_cut_logs_counts_only(
-            self, bound, monkeypatch) -> None:
+    @pytest.mark.parametrize(("mode", "sized"), [
+        ("off", []), ("shadow", ["mcp_rows", "first_party_rows", "fetch_small"])])
+    async def test_the_size_lines_are_as_before_and_a_cut_logs_counts_only(
+            self, bound, monkeypatch, mode: str, sized: list[str]) -> None:
+        """With the spill off, the cut writes no size line, as before the task.
+        With the spill in shadow, each size line stays. Mutation: log the size
+        with the spill off -> red."""
         bound()
         _run_org(monkeypatch)
-        _flag(monkeypatch, "*")
+        _flag(monkeypatch, "*", mode=mode)
         lines: list[dict[str, Any]] = []
         monkeypatch.setattr(trs._log, "info", lambda event, **kw: lines.append(
             {"event": event, **kw}))
         agent, _ = _agent(list(SCRIPT), tools=_tools())
         await _apply(agent).run("go")
         sizes = [e for e in lines if e["event"] == "tool_result.size"]
-        assert [e["tool"] for e in sizes] == ["mcp_rows", "first_party_rows", "fetch_small"]
-        assert set(sizes[0]) == {"event", "tool", "chars", "tokens", "source",
-                                 "untrusted", "would_spill", "oversize", "mode"}
+        assert [e["tool"] for e in sizes] == sized
+        if sizes:
+            assert set(sizes[0]) == {"event", "tool", "chars", "tokens", "source",
+                                     "untrusted", "would_spill", "oversize", "mode"}
         [cut] = [e for e in lines if e["event"] == "tool_result.trimmed"]
-        assert cut["tool"] == "mcp_rows" and cut["chars"] == len(LONG) and cut["limit"] == CUT
+        assert cut == {"event": "tool_result.trimmed", "tool": "mcp_rows",
+                       "chars": len(LONG), "sent": cut["sent"], "limit": CUT}
         assert "row 0000" not in json.dumps(lines)
 
 
@@ -508,7 +537,7 @@ async def test_through_the_mcp_gate_the_cut_sits_in_one_closed_frame(monkeypatch
 
     from tests.unit import test_mcp_result_untrusted_frame as mf
 
-    fn = mf._function()
+    fn = _mcp("srv_delete_record", LONG, remote="delete_record")
     ctx = mf._ctx(fn)
     pipeline = FunctionMiddlewarePipeline(
         mf._gate(fn, None), trs.SpillToolResults("off", SPILL, PREVIEW, CUT))
@@ -526,6 +555,96 @@ async def test_through_the_mcp_gate_the_cut_sits_in_one_closed_frame(monkeypatch
     lines = inner.strip("\n").splitlines()
     assert MIDDLE_RE.match(lines[-2]) and lines[-1] == NEXT
     assert len(text) < len(answer)
+
+
+# ── (b) A first-party tool with the MCP marker stays whole ──────────────────
+
+#: A Zoho invoice as ``api_read`` sends it: JSON on one line, the totals last.
+INVOICE = json.dumps({"invoice": {
+    "line_items": [{"item": f"part {i:05d}", "rate": 12.5, "qty": i} for i in range(1000)],
+    "total": 98765.43, "balance": 120.0}})
+
+
+async def test_api_read_stays_whole(bound, monkeypatch) -> None:
+    """The real ``api_read`` of "Connect an API" (owner task 5428 bounds its
+    answer at 64 KiB) carries ``_mcp_is_tool`` for the egress rules. Through
+    the seam with the flag on, its one-line answer of 50K reaches the model
+    whole, with its totals. Mutation: ``_cut_source`` asks only ``_from_mcp``
+    -> red."""
+    from orchestrator import _maf_mcp, api_tools
+
+    bound()
+    _run_org(monkeypatch)
+    _flag(monkeypatch, "*")
+    assert 45_000 < len(INVOICE) < 60_000 and "\n" not in INVOICE
+
+    async def guarded(_tool: str, _connection: str, _work: Any) -> tuple[Any, None]:
+        return json.loads(INVOICE), None
+
+    monkeypatch.setattr(_maf_mcp, "gate_allowed_this_call", lambda: True)
+    monkeypatch.setattr(api_tools, "_caller", lambda _binding: "caller")
+    monkeypatch.setattr(api_tools, "_guarded", guarded)
+    *_, read = api_tools.build_tools(api_tools.Binding(ORG, MEMBER, has=lambda _: True))
+    assert read.name == "api_read" and read.additional_properties["_mcp_is_tool"] is True
+    agent, client = _agent(
+        [("call", "api_read", {"connection": "zoho", "op": "get_invoice"}), ("text", "Done.")],
+        tools=[read])
+    await _apply(agent).run("go")
+    [seen] = _tool_texts(client.requests[1])
+    assert seen == INVOICE and '"total": 98765.43' in seen
+
+
+async def test_data_fetch_stays_whole(bound, monkeypatch) -> None:
+    """The real ``data_fetch`` tool carries the marker too. Its callable is
+    Metorite's own, so a 50K answer is whole."""
+    import copy
+
+    from orchestrator import data_tools
+
+    bound()
+    _run_org(monkeypatch)
+    _flag(monkeypatch, "*")
+    real = data_tools.build_fetch_tool(data_tools.Binding(ORG, MEMBER, has=lambda _: True))
+    assert real.additional_properties["_mcp_is_tool"] is True
+
+    async def data_fetch(connection: str, op: str, args: dict[str, Any] | None = None) -> str:
+        return INVOICE
+
+    fetch = copy.copy(real)
+    fetch.func = data_fetch
+    agent, client = _agent(
+        [("call", "data_fetch", {"connection": "zoho", "op": "list"}), ("text", "Done.")],
+        tools=[fetch])
+    await _apply(agent).run("go")
+    assert _tool_texts(client.requests[1]) == [INVOICE]
+
+
+@pytest.mark.parametrize("props", [
+    {"_mcp_is_tool": True},
+    {"_mcp_is_tool": True, "_mcp_remote_name": "read"},
+    {"_mcp_is_tool": True, "_mcp_remote_name": "rows", "_mcp_normalized_name": "rows"},
+])
+async def test_any_first_party_callable_with_the_mcp_marker_stays_whole(
+        bound, monkeypatch, props: dict[str, Any]) -> None:
+    """The generic case: the marker and MAF's keys do not make a tool an
+    outside server. Only a callable that MAF's MCP client made does. A real
+    MCP tool with the same keys in the same run is cut."""
+    bound()
+    _run_org(monkeypatch)
+    _flag(monkeypatch, "*")
+
+    async def own(page: int = 1) -> str:
+        return LONG
+
+    marked = FunctionTool(func=own, name="own_rows", description="x",
+                          additional_properties=dict(props))
+    agent, client = _agent(
+        [("call", "own_rows", {}), ("call", "mcp_rows", {}), ("text", "Done.")],
+        tools=[marked, _mcp("mcp_rows", LONG)])
+    await _apply(agent).run("go")
+    whole, cut = _tool_texts(client.requests[2])
+    assert whole == LONG
+    assert cut != LONG and cut.splitlines()[-1] == NEXT
 
 
 class _Recorder(FunctionMiddleware):

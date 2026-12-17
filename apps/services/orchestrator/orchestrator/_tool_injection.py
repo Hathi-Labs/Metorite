@@ -4480,8 +4480,9 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     Task 6399: for a run whose org ``SMALL_MESSAGES_ORGS`` names, the same
     provider also cuts a long MCP result (:func:`_small_messages_cut`). It then
     goes on each native agent, also with ``TOOL_RESULT_SPILL`` ``off``. An
-    agent that the spill does not cover gets ``shadow`` for its spill part,
-    so it never gets a handle. With the flag off, each step is as before.
+    agent that the spill does not cover gets ``off`` for its spill part, so
+    it never gets a handle and writes no size line. With the flag off, each
+    step is as before.
     """
     from acb_common.settings import (
         tool_result_preview_chars,
@@ -4508,7 +4509,7 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
         if mode == "on" and not spill_covers(agent):
             if not cut:
                 continue
-            own = "shadow"  # task 6399: the cut only, never a handle
+            own = "off"  # task 6399: the cut only, never a handle, no size line
         if not cut:
             agents[i] = agent_with_providers(agent, [ToolResultSpillProvider(
                 own, tool_result_spill_chars(), tool_result_preview_chars())])
@@ -4516,7 +4517,8 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
             continue
         agents[i] = agent_with_providers(agent, [ToolResultSpillProvider(
             own, tool_result_spill_chars(), tool_result_preview_chars(), trim_chars=cut)])
-        _log.info("executor.tool_result_spill_on", agent=agent_name, mode=own, trim_chars=cut)
+        if own != "off":  # the cut only writes no line for each run, as before
+            _log.info("executor.tool_result_spill_on", agent=agent_name, mode=own, trim_chars=cut)
 
 
 def _small_messages_cut() -> int:
