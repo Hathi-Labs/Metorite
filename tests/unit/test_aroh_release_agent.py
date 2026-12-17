@@ -680,6 +680,9 @@ def test_agent_restart_refuses_while_candidates_or_a_release_run(agent) -> None:
     assert "AROH-RESTART unit=acb-gateway state=refused reason=a-release-or-candidate-runs rc=2" in port2
     assert "AROH-RESTART unit=acb-gateway state=refused reason=a-release-holds-the-lock rc=2" in port2
     assert not [c for c in _calls(tmp) if c.startswith("systemctl restart")]
+    # The globs name the units that remote_release.sh and release.sh start.
+    assert ("systemctl list-units --plain --no-legend --state=active,activating "
+            "aroh-release-[0-9]* aroh-cand-*") in _calls(tmp)
 
 
 def test_agent_restart_waits_for_the_gateway_health() -> None:
