@@ -10,6 +10,11 @@ production runbook). **Status:** built 2026-12-15, not yet run on a VM.
 minutes. `infra.sh release <sha>` builds the new commit beside the live one,
 then switches. It never restarts the VM.
 
+At the end of a redeploy, api does not answer for about 50 s more. The boot
+starts the units, and then `deploy.sh` restarts the gateway with no
+candidate (prod, 17 Dec). This adds to the outage of the reset, and a release
+never has it. The decision of task 6378 (17 Dec): no fix. Use `release`.
+
 ## 1. The commands
 
 Run them on the operator's machine, as a person who has signed gcloud in.
@@ -179,7 +184,10 @@ said `switched` or `refused`. The probe found two gaps:
   took 1.15 seconds. The release that installed the new Caddyfile had one failed line
   at the Caddy restart, as §4 step 2 says.
 - The rollback took 92 seconds, not 30. The candidates start the whole stack
-  before the switch.
+  before the switch. The users see no downtime: the live units serve until
+  the candidates are healthy. The decision of task 6378 (17 Dec): keep it.
+  A warm copy of the last release would cut it to about 10 s. It costs about
+  2 GB of RAM. The simplest release path wins until Aroh is live.
 
 The account of the run could not write to Cloud Logging
 (`IAM_PERMISSION_DENIED`). The `AROH-*` lines are in the output of
@@ -282,7 +290,7 @@ When it shows nothing, do §9.4 once.
 
 | What you see | Do this |
 |---|---|
-| `state=refused` | The old sha serves. ⚠️ The units, Node and the Caddyfile of the refused sha stay installed (step 2 ran). If the refused sha changed a unit file, run `redeploy <live sha>` at a quiet time. Otherwise fix the build, then release again |
+| `state=refused` | The old sha serves, with its own unit files: step 2 only stores the units of the new sha (task 6378). ⚠️ Node and the Caddyfile of the refused sha stay installed (step 2 ran). Fix the build, then release again |
 | `state=rolled-back` | The new units did not start. The old sha serves. Read the lines of the run in the serial port: `gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod --port=1 \| grep 'aroh-release\['`, and run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh status` |
 | `state=switched`, but the new sha is bad | `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback`. It does no migration. ⚠️ On the FIRST release, the rollback goes to the adopted folder (§3). Use it only when the app-page check of §8 step 4 passed on the test VM. Otherwise use `redeploy <old sha>`, which has the old outage |
 | `state=failed-candidates-serve` | The candidates serve. Ask before the next act. The next release refuses until a person stops the candidates |
