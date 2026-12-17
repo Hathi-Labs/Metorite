@@ -5,7 +5,9 @@ decision 6 and CH-TEAM-2b. ``front_office_apps.md`` §2.7 rule 9 (the audit
 row). Migration 784 (``team_channel_posts``).
 
 A workflow step ``channel_post`` sends one post to a team channel after the
-workflow owner approves it (``routes/workflows/channel_post.py``). This
+workflow owner approves it (``routes/workflows/channel_post.py``). At Act
+and report (CH-TEAM-2c, migration 785), the stored level stands in for the
+approval, and the row has no decision and the level ``act_and_report``. This
 module holds the store of that step:
 
 * :func:`claim_post` locks the channel row, reads the pause key, counts the
@@ -108,9 +110,9 @@ SELECT count(*) AS n
 _INSERT_SQL = f"""
 INSERT INTO team_channel_posts
        (organization_id, channel_id, workflow_id, run_id, node_id, reader,
-        decision_id, post_digest, state, reason)
+        decision_id, post_digest, state, reason, level)
 VALUES ({_BOUND_ORG}, CAST(:cid AS uuid), CAST(:wid AS uuid), CAST(:run AS uuid),
-        :node, :reader, CAST(:did AS uuid), :digest, :state, :reason)
+        :node, :reader, CAST(:did AS uuid), :digest, :state, :reason, :level)
 ON CONFLICT (organization_id, run_id, node_id) DO NOTHING
 RETURNING id::text AS id
 """
@@ -151,7 +153,11 @@ class PostStoreError(RuntimeError):
 @dataclass(frozen=True)
 class PostFacts:
     """What one post row names. Each value comes from the run and the
-    pinned graph, never from a model or a request."""
+    pinned graph, never from a model or a request.
+
+    A post at Act and report (CH-TEAM-2c) has no decision: *decision_id* is
+    None and *level* is ``act_and_report``. The CHECK of migration 785
+    refuses a row with no decision at another level."""
 
     organization_id: str
     channel_id: str
@@ -159,8 +165,9 @@ class PostFacts:
     run_id: str
     node_id: str
     reader: str
-    decision_id: str
+    decision_id: str | None
     digest: str
+    level: str = "ask_each_run"
 
 
 @dataclass(frozen=True)
@@ -207,7 +214,7 @@ async def _insert(db: Any, facts: PostFacts, state: str, reason: str) -> str | N
         "cid": facts.channel_id, "wid": facts.workflow_id, "run": facts.run_id,
         "node": facts.node_id, "reader": facts.reader.strip().lower(),
         "did": facts.decision_id, "digest": facts.digest, "state": state,
-        "reason": _clip_reason(reason),
+        "reason": _clip_reason(reason), "level": facts.level,
     })).first()
     return str(row.id) if row is not None else None
 

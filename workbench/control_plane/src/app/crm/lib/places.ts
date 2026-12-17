@@ -432,3 +432,40 @@ export function placeChip(filter: PlaceFilter | undefined | null): string | null
   }
   return `Place: ${parts.join(", ")}`;
 }
+
+// ── The city lookup of the form (CRX 11a-c) ─────────────────────────────────
+
+/** One city of `GET /crm/places/lookup?q=`. */
+export type CityHit = { name: string; state_name: string | null; country_code: string };
+
+/** Two letters is the least that the gateway answers (`Q_MIN`). */
+export const CITY_QUERY_MIN = 2;
+
+/** True when a typed city is long enough to ask the lookup. */
+export function wantsCityLookup(text: string): boolean {
+  return text.replace(/\s+/g, " ").trim().length >= CITY_QUERY_MIN;
+}
+
+/** The muted line under a city of the list: "Karnataka, India". */
+export function cityHint(hit: CityHit): string {
+  const parts = [hit.state_name, hit.country_code === INDIA ? "India" : countryName(hit.country_code)];
+  return parts.filter((p): p is string => Boolean(p)).join(", ");
+}
+
+/**
+ * The form after a city was picked from the list. The city, its state and its
+ * country are the member's own choice now, so they count as typed. The PIN stays in the same country.
+ */
+export function pickCity(form: PlaceForm, hit: CityHit): PlaceForm {
+  // The form reads an empty country as India (`PlaceGroup`), so the pick does too.
+  const same = hit.country_code === (form.country_code || INDIA);
+  return {
+    ...form,
+    city: hit.name,
+    country_code: hit.country_code,
+    // A city with no state (any outside India) keeps the state only in the same country.
+    state_name: hit.state_name ?? (same ? form.state_name : ""),
+    // A postal code of another country is not the code of the new city.
+    pin: same ? form.pin : "",
+  };
+}
