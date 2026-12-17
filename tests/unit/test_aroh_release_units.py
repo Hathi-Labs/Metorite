@@ -156,9 +156,11 @@ def test_a_release_stores_the_new_set_and_installs_it_only_at_the_live_start() -
     assert 'if [ "${AROH_UNITS_STAGE_ONLY:-}" = 1 ]; then' in step
     staged, installed = step.split("else", 1)
     assert "units_install" not in staged and "daemon-reload" not in staged
-    assert "units_install" in installed
-    # No other install of a live unit file is left in bootstrap.sh.
-    assert 'install -m 0644 "$HOSTINGER_DIR/' not in boot
+    assert 'install -m 0644 "$HOSTINGER_DIR/' not in staged
+    # The boot path installs the files of root's clone, which units_stage
+    # stored just before, so the set of the live sha and /etc agree.
+    assert 'install -m 0644 "$HOSTINGER_DIR/$u" "/etc/systemd/system/$u"' in installed
+    assert step.index("units_stage") < step.index("if [ \"${AROH_UNITS_STAGE_ONLY:-}\" = 1 ]")
 
 
 def test_a_failed_copy_fails_closed_and_is_never_reported_as_installed(tmp_path: Path) -> None:

@@ -156,10 +156,19 @@ units_stage "$(src_sha)" "$SRC" || fail "the unit set of $(src_sha | cut -c1-12)
 if [ "${AROH_UNITS_STAGE_ONLY:-}" = 1 ]; then
   note "stored the unit set of $(src_sha | cut -c1-12). The switch installs it."
 else
-  units_install "$(src_sha)" || fail "the unit set of $(src_sha | cut -c1-12) could not be installed"
-  systemctl daemon-reload
-  for u in "${LIVE_UNITS[@]}"; do systemctl enable "$u" >/dev/null 2>&1; done
-  note "installed and enabled: ${LIVE_UNITS[*]}"
+# The boot path: the files of this clone, which are the set stored above.
+UNITS=(acb.service acb-customer-console.service acb-gateway.service acb-workbench.service acb-operator-console.service
+       acb-agent-edge.service)
+for u in "${UNITS[@]}"; do
+  install -m 0644 "$HOSTINGER_DIR/$u" "/etc/systemd/system/$u"
+  install -d -m 0755 "/etc/systemd/system/$u.d"
+  for c in "$HOSTINGER_DIR/$u.d"/*.conf "$GCP_DIR/units/$u.d"/*.conf; do
+    [ -f "$c" ] && install -m 0644 "$c" "/etc/systemd/system/$u.d/"
+  done
+done
+systemctl daemon-reload
+for u in "${UNITS[@]}"; do systemctl enable "$u" >/dev/null 2>&1; done
+note "installed and enabled: ${UNITS[*]}"
 fi
 
 # ── 9. Caddy ────────────────────────────────────────────────────────────────
