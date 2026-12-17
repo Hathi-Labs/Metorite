@@ -202,18 +202,20 @@ def parse(line: str) -> str | None:
             return None
         ts, event, rest = m.group(1), m.group(2), m.group(3)
         fields = []
-        for k, v in BRACKET.findall(rest):
-            try:
-                fields.append((k, ast.literal_eval(v)))
-            except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-                pass
-        rest = BRACKET.sub(" ", rest)
+        # Quoted free text goes first, so no list, dict or k=v inside it is
+        # read as a field (task 6395 review).
         for k, v in QUOTED.findall(rest):
             fields.append((k, v[1:-1]))
         rest = QUOTED.sub(" ", rest)
         cut = OPEN_QUOTE.search(rest)
         if cut:
             rest = rest[:cut.start()]
+        for k, v in BRACKET.findall(rest):
+            try:
+                fields.append((k, ast.literal_eval(v)))
+            except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+                pass
+        rest = BRACKET.sub(" ", rest)
         fields += [(k, v) for k, v in PAIR.findall(rest)]
     if not isinstance(event, str) or event not in EVENTS:
         return None
