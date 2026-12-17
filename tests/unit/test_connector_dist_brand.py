@@ -34,7 +34,8 @@ DATA = b"MZ fake installer bytes"
 SHA = hashlib.sha256(DATA).hexdigest()
 
 
-def _run(pin: Path, brand: str, dest: Path, source: Path | None = None):
+def _run(pin: Path, brand: str, dest: Path, source: Path | None = None,
+         name: str | None = None):
     cmd = [
         sys.executable,
         str(SCRIPT),
@@ -47,6 +48,8 @@ def _run(pin: Path, brand: str, dest: Path, source: Path | None = None):
     ]
     if source:
         cmd += ["--source", str(source)]
+    if name:
+        cmd += ["--name", name]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=60)
 
 
@@ -152,6 +155,23 @@ def test_good_source_placed(brand, tmp_path, src, dest):
     assert r.returncode == 0, r.stderr
     assert [p.name for p in dest.iterdir()] == ["tally-bridge-setup.exe"]
     assert (dest / "tally-bridge-setup.exe").read_bytes() == DATA
+
+
+def test_pkg_name_is_placed(tmp_path, src, dest):
+    pin = _published(tmp_path)
+    r = _run(pin, "metorite", dest, src, name="tally-bridge-setup.pkg")
+    assert r.returncode == 0, r.stderr
+    assert [p.name for p in dest.iterdir()] == ["tally-bridge-setup.pkg"]
+    assert (dest / "tally-bridge-setup.pkg").read_bytes() == DATA
+
+
+@pytest.mark.parametrize("name", ["evil.exe", "../x.pkg", "update.json", "tally-bridge-setup.msi"])
+def test_other_name_is_refused(name, tmp_path, src, dest):
+    pin = _published(tmp_path)
+    r = _run(pin, "metorite", dest, src, name=name)
+    assert r.returncode == 1
+    assert "REFUSED" in r.stderr
+    assert list(dest.iterdir()) == []
 
 
 def test_box_brand_defaults_from_env(tmp_path, src, dest, monkeypatch):

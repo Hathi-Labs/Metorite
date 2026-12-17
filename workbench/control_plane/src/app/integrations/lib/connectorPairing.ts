@@ -335,6 +335,11 @@ export function downloadUrl(b: Brand = brand()): string | null {
   return b.mcp_host ? `https://${b.mcp_host}/connectors/download/installer` : null;
 }
 
+/** CONN-11f: the macOS package address, next to the Windows one. */
+export function macosDownloadUrl(windowsUrl: string): string {
+  return `${windowsUrl}-macos`;
+}
+
 /**
  * "Only these people" comes first (§3.8.8). `chosen` needs
  * `admin:access:manage`, so an admin without it gets Admins only and Everyone.

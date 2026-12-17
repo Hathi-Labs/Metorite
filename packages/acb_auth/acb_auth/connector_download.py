@@ -3,9 +3,9 @@
 Spec: ``project-docs/specs/integrations_console.md`` §3.8.13 and the LNK-5 row.
 
 ``LINK_DOWNLOAD_ON`` is one plain on/off flag. It is off by default. The agent
-edge reads it for the three download routes, and the gateway reads it for the
+edge reads it for the four download routes, and the gateway reads it for the
 signal that the console draws. ``CONNECTOR_DIST_DIR`` names the one folder that
-holds the update file, its signature and the installer. Both are settings of
+holds the update file, its signature and the installers. Both are settings of
 the box. Neither one names an organization, and no request sets either.
 """
 from __future__ import annotations
