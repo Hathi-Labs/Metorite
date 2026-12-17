@@ -4476,6 +4476,12 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     agent. ``on`` attaches it only to an agent that holds ``read_tool_result``,
     because a handle that the agent cannot read is a dead end. Call it BEFORE
     the egress and number-check steps, so the middleware is outermost.
+
+    Task 6399: for a run whose org ``SMALL_MESSAGES_ORGS`` names, the same
+    provider also cuts a long result (:func:`_small_messages_cut`). It then
+    goes on each native agent, also with ``TOOL_RESULT_SPILL`` ``off``. An
+    agent that the spill does not cover gets ``shadow`` for its spill part,
+    so it never gets a handle. With the flag off, each step is as before.
     """
     from acb_common.settings import (
         tool_result_preview_chars,
@@ -4484,7 +4490,8 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     )
 
     mode = tool_result_spill_mode()
-    if mode == "off":
+    cut = _small_messages_cut()
+    if mode == "off" and not cut:
         return
     try:
         from acb_skills.tool_result_spill import ToolResultSpillProvider
@@ -4497,11 +4504,36 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     for i, agent in enumerate(agents):
         if not isinstance(agent, Agent):
             continue
+        own = mode
         if mode == "on" and not spill_covers(agent):
+            if not cut:
+                continue
+            own = "shadow"  # task 6399: the cut only, never a handle
+        if not cut:
+            agents[i] = agent_with_providers(agent, [ToolResultSpillProvider(
+                own, tool_result_spill_chars(), tool_result_preview_chars())])
+            _log.info("executor.tool_result_spill_on", agent=agent_name, mode=own)
             continue
         agents[i] = agent_with_providers(agent, [ToolResultSpillProvider(
-            mode, tool_result_spill_chars(), tool_result_preview_chars())])
-        _log.info("executor.tool_result_spill_on", agent=agent_name, mode=mode)
+            own, tool_result_spill_chars(), tool_result_preview_chars(), trim_chars=cut)])
+        _log.info("executor.tool_result_spill_on", agent=agent_name, mode=own, trim_chars=cut)
+
+
+def _small_messages_cut() -> int:
+    """Task 6399: the cut of a long tool result for this run, or 0.
+
+    ``SMALL_MESSAGES_RESULT_CHARS`` when ``SMALL_MESSAGES_ORGS`` names the org
+    of the run binding (R5), else 0. A fault reads as 0, so the run keeps
+    each result whole."""
+    try:
+        from acb_common.settings import small_messages_result_chars
+        from acb_common.small_messages_flag import small_messages_on
+
+        org = _run_org_or_none()
+        return small_messages_result_chars() if org and small_messages_on(org) else 0
+    except Exception as exc:  # the class only
+        _log.warning("executor.small_messages_check_failed", error=type(exc).__name__)
+        return 0
 
 
 def _apply_no_egress(

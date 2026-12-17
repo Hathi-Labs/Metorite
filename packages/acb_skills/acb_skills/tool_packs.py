@@ -4739,6 +4739,10 @@ class PackRun:
     #: answer. Only :meth:`FindTools._find` adds to it, and only with
     #: :func:`seamless_on`. :meth:`found_beside` gives the sum.
     found_cost: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
+    #: Task 6399. The packs that ``find_tools`` added a tool of to this run.
+    #: Only :meth:`FindTools._answer` adds to it. :func:`note_used` reads it
+    #: only for an org of ``SMALL_MESSAGES_ORGS``.
+    found_packs: set[str] = field(default_factory=set, compare=False, repr=False)
     #: STL-4 (§11.5.4). For each pack, its count of calls in flight: a call
     #: that started (:func:`pack_tool_runs`) and did not end
     #: (:func:`pack_tool_done`). A call that waits on its card is in flight.
@@ -6179,6 +6183,17 @@ def _viewer_turn_studio_pack(slug: str, ctx: Mapping[str, Any] | None) -> bool:
     return str((SKILL_FAMILIES.get(slug) or {}).get("owner") or "") == "studio-builder"
 
 
+def _found_sticky(run: PackRun, slug: str) -> bool:
+    """Task 6399: True when ``find_tools`` added a tool of *slug* to *run*
+    and ``SMALL_MESSAGES_ORGS`` names the org of *run*. The flag is read only
+    for a found pack. A fault reads as False."""
+    if slug not in run.found_packs:
+        return False
+    from acb_common.small_messages_flag import small_messages_on
+
+    return small_messages_on(run.org)
+
+
 async def note_used(slug: str, ctx: Mapping[str, Any] | None = None) -> bool:
     """Make pack *slug* sticky: one of its tools ran in this turn, or the
     model loaded it with ``load_skill_tools`` (task 1747).
@@ -6200,6 +6215,12 @@ async def note_used(slug: str, ctx: Mapping[str, Any] | None = None) -> bool:
     binding) makes no pack of the Studio owner sticky
     (:func:`_viewer_turn_studio_pack`). The next turn names no app, so it is
     no viewer turn, and a sticky ``studio-more`` would bind its write tools.
+
+    Task 6399: for an org of ``SMALL_MESSAGES_ORGS``, it also writes for a
+    pack that ``find_tools`` added a tool of (:attr:`PackRun.found_packs`).
+    So the next turn loads that pack in layer (a), before the first model
+    step, under the caps of :func:`choose`, and the model needs no second
+    search. With the flag off, a found pack stays not sticky (TS-4 owns it).
     """
     if ctx is None:
         try:
@@ -6211,7 +6232,8 @@ async def note_used(slug: str, ctx: Mapping[str, Any] | None = None) -> bool:
     run = (ctx or {}).get(PACKS_KEY)
     if not isinstance(run, PackRun) or not run.stored:
         return False
-    if slug not in run.holds() and not (slug in run.left and slug in run.ran):
+    if (slug not in run.holds() and not (slug in run.left and slug in run.ran)
+            and not _found_sticky(run, slug)):
         return False
     if _viewer_turn_studio_pack(slug, ctx):
         _log.info("tool_packs.viewer_not_sticky", pack=slug)
@@ -8510,7 +8532,10 @@ class FindTools(FunctionMiddleware):
        block went out open, and whose build is held now, gets its hold note.
 
     A found tool never joins :meth:`PackRun.holds`, and the search writes no
-    sticky state (TS-4 owns it).
+    sticky state (TS-4 owns it). Task 6399: step 7 adds the pack of each
+    found tool to :attr:`PackRun.found_packs`. For an org of
+    ``SMALL_MESSAGES_ORGS``, :func:`note_used` then makes the pack sticky
+    when a found tool of it runs.
 
     SBX-1a (``agent_sandbox.md`` §6.1): *on_gap* is the hook of the no-match
     path. It runs only where step 3 ranked no tool, never after a refusal of
@@ -8813,6 +8838,7 @@ class FindTools(FunctionMiddleware):
 
         self.found.extend(picked)
         slugs = [s for s in PACKS if s in {self.candidates.tools[name] for name in picked}]
+        self.record.found_packs.update(slugs)  # task 6399: read behind its flag only
         blocks: list[str] = []
         for slug in slugs:
             if got.texts[slug]:

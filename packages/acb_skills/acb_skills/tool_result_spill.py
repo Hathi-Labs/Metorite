@@ -38,6 +38,11 @@ Rules that bind:
    the owner's own oldest entry first, then the oldest entry of the heaviest
    owner. Each eviction pass logs ONE ``tool_result.evicted`` line. A read of
    an evicted ref answers :data:`NOT_FOUND`.
+7. **The cut (task 6399).** For an org of ``SMALL_MESSAGES_ORGS``, the same
+   middleware cuts a result that did not spill and is longer than
+   ``SMALL_MESSAGES_RESULT_CHARS`` (:func:`trim`). The model reads the head
+   and one note line (:data:`TRIM_NOTE`), and no ref. Rules 3, 4 and 5 hold
+   for the cut too. ``compute_run`` keeps the full text (:data:`TRIMMED_KEY`).
 
 The logs hold the tool name, counts and flags. They hold no result text.
 """
@@ -553,26 +558,67 @@ def _spill_hint(function: Any, text: str) -> str:
     return ""
 
 
-def preview(text: str, ref: str, limit: int, hint: str = "") -> str:
-    """The preview of *text*: its head, an END line for each open frame, and
-    the footer. The head is the text exactly as it was. A marker of a label
-    that is not in ``FRAME_LABELS`` opens no frame (task 3849).
-    ``untrusted._label`` refuses such a label for every frame."""
+def _framed_head(text: str, limit: int) -> tuple[str, int]:
+    """The head of *text* up to *limit* (:func:`_cut_point`), an END line for
+    each frame that the head opens and does not close, and a last line end.
+    Also the end of the head in *text*. The head is the text exactly as it
+    was. A marker of a label that is not in ``FRAME_LABELS`` opens no frame
+    (task 3849). ``untrusted._label`` refuses such a label for every frame.
+    :func:`preview` and :func:`trim` both start with it (rule 3)."""
     end = _cut_point(text, limit)
     head = text[0:end]
     closers = [
         UntrustedFrame(token).close_line(label)
         for label, token in reversed(_open_frames(head)) if label in FRAME_LABELS
     ]
-    stored = min(len(text), MAX_STORED_CHARS)
     parts = [head if head.endswith("\n") or not closers else head + "\n"]
     parts.extend(line + "\n" for line in closers)
     body = "".join(parts)
     if not body.endswith("\n"):
         body += "\n"
+    return body, end
+
+
+def preview(text: str, ref: str, limit: int, hint: str = "") -> str:
+    """The preview of *text*: its head, an END line for each open frame, and
+    the footer (:func:`_framed_head`)."""
+    body, end = _framed_head(text, limit)
+    stored = min(len(text), MAX_STORED_CHARS)
     if is_spill_hint(hint):  # its own line: the footer stays exact (``is_spill_footer``)
         body += hint + "\n"
     return body + _footer(ref, len(text), text, end, stored)
+
+
+# ── Task 6399: cut a long result, with no handle ─────────────────────────────
+
+#: The one note line after a cut result (task 6399, ``SMALL_MESSAGES_ORGS``).
+#: It names the characters that the model does not see, and the next step.
+TRIM_NOTE = ("[cut: {cut:,} of {total:,} characters not shown. "
+             "Ask a narrower question or a smaller page.]")
+
+#: Task 6399: the tools whose answer is never cut, beside :data:`EXEMPT_TOOLS`
+#: and the delegation tools. Their answer holds the rules block of each pack
+#: that they load, which is first-party text with its own bound.
+TRIM_EXEMPT: frozenset[str] = frozenset({"load_skill_tools", "find_tools"})
+
+#: Task 6399: the key of ``FunctionInvocationContext.metadata`` that holds the
+#: full text of a result that :class:`SpillToolResults` cut. Only
+#: :class:`KeepForCompute` reads it, so ``compute_run`` reads the whole text.
+TRIMMED_KEY = "cc_trimmed_full_text"
+
+
+def trim(text: str, limit: int, hint: str = "") -> str:
+    """*text* cut to its head of *limit* characters at most, an END line for
+    each open frame (:func:`_framed_head`), and the one note line
+    :data:`TRIM_NOTE` (task 6399). A hint of the tool (DATA-2f) goes on its
+    own line before the note. Nothing is stored, so no ref exists. A text of
+    *limit* characters or fewer comes back as it was."""
+    if len(text) <= limit:
+        return text
+    body, end = _framed_head(text, limit)
+    if is_spill_hint(hint):
+        body += hint + "\n"
+    return body + TRIM_NOTE.format(cut=len(text) - end, total=len(text))
 
 
 def spill_result(text: str, tool: str, limit: int, *,
@@ -617,12 +663,22 @@ class SpillToolResults(FunctionMiddleware):
     """Keeps a large result of ONE run and gives the model a preview.
 
     In ``shadow`` it only logs one ``tool_result.size`` line per result.
+
+    Task 6399: with *trim_chars* above 0 (``SMALL_MESSAGES_ORGS`` names the
+    org of the run), a result that did not spill and is longer than
+    *trim_chars* reaches the model as :func:`trim` gives it. The rules of the
+    spill hold: the cut runs after ``call_next``, so the number check inside
+    read the full text (rule 4), an open frame closes (rule 3), and the
+    exempt tools stay whole (rule 5, and :data:`TRIM_EXEMPT`). With 0, the
+    default, the middleware is as it was.
     """
 
-    def __init__(self, mode: str, spill_chars: int, preview_chars: int) -> None:
+    def __init__(self, mode: str, spill_chars: int, preview_chars: int,
+                 trim_chars: int = 0) -> None:
         self.mode = mode
         self.spill_chars = spill_chars
         self.preview_chars = preview_chars
+        self.trim_chars = trim_chars
 
     async def process(self, context: Any, call_next: Any) -> None:
         await call_next()
@@ -646,20 +702,42 @@ class SpillToolResults(FunctionMiddleware):
                 untrusted=untrusted, would_spill=would, oversize=oversize,
                 mode=self.mode,
             )
-            if self.mode != "on" or not would:
+            if self.mode == "on" and would and self._spill(
+                    context, function, name, text, untrusted):
                 return
-            owner = _owner_key()
-            if owner is None:
-                _log.warning("tool_result.spill_unkeyed", tool=name)
-                return
-            ref = _keep(owner, text, untrusted, name)
-            if ref is None:  # larger than the byte cap: the result stays whole
-                return
-            hint = _spill_hint(function, text)
-            context.result = preview(text, ref, self.preview_chars, hint)
-            _record_spill(ref, hint)
+            self._trim(context, function, name, text)
         except Exception as exc:  # a spill fault leaves the result whole
             _log.warning("tool_result.spill_failed", tool=name, error=type(exc).__name__)
+
+    def _spill(self, context: Any, function: Any, name: str, text: str,
+               untrusted: bool) -> bool:
+        """Keep *text* and give the model its preview. True when it did."""
+        owner = _owner_key()
+        if owner is None:
+            _log.warning("tool_result.spill_unkeyed", tool=name)
+            return False
+        ref = _keep(owner, text, untrusted, name)
+        if ref is None:  # larger than the byte cap: the result stays whole
+            return False
+        hint = _spill_hint(function, text)
+        context.result = preview(text, ref, self.preview_chars, hint)
+        _record_spill(ref, hint)
+        return True
+
+    def _trim(self, context: Any, function: Any, name: str, text: str) -> None:
+        """Task 6399: cut *text* to :attr:`trim_chars`, when it is longer and
+        the tool is not in :data:`TRIM_EXEMPT`. The full text goes into the
+        metadata of the call (:data:`TRIMMED_KEY`), for :class:`KeepForCompute`.
+        One ``tool_result.trimmed`` line holds the counts and no text."""
+        if self.trim_chars <= 0 or len(text) <= self.trim_chars or name in TRIM_EXEMPT:
+            return
+        cut = trim(text, self.trim_chars, _spill_hint(function, text))
+        context.result = cut
+        meta = getattr(context, "metadata", None)
+        if isinstance(meta, dict):
+            meta[TRIMMED_KEY] = text
+        _log.info("tool_result.trimmed", tool=name, chars=len(text), sent=len(cut),
+                  limit=self.trim_chars)
 
 
 class ToolResultSpillProvider(ContextProvider):
@@ -667,20 +745,24 @@ class ToolResultSpillProvider(ContextProvider):
 
     ``_tool_injection._apply_tool_result_spill`` attaches it first, so the
     middleware is the outermost one. It adds no tool and no instruction.
+    *trim_chars* is the cut of task 6399, 0 when it is off.
     """
 
-    def __init__(self, mode: str, spill_chars: int, preview_chars: int) -> None:
+    def __init__(self, mode: str, spill_chars: int, preview_chars: int,
+                 trim_chars: int = 0) -> None:
         super().__init__(SOURCE_ID)
         self.mode = mode
         self.spill_chars = spill_chars
         self.preview_chars = preview_chars
+        self.trim_chars = trim_chars
 
     async def before_run(
         self, *, agent: Any, session: Any, context: Any, state: dict[str, Any],
     ) -> None:
         context.extend_middleware(
             SOURCE_ID,
-            [SpillToolResults(self.mode, self.spill_chars, self.preview_chars)],
+            [SpillToolResults(self.mode, self.spill_chars, self.preview_chars,
+                              self.trim_chars)],
         )
 
 
@@ -709,6 +791,14 @@ def strip_compute_marker(text: str) -> str:
     return "" if _MARKER_LINE.match(text.strip()) else text
 
 
+def _trimmed_full(context: Any) -> str | None:
+    """The full text of a result that the spill cut in THIS call (task 6399),
+    or None. Only a cut puts it in the metadata (:data:`TRIMMED_KEY`)."""
+    meta = getattr(context, "metadata", None)
+    full = meta.get(TRIMMED_KEY) if isinstance(meta, dict) else None
+    return full if isinstance(full, str) else None
+
+
 class KeepForCompute(FunctionMiddleware):
     """Keeps every plain-text result of 1 character to 2 MB as an input of ``compute_run``
     and adds ONE footer line with its ref (rung 6a', ``agent_sandbox.md``).
@@ -734,6 +824,16 @@ class KeepForCompute(FunctionMiddleware):
                 return
             owner = _owner_key()
             if owner is None:
+                return
+            # Task 6399: the spill cut the result (``SpillToolResults._trim``).
+            # The model reads the cut, and ``compute_run`` reads the full text.
+            full = _trimmed_full(context)
+            if full is not None:
+                if not COMPUTE_KEEP_MIN <= len(full) <= MAX_STORED_CHARS:
+                    return
+                ref = _keep(owner, full, await _untrusted(function, full), name)
+                if ref is not None:
+                    context.result = text.rstrip(NL) + NL + COMPUTE_MARKER.format(ref=ref)
                 return
             ref = None
             # Only the LAST line is the real footer of a spill. A result that
@@ -841,6 +941,9 @@ __all__ = [
     "SOURCE_ID",
     "SPILL_HINTS",
     "TOOLS",
+    "TRIMMED_KEY",
+    "TRIM_EXEMPT",
+    "TRIM_NOTE",
     "KeepForCompute",
     "KeepForComputeProvider",
     "strip_compute_marker",
@@ -856,4 +959,5 @@ __all__ = [
     "read_tool_result",
     "recording_spill",
     "spill_result",
+    "trim",
 ]
