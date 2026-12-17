@@ -43,6 +43,7 @@ class _State:
     api_has_sha = True
     app_cut_body = False
     app_delay = 0.0
+    api_drop = False
 
 
 def _server() -> tuple[ThreadingHTTPServer, type[_State]]:
@@ -54,6 +55,11 @@ def _server() -> tuple[ThreadingHTTPServer, type[_State]]:
 
         def do_GET(self):  # noqa: N802
             host = (self.headers.get("Host") or "").split(".")[0]
+            if host == "api" and self.path == "/version" and state.api_drop:
+                # A restart: the server closes with no answer, so curl
+                # writes no body file at all.
+                self.close_connection = True
+                return
             if host == "api" and self.path == "/version":
                 body = (
                     f'{{"sha":"{state.sha}","env":"test"}}'
@@ -158,6 +164,31 @@ def test_a_bad_answer_fails_the_run(tmp_path: Path, fault: str) -> None:
         assert p.returncode != 0, out
         s = _summary(log)
         assert " failed=0 " not in s and "first_fail=" in s, s
+    finally:
+        srv.shutdown()
+
+
+def test_a_line_with_no_answer_never_shows_the_sha_of_the_second_before(tmp_path: Path) -> None:
+    """Task 6378, follow-up 2: probe() deletes the body file before each request.
+
+    Without that, a request with no answer leaves the body of the second
+    before, and the line shows an old sha. The sha column and the ZDT-SWITCH
+    lines then lie about which release served.
+    """
+    srv, state = _server()
+    try:
+        log = tmp_path / "probe.log"
+        p = _run(srv, log, 5)
+        time.sleep(2.2)
+        state.api_drop = True
+        out, _ = p.communicate(timeout=30)
+        assert p.returncode != 0, out
+        lines = log.read_text(encoding="utf-8").splitlines()
+        assert any(f" api=200 {SHA_A[:12]} " in ln for ln in lines), lines
+        dropped = [ln for ln in lines if " api=000 " in ln]
+        assert dropped, lines
+        assert all(" api=000 - " in ln for ln in dropped), dropped
+        assert "ZDT-SWITCH" not in _summary(log)
     finally:
         srv.shutdown()
 
