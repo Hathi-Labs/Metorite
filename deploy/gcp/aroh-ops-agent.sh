@@ -47,6 +47,13 @@ LIB="${AROH_AGENT_LIB:-/usr/local/lib/aroh}"
 SERIAL="${AROH_AGENT_SERIAL:-/dev/ttyS0}"
 SERIAL2="${AROH_AGENT_SERIAL2:-/dev/ttyS1}"
 JOURNALCTL="${AROH_AGENT_JOURNALCTL:-journalctl}"
+SYSTEMCTL="${AROH_AGENT_SYSTEMCTL:-systemctl}"
+# flags: ops_flags.py owns the path of the app file; a test sets another.
+APP_ENV="${AROH_AGENT_APP_ENV:-}"
+# The longest that one logs or sql request may hold the agent (task 6366).
+OPS_TIMEOUT="${AROH_AGENT_OPS_TIMEOUT:-300}"
+# restart waits up to TRIES x 2 s for the unit and its health URL.
+RESTART_TRIES="${AROH_AGENT_RESTART_TRIES:-60}"
 LIVE_LINK="${AROH_AGENT_LIVE_LINK:-/opt/acb/app}"
 MAX_AGE=900
 UNITS="acb-gateway acb-workbench acb-operator-console acb-customer-console acb acb-agent-edge caddy aroh-ops-agent"
@@ -69,7 +76,7 @@ redact() {
     -e 's/(mbt_|sk-|ghp_|gho_|ghs_|github_pat_|xox[abp]-|ya29\.|AIza)[A-Za-z0-9._-]+/<token>/g' \
     -e 's/(-----BEGIN [A-Z ]*PRIVATE KEY-----).*/\1 <redacted>/g' \
     -e 's/\x1f//g' \
-    -e 's/\b([A-Za-z0-9_]*(tokens|token_ms)[A-Za-z0-9_]*)=([0-9]+([.][0-9]+)?)([ ,;|]|$)/\1\x1f=\3\5/g' \
+    -e 's/\b([A-Za-z0-9_]*(tokens|token_ms)[A-Za-z0-9_]*)=([0-9]+([.][0-9]+)?)([ ,;]|$)/\1\x1f=\3\5/g' \
     -e 's/([A-Za-z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|CLIENT_KEY|DSN)[A-Za-z0-9_]*["]?[=:] *)[^ ,;]+/\1<redacted>/gI' \
     -e 's/\x1f=/=/g'
 }
@@ -93,6 +100,35 @@ publish_live() {
   live="$(basename "$(readlink "$LIVE_LINK" 2>/dev/null)" 2>/dev/null || true)"
   [[ "$live" =~ ^[0-9a-f]{40}$ ]] && ga aroh-release/live "$live"
   return 0
+}
+
+# do_restart UNIT: restart one live acb-* unit (release_request.py checked
+# the name), then wait for it as release.sh zdr_live_start does: the health
+# URL where the unit has one, else systemctl is-active. Prints 2 lines.
+do_restart() {
+  local u="$1" url want='^[23][0-9][0-9]$' code="" s t0 rc=0
+  case "$u" in
+    acb-gateway)           url=http://127.0.0.1:8080/health; want='^200$' ;;
+    acb-customer-console)  url=http://127.0.0.1:8090/health; want='^200$' ;;
+    acb-workbench)         url=http://127.0.0.1:3001/; want='^([234][0-9][0-9]|503)$' ;;
+    acb-operator-console)  url=http://127.0.0.1:3002/ ;;
+    *)                     url="" ;;
+  esac
+  t0="$(date +%s)"
+  "$SYSTEMCTL" restart "$u.service" 2>&1 | tail -n 3 || true
+  for _ in $(seq 1 "$RESTART_TRIES"); do
+    s="$("$SYSTEMCTL" is-active "$u.service" 2>/dev/null)"
+    if [ "$s" = active ]; then
+      [ -z "$url" ] && break
+      code="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "$url" 2>/dev/null)"
+      [[ "$code" =~ $want ]] && break
+    fi
+    sleep 2
+  done
+  [ "$s" = active ] || rc=1
+  [ -z "$url" ] || [[ "$code" =~ $want ]] || rc=1
+  printf 'AROH-RESTART unit=%s state=%s http=%s seconds=%s rc=%s\n' "$u" "${s:-unknown}" "${code:--}" "$(( $(date +%s) - t0 ))" "$rc"
+  return "$rc"
 }
 
 # do_status: what serves and how the box is. No file content, no environment.
@@ -125,17 +161,26 @@ run_req() {  # ID CMD SHA BACKUP
       done
       rc="${PIPESTATUS[0]}"
       rm -f "$copy" ;;
-    logs|sql)
+    logs|sql|restart|flags)
       # $3 and $4 are the checked slots of release_request.py: the seconds
-      # and the unit for logs, the template for sql. Rows go to port 2 only.
-      if [ "$cmd" = logs ]; then
-        "$JOURNALCTL" -u "$4.service" --since "@$(( $(date +%s) - $3 ))" -o cat --no-pager 2>/dev/null \
-          | python3 -I "$LIB/ops_logs.py" 4000 > "$RUN/ops.out"
-        ps=("${PIPESTATUS[@]}"); rc=$(( ps[0] | ps[1] ))
-      else
-        bash "$LIB/ops_sql.sh" "$3" > "$RUN/ops.out"
-        rc=$?
-      fi
+      # and the unit for logs, the template for sql, the unit for restart.
+      # Rows go to port 2 only. logs and sql end after OPS_TIMEOUT (rc 124).
+      case "$cmd" in
+        logs)
+          timeout "$OPS_TIMEOUT" "$JOURNALCTL" -u "$4.service" --since "@$(( $(date +%s) - $3 ))" -o cat --no-pager 2>/dev/null \
+            | python3 -I "$LIB/ops_logs.py" 4000 > "$RUN/ops.out"
+          ps=("${PIPESTATUS[@]}"); rc=$(( ps[0] | ps[1] )) ;;
+        sql)
+          timeout "$OPS_TIMEOUT" bash "$LIB/ops_sql.sh" "$3" > "$RUN/ops.out"
+          rc=$? ;;
+        restart)
+          do_restart "$3" > "$RUN/ops.out" 2>&1
+          rc=$? ;;
+        flags)
+          # Names and on/off only: ops_flags.py never prints a value.
+          python3 -I "$LIB/ops_flags.py" ${APP_ENV:+"$APP_ENV"} > "$RUN/ops.out" 2>/dev/null
+          rc=$? ;;
+      esac
       redact < "$RUN/ops.out" | while IFS= read -r line; do
         printf 'aroh-ops[%s]: %s\n' "$id" "$line" >&4
       done

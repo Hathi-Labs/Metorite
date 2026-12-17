@@ -61,7 +61,11 @@ orgs="$(echo "SELECT id FROM organization ORDER BY created_at, id;" | psql_as_ac
 script="$(mktemp)"; trap 'rm -f "$script"' EXIT
 gen_script "$tpl" <<< "$orgs" > "$script"
 n="$(sed -n 's/^-- organizations=//p' "$script")"
-psql_as_acb < "$script" 2>&1
-rc=$?
+# At most 3000 lines leave, for ALL the organizations together, so the
+# output stays well under the serial buffer of about 1 MB (task 6366). awk
+# reads every line, so psql never meets a closed pipe.
+psql_as_acb < "$script" 2>&1 \
+  | awk -v max=3000 'NR <= max { print } END { if (NR > max) printf "AROH-SQL-TRUNCATED lines=%d printed=%d\n", NR, max }'
+rc=${PIPESTATUS[0]}
 echo "AROH-SQL-SUMMARY template=$1 organizations=$n rc=$rc"
 exit "$rc"

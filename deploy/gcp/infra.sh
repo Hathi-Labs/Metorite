@@ -21,6 +21,8 @@
 #                                          (default acb-gateway), SINCE like 6h
 #   bash deploy/gcp/infra.sh sql TEMPLATE  one fixed read-only query
 #                                          (agent_run_timings, agent_run_summary)
+#   bash deploy/gcp/infra.sh restart UNIT  restart one live acb-* unit, then wait for its health
+#   bash deploy/gcp/infra.sh flags         the flag NAMES of the app .env, on or off (never a value)
 #   bash deploy/gcp/infra.sh psc           make the PSC endpoint of the Cloud SQL instance
 #   bash deploy/gcp/infra.sh configure [REF]  write the metadata of a VM that exists, attach
 #                                          its static IP. It never starts the VM. On
@@ -878,6 +880,11 @@ ops() {
     sql)
       [[ "${2:-}" =~ ^[a-z_]{1,64}$ ]] || fail "sql TEMPLATE: agent_run_timings or agent_run_summary"
       fields=",\"template\":\"$2\"" ;;
+    restart)
+      [[ "${2:-}" =~ ^(acb|acb-[a-z-]+)$ ]] || fail "restart UNIT: acb or an acb-* unit, such as acb-gateway"
+      fields=",\"unit\":\"$2\"" ;;
+    flags)
+      fields=",\"what\":\"names\"" ;;
   esac
   [ "$AROH_RELEASE_VIA" = metadata ] || [[ "$(ga_get agent | head -1)" == ready* ]] \
     || fail "$cmd needs the ops agent of $AROH_VM (RELEASE.md §11)"
@@ -911,5 +918,7 @@ case "$cmd" in
   rollback) rollback ;;
   logs)     ops logs "${1:-}" "${2:-}" ;;
   sql)      ops sql "${1:-}" ;;
-  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status, redeploy, release, rollback, logs or sql." ;;
+  restart)  ops restart "${1:-}" ;;
+  flags)    ops flags ;;
+  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status, redeploy, release, rollback, logs, sql, restart or flags." ;;
 esac

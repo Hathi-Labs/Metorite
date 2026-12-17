@@ -49,6 +49,7 @@
 > `LINK_DOWNLOAD_ON`. The app bar of Integrations shows "Download for Windows" (§3.8.17).
 > 🔨 **CONN-10c is BUILT** (2026-12-14, task 6331) and dark behind `CONNECT_GUIDE_ORGS`, with two
 > shapes: a Tally tile in Browse, and an On-prem rail entry. Ishaan kept both on 2026-12-14 (§3.8.17).
+> 📋 **CONN-11 is SPECIFIED** (2026-12-17, task 6371). The download answers 404 on both products. §3.8.16.10 holds the six slices.
 > 🔨 **LCJ-1 is BUILT** (2026-12-09, task 5677) and dark behind `CONNECT_GUIDE_ORGS`.
 > The Add menu shows "Connect Tally" and "Connect Business Central
 > (on-premises)". Each dialog shows the steps and opens the approval of LNK-4.
@@ -2178,6 +2179,46 @@ bash -n apps/connectors/tally_bridge/installer/macos/build_macos.sh
 ```
 
 **The ladder (D211).** Rung CONN-R1: Ishaan installs the Aroh Connector on a Mac, and Vijay installs it on a Windows machine. Each pairs it, and each sees a correct answer in the chat. Its demo task is 5626.
+
+##### 3.8.16.10 The download on both products (CONN-11, task 6371)
+
+Ishaan asked on 2026-12-17: Tally connect must be live on both products. Aroh shows the Aroh brand, and its installer connects to Aroh. Metorite shows the Metorite brand, and its installer connects to Metorite. It is one program with two brands.
+
+**What the audit found (2026-12-17).** `/connectors/download/installer` answers 404 on `mcp.metorite.com` and on `mcp.aroh.si`.
+
+- On both boxes, `LINK_DOWNLOAD_ON` is off and `CONNECTOR_DIST_DIR` is empty. No folder holds `tally-bridge-setup.exe`. No release step places it.
+- On Aroh, the whole edge answers 404. The edge template has no `AGENT_ACCESS_ENABLED`, no `REDIS_URL` and no `LINK_CONNECTOR_ORGS`. So the pairing fails too.
+- The installer workflow takes `link_url` as a free input that defaults to Metorite. An Aroh build with the default pairs with Metorite.
+- The workflow builds an unsigned installer and keeps it for 7 days. It publishes nothing to a box.
+
+**The design.** Each brand has one build. It writes a record (`dist-windows.json` or `dist-macos.json`) with the brand, the link URL, the version, the SHA-256, the size, the commit and the run id.
+
+A GitHub Release holds the file of each brand and version. One pin file for each box names the asset and its SHA-256. The placement step of the deploy downloads the asset and checks the SHA-256 and the brand. It writes the file as `tally-bridge-setup.exe` in the dist folder of the box.
+
+The edge reads only its own env file, so `CONNECTOR_DIST_DIR` goes in the edge file. `LINK_DOWNLOAD_ON` goes in the gateway file and in the edge file.
+
+| Slice | Task | Tier | Gate | Done when | Needs |
+|---|---|---|---|---|---|
+| CONN-11a | 6372 | STANDARD | AGENT-SAFE | The workflow takes `LINK_URL` from the brand, drops the free input and writes the record of each build. A test fails when the brand and the link URL disagree | CONN-10a |
+| CONN-11b | 6373 | STANDARD | AGENT-SAFE (deploy-write) | A release asset for each brand, a pin file for each box and a placement script. `test_connector_dist_brand.py` fails on a wrong brand or a wrong SHA-256 | CONN-11a |
+| CONN-11c | 6374 | HIGH | PRODUCTION ACT (deploy, env-write) | The Metorite box places the file and turns the download on. `curl -sI` answers 200 with the pinned size | CONN-11b, LNK-Q4 |
+| CONN-11d | 6375 | HIGH | PRODUCTION ACT (deploy, secrets) | The Aroh edge starts with the deploy and its template holds the keys of the door. A fence test reads the template | Answers of Ishaan |
+| CONN-11e | 6376 | STANDARD | PRODUCTION ACT (deploy) | The Aroh box places the file. `curl -sI` on `mcp.aroh.si` answers 200 | CONN-11b, CONN-11d |
+| CONN-11f | 6377 | STANDARD | AGENT-SAFE (owner preview) | The door serves the pkg on `/connectors/download/installer-macos`. The button "Download for macOS" shows | CONN-11b |
+
+**Fence (R7).** `tests/unit/test_connector_dist_brand.py`. It checks four things:
+- the pin file of each box names the brand of that box,
+- the link URL of each pin equals `https://` plus the `mcp_host` of the brand,
+- the placement script refuses a pin of the wrong brand and a wrong SHA-256,
+- the workflow derives `LINK_URL` from the brand.
+
+**Owner steps that stay with a person.**
+- The code-signing certificate and the Apple identity (LNK-Q3). Until then the installer has no signature. Windows shows "Unknown publisher" and macOS asks for Open Anyway.
+- The words of the data notice (LNK-Q2). They wait on Vijay for Metorite.
+- LNK-Q4 for Metorite: the place that serves the door.
+- No lane makes an IAM role or a service account key.
+
+**The ladder (D211).** Rung CONN-R2: an admin on each product opens Integrations and downloads the installer of that brand. The admin installs it, pairs it and gets an answer in the chat. Its demo task is 6371. A walk on production with a real Tally pairing closes the rung (D265).
 
 #### 3.8.17 Download and connect from the Integrations page (CONN-10b, CONN-10c)
 
