@@ -38,7 +38,7 @@ import {
   type RuleBody,
 } from "./whoCanUse";
 import { connectGuideOf } from "./connectGuide";
-import { accessStateOf, linkDownloadOf, linkFlagOf, type AccessState } from "./connectorPairing";
+import { accessStateOf, linkDownloadMacosOf, linkDownloadOf, linkFlagOf, type AccessState } from "./connectorPairing";
 import {
   MODEL_FAILED,
   actMessage,
@@ -145,6 +145,20 @@ export async function getLinkDownloadFlag(): Promise<boolean> {
     const res = await fetch("/api/integrations/connections", { cache: "no-store" });
     if (!res.ok) return false;
     return linkDownloadOf(await res.json().catch(() => null));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * CONN-11f: true when `LINK_DOWNLOAD_MACOS_ON` and `LINK_DOWNLOAD_ON` are on.
+ * Any failure reads as false, so no macOS button leads to a 404.
+ */
+export async function getLinkDownloadMacosFlag(): Promise<boolean> {
+  try {
+    const res = await fetch("/api/integrations/connections", { cache: "no-store" });
+    if (!res.ok) return false;
+    return linkDownloadMacosOf(await res.json().catch(() => null));
   } catch {
     return false;
   }

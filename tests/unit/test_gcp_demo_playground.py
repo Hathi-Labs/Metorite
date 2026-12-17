@@ -115,8 +115,13 @@ def test_playground_template_lines():
     app = _names(_read(ENV / "app.env.template"))
     for name in ("TEAM_CHATS_ORGS", "STUDIO_ORGS", "COMPANY_MAP_ORGS"):
         assert app[name] == "{{var:DEMO_ORGS}}", name
-    assert app["ARTIFACT_REGISTRY_ENABLED"] == "{{var:DEMO_ON}}"
-    assert app["CALENDAR_EVENTS"] == "{{var:DEMO_ON}}"
+    # Task 6359: the artifact registry is on for every org, not a demo switch.
+    assert app["ARTIFACT_REGISTRY_ENABLED"] == "true"
+    assert "{{var:DEMO_ON}}" not in _read(ENV / "app.env.template")
+    # Task 6359: calendars are on for every org, not a demo switch.
+    assert app["CALENDAR_EVENTS"] == "true"
+    assert app["CALENDAR_SYNC_READ"] == "*"
+    assert "CALENDAR_SYNC_WRITE" not in app
     assert app["ASSISTANT_CHAT_SUMMARY_ORGS"] != "{{var:DEMO_ORGS}}"
     render = _read(GCP / "render_env.sh")
     assert '[DEMO_ORGS]="$demo_org"' in render and '[DEMO_ON]="$demo_on"' in render
@@ -358,12 +363,14 @@ def test_step_8e_gives_the_seed_only_the_allowed_names(tmp_path: Path):
 
 
 @needs_bash
-def test_step_8e_stops_the_deploy_when_the_seed_fails(tmp_path: Path):
+def test_step_8e_reports_a_failed_seed_and_the_deploy_goes_on(tmp_path: Path):
+    """Task 6336: a failed seed never stops the deploy. Once signups exist,
+    the production guard refuses a re-seed, and a stop skipped every later
+    step (the signup mirror, the Console row, the evidence)."""
     r = _run_step(tmp_path, rc=3)
-    assert r.returncode != 0
     assert f"AROH-DEMO org={KAVERI_ORG} state=failed rc=3" in r.stdout.splitlines()
-    assert "FAIL 8e: the Kaveri demo seed failed (exit 3)" in r.stderr
-    assert "THE-DEPLOY-GOES-ON" not in r.stdout
+    assert "8e: the Kaveri demo seed failed (exit 3). The deploy goes on." in r.stdout
+    assert "THE-DEPLOY-GOES-ON" in r.stdout
     assert FAKE_PASSWORD not in r.stdout + r.stderr
 
 
@@ -634,7 +641,11 @@ def _render_app(tmp_path: Path, *, prod_play: str, ai: str = "vertex", boxwide: 
         'missing=""\n'
         "load() { cache[$1]=\"fake-$1\"; }\n"
         "prefix=aroh-prod base=example.test sql_ip=10.44.0.10 sslmode=verify-ca\n"
-        "demo_email=owner@example.test email_otp=false gmail_connect=false gmail_members=''\n"
+        "demo_email=owner@example.test email_otp=false ms_verified=false gmail_connect=false gmail_members=''\n"
+        # Task 6336: the sign-up block runs above the extracted code. Sign-up
+        # is off and never was (no marker in the temp AROH_ETC).
+        "self_signup=false signup_key=false signup_db=no\n"
+        f"AROH_ETC='{run_dir.as_posix()}'\n"
         "email_sync=false router_serving=true\n"
         "seed=none\n"
         + code
@@ -646,7 +657,10 @@ def _render_app(tmp_path: Path, *, prod_play: str, ai: str = "vertex", boxwide: 
     return _names(_read(out / "app.env"))
 
 
-BOX_SWITCHES = ("ARTIFACT_REGISTRY_ENABLED", "CALENDAR_EVENTS")
+# Task 6359: CALENDAR_EVENTS and ARTIFACT_REGISTRY_ENABLED left the box
+# switches. Both are on for every org, so no line follows the boxwide key.
+BOX_SWITCHES = ()
+EVERY_ORG = ("ARTIFACT_REGISTRY_ENABLED", "CALENDAR_EVENTS")
 AI_LINES = ("ASSISTANT_PROFILE_ENABLED", "ASSISTANT_PROFILE_ORGS", "ASSISTANT_CHAT_SUMMARY_ORGS",
             "EMAIL_INSIGHTS", "EMAIL_INSIGHTS_ORGS", "JOB_QUEUE")
 
@@ -663,8 +677,13 @@ def test_production_app_env_off_is_value_equal_and_on_never_has_ai(tmp_path: Pat
     assert off == unset
     for name in ("TEAM_CHATS_ORGS", "STUDIO_ORGS", "COMPANY_MAP_ORGS", "CRM_ORGS", "KNOWLEDGE_ORGS"):
         assert unset[name] == "", name
-    for name in ("ARTIFACT_REGISTRY_ENABLED", "CALENDAR_EVENTS", "CRM_ENABLED", "KNOWLEDGE_ENABLED"):
+    for name in ("CRM_ENABLED", "KNOWLEDGE_ENABLED"):
         assert unset[name] == "false", name
+    for name in EVERY_ORG:
+        assert unset[name] == on[name] == "true", name
+    # Task 6359: calendars render on, with or without the demo keys.
+    assert unset["CALENDAR_EVENTS"] == on["CALENDAR_EVENTS"] == "true"
+    assert unset["CALENDAR_SYNC_READ"] == on["CALENDAR_SYNC_READ"] == "*"
     # On: the same Kaveri lines as the test path, and only those. With no
     # boxwide key, the two box switches stay as main renders them.
     for name in ("TEAM_CHATS_ORGS", "STUDIO_ORGS", "COMPANY_MAP_ORGS", "CRM_ORGS", "KNOWLEDGE_ORGS"):
@@ -699,14 +718,14 @@ def test_the_prod_owner_goes_to_the_metadata_only_when_set(tmp_path: Path):
 
 
 @needs_bash
-def test_prod_boxwide_on_with_the_demo_key_turns_both_switches_on(tmp_path: Path):
+def test_prod_boxwide_on_with_the_demo_key_changes_no_line(tmp_path: Path):
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     base = _render_app(tmp_path / "a", prod_play="on")
     wide = _render_app(tmp_path / "b", prod_play="on", boxwide="on")
-    for name in BOX_SWITCHES:
-        assert base[name] == "false" and wide[name] == "true", name
-    assert {k for k in wide if wide[k] != base.get(k)} == set(BOX_SWITCHES)
+    assert wide == base
+    for name in EVERY_ORG:
+        assert base[name] == "true", name
 
 
 @needs_bash

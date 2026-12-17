@@ -19,11 +19,13 @@
 #      it is never on a command line. Ishaan approved this mint (D270, task
 #      5999, 2026-12-14).
 #   2. The members. scripts/aroh_console_ai_arm.py mirrors the members of
-#      Dewin (aroh-cc-key-org: its Console org is the org of the org key) and
-#      of the Kaveri demo (when aroh-demo-playground-prod is on) into the ONE
-#      Console org of the org key, so that org pays as before. It proves that
-#      each member resolves to that org with AI. A key that a new key replaces
-#      is revoked.
+#      each tenant org into its OWN Console org, as on Metorite (task 6350).
+#      Dewin (aroh-cc-key-org) keeps the org of the org key. The Kaveri demo
+#      (when aroh-demo-playground-prod is on) maps to the Console org with its
+#      slug, and the Console's provision door makes it when it is missing.
+#      The tool deletes the old Kaveri rows in Dewin's org. It proves that
+#      each member resolves to exactly one org with AI. A key that a new key
+#      replaces is revoked.
 #   3. The state. Only when every member resolves does it write
 #      /run/aroh/cc-ai-arm with the word `armed`. render_env.sh renders the
 #      deployment key and CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY=true only
@@ -46,10 +48,12 @@ umask 077
 #: The capabilities of the key: resolve, serve for the Router, and
 #: member_admin so that an invite mirrors the new member onto the Console
 #: (acb_auth.console_resolve.invite_member_on_console).
-#: 🔴 NOT provision. With provision, a self-signup would be placed on this box
-#: as a trial org, and a trial org may use AI at once. Task 6336 adds it only
-#: together with a hold that makes a self-signup org start with no AI.
-CC_KEY_CAPS="${CC_KEY_CAPS:-resolve,serve,member_admin}"
+#: `provision` (task 6336) is added below ONLY while the key aroh-self-signup
+#: is on: the self-serve signup mirrors the new org onto the Console with this
+#: key, as on Metorite. With sign-up off the key holds no provision. check-key
+#: counts a key with an unasked provision as absent, so a flip either way
+#: makes step 5b mint a key with exactly the asked set.
+CC_KEY_BASE_CAPS="resolve,serve,member_admin"
 key_file="$AROH_ETC/cc-deployment-key"
 state_file="$AROH_RUN/cc-ai-arm"
 org_key_file="$AROH_RUN/cc-org-key"
@@ -74,6 +78,12 @@ case "${switch:-off}" in
        rm -f "$org_key_file"; label=""; report off 0; exit 0 ;;
   on) ;;
   *) fail "aroh-cc-deployment-key must be on or off" ;;
+esac
+signup="$(md_key instance/attributes/aroh-self-signup)" || exit 1
+case "${signup:-off}" in
+  on) CC_KEY_CAPS="${CC_KEY_CAPS:-$CC_KEY_BASE_CAPS,provision}" ;;
+  off) CC_KEY_CAPS="${CC_KEY_CAPS:-$CC_KEY_BASE_CAPS}" ;;
+  *) fail "aroh-self-signup must be on or off" ;;
 esac
 label="$(deployment_label)" || exit 1
 key_org="$(md_key instance/attributes/aroh-cc-key-org)" || exit 1

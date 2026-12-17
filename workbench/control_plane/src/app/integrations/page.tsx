@@ -123,6 +123,9 @@ function IntegrationsPageInner() {
   const linkFailed = mcpOpen && linkFlag.data === undefined && linkFlag.error !== null;
   // LNK-5: the Download button of the pairing dialog. Read here, so it is known before the dialog opens.
   const downloadFlag = useCachedResource(canRead && canManage ? "integrations:link-download-flag" : null, api.getLinkDownloadFlag);
+  // CONN-11f: the macOS button needs its own flag, so it never leads to a 404.
+  const downloadMacosFlag = useCachedResource(canRead && canManage ? "integrations:link-download-macos-flag" : null, api.getLinkDownloadMacosFlag);
+  const macosOn = linkOn && downloadFlag.data === true && downloadMacosFlag.data === true;
   // CONN-10b (task 6330): the same signal and the same address put the button in the app bar too.
   const downloadHref = linkOn && downloadFlag.data === true ? downloadUrl() : null;
   // LCJ-1: "Connect Tally" and "Connect Business Central", while CONNECT_GUIDE_ORGS holds the org.
@@ -232,7 +235,7 @@ function IntegrationsPageInner() {
   const actions =
     canManage && !isMobile ? (
       <div className="flex items-center gap-2">
-        <ConnectorDownloadButton href={downloadHref} />
+        <ConnectorDownloadButton href={downloadHref} macos={macosOn} />
         <div ref={addRef} data-guide="integrations.add">
           <Button variant="secondary" size="sm" icon="Plus" onClick={openMenu} aria-haspopup="menu">
             Add
@@ -384,6 +387,7 @@ function IntegrationsPageInner() {
             ? { title: "Add another office", description: `Approve the ${programName()} on the other computer. It gets a new name.` }
             : {})}
           download={linkOn && downloadFlag.data === true}
+          downloadMacos={macosOn}
           onClose={() => {
             setPairing(false);
             setAnotherOf(null);
@@ -400,6 +404,7 @@ function IntegrationsPageInner() {
           kind={guide}
           rows={list.data ?? null}
           download={linkOn && downloadFlag.data === true}
+          downloadMacos={macosOn}
           codeFocus={guideAgain !== null}
           reconnectName={guideAgain}
           onClose={() => setGuide(null)}

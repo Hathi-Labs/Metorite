@@ -265,7 +265,7 @@ async def test_p5_the_operator_door_purge_deletes_the_row(db, monkeypatch) -> No
     async def _counts(*_a: Any, **_kw: Any) -> TeardownCounts:
         return TeardownCounts()
 
-    monkeypatch.setattr(operator, "_require_operator_token", lambda _t: None)
+    monkeypatch.setattr(operator, "_require_operator_token", lambda *_a: None)
     monkeypatch.setattr(offboard, "organization_id_for_slug", _org)
     monkeypatch.setattr(operator, "purge_identity_shadow", _none)
     monkeypatch.setattr(operator, "invalidate_for", lambda *_e: None)

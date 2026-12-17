@@ -1308,8 +1308,9 @@ class TestAimlApiIsRegistered:
             if isinstance(h, handlers.SystemOneHandler)
         }
         assert system_one == {"typesafe", "aimlapi"}
+        # Task 6347 (2026-12-15): Gemini joined on `decide`, on its own wire.
         assert handlers.native_vendors() == frozenset(
-            {"typesafe", "aimlapi", "sarvam", "assemblyai"}
+            {"typesafe", "aimlapi", "sarvam", "assemblyai", "gemini"}
         )
 
     def test_the_pairing_refuses_it_for_chat(self):
@@ -1869,6 +1870,385 @@ class TestTryADecisionOnTheReseller:
         assert Decimal(r.json()["vendor_cost_usd"]) == CALL_COST
         [(_, detail)] = _try_audits(db, email)
         assert detail["cost_source"] == "computed"
+
+
+# ── Task 6347: native_gemini end to end (dark) ──────────────────────────────
+# The unit fences are in `test_customer_console_decide_gemini.py`. This class
+# proves the door, the credential lookup and the meter with a real database.
+
+GEMINI_MODEL = "gemini/gemini-decide-fence"
+
+
+def _gemini_body(text_: str, tops: list[tuple[str, float]]) -> dict:
+    """One `generateContent` body in the documented shape."""
+    return {
+        "candidates": [{
+            "content": {"role": "model", "parts": [{"text": text_}]},
+            "finishReason": "STOP",
+            "logprobsResult": {"topCandidates": [{"candidates": [
+                {"token": t, "logProbability": lp} for t, lp in tops]}]},
+        }],
+        # Thought tokens bill as output, so the usage row must carry them.
+        "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 1,
+                          "thoughtsTokenCount": 4},
+    }
+
+
+class _GeminiVendor:
+    """Google behind `httpx.MockTransport`. The body depends on the question."""
+
+    def __init__(self) -> None:
+        self.status = 200
+        #: Question text → a status for that question only (a partial failure).
+        self.status_of: dict[str, int] = {}
+        self.requests: list[httpx.Request] = []
+
+    def transport(self) -> httpx.MockTransport:
+        import math
+
+        bodies = {
+            QUESTIONS["cold"]["instructions"]: _gemini_body(
+                "yes", [("yes", math.log(0.9)), ("no", math.log(0.1))]),
+            QUESTIONS["rule"]["instructions"]: _gemini_body(
+                "fyi", [("fy", math.log(0.8)), ("needs", math.log(0.2))]),
+            QUESTIONS["urgency"]["instructions"]: _gemini_body(
+                "high", [("high", 0.0)]),
+        }
+
+        def _reply(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            sent = json.loads(request.content)
+            data = json.loads(sent["contents"][0]["parts"][0]["text"])
+            status = self.status_of.get(data["question"], self.status)
+            if status != 200:
+                return httpx.Response(status, json={"error": {"message": "x"}})
+            return httpx.Response(200, json=bodies[data["question"]])
+        return httpx.MockTransport(_reply)
+
+
+@pytest.fixture
+def gemini_bound(db, monkeypatch):
+    """The operator's path for task 6347: declare `gemini/...` with
+    `native_gemini`, bind `tier-decide`, install a `gemini` key."""
+    google = _GeminiVendor()
+    monkeypatch.setitem(handlers.NATIVE_HANDLERS, "native_gemini",
+                        handlers.GeminiHandler(transport=google.transport()))
+    since = _bind_decide(db, [GEMINI_MODEL], invocation="native_gemini", provider="gemini")
+    yield google
+    _unbind_decide(db, [GEMINI_MODEL], since, provider="gemini")
+
+
+@_DB
+class TestGeminiEndToEnd:
+    """R8: a real call through `POST /v1/decide` on the Gemini handler."""
+
+    def test_the_door_answers_our_shape_and_meters_tokens(
+        self, client, db, org, gemini_bound
+    ):
+        r = _decide(client, org["key"])
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["tier"] == "tier-decide"
+        answers = body["answers"]
+        assert answers["cold"] == {"type": "boolean", "probability": pytest.approx(0.9)}
+        assert answers["rule"]["choice"] == "fyi"
+        assert answers["urgency"]["level"] == "high"
+        assert "gemini" not in r.text.lower()
+        [row] = _rows(db, org["id"])
+        assert row.model == GEMINI_MODEL
+        # 3 x (1 answer token + 4 thought tokens).
+        assert (row.prompt_tokens, row.completion_tokens) == (300, 15)
+        assert row.metering_fault is None
+        # Google saw the credential in the header and the bare model in the URL.
+        request = gemini_bound.requests[-1]
+        assert request.headers["x-goog-api-key"] == "sk-gemini-fence"
+        assert "sk-gemini-fence" not in str(request.url)
+        assert str(request.url).endswith("/models/gemini-decide-fence:generateContent")
+
+    @pytest.mark.parametrize("vendor_status, ours", [(429, 429), (500, 502)])
+    def test_a_vendor_failure_maps_as_jev_does(
+        self, client, db, org, gemini_bound, vendor_status, ours
+    ):
+        gemini_bound.status = vendor_status
+        r = _decide(client, org["key"])
+        assert r.status_code == ours, r.text
+        assert _rows(db, org["id"]) == []
+
+    def test_a_partial_failure_meters_the_paid_tokens(self, client, db, org, gemini_bound):
+        """Review P1. Two questions were paid and one got a 429. The walk is
+        terminal, and the door writes ONE row with the paid tokens, so the
+        spend cap sees them. The caller still reads the 429."""
+        gemini_bound.status_of = {QUESTIONS["urgency"]["instructions"]: 429}
+        r = _decide(client, org["key"])
+        assert r.status_code == 429, r.text
+        [row] = _rows(db, org["id"])
+        assert row.model == GEMINI_MODEL
+        assert (row.prompt_tokens, row.completion_tokens) == (200, 10)
+        assert len(gemini_bound.requests) == 3
+
+    def test_the_capability_write_accepts_the_pair_for_decide_only(self, client, db):
+        model = f"gemini/pair-{uuid.uuid4().hex[:6]}"
+        r = client.post("/catalog/capabilities", headers=OP, json={
+            "model": model, "task": "chat", "invocation": "native_gemini"})
+        assert r.status_code == 400, r.text
+        r = client.post("/catalog/capabilities", headers=OP, json={
+            "model": "aimlapi/typesafe/jev", "task": "decide",
+            "invocation": "native_gemini"})
+        assert r.status_code == 400, r.text
+        assert "'gemini'" in r.json()["detail"]
+
+
+# ── Task 6360: native_gemini_decisions end to end (dark) ────────────────────
+# The unit fences are in `test_customer_console_decide_gemini_decisions.py`.
+# This class proves the door, the credential lookup, the failover from Jev
+# and the meter with a real database.
+
+GD_MODEL = "gemini/gemini-decision-fence"
+GD_INPUT_TOKENS = 640
+
+
+def _gd_body() -> dict:
+    """One Decisions body in the documented shape, for QUESTIONS in order."""
+    return {
+        "answers": {
+            "q0": {"type": "noul", "noul": 0.9, "confidence": 0.8},
+            "q1": {"type": "choice", "choice": "fyi",
+                   "probabilities": {"fyi": 0.8, "needs_reply": 0.15, "none": 0.05},
+                   "confidence": 0.7},
+            "q2": {"type": "score", "score": 1.9,
+                   "legend": {"0": "can wait", "1": "this week", "2": "today"},
+                   "probabilities": {"0": 0.05, "1": 0.0, "2": 0.95},
+                   "confidence": 0.6},
+        },
+        "usage": {"total_input_tokens": GD_INPUT_TOKENS,
+                  "input_tokens_by_modality": [{"modality": "TEXT",
+                                                "tokens": GD_INPUT_TOKENS}],
+                  "total_output_tokens": 0, "total_tokens": GD_INPUT_TOKENS},
+    }
+
+
+def _bind_chain(db, steps: list[tuple[str, str, str]]):
+    """Bind ``(model, invocation, provider)`` steps as ranks 1..n of
+    `tier-decide`, with ONE ``effective_from``, and a key for each vendor."""
+    from datetime import UTC, datetime, timedelta
+
+    since = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(
+        microseconds=uuid.uuid4().int % 86_400_000_000)
+    with db.begin() as c:
+        for rank, (model, invocation, provider) in enumerate(steps, start=1):
+            c.execute(text(
+                "INSERT INTO model_capability (model, task, invocation, streams) "
+                "VALUES (:m, 'decide', :v, FALSE)"), {"m": model, "v": invocation})
+            c.execute(text(
+                "INSERT INTO model_profile (model, vendor_input_per_1m_usd, "
+                " vendor_output_per_1m_usd, context_window) "
+                "VALUES (:m, :i, :o, 64000)"),
+                {"m": model, "i": INPUT_PER_1M, "o": OUTPUT_PER_1M})
+            c.execute(text(
+                "INSERT INTO tier_binding (tier, model, task, rank, effective_from) "
+                "VALUES ('tier-decide', :m, 'decide', :r, :f)"),
+                {"m": model, "r": rank, "f": since})
+            c.execute(text(
+                "INSERT INTO provider_credential (provider, secret_enc, label) "
+                "VALUES (:p, :s, :l) ON CONFLICT DO NOTHING"),
+                {"p": provider, "s": router_mod.encrypt_secret(f"sk-{provider}-fence"),
+                 "l": _FENCE_LABEL})
+    return since
+
+
+def _unbind_chain(db, steps: list[tuple[str, str, str]], since) -> None:
+    for model, _, provider in steps:
+        _unbind_decide(db, [model], since, provider=provider)
+
+
+@pytest.fixture
+def gd_vendor(monkeypatch):
+    """The real `GeminiDecisionsHandler`, answering a recorded body."""
+    google = _Vendor(body=_gd_body())
+    monkeypatch.setitem(handlers.NATIVE_HANDLERS, "native_gemini_decisions",
+                        handlers.GeminiDecisionsHandler(transport=google.transport()))
+    return google
+
+
+@pytest.fixture
+def gd_bound(db, gd_vendor):
+    """The operator's path for task 6360: `gemini/gemini-decision-*` with
+    `native_gemini_decisions` alone on `tier-decide`, and a `gemini` key."""
+    steps = [(GD_MODEL, "native_gemini_decisions", "gemini")]
+    since = _bind_chain(db, steps)
+    yield gd_vendor
+    _unbind_chain(db, steps, since)
+
+
+@pytest.fixture
+def gd_behind_jev(db, vendor, gd_vendor):
+    """The planned Aroh chain: Jev first, the Decisions API as the backup."""
+    steps = [(JEV, "native_typesafe", "typesafe"),
+             (GD_MODEL, "native_gemini_decisions", "gemini")]
+    since = _bind_chain(db, steps)
+    yield vendor, gd_vendor
+    _unbind_chain(db, steps, since)
+
+
+@pytest.fixture
+def gd_ahead_of_jev(db, vendor, gd_vendor):
+    """The Aroh chain that Ishaan chose on 2026-12-16: the Decisions API
+    first, Jev as the backup."""
+    steps = [(GD_MODEL, "native_gemini_decisions", "gemini"),
+             (JEV, "native_typesafe", "typesafe")]
+    since = _bind_chain(db, steps)
+    yield vendor, gd_vendor
+    _unbind_chain(db, steps, since)
+
+
+@_DB
+class TestGeminiDecisionsEndToEnd:
+    """R8: a real call through `POST /v1/decide` on the Decisions handler."""
+
+    def test_the_door_answers_our_shape_and_meters_input_tokens(
+        self, client, db, org, gd_bound
+    ):
+        r = _decide(client, org["key"])
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["tier"] == "tier-decide"
+        answers = body["answers"]
+        assert answers["cold"] == {"type": "boolean", "probability": pytest.approx(0.9)}
+        assert answers["rule"]["choice"] == "fyi"
+        assert answers["urgency"]["level"] == "high"
+        assert answers["urgency"]["probabilities"] == {
+            "low": 0.05, "mid": 0.0, "high": 0.95}
+        assert "gemini" not in r.text.lower()
+        assert "legend" not in r.text
+        [row] = _rows(db, org["id"])
+        assert row.model == GD_MODEL
+        assert (row.prompt_tokens, row.completion_tokens) == (GD_INPUT_TOKENS, 0)
+        assert row.metering_fault is None
+        # ONE call. Google saw the key in the header and the bare model.
+        [request] = gd_bound.requests
+        assert request.headers["x-goog-api-key"] == "sk-gemini-fence"
+        assert "sk-gemini-fence" not in str(request.url)
+        assert str(request.url).endswith("/v1beta/decisions")
+        sent = json.loads(request.content)
+        assert sent["model"] == "gemini-decision-fence"
+        assert list(sent["questions"]) == ["q0", "q1", "q2"]
+
+    def test_jev_down_fails_over_to_the_decisions_api(
+        self, client, db, org, gd_behind_jev
+    ):
+        jev, google = gd_behind_jev
+        jev.status = 503
+        r = _decide(client, org["key"])
+        assert r.status_code == 200, r.text
+        assert r.json()["answers"]["rule"]["choice"] == "fyi"
+        assert len(jev.requests) == 1
+        assert len(google.requests) == 1
+        [row] = _rows(db, org["id"])
+        assert row.model == GD_MODEL
+        assert row.prompt_tokens == GD_INPUT_TOKENS
+
+    def test_the_decisions_api_down_fails_over_to_jev(
+        self, client, db, org, gd_ahead_of_jev
+    ):
+        jev, google = gd_ahead_of_jev
+        google.status = 503
+        google.body = {"error": {"code": 503, "message": "x"}}
+        r = _decide(client, org["key"])
+        assert r.status_code == 200, r.text
+        assert len(google.requests) == 1
+        assert len(jev.requests) == 1
+        [row] = _rows(db, org["id"])
+        assert row.model == JEV
+
+    def test_a_dead_gemini_key_fails_over_to_jev(
+        self, client, db, org, gd_ahead_of_jev
+    ):
+        """Google refuses a wrong or expired key with a 400. The handler
+        makes it a 401, so the walk goes on to Jev (task 6360 review P1)."""
+        jev, google = gd_ahead_of_jev
+        google.status = 400
+        google.body = {"error": {
+            "code": 400, "message": "API key not valid.", "status": "INVALID_ARGUMENT",
+            "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                         "reason": "API_KEY_INVALID"}]}}
+        r = _decide(client, org["key"])
+        assert r.status_code == 200, r.text
+        assert len(google.requests) == 1
+        assert len(jev.requests) == 1
+        [row] = _rows(db, org["id"])
+        assert row.model == JEV
+
+    def test_a_paid_unreadable_answer_never_pays_jev_too(
+        self, client, db, org, gd_ahead_of_jev
+    ):
+        """The Decisions API was paid. The error is terminal, so the chain
+        stops there: Jev gets no call, and ONE row meters the paid tokens."""
+        jev, google = gd_ahead_of_jev
+        body = _gd_body()
+        body["answers"]["q1"]["choice"] = "not-an-option"
+        google.body = body
+        r = _decide(client, org["key"])
+        assert r.status_code == 502, r.text
+        assert len(google.requests) == 1
+        assert jev.requests == []
+        [row] = _rows(db, org["id"])
+        assert row.model == GD_MODEL
+        assert (row.prompt_tokens, row.completion_tokens) == (GD_INPUT_TOKENS, 0)
+
+    @pytest.mark.parametrize("vendor_status, ours", [(429, 429), (500, 502)])
+    def test_a_vendor_failure_maps_as_jev_does(
+        self, client, db, org, gd_bound, vendor_status, ours
+    ):
+        gd_bound.status = vendor_status
+        gd_bound.body = {"error": {"code": vendor_status, "message": "x"}}
+        r = _decide(client, org["key"])
+        assert r.status_code == ours, r.text
+        assert _rows(db, org["id"]) == []
+
+    def test_a_safety_block_is_a_400_with_no_row(self, client, db, org, gd_bound):
+        gd_bound.status = 400
+        gd_bound.body = {"error": {"code": "safety", "message": "the text XYZZY"}}
+        r = _decide(client, org["key"])
+        assert r.status_code == 400, r.text
+        assert "XYZZY" not in r.text
+        assert _rows(db, org["id"]) == []
+
+    def test_an_unreadable_paid_answer_meters_the_paid_tokens(
+        self, client, db, org, gd_bound
+    ):
+        """The 200 was paid. The error is terminal, and the door writes ONE
+        row with the paid tokens, so the spend cap sees them."""
+        body = _gd_body()
+        body["answers"]["q1"]["choice"] = "not-an-option"
+        gd_bound.body = body
+        r = _decide(client, org["key"])
+        assert r.status_code == 502, r.text
+        [row] = _rows(db, org["id"])
+        assert row.model == GD_MODEL
+        assert (row.prompt_tokens, row.completion_tokens) == (GD_INPUT_TOKENS, 0)
+
+    def test_the_capability_write_judges_the_model_id(self, client, db):
+        model = f"gemini/gemini-decision-pair-{uuid.uuid4().hex[:6]}"
+        try:
+            r = client.post("/catalog/capabilities", headers=OP, json={
+                "model": model, "task": "decide",
+                "invocation": "native_gemini_decisions"})
+            assert r.status_code == 200, r.text
+        finally:
+            with db.begin() as c:
+                c.execute(text("DELETE FROM model_capability WHERE model = :m"),
+                          {"m": model})
+        r = client.post("/catalog/capabilities", headers=OP, json={
+            "model": "gemini/gemini-3.6-flash", "task": "decide",
+            "invocation": "native_gemini_decisions"})
+        assert r.status_code == 400, r.text
+        r = client.post("/catalog/capabilities", headers=OP, json={
+            "model": model, "task": "chat", "invocation": "native_gemini_decisions"})
+        assert r.status_code == 400, r.text
+        # The other direction: `native_gemini` cannot call a Decisions model.
+        r = client.post("/catalog/capabilities", headers=OP, json={
+            "model": model, "task": "decide", "invocation": "native_gemini"})
+        assert r.status_code == 400, r.text
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard():

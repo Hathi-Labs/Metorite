@@ -6,7 +6,16 @@
 # Two clones of one commit (startup.sh). Root runs code from SRC only. The app
 # runs from APP, which acb owns, so root runs no file of APP.
 SRC=/usr/local/lib/aroh/src
-APP=/opt/acb/app
+# APP is the live path that every unit names. In the release layout (AROH-REL,
+# task 6345) it is a symlink to RELEASES/<sha>. release.sh builds the next
+# release in its own folder, and sets AROH_APP_DIR to that folder for the
+# build steps only. Any other value stops the script.
+APP_LINK=/opt/acb/app
+AROH_RELEASES=/opt/aroh/releases
+AROH_SHARED=/opt/aroh/shared
+APP="${AROH_APP_DIR:-$APP_LINK}"
+[[ "$APP" == "$APP_LINK" || "$APP" =~ ^/opt/aroh/releases/[0-9a-f]{40}$ ]] \
+  || { printf '\n!! [aroh] AROH_APP_DIR must be %s or %s/<sha>, not %s\n' "$APP_LINK" "$AROH_RELEASES" "$APP" >&2; exit 1; }
 GCP_DIR="$SRC/deploy/gcp"
 HOSTINGER_DIR="$SRC/deploy/hostinger"
 AROH_ETC=/etc/aroh

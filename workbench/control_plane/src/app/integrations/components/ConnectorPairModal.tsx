@@ -115,6 +115,7 @@ export function CodeStep({
   disabled = false,
   blocked = null,
   downloadHref = null,
+  downloadMacos = false,
   intro = null,
   outro = null,
   codeFocus = false,
@@ -133,6 +134,8 @@ export function CodeStep({
   blocked?: string | null;
   /** LNK-5: where the installer downloads. Null draws no button (the signal is off). */
   downloadHref?: string | null;
+  /** CONN-11f: the macOS button shows too. */
+  downloadMacos?: boolean;
   /** LCJ-1: the guide above the code field. Null draws nothing. */
   intro?: React.ReactNode;
   /** LCJ-1: the guide below the code field. Null draws nothing. */
@@ -184,7 +187,7 @@ export function CodeStep({
                 <p className="min-w-0 text-xs text-muted-foreground">
                   {`Is the ${programName()} not on that computer yet? Install it first. It then shows the code.`}
                 </p>
-                <ConnectorDownloadButton href={downloadHref} />
+                <ConnectorDownloadButton href={downloadHref} macos={downloadMacos} />
               </div>
             ) : null}
             {blocked ? (
@@ -484,6 +487,7 @@ export function DoneStep({
 export default function ConnectorPairModal({
   rows,
   download = false,
+  downloadMacos = false,
   title = "Connect a computer",
   description = `Approve the ${programName()} that runs on the computer.`,
   size = "md",
@@ -500,6 +504,8 @@ export default function ConnectorPairModal({
   rows: readonly Connection[] | null;
   /** LNK-5: `LINK_DOWNLOAD_ON` is on, as the page read it. */
   download?: boolean;
+  /** CONN-11f: `LINK_DOWNLOAD_MACOS_ON` is on too, as the page read it. */
+  downloadMacos?: boolean;
   /** LCJ-1: the words and the guide of a connect dialog. The defaults are LNK-4's. */
   title?: string;
   description?: string;
@@ -692,6 +698,7 @@ export default function ConnectorPairModal({
           disabled={off || rules.loading}
           blocked={blocked}
           downloadHref={downloadHref}
+          downloadMacos={download && downloadMacos}
           intro={intro}
           outro={outro}
           codeFocus={codeFocus}
