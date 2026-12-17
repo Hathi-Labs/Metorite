@@ -34,7 +34,8 @@ DATA = b"MZ fake installer bytes"
 SHA = hashlib.sha256(DATA).hexdigest()
 
 
-def _run(pin: Path, brand: str, dest: Path, source: Path | None = None):
+def _run(pin: Path, brand: str, dest: Path, source: Path | None = None,
+         name: str | None = None):
     cmd = [
         sys.executable,
         str(SCRIPT),
@@ -47,6 +48,8 @@ def _run(pin: Path, brand: str, dest: Path, source: Path | None = None):
     ]
     if source:
         cmd += ["--source", str(source)]
+    if name:
+        cmd += ["--name", name]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=60)
 
 
@@ -95,11 +98,33 @@ def test_pin_link_url_is_brand_host(brand):
 
 
 @pytest.mark.parametrize("brand", ["metorite", "aroh"])
-def test_pins_start_unpublished(brand, dest):
+def test_a_published_pin_names_its_own_release_asset(brand):
+    """The pin names the release asset of its own brand, with a SHA-256 and a size.
+
+    Mutation: point the aroh pin at the metorite asset and this test fails.
+    """
     pin = json.loads(PINS[brand].read_text(encoding="utf-8"))
-    assert pin["state"] == "unpublished"
-    assert pin["asset_url"] is None and pin["sha256"] is None
-    r = _run(PINS[brand], brand, dest)
+    assert pin["state"] == "published"
+    product = {"metorite": "Metorite", "aroh": "Aroh"}[brand]
+    tag = f"connector-{pin['version']}-{brand}"
+    want = f"https://github.com/Hathi-Labs/Metorite/releases/download/{tag}/{product}ConnectorSetup-{pin['version']}.exe"
+    assert pin["asset_url"] == want
+    assert len(pin["sha256"]) == 64 and set(pin["sha256"]) <= set("0123456789abcdef")
+    assert isinstance(pin["size"], int) and pin["size"] > 1_000_000
+
+
+def test_both_pins_carry_one_version():
+    a = json.loads(PINS["metorite"].read_text(encoding="utf-8"))
+    b = json.loads(PINS["aroh"].read_text(encoding="utf-8"))
+    assert a["version"] == b["version"]
+
+
+def test_an_unpublished_pin_is_refused(tmp_path, dest):
+    pin = json.loads(PINS["aroh"].read_text(encoding="utf-8"))
+    pin.update(state="unpublished", version=None, asset_url=None, sha256=None, size=None)
+    path = tmp_path / "unpublished.json"
+    path.write_text(json.dumps(pin), encoding="utf-8")
+    r = _run(path, "aroh", dest)
     assert r.returncode == 1
     assert list(dest.iterdir()) == []
 
@@ -152,6 +177,23 @@ def test_good_source_placed(brand, tmp_path, src, dest):
     assert r.returncode == 0, r.stderr
     assert [p.name for p in dest.iterdir()] == ["tally-bridge-setup.exe"]
     assert (dest / "tally-bridge-setup.exe").read_bytes() == DATA
+
+
+def test_pkg_name_is_placed(tmp_path, src, dest):
+    pin = _published(tmp_path)
+    r = _run(pin, "metorite", dest, src, name="tally-bridge-setup.pkg")
+    assert r.returncode == 0, r.stderr
+    assert [p.name for p in dest.iterdir()] == ["tally-bridge-setup.pkg"]
+    assert (dest / "tally-bridge-setup.pkg").read_bytes() == DATA
+
+
+@pytest.mark.parametrize("name", ["evil.exe", "../x.pkg", "update.json", "tally-bridge-setup.msi"])
+def test_other_name_is_refused(name, tmp_path, src, dest):
+    pin = _published(tmp_path)
+    r = _run(pin, "metorite", dest, src, name=name)
+    assert r.returncode == 1
+    assert "REFUSED" in r.stderr
+    assert list(dest.iterdir()) == []
 
 
 def test_box_brand_defaults_from_env(tmp_path, src, dest, monkeypatch):

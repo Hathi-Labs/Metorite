@@ -34,9 +34,9 @@ def _flow() -> dict:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
 
-def test_the_workflow_inputs_are_brand_and_version_only():
+def test_the_workflow_inputs_are_brand_version_and_publish():
     inputs = _flow()[True]["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"brand", "version"}
+    assert set(inputs) == {"brand", "version", "publish"}
     # The brand choice is the brand table, no more and no less.
     assert set(inputs["brand"]["options"]) == set(BRANDS)
 
@@ -65,10 +65,25 @@ def test_a_dist_record_refuses_a_link_url_of_another_brand(tmp_path):
     def run(brand: str, url: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             [
-                sys.executable, str(SCRIPT), "dist-json", "--brand", brand,
-                "--link-url", url, "--version", "1.2.3", "--sha256", "ab" * 32,
-                "--size", "42", "--commit", "deadbeef", "--run-id", "7",
-                "--out", str(tmp_path / f"{brand}.json"),
+                sys.executable,
+                str(SCRIPT),
+                "dist-json",
+                "--brand",
+                brand,
+                "--link-url",
+                url,
+                "--version",
+                "1.2.3",
+                "--sha256",
+                "ab" * 32,
+                "--size",
+                "42",
+                "--commit",
+                "deadbeef",
+                "--run-id",
+                "7",
+                "--out",
+                str(tmp_path / f"{brand}.json"),
             ],
             capture_output=True,
             text=True,
@@ -110,3 +125,38 @@ def test_each_job_derives_the_link_url_and_uploads_its_dist_record():
         assert record in upload["with"]["path"]
     text = WORKFLOW.read_text(encoding="utf-8")
     assert len(re.findall(r"steps\.link\.outputs\.link_url", text)) == 4
+
+
+def test_the_publish_job_is_gated_and_never_overwrites():
+    flow = _flow()
+    inputs = flow[True]["workflow_dispatch"]["inputs"]
+    assert inputs["publish"]["type"] == "boolean" and inputs["publish"]["default"] is False
+    jobs = flow["jobs"]
+    job = jobs["publish"]
+    assert "inputs.publish" in job["if"]
+    assert job["needs"] == ["windows"]
+    # Write access sits on the publish job only.
+    assert job["permissions"] == {"contents": "write"}
+    assert flow["permissions"] == {"contents": "read"}
+    assert [n for n, j in jobs.items() if "permissions" in j] == ["publish"]
+    run = "\n".join(s.get("run", "") for s in job["steps"])
+    assert 'tag="connector-${version}-${BRIDGE_BRAND}"' in run
+    assert "gh release create" in run
+    for word in ("--clobber", "gh release upload", "gh release edit", "--force"):
+        assert word not in run, word
+    assert "ConnectorSetup-${version}.exe" in run
+    assert "unsigned" in run.lower() or "UNSIGNED" in run
+    (up,) = [s for s in job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
+    assert up["with"]["name"] == "connector-pin-${{ inputs.brand }}"
+    # Each action pins a tag, the same as the other jobs.
+    for step in job["steps"]:
+        if "uses" in step:
+            assert re.search(r"@v\d+(\.\d+)*$", step["uses"]), step["uses"]
+
+
+def test_publish_checks_fail_closed_and_hash_the_file():
+    """Mutation: go back to `> /dev/null 2>&1` checks and this test fails."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "release not found" in text
+    assert "HTTP 404" in text
+    assert 'sha256sum "$file"' in text

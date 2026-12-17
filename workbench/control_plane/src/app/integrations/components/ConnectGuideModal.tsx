@@ -58,11 +58,14 @@ function StepPicture({ step }: { step: GuideStep }) {
 export function GuideSteps({
   kind,
   downloadHref,
+  downloadMacos = false,
   onCopy,
 }: {
   kind: GuideKind;
   /** Null draws no Download button: the signal is off, or the brand has no host. */
   downloadHref: string | null;
+  /** `LINK_DOWNLOAD_MACOS_ON` is on, as the page read it. */
+  downloadMacos?: boolean;
   onCopy: (text: string) => void;
 }) {
   const steps = guideSteps(kind);
@@ -78,7 +81,7 @@ export function GuideSteps({
         ))}
       </ol>
       <div className="flex flex-wrap items-center gap-2">
-        <ConnectorDownloadButton href={downloadHref} />
+        <ConnectorDownloadButton href={downloadHref} macos={downloadMacos} />
         <Button variant="secondary" size="sm" icon="Copy" onClick={() => onCopy(copyText(kind, downloadHref))}>
           Copy these steps
         </Button>
@@ -147,6 +150,7 @@ export default function ConnectGuideModal({
   kind,
   rows,
   download = false,
+  downloadMacos = false,
   codeFocus = false,
   reconnectName = null,
   onClose,
@@ -162,6 +166,8 @@ export default function ConnectGuideModal({
   rows: readonly Connection[] | null;
   /** `LINK_DOWNLOAD_ON` is on, as the page read it (`link_download`). */
   download?: boolean;
+  /** `LINK_DOWNLOAD_MACOS_ON` is on too, as the page read it. */
+  downloadMacos?: boolean;
   onClose: () => void;
   onPaired: () => void;
   /** Re-read the connection list: the page passes `invalidateConnections`. */
@@ -185,7 +191,7 @@ export default function ConnectGuideModal({
       size="lg"
       codeFocus={codeFocus}
       reconnectName={reconnectName}
-      intro={<GuideSteps kind={kind} downloadHref={downloadHref} onCopy={copy} />}
+      intro={<GuideSteps kind={kind} downloadHref={downloadHref} downloadMacos={downloadMacos} onCopy={copy} />}
       outro={<GuideTrouble kind={kind} />}
       doneLine={({ machine, name, priorStamp }) => (
         <GuideLiveLine kind={kind} machine={machine} name={name} priorStamp={priorStamp} rows={rows} onPoll={onPoll} />
