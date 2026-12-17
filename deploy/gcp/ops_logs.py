@@ -38,6 +38,13 @@ EVENTS = frozenset({
     # The gateway's /v1 relay to the Router: the status of each call, timed.
     "v1.router_stream_refused", "v1.router_stream_served", "v1.router_served",
     "v1.router_unavailable",
+    # Task 6395: the gateway's best-effort member mirror onto the Console. A
+    # refusal there leaves the person with no Console membership, and then
+    # every Router call for them answers 403. Only the status number stays.
+    "member_invite_console_refused", "member_invite_console_status_mismatch",
+    "member_invite_console_unavailable", "member_invite_console_failed",
+    "member_remove_console_refused", "member_remove_console_unavailable",
+    "member_remove_console_failed", "member_remove_console_owner_transferred",
 })
 # Text fields that the order names (task 6362 comment f8414acd), plus the
 # route words. The value must be a short plain word, or the field goes.
@@ -63,10 +70,12 @@ REASON = re.compile(r"""['"]reason['"]\s*:\s*['"]([a-z_]{1,40})['"]""")
 # Task 6395: a uvicorn access line of the Console Router door, such as
 # `INFO:     127.0.0.1:5012 - "POST /v1/chat/completions HTTP/1.1" 403 Forbidden`.
 # It becomes `- http.status method=POST path=/v1/chat/completions status=403`.
-# The address goes. Only the fixed Router doors of customer_console/main.py
-# leave, so no name or id in a path can leave.
+# The address goes. Only the fixed Router doors of customer_console/main.py,
+# and the fixed member and seat admin doors (task 6395), leave, so no name or
+# id in a path can leave.
 ACCESS = re.compile(
-    r'"(POST) (/v1/(?:chat/completions|audio/transcriptions|images/generations|audio/speech|embeddings|decide))'
+    r'"(POST) (/v1/(?:chat/completions|audio/transcriptions|images/generations|audio/speech|embeddings|decide)'
+    r'|/registry/(?:members|members/remove|seats))'
     r' HTTP/[0-9.]+" ([1-5][0-9]{2})(?:\s|$)'
 )
 # Task 6395: the Console Router logs a refusal through stdlib logging with no
