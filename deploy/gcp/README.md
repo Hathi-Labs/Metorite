@@ -326,22 +326,38 @@ and `tests/unit/test_gcp_deploy.py`.
 The service is `apps/services/wa_group_trial`. It holds one linked device for
 each org, and it only listens. Each org connects its number on the page Team
 chats, with Connect WhatsApp (`project-docs/specs/team_chats.md` §7.12). The
-parity overlay opens that button for every org (`TEAM_CHATS_CONNECT_ORGS=*`).
+parity overlay opens that button for every org (`TEAM_CHATS_CONNECT_ORGS=*`
+and `TEAM_CHATS_ORGS=*`).
 
 **What the deploy does.** The key `aroh-wa-link` controls all of it. With
 `on`:
 
 1. Each render runs `wa_link.sh secret`. It makes the store key and the env
-   file in `/etc/acb-wa-group-trial` (root, 0600) when they do not exist. Then
-   the render writes the same secret into the gateway env as
+   file in `/etc/acb-wa-group-trial` (root, 0600) when they do not exist.
+   Then the render writes the same secret into the gateway env as
    `WA_GROUP_TRIAL_SECRET`.
-2. Each deploy runs `wa_link.sh apply` after the gateway is up, as step 7c.
-   It builds the binary from the root clone in the image `golang:1.26.12`. It
-   installs the Hostinger unit with the drop-in `60-aroh-wa-link.conf`, then
-   enables the unit and restarts it on the new binary.
-3. The unit runs as its own user, `acb-wa-trial`. The drop-in denies the
-   metadata server, and it hides `/opt/aroh`, `/etc/aroh` and `/run/aroh`.
-   The service reaches WhatsApp through Cloud NAT.
+2. The render writes the secret only when the final env opens the door. That
+   env must hold a value in `TEAM_CHATS_CONNECT_ORGS` and in `TEAM_CHATS_ORGS`
+   after each overlay. If not, the render writes the line empty, and the
+   gateway answers a plain 404. So a held-back overlay or `parity=off` never
+   gives a secret to a gateway that turns each message away.
+3. Each deploy runs `wa_link.sh apply` after the gateway is up, as step 7c.
+   It builds the binary from the root clone in the image `golang:1.26.12`.
+   It builds only when the git tree of the service changed. It installs the
+   Hostinger unit with the drop-in `60-aroh-wa-link.conf`, then enables the
+   unit.
+4. The step restarts the unit only when the binary, a unit file or the env
+   file of the service changed. Each restart makes each device connect to
+   WhatsApp again, and the unit allows five starts in one hour. A unit that
+   is enabled and stopped gets one start.
+5. The unit runs as its own user, `acb-wa-trial`. The drop-in denies the
+   metadata server, and it hides `/opt/aroh`, `/etc/aroh`, `/run/aroh`,
+   `/usr/local/lib/aroh` and `/var/lib/aroh`. The VM has an external IP. On
+   `aroh-prod-1` that is the static `aroh-prod-ip`, so WhatsApp sees that
+   address, not Cloud NAT.
+
+`infra.sh` refuses `AROH_WA_LINK=on` with `AROH_METORITE_PARITY=off`, because
+only the parity overlay opens the door.
 
 The shared script `deploy/hostinger/wa_group_trial.sh` does the build, the
 user, the key, the env file and the unit file. `wa_link.sh` does only the
@@ -349,15 +365,25 @@ switch, the start, the stop and the evidence.
 
 **The evidence.** Step 7c prints one line to the serial port:
 
-- `AROH-WA state=active sha=<sha> devices=<n> connected=<n> gateway_secret=match egress=ok metadata=denied`
+- `AROH-WA state=active sha=<sha> action=<kept|restarted|started> devices=<n> connected=<n> door=open egress=ok metadata=denied`
+- `AROH-WA state=degraded reason=door-<closed|missing|differs> sha=<sha> action=<...> ... door=<...> ...`
 - `AROH-WA state=off`
-- `AROH-WA state=failed reason=<step> exit=<code>`
+- `AROH-WA state=failed reason=install rc=<code> sha=<sha>`
+- `AROH-WA state=failed reason=start exit=<code> sha=<sha>`
+- `AROH-WA state=failed reason=<switch|metadata-deny|metadata-open|enable|stop> ...`
 
-`gateway_secret` must be `match`. `egress=ok` means that a probe with the same
-deny got an answer from `web.whatsapp.com`. `metadata=denied` means that the
-same probe got no answer from the metadata server. Exit 78 is a missing or
-unsafe setting of the service. No line holds a secret, a key, a phone, a name
-or a message.
+`door=open` means that the gateway holds the secret of the service.
+`door=closed` means that the env opens no connect flag, so the render wrote no
+secret. `door=missing` and `door=differs` mean that the gateway env holds no
+secret or another one. A door that is not open gives `state=degraded`. The
+service runs and holds each message.
+
+`egress=ok` means that a probe with the same deny got an answer from
+`web.whatsapp.com`. `metadata=denied` means that the same probe got no answer
+from the metadata server. `rc` is the code of the install. `exit` is the code
+of the service, and exit 78 is a missing or unsafe setting. No field name
+holds the word "secret", because the ops agent blanks such a value. No line
+holds a secret, a key, a phone, a name or a message.
 
 **A failure does not stop the deploy.** A failed build, a unit with no deny or
 a unit that does not stay up prints `state=failed`. The app still serves.
@@ -365,8 +391,10 @@ The gateway gets no answer on `127.0.0.1:8096` (`wa_control.py`, code
 `unavailable`), and Connect WhatsApp shows "We cannot reach WhatsApp now. Try
 again in a minute."
 
-A unit with no deny does not start. When the metadata probe gets an answer,
-the step stops the unit.
+The step checks the deny on each `on` path, a failed install too. A unit
+with no deny is stopped and disabled, so it does not start at the next boot.
+When the metadata probe gets an answer, the step stops and disables the unit.
+A failed install of the drop-ins keeps the old drop-ins in place.
 
 **To turn it on.**
 
@@ -374,10 +402,22 @@ the step stops the unit.
 2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <commit SHA>`.
 3. Release that commit (§12a). Read the `AROH-WA` line.
 
-**To turn it off.** Set `AROH_WA_LINK=off`, then do steps 2 and 3. The deploy
-stops and disables the unit, and the render writes the secret empty. The key,
-the secret and each paired device stay on the disk. So `on` again resumes each
-device, and nobody scans again.
+On Aroh, step 1 and step 2 are the TR10 act (`team_chats.md` §7.12).
+
+**To turn it off.**
+
+1. In one pull request, set `AROH_WA_LINK=off` in `gcp.prod.conf`. In the
+   same pull request, change the pin of
+   `test_the_test_stack_is_off_and_production_is_on` in
+   `tests/unit/test_aroh_wa_link.py` to `off`. Merge it.
+2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <commit SHA>`.
+3. Release that commit (§12a). Read the line `AROH-WA state=off`.
+
+The deploy stops and disables the unit, and the render writes the secret
+empty. The store key, the secret and the state of each device stay on the
+disk. The step logs out no device. So `on` again resumes each device, and
+nobody scans again. A customer who wants the number gone unlinks the device
+from the phone: WhatsApp, then Linked devices.
 
 **A boot and a release keep each pairing.** The store key and the secret are
 on the disk of the VM, and each step keeps a file that exists. The state of
@@ -389,15 +429,26 @@ must then open Team chats and scan the code again. Secret Manager does not hold
 the key, on purpose: the key opens every session store, and it must stay on
 the box.
 
+**The secret does not rotate.** No step of the deploy makes a new secret while
+the env file exists. A rebuilt VM gives a new secret. Root can also remove
+`/etc/acb-wa-group-trial/env` on the VM and then release. That gives a new
+secret to both sides, and the step restarts the unit. The store key is a
+different file, so each pairing stays.
+
 **A rollback keeps the newer binary.** `infra.sh rollback` runs no deploy step,
 so the service keeps the binary of the newer release. The next release or boot
 builds again.
 
-**A rollback to a commit before task 6398 leaves the service with no door.**
-The env file of that older release holds no `WA_GROUP_TRIAL_SECRET`. So the
-gateway refuses the service, and the unit still runs. A boot runs the old
-scripts, and they do not stop the unit. The ops channel has no `stop` for it.
-To stop it, release a newer commit with `AROH_WA_LINK=off`.
+**A rollback to a commit before task 6398.** The env file of that older
+release holds no `WA_GROUP_TRIAL_SECRET`. So the gateway answers each message
+of the service with a plain 404. The service then keeps each message, and each
+device leaves WhatsApp and waits. WhatsApp keeps the messages that nobody
+took.
+
+A boot runs the old scripts, and they do not stop the unit. The ops channel
+has no `stop` for it. A release of a newer commit with `AROH_WA_LINK=off`
+stops it. A release of a newer commit with `on` gives the gateway its secret
+again, and each device comes back.
 
 **The ops channel.** `infra.sh status` shows the state of the unit. `logs` and
 `restart` do not take this unit.
@@ -583,7 +634,8 @@ Task 4257 holds the describe output of each resource.
 
 - `AROH-DEPLOYED` gives the commit and the HTTP code of each host.
 - `AROH-EDGE` gives the state of the MCP edge. `http=404` is the dark edge (§7a).
-- `AROH-WA` gives the state of the WhatsApp link service (§5e).
+- `AROH-WA` gives the state of the WhatsApp link service (§5e). `state=active`
+  with `door=open` is the healthy line.
 - `AROH-PROBE` gives the database read: `ssl=t`, the count of migrations,
   `orgs` (each organization except the ladder's `default`) and `default_org`.
   With `aroh-seed=none`, a new database reads `orgs=0 default_org=1`.

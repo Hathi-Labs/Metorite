@@ -375,8 +375,9 @@ fi
 # ── 7c. The WhatsApp link service (AROH-WA, task 6398) ─────────────────────
 # It runs in the phases all and after, so the gateway is up: step 7 restarted
 # it, or the switch of release.sh did. wa_link.sh reads aroh-wa-link. `on`
-# builds the service from the root clone, installs it with its Aroh drop-in,
-# enables it and restarts it on the new binary. `off` stops and disables a
+# builds the service from the root clone when its source changed, installs
+# it with its Aroh drop-in and enables it. It restarts the unit only when the
+# binary, a unit file or the env file changed. `off` stops and disables a
 # unit that runs. It prints the AROH-WA line, and a failure never stops the
 # deploy, as on Metorite production (scripts/vps_apply.sh).
 bash "$GCP_DIR/wa_link.sh" apply || printf 'AROH-WA state=failed reason=script rc=%s\n' "$?"

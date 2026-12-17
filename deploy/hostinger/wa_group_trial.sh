@@ -19,7 +19,8 @@
 #
 # No command prints a secret, a key, a message, a name or a phone.
 #
-# Three settings, for a host that is not the Hostinger box:
+# Five settings, for a host that is not the Hostinger box. Each default
+# gives the Hostinger behaviour:
 #   APP_DIR          the checkout that holds the service and the unit file.
 #                    Give a clone that root owns, where one exists.
 #   WA_APP_ENV       the app env file that gets the secret line once. The
@@ -28,20 +29,29 @@
 #   WA_UNIT_DROPINS  a folder of drop-ins (*.conf) for the unit. Empty (the
 #                    default) leaves the drop-in folder as it is. A folder
 #                    makes the drop-in folder hold its files and no others.
+#   WA_BUILD         `always` (the default) builds at each install.
+#                    `if-changed` builds only when the git tree of the service
+#                    differs from the stamp of the binary (source.tree).
+#   WA_ROOT          a prefix for each absolute path that the script writes.
+#                    Empty (the default) on a box. A test sets a temp folder.
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/acb/app}"
 go_image="golang:1.26.12"
 unit="acb-wa-group-trial"
 user_name="acb-wa-trial"
-bin_dir="/usr/local/lib/acb-wa-group-trial"
+root="${WA_ROOT:-}"
+bin_dir="$root/usr/local/lib/acb-wa-group-trial"
 bin="$bin_dir/wa_group_trial"
-etc="/etc/acb-wa-group-trial"
-state="/var/lib/acb-wa-group-trial"
-backups="/var/backups"
+etc="$root/etc/acb-wa-group-trial"
+state="$root/var/lib/acb-wa-group-trial"
+backups="$root/var/backups"
+systemd_dir="$root/etc/systemd/system"
 # The gateway holds the same secret. It reads it from the app env.
 app_env="${WA_APP_ENV:-$APP_DIR/.env}"
 dropins="${WA_UNIT_DROPINS:-}"
+build_mode="${WA_BUILD:-always}"
+case "$build_mode" in always|if-changed) ;; *) echo "wa_group_trial: WA_BUILD must be always or if-changed" >&2; exit 1 ;; esac
 org_shape='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 
 die() { echo "wa_group_trial: $*" >&2; exit 1; }
@@ -52,8 +62,17 @@ die() { echo "wa_group_trial: $*" >&2; exit 1; }
 # the binary where root owns it, outside the checkout that acb can write.
 build_binary() {
   [ -f "$APP_DIR/apps/services/wa_group_trial/go.mod" ] || die "no service in $APP_DIR"
+  local build tree=""
+  # if-changed: the git tree of the service names its source. The same tree
+  # and a binary in place mean nothing to build.
+  if [ "$build_mode" = if-changed ]; then
+    tree="$(git -C "$APP_DIR" rev-parse "HEAD:apps/services/wa_group_trial")" || die "no git tree of the service in $APP_DIR"
+    if [ -x "$bin" ] && [ "$(cat "$bin_dir/source.tree" 2>/dev/null || true)" = "$tree" ]; then
+      echo "the binary is built from this source already: no build"
+      return 0
+    fi
+  fi
   command -v docker >/dev/null || die "docker is missing"
-  local build
   build="$(mktemp -d)"
   docker run --rm -v "$APP_DIR/apps/services/wa_group_trial:/src:ro" -v "$build:/out" -w /src \
     -e CGO_ENABLED=0 "$go_image" go build -trimpath -o /out/wa_group_trial . \
@@ -61,22 +80,38 @@ build_binary() {
   install -d -o root -g root -m 0755 "$bin_dir"
   install -o root -g root -m 0755 "$build/wa_group_trial" "$bin"
   rm -rf "$build"
+  if [ -n "$tree" ]; then
+    printf '%s\n' "$tree" > "$bin_dir/source.tree"
+    chmod 0644 "$bin_dir/source.tree"
+  fi
 }
 
 # install_unit puts the unit file of this checkout in place, and the drop-ins
 # of WA_UNIT_DROPINS when it names a folder.
+# The new drop-ins go to a folder of their own first. The old folder goes
+# only after each copy worked, so a failed copy never leaves the unit with no
+# drop-in.
 install_unit() {
-  if ! cmp -s "$APP_DIR/deploy/hostinger/$unit.service" "/etc/systemd/system/$unit.service"; then
-    install -m 0644 "$APP_DIR/deploy/hostinger/$unit.service" "/etc/systemd/system/$unit.service"
+  if ! cmp -s "$APP_DIR/deploy/hostinger/$unit.service" "$systemd_dir/$unit.service"; then
+    install -m 0644 "$APP_DIR/deploy/hostinger/$unit.service" "$systemd_dir/$unit.service"
   fi
   if [ -n "$dropins" ]; then
     [ -d "$dropins" ] || die "no drop-in folder $dropins"
-    rm -rf -- "/etc/systemd/system/$unit.service.d"
-    install -d -m 0755 "/etc/systemd/system/$unit.service.d"
-    local c
+    local d="$systemd_dir/$unit.service.d" c
+    rm -rf -- "$d.new" "$d.old"
+    install -d -m 0755 "$d.new"
     for c in "$dropins"/*.conf; do
-      [ -f "$c" ] && install -m 0644 "$c" "/etc/systemd/system/$unit.service.d/"
+      [ -f "$c" ] || continue
+      install -m 0644 "$c" "$d.new/" || { rm -rf -- "$d.new"; die "a drop-in did not copy. The old drop-ins stay"; }
     done
+    if [ -d "$d" ]; then
+      mv -f "$d" "$d.old" || { rm -rf -- "$d.new"; die "the old drop-ins did not move. They stay"; }
+    fi
+    if ! mv -f "$d.new" "$d"; then
+      [ ! -d "$d.old" ] || mv -f "$d.old" "$d"
+      die "the new drop-ins did not move. The old drop-ins stay"
+    fi
+    rm -rf -- "$d.old"
   fi
   systemctl daemon-reload
 }
@@ -186,5 +221,5 @@ case "${1:-}" in
     sleep 3
     systemctl is-active --quiet "$unit" || die "it did not start: journalctl -u $unit -n 20"
     echo "    $unit is active with the binary of this commit" ;;
-  *) sed -n '2,30p' "$0"; exit 2 ;;
+  *) sed -n '2,36p' "$0"; exit 2 ;;
 esac

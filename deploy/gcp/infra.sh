@@ -122,6 +122,11 @@ case "$AROH_ROUTER_SERVING" in ""|on|off) ;; *) fail "AROH_ROUTER_SERVING must b
 case "$AROH_METORITE_PARITY" in ""|on|off) ;; *) fail "AROH_METORITE_PARITY must be on or off" ;; esac
 case "$AROH_DECIDE" in ""|on|off) ;; *) fail "AROH_DECIDE must be on or off" ;; esac
 case "$AROH_WA_LINK" in ""|on|off) ;; *) fail "AROH_WA_LINK must be on or off" ;; esac
+# Only the parity overlay opens TEAM_CHATS_CONNECT_ORGS on Aroh. With the
+# link on and the flag closed, the render writes no secret, and the service
+# holds each message (render_env.sh wa_door_gate). So refuse that pair here.
+[ "$AROH_WA_LINK" != on ] || [ "$AROH_METORITE_PARITY" = on ] \
+  || fail "AROH_WA_LINK=on needs AROH_METORITE_PARITY=on: only the parity overlay opens TEAM_CHATS_CONNECT_ORGS"
 case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must be on or off" ;; esac
 case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on or off" ;; esac
 case "$AROH_CC_DEPLOYMENT_KEY" in ""|on|off) ;; *) fail "AROH_CC_DEPLOYMENT_KEY must be on or off" ;; esac

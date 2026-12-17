@@ -4,24 +4,23 @@ The Aroh deploy (``deploy/gcp/``) builds and runs ``apps/services/wa_group_trial
 on the VM, with no SSH, behind ONE switch: the metadata key ``aroh-wa-link``
 (``AROH_WA_LINK`` of the conf file). These fences hold:
 
-1. The switch: ``infra.sh`` always writes it, ``gcp.conf`` says ``off`` and
-   ``gcp.prod.conf`` says ``on``.
+1. The switch: ``infra.sh`` always writes it, refuses it with parity off,
+   ``gcp.conf`` says ``off`` and ``gcp.prod.conf`` says ``on``.
 2. The install step: ``deploy.sh`` calls ``wa_link.sh apply`` after the
    gateway and the edge, in the phases ``all`` and ``after``. ``wa_link.sh``
    gives the shared script the ROOT clone, writes no app env line through it,
    and installs the Aroh drop-in. Run with fakes, it starts the unit only on
-   ``on``, stops a unit on ``off``, never fails the deploy, and prints one
-   ``AROH-WA`` line with no secret in it.
+   ``on``, restarts it only when the binary, a unit file or the env file changed, stops a
+   unit on ``off`` or with no metadata deny, never fails the deploy, and
+   prints one ``AROH-WA`` line that the redact filter of the ops agent keeps.
 3. The secret line: the render writes ``WA_GROUP_TRIAL_SECRET`` of the gateway
-   at each render from the env file of the service, empty while ``off``. The
-   shared script keeps a key and a secret that exist, so a boot and a
-   release keep a paired number paired.
-4. The metadata server: the drop-in denies it, and ``apply`` refuses to start
-   a unit without the deny.
+   at each render, and ONLY when the final env opens both connect flags.
+   Else a signed 404 of the gateway would make the service drop a message.
+4. The real shared script, on a temp root: the files, their modes, the
+   drop-in, the build stamp, and a failed drop-in copy that keeps the old one.
 
-``tests/unit/test_wa_trial_isolation.py`` keeps the rules of Metorite
-production: ``deploy.sh`` and ``bootstrap.sh`` of both deploys never name the
-service, and the shared script never enables it.
+``tests/unit/test_wa_trial_isolation.py`` keeps the TR10 rule: ``wa_link.sh``
+is the one Aroh script that enables or starts the unit.
 """
 
 from __future__ import annotations
@@ -40,7 +39,9 @@ GCP = ROOT / "deploy" / "gcp"
 HOSTINGER = ROOT / "deploy" / "hostinger"
 WA_LINK = GCP / "wa_link.sh"
 SHARED = HOSTINGER / "wa_group_trial.sh"
-DROPIN = GCP / "units" / "acb-wa-group-trial.service.d" / "60-aroh-wa-link.conf"
+DROPIN_DIR = GCP / "units" / "acb-wa-group-trial.service.d"
+DROPIN = DROPIN_DIR / "60-aroh-wa-link.conf"
+UNIT_NAME = "acb-wa-group-trial"
 SHA = "c" * 40
 # A fake secret, built at run time so that no literal reaches the secret scan.
 SECRET = "ab" * 32
@@ -51,12 +52,18 @@ def _read(p: Path) -> str:
 
 
 def _code(text: str) -> str:
+    """The text with no comment line: a commented-out step does not count."""
     return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
 
 
 def _bash4() -> str | None:
     """A bash with maps (4 or later): the render needs one. None when absent."""
-    for cand in (shutil.which("bash"), "/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/bin/bash"):
+    for cand in (
+        shutil.which("bash"),
+        "/opt/homebrew/bin/bash",
+        "/usr/local/bin/bash",
+        "/bin/bash",
+    ):
         if not cand or not Path(cand).exists():
             continue
         r = subprocess.run([cand, "-c", "declare -A m=()"], capture_output=True, timeout=10)
@@ -69,20 +76,53 @@ BASH = _bash4()
 needs_bash4 = pytest.mark.skipif(BASH is None, reason="needs bash 4 or later")
 
 
+def _exe(p: Path, text: str) -> None:
+    p.write_text(text, encoding="utf-8", newline="\n")
+    p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
 # ── 1. The switch ────────────────────────────────────────────────────────────
 
 
 def test_infra_always_writes_the_switch_and_checks_it():
-    infra = _read(GCP / "infra.sh")
+    infra = _code(_read(GCP / "infra.sh"))
     assert 'AROH_WA_LINK="${AROH_WA_LINK:-}"' in infra
-    assert 'case "$AROH_WA_LINK" in ""|on|off) ;; *) fail "AROH_WA_LINK must be on or off" ;; esac' in infra
+    assert (
+        'case "$AROH_WA_LINK" in ""|on|off) ;; *) fail "AROH_WA_LINK must be on or off" ;; esac'
+        in infra
+    )
     # Always written: `configure` merges keys, so a key left out keeps an old on.
     assert 'm="$m,aroh-wa-link=${AROH_WA_LINK:-off}"' in infra
 
 
+@pytest.mark.parametrize(("parity", "refused"), [("", True), ("off", True), ("on", False)])
+def test_infra_refuses_the_link_with_parity_off(tmp_path: Path, parity: str, refused: bool):
+    """Only the parity overlay opens TEAM_CHATS_CONNECT_ORGS on Aroh."""
+    shutil.copy(GCP / "infra.sh", tmp_path / "infra.sh")
+    conf = _read(GCP / "gcp.conf").replace("AROH_WA_LINK=off", "AROH_WA_LINK=on")
+    if parity:
+        conf += f"\nAROH_METORITE_PARITY={parity}\n"
+    (tmp_path / "gcp.conf").write_text(conf, encoding="utf-8", newline="\n")
+    r = subprocess.run(
+        ["bash", str(tmp_path / "infra.sh"), "no-such-command"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PATH": "/usr/bin:/bin"},
+        timeout=60,
+    )
+    said = "AROH_WA_LINK=on needs AROH_METORITE_PARITY=on" in r.stderr
+    assert said is refused, r.stderr
+    if refused:
+        assert r.returncode != 0
+
+
 def test_the_test_stack_is_off_and_production_is_on():
     assert re.findall(r"^AROH_WA_LINK=(\S*)", _read(GCP / "gcp.conf"), re.M) == ["off"]
-    assert re.findall(r"^AROH_WA_LINK=(\S*)", _read(GCP / "gcp.prod.conf"), re.M) == ["on"]
+    prod = _read(GCP / "gcp.prod.conf")
+    assert re.findall(r"^AROH_WA_LINK=(\S*)", prod, re.M) == ["on"]
+    # The pair that infra.sh asks for.
+    assert re.findall(r"^AROH_METORITE_PARITY=(\S*)", prod, re.M) == ["on"]
 
 
 def test_the_readme_names_the_key_and_the_evidence_line():
@@ -92,59 +132,89 @@ def test_the_readme_names_the_key_and_the_evidence_line():
     # The serial grep of §12 shows the AROH-WA line.
     assert re.search(r"get-serial-port-output aroh-prod-1 [^\n]*AROH-\([^)]*\bWA\b", readme)
     assert "A rebuilt VM" in readme
+    assert "door=open" in readme and "gateway_secret" not in readme
+    assert "test_the_test_stack_is_off_and_production_is_on" in readme
 
 
 # ── 2. The install step ──────────────────────────────────────────────────────
 
 
 def test_deploy_runs_the_service_after_the_gateway_and_never_fails_on_it():
-    deploy = _read(GCP / "deploy.sh")
+    deploy = _code(_read(GCP / "deploy.sh"))
     call = 'bash "$GCP_DIR/wa_link.sh" apply || printf \'AROH-WA state=failed reason=script rc=%s\\n\' "$?"'
     assert deploy.count(call) == 1, "deploy.sh lost the install step of the WhatsApp link service"
     at = deploy.index(call)
     # After the gateway (step 7), the edge and step 7b. Before the seed.
     assert deploy.index("wait_ready acb-gateway http://127.0.0.1:8080/health") < at
     assert deploy.index("printf 'AROH-EDGE state=") < at
-    assert deploy.index('bash "$GCP_DIR/cc_key.sh" retire') < at < deploy.index("# ── 8. The demo seed")
+    assert deploy.index('bash "$GCP_DIR/cc_key.sh" retire') < at < deploy.index("seeded_count() {")
     # Not inside the block of the phases all and build only, and not inside
     # the block of the phase all only: the phase after runs it too.
-    for opener, closer in (('if [ "$phase" != after ]; then', "fi  # phase != after"),
-                           ('if [ "$phase" = all ]; then\nsystemctl restart acb-workbench', "fi  # phase all: the two")):
+    for opener, closer in (
+        ('if [ "$phase" != after ]; then', "fi  # phase != after"),
+        (
+            'if [ "$phase" = all ]; then\nsystemctl restart acb-workbench',
+            "fi  # phase all: the two",
+        ),
+    ):
         a, b = deploy.index(opener), deploy.index(closer)
         assert not (a < at < b), opener
 
 
 def test_wa_link_uses_the_root_clone_and_the_aroh_dropin():
     text = _code(_read(WA_LINK))
-    assert 'APP_DIR="$SRC" WA_APP_ENV=none WA_UNIT_DROPINS="$WA_DROPINS"' in text
+    assert (
+        'APP_DIR="$SRC" WA_APP_ENV=none WA_UNIT_DROPINS="$WA_DROPINS" WA_BUILD=if-changed' in text
+    )
     assert 'WA_SHARED="$HOSTINGER_DIR/wa_group_trial.sh"' in text
     assert 'WA_DROPINS="$GCP_DIR/units/acb-wa-group-trial.service.d"' in text
     assert "require_aroh_vm" in text
-    # The switch comes first. The build, the enable and the restart follow it.
-    apply = text[text.index("cmd_apply() {"):]
-    assert apply.index("sw=\"$(switch)\"") < apply.index("shared install")
+    # The switch comes first. The build, the deny check and the enable follow.
+    apply = text[text.index("cmd_apply() {") :]
+    assert apply.index('sw="$(switch)"') < apply.index("shared install")
     assert apply.index("shared install") < apply.index("systemctl show -p IPAddressDeny")
-    assert apply.index("systemctl show -p IPAddressDeny") < apply.index('systemctl enable "$WA_UNIT"')
-    assert apply.index('systemctl enable "$WA_UNIT"') < apply.index('systemctl restart "$WA_UNIT"')
+    assert apply.index("systemctl show -p IPAddressDeny") < apply.index(
+        'systemctl enable "$WA_UNIT"'
+    )
+    # The deny check does not wait for a good install: it comes first.
+    assert apply.index("systemctl show -p IPAddressDeny") < apply.index('if [ "$install_rc" != 0 ]')
     assert 'systemctl disable --now "$WA_UNIT"' in apply
 
 
-def test_the_shared_script_takes_the_two_settings_and_names_no_aroh_path():
+def test_the_shared_script_keeps_the_hostinger_defaults_and_names_no_aroh_path():
     shared = _read(SHARED)
     code = _code(shared)
     assert 'app_env="${WA_APP_ENV:-$APP_DIR/.env}"' in code
     assert 'if [ "$app_env" != none ] && [ -f "$app_env" ]' in code
     assert 'dropins="${WA_UNIT_DROPINS:-}"' in code
+    assert 'build_mode="${WA_BUILD:-always}"' in code
+    assert 'root="${WA_ROOT:-}"' in code
+    for path in (
+        'bin_dir="$root/usr/local/lib/acb-wa-group-trial"',
+        'etc="$root/etc/acb-wa-group-trial"',
+        'state="$root/var/lib/acb-wa-group-trial"',
+        'systemd_dir="$root/etc/systemd/system"',
+    ):
+        assert path in code, path
     assert "  files) make_files ;;" in code
     assert "deploy/gcp" not in shared, "a Metorite deploy file names deploy/gcp/"
     # The release of Metorite production is the same: only when enabled.
-    release = code[code.index("  release)"):]
+    release = code[code.index("  release)") :]
     assert release.index('systemctl is-enabled --quiet "$unit"') < release.index("build_binary")
+    # vps_apply.sh passes none of the new settings.
+    apply = _read(ROOT / "scripts" / "vps_apply.sh")
+    assert (
+        'sudo env APP_DIR="$APP_DIR" bash "$APP_DIR/deploy/hostinger/wa_group_trial.sh" release'
+        in apply
+    )
+    assert not re.search(r"WA_(APP_ENV|UNIT_DROPINS|BUILD|ROOT)=", apply)
 
 
 def test_the_dropin_denies_the_metadata_server_and_hides_the_aroh_paths():
     text = _read(DROPIN)
-    assert "IPAddressDeny=169.254.169.254/32 fd20:ce::254/128" in text
+    assert re.findall(r"^IPAddressDeny=(.*)$", text, re.M) == [
+        "169.254.169.254/32 fd20:ce::254/128"
+    ]
     hidden = " ".join(re.findall(r"^InaccessiblePaths=(.*)$", text, re.M)).split()
     for p in ("-/opt/aroh", "-/etc/aroh", "-/run/aroh", "-/usr/local/lib/aroh"):
         assert p in hidden, p
@@ -160,8 +230,66 @@ def test_the_aroh_lists_of_units_stay_apart():
     assert "wa-group-trial" not in _read(GCP / "bootstrap.sh")
     agent = _read(GCP / "aroh-ops-agent.sh")
     units = re.search(r'^UNITS="([^"]*)"', agent, re.M)
-    assert units and "acb-wa-group-trial" in units.group(1).split()
-    assert "acb-wa-group-trial" not in _read(GCP / "release_request.py")
+    assert units and UNIT_NAME in units.group(1).split()
+    assert UNIT_NAME not in _read(GCP / "release_request.py")
+
+
+# ── The evidence line survives the redact filter of the ops agent ───────────
+
+
+def _redact(lines: list[str]) -> list[str]:
+    agent = _read(GCP / "aroh-ops-agent.sh")
+    start = agent.index("redact() {")
+    fn = agent[start : agent.index("\n}\n", start) + 3]
+    r = subprocess.run(
+        ["bash", "-c", fn + "\nredact"],
+        input="\n".join(lines) + "\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert r.returncode == 0, r.stderr
+    return r.stdout.splitlines()
+
+
+def _fields(line: str) -> dict[str, str]:
+    return dict(f.split("=", 1) for f in line.split()[1:])
+
+
+def test_each_form_of_the_line_keeps_each_field_through_redact():
+    sha = SHA[:12]
+    lines = [
+        f"AROH-WA state=active sha={sha} action=kept devices=2 connected=1 door=open egress=ok metadata=denied",
+        f"AROH-WA state=degraded reason=door-closed sha={sha} action=started devices=0 connected=0 "
+        "door=closed egress=fail metadata=denied",
+        "AROH-WA state=off",
+        f"AROH-WA state=failed reason=install rc=1 sha={sha}",
+        f"AROH-WA state=failed reason=start exit=78 sha={sha}",
+        f"AROH-WA state=failed reason=metadata-deny sha={sha}",
+    ]
+    out = _redact(lines)
+    assert out == lines
+    for line in out:
+        assert "<redacted>" not in line and "<token>" not in line
+    assert _fields(out[0])["door"] == "open" and _fields(out[1])["reason"] == "door-closed"
+    # Each field that wa_link.sh prints is in a form above. A field name with
+    # SECRET, TOKEN or KEY in it would lose its value.
+    printed = set(re.findall(r"\b([a-z_]+)=[<%]", _code(_read(WA_LINK))))
+    printed |= set(re.findall(r"AROH-WA [^'\"]*?\b([a-z_]+)=", _code(_read(WA_LINK))))
+    assert printed <= {
+        "state",
+        "reason",
+        "sha",
+        "action",
+        "devices",
+        "connected",
+        "door",
+        "egress",
+        "metadata",
+        "rc",
+        "exit",
+    }, printed
 
 
 # ── wa_link.sh with fakes ────────────────────────────────────────────────────
@@ -178,11 +306,11 @@ case "$1" in
   show)
     case "$*" in
       *IPAddressDeny*) printf '%s\n' "${FAKE_DENY-169.254.169.254/32 fd20:ce::254/128}" ;;
-      *ExecMainStatus*) echo 78 ;;
+      *ExecMainStatus*) echo "${FAKE_EXIT:-0}" ;;
     esac ;;
   enable) touch "$WA_TMP/enabled" ;;
   disable) rm -f "$WA_TMP/enabled"; [ "$2" = --now ] && rm -f "$st"; exit 0 ;;
-  restart) [ -n "${FAKE_START_FAIL:-}" ] && { rm -f "$st"; exit 0; }; touch "$st" ;;
+  restart|start) [ -n "${FAKE_START_FAIL:-}" ] && { rm -f "$st"; exit 0; }; touch "$st" ;;
   stop) rm -f "$st" ;;
 esac
 exit 0
@@ -207,22 +335,26 @@ shift
 exec "$@"
 """
 
-# The shared script of the test: it logs its call, and `files` writes the env.
+# The shared script of the test: it logs its call. `files` writes the env, and
+# `install` writes the binary ($FAKE_BIN), the unit file and the drop-ins.
 _SHARED = r"""#!/bin/bash
-printf 'shared %s APP_DIR=%s WA_APP_ENV=%s WA_UNIT_DROPINS=%s\n' "$1" "$APP_DIR" "$WA_APP_ENV" "$WA_UNIT_DROPINS" >> "$WA_LOG"
+printf 'shared %s APP_DIR=%s WA_APP_ENV=%s WA_UNIT_DROPINS=%s WA_BUILD=%s\n' \
+  "$1" "$APP_DIR" "$WA_APP_ENV" "$WA_UNIT_DROPINS" "$WA_BUILD" >> "$WA_LOG"
 case "$1" in
   files)
     mkdir -p "$AROH_WA_ETC"
     [ -s "$AROH_WA_ETC/env" ] || printf 'WA_GROUP_TRIAL_GATEWAY=http://127.0.0.1:8080\nWA_GROUP_TRIAL_SECRET=%s\n' "$FAKE_SECRET" > "$AROH_WA_ETC/env"
     echo "notes on stdout" ;;
-  install) echo "installed. Nothing runs yet."; exit "${FAKE_INSTALL_RC:-0}" ;;
+  install)
+    [ "${FAKE_INSTALL_RC:-0}" = 0 ] || exit "$FAKE_INSTALL_RC"
+    mkdir -p "$(dirname "$AROH_WA_BIN")" "$AROH_WA_SYSTEMD/acb-wa-group-trial.service.d"
+    printf '%s\n' "${FAKE_BIN:-v1}" > "$AROH_WA_BIN"
+    printf '[Service]\n' > "$AROH_WA_SYSTEMD/acb-wa-group-trial.service"
+    printf '[Service]\n# %s\n' "${FAKE_DROPIN:-v1}" \
+      > "$AROH_WA_SYSTEMD/acb-wa-group-trial.service.d/60-aroh-wa-link.conf"
+    echo "installed. Nothing runs yet." ;;
 esac
 """
-
-
-def _exe(p: Path, text: str) -> None:
-    p.write_text(text, encoding="utf-8", newline="\n")
-    p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
 def _wa_box(tmp: Path) -> dict[str, Path]:
@@ -237,12 +369,14 @@ def _wa_box(tmp: Path) -> dict[str, Path]:
     _exe(hst / "wa_group_trial.sh", _SHARED)
     app = tmp / "app"
     app.mkdir()
-    etc = tmp / "etc"
-    state = tmp / "state"
     bindir = tmp / "bin"
     bindir.mkdir()
-    for name, text in (("systemctl", _SYSTEMCTL), ("systemd-run", _SYSTEMD_RUN), ("timeout", _TIMEOUT),
-                       ("sleep", "#!/bin/bash\nexit 0\n")):
+    for name, text in (
+        ("systemctl", _SYSTEMCTL),
+        ("systemd-run", _SYSTEMD_RUN),
+        ("timeout", _TIMEOUT),
+        ("sleep", "#!/bin/bash\nexit 0\n"),
+    ):
         _exe(bindir / name, text)
     (gcp / "lib.sh").write_text(
         f". '{(GCP / 'lib.sh').as_posix()}'\n"
@@ -252,26 +386,39 @@ def _wa_box(tmp: Path) -> dict[str, Path]:
         f"APP='{app.as_posix()}'\n"
         "require_aroh_vm() { :; }\n"
         f"src_sha() {{ printf '%s' '{SHA}'; }}\n"
-        "md_key() { case \"$1\" in instance/attributes/aroh-wa-link)\n"
-        "  [ \"${WA_SWITCH:-}\" != ERR ] || fail \"no clear answer\"; printf '%s' \"${WA_SWITCH:-}\" ;;\n"
+        'md_key() { case "$1" in instance/attributes/aroh-wa-link)\n'
+        '  [ "${WA_SWITCH:-}" != ERR ] || fail "no clear answer"; printf \'%s\' "${WA_SWITCH:-}" ;;\n'
         "  *) printf '' ;; esac; }\n",
-        encoding="utf-8", newline="\n",
+        encoding="utf-8",
+        newline="\n",
     )
-    return {"gcp": gcp, "app": app, "etc": etc, "state": state, "bin": bindir, "src": src, "tmp": tmp}
+    return {
+        "gcp": gcp, "app": app, "etc": tmp / "etc", "state": tmp / "state", "bin": bindir, "src": src,
+        "tmp": tmp, "systemd": tmp / "systemd", "binary": tmp / "lib" / "wa_group_trial",
+        "applied": tmp / "aroh" / "wa-link.applied",
+    }  # fmt: skip
 
 
-def _run_wa(box: dict[str, Path], cmd: str, **env: str) -> tuple[subprocess.CompletedProcess[str], str]:
+def _run_wa(
+    box: dict[str, Path], cmd: str, **env: str
+) -> tuple[subprocess.CompletedProcess[str], str]:
     log = box["tmp"] / "calls.log"
     log.write_text("", encoding="utf-8")
     e = {
         **os.environ,
         "PATH": f"{box['bin']}:{os.environ['PATH']}",
-        "WA_LOG": str(log), "WA_TMP": str(box["tmp"]), "FAKE_SECRET": SECRET,
-        "AROH_WA_ETC": str(box["etc"]), "AROH_WA_STATE": str(box["state"]),
+        "WA_LOG": str(log),
+        "WA_TMP": str(box["tmp"]),
+        "FAKE_SECRET": SECRET,
+        "AROH_WA_ETC": str(box["etc"]),
+        "AROH_WA_STATE": str(box["state"]),
+        "AROH_WA_SYSTEMD": str(box["systemd"]),
+        "AROH_WA_BIN": str(box["binary"]),
+        "AROH_WA_APPLIED": str(box["applied"]),
         **env,
     }
     r = subprocess.run([BASH or "bash", str(box["gcp"] / "wa_link.sh"), cmd], capture_output=True,
-                       text=True, encoding="utf-8", env=e, timeout=60)
+                       text=True, encoding="utf-8", env=e, timeout=60)  # fmt: skip
     return r, _read(log)
 
 
@@ -279,9 +426,17 @@ def _wa_lines(r: subprocess.CompletedProcess[str]) -> list[str]:
     return [ln for ln in r.stdout.splitlines() if ln.startswith("AROH-WA ")]
 
 
-def _secret_files(box: dict[str, Path]) -> None:
+def _open_door(box: dict[str, Path], gateway_secret: str = SECRET, flags: bool = True) -> None:
     box["etc"].mkdir(exist_ok=True)
     (box["etc"] / "env").write_text(f"WA_GROUP_TRIAL_SECRET={SECRET}\n", encoding="utf-8")
+    f = "TEAM_CHATS_CONNECT_ORGS=*\nTEAM_CHATS_ORGS=*\n" if flags else "TEAM_CHATS_ORGS=\n"
+    (box["app"] / ".env").write_text(
+        f"X=1\n{f}WA_GROUP_TRIAL_SECRET={gateway_secret}\n", encoding="utf-8"
+    )
+
+
+def _starts(calls: str) -> list[str]:
+    return re.findall(r"^systemctl (?:start|restart) .*$", calls, re.M)
 
 
 @needs_bash4
@@ -292,8 +447,8 @@ def test_apply_off_stops_a_unit_that_runs(tmp_path: Path):
     r, calls = _run_wa(box, "apply", WA_SWITCH="off")
     assert r.returncode == 0, r.stderr
     assert _wa_lines(r) == ["AROH-WA state=off"]
-    assert "systemctl disable --now acb-wa-group-trial" in calls
-    assert "shared " not in calls and "systemctl enable" not in calls and "systemctl restart" not in calls
+    assert f"systemctl disable --now {UNIT_NAME}" in calls
+    assert "shared " not in calls and "systemctl enable" not in calls and not _starts(calls)
     assert not (tmp_path / "active").exists()
 
 
@@ -303,49 +458,146 @@ def test_apply_with_no_key_is_off_and_touches_no_unit(tmp_path: Path):
     r, calls = _run_wa(box, "apply", WA_SWITCH="")
     assert r.returncode == 0, r.stderr
     assert _wa_lines(r) == ["AROH-WA state=off"]
-    assert "disable" not in calls and "shared " not in calls and "restart" not in calls
+    assert "disable" not in calls and "shared " not in calls and not _starts(calls)
 
 
 @needs_bash4
-def test_apply_on_builds_from_the_root_clone_then_enables_and_restarts(tmp_path: Path):
+def test_apply_on_builds_from_the_root_clone_then_enables_and_starts(tmp_path: Path):
     box = _wa_box(tmp_path)
-    _secret_files(box)
-    (box["app"] / ".env").write_text(f"X=1\nWA_GROUP_TRIAL_SECRET={SECRET}\n", encoding="utf-8")
+    _open_door(box)
     dev = box["state"] / "devices" / "11111111-2222-3333-4444-555555555555"
     dev.mkdir(parents=True)
     (dev / "state.json").write_text('{"connected": true, "delivered": 3}', encoding="utf-8")
     r, calls = _run_wa(box, "apply", WA_SWITCH="on")
     assert r.returncode == 0, r.stderr
     assert _wa_lines(r) == [
-        f"AROH-WA state=active sha={SHA[:12]} devices=1 connected=1 gateway_secret=match egress=ok metadata=denied"
+        f"AROH-WA state=active sha={SHA[:12]} action=started devices=1 connected=1 door=open egress=ok "
+        "metadata=denied"
     ]
     dropins = box["gcp"] / "units" / "acb-wa-group-trial.service.d"
-    assert f"shared install APP_DIR={box['src']} WA_APP_ENV=none WA_UNIT_DROPINS={dropins}" in calls
-    order = [calls.index(s) for s in ("shared install", "systemctl show -p IPAddressDeny",
-                                      "systemctl enable acb-wa-group-trial",
-                                      "systemctl restart acb-wa-group-trial")]
+    assert (
+        f"shared install APP_DIR={box['src']} WA_APP_ENV=none WA_UNIT_DROPINS={dropins} WA_BUILD=if-changed"
+    ) in calls
+    order = [
+        calls.index(s)
+        for s in (
+            "shared install",
+            "systemctl show -p IPAddressDeny",
+            f"systemctl enable {UNIT_NAME}",
+            f"systemctl start {UNIT_NAME}",
+        )
+    ]
     assert order == sorted(order), calls
+    assert _starts(calls) == [f"systemctl start {UNIT_NAME}"]
     assert SECRET not in r.stdout + r.stderr
+    assert box["applied"].is_file()
 
 
 @needs_bash4
-def test_apply_on_reports_a_gateway_with_no_secret(tmp_path: Path):
+def test_no_change_means_no_restart(tmp_path: Path):
+    """S5: each restart makes each device reconnect (TR8), and the unit allows
+    five starts in one hour. A deploy with the same binary leaves it."""
     box = _wa_box(tmp_path)
-    _secret_files(box)
-    (box["app"] / ".env").write_text("WA_GROUP_TRIAL_SECRET=\n", encoding="utf-8")
+    _open_door(box)
+    _run_wa(box, "apply", WA_SWITCH="on")
+    r, calls = _run_wa(box, "apply", WA_SWITCH="on")
+    assert r.returncode == 0, r.stderr
+    assert _starts(calls) == [], calls
+    (line,) = _wa_lines(r)
+    assert line.startswith("AROH-WA state=active ") and " action=kept " in line
+
+
+@needs_bash4
+def test_a_changed_binary_means_one_restart(tmp_path: Path):
+    box = _wa_box(tmp_path)
+    _open_door(box)
+    _run_wa(box, "apply", WA_SWITCH="on", FAKE_BIN="v1")
+    r, calls = _run_wa(box, "apply", WA_SWITCH="on", FAKE_BIN="v2")
+    assert r.returncode == 0, r.stderr
+    assert _starts(calls) == [f"systemctl restart {UNIT_NAME}"]
+    assert " action=restarted " in _wa_lines(r)[0]
+    # And the next deploy with v2 keeps it.
+    r, calls = _run_wa(box, "apply", WA_SWITCH="on", FAKE_BIN="v2")
+    assert _starts(calls) == []
+
+
+@needs_bash4
+def test_a_changed_unit_file_means_one_restart(tmp_path: Path):
+    box = _wa_box(tmp_path)
+    _open_door(box)
+    _run_wa(box, "apply", WA_SWITCH="on")
+    r, calls = _run_wa(box, "apply", WA_SWITCH="on", FAKE_DROPIN="v2")
+    assert _starts(calls) == [f"systemctl restart {UNIT_NAME}"]
+    assert " action=restarted " in _wa_lines(r)[0]
+
+
+@needs_bash4
+def test_a_new_secret_means_one_restart(tmp_path: Path):
+    """Root removes the env file of the service to rotate the secret. The
+    files step makes a new one, and the unit must read it."""
+    box = _wa_box(tmp_path)
+    _open_door(box)
+    _run_wa(box, "apply", WA_SWITCH="on")
+    (box["etc"] / "env").write_text(f"WA_GROUP_TRIAL_SECRET={'ef' * 32}\n", encoding="utf-8")
+    r, calls = _run_wa(box, "apply", WA_SWITCH="on")
+    assert _starts(calls) == [f"systemctl restart {UNIT_NAME}"]
+    assert "ef" * 32 not in r.stdout + r.stderr
+
+
+@needs_bash4
+def test_a_stopped_unit_means_one_start(tmp_path: Path):
+    box = _wa_box(tmp_path)
+    _open_door(box)
+    _run_wa(box, "apply", WA_SWITCH="on")
+    (tmp_path / "active").unlink()
+    r, calls = _run_wa(box, "apply", WA_SWITCH="on")
+    assert _starts(calls) == [f"systemctl start {UNIT_NAME}"]
+    assert " action=started " in _wa_lines(r)[0]
+
+
+@needs_bash4
+@pytest.mark.parametrize(
+    ("gateway_secret", "flags", "door"),
+    [("", False, "closed"), ("", True, "missing"), ("cd" * 32, True, "differs")],
+)
+def test_a_door_that_is_not_open_is_degraded(
+    tmp_path: Path, gateway_secret: str, flags: bool, door: str
+):
+    """S4 (b): the service runs, and it holds each message. It is not active."""
+    box = _wa_box(tmp_path)
+    _open_door(box, gateway_secret=gateway_secret, flags=flags)
     r, _ = _run_wa(box, "apply", WA_SWITCH="on", FAKE_HTTP="000")
     assert r.returncode == 0, r.stderr
     (line,) = _wa_lines(r)
-    assert "state=active" in line and "gateway_secret=missing" in line and "egress=fail" in line
+    assert line.startswith(f"AROH-WA state=degraded reason=door-{door} "), line
+    assert f" door={door} " in line and " egress=fail " in line
+    assert SECRET not in r.stdout + r.stderr
 
 
 @needs_bash4
 def test_a_failed_build_never_fails_the_deploy_and_starts_nothing(tmp_path: Path):
     box = _wa_box(tmp_path)
-    r, calls = _run_wa(box, "apply", WA_SWITCH="on", FAKE_INSTALL_RC="1")
+    r, calls = _run_wa(box, "apply", WA_SWITCH="on", FAKE_INSTALL_RC="3")
     assert r.returncode == 0, r.stderr
-    assert _wa_lines(r) == [f"AROH-WA state=failed reason=install exit=78 sha={SHA[:12]}"]
-    assert "systemctl enable" not in calls and "systemctl restart" not in calls
+    # The real return code of the shared script, not a stale exit of the unit.
+    assert _wa_lines(r) == [f"AROH-WA state=failed reason=install rc=3 sha={SHA[:12]}"]
+    assert "systemctl enable" not in calls and not _starts(calls)
+
+
+@needs_bash4
+def test_a_failed_install_with_no_deny_stops_and_disables_the_unit(tmp_path: Path):
+    """S2: an install that failed half way must not leave a running unit with
+    no metadata deny, now or at the next boot."""
+    box = _wa_box(tmp_path)
+    _open_door(box)
+    _run_wa(box, "apply", WA_SWITCH="on")
+    assert (tmp_path / "active").exists() and (tmp_path / "enabled").exists()
+    r, calls = _run_wa(box, "apply", WA_SWITCH="on", FAKE_INSTALL_RC="1", FAKE_DENY="")
+    assert r.returncode == 0, r.stderr
+    assert _wa_lines(r) == [f"AROH-WA state=failed reason=metadata-deny sha={SHA[:12]}"]
+    assert calls.index("systemctl daemon-reload") < calls.index("systemctl show -p IPAddressDeny")
+    assert f"systemctl disable --now {UNIT_NAME}" in calls
+    assert not (tmp_path / "active").exists() and not (tmp_path / "enabled").exists()
 
 
 @needs_bash4
@@ -354,18 +606,18 @@ def test_no_start_without_the_metadata_deny(tmp_path: Path):
     (tmp_path / "active").touch()
     r, calls = _run_wa(box, "apply", WA_SWITCH="on", FAKE_DENY="")
     assert r.returncode == 0, r.stderr
-    (line,) = _wa_lines(r)
-    assert line.startswith("AROH-WA state=failed reason=metadata-deny ")
-    assert "systemctl enable" not in calls and "systemctl restart" not in calls
-    assert "systemctl stop acb-wa-group-trial" in calls and not (tmp_path / "active").exists()
+    assert _wa_lines(r) == [f"AROH-WA state=failed reason=metadata-deny sha={SHA[:12]}"]
+    assert "systemctl enable" not in calls and not _starts(calls)
+    assert f"systemctl disable --now {UNIT_NAME}" in calls and not (tmp_path / "active").exists()
 
 
 @needs_bash4
 def test_a_unit_that_does_not_stay_up_is_a_failed_line(tmp_path: Path):
     box = _wa_box(tmp_path)
-    r, _ = _run_wa(box, "apply", WA_SWITCH="on", FAKE_START_FAIL="1")
+    r, _ = _run_wa(box, "apply", WA_SWITCH="on", FAKE_START_FAIL="1", FAKE_EXIT="78")
     assert r.returncode == 0, r.stderr
     assert _wa_lines(r) == [f"AROH-WA state=failed reason=start exit=78 sha={SHA[:12]}"]
+    assert not box["applied"].exists()
 
 
 @needs_bash4
@@ -374,7 +626,7 @@ def test_a_metadata_server_that_answers_stops_the_unit(tmp_path: Path):
     r, calls = _run_wa(box, "apply", WA_SWITCH="on", FAKE_MD_RC="0")
     assert r.returncode == 0, r.stderr
     assert _wa_lines(r) == [f"AROH-WA state=failed reason=metadata-open sha={SHA[:12]}"]
-    assert calls.rstrip().endswith("systemctl stop acb-wa-group-trial")
+    assert calls.rstrip().endswith(f"systemctl disable --now {UNIT_NAME}")
 
 
 @needs_bash4
@@ -386,7 +638,7 @@ def test_an_unclear_switch_changes_nothing(tmp_path: Path, value: str):
     r, calls = _run_wa(box, "apply", WA_SWITCH=value)
     assert r.returncode == 0, r.stderr
     assert _wa_lines(r) == ["AROH-WA state=failed reason=switch"]
-    assert not re.search(r"systemctl (enable|disable|restart|stop)", calls)
+    assert not re.search(r"systemctl (enable|disable|restart|start|stop)", calls)
     assert "shared " not in calls
 
 
@@ -415,43 +667,69 @@ def test_secret_refuses_a_bad_value(tmp_path: Path):
 
 
 def test_the_template_carries_the_secret_line_once():
-    lines = [ln for ln in _read(GCP / "env" / "app.env.template").splitlines()
-             if ln.startswith("WA_GROUP_TRIAL_SECRET=")]
-    assert lines == ["WA_GROUP_TRIAL_SECRET={{var:WA_GROUP_TRIAL_SECRET}}"], \
+    lines = [
+        ln
+        for ln in _read(GCP / "env" / "app.env.template").splitlines()
+        if ln.startswith("WA_GROUP_TRIAL_SECRET=")
+    ]
+    assert lines == ["WA_GROUP_TRIAL_SECRET={{var:WA_GROUP_TRIAL_SECRET}}"], (
         "the Aroh render lost the secret line of the WhatsApp link service"
-    render = _read(GCP / "render_env.sh")
+    )
+    render = _code(_read(GCP / "render_env.sh"))
     assert '[WA_GROUP_TRIAL_SECRET]="${wa_secret:-}"' in render
     assert 'wa_link="$(md_key instance/attributes/aroh-wa-link)" || exit 1' in render
     assert 'bash "$GCP_DIR/wa_link.sh" secret' in render
+    # The gate runs on the merged file, before the write.
+    body = render[render.index("render() {") :]
+    body = body[: body.index("\n}\n")]
+    assert (
+        body.index('overlay "$out" "$ov"')
+        < body.index('wa_door_gate "$out"')
+        < body.index("as_acb sh -c")
+    )
     # No value goes to a log.
     assert not re.search(r"(echo|printf|note|say)[^\n]*\$\{?wa_secret", render)
 
 
 def _wa_block() -> str:
+    """The parity loop and the WA block of the real render."""
     text = _read(GCP / "render_env.sh")
-    return text[text.index("# The WhatsApp link service (AROH-WA, task 6398)."):
-                text.index("# The deployment-key arm of the Router (task 5999).")]
+    return text[
+        text.index("# Metorite parity (task 6346, Ishaan 2026-12-15).") : text.index(
+            "# The deployment-key arm of the Router (task 5999)."
+        )
+    ]
 
 
 def _render_tail() -> str:
     text = _read(GCP / "render_env.sh")
-    return text[text.index("# The Kaveri demo playground (AROH-DEMO S7"):
-                text.index('\nrender "$GCP_DIR/env/app.env.template"')]
+    return text[
+        text.index("# The Kaveri demo playground (AROH-DEMO S7") : text.index(
+            '\nrender "$GCP_DIR/env/app.env.template"'
+        )
+    ]
 
 
-def _render(tmp: Path, switch: str, wa_link: str) -> tuple[subprocess.CompletedProcess[str], Path]:
-    """The real WA block, the real table and the real render of the app env,
-    with a fake wa_link.sh in a fake GCP_DIR (env/ is the real one)."""
+def _render(
+    tmp: Path, switch: str, wa_link: str, parity: str = "on", armed: bool = True
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """The real parity loop and WA block, the real table, the real parity
+    guard and the real render of the app env, with a fake wa_link.sh in a
+    fake GCP_DIR (env/ and parity/ are the real ones)."""
     gcp = tmp / "gcp"
     gcp.mkdir()
     (gcp / "env").symlink_to(GCP / "env")
+    (gcp / "parity").symlink_to(GCP / "parity")
     _exe(gcp / "wa_link.sh", wa_link)
     out = tmp / "out"
     out.mkdir()
     run = tmp / "run"
     run.mkdir()
-    app_call = next(ln for ln in _read(GCP / "render_env.sh").splitlines()
-                    if ln.startswith('render "$GCP_DIR/env/app.env.template"'))
+    app_call = next(
+        ln
+        for ln in _read(GCP / "render_env.sh").splitlines()
+        if ln.startswith('render "$GCP_DIR/env/app.env.template"')
+    )
     script = tmp / "render.sh"
     script.write_text(
         "set -euo pipefail\n"
@@ -464,7 +742,8 @@ def _render(tmp: Path, switch: str, wa_link: str) -> tuple[subprocess.CompletedP
         "fail() { printf 'FAIL %s\\n' \"$*\" >&2; exit 1; }\n"
         "note() { printf 'NOTE %s\\n' \"$*\" >&2; }\n"
         'as_acb() { "$@"; }\n'
-        "md_key() { case \"$1\" in instance/attributes/aroh-wa-link) printf '%s' \"$WA_SWITCH\" ;; "
+        'md_key() { case "$1" in instance/attributes/aroh-wa-link) printf \'%s\' "$WA_SWITCH" ;; '
+        "instance/attributes/aroh-metorite-parity) printf '%s' \"$PARITY\" ;; "
         "*) printf '' ;; esac; }\n"
         "org_ids() { printf ''; }\n"
         "deployment_label() { printf 'aroh-prod'; }\n"
@@ -475,37 +754,68 @@ def _render(tmp: Path, switch: str, wa_link: str) -> tuple[subprocess.CompletedP
         "prefix=aroh-prod base=example.test sql_ip=10.44.0.10 sslmode=verify-ca\n"
         "demo_email='' email_otp=false ms_verified=false gmail_connect=false gmail_members=''\n"
         "self_signup=false signup_key=false signup_db=no\n"
-        "email_sync=false router_serving=true seed=none cc_depl_key='' cc_router_depl=true\n"
-        "parity_overlays=()\n"
-        + _wa_block() + _render_tail() + "\n" + app_call + "\n",
-        encoding="utf-8", newline="\n",
+        "email_sync=false router_serving=true seed=none cc_depl_key=''\n"
+        f"cc_router_depl={'true' if armed else 'false'}\n"
+        + _wa_block()
+        + _render_tail()
+        + "\n"
+        + app_call
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
-    r = subprocess.run([BASH or "bash", str(script)], capture_output=True, text=True, encoding="utf-8",
-                       env={**os.environ, "WA_SWITCH": switch, "WA_MARK": str(tmp / "called")}, timeout=60)
+    r = subprocess.run(
+        [BASH or "bash", str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "WA_SWITCH": switch, "PARITY": parity, "WA_MARK": str(tmp / "called")},
+        timeout=60,
+    )
     return r, out
 
 
 def _secret_line(out: Path) -> list[str]:
-    return [ln for ln in _read(out / ".env").splitlines() if ln.startswith("WA_GROUP_TRIAL_SECRET=")]
+    return [
+        ln for ln in _read(out / ".env").splitlines() if ln.startswith("WA_GROUP_TRIAL_SECRET=")
+    ]
 
 
 _GOOD = f"#!/bin/bash\ntouch \"$WA_MARK\"\n[ \"$1\" = secret ] && printf '%s' '{SECRET}'\n"
 
 
 @needs_bash4
-def test_on_renders_the_secret_of_the_service(tmp_path: Path):
+def test_on_with_the_flags_open_renders_the_secret_of_the_service(tmp_path: Path):
     r, out = _render(tmp_path, "on", _GOOD)
     assert r.returncode == 0, r.stderr
     assert _secret_line(out) == [f"WA_GROUP_TRIAL_SECRET={SECRET}"]
+    env = _read(out / ".env")
+    assert "TEAM_CHATS_CONNECT_ORGS=*" in env.splitlines()
     assert SECRET not in r.stdout + r.stderr
     assert (tmp_path / "called").exists()
 
 
 @needs_bash4
-@pytest.mark.parametrize("script", [
-    "#!/bin/bash\ntouch \"$WA_MARK\"\nexit 1\n",
-    "#!/bin/bash\ntouch \"$WA_MARK\"\nprintf 'not-a-secret'\n",
-])
+@pytest.mark.parametrize(("parity", "armed"), [("on", False), ("off", True), ("", True)])
+def test_a_closed_connect_flag_renders_no_secret(tmp_path: Path, parity: str, armed: bool):
+    """B1: with the overlay held back (no deployment arm) or parity off, the
+    gateway opens no connect flag. A secret then gives a SIGNED 404, and the
+    service lets WhatsApp forget the message. So the secret goes empty."""
+    r, out = _render(tmp_path, "on", _GOOD, parity=parity, armed=armed)
+    assert r.returncode == 0, r.stderr
+    assert _secret_line(out) == ["WA_GROUP_TRIAL_SECRET="]
+    assert "the env opens no connect flag of Team chats" in r.stderr
+    assert SECRET not in _read(out / ".env")
+
+
+@needs_bash4
+@pytest.mark.parametrize(
+    "script",
+    [
+        '#!/bin/bash\ntouch "$WA_MARK"\nexit 1\n',
+        "#!/bin/bash\ntouch \"$WA_MARK\"\nprintf 'not-a-secret'\n",
+    ],
+)
 def test_a_failed_secret_read_renders_it_empty_and_goes_on(tmp_path: Path, script: str):
     r, out = _render(tmp_path, "on", script)
     assert r.returncode == 0, r.stderr
@@ -529,33 +839,171 @@ def test_a_bad_switch_value_stops_the_render(tmp_path: Path):
     assert "aroh-wa-link must be on or off" in r.stderr
 
 
-# ── The key and the secret outlast a boot and a release ──────────────────────
+# ── 4. The REAL shared script on a temp root ─────────────────────────────────
+
+_ID = r"""#!/bin/bash
+[ "$1" = -u ] && { echo 0; exit 0; }
+[ -f "$WA_TMP/user" ]
+"""
+_USERADD = '#!/bin/bash\nprintf "useradd %s\\n" "$*" >> "$WA_LOG"; touch "$WA_TMP/user"\n'
+# install -o root -g root needs root: the fake drops the owner and runs the real one.
+_INSTALL = r"""#!/bin/bash
+a=()
+while [ $# -gt 0 ]; do
+  case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac
+done
+exec /usr/bin/install "${a[@]}"
+"""
+# docker run ... -v BUILD:/out ...: the fake writes the binary into BUILD.
+_DOCKER = r"""#!/bin/bash
+printf 'docker %s\n' "$*" >> "$WA_LOG"
+out=""
+for a in "$@"; do case "$a" in *:/out) out="${a%:/out}" ;; esac; done
+printf 'binary-%s\n' "${FAKE_BUILD:-1}" > "$out/wa_group_trial"
+"""
+_SYSTEMCTL_LOG = '#!/bin/bash\nprintf "systemctl %s\\n" "$*" >> "$WA_LOG"\n'
 
 
-def _make_files_fn() -> str:
-    text = _read(SHARED)
-    start = text.index("make_files() {")
-    return text[start:text.index("\n}\n", start) + 3]
+def _shared_box(tmp: Path) -> tuple[Path, dict[str, str]]:
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    for name, text in (
+        ("id", _ID),
+        ("useradd", _USERADD),
+        ("install", _INSTALL),
+        ("docker", _DOCKER),
+        ("systemctl", _SYSTEMCTL_LOG),
+    ):
+        _exe(bindir / name, text)
+    root = tmp / "root"
+    for d in ("etc/systemd/system", "usr/local/lib", "var/lib"):
+        (root / d).mkdir(parents=True)
+    env = {
+        **os.environ,
+        "PATH": f"{bindir}:{os.environ['PATH']}",
+        "WA_LOG": str(tmp / "calls.log"),
+        "WA_TMP": str(tmp),
+        "WA_ROOT": str(root),
+        "APP_DIR": str(ROOT),
+        "WA_APP_ENV": "none",
+        "WA_UNIT_DROPINS": str(DROPIN_DIR),
+        "WA_BUILD": "if-changed",
+    }
+    (tmp / "calls.log").write_text("", encoding="utf-8")
+    return root, env
+
+
+def _shared(env: dict[str, str], *args: str, **more: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", str(SHARED), *args], capture_output=True, text=True, encoding="utf-8",
+                          env={**env, **more}, timeout=60)  # fmt: skip
+
+
+def _mode(p: Path) -> int:
+    return stat.S_IMODE(p.stat().st_mode)
+
+
+@pytest.mark.skipif(
+    not (shutil.which("openssl") and shutil.which("git")), reason="needs openssl and git"
+)
+def test_the_real_install_writes_the_files_the_unit_and_the_dropin(tmp_path: Path):
+    root, env = _shared_box(tmp_path)
+    r = _shared(env, "install")
+    assert r.returncode == 0, r.stderr
+    etc = root / "etc/acb-wa-group-trial"
+    key, envf = etc / "store.key", etc / "env"
+    assert re.fullmatch(r"[0-9a-f]{128}\n", _read(key))
+    assert re.search(r"^WA_GROUP_TRIAL_SECRET=[0-9a-f]{64}$", _read(envf), re.M)
+    assert re.search(r"^WA_GROUP_TRIAL_GATEWAY=http://127\.0\.0\.1:8080$", _read(envf), re.M)
+    assert (_mode(etc), _mode(key), _mode(envf)) == (0o700, 0o600, 0o600)
+    binary = root / "usr/local/lib/acb-wa-group-trial/wa_group_trial"
+    assert _read(binary) == "binary-1\n" and _mode(binary) == 0o755
+    tree = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD:apps/services/wa_group_trial"],
+                          capture_output=True, text=True, check=True).stdout  # fmt: skip
+    assert _read(binary.parent / "source.tree") == tree
+    systemd = root / "etc/systemd/system"
+    assert _read(systemd / f"{UNIT_NAME}.service") == _read(HOSTINGER / f"{UNIT_NAME}.service")
+    d = systemd / f"{UNIT_NAME}.service.d"
+    assert sorted(p.name for p in d.iterdir()) == sorted(p.name for p in DROPIN_DIR.glob("*.conf"))
+    assert _read(d / DROPIN.name) == _read(DROPIN)
+    assert not (systemd / f"{UNIT_NAME}.service.d.new").exists()
+    assert not (systemd / f"{UNIT_NAME}.service.d.old").exists()
+    calls = _read(tmp_path / "calls.log")
+    assert calls.count("docker run") == 1 and "useradd --system" in calls
+    assert "systemctl daemon-reload" in calls
+    assert not re.search(r"systemctl (enable|start|restart)", calls), "install starts nothing"
+    assert key.read_bytes() not in (r.stdout + r.stderr).encode()
+
+    # A second install (a boot, a release): the same key and secret, and no
+    # build of the same source.
+    k1, e1 = _read(key), _read(envf)
+    r = _shared(env, "install", FAKE_BUILD="2")
+    assert r.returncode == 0, r.stderr
+    assert (_read(key), _read(envf)) == (k1, e1)
+    assert _read(binary) == "binary-1\n" and _read(tmp_path / "calls.log").count("docker run") == 1
+    # A changed source tree builds again.
+    (binary.parent / "source.tree").write_text("0" * 40 + "\n", encoding="utf-8")
+    r = _shared(env, "install", FAKE_BUILD="3")
+    assert r.returncode == 0, r.stderr
+    assert _read(binary) == "binary-3\n"
+
+
+@pytest.mark.skipif(
+    not (shutil.which("openssl") and shutil.which("git")), reason="needs openssl and git"
+)
+def test_the_default_build_builds_each_time_as_on_hostinger(tmp_path: Path):
+    _, env = _shared_box(tmp_path)
+    env.pop("WA_BUILD")
+    for _ in range(2):
+        assert _shared(env, "install").returncode == 0
+    assert _read(tmp_path / "calls.log").count("docker run") == 2
 
 
 @pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
-def test_make_files_keeps_the_key_and_the_secret(tmp_path: Path):
-    etc = tmp_path / "etc"
-    script = tmp_path / "mf.sh"
-    # install -o root needs root: the shim makes the folder and drops the owner.
-    script.write_text(
-        "set -euo pipefail\n"
-        f"etc='{etc.as_posix()}'\n"
-        'install() { local a; for a in "$@"; do :; done; mkdir -p "$a"; chmod 0700 "$a"; }\n'
-        + _make_files_fn() + "\nmake_files\n",
-        encoding="utf-8", newline="\n",
+def test_the_hostinger_app_env_gets_the_line_once_and_none_writes_none(tmp_path: Path):
+    root, env = _shared_box(tmp_path)
+    app_env = tmp_path / "app.env"
+    app_env.write_text("X=1\n", encoding="utf-8")
+    env.pop("WA_BUILD")
+    assert _shared(env, "install", WA_APP_ENV=str(app_env)).returncode == 0
+    assert _shared(env, "install", WA_APP_ENV=str(app_env)).returncode == 0
+    lines = [ln for ln in _read(app_env).splitlines() if ln.startswith("WA_GROUP_TRIAL_SECRET=")]
+    secret = re.search(
+        r"^WA_GROUP_TRIAL_SECRET=(.*)$", _read(root / "etc/acb-wa-group-trial/env"), re.M
     )
-    subprocess.run(["bash", str(script)], check=True, capture_output=True, timeout=30)
-    key1, env1 = _read(etc / "store.key"), _read(etc / "env")
-    assert re.fullmatch(r"[0-9a-f]{128}\n", key1)
-    assert re.search(r"^WA_GROUP_TRIAL_SECRET=[0-9a-f]{64}$", env1, re.M)
-    assert re.search(r"^WA_GROUP_TRIAL_GATEWAY=http://127\.0\.0\.1:8080$", env1, re.M)
-    subprocess.run(["bash", str(script)], check=True, capture_output=True, timeout=30)
-    assert _read(etc / "store.key") == key1 and _read(etc / "env") == env1
-    for f in ("store.key", "env"):
-        assert stat.S_IMODE((etc / f).stat().st_mode) == 0o600, f
+    assert secret and lines == [f"WA_GROUP_TRIAL_SECRET={secret.group(1)}"]
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0 or not shutil.which("openssl"), reason="needs openssl, and not root"
+)
+def test_a_failed_dropin_copy_keeps_the_old_dropins(tmp_path: Path):
+    """S2: the old drop-ins go only after each new one copied."""
+    root, env = _shared_box(tmp_path)
+    assert _shared(env, "install").returncode == 0
+    d = root / "etc/systemd/system" / f"{UNIT_NAME}.service.d"
+    before = _read(d / DROPIN.name)
+    bad = tmp_path / "bad-dropins"
+    bad.mkdir()
+    (bad / "60-aroh-a.conf").write_text("[Service]\n", encoding="utf-8")
+    unreadable = bad / "60-aroh-b.conf"
+    unreadable.write_text("[Service]\n", encoding="utf-8")
+    unreadable.chmod(0)
+    try:
+        r = _shared(env, "install", WA_UNIT_DROPINS=str(bad))
+    finally:
+        unreadable.chmod(0o644)
+    assert r.returncode != 0
+    assert "The old drop-ins stay" in r.stderr
+    assert sorted(p.name for p in d.iterdir()) == [DROPIN.name] and _read(d / DROPIN.name) == before
+    assert not (d.parent / f"{UNIT_NAME}.service.d.new").exists()
+
+
+@pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
+def test_files_makes_the_key_and_the_secret_once(tmp_path: Path):
+    root, env = _shared_box(tmp_path)
+    assert _shared(env, "files").returncode == 0
+    etc = root / "etc/acb-wa-group-trial"
+    k1, e1 = _read(etc / "store.key"), _read(etc / "env")
+    assert _shared(env, "files").returncode == 0
+    assert (_read(etc / "store.key"), _read(etc / "env")) == (k1, e1)
+    assert "docker" not in _read(tmp_path / "calls.log")

@@ -514,6 +514,7 @@ render() {
   done < "$tpl"
   if [ -n "$missing" ]; then rm -f "$out"; return 0; fi
   for ov in "$@"; do overlay "$out" "$ov"; done
+  wa_door_gate "$out"
   # acb writes the file, not root. The target is in a tree that acb owns, so
   # a symlink there could point root at any file. As acb, it can reach only
   # what acb can write already. `cat >` writes in place: the inode stays (see
@@ -549,6 +550,22 @@ overlay() {
     fi
   done < "$file"
   mv "$merged" "$out"
+}
+
+# wa_door_gate OUT: the secret of the WhatsApp link service (AROH-WA, task
+# 6398) stays in OUT only when OUT, with each overlay merged, opens both
+# TEAM_CHATS_CONNECT_ORGS and TEAM_CHATS_ORGS. Else the line goes empty. A
+# gateway that holds the secret with a closed flag answers a SIGNED 404, and
+# the service then lets WhatsApp forget the message for good. With no secret,
+# the gateway answers a plain 404, and the service holds each message. The
+# parity guard below can hold back the overlay that opens the flags.
+wa_door_gate() {
+  local out="$1"
+  grep -q '^WA_GROUP_TRIAL_SECRET=.' "$out" || return 0
+  if [ -n "$(val TEAM_CHATS_CONNECT_ORGS "$out")" ] && [ -n "$(val TEAM_CHATS_ORGS "$out")" ]; then return 0; fi
+  awk 'index($0, "WA_GROUP_TRIAL_SECRET=") == 1 { print "WA_GROUP_TRIAL_SECRET="; next } { print }' "$out" > "$out.n"
+  mv "$out.n" "$out"
+  note "!! the env opens no connect flag of Team chats: the secret of the WhatsApp link service is not rendered, and the service holds each message"
 }
 
 # The parity guard (task 6346, review P1). The overlays open paid AI paths for

@@ -208,9 +208,13 @@ APPLY = ROOT / "scripts/vps_apply.sh"
 
 def test_the_release_starts_the_unit_only_when_it_is_enabled() -> None:
     """TC-WA-2 done-when 10 (it replaces ``test_no_script_starts_the_trial``).
-    The owner's first ``enable --now`` is the last TR10 act. After it, the
-    apply builds and restarts the unit on each release, and only when the unit
-    is enabled. No other deploy script names the service."""
+    On Metorite production, the owner's first ``enable --now`` is the last
+    TR10 act. After it, the apply builds and restarts the unit on each
+    release, and only when the unit is enabled. On Aroh (task 6398), the TR10
+    act is ``AROH_WA_LINK=on`` and ``infra.sh configure``, and
+    ``deploy/gcp/wa_link.sh`` is the ONE script that enables or starts the
+    unit, after the switch reads ``on``. No other deploy script names the
+    service (the ops agent of Aroh lists it for ``status`` only)."""
     for script in (
         "deploy/hostinger/deploy.sh",
         "deploy/hostinger/bootstrap.sh",
@@ -234,6 +238,29 @@ def test_the_release_starts_the_unit_only_when_it_is_enabled() -> None:
     # try-restart: a unit that the owner stopped stays stopped.
     assert 'systemctl try-restart "$unit"' in release
     assert not re.search(r"systemctl (?:restart|start|enable)\b", release)
+
+    # Aroh: the one starter, behind its switch.
+    gcp = ROOT / "deploy/gcp"
+    for script in sorted(gcp.glob("*.sh")):
+        if script.name in ("wa_link.sh", "aroh-ops-agent.sh"):
+            continue
+        text = _read(script)
+        assert "wa-group-trial" not in text and "wa_group_trial" not in text, script.name
+    agent = _code(_read(gcp / "aroh-ops-agent.sh"), "#")
+    named = [ln for ln in agent.splitlines() if "wa-group-trial" in ln or "wa_group_trial" in ln]
+    assert len(named) == 1 and named[0].startswith("UNITS="), named
+    link = _code(_read(gcp / "wa_link.sh"), "#")
+    apply_ = link[link.index("cmd_apply() {") :]
+    on = apply_.index('if [ "$sw" = off ]; then')
+    off_end = apply_.index("return 0", on)
+    for act in (
+        'systemctl enable "$WA_UNIT"',
+        'systemctl start "$WA_UNIT"',
+        'systemctl restart "$WA_UNIT"',
+    ):
+        assert apply_.count(act) == 1, act
+        assert apply_.index('sw="$(switch)"') < off_end < apply_.index(act), act
+    assert "aroh-wa-link" in link[link.index("switch() {") :]
 
 
 def test_the_owner_script_starts_only_on_purpose() -> None:
