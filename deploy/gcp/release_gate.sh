@@ -108,10 +108,17 @@ mkdir -p "$RUN"
 echo "$SHA" > "$RUN/CANDIDATE_SHA"
 echo "=== $(ist) gate candidate $SHA, rounds \"$ROUNDS\", sets \"${SETS:-all}\", baseline $BASE"
 
+# The eval worktree and its branch ($SLUG) exist only for this run. The trap
+# goes first, so a prep that fails half way leaves no worktree either. The
+# branch points at the candidate commit and holds no commit of its own.
+cleanup() {
+  (cd "$REPO" && bash scripts/worktree.sh remove --force "$SLUG" >>"$RUN/prep.log" 2>&1)
+  git -C "$REPO" show-ref -q --verify "refs/heads/$SLUG" && git -C "$REPO" branch -q -D "$SLUG" >>"$RUN/prep.log" 2>&1
+  return 0
+}
+trap cleanup EXIT
 WT="$(bash "$EVAL_HOME/prep_wt.sh" "$SLUG" "$SHA" 2>>"$RUN/prep.log" | tail -1)"
 [ -d "$WT" ] || { echo "release_gate: the eval worktree failed, see $RUN/prep.log" >&2; exit 3; }
-cleanup() { (cd "$REPO" && bash scripts/worktree.sh remove --force "$SLUG" >>"$RUN/prep.log" 2>&1); }
-trap cleanup EXIT
 
 # The Aroh settings of the candidate: CHAT_* lines with a literal value.
 FLAGS=()
