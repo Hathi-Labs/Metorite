@@ -343,6 +343,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # files. A wrong folder serves files to the public, so only the owner
     # writes them.
     "LINK_DOWNLOAD_ON", "CONNECTOR_DIST_DIR",
+    # CONN-11f: LINK_DOWNLOAD_MACOS_ON adds the macOS package to that public
+    # download. The owner writes it, as for LINK_DOWNLOAD_ON.
+    "LINK_DOWNLOAD_MACOS_ON",
     # WS-LNK LCJ-1: CONNECT_GUIDE_ORGS shows the guided connect dialogs of a
     # local connector in the Add menu of an org. The owner previews them
     # first, so only the owner writes it.
