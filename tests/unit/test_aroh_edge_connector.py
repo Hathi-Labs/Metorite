@@ -97,6 +97,13 @@ def test_the_edge_and_the_gateway_open_the_door_for_every_org():
     assert _names(GW_TPL)["LINK_CONNECTOR_ORGS"] == "*"
 
 
+def test_the_gateway_opens_the_connect_guide_for_every_org():
+    """Task 6371: without CONNECT_GUIDE_ORGS the Tally card and the On-prem
+    entry stay hidden, although the door and the download are on."""
+    assert _names(GW_TPL)["CONNECT_GUIDE_ORGS"] == "*"
+    assert "CONNECT_GUIDE_ORGS" not in _names(EDGE_TPL)
+
+
 def test_the_edge_holds_no_bearer_and_no_platform_key():
     """EA3-1: the HMAC key is the one credential of the edge."""
     edge = _names(EDGE_TPL)
