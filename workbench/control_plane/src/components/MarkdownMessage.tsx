@@ -202,7 +202,7 @@ const TERMINAL_LANGS = new Set([
 
 // ─── Copy button ─────────────────────────────────────────────────────────────
 
-function CopyButton({ text }: { text: string }) {
+function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <button
@@ -214,7 +214,7 @@ function CopyButton({ text }: { text: string }) {
       }
       className="text-[11px] text-muted-foreground hover:text-foreground transition-colors px-2 py-0.5 rounded hover:bg-secondary/60 font-mono"
     >
-      {copied ? "✓ Copied" : "Copy"}
+      {copied ? "✓ Copied" : label}
     </button>
   );
 }
@@ -244,10 +244,10 @@ export function textFenceAsProse(): boolean {
 
 function ProseFence({ text }: { text: string }) {
   return (
-    <div className="my-3" data-prose-fence="">
+    <div className="my-3 border-l-2 border-border pl-3" data-prose-fence="">
       <div className="whitespace-pre-wrap break-words">{text}</div>
-      <div className="mt-1 flex justify-end">
-        <CopyButton text={text} />
+      <div className="mt-1 flex">
+        <CopyButton text={text} label="Copy text" />
       </div>
     </div>
   );
