@@ -8,7 +8,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { chatScope } from "@/lib/sessions";
 
-import { DEFAULT_LAYOUT, LAYOUT_PREFIX, clearMapLayouts, layoutKey, readLayout, writeLayout } from "./agentMapLayout";
+import {
+  BY_MACHINE_PREFIX,
+  DEFAULT_BY_MACHINE,
+  DEFAULT_LAYOUT,
+  LAYOUT_PREFIX,
+  byMachineKey,
+  clearMapLayouts,
+  layoutKey,
+  readByMachine,
+  readLayout,
+  writeByMachine,
+  writeLayout,
+} from "./agentMapLayout";
 
 /** A store of the browser, in memory. */
 function memoryStore() {
@@ -89,5 +101,63 @@ describe("Map or List, kept for each account (AMR-21)", () => {
     // Both sign-out paths of `lib/sessions.ts` call it.
     const sessions = readFileSync(new URL("../../../lib/sessions.ts", import.meta.url), "utf-8");
     expect(sessions.match(/clearMapLayouts\(/g)?.length).toBe(2);
+  });
+});
+
+describe("Group by machine, ON by default and kept for each account (AMR-20d, task 4597)", () => {
+  it("keys the choice by the same scope as Map or List, under its own prefix", () => {
+    expect(byMachineKey(ANA)).toBe(`${BY_MACHINE_PREFIX}ana@x.test|org-1`);
+    expect(BY_MACHINE_PREFIX).not.toBe(LAYOUT_PREFIX);
+    expect(byMachineKey(null)).toBeNull();
+    expect(byMachineKey("ana@x.test")).toBeNull();
+  });
+
+  it("is ON when the account keeps no choice, and a bad value reads as ON", () => {
+    const store = memoryStore();
+    expect(DEFAULT_BY_MACHINE).toBe(true);
+    expect(readByMachine(ANA, store)).toBe(true);
+    expect(readByMachine(null, store)).toBe(true);
+    store.setItem(byMachineKey(ANA) as string, "maybe");
+    expect(readByMachine(ANA, store)).toBe(true);
+  });
+
+  it("lets a kept OFF win on a reload, and never leaks to another account", () => {
+    const store = memoryStore();
+    writeByMachine(ANA, false, store);
+    expect(store.data.get(byMachineKey(ANA) as string)).toBe("off");
+    expect(readByMachine(ANA, store)).toBe(false);
+    expect(readByMachine(BEN, store)).toBe(true);
+    expect(readByMachine(ANA_OTHER_ORG, store)).toBe(true);
+    writeByMachine(ANA, true, store);
+    expect(readByMachine(ANA, store)).toBe(true);
+    // Map or List and Group by machine are two choices: one never reads the other.
+    expect(readLayout(ANA, store)).toBe("map");
+    writeByMachine(null, false, store);
+    expect(store.data.size).toBe(1);
+  });
+
+  it("never throws on a blocked store", () => {
+    const blocked = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("blocked");
+      },
+    };
+    expect(readByMachine(ANA, blocked)).toBe(true);
+    expect(() => writeByMachine(ANA, false, blocked)).not.toThrow();
+  });
+
+  it("goes with a sign-out, for every organization of that email only", () => {
+    const store = memoryStore();
+    vi.stubGlobal("window", { localStorage: store });
+    writeByMachine(ANA, false);
+    writeByMachine(ANA_OTHER_ORG, false);
+    writeByMachine(BEN, false);
+    clearMapLayouts(["Ana@X.test"]);
+    expect(readByMachine(ANA)).toBe(true);
+    expect(readByMachine(ANA_OTHER_ORG)).toBe(true);
+    expect(readByMachine(BEN)).toBe(false);
   });
 });

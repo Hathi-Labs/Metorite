@@ -64,10 +64,12 @@ import { MODEL_ICON, NOT_REPORTED, hostKindIcon, hostKindWord, hostSourceSentenc
 import { isActive } from "../lib/agentScale";
 import {
   type MachineRef,
+  NO_MACHINE_HINT,
   NO_MACHINE_WORD,
   UNNAMED_TIP_WORDS,
   machineChip,
   machinePlace,
+  machineUnnamed,
   machineSessions,
   namedMachines,
   sessionsOfMachine,
@@ -566,6 +568,12 @@ function MachineDetails({ sessions, ...props }: DetailsProps & { sessions: reado
         <Icon name={hostKindIcon(place.kind)} size={16} className="shrink-0 text-muted-foreground" aria-hidden />
         <span className="truncate text-sm font-semibold text-foreground">{chip.label}</span>
       </div>
+      {machineUnnamed(sessions[0]) ? (
+        // AMR-20d: "Machine not named" says how to fix it, as text, so a phone reads it with no hover.
+        <p className="text-xs text-muted-foreground" data-agent-machine-hint="">
+          {NO_MACHINE_HINT}
+        </p>
+      ) : null}
       <dl className="flex flex-col gap-1.5">
         <Fact term="Kind">{hostKindWord(place.kind)}</Fact>
         <Fact term="Source">{hostSourceSentence(place.source)}</Fact>

@@ -13,7 +13,7 @@ import { chatScope } from "@/lib/sessions";
 
 import { buildLensModel } from "../lib/agentLenses";
 import { BEN, fleet } from "../lib/agentLensesFixtures";
-import { layoutKey } from "../lib/agentMapLayout";
+import { byMachineKey, layoutKey } from "../lib/agentMapLayout";
 import { FOLDED_TREE, OPEN_TREE, outlineRows, wholeTree } from "../lib/agentTree";
 import { type OutlineRow } from "../lib/agentTree";
 import { AgentLenses, type AgentLensesProps, FIND_LABEL, LAYOUT_SWITCH_LABEL, LAYOUT_WORD } from "./AgentLenses";
@@ -180,6 +180,33 @@ describe("Map | List on the desktop (AMR-21)", () => {
     const other = lenses({ initialMode: "all", viewerEmail: "ana@x.test" });
     expect(other).not.toContain('data-agent-outline=""');
     expect(other).toContain('data-agent-graph=""');
+  });
+
+  it("shows the machine level by default on Map and List, and a kept OFF of the account wins (AMR-20d)", () => {
+    // No kept choice: the switch is on, and the List draws the machine rows.
+    // A static render draws no node of the canvas, so the switch stands for it.
+    const on = /data-agent-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="true"/;
+    expect(toolbar(lenses({ initialMode: "all", initialLayout: "map" }))).toMatch(on);
+    expect(lenses({ initialMode: "all", initialLayout: "list" })).toContain('data-agent-outline-row="machine"');
+    const data = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (k: string) => data.get(k) ?? null,
+        setItem: (k: string, v: string) => void data.set(k, v),
+      },
+    });
+    data.set(byMachineKey(chatScope(BEN.email, null)) as string, "off");
+    const map = lenses({ initialMode: "all", initialLayout: "map" });
+    expect(toolbar(map)).toMatch(/data-agent-group-machine=""[^>]*>\s*<button[^>]*role="switch"[^>]*aria-checked="false"/);
+    expect(lenses({ initialMode: "all", initialLayout: "list" })).not.toContain('data-agent-outline-row="machine"');
+    // Another account on the same browser keeps the default.
+    expect(toolbar(lenses({ initialMode: "all", initialLayout: "map", viewerEmail: "ana@x.test" }))).toMatch(on);
+    expect(lenses({ initialMode: "all", initialLayout: "list", viewerEmail: "ana@x.test" })).toContain('data-agent-outline-row="machine"');
+    // The switch and "N machines" keep the choice through the account key.
+    const source = readFileSync(new URL("./AgentLenses.tsx", import.meta.url), "utf-8");
+    expect(source).toContain("writeByMachine(accountScope, next)");
+    expect(source).toContain("<Switch checked={byMachine} onChange={pickByMachine} label={GROUP_BY_MACHINE_LABEL} />");
+    expect(source).toContain("onByMachine={pickByMachine}");
   });
 });
 
