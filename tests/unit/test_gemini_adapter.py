@@ -91,12 +91,22 @@ def _two_steps(served: str) -> ServedModel:
 
 def _run(monkeypatch, model: ScriptedModel, *, adapter: bool = True, thread: str = "t",
          think_mode: str | None = None) -> list[dict]:
-    if not adapter:
-        from orchestrator import executor
+    from orchestrator import executor
 
-        monkeypatch.setattr(executor, "_gemini_view", lambda agents, _name: agents)
-    events, _ = drive_native(*_AGENT, monkeypatch, model, thread_id=f"thread-ga-{thread}",
-                             think_mode=think_mode)
+    real = executor._gemini_view
+    calls: list[str] = []
+
+    def view(agents, name):
+        calls.append(name)
+        return real(agents, name) if adapter else agents
+
+    # The patch lasts for this run only, so a plain run never turns the adapter
+    # off for a later run of the same test (verifier finding F1).
+    with monkeypatch.context() as patch:
+        patch.setattr(executor, "_gemini_view", view)
+        events, _ = drive_native(*_AGENT, monkeypatch, model, thread_id=f"thread-ga-{thread}",
+                                 think_mode=think_mode)
+    assert calls, "the run never reached the Gemini view"
     assert not [e for e in events if e.get("type") == "RUN_ERROR"], events
     assert [e.get("type") for e in events][-1] == "RUN_FINISHED"
     assert len(model.bodies) == 2, "the tool result never went back to the model"
@@ -122,6 +132,8 @@ def test_a_claude_run_sends_the_same_bytes(monkeypatch) -> None:
             # The thread id is in no body, so the bodies compare whole.
             assert json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
     assert "reasoning_effort" not in json.dumps(first + again)
+    # The adapter ran and learnt the family: the fence is not plain against plain.
+    assert ga.served_family(first[0]["model"]) == ga.OTHER
     assert ga.RULES.strip() not in json.dumps(first + again)
 
 
