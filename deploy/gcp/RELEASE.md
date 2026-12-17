@@ -355,7 +355,7 @@ VM.
 | `infra.sh status` | The live sha, the units, the disk, the memory and the last AROH-* lines (guest attribute `aroh-ops/status`) |
 | `infra.sh logs <since> [unit]` | The allow-listed events of one unit since `30m`, `6h` or up to `7d` (default `acb-gateway`). Only their numbers and a few plain words. Rows on serial port 2 (task 6365) |
 | `infra.sh sql <template>` | One fixed read-only query of `deploy/gcp/ops_sql/`: `agent_run_timings` or `agent_run_summary`. Rows on serial port 2 (task 6365) |
-| `infra.sh restart <unit>` | Restart one live unit, `acb` or `acb-*`, then wait for its health URL. The line `AROH-RESTART` on port 2 gives the state (task 6366) |
+| `infra.sh restart <unit>` | Restart one live `acb-*` unit, then wait for its health URL. It refuses while a release or its candidates run. The line `AROH-RESTART` on port 2 gives the state (task 6366) |
 | `infra.sh flags` | The flag names of the app `.env`, each with `on`, `off`, `all` or `n=<count>`. Read-only, and it never prints a value (task 6366) |
 
 ⚠️ **`restart` stops the unit for its start time.** A restart of `acb-gateway`
