@@ -57,9 +57,12 @@ def _not_found() -> JSONResponse:
     return JSONResponse({"detail": "Not Found"}, status_code=404)
 
 
-def _file(name: str, limit: int) -> Path | None:
-    """The file of this fixed name in the folder, or None. It follows no link."""
-    if not settings.download_on():
+def _file(name: str, limit: int, *, macos: bool = False) -> Path | None:
+    """The file of this fixed name in the folder, or None. It follows no link.
+
+    The macOS package also needs ``LINK_DOWNLOAD_MACOS_ON`` (CONN-11f).
+    """
+    if not (settings.download_macos_on() if macos else settings.download_on()):
         return None
     folder = settings.dist_dir()
     if not folder:
@@ -105,7 +108,7 @@ async def installer() -> Response:
 
 
 async def installer_macos() -> Response:
-    path = _file(INSTALLER_MACOS_FILE, MAX_INSTALLER_BYTES)
+    path = _file(INSTALLER_MACOS_FILE, MAX_INSTALLER_BYTES, macos=True)
     if path is None:
         return _not_found()
     return FileResponse(

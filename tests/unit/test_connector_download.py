@@ -46,6 +46,7 @@ def dist(tmp_path: Path, monkeypatch) -> Path:
     settings = get_settings()
     monkeypatch.setattr(settings, "connector_dist_dir", str(tmp_path), raising=False)
     monkeypatch.setattr(settings, "link_download_on", True, raising=False)
+    monkeypatch.setattr(settings, "link_download_macos_on", True, raising=False)
     monkeypatch.setattr(settings, "agent_access_enabled", True, raising=False)
     return tmp_path
 
@@ -69,6 +70,25 @@ def test_the_flag_and_the_folder_are_off_by_default_and_platform_names() -> None
     assert Settings.model_fields["connector_dist_dir"].default == ""
     assert "LINK_DOWNLOAD_ON" in env_guard.PLATFORM_ENV_NAMES
     assert "CONNECTOR_DIST_DIR" in env_guard.PLATFORM_ENV_NAMES
+    assert Settings.model_fields["link_download_macos_on"].default is False
+    assert "LINK_DOWNLOAD_MACOS_ON" in env_guard.PLATFORM_ENV_NAMES
+
+
+@pytest.mark.parametrize(("base", "mac", "want"), [
+    (False, False, False), (True, False, False), (False, True, False), (True, True, True)])
+def test_the_macos_flag_counts_only_with_the_base_flag(monkeypatch, base, mac, want) -> None:
+    from acb_auth import connector_download as reader
+
+    monkeypatch.setattr(get_settings(), "link_download_on", base, raising=False)
+    monkeypatch.setattr(get_settings(), "link_download_macos_on", mac, raising=False)
+    assert reader.download_macos_on() is want
+
+
+async def test_the_macos_route_is_404_when_only_its_flag_is_off(dist, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "link_download_macos_on", False, raising=False)
+    assert (await _get(PATHS["installer_macos"])).status_code == 404
+    for kind in ("manifest", "signature", "installer"):
+        assert (await _get(PATHS[kind])).status_code == 200
 
 
 def test_the_one_reader_of_the_flag(monkeypatch) -> None:
@@ -251,3 +271,7 @@ def test_the_connections_read_says_whether_the_download_is_on(monkeypatch) -> No
     assert client.get("/integrations/connections").json()["link_download"] is False
     monkeypatch.setattr(get_settings(), "link_download_on", True, raising=False)
     assert client.get("/integrations/connections").json()["link_download"] is True
+    monkeypatch.setattr(get_settings(), "link_download_macos_on", False, raising=False)
+    assert client.get("/integrations/connections").json()["link_download_macos"] is False
+    monkeypatch.setattr(get_settings(), "link_download_macos_on", True, raising=False)
+    assert client.get("/integrations/connections").json()["link_download_macos"] is True

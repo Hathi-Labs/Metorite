@@ -80,14 +80,21 @@ describe("the Download button (LNK-5)", () => {
     expect(html).toContain('href="https://link.example.test/connectors/download/installer"');
   });
   it("shows a second button for macOS beside the Windows one (CONN-11f)", () => {
-    const html = code({ downloadHref: "https://link.example.test/connectors/download/installer" });
+    const html = code({ downloadHref: "https://link.example.test/connectors/download/installer", downloadMacos: true });
     expect(html).toContain(DOWNLOAD_MACOS_LABEL);
     expect(DOWNLOAD_MACOS_LABEL).toBe("Download for macOS");
     expect(html).toContain('href="https://link.example.test/connectors/download/installer-macos"');
     expect(html.indexOf(DOWNLOAD_LABEL)).toBeLessThan(html.indexOf(DOWNLOAD_MACOS_LABEL));
   });
+  it("shows no macOS button while the second signal is off", () => {
+    const html = code({ downloadHref: "https://link.example.test/connectors/download/installer", downloadMacos: false });
+    expect(html).toContain(DOWNLOAD_LABEL);
+    expect(html).not.toContain("macOS");
+    expect(code({ downloadHref: "https://link.example.test/connectors/download/installer" })).not.toContain("macOS");
+  });
   it("shows no macOS button while the signal is off", () => {
     expect(code({})).not.toContain("macOS");
+    expect(code({ downloadMacos: true })).not.toContain("macOS");
   });
   it("takes the signal from the page, so the box never appears after the dialog opens", () => {
     const src = readFileSync(join(__dirname, "ConnectorPairModal.tsx"), "utf-8");
