@@ -583,6 +583,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "TEAM_CHATS_CONNECT_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
+    # AROH-WA (task 6398): WA_BUILD, WA_APP_ENV and WA_UNIT_DROPINS steer the
+    # root install of the link service. Only the Aroh deploy sets them, so
+    # only the operator writes them.
+    "WA_BUILD", "WA_APP_ENV", "WA_UNIT_DROPINS",
     # WS-MCP MCP-P1b-1: APP_REQUESTS_ORGS opens the approval store of the app
     # door for an org. A request waits for a member and can then run, so only
     # the owner writes it.
