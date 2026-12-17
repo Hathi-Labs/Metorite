@@ -27,6 +27,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import Icon from "@/components/Icon";
+import PushCopyAddress from "@/components/PushCopyAddress";
 import Button from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { loadFeedPrefs, saveFeedPref } from "@/lib/shell/feed";
@@ -43,7 +44,7 @@ import {
 import { otherAccountsStay } from "@/lib/accountSwitch";
 import { productName } from "@/lib/brand";
 
-export type Note = { ok: boolean; message: string } | null;
+export type Note = { ok: boolean; message: string; copy?: string } | null;
 
 /** The title the gateway sends when the member hides details (`HIDDEN_TITLE` in `reach/push_message.py`). */
 const HIDDEN_PUSH_TITLE = `${productName()}: a reminder`;
@@ -102,7 +103,7 @@ export function NotificationsSection() {
     try {
       if (next) {
         const res = await enablePush(otherAccountsStay);
-        if (!res.ok) setNote({ ok: false, message: res.message });
+        if (!res.ok) setNote({ ok: false, message: res.message, copy: res.copy });
       } else {
         await disablePush(otherAccountsStay).catch(() => undefined);
       }
@@ -268,6 +269,11 @@ export function NotificationsPanel({
         >
           {note.message}
         </p>
+      )}
+      {note?.copy && (
+        <div className="mt-2">
+          <PushCopyAddress value={note.copy} />
+        </div>
       )}
     </section>
   );
