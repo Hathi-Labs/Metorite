@@ -43,8 +43,15 @@ describe("the row of a T1 API", () => {
     expect(out).not.toContain("Connected");
   });
 
-  it("says that the chat cannot read Zoho Books yet (P1-B: chat_reads is false)", () => {
+  it("API-4: draws no later line, because the chat reads Zoho Books", () => {
     const out = html(createElement(ApiConnectorRow, { connector: books, state: "not_connected", onConnect: noop }));
+    expect(out).not.toContain("data-chat-later");
+    expect(out).not.toContain("The chat cannot read");
+  });
+
+  it("says that the chat cannot read a row yet (P1-B: chat_reads is false)", () => {
+    const later = { ...books, chat_reads: false };
+    const out = html(createElement(ApiConnectorRow, { connector: later, state: "not_connected", onConnect: noop }));
     expect(out).toContain("data-chat-later");
     expect(out).toContain("The chat cannot read Zoho Books yet. That comes in a later release.");
     expect(out).not.toMatch(/in the chat\./);

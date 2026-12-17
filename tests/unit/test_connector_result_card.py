@@ -28,26 +28,39 @@ def test_each_row_of_the_list_has_a_card_and_the_offer_follows_the_row() -> None
     for row in cl.connector_rows():
         card = result_card(row["id"])
         assert card is not None and card["label"] == row["label"]
-        offer = cl.chat_reads(row) and not row["built_in_app_shows_data"]
+        # API-4: the chat reads an ``api:`` row, and no app reads it yet.
+        offer = (cl.chat_reads(row) and not row["built_in_app_shows_data"]
+                 and not row["id"].startswith("api:"))
         assert card["build_offer"] is offer, row["id"]
         assert card["chat_reads"] is cl.chat_reads(row), row["id"]
         assert card["works_now"]["unlocks"] == row["unlocks"]
 
 
-def test_a_row_that_the_chat_does_not_read_says_so_and_offers_no_build() -> None:
-    """API-5 (``api_connections.md`` §2.12). Zoho Books has no chat reader
-    before API-4 (task 3790). The card says what is true now and what comes
-    next, and it offers no app: an app cannot read the connection either."""
+def test_an_api_row_that_the_chat_reads_says_so_and_offers_no_build() -> None:
+    """API-4 (``api_connections.md`` §2.4). The chat reads Zoho Books with the
+    shared API tools, behind the same flag that shows the card. No app reads
+    the connection yet (a Studio action comes with TOF-5a), so the card offers
+    no build."""
     card = result_card("api:zoho_books")
-    assert card is not None and card["chat_reads"] is False
+    assert card is not None and card["chat_reads"] is True
     assert card["build_offer"] is False
-    assert card["works_now"]["mira"] == "The chat cannot read Zoho Books yet. That comes in a later release."
+    assert card["works_now"]["mira"] == "Mira can now use Zoho Books when you ask."
     line = chat_line(card)
-    assert "Mira can now" not in line and "Next step" not in line
+    assert "Next step" not in line and "build an app" not in line
     assert line.startswith("Zoho Books is connected.")
     # Only an api: row carries the switch. Every other row reads as true.
     for row in cl.connector_rows():
         assert (cl.CHAT_READS in row) is row["id"].startswith("api:"), row["id"]
+
+
+def test_a_row_that_the_chat_does_not_read_says_so_and_offers_no_build(monkeypatch) -> None:
+    """API-5: a row whose ``chat_reads`` is false says so, and offers no app."""
+    row = {**cl.connector("api:zoho_books"), cl.CHAT_READS: False}
+    monkeypatch.setattr(cl, "connector", lambda pid: row if pid == "api:zoho_books" else None)
+    card = result_card("api:zoho_books")
+    assert card is not None and card["chat_reads"] is False and card["build_offer"] is False
+    assert card["works_now"]["mira"] == "The chat cannot read Zoho Books yet. That comes in a later release."
+    assert "Mira can now" not in chat_line(card)
 
 
 def test_a_mailbox_connect_shows_no_build_offer() -> None:

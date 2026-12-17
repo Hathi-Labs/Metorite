@@ -12,7 +12,9 @@ D-API-1 to D-API-9 as recommended, on task 3562 (answer `97b5d6ce`).**
   refuses every call. §2.3a holds its decisions. No live call ran with a real
   credential.
 - **API-5 is built dark (task 3791).** The connector row of Zoho Books, "Connect an API", the pick sheet, the result card and the used-by line (§2.12). It also closes gaps 1, 3 and 4 of §2.11.
-- No chat tool calls a connection yet (API-4).
+- **API-4 is built dark (task 3790).** The three shared tools, the attach step,
+  the gate facts and the brief inputs. §2.4a holds its decisions. No `api_write`
+  and no session mark.
 
 Zoho Books is an owner priority and the first template. Verified
 against the code on 2026-11-18 (`origin/main` at `7ec269e82`). §8 records each
@@ -409,6 +411,36 @@ gateway writes `api.call` for the outbound request. No third log name.
 skill, the grammar that TOF-5b planned. `action_tool` maps it in the same slice
 as TOF-5a (task 3423) maps `mcp:`.
 
+### 2.4a API-4: the decisions where §2.4 is silent
+
+The build of API-4 (task 3790) follows these decisions.
+
+- **The grant read.** API-3 has no route that lists the connections of a
+  member. The attach runs in the gateway process, so it calls
+  `routes/api_connections.py::allowed_connections`. It reads the public
+  columns only, in `tenant_session(org)`. It uses `_grant_holds`, the one
+  grant rule of the routes. API-4 adds no route.
+- **The member's permissions.** `executor._integration_authorizer` gives its
+  answer a `has_permission` of the same access. The attach asks it for the
+  grant and for `integrations:manage`. An answer with no `has_permission`
+  attaches nothing.
+- **The tools.** `acb_skills/api_tools.py` declares them. A name outside the
+  allowed set answers "not found" and sends no request. So a refused name and
+  an unknown name do the same work.
+- **The gate.** `_maf_mcp.ApiToolOwner` holds `api_read` with our read hint.
+  `_maf_mcp.gate_api_tools` puts one gate on the agent, with the MCP tools of
+  the run and the owner.
+- **The log line.** `mcp.call` has a field `kind`, `mcp` or `api`. The server
+  of an API line is `api`, because the connection is an argument value. CSY-8
+  does not count an API call, because the gateway writes `api.call`.
+- **The brief.** `server_brief.api_brief` gives one text for each connection.
+  `attached_block` joins it to the briefs of the servers, in one block. No API
+  connection holds an admin's description yet, so that line is empty today.
+- **The connector row.** `chat_reads` of `api:zoho_books` is true, and its
+  reach is `api`. The flag that shows the card also attaches the tools. The
+  card of an `api:` row offers no build, because no app reads the connection
+  before TOF-5a.
+
 ### 2.5 The session mark (D-API-9)
 
 **Today an MCP answer does not mark the session.** Only an agent of
@@ -728,9 +760,9 @@ API-5 builds the console half of §2.11, dark behind `API_CONNECTIONS_ORGS`.
   nothing while the status route is 404.
 - **The result card (IN-9).** The gateway status carries the card of
   `acb_common.connector_result_card`. The card is never a modal.
-- **Used by (IN-10).** The sheet of an API connection says that no app,
-  workflow or chat tool uses it yet. The chat tools come with API-4. The
-  disconnect asks once, and says that nothing stops.
+- **Used by (IN-10).** The sheet of an API connection says that the chat
+  reads it, and that no app or workflow uses it yet (API-4). The disconnect
+  asks once, and says that nothing stops.
 
 The BFF relays are under `src/app/api/integrations/api/zoho_books/`. The words
 and the rules are in `src/app/integrations/lib/apiConnect.ts`.
@@ -769,7 +801,7 @@ until the owner answers D-API-2, D-API-4 and D-API-9.
 | API-1 (task 3787) | The template grammar and its validator. The split of `build_call` into a builder over one `Route`, with query shapes and encoded path values. The Zoho Books template with read operations and the total mark | STANDARD | AGENT-SAFE. Built |
 | API-2 (task 3788) | The connect flow: the Zoho client with Books scopes, the context step, the test read, the status, the admin-only default grant. §2.11 | HIGH (identity, a credential) | AGENT-SAFE to build dark. The first real consent is OWNER-GATE. Built dark |
 | API-3 (task 3789) | The four gateway routes: the org check, the grant, the class at call time, the write switch, the limits, the refresh, the guard, the total, the strips and the log line | HIGH (egress, a credential) | AGENT-SAFE to build dark, with sentinel tokens and a fake `send`. A live call with a real credential is OWNER-GATE. Built dark |
-| API-4 (task 3790) | The shared tools, the attach step, the gate facts and the brief inputs. Needs CSY-1 (task 3400) and D-CSY-1 | HIGH (permission) | AGENT-SAFE to build dark |
+| API-4 (task 3790) | The shared tools, the attach step, the gate facts and the brief inputs. Needs CSY-1 (task 3400) and D-CSY-1 | HIGH (permission) | AGENT-SAFE to build dark. Built dark (§2.4a) |
 | API-5 (task 3791) | The console: the connector list rows, the result card (IN-9) and the "used by" sheet (IN-10). Built, dark (§2.12) | STANDARD | AGENT-SAFE |
 | API-6 (task 3792) | Bug 3766: a custom row that the chat cannot use says so | LOW | AGENT-SAFE |
 
@@ -815,6 +847,10 @@ The R8 suite skips with no `TENANT_LADDER_DATABASE_URL`. A skip is not a pass.
 | The limiter and the daily budget stop a loop. A cut answer is refused | `tests/unit/test_api_call_limits.py` (new) |
 | The gate refuses a write op with no member and in WhatsApp | `tests/unit/test_maf_mcp_confirm.py` (extended) |
 | Find and describe carry no MCP marker and ask no card. Their T2 and T3 text is framed | `tests/unit/test_api_chat_tools.py` (new) |
+| API-4: the flag, the member, the batch run, the egress and the email pack each stop the attach. A refused name and an unknown name answer the same words. One schema for any count of connections. No credential, URL, host or header in a result or a log | `tests/unit/test_api_chat_tools.py` |
+| API-4: `api_read` follows the MCP read rules at the gate, and no write tool can join the API owner | `tests/unit/test_maf_mcp_confirm.py` (the `api_read` cases) |
+| API-4: org B lists no connection of org A, and a member without the grant lists none | `tests/unit/test_api_chat_tools_r8.py` (R8) |
+| API-4: the brief of a connection, framed by its writer, capped and byte-stable | `tests/unit/test_server_brief.py` |
 | Each `gap` row of G6 becomes a path or a written reason | `tests/unit/test_connector_chat_reach.py`, `test_integration_kinds_chat_reach.py` |
 
 ## 6. Seams that other specs own

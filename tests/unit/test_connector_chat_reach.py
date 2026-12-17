@@ -12,6 +12,7 @@ The reach matrix is on task 3440. ``PATH`` values:
 - ``retrieval``: ``search_company`` or ``read_page`` reads its data.
 - ``specialist``: a specialist agent holds its tools.
 - ``tool``: a platform tool is injected for the orchestrator (``_tool_injection.py``).
+- ``api``: the shared API tools, attached by ``_inject_api_tools`` (API-4, not a pack).
 - ``gap``: no chat path. The entry names the task that closes it.
 """
 
@@ -22,7 +23,7 @@ import re
 from acb_common import connector_list as cl
 from acb_skills import tool_packs
 
-PATHS = {"mcp", "pack", "retrieval", "specialist", "tool", "gap"}
+PATHS = {"mcp", "pack", "retrieval", "specialist", "tool", "api", "gap"}
 
 #: id -> (path, evidence or reason). A ``pack`` entry names packs that must exist.
 REACH: dict[str, tuple[str, str]] = {
@@ -43,8 +44,9 @@ REACH: dict[str, tuple[str, str]] = {
     "google_sheets": ("gap", "task 3440: a key feeds scripts only, no chat tool"),
     "smtp": ("gap", "task 3440: a key feeds scripts only, no chat tool"),
     "mcp": ("mcp", "_inject_mcp_servers"),
-    # API-5 lists the connector. The shared chat tools of api_connections.md §2.4 close the gap.
-    "api:zoho_books": ("gap", "task 3790 (API-4): the api_read chat tools are not built yet"),
+    # API-4 (task 3790) closed the gap: the shared chat tools of api_connections.md §2.4.
+    "api:zoho_books": ("api", "api_find_operations, api_describe_operation and api_read, "
+                       "attached by _inject_api_tools behind API_CONNECTIONS_ORGS"),
 }
 
 

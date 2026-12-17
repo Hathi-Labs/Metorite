@@ -263,7 +263,12 @@ export function resultCardView(card: ResultCard): CardView {
   const w = card.works_now;
   const lines = [w.unlocks];
   lines.push(
-    w.apps.length > 0 ? `These use it now: ${w.apps.join(", ")}.` : "No app or chat tool uses it yet.",
+    w.apps.length > 0
+      ? `These use it now: ${w.apps.join(", ")}.`
+      : // API-4: a card that the chat reads names the chat in its Mira line.
+        card.chat_reads
+        ? "No app uses it yet."
+        : "No app or chat tool uses it yet.",
   );
   lines.push(w.mira);
   let next: CardView["next"] = null;
@@ -287,13 +292,13 @@ export interface UsedBy {
 }
 
 /**
- * What uses an API connection. Only the chat tools of API-4 will read it, and
- * they are not built yet, so the list is empty and the line says so. `null`
+ * What uses an API connection. The chat tools of API-4 read it, and no app
+ * or workflow does yet, so the list is empty and the line says so. `null`
  * for a row that is not an API connection: the console shows no list there.
  */
 export function usedBy(row: Pick<Connection, "provider">): UsedBy | null {
   if (!row.provider.startsWith("api:")) return null;
-  return { names: [], line: "No app, workflow or chat tool uses this connection yet." };
+  return { names: [], line: "The chat reads this connection. No app or workflow uses it yet." };
 }
 
 /** The confirm words of the disconnect of an API connection. It asks once. */

@@ -5765,6 +5765,103 @@ async def _inject_mcp_servers(
         _log.info("mcp.copilot_registry_skipped", name=srv.name)
 
 
+async def _inject_api_tools(
+    agent: Any,
+    agent_name: str,
+    *,
+    organization_id: str | None = None,
+    is_authorized: Any = None,
+    member_present: bool = False,
+    no_egress: bool = True,
+) -> list[str]:
+    """Give *agent* the ONE shared set of API connection tools (API-4, D228).
+
+    Spec: ``api_connections.md`` §2.4. It runs right after
+    :func:`_inject_mcp_servers`, with its rules. It attaches NOTHING, reads no
+    row and sends no request, when one of these holds:
+
+    * ``API_CONNECTIONS_ORGS`` does not hold the run's org (dark by default);
+    * the run has no org, or the agent is not a native MAF ``Agent``;
+    * *no_egress* (H-236), or the agent is an ``UNTRUSTED_INPUT_AGENTS`` one;
+    * the run holds the email pack (OA-7b, :func:`_holds_untrusted_pack`). The
+      precedence of the packs does not change (D-CSY-2);
+    * no verified member, a batch run, or a run that no person watches
+      (*member_present* False, or ``_maf_mcp._person_present`` False);
+    * *is_authorized* carries no ``has_permission`` (no member authority).
+
+    Else it asks the gateway, in this process, for the connections that the
+    member's grant allows (``routes.api_connections.allowed_connections``: the
+    same grant rule as the routes). With none, it attaches nothing. With one
+    or more, it adds ``api_find_operations``, ``api_describe_operation`` and
+    ``api_read`` (``acb_skills.api_tools.build_tools``), puts one gate on the
+    agent that decides ``api_read`` as an MCP read
+    (``_maf_mcp.gate_api_tools``), and records one brief for each connection
+    in the "Connected systems" block (``server_brief.set_api_attached``).
+
+    The org is *organization_id* (the gateway's server-side stamp) or the run
+    binding, never a tool argument or the payload (R5). The state of a run is
+    the closure of the tools and the context of the run, so nothing leaks to
+    another member, org or run. No ``api_write`` (D-API-4) and no session mark
+    (D-API-9). Returns the names of the connections that it attached. A fault
+    never blocks the run. Fence: ``tests/unit/test_api_chat_tools.py``.
+    """
+    from acb_common.api_connections_flag import api_connections_allowed
+
+    from orchestrator import _maf_mcp
+
+    _note_api_briefs([])  # no brief of an older run stays
+    org = organization_id or _run_org_or_none()
+    if not org or not api_connections_allowed(str(org)):
+        return []
+    if no_egress or agent_name in UNTRUSTED_INPUT_AGENTS or _holds_untrusted_pack(agent):
+        return []
+    if not member_present or not _maf_mcp._person_present():
+        return []
+    has = getattr(is_authorized, "has_permission", None)
+    if not callable(has) or not _maf_mcp.is_native_maf_agent(agent):
+        return []
+    opts = getattr(agent, "default_options", None)
+    if not isinstance(opts, dict) or not isinstance(opts.get("tools"), list):
+        return []
+    try:
+        from acb_skills import api_tools
+        from gateway.routes.api_connections import allowed_connections
+
+        allowed = await allowed_connections(str(org), has)
+        if not allowed:
+            return []
+        tools = api_tools.build_tools(allowed)
+        clash = {_tool_name(t) for t in tools} & _maf_mcp._names_held(agent)
+        if clash:
+            _log.warning("api.tools_name_collision", tools=sorted(clash))
+            return []
+        # A new list, so a list that another run holds never changes.
+        opts["tools"] = [*opts["tools"], *tools]
+        _maf_mcp.gate_api_tools(agent, _maf_mcp.ApiToolOwner(tools), member_present=True)
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("api.attach_failed", error=type(exc).__name__)
+        return []
+    names = [str(a.name) for a in allowed]
+    _note_api_briefs(allowed)
+    _log.info("api.attached", connections=names)
+    return names
+
+
+def _note_api_briefs(allowed: list[Any]) -> None:
+    """API-4: record one brief for each connection that attached, for the per-turn
+    "Connected systems" block. The ONE block of CSY-1. A fault never blocks the run."""
+    try:
+        from acb_skills import server_brief
+
+        server_brief.set_api_attached(
+            (str(a.name), server_brief.api_brief(
+                str(a.label or a.name), str(a.name), str(a.summary or ""), tuple(a.ops),
+                str(a.tier or ""), str(getattr(a, "description", "") or "")))
+            for a in allowed)
+    except Exception as exc:
+        _log.warning("api.briefs_unavailable", error=type(exc).__name__)
+
+
 #: Tools of the platform that no MCP server may take the look of.
 _FIRST_PARTY_LOADERS = frozenset({"load_skill_tools", "find_tools"})
 

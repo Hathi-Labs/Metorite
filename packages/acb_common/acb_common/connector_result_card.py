@@ -69,7 +69,10 @@ def result_card(
         owner = str(row["owning_app"])
         reads = connector_list.chat_reads(row)
         if reads:
-            offer = not bool(row["built_in_app_shows_data"])
+            # API-4: the chat reads an API connection, and no app does yet: a
+            # Studio action reads it only with TOF-5a (api_connections.md
+            # §2.4, "Skills"). So an ``api:`` row offers no build.
+            offer = not bool(row["built_in_app_shows_data"]) and not provider_id.startswith("api:")
             mira = _MIRA_LINE.format(label=label)
         else:
             # API-5: no chat tool reads this connection yet (API-4). The card

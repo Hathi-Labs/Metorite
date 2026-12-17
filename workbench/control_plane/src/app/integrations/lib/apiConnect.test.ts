@@ -156,6 +156,8 @@ describe("the result card (IN-9)", () => {
 
   it("for a connection that the chat reads: names the apps, and a template wins over a build", () => {
     expect(resultCardView(READ_CARD).next).toEqual({ label: "Build an app on GitHub", href: "/studio" });
+    // API-4: a card that the chat reads does not say that no chat tool uses it.
+    expect(resultCardView(READ_CARD).lines[1]).toBe("No app uses it yet.");
     const view = resultCardView({
       ...READ_CARD,
       works_now: { ...READ_CARD.works_now, apps: ["Revenue board"] },
@@ -173,12 +175,18 @@ describe("the result card (IN-9)", () => {
 });
 
 describe("the one switch, chat_reads (API-5 review, P1-B)", () => {
-  it("makes the dialog say that the chat cannot read Zoho Books yet", () => {
+  it("API-4: the chat reads Zoho Books, so the dialog draws no later line", () => {
     const books = connector(BOOKS_PROVIDER)!;
-    expect(books.chat_reads).toBe(false);
-    expect(chatLaterLine(books)).toBe("The chat cannot read Zoho Books yet. That comes in a later release.");
+    expect(books.chat_reads).toBe(true);
+    expect(chatLaterLine(books)).toBe("");
     expect(books.unlocks).not.toMatch(/chat/i);
     expect(chatLaterLine({ label: "GitHub" })).toBe("");
+  });
+
+  it("a row that the chat does not read says so", () => {
+    expect(chatLaterLine({ label: "Zoho Books", chat_reads: false })).toBe(
+      "The chat cannot read Zoho Books yet. That comes in a later release.",
+    );
   });
 });
 
@@ -236,8 +244,11 @@ describe("used by, and the disconnect preview (IN-10)", () => {
     ...over,
   });
 
-  it("lists nothing for an API connection today, and says so", () => {
-    expect(usedBy(row())).toEqual({ names: [], line: "No app, workflow or chat tool uses this connection yet." });
+  it("lists nothing for an API connection today, and says that the chat reads it", () => {
+    expect(usedBy(row())).toEqual({
+      names: [],
+      line: "The chat reads this connection. No app or workflow uses it yet.",
+    });
     expect(usedBy(row({ provider: "zoho" }))).toBeNull();
     expect(usedBy(row({ provider: "github" }))).toBeNull();
   });

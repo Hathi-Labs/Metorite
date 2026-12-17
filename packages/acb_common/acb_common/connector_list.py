@@ -23,7 +23,9 @@ SCOPES = ("org", "member")
 #: (an ``api:`` row): ``chat_reads`` says whether a chat tool reads it. Each
 #: ``api:`` row carries it, and no other row does. While it is false, the
 #: result card, the connect dialog and the console say that the chat cannot
-#: read the connection yet. API-4 (task 3790) sets it to true.
+#: read the connection yet. API-4 (task 3790) set it to true for
+#: ``api:zoho_books``: the chat tools attach behind ``API_CONNECTIONS_ORGS``,
+#: the same flag that shows the card.
 CHAT_READS = "chat_reads"
 
 

@@ -69,6 +69,7 @@ import httpx
 from acb_auth import UserContext, get_current_user
 from acb_auth.permissions import integration_use_permission
 from acb_common import get_logger, tenant_redis
+from acb_common.api_connections_flag import api_connections_allowed
 from acb_common.app_manifests.base import ARG_KEY_PATTERN, BadCall
 from acb_skills.hidden_text import strip_hidden
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -193,11 +194,68 @@ class _Found:
 
 def _granted(user: UserContext, name: str, row: store.Connection) -> bool:
     """The grant of §2.3a, decision a."""
-    if not user.has_permission(integration_use_permission(f"api-{name}")):
+    return _grant_holds(user.has_permission, name, row)
+
+
+def _grant_holds(has: Callable[[str], bool], name: str, row: store.Connection) -> bool:
+    """THE grant rule of a connection, for the routes and for the chat attach
+    (API-4). *has* answers one permission of the caller."""
+    if not has(integration_use_permission(f"api-{name}")):
         return False
     grant = row.provider_meta.get(connect.META_GRANT)
     needs_manage = grant == connect.GRANT_ADMIN or grant not in _GRANTS
-    return not needs_manage or user.has_permission(MANAGE_PERMISSION)
+    return not needs_manage or has(MANAGE_PERMISSION)
+
+
+#: The tier of a template that a reviewed pull request merged (§2.1, D-API-1).
+TIER_T1 = "t1"
+
+
+@dataclass(frozen=True)
+class Allowed:
+    """One connection that a member may read in the chat (API-4). Public facts
+    only: no credential, no host and no URL."""
+
+    name: str
+    label: str
+    summary: str
+    #: ``t1`` for a reviewed template of the repository. Any other value is
+    #: third-party text, and the chat frames it (§2.4).
+    tier: str
+    #: The ops that the model may see: class A only, while writes are off.
+    ops: tuple[str, ...]
+
+
+async def allowed_connections(org: str, has: Callable[[str], bool]) -> list[Allowed]:
+    """The connections of *org* that the caller may read, for the chat attach
+    (API-4, §2.4). No new route: the run calls it in the gateway process.
+
+    *org* is the run's bound org, never a tool argument. *has* answers one
+    permission of the run's member. The rules are the ones of :func:`_resolve`:
+    the flag, a known template, a usable status, :func:`_grant_holds` and the
+    approved ops. It reads the public columns only, with no blob and no
+    token refresh. An empty list means that the chat attaches nothing.
+    """
+    if not org or not api_connections_allowed(org):
+        return []
+    async with tenant_session(org) as db:
+        rows = await store.list_by_prefix(db, org, "api:", OWNING_APP)
+    out: list[Allowed] = []
+    for row in rows:
+        name = row.provider.removeprefix("api:")
+        template = api_templates.template(name)
+        if (
+            template is None or not _TEMPLATE_ID.fullmatch(name)
+            or row.status not in (store.STATUS_CONNECTED, store.STATUS_NEEDS_RECONNECT)
+            or row.provider_meta.get(connect.META_OPS_HASH) != connect.ops_hash(template)
+            or not _grant_holds(has, name, row)
+        ):
+            continue
+        ops = tuple(op.name for op in template.operations
+                    if _visible_op(template, op.name) is not None)
+        out.append(Allowed(name=name, label=template.label, summary=template.summary,
+                           tier=TIER_T1, ops=ops))
+    return sorted(out, key=lambda a: a.name)
 
 
 async def _resolve(user: UserContext, name: str) -> _Found:
@@ -623,4 +681,7 @@ async def write_operation(
         _log_call(found, _known_op(found, op_name), record, started)
 
 
-__all__ = ["API_NAMESPACE", "BUDGET_NAMESPACE", "WRITES_OFF", "router"]
+__all__ = [
+    "API_NAMESPACE", "BUDGET_NAMESPACE", "TIER_T1", "WRITES_OFF", "Allowed",
+    "allowed_connections", "router",
+]

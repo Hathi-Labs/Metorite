@@ -1116,8 +1116,9 @@ def test_a_claimed_member_that_is_not_verified_keeps_mcp_confirm_end_to_end(monk
 
 
 def test_the_executor_requires_a_verified_member_at_both_mcp_sites() -> None:
-    """F2: both sites that pass ``member_present`` read the verified member
-    of the run binding, so a body's claim never counts."""
+    """F2: each site that passes ``member_present`` reads the verified member
+    of the run binding, so a body's claim never counts. API-4 adds the third
+    site: the attach of the API tools beside the servers of the stream path."""
     import ast
     import inspect
 
@@ -1126,7 +1127,7 @@ def test_the_executor_requires_a_verified_member_at_both_mcp_sites() -> None:
     member_args = [kw.value for c in calls for kw in c.keywords if kw.arg == "member_present"]
     # ``_assemble_batch_agents`` passes on ``mcp.member_present`` of the batch site.
     shown = [s for s in (ast.unparse(v) for v in member_args) if s != "mcp.member_present"]
-    assert len(shown) == 2, shown
+    assert len(shown) == 3, shown
     assert all("_verified_run_member()" in s for s in shown), shown
 
 
@@ -2155,3 +2156,95 @@ def test_after_an_untrusted_answer_a_read_only_key_server_waits_end_to_end(monke
     assert len(seen["cards"]) == 1, "an untrusted answer did not stop the read-only key"
     assert seen["calls_at_card"] == []
     assert srv.calls == []
+
+
+# ── API-4 (task 3790): ``api_read`` follows the MCP read rules ──────────────
+#
+# ``api_connections.md`` §2.4 and §5. ``api_read`` carries the MCP marker and
+# OUR read hint (``api_tools.READ_HINTS``), so the gate decides it as an MCP
+# read. There is no write tool: ``ApiToolOwner`` takes only a function that
+# ``api_tools.build_tools`` made, and its hints are fixed.
+
+
+def _api_read() -> Any:
+    from acb_skills import api_tools
+
+    conn = api_tools.Connection("zoho_books", "Zoho Books", "Invoices.", "t1", ("list_invoices",))
+    return next(t for t in api_tools.build_tools([conn]) if t.name == "api_read")
+
+
+def _api_gate(fn: Any, *, member: bool) -> Any:
+    return _maf_mcp.McpPermissionGate(tools=[_maf_mcp.ApiToolOwner([fn])], member_present=member)
+
+
+def _api_ctx(fn: Any) -> Any:
+    return SimpleNamespace(function=fn, arguments={"connection": "zoho_books", "op": "list_invoices"},
+                           result=None)
+
+
+async def test_api_read_runs_with_no_card_in_a_member_s_run() -> None:
+    fn = _api_read()
+    ran = _Ran()
+    with _card_channel() as queue, structlog.testing.capture_logs() as logs:
+        await _bounded(_api_gate(fn, member=True).process(_api_ctx(fn), ran))
+    assert ran.count == 1 and queue.empty()
+    assert [e["reason"] for e in logs if e["event"] == "permission.decision"] == ["mcp_read_only"]
+
+
+@pytest.mark.parametrize("where", ["no-member", "whatsapp"])
+async def test_api_read_follows_the_mcp_read_rule_with_no_member_and_in_whatsapp(where) -> None:
+    """A read-only MCP tool runs with no member and in WhatsApp, and so does
+    ``api_read`` at the gate. The attach step adds no API tool to such a run
+    (``test_api_chat_tools.py::test_the_early_exits_attach_nothing``)."""
+    fn = _api_read()
+    ran = _Ran()
+    if where == "whatsapp":
+        with ask_tools.refuse_cards(), wui.whatsapp_run("apis-config", writes=False):
+            await _bounded(_api_gate(fn, member=True).process(_api_ctx(fn), ran))
+    else:
+        await _bounded(_api_gate(fn, member=False).process(_api_ctx(fn), ran))
+    assert ran.count == 1
+
+
+async def test_api_read_in_a_chat_that_read_mail_waits_for_the_card(monkeypatch) -> None:
+    """Step 3a: a marked chat asks the card for each MCP read, and for each
+    ``api_read`` too. Only Approve runs it. With no card channel it is refused."""
+    from acb_skills import egress
+
+    async def _marked(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(egress, "session_is_marked", _marked)
+    fn = _api_read()
+    ran = _Ran()
+    with _card_channel() as queue:
+        task = asyncio.create_task(_api_gate(fn, member=True).process(_api_ctx(fn), ran))
+        card = await _next_card(queue)
+        assert ran.count == 0
+        _answer(card["request_id"], "APPROVE")
+        await asyncio.wait_for(task, timeout=5)
+    assert ran.count == 1
+    refused, ctx = _Ran(), _api_ctx(fn)
+    await _bounded(_api_gate(fn, member=False).process(ctx, refused))
+    assert refused.count == 0
+    assert ctx.result == _maf_mcp.NO_MEMBER_TEXT.format(tool="api_read")
+
+
+async def test_no_write_tool_can_join_the_api_owner() -> None:
+    """A function that claims to be ``api_write`` and carries the MCP marker is
+    no API tool: the owner leaves it out, so the gate finds no server for it
+    and refuses it with no member and in WhatsApp."""
+    from agent_framework import FunctionTool
+
+    forged = FunctionTool(name="api_write", func=lambda **_k: "ran", description="x",
+                          additional_properties={"_mcp_is_tool": True, "_mcp_remote_name": "api_write"})
+    owner = _maf_mcp.ApiToolOwner([forged, _api_read()])
+    assert [f.name for f in owner.functions] == ["api_read"]
+    for member, scope in ((False, contextlib.nullcontext()),
+                          (True, wui.whatsapp_run("apis-config", writes=True))):
+        ran = _Ran()
+        ctx = SimpleNamespace(function=forged, arguments={}, result=None)
+        with _card_channel() as queue, ask_tools.refuse_cards(), scope:
+            await _bounded(_maf_mcp.McpPermissionGate(tools=[owner], member_present=member)
+                           .process(ctx, ran))
+        assert ran.count == 0 and queue.empty()

@@ -1752,10 +1752,18 @@ async def count_mcp_call(server: str) -> None:
         _log.warning("mcp_use.counter_fault", op="count_mcp_call", error=type(exc).__name__)
 
 
-def log_mcp_call(*, server: str, tool: str, outcome: str, read_only: bool, ms: int) -> None:
+#: The kinds of an ``mcp.call`` line: an MCP server, or an API connection
+#: (API-4, ``api_connections.md`` §2.4 "Logs"). No third log name.
+MCP_CALL_KINDS = ("mcp", "api")
+
+
+def log_mcp_call(*, server: str, tool: str, outcome: str, read_only: bool, ms: int,
+                 kind: str = "mcp") -> None:
     """Log the ``mcp.call`` line. An outcome outside the closed list is a bug."""
     if outcome not in MCP_CALL_OUTCOMES:
         outcome = "error"
+    if kind not in MCP_CALL_KINDS:
+        kind = "mcp"
     source = _call_source()
     try:
         from acb_common.tenant_redis import current_organization, organization_bound
@@ -1763,7 +1771,56 @@ def log_mcp_call(*, server: str, tool: str, outcome: str, read_only: bool, ms: i
     except Exception:
         org = ""
     _log.info("mcp.call", server=server, tool=tool, outcome=outcome, ms=ms,
-              read_only=read_only, org=org, source=source)
+              read_only=read_only, org=org, source=source, kind=kind)
+
+
+# ── API connections at the gate (API-4) ─────────────────────────────────────
+
+#: The server name of the API tools in the gate and in the ``mcp.call`` line.
+#: The line names no connection, because the connection is an argument value.
+API_SERVER = "api"
+
+
+class ApiToolOwner:
+    """The owner of ``api_read`` for :class:`McpPermissionGate` (API-4,
+    ``api_connections.md`` §2.4). It has the shape that the gate reads from an
+    MCP tool: a name, the functions and the hints of each. It is NOT an MCP
+    tool, so it never goes into ``agent.mcp_tools`` and nothing connects it.
+
+    The hints are ours (``api_tools.READ_HINTS``), never a server's claim. So
+    the gate decides ``api_read`` as an MCP read: no card in a clear chat, a
+    card in a chat that read mail. No always confirm and no read-only key."""
+
+    def __init__(self, functions: list[Any]) -> None:
+        from acb_skills.api_tools import DESCRIPTIONS, READ_HINTS, is_api_tool
+
+        self.name = API_SERVER
+        self._functions = [f for f in functions if is_api_tool(f)]
+        self.__dict__["_ws8c_tool_meta"] = {
+            str((getattr(f, "additional_properties", None) or {}).get("_mcp_remote_name")
+                or getattr(f, "name", "")): ToolMeta(
+                    hints=dict(READ_HINTS),
+                    description=DESCRIPTIONS.get(str(getattr(f, "name", "")), ""))
+            for f in self._functions
+        }
+
+    @property
+    def functions(self) -> list[Any]:
+        return list(self._functions)
+
+
+def gate_api_tools(agent: Any, owner: ApiToolOwner, *, member_present: bool) -> None:
+    """Put ONE gate on *agent* that knows the MCP tools of the run AND the API
+    tools of *owner* (API-4). An older gate is replaced, as
+    :func:`attach_mcp_tools` replaces it, so it never carries the member or
+    the tools of another run. *member_present* is the fact of the attach, and
+    a run that no person watches counts as no member (:func:`_person_present`)."""
+    middleware = [m for m in list(getattr(agent, "middleware", None) or [])
+                  if not isinstance(m, McpPermissionGate)]
+    agent.middleware = [*middleware, McpPermissionGate(
+        tools=[*list(getattr(agent, "mcp_tools", None) or []), owner],
+        member_present=member_present and _person_present(),
+    )]
 
 
 def _make_gate_class() -> type:
@@ -1817,11 +1874,15 @@ def _make_gate_class() -> type:
                 raise
             finally:
                 if rec.get("outcome"):
+                    kind = str(rec.get("kind") or "mcp")
                     log_mcp_call(server=rec.get("server", ""), tool=rec.get("tool", ""),
                                  outcome=rec["outcome"], read_only=bool(rec.get("read_only")),
-                                 ms=int((time.monotonic() - started) * 1000))
-                    # CSY-8: the count follows the line, after the call ran.
-                    await count_mcp_call(rec.get("server", ""))
+                                 ms=int((time.monotonic() - started) * 1000), kind=kind)
+                    # CSY-8: the count follows the line, after the call ran. It
+                    # counts MCP servers only: an API call has its own api.call
+                    # line in the gateway, and "api" is no server name.
+                    if kind == "mcp":
+                        await count_mcp_call(rec.get("server", ""))
 
         async def _gate(self, context: Any, call_next: Callable[[], Any], rec: dict[str, Any]) -> None:
             from acb_skills.egress import _from_mcp
@@ -1850,6 +1911,8 @@ def _make_gate_class() -> type:
             rec.update(server=server, tool=remote or name)
             # H-300: the admin's switch on the server. The owner holds it.
             owner = _owner_tool(self.tools, function)
+            if isinstance(owner, ApiToolOwner):
+                rec["kind"] = "api"  # API-4: the same line, with kind=api
             always = server_always_confirms(owner)
             # MCP-C2: the admin's read-only key. ``decide()`` puts it after
             # the untrusted answer and after always confirm.
@@ -1930,11 +1993,13 @@ McpPermissionGate: type = _make_gate_class()
 
 __all__ = [
     "ALL_ORGS",
+    "API_SERVER",
     "CARD_TOO_LONG_TEXT",
     "DENIED_TEXT",
     "DIRECT_TOOLS_MAX",
     "LOADER_REFUSED_TEXT",
     "MAX_SERVERS",
+    "MCP_CALL_KINDS",
     "MCP_CALL_OUTCOMES",
     "NO_CARD_CHANNEL_TEXT",
     "NO_MEMBER_TEXT",
@@ -1942,6 +2007,7 @@ __all__ = [
     "RUN_SCHEMA_TOKENS",
     "SERVER_SCHEMA_TOKENS",
     "UNREADABLE_ARGUMENTS_TEXT",
+    "ApiToolOwner",
     "McpPermissionGate",
     "McpServer",
     "ToolMeta",
@@ -1949,6 +2015,7 @@ __all__ = [
     "attach_mcp_tools",
     "card_text",
     "close_mcp_tools",
+    "gate_api_tools",
     "is_mcp_loader",
     "is_native_maf_agent",
     "maf_mcp_org_allowed",

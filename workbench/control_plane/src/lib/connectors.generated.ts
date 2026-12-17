@@ -53,7 +53,7 @@ export const CONNECTOR_ROWS: readonly Connector[] = [
     "built_in_app_shows_data": false,
     "key_hint": "",
     "scope": "org",
-    "chat_reads": false
+    "chat_reads": true
   },
   {
     "id": "google_calendar",

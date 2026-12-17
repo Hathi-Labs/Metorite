@@ -118,6 +118,7 @@ from orchestrator._tool_injection import (
     _narrow_to_held,
     _close_mcp_tools,
     _inject_mcp_servers,
+    _inject_api_tools,
     NoEgressRefused,
     _run_covered,
     _run_no_egress,
@@ -5875,7 +5876,15 @@ async def _integration_authorizer(
         except Exception:
             pass
 
-        return lambda service: access.has(integration_use_permission(service))
+        def _authorized(service: str) -> bool:
+            return access.has(integration_use_permission(service))
+
+        # API-4: the attach of the API tools asks two permissions of the SAME
+        # access (the grant of the connection and, for an admin grant,
+        # integrations:manage). Only this branch carries it, so a refusal
+        # below attaches nothing.
+        _authorized.has_permission = access.has  # type: ignore[attr-defined]
+        return _authorized
     except IdentityUnavailable:
         # 🔴 A pool or connect timeout (2026-10-07). It is NOT "no member",
         # so it must not reach the `None` below, which means NO filter and
@@ -8176,6 +8185,17 @@ async def run_agent_stream(
                     opened=_mcp_opened,
                     member_present=_authorizer is not None and not _batch_thread
                     and bool(_verified_run_member()),
+                )
+                # API-4 (api_connections.md §2.4): the shared API tools, beside
+                # the servers and with their rules. Dark behind
+                # API_CONNECTIONS_ORGS. The batch path never calls it.
+                await _inject_api_tools(
+                    _a, agent_name,
+                    organization_id=organization_id,
+                    is_authorized=_authorizer,
+                    member_present=_authorizer is not None and not _batch_thread
+                    and bool(_verified_run_member()),
+                    no_egress=_stream_no_egress,
                 )
             _laps.lap("mcp")
 
