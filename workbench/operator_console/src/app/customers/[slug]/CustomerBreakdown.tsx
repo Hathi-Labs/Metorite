@@ -28,6 +28,7 @@ import {
 } from "@/lib/money";
 import { chipClass } from "@/lib/tone";
 import { breakdownCut, type UsageBreakdown } from "@/lib/usage";
+import Plain from "@/app/Plain";
 
 /** What the Console calls a call it could not attribute. */
 const UNATTRIBUTED = "unattributed";
@@ -46,7 +47,7 @@ function Name({ value }: { value: string }) {
 }
 
 function MarginCell({ value }: { value: number | null }) {
-  if (value === null) return <span className="muted">—</span>;
+  if (value === null) return <span className="muted"><Plain>—</Plain></span>;
   return value < 0 ? (
     <span className={chipClass("danger")}>{formatPct(value)}</span>
   ) : (

@@ -18,6 +18,7 @@ import { goLiveSteps, railSummary } from "@/lib/golive";
 import NewCustomer from "./NewCustomer";
 import Header from "./Header";
 import { productName, signInPlace } from "@/lib/brand";
+import Plain from "@/app/Plain";
 
 export const dynamic = "force-dynamic";
 
@@ -170,14 +171,14 @@ export default async function CustomersPage() {
           <h2>No customers yet</h2>
           <p className="muted">Create your first customer. What happens next:</p>
           <ol className="muted">
-            <li>
+            <li><Plain>
               You enter their company name, the owner&apos;s email, and how many
               seats they get — a free trial starts immediately.
-            </li>
+            </Plain></li>
             <li>
-              The owner signs in at <strong>{signInPlace()}</strong> with
+              The owner signs in at <strong>{signInPlace()}</strong><Plain> with
               Google using that email — no invite link needed.
-            </li>
+            </Plain></li>
             <li>
               When they&apos;ve paid, open the customer here and{" "}
               <strong>activate their plan</strong>.
@@ -197,9 +198,9 @@ export default async function CustomersPage() {
         <details style={{ marginTop: 24 }}>
           <summary className="muted" style={{ cursor: "pointer" }}>
             {purged.length} purged{" "}
-            {purged.length === 1 ? "organization" : "organizations"} — data
+            {purged.length === 1 ? "organization" : "organizations"}<Plain> — data
             destroyed; the record is kept for billing history
-          </summary>
+          </Plain></summary>
           <div className="tablewrap">
             {/* ⚠️ A wide table must scroll INSIDE its own box. Without this the
             table widens the document and the whole page scrolls

@@ -34,6 +34,7 @@ import { mayPurgeOrg } from "@/lib/orgPurge";
 import { readWhoami } from "@/lib/whoami";
 import { gate, json, readJsonBody, relay } from "@/lib/route";
 import { ConsoleUnconfigured } from "@/lib/console";
+import { plain } from "@/lib/plain";
 
 export const dynamic = "force-dynamic";
 
@@ -119,8 +120,8 @@ export async function POST(request: Request): Promise<Response> {
     if (tenant.status !== 200) {
       return json(502, {
         error:
-          `the tenant purge answered ${tenant.status} — nothing was ` +
-          `destroyed on the registry; fix the cause and run this again`,
+          plain(`the tenant purge answered ${tenant.status} — nothing was ` +
+          `destroyed on the registry; fix the cause and run this again`),
         tenant: tenant.body,
       });
     }
@@ -136,10 +137,10 @@ export async function POST(request: Request): Promise<Response> {
     if (tenantReceipt.already_absent && !body.accept_absent) {
       return json(409, {
         error:
-          `the tenant plane reports NO organization "${slug}" — either a ` +
+          plain(`the tenant plane reports NO organization "${slug}" — either a ` +
           `previous purge already destroyed it (finish by confirming), or ` +
           `this console is pointed at the wrong deployment (STOP and check ` +
-          `org_placement before the registry record is lost)`,
+          `org_placement before the registry record is lost)`),
         needs_accept_absent: true,
         tenant: tenantReceipt,
       });
@@ -150,9 +151,9 @@ export async function POST(request: Request): Promise<Response> {
     if (registry.status !== 200) {
       return json(502, {
         error:
-          `tenant data is destroyed but the registry purge answered ` +
+          plain(`tenant data is destroyed but the registry purge answered ` +
           `${registry.status} — run this action again to finish ` +
-          `(the tenant half answers already_absent on the retry)`,
+          `(the tenant half answers already_absent on the retry)`),
         registry: registry.body,
       });
     }
@@ -168,8 +169,8 @@ export async function POST(request: Request): Promise<Response> {
     if (e instanceof TenantDoorUnconfigured) {
       return json(503, {
         error:
-          "the gateway operator door is not configured — set the gateway " +
-          "URL and operator-door token in the console's server env",
+          plain("the gateway operator door is not configured — set the gateway " +
+          "URL and operator-door token in the console's server env"),
       });
     }
     throw e;

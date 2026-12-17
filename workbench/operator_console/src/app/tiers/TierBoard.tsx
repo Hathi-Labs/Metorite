@@ -54,6 +54,8 @@ import { STT_TIER, VISION_TIER } from "@/lib/voiceTry";
 import TryDecision from "./TryDecision";
 import TrySpeech from "./TrySpeech";
 import TryVision from "./TryVision";
+import { plain } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 function Provider({ model }: { model: string }) {
   const p = model.includes("/") ? model.slice(0, model.indexOf("/")) : model;
@@ -228,8 +230,8 @@ function Job({
                 key={g.provider}
                 label={
                   g.alreadyInChain
-                    ? `${g.provider} — already in this chain`
-                    : `${g.provider} — a different provider`
+                    ? plain(`${g.provider} — already in this chain`)
+                    : plain(`${g.provider} — a different provider`)
                 }
               >
                 {g.options.map((o) => (
@@ -422,8 +424,8 @@ export default function TierBoard({
       setResult({
         ok: false,
         text:
-          "The Console did not answer. The job was NOT taken off the air — " +
-          "check the network and try again.",
+          plain("The Console did not answer. The job was NOT taken off the air — " +
+          "check the network and try again."),
       });
     } finally {
       setBusy(false);
@@ -449,7 +451,7 @@ export default function TierBoard({
     } catch {
       setResult({
         ok: false,
-        text: "The Console did not answer. The chain did not save — check the network and try again.",
+        text: plain("The Console did not answer. The chain did not save — check the network and try again."),
       });
     } finally {
       setBusy(false);
@@ -479,10 +481,10 @@ export default function TierBoard({
       <section className="panel">
         <div className="panel-head">
           <h2>What if a provider goes down?</h2>
-          <p>
+          <p><Plain>
             Turn one off and see what our customers would lose. Nothing here
             changes anything — it is a question, not a switch.
-          </p>
+          </Plain></p>
         </div>
 
         <div className="facetrow">
@@ -532,9 +534,9 @@ export default function TierBoard({
                     <span className={chipClass("warn")}>moves to {o.after}</span>
                   )}
                   {o.status === "already-broken" && (
-                    <span className={chipClass("neutral")}>
+                    <span className={chipClass("neutral")}><Plain>
                       already not working — not this outage
-                    </span>
+                    </Plain></span>
                   )}
                 </li>
               ))}
@@ -546,11 +548,11 @@ export default function TierBoard({
       {tiers.length === 0 ? (
         <div className="empty">
           <h2>No tiers yet</h2>
-          <p className="muted">
+          <p className="muted"><Plain>
             A tier is a speed and quality setting a customer picks — Fast,
             Balanced or Powerful. Until one points at a model, every AI request
             fails.
-          </p>
+          </Plain></p>
         </div>
       ) : (
         // D68: the board is organised by what each tier IS. The chat bands
@@ -559,14 +561,14 @@ export default function TierBoard({
         [
           {
             key: "chat",
-            title: "Chat — the quality bands",
+            title: plain("Chat — the quality bands"),
             lede: "Four settings of the same job. A customer picks one; the price and the models differ, the job does not.",
             rows: tiers.filter((t) => t.registered && t.task === "chat"),
           },
           {
             key: "caps",
             title: "One tier per capability",
-            lede: "Each of these IS its job — bind models and price it, and the app reaches it by name.",
+            lede: plain("Each of these IS its job — bind models and price it, and the app reaches it by name."),
             rows: tiers.filter((t) => t.registered && t.task && t.task !== "chat"),
           },
           {
@@ -574,7 +576,7 @@ export default function TierBoard({
             // The only group that folds. See the render comment below.
             foldByDefault: true,
             title: "Outside the registry",
-            lede: "Bindings that name a tier the registry does not know, or rows with no category. They serve — and they cannot be priced until registered.",
+            lede: plain("Bindings that name a tier the registry does not know, or rows with no category. They serve — and they cannot be priced until registered."),
             rows: tiers.filter((t) => !t.registered || !t.task),
           },
         ]
@@ -663,9 +665,9 @@ export default function TierBoard({
         <p className="note">
           {spare.length} model{spare.length === 1 ? "" : "s"} can do work no
           tier uses: {spare.slice(0, 6).join(", ")}
-          {spare.length > 6 ? `, and ${spare.length - 6} more` : ""}. Nothing is
+          {spare.length > 6 ? `, and ${spare.length - 6} more` : ""}<Plain>. Nothing is
           broken — it is capacity we are not selling.
-        </p>
+        </Plain></p>
       )}
 
       {/* ── What the chains actually DID (013, slice 12) ── */}
@@ -679,10 +681,10 @@ export default function TierBoard({
           </p>
         </div>
         {catalog.failovers.length === 0 ? (
-          <p className="muted">
+          <p className="muted"><Plain>
             None. The first choice answered everything — or nothing has run
             yet, which the usage page can tell apart.
-          </p>
+          </Plain></p>
         ) : (
           <div style={{ overflowX: "auto" }}>
             <div className="tablewrap">

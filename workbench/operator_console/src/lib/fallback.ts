@@ -20,6 +20,7 @@
 import type { CatalogModel, ChainStep, ModelKind, Tier, TierJob } from "./contract";
 import { providerOf } from "./readiness";
 import type { Tone } from "./tone";
+import { plain, DASH } from "./plain";
 
 /** The kind a task needs a model to have.
  *
@@ -298,9 +299,9 @@ export function tierNextStep(tiers: Tier[], ctx: ChainContext): NextStep {
     return {
       title: "Set up your first tier",
       detail:
-        "A tier is a speed and quality setting a customer picks — Fast, " +
+        plain("A tier is a speed and quality setting a customer picks — Fast, " +
         "Balanced or Powerful. Until one points at a model, every AI request " +
-        "fails.",
+        "fails."),
       tone: "danger",
     };
   }
@@ -312,10 +313,10 @@ export function tierNextStep(tiers: Tier[], ctx: ChainContext): NextStep {
     return {
       title: `Fix ${n} ${n === 1 ? "job that will fail" : "jobs that will fail"}`,
       detail:
-        `${n === 1 ? "One job points" : "Some jobs point"} at a model we ` +
+        plain(`${n === 1 ? "One job points" : "Some jobs point"} at a model we ` +
         "cannot call — no key, or the model cannot do that work. The first " +
         "customer request fails. " +
-        broken[0].problems[0].detail,
+        broken[0].problems[0].detail),
       tone: "danger",
     };
   }
@@ -326,9 +327,9 @@ export function tierNextStep(tiers: Tier[], ctx: ChainContext): NextStep {
     return {
       title: `Add a backup to ${n} ${n === 1 ? "job" : "jobs"}`,
       detail:
-        "These work today and have nowhere to go when the provider is down " +
+        plain("These work today and have nowhere to go when the provider is down " +
         "or busy. A backup from a DIFFERENT provider is the one that helps — " +
-        "the provider is the thing that goes down, not the model.",
+        "the provider is the thing that goes down, not the model."),
       tone: "warn",
     };
   }
@@ -547,9 +548,9 @@ function cheapestOption(g: { options: BackupOption[] }): number {
 /** One option's label: the id, then what it costs us. */
 export function backupOptionLabel(o: BackupOption): string {
   if (o.inputPer1M === null && o.outputPer1M === null) {
-    return `${o.model} — no price recorded`;
+    return plain(`${o.model} — no price recorded`);
   }
-  const inp = o.inputPer1M === null ? "—" : `$${o.inputPer1M}`;
-  const out = o.outputPer1M === null ? "—" : `$${o.outputPer1M}`;
-  return `${o.model} — ${inp} in / ${out} out per 1M`;
+  const inp = o.inputPer1M === null ? DASH : `$${o.inputPer1M}`;
+  const out = o.outputPer1M === null ? DASH : `$${o.outputPer1M}`;
+  return plain(`${o.model} — ${inp} in / ${out} out per 1M`);
 }

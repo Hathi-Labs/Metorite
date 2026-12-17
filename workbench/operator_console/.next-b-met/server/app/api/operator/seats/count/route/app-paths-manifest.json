@@ -1,0 +1,3 @@
+{
+  "/api/operator/seats/count/route": "app/api/operator/seats/count/route.js"
+}

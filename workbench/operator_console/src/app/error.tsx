@@ -1,4 +1,5 @@
 "use client";
+import Plain from "@/app/Plain";
 
 // The last-resort screen — WS-31 console review, 2026-08-30.
 //
@@ -23,12 +24,12 @@ export default function ConsoleError({
     <main className="login-center">
       <div className="panel login-card">
         <h1 style={{ marginBottom: 4 }}>The Console did not answer</h1>
-        <p className="muted">
+        <p className="muted"><Plain>
           This page could not read the Console — usually the service is down
           or unreachable, not a fault in what you did. Nothing you submitted
           was lost silently: a write either landed and shows after a retry,
           or was refused with it.
-        </p>
+        </Plain></p>
         <button type="button" onClick={() => reset()}>
           Try again
         </button>

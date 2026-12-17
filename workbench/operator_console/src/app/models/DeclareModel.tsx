@@ -17,6 +17,8 @@ import { vendorWarning } from "@/lib/readiness";
 
 import { HELP_DECLARE } from "@/lib/help";
 import { ADD } from "@/lib/words";
+import { plain } from "@/lib/plain";
+import Plain from "@/app/Plain";
 export default function DeclareModel({
   tasks,
   accounts = [],
@@ -56,7 +58,7 @@ export default function DeclareModel({
     } catch {
       setResult({
         ok: false,
-        text: "The Console did not answer. Nothing declared — check the network and try again.",
+        text: plain("The Console did not answer. Nothing declared — check the network and try again."),
       });
     } finally {
       setBusy(false);
@@ -67,9 +69,9 @@ export default function DeclareModel({
     <details className="advanced">
       <summary title={HELP_DECLARE.open}>{ADD.byHandSummary}</summary>
 
-      <p className="field-hint">
+      <p className="field-hint"><Plain>
         A model has to be declared before any tier can use it. The provider verb
-        is how the Router calls it — chat models use <span className="mono">
+        is how the Router calls it — chat models use </Plain><span className="mono">
         acompletion</span>, and a decision model uses <span className="mono">
         native_typesafe</span> or, through the AI/ML API reseller,{" "}
         <span className="mono">native_aimlapi</span>.

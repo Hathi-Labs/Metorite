@@ -7,6 +7,8 @@ import { actionWords, describeDetail } from "@/lib/activityWords";
 import { formatDateTime } from "@/lib/format";
 import { chipClass } from "@/lib/tone";
 import { refusalTitle } from "@/lib/refusal";
+import { plain } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 // The audit feed — WS-31 CP-12f.
 //
@@ -43,7 +45,7 @@ function ActorCell({ actor }: { actor: string }) {
     return (
       <span
         className="warnbadge"
-        title="The shared token. It bypasses roles and elevation — every use is also logged as a warning."
+        title={plain("The shared token. It bypasses roles and elevation — every use is also logged as a warning.")}
       >
         break-glass
       </span>
@@ -94,7 +96,7 @@ export default function ActivityFeed({ actions }: { actions: string[] }) {
         setRows((prev) => (append ? [...prev, ...body.activity] : body.activity));
         setCursor(body.next_cursor);
       } catch {
-        setError("The Console did not answer — check the network and reload.");
+        setError(plain("The Console did not answer — check the network and reload."));
       } finally {
         setBusy(false);
       }
@@ -205,7 +207,7 @@ export default function ActivityFeed({ actions }: { actions: string[] }) {
                     {r.org_slug ? (
                       <span title={r.org_name ?? undefined}>{r.org_slug}</span>
                     ) : (
-                      <span className="muted">—</span>
+                      <span className="muted"><Plain>—</Plain></span>
                     )}
                   </td>
                   <td className="small">

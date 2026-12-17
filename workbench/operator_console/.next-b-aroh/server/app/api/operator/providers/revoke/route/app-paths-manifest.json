@@ -1,0 +1,3 @@
+{
+  "/api/operator/providers/revoke/route": "app/api/operator/providers/revoke/route.js"
+}

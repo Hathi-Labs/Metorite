@@ -10,11 +10,12 @@ import { OWN_REFUSAL } from "./memberRemove";
 import { json, relay } from "./route";
 import { tenantDoorConfigured } from "./tenantDoor";
 import { readWhoami } from "./whoami";
+import { plain } from "./plain";
 
 export const DOOR_UNCONFIGURED =
-  "the gateway operator door is not configured — set the gateway URL, " +
+  plain("the gateway operator door is not configured — set the gateway URL, " +
   "internal token and operator-door token in the console's server env. " +
-  "Nothing was changed.";
+  "Nothing was changed.");
 
 /** A refusal of this console itself, marked so the page names it right. */
 export function own(status: number, error: string): Response {

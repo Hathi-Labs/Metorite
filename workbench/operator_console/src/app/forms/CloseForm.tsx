@@ -12,6 +12,7 @@ import {
   type Answer,
   type FoundForm,
 } from "@/lib/formClose";
+import { plain } from "@/lib/plain";
 
 // The client half of /forms (task 5900): paste the link, look at whose form it
 // is, say why, close it. It holds no credential.
@@ -30,7 +31,7 @@ async function post(path: string, body: unknown): Promise<Answer> {
     });
     return { status: res.status, body: parseBody(await res.text()) };
   } catch {
-    return { status: null, body: "no answer — the network dropped." };
+    return { status: null, body: plain("no answer — the network dropped.") };
   }
 }
 

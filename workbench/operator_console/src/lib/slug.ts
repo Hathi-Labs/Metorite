@@ -1,3 +1,4 @@
+import { plain } from "./plain";
 // The organization-slug vocabulary, for the Operator Console.
 //
 // ⚠️ **This is a FENCED COPY of `workbench/control_plane/src/lib/subdomain.ts`,
@@ -91,7 +92,7 @@ export function slugProblem(slug: string): string | null {
   const trimmed = slug.trim();
   if (trimmed === "") return null; // the empty field is "not yet", not "wrong"
   if (!SLUG_RE.test(trimmed)) {
-    return "Lowercase letters, numbers and hyphens only — no leading or trailing hyphen, up to 63 characters.";
+    return plain("Lowercase letters, numbers and hyphens only — no leading or trailing hyphen, up to 63 characters.");
   }
   // AFTER the shape check, deliberately: a reserved label is perfectly
   // well-formed, so the shape message above would be a lie about it.

@@ -1,0 +1,410 @@
+{
+  "version": 3,
+  "pages404": true,
+  "appType": "app",
+  "caseSensitive": false,
+  "basePath": "",
+  "redirects": [
+    {
+      "source": "/:path+/",
+      "destination": "/:path+",
+      "internal": true,
+      "priority": true,
+      "statusCode": 308,
+      "regex": "^(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))/$"
+    }
+  ],
+  "headers": [],
+  "onMatchHeaders": [],
+  "rewrites": {
+    "beforeFiles": [],
+    "afterFiles": [],
+    "fallback": []
+  },
+  "dynamicRoutes": [
+    {
+      "page": "/api/operator/operators/[id]",
+      "regex": "^/api/operator/operators/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPid": "nxtPid"
+      },
+      "namedRegex": "^/api/operator/operators/(?<nxtPid>[^/]+?)(?:/)?$"
+    },
+    {
+      "page": "/customers/[slug]",
+      "regex": "^/customers/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPslug": "nxtPslug"
+      },
+      "namedRegex": "^/customers/(?<nxtPslug>[^/]+?)(?:/)?$"
+    }
+  ],
+  "staticRoutes": [
+    {
+      "page": "/",
+      "regex": "^/(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/(?:/)?$"
+    },
+    {
+      "page": "/_global-error",
+      "regex": "^/_global\\-error(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/_global\\-error(?:/)?$"
+    },
+    {
+      "page": "/_not-found",
+      "regex": "^/_not\\-found(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/_not\\-found(?:/)?$"
+    },
+    {
+      "page": "/activity",
+      "regex": "^/activity(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/activity(?:/)?$"
+    },
+    {
+      "page": "/api/operator/activate",
+      "regex": "^/api/operator/activate(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/activate(?:/)?$"
+    },
+    {
+      "page": "/api/operator/activity",
+      "regex": "^/api/operator/activity(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/activity(?:/)?$"
+    },
+    {
+      "page": "/api/operator/apps",
+      "regex": "^/api/operator/apps(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/apps(?:/)?$"
+    },
+    {
+      "page": "/api/operator/apps/connection",
+      "regex": "^/api/operator/apps/connection(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/apps/connection(?:/)?$"
+    },
+    {
+      "page": "/api/operator/apps/connection/connect",
+      "regex": "^/api/operator/apps/connection/connect(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/apps/connection/connect(?:/)?$"
+    },
+    {
+      "page": "/api/operator/apps/connection/disconnect",
+      "regex": "^/api/operator/apps/connection/disconnect(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/apps/connection/disconnect(?:/)?$"
+    },
+    {
+      "page": "/api/operator/catalog",
+      "regex": "^/api/operator/catalog(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/catalog(?:/)?$"
+    },
+    {
+      "page": "/api/operator/catalog/bindings",
+      "regex": "^/api/operator/catalog/bindings(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/catalog/bindings(?:/)?$"
+    },
+    {
+      "page": "/api/operator/catalog/capabilities",
+      "regex": "^/api/operator/catalog/capabilities(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/catalog/capabilities(?:/)?$"
+    },
+    {
+      "page": "/api/operator/catalog/credit-price",
+      "regex": "^/api/operator/catalog/credit\\-price(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/catalog/credit\\-price(?:/)?$"
+    },
+    {
+      "page": "/api/operator/catalog/decide/try",
+      "regex": "^/api/operator/catalog/decide/try(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/catalog/decide/try(?:/)?$"
+    },
+    {
+      "page": "/api/operator/catalog/feed",
+      "regex": "^/api/operator/catalog/feed(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/catalog/feed(?:/)?$"
+    },
+    {
+      "page": "/api/operator/catalog/models",
+      "regex": "^/api/operator/catalog/models(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/catalog/models(?:/)?$"
+    },
+    {
+      "page": "/api/operator/catalog/profiles",
+      "regex": "^/api/operator/catalog/profiles(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/catalog/profiles(?:/)?$"
+    },
+    {
+      "page": "/api/operator/catalog/rates",
+      "regex": "^/api/operator/catalog/rates(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/catalog/rates(?:/)?$"
+    },
+    {
+      "page": "/api/operator/catalog/tier-margins",
+      "regex": "^/api/operator/catalog/tier\\-margins(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/catalog/tier\\-margins(?:/)?$"
+    },
+    {
+      "page": "/api/operator/catalog/tier-rates",
+      "regex": "^/api/operator/catalog/tier\\-rates(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/catalog/tier\\-rates(?:/)?$"
+    },
+    {
+      "page": "/api/operator/catalog/transcribe/try",
+      "regex": "^/api/operator/catalog/transcribe/try(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/catalog/transcribe/try(?:/)?$"
+    },
+    {
+      "page": "/api/operator/catalog/vision/try",
+      "regex": "^/api/operator/catalog/vision/try(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/catalog/vision/try(?:/)?$"
+    },
+    {
+      "page": "/api/operator/credits",
+      "regex": "^/api/operator/credits(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/credits(?:/)?$"
+    },
+    {
+      "page": "/api/operator/elevate",
+      "regex": "^/api/operator/elevate(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/elevate(?:/)?$"
+    },
+    {
+      "page": "/api/operator/forms/close",
+      "regex": "^/api/operator/forms/close(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/forms/close(?:/)?$"
+    },
+    {
+      "page": "/api/operator/forms/find",
+      "regex": "^/api/operator/forms/find(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/forms/find(?:/)?$"
+    },
+    {
+      "page": "/api/operator/forms/state",
+      "regex": "^/api/operator/forms/state(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/forms/state(?:/)?$"
+    },
+    {
+      "page": "/api/operator/google/callback",
+      "regex": "^/api/operator/google/callback(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/google/callback(?:/)?$"
+    },
+    {
+      "page": "/api/operator/google/start",
+      "regex": "^/api/operator/google/start(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/google/start(?:/)?$"
+    },
+    {
+      "page": "/api/operator/keys",
+      "regex": "^/api/operator/keys(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/keys(?:/)?$"
+    },
+    {
+      "page": "/api/operator/keys/revoke",
+      "regex": "^/api/operator/keys/revoke(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/keys/revoke(?:/)?$"
+    },
+    {
+      "page": "/api/operator/lifecycle",
+      "regex": "^/api/operator/lifecycle(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/lifecycle(?:/)?$"
+    },
+    {
+      "page": "/api/operator/members/remove",
+      "regex": "^/api/operator/members/remove(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/members/remove(?:/)?$"
+    },
+    {
+      "page": "/api/operator/operators",
+      "regex": "^/api/operator/operators(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/operators(?:/)?$"
+    },
+    {
+      "page": "/api/operator/orgs",
+      "regex": "^/api/operator/orgs(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/orgs(?:/)?$"
+    },
+    {
+      "page": "/api/operator/orgs/rename",
+      "regex": "^/api/operator/orgs/rename(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/orgs/rename(?:/)?$"
+    },
+    {
+      "page": "/api/operator/providers",
+      "regex": "^/api/operator/providers(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/providers(?:/)?$"
+    },
+    {
+      "page": "/api/operator/providers/health/check",
+      "regex": "^/api/operator/providers/health/check(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/providers/health/check(?:/)?$"
+    },
+    {
+      "page": "/api/operator/providers/revoke",
+      "regex": "^/api/operator/providers/revoke(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/providers/revoke(?:/)?$"
+    },
+    {
+      "page": "/api/operator/provision",
+      "regex": "^/api/operator/provision(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/provision(?:/)?$"
+    },
+    {
+      "page": "/api/operator/purge",
+      "regex": "^/api/operator/purge(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/purge(?:/)?$"
+    },
+    {
+      "page": "/api/operator/seats",
+      "regex": "^/api/operator/seats(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/seats(?:/)?$"
+    },
+    {
+      "page": "/api/operator/seats/count",
+      "regex": "^/api/operator/seats/count(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/seats/count(?:/)?$"
+    },
+    {
+      "page": "/api/operator/seats/release",
+      "regex": "^/api/operator/seats/release(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/seats/release(?:/)?$"
+    },
+    {
+      "page": "/api/operator/session",
+      "regex": "^/api/operator/session(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/api/operator/session(?:/)?$"
+    },
+    {
+      "page": "/aroh",
+      "regex": "^/aroh(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/aroh(?:/)?$"
+    },
+    {
+      "page": "/forms",
+      "regex": "^/forms(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/forms(?:/)?$"
+    },
+    {
+      "page": "/login",
+      "regex": "^/login(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/login(?:/)?$"
+    },
+    {
+      "page": "/login/callback",
+      "regex": "^/login/callback(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/login/callback(?:/)?$"
+    },
+    {
+      "page": "/models",
+      "regex": "^/models(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/models(?:/)?$"
+    },
+    {
+      "page": "/money",
+      "regex": "^/money(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/money(?:/)?$"
+    },
+    {
+      "page": "/operators",
+      "regex": "^/operators(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/operators(?:/)?$"
+    },
+    {
+      "page": "/pricing",
+      "regex": "^/pricing(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/pricing(?:/)?$"
+    },
+    {
+      "page": "/providers",
+      "regex": "^/providers(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/providers(?:/)?$"
+    },
+    {
+      "page": "/setup",
+      "regex": "^/setup(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/setup(?:/)?$"
+    },
+    {
+      "page": "/tiers",
+      "regex": "^/tiers(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/tiers(?:/)?$"
+    },
+    {
+      "page": "/usage",
+      "regex": "^/usage(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/usage(?:/)?$"
+    }
+  ],
+  "dataRoutes": [],
+  "rsc": {
+    "header": "rsc",
+    "varyHeader": "rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch",
+    "prefetchHeader": "next-router-prefetch",
+    "didPostponeHeader": "x-nextjs-postponed",
+    "contentTypeHeader": "text/x-component",
+    "suffix": ".rsc",
+    "prefetchSegmentHeader": "next-router-segment-prefetch",
+    "prefetchSegmentSuffix": ".segment.rsc",
+    "prefetchSegmentDirSuffix": ".segments",
+    "clientParamParsing": false,
+    "dynamicRSCPrerender": false
+  },
+  "rewriteHeaders": {
+    "pathHeader": "x-nextjs-rewritten-path",
+    "queryHeader": "x-nextjs-rewritten-query"
+  }
+}

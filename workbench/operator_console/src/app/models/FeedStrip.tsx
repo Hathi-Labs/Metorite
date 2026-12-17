@@ -17,6 +17,8 @@ import { freshness } from "@/lib/feed";
 import { HELP_FEED } from "@/lib/help";
 import { LIST } from "@/lib/words";
 import { chipClass } from "@/lib/tone";
+import { plain } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 export default function FeedStrip({ feed }: { feed: VendorFeed }) {
   const router = useRouter();
@@ -41,7 +43,7 @@ export default function FeedStrip({ feed }: { feed: VendorFeed }) {
       }
       router.refresh();
     } catch {
-      setErr("The Console did not answer. The feed did not refresh — check the network and try again.");
+      setErr(plain("The Console did not answer. The feed did not refresh — check the network and try again."));
     } finally {
       setBusy(false);
     }
@@ -65,10 +67,10 @@ export default function FeedStrip({ feed }: { feed: VendorFeed }) {
           {LIST.readyToAdd(available)}
         </a>
       )}
-      <span className="muted small">
+      <span className="muted small"><Plain>
         Prices and limits come from the vendors&apos; published price list — the
         same ids the Router calls. Fetching changes no price a customer pays.
-      </span>
+      </Plain></span>
       {err && <p className="result err">{err}</p>}
     </div>
   );

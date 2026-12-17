@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { productName, signInPlace } from "@/lib/brand";
+import { plain } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 // The INTERIM staff sign-in. Posts the shared secret to the server, which
 // validates it and sets an httpOnly cookie.
@@ -38,7 +40,7 @@ export default function InterimForm() {
       };
       setError(body.error ?? body.detail ?? `Sign-in failed (${res.status})`);
     } catch {
-      setError("No answer from the server — check the network and try again.");
+      setError(plain("No answer from the server — check the network and try again."));
     } finally {
       setBusy(false);
     }
@@ -50,9 +52,9 @@ export default function InterimForm() {
         <h1 style={{ marginBottom: 4 }}>
           {productName()} <span className="muted">Operator Console</span>
         </h1>
-        <p className="muted">
+        <p className="muted"><Plain>
           Customer management for platform staff. Not for customers — they sign
-          in at {signInPlace()}.
+          in at </Plain>{signInPlace()}.
         </p>
         <label htmlFor="secret">Staff passphrase</label>
         <input

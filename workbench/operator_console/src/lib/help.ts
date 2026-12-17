@@ -18,13 +18,14 @@
 // page — reading a cost as a price inverts a margin.
 
 import type { ModelStatus } from "./modelSearch";
+import { plain } from "./plain";
 
 /** The feed strip, above everything. */
 export const HELP_FEED = {
   freshness:
-    "When we last pulled vendor facts — prices, context windows and " +
+    plain("When we last pulled vendor facts — prices, context windows and " +
     "retirement dates — from the vendors' published price list. Nothing here " +
-    "is billing truth: what a customer pays lives on Pricing.",
+    "is billing truth: what a customer pays lives on Pricing."),
   fetch:
     "Pull today's vendor facts now. This updates what the vendor charges US " +
     "and changes no price a customer pays.",
@@ -36,24 +37,24 @@ export const HELP_FEED = {
 /** The costs-blind banner. */
 export const HELP_FILL = {
   fillAll:
-    "Uses the vendor's own recorded price on every model that has none. " +
-    "It only ADDS a price — a model you have already costed is untouched.",
+    plain("Uses the vendor's own recorded price on every model that has none. " +
+    "It only ADDS a price — a model you have already costed is untouched."),
 } as const;
 
 /** The toolbar and the filter row. */
 export const HELP_TOOLBAR = {
   search:
-    "Matches the model id, its name, the vendor, the description and what " +
+    plain("Matches the model id, its name, the vendor, the description and what " +
     "it can do. Every word you type must match somewhere — try " +
-    "“deepseek reads images”.",
+    "“deepseek reads images”."),
   sort:
     "Changes the order of the cards below. “Cheapest” sorts on what " +
     "the VENDOR charges us, and a model with no recorded price sorts last " +
     "rather than first.",
   kindChip:
-    "Show only models that can do this job. Pick several and a model must " +
+    plain("Show only models that can do this job. Pick several and a model must " +
     "do ALL of them — that is how you find a chat model that also reads " +
-    "images.",
+    "images."),
   attention:
     "Models that cannot serve, or cannot be costed: no vendor key " +
     "installed, no price recorded, or not declared to the Router at all.",
@@ -68,8 +69,8 @@ export const HELP_TOOLBAR = {
  *  we actually call. */
 export const HELP_TIERS = {
   outage:
-    "Switch a vendor off to see which tiers would stop answering. It changes " +
-    "nothing — it is a question, not a switch.",
+    plain("Switch a vendor off to see which tiers would stop answering. It changes " +
+    "nothing — it is a question, not a switch."),
   outageChip:
     "Pretend this vendor is down. Tiers whose whole chain runs on it stop; " +
     "tiers with a step elsewhere fail over to it.",
@@ -118,27 +119,27 @@ export const HELP_TIERS = {
     "Where this model sits in the chain. 1 serves every call; 2 runs only " +
     "when 1 fails, and so on.",
   picker:
-    "Grouped by vendor, with the ones this chain does not use yet first — " +
+    plain("Grouped by vendor, with the ones this chain does not use yet first — " +
     "those are the choices that give the tier a real backup. Each price is " +
-    "what the VENDOR charges us, not what a customer pays.",
+    "what the VENDOR charges us, not what a customer pays."),
 } as const;
 
 /** Declaring a model by hand — the escape hatch when the feed has never heard
  *  of it. Most models should come from "available from your vendors" instead. */
 export const HELP_DECLARE = {
   open:
-    "Add a model the vendor feed does not carry. Any model the vendor's API serves " +
+    plain("Add a model the vendor feed does not carry. Any model the vendor's API serves " +
     "works, written up or not — but if the feed knows it, adding it above " +
-    "needs no typing at all.",
+    "needs no typing at all."),
   modelId:
-    "The id the Router will call, exactly as the vendor spells it — usually " +
-    "vendor/model. Getting this wrong means every call to it fails.",
+    plain("The id the Router will call, exactly as the vendor spells it — usually " +
+    "vendor/model. Getting this wrong means every call to it fails."),
   task:
     "Which job this model does. The Router refuses to route a model to a job " +
     "it was not declared for, so audio can never reach a chat model.",
   verb:
-    "Which provider call the Router makes for it. This must match the job — " +
-    "a chat model answers a completion, not a transcription.",
+    plain("Which provider call the Router makes for it. This must match the job — " +
+    "a chat model answers a completion, not a transcription."),
   streams:
     "The model can send its answer back a piece at a time. Chat and speech " +
     "do; a transcription arrives whole.",
@@ -156,30 +157,30 @@ export const HELP_FACTS = {
     "The most this model will write in one reply, in tokens. A long answer " +
     "is cut off here however big the prompt was.",
   vendorPrice:
-    "What the VENDOR charges US per million tokens. This is not what a " +
+    plain("What the VENDOR charges US per million tokens. This is not what a " +
     "customer pays — that is the rate card on Pricing, keyed to the tier " +
-    "they picked. Reading one as the other inverts a margin.",
+    "they picked. Reading one as the other inverts a margin."),
   tierUse:
     "The tiers that serve from this model. A 1st choice takes every call; a " +
     "backup runs only when the choice above it fails. Changing a 1st choice " +
     "moves customer traffic immediately.",
   unused:
-    "No tier points at this model, so nothing calls it. That is the normal " +
-    "middle of setup, not a fault — bind it on Tiers & backups when ready.",
+    plain("No tier points at this model, so nothing calls it. That is the normal " +
+    "middle of setup, not a fault — bind it on Tiers & backups when ready."),
 } as const;
 
 /** The supply state chip, which is the word an operator acts on. */
 export const HELP_STATUS: Record<ModelStatus, string> = {
   costed:
-    "Declared, callable, and we know what the vendor charges — so every " +
-    "call through it can be costed and its margin is real.",
+    plain("Declared, callable, and we know what the vendor charges — so every " +
+    "call through it can be costed and its margin is real."),
   costblind:
     "Declared and callable, but no vendor price is recorded. Calls SERVE " +
     "normally; what they cost us reads as unknown, so any margin touching " +
     "this model is unknown too.",
   nokey:
-    "We hold no live platform key for this vendor, so EVERY call to this " +
-    "model fails. A price would not fix it — install the key on Providers.",
+    plain("We hold no live platform key for this vendor, so EVERY call to this " +
+    "model fails. A price would not fix it — install the key on Providers."),
   undeclared:
     "The Router has no capability row for this model, so it will refuse to " +
     "route to it. Nothing can call it until it is declared.",
@@ -196,17 +197,17 @@ export const HELP_AVAILABLE = {
   colModel: "The id the Router calls, spelled exactly as the vendor spells it.",
   colJob: "What this model is for. The Router serves chat, transcribe, image and speech.",
   colContext:
-    "The largest prompt this model accepts, counted in tokens. The vendor's " +
-    "own figure — a dash means it has not published one.",
+    plain("The largest prompt this model accepts, counted in tokens. The vendor's " +
+    "own figure — a dash means it has not published one."),
   colPrice:
-    "What the vendor would charge US, in whatever unit it sells by — per " +
-    "million tokens, per minute of audio, per character, or per image.",
+    plain("What the vendor would charge US, in whatever unit it sells by — per " +
+    "million tokens, per minute of audio, per character, or per image."),
   add:
     "Declares the model to the Router AND saves the vendor's facts, in one " +
     "act. No form, and nothing to type.",
   addUnpriced:
-    "Declares the model, but the feed carries no price for it — so it will " +
-    "arrive with no vendor price and its margin will read as unknown.",
+    plain("Declares the model, but the feed carries no price for it — so it will " +
+    "arrive with no vendor price and its margin will read as unknown."),
   notServable:
     "The vendor price list offers this model in a mode the Router has no endpoint for " +
     "yet, so declaring it would create something nothing can call.",
@@ -274,18 +275,18 @@ export const HELP_DETAILS = {
     "Only for a vendor that charges more above a context size. Leave empty " +
     "for one rate at every prompt length.",
   perUnit:
-    "For a model that is not sold by the token. Fill in the one line its " +
+    plain("For a model that is not sold by the token. Fill in the one line its " +
     "job uses — a minute of audio, a character spoken, an image — and leave " +
-    "the rest empty.",
+    "the rest empty."),
   readsImages: "The model accepts images in a prompt. The Vision tier needs this.",
   thinksFirst: "The model reasons before answering, which costs more output tokens.",
-  blank: "Leave a box empty for “we do not know”. It shows as a dash, which is true — a zero would read as a broken model.",
+  blank: plain("Leave a box empty for “we do not know”. It shows as a dash, which is true — a zero would read as a broken model."),
   copyFeed:
     "Puts the vendor's own figures in every box below. Nothing is saved " +
     "until you press Save, so you can read the numbers first.",
   save:
-    "Write these facts to the model. Calls made after this are costed with " +
-    "them — what a customer pays is unchanged, and lives on Pricing.",
+    plain("Write these facts to the model. Calls made after this are costed with " +
+    "them — what a customer pays is unchanged, and lives on Pricing."),
   // 🔴 This used to read "anything you typed and did not save is discarded".
   // It was not true: the boxes are this component's own state and the card
   // keeps it mounted, so reopening shows exactly what you left. The wrong
@@ -325,9 +326,9 @@ export const HELP_PRICING = {
     "The margin real traffic actually produced over the last seven days. " +
     "This is the only figure on the card that measures rather than predicts.",
   runsOn:
-    "The model that answers first for this tier. Its vendor price is the " +
+    plain("The model that answers first for this tier. Its vendor price is the " +
     "cost every suggestion here is built on — a backup changes our cost, " +
-    "never the customer's price.",
+    "never the customer's price."),
   setPrice:
     "Open the editor for this tier. Nothing is written until you save, so " +
     "you can read the suggested figures first.",
@@ -335,8 +336,8 @@ export const HELP_PRICING = {
     "The share of the price you want to keep. 60 means a job costing 400 " +
     "credits is charged 1000. Suggestions below follow it as you type.",
   useSuggestion:
-    "Copy the suggested figures into the boxes. You can still edit them " +
-    "before saving — the suggestion is a starting point, not the decision.",
+    plain("Copy the suggested figures into the boxes. You can still edit them " +
+    "before saving — the suggestion is a starting point, not the decision."),
   modePriced:
     "Charge a customer the figures below for every call this tier serves. " +
     "This is the only mode that puts a number on an invoice.",
@@ -352,8 +353,8 @@ export const HELP_PRICING = {
     "What a customer pays per million tokens the vendor served from its own " +
     "cache. Leave it equal to the input price if you do not want a discount.",
   perUnitPrice:
-    "What a customer pays for one unit of this job — a minute of audio, an " +
-    "image, a thousand characters. The unit is fixed by the job.",
+    plain("What a customer pays for one unit of this job — a minute of audio, an " +
+    "image, a thousand characters. The unit is fixed by the job."),
   savePrice:
     "Write this card. It takes effect now, past calls keep the card they " +
     "were rated by, and repricing later is an insert, so history stays.",

@@ -21,6 +21,7 @@ import {
   tryBody,
 } from "@/lib/decide";
 import DecisionResult from "./DecisionResult";
+import { plain } from "@/lib/plain";
 
 const EMPTY_ROWS: CriterionDraft[] = [
   { key: "", text: "" },
@@ -88,7 +89,7 @@ export default function TryDecision() {
         <textarea
           id="try-state"
           rows={4}
-          placeholder="From: a@b.example — Subject: pumps — Sixteen pumps are overdue."
+          placeholder={plain("From: a@b.example — Subject: pumps — Sixteen pumps are overdue.")}
           value={state}
           onChange={(e) => setState(e.target.value)}
         />

@@ -27,6 +27,8 @@ import {
 } from "@/lib/memberRemove";
 import { renameBlocked } from "@/lib/orgRename";
 import { productName } from "@/lib/brand";
+import { plain, DASH } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 // The management ACTIONS for one customer. Every action POSTs to a server-side
 // `/api/operator/*` BFF route that holds the operator token; NOTHING here holds
@@ -52,7 +54,7 @@ export async function post(path: string, body: unknown): Promise<Result> {
   } catch {
     return {
       ok: false,
-      text: "no answer — the network dropped before the Console replied. Nothing was changed for certain; reload and check before retrying.",
+      text: plain("no answer — the network dropped before the Console replied. Nothing was changed for certain; reload and check before retrying."),
     };
   }
 }
@@ -558,9 +560,9 @@ function PlanPicker({
 }) {
   if (plans.length === 0) {
     return (
-      <div className="field-hint">
+      <div className="field-hint"><Plain>
         No plans loaded — see “Plans unavailable” above.
-      </div>
+      </Plain></div>
     );
   }
   return (
@@ -1060,9 +1062,9 @@ function LifecyclePanel({ slug, status }: { slug: string; status: string }) {
       `working so they can export, features are locked, and NO data is ` +
       `deleted. You can reinstate them at any time inside the window.`,
     deleted:
-      `Mark ${slug} deleted?\n\nThis ends the export window and refuses ` +
+      plain(`Mark ${slug} deleted?\n\nThis ends the export window and refuses ` +
       `every sign-in. Their data still exists until you run the purge — ` +
-      `which becomes available after this step and is IRREVERSIBLE.`,
+      `which becomes available after this step and is IRREVERSIBLE.`),
   };
 
   async function move(target: string) {
@@ -1165,11 +1167,11 @@ function DangerPanel({ slug }: { slug: string }) {
     if (!acceptAbsent && r && r.text.includes('"needs_accept_absent"')) {
       if (
         window.confirm(
-          `The tenant plane reports NO organization "${slug}".\n\n` +
+          plain(`The tenant plane reports NO organization "${slug}".\n\n` +
             `If a previous purge already destroyed it, OK finishes the ` +
             `registry half.\n\nIf you are not CERTAIN of that, Cancel and ` +
             `check which deployment this organization lives on first — ` +
-            `continuing would erase the record of where its data is.`,
+            `continuing would erase the record of where its data is.`),
         )
       ) {
         await run(true);
@@ -1184,13 +1186,13 @@ function DangerPanel({ slug }: { slug: string }) {
     if (typed !== slug) return;
     if (
       !window.confirm(
-        `Purge ${slug} permanently?\n\nThis destroys the customer's ` +
+        plain(`Purge ${slug} permanently?\n\nThis destroys the customer's ` +
           `organization data: memberships and people, projects and tasks, ` +
           `roles, settings and integrations — and strips their people from ` +
           `the registry. Billing history is kept. There is NO undo and NO ` +
           `backup restore for this.\n\nNot yet covered (apps that predate ` +
           `per-organization scoping): chat, email, WhatsApp, meetings, My Tasks ` +
-          `and CRM data.`,
+          `and CRM data.`),
       )
     ) {
       return;
@@ -1202,9 +1204,9 @@ function DangerPanel({ slug }: { slug: string }) {
     return (
       <div className="panel">
         <h2 style={{ marginTop: 0 }}>Purged</h2>
-        <p className="muted">
+        <p className="muted"><Plain>
           Keep this receipt — it is the record of what was destroyed, what was
-          scrubbed and what the books kept. <strong>{slug}</strong> is free
+          scrubbed and what the books kept. </Plain><strong>{slug}</strong> is free
           for reuse.
         </p>
         <pre style={{ whiteSpace: "pre-wrap", fontSize: 12 }}>{receipt}</pre>
@@ -1338,10 +1340,10 @@ function KeysPanel({
       {minted && (
         <div className="banner danger">
           <strong>Copy this key now. It is shown once and never again.</strong>
-          <p>
+          <p><Plain>
             We store only a hash, so nobody — including us — can look it up
             later. If it is lost, revoke it and mint another.
-          </p>
+          </Plain></p>
           <pre className="token">{minted.token}</pre>
           <button
             type="button"
@@ -1394,7 +1396,7 @@ function KeysPanel({
                   <td>
                     <code>{k.prefix}…</code>
                   </td>
-                  <td>{k.label ?? "—"}</td>
+                  <td>{k.label ?? DASH}</td>
                   <td>{formatDate(k.created_at)}</td>
                   <td>
                     {confirming === k.prefix ? (

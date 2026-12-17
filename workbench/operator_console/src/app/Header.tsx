@@ -34,7 +34,7 @@ import Elevation from "./Elevation";
 import Identity from "./Identity";
 import { ProductMark } from "./ProductMark";
 import ThemeToggle from "./ThemeToggle";
-import { productName } from "@/lib/brand";
+import { arohLook, productName } from "@/lib/brand";
 
 type NavItem = {
   href: string;
@@ -123,12 +123,23 @@ export default function Header() {
 
   return (
     <aside className="sidebar">
-      <a href="/" className="brand">
-        <ProductMark />
-        <span className="brandname">
-          {productName()} <span>Operator</span>
-        </span>
-      </a>
+      {/* AROH-10i: the Aroh lockup already says "aroh", so the name is not
+          written twice. Metorite keeps the tile and the name. */}
+      {arohLook() ? (
+        <a href="/" className="brand" aria-label={`${productName()} Operator`}>
+          <ProductMark lockup />
+          <span className="brandname">
+            <span>Operator</span>
+          </span>
+        </a>
+      ) : (
+        <a href="/" className="brand">
+          <ProductMark />
+          <span className="brandname">
+            {productName()} <span>Operator</span>
+          </span>
+        </a>
+      )}
 
       <CommandJump />
 

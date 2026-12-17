@@ -34,6 +34,7 @@ import {
   vendorCostCreditsPer1k,
 } from "./pricing";
 import { savedAssumptions } from "./priceboard";
+import { plain } from "./plain";
 
 /** Tokens per million. Named once, for the reason in the header. */
 export const PER_1M = 1000;
@@ -234,7 +235,7 @@ export function tierPriceRows(
   const priceable = cat.tiers.filter((t) => t.registered && t.task);
   const groups = [
     {
-      title: "Chat — the quality bands",
+      title: plain("Chat — the quality bands"),
       rows: priceable.filter((t) => t.task === "chat").map(build),
     },
     {
@@ -338,7 +339,7 @@ export function pricingAlert(
   const boundNote =
     unbound.length === 0
       ? ""
-      : ` ${unbound.length} more ${plural(unbound.length, "tier")} ${unbound.length === 1 ? "runs" : "run"} on no model at all — bind ${unbound.length === 1 ? "it" : "them"} on Tiers & backups first, because a price needs a cost to stand on.`;
+      : plain(` ${unbound.length} more ${plural(unbound.length, "tier")} ${unbound.length === 1 ? "runs" : "run"} on no model at all — bind ${unbound.length === 1 ? "it" : "them"} on Tiers & backups first, because a price needs a cost to stand on.`);
 
   if (unpriced.length > 0) {
     return {
@@ -361,8 +362,8 @@ export function pricingAlert(
           ? "1 tier runs on no model"
           : `${unbound.length} tiers run on no model`,
       detail:
-        "Every tier that can serve carries a price. These cannot serve yet — " +
-        "bind them on Tiers & backups, then price them here.",
+        plain("Every tier that can serve carries a price. These cannot serve yet — " +
+        "bind them on Tiers & backups, then price them here."),
     };
   }
 

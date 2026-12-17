@@ -1,0 +1,3 @@
+{
+  "/api/operator/keys/revoke/route": "app/api/operator/keys/revoke/route.js"
+}

@@ -21,6 +21,7 @@
 
 import type { ProviderAccount } from "./contract";
 import { vendorLabel } from "./providerGuides";
+import { plain } from "./plain";
 
 export type { ProviderAccount };
 
@@ -182,7 +183,7 @@ export function wouldRotate(
 
 /** What one row says about itself, in an operator's words. */
 export function describeScope(c: ProviderAccount): string {
-  return isPlatform(c) ? "platform (everyone)" : `BYOK — ${c.orgSlug}`;
+  return isPlatform(c) ? "platform (everyone)" : plain(`BYOK — ${c.orgSlug}`);
 }
 
 // ── One card per vendor ─────────────────────────────────────────────────────
@@ -312,9 +313,9 @@ export function groupStatus(g: ProviderGroup): GroupStatus {
 export function groupLine(g: ProviderGroup): string {
   if (!g.platform) {
     if (g.byok.length > 0) {
-      return `No account for everyone — ${g.byok.length} organization${
+      return plain(`No account for everyone — ${g.byok.length} organization${
         g.byok.length === 1 ? "" : "s"
-      } bring their own.`;
+      } bring their own.`);
     }
     // ⚠️ Two different zeroes. See `groupStatus`.
     return g.revoked.length > 0

@@ -35,6 +35,7 @@ import {
   type OrgUsageRow,
   type UsageDay,
 } from "@/lib/usage";
+import Plain from "@/app/Plain";
 
 function Est({ on }: { on: boolean }) {
   return on ? <span className="est">estimated</span> : null;
@@ -73,7 +74,7 @@ export default function CustomerUsage({
   return (
     <section className="panel">
       <div className="panel-head">
-        <h2>Money — {periodLabel}</h2>
+        <h2><Plain>Money — </Plain>{periodLabel}</h2>
         <p>
           What we charged this customer, what their AI cost us, and what is
           left. All figures are in rupees. Select ⓘ beside a figure to see how

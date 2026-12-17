@@ -1,3 +1,4 @@
+import { plain } from "./plain";
 // Where the data on this screen CAME FROM — the guardrail on building the UI
 // before the backend.
 //
@@ -79,8 +80,8 @@ export function provenanceBanner(
     return {
       tone: "warn",
       text:
-        "SAMPLE DATA — none of the numbers below are real. This screen is " +
-        "built and waiting for its backend. " + (note ?? ""),
+        plain("SAMPLE DATA — none of the numbers below are real. This screen is " +
+        "built and waiting for its backend. " + (note ?? "")),
     };
   }
   if (origin === "missing") {

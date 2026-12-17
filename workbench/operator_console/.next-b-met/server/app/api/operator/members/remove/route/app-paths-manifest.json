@@ -1,0 +1,3 @@
+{
+  "/api/operator/members/remove/route": "app/api/operator/members/remove/route.js"
+}

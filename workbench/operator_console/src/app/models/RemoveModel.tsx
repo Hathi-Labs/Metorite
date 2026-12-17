@@ -30,6 +30,7 @@ import type { CatalogModel } from "@/lib/contract";
 import { HELP_REMOVE } from "@/lib/help";
 import { rankWord, type TierUse } from "@/lib/modelSearch";
 import { REMOVE } from "@/lib/words";
+import { plain } from "@/lib/plain";
 
 export default function RemoveModel({
   m,
@@ -68,8 +69,8 @@ export default function RemoveModel({
       router.refresh();
     } catch {
       setErr(
-        "The Console did not answer. Nothing was removed — check the " +
-          "network, then reload to see where the catalog stands.",
+        plain("The Console did not answer. Nothing was removed — check the " +
+          "network, then reload to see where the catalog stands."),
       );
     } finally {
       setBusy(false);

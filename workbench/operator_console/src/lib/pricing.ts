@@ -1,3 +1,4 @@
+import { DASH } from "./plain";
 // Pricing arithmetic — margins, suggestions, and the honesty rules for both.
 //
 // 🔴 **The credit's REAL price lives in `credit_price` (migration 017),
@@ -104,7 +105,7 @@ export function priceForMargin(
 
 /** Draw a fraction as a whole percent the operator can read at a glance. */
 export function marginLabelPct(fraction: number | null): string {
-  if (fraction === null) return "—";
+  if (fraction === null) return DASH;
   return `${Math.round(fraction * 100)}%`;
 }
 

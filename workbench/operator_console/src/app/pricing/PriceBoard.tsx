@@ -49,6 +49,8 @@ import {
 } from "@/lib/priceRows";
 import { singular } from "@/lib/catalog";
 import { chipClass } from "@/lib/tone";
+import { plain, DASH } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 type Mode = "priced" | "absorbed" | "unpriced";
 
@@ -222,7 +224,7 @@ function TierCard({
               )}
             </>
           ) : planned === null ? (
-            <span className="muted">—</span>
+            <span className="muted"><Plain>—</Plain></span>
           ) : (
             <>
               {marginLabelPct(planned)}{" "}
@@ -332,15 +334,15 @@ function costLine(
   // while the headline above already carried it once.
   if (a === null)
     return (
-      <span className="muted" title={HELP_PRICING.creditValue}>
+      <span className="muted" title={HELP_PRICING.creditValue}><Plain>
         —
-      </span>
+      </Plain></span>
     );
-  if (row.primaryId === null) return <span className="muted">—</span>;
+  if (row.primaryId === null) return <span className="muted"><Plain>—</Plain></span>;
   if (cost.input === null) {
     return (
-      <span className="muted small">
-        the vendor price is unknown — <a href="/models">record it on the model</a>
+      <span className="muted small"><Plain>
+        the vendor price is unknown — </Plain><a href="/models">record it on the model</a>
       </span>
     );
   }
@@ -354,11 +356,11 @@ function costLine(
     );
   }
   const i = roundCredits(cost.input);
-  const o = cost.output === null ? "—" : roundCredits(cost.output);
+  const o = cost.output === null ? DASH : roundCredits(cost.output);
   // WS-50: the cached price shows too. Most input tokens are cache hits, and
   // a card that left this price out hid the costliest mistake on the board.
-  const c = cost.cached === null ? "—" : roundCredits(cost.cached);
-  const rupees = [i, o, c].map((v) => (v === "—" ? "—" : inrLabel(v, catalog.creditPrice) ?? "—"));
+  const c = cost.cached === null ? DASH : roundCredits(cost.cached);
+  const rupees = [i, o, c].map((v) => (v === DASH ? DASH : inrLabel(v, catalog.creditPrice) ?? DASH));
   return (
     <>
       {i} in / {o} out / {c} cached per 1M{" "}
@@ -374,7 +376,7 @@ function chargeLine(row: TierPriceRow, catalog: AiCatalog) {
     // ⚠️ MUTED, not amber. The chip in the card's header is already the
     // alarm for this state, and drawing it twice on one card spends the
     // page's only warning colour on a fact the reader has just read.
-    return <span className="muted">nothing — this tier bills no one</span>;
+    return <span className="muted"><Plain>nothing — this tier bills no one</Plain></span>;
   }
   if (rate.mode === "absorbed") {
     return <span>free on purpose, inside the seat price</span>;
@@ -451,9 +453,9 @@ function PriceEditor({
         : !perUnit.trim();
       if (blank) {
         setErr(
-          "Every box needs a number. Type 0 to bill that leg free on purpose — " +
+          plain("Every box needs a number. Type 0 to bill that leg free on purpose — " +
             "a blank box is not a decision. Cached leg unknown? Charge the full " +
-            "input rate.",
+            "input rate."),
         );
         return;
       }
@@ -487,7 +489,7 @@ function PriceEditor({
       if (!res.ok) setErr(`The Console refused: ${text}`);
     } catch {
       setErr(
-        "The Console did not answer. The price did not save — check the network and try again.",
+        plain("The Console did not answer. The price did not save — check the network and try again."),
       );
     } finally {
       setBusy(false);
@@ -583,14 +585,14 @@ function PriceEditor({
                   hole is largest exactly where the traffic is. */}
               <div className="legs-unit">
                 <p>
-                  All three are in <strong>credits per 1M tokens</strong> — the
-                  price a <em>customer</em> pays, not what the vendor charges
+                  All three are in <strong>credits per 1M tokens</strong><Plain> — the
+                  price a </Plain><em>customer</em> pays, not what the vendor charges
                   us.
                 </p>
                 <dl className="legs-key">
                   <dt>Input</dt>
-                  <dd>the text a customer sends — their question, and anything
-                    your app puts in front of it.</dd>
+                  <dd><Plain>the text a customer sends — their question, and anything
+                    your app puts in front of it.</Plain></dd>
                   <dt>Output</dt>
                   <dd>the text the AI writes back. Usually the dearest of the
                     three.</dd>
@@ -723,14 +725,14 @@ function MarginEditor({
       const text = await res.text();
       onSaved(
         res.ok
-          ? `${row.tier.label}: margin recorded. It changes no bill by itself — it seeds the suggestion and sets the alarm.`
+          ? plain(`${row.tier.label}: margin recorded. It changes no bill by itself — it seeds the suggestion and sets the alarm.`)
           : `The Console refused: ${text}`,
         res.ok,
       );
       if (!res.ok) setErr(`The Console refused: ${text}`);
     } catch {
       setErr(
-        "The Console did not answer. Nothing was recorded — check the network and try again.",
+        plain("The Console did not answer. Nothing was recorded — check the network and try again."),
       );
     } finally {
       setBusy(false);

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { plain } from "@/lib/plain";
 
 // Where Supabase lands the operator after the directory has answered.
 //
@@ -80,7 +81,7 @@ export default function CallbackPage() {
         window.location.href =
           "/login?error=" +
           encodeURIComponent(
-            "The sign-in exchange did not complete — check the network and try again.",
+            plain("The sign-in exchange did not complete — check the network and try again."),
           );
       }
     })();

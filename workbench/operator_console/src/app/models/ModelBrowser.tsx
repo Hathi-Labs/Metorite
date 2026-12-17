@@ -59,6 +59,7 @@ import FillAllBlind from "./FillAllBlind";
 import FeedStrip from "./FeedStrip";
 import ModelDetails from "./ModelDetails";
 import RemoveModel from "./RemoveModel";
+import Plain from "@/app/Plain";
 
 const STATUS_TONE: Record<ReturnType<typeof statusOf>, Tone> = {
   costed: "ok",
@@ -392,10 +393,10 @@ export default function ModelBrowser({
               {LIST.clear}
             </button>
           )}
-          <span className="muted small">
+          <span className="muted small"><Plain>
             Search matches the name, the vendor, what it is good at, and what it
             can do — try &ldquo;deepseek&rdquo; or &ldquo;reads images&rdquo;.
-          </span>
+          </Plain></span>
         </div>
       </div>
 
@@ -427,9 +428,9 @@ export default function ModelBrowser({
           >
             {LIST.showMore(page.hidden)}
           </button>{" "}
-          <span className="muted small">
+          <span className="muted small"><Plain>
             — or narrow the list with the search box and the filters above.
-          </span>
+          </Plain></span>
         </p>
       )}
 

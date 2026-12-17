@@ -54,13 +54,14 @@ import {
 import { readMembers } from "@/lib/format";
 import { readWhoami } from "@/lib/whoami";
 import { gate, json, readJsonBody, relay } from "@/lib/route";
+import { plain } from "@/lib/plain";
 
 export const dynamic = "force-dynamic";
 
 const DOOR_UNCONFIGURED =
-  "the gateway operator door is not configured — set the gateway URL, " +
+  plain("the gateway operator door is not configured — set the gateway URL, " +
   "internal token and operator-door token in the console's server env. " +
-  "Nothing was changed.";
+  "Nothing was changed.");
 
 // A body we can show: the parsed JSON, or the raw text when it is not JSON.
 function readBody(text: string): unknown {
@@ -146,8 +147,8 @@ export async function POST(request: Request): Promise<Response> {
     if (tenant.status !== 200) {
       return json(tenant.status, {
         error:
-          `the tenant plane answered ${tenant.status} — nothing was changed ` +
-          `on the registry`,
+          plain(`the tenant plane answered ${tenant.status} — nothing was changed ` +
+          `on the registry`),
         refused_by: "tenant",
         tenant: readBody(tenant.body),
       });

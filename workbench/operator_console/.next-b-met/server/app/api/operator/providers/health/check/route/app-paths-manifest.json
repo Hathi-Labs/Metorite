@@ -1,0 +1,3 @@
+{
+  "/api/operator/providers/health/check/route": "app/api/operator/providers/health/check/route.js"
+}

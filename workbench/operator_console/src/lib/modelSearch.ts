@@ -9,6 +9,7 @@
 
 import { KIND_LABEL, type CatalogModel, type ModelKind } from "./contract";
 import type { Tone } from "./tone";
+import { DASH } from "./plain";
 
 export type ModelStatus = "costed" | "undeclared" | "nokey" | "costblind";
 
@@ -355,7 +356,7 @@ export function toggle<T>(list: T[], value: T): T[] {
  * not a context window of zero, and "0 tokens" reads as a broken model rather
  * than a missing column. */
 export function formatTokens(n: number | null): string {
-  if (n === null || !Number.isFinite(n)) return "—";
+  if (n === null || !Number.isFinite(n)) return DASH;
   if (n >= 1_000_000) {
     const m = n / 1_000_000;
     return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
@@ -376,7 +377,7 @@ export function formatVendorPrice(
   inPer1M: number | null,
   outPer1M: number | null,
 ): string {
-  if (inPer1M === null && outPer1M === null) return "—";
+  if (inPer1M === null && outPer1M === null) return DASH;
   const one = (n: number | null) => (n === null ? "?" : `$${n}`);
   return `${one(inPer1M)} in / ${one(outPer1M)} out`;
 }

@@ -30,6 +30,8 @@ import type { CatalogModel, VendorFeed } from "@/lib/contract";
 import { HELP_FILL } from "@/lib/help";
 import { VENDOR_PRICES } from "@/lib/words";
 import { declareBodies, feedById } from "@/lib/feed";
+import { plain } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 export default function FillAllBlind({
   blind,
@@ -84,8 +86,8 @@ export default function FillAllBlind({
       <strong>
         {blind.length} {blind.length === 1 ? "model is" : "models are"} costs
         blind
-      </strong>{" "}
-      — and the vendor feed already holds a price for{" "}
+      </strong>{" "}<Plain>
+      — and the vendor feed already holds a price for</Plain>{" "}
       {blind.length === 1 ? "it" : "every one of them"}. Until a model carries a
       price, its calls cannot be costed and its margin reads as unknown.
       <div className="rowline" style={{ marginTop: 10 }}>
@@ -102,17 +104,17 @@ export default function FillAllBlind({
           <span className={done.failed.length === 0 ? "ok-t" : "warn-t"}>
             {done.failed.length === 0
               ? `Costed ${done.ok} from the feed.`
-              : `Costed ${done.ok}. ${done.failed.length} refused — ${done.failed
+              : plain(`Costed ${done.ok}. ${done.failed.length} refused — ${done.failed
                   .slice(0, 3)
-                  .join(", ")}${done.failed.length > 3 ? "…" : ""}. Open those cards to see why.`}
+                  .join(", ")}${done.failed.length > 3 ? "…" : ""}. Open those cards to see why.`)}
           </span>
         )}
       </div>
-      <p className="muted small" style={{ marginTop: 8 }}>
+      <p className="muted small" style={{ marginTop: 8 }}><Plain>
         This only adds a price where there is none. A model you have already
         costed is untouched — edit those on the card, where the feed&apos;s
         number is shown beside yours.
-      </p>
+      </Plain></p>
     </div>
   );
 }

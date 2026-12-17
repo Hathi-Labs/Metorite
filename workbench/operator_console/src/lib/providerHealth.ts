@@ -23,6 +23,7 @@
 import type { VendorHealth, VendorHealthCause, VendorHealthStatus } from "./contract";
 import { identityLabel } from "./providers";
 import type { Tone } from "./tone";
+import { plain, DASH } from "./plain";
 
 const STATUSES: readonly VendorHealthStatus[] = [
   "out",
@@ -148,9 +149,9 @@ export function describeBalance(row: VendorHealth): string {
 }
 
 export function describeDaysLeft(row: VendorHealth): string {
-  if (row.daysLeft === null) return "—";
+  if (row.daysLeft === null) return DASH;
   const n = Number(row.daysLeft);
-  if (!Number.isFinite(n)) return "—";
+  if (!Number.isFinite(n)) return DASH;
   return n === 1 ? "about 1 day" : `about ${n} days`;
 }
 
@@ -234,7 +235,7 @@ export function healthAlert(rows: VendorHealth[]): HealthAlert | null {
         kinds > 1
           ? "AI is failing."
           : payment.length > 0
-            ? "Out of credit — top up."
+            ? plain("Out of credit — top up.")
             : key.length > 0
               ? "Key rejected."
               : "No Google identity token.",

@@ -31,6 +31,7 @@ import {
   reasonIsUsable,
   remaining,
 } from "@/lib/elevation";
+import { plain } from "@/lib/plain";
 
 export default function Elevation() {
   const [win, setWin] = useState<ElevationWindow | null>(null);
@@ -81,8 +82,8 @@ export default function Elevation() {
     setError(null);
     if (!reasonIsUsable(reason)) {
       setError(
-        `A reason of at least ${MIN_REASON} characters is required — it is ` +
-          "what makes the audit row answer *why* afterwards.",
+        plain(`A reason of at least ${MIN_REASON} characters is required — it is ` +
+          "what makes the audit row answer *why* afterwards."),
       );
       return;
     }
@@ -107,7 +108,7 @@ export default function Elevation() {
       setReference("");
       await load();
     } catch {
-      setError("The Console did not answer. No window opened — check the network and try again.");
+      setError(plain("The Console did not answer. No window opened — check the network and try again."));
     } finally {
       setBusy(false);
     }
@@ -119,7 +120,7 @@ export default function Elevation() {
       await fetch("/api/operator/elevate", { method: "DELETE" });
       await load();
     } catch {
-      setError("The Console did not answer. The window may still be open — reload to see.");
+      setError(plain("The Console did not answer. The window may still be open — reload to see."));
     } finally {
       setBusy(false);
     }
@@ -182,9 +183,9 @@ export default function Elevation() {
           className="linklike"
           onClick={() => setOpen(true)}
           title={
-            "Open a time-limited admin window. Commercial acts — pricing a " +
+            plain("Open a time-limited admin window. Commercial acts — pricing a " +
             "tier, saving the credit price, installing a vendor key — need " +
-            "one, and it closes by itself. You give a reason, and it is logged."
+            "one, and it closes by itself. You give a reason, and it is logged.")
           }
         >
           Elevate

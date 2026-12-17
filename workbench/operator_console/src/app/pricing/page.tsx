@@ -5,6 +5,8 @@ import { staffSession } from "@/lib/session";
 import Shell, { Unconfigured } from "../Shell";
 import CreditPrice from "./CreditPrice";
 import PriceBoard from "./PriceBoard";
+import { plain } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 export const dynamic = "force-dynamic";
 
@@ -41,18 +43,18 @@ export default async function PricingPage() {
   return (
     <Shell
       title="Pricing"
-      lede="What a customer pays for AI, per tier — and what that leaves us over the vendor's price."
+      lede={plain("What a customer pays for AI, per tier — and what that leaves us over the vendor's price.")}
       origin={catalog.origin}
       note={catalog.note}
     >
       <CreditPrice price={catalog.data.creditPrice} />
       <PriceBoard catalog={catalog.data} />
       <p className="note">
-        New here? The <a href="/setup">setup checklist</a> walks the whole
+        New here? The <a href="/setup">setup checklist</a><Plain> walks the whole
         setup order — keys,
         models, tiers, then prices. Credits themselves are granted per
         customer, on the customer&apos;s own page.
-      </p>
+      </Plain></p>
     </Shell>
   );
 }

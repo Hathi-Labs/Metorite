@@ -4,6 +4,8 @@ import { useState } from "react";
 import { slugProblem, suggestSlug } from "@/lib/slug";
 import { mintedKeyFrom, type MintedKey } from "@/lib/provision";
 import { brand, signInPlace } from "@/lib/brand";
+import { plain } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 // The "create a new customer" ACTION on the customers list. Create-only: it
 // POSTs to the server-side `/api/operator/provision` BFF route, which holds the
@@ -30,7 +32,7 @@ async function post(path: string, body: unknown): Promise<Result> {
   } catch {
     return {
       ok: false,
-      text: "no answer — the network dropped before the Console replied. Check the customer list before retrying: the create may or may not have landed.",
+      text: plain("no answer — the network dropped before the Console replied. Check the customer list before retrying: the create may or may not have landed."),
     };
   }
 }
@@ -135,12 +137,12 @@ export default function NewCustomer({
         {minted && (
           <div className="banner danger">
             <strong>Copy this key now. It is shown once and never again.</strong>
-            <p>
+            <p><Plain>
               This is the key their deployment presents to our AI Router. We
               store only a hash, so nobody — including us — can look it up
               later. If it is lost, revoke it on the customer page and mint
               another.
-            </p>
+            </Plain></p>
             <pre className="token">{minted.token}</pre>
             <p className="muted">
               Put it on their box as <code>CUSTOMER_CONSOLE_ORG_KEY</code>.
@@ -152,9 +154,9 @@ export default function NewCustomer({
         <ul className="muted">
           <li>
             <strong>{ownerEmail.trim()}</strong> signs in at{" "}
-            <strong>{brand().app_host ? `https://${brand().app_host}` : signInPlace()}</strong> with Google — no invite
+            <strong>{brand().app_host ? `https://${brand().app_host}` : signInPlace()}</strong><Plain> with Google — no invite
             link needed.
-          </li>
+          </Plain></li>
           <li>
             They can add their own people from Settings → Billing inside the
             app, up to their seat count.
@@ -175,10 +177,10 @@ export default function NewCustomer({
             by default. So the honest thing is to name the symptom and the
             remedy, which are true in both positions. */}
         <p className="muted">
-          If they see <strong>“No organization is linked to this email”</strong>
+          If they see <strong>“No organization is linked to this email”</strong><Plain>
           , their workspace is still being prepared on the server. Wait a minute
           and retry. If it persists, the deployment&apos;s bootstrap sweep is
-          not running — see <code>CONSOLE_BOOTSTRAP_ENABLED</code>.
+          not running — see </Plain><code>CONSOLE_BOOTSTRAP_ENABLED</code>.
         </p>
         <button type="button" onClick={() => window.location.reload()}>
           Done
@@ -197,11 +199,11 @@ export default function NewCustomer({
             is built afterwards by the deployment's bootstrap sweep — which is
             behind CONSOLE_BOOTSTRAP_ENABLED, off by default, and unreadable
             from this app by construction. The success panel carries the symptom
-            and the remedy; this paragraph must not undo it. */}
+            and the remedy; this paragraph must not undo it. */}<Plain>
         Creates the company with its owner and seats on the billing registry,
         and starts a free trial. Safe to retry — creating the same
         company twice converges on one.
-      </p>
+      </Plain></p>
 
       <label htmlFor="nc-name">Company name</label>
       <input
@@ -228,10 +230,10 @@ export default function NewCustomer({
       {slugIssue ? (
         <div className="field-hint warn">{slugIssue}</div>
       ) : (
-        <div className="field-hint">
+        <div className="field-hint"><Plain>
           Lowercase letters, numbers and hyphens. Used in URLs and reports —
           cannot be changed later.
-        </div>
+        </Plain></div>
       )}
 
       <label htmlFor="nc-email">Owner&apos;s email</label>

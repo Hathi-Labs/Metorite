@@ -5,6 +5,7 @@ import { readAiCatalog } from "@/lib/read";
 import { staffSession } from "@/lib/session";
 import Shell, { Unconfigured } from "../Shell";
 import TierBoard from "./TierBoard";
+import Plain from "@/app/Plain";
 
 export const dynamic = "force-dynamic";
 
@@ -45,10 +46,10 @@ export default async function TiersPage() {
     >
       <TierBoard catalog={catalog.data} armed={armed} />
       <p className="note">
-        What each job CHARGES is set on the <a href="/pricing">Pricing</a>{" "}
+        What each job CHARGES is set on the <a href="/pricing">Pricing</a>{" "}<Plain>
         page. The chips above show the card in force — a job with no card
         answers customers and bills nothing.
-      </p>
+      </Plain></p>
     </Shell>
   );
 }

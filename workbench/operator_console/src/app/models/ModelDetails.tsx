@@ -24,6 +24,8 @@ import { canFillFromFeed, declareBodies, driftFor, prefillFrom } from "@/lib/fee
 import { HELP_DETAILS } from "@/lib/help";
 import { EDIT, VENDOR_PRICES } from "@/lib/words";
 import { windowProblem, wrapsMidnight } from "@/lib/window";
+import { plain } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 /** Blank means UNKNOWN and travels as null. A typed value travels as the
  *  TRIMMED STRING, verbatim — the wire rule for money ("0.280000" must not
@@ -132,7 +134,7 @@ export default function ModelDetails({
     } catch {
       setResult({
         ok: false,
-        text: "The Console did not answer. Nothing saved — check the network and try again.",
+        text: plain("The Console did not answer. Nothing saved — check the network and try again."),
       });
     } finally {
       setBusy(false);
@@ -161,7 +163,7 @@ export default function ModelDetails({
     if (bad) {
       setResult({
         ok: false,
-        text: `"${bad[1].trim()}" is not a number (${bad[0]}). Fix the box or clear it — blank means unknown.`,
+        text: plain(`"${bad[1].trim()}" is not a number (${bad[0]}). Fix the box or clear it — blank means unknown.`),
       });
       return;
     }
@@ -218,7 +220,7 @@ export default function ModelDetails({
     } catch {
       setResult({
         ok: false,
-        text: "The Console did not answer. Nothing saved — check the network and try again.",
+        text: plain("The Console did not answer. Nothing saved — check the network and try again."),
       });
     } finally {
       setBusy(false);
@@ -313,10 +315,10 @@ export default function ModelDetails({
 
   return (
     <div className="job-edit">
-      <p className="field-hint">
+      <p className="field-hint"><Plain>
         Leave a box empty for &ldquo;we do not know&rdquo;. It shows as a dash,
         which is true — a zero would read as a broken model.
-      </p>
+      </Plain></p>
 
       {feedRow && (
         <p className={drift.length > 0 ? "field-hint warn" : "field-hint"}>
@@ -338,9 +340,9 @@ export default function ModelDetails({
             onClick={copyFromFeed}
           >
             {VENDOR_PRICES.intoBoxes}
-          </button>{" "}
+          </button>{" "}<Plain>
           — this only fills the boxes. Check them, then save.
-        </p>
+        </Plain></p>
       )}
 
       <label htmlFor={`lbl-${m.id}`} title={HELP_DETAILS.label}>Name</label>
@@ -453,13 +455,13 @@ export default function ModelDetails({
       <p className="field-hint">
         {wrapsMidnight(offStart, offEnd) ? (
           <>
-            This window <b>crosses midnight</b> — it runs from {offStart.trim()}{" "}
+            This window <b>crosses midnight</b><Plain> — it runs from </Plain>{offStart.trim()}{" "}
             tonight to {offEnd.trim()} tomorrow. That is intended for a vendor
             like DeepSeek, whose cheap hours span the night.
           </>
         ) : (
-          <>
-            A window may cross midnight — <code>16:30</code> to{" "}
+          <><Plain>
+            A window may cross midnight — </Plain><code>16:30</code> to{" "}
             <code>00:30</code> is eight hours over the night. Both times, or
             neither.
           </>

@@ -14,6 +14,7 @@ import type { CatalogModel, FeedModel, VendorFeed } from "./contract";
 import { statusOf } from "./modelSearch";
 import { fixedDecimal } from "./pricing";
 import type { Tone } from "./tone";
+import { plain, DASH } from "./plain";
 
 /** Feed rows keyed by model id, for O(1) lookup per card. */
 export function feedById(feed: VendorFeed): Map<string, FeedModel> {
@@ -160,8 +161,8 @@ export function feedPriceLabel(f: FeedModel): string | null {
   const inTok = num(f.inputPer1M);
   const outTok = num(f.outputPer1M);
   if (inTok !== null || outTok !== null) {
-    const a = inTok === null ? "—" : `$${fixedDecimal(inTok)}`;
-    const b = outTok === null ? "—" : `$${fixedDecimal(outTok)}`;
+    const a = inTok === null ? DASH : `$${fixedDecimal(inTok)}`;
+    const b = outTok === null ? DASH : `$${fixedDecimal(outTok)}`;
     return `${a} in / ${b} out`;
   }
 
@@ -299,8 +300,8 @@ export function freshness(
   if (days > 7) {
     return {
       label:
-        `Vendor facts are ${days} days old (${feed.models} models, ${from}). ` +
-        "Upstream prices may have moved — fetch again.",
+        plain(`Vendor facts are ${days} days old (${feed.models} models, ${from}). ` +
+        "Upstream prices may have moved — fetch again."),
       tone: "warn",
     };
   }

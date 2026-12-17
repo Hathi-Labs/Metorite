@@ -58,6 +58,8 @@ import {
 } from "@/lib/providers";
 import { chipClass, type Tone } from "@/lib/tone";
 import { FORM } from "@/lib/words";
+import { plain } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 type Props = {
   creds: ProviderAccount[];
@@ -256,10 +258,10 @@ function SetupPanel({ slug, ctx }: { slug: string; ctx: Ctx }) {
         </span>
         {guide?.keyLooksLike && (
           <span className="field-hint">
-            It looks like <span className="mono">{guide.keyLooksLike}</span>.
+            It looks like <span className="mono">{guide.keyLooksLike}</span><Plain>.
             Paste it whole — a key with a space at either end is refused rather
             than stored broken.
-          </span>
+          </Plain></span>
         )}
       </label>
 
@@ -504,7 +506,7 @@ export default function ProviderAdmin({ creds, machineIdentityVendors = [] }: Pr
         router.refresh();
       }
     } catch {
-      setError("The request did not complete. The key may still be armed — reload to see.");
+      setError(plain("The request did not complete. The key may still be armed — reload to see."));
     } finally {
       setBusy(false);
     }
@@ -610,7 +612,7 @@ export default function ProviderAdmin({ creds, machineIdentityVendors = [] }: Pr
                   open={filter === "todo" || query.trim() !== ""}
                 >
                   <summary>
-                    {rest.length} more not set up — {rest
+                    {rest.length}<Plain> more not set up — </Plain>{rest
                       .slice(0, 5)
                       .map((g) => vendorLabel(g.provider))
                       .join(", ")}

@@ -10,6 +10,7 @@ import {
 import { formatCredits, formatDate, formatUsd } from "@/lib/format";
 import { chipClass } from "@/lib/tone";
 import { post, ResultLine, type Result } from "./Actions";
+import { DASH } from "@/lib/plain";
 
 // The "Aroh" tab of a customer page (CP-APP, Metorite task 1105).
 //
@@ -194,7 +195,7 @@ function ArohHolders({ slug, app }: { slug: string; app: ArohApp }) {
                     <span className="mono">{h.email}</span>
                   </td>
                   <td className="muted small">{formatDate(h.assigned_at)}</td>
-                  <td>{h.membership_status ?? "—"}</td>
+                  <td>{h.membership_status ?? DASH}</td>
                   <td>
                     <button
                       type="button"

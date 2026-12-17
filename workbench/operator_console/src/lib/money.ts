@@ -21,6 +21,7 @@
 // `money.test.ts` can reach them.
 
 import type { OrgUsageRow } from "./usage";
+import { DASH } from "./plain";
 
 /** The saved credit price, as numbers. `null` until the owner saves one. */
 export type Price = {
@@ -83,7 +84,7 @@ const num = (v: unknown): number => {
 
 /** Rupees, en-IN grouping. Whole rupees at ₹100 and above, paise below. */
 export function formatInr(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) return "—";
+  if (value === null || !Number.isFinite(value)) return DASH;
   const sign = value < 0 ? "−" : "";
   const abs = Math.abs(value);
   const digits = abs >= 100 ? 0 : 2;
@@ -109,7 +110,7 @@ export function formatCr(value: number): string {
 
 /** A fraction as a whole percent: 0.934 → "93%". */
 export function formatPct(fraction: number | null): string {
-  if (fraction === null || !Number.isFinite(fraction)) return "—";
+  if (fraction === null || !Number.isFinite(fraction)) return DASH;
   return `${Math.round(fraction * 100)}%`;
 }
 

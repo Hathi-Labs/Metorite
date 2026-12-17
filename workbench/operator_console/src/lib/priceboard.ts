@@ -33,6 +33,7 @@ import {
   roundCredits,
   vendorCostCreditsPer1k,
 } from "./pricing";
+import { plain, DASH } from "./plain";
 
 /** One bound (tier, job) — the unit the method prices. */
 export type BoundJob = {
@@ -235,7 +236,7 @@ export function priceGroups(cat: AiCatalog): {
   });
   const groups = [
     {
-      title: "Chat — the quality bands",
+      title: plain("Chat — the quality bands"),
       rows: cat.tiers.filter((t) => t.registered && t.task === "chat").map(row),
     },
     {
@@ -270,9 +271,9 @@ export function marginTone(
 
 /** A margin as a percentage string, or a dash. Display only. */
 export function marginPct(value: string | null): string {
-  if (value === null) return "—";
+  if (value === null) return DASH;
   const n = Number(value);
-  if (!Number.isFinite(n)) return "—";
+  if (!Number.isFinite(n)) return DASH;
   return `${(n * 100).toFixed(1)}%`;
 }
 
@@ -326,7 +327,7 @@ export function costBasis(row: {
 export function costBasisLabel(basis: CostBasis): string {
   switch (basis) {
     case "measured":
-      return "measured — the vendor stated every cost";
+      return plain("measured — the vendor stated every cost");
     case "mixed":
       return "part measured, part from our own recorded prices";
     case "estimated":

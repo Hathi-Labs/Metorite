@@ -54,6 +54,7 @@ import CustomerBreakdown from "./CustomerBreakdown";
 import CustomerUsage from "./CustomerUsage";
 import ArohPanel from "./Aroh";
 import Header from "../../Header";
+import { DASH } from "@/lib/plain";
 
 export const dynamic = "force-dynamic";
 
@@ -482,7 +483,7 @@ export default async function CustomerDetailPage({
             <div className="stat">
               <div className="lbl">Seats used</div>
               <div className="num small-num">
-                {totals ? `${totals.assigned} of ${totals.purchased}` : "—"}
+                {totals ? `${totals.assigned} of ${totals.purchased}` : DASH}
               </div>
               <div className="bar" aria-hidden="true">
                 <i style={{ width: `${seatPct}%` }} />
@@ -633,7 +634,7 @@ export default async function CustomerDetailPage({
                           {formatCr(Number(row.delta) || 0)}
                         </td>
                         <td>{LEDGER_REASON_WORDS[row.reason] ?? row.reason}</td>
-                        <td className="mono small">{row.ref ?? "—"}</td>
+                        <td className="mono small">{row.ref ?? DASH}</td>
                       </tr>
                     ))}
                   </tbody>

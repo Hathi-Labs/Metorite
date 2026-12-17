@@ -47,6 +47,8 @@ import {
   togglePick,
   without,
 } from "@/lib/feed";
+import { plain, DASH } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 /** How many rows to draw per vendor before pointing at the search box.
  *
@@ -144,11 +146,11 @@ export default function FeedAvailable({ feed }: { feed: VendorFeed }) {
       }
       return null;
     } catch {
-      return (
+      return plain((
         `The Console did not answer while adding ${f.id} — check the ` +
         "network, then look at its card: the declare may have landed " +
         "without its facts."
-      );
+      ));
     }
   }
 
@@ -206,19 +208,19 @@ export default function FeedAvailable({ feed }: { feed: VendorFeed }) {
     <section className="panel" id="available">
       <div className="panel-head">
         <h2>Available from your vendors</h2>
-        <p>
+        <p><Plain>
           Models your connected vendors offer that are not declared here yet —
           with the window and the vendor&apos;s price already filled from
           upstream. Adding one declares it and saves those facts. It sells
           nothing until a tier points at it and the rate card prices it.
-        </p>
+        </Plain></p>
       </div>
 
       <div className="toolbar">
         <input
           className="search"
           type="search"
-          placeholder="Narrow by name or job — whisper, embedding, r1…"
+          placeholder={plain("Narrow by name or job — whisper, embedding, r1…")}
           aria-label="Search available models"
           title={HELP_AVAILABLE.search}
           value={query}
@@ -275,9 +277,9 @@ export default function FeedAvailable({ feed }: { feed: VendorFeed }) {
         <p className={done.failed.length === 0 ? "result ok" : "result err"}>
           {done.failed.length === 0
             ? `Added ${done.ok} to the catalog.`
-            : `Added ${done.ok}. ${done.failed.length} refused — ${done.failed
+            : plain(`Added ${done.ok}. ${done.failed.length} refused — ${done.failed
                 .slice(0, 3)
-                .join(", ")}${done.failed.length > 3 ? "…" : ""}. Those are still picked, so you can try again.`}
+                .join(", ")}${done.failed.length > 3 ? "…" : ""}. Those are still picked, so you can try again.`)}
         </p>
       )}
 
@@ -382,7 +384,7 @@ export default function FeedAvailable({ feed }: { feed: VendorFeed }) {
                     <td>{jobWord(f)}</td>
                     <td>
                       {f.contextWindow === null
-                        ? "—"
+                        ? DASH
                         : f.contextWindow.toLocaleString("en-US")}
                     </td>
                     <td>
@@ -466,7 +468,7 @@ export default function FeedAvailable({ feed }: { feed: VendorFeed }) {
                   >
                     Show all {rows.length}
                   </button>{" "}
-                  <span className="muted small">— or search to narrow them.</span>
+                  <span className="muted small"><Plain>— or search to narrow them.</Plain></span>
                 </>
               )}
             </p>

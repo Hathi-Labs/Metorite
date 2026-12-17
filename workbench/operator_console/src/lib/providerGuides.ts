@@ -1,3 +1,4 @@
+import { plain } from "./plain";
 // The vendors we can install a key for — the one registry, and the whole list.
 //
 // 🔴 **The slug is a litellm PROVIDER ID, and that is the only rule that
@@ -68,7 +69,7 @@ export type ProviderGuide = {
 export const PROVIDER_GUIDES: Record<string, ProviderGuide> = {
   anthropic: {
     label: "Anthropic",
-    description: "Claude models — Sonnet, Haiku and Opus, straight from the source.",
+    description: plain("Claude models — Sonnet, Haiku and Opus, straight from the source."),
     setupUrl: "https://console.anthropic.com/settings/keys",
     docsUrl: "https://docs.anthropic.com/en/docs/about-claude/models",
     steps: [
@@ -107,8 +108,8 @@ export const PROVIDER_GUIDES: Record<string, ProviderGuide> = {
   openrouter: {
     label: "OpenRouter",
     description:
-      "Two hundred models behind one key — useful as a backup provider, because " +
-      "it fails independently of the vendors it resells.",
+      plain("Two hundred models behind one key — useful as a backup provider, because " +
+      "it fails independently of the vendors it resells."),
     setupUrl: "https://openrouter.ai/settings/keys",
     docsUrl: "https://openrouter.ai/models",
     steps: [
@@ -167,7 +168,7 @@ export const PROVIDER_GUIDES: Record<string, ProviderGuide> = {
   },
   together_ai: {
     label: "Together AI",
-    description: "Open models at scale — Llama, Qwen, DeepSeek, at low cost.",
+    description: plain("Open models at scale — Llama, Qwen, DeepSeek, at low cost."),
     setupUrl: "https://api.together.ai/settings/api-keys",
     docsUrl: "https://docs.together.ai/docs/serverless-models",
     steps: ["Create an account at api.together.ai.", "Open Settings, then API Keys."],
@@ -297,10 +298,10 @@ export const PROVIDER_GUIDES: Record<string, ProviderGuide> = {
   typesafe: {
     label: "TypeSafe",
     description:
-      "Jev answers typed questions about a state — yes or no, one of a list, " +
+      plain("Jev answers typed questions about a state — yes or no, one of a list, " +
       "or a score — in well under a second. The tier-decide chain runs on it. " +
       "litellm reaches TypeSafe only through its Proxy, which we do not run, " +
-      "so the Console calls it natively.",
+      "so the Console calls it natively."),
     setupUrl: "https://typesafe.ai",
     docsUrl: "https://typesafe.ai",
     steps: [
@@ -453,8 +454,8 @@ export const SECTIONS: Section[] = [
     key: "voice",
     title: "Text to speech",
     note:
-      "The Router has no speech endpoint yet. Same as above — the key " +
-      "is safe here, and nothing calls it.",
+      plain("The Router has no speech endpoint yet. Same as above — the key " +
+      "is safe here, and nothing calls it."),
   },
   {
     key: "other",

@@ -10,6 +10,7 @@ import {
 } from "@/lib/aroh";
 import { formatDate } from "@/lib/format";
 import { chipClass } from "@/lib/tone";
+import { plain, DASH } from "@/lib/plain";
 
 // The client half of /aroh. It holds no credential: the hub token goes from
 // the password field to the BFF once, and the Console stores it encrypted.
@@ -28,7 +29,7 @@ async function post(path: string, body: unknown): Promise<Result> {
     });
     return { ok: res.ok, text: await res.text() };
   } catch {
-    return { ok: false, text: "no answer — the network dropped before the Console replied." };
+    return { ok: false, text: plain("no answer — the network dropped before the Console replied.") };
   }
 }
 
@@ -66,7 +67,7 @@ export default function ArohConnect({ conn }: { conn: ArohConnection }) {
         </div>
         <ul className="muted small">
           <li>
-            Hub: <code>{conn.base_url ?? conn.default_base_url ?? "—"}</code>
+            Hub: <code>{conn.base_url ?? conn.default_base_url ?? DASH}</code>
           </li>
           <li>
             Box:{" "}
@@ -81,7 +82,7 @@ export default function ArohConnect({ conn }: { conn: ArohConnection }) {
             {conn.key_capabilities ? ` (${conn.key_capabilities.join(", ")})` : ""}
             {conn.connected_at ? `, since ${formatDate(conn.connected_at)}` : ""}
           </li>
-          {conn.hub && <li>Hub now: {resultLine(conn.hub) ?? "—"}</li>}
+          {conn.hub && <li>Hub now: {resultLine(conn.hub) ?? DASH}</li>}
           {last && <li>Last act: {last}</li>}
         </ul>
       </section>

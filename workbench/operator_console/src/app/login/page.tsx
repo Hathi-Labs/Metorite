@@ -10,6 +10,7 @@ import { START_PATH, googleConfig, tokenSource } from "@/lib/googleSignin";
 import EmailCodeForm from "./EmailCodeForm";
 import InterimForm from "./InterimForm";
 import { productName, signInPlace } from "@/lib/brand";
+import Plain from "@/app/Plain";
 
 export const dynamic = "force-dynamic";
 
@@ -106,9 +107,9 @@ export default async function LoginPage({
         <h1 style={{ marginBottom: 4 }}>
           {productName()} <span className="muted">Operator Console</span>
         </h1>
-        <p className="muted">
+        <p className="muted"><Plain>
           Customer management for platform staff. Not for customers — they sign
-          in at {signInPlace()}.
+          in at </Plain>{signInPlace()}.
         </p>
 
         {params.error && <div className="result err">{params.error}</div>}
@@ -196,10 +197,10 @@ export default async function LoginPage({
           </div>
         )}
 
-        <div className="field-hint">
+        <div className="field-hint"><Plain>
           You also need a row in the operator registry. Being in the directory
           is not enough, on purpose — ask an admin to add you.
-        </div>
+        </Plain></div>
       </div>
     </main>
   );

@@ -22,6 +22,7 @@
 import type { ProviderAccount } from "./contract";
 import { KNOWN_PROVIDERS, vendorLabel } from "./providerGuides";
 import { armedProviders } from "./providers";
+import { plain } from "./plain";
 
 /** The vendor a model id belongs to.
  *
@@ -89,8 +90,8 @@ export function vendorWarning(
   if (machineIdentityVendors.includes(vendor)) return null;
   const known = KNOWN_PROVIDERS.includes(vendor);
   return known
-    ? `No live key for ${vendorLabel(vendor)}. Declaring this is fine — a ` +
-      "tier bound to it answers 503 until you install one on Providers."
+    ? plain(`No live key for ${vendorLabel(vendor)}. Declaring this is fine — a ` +
+      "tier bound to it answers 503 until you install one on Providers.")
     : `"${vendor}" is not a vendor we hold a key for, and not one we have ` +
       "written up. Check it is the id litellm uses, not the company's name.";
 }

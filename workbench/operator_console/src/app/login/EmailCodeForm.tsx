@@ -3,6 +3,8 @@
 import { useState } from "react";
 
 import { otpStartBody, otpStartUrl, otpVerifyBody } from "@/lib/otp";
+import { plain } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 // The EMAIL CODE sign-in — WS-31 CP-12j, **D71.3**.
 //
@@ -62,13 +64,13 @@ export default function EmailCodeForm({ url, anonKey, callback }: Props) {
         setNote(
           callback
             ? "Check your email and click the sign-in link. It brings you straight back here."
-            : "Email sent. ⚠️ This deployment has no callback address set, so the link cannot return you here — ask an admin to set OPERATOR_CONSOLE_ORIGIN.",
+            : plain("Email sent. ⚠️ This deployment has no callback address set, so the link cannot return you here — ask an admin to set OPERATOR_CONSOLE_ORIGIN."),
         );
         return;
       }
       setError(await refusal(res, "We could not send a code."));
     } catch {
-      setError("The request did not complete — check the network, then retry.");
+      setError(plain("The request did not complete — check the network, then retry."));
     } finally {
       setBusy(false);
     }
@@ -115,7 +117,7 @@ export default function EmailCodeForm({ url, anonKey, callback }: Props) {
       }
       setError(await refusal(handoff, "Sign-in failed."));
     } catch {
-      setError("The exchange did not complete — check the network, then retry.");
+      setError(plain("The exchange did not complete — check the network, then retry."));
     } finally {
       setBusy(false);
     }
@@ -141,9 +143,9 @@ export default function EmailCodeForm({ url, anonKey, callback }: Props) {
       ) : (
         <>
           <label className="field-label" htmlFor="op-code">
-            Sent to {email}. Click the link in that email — or, if it shows a
+            Sent to {email}<Plain>. Click the link in that email — or, if it shows a
             six-digit code, type it here.
-          </label>
+          </Plain></label>
           <input
             id="op-code"
             type="text"

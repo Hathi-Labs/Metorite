@@ -26,6 +26,7 @@ import {
   orgFlags,
   runwayTone,
 } from "@/lib/usage";
+import Plain from "@/app/Plain";
 
 function Est({ on }: { on: boolean }) {
   return on ? <span className="est">estimated</span> : null;
@@ -133,7 +134,7 @@ export default function MoneyBoard({
 
       <section className="panel">
         <div className="panel-head">
-          <h2>The whole business — {periodLabel}</h2>
+          <h2><Plain>The whole business — </Plain>{periodLabel}</h2>
           <p>
             What every customer paid us, what their AI cost us, and what is
             left. All in rupees. Select ⓘ beside a figure to see how it is

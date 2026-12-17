@@ -20,6 +20,7 @@ import { daysLeftLabel, formatCr, formatInr, type CustomerMoney } from "@/lib/mo
 import { attentionFlags, filterRoster, sortRoster, type RosterFilter } from "@/lib/roster";
 import { chipClass, lifecycleTone } from "@/lib/tone";
 import { runwayTone } from "@/lib/usage";
+import Plain from "@/app/Plain";
 
 /** A subscription state worth a word under the status chip. */
 const SUBSCRIPTION_WORDS: Record<string, string> = {
@@ -31,7 +32,7 @@ const SUBSCRIPTION_WORDS: Record<string, string> = {
 
 function SeatsCell({ org }: { org: OrgRow }) {
   const totals = seatsTotals(org.seats);
-  if (!totals) return <span className="muted">—</span>;
+  if (!totals) return <span className="muted"><Plain>—</Plain></span>;
   const pct =
     totals.purchased > 0
       ? Math.min(100, Math.round((totals.assigned / totals.purchased) * 100))

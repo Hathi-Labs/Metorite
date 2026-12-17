@@ -22,6 +22,7 @@ import type { OrgRow } from "./format";
 import { type ChainContext, tierNextStep } from "./fallback";
 import { armedProviders, identityLabel, identityLine, reportsCost } from "./providers";
 import type { Tone } from "./tone";
+import { plain } from "./plain";
 
 export type StepState = "done" | "partial" | "todo" | "info";
 
@@ -135,14 +136,14 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
       // hunting a fault that may not exist — say UNKNOWN and point at the
       // refusal instead.
       detail: !cat.accountsKnown
-        ? "The credential list did not load, so whether vendor keys are " +
-          "armed is UNKNOWN — open Providers to see the Console's refusal."
+        ? plain("The credential list did not load, so whether vendor keys are " +
+          "armed is UNKNOWN — open Providers to see the Console's refusal.")
         : armed.length > 0
           ? `Armed for ${armedNames.join(", ")}. Every customer without their own ` +
             "key runs on these accounts." +
             (signed.length > 0 ? ` ${identityLine(signed)}` : "")
-          : "No platform credential is installed, so every AI call fails. " +
-            "Two vendors is the useful minimum — the second is the backup.",
+          : plain("No platform credential is installed, so every AI call fails. " +
+            "Two vendors is the useful minimum — the second is the backup."),
       href: "/providers",
       linkText: "Providers",
     },
@@ -165,12 +166,12 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
               "vendor prices. A call on those cannot be COSTED, so their " +
               "margin reads as unknown until the price is entered."
             : costedByVendor.length > 0
-              ? `${declared.length} declared. ${costedByVendor.length} are ` +
+              ? plain(`${declared.length} declared. ${costedByVendor.length} are ` +
                 "on a vendor that reports what each call cost, so they need " +
                 "no price from you — the rest have theirs recorded. Every " +
-                "call is costed."
-              : `${declared.length} declared, each with the vendor's prices ` +
-                "recorded — every call is costed.",
+                "call is costed.")
+              : plain(`${declared.length} declared, each with the vendor's prices ` +
+                "recorded — every call is costed."),
       href: "/models",
       linkText: "Models",
     },
@@ -217,7 +218,7 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
                 : "One gap: a credit has no rupee price yet. Save it on the " +
                   "Pricing page, or a bank transfer has no official number " +
                   "of credits, and no page can show money in rupees.")
-            : `${boundUndecided.length} bound tier ${
+            : plain(`${boundUndecided.length} bound tier ${
                 boundUndecided.length === 1 ? "job" : "jobs"
               } will answer customers and bill NOTHING — ` +
               boundUndecided
@@ -226,7 +227,7 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
                 .join(", ") +
               `${boundUndecided.length > 3 ? "…" : ""}. Price them, or mark ` +
               "them free on purpose. The rupee price of a credit is saved " +
-              "on the same Pricing page.",
+              "on the same Pricing page."),
       href: "/pricing",
       linkText: "Price the tiers",
     },
@@ -249,13 +250,13 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
         : keys.missing.length === 0
           ? `Every active customer holds a key (${keys.live}). Grant them ` +
             "credits on the customer's page if you have not."
-          : `${keys.missing.length} of ${keys.live} active ` +
+          : plain(`${keys.missing.length} of ${keys.live} active ` +
             `customer${keys.live === 1 ? "" : "s"} ` +
             `${keys.missing.length === 1 ? "holds" : "hold"} NO API ` +
             `key: ${keys.missing.slice(0, 3).join(", ")}` +
             `${keys.missing.length > 3 ? "…" : ""}. Nothing their ` +
             "deployment does can be served until one is issued — on their " +
-            "page, shown exactly once.",
+            "page, shown exactly once."),
       href: "/",
       linkText: "Customers",
     },

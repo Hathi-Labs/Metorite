@@ -1,0 +1,3 @@
+module.exports=[23953,a=>{"use strict";var b=a.i(87924);a.s(["default",0,function({reset:a}){return(0,b.jsx)("main",{className:"login-center",children:(0,b.jsxs)("div",{className:"panel login-card",children:[(0,b.jsx)("h1",{style:{marginBottom:4},children:"The Console did not answer"}),(0,b.jsx)("p",{className:"muted",children:"This page could not read the Console — usually the service is down or unreachable, not a fault in what you did. Nothing you submitted was lost silently: a write either landed and shows after a retry, or was refused with it."}),(0,b.jsx)("button",{type:"button",onClick:()=>a(),children:"Try again"})]})})}])}];
+
+//# sourceMappingURL=src_app_error_tsx_05yscq4._.js.map

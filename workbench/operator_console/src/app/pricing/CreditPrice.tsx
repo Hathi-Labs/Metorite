@@ -23,6 +23,8 @@ import type { CreditPrice as Price } from "@/lib/contract";
 import { formatDate } from "@/lib/format";
 import { chipClass } from "@/lib/tone";
 import { FORM } from "@/lib/words";
+import { plain } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 /** "1.500000" → "1.5" — the wire is exact, the input box is for humans. */
 function trim(s: string): string {
@@ -66,7 +68,7 @@ export default function CreditPrice({ price }: { price: Price | null }) {
     } catch {
       setResult({
         ok: false,
-        text: "The Console did not answer. The price did not save — check the network and try again.",
+        text: plain("The Console did not answer. The price did not save — check the network and try again."),
       });
     } finally {
       setBusy(false);
@@ -78,25 +80,25 @@ export default function CreditPrice({ price }: { price: Price | null }) {
       <div className="panel-head">
         <h2>What a credit costs</h2>
         <p>
-          The rupee price of <strong>one credit</strong> — the number a bank
+          The rupee price of <strong>one credit</strong><Plain> — the number a bank
           transfer is converted with — and the ₹/$ planning rate the margins
           below use. Billing burns credits either way; this prices the
           credits themselves. Saving is a commercial act: it needs
           an admin, and every save keeps history.
-        </p>
+        </Plain></p>
       </div>
 
       {price ? (
         <p className="resultline">
           1 credit = ₹{trim(price.inrPerCredit)} · $1 = ₹{trim(price.usdToInr)}
           {price.effectiveFrom &&
-            ` — since ${formatDate(price.effectiveFrom)}`}
+            plain(` — since ${formatDate(price.effectiveFrom)}`)}
           {example && (
             <>
               . A customer who pays ₹5,000 by transfer buys{" "}
-              <strong>{example} credits</strong> — grant them on the
+              <strong>{example} credits</strong><Plain> — grant them on the
               customer&apos;s page.
-            </>
+            </Plain></>
           )}
         </p>
       ) : (

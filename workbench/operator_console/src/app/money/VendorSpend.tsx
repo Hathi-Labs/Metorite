@@ -22,6 +22,8 @@
 
 import type { ProviderSpend } from "@/lib/contract";
 import { chipClass } from "@/lib/tone";
+import { plain, DASH } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 /** USD with enough places to be checkable, and grouped so it is readable.
  *
@@ -31,7 +33,7 @@ import { chipClass } from "@/lib/tone";
  * fourth and rounding to two would show a busy vendor as costing nothing. */
 function usd(value: string): string {
   const n = Number(value);
-  if (!Number.isFinite(n)) return "—";
+  if (!Number.isFinite(n)) return DASH;
   return `$${n.toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
@@ -75,10 +77,10 @@ export default function VendorSpend({
       <div className="panel-head">
         <h2>What the vendors cost us</h2>
         <p>
-          Our own bill over the last {days}&nbsp;days, by vendor — the number
+          Our own bill over the last {days}<Plain>&nbsp;days, by vendor — the number
           every margin is measured against. A customer&apos;s own key (BYOK)
           never appears here: those tokens run on their account, not ours.
-        </p>
+        </Plain></p>
       </div>
 
       {/* ⚠️ Guarded on BILLED, not on `spend`. A window where every vendor
@@ -89,7 +91,7 @@ export default function VendorSpend({
         <p className="field-hint">
           {spend.length === 0
             ? "No calls we paid for in this window. That is the shipped state until a tier serves its first request."
-            : `${spend.length} ${spend.length === 1 ? "vendor" : "vendors"} served calls, and none of them carry a recorded cost — so there is no bill to show yet. Record vendor prices in Models, or use a vendor that states its own cost.`}
+            : plain(`${spend.length} ${spend.length === 1 ? "vendor" : "vendors"} served calls, and none of them carry a recorded cost — so there is no bill to show yet. Record vendor prices in Models, or use a vendor that states its own cost.`)}
         </p>
       ) : (
         <>
@@ -163,9 +165,9 @@ export default function VendorSpend({
                           // ⚠️ A dash, not a zero. This vendor stated nothing, so
                           // there is no measured figure — which is different from
                           // a measured figure that happens to be zero.
-                          <span className="muted" title="This vendor reports no cost, so the figure beside it is our own arithmetic.">
+                          <span className="muted" title="This vendor reports no cost, so the figure beside it is our own arithmetic."><Plain>
                             —
-                          </span>
+                          </Plain></span>
                         )}
                       </td>
                     </tr>
@@ -181,8 +183,8 @@ export default function VendorSpend({
                 {unbilled.length}{" "}
                 {unbilled.length === 1 ? "vendor" : "vendors"} served calls with
                 no cost recorded
-              </strong>{" "}
-              — {unbilled.map((r) => r.provider).join(", ")}. That is not the
+              </strong>{" "}<Plain>
+              — </Plain>{unbilled.map((r) => r.provider).join(", ")}. That is not the
               same as costing nothing: a call we could not price and a call that
               was genuinely free both arrive as a zero here. Their margins read
               as unknown until a price is recorded in{" "}
@@ -192,10 +194,10 @@ export default function VendorSpend({
 
           <p className="note">
             A vendor that reports its own cost needs no price kept in{" "}
-            <a href="/models">Models</a> — it states the charge on every call.
+            <a href="/models">Models</a><Plain> — it states the charge on every call.
             One that reports nothing is costed from the prices recorded there,
             so those have to stay current for its margin to mean anything.
-          </p>
+          </Plain></p>
         </>
       )}
     </section>

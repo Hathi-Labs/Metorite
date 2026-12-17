@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { plain } from "@/lib/plain";
+import Plain from "@/app/Plain";
 
 // The operator registry table and its four writes — WS-31 CP-12g.
 //
@@ -40,10 +42,10 @@ function explain(status: number, detail: string): string {
     );
   }
   if (status === 409) {
-    return (
+    return plain((
       "You cannot change your own role or status. Ask another admin — the " +
       "point is that nobody quietly promotes themselves."
-    );
+    ));
   }
   if (status === 403) {
     return "Only an admin can do that.";
@@ -99,7 +101,7 @@ export default function OperatorAdmin({ rows }: { rows: OperatorRow[] }) {
     } catch {
       setMessage({
         ok: false,
-        text: "The Console did not answer. Nothing changed — check the network and try again.",
+        text: plain("The Console did not answer. Nothing changed — check the network and try again."),
       });
     } finally {
       setBusy(null);
@@ -235,7 +237,7 @@ export default function OperatorAdmin({ rows }: { rows: OperatorRow[] }) {
         >
           {ROLES.map((value) => (
             <option key={value} value={value}>
-              {value} — {ROLE_HELP[value]}
+              {value}<Plain> — </Plain>{ROLE_HELP[value]}
             </option>
           ))}
         </select>

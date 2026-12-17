@@ -41,6 +41,7 @@ import {
 import { healthFromWire } from "./providerHealth";
 import { OWED, SAMPLE_CATALOG } from "./sample";
 import { type Sourced, missing, resolve } from "./source";
+import { plain } from "./plain";
 
 // ── The live wire shapes, named so the mapping below reads as a mapping ─────
 
@@ -499,10 +500,10 @@ export async function readAiCatalog(deps: Deps): Promise<Sourced<AiCatalog>> {
           accountsKnown: creds.ok,
         },
         note: credsFailed
-          ? "The vendor credential list did not load — " +
+          ? plain("The vendor credential list did not load — " +
             (creds.note ?? "the Console is not configured for it") +
             " Every armed / needs-key / no-key mark below is UNVERIFIED; " +
-            "open Providers to see the refusal itself."
+            "open Providers to see the refusal itself.")
           : undefined,
       }
     : cat;
@@ -593,8 +594,8 @@ export async function readProviderSpend(
     sample: [],
     empty: [],
     owed:
-      "`Measured` is the part a vendor STATED, so " +
+      plain("`Measured` is the part a vendor STATED, so " +
       "it is what an invoice reconciles against — the rest we costed " +
-      "ourselves from `model_profile` and it can be stale.",
+      "ourselves from `model_profile` and it can be stale."),
   });
 }

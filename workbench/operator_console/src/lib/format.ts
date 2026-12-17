@@ -1,4 +1,5 @@
 import { productName } from "@/lib/brand";
+import { plain, DASH } from "./plain";
 // Pure display helpers for the operator console.
 //
 // ⚠️ NO money arithmetic happens here beyond formatting. MRR and prices arrive
@@ -210,7 +211,7 @@ export function formatPaise(paise: number): string {
 // A short "core 1/2, sales 0/3" seat digest for the list — assigned/purchased
 // per plan, in the order the Console returned them (catalog order).
 export function seatsDigest(seats: SeatRow[]): string {
-  if (seats.length === 0) return "—";
+  if (seats.length === 0) return DASH;
   return seats
     .map((s) => `${s.plan_slug} ${s.assigned}/${s.purchased}`)
     .join(", ");
@@ -219,7 +220,7 @@ export function seatsDigest(seats: SeatRow[]): string {
 // A trial-expiry / date field for display: the ISO string's date part, or "—"
 // when the column is null (never a coerced sentinel date).
 export function formatDate(iso: string | null): string {
-  if (!iso) return "—";
+  if (!iso) return DASH;
   return iso.slice(0, 10);
 }
 
@@ -236,7 +237,7 @@ export function formatDate(iso: string | null): string {
  * zone. Slicing the ISO string cannot drift, because nothing is parsed.
  */
 export function formatDateTime(iso: string | null): string {
-  if (!iso) return "—";
+  if (!iso) return DASH;
   const t = iso.trim();
   // Not an ISO instant we can slice? Show it verbatim rather than guess.
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(t)) return t;
@@ -426,7 +427,7 @@ export function trialHint(iso: string | null, now: Date): string | null {
 export function statusHelp(status: string): string {
   switch (status) {
     case "active":
-      return "Fully operational — members can sign in and use the app.";
+      return plain("Fully operational — members can sign in and use the app.");
     case "trial":
       return `Trying ${productName()} for free. Activate a paid plan once they subscribe.`;
     case "suspended":
@@ -438,18 +439,18 @@ export function statusHelp(status: string): string {
         "locked until you resume them."
       );
     case "past_due":
-      return "Payment is overdue — access continues while you follow up.";
+      return plain("Payment is overdue — access continues while you follow up.");
     case "cancelled":
-      return (
+      return plain((
         "Cancelled — the export window is open: sign-in works, features are " +
         "locked, data is retained. Reinstate or, when the window ends, mark " +
         "deleted."
-      );
+      ));
     case "deleted":
-      return (
+      return plain((
         "Deleted — sign-in refused, export window over. Data still exists " +
         "until you run the purge below."
-      );
+      ));
     default:
       return "";
   }
@@ -493,10 +494,10 @@ export function plansNotice(
     return `The Customer Console returned ${status} for the price list.`;
   }
   if (planCount === 0) {
-    return (
+    return plain((
       "The Customer Console returned an empty price list — no plan is active " +
       "in the catalog, so there is nothing to activate on."
-    );
+    ));
   }
   return null;
 }
@@ -601,7 +602,7 @@ const FINE = new Intl.NumberFormat("en-IN", {
  *  If the Console ever sends a shape we did not expect, the operator should
  *  see it and say so — not watch it become a dash that reads as "none". */
 export function formatCredits(value: string | number | null | undefined): string {
-  if (value === null || value === undefined || value === "") return "—";
+  if (value === null || value === undefined || value === "") return DASH;
   const n = Number(value);
   if (!Number.isFinite(n)) return String(value);
   // 🔴 A balance that is SMALL is not a balance that is ZERO. Rounding
@@ -616,7 +617,7 @@ export function formatCredits(value: string | number | null | undefined): string
  *  per-call vendor charge is legitimately a fraction of a cent, and rounding
  *  it to `$0.00` would report our cost as nothing. */
 export function formatUsd(value: string | number | null | undefined): string {
-  if (value === null || value === undefined || value === "") return "—";
+  if (value === null || value === undefined || value === "") return DASH;
   const n = Number(value);
   if (!Number.isFinite(n)) return String(value);
   if (n === 0) return "$0";
@@ -631,7 +632,7 @@ export function formatUsd(value: string | number | null | undefined): string {
 /** A rate-card number, which carries six decimals in the database and needs
  *  none of them on screen. `4000.000000` → `4,000`, `0.280000` → `0.28`. */
 export function formatRate(value: string | number | null | undefined): string {
-  if (value === null || value === undefined || value === "") return "—";
+  if (value === null || value === undefined || value === "") return DASH;
   const n = Number(value);
   if (!Number.isFinite(n)) return String(value);
   return GROUPED.format(n);

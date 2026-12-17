@@ -1,3 +1,4 @@
+import { plain } from "./plain";
 // The staff-only access gate — SERVER-SIDE ONLY.
 //
 // INTERIM — replace with staff Entra, CP-8 (D35.3). The Operator Console is
@@ -52,8 +53,8 @@ export function isStaff(
   const expected = staffSecret(env);
   if (!expected) {
     throw new StaffUnconfigured(
-      "OPERATOR_CONSOLE_STAFF_SECRET is not configured — the operator console " +
-        "refuses everyone until the staff gate (interim secret, later Entra) is set",
+      plain("OPERATOR_CONSOLE_STAFF_SECRET is not configured — the operator console " +
+        "refuses everyone until the staff gate (interim secret, later Entra) is set"),
     );
   }
   const token = (presented ?? "").trim();
