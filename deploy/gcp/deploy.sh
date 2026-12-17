@@ -160,7 +160,16 @@ edge_py="$(readlink -f "$APP/.venv/bin/python")"
 case "$edge_py" in
   /home/*|"") fail "the venv Python is '${edge_py:-none}'. acb-agent-edge has ProtectHome=yes and cannot run it." ;;
 esac
-edge_deny="$(systemctl show -p IPAddressDeny --value acb-agent-edge.service)"
+# A release (phase build) installs no unit yet (task 6378), so it checks the
+# unit set of the new sha that bootstrap.sh stored. The after phase checks
+# the installed unit again, before the edge restarts.
+if [ "$phase" = build ]; then
+  # shellcheck source=deploy/gcp/units.sh
+  . "$GCP_DIR/units.sh"
+  edge_deny="$(cat "$AROH_UNITS_STORE/$sha/acb-agent-edge.service.d/"*.conf 2>/dev/null | sed -n 's/^IPAddressDeny=//p' | tr '\n' ' ' || true)"
+else
+  edge_deny="$(systemctl show -p IPAddressDeny --value acb-agent-edge.service)"
+fi
 [[ "$edge_deny" == *169.254.169.254/32* && "$edge_deny" == *fd20:ce::254/128* ]] \
   || fail "acb-agent-edge does not deny the metadata server (IPAddressDeny='$edge_deny'). Run bootstrap.sh."
 probe_rc=0
@@ -269,6 +278,12 @@ fi  # phase all: the four services of step 7. The edge below runs in all and aft
 edge_url=http://127.0.0.1:8091/.well-known/oauth-authorization-server
 edge_state=failed
 edge_code=none
+# The switch installed the unit set of this release. The edge must still
+# deny the metadata server before it restarts on it (task 6378).
+edge_deny="$(systemctl show -p IPAddressDeny --value acb-agent-edge.service)"
+[[ "$edge_deny" == *169.254.169.254/32* && "$edge_deny" == *fd20:ce::254/128* ]] \
+  || { systemctl stop acb-agent-edge.service || true
+       fail "acb-agent-edge does not deny the metadata server (IPAddressDeny='$edge_deny'). The edge is stopped."; }
 systemctl restart acb-agent-edge.service || true
 for _ in $(seq 1 60); do
   edge_code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "$edge_url" 2>/dev/null || true)"
