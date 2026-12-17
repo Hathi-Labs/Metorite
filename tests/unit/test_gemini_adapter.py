@@ -180,6 +180,22 @@ def test_gemini_keeps_the_members_thinking_mode(monkeypatch) -> None:
 
 
 @pytest.mark.usefixtures("_a_tenant", "_offline_search")
+def test_gemini_keeps_the_operators_thinking_off(monkeypatch) -> None:
+    """``AI_REASONING_OFF_AGENTS`` turns thinking off for a whole Auto turn
+    (``tier_policy.reasoning_off``). The adapter sits inside the tier policy,
+    so each step keeps "none", and no turn mixes on and off (review P1)."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "ai_tier_routing", "*")
+    monkeypatch.setattr(get_settings(), "ai_reasoning_off_agents", "*")
+    for thread in ("off-1", "off-2"):  # the second run knows the family at step 1
+        bodies = _run(monkeypatch, _two_steps(_HYDROGEN), thread=thread)
+        assert [b.get("reasoning_effort") for b in bodies] == ["none", "none"], thread
+    assert ga.served_family(bodies[0]["model"]) == ga.GEMINI
+    assert _system(bodies[1]).count(ga.RULES.strip()) == 1
+
+
+@pytest.mark.usefixtures("_a_tenant", "_offline_search")
 def test_a_tier_that_moves_to_claude_is_plain_after_one_step(monkeypatch) -> None:
     _run(monkeypatch, _two_steps(_HYDROGEN), thread="was-gemini")
     bodies = _run(monkeypatch, _two_steps(_HAIKU), thread="now-claude")

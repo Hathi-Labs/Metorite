@@ -31,7 +31,16 @@ Aroh:
 A request that already carries ``reasoning_effort`` keeps it. The chat
 "Thinking" and "Max" modes, and the thinking-off of ``AI_REASONING_OFF_AGENTS``,
 set it, and this middleware never overrides a choice of the member or of the
-operator.
+operator. The thinking-off comes from ``TierPolicyMiddleware``, so
+``executor._with_tier_policy`` puts this middleware INSIDE the tier policy:
+the policy writes first.
+
+⚠️ **Bind no mixed Gemini and Claude chain to one tier while this adapter is
+on.** The adapter shapes a step before the Router picks the model of the
+chain. When Gemini fails and the chain falls back to Claude, that Claude step
+gets ``reasoning_effort: "low"``, which turns Claude's thinking on. The Aroh
+chains are all Gemini (hydrogen, then 3.8 Flash), and the Metorite chains hold
+no Gemini.
 
 ## How it knows the served model
 

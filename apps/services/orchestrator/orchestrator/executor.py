@@ -28,6 +28,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import contextvars
+import copy
 import dataclasses
 import functools
 import json
@@ -13479,13 +13480,30 @@ def _retry_policy(policy: Any) -> Any:
 
 
 def _with_tier_policy(view: Any, policy: Any) -> Any:
-    """*view*, or a per-run copy that carries the tier policy's provider."""
+    """*view*, or a per-run copy that carries the tier policy's provider.
+
+    Task 6391 (review P1): the Gemini adapter of :func:`_gemini_view` moves
+    AFTER the tier policy, so its middleware runs inside the policy's. The
+    policy then sets its turn-wide ``reasoning_effort`` first (thinking off,
+    ``AI_REASONING_OFF_AGENTS``), and the adapter keeps it. A view with no
+    adapter gets the policy at the end, as before."""
     if policy is None:
         return view
+    from acb_skills.gemini_adapter import GeminiAdapterProvider
     from acb_skills.tier_policy import TierPolicyProvider
     from orchestrator._native_run_context import agent_with_providers
 
-    return agent_with_providers(view, [TierPolicyProvider(policy)])
+    providers = list(getattr(view, "context_providers", None) or [])
+    adapters = [p for p in providers if isinstance(p, GeminiAdapterProvider)]
+    if not adapters:
+        return agent_with_providers(view, [TierPolicyProvider(policy)])
+    moved = copy.copy(view)
+    moved.context_providers = [
+        *(p for p in providers if not isinstance(p, GeminiAdapterProvider)),
+        TierPolicyProvider(policy),
+        *adapters,
+    ]
+    return moved
 
 
 def _cap_structured_history(
