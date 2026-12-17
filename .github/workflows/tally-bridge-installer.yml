@@ -306,9 +306,14 @@ jobs:
           tag="connector-${version}-${BRIDGE_BRAND}"
           file="build/${product}ConnectorSetup-${version}.exe"
           [ -f "$file" ]
+          # The file must match the record.
+          [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$(jq -r .sha256 build/dist-windows.json)" ]
           # Never overwrite a published asset: a tag or a release that exists stops the run.
-          if gh release view "$tag" --repo "$REPO" > /dev/null 2>&1; then echo "The release $tag exists"; exit 1; fi
-          if gh api "repos/$REPO/git/ref/tags/$tag" > /dev/null 2>&1; then echo "The tag $tag exists"; exit 1; fi
+          # Any answer other than "not found" also stops the run.
+          if out="$(gh release view "$tag" --repo "$REPO" 2>&1)"; then echo "The release $tag exists"; exit 1; fi
+          case "$out" in *"release not found"*) ;; *) echo "Cannot tell if the release exists: $out"; exit 1 ;; esac
+          if out="$(gh api "repos/$REPO/git/ref/tags/$tag" 2>&1)"; then echo "The tag $tag exists"; exit 1; fi
+          case "$out" in *"HTTP 404"*) ;; *) echo "Cannot tell if the tag exists: $out"; exit 1 ;; esac
           gh release create "$tag" "$file" --repo "$REPO" --target "$GITHUB_SHA" \
             --title "${product} Connector ${version}" \
             --notes "The ${product} Connector ${version} installer for Windows. The installer is UNSIGNED, so Windows SmartScreen may warn. Check the SHA-256 in the pin file before you run it."

@@ -152,3 +152,11 @@ def test_the_publish_job_is_gated_and_never_overwrites():
     for step in job["steps"]:
         if "uses" in step:
             assert re.search(r"@v\d+(\.\d+)*$", step["uses"]), step["uses"]
+
+
+def test_publish_checks_fail_closed_and_hash_the_file():
+    """Mutation: go back to `> /dev/null 2>&1` checks and this test fails."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "release not found" in text
+    assert "HTTP 404" in text
+    assert 'sha256sum "$file"' in text
