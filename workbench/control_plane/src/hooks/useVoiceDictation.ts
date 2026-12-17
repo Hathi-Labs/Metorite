@@ -6,11 +6,17 @@
  *
  * `lib/voiceDictation.ts` holds the rules, `lib/audioCapture.ts` records, and
  * `components/VoiceInputButton.tsx` draws the control. The transcript goes to
- * `onText`, and the composer puts it in the box. Nothing here sends a message.
+ * `onText`, and the composer puts it in the box.
+ *
+ * VOX-9 (tap to talk, task 5641): the meter feeds `listenStep`. After speech,
+ * 1.5 s of silence stops the recording, and 8 s with no speech stops it with
+ * no clip. A transcript that ends with a send word reaches `onText` with
+ * `send: true`, and the composer sends it through its one submit.
  */
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
 import { startPcmCapture, type PcmCapture } from "@/lib/audioCapture";
+import { listenStart, listenStep, listenVerdict, NOTHING_HEARD, parseSendWord, type ListenState } from "@/lib/tapToTalk";
 import { useCachedResource } from "@/lib/useCachedResource";
 import {
   answerSentence,
@@ -83,13 +89,16 @@ export interface VoiceDictation {
 }
 
 export function useVoiceDictation(opts: {
-  onText: (text: string) => void;
+  /** The words for the box. `send` is true when the member ended with a send word. */
+  onText: (text: string, opts: { send: boolean }) => void;
   onNotice: (sentence: string | null) => void;
 }): VoiceDictation {
   const [state, dispatch] = useReducer(voiceReducer, IDLE);
   const [now, setNow] = useState(0);
   const capture = useRef<PcmCapture | null>(null);
   const levelRef = useRef(0);
+  // What the meter heard in this recording (VOX-9). Null outside a recording.
+  const listen = useRef<ListenState | null>(null);
   // Each start and each cancel moves this on, so a mic grant that arrives
   // after a cancel is dropped and records nothing.
   const attempt = useRef(0);
@@ -111,6 +120,7 @@ export function useVoiceDictation(opts: {
       const handle = await startPcmCapture({
         onLevel: (level) => {
           levelRef.current = level;
+          if (listen.current) listen.current = listenStep(listen.current, level, Date.now());
         },
       });
       if (!mounted.current || mine !== attempt.current) {
@@ -119,6 +129,7 @@ export function useVoiceDictation(opts: {
       }
       capture.current = handle;
       const at = Date.now();
+      listen.current = listenStart(at);
       setNow(at);
       dispatch({ type: "granted", at });
     } catch (err) {
@@ -132,6 +143,7 @@ export function useVoiceDictation(opts: {
     const handle = capture.current;
     if (!handle) return;
     capture.current = null;
+    listen.current = null;
     levelRef.current = 0;
     const clip = handle.stop();
     dispatch({ type: "stop" });
@@ -140,27 +152,45 @@ export function useVoiceDictation(opts: {
     dispatch({ type: "done" });
     if ("error" in out) handlers.current.onNotice(out.error);
     else if (!out.text.trim()) handlers.current.onNotice(NO_WORDS);
-    else handlers.current.onText(out.text);
+    else {
+      const said = parseSendWord(out.text);
+      // Only a send word, and no other words: nothing goes in the box, and
+      // nothing is sent.
+      if (said.text) handlers.current.onText(said.text, { send: said.send });
+    }
   }, []);
 
   const cancel = useCallback(() => {
     attempt.current++;
     capture.current?.cancel();
     capture.current = null;
+    listen.current = null;
     levelRef.current = 0;
     dispatch({ type: "cancel" });
   }, []);
 
-  // The clock of a recording, and its stop at 120 s.
+  // The clock of a recording, its stop at 120 s, and the VOX-9 stops: a
+  // silence after speech, or no speech at all.
   useEffect(() => {
     if (state.phase !== "recording") return;
     const id = setInterval(() => {
       const t = Date.now();
       setNow(t);
-      if (mustStop(stateRef.current, t)) void stop();
+      if (mustStop(stateRef.current, t)) {
+        void stop();
+        return;
+      }
+      const heard = listen.current;
+      if (!heard) return;
+      const verdict = listenVerdict(heard, t);
+      if (verdict === "stop") void stop();
+      else if (verdict === "nothing") {
+        cancel();
+        handlers.current.onNotice(NOTHING_HEARD);
+      }
     }, 250);
     return () => clearInterval(id);
-  }, [state.phase, stop]);
+  }, [state.phase, stop, cancel]);
 
   // A chat that unmounts mid-recording keeps nothing and frees the mic.
   useEffect(() => {

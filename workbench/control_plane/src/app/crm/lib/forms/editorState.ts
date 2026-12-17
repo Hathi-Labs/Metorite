@@ -1,4 +1,7 @@
+<<<<<<< HEAD
 import { cleanDesign, colorIssue } from "./design";
+=======
+>>>>>>> origin/main
 import { mailIssues, tidy as tidyMail } from "./mailModel";
 import { normaliseOrigin } from "./origins";
 import type {
@@ -143,7 +146,10 @@ export function blankModel(lists: Pick<FormsLists, "owners">): FormModel {
     privacy_contact: null,
     campaign_id: null,
     closes_at: null,
+<<<<<<< HEAD
     design: {},
+=======
+>>>>>>> origin/main
     confirmation_mail: null,
   };
 }
@@ -166,7 +172,10 @@ export function modelOf(form: Form | FormModel): FormModel {
     privacy_contact: form.privacy_contact ?? null,
     campaign_id: form.campaign_id ?? null,
     closes_at: form.closes_at ?? null,
+<<<<<<< HEAD
     design: form.design ?? {},
+=======
+>>>>>>> origin/main
     confirmation_mail: form.confirmation_mail ?? null,
   };
   return JSON.parse(JSON.stringify(model)) as FormModel;
@@ -302,7 +311,11 @@ export function isDirty(model: FormModel, baseline: FormModel): boolean {
 
 // ── Validation ─────────────────────────────────────────────────────────────
 
+<<<<<<< HEAD
 export type IssueSection = "look" | "name" | "target" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags" | "mail";
+=======
+export type IssueSection = "name" | "target" | "fields" | "owner" | "origins" | "thanks" | "consent" | "tags" | "mail";
+>>>>>>> origin/main
 export type Issue = { section: IssueSection; message: string; fieldKey?: string };
 
 const LEAD_IDENTITY = new Set(["first_name", "last_name", "email", "phone"]);

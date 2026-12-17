@@ -71,7 +71,10 @@ import LeadPipelinePicker, { PLACE_LOCKED } from "./LeadPipelinePicker";
 import ResultsTab from "./ResultsTab";
 import FieldRow from "./FieldRow";
 import FormPreview from "./FormPreview";
+<<<<<<< HEAD
 import LookCard from "./LookCard";
+=======
+>>>>>>> origin/main
 import { ThankYouMailSection } from "./ThankYouMailCard";
 
 export const LIVE_WORDS = "Anyone with the link can send you a submission.";

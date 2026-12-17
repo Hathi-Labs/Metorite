@@ -44,6 +44,7 @@ export type ThankYou =
 
 export type FormStatus = "draft" | "live" | "paused" | "closed";
 
+<<<<<<< HEAD
 export type FormLook = "clean" | "soft" | "bold" | "quiet" | "night";
 
 /** The words and the look of the public page (WF-1a). No key is the plain page. */
@@ -60,6 +61,8 @@ export type FormDesign = {
   logo?: boolean | null;
 };
 
+=======
+>>>>>>> origin/main
 /** The thank-you mail of a form: the keys a member sends (CRM-FORMS S13d, `ConfirmationMailIn`). */
 export type MailIn = {
   enabled: boolean;
@@ -91,7 +94,10 @@ export type FormIn = {
   privacy_contact: string | null;
   campaign_id: string | null;
   closes_at: string | null;
+<<<<<<< HEAD
   design?: FormDesign;
+=======
+>>>>>>> origin/main
   /**
    * The thank-you mail. Leave it out to keep the stored block. A null clears it,
    * so the editor sends the key only when a block exists (S13b, `new_block`).

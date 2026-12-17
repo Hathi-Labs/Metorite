@@ -2480,10 +2480,12 @@ PACKS: dict[str, Pack] = {
     ),
     # WS-AP AP-10a: the ask of a member about a task. After the cycle pack, so
     # the cap drops it before the Projects packs that carry the daily work. It
-    # follows `projects` (FOLLOWS).
+    # follows `projects` (FOLLOWS). SW-18d (task 5833): the line names the
+    # review of agent work, so a turn such as "the agent finished, accept it"
+    # loads this pack and not projects-authority.
     "projects-waiting": Pack(
         slug="projects-waiting",
-        when="Load to ask a member a question about a task, to wait on someone, or to withdraw an ask.",
+        when="Load to ask a member about a task, wait on someone, withdraw an ask, or approve or send back agent work that waits for review.",
         rules=_PROJECTS_WAITING_RULES,
         words=_PROJECTS_WAITING_WORDS,
         replaces_core="projects",

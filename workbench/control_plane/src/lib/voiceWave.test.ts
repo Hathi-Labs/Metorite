@@ -197,7 +197,7 @@ describe("source fences", () => {
     const chat = read("components/AgentChat.tsx");
     expect(chat).toContain('const voiceBusy = voicePhase === "recording" || voicePhase === "transcribing";');
     expect(chat).toContain('style={voiceBusy ? { display: "none" } : undefined}');
-    expect(chat).toContain("Listening… release to send");
+    expect(chat).toContain("Listening… tap the mic to stop");
     expect(chat).toMatch(/voicePhase === "transcribing"\s*\? "Transcribing…"/);
     expect(chat).toContain("minHeight: barLock.current");
   });
