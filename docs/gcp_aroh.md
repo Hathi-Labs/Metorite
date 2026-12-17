@@ -819,6 +819,65 @@ turn it on, add the optional claim `xms_edov` to the Entra app, and set
 `removeUnverifiedEmailClaim` to `true` through Microsoft Graph.
 `deploy/gcp/README.md` §5d owns the steps.
 
+## 7d. The Aroh model map (task 6392)
+
+The tier map of Aroh lives in the database of the Aroh Console, in the
+table `tier_binding`. No file in this repo holds it, and no deploy writes
+it. An operator admin with an elevation binds a tier on
+`operator.aroh.si` → **Tiers**. Metorite has its own Console and its own
+map, so a bind on Aroh does not change Metorite.
+
+**Vendor keys.** The Console reads a vendor key only from
+`operator.aroh.si` → **Providers**, and keeps it encrypted in its own
+database. Secret Manager holds no vendor key, because no reader takes one
+from there. So a new vendor needs no new secret name and no render change.
+
+**A backup from another vendor (item 11).** A tier holds a chain of up to
+three models (`MAX_CHAIN_ATTEMPTS`). The Router tries the steps in order and
+stops at the first step that answers. It drops a step whose vendor has no
+key, so a Claude step is safe before the Anthropic key is on Providers.
+The proposed chains of the task `chat`:
+
+| Tier | Chain |
+|---|---|
+| `tier-balanced` | `gemini/gemini-4-hydrogen` → `anthropic/claude-sonnet-5-5` → `gemini/gemini-3.8-flash` |
+| `tier-powerful` | `gemini/gemini-4-hydrogen` → `anthropic/claude-sonnet-5-5` → `gemini/gemini-3.8-flash` |
+| `tier-fast` | the Gemini model of item 10 → `anthropic/claude-haiku-5-5` |
+
+⚠️ The window of a tier is the smallest window over its chain
+(`router.tier_windows`). A Claude step with a smaller window than Hydrogen
+makes the gateway budget each prompt of that tier to the Claude window.
+
+**Flash-Lite on `tier-fast` (item 10).** The "what kind?" classifier
+(`acb_skills.tier_policy.SYSTEM_ONE_TIER`) and the email labels run on
+`tier-fast`, and no setting moves them to another tier. So a change of
+`tier-fast` moves every `tier-fast` job of Aroh: also the email brief, the
+insights, the first draft rung and the task capture from mail. The gate is
+the eval arm `e_fastlite` of task 6393: the Aroh map with only `tier-fast`
+on `gemini/gemini-3.5-flash-lite`. Change the map only when that arm shows
+no drop in right answers and no rise in classifier timeouts or errors.
+
+The arm ran on 2026-12-17 (103 questions, 1 round), against arm `a_aroh`:
+
+| Measure | `a_aroh` (3.8 Flash) | `e_fastlite` (Flash-Lite) |
+|---|---|---|
+| Classifier timeouts | 19 | 1 |
+| Classifier unavailable | 2 | 0 |
+| Classifier latency, median | 2232 ms | 697 ms |
+| Right answers, strict | 80 | 79 |
+| Right answers, without `no_email_delegation` | 95 | 93 |
+| Turn time, median and p90 | 14.2 s, 57.6 s | 14.1 s, 54.6 s |
+| Cost | USD 14.43 | USD 11.92 |
+
+The 6 turns where the first kind differs are all timeouts of `a_aroh` that
+`e_fastlite` answered. The turns with a different result split 4 to 4, and
+no classifier answer caused one. So the drop of 1 is inside the noise of one
+round, but it does not pass a strict "no drop" gate.
+
+**Check after a bind.** `operator.aroh.si` → **Tiers** shows the chain, and
+**Catalog health** shows each step. Report the bind on task 6392 with the
+chain and the time.
+
 ## 8. The coding eval of 2026-11-18 and 19
 
 The eval replayed four merged PRs: #2490, #2349, #2561 and #2566. Each tool got
