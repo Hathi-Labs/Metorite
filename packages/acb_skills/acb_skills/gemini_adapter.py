@@ -94,6 +94,8 @@ except ImportError:  # pragma: no cover - MAF is a dependency of the orchestrato
     ContextProvider = object  # type: ignore[assignment,misc]
 
 __all__ = [
+    "DRAFT_RULE",
+    "DRAFT_TOOL",
     "GEMINI",
     "OTHER",
     "PICK_EFFORT",
@@ -130,6 +132,17 @@ RULES = (
     "Never put them in a code block. Use a code block only for code."
 )
 
+#: The tool that holds a reply draft (task 6389, comment 729034c0).
+DRAFT_TOOL = "compose_reply"
+
+#: The rule for a step that offers :data:`DRAFT_TOOL`. A step without it
+#: does not get the rule, so no agent is told to call a tool it does not hold.
+DRAFT_RULE = (
+    "\n- When you write a reply to an email, put the reply text in the draft "
+    "argument of compose_reply. Its card lets the member edit, send or save it "
+    "to Drafts. Do not show the reply only in your answer."
+)
+
 
 def picks_tool(options: dict[str, Any]) -> bool:
     """True when a step with *options* can call a tool.
@@ -156,8 +169,16 @@ def shape(options: dict[str, Any]) -> dict[str, Any]:
         shaped["reasoning_effort"] = PICK_EFFORT
     instructions = shaped.get("instructions")
     if isinstance(instructions, str) and instructions and RULES not in instructions:
-        shaped["instructions"] = instructions + RULES
+        rules = RULES + (DRAFT_RULE if _offers(shaped, DRAFT_TOOL) else "")
+        shaped["instructions"] = instructions + rules
     return shaped
+
+
+def _offers(options: dict[str, Any], name: str) -> bool:
+    """True when the step offers the tool *name*."""
+    from acb_skills.tool_guard import tool_name
+
+    return any(tool_name(t) == name for t in options.get("tools") or [])
 
 
 def _key(context: Any) -> str:
