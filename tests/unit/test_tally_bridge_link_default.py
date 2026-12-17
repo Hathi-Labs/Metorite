@@ -6,7 +6,7 @@ pairing code. ``installer/build.ps1 -LinkUrl`` now packs a default beside the
 code, and the settings take it when they hold no LINK_URL.
 
 The program folder holds no domain of ours (brief test 17), so the default
-value lives in the workflow input only.
+value comes from the brand in the workflow (CONN-11a).
 """
 
 from __future__ import annotations
@@ -88,12 +88,14 @@ def test_the_spec_packs_the_default_beside_the_code():
     assert '"link_url_default.txt"' in text and "LINK_DEFAULT" in text
 
 
-def test_the_workflow_input_defaults_to_the_fracktal_server_and_reaches_the_build():
+def test_the_workflow_takes_the_link_url_of_the_brand_and_reaches_the_build():
+    """CONN-11a (task 6372). The workflow has no link_url input. The brand step gives
+    the value, and each build passes it to the build script."""
     text = WORKFLOW.read_text(encoding="utf-8")
-    block = text.split("link_url:", 1)[1].split("version:", 1)[0]
-    assert 'default: "https://mcp.metorite.com"' in block
+    assert "link_url:\n        description" not in text
+    assert "inputs.link_url" not in text
     assert "-LinkUrl $env:BRIDGE_LINK_URL" in text
-    assert "BRIDGE_LINK_URL: ${{ inputs.link_url }}" in text
+    assert "BRIDGE_LINK_URL: ${{ steps.link.outputs.link_url }}" in text
 
 
 def test_the_packed_file_is_ignored_by_git():
