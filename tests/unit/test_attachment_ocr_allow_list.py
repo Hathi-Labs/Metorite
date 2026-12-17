@@ -8,7 +8,7 @@ stdin. The deny list of ``confine`` stays below it.
 R7 fences, each a test class:
 
 1. **The list** (:class:`TestTheList`, every system). The filter runs in a
-   small BPF interpreter. It passes the twelve calls, six of them with the
+   small BPF interpreter. It passes the twelve calls, seven of them with the
    argument that the spec names, and it refuses each other number. The other
    children keep the deny list, byte for byte.
 2. **The refusals** (:class:`TestTheRefusals`, Linux). A locked child asks the
@@ -16,7 +16,10 @@ R7 fences, each a test class:
    child with no lock gets another answer, so EPERM is the filter's.
 3. **The reader** (:class:`TestTheReader`). The real child reads each kind of
    file inside the list, opens no file and imports nothing while it parses.
-4. **It fails closed** (:class:`TestItFailsClosed`, Linux). A filter that does
+4. **The answer** (:class:`TestTheAnswer`, :class:`TestTheMemoryKill`). Each
+   refusal says what to do next, no lone surrogate leaves the parent, and the
+   kernel picks the child at an out-of-memory kill.
+5. **It fails closed** (:class:`TestItFailsClosed`, Linux). A filter that does
    not install, or another machine, answers the one sentence, and logs it.
 
 Run::
@@ -30,6 +33,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -105,10 +109,16 @@ class TestTheList:
         for number in (0, 1, 9, 11, 59, 231):
             assert _verdict(number, 0, 0, 0, 0x22, arch=arch) == CC._SECCOMP_RET_KILL_PROCESS
 
-    def test_six_calls_pass_with_one_argument_only(self) -> None:
-        read, write, mmap, protect, advise, futex = (
-            CC.SECCOMP_ALLOWED[n]
-            for n in ("read", "write", "mmap", "mprotect", "madvise", "futex"))
+    def test_seven_calls_pass_with_one_argument_only(self) -> None:
+        read, write, mmap, protect, advise, futex, clock = (
+            CC.SECCOMP_ALLOWED[n] for n in (
+                "read", "write", "mmap", "mprotect", "madvise", "futex", "clock_gettime"))
+        # The wall clock and the steady clock. A negative id is the CPU clock
+        # of a process that the caller names.
+        for clk in (0, 1):
+            assert _verdict(clock, clk) == ALLOW, clk
+        for clk in (2, 3, 4, 7, 11, 16, -1, -6, (~1234 << 3) | 2):
+            assert _verdict(clock, clk) == EPERM, clk
         assert _verdict(read, 0) == ALLOW
         for fd in (1, 2, 3, 4, 255, -1):
             assert _verdict(read, fd) == EPERM, fd
@@ -229,6 +239,7 @@ CALLS = {
     "fcntl_getfl": (72, pipe_r, 3), "ioctl_tcgets": (16, pipe_r, 0x5401, B), "lseek": (8, source, 0, 0),
     "fstat": (5, source, B), "close": (3, -1), "epoll_create1": (291, 0), "eventfd2": (290, 0, 0),
     "rt_sigaction": (13, 10, 0, B, 8), "getpid": (39,), "uname": (63, B), "getrandom": (318, B, 8, 0),
+    "clock_of_the_parent": (228, (~os.getppid() << 3) | 2, B), "clock_of_the_cpu": (228, 2, B),
     "nanosleep": (35, 0, 0), "timer_create": (222, -1, 0, 0), "sched_setaffinity": (203, NO_PID, 8, B),
 }
 PASS = {
@@ -299,22 +310,29 @@ class TestTheRefusals:
 
     def test_the_real_main_locks_itself_before_the_bytes(self) -> None:
         """The probe calls ``_allow_only`` itself. This one runs the whole
-        ``main`` of the worker, with the real load of the libraries, and asks
-        from where ``main`` starts to read the file."""
+        ``main`` of the worker, with the real load of the libraries. It asks
+        when ``main`` takes its first byte of stdin, and when it parses."""
         pytest.importorskip("rapidocr")
         code = _LOAD + (
             "import ctypes\n"
             "libc = ctypes.CDLL(None, use_errno=True)\n"
-            "def probe(*_a):\n"
+            "def ask(when):\n"
             "    out = []\n"
             "    for args in ((59, 0, 0, 0), (41, 2, 1, 0), (257, -100, 0, 0), (57,), (39,)):\n"
             "        out.append([libc.syscall(*args), ctypes.get_errno()])\n"
-            "    w._emit({'got': out})\n"
-            "w._read = probe\n"
+            "    w._emit({when: out})\n"
+            "class Stdin:\n"
+            "    buffer = property(lambda self: self)\n"
+            "    def read(self, _size):\n"
+            "        ask('first byte')\n"
+            "        return b'x'\n"
+            "sys.stdin = Stdin()\n"
+            "w._read = lambda *_a: ask('parse')\n"
             "sys.exit(w.main(['w', sys.argv[2]]))\n"
         )
         got = _child(code, json.dumps({**ocr._spec("image", 99), "landlock_abi": ABI}))
-        assert got == [{"got": [[-1, 1]] * 5}], got
+        refused = [[-1, 1]] * 5
+        assert got == [{"first byte": refused}, {"parse": refused}], got
 
 
 #: The start of each driver: it loads the worker by its path as ``w``.
@@ -475,7 +493,66 @@ w._emit({"tries": during, "control": len(tries) > len(during)})
 '''
 
 
-# ── 4. It fails closed ──────────────────────────────────────────────────────
+# ── 4. The answer, and the memory ───────────────────────────────────────────
+
+#: The words of a sentence that tells the member what to do next (task 6040).
+NEXT = re.compile(r"\b([Aa]sk the member|Open|Save|Try|Attach)\b")
+
+
+class TestTheAnswer:
+    @pytest.mark.parametrize("text", [
+        *ocr._REASONS.values(), ocr._FAILED, ocr._TOO_SLOW, ocr._NO_START, ocr._BUSY,
+        ocr._NOT_AN_IMAGE, ocr.OTHER_IMAGE_SENTENCE,
+    ])
+    def test_each_refusal_says_what_to_do_next(self, text: str) -> None:
+        assert NEXT.search(text), text
+        assert ";" not in text and text.endswith(".")
+
+    @linux_only
+    @pytest.mark.parametrize("sig", ["SIGKILL", "SIGSEGV", "SIGSYS", "SIGXCPU"])
+    async def test_a_killed_child_says_what_to_do_next(
+        self, ocr_on, monkeypatch, sig: str,  # noqa: F811
+    ) -> None:
+        """The memory kill, a crash of a decoder, the filter and the CPU cap."""
+        base._fake_child(
+            monkeypatch, f"import os, signal; os.kill(os.getpid(), signal.{sig})")
+        got = await tools.parse_bounded(base._image(["x"], "PNG"), ".png")
+        assert got == ocr._FAILED and NEXT.search(got)
+
+    def test_a_lone_surrogate_never_leaves_the_parent(self) -> None:
+        """The child's JSON can spell one, and nothing can write it as UTF-8."""
+        stream = ocr._Stream()
+        assert stream.feed(b'{"total": 1}\n{"page": "OR\\ud800DER \\udfff4471"}\n{"end": null}\n')
+        assert stream.pages == ["ORDER 4471"]
+        got = ocr._answer_of(stream, "pdf", None)
+        assert isinstance(got, at.Extracted) and got.text.encode("utf-8")
+        # A character above U+FFFF is a pair in JSON, and it stays.
+        assert ocr._clean(json.loads('"\\ud83d\\ude00"')) == "\U0001f600"
+
+
+@linux_only
+class TestTheMemoryKill:
+    """The child runs in the cgroup of the gateway. The kernel must pick the
+    child, and never the gateway. Its unit has ``OOMPolicy=continue``
+    (``test_unit_hardening.py``)."""
+
+    _ASK = "print(json.dumps(int(open('/proc/self/oom_score_adj').read())))\n"
+
+    def test_the_child_asks_to_die_first(self) -> None:
+        code = _LOAD + "w._limit_self(json.loads(sys.argv[2]))\n" + self._ASK
+        assert _child(code, json.dumps(ocr._spec("pdf", 1))) == [1000]
+
+    def test_a_score_that_does_not_write_stops_nothing(self) -> None:
+        code = _LOAD + (
+            "def refuse(*a, **k): raise PermissionError(13, 'no')\n"
+            "w._cc.open = refuse\n"
+            "w._limit_self(json.loads(sys.argv[2]))\n"
+        ) + self._ASK
+        own = int(Path("/proc/self/oom_score_adj").read_text(encoding="ascii"))
+        assert _child(code, json.dumps(ocr._spec("pdf", 1))) == [own]
+
+
+# ── 5. It fails closed ──────────────────────────────────────────────────────
 
 _BREAKS = {
     "the kernel has no seccomp call": "w._cc._SYS_SECCOMP = 100000\n",

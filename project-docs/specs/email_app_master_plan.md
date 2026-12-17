@@ -5108,7 +5108,7 @@ because `read_email` frames nothing (`agents.py` ~:487-509).
   both callers, and `test_read_attachment.py` (~:264-266) pins `.xlsx` as refused.
 - IMAP was a non-goal here. Task 6029 removed that limit on 2026-12-10. See "A file of an IMAP
   mailbox" at the end of this section.
-- An attached mail (`.eml`) and a link to a cloud file. Outlook gives `b""` for an item or a
+- An attached mail (task 6040 added it) and a link to a cloud file. Outlook gives `b""` for an item or a
   reference attachment (`outlook.py` ~:2217, ~:2328-2337). Gmail lists `message/rfc822` as `.eml`
   (`gmail.py` ~:144-151). The route answers `unsupported` with a reason for empty bytes and for
   `.eml`. It never caches empty bytes.
@@ -5353,9 +5353,30 @@ summarise a PDF that came in a mail. Each chat must quote the file.
 9. **The cache.** The bytes have the namespace `email-att-imap`, so the old encoded bytes in `email-att` are never served.
 10. **The log.** `email.imap_file_refused` gives the reason: `moved_uid_gone`, `moved_other_mail`, `several_mails`, `search_failed`, `mismatch`, `ambiguous`, `too_large` or `busy`. It holds no name and no address. `email.imap_files_read` is a read that worked, and `email.imap_file_failed` is a fault of the server.
 
-Known limits: an inline file with a name (`Content-Disposition: inline`) is not imported. An attached mail gives no bytes. A send with a pasted file of an IMAP mailbox holds its database session during the read. Fence: `tests/unit/test_email_imap_files.py` (R8 too).
+**An attached mail (task 6040, 2026-12-11).** The text route reads it, for each provider. Before this, the route refused 207 of these files.
 
-**A download (task 6029).** It goes out in chunks of 64 KB, because one chunk for each line took 30 s for 26 MB. A file with no bytes, such as an attached mail, answers 422 with words. A fault of the mail server answers 502. The route sends an ASCII `filename` and the real name in `filename*`. Before this, a name outside Latin-1 answered 500, for each provider. Fence: `test_email_attachment_text.py::test_a_file_of_any_name_downloads`.
+1. **The reader.** `acb_skills.attachment_mail` gives the headers, the names of the files and the body. It reads no bytes of a file inside the mail. It reads a mail inside a mail to a depth of 3. The caps stand in front of the standard library parser, because a thread cannot stop a parser. Fence: `tests/unit/test_attachment_mail.py`.
+2. **The type.** `message/rfc822` wins over the suffix of the name, because Outlook names an attached mail after its subject.
+3. **The bytes.** IMAP gives the mail inside the part (`imap._mail_bytes`). Its stored size stays 0, so each old row still fits. Outlook gives it through `$value`. Gmail gives it as each other file. Mails inside each other hold one another, so the attached mails of one mail share 35 MB, 10 s and a budget of copies (`imap._files_of_mail`). The other files come first and are never refused for it.
+4. **The job of the facts.** `insights_extract.EXTRACT_SUFFIXES` leaves `.eml` out, so no model call reads an attached mail there. An inline file of an IMAP mail keeps the free skip of a newsletter, unless the job reads that file (`insights_job._KEEPS_THE_READ`). Each attachment takes the skip away, as before.
+5. **The charset.** A sender names it, and `punycode` decodes in minutes. The reader knows a list of charsets (`attachment_mail._MAIL_CODECS`), and each other one reads as UTF-8.
+
+**An inline file (task 6040, 2026-12-11).** `base.inline_document` is the one rule of the three providers. A part with a name that is no picture, no text, no signature and no part of Word or Outlook (such as `oledata.mso`) is a file, also with `Content-Disposition: inline` or with no disposition. Before this, each provider dropped such a PDF.
+
+1. **An inline picture.** Gmail and Outlook show it in the body, so it stays out of the list. IMAP shows none. So the IMAP import lists a picture with a name, of 50 KB or more. A smaller one is the logo of a signature.
+2. **The id on IMAP.** An inline file has the id `i` and its place in `walk()`. So no stored ordinal moves, and the change needs no migration. Fences: `test_email_imap_files.py::test_an_inline_file_moves_no_stored_ordinal` and `test_email_attachment_part_key_r8.py` (R8).
+3. **The mail that is stored already.** It keeps its rows. An inline file never takes a row from before migration 660 by its name and size (`persist`), because that row is an attachment. A file with no part id still does, or each fetch adds a row. Only a Gmail mail that IS the file has none. Its inline files come only with a new read of the mail. `scripts/backfill_imap_inline_files.py` does that for one mailbox, with bounds and no model call. It is a dry run unless you pass `--apply`.
+
+**A file that the reader refuses (task 6040, 2026-12-11).** Fence: `tests/unit/test_attachment_refusals.py`.
+
+1. **A PDF with too many fonts.** The guard and its limit of 64 fonts stay, because pypdf builds each font of a page before the first check of the deadline. A page past the guard is now a page that did not parse, pypdf never parses it, and the other pages read. When no page gives text and OCR is on, OCR draws the pages in its confined child. With OCR off, the sentence says what to do.
+2. **The limit.** 256 normal fonts cost 0.36 s, so 64 is low. But a font of 40 bytes costs 0.16 s, and a rule that counts what a font holds was bypassed three times in review. Task 6072 moves each reader into a confined child with a memory limit. The limit can rise after that.
+3. **An older Office name.** The reader looks at the bytes of a `.doc`, `.xls` or `.ppt` file. A web page, rows of text, an RTF file or a new Office file with such a name reads. A real binary file gets the sentence "Open it in Excel, save it as .xlsx, and attach that file". `uv.lock` holds no reader of these kinds, and none is added.
+4. **The next step.** Each refusal sentence says what the member can do.
+
+Known limits: a mail with one part, which is the file itself, shows no file on IMAP. A Gmail mail whose attached mail has no `attachmentId` does not list it. A send with a pasted file of an IMAP mailbox holds its database session during the read. Fence: `tests/unit/test_email_imap_files.py` (R8 too).
+
+**A download (task 6029).** It goes out in chunks of 64 KB, because one chunk for each line took 30 s for 26 MB. A file with no bytes, such as a link to a cloud file, answers 422 with words. An attached mail downloads as an `.eml` file. A fault of the mail server answers 502. The route sends an ASCII `filename` and the real name in `filename*`. Before this, a name outside Latin-1 answered 500, for each provider. Fence: `test_email_attachment_text.py::test_a_file_of_any_name_downloads`.
 
 #### 10.4.13 EM-T11b — the assistant reads an Excel file and an HTML file
 

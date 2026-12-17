@@ -4,13 +4,15 @@ Read-only. It starts the OCR worker on three made-up pages, one at a time, as
 the gateway starts it. It opens no database, no customer file and no network,
 and it leaves no file. It takes about 30 s, and up to 900 MB, at low priority::
 
-    .venv/bin/python scripts/ocr_confine_probe.py
-    .venv/bin/python scripts/ocr_confine_probe.py --worker /tmp/x/attachment_ocr_worker.py
+    cd /opt/acb/app && .venv/bin/python -B scripts/ocr_confine_probe.py
 
-Run it as the user of the gateway, with the Python of the gateway. ``--worker``
-names a copy of the worker, with ``child_confine.py`` beside it, so a box can be
-checked before a release. The last line is ``PASS`` or ``FAIL``, and the exit
-code is 0 or 1. Spec: ``project-docs/specs/one_assistant_context.md`` §4.1.2.
+Run it on the released tree, as the user of the gateway (``acb``), with the
+Python of the gateway. The last line is ``PASS`` or ``FAIL``, and the exit code
+is 0 or 1. Spec: ``project-docs/specs/one_assistant_context.md`` §4.1.2.
+
+A file is BAD when it does not read, when it takes more than 20 s (production
+stops a read there), or when the child has no lock or no first place in an
+out-of-memory kill. The gateway unit must have ``OOMPolicy=continue``.
 """
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ import json
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -30,6 +33,8 @@ from collections import Counter
 from importlib import metadata
 from pathlib import Path
 
+#: The probe leaves no file: no ``.pyc`` of a module that it imports.
+sys.dont_write_bytecode = True
 REPO = Path(__file__).resolve().parents[1]
 WORKER = REPO / "packages/acb_skills/acb_skills/attachment_ocr_worker.py"
 #: The caps of ``attachment_ocr``, and more time: this measures, it serves nobody.
@@ -44,6 +49,8 @@ ENV = {
     "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
     "MALLOC_ARENA_MAX": "2",
 }
+#: Production starts no new page after this (``OCR_SOFT_SECONDS``).
+SLOW_S = 20.0
 #: The worker's own ``main``. Where it starts to read a file, it asks the kernel
 #: for each of these calls instead. No one may pass.
 CALLS = {
@@ -58,6 +65,7 @@ CALLS = {
 }
 LOCK = r'''
 import ctypes, importlib.util, json, sys
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("w", sys.argv[1])
 w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)
 libc = ctypes.CDLL(None, use_errno=True); libc.syscall.restype = ctypes.c_long
@@ -102,12 +110,31 @@ def pages() -> dict[str, tuple[str, bytes]]:
     }
 
 
+def run(argv: list[str], data: bytes, seconds: float) -> bytes:
+    """The stdout of *argv*. At *seconds* it kills the whole process group, so
+    nothing outlives the probe, and raises ``TimeoutExpired``."""
+    child = subprocess.Popen(
+        argv, env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+    try:
+        return child.communicate(data, timeout=seconds)[0]
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.communicate()
+        raise
+
+
 def watch(pid: int, seen: dict[str, int], stop: threading.Event) -> None:
-    """The largest thread count, memory and count of seccomp filters of *pid*."""
+    """The largest thread count, memory, out-of-memory score and count of
+    seccomp filters of *pid*."""
     names = {"Threads": "threads", "VmHWM": "peak_kb", "Seccomp_filters": "filters"}
+    proc = Path(f"/proc/{pid}")
     while not stop.wait(0.1):
         with contextlib.suppress(OSError, ValueError, IndexError):
-            for line in Path(f"/proc/{pid}/status").read_text(encoding="ascii", errors="replace").splitlines():
+            score = int((proc / "oom_score_adj").read_text(encoding="ascii"))
+            seen["oom"] = max(seen.get("oom", -1000), score)
+            for line in (proc / "status").read_text(encoding="ascii", errors="replace").splitlines():
                 name, _, value = line.partition(":")
                 if name in names:
                     key = names[name]
@@ -133,20 +160,44 @@ def read(worker: Path, kind: str, data: bytes) -> tuple[list[dict], dict[str, in
         out, _ = child.communicate()
     stop.set()
     watcher.join()
-    lines = [json.loads(line) for line in out.decode().splitlines()]
+    lines = []
+    for line in out.decode(errors="replace").splitlines():
+        with contextlib.suppress(ValueError):  # a killed child can cut its last line
+            lines.append(json.loads(line))
     return lines, seen, child.returncode, time.monotonic() - started
+
+
+def oom_policy() -> str:
+    """``OOMPolicy`` of the gateway unit, or ``""`` on a box without it. It
+    reads one property of systemd, and it changes nothing."""
+    if not shutil.which("systemctl"):
+        return ""
+    done = subprocess.run(
+        ["systemctl", "show", "acb-gateway", "-p", "LoadState", "-p", "OOMPolicy"],
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    got = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
+    return got.get("OOMPolicy", "") if got.get("LoadState") == "loaded" else ""
+
+
+def refusals(worker: Path) -> dict[str, int | str | None]:
+    """The calls that the list did NOT refuse: none of them, on a good box."""
+    out = run(
+        [sys.executable, "-I", "-c", LOCK, str(worker), json.dumps({**SPEC, "kind": "image"}),
+         json.dumps(CALLS)], b"x", 120,
+    )
+    got: dict[str, int | str] = {}
+    with contextlib.suppress(ValueError, TypeError):
+        got = dict(json.loads(out))
+    return {name: got.get(name) for name in CALLS if got.get(name) != 1}  # 1 is EPERM
 
 
 def trace(worker: Path, kind: str, data: bytes) -> dict[str, int]:
     """The calls that the list refused while the worker read, when the box has
     strace. The trace goes to a temporary file, which is removed."""
     with tempfile.NamedTemporaryFile(prefix="ocr-probe-") as out:
-        subprocess.run(
-            ["strace", "-f", "-qq", "-o", out.name, sys.executable, "-I", str(worker),
-             json.dumps({**SPEC, "kind": kind})],
-            env=ENV, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=180,
-            check=False,
-        )
+        run(["strace", "-f", "-qq", "-o", out.name, sys.executable, "-I", str(worker),
+             json.dumps({**SPEC, "kind": kind})], data, 180)
         text = Path(out.name).read_text(encoding="utf-8", errors="replace")
     _, _, after = text.partition("SECCOMP_FILTER_FLAG_TSYNC")
     return dict(Counter(
@@ -171,27 +222,33 @@ def main() -> int:
     files = pages()
     for name, (kind, data) in files.items():
         lines, seen, code, seconds = read(worker, kind, data)
-        ok = (code == 0 and "4471" in json.dumps(lines) and lines[-1] == {"end": None}
-              and seen.get("filters", 0) >= 2 and seen.get("threads") == 1)
-        print(f"{'ok  ' if ok else 'BAD '} {name}: exit {code}, {seconds:.1f} s, "
-              f"{seen.get('peak_kb', 0) // 1024} MB, threads {seen.get('threads')}, "
-              f"seccomp filters {seen.get('filters')}, last line {lines[-1] if lines else None}")
+        last = lines[-1] if lines else None
+        ok = (code == 0 and "4471" in json.dumps(lines) and last == {"end": None}
+              and seconds <= SLOW_S and seen.get("filters", 0) >= 2
+              and seen.get("threads") == 1 and seen.get("oom") == 1000)
+        print(f"{'ok  ' if ok else 'BAD '} {name}: exit {code}, {seconds:.1f} s of {SLOW_S:.0f}, "
+              f"memory peak {seen.get('peak_kb', 0) // 1024} MB, "
+              f"oom_score_adj {seen.get('oom')}, threads {seen.get('threads')}, "
+              f"seccomp filters {seen.get('filters')}, last line {last}")
         if not ok:
             bad.append(name)
-    done = subprocess.run(
-        [sys.executable, "-I", "-c", LOCK, str(worker), json.dumps({**SPEC, "kind": "image"}),
-         json.dumps(CALLS)],
-        env=ENV, input=b"x", capture_output=True, timeout=120, check=False,
-    )
-    got = json.loads(done.stdout or b"{}")
-    passed = {name: got.get(name) for name in CALLS if got.get(name) != 1}  # 1 is EPERM
-    print(f"{'BAD ' if passed else 'ok  '} the list refused {len(CALLS) - len(passed)} of "
-          f"{len(CALLS)} calls {passed or ''}")
-    if passed:
-        bad.append("the refusals")
-    if shutil.which("strace"):
-        kind, data = files["a .png"]
-        print(f"     strace: refused in a good read: {trace(worker, kind, data)}")
+    try:
+        passed = refusals(worker)
+        print(f"{'BAD ' if passed else 'ok  '} the list refused {len(CALLS) - len(passed)} of "
+              f"{len(CALLS)} calls {passed or ''}")
+        if passed:
+            bad.append("the refusals")
+        if shutil.which("strace"):
+            kind, data = files["a .png"]
+            print(f"     strace: refused in a good read: {trace(worker, kind, data)}")
+        policy = oom_policy()
+        if policy:
+            print(f"{'ok  ' if policy == 'continue' else 'BAD '} OOMPolicy of acb-gateway: {policy}")
+            if policy != "continue":
+                bad.append("the OOMPolicy of acb-gateway")
+    except subprocess.TimeoutExpired as exc:
+        print(f"BAD  {Path(str(exc.cmd[0])).name} took more than {exc.timeout:.0f} s")
+        bad.append("a step that did not end")
     print(f"FAIL: {', '.join(bad)}" if bad else "PASS")
     return 1 if bad else 0
 

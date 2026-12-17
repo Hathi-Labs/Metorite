@@ -62,6 +62,7 @@ from typing import Any
 from acb_common import get_logger
 from gateway.form_targets import Made, SubmitContext
 from gateway.routes.crm.core import (
+    LEADS,
     assert_writable,
     bump_last_activity,
     compute_lead_name,
@@ -69,6 +70,7 @@ from gateway.routes.crm.core import (
     load_default_status,
 )
 from gateway.routes.crm.field_studio import custom_for_create
+from gateway.routes.crm.pipeline import ORIGIN_LIVE, record_entry
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm.form_lead")
@@ -79,6 +81,9 @@ LEAD_COLUMN_KEYS: frozenset[str] = frozenset({
     "website", "industry", "no_of_employees", "annual_revenue", "lead_source",
     "description",
 })
+
+#: The writer of what a form made with no member behind it.
+FORM_ACTOR = "system:form"
 
 #: The longest ``description`` of a minimal lead.
 DESCRIPTION_MAX = 8000
@@ -238,6 +243,8 @@ async def _insert_lead(ctx: SubmitContext, values: dict[str, Any], custom: dict[
     if checked:
         row_values["custom"] = checked
     row = await insert_row(ctx.db, "crm_leads", row_values)
+    # CRX 4a: the entry row. A failed one keeps the lead, and a twin makes none.
+    await record_entry(ctx.db, LEADS, row, actor=FORM_ACTOR, origin=ORIGIN_LIVE)
     return str(row.id)
 
 
@@ -282,7 +289,7 @@ async def _full(ctx: SubmitContext) -> Made:
         if await ctx.recent(kind, record_id):
             return Made("duplicate", kind, record_id)
         owner = match_owner if await ctx.active(match_owner) else await ctx.owner(False)
-        note_by = owner or "system:form"
+        note_by = owner or FORM_ACTOR
         await add_activity(ctx.db, ctx.org, kind="note", record_kind=kind, record_id=record_id,
                            subject=note_subject(ctx.form_name), body=ctx.summary,
                            created_by=note_by, due_at=None, form_id=ctx.form_id)
@@ -348,6 +355,7 @@ async def create_lead(ctx: SubmitContext) -> Made:
 
 
 __all__ = [
+    "FORM_ACTOR",
     "LEAD_COLUMN_KEYS",
     "add_activity",
     "create_lead",

@@ -143,6 +143,7 @@ def test_the_rules_say_how_to_build_a_form() -> None:
     "I need a landing page for Formnext", "write a short landing page for the K1200",
     "Our stall needs a landing page", "build a launch page", "turn this form into a landing page",
     "make this form a landing page", "publish the landing page", "add a quote to the landing page",
+    "add this photo to the landing page", "put this picture on our landing page",
     "make the headline of our landing page shorter", "a landing page for the new printer",
 ])
 def test_a_plain_request_loads_the_pack(words: str, production) -> None:

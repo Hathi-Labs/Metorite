@@ -631,12 +631,15 @@ async def _imap_body(row: Any, due: Any) -> tuple[str, str | None]:
 
 def _files_unread(exc: HTTPException | None) -> HTTPException:
     """The refusal of a forward whose files cannot be read, in words that say
-    that nothing was sent. 422 for a file that no later try reads, and 503 for
-    a fault that passes. The chat shows the words of both."""
+    that nothing was sent. 422 for a file that no later try reads, 413 for a
+    file that is too large, and 503 for a fault that passes. The chat shows the
+    words of a 422 and of a 503."""
     if exc is None:
         why, status = "Your mail server is slow. Try again in a minute.", 503
-    elif exc.status_code in (401, 413) or "nothing was sent" in str(exc.detail):
+    elif exc.status_code == 401 or "nothing was sent" in str(exc.detail):
         return exc  # it has its own words
+    elif exc.status_code == 413:
+        why, status = str(exc.detail), 413
     else:
         why, status = str(exc.detail), 503 if exc.status_code >= 500 else 422
     return HTTPException(status_code=status, detail=f"{FILES_UNREAD} {why}")

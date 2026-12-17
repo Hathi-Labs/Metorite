@@ -390,6 +390,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.wa_event_sweep_skipped", error=str(exc))
 
+    # TC-2b (task 6043): the sweep of the team chats. Each hour it deletes the
+    # messages that are older than the period of their group (team_chats.md
+    # §7.2). It reads no flag, so a group keeps its promise when the org
+    # leaves TEAM_CHATS_ORGS.
+    try:
+        from gateway.routes.team_chats.sweep import start_sweep as start_team_chats_sweep
+        await start_team_chats_sweep()
+    except Exception as exc:
+        _log.warning("gateway.team_chats_sweep_skipped", error=str(exc))
+
     # WS-WB WB-5b: the consumer of the WhatsApp hand-over (whatsapp_bots.md
     # §14.3). Every 5 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
     # the flag empty, a pass reads nothing.
@@ -887,6 +897,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             stop_sweep as stop_wa_event_sweep,
         )
         await stop_wa_event_sweep()
+    except Exception:
+        pass
+
+    try:
+        from gateway.routes.team_chats.sweep import stop_sweep as stop_team_chats_sweep
+        await stop_team_chats_sweep()
     except Exception:
         pass
 
@@ -2733,6 +2749,17 @@ try:
     from gateway.routes.whatsapp_channel import router as _whatsapp_channel_router
 
     app.include_router(_whatsapp_channel_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # TC-2b (task 6043): Team chats, the history of a company's groups
+    # (team_chats.md §7.2). Dark behind TEAM_CHATS_ORGS: off gives 404 on each
+    # route. `test_team_chats_routes_r8.py` fails if this mount is lost,
+    # because a failed import here answers 404 too.
+    from gateway.routes.team_chats import router as _team_chats_router
+
+    app.include_router(_team_chats_router)
 except Exception:  # pragma: no cover
     pass
 

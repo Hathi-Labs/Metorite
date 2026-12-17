@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import html
 import json
 import re
 import time
@@ -52,6 +51,7 @@ from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_common import get_logger
 from acb_common.assistant_profile import PROFILE_USED_EVENT
 from acb_common.chat_continue_flag import continue_allowed
+from acb_common.linear_text import unescape
 from acb_common.pg_text import storable
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from gateway import chat_session_member as chat_pins
@@ -2408,7 +2408,7 @@ def _shown_text(value: str) -> str:
             out.append(" ")
     if hide is None:
         out.append(value[pos:])
-    return html.unescape("".join(out))
+    return unescape("".join(out))
 
 
 def _normalize_mail(value: str) -> str:

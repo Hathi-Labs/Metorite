@@ -36,7 +36,7 @@ from acb_common.invite import SIZE_MAX as INVITE_SIZE_MAX
 from acb_common.linear_text import decode
 
 from ..addresses import NO_SENDER, parse_address_list, parse_sender, reply_addresses
-from ..mail_policy import HEADER_MAX_CHARS
+from ..mail_policy import MAIL_COMPAT32
 from ..persist import MAX_BODY_HTML_BYTES, MAX_BODY_TEXT_BYTES
 from ..sender_auth import first_header
 from .app_credentials import OAuthApp, token_fields
@@ -59,6 +59,7 @@ from .base import (
     canonical_folder,
     find_unsubscribe_link_in_html,
     guard_client,
+    inline_document,
     normalize_content_id,
     probe_answer,
     received_key,
@@ -186,16 +187,19 @@ def _collect_gmail_attachments(part: dict, msg_id: str) -> list[Attachment]:
 
     Recurses through nested multiparts (``multipart/mixed`` →
     ``multipart/related`` → …) so attachments below the top level are found,
-    and skips inline body images (see ``_gmail_part_is_inline``). A part counts
-    as an attachment only when it has both a filename and a provider
-    ``attachmentId`` (the handle used to download its bytes).
+    and skips inline body images (see ``_gmail_part_is_inline``). An inline
+    part that is no picture is a file (``base.inline_document``, task 6040). A
+    part counts as an attachment only when it has both a filename and a
+    provider ``attachmentId`` (the handle used to download its bytes).
     """
     out: list[Attachment] = []
     for p in _iter_gmail_parts(part):
         body = p.get("body", {}) or {}
         att_id = body.get("attachmentId")
         filename = p.get("filename")
-        if filename and att_id and not _gmail_part_is_inline(p):
+        inline = _gmail_part_is_inline(p)
+        if filename and att_id and (
+                not inline or inline_document(filename, p.get("mimeType"))):
             out.append(Attachment(
                 id=f"{msg_id}_{att_id}",
                 filename=filename,
@@ -204,6 +208,9 @@ def _collect_gmail_attachments(part: dict, msg_id: str) -> list[Attachment]:
                 provider_attachment_id=att_id,
                 # Task 5779: the partId is stable, the attachmentId is not.
                 provider_part_id=p.get("partId") or None,
+                # The one part of a mail that IS the file has no part id. With
+                # no id, only its name and size find its row again.
+                inline=inline and bool(p.get("partId")),
             ))
     return out
 
@@ -227,9 +234,12 @@ def _gmail_part_charset(part: dict) -> str:
     """The ``charset`` of the ``Content-Type`` of a part, else UTF-8."""
     content_type = _gmail_part_header(part, "Content-Type")
     if content_type:
-        holder = Message()
-        holder["Content-Type"] = content_type[:HEADER_MAX_CHARS]
-        charset = holder.get_content_charset()
+        holder = Message(policy=MAIL_COMPAT32)
+        holder["Content-Type"] = content_type
+        try:
+            charset = holder.get_content_charset()
+        except Exception:  # a parameter of RFC 2231 that does not parse
+            charset = None
         if charset:
             return charset
     return "utf-8"

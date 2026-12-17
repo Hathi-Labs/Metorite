@@ -42,7 +42,9 @@ _WRITES = {"create_lead", "update_deal_status", "convert_lead", "crm_update_reco
 
 #: A write of a record route that stays in a Mirror run, with its reason. A
 #: Metorite-only note or task saves in Mirror mode (CRM-Z6).
-_KEPT_IN_MIRROR = {"log_activity"}
+#: CRX-1b: ``crm_add_module_record`` refuses a Mirror CRM itself, before its card, in words
+#: ("Move the CRM here first"), and the dark pack is on only for a company on the flag.
+_KEPT_IN_MIRROR = {"log_activity", "crm_add_module_record"}
 
 #: The paths of the records that Zoho owns in Mirror mode: the four record
 #: types and the records of a module.
@@ -124,6 +126,7 @@ async def test_a_native_run_keeps_every_tool(monkeypatch) -> None:
     # CRM-M3a: an org on CRM_PIPELINES_ORGS keeps crm_create_pipeline too.
     # The flag drop has its own fence (test_crm_pipelines_native.py).
     monkeypatch.setattr(ti, "_crm_pipelines_open", lambda: True)
+    monkeypatch.setattr(ti, "_crm_modules_open", lambda: True)  # CRX-1b
     agents = _M.build_agents()
     before = _names(agents)
     await ti._drop_mirror_record_writes(agents)

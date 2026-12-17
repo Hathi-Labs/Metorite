@@ -243,6 +243,16 @@ export function usePipelineCreate(enabled: boolean): boolean {
   return useModeBody(enabled)?.pipeline_create === true;
 }
 
+/**
+ * CRX-1b (task 2734): true when this Native CRM may make modules of its own
+ * (`modules` of `GET /crm/mode`, behind `CRM_MODULES_ORGS`). It is the same one
+ * read as the labels. The route checks the flag again, so a stale true gets a
+ * 404 and never a module.
+ */
+export function useModulesFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.modules === true;
+}
+
 export type CoreStatesState = {
   /** `null` with no `entities` block: the rail and `/crm` draw as before. */
   states: CoreStates | null;

@@ -371,8 +371,8 @@ tell the member to paste the mail, or to ask in a new conversation.
 
 **Files of the email.** When the email has files and the reply depends on
 them, read each file with `read_email_attachment` before you write the reply
-yourself. The server's draft reads the files on its own. When a file cannot be
-read, such as an image, tell the member in the chat, never in the reply.
+yourself. The server's draft reads the files on its own. When the tool cannot
+read a file, tell the member in the chat, never in the reply.
 
 **Never write in a reply that you could not open a file, an image or a link.
 Never say that the email looks cut off.** The member can open

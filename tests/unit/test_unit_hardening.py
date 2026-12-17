@@ -1011,6 +1011,26 @@ def test_the_console_has_a_memory_cap() -> None:
     assert _last_value(CONSOLE_UNIT, "Restart") == "always"
 
 
+# ── Task 6040: an OOM kill of one child does not stop the gateway ──────────
+#
+# The gateway starts its confined children in its own cgroup. systemd's
+# default OOMPolicy=stop ends the unit when the kernel kills ANY of them, and
+# that stops every organization.
+
+GATEWAY_UNIT = UNITS / "acb-gateway.service"
+GATEWAY_MEMORY_CONF = UNITS / "acb-gateway.service.d" / "60-memory.conf"
+
+
+def test_an_oom_kill_of_a_child_keeps_the_gateway_up() -> None:
+    """Mutation: drop the line, or set it to stop or kill, and this goes red.
+    Restart=always is what repairs a kill of the gateway itself."""
+    assert _last_value(GATEWAY_UNIT, "OOMPolicy") == "continue"
+    assert _last_value(GATEWAY_UNIT, "Restart") == "always"
+    # A `[Service]` file that the installer takes: not a 90-* rollback name.
+    assert _conf_lines(GATEWAY_MEMORY_CONF) == ["[Service]", "OOMPolicy=continue"]
+    assert not [ln for ln in _conf_lines(ROLLBACK_CONF) if ln.startswith("OOM")]
+
+
 def test_the_console_memory_cap_is_on_the_install_path() -> None:
     """install_dropins installs every *.service.d/*.conf but a 90-* name,
     then runs daemon-reload. So the cap must be such a file."""

@@ -195,7 +195,7 @@ def test_a_fault_in_the_flag_hides_the_pack(monkeypatch, org) -> None:
 
     _on(monkeypatch, "*")
     monkeypatch.setattr(flag, "agent_chat_start_on", broken)
-    assert tp.hidden_packs(org) == {tp.AGENTS_PACK}
+    assert tp.hidden_packs(org) - {tp.MODULES_PACK} == {tp.AGENTS_PACK}  # CRX-1b adds its own
 
 
 # ── The request of a real apply ─────────────────────────────────────────────

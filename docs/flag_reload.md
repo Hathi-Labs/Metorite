@@ -769,9 +769,9 @@ CRM-M10 "WF-4 build notes", LP-1, task 5900). For each listed org, the public pa
 of a form that holds a landing page shows its parts around the form. `*` lists
 every org, and the default is empty. Empty keeps each public page byte for byte.
 A new landing page is then 409 `landing_off`, each form reads as a plain form, and
-`GET /crm/mode` leaves out `form_landing`. It acts only where `CRM_FORMS_ORGS`
-names the org too. ⚠️ A flip back shows the stored page of each live form at once,
-with no new approval.
+`GET /crm/mode` leaves out `form_landing`. An upload of a picture is 404 (LP-3).
+It acts only where `CRM_FORMS_ORGS` names the org too. ⚠️ A flip back shows the
+stored page of each live form at once, with no new approval.
 
 Its one reader is `gateway.routes.crm.flags.form_landing_allowed`. The page, the
 preview and each save ask it on each call. A reload applies a change. The flip is
@@ -788,6 +788,17 @@ canary reads it zero.
 Its readers are `gateway.mail_health.crm_health_orgs` and
 `gateway.mail_health.crm_org_enabled`. The seed and each job ask them, so a
 reload applies at the next hour. A flip is `enforcement-flip`.
+
+`CRM_JOURNEY_LOG_ORGS` turns on the journey log of the CRM (`crm_complete.md`
+§7, slice 4a). For each listed org, a new lead or deal writes one `entered` row
+with its first stage. A move of one also writes the pipeline, both stage ids and
+the kind of the new stage. `*` lists every org, and the default is empty. Empty
+writes the rows of before.
+
+Its one reader is `gateway.routes.crm.flags.journey_log_allowed`. Each write asks
+it. A reload applies a change. ⚠️ Flip it only after the release serves on every
+box, because an older release shows an `entered` row as a stage move. A name in
+the list spends nothing, so the flip is `enforcement-flip`.
 
 `CRM_MIRROR_AGE_ORGS` turns on the age line of the CRM read tools
 (`crm_platform.md` §18.11.2, CRM-Q30c). For each listed org, a read of one
@@ -1896,8 +1907,9 @@ and it stays OWNER-GATE (`enforcement-flip`).
 
 `TEAM_CHATS_ORGS` opens Team chats for each listed org (`team_chats.md`,
 D271). On, the org keeps the messages of a work group, and a named person
-reads them. `*` lists every org, and the default is empty. TC-2a builds the
-store only, so the flag opens nothing yet.
+reads them. `*` lists every org, and the default is empty. Off, each route of
+`/team-chats` answers 404 before any other check. The sweep of the old
+messages reads no flag.
 
 Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
 applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6

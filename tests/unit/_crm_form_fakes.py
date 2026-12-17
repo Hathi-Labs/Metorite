@@ -48,7 +48,7 @@ def form_answer(call: dict) -> Any:
     """The answer of one of these routes, or :data:`NOT_MINE`."""
     path, method, body = call["path"], call["method"], call.get("json") or {}
     if method == "GET" and path == "/crm/mode":
-        return {"mode": "native", "forms": True}
+        return {"mode": "native", "forms": True, "modules": True}
     if method == "GET" and path == "/crm/forms":
         return {"items": [{"id": FORM_ID, "name": FORM["name"], "status": "live"}],
                 "next_cursor": None}

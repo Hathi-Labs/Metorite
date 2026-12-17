@@ -46,6 +46,9 @@ export function tidySpec(opts: {
   // `expect` is what must stand now. When it does not, the stage changed since.
   const put = (body: Record<string, unknown>, expect: Record<string, unknown> | null) =>
     write(async () => {
+      // The stage already holds the wanted values (an older Undo or a redo did
+      // it): nothing to write, and nothing to refuse.
+      if (await stands(send, kind, id, body)) return;
       if (expect && !(await stands(send, kind, id, expect))) throw new Error(TIDY_CHANGED);
       await send.patchStatus(kind, id, body);
     });
@@ -69,6 +72,7 @@ export function renameStageSpec(opts: {
   const { kind, id, before, after, write, send = api } = opts;
   const put = (name: string, expect: string | null) =>
     write(async () => {
+      if (await stands(send, kind, id, { name })) return;
       if (expect !== null && !(await stands(send, kind, id, { name: expect }))) {
         throw new Error(TIDY_CHANGED);
       }

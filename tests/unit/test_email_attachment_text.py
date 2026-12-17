@@ -430,7 +430,9 @@ class TestTheTextRoute:
                      mime=mime)
         got = await _text()
         assert (got.kind, got.text, got.chars) == ("unsupported", "", 0)
-        assert got.reason and at.SUPPORTED_SENTENCE in got.reason
+        suffix = filename[filename.rfind("."):] if "." in filename else ""
+        assert got.reason == at.unsupported_sentence(suffix)
+        assert at.SUPPORTED_SENTENCE in got.reason or "Unpack it" in got.reason
         assert h.provider_calls == 0 and h.redis.calls == []
 
     @pytest.mark.parametrize(("filename", "mime", "app"), [
@@ -439,7 +441,7 @@ class TestTheTextRoute:
         ("old.ppt", "application/vnd.ms-powerpoint", "PowerPoint"),
         ("noname", "application/msword", "Word"),
     ], ids=["xls", "doc", "ppt", "doc-by-type"])
-    async def test_an_older_office_file_says_how_to_save_it_and_is_not_fetched(
+    async def test_an_older_office_file_says_how_to_save_it(
         self, monkeypatch, filename, mime, app,
     ) -> None:
         """Attachment formats: the shared sentence of ``LEGACY_OFFICE``."""
@@ -449,7 +451,26 @@ class TestTheTextRoute:
         assert got.kind == "unsupported"
         assert got.reason == at.unsupported_sentence(suffix)
         assert f"older {app} file" in got.reason
-        assert h.provider_calls == 0 and h.redis.calls == []
+        assert h.provider_calls == 1
+        # The refusal is cached, and the drafter (no OCR) never fetches it.
+        h.redis.store.clear()
+        assert await _text() == got and h.provider_calls == 1
+        h.text_redis.store.clear()
+        quick = await m.attachment_text(ATT_ID, _user(), ocr=False)
+        assert quick == got and h.provider_calls == 1
+
+    @pytest.mark.parametrize(("payload", "kind", "want"), [
+        (b"<html><table><tr><td>Total</td><td>50</td></tr></table></html>", "html", "Total\t50"),
+        (b"Date\tTotal\r\n1 Dec\t50\r\n", "tsv", "Date\tTotal\n1 Dec\t50"),
+    ], ids=["web-page", "rows-of-text"])
+    async def test_a_web_page_that_a_bank_calls_xls_reads(
+        self, monkeypatch, payload, kind, want,
+    ) -> None:
+        """Task 6040. Only the bytes tell it from an older Excel file."""
+        _Harness(monkeypatch, filename="statement.xls", payload=payload,
+                 mime="application/vnd.ms-excel")
+        got = await _text()
+        assert (got.kind, got.text) == (kind, want)
 
     @pytest.mark.parametrize(("filename", "mime", "payload", "kind", "want"), [
         ("notes.rtf", "application/rtf", _RTF_HEAD + b" Total due 50}", "rtf", "Total due 50"),
@@ -744,15 +765,42 @@ class TestTheTextRoute:
         assert h.provider_calls == 1
 
     @pytest.mark.parametrize(("filename", "mime"), [
-        ("Fwd quote.eml", "message/rfc822"),
-        ("attached", "message/rfc822"),
-    ], ids=["eml", "rfc822-type"])
-    async def test_an_attached_mail_is_unsupported(self, monkeypatch, filename, mime) -> None:
-        h = _Harness(monkeypatch, filename=filename, payload=b"From: x", mime=mime)
+        ("Fwd quote.eml", "message/rfc822"), ("Fwd quote.eml", "application/octet-stream"),
+        ("attached", "message/rfc822"), ("Price list.pdf", "message/rfc822"),
+    ], ids=["eml", "eml-suffix", "rfc822-type", "a-subject-that-ends-in-pdf"])
+    @pytest.mark.parametrize("ocr", [False, True])
+    async def test_an_attached_mail_reads(self, monkeypatch, filename, mime, ocr) -> None:
+        """Task 6040. Outlook names an attached mail after its subject, so the
+        type wins over the suffix. The flag of OCR changes nothing."""
+        from acb_skills import attachment_ocr
+
+        monkeypatch.setattr(attachment_ocr, "ocr_enabled", lambda: ocr)
+        raw = (b"From: a@contoso.test\r\nSubject: Price list.pdf\r\n\r\nTen nozzles, 120 EUR.\r\n")
+        h = _Harness(monkeypatch, filename=filename, payload=raw, mime=mime, size=0)
         got = await _text()
-        assert (got.kind, got.text) == ("unsupported", "")
-        assert "attached mail" in (got.reason or "")
+        assert (got.kind, got.reason) == ("eml", None)
+        assert got.text.splitlines() == [
+            "From: a@contoso.test", "Subject: Price list.pdf", "", "Ten nozzles, 120 EUR."]
+        assert h.provider_calls == 1
+        assert (await _text()).text == got.text
+        assert h.provider_calls == 1, "the second read came from the cache"
+
+    async def test_an_attached_mail_of_another_member_is_404(self, monkeypatch) -> None:
+        h = _Harness(monkeypatch, filename="a.eml", payload=b"Subject: s\r\n\r\nx",
+                     mime="message/rfc822")
+        with pytest.raises(HTTPException) as err:
+            await _text(email=SECOND)
+        assert err.value.status_code == 404
         assert h.provider_calls == 0
+
+    async def test_a_calendar_item_with_the_type_of_a_mail_says_what_to_do(
+        self, monkeypatch,
+    ) -> None:
+        """Outlook gives an attached event no type, so its row says mail."""
+        _Harness(monkeypatch, filename="Review", payload=b"BEGIN:VCALENDAR\r\nEND:VCALENDAR",
+                 mime="message/rfc822")
+        got = await _text()
+        assert got.kind == "unreadable" and "Ask the member to open it" in (got.reason or "")
 
     async def test_an_id_that_is_not_a_uuid_is_404_before_a_session(self, monkeypatch) -> None:
         """Review round 1: ``uuid.UUID`` takes braces and ``urn:uuid:``, and
@@ -1145,6 +1193,18 @@ class TestTheDownloadRouteIsUnchanged:
             await _download()
         assert (err.value.status_code, "no bytes" in err.value.detail) == (status, True)
 
+    @pytest.mark.parametrize(("filename", "mime", "want"), [
+        ("Fwd quote", "message/rfc822", "Fwd quote.eml"),
+        ("Fwd quote.EML", "message/rfc822", "Fwd quote.EML"),
+        ("Fwd quote", "application/pdf", "Fwd quote"),
+    ])
+    async def test_an_attached_mail_downloads_as_a_mail_file(
+        self, monkeypatch, filename, mime, want,
+    ) -> None:
+        _Harness(monkeypatch, filename=filename, payload=b"Subject: s\r\n\r\nx", mime=mime)
+        resp = await m.download_attachment(ATT_ID, _user())
+        assert f'filename="{want}"' in resp.headers["content-disposition"]
+
     async def test_another_member_downloads_nothing(self, monkeypatch) -> None:
         h = _Harness(monkeypatch, filename="a.txt", payload=b"x")
         with pytest.raises(HTTPException) as err:
@@ -1286,7 +1346,7 @@ class TestTheSessionFaultsReachTheHandlers:
         res = _get(handlers_client, route)
         assert res.status_code == status, res.text
         if route == "text":
-            assert res.json()["detail"] == "The mail provider did not give the file."
+            assert res.json()["detail"] == m._FAILED_FETCH
 
 
 # ── 4. The agent tool ───────────────────────────────────────────────────────

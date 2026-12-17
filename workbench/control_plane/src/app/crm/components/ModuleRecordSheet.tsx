@@ -68,6 +68,8 @@ import type { TimelineEntry } from "../lib/types";
 import FieldValue from "./FieldValue";
 import { FoldedFields } from "./FieldsPanel";
 import ModuleEditRow from "./ModuleEditRow";
+import OwnRecordMenu from "./OwnRecordMenu";
+import { RECORD_GONE } from "../lib/ownModules";
 import { RecordCard, RecordFacts, RecordLoadFailed, RecordTabBar } from "./RecordShell";
 import Timeline from "./Timeline";
 
@@ -87,6 +89,8 @@ export default function ModuleRecordSheet({
   onClose,
   onOpenLink,
   onSaved,
+  own = false,
+  onDelete,
 }: {
   module: string;
   id: string;
@@ -101,6 +105,10 @@ export default function ModuleRecordSheet({
    * agree with the saved record and with the view counts (CRM-UI-3).
    */
   onSaved: () => void;
+  /** CRX-1b: a record of a module that the company made. It says nothing of Zoho or of a sync. */
+  own?: boolean;
+  /** The place of Delete in the record menu. Absent: no menu shows (task 5896 adds it). */
+  onDelete?: () => void;
 }) {
   // A 404 is an answer ("not in the mirror"), so it becomes data. Any other
   // failure stays an error, and the sheet offers a retry.
@@ -160,6 +168,7 @@ export default function ModuleRecordSheet({
       }
       noun={noun}
       zoho={page ? zohoLink(page.record) : null}
+      actions={own || page?.module.own ? <OwnRecordMenu onDelete={onDelete} /> : undefined}
       onClose={onClose}
     >
       {state.kind === "page" ? (
@@ -176,7 +185,7 @@ export default function ModuleRecordSheet({
         <RecordLoadFailed onRetry={res.refresh} />
       ) : (
         <p className="p-8 text-center text-xs text-muted-foreground">
-          {state.kind === "missing" ? "This record has not synced yet." : "Loading…"}
+          {state.kind === "missing" ? (own ? RECORD_GONE : "This record has not synced yet.") : "Loading…"}
         </p>
       )}
     </RecordCard>

@@ -17,7 +17,6 @@ Environment:
 from __future__ import annotations
 
 import asyncio
-import email as email_lib
 import logging
 from datetime import datetime, timezone
 from email.header import decode_header
@@ -35,7 +34,7 @@ from .addresses import (
     parse_sender,
     raw_header_values,
 )
-from .mail_policy import MAIL_POLICY
+from .mail_policy import parse_mail
 from .persist import upsert_message
 from .providers.base import Attachment, EmailMessage
 
@@ -114,9 +113,7 @@ class InboundHandler:
             raw_content = raw_content.encode("utf-8")
 
         try:
-            parsed = email_lib.message_from_bytes(
-                raw_content, policy=MAIL_POLICY
-            )
+            parsed = parse_mail(raw_content)
         except Exception:
             logger.exception("Failed to parse inbound email")
             return None

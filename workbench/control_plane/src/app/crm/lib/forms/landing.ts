@@ -20,11 +20,16 @@ export const ANSWER_MAX = 600;
 export const POINTS_MIN = 2;
 export const POINTS_MAX = 6;
 export const QUESTIONS_MAX = 8;
+export const ALT_MAX = 160;
+export const CAPTION_MAX = 160;
+export const PICTURES_MAX = 3;
+/** The most bytes of one picture file (`form_pictures.UPLOAD_MAX`). */
+export const PICTURE_BYTES = 5 * 1024 * 1024;
 /** The most letters of the whole page as the server stores it (`form_landing.LANDING_MAX`). */
 export const LANDING_MAX = 16000;
 
-/** The kinds that LP-2 offers. LP-3 adds `picture`. */
-export const KINDS = ["form", "points", "text", "quote", "questions"] as const;
+/** The kinds of a part. */
+export const KINDS = ["form", "points", "text", "quote", "questions", "picture"] as const;
 export type PartKind = (typeof KINDS)[number];
 
 /** The plain name of each kind. A member never reads the word "kind". */
@@ -34,6 +39,7 @@ export const KIND_NAMES: Record<PartKind, string> = {
   text: "Text",
   quote: "What a customer says",
   questions: "Questions",
+  picture: "A picture",
 };
 
 /** One line under each name, in the list that offers a part. */
@@ -43,6 +49,7 @@ export const KIND_NOTES: Record<PartKind, string> = {
   text: "A few paragraphs.",
   quote: "A few words from one customer.",
   questions: "Questions that visitors ask, with your answers.",
+  picture: "A photo or a drawing, with a line under it.",
 };
 
 export type Part = { kind: PartKind } & Record<string, unknown>;
@@ -67,6 +74,8 @@ export function blankPart(kind: PartKind): Part {
       return { kind, text: "", name: "", role: "" };
     case "questions":
       return { kind, title: "", items: [{ question: "", answer: "" }] };
+    case "picture":
+      return { kind, id: "", alt: "", caption: "" };
   }
 }
 
@@ -82,8 +91,9 @@ export const nameOf = (p: { kind: string }): string => {
 export function addable(landing: Landing | null | undefined): PartKind[] {
   const parts = partsOf(landing);
   if (parts.length >= PARTS_MAX) return [];
-  const hasForm = parts.some((p) => p.kind === "form");
-  return KINDS.filter((k) => k !== "form" || !hasForm);
+  const count = (k: PartKind) => parts.filter((p) => p.kind === k).length;
+  const most: Partial<Record<PartKind, number>> = { form: 1, picture: PICTURES_MAX };
+  return KINDS.filter((k) => count(k) < (most[k] ?? PARTS_MAX));
 }
 
 /** A blank part of `kind` at the end of the page. */
@@ -99,6 +109,26 @@ export function movePart(landing: Landing, index: number, by: -1 | 1): Landing {
   [parts[index], parts[to]] = [parts[to], parts[index]];
   return { parts };
 }
+
+/** Move the part at `index` to the top. A picture there shows beside the headline. */
+export function firstPart(landing: Landing, index: number): Landing {
+  const part = landing.parts[index];
+  if (!part || index === 0) return landing;
+  return { parts: [part, ...landing.parts.filter((_, i) => i !== index)] };
+}
+
+/**
+ * Put the picture `id` into the picture part that held `was` when its upload began ("" for a blank part).
+ * A save or a change of the chat can make the page a new object while a file goes up, so this looks at the
+ * page as it is now. Null: no part holds `was`, so there is no place for it.
+ */
+export function placePicture(landing: Landing | null | undefined, was: string, id: string): Landing | null {
+  const at = landing?.parts.findIndex((p) => p.kind === "picture" && str(p.id) === was) ?? -1;
+  return landing && at >= 0 ? patchPart(landing, at, { id }) : null;
+}
+
+/** What the editor says when a picture has no place on the page any more. */
+export const LATE_PICTURE = "The picture was not added, because the page changed while it was read. Add it again.";
 
 /** Take a part out. The form stays: the page needs it. */
 export function removePart(landing: Landing, index: number): Landing {
@@ -150,11 +180,25 @@ export function partProblems(p: { kind: string } & Record<string, unknown>, labe
       if (items.some((i) => !str(i.question).trim() || !str(i.answer).trim())) out.push(`${name}: write each question and its answer.`);
       break;
     }
+    case "picture":
+      if (!str(p.id)) out.push(`${name}: choose a picture.`);
+      else need(p.alt, "what it shows");
+      break;
     default:
       break;
   }
   return out;
 }
+
+/** What is wrong with a picture file before it is sent, or null. The server reads the bytes and checks again. */
+export function pictureIssue(file: { size: number; type: string; name: string }): string | null {
+  const ok = file.type ? ["image/png", "image/jpeg"].includes(file.type) : /\.(png|jpe?g)$/i.test(file.name);
+  if (!ok) return "Use a PNG or a JPEG picture.";
+  return file.size > PICTURE_BYTES ? "This picture is larger than 5 MB. Make it smaller, then add it again." : null;
+}
+
+/** The words of a picture in the preview while the member has not written them. No page goes live with them. */
+export const NO_WORDS_YET = "This picture has no words yet.";
 
 /**
  * The letters of the page as the server writes it: an empty text is no key, and a
@@ -189,10 +233,14 @@ export function landingProblems(landing: Landing | null | undefined): string[] {
   return out;
 }
 
-/** The page for the preview: a part that is not ready waits, so one empty box never stops the page from showing. */
+/**
+ * The page for the preview: a part that is not ready waits, so one empty box never stops the page from showing.
+ * A picture shows as soon as the server holds it, before the member writes what it shows.
+ */
 export function readyLanding(landing: Landing | null | undefined): Landing | null {
   if (!landing) return null;
-  return { parts: landing.parts.filter((p) => kindOf(p) !== null && partProblems(p).length === 0) };
+  const parts = landing.parts.map((p) => (p.kind === "picture" && str(p.id) && !str(p.alt).trim() ? { ...p, alt: NO_WORDS_YET } : p));
+  return { parts: parts.filter((p) => kindOf(p) !== null && partProblems(p).length === 0) };
 }
 
 /** The plain name of each part in page order, for the publish confirm. */

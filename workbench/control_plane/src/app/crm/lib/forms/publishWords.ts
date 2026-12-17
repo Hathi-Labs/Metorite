@@ -30,7 +30,8 @@ export function publishWords(form: Form, landingOn = false): string {
   const out = [LIVE_WORDS];
   if (form.landing) {
     const parts = partsOf(form.landing).map((p) => {
-      const title = plain(typeof p.title === "string" ? p.title : "");
+      const words = p.kind === "picture" ? p.alt : p.title;
+      const title = plain(typeof words === "string" ? words : "");
       return title ? `${nameOf(p)} (${title})` : nameOf(p);
     });
     const names = landingOn ? `: ${parts.join(", ")}` : "";

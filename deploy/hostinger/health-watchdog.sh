@@ -99,10 +99,13 @@ starting_up() {
 #    a. holds MEM_ALERT_PCT % of RAM or more;
 #    b. holds MEM_LIMIT_ALERT_PCT % or more of its own finite MemoryMax. The
 #       capped Console (2G, about 25 % of RAM) can never reach (a);
-#    c. was last stopped by an OOM kill: Result=oom-kill, or the line
-#       "Failed with result 'oom-kill'" in its journal since the last tick
-#       (MEM_OOM_WINDOW). Restart=always resets Result at the next start, so
-#       the journal line is what sees a kill that systemd already repaired.
+#    c. lost a process to an OOM kill: Result=oom-kill, or the line
+#       "Failed with result 'oom-kill'" or "killed by the OOM killer" in its
+#       journal since the last tick (MEM_OOM_WINDOW). Restart=always resets
+#       Result at the next start, so the journal line is what sees a kill that
+#       systemd already repaired. The gateway has OOMPolicy=continue (task
+#       6040), so a kill there never gives Result=oom-kill: only the second
+#       line tells it.
 #    The alert never restarts anything.
 # 2. RESTART. Only under pressure: MemAvailable is under MEM_PRESSURE_PCT % of
 #    MemTotal. Then the acb-* unit with the largest MemoryCurrent restarts, and
@@ -163,7 +166,7 @@ unit_memory_max_bytes() {
   esac
 }
 
-# True when the last stop of the unit was an OOM kill.
+# True when the unit lost a process to an OOM kill.
 unit_was_oom_killed() {
   local result
   result="$(systemctl show "$1" -p Result --value 2>/dev/null || true)"
@@ -174,7 +177,7 @@ unit_was_oom_killed() {
   local out
   out="$(journalctl -u "$1" --since "-$MEM_OOM_WINDOW" --no-pager -o cat 2>/dev/null || true)"
   case "$out" in
-    *"Failed with result 'oom-kill'"*) return 0 ;;
+    *"Failed with result 'oom-kill'"*|*"killed by the OOM killer"*) return 0 ;;
   esac
   return 1
 }
@@ -194,7 +197,7 @@ memory_watch() {
   esac
   for unit in $(acb_units); do
     if unit_was_oom_killed "$unit"; then
-      mem_log "MEMALERT unit=$unit was stopped by an OOM kill (in the last $MEM_OOM_WINDOW, or Result=oom-kill)"
+      mem_log "MEMALERT unit=$unit lost a process to an OOM kill (in the last $MEM_OOM_WINDOW, or Result=oom-kill)"
     fi
     bytes="$(unit_memory_bytes "$unit")"
     [ "$bytes" -gt 0 ] || continue

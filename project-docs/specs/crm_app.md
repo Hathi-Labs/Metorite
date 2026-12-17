@@ -572,6 +572,10 @@ trycompai discipline). Status transitions write a `status_change` activity **and
 TIMESTAMPTZ DEFAULT now()` · `dwell_seconds BIGINT` (time in `from_status`).
 Index: `(entity_type, entity_id, changed_at)`.
 
+The journey log (CRX 4a) adds `event`, `pipeline_id`, `from_status_id`, `to_status_id`, `to_kind` and
+`origin`. An `entered` row is the birth of a record, and it is never a stage change.
+`crm_complete.md` §7 (4a) owns these columns.
+
 ### 3.10 `crm_lost_reasons`
 `id` · `label TEXT NOT NULL UNIQUE` · `position INT NOT NULL DEFAULT 0`. Seeded:
 `Price / Competitor / No budget / No response / Requirement dropped / Other`.

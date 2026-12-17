@@ -117,6 +117,11 @@ export type FilterBarProps = {
   fieldDefs: FieldDef[] | null;
   /** Mirror mode: a synced record keeps no created date, so the range is hidden. */
   mirror?: boolean;
+  /**
+   * CRX-1b: false leaves the date ranges out. A module that the company made
+   * keeps no modified date that the server can filter on, and it refuses one.
+   */
+  dates?: boolean;
   /** Filters dropped before the request, by name. */
   removed?: string[];
   /** The custom filters could not be checked, so the list was not read. */
@@ -137,6 +142,7 @@ export default function FilterBar({
   stages = [],
   fieldDefs,
   mirror = false,
+  dates = true,
   removed = [],
   unchecked = false,
   count = null,
@@ -152,7 +158,9 @@ export default function FilterBar({
     : layout?.studio === true
       ? customFilters(layout.fields, true)
       : picklistDefs(fieldDefs).map((def) => ({ def, kind: "options" }));
-  const fields = filterFields(entity, custom, entity === null ? true : mirror);
+  const fields = filterFields(entity, custom, entity === null ? true : mirror).filter(
+    (field) => dates || field.kind !== "range",
+  );
   const linkedWords = useLinkedWords(view.linked, labels);
   const chips = activeFilterChips(view, fields, undefined, linkedWords);
   const linkedChips = chips.filter((chip) => chip.fixed);

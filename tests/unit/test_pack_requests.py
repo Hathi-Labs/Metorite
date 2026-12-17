@@ -109,10 +109,12 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "log_activity": ("log a call with Acme",),
     "search_crm": ("search the crm for Acme",),
     # -- crm-forms (WF-6a, task 5905) --
+    "crm_add_module_record": ("add Asha to the Event sign-ups module",),
     "crm_close_form": ("close the contact form for good",),
     "crm_create_form": ("make a quote form with name, work email and what do you need to print",
                         "make a form", "I need a landing page form for the Bengaluru launch",
                         "set up a lead capture form", "create an event sign-up form"),
+    "crm_create_module": ("make a module for event sign-ups with company size and city",),
     "crm_delete_form": ("delete the old demo form",),
     "crm_form_embed": ("embed a form on our pricing page", "how do I embed the form"),
     "crm_form_submissions": ("show today's form submissions",),

@@ -29,13 +29,21 @@ Fences: ``tests/unit/test_crm_form_design.py`` and ``tests/unit/test_crm_forms_r
 from __future__ import annotations
 
 import secrets
+from collections.abc import Mapping
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse
-from gateway.routes.crm import flags, form_consent, form_design, form_landing, form_page
+from gateway.routes.crm import (
+    flags,
+    form_consent,
+    form_design,
+    form_landing,
+    form_page,
+    form_pictures,
+)
 from gateway.routes.crm.core import _tenant_session, current_tenant, router
 from gateway.routes.crm.forms import (
     FIELDS_MAX,
@@ -70,10 +78,12 @@ def draft_fields(raw: Any) -> list[dict[str, Any]]:
 
 
 def draft_page(raw: dict[str, Any], org_name: str, nonce: str,
-               logo: form_design.Logo | None = None, org: str | None = None) -> bytes:
+               logo: form_design.Logo | None = None, org: str | None = None,
+               pictures: Mapping[str, form_pictures.Picture] | None = None) -> bytes:
     """The preview of a form that is not saved. *raw* is the body of the
     member, with the keys of ``forms.FormIn``. Each part that is valid shows.
-    *org* is the bound tenant, which the flag of a landing page reads."""
+    *org* is the bound tenant, which the flag of a landing page reads, and
+    *pictures* are the pictures of the page."""
     name = raw.get("name")
     contact = raw.get("privacy_contact")
     # A letter that UTF-8 has not becomes "?", as the page does it.
@@ -84,27 +94,33 @@ def draft_page(raw: dict[str, Any], org_name: str, nonce: str,
         draft_fields(raw.get("fields")), raw.get("show_marketing_box", True) is True,
         contact if form_consent.is_email(contact) else "", org_name, nonce,
         form_design.design_of(raw.get("design")), logo,
-        form_landing.shown(raw.get("landing"), org))
+        _landing(form_landing.shown(raw.get("landing"), org), org_name, pictures))
+
+
+def _landing(landing: dict[str, Any] | None, org_name: str,
+             pictures: Mapping[str, form_pictures.Picture] | None) -> form_landing.Page | None:
+    return form_landing.Page(landing, org_name, pictures or {}) if landing else None
 
 
 def _preview_page(name: str, fields: list[dict[str, Any]], show_box: bool, contact: str,
                   org_name: str, nonce: str, design: dict[str, Any],
                   logo: form_design.Logo | None,
-                  landing: dict[str, Any] | None) -> bytes:
+                  landing: form_landing.Page | None) -> bytes:
     """The page of a preview: the hosted page with submit off and no script."""
     wording = form_consent.render(org_name, contact or PREVIEW_NO_CONTACT)
     box = wording.box if form_consent.box_shows(fields, show_box) else None
     return form_page.render_form(name, fields, nonce, None, notice=wording.notice, box=box,
                                  design=design, logo=logo,
-                                 landing=form_landing.Page(landing, org_name) if landing else None)
+                                 landing=landing)
 
 
-def _preview_answer(page: bytes, nonce: str, logo: form_design.Logo | None) -> Response:
+def _preview_answer(page: bytes, nonce: str, *, image: bool) -> Response:
     """The one answer of both previews: a page that shows only inside the
-    product, with no script, and that no cache keeps."""
+    product, with no script, and that no cache keeps. *image* is True for a page
+    with a logo or a picture."""
     return HTMLResponse(page, headers={
         "Content-Security-Policy": form_page.page_csp(nonce, (), script=False, preview=True,
-                                                      image=logo is not None),
+                                                      image=image),
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
     })
@@ -123,11 +139,13 @@ async def preview_form(form_id: str, user: UserContext = Depends(get_current_use
         name = await form_consent.org_name(db, org)
         design = form_design.design_of(getattr(row, "design", None))
         logo = await form_design.read_logo(db, org, name, design)
+        landing = form_landing.shown(getattr(row, "landing", None), org)
+        pictures = await form_pictures.read(db, org, landing)
     nonce = secrets.token_urlsafe(16)
     page = _preview_page(row.name, list(_json(row.fields) or []), row.show_marketing_box,
                          str(row.privacy_contact or "").strip(), name, nonce, design, logo,
-                         form_landing.shown(getattr(row, "landing", None), org))
-    return _preview_answer(page, nonce, logo)
+                         _landing(landing, name, pictures))
+    return _preview_answer(page, nonce, image=logo is not None or bool(pictures))
 
 
 @router.post("/forms/preview", dependencies=_GATE)
@@ -145,8 +163,10 @@ async def preview_draft(request: Request,
         name = await form_consent.org_name(db, org)
         logo = await form_design.read_logo(db, org, name,
                                            form_design.design_of(raw.get("design")))
+        pictures = await form_pictures.read(db, org, form_landing.shown(raw.get("landing"), org))
     nonce = secrets.token_urlsafe(16)
-    return _preview_answer(draft_page(raw, name, nonce, logo, org), nonce, logo)
+    return _preview_answer(draft_page(raw, name, nonce, logo, org, pictures), nonce,
+                           image=logo is not None or bool(pictures))
 
 
 __all__ = ["PREVIEW_NO_CONTACT", "draft_fields", "draft_page", "preview_draft", "preview_form"]

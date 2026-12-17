@@ -1,0 +1,20 @@
+"""Team chats: the routes of ``/team-chats`` (TC-2b, task 6043).
+
+Spec: ``project-docs/specs/team_chats.md`` §4, §5 and §7.2. Dark behind
+``TEAM_CHATS_ORGS`` (``gateway.team_channels.flags.team_chats_allowed``).
+
+* ``core``: the router, the flag, the refusals and the answer of a failure.
+* ``upload``: the body of a request, read by hand under a cap.
+* ``imports``: ``POST /team-chats`` and ``POST /team-chats/{id}/import``.
+* ``reads``: the list, the messages of one group and the search.
+* ``changes``: ``PATCH`` and ``DELETE /team-chats/{id}``.
+* ``sweep``: the hourly delete of the messages that are older than the period
+  of their group. ``main.py`` starts it.
+
+The store, the one read rule and the SQL are in ``gateway.team_channels``.
+"""
+
+from gateway.routes.team_chats import changes, imports, reads  # noqa: F401  (attach the routes)
+from gateway.routes.team_chats.core import router
+
+__all__ = ["router"]
