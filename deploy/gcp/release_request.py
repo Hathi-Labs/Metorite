@@ -35,7 +35,9 @@ LOG_UNITS = {
 SINCE = re.compile(r"([1-9][0-9]{0,3})([mhd])")
 SINCE_MAX = 7 * 86400
 # sql (task 6365): the fixed read-only templates, one file each in ops_sql/.
-SQL_TEMPLATES = {"agent_run_timings", "agent_run_summary", "member_changes"}
+# Task 6400: the router_* templates read the Console database (ops_sql.sh).
+SQL_TEMPLATES = {"agent_run_timings", "agent_run_summary", "member_changes",
+                 "router_steps", "router_usage_summary"}
 # restart (task 6366): the live acb-* units only. Not caddy, not the agent,
 # and not acb: a restart of acb.service restarts the gateway too (Requires=),
 # with no candidate (deploy.sh step 6).
