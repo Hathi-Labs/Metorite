@@ -105,6 +105,20 @@ def test_a_runaway_in_any_baseline_round_counts_as_old(tmp_path):
     assert _gate(base, _run_dir(tmp_path / "c", {"chunk_aroh_crm_r1.json": cand})).returncode == 0
 
 
+def test_with_three_candidate_rounds_a_runaway_must_hold_in_most_rounds(tmp_path):
+    """One round moves a turn from 7 to 12 calls by chance (task 6393), so a
+    3-round candidate counts a new runaway only when most rounds run away."""
+    base = _run_dir(tmp_path / "b", {"chunk_aroh_crm_r1.json": _base_rows()})
+    once = {f"chunk_aroh_crm_r{n}.json": _base_rows(rep=n) for n in (1, 2, 3)}
+    once["chunk_aroh_crm_r2.json"][7]["model_calls"] = [{}] * 12
+    assert _gate(base, _run_dir(tmp_path / "c1", once)).returncode == 0
+    twice = {f"chunk_aroh_crm_r{n}.json": _base_rows(rep=n) for n in (1, 2, 3)}
+    twice["chunk_aroh_crm_r1.json"][7]["model_calls"] = [{}] * 11
+    twice["chunk_aroh_crm_r3.json"][7]["model_calls"] = [{}] * 25
+    r = _gate(base, _run_dir(tmp_path / "c2", twice))
+    assert r.returncode == 1 and "1 new runaway(s): s7#1 (25 calls)" in r.stdout
+
+
 def test_a_missing_turn_fails(tmp_path):
     base = _run_dir(tmp_path / "b", {"chunk_aroh_crm_r1.json": _base_rows()})
     r = _gate(base, _run_dir(tmp_path / "c", {"chunk_aroh_crm_r1.json": _base_rows()[:-1]}))
@@ -174,6 +188,19 @@ def test_the_command_promotes_the_baseline_only_on_pass(tmp_path):
     assert pointer.read_text(encoding="utf-8").strip() == str(good)
     hist = (tmp_path / "gate" / "history.log").read_text(encoding="utf-8")
     assert "FAIL" in hist and "PASS" in hist
+
+
+def test_the_command_warns_when_the_flags_differ(tmp_path):
+    base = _run_dir(tmp_path / "b", {"chunk_aroh_crm_r1.json": _base_rows()})
+    (base / "AROH_FLAGS").write_text("CHAT_STEP_LIMIT_ORGS=* CHAT_STEP_LIMIT=20\n", encoding="utf-8")
+    same = _run_dir(tmp_path / "same", {"chunk_aroh_crm_r1.json": _base_rows()})
+    (same / "flags.env").write_text("CHAT_STEP_LIMIT=20\nCHAT_STEP_LIMIT_ORGS=*\n", encoding="utf-8")
+    other = _run_dir(tmp_path / "other", {"chunk_aroh_crm_r1.json": _base_rows()})
+    (other / "flags.env").write_text("CHAT_STEP_LIMIT=30\nCHAT_STEP_LIMIT_ORGS=*\n", encoding="utf-8")
+    r = _sh(tmp_path, "--compare-only", str(same), "--baseline", str(base), "--no-promote")
+    assert r.returncode == 0 and "other CHAT_* flags" not in r.stdout
+    r = _sh(tmp_path, "--compare-only", str(other), "--baseline", str(base), "--no-promote")
+    assert r.returncode == 0 and "other CHAT_* flags" in r.stdout and "CHAT_STEP_LIMIT=30" in r.stdout
 
 
 def test_the_run_mode_needs_the_eval_harness(tmp_path):

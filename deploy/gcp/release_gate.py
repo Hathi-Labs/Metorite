@@ -22,10 +22,14 @@ The metrics are those of ~/eval-6388/analyze6388.py (task 6393):
 The verdict compares the turns, (scenario, turn), that both runs hold, in the
 sets that the candidate ran. FAIL when:
 - right answers drop by more than --max-drop percentage points;
-- a turn runs away in the candidate and in no round of the baseline;
+- a turn runs away in the candidate and in no round of the baseline. With
+  more than one candidate round, the turn must run away in most of them: one
+  round moves a turn from 7 to 12 calls by chance (aroh-eval-loop, task 6393);
 - the candidate lacks a turn of the baseline in a set that it ran (a crash).
 Calls per right answer and p90 print for the reader and do not gate: the
 eval box runs other evals beside the gate, so the times move with the load.
+One round has about 3 answers of noise in 103, so release_gate.sh runs 3
+rounds by default.
 
 Fence: tests/unit/test_aroh_release_gate.py.
 """
@@ -102,8 +106,12 @@ def compare(base: list[dict], cand: list[dict], max_drop: float = 2.0) -> dict:
     worst_b: dict = {}
     for r in B:
         worst_b[key(r)] = max(worst_b.get(key(r), 0), calls(r))
-    new_runaways = sorted({(r["scenario"], r["turn"], calls(r)) for r in C
-                           if calls(r) > RUNAWAY and worst_b.get(key(r), 0) <= RUNAWAY})
+    by_turn: dict = {}
+    for r in C:
+        by_turn.setdefault(key(r), []).append(calls(r))
+    new_runaways = sorted((k[0], k[1], max(ns)) for k, ns in by_turn.items()
+                          if worst_b.get(k, 0) <= RUNAWAY
+                          and 2 * sum(n > RUNAWAY for n in ns) > len(ns))
     drop = None
     if mb["right_pct"] is not None and mc["right_pct"] is not None:
         drop = round(mb["right_pct"] - mc["right_pct"], 2)

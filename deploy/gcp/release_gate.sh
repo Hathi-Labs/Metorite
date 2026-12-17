@@ -3,7 +3,7 @@
 # an aroh.si release. It runs the Aroh eval on the candidate commit, compares
 # the result with the last passed baseline, and prints PASS or FAIL.
 #
-#   bash deploy/gcp/release_gate.sh <sha | origin/<branch>> [--rounds "1"] [--sets "crm mixed"]
+#   bash deploy/gcp/release_gate.sh <sha | origin/<branch>> [--rounds "1 2 3"] [--sets "crm mixed"]
 #                                   [--baseline <run-dir>] [--no-promote]
 #   bash deploy/gcp/release_gate.sh --compare-only <run-dir> [--baseline <run-dir>] [--no-promote]
 #   bash deploy/gcp/release_gate.sh --set-baseline <run-dir>
@@ -35,7 +35,7 @@ PY="${PYTHON:-python3}"
 die() { echo "release_gate: $*" >&2; exit 2; }
 ist() { TZ=Asia/Kolkata date '+%d %b %H:%M IST'; }
 
-REF=""; ROUNDS="1"; SETS=""; BASE=""; PROMOTE=1; ONLY_DIR=""; MODE=run
+REF=""; ROUNDS="1 2 3"; SETS=""; BASE=""; PROMOTE=1; ONLY_DIR=""; MODE=run
 while [ $# -gt 0 ]; do
   case "$1" in
     --rounds) ROUNDS="${2:?}"; shift 2 ;;
@@ -58,6 +58,10 @@ HISTORY="$GATE_HOME/history.log"
 set_baseline() { # $1 = run dir
   local d; d="$(cd "$1" 2>/dev/null && pwd)" || die "no such run folder: $1"
   ls "$d"/chunk_aroh_*_r*.json >/dev/null 2>&1 || die "$d holds no chunk_aroh_* file"
+  local s
+  for s in email crm projects mixed fanout studio; do
+    [ -f "$d/chunk_aroh_${s}_r1.json" ] || echo "release_gate: warning: $d has no chunk_aroh_${s}_r1.json; a gate on that set fails as incomplete" >&2
+  done
   printf '%s\n' "$d" > "$POINTER.tmp" && mv "$POINTER.tmp" "$POINTER"
   echo "$(ist) baseline -> $d" >> "$HISTORY"
   echo "baseline: $d"
@@ -72,8 +76,23 @@ esac
 [ -n "$BASE" ] || die "no baseline: pass --baseline <run-dir> or run --set-baseline <run-dir> once"
 [ -d "$BASE" ] || die "the baseline folder is gone: $BASE"
 
+flags_of() { # the CHAT_* lines a run used: flags.env of a gate run, AROH_FLAGS of a nightly
+  local f
+  for f in "$1/flags.env" "$1/AROH_FLAGS"; do
+    [ -f "$f" ] && { grep -oE 'CHAT_[A-Z0-9_]+=[^[:space:]]*' "$f" | sort; return 0; }
+  done
+  echo "unknown"
+}
+
 compare() { # $1 = candidate run dir
-  local rc
+  local rc bf cf
+  bf="$(flags_of "$BASE")"; cf="$(flags_of "$1")"
+  if [ "$bf" != "$cf" ]; then
+    echo "release_gate: warning: the baseline and the candidate ran with other CHAT_* flags."
+    echo "  The step and spend limits change runaways and calls, so read those numbers with care."
+    echo "  baseline:  $(echo "$bf" | tr '\n' ' ')"
+    echo "  candidate: $(echo "$cf" | tr '\n' ' ')"
+  fi
   "$PY" -B -I "$HERE/release_gate.py" --baseline "$BASE" --candidate "$1" --json "$1/gate.json"
   rc=$?
   case $rc in
