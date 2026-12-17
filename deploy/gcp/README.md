@@ -360,9 +360,13 @@ unsafe setting of the service. No line holds a secret, a key, a phone, a name
 or a message.
 
 **A failure does not stop the deploy.** A failed build, a unit with no deny or
-a unit that does not stay up prints `state=failed`. The app still serves,
-and Connect WhatsApp shows that the service is down. A unit with no deny does
-not start. When the metadata probe gets an answer, the step stops the unit.
+a unit that does not stay up prints `state=failed`. The app still serves.
+The gateway gets no answer on `127.0.0.1:8096` (`wa_control.py`, code
+`unavailable`), and Connect WhatsApp shows "We cannot reach WhatsApp now. Try
+again in a minute."
+
+A unit with no deny does not start. When the metadata probe gets an answer,
+the step stops the unit.
 
 **To turn it on.**
 
@@ -388,6 +392,12 @@ the box.
 **A rollback keeps the newer binary.** `infra.sh rollback` runs no deploy step,
 so the service keeps the binary of the newer release. The next release or boot
 builds again.
+
+**A rollback to a commit before task 6398 leaves the service with no door.**
+The env file of that older release holds no `WA_GROUP_TRIAL_SECRET`. So the
+gateway refuses the service, and the unit still runs. A boot runs the old
+scripts, and they do not stop the unit. The ops channel has no `stop` for it.
+To stop it, release a newer commit with `AROH_WA_LINK=off`.
 
 **The ops channel.** `infra.sh status` shows the state of the unit. `logs` and
 `restart` do not take this unit.
