@@ -30,10 +30,53 @@ EVENTS = frozenset({
     "agent.stream_run_start", "executor.setup_steps_ms", "mcp.schema_budget", "mcp.attached",
     "ai_route.chosen", "ai_route.turn_kind", "tool_result.size", "agent.run_timing",
     "native_session.saved", "decide.decided", "decide.unavailable", "db.background_slot_timeout",
+    # Task 6395: why a chat run failed. `run_error` names the code that the
+    # member saw (`permission` is "Not allowed") and the class that failed.
+    # `acb_llm.router_refused` names the status of a Router refusal, and its
+    # free text becomes one fixed slug, `refusal` (see REFUSALS).
+    "run_error", "acb_llm.router_refused",
+    # The gateway's /v1 relay to the Router: the status of each call, timed.
+    "v1.router_stream_refused", "v1.router_stream_served", "v1.router_served",
+    "v1.router_unavailable",
 })
 # Text fields that the order names (task 6362 comment f8414acd), plus the
 # route words. The value must be a short plain word, or the field goes.
-TEXT_FIELDS = frozenset({"agent", "tier", "request", "model", "turn_kind", "route", "kind"})
+TEXT_FIELDS = frozenset({
+    "agent", "tier", "request", "model", "turn_kind", "route", "kind",
+    # Task 6395: the run error code, the class name, the step, the Router tier,
+    # and the slug that REFUSALS makes. Each must still be one plain word.
+    "code", "error_type", "where", "router_tier", "refusal",
+})
+# Task 6395: the free text of a Router refusal (`router_detail`) never leaves
+# the VM. Only the slug of the first prefix that matches leaves, else `other`.
+# The prefixes are the fixed refusals of customer_console/auth.py and main.py.
+REFUSALS = (
+    ("this member holds no ", "app_unseated"),
+    ("a deployment key must send a PROVEN member", "member_unproven"),
+    ("a deployment key must send X-CC-Member", "member_missing"),
+    ("no organization for this member", "no_org"),
+    ("deployment key lacks", "key_capability"),
+    ("Forbidden", "forbidden"),
+)
+ORG_STATE = re.compile(r"organization is ([a-z_]{1,20})(?:$|;)")
+REASON = re.compile(r"""['"]reason['"]\s*:\s*['"]([a-z_]{1,40})['"]""")
+# Task 6395: a uvicorn access line of the Console Router door, such as
+# `INFO:     127.0.0.1:5012 - "POST /v1/chat/completions HTTP/1.1" 403 Forbidden`.
+# It becomes `- http.status method=POST path=/v1/chat/completions status=403`.
+# The address goes. Only the fixed Router doors of customer_console/main.py
+# leave, so no name or id in a path can leave.
+ACCESS = re.compile(
+    r'"(POST) (/v1/(?:chat/completions|audio/transcriptions|images/generations|audio/speech|embeddings|decide))'
+    r' HTTP/[0-9.]+" ([1-5][0-9]{2})(?:\s|$)'
+)
+# The console form quotes a value with a space: error='a b; model=x'. Each
+# quoted value is cut out whole, escapes included, BEFORE PAIR runs, so no
+# k=v inside free text becomes a field (task 6395 review). A quote that does
+# not close ends the line: the rest goes.
+QUOTED = re.compile(
+    r"""([A-Za-z_][A-Za-z0-9_]{0,63})=('(?:[^'\\\n]|\\.){0,4000}'|"(?:[^"\\\n]|\\.){0,4000}")"""
+)
+OPEN_QUOTE = re.compile(r"""=['"]""")
 # Fields that list names a tenant may choose (an MCP server, a tool). Only
 # their count leaves the VM, plus the sum of a name -> number dict (task 6366).
 COUNT_FIELDS = frozenset({"servers", "tools", "always_confirm", "read_only_key"})
@@ -47,6 +90,25 @@ CONSOLE = re.compile(r"^(\S+(?: [0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]+)?)?)\s+\
 PAIR = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63})=(\S+)")
 # A dict or a list value of the console form, such as servers={'gmail': 812}.
 BRACKET = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63})=(\{[^{}]{0,2000}\}|\[[^\[\]]{0,2000}\])")
+
+
+def refusal_slug(detail: object) -> str:
+    """The fixed slug of a Router refusal text. Never the text itself."""
+    if not isinstance(detail, str):
+        return "other"
+    text = detail.strip().strip("'\"")
+    if not text:
+        return "none"
+    for prefix, slug in REFUSALS:
+        if text.startswith(prefix):
+            return slug
+    m = ORG_STATE.match(text)
+    if m:
+        return "org_" + m.group(1)
+    m = REASON.search(text)
+    if m:
+        return m.group(1)
+    return "other"
 
 
 def _num(v: object) -> bool:
@@ -75,6 +137,10 @@ def _count(key: str, value: object) -> list[str]:
 
 
 def _pairs(key: str, value: object) -> list[str]:
+    if key == "refusal":
+        return []  # only REFUSALS makes this field
+    if key == "router_detail":
+        return [f"refusal={refusal_slug(value)}"]
     if DROP.search(key):
         return []
     if key in COUNT_FIELDS:
@@ -117,6 +183,9 @@ def parse(line: str) -> str | None:
     line = ANSI.sub("", line).strip()
     if not line:
         return None
+    m = ACCESS.search(line)
+    if m and not line.startswith("{") and not CONSOLE.match(line):
+        return f"- http.status method={m.group(1)} path={m.group(2)} status={m.group(3)}"
     fields: list[tuple[str, object]]
     if line.startswith("{"):
         try:
@@ -133,11 +202,21 @@ def parse(line: str) -> str | None:
             return None
         ts, event, rest = m.group(1), m.group(2), m.group(3)
         fields = []
-        for k, v in BRACKET.findall(rest):
+        # Quoted free text goes first, so no list, dict or k=v inside it is
+        # read as a field (task 6395 review).
+        for k, v in QUOTED.findall(rest):
+            fields.append((k, v[1:-1]))
+        rest = QUOTED.sub(" ", rest)
+        cut = OPEN_QUOTE.search(rest)
+        if cut:
+            rest = rest[:cut.start()]
+        for bm in BRACKET.finditer(rest):
             try:
-                fields.append((k, ast.literal_eval(v)))
+                fields.append((bm.group(1), ast.literal_eval(bm.group(2))))
             except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-                pass
+                # A value that does not parse may be split text: the rest goes.
+                rest = rest[:bm.start()]
+                break
         rest = BRACKET.sub(" ", rest)
         fields += [(k, v) for k, v in PAIR.findall(rest)]
     if not isinstance(event, str) or event not in EVENTS:
