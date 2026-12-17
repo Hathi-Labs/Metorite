@@ -179,6 +179,28 @@ async def test_the_row_keeps_nothing_of_the_old_mail(box, kind) -> None:
     assert row.rules_processed_at == before.rules_processed_at is not None
 
 
+async def test_an_old_mail_with_only_an_id_and_a_date_takes_its_new_mail(box) -> None:
+    """Task 5258 (DIG-7a, review P1 of 2026-12-17). An old mail with no
+    sender, no subject, no recipient and no file (spam) passes the CHECK of
+    migration 787 only by its Message-ID and its date. The empty step must
+    not fail the CHECK, else the sync of the mailbox stops on each cycle.
+    Mutation: ``internet_message_id = NULL`` in ``_EMPTY_OTHER_MAIL`` ->
+    red (SQLSTATE 23514)."""
+    b = box()
+    spam = dataclasses.replace(
+        _parsed(_old()), from_address=None, subject="(no subject)",
+        to_addresses=[], cc_addresses=[], bcc_addresses=[], attachments=[],
+        has_attachments=False, internet_message_id="<Spam@test>",
+        thread_id="<Spam@test>", unsubscribe_link=None)
+    await b.sync(spam)
+    assert b.row().internet_message_id == "<Spam@test>"
+    await b.sync(_parsed(_new("text-only")))
+    row = b.row()
+    assert (row.subject, row.internet_message_id, row.thread_id) == (
+        "Mail Lunch", "<Lunch@test>", "<Lunch@test>")
+    assert "salar" not in row.everything.lower(), row.everything
+
+
 async def test_an_old_rule_run_never_acts_on_the_new_mail(box) -> None:
     """The approve and the undo of a run act on the provider id that it holds.
     A run that waits for an answer is closed, and no run names the new mail."""

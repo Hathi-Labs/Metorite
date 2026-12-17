@@ -203,8 +203,16 @@ _ON_CONFLICT_UPDATE = "".join((
 #: Only two ids of this form say that two mails differ. Python cuts an odd id.
 _USABLE_MESSAGE_ID = re.compile(r"<[^<>]+>")
 
+#: Task 5258 (DIG-7a, review P1 of 2026-12-17): the row takes the NEW
+#: Message-ID here, never NULL. The CHECK ``email_messages_not_empty_shell``
+#: (migration 787) reads each UPDATE, and an old mail with no sender, no
+#: subject and no recipient (spam) keeps only its id and date. Both NULL would
+#: fail the CHECK, and the sync of that mailbox would stop on each cycle. The
+#: thread goes NULL, so the upsert gives the new mail its own thread and never
+#: the thread of the old mail (task 5648).
 _EMPTY_OTHER_MAIL = """UPDATE email_messages
-   SET internet_message_id = NULL, body_text = NULL, body_html = NULL,
+   SET internet_message_id = :imid, thread_id = NULL,
+       body_text = NULL, body_html = NULL,
        snippet = NULL, unsubscribe_link = NULL, received_at = NULL,
        categories = '{}', snoozed_until = NULL, invite_tries = NULL,
        insights_at = NULL, insights_tries = 0, insights_busy_since = NULL

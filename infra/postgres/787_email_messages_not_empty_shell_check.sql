@@ -7,7 +7,7 @@
 --
 -- R1: booked 647 for task 5258 on 2026-12-06 (641, then 645; both clashed). Main took
 --   647 for team_channels, so lane-finish-a moved it to 678, then 684 on 2026-12-10, then 787 on 2026-12-17 (main held 784), above
---   main's highest (674), from the box ledger. Check the
+--   main's highest at each step, from the box ledger. Check the
 --   number again at merge (scripts/premerge.sh).
 --
 -- What: one CHECK constraint on `email_messages`,
@@ -69,6 +69,8 @@
 --   still fails the gate read, so the merge gate still sees it.
 --   The delete runs once with no tenant bound, then once for each
 --   organization, as 634 does, so it works under FORCE RLS.
+--   ⚠️ The delete is one way (R6). Before production applies this file,
+--   confirm that the pre-migration backup completed (CLAUDE.md §3a rule 1).
 --
 -- (d) Expand only (R6), apart from (e). ADD CONSTRAINT ... NOT VALID changes only the
 --   catalog and reads no row. It takes ACCESS EXCLUSIVE on `email_messages`
