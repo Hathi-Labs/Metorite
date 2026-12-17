@@ -68,7 +68,14 @@ REFUSALS = (
     ("no organization for this member", "no_org"),
     ("deployment key lacks", "key_capability"),
     ("Forbidden", "forbidden"),
+    # Task 6395: the Console's member and seat admin doors, as the gateway's
+    # member_*_console_refused warning carries them in `body`.
+    ("the acting member is not an admin on this deployment", "actor_not_on_deployment"),
+    ("the acting member is not an active admin", "actor_not_active"),
+    ("the acting member belongs to more than one organization", "actor_many_orgs"),
 )
+# The body of a Console refusal is a dict text: {'detail': '<text>'}.
+DETAIL = re.compile(r"""^\{\s*['"]detail['"]\s*:\s*['"]([^'"]{1,200})""")
 ORG_STATE = re.compile(r"organization is ([a-z_]{1,20})(?:$|;)")
 REASON = re.compile(r"""['"]reason['"]\s*:\s*['"]([a-z_]{1,40})['"]""")
 # Task 6395: a uvicorn access line of the Console Router door, such as
@@ -114,20 +121,28 @@ PAIR = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63})=(\S+)")
 BRACKET = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63})=(\{[^{}]{0,2000}\}|\[[^\[\]]{0,2000}\])")
 
 
-def refusal_slug(detail: object) -> str:
-    """The fixed slug of a Router refusal text. Never the text itself."""
+def refusal_slug(detail: object, *, reason: bool = True) -> str:
+    """The fixed slug of a Router refusal text. Never the text itself.
+
+    *reason* False skips the free `reason` key (task 6395): a Console body
+    leaves only as a listed prefix, an org state or `other`.
+    """
     if not isinstance(detail, str):
         return "other"
-    text = detail.strip().strip("'\"")
+    # The console renderer escapes a quote inside a quoted value (\' or \").
+    text = detail.replace("\\'", "'").replace('\\"', '"').strip().strip("'\"")
     if not text:
         return "none"
+    m = DETAIL.match(text)
+    if m:
+        text = m.group(1).strip()
     for prefix, slug in REFUSALS:
         if text.startswith(prefix):
             return slug
     m = ORG_STATE.match(text)
     if m:
         return "org_" + m.group(1)
-    m = REASON.search(text)
+    m = REASON.search(text) if reason else None
     if m:
         return m.group(1)
     return "other"
@@ -163,6 +178,10 @@ def _pairs(key: str, value: object) -> list[str]:
         return []  # only REFUSALS makes this field
     if key == "router_detail":
         return [f"refusal={refusal_slug(value)}"]
+    if key == "body":
+        # Task 6395: `body` is the Console's answer in the gateway's member
+        # mirror warnings. Only a listed slug leaves, never the text.
+        return [f"refusal={refusal_slug(value, reason=False)}"]
     if DROP.search(key):
         return []
     if key in COUNT_FIELDS:
