@@ -497,22 +497,26 @@ def test_each_sql_template_is_a_file_and_is_read_only() -> None:
         for bad in ("INSERT", "UPDATE", "DELETE", "ALTER", "DROP", "CREATE", "GRANT", "COPY", "TRUNCATE",
                     "BEGIN", "COMMIT", "ROLLBACK", "ABORT", "SAVEPOINT", "SET", "RESET", "SET_CONFIG"):
             assert not re.search(rf"(?<![A-Z_]){bad}(?![A-Z_])", upper), (name, bad)
+        # Postgres folds an unquoted name to lower case, so every name check
+        # reads the lower-case text, and a U& escaped name is refused (task 6395).
+        low = sql.lower()
+        assert "u&" not in low.replace(" ", ""), (name, "U&")
         # No content and no person: these columns hold text or an id.
         for col in ("error_message", "error_traceback", "trace", "tool_summary", "user_id", "thread_id",
                     "run_id", "organization_id"):
-            assert col not in sql.replace(TENANT_WHERE, ""), (name, col)
+            assert col not in low.replace(TENANT_WHERE, ""), (name, col)
         # A tenant's own name shows only when it is one plain word.
         if "agent_name" in sql:
             assert "THEN agent_name ELSE '(other)'" in sql, name
         # Task 6395: a member read prints counts only, and binds its rows to the
         # bound tenant by this one clause (app_user may carry no RLS).
-        if "app_user" in sql:
+        if "app_user" in low:
             assert TENANT_WHERE in sql, name
             for col in ("email", "display_name", "user_identity"):
-                assert col not in sql, (name, col)
+                assert col not in low, (name, col)
             # No id column in any spelling, and nothing can widen the tenant
             # WHERE (an OR would let every org's rows through).
-            assert not re.search(r"(?<![A-Za-z_])\"?id\"?(?![A-Za-z_])", sql.replace(TENANT_WHERE, "")), name
+            assert not re.search(r"(?<![A-Za-z_])\"?id\"?(?![A-Za-z_])", low.replace(TENANT_WHERE, "")), name
             assert not re.search(r"(?<![A-Z_])OR(?![A-Z_])", upper), name
 
 
