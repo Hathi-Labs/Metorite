@@ -1,0 +1,58 @@
+# Decide vendor compare
+
+This eval compares two decide vendors, Jev and Google gemini-decision-2. It uses the exact questions that the product asks about email.
+
+## What it proves
+
+It shows which vendor gives the better decision on the two email features that call `acb_llm.decide`:
+
+- `email.rule_match`: does a user rule fit an email.
+- `email.thread_status`: whose turn is it in a thread.
+
+It reports accuracy, how often the product would act, and how often it would act wrongly. It also reports Brier score, calibration, latency and the model that answered.
+
+It does not call a model. It does not use the network. The cases are synthetic. No real person or address appears in them.
+
+## Files
+
+- `cases.json`: 40 cases. 25 are `email.rule_match` and 15 are `email.thread_status`. Six are marked `"ambiguous": true`. Each case holds the email, the rules or the thread, and the correct label.
+- `build_bodies.py`: builds one request body for each case. It calls the real builders `engine._rule_match_requests` and `replyzero._status_question`. So the state and the questions are the ones that production sends.
+- `bodies.jsonl`: the output of `build_bodies.py`. One line holds `{"case_id", "body"}`. The body is the JSON for `POST /api/operator/catalog/decide/try`.
+- `score.py`: reads the two result files and prints the report. It uses only the standard library.
+- `results_jev.jsonl` and `results_gemini.jsonl`: you add these after the run.
+
+## How to run
+
+1. Build the bodies. Use a Python that can import the gateway. Run it again after any change to `cases.json`.
+
+   `python3 build_bodies.py`
+
+2. Bind one vendor at a time to the `tier-decide` chain in the operator console. Send each line of `bodies.jsonl` to `POST /api/operator/catalog/decide/try`. Write one line for each answer:
+
+   `{"case_id": "rm01", "status": 200, "latency_ms": 1432, "response": <the JSON of the door>}`
+
+   Use the file `results_jev.jsonl` for Jev. Use `results_gemini.jsonl` for Gemini. Keep a failed call as a line too. Set `status` to the HTTP code and `response` to the error JSON.
+
+3. Score.
+
+   `python3 score.py`
+
+   Use `--jev PATH` and `--gemini PATH` for other file names.
+
+## How the score reads an answer
+
+The score copies the reading of the product. The source is `engine._read_rule_match` and `replyzero._read_status`.
+
+- A rule matches at probability 0.5 or more. A rule that moves mail (ARCHIVE, MOVE_FOLDER, TRASH, MARK_SPAM) needs 0.7.
+- A thread status that moves mail needs 0.7. Other statuses are always written.
+- A case is correct when the matched rule set equals the label, or the status equals the label.
+- The product acts on a case when at least one rule matches, or when the status reaches its bar.
+- The product acts wrongly when it matches a rule that the label says is false. For a thread, it acts wrongly when it acts on a wrong status.
+- A case with an error is not counted in the accuracy. The report lists each error.
+
+## Limits
+
+- A model that gives the same answer twice is not tested. Run each case more than once if you need that.
+- Forty cases is a small set. Treat a gap of a few cases as noise. The ambiguous cases need a human eye.
+- The conversation rule of the product (`conv` question) appears in two cases only.
+- The correction notes and the sender history are empty in all cases.

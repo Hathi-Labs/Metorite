@@ -112,6 +112,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "TENANT_SESSION_ABORT_MODE",
     # What a service does at start with an empty or public secret (task 574).
     "SECRET_STARTUP_CHECK",
+    # The sign-up rules of a deployment (task 6341): the seats of a signup with
+    # no team size, the max team size, and whether the state is optional.
+    "SIGNUP_DEFAULT_CORE_SEATS",
+    "SIGNUP_MAX_TEAM_SIZE",
+    "SIGNUP_STATE_OPTIONAL",
     # What the agent import gate does with a spawn off the env allowlist (task 691).
     "AGENT_ENV_GATE",
     # Sign-in and access. EXECUTIVE_EMAILS grants the EXECUTIVE role, and
@@ -338,6 +343,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # files. A wrong folder serves files to the public, so only the owner
     # writes them.
     "LINK_DOWNLOAD_ON", "CONNECTOR_DIST_DIR",
+    # CONN-11f: LINK_DOWNLOAD_MACOS_ON adds the macOS package to that public
+    # download. The owner writes it, as for LINK_DOWNLOAD_ON.
+    "LINK_DOWNLOAD_MACOS_ON",
     # WS-LNK LCJ-1: CONNECT_GUIDE_ORGS shows the guided connect dialogs of a
     # local connector in the Add menu of an org. The owner previews them
     # first, so only the owner writes it.

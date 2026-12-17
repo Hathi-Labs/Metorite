@@ -34,8 +34,8 @@ These are the defaults of the gateway, so production renders as before.
   of `aroh-crm-orgs` and `aroh-knowledge-orgs`. The render keeps those ids.
 - `TEAM_CHATS_ORGS`, `STUDIO_ORGS` and `COMPANY_MAP_ORGS` hold the Kaveri org
   id alone.
-- `ARTIFACT_REGISTRY_ENABLED=true` and `CALENDAR_EVENTS=true`. These two
-  apply to every org of the box.
+- `ARTIFACT_REGISTRY_ENABLED=true` and `CALENDAR_EVENTS=true` are on for
+  every org of every box since task 6359. The playground does not set them.
 - `NEXT_PUBLIC_CALENDAR_EVENTS=1` is in `workbench.env.local.template`
   already, on both stacks.
 - Kaveri goes in `ASSISTANT_CHAT_SUMMARY_ORGS` only when the demo AI is on
@@ -319,18 +319,12 @@ The production path renders the same Kaveri lines as the test path.
 `CRM_ORGS` and `KNOWLEDGE_ORGS` keep the Dewin id and add Kaveri once.
 `TEAM_CHATS_ORGS`, `STUDIO_ORGS` and `COMPANY_MAP_ORGS` hold Kaveri only.
 
-⚠️ `ARTIFACT_REGISTRY_ENABLED` and `CALENDAR_EVENTS` have no org list in
-`settings.py`. So the production path keeps both as they are today (off).
-A second metadata key, `aroh-demo-prod-boxwide`, turns them on. The render
-reads it only inside the open production path, and only the exact value
-`on` counts. `infra.sh` never writes it.
-
-Without the boxwide key, the production demo shows no calendar meetings
-and no Files page. With it, both switches change the live Dewin org too.
-`ARTIFACT_REGISTRY_ENABLED` also changes what a chat delete does in Dewin.
-The files and the uploads of the chat stay (`chat_keep.py`).
-So only Ishaan sets that key:
-`gcloud compute instances add-metadata aroh-prod-1 --project aroh-prod --metadata aroh-demo-prod-boxwide=on`.
+`ARTIFACT_REGISTRY_ENABLED` and `CALENDAR_EVENTS` have no org list in
+`settings.py`. Since task 6359 (Ishaan, 2026-12-16) both are on for every
+org of every Aroh box, so the playground does not set them. A chat delete
+keeps the files and the uploads of the chat (`chat_keep.py`). The metadata
+key `aroh-demo-prod-boxwide` now sets only `DEMO_ON`, which no template line
+reads.
 
 The demo AI is never read on production. No AI list names Kaveri, and
 Kaveri is never in `ASSISTANT_CHAT_SUMMARY_ORGS` or `EMAIL_INSIGHTS_ORGS`.

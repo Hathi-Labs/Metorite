@@ -44,7 +44,9 @@ from typing import Any
 from acb_common import get_logger
 
 __all__ = [
+    "BUDGET_CODES",
     "RUN_ERROR_CODES",
+    "budget_code",
     "classify_run_error",
     "classify_status",
     "run_error_event",
@@ -271,6 +273,31 @@ def classify_run_error(exc: BaseException) -> str:
     return "unknown"
 
 
+#: The codes of a budget refusal (task 6368). Each one ends the turn: no retry,
+#: no recovery call, no repair, and the sibling sub-runs stop
+#: (``acb_llm.budget_stop``).
+BUDGET_CODES: frozenset[str] = frozenset({"credits", "answer_cap", "credit_cap"})
+
+
+def budget_code(exc: BaseException | None) -> str | None:
+    """The budget code that *exc* carries anywhere in its chain, or None.
+
+    It reads every link, not only the first link that names a code. So a
+    402 inside a ``ChatClientException`` or under an ``AgentRunError`` is
+    found. It never raises.
+    """
+    if exc is None:
+        return None
+    try:
+        for cur in _chain(exc):
+            code = _code_of(cur)
+            if code in BUDGET_CODES:
+                return code
+    except Exception:
+        pass
+    return None
+
+
 def run_ref(run_id: str | None = None) -> str:
     """A short id the member can read out. Eight hex characters.
 
@@ -303,6 +330,12 @@ def run_error_event(
         code = classify_run_error(exc) if exc is not None else "unknown"
     if code not in RUN_ERROR_CODES:
         code = "unknown"
+    if code in BUDGET_CODES:
+        # Task 6368: the turn stops, so no sibling and no parent sends again.
+        with contextlib.suppress(Exception):
+            from acb_llm import budget_stop
+
+            budget_stop.note(code)
     ref = run_ref(run_id)
     text = message if message is not None else (str(exc) if exc is not None else "")
     # Logging must not fail the error path.

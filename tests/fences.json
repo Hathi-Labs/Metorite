@@ -115,6 +115,7 @@
       "tests/unit/test_forge_nomerge_fence.py",
       "tests/unit/test_forms_host.py",
       "tests/unit/test_gcp_deploy.py",
+      "tests/unit/test_gcp_release.py",
       "tests/unit/test_github_issues_one_writer.py",
       "tests/unit/test_gtd_backfill.py",
       "tests/unit/test_gtd_rename_upgrade.py",

@@ -163,3 +163,13 @@ export function claudeServerName(org: string | null | undefined, b: Brand = bran
 export function productName(): string {
   return brand().product_name;
 }
+
+/**
+ * The public Terms and Privacy pages of brand `b`, or null while the brand
+ * has none (task 6341). The sign-in card links them. Aroh has both on its
+ * site (aroh-web `src/pages`, served as /terms and /privacy). Metorite has no
+ * public page yet, so its card shows no line.
+ */
+export function legalPages(b: Brand = brand()): { terms: string; privacy: string } | null {
+  return b.key === "aroh" ? { terms: "https://aroh.si/terms", privacy: "https://aroh.si/privacy" } : null;
+}
