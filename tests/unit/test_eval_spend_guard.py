@@ -180,8 +180,35 @@ def test_the_ceiling_gate_allows_up_to_sixty_and_refuses_above() -> None:
     """Mutation: drop the ``> ceiling`` check in ``ceiling_gate`` -> 31+30 passes -> red."""
     assert spend.ceiling_gate(30.0, 0.0) == (True, "")
     assert spend.ceiling_gate(30.0, 30.0) == (True, "")
-    ok, why = spend.ceiling_gate(31.0, 30.0)
+    ok, why = spend.ceiling_gate(60.01, 30.0)
     assert not ok and "ceiling" in why
+    ok, why = spend.ceiling_gate(60.0, 60.5)
+    assert not ok and "ceiling" in why
+
+
+def test_the_gate_reads_the_budget_as_a_cumulative_cap() -> None:
+    """Task 6364. The old gate refused ``budget + spent_before > ceiling``, but the run
+    loop counts the budget from ``spent_before``. A chunk at S=30 under a ceiling of 60
+    got 0 of room. Mutation: put back ``b + s > ceiling`` -> (60, 30) refuses -> red."""
+    assert spend.ceiling_gate(60.0, 30.0) == (True, "")
+    assert spend.ceiling_gate(60.0, 59.9) == (True, "")
+
+
+def test_a_chunk_at_thirty_gets_thirty_of_room(monkeypatch, tmp_path) -> None:
+    """Task 6364. The gate passes (60, 30), and the run spends about 30 more before
+    the budget stops it. So the room is ceiling - S, not ceiling - 2S."""
+    assert spend.ceiling_gate(60.0, 30.0)[0] is True
+    # Ten turns (five_turns on two arms) of USD 3: the run spends all 30 of the room.
+    data, _ = _live(monkeypatch, tmp_path, 3.0, budget=60.0, before=30.0)
+    assert len(data["rows"]) == 10 and data["spent_usd"] == 60.0
+
+
+def test_live_main_passes_the_gate_at_thirty_of_sixty(monkeypatch, capsys) -> None:
+    """Task 6364: ``--budget-usd 60 --spent-before 30`` reaches the Router step."""
+    monkeypatch.setattr(run, "router_env", lambda: None)
+    code = run.main(["--live", "--budget-usd", "60", "--spent-before", "30"])
+    out = capsys.readouterr().out
+    assert "ceiling" not in out and "LITELLM_BASE_URL" in out and code == run.EXIT_NO_GO
 
 
 def test_the_ceiling_gate_refuses_a_negative_or_odd_figure() -> None:
@@ -197,7 +224,7 @@ def test_live_main_refuses_above_the_ceiling_before_any_credential(monkeypatch, 
 
     monkeypatch.setattr(run, "router_env", boom)
     monkeypatch.setattr(run, "_preflight", boom)
-    code = run.main(["--live", "--budget-usd", "31", "--spent-before", "30"])
+    code = run.main(["--live", "--budget-usd", "61", "--spent-before", "30"])
     assert code == run.EXIT_NO_GO == 2
     assert "ceiling" in capsys.readouterr().out
 

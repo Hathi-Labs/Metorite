@@ -115,24 +115,35 @@ def peak_gate(now: datetime, allow_peak: bool) -> tuple[bool, str]:
                    "Pass --allow-peak to run now.")
 
 
-#: The owner ceiling of live eval spend in total (task 3649). A run whose
-#: budget plus the spend of earlier chunks is above it does not start.
+#: The owner ceiling of live eval spend in total (task 3649). The budget of a
+#: run is a cumulative cap: ``run_live`` counts from the spend of the earlier
+#: chunks and stops when the count reaches the budget. So a run whose budget,
+#: or whose earlier spend, is above the ceiling does not start.
 # 2026-12-17: raised from 10 to 60 by Ishaan (Aroh decider, D270) for the task 6364 full comparative run; see task 6364.
 OWNER_SPEND_CEILING_USD = 60.0
 
 
 def ceiling_gate(budget: float, spent_before: float) -> tuple[bool, str]:
-    """``(ok, message)``: refuse a live run when ``budget + spent_before`` is
-    above :data:`OWNER_SPEND_CEILING_USD`, or when a figure is negative or not a number."""
+    """``(ok, message)``: refuse a live run when *budget* or *spent_before* is
+    above :data:`OWNER_SPEND_CEILING_USD`, or when a figure is negative or not a number.
+
+    *budget* is the cumulative cap of the run, the same meaning that ``run_live``
+    uses: the run counts from *spent_before* and stops when the count reaches
+    *budget*. So the true cumulative spend stays at or under *budget*, plus at
+    most one send (task 6364). The gate reads the budget the same way. It does
+    not add the earlier spend a second time."""
     try:
         b, s = float(budget), float(spent_before)
     except (TypeError, ValueError):
         return False, "NO-GO: --budget-usd and --spent-before must be numbers."
     if not (math.isfinite(b) and math.isfinite(s)) or b < 0 or s < 0:
         return False, "NO-GO: --budget-usd and --spent-before must be finite and not negative."
-    if b + s > OWNER_SPEND_CEILING_USD:
-        return False, (f"NO-GO: --budget-usd {b:.2f} plus --spent-before {s:.2f} is above the "
+    if b > OWNER_SPEND_CEILING_USD:
+        return False, (f"NO-GO: --budget-usd {b:.2f} (the cumulative cap of the run) is above the "
                        f"owner ceiling of USD {OWNER_SPEND_CEILING_USD:.2f} of live eval spend.")
+    if s > OWNER_SPEND_CEILING_USD:
+        return False, (f"NO-GO: --spent-before {s:.2f} is above the owner ceiling of USD "
+                       f"{OWNER_SPEND_CEILING_USD:.2f} of live eval spend.")
     return True, ""
 
 

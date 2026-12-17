@@ -393,7 +393,7 @@ of the turn do not, and it hands a setup call to the email assistant.
 
 ## Run it live
 
-**Owner ceiling.** The ceiling of live eval spend in total is USD 60. Ishaan (the Aroh decider, D270) raised it from USD 10 on 2026-12-17 for the full run of task 6364. `--budget-usd` plus `--spent-before` (and the chunks of `--spent-before-from`) above `OWNER_SPEND_CEILING_USD` (60.0) ends the run with exit 2. It does this before any credential or network step. A scripted run ignores it.
+**Owner ceiling.** The ceiling of live eval spend in total is USD 60. Ishaan (the Aroh decider, D270) raised it from USD 10 on 2026-12-17 for the full run of task 6364. `--budget-usd` is the cumulative cap of the run, and it counts the earlier chunks too (rule 2 below). A `--budget-usd` above `OWNER_SPEND_CEILING_USD` (60.0) ends the run with exit 2. An earlier spend (`--spent-before` plus the chunks of `--spent-before-from`) above it does the same. The gate does not add the earlier spend to the budget, because the run already counts from it. It does this before any credential or network step. A scripted run ignores it.
 
 A live run spends credits on the Router. Open the tunnel to the Console
 first, and close it after the run. The tunnel maps local port 18090 to the
