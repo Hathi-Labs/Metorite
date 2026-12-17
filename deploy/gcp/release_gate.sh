@@ -42,9 +42,9 @@ while [ $# -gt 0 ]; do
     --sets) SETS="${2:?}"; shift 2 ;;
     --baseline) BASE="${2:?}"; shift 2 ;;
     --no-promote) PROMOTE=0; shift ;;
-    --compare-only) MODE=compare; ONLY_DIR="${2:?}"; shift 2 ;;
-    --set-baseline) MODE=set; ONLY_DIR="${2:?}"; shift 2 ;;
-    --show-baseline) MODE=show; shift ;;
+    --compare-only) MODE="compare"; ONLY_DIR="${2:?}"; shift 2 ;;
+    --set-baseline) MODE="set"; ONLY_DIR="${2:?}"; shift 2 ;;
+    --show-baseline) MODE="show"; shift ;;
     -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [ -z "$REF" ] || die "one ref only"; REF="$1"; shift ;;
