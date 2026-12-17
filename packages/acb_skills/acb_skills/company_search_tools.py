@@ -101,6 +101,7 @@ from typing import Any
 import httpx
 from acb_common import edge_vocabulary
 from acb_common.settings import internal_auth_headers
+from acb_common.small_messages_flag import keep_whole
 
 from acb_skills.memory_tools import run_member_address
 from acb_skills.tool_annotations import TOOL_ANNOTATIONS
@@ -1140,6 +1141,8 @@ def _no_record(body: Any) -> bool:
     return not isinstance(body, dict) or not (body.get("hits") or body.get("related"))
 
 
+# Task 6399: CTX-2 bounds this answer, so the cut of SMALL_MESSAGES_ORGS skips it.
+@keep_whole
 @_read_tool
 async def search_company(query: str, apps: str | None = None) -> str:
     """Find the company's records that match the words, in every app the member holds.
@@ -1233,7 +1236,7 @@ _search_company_dated.__name__ = "search_company"
 _search_company_dated.__qualname__ = "search_company"
 
 #: ``search_company`` with ``after``, for ``CONTEXT_RECENCY`` on (CX-1).
-search_company_dated = _read_tool(_search_company_dated)
+search_company_dated = keep_whole(_read_tool(_search_company_dated))  # task 6399, CTX-2
 
 
 # ── resolve_name (WS-FIND FIND-5, ``find_engine.md`` §5.2) ─────────────────

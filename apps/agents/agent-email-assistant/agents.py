@@ -30,6 +30,7 @@ from acb_common import get_logger, get_settings
 from acb_common.brand import branded, product_name
 from acb_common.paging import bounds, page_line, paged, prefix_limit, prefix_page
 from acb_common.settings import internal_auth_headers
+from acb_common.small_messages_flag import keep_whole
 from acb_common.tool_refusals import (
     PROVIDER_DID_NOT_ANSWER,
     GatewayRefusal,
@@ -2476,6 +2477,8 @@ _read_or_save_email_attachment.__name__ = read_email_attachment.__name__
 _read_or_save_email_attachment.__qualname__ = read_email_attachment.__qualname__
 
 
+# Task 6399: CTX-2 bounds this answer, so the cut of SMALL_MESSAGES_ORGS skips it.
+@keep_whole
 @_annotate_risk(open_world=False)
 async def read_thread(email_id: str = "", thread_id: str = "",
                       offset: int = 0) -> str:

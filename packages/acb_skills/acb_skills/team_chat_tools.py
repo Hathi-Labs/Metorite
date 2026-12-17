@@ -65,6 +65,7 @@ from zoneinfo import ZoneInfo
 
 from acb_common import get_logger
 from acb_common.card_body import one_line
+from acb_common.small_messages_flag import keep_whole
 
 from acb_skills import chat_pin_tools as _pin
 from acb_skills.hidden_text import strip_hidden
@@ -1025,3 +1026,7 @@ async def team_chats_day(day: str = "today") -> str:
 
 #: The tools of the pack, in the order of its skill family.
 TEAM_CHAT_TOOLS = (list_team_chats, search_team_chats, read_team_chat, team_chats_day)
+# Task 6399: CTX-2 bounds each answer (:data:`MAX_CHARS`), so the cut of
+# SMALL_MESSAGES_ORGS skips it.
+for _tool in TEAM_CHAT_TOOLS:
+    keep_whole(_tool)

@@ -76,6 +76,7 @@ from acb_common.card_body import (
 )
 from acb_common.paging import bounds, page_line, paged
 from acb_common.settings import internal_auth_headers
+from acb_common.small_messages_flag import keep_whole
 from acb_common.tool_refusals import (
     GatewayRefusal,
     data,
@@ -1166,6 +1167,8 @@ def _tasks_text(tasks: Any) -> str:
     return "\n".join([*out, how])
 
 
+# Task 6399: CTX-2 bounds this answer, so the cut of SMALL_MESSAGES_ORGS skips it.
+@keep_whole
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def get_timeline(entity: str, record_id: str, limit: int = 20,
                        offset: int = 0) -> str:

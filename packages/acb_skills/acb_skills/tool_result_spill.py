@@ -40,9 +40,11 @@ Rules that bind:
    an evicted ref answers :data:`NOT_FOUND`.
 7. **The cut (task 6399).** For an org of ``SMALL_MESSAGES_ORGS``, the same
    middleware cuts a result that did not spill and is longer than
-   ``SMALL_MESSAGES_RESULT_CHARS`` (:func:`trim`). The model reads the head
-   and one note line (:data:`TRIM_NOTE`), and no ref. Rules 3, 4 and 5 hold
-   for the cut too. ``compute_run`` keeps the full text (:data:`TRIMMED_KEY`).
+   ``SMALL_MESSAGES_RESULT_CHARS`` (:func:`trim`). The model reads the head,
+   one note line and, when it is safe, the last line. No ref exists. Rules
+   3, 4 and 5 hold for the cut too. A tool whose owner bounds its answer
+   (CTX-2, ``small_messages_flag.keep_whole``) is never cut. ``compute_run``
+   keeps the full text (:data:`TRIMMED_KEY`).
 
 The logs hold the tool name, counts and flags. They hold no result text.
 """
@@ -61,6 +63,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.brand import branded
+from acb_common.small_messages_flag import keeps_whole
 from agent_framework import ContextProvider, FunctionMiddleware
 
 from acb_skills.egress import (
@@ -595,6 +598,13 @@ def preview(text: str, ref: str, limit: int, hint: str = "") -> str:
 #: It names the characters that the model does not see, and the next step.
 TRIM_NOTE = ("[cut: {cut:,} of {total:,} characters not shown. "
              "Ask a narrower question or a smaller page.]")
+#: The note when the last line of the result follows it (:func:`trim`).
+TRIM_NOTE_MIDDLE = ("[cut: the middle of the result is not shown, {cut:,} of {total:,} "
+                    "characters. Its last line follows. Ask a narrower question or a "
+                    "smaller page.]")
+#: The longest last line that :func:`trim` keeps after the note. A page line,
+#: an offset line or a ``"more"`` line is short.
+TRIM_TAIL_MAX = 300
 
 #: Task 6399: the tools whose answer is never cut, beside :data:`EXEMPT_TOOLS`
 #: and the delegation tools. Their answer holds the rules block of each pack
@@ -607,18 +617,45 @@ TRIM_EXEMPT: frozenset[str] = frozenset({"load_skill_tools", "find_tools"})
 TRIMMED_KEY = "cc_trimmed_full_text"
 
 
+def _tail_start(text: str, end: int) -> int:
+    """Where the last line of *text* starts, when :func:`trim` may keep it
+    after the note. Else -1.
+
+    The line must be short (:data:`TRIM_TAIL_MAX`), not blank, after the
+    head (*end*), and outside each frame: no frame is open before it, and it
+    holds no marker shape. So a kept line never takes stranger text out of
+    its frame (rule 3)."""
+    body = text.rstrip("\n")
+    start = body.rfind("\n") + 1
+    last = body[start:]
+    if start < end or not last.strip() or len(last) > TRIM_TAIL_MAX:
+        return -1
+    if has_marker_shape(last) or _open_frames(body[0:start]):
+        return -1
+    return start
+
+
 def trim(text: str, limit: int, hint: str = "") -> str:
     """*text* cut to its head of *limit* characters at most, an END line for
-    each open frame (:func:`_framed_head`), and the one note line
-    :data:`TRIM_NOTE` (task 6399). A hint of the tool (DATA-2f) goes on its
-    own line before the note. Nothing is stored, so no ref exists. A text of
-    *limit* characters or fewer comes back as it was."""
+    each open frame (:func:`_framed_head`), one note line, and the last line
+    of *text* when :func:`_tail_start` allows it (task 6399).
+
+    The last line often holds the next step: a page line, an ``offset=``
+    line or ``"more": true``. With it, the note is :data:`TRIM_NOTE_MIDDLE`,
+    else :data:`TRIM_NOTE`. A hint of the tool (DATA-2f) goes on its own line
+    before the note. Nothing is stored, so no ref exists. A text of *limit*
+    characters or fewer comes back as it was."""
     if len(text) <= limit:
         return text
     body, end = _framed_head(text, limit)
     if is_spill_hint(hint):
         body += hint + "\n"
-    return body + TRIM_NOTE.format(cut=len(text) - end, total=len(text))
+    start = _tail_start(text, end)
+    if start < 0:
+        return body + TRIM_NOTE.format(cut=len(text) - end, total=len(text))
+    tail = text.rstrip("\n")[start:]
+    note = TRIM_NOTE_MIDDLE.format(cut=len(text) - end - len(tail), total=len(text))
+    return f"{body}{note}\n{tail}"
 
 
 def spill_result(text: str, tool: str, limit: int, *,
@@ -726,10 +763,13 @@ class SpillToolResults(FunctionMiddleware):
 
     def _trim(self, context: Any, function: Any, name: str, text: str) -> None:
         """Task 6399: cut *text* to :attr:`trim_chars`, when it is longer and
-        the tool is not in :data:`TRIM_EXEMPT`. The full text goes into the
+        the tool is not in :data:`TRIM_EXEMPT` and carries no whole-answer
+        mark (``small_messages_flag.keeps_whole``, CTX-2). The full text goes into the
         metadata of the call (:data:`TRIMMED_KEY`), for :class:`KeepForCompute`.
         One ``tool_result.trimmed`` line holds the counts and no text."""
         if self.trim_chars <= 0 or len(text) <= self.trim_chars or name in TRIM_EXEMPT:
+            return
+        if keeps_whole(function):
             return
         cut = trim(text, self.trim_chars, _spill_hint(function, text))
         context.result = cut
@@ -944,9 +984,10 @@ __all__ = [
     "TRIMMED_KEY",
     "TRIM_EXEMPT",
     "TRIM_NOTE",
+    "TRIM_NOTE_MIDDLE",
+    "TRIM_TAIL_MAX",
     "KeepForCompute",
     "KeepForComputeProvider",
-    "strip_compute_marker",
     "SpillToolResults",
     "ToolResultSpillProvider",
     "clear_store",
@@ -959,5 +1000,6 @@ __all__ = [
     "read_tool_result",
     "recording_spill",
     "spill_result",
+    "strip_compute_marker",
     "trim",
 ]

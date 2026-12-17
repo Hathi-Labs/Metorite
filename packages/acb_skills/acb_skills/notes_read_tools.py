@@ -72,6 +72,7 @@ import httpx
 from acb_common.card_body import one_line
 from acb_common.paging import page_line, paged
 from acb_common.settings import internal_auth_headers
+from acb_common.small_messages_flag import keep_whole
 
 from acb_skills.hidden_text import strip_hidden
 from acb_skills.memory_tools import run_member_address
@@ -409,6 +410,8 @@ async def notes_meetings(query: str = "", offset: int = 0,
                    total=page.total, shown=len(page.items), page=line, **extra)
 
 
+# Task 6399: CTX-2 bounds this answer, so the cut of SMALL_MESSAGES_ORGS skips it.
+@keep_whole
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def notes_meeting(meeting_id: str, segments_offset: int = 0,
                         segments_limit: int = SEGMENT_ROWS) -> dict[str, Any]:

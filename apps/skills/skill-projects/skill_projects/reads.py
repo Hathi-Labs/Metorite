@@ -26,6 +26,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_common.paging import bounds, page_line
+from acb_common.small_messages_flag import keep_whole
 
 from skill_projects.client import GatewayRefusal, agent_key_of, data, get, uuid_of
 from skill_projects.priority import change_view, level_detail, level_fact
@@ -902,6 +903,8 @@ def _whole(out: list[str]) -> str:
     return "\n".join([*kept, mark])
 
 
+# Task 6399: CTX-2 bounds this answer, so the cut of SMALL_MESSAGES_ORGS skips it.
+@keep_whole
 @_annotate(read_only=True, idempotent=True, open_world=False)
 async def task_detail(task_id: str) -> str:
     """Everything about one task: fields, assignees, subtasks, links and

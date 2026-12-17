@@ -67,6 +67,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.brand import branded
+from acb_common.small_messages_flag import keep_whole
 
 _log = get_logger("orchestrator.data_tools")
 
@@ -390,6 +391,7 @@ def build_tools(binding: Binding) -> tuple[Any]:
         return answer_text(outcome.body)
 
     data_query.__tool_risk__ = dict(_LOCAL_READ_RISK)  # type: ignore[attr-defined]
+    keep_whole(data_query)  # task 6399: CTX-2 bounds it (MAX_ANSWER_BYTES)
     tool = FunctionTool(name=QUERY_TOOL, description=_DESCRIPTION, func=data_query,
                         input_model=_input_schema())
     return (tool,)

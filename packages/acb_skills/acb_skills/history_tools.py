@@ -48,6 +48,7 @@ from __future__ import annotations
 import json as _json
 
 from acb_common.paging import bounds, page_line
+from acb_common.small_messages_flag import keep_whole
 
 from acb_skills.untrusted import UntrustedFrame
 
@@ -212,6 +213,8 @@ def _fit(output: list[dict], start: int, line: str) -> tuple[str, str]:
     return text_out, page_line(None, start, len(output), more=True, noun="messages")
 
 
+# Task 6399: CTX-2 bounds this answer, so the cut of SMALL_MESSAGES_ORGS skips it.
+@keep_whole
 async def query_history(
     search: str | None = None,
     thread_id: str | None = None,
