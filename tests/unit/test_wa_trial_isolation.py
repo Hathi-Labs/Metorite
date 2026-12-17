@@ -21,6 +21,8 @@ import jsonschema
 import pytest
 import yaml
 
+from tests.unit._shell_text import shell_code
+
 ROOT = Path(__file__).resolve().parents[2]
 SERVICE = ROOT / "apps/services/wa_group_trial"
 UNIT = ROOT / "deploy/hostinger/acb-wa-group-trial.service"
@@ -31,8 +33,23 @@ def _read(path: Path) -> str:
 
 
 def _code(text: str, comment: str) -> str:
-    """The text with no comment, so that a comment may name a banned word."""
+    """The text with no comment, so that a comment may name a banned word.
+    For a shell script, use ``_sh``: this strip does not see quotes."""
     return re.sub(rf"(?m)(?:^|(?<=\s)){re.escape(comment)}.*$", "", text)
+
+
+def _sh(text: str) -> str:
+    """A shell script with no comment. One pass from left to right reads the
+    quotes and the comments together. So a ``#`` in a string is not a
+    comment, and ``note "step #2"; systemctl start x`` keeps the start."""
+    return shell_code(text)
+
+
+def _is_shell(path: Path) -> bool:
+    if path.suffix == ".sh":
+        return True
+    with path.open("rb") as f:
+        return re.match(rb"#![^\n]*\b(?:ba|da|z)?sh\b", f.read(64)) is not None
 
 
 SOURCES = {
@@ -223,7 +240,7 @@ def test_the_release_starts_the_unit_only_when_it_is_enabled() -> None:
     ):
         text = _read(ROOT / script)
         assert "wa-group-trial" not in text and "wa_group_trial" not in text, script
-    apply = _code(_read(APPLY), "#")
+    apply = _sh(_read(APPLY))
     block = apply[apply.index('wa_unit="acb-wa-group-trial"'):]
     block = block[: block.index("\nfi\n") + 4]
     outside = apply.replace(block, "")
@@ -233,7 +250,7 @@ def test_the_release_starts_the_unit_only_when_it_is_enabled() -> None:
     assert not re.search(r"systemctl (?:enable|start|restart)", block)
     assert not _starts(block), _starts(block)
     # `release` checks the same gate again before it builds or restarts.
-    owner = _code(_read(OWNER_SCRIPT), "#")
+    owner = _sh(_read(OWNER_SCRIPT))
     release = owner[owner.index("  release)"):]
     assert release.index('systemctl is-enabled --quiet "$unit"') < release.index("build_binary")
     # try-restart: a unit that the owner stopped stays stopped.
@@ -286,17 +303,21 @@ def _aroh_has_one_starter_behind_its_switch() -> None:
     NOT_STARTS, so a verb in a variable (``systemctl "$verb"``) is a start
     too. ADVISORY: a text fence cannot see a name that a script builds from
     parts (``"wa-group-""trial"``), or systemctl through a variable
-    (``"$SYSTEMCTL"``). Review catches those."""
+    (``"$SYSTEMCTL"``). It also does not see a start that does not use
+    systemctl: ``service``, ``systemd-run``, a ``StartUnit`` call through
+    ``busctl`` or ``dbus-send``, an ``ln`` into a ``.wants`` folder, a run
+    of ``"$WA_BIN"`` itself, or an ``eval`` of a built name. Review catches
+    those."""
     gcp = ROOT / "deploy/gcp"
     dropins = gcp / "units" / "acb-wa-group-trial.service.d"
     for path in sorted(p for p in gcp.rglob("*") if p.is_file()):
         rel = path.relative_to(gcp)
         if path.suffix == ".md" or dropins in path.parents or path.name in AROH_NAMERS:
             continue
-        text = _code(_read(path), "#")
+        text = _sh(_read(path)) if _is_shell(path) else _code(_read(path), "#")
         assert "wa-group-trial" not in text and "wa_group_trial" not in text, str(rel)
     # The ops agent names the unit only on its UNITS= line, for `status`.
-    agent = _code(_read(gcp / "aroh-ops-agent.sh"), "#")
+    agent = _sh(_read(gcp / "aroh-ops-agent.sh"))
     named = [ln for ln in agent.splitlines() if "wa-group-trial" in ln or "wa_group_trial" in ln]
     assert len(named) == 1 and named[0].startswith("UNITS="), named
     assert not _starts(named[0])
@@ -304,7 +325,7 @@ def _aroh_has_one_starter_behind_its_switch() -> None:
     for conf in dropins.glob("*.conf"):
         assert "[Install]" not in _read(conf), conf.name
 
-    link = _code(_read(gcp / "wa_link.sh"), "#")
+    link = _sh(_read(gcp / "wa_link.sh"))
     apply_ = link.index("cmd_apply() {")
     apply_end = link.index("\n}\n", apply_)
     read_at = link.index('sw="$(switch)"', apply_)
@@ -331,7 +352,7 @@ def test_the_owner_script_starts_only_on_purpose() -> None:
     """The script never enables the unit, it backs up the state folder before
     ``adopt``, and it prints no secret. The flag TEAM_CHATS_CONNECT_ORGS opens
     the door of the gateway, so the script writes no org (D272)."""
-    text = _code(_read(OWNER_SCRIPT), "#")
+    text = _sh(_read(OWNER_SCRIPT))
     # The owner enables it by hand, once. The script never does.
     assert not re.search(r"^\s*systemctl (?:enable|--now)|enable --now", text, re.MULTILINE)
     # A key or a secret is never written to the screen.
