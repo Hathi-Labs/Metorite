@@ -141,6 +141,7 @@ export function markerData(markers: readonly MapMarker[], colorBy: MapColorBy | 
           c: pointColor(m, colorBy, palette),
           ...(m.label ? { label: m.label } : {}),
           ...(m.approximate ? { a: 1 } : {}),
+          ...(m.selected ? { s: 1 } : {}),
         },
         geometry: { type: "Point", coordinates: [m.lng, m.lat] },
       }),
@@ -270,9 +271,13 @@ export function pointLayer(p: MapPalette): LayerSpec {
     paint: {
       // An approximate point (`a`) is hollow: the card colour inside, its own colour as the ring.
       "circle-color": ["case", ["==", ["get", "a"], 1], p.halo, ["get", "c"]],
-      "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, 4, 10, 7],
-      "circle-stroke-color": ["case", ["==", ["get", "a"], 1], ["get", "c"], p.halo],
-      "circle-stroke-width": ["case", ["==", ["get", "a"], 1], 2.5, 1.5],
+      // A ticked point (`s`) is larger and has a ring of the ink colour (CRX 11d-b).
+      // (One zoom interpolation, with the case inside each stop: a style allows only one.)
+      "circle-radius": ["interpolate", ["linear"], ["zoom"],
+        4, ["case", ["==", ["get", "s"], 1], 6, 4],
+        10, ["case", ["==", ["get", "s"], 1], 10, 7]],
+      "circle-stroke-color": ["case", ["==", ["get", "s"], 1], p.ring, ["==", ["get", "a"], 1], ["get", "c"], p.halo],
+      "circle-stroke-width": ["case", ["==", ["get", "s"], 1], 3, ["==", ["get", "a"], 1], 2.5, 1.5],
     },
   };
 }

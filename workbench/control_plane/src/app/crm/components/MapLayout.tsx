@@ -37,7 +37,10 @@ import {
   boundsOfView,
   cardActs,
   cardPlaceLine,
+  colorByMode,
+  colorModes,
   fromWords,
+  legendOf,
   mapMoney,
   placeAsk,
   pointsInView,
@@ -48,6 +51,7 @@ import {
   viewForBounds,
   type MapAnswer,
   type MapAsk,
+  type MapColorMode,
   type MapPointWire,
 } from "../lib/map";
 import type { MapIo } from "../lib/mapIo";
@@ -82,6 +86,10 @@ export interface MapLayoutProps {
   onOpen: (id: string) => void;
   /** "Select in view" for the bulk edit. Absent when the member may not bulk edit. */
   onSelect?: (ids: string[]) => void;
+  /** The records that the member ticked (the bulk edit). Their pins draw with a mark. */
+  selectedIds?: readonly string[];
+  /** Log a call on a record: the call-log job of the record page (its Timeline opens on Call). */
+  onLogCall?: (id: string) => void;
   /** Clear the filters, for the empty state of a filter that matches no record. */
   onClearFilters?: () => void;
   /** A new value reads the points again (the Refresh button, a bulk edit, a write of the chat). */
@@ -104,12 +112,14 @@ function PinCard({
   io,
   stage,
   onOpen,
+  onLogCall,
 }: {
   point: MapPointWire;
   entity: EntitySlug;
   io: MapIo;
   stage: (id: string | null) => StageLook | null;
   onOpen: (id: string) => void;
+  onLogCall?: (id: string) => void;
 }) {
   type Records = { record: Record<string, unknown> | null; contact: Record<string, unknown> | null; company: Record<string, unknown> | null };
   const [found, setFound] = useState<Records | null>(null);
@@ -163,6 +173,11 @@ function PinCard({
             {MAP_WORDS.email}
           </Button>
         ) : null}
+        {onLogCall ? (
+          <Button size="sm" variant="secondary" icon="PhoneCall" onClick={() => onLogCall(point.id)} aria-label={`${MAP_WORDS.logCall}: ${point.name}`}>
+            {MAP_WORDS.logCall}
+          </Button>
+        ) : null}
       </div>
     </div>
   );
@@ -187,6 +202,8 @@ export default function MapLayout({
   stage,
   onOpen,
   onSelect,
+  selectedIds,
+  onLogCall,
   onClearFilters,
   reload = 0,
   mobile = false,
@@ -204,6 +221,13 @@ export default function MapLayout({
   const [ringId, setRingId] = useState<string | null>(null);
   const [unplaced, setUnplaced] = useState<MapPointWire[] | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [mode, setMode] = useState<MapColorMode>("stage");
+  const [legendOpen, setLegendOpen] = useState(false);
+  /** The records of the view while bubbles show: a page at a time, with the filters of the bubbles. */
+  const [viewRows, setViewRows] = useState<MapPointWire[] | null>(null);
+  /** A read of the list of the view failed: the list says so and offers Try again. */
+  const [viewFailed, setViewFailed] = useState(false);
+  const [viewRetry, setViewRetry] = useState(0);
   const [goText, setGoText] = useState("");
   const [goNote, setGoNote] = useState<string | null>(null);
   const [goBusy, setGoBusy] = useState(false);
@@ -316,7 +340,10 @@ export default function MapLayout({
   const points = useMemo(() => (answer?.mode === "points" ? answer.points : []), [answer]);
   const bubbleMode = answer?.mode === "bubbles";
   const hueOf = useCallback((id: string | null) => stage(id)?.hue ?? null, [stage]);
-  const markers = useMemo(() => toMarkers(points, hueOf), [points, hueOf]);
+  const picked = useMemo(() => new Set(selectedIds ?? []), [selectedIds]);
+  const modes = colorModes(entity);
+  const shownMode: MapColorMode = modes.includes(mode) ? mode : modes[0];
+  const markers = useMemo(() => toMarkers(points, hueOf, picked), [points, hueOf, picked]);
   const bubbles: MapBubble[] = useMemo(
     () => (answer?.mode === "bubbles" ? answer.bubbles.map((b) => ({ id: b.id, lat: b.lat, lng: b.lng, count: b.count })) : []),
     [answer],
@@ -326,8 +353,49 @@ export default function MapLayout({
   const inView = useMemo(() => pointsInView(points, shownBounds), [points, shownBounds]);
   const totals = useMemo(() => (entity === "deals" ? totalsLines(totalsByCurrency(inView)) : []), [entity, inView]);
   const noPlace = answer?.no_place ?? 0;
-  const color = colorOf(entity);
+  // The first mode is the one colour rule of a CRM pin (`colorOf`, shared with the chat card,
+  // MAPS-1b-i). The other modes (owner, lead source) are the 11d-b picks of the legend.
+  const color = shownMode === modes[0] ? colorOf(entity) : colorByMode(shownMode);
+  const legend = useMemo(() => legendOf(shownMode, inView, stage), [shownMode, inView, stage]);
+  const pickedInView = useMemo(() => inView.filter((p) => picked.has(p.id)).length, [inView, picked]);
   const byId = useMemo(() => new Map(points.map((p) => [p.id, p])), [points]);
+
+  // While bubbles show, the list holds the records of the view from the server: the same filters
+  // and the same box as the bubbles, a page at a time (CRX 11d-b, rule 4).
+  const rowsSeq = useRef(0);
+  const rowsBusy = useRef(false);
+  useEffect(() => {
+    if (!answer || answer.mode !== "bubbles") {
+      rowsSeq.current += 1;
+      setViewRows(null);
+      setViewFailed(false);
+      return;
+    }
+    const mine = ++rowsSeq.current;
+    setViewRows(null);
+    setViewFailed(false);
+    io.points({ bbox: currentBounds(), zoom: zoomRef.current, inview: true }, new AbortController().signal).then(
+      (res) => mine === rowsSeq.current && setViewRows(res.points),
+      () => mine === rowsSeq.current && setViewFailed(true),
+    );
+  }, [answer, io, currentBounds, viewRetry]);
+  const moreInView = async () => {
+    if (rowsBusy.current || !viewRows) return;
+    rowsBusy.current = true;
+    const mine = rowsSeq.current;
+    try {
+      const res = await io.points({ bbox: currentBounds(), zoom: zoomRef.current, inview: true, offset: viewRows.length }, new AbortController().signal);
+      if (mine !== rowsSeq.current) return;
+      setViewRows((was) => {
+        const seen = new Set((was ?? []).map((p) => p.id));
+        return [...(was ?? []), ...res.points.filter((p) => !seen.has(p.id))];
+      });
+    } catch {
+      if (mine === rowsSeq.current) setViewFailed(true);
+    } finally {
+      rowsBusy.current = false;
+    }
+  };
 
   const command = useCallback(
     (next: MapViewState) => {
@@ -403,10 +471,15 @@ export default function MapLayout({
     ? unplaced.length < noPlace
       ? MAP_WORDS.showing(unplaced.length, noPlace)
       : MAP_WORDS.noPlace(noPlace)
-    : MAP_WORDS.inView(bubbleMode ? (answer?.in_view ?? 0) : inView.length);
-  const listPoints = unplaced ?? inView;
+    : bubbleMode && viewRows && viewRows.length < (answer?.in_view ?? 0)
+      ? MAP_WORDS.showing(viewRows.length, answer?.in_view ?? 0)
+      : MAP_WORDS.inView(bubbleMode ? (answer?.in_view ?? 0) : inView.length);
+  const listPoints = unplaced ?? (bubbleMode ? (viewRows ?? []) : inView);
   const selectable = !unplaced && !bubbleMode && inView.length > 0;
-  const tooMany = inView.length > MAX_TICKED;
+  // Past 20,000 records a view is far past the limit of the bulk edit: zoom in to select.
+  const tooMany = bubbleMode || inView.length > MAX_TICKED;
+  const viewLoading = bubbleMode && !unplaced && viewRows === null && !viewFailed;
+  const viewBroken = bubbleMode && !unplaced && viewFailed;
 
   const list = (
     <aside aria-label="Records in view" data-testid="map-list" className="flex min-h-0 flex-1 flex-col border-border bg-card">
@@ -433,11 +506,26 @@ export default function MapLayout({
           {MAP_WORDS.valueInView}: {totals.join(" · ")}
         </p>
       ) : null}
-      {tooMany && !unplaced && onSelect ? <p className="px-3 py-1.5 text-xs text-muted-foreground">{MAP_WORDS.tooMany(MAX_TICKED)}</p> : null}
+      {tooMany && !unplaced && onSelect ? (
+        <p className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
+          {bubbleMode ? MAP_WORDS.zoomToSelect : MAP_WORDS.tooMany(MAX_TICKED)}
+        </p>
+      ) : null}
+      {pickedInView > 0 && !unplaced ? (
+        <p className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground" data-testid="map-picked">
+          {MAP_WORDS.selectedInView(pickedInView)}
+        </p>
+      ) : null}
       <ul className="min-h-0 flex-1 divide-y divide-border overflow-y-auto">
         {listPoints.length === 0 ? (
           <li className="px-3 py-4 text-xs text-muted-foreground">
-            {bubbleMode && !unplaced ? `${MAP_WORDS.bubbleView(answer?.in_view ?? 0)} ${MAP_WORDS.tooManyNote}` : MAP_WORDS.nothingInView}
+            {viewLoading ? (
+              <Skeleton className="h-4 w-40" />
+            ) : bubbleMode && !unplaced ? (
+              `${MAP_WORDS.bubbleView(answer?.in_view ?? 0)} ${MAP_WORDS.tooManyNote}`
+            ) : (
+              MAP_WORDS.nothingInView
+            )}
           </li>
         ) : (
           listPoints.map((p) => {
@@ -451,6 +539,9 @@ export default function MapLayout({
                   aria-label={unplaced ? `${MAP_WORDS.open}: ${p.name}` : `Show ${p.name} on the map`}
                 >
                   <span className="flex items-center gap-1.5">
+                    {picked.has(p.id) && !unplaced ? (
+                      <Icon name="Check" size={12} className="shrink-0 text-foreground" aria-label="Selected" role="img" />
+                    ) : null}
                     {look ? <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${look.dot}`} /> : null}
                     {p.precision && isApproximate(p.precision) && !unplaced ? (
                       <Icon name="CircleDashed" size={12} className="shrink-0 text-muted-foreground" aria-label="Approximate place" role="img" />
@@ -468,6 +559,31 @@ export default function MapLayout({
             );
           })
         )}
+        {viewBroken ? (
+          <li className="space-y-2 px-3 py-3 text-xs" role="alert" data-testid="map-view-failed">
+            <p className="text-foreground">{MAP_WORDS.listFailed}</p>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                // A failed first page reads again. A failed later page reads that page again.
+                if (viewRows && viewRows.length > 0) {
+                  setViewFailed(false);
+                  void moreInView();
+                } else setViewRetry((n) => n + 1);
+              }}
+            >
+              {MAP_WORDS.tryAgain}
+            </Button>
+          </li>
+        ) : null}
+        {bubbleMode && !unplaced && !viewBroken && viewRows && viewRows.length < (answer?.in_view ?? 0) ? (
+          <li className="px-3 py-2">
+            <Button size="sm" variant="secondary" onClick={() => void moreInView()} data-testid="map-view-more">
+              {MAP_WORDS.showMore}
+            </Button>
+          </li>
+        ) : null}
         {unplaced && unplaced.length < noPlace ? (
           <li className="px-3 py-2">
             <Button size="sm" variant="secondary" onClick={() => void showUnplaced(true)}>
@@ -521,6 +637,37 @@ export default function MapLayout({
             </p>
           ) : null}
         </div>
+        {load.state === "ready" && !none && !bubbleMode && markers.length > 0 ? (
+          <div className="absolute bottom-8 left-2 z-10 flex max-w-[14rem] flex-col-reverse gap-1" data-testid="map-legend">
+            <div className="self-start rounded-lg border border-border bg-card p-1 shadow-sm">
+              <Button size="sm" variant="secondary" aria-expanded={legendOpen} onClick={() => setLegendOpen((o) => !o)}>
+                {MAP_WORDS.legend}
+              </Button>
+            </div>
+            {legendOpen ? (
+              <div className="space-y-2 rounded-lg border border-border bg-card p-2 shadow-sm">
+                {modes.length > 1 ? (
+                  <div className="flex flex-wrap items-center gap-1" role="group" aria-label={MAP_WORDS.colorBy}>
+                    {modes.map((m) => (
+                      <Button key={m} size="sm" variant="secondary" selected={shownMode === m} onClick={() => setMode(m)}>
+                        {m === "stage" ? MAP_WORDS.modeStage : m === "owner" ? MAP_WORDS.modeOwner : MAP_WORDS.modeSource}
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
+                <ul className="max-h-40 space-y-1 overflow-y-auto text-xs" aria-label={MAP_WORDS.legend}>
+                  {legend.items.map((it) => (
+                    <li key={it.key} className="flex items-center gap-1.5">
+                      <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${it.dot}`} />
+                      <span className="min-w-0 truncate text-foreground">{it.label}</span>
+                    </li>
+                  ))}
+                  {legend.other > 0 ? <li className="text-muted-foreground">{MAP_WORDS.legendOther(legend.other)}</li> : null}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {failed ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center" role="alert">
             <Icon name="MapPin" size={20} className="text-muted-foreground" />
@@ -553,7 +700,7 @@ export default function MapLayout({
             selectedId={ringId}
             renderCard={(id) => {
               const p = byId.get(id);
-              return p ? <PinCard point={p} entity={entity} io={io} stage={stage} onOpen={onOpen} /> : null;
+              return p ? <PinCard point={p} entity={entity} io={io} stage={stage} onOpen={onOpen} onLogCall={onLogCall} /> : null;
             }}
             view={live.view}
             viewKey={live.key}
