@@ -9,7 +9,7 @@ TS-5a is BUILT (2026-11-14, task 3288): the Studio chats and the checks of the `
 **CAPS-2 is BUILT (2026-12-06, task 5429, owner order).** It raises the spawn caps of §6.2 and the store caps of §7.1. The new values are in §6.2 and §7.1. The older "As built" notes keep the values of their date.
 
 **Task 6399 is BUILT, dark behind `SMALL_MESSAGES_ORGS` (2026-12-17, AROH-GEMINI 12).** Aroh turns it on in its app env, and Metorite leaves it empty. It changes two things for a named org:
-- The spill middleware of §7.1 cuts a result that did not spill and is longer than `SMALL_MESSAGES_RESULT_CHARS` (16000). The model reads the head, one note line and the last line, and no ref. Rules 3, 4 and 5 of §7.1 hold. A tool that CTX-2 bounds (task 5890) carries `keep_whole`, and the cut never cuts it.
+- The spill middleware of §7.1 cuts the result of an MCP tool that did not spill and is longer than `SMALL_MESSAGES_RESULT_CHARS` (16000). The model reads the head, one note line and the last line, and no ref. Rules 3, 4 and 5 of §7.1 hold. A first-party tool is never cut, because CTX-2 (task 5890) bounds each one. A cut that would not save the cost of its note and last line does not happen.
 - A pack of a tool that `find_tools` found becomes sticky when that tool runs. This is a pack-level part of TS-4 (§4.2.9). TS-4 itself, with one field for each found tool, is not built.
 
 Fence: `tests/unit/test_aroh_small_messages.py`.

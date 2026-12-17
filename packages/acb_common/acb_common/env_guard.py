@@ -191,7 +191,7 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # a guard of 128 tools. It moves what the chat can do and spends model
     # tokens, so only the owner writes it (work_plan.md §6 D4).
     "SEAMLESS_TOOLS_ORGS",
-    # Task 6399 (AROH-GEMINI 12): the orgs whose chat cuts a long tool result
+    # Task 6399 (AROH-GEMINI 12): the orgs whose chat cuts a long MCP tool result
     # and keeps a found pack sticky, and the length of the cut. Both change
     # what the model reads, so only the operator writes them.
     "SMALL_MESSAGES_ORGS", "SMALL_MESSAGES_RESULT_CHARS",

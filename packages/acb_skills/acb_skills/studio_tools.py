@@ -106,7 +106,6 @@ from acb_common.door_values import KEY_RE, compact_json, door_value
 from acb_common.paging import bounds, page_line, paged
 from acb_common.secret_shapes import JWT_SHAPE, KEY_SHAPES, PRIVATE_KEY_SHAPE
 from acb_common.settings import internal_auth_headers
-from acb_common.small_messages_flag import keep_whole
 from acb_common.studio_consent import RULE_REACH, consent
 from acb_common.studio_limits import ERROR_CODES, LIMIT_EXCEEDED
 from acb_common.studio_manifest import (
@@ -7543,8 +7542,6 @@ def _door_refusal(reply: _Reply) -> dict[str, Any]:
                     status=reply.status)
 
 
-# Task 6399: CTX-2 bounds this answer, so the cut of SMALL_MESSAGES_ORGS skips it.
-@keep_whole
 @annotate(read_only=True, idempotent=True, open_world=False)
 async def studio_app_read(
     package_id: str, action: str, args: dict[str, Any] | None = None,

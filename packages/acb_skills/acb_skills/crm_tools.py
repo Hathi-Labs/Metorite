@@ -116,7 +116,6 @@ import httpx
 from acb_common.brand import product_name
 from acb_common.paging import Page, first_names, page_line, paged, prefix_page
 from acb_common.settings import internal_auth_headers
-from acb_common.small_messages_flag import keep_whole
 from acb_common.tool_refusals import (
     REFUSED,
     GatewayRefusal,
@@ -896,9 +895,7 @@ def _read_tool(fn: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str
         fn.__name__,
         _bounded(_budgeted(fn.__name__, refusals_as_text(_answers_refusals(fn), CRM_VOICE))))
     wrapped.__tool_risk__ = TOOL_ANNOTATIONS[fn.__name__]  # type: ignore[attr-defined]
-    # Task 6399: CTX-2 bounds each CRM answer (``_bounded``, or a page of
-    # :data:`LIST_PAGE` rows), so the cut of SMALL_MESSAGES_ORGS never cuts it.
-    return keep_whole(wrapped)
+    return wrapped
 
 
 def _channel_gated(name: str, fn: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:

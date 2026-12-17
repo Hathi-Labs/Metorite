@@ -4478,7 +4478,7 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     the egress and number-check steps, so the middleware is outermost.
 
     Task 6399: for a run whose org ``SMALL_MESSAGES_ORGS`` names, the same
-    provider also cuts a long result (:func:`_small_messages_cut`). It then
+    provider also cuts a long MCP result (:func:`_small_messages_cut`). It then
     goes on each native agent, also with ``TOOL_RESULT_SPILL`` ``off``. An
     agent that the spill does not cover gets ``shadow`` for its spill part,
     so it never gets a handle. With the flag off, each step is as before.

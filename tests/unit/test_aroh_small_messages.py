@@ -3,8 +3,10 @@
 Aroh serves Gemini through the Router, and each model step sends each earlier
 tool result again. The flag makes each step smaller in two ways:
 
-(b) **The cut.** A tool result longer than ``SMALL_MESSAGES_RESULT_CHARS``
-    reaches the model as its head and one note line. The spill middleware
+(b) **The cut.** The result of an MCP tool (an outside system) that is longer
+    than ``SMALL_MESSAGES_RESULT_CHARS`` reaches the model as its head, one
+    note line and its last line. A first-party tool stays whole, because
+    CTX-2 (task 5890) bounds each one. The spill middleware
     (``tool_result_spill.SpillToolResults``) does the cut, so its rules hold:
     an open frame closes (rule 3), the number check reads the full text
     (rule 4), and the exempt tools stay whole (rule 5).
@@ -24,7 +26,6 @@ Run: ``uv run pytest tests/unit/test_aroh_small_messages.py -q``.
 from __future__ import annotations
 
 import contextlib
-import functools
 import hashlib
 import json
 import re
@@ -39,14 +40,16 @@ pytest.importorskip("agent_framework", reason="MAF not installed")
 
 import acb_common
 from acb_common.db import bind_tenant, release_tenant
-from acb_common.small_messages_flag import keep_whole, keeps_whole, small_messages_on
+from acb_common.small_messages_flag import small_messages_on
 from acb_skills import skill_families as sf
 from acb_skills import tool_packs as tp
 from acb_skills import tool_result_spill as trs
+from acb_skills.egress import MCP_LOADER_KEY
 from acb_skills.tool_result_spill import (
     DATA_FETCH_HINT,
     TRIM_NOTE,
     TRIM_NOTE_MIDDLE,
+    TRIM_ROOM,
     KeepForCompute,
     SpillToolResults,
     ToolResultSpillProvider,
@@ -73,8 +76,6 @@ from tests.unit.test_tool_result_spill import (
     _big,
     _sizes,
     _tool_texts,
-    fetch_50k,
-    fetch_rows,
     fetch_small,
 )
 
@@ -229,8 +230,18 @@ def test_the_preview_of_the_spill_keeps_its_bytes() -> None:
 
 
 def test_a_short_result_is_unchanged() -> None:
-    for text in ("three rows", "x" * CUT):
+    for text in ("three rows", "x" * CUT, _big(CUT + TRIM_ROOM)):
         assert trim(text, CUT) == text
+
+
+def test_a_cut_never_makes_a_result_longer() -> None:
+    """P2: just over the room, the cut is shorter. Mutation: compare with the
+    limit only -> a 16,100 text comes back longer or whole-plus-note -> red."""
+    over = _big(CUT + TRIM_ROOM + 1)
+    assert len(trim(over, CUT)) < len(over)
+    framed, _ = _framed(_big(CUT + TRIM_ROOM + 1))
+    for text in (over, framed, over + "\n" + NEXT, "y" * (CUT + TRIM_ROOM + 1)):
+        assert len(trim(text, CUT)) <= len(text)
 
 
 def test_a_long_result_is_its_head_one_note_and_its_last_line() -> None:
@@ -302,10 +313,24 @@ def test_the_hint_of_the_tool_goes_before_the_note() -> None:
 
 # ── (b) The cut: through a real MAF run ─────────────────────────────────────
 
+#: The last line of each long fake answer: the next step of the tool.
+NEXT = "More: call again with page=2"
+#: A long answer with a next step on its last line.
+LONG = _big(50_000) + "\n" + NEXT
 
-async def big_rows(page: int = 1) -> str:
-    """A fake tool that returns 60,210 characters."""
-    return _big(60_210)
+
+def _mcp(name: str, text: str, **props: Any) -> FunctionTool:
+    """A fake tool that MAF made from an MCP server (an outside system)."""
+    async def answer(page: int = 1) -> str:
+        return text
+
+    return FunctionTool(func=answer, name=name, description="An MCP stub.",
+                        additional_properties={"_mcp_is_tool": True, **props})
+
+
+async def first_party_rows(page: int = 1) -> str:
+    """A fake first-party tool, with no mark and no list, that answers 50K."""
+    return LONG
 
 
 def _apply(agent: Any) -> Any:
@@ -314,7 +339,12 @@ def _apply(agent: Any) -> Any:
     return agents[0]
 
 
-SCRIPT = [("call", "fetch_rows", {}), ("call", "fetch_small", {}), ("text", "Done.")]
+SCRIPT = [("call", "mcp_rows", {}), ("call", "first_party_rows", {}),
+          ("call", "fetch_small", {}), ("text", "Done.")]
+
+
+def _tools() -> list[Any]:
+    return [_mcp("mcp_rows", LONG), first_party_rows, fetch_small, read_tool_result]
 
 
 class TestFlagOff:
@@ -325,15 +355,16 @@ class TestFlagOff:
         bound()
         _run_org(monkeypatch)
         _flag(monkeypatch, OTHER)
-        plain, plain_client = _agent(list(SCRIPT))
+        plain, plain_client = _agent(list(SCRIPT), tools=_tools())
         await plain.run("go")
-        agent, client = _agent(list(SCRIPT))
+        agent, client = _agent(list(SCRIPT), tools=_tools())
         view = _apply(agent)
         assert view is agent and not agent.context_providers
         await view.run("go")
         assert _sizes(plain_client) == _sizes(client)
         assert [_tool_texts(r) for r in plain_client.requests] == [
             _tool_texts(r) for r in client.requests]
+        assert _tool_texts(client.requests[3]) == [LONG, LONG, "three rows"]
 
     def test_a_spill_view_is_as_before(self, monkeypatch) -> None:
         """Flag off, spill on: the same provider, with no cut. Mutation: pass a
@@ -348,28 +379,58 @@ class TestFlagOff:
 
 
 class TestFlagOn:
-    async def test_a_long_result_reaches_the_model_cut(self, bound, monkeypatch) -> None:
-        """Mutation: skip ``_trim`` -> the 100K result goes whole -> red."""
+    async def test_only_the_mcp_result_is_cut(self, bound, monkeypatch) -> None:
+        """The generic case: any first-party tool stays whole, with no mark
+        and no list. The MCP result is cut and keeps its last line. Mutation:
+        cut each source -> the first-party answer is cut -> red. Skip
+        ``_trim`` -> the MCP answer goes whole -> red."""
         bound()
         _run_org(monkeypatch)
         _flag(monkeypatch, "*")
-        agent, client = _agent(list(SCRIPT))
-        view = _apply(agent)
-        await view.run("go")
-        seen = _tool_texts(client.requests[2])
-        assert len(seen) == 2
-        cut, small = seen
-        assert len(cut) <= CUT + 500 and f"of {BIG:,} characters" in _note(cut)
-        assert "Stored result" not in cut and trs._STORE == {}
-        assert small == "three rows"
+        agent, client = _agent(list(SCRIPT), tools=_tools())
+        await _apply(agent).run("go")
+        cut, whole, small = _tool_texts(client.requests[3])
+        assert whole == LONG and small == "three rows"
+        assert len(cut) <= CUT + 500
+        assert f"of {len(LONG):,} characters" in _note(cut)
+        assert MIDDLE_RE.match(cut.splitlines()[-2]) and cut.splitlines()[-1] == NEXT
+
+    async def test_an_mcp_result_just_over_the_limit_is_not_cut(self, bound, monkeypatch) -> None:
+        """P2: a cut must save more than the note and the last line cost.
+        Mutation: compare with the limit only -> red."""
+        bound()
+        _run_org(monkeypatch)
+        _flag(monkeypatch, "*")
+        just = _big(CUT + 100)
+        over = _big(CUT + TRIM_ROOM + 1)
+        agent, client = _agent(
+            [("call", "mcp_just", {}), ("call", "mcp_over", {}), ("text", "Done.")],
+            tools=[_mcp("mcp_just", just), _mcp("mcp_over", over)])
+        await _apply(agent).run("go")
+        kept, cut = _tool_texts(client.requests[2])
+        assert kept == just
+        assert len(cut) < len(over) and _note(cut)
+
+    async def test_an_mcp_loader_is_never_cut(self, bound, monkeypatch) -> None:
+        bound()
+        _run_org(monkeypatch)
+        _flag(monkeypatch, "*")
+        loader = FunctionTool(func=first_party_rows, name="load_mcp_tools", description="x",
+                              additional_properties={MCP_LOADER_KEY: True})
+        agent, client = _agent([("call", "load_mcp_tools", {}), ("text", "Done.")],
+                               tools=[loader])
+        await _apply(agent).run("go")
+        assert _tool_texts(client.requests[1]) == [LONG]
 
     async def test_each_later_step_is_smaller(self, bound, monkeypatch) -> None:
         bound()
         _run_org(monkeypatch)
-        plain, plain_client = _agent(list(SCRIPT))
+        script = [("call", "mcp_rows", {}), ("call", "fetch_small", {}), ("text", "Done.")]
+        tools = [_mcp("mcp_rows", _big()), fetch_small]
+        plain, plain_client = _agent(list(script), tools=tools)
         await plain.run("go")
         _flag(monkeypatch, "*")
-        agent, client = _agent(list(SCRIPT))
+        agent, client = _agent(list(script), tools=tools)
         await _apply(agent).run("go")
         before, after = _sizes(plain_client), _sizes(client)
         assert before[0] == after[0]
@@ -379,9 +440,9 @@ class TestFlagOn:
         bound()
         _run_org(monkeypatch)
         _flag(monkeypatch, OTHER)
-        agent, client = _agent(list(SCRIPT))
+        agent, client = _agent(list(SCRIPT), tools=_tools())
         await _apply(agent).run("go")
-        assert _big() in _tool_texts(client.requests[2])
+        assert _tool_texts(client.requests[3]) == [LONG, LONG, "three rows"]
 
     async def test_with_the_spill_on_a_spill_keeps_its_handle_and_a_mid_result_is_cut(
             self, bound, monkeypatch) -> None:
@@ -392,12 +453,12 @@ class TestFlagOn:
         _run_org(monkeypatch)
         _flag(monkeypatch, "*", mode="on")
         agent, client = _agent(
-            [("call", "fetch_rows", {}), ("call", "fetch_50k", {}), ("text", "Done.")],
-            tools=[fetch_rows, fetch_50k, read_tool_result])
+            [("call", "mcp_100k", {}), ("call", "mcp_rows", {}), ("text", "Done.")],
+            tools=[_mcp("mcp_100k", _big()), _mcp("mcp_rows", LONG), read_tool_result])
         await _apply(agent).run("go")
         spilled, cut = _tool_texts(client.requests[2])
         assert re.search(r"Stored result tr_[0-9a-f]{8}: 100,000 chars", spilled)
-        assert "of 50,000 characters" in _note(cut)
+        assert f"of {len(LONG):,} characters" in _note(cut)
 
     async def test_an_agent_with_no_read_tool_gets_the_cut_and_no_handle(
             self, bound, monkeypatch) -> None:
@@ -407,12 +468,13 @@ class TestFlagOn:
         bound()
         _run_org(monkeypatch)
         _flag(monkeypatch, "*", mode="on")
-        agent, client = _agent(list(SCRIPT), tools=[fetch_rows, fetch_small])
+        agent, client = _agent(
+            [("call", "mcp_100k", {}), ("text", "Done.")], tools=[_mcp("mcp_100k", _big())])
         view = _apply(agent)
         [provider] = view.context_providers
         assert (provider.mode, provider.trim_chars) == ("shadow", CUT)
         await view.run("go")
-        cut = _tool_texts(client.requests[2])[0]
+        [cut] = _tool_texts(client.requests[1])
         assert "Stored result" not in cut and _note(cut)
 
     async def test_the_size_line_stays_and_a_cut_logs_counts_only(
@@ -423,15 +485,47 @@ class TestFlagOn:
         lines: list[dict[str, Any]] = []
         monkeypatch.setattr(trs._log, "info", lambda event, **kw: lines.append(
             {"event": event, **kw}))
-        agent, _ = _agent(list(SCRIPT))
+        agent, _ = _agent(list(SCRIPT), tools=_tools())
         await _apply(agent).run("go")
         sizes = [e for e in lines if e["event"] == "tool_result.size"]
-        assert [e["tool"] for e in sizes] == ["fetch_rows", "fetch_small"]
+        assert [e["tool"] for e in sizes] == ["mcp_rows", "first_party_rows", "fetch_small"]
         assert set(sizes[0]) == {"event", "tool", "chars", "tokens", "source",
                                  "untrusted", "would_spill", "oversize", "mode"}
         [cut] = [e for e in lines if e["event"] == "tool_result.trimmed"]
-        assert cut["tool"] == "fetch_rows" and cut["chars"] == BIG and cut["limit"] == CUT
+        assert cut["tool"] == "mcp_rows" and cut["chars"] == len(LONG) and cut["limit"] == CUT
         assert "row 0000" not in json.dumps(lines)
+
+
+async def test_through_the_mcp_gate_the_cut_sits_in_one_closed_frame(monkeypatch) -> None:
+    """Rule 3 on the real path: the spill (and so the cut) runs inside the MCP
+    gate, so the gate frames the head, the note and the last line in ONE
+    block, and the END line closes it. Mutation: skip the cut -> no note in
+    the block -> red."""
+    pytest.importorskip("mcp", reason="mcp not installed")
+    from agent_framework import Content
+    from agent_framework._middleware import FunctionMiddlewarePipeline
+    from orchestrator import _maf_mcp
+
+    from tests.unit import test_mcp_result_untrusted_frame as mf
+
+    fn = mf._function()
+    ctx = mf._ctx(fn)
+    pipeline = FunctionMiddlewarePipeline(
+        mf._gate(fn, None), trs.SpillToolResults("off", SPILL, PREVIEW, CUT))
+    answer = f"{mf.INJECTION}\n{LONG}"
+
+    async def _remote(_context: Any) -> Any:
+        _maf_mcp._note_server_answer()
+        return [Content.from_text(answer)]
+
+    result = await mf._bounded(pipeline.execute(ctx, _remote))
+    text = result if isinstance(result, str) else mf._only_text(result)
+    token = mf._assert_one_frame(text)
+    [(_label, _token, inner)] = mf._blocks(text)
+    assert text.rstrip("\n").endswith(f"<<<END MCP RESULT {token}>>>")
+    lines = inner.strip("\n").splitlines()
+    assert MIDDLE_RE.match(lines[-2]) and lines[-1] == NEXT
+    assert len(text) < len(answer)
 
 
 class _Recorder(FunctionMiddleware):
@@ -462,31 +556,50 @@ async def test_the_number_check_reads_the_full_text(bound) -> None:
 
     bound()
     seen: list[str] = []
-    agent, client = _agent(list(SCRIPT))
+    agent, client = _agent([("call", "mcp_rows", {}), ("text", "Done.")],
+                           tools=[_mcp("mcp_rows", LONG)])
     view = agent_with_providers(agent, [
         ToolResultSpillProvider("off", SPILL, PREVIEW, trim_chars=CUT), _RecorderProvider(seen)])
     await view.run("go")
-    assert seen[0] == _big()
-    assert len(_tool_texts(client.requests[2])[0]) <= CUT + 500
+    assert seen[0] == LONG
+    assert len(_tool_texts(client.requests[1])[0]) <= CUT + 500
 
 
-@pytest.mark.parametrize("name", ["narrow_and_read", "read_tool_result", "ask_questions",
-                                  "load_skill_tools", "find_tools"])
-async def test_an_exempt_tool_stays_whole(bound, name: str) -> None:
-    """Rule 5 and ``TRIM_EXEMPT``. Mutation: drop the exempt test -> red."""
-    bound()
-
-    async def long_answer() -> str:
-        return _big(40_000)
-
-    function = FunctionTool(func=long_answer, name=name, description="x")
+async def _through_the_spill(function: Any, text: str) -> Any:
     context = FunctionInvocationContext(function=function, arguments={})
 
     async def call_next() -> None:
-        context.result = _big(40_000)
+        context.result = text
 
     await SpillToolResults("off", SPILL, PREVIEW, CUT).process(context, call_next)
-    assert context.result == _big(40_000)
+    return context
+
+
+@pytest.mark.parametrize("name", ["narrow_and_read", "read_tool_result", "ask_questions"])
+async def test_an_exempt_tool_stays_whole(bound, name: str) -> None:
+    """Rule 5, also for a tool with the MCP shape. Mutation: drop the exempt
+    test -> red."""
+    bound()
+    context = await _through_the_spill(_mcp(name, LONG), LONG)
+    assert context.result == LONG
+
+
+@pytest.mark.parametrize("name", [
+    "read_attachment", "notes_meeting_note", "read_page", "read_page_version",
+    "fetch_page", "read_whatsapp_chat", "search_whatsapp", "data_query",
+    "crm_get_record", "crm_list_records", "load_skill_tools", "find_tools"])
+async def test_a_first_party_tool_of_any_name_stays_whole(bound, name: str) -> None:
+    """The review named these first-party tools. CTX-2 bounds each one, and
+    the cut needs no list of them. Mutation: cut a tool that is not MCP -> red."""
+    bound()
+
+    async def answer() -> str:
+        return LONG
+
+    context = await _through_the_spill(
+        FunctionTool(func=answer, name=name, description="x"), LONG)
+    assert context.result == LONG
+    assert trs.TRIMMED_KEY not in context.metadata
 
 
 async def test_compute_run_keeps_the_full_text_of_a_cut_result(bound) -> None:
@@ -494,7 +607,7 @@ async def test_compute_run_keeps_the_full_text_of_a_cut_result(bound) -> None:
     under its ref, and the model reads the cut with the marker. Mutation: keep
     the text of the cut -> ``compute_run`` reads a part -> red."""
     bound()
-    function = FunctionTool(func=fetch_rows, name="fetch_rows", description="x")
+    function = _mcp("mcp_rows", _big())
     context = FunctionInvocationContext(function=function, arguments={})
 
     async def tool_body() -> None:
@@ -510,124 +623,6 @@ async def test_compute_run_keeps_the_full_text_of_a_cut_result(bound) -> None:
     assert marker and _note(text)
     kept = trs.peek(marker.group(1))
     assert kept is not None and kept[0] == _big()
-
-
-# ── (b) The cut skips a tool whose owner bounds its answer (CTX-2) ─────────
-
-
-def _ctx2_tools() -> dict[str, Any]:
-    """Each tool whose owner bounds its answer at 56,000 characters (task
-    5890), as the chat gets it."""
-    from acb_skills import (
-        company_search_tools,
-        crm_tools,
-        history_tools,
-        notes_read_tools,
-        studio_tools,
-        team_chat_tools,
-    )
-    from orchestrator import data_tools
-    from skill_projects import reads
-
-    from tests.unit._native_maf_harness import load_agent_module
-
-    [data_query] = data_tools.build_tools(data_tools.Binding(ORG, MEMBER, has=lambda _: True))
-    crm_agent = load_agent_module("apps/agents/agent-crm")
-    mail_agent = load_agent_module("apps/agents/agent-email-assistant")
-    found = {fn.__name__: fn for fn in crm_tools.CRM_TOOLS}
-    found |= {fn.__name__: fn for fn in team_chat_tools.TEAM_CHAT_TOOLS}
-    found.update(
-        data_query=data_query,
-        notes_meeting=notes_read_tools.notes_meeting,
-        query_history=history_tools.query_history,
-        search_company=company_search_tools.search_company,
-        search_company_dated=company_search_tools.search_company_dated,
-        studio_app_read=studio_tools.studio_app_read,
-        task_detail=reads.task_detail,
-        read_thread=mail_agent.read_thread,
-        get_timeline=crm_agent.get_timeline,
-    )
-    return found
-
-
-def test_each_ctx2_tool_carries_the_whole_answer_mark() -> None:
-    """The review named crm_get_record, crm_change_history, data_query,
-    notes_meeting and the history tool. Mutation: drop one ``keep_whole`` ->
-    red."""
-    tools = _ctx2_tools()
-    for name in ("crm_list_records", "crm_get_record", "crm_change_history", "data_query",
-                 "notes_meeting", "query_history"):
-        assert name in tools
-    assert [name for name, fn in tools.items() if not keeps_whole(fn)] == []
-    assert not keeps_whole(fetch_rows) and not keeps_whole(None)
-
-
-def test_the_mark_reads_through_each_wrapper() -> None:
-    """A pack wrapper or a guard uses ``functools.wraps``, and OA-8b swaps the
-    function of a copied ``FunctionTool``. The mark stays in view."""
-    async def answer() -> str:
-        return "x"
-
-    marked = keep_whole(answer)
-
-    @functools.wraps(marked)
-    async def outer() -> str:
-        return await marked()
-
-    outer.__dict__.pop("__whole_answer__", None)  # only __wrapped__ is left
-    tool_of_outer = FunctionTool(func=outer, name="answer", description="x")
-    assert keeps_whole(outer) and keeps_whole(tool_of_outer)
-    assert keeps_whole(types.SimpleNamespace(func=types.SimpleNamespace(__wrapped__=marked)))
-
-
-@pytest.mark.parametrize("name", ["crm_list_records", "crm_get_record", "data_query",
-                                  "notes_meeting", "query_history"])
-async def test_a_bounded_answer_stays_whole_with_the_flag_on(bound, name: str) -> None:
-    """A 22K answer of a CTX-2 tool, where the cut is 16K. Mutation: drop
-    the ``keeps_whole`` test of ``_trim`` -> red."""
-    bound()
-    fn = _ctx2_tools()[name]
-    function = fn if isinstance(fn, FunctionTool) else FunctionTool(
-        func=fn, name=name, description="x")
-    context = FunctionInvocationContext(function=function, arguments={})
-    answer = json.dumps({"rows": [{"n": i, "v": "w" * 40} for i in range(380)],
-                         "more": True})
-    assert 20_000 < len(answer) < 24_000
-
-    async def call_next() -> None:
-        context.result = answer
-
-    await SpillToolResults("off", SPILL, PREVIEW, CUT).process(context, call_next)
-    assert context.result == answer
-    assert trs.TRIMMED_KEY not in context.metadata
-
-
-async def test_a_bounded_tool_reaches_the_model_whole_through_a_run(
-        bound, monkeypatch) -> None:
-    """Through the seam and a real MAF run: a marked tool goes whole, and an
-    unmarked one of the same size is cut with its last line kept."""
-    bound()
-    _run_org(monkeypatch)
-    _flag(monkeypatch, "*")
-    answer = _big(22_000) + "\nMore: call again with page=2"
-
-    @keep_whole
-    async def bounded_rows(page: int = 1) -> str:
-        """A fake tool whose owner bounds its answer."""
-        return answer
-
-    async def plain_rows(page: int = 1) -> str:
-        """A fake tool with no bound of its own."""
-        return answer
-
-    agent, client = _agent(
-        [("call", "bounded_rows", {}), ("call", "plain_rows", {}), ("text", "Done.")],
-        tools=[bounded_rows, plain_rows])
-    await _apply(agent).run("go")
-    whole, cut = _tool_texts(client.requests[2])
-    assert whole == answer
-    assert len(cut) < len(answer) and MIDDLE_RE.match(cut.splitlines()[-2])
-    assert cut.splitlines()[-1] == "More: call again with page=2"
 
 
 # ── (a) The pack before step 1 ──────────────────────────────────────────────

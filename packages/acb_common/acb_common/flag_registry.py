@@ -2869,9 +2869,9 @@ class FlagRegistry(BaseSettings):
     # ── Small chat messages (task 6399, AROH-GEMINI 12) ─────────────────────
     #
     # `small_messages_orgs` lists the organization ids, or `*` for each one,
-    # whose chat sends fewer tokens in each model step. A tool result longer
-    # than SMALL_MESSAGES_RESULT_CHARS reaches the model as its head and one
-    # note line. A pack whose `find_tools` tool ran becomes sticky, so the
+    # whose chat sends fewer tokens in each model step. An MCP tool result
+    # longer than SMALL_MESSAGES_RESULT_CHARS reaches the model as its head,
+    # one note line and its last line. A first-party result stays whole. A pack whose `find_tools` tool ran becomes sticky, so the
     # next turn loads it before the first step. Empty means off, the default,
     # and the chat path is then byte for byte as before. Aroh turns it on in
     # deploy/gcp/env/app.env.template. The one reader is

@@ -39,12 +39,13 @@ Rules that bind:
    owner. Each eviction pass logs ONE ``tool_result.evicted`` line. A read of
    an evicted ref answers :data:`NOT_FOUND`.
 7. **The cut (task 6399).** For an org of ``SMALL_MESSAGES_ORGS``, the same
-   middleware cuts a result that did not spill and is longer than
-   ``SMALL_MESSAGES_RESULT_CHARS`` (:func:`trim`). The model reads the head,
-   one note line and, when it is safe, the last line. No ref exists. Rules
-   3, 4 and 5 hold for the cut too. A tool whose owner bounds its answer
-   (CTX-2, ``small_messages_flag.keep_whole``) is never cut. ``compute_run``
-   keeps the full text (:data:`TRIMMED_KEY`).
+   middleware cuts the result of an MCP tool (an outside system) that did
+   not spill and is longer than ``SMALL_MESSAGES_RESULT_CHARS`` (:func:`trim`).
+   The model reads the head, one note line and, when it is safe, the last
+   line. No ref exists. Rules 3, 4 and 5 hold for the cut too. A first-party
+   tool and an MCP loader are never cut: CTX-2 (task 5890) bounds each
+   first-party answer by owner decision, so a cut of it can only lose the
+   next step. ``compute_run`` keeps the full text (:data:`TRIMMED_KEY`).
 
 The logs hold the tool name, counts and flags. They hold no result text.
 """
@@ -63,10 +64,10 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_common.brand import branded
-from acb_common.small_messages_flag import keeps_whole
 from agent_framework import ContextProvider, FunctionMiddleware
 
 from acb_skills.egress import (
+    MCP_LOADER_KEY,
     UNTRUSTED_INPUT_AGENTS,
     _from_mcp,
     is_delegation_tool,
@@ -606,10 +607,10 @@ TRIM_NOTE_MIDDLE = ("[cut: the middle of the result is not shown, {cut:,} of {to
 #: an offset line or a ``"more"`` line is short.
 TRIM_TAIL_MAX = 300
 
-#: Task 6399: the tools whose answer is never cut, beside :data:`EXEMPT_TOOLS`
-#: and the delegation tools. Their answer holds the rules block of each pack
-#: that they load, which is first-party text with its own bound.
-TRIM_EXEMPT: frozenset[str] = frozenset({"load_skill_tools", "find_tools"})
+#: The most characters that the note and the kept last line add to a cut. A
+#: result at or under the limit plus this room stays whole, so a cut never
+#: makes a result longer and always saves tokens.
+TRIM_ROOM = len(TRIM_NOTE_MIDDLE.format(cut=10**12, total=10**12)) + TRIM_TAIL_MAX + 2
 
 #: Task 6399: the key of ``FunctionInvocationContext.metadata`` that holds the
 #: full text of a result that :class:`SpillToolResults` cut. Only
@@ -643,19 +644,33 @@ def trim(text: str, limit: int, hint: str = "") -> str:
     The last line often holds the next step: a page line, an ``offset=``
     line or ``"more": true``. With it, the note is :data:`TRIM_NOTE_MIDDLE`,
     else :data:`TRIM_NOTE`. A hint of the tool (DATA-2f) goes on its own line
-    before the note. Nothing is stored, so no ref exists. A text of *limit*
-    characters or fewer comes back as it was."""
-    if len(text) <= limit:
+    before the note. Nothing is stored, so no ref exists.
+
+    A text of at most *limit* + :data:`TRIM_ROOM` characters comes back as it
+    was, and so does a text that the cut would not make shorter."""
+    if len(text) <= limit + TRIM_ROOM:
         return text
     body, end = _framed_head(text, limit)
     if is_spill_hint(hint):
         body += hint + "\n"
     start = _tail_start(text, end)
     if start < 0:
-        return body + TRIM_NOTE.format(cut=len(text) - end, total=len(text))
-    tail = text.rstrip("\n")[start:]
-    note = TRIM_NOTE_MIDDLE.format(cut=len(text) - end - len(tail), total=len(text))
-    return f"{body}{note}\n{tail}"
+        out = body + TRIM_NOTE.format(cut=len(text) - end, total=len(text))
+    else:
+        tail = text.rstrip("\n")[start:]
+        note = TRIM_NOTE_MIDDLE.format(cut=len(text) - end - len(tail), total=len(text))
+        out = f"{body}{note}\n{tail}"
+    return out if len(out) < len(text) else text
+
+
+def _cut_source(function: Any) -> bool:
+    """True for a tool whose result the cut may cut: an MCP tool, and not an
+    MCP loader. A first-party tool is never one, so a new first-party tool
+    is whole with no mark (task 6399, round 3)."""
+    if not _from_mcp(function):
+        return False
+    props = getattr(function, "additional_properties", None)
+    return not (callable(getattr(props, "get", None)) and props.get(MCP_LOADER_KEY) is True)
 
 
 def spill_result(text: str, tool: str, limit: int, *,
@@ -702,12 +717,13 @@ class SpillToolResults(FunctionMiddleware):
     In ``shadow`` it only logs one ``tool_result.size`` line per result.
 
     Task 6399: with *trim_chars* above 0 (``SMALL_MESSAGES_ORGS`` names the
-    org of the run), a result that did not spill and is longer than
-    *trim_chars* reaches the model as :func:`trim` gives it. The rules of the
+    org of the run), the result of an MCP tool that did not spill and is
+    longer than *trim_chars* reaches the model as :func:`trim` gives it. A
+    first-party result stays whole (:func:`_cut_source`). The rules of the
     spill hold: the cut runs after ``call_next``, so the number check inside
     read the full text (rule 4), an open frame closes (rule 3), and the
-    exempt tools stay whole (rule 5, and :data:`TRIM_EXEMPT`). With 0, the
-    default, the middleware is as it was.
+    exempt tools stay whole (rule 5). With 0, the default, the middleware is
+    as it was.
     """
 
     def __init__(self, mode: str, spill_chars: int, preview_chars: int,
@@ -762,16 +778,16 @@ class SpillToolResults(FunctionMiddleware):
         return True
 
     def _trim(self, context: Any, function: Any, name: str, text: str) -> None:
-        """Task 6399: cut *text* to :attr:`trim_chars`, when it is longer and
-        the tool is not in :data:`TRIM_EXEMPT` and carries no whole-answer
-        mark (``small_messages_flag.keeps_whole``, CTX-2). The full text goes into the
-        metadata of the call (:data:`TRIMMED_KEY`), for :class:`KeepForCompute`.
-        One ``tool_result.trimmed`` line holds the counts and no text."""
-        if self.trim_chars <= 0 or len(text) <= self.trim_chars or name in TRIM_EXEMPT:
-            return
-        if keeps_whole(function):
+        """Task 6399: cut the result *text* of an MCP tool to :attr:`trim_chars`
+        (:func:`_cut_source`, :func:`trim`). A first-party result stays whole.
+        The full text goes into the metadata of the call (:data:`TRIMMED_KEY`),
+        for :class:`KeepForCompute`. One ``tool_result.trimmed`` line holds
+        the counts and no text."""
+        if self.trim_chars <= 0 or not _cut_source(function):
             return
         cut = trim(text, self.trim_chars, _spill_hint(function, text))
+        if cut == text:
+            return
         context.result = cut
         meta = getattr(context, "metadata", None)
         if isinstance(meta, dict):
@@ -982,9 +998,9 @@ __all__ = [
     "SPILL_HINTS",
     "TOOLS",
     "TRIMMED_KEY",
-    "TRIM_EXEMPT",
     "TRIM_NOTE",
     "TRIM_NOTE_MIDDLE",
+    "TRIM_ROOM",
     "TRIM_TAIL_MAX",
     "KeepForCompute",
     "KeepForComputeProvider",
