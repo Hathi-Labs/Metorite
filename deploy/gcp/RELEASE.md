@@ -80,7 +80,9 @@ before it and the new one.
    unit. It keeps the unit files of the new sha in
    `/usr/local/lib/aroh/units/<sha>`. Each live unit gets the files of its
    own folder when it starts in the switch. So a refusal or a rollback
-   keeps the unit files of the code that runs (task 6378). ⚠️ Caddy restarts when
+   keeps the unit files of the code that runs (task 6378).
+   ⚠️ The first release with this change saves the units installed then
+   as the set of the live sha. Check that no release was refused before it. ⚠️ Caddy restarts when
    its rendered file changed. That is the first release (the side ports).
    It is also the first release after each change of the template. Each
    restart is a blip of about 1 to 2 seconds on all sites.

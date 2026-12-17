@@ -226,10 +226,14 @@ zdr_live_stop() {
 # folder (units.sh), so a step that goes back, or a rollback, never starts
 # old code with the unit files of a newer release (task 6378).
 zdr_live_start() {
-  local live_sha
+  local live_sha rc=0
   live_sha="$(zdr_sha_of "$(zdr_live_dir)")"
-  units_install "$live_sha" \
-    || note "no unit set for ${live_sha:0:12}: the units installed now stay"
+  units_install "$live_sha" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) note "no unit set for ${live_sha:0:12}: the units installed now stay" ;;
+    *) printf '!! [aroh] the unit set of %s did not install. No live unit starts.\n' "${live_sha:0:12}" >&2; return 1 ;;
+  esac
   systemctl daemon-reload
   systemctl start acb-customer-console.service
   wait_code acb-customer-console http://127.0.0.1:8090/health 90 '^200$' || return 1

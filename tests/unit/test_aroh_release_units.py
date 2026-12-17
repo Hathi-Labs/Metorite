@@ -159,3 +159,51 @@ def test_a_release_stores_the_new_set_and_installs_it_only_at_the_live_start() -
     assert "units_install" in installed
     # No other install of a live unit file is left in bootstrap.sh.
     assert 'install -m 0644 "$HOSTINGER_DIR/' not in boot
+
+
+def test_a_failed_copy_fails_closed_and_is_never_reported_as_installed(tmp_path: Path) -> None:
+    """Review of PR 4647: the callers run units_install after `||`, where
+    `set -e` is off. A failed copy must still return non-zero."""
+    old = _clone(tmp_path, "old")
+    r = _sh(tmp_path, f'units_stage {OLD} "{old}"\n')
+    assert r.returncode == 0, r.stderr
+    conf = tmp_path / "store" / OLD / "acb-gateway.service.d" / "50-hardening.conf"
+    conf.chmod(0)
+    try:
+        r = _sh(tmp_path, f'rc=0; units_install {OLD} || rc=$?; echo "rc=$rc"\n')
+    finally:
+        conf.chmod(0o644)
+    assert "rc=2" in r.stdout, (r.stdout, r.stderr)
+    assert "installed the unit set" not in r.stdout
+    # The same for a stage from a clone with an unreadable drop-in.
+    (old / "deploy" / "hostinger" / "acb-gateway.service.d" / "50-hardening.conf").chmod(0)
+    try:
+        r = _sh(tmp_path, f'rc=0; units_stage {NEW} "{old}" || rc=$?; echo "rc=$rc"\n')
+    finally:
+        (old / "deploy" / "hostinger" / "acb-gateway.service.d" / "50-hardening.conf").chmod(0o644)
+    assert "rc=1" in r.stdout, (r.stdout, r.stderr)
+    assert not (tmp_path / "store" / NEW).exists()
+    assert not list((tmp_path / "store").glob(".stage.*"))
+
+
+def test_install_refuses_a_name_that_is_not_a_sha_even_when_a_folder_has_it(tmp_path: Path) -> None:
+    clone = _clone(tmp_path, "x")
+    r = _sh(tmp_path, f'units_stage {OLD} "{clone}"\ncp -r "$AROH_UNITS_STORE/{OLD}" "$AROH_UNITS_STORE/latest"\n'
+                      'rc=0; units_install latest || rc=$?; echo "rc=$rc"\n')
+    assert "rc=1" in r.stdout and "not a full sha" in r.stderr, (r.stdout, r.stderr)
+    assert not list((tmp_path / "etc").iterdir())
+
+
+def test_the_live_start_stops_when_a_set_does_not_install() -> None:
+    start = _function(_read(GCP / "release.sh"), "zdr_live_start")
+    assert "units_install \"$live_sha\" || rc=$?" in start
+    assert "*) printf" in start and "return 1 ;;" in start
+
+
+def test_the_edge_deny_is_checked_on_the_set_that_goes_live() -> None:
+    dep = _read(GCP / "deploy.sh")
+    check = dep.split('say "4b. The checks of the MCP edge"', 1)[1].split("probe_rc=0", 1)[0]
+    assert '"$AROH_UNITS_STORE/$sha/acb-agent-edge.service.d/"*.conf' in check
+    before_restart = dep.split("systemctl restart acb-agent-edge.service", 1)[0].rsplit("\n\n", 1)[1]
+    assert "systemctl show -p IPAddressDeny --value acb-agent-edge.service" in before_restart
+    assert "systemctl stop acb-agent-edge.service" in before_restart
