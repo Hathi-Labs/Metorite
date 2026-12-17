@@ -5,6 +5,7 @@ import {
   type GraphNode,
   type GraphOptions,
   COLUMN_GAP,
+  CURVE_GAP,
   GRAPH_H,
   GRAPH_W,
   ROOT_ID,
@@ -667,7 +668,11 @@ describe("AMR-20: no machine level with Group by machine off (task 4374)", () =>
     expect(TREE_X.person + GRAPH_W.person).toBeLessThan(TREE_X.orch);
     // The gaps stay: 94 for a line label, the column gap before the sub-agents, the trunk room before the rail.
     expect(TREE_X.session - (TREE_X.orch + GRAPH_W.orch)).toBe(94);
-    expect(TREE_X.sub - (TREE_X.session + GRAPH_W.session)).toBe(COLUMN_GAP);
+    // AMR-27: the gap right of a person, a machine and an agent is at least 64, for the trunk and its round turn.
+    expect(TREE_X.sub - (TREE_X.session + GRAPH_W.session)).toBe(CURVE_GAP);
+    expect(TREE_X.orch - (TREE_X.person + GRAPH_W.person)).toBeGreaterThanOrEqual(64);
+    expect(TREE_X_BY_MACHINE.machine - (TREE_X_BY_MACHINE.person + GRAPH_W.person)).toBeGreaterThanOrEqual(64);
+    expect(TREE_X_BY_MACHINE.orch - (TREE_X_BY_MACHINE.machine + GRAPH_W.machine)).toBeGreaterThanOrEqual(64);
     expect(TREE_X.rail - (TREE_X.sub + GRAPH_W.sub)).toBe(TREE_X_BY_MACHINE.rail - (TREE_X_BY_MACHINE.sub + GRAPH_W.sub));
   });
   it("hangs the lanes of an orchestrator under it when they run on another machine, each card with its own host chip", () => {

@@ -117,7 +117,7 @@ describe("copy for each error code", () => {
   });
   it("covers every real gateway code with a cause and a fix", () => {
     const codes = [
-      "scope_missing", "scope_extra", "no_refresh_token", "no_code", "exchange_failed", "forbidden",
+      "scope_missing", "scope_extra", "no_refresh_token", "no_code", "exchange_failed", "forbidden", "service_off",
       "too_many_pages", "no_sync_token", "response_too_large", "delta_incomplete", "delta_paging",
       "rate_limited_429", "graph_503", "token_400", "invalid_grant", "server_error", "bad_request",
       "bad_answer", "bad_reply", "not_found", "no_calendar", "no_calendar_id", "calendar_not_created",
@@ -132,6 +132,10 @@ describe("copy for each error code", () => {
       "The consent did not include calendar access. Press Connect and allow every box.",
     );
     expect(errorCopy("forbidden", "google").text).toContain("Ask your administrator");
+    // Task 5844: the API is off in our own project, so no administrator can help.
+    const off = errorCopy("service_off", "google");
+    expect(off.text).toBe("Calendar sync is not ready at Metorite yet. We have been told. Try again in an hour.");
+    expect(errorCopy("service_off", "google", "sync").text).toBe(off.text);
   });
   it("words transport, guard_refused, rate_limited and unauthorized for each provider", () => {
     expect(errorCopy("transport", "google").text).toBe("Metorite could not reach Google. It will try again in a minute.");

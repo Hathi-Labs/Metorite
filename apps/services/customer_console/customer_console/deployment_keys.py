@@ -7,7 +7,8 @@ Spec: ``project-docs/specs/customer_console.md`` §8 gates 7 and 8, and §6
 🔴 **OWNER-GATE.** Minting a REAL key, and growing a real key's capabilities,
 is the owner's act. This module is the tool for that act. It is safe for an
 agent to build it and to run it against a scratch database. It is not safe for
-an agent to run it against the live Console database.
+an agent to run ``mint`` or ``grant`` against the live Console database.
+``register`` mints nothing, and each Aroh release runs it (below).
 
 **Why a CLI and not a route.** The Console has deliberately NO HTTP route that
 issues or widens a deployment key (``customer_console/AGENTS.md``): a route
@@ -15,7 +16,12 @@ would put the widest credential a box holds one HTTP call away from anybody
 who holds an operator session. A CLI needs the database URL, which only the
 Console box holds.
 
-Two commands::
+Three commands::
+
+    # Register a box and NOTHING else: no key is minted, so no secret exists.
+    # It is safe to run again. deploy/gcp/deploy.sh runs it on each release.
+    uv run python -m customer_console.deployment_keys register \\
+        --deployment-label aroh-prod --base-url https://api.aroh.si
 
     # Register a box (if it is new), name its app, and mint one key for it.
     uv run python -m customer_console.deployment_keys mint \\
@@ -29,6 +35,13 @@ Two commands::
 ``mint`` prints the token ONCE, on stdout, and the prefix. Only the hash is
 stored, so a lost token is replaced by a new mint, never read back. Each
 command needs ``CUSTOMER_CONSOLE_DATABASE_URL``.
+
+``register`` writes one row that names a box, as ``mint`` does for a new box
+(task 6003). It mints no key. It lets an OPERATOR place an organization on this
+box: ``POST /orgs/provision`` answers 404 before the row and works after it.
+So the row gives a person with the operator credential one more box to choose,
+and it gives nobody a credential. Gates 6 and 7 of ``customer_console.md`` §8
+stay as they are.
 """
 from __future__ import annotations
 
@@ -61,6 +74,7 @@ __all__ = [
     "main",
     "mint",
     "parse_capabilities",
+    "register",
 ]
 
 #: Every capability a deployment key may carry, from the ONE place that names
@@ -197,6 +211,23 @@ def mint(
     )
 
 
+def register(conn: Connection, *, deployment_label: str, base_url: str) -> bool:
+    """Register the box *deployment_label*. True when this call made the row.
+
+    It mints no key. A box that exists stays as it is: its ``base_url`` does
+    not change, and its keys and placements are not read.
+    """
+    label, url = deployment_label.strip(), base_url.strip()
+    if not label:
+        raise KeyRefused("name the deployment")
+    if not url.startswith("https://"):
+        raise KeyRefused("the base URL must start with https://")
+    if store.deployment_by_label(conn, label=label) is not None:
+        return False
+    store.insert_deployment(conn, label=label, base_url=url)
+    return True
+
+
 def grant(conn: Connection, *, prefix: str, capabilities: tuple[str, ...]) -> list[str]:
     """Add *capabilities* to the live key *prefix*. Returns the new set.
 
@@ -216,7 +247,10 @@ def grant(conn: Connection, *, prefix: str, capabilities: tuple[str, ...]) -> li
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="python -m customer_console.deployment_keys",
-        description="Mint a deployment key, or add capabilities to one (OWNER-GATE).",
+        description=(
+            "Register a box, mint a deployment key, or add capabilities to a key. "
+            "mint and grant are OWNER-GATE."
+        ),
     )
     sub = ap.add_subparsers(dest="command", required=True)
 
@@ -227,6 +261,10 @@ def _parser() -> argparse.ArgumentParser:
     m.add_argument("--app", help=f"the app the box serves: {sorted(apps.KNOWN_APPS)}")
     m.add_argument("--label", help="a label for the key")
     m.add_argument("--created-by", help="who mints, for the record")
+
+    r = sub.add_parser("register", help="register a box, with no key")
+    r.add_argument("--deployment-label", required=True)
+    r.add_argument("--base-url", required=True)
 
     g = sub.add_parser("grant", help="add capabilities to a live key")
     g.add_argument("--prefix", required=True, help="cc_depl_<prefix>, never the token")
@@ -248,6 +286,16 @@ def main(
 
         engine = get_engine()
     try:
+        if args.command == "register":
+            with engine.begin() as conn:
+                made_row = register(
+                    conn,
+                    deployment_label=args.deployment_label,
+                    base_url=args.base_url,
+                )
+            # One word on stdout, which deploy/gcp/deploy.sh reads.
+            print("created" if made_row else "present", file=out)
+            return 0
         caps = parse_capabilities(args.capabilities)
         with engine.begin() as conn:
             if args.command == "mint":

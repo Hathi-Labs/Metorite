@@ -115,6 +115,29 @@ def empty_list(_call: dict) -> dict:
     return {"rows": [], "total": 0, "reports": [], "people": [], "agents": []}
 
 
+# ── The agent tools of the member's own chat (FORGE-W4) ────────────────────
+
+#: The one machine of the member in the shared suites.
+AGENT_PLACE_ID = "a7f9fad5-d9cb-469f-a165-70867728950e"
+
+
+def open_agent_chat(monkeypatch: Any) -> None:
+    """The member's own chat, with ``AGENT_CHAT_START_ORGS`` on and one machine
+    that starts now. ``test_start_agent_tool.py`` holds the gate itself."""
+    from acb_skills import integrations_admin_tools
+    from skill_projects import agent_starts
+
+    async def places() -> tuple[list[dict[str, Any]], str]:
+        return [{
+            "id": AGENT_PLACE_ID, "client_name": "Claude Code", "scopes": ["projects:write"],
+            "place": {"name": "metorite-home", "detail": "Server, Claude Code", "starts": "now",
+                      "starts_text": "Starts right away", "offer": True, "order": 0},
+        }], ""
+
+    monkeypatch.setattr(integrations_admin_tools, "my_agent_connections", places)
+    monkeypatch.setattr(agent_starts, "_closed", lambda **_kw: "")
+
+
 # ── The confirmation gate, stubbed both ways (the CRM fakes' shape) ─────────
 
 

@@ -122,11 +122,19 @@ class _AskDb:
             out.append(dict(row))
         return out
 
+    def settled_asks(self, org, *, thread_id, actor_email, request_ids):
+        return [
+            rid for (o, rid), row in self.rows.items()
+            if o == org and rid in request_ids and row["thread_id"] == thread_id
+            and row["actor_email"] == actor_email.lower()
+            and row["state"] in pending_ask.SETTLED
+        ]
+
 
 @pytest.fixture
 def ask_db(monkeypatch):
     db = _AskDb()
-    for name in ("insert_ask", "move_ask", "read_ask", "waiting_asks"):
+    for name in ("insert_ask", "move_ask", "read_ask", "waiting_asks", "settled_asks"):
         monkeypatch.setattr(pending_ask, name, getattr(db, name))
     # HRD-22b: the second witness of a late grant is a Postgres read, and these
     # rows are in memory. No twin ran in a scene of this file. A test of the
@@ -642,7 +650,8 @@ def test_with_the_flag_off_no_row_is_read(ask_db, liveness, db_down, monkeypatch
 # 6. The chat draws the card again, from the server
 # ---------------------------------------------------------------------------
 
-def _pending(monkeypatch, *, can_send: bool, thread_id: str, email: str = _ALICE):
+def _pending(monkeypatch, *, can_send: bool, thread_id: str, email: str = _ALICE,
+             ids: str | None = None):
     from acb_auth import UserContext, UserRole, get_current_user
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -660,7 +669,88 @@ def _pending(monkeypatch, *, can_send: bool, thread_id: str, email: str = _ALICE
     app.dependency_overrides[get_current_user] = lambda: UserContext(
         email=email, role=UserRole.EMPLOYEE, organization_id=_ORG_A,
     )
-    return TestClient(app).get("/chat/pending-asks", params={"thread_id": thread_id})
+    params = {"thread_id": thread_id, **({"ids": ids} if ids is not None else {})}
+    return TestClient(app).get("/chat/pending-asks", params=params)
+
+
+# ASK-1b (task 5887, review of PR 4282, P1-2): a card goes only on PROOF.
+
+def test_a_failed_read_is_an_error_and_never_an_empty_list(flag_on, ask_db, monkeypatch):
+    """An empty list says "no card waits", and the chat takes cards away on it.
+    Mutation caught: the route answers ``[]`` for a database fault."""
+    _seed_open_row(ask_db, _ORG_A, "t-fault", _ALICE)
+
+    def _fault(*_a, **_k):
+        raise RuntimeError("the database went away")
+
+    for broken in ("waiting_asks", "settled_asks"):
+        with monkeypatch.context() as m:
+            m.setattr(pending_ask, broken, _fault)
+            res = _pending(m, can_send=True, thread_id="t-fault", ids="a" * 32)
+        assert res.status_code == 500, broken
+        assert "went away" not in res.text
+
+
+def test_only_an_answered_or_closed_row_proves_that_a_card_waits_no_more(
+    flag_on, ask_db, liveness, monkeypatch,
+):
+    """The proof names an id only for a row of THIS member, in THIS thread,
+    that reads answered or closed. A card with no row (its insert failed or is
+    slow), an open card and a card of another member prove nothing."""
+    tid = "t-proof"
+    answered = _seed_open_row(ask_db, _ORG_A, tid, _ALICE)
+    closed = _seed_open_row(ask_db, _ORG_A, tid, _ALICE)
+    parked = _seed_open_row(ask_db, _ORG_A, tid, _ALICE)
+    still_open = _seed_open_row(ask_db, _ORG_A, tid, _ALICE)
+    other_member = _seed_open_row(ask_db, _ORG_A, tid, "bob@a.test")
+    other_thread = _seed_open_row(ask_db, _ORG_A, "t-other", _ALICE)
+    other_org = _seed_open_row(ask_db, _ORG_B, tid, _ALICE)
+    for org, rid, state in (
+        (_ORG_A, answered, "answered"), (_ORG_A, closed, "closed"), (_ORG_A, parked, "parked"),
+        (_ORG_A, other_member, "answered"), (_ORG_A, other_thread, "answered"),
+        (_ORG_B, other_org, "answered"),
+    ):
+        ask_db.rows[(org, rid)]["state"] = state
+    no_row = "f" * 32
+    ids = ",".join([answered, closed, parked, still_open, other_member, other_thread,
+                    other_org, no_row, "not-an-id"])
+    res = _pending(monkeypatch, can_send=True, thread_id=tid, ids=ids)
+    assert res.status_code == 200
+    proven = {r["requestId"] for r in res.json() if r.get("state") == "settled"}
+    assert proven == {answered, closed}
+    # The cards that wait are listed as before, and none of them is proven.
+    assert {r["requestId"] for r in res.json() if "event" in r} == {parked, still_open}
+    # With no ids, nothing is proven: the list of before.
+    plain = _pending(monkeypatch, can_send=True, thread_id=tid)
+    assert not [r for r in plain.json() if "state" in r]
+
+
+def test_a_card_shown_again_under_its_own_id_is_never_proven(flag_on, ask_db, liveness, monkeypatch):
+    """The new-mail card comes back under its own id when the revise of a chat
+    message did not run. Its row still reads answered, and a run waits on it.
+    Mutation caught: the route trusts the row and drops ``waits_here``."""
+    tid = "t-again"
+    rid = _seed_open_row(ask_db, _ORG_A, tid, _ALICE)
+    ask_db.rows[(_ORG_A, rid)]["state"] = "answered"
+
+    class _Waits:
+        def done(self) -> bool:
+            return False
+
+    executor._pending_user_input[rid] = _Waits()
+    assert _pending(monkeypatch, can_send=True, thread_id=tid, ids=rid).json() == []
+    executor._pending_user_input.pop(rid, None)
+    assert _pending(monkeypatch, can_send=True, thread_id=tid, ids=rid).json() == [
+        {"requestId": rid, "state": "settled"}]
+
+
+def test_with_the_flag_off_nothing_is_proven(ask_db, liveness, monkeypatch):
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "chat_durable_asks", False)
+    rid = _seed_open_row(ask_db, _ORG_A, "t-off", _ALICE)
+    ask_db.rows[(_ORG_A, rid)]["state"] = "answered"
+    assert _pending(monkeypatch, can_send=True, thread_id="t-off", ids=rid).json() == []
 
 
 def test_the_chat_gets_its_parked_card_back(flag_on, ask_db, liveness, monkeypatch):

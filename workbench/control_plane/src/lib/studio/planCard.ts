@@ -50,6 +50,8 @@ export interface PlanCard {
   cost: string;
   approve: string;
   held: boolean;
+  /** STU-PLAN-CARD (task 5554): the org is on `STUDIO_CODE_FIRST_ORGS`, so Approve starts the build and the card reads in five seconds. Without it the card is the card of before. */
+  first: boolean;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -119,5 +121,6 @@ export function planFromEvent(raw: unknown): PlanCard | undefined {
     cost: text(raw.cost, 200),
     approve: text(raw.approve, 500),
     held: raw.held === true,
+    first: raw.first === true,
   };
 }

@@ -117,3 +117,15 @@ export function edgeMask(edges: { start: boolean; end: boolean }): string | unde
     : `${OPAQUE} 100%`;
   return `linear-gradient(to right, ${a}, ${b})`;
 }
+
+/** Call `act` each time that `el` gets narrower. Gives the function that stops it. */
+export function onNarrower(el: Element & { clientWidth: number }, act: () => void): () => void {
+  let width = el.clientWidth;
+  const ro = new ResizeObserver(() => {
+    const now = el.clientWidth;
+    if (now < width) act();
+    width = now;
+  });
+  ro.observe(el);
+  return () => ro.disconnect();
+}

@@ -36,11 +36,16 @@ import {
   questionsPage,
   questionsQuery,
   readOnlyLine,
+  ADDRESSEE_GONE_TEXT,
+  addresseeGoneLine,
+  goneAddressee,
+  goneOfRow,
   runLine,
   tabLabel,
   asksLine,
   whyTag,
 } from "./agentQuestions";
+import { ASK_AGAIN_TEXT, agentPillText, goneReport, runIsGone } from "./agentRuns";
 
 const NOW = Date.parse("2026-11-11T12:00:00Z");
 
@@ -258,6 +263,124 @@ describe("the row words", () => {
     expect(questionsCount(1)).toBe("1 question");
     expect(questionsCount(2)).toBe("2 questions");
     expect(QUESTIONS_COPY.allProjects).toBe("All projects");
+  });
+});
+
+describe("the gone addressee (SW-121e2)", () => {
+  it("pins the card text", () => {
+    expect(ADDRESSEE_GONE_TEXT).toBe("{name} can no longer open this task. The agent must ask again.");
+    expect(addresseeGoneLine("Lena")).toBe(
+      "Lena can no longer open this task. The agent must ask again.",
+    );
+    expect(addresseeGoneLine("")).toBe(
+      "The person that the agent asked can no longer open this task. The agent must ask again.",
+    );
+  });
+
+  it("reads the server's key, and the newest take wins over for", () => {
+    const question = { id: "q1", content: { body: "Merge?", for: "lena@x.test" } };
+    const open = { id: "q1", addressee_gone: true };
+    expect(goneAddressee(open, question)).toBe("lena@x.test");
+    expect(goneAddressee({ id: "q1", addressee_gone: false }, question)).toBeNull();
+    expect(goneAddressee({ id: "q1" }, question)).toBeNull();
+    expect(goneAddressee({ id: "q0", addressee_gone: true }, question)).toBeNull();
+    expect(goneAddressee(null, question)).toBeNull();
+    const taken = [
+      { type: "addressed" as const, seq: 5, content: { for: "old@x.test", question: "q1" } },
+      { type: "addressed" as const, seq: 8, content: { for: "sam@x.test", question: "q1" } },
+      { type: "addressed" as const, seq: 9, content: { for: "other@x.test", question: "q9" } },
+    ];
+    expect(goneAddressee(open, { id: "q1", content: {} }, taken)).toBe("sam@x.test");
+    // The highest seq wins, not the last row of the array.
+    const shuffled = [taken[1], taken[2], taken[0]];
+    expect(goneAddressee(open, { id: "q1", content: {} }, shuffled)).toBe("sam@x.test");
+  });
+});
+
+describe("the gone question of the Questions list (SW-121e3)", () => {
+  const base = {
+    run_id: "r1", activity_id: "a1", task_id: "t1", task_title: "T", question: { body: "Q?" },
+    can_answer: true, why: "asked_you", addressee: { name: "Lena Berg", is_you: false },
+  };
+
+  it("keeps the server's key on the row, and reads no rule", () => {
+    const [gone, kept, older] = questionsPage({
+      rows: [{ ...base, addressee_gone: true }, { ...base, addressee_gone: false }, base],
+    }).rows;
+    expect(goneOfRow(gone)).toBe("Lena");
+    expect(goneOfRow(kept)).toBeNull();
+    // An older gateway, and a flag-off org, send no key: the row is as before.
+    expect(goneOfRow(older)).toBeNull();
+    expect("addressee_gone" in older).toBe(false);
+  });
+
+  it("names nobody when the row names nobody", () => {
+    expect(goneOfRow({ addressee_gone: true, addressee: null })).toBe("");
+    expect(goneOfRow({ addressee_gone: true })).toBe("");
+  });
+
+  it("the tag asks for no answer on a gone question, with the neutral word", () => {
+    expect(ASK_AGAIN_TEXT).toBe("Ask again");
+    for (const why of ["asked_you", "stand_in", "my_agent", null] as const) {
+      expect(whyTag(why, { name: "Lena", is_you: false }, true)).toBe("Ask again");
+    }
+    expect(whyTag("asked_you", null, false)).toBe("The agent asked you");
+    expect(whyTag(null, null, false)).toBeNull();
+  });
+
+  it("runIsGone: one run, one task, the server's key, an open run", () => {
+    const gone = {
+      task_id: "t1", status: "awaiting" as const,
+      open_elicitation: { addressee_gone: true },
+    } as Parameters<typeof runIsGone>[0];
+    expect(runIsGone(gone, "t1")).toBe(true);
+    // Another task id does not read it.
+    expect(runIsGone(gone, "t2")).toBe(false);
+    // The run ended, or was answered: no open question, no key.
+    expect(runIsGone({ ...gone!, status: "completed" } as never, "t1")).toBe(false);
+    expect(runIsGone({ ...gone!, open_elicitation: null } as never, "t1")).toBe(false);
+    // A live question after a gone one.
+    expect(runIsGone({ ...gone!, open_elicitation: { addressee_gone: false } } as never, "t1")).toBe(false);
+    // The flag off: no key. No run at all.
+    expect(runIsGone({ ...gone!, open_elicitation: {} } as never, "t1")).toBe(false);
+    expect(runIsGone(null, "t1")).toBe(false);
+    expect(runIsGone(undefined, "t1")).toBe(false);
+  });
+
+  it("goneReport: reports true, and its cleanup reports false, with the newest callback", () => {
+    const calls: [string, string, boolean][] = [];
+    let current: ((id: string, gone: boolean) => void) | undefined = (id, g) => calls.push(["a", id, g]);
+    // Not gone: nothing reports, and there is no cleanup.
+    expect(goneReport(() => current, "t1", false)).toBeUndefined();
+    expect(calls).toEqual([]);
+    // Gone: reports (id, true) at once.
+    const cleanup = goneReport(() => current, "t1", true);
+    expect(calls).toEqual([["a", "t1", true]]);
+    // A new callback with the same facts: no effect runs, so nothing reports.
+    current = (id, g) => calls.push(["b", id, g]);
+    expect(calls).toHaveLength(1);
+    // The run is answered, ends, or the panel unmounts: the cleanup reports
+    // false to the newest callback, for the id of the effect.
+    cleanup?.();
+    expect(calls).toEqual([["a", "t1", true], ["b", "t1", false]]);
+    // A task switch: the old effect cleans up with the OLD id, the new one reports its own.
+    const next = goneReport(() => current, "t2", true);
+    expect(calls.at(-1)).toEqual(["b", "t2", true]);
+    next?.();
+    expect(calls.at(-1)).toEqual(["b", "t2", false]);
+    // No callback: no error.
+    current = undefined;
+    expect(() => goneReport(() => current, "t3", true)?.()).not.toThrow();
+  });
+
+  it("the pill reads neither Needs you nor Waiting for", () => {
+    const facts = { memberEmail: "ravi@x.test", viewerEmail: "ravi@x.test" };
+    expect(agentPillText("awaiting", { ...facts, gone: true }).text).toBe("Ask again");
+    expect(agentPillText("awaiting", { ...facts, gone: false }).text).toBe("Needs you");
+    expect(agentPillText("awaiting", { memberEmail: "ravi@x.test", gone: true }).text).toBe("Ask again");
+    expect(agentPillText("awaiting", { memberEmail: "ravi@x.test" }).text).toBe("Waiting for Ravi");
+    // Another state is not touched by the key.
+    expect(agentPillText("working", { gone: true }).text).not.toBe("Ask again");
   });
 });
 

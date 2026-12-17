@@ -2,7 +2,7 @@
 
 > **Product:** Metorite · **Feature:** how an app reaches the App Store from outside the Metorite repository · **Updated:** 2026-12-08 · **Owner:** vjvarada
 
-> **Status:** 🆕 **ACTIVE, 2026-12-08 (D259, PUB-0, task 5576). PUB-2a-1 (task 5598) is built: the path and size rules of the draft store live in `acb_common/studio_paths.py`. PUB-2a-2 (task 5599) is built: `listing.json` is a named file of the draft store, and it is not code (§4 items 3 to 6). PUB-2a-3 (task 5600) is built: the pure release checks live in `acb_common/app_release.py`, with the golden release in `tests/fixtures/app_release/`. The tables, the sync and the signature check of PUB-2a and each other slice are open.**
+> **Status:** 🆕 **ACTIVE, 2026-12-08 (D259, PUB-0, task 5576). PUB-2a-1 (task 5598) is built: the path and size rules of the draft store live in `acb_common/studio_paths.py`. PUB-2a-2 (task 5599) is built: `listing.json` is a named file of the draft store, and it is not code (§4 items 3 to 6). PUB-2a-3 (task 5600) is built: the pure release checks live in `acb_common/app_release.py`, with the golden release in `tests/fixtures/app_release/`. PUB-2a-4 (task 5601) is built: `041_app_release_catalog.sql` and `customer_console/app_releases.py`. The GitHub reader, the sync job and each other slice are open.**
 
 > **Board:** WS-STU in `work_plan.md` §2. Epic STU-PUB, task 5575, in the AI Studio project. §10 holds the slices.
 
@@ -204,12 +204,18 @@ The slice that first checks an attestation adds a Sigstore verifier. No dependen
 4. The first source that releases a slug owns that slug. No other source can release it.
 5. **The slug owner is a primary key (G11).** A table keyed by the slug names the source that owns it. So two sources cannot take one slug.
 6. The ingest holds an advisory lock for each source while it reads one source. So two runs never ingest one source at the same time.
+   The lock is a session lock, with a wait limit. No transaction stays open while the ingest reads GitHub. Each release commits in its own short transaction. Each transaction sets `lock_timeout`, `statement_timeout` and `idle_in_transaction_session_timeout`.
+   Each call of the reader has a deadline (`READER_TIMEOUT_SECONDS`). When the lock give-back fails, the ingest closes the connection. So the pool never gets back a held lock.
 7. **`app_root` (G5)** is `apps/{slug}` for `aroh-apps`, or empty for a repository of one app. No other value is legal.
+   A source with an empty `app_root` owns one slug at most. A second slug is refused with `source_one_app`.
+   **Open point for PUB-5a:** a Community repository of many apps, and which name wins when two sources want one slug. PUB-5a decides both.
 8. A `community` source never has the publisher `aroh` or `metorite`. An `aroh` source has the publisher `aroh`.
 
 ### 6.2 Ingest
 
 A sync job reads the releases of each source. A webhook may start it sooner. For one release, the ingest does these steps in order. A failed step writes no version and one audit row.
+
+The ingest reads the releases in ascending version order, and each bad tag comes last. So a reader that lists the newest first loses no lower version. One sync reads at most 50 releases, the newest by version.
 
 1. The release has the assets of §5.1.
 2. The zip `sha256` and `size` match `release.json`.
@@ -241,13 +247,17 @@ Each step has these rules too.
 2. The actor is `system:app-release-sync`. The organization is NULL, because a catalog row is not tenant data.
 3. The action is `app_release.staged` for a version that enters. It is `app_release.ingest_refused` for a refusal, with the reason code.
 4. The ingest writes one row for each source, tag, release `sha256` and reason. So a sync that reads the same bad release again writes no second row.
+   For a refusal, the release `sha256` is the SHA-256 of `release.json`. The row holds the SHA-256 of the tag, not the tag.
 5. A version that is already staged writes no row.
+6. One sync writes at most 20 new refusal rows for one source. It writes one `app_release.refusals_capped` row for the rest. A partial index on `control_audit` serves the dedup read.
+7. Some reasons follow from the bytes of `release.json` alone (`FINAL_REASONS` in `customer_console/app_releases.py`). A refusal row can hold such a reason for the same tag and `release.json` SHA-256. Then the ingest reads no zip again.
+8. A failed audit write is logged. It stops no other release.
 
 **The ingest runs no code of the release.** It builds nothing and installs no package.
 
 **A version never changes.** The same slug and version with another `sha256` is refused. A moved tag changes nothing.
 
-**The catalog keeps the bytes.** So a deleted GitHub release changes no install.
+**The catalog keeps the bytes.** So a deleted GitHub release changes no install. A version row keeps the bytes of `release.json.sig`, and a copy of the publisher and the tier of its source at the ingest.
 
 ### 6.3 States and moves
 
@@ -394,7 +404,7 @@ Each test file below is new. Until its slice lands, its rule is advisory.
 
 The rungs follow `orchestration_playbook.md` §6d. Rung 1 ends at the PUB-2c demo: a staged Aroh app shows in HathiLabs. Rung 2 is the install and the update. The `Rung N` tags on the board are the authority.
 
-PUB-2a has three build slices. PUB-2a-1 (task 5598) moves the path rules to `acb_common`. PUB-2a-2 (task 5599) makes `listing.json` a named file. PUB-2a-3 (task 5600) adds the pure release checks of `acb_common/app_release.py`. The tables, the sync and the signature check follow in later PUB-2a slices.
+PUB-2a has these build slices. PUB-2a-1 (task 5598) moves the path rules to `acb_common`. PUB-2a-2 (task 5599) makes `listing.json` a named file. PUB-2a-3 (task 5600) adds the pure release checks of `acb_common/app_release.py`. PUB-2a-4 (task 5601) adds the catalog tables and the ingest of `customer_console/app_releases.py`, behind the `ReleaseReader` contract. The GitHub reader and the sync job follow in a later PUB-2a slice.
 
 PUB-2 (task 5578) is the parent of PUB-2a to PUB-2c. PUB-5 (task 5581) is the parent of PUB-5a to PUB-5c.
 
@@ -454,6 +464,8 @@ timeout 600 uv run pytest tests/unit/test_app_release_format.py tests/unit/test_
 # PUB-2a, the later slices: the tables and the sync need a database (R8)
 eval "$(bash scripts/dev_db.sh --export)"
 timeout 900 uv run pytest tests/unit/test_studio_listing_file_r8.py -q -n 2
+# PUB-2a-4: the catalog tables and the ingest
+timeout 900 uv run pytest tests/unit/test_app_release_ingest.py tests/unit/test_app_release_ingest_r8.py -q -n 2
 ```
 
 ## Changelog

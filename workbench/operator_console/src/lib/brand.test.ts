@@ -55,7 +55,7 @@ describe("the sidebar mark (AROH-3e, task 4689)", () => {
     expect(html).toBe('<span class="mark" aria-hidden="true">M</span>');
   });
 
-  it("draws the Aroh figure in the text colour with BRAND=aroh", async () => {
+  it("draws the Aroh mark in the text colour with BRAND=aroh", async () => {
     const html = await mark("aroh");
     expect(html).toContain("data-aroh-mark");
     expect(html).toContain('fill="currentColor"');
@@ -67,6 +67,7 @@ describe("the sidebar mark (AROH-3e, task 4689)", () => {
     const { fileURLToPath } = await import("node:url");
     const master = readFileSync(fileURLToPath(new URL("../../../../brand/aroh-logo.svg", import.meta.url)), "utf8");
     const { AROH_FIGURE_PATH } = await import("@/app/ProductMark");
-    expect(/\sd="([^"]+)"/.exec(master)?.[1]).toBe(AROH_FIGURE_PATH);
+    // The master (aroh-web brand/figure/aroh-mark.svg) ends its path with a space.
+    expect(/\sd="([^"]+)"/.exec(master)?.[1].trim()).toBe(AROH_FIGURE_PATH);
   });
 });

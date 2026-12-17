@@ -161,6 +161,7 @@ export function ConnectApiBody({
   salesforce = null,
   busyId,
   error,
+  errorFor = BOOKS_PROVIDER,
   onConnect,
   onCustom,
 }: {
@@ -170,6 +171,12 @@ export function ConnectApiBody({
   salesforce?: SalesforceStatus | null;
   busyId: string | null;
   error: string | null;
+  /**
+   * AROH-API-CONNECT (task 6361): the provider that `error` belongs to. Only
+   * its row shows it. The start error is the Zoho one, so the Salesforce row
+   * never reads "no Zoho sign-in" (Salesforce has its own form and errors).
+   */
+  errorFor?: string;
   onConnect: (id: string) => void;
   onCustom: () => void;
 }) {
@@ -192,7 +199,7 @@ export function ConnectApiBody({
             state={rowState(c.id)}
             busy={busyId === c.id}
             disabled={busyId !== null && busyId !== c.id}
-            error={busyId === null ? error : null}
+            error={busyId === null && c.id === errorFor ? error : null}
             note={approveAgainLine(
               c.id === BOOKS_PROVIDER ? status : c.id === SALESFORCE_PROVIDER ? salesforce : null,
               c.label,

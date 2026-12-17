@@ -149,6 +149,8 @@ EDITED_SQL = (
     "        OR EXISTS (SELECT 1 FROM pm_agent_runs x WHERE x.task_id = t.id "
     "                    AND x.task_id IS NOT NULL) "
     "        OR EXISTS (SELECT 1 FROM pm_cycle_tasks x WHERE x.task_id = t.id) "
+    # FORGE-3 (task 5956): a member's start order of an agent on the task.
+    "        OR EXISTS (SELECT 1 FROM pm_agent_run_starts x WHERE x.task_id = t.id) "
     # Task 2516: a focus session (509) is a member's work on the task. RLS
     # covers the org only, so this reads the sessions of every member, and the
     # answer names the task, never the minutes.
@@ -211,6 +213,9 @@ TASK_TABLES_CHECKED = (
     "pm_cycle_tasks",
     # Task 2516, after main brought in 509: a focus session is a member's work.
     "focus_sessions",
+    # FORGE-3 (task 5956): a start order is a member's act, and the import
+    # writes no order.
+    "pm_agent_run_starts",
 )
 TASK_TABLES_IGNORED: dict[str, str] = {
     "pm_task_assignees": "an assignment by a member writes an activity, which rule 2 reads",

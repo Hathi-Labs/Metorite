@@ -525,3 +525,177 @@ class TestTheBuildHeapCap:
     def test_the_cap_reaches_the_build(self):
         body = _APPLY.read_text(encoding="utf-8")
         assert 'NODE_OPTIONS="--max-old-space-size=$NEXT_BUILD_HEAP_MB"' in body
+
+
+_DEPLOY_WF = _ROOT / ".github/workflows/deploy.yml"
+
+
+def _top_level_terms(cond: str) -> list[str]:
+    """The `&&` terms of a job `if:` that sit outside every bracket."""
+    body = " ".join(cond.split()).strip()
+    if body.startswith("${{") and body.endswith("}}"):
+        body = body[3:-2]
+    terms, depth, cur, i = [], 0, "", 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if depth == 0 and body.startswith("&&", i):
+            terms.append(cur.strip())
+            cur, i = "", i + 2
+            continue
+        cur += ch
+        i += 1
+    terms.append(cur.strip())
+    return terms
+
+
+class TestTheBoxBuildRunsOneNodeProcess:
+    """Task 6303 (2026-12-13): round 1 of 2 of 5 releases died with SIGKILL.
+
+    It died in "Running TypeScript". Next 16 runs that check in a second Node
+    process with the same heap cap as the build. On the 8 GB box with no swap,
+    the kernel killed it. So the box build skips the check, and the
+    `workbench-types` job of deploy.yml checks the release commit instead.
+
+    ⚠️ These tests are one claim. A skip with no CI check ships a type
+    error. A CI check with no skip keeps the kill. A config that skips by
+    default turns off the check of every local and CI build.
+    """
+
+    def test_the_box_build_skips_the_type_check(self) -> None:
+        lines = _executable_lines(_APPLY)
+        start = next(i for i, ln in enumerate(lines) if "build_next_staged()" in ln)
+        build = next(i for i in range(start, len(lines)) if "npm run build" in lines[i])
+        call = "\n".join(lines[build - 4 : build + 1])
+        assert "run_tethered_build env" in call
+        assert "NEXT_SKIP_TYPECHECK=1" in call, (
+            "the box build must pass NEXT_SKIP_TYPECHECK=1, or Next starts a "
+            "second Node process that the kernel kills (task 6303)"
+        )
+
+    def test_only_the_env_turns_the_check_off(self) -> None:
+        body = _executable_js(_ROOT / "workbench/control_plane/next.config.ts")
+        assert (
+            'ignoreBuildErrors: process.env.NEXT_SKIP_TYPECHECK === "1"' in body
+        ), "next.config.ts must skip the type check only when the env asks"
+        assert "ignoreBuildErrors: true" not in body
+
+    def test_the_deploy_checks_the_types_of_the_release_commit(self) -> None:
+        import yaml
+
+        wf = yaml.safe_load(_DEPLOY_WF.read_text(encoding="utf-8"))
+        jobs = wf["jobs"]
+        job = jobs["workbench-types"]
+        assert job["needs"] == "release-commit"
+        assert job.get("timeout-minutes"), "a hung npm ci must not hold the release"
+        steps = job["steps"]
+        assert steps[0].get("with", {}).get("ref") == (
+            "${{ needs.release-commit.outputs.sha }}"
+        ), "the check must read the commit that the release ships"
+        check = [s for s in steps if "tsc --noEmit" in str(s.get("run", ""))]
+        assert len(check) == 1, "the workbench-types job must run tsc once"
+        step = check[0]
+        assert "next typegen" in step["run"], (
+            "without `next typegen` tsc skips the route types that next build checked"
+        )
+        assert step.get("working-directory") == "workbench/control_plane"
+        assert not any(s.get("continue-on-error") for s in steps), (
+            "the type check must gate"
+        )
+        for gated in ("publish-release", "publish-staging"):
+            needs = jobs[gated]["needs"]
+            assert "workbench-types" in needs, f"{gated} must wait for the type check"
+            cond = jobs[gated]["if"]
+            # A top-level `&&` term, so no `||` group (a `skip_tests` way
+            # past) can hold it. And it is the only mention of the result.
+            assert "needs.workbench-types.result == 'success'" in _top_level_terms(cond)
+            assert cond.count("needs.workbench-types.result") == 1
+        # mark-green marks the batch tip, not the commit this job checked.
+        # The slot checks the commit it ships before publish-release.
+        assert "workbench-types" not in jobs["mark-green"]["needs"]
+        assert "workbench-types" not in jobs["mark-green"]["if"]
+
+    def test_pr_check_types_the_routes_before_tsc(self) -> None:
+        """pr-check's frontend Typecheck runs `next typegen`, then tsc (task 6308).
+
+        Without typegen, .next/types never exists at PR time, so a bad route
+        type passes pr-check and turns the deploy type check red.
+        """
+        import yaml
+
+        wf = yaml.safe_load(
+            (_ROOT / ".github/workflows/pr-check.yml").read_text(encoding="utf-8")
+        )
+        job = wf["jobs"]["frontend"]
+        assert job["defaults"]["run"]["working-directory"] == "workbench/control_plane"
+        check = [s for s in job["steps"] if s.get("name") == "Typecheck"]
+        assert len(check) == 1
+        step = check[0]
+        run = step["run"]
+        assert "next typegen" in run and "tsc --noEmit" in run
+        assert run.index("next typegen") < run.index("tsc --noEmit")
+        assert not step.get("continue-on-error")
+        assert "working-directory" not in step or (
+            step["working-directory"] == "workbench/control_plane"
+        )
+
+    def test_pr_check_types_the_console_routes_before_tsc(self) -> None:
+        """The operator console Typecheck also runs `next typegen` first (task 6308).
+
+        Its tsconfig.json includes .next/types, and the box build still
+        type-checks the console. Without typegen, a bad console route type
+        passes pr-check and first fails the release build.
+        """
+        import yaml
+
+        console = _ROOT / "workbench/operator_console"
+        tsconfig = (console / "tsconfig.json").read_text(encoding="utf-8")
+        assert ".next/types/**/*.ts" in tsconfig
+        wf = yaml.safe_load(
+            (_ROOT / ".github/workflows/pr-check.yml").read_text(encoding="utf-8")
+        )
+        job = wf["jobs"]["frontend-operator"]
+        assert job["defaults"]["run"]["working-directory"] == "workbench/operator_console"
+        check = [s for s in job["steps"] if s.get("name") == "Typecheck"]
+        assert len(check) == 1
+        step = check[0]
+        run = step["run"]
+        assert "next typegen" in run and "tsc --noEmit" in run
+        assert run.index("next typegen") < run.index("tsc --noEmit")
+        assert not step.get("continue-on-error")
+        assert "working-directory" not in step
+
+    def test_a_type_error_stops_no_suite(self) -> None:
+        """The unit suite and the R8 suite still run on a type error.
+
+        So `test` and `r8-suite` do not wait for the type check, and the
+        `lint` job holds no Node step, as on main before task 6303.
+        """
+        import yaml
+
+        wf = yaml.safe_load(_DEPLOY_WF.read_text(encoding="utf-8"))
+        jobs = wf["jobs"]
+        for suite in ("test", "r8-suite"):
+            assert "workbench-types" not in jobs[suite]["needs"]
+        lint = str(jobs["lint"]["steps"])
+        for word in ("setup-node", "npm ", "tsc", "typegen"):
+            assert word not in lint, f"the lint job must not run {word!r}"
+
+    def test_the_build_logs_free_memory(self) -> None:
+        lines = _executable_lines(_APPLY)
+        helper = next(i for i, ln in enumerate(lines) if ln.strip().startswith("log_mem_available()"))
+        end = next(i for i in range(helper + 1, len(lines)) if lines[i].strip() == "}")
+        body = "\n".join(lines[helper:end])
+        assert "MemAvailable" in body and "/proc/meminfo" in body
+        assert lines[end - 1].strip() == "return 0", "the log must never fail the apply"
+        start = next(i for i, ln in enumerate(lines) if "build_next_staged()" in ln)
+        fn_end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == "}")
+        fn = lines[start:fn_end]
+        build = next(i for i, ln in enumerate(fn) if "npm run build" in ln)
+        calls = [i for i, ln in enumerate(fn) if ln.strip().startswith("log_mem_available ")]
+        assert any(i < build for i in calls), "no memory line before the build"
+        failed = next(i for i, ln in enumerate(fn) if 'if [ "$build_rc" != "0" ]' in ln)
+        assert failed + 1 in calls, "no memory line after a failed build"

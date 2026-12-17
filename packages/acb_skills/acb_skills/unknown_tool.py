@@ -74,11 +74,10 @@ server config. A call of a tool of one of them gets :data:`WITHHELD_MAIL`,
 which says why and what the member can do. A step ignores the value. Fence:
 ``tests/unit/test_unknown_tool_withheld.py``.
 
-PERM-1 (task 5527, dark behind ``PERM_READ_GRANT_ORGS``): such a run keeps
-the read tools of a granted server. A call of another tool of that server
-gets :data:`WITHHELD_MAIL_READS`, which says that the chat can still read the
-system but cannot change or send through it. Fence:
-``tests/unit/test_perm_read_grant.py``.
+PERM-1 (task 5527) and task 6023, dark behind ``PERM_READ_GRANT_ORGS``: a
+member's run that holds that pack keeps its servers, so it holds none back
+and it gives no :class:`Withheld` value. Fence:
+``tests/unit/test_read_join_connected.py``.
 
 The rewrite is also the capture site C3 of the failure log
 (``tool_failure_log.md`` §4.2, TOF-2c): ONE ``unknown_tool`` record for each
@@ -104,10 +103,6 @@ __all__ = [
     "MEMBER_LINE",
     "NOT_IN_STEP",
     "WITHHELD_MAIL",
-    "WITHHELD_MAIL_HELD",
-    "WITHHELD_MAIL_HELD_REASON",
-    "WITHHELD_MAIL_READS",
-    "WITHHELD_MAIL_READS_REASON",
     "WITHHELD_MAIL_REASON",
     "UnknownToolAnswer",
     "UnknownToolProvider",
@@ -176,38 +171,12 @@ WITHHELD_MAIL = (
 )
 #: The reason code of :data:`WITHHELD_MAIL`.
 WITHHELD_MAIL_REASON = "untrusted_mail"
-#: PERM-1 (task 5527, dark behind ``PERM_READ_GRANT_ORGS``): the answer to a
-#: call of a tool that is not a read, of a connected system whose read tools
-#: this chat still holds after it read email. It names no other chat.
-WITHHELD_MAIL_READS = (
-    "Not run: {name} can change data or send it through a connected system, and "
-    "this chat read email from outside senders. This chat can still read that "
-    "system, but it cannot change or send through it. Tell the member that this "
-    "step did not run."
-)
-#: The reason code of :data:`WITHHELD_MAIL_READS`.
-WITHHELD_MAIL_READS_REASON = "untrusted_mail_reads"
-#: PERM-1: the answer to a call of a tool of a connected system that this chat
-#: held whole after it read email, while ``PERM_READ_GRANT_ORGS`` is on. Such a
-#: system is set to always confirm, or it has no tool that says it only reads.
-#: It names no other chat (the owner, 2026-12-07).
-WITHHELD_MAIL_HELD = (
-    "Not run: {name} is a tool of a connected system that this chat cannot use "
-    "after it read email from outside senders. An admin set that system to ask "
-    "before each tool, or none of its tools says it only reads. Tell the member "
-    "that this step did not run."
-)
-#: The reason code of :data:`WITHHELD_MAIL_HELD`.
-WITHHELD_MAIL_HELD_REASON = "untrusted_mail_held"
 #: Each reason code of a :class:`Withheld` value, with its answer.
-WITHHELD_TEXTS: Mapping[str, str] = {WITHHELD_MAIL_REASON: WITHHELD_MAIL,
-                                     WITHHELD_MAIL_READS_REASON: WITHHELD_MAIL_READS,
-                                     WITHHELD_MAIL_HELD_REASON: WITHHELD_MAIL_HELD}
+WITHHELD_TEXTS: Mapping[str, str] = {WITHHELD_MAIL_REASON: WITHHELD_MAIL}
 #: Every answer text, for the fence.
 TEXTS = (
     SUGGEST_LOAD, SUGGEST_LOAD_NEAR, LOADED_NOW, LOADED_NOW_NEAR, LOAD_FAILED,
     LIVE_NOW, SUGGEST_LIVE, NEEDS_PACK, NOT_HERE, NOT_IN_STEP, WITHHELD_MAIL,
-    WITHHELD_MAIL_READS, WITHHELD_MAIL_HELD,
 )
 #: What the member reads on the step of the trail in place of MAF's text
 #: (task 3599). It names no tool, no pack and no framework. The model never
@@ -322,17 +291,6 @@ class Withheld:
 
     prefixes: frozenset[str]
     reason: str
-    #: PERM-1 (task 5527): the prefixes of the servers whose read tools the
-    #: run holds, and whose other tools it held back. A name of one of them
-    #: gets :data:`WITHHELD_MAIL_READS`. Empty, the default, adds nothing.
-    reads: frozenset[str] = frozenset()
-
-    def reason_for(self, name: str) -> str:
-        """The reason code of the answer to *name*: :data:`WITHHELD_MAIL_READS_REASON`
-        for a name of a server in :attr:`reads`, else :attr:`reason`."""
-        if any(p and name.startswith(p) and len(name) > len(p) for p in self.reads):
-            return WITHHELD_MAIL_READS_REASON
-        return self.reason
 
     def holds(self, name: str) -> bool:
         """True when *name* is a tool name of a held server.
@@ -344,7 +302,7 @@ class Withheld:
         if self.reason not in WITHHELD_TEXTS or not name:
             return False
         if not any(p and name.startswith(p) and len(name) > len(p)
-                   for p in (*self.prefixes, *self.reads)):
+                   for p in self.prefixes):
             return False
         # A server may share its name with a family of the platform (``crm``).
         # A near miss of a tool of the platform then keeps its close-name
@@ -407,7 +365,7 @@ def answer_for(
     # HRD-1d: a tool of a server that this run held back on purpose. The text
     # says why, so the model does not tell the member that the tool is gone.
     if withheld is not None and withheld.holds(name):
-        return WITHHELD_TEXTS[withheld.reason_for(name)].format(name=shown)
+        return WITHHELD_TEXTS[withheld.reason].format(name=shown)
     # The closest real name among the tools that the member may use.
     near = _closest(name, [*live_names, *by_tool])
     if near:
@@ -686,23 +644,17 @@ def reads_withheld(agent: Any) -> bool:
     return _chat_provider(agent) is not None
 
 
-def note_withheld(agent: Any, prefixes: Iterable[str], *, reason: str,
-                  reads: Iterable[str] = ()) -> bool:
+def note_withheld(agent: Any, prefixes: Iterable[str], *, reason: str) -> bool:
     """HRD-1d: hand the servers that this run held back to the provider of
     the view *agent*. *prefixes* is the start of each tool name of a held
     server (``_maf_mcp.tool_prefix``). The caller makes them from the server
     config. True when the provider took the value. An empty set, a reason
-    with no text and a view with no chat provider change nothing.
-
-    PERM-1 (task 5527): *reads* is the prefix of each server whose read tools
-    the run holds (:data:`WITHHELD_MAIL_READS`). Empty, the default, keeps
-    the value of HRD-1d."""
+    with no text and a view with no chat provider change nothing."""
     kept = frozenset(p for p in prefixes if isinstance(p, str) and p)
-    read_kept = frozenset(p for p in reads if isinstance(p, str) and p) - kept
     provider = _chat_provider(agent)
-    if provider is None or not (kept or read_kept) or reason not in WITHHELD_TEXTS:
+    if provider is None or not kept or reason not in WITHHELD_TEXTS:
         return False
-    provider.withheld = Withheld(prefixes=kept, reason=reason, reads=read_kept)
+    provider.withheld = Withheld(prefixes=kept, reason=reason)
     return True
 
 

@@ -562,6 +562,17 @@ function profileLine(result: string | undefined): { status?: unknown; reason?: u
   }
 }
 
+/**
+ * True when a profile result holds a line for the member after its machine
+ * line: a line before the first "For the assistant:" line (task 6026). The
+ * rule of `ProfileToolCards.readProfileResult`.
+ */
+function profileMemberLine(result: string | undefined): boolean {
+  const body = (result ?? "").split(/\r?\n/).slice(1);
+  const forModel = body.findIndex((l) => l.trim().startsWith("For the assistant:"));
+  return (forModel < 0 ? body : body.slice(0, forModel)).some((l) => l.trim() !== "");
+}
+
 /** The reason of a refused profile tool, or null. */
 function profileRefusal(bare: string, event: Pick<ToolEvent, "status" | "result">): string | null {
   if (event.status !== "done" || !bare.startsWith("profile_")) return null;
@@ -659,10 +670,15 @@ export function describeToolStep(
   // The result is "done" on the wire, so the name alone would read "Saved to
   // your profile". An offer that did not show is no failure: the member saw
   // no question. A member's No and a fact that is already saved are no failure
-  // either, as on the receipt card. Any other refusal reads failed.
+  // either, as on the receipt card. Any other refusal reads failed. Task
+  // 6026: an offer with a line for the member reads "Profile not changed",
+  // as its "Not saved" receipt does. An old one with no line keeps its label.
   const refusal = profileRefusal(bare, event);
   if (refusal !== null) {
-    if (refusal === "no_offer") return { kind: "other", status: "done", label: NO_OFFER_LABEL };
+    if (refusal === "no_offer") {
+      const label = profileMemberLine(event.result) ? PROFILE_REFUSED_LABEL : NO_OFFER_LABEL;
+      return { kind: "other", status: "done", label };
+    }
     const neutral = refusal === "declined" || refusal === "duplicate";
     return { kind: "other", status: neutral ? "done" : "failed", label: PROFILE_REFUSED_LABEL };
   }

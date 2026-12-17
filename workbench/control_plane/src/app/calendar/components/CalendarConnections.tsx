@@ -9,8 +9,6 @@
  * - `ConnectedCalendarsView` is the pure face. It takes the list and the handlers as props, so a
  *   render test can drive each state.
  * - `ConnectedCalendarsSection` is the "Connected calendars" section of the settings sheet.
- * - `CalendarConnectPrompt` is the one-line offer on the Calendar page when no calendar is
- *   connected.
  * - `CalendarConnectReturn` reads `calendar_connected`, `calendar_error` and `settings` from the
  *   URL once, then cleans the address.
  *
@@ -24,7 +22,6 @@
 import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
-import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Switch from "@/components/ui/Switch";
 import Checkbox from "@/components/ui/Checkbox";
@@ -34,17 +31,17 @@ import { useToast } from "@/components/ui/Toast";
 import { peek, put } from "@/lib/dataCache";
 
 import AlsoSyncCalendar from "./AlsoSyncCalendar";
+import { ProviderMark } from "./ProviderMark";
+import CardMenu from "@/components/studio/CardMenu";
 import { useCalendarConnections, useConnect } from "../lib/useCalendarConnect";
 
 export { useCalendarConnections, useConnect };
 
 import {
   CONNECTIONS_KEY,
-  CONNECT_LABEL,
   PROVIDER_NAME,
   cleanedHref,
   connectable,
-  connectedLine,
   disconnect,
   disconnectCopy,
   errorCopy,
@@ -52,12 +49,15 @@ import {
   pushSwitchLabel,
   setPushTasks,
   setCalendarTick,
-  CALENDARS_TITLE,
-  CALENDAR_OFF_NOTE,
+  calendarOffNote,
+  CONNECTED_LINE,
+  accountStatusLine,
+  addable,
+  chooseCalendarsLabel,
   PUSH_OFF_NOTE,
   isEnabled,
-  lastSyncLine,
-  reconnectLine,
+  reconnectHint,
+  stillReconnectLine,
   recallStarted,
   refreshConnections,
   calendarResultCard,
@@ -65,8 +65,6 @@ import {
   rowState,
   adminConsentNote,
   showsAdminConsent,
-  showsPrompt,
-  visibleOffers,
   syncNow,
   syncResultLine,
   wantsSettings,
@@ -89,16 +87,13 @@ import {
 } from "../lib/connectGuide";
 import { productName } from "@/lib/brand";
 
-const SECTION_CLS =
-  "mb-1.5 mt-3 border-t border-border pt-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/80";
-
 // ── The How to connect panel ────────────────────────────────────────────────
 
 export function HowToConnectPanel({ defaultOpen = false }: { defaultOpen?: boolean }) {
   const [copied, setCopied] = useState(false);
   return (
-    <CollapsibleSection label="How to connect" defaultOpen={defaultOpen} keepMounted className="mb-2">
-      <div className="space-y-3 text-[11px] leading-snug text-muted-foreground">
+    <CollapsibleSection label="How to connect" defaultOpen={defaultOpen} keepMounted className="mb-2 [&_h3]:text-xs">
+      <div className="space-y-3 text-xs leading-snug text-muted-foreground">
         {GUIDE_LISTS.map((list) => (
           <div key={list.id}>
             <p className="mb-0.5 font-medium text-foreground">{list.title}</p>
@@ -145,41 +140,9 @@ export function HowToConnectPanel({ defaultOpen = false }: { defaultOpen?: boole
             ))}
           </ol>
         </div>
-        <p className="text-[10px]">{FULL_GUIDE_LINE}</p>
+        <p className="text-xs">{FULL_GUIDE_LINE}</p>
       </div>
     </CollapsibleSection>
-  );
-}
-
-// ── The buttons ─────────────────────────────────────────────────────────────
-
-export function ConnectButtons({
-  providers,
-  connecting,
-  onConnect,
-}: {
-  providers: Provider[];
-  connecting: Provider | null;
-  onConnect: (p: Provider) => void;
-}) {
-  if (providers.length === 0) return null;
-  return (
-    <div className="flex flex-wrap gap-2">
-      {providers.map((p) => (
-        <Button
-          key={p}
-          type="button"
-          variant="secondary"
-          size="sm"
-          icon="Calendar"
-          loading={connecting === p}
-          disabled={connecting !== null}
-          onClick={() => onConnect(p)}
-        >
-          {CONNECT_LABEL[p]}
-        </Button>
-      ))}
-    </div>
   );
 }
 
@@ -207,7 +170,8 @@ export interface SectionViewProps {
   tickingId?: string | null;
   tickLines?: Record<string, string>;
   now: number;
-  onConnect: (p: Provider) => void;
+  /** `loginHint` is the address of the account of a Reconnect press (CE-10i-3). */
+  onConnect: (p: Provider, loginHint?: string) => void;
   onSync: (row: CalendarConnection) => void;
   onAskDisconnect: (row: CalendarConnection) => void;
   onDismissNotice: () => void;
@@ -215,13 +179,15 @@ export interface SectionViewProps {
   guideOpen?: boolean;
 }
 
-function Banner({ tone, children, onDismiss }: { tone: "success" | "error"; children: React.ReactNode; onDismiss: () => void }) {
+function Banner({ tone, children, onDismiss }: { tone: "success" | "error" | "warning"; children: React.ReactNode; onDismiss: () => void }) {
   const cls =
     tone === "success"
       ? "border-success/30 bg-success/10 text-success"
-      : "border-destructive/30 bg-destructive/10 text-destructive";
+      : tone === "warning"
+        ? "border-warning/30 bg-warning/10 text-warning"
+        : "border-destructive/30 bg-destructive/10 text-destructive";
   return (
-    <div role={tone === "error" ? "alert" : "status"} className={`mb-2 flex items-start gap-2 rounded-md border px-2 py-1.5 text-[11px] ${cls}`}>
+    <div role={tone === "error" ? "alert" : "status"} className={`mb-2 flex items-start gap-2 rounded-md border px-2 py-1.5 text-xs ${cls}`}>
       <span className="min-w-0 flex-1">{children}</span>
       <Button type="button" variant="text" size="icon-xs" radius="keep" layout="" aria-label="Dismiss" icon="X" onClick={onDismiss} />
     </div>
@@ -238,7 +204,7 @@ export function AdminConsentView({ link }: { link: string | null | undefined }) 
   const [copied, setCopied] = useState<"idle" | "done" | "failed">("idle");
   const note = adminConsentNote(link ?? null, ADMIN_NOTE);
   return (
-    <div aria-label="Admin approval" className="mb-2 rounded-md border border-border bg-background/60 p-2 text-[11px] leading-snug">
+    <div aria-label="Admin approval" className="mb-2 rounded-md border border-border bg-background/60 p-2 text-xs leading-snug">
       <p className="font-medium text-foreground">For your IT admin</p>
       {link === undefined ? (
         <p className="mt-1 text-muted-foreground">Getting the approval link…</p>
@@ -273,7 +239,7 @@ export function AdminConsentView({ link }: { link: string | null | undefined }) 
       {copied === "failed" && (
         <div role="alert" className="mt-1.5">
           <p className="text-destructive">The browser did not allow the copy. Select the note below and copy it.</p>
-          <textarea readOnly value={note} rows={6} aria-label="Note for my admin" className="mt-1 w-full rounded border border-border bg-background p-1.5 text-[11px] text-foreground" />
+          <textarea readOnly value={note} rows={6} aria-label="Note for my admin" className="mt-1 w-full rounded border border-border bg-background p-1.5 text-xs text-foreground" />
         </div>
       )}
     </div>
@@ -295,22 +261,8 @@ function AdminConsent() {
   return <AdminConsentView link={link} />;
 }
 
-function Row({
-  row,
-  now,
-  syncing,
-  connecting,
-  line,
-  pushing,
-  pushLine,
-  onTogglePush,
-  onToggleCalendar,
-  ticking,
-  tickLine,
-  onConnect,
-  onSync,
-  onAskDisconnect,
-}: {
+/** The props of one account card. 5925 (several accounts of one provider) draws one card per row. */
+export interface AccountCardProps {
   row: CalendarConnection;
   now: number;
   syncing: boolean;
@@ -322,28 +274,85 @@ function Row({
   onToggleCalendar: ((row: CalendarConnection, calendarId: string, on: boolean) => void) | undefined;
   ticking: boolean;
   tickLine: string | undefined;
-  onConnect: (p: Provider) => void;
+  /** The one success line, drawn when this account was just connected. */
+  justConnected: boolean;
+  /** This row is the one that connects now. Two rows may share a provider. */
+  reconnecting: boolean;
+  onReconnect: () => void;
   onSync: (row: CalendarConnection) => void;
   onAskDisconnect: (row: CalendarConnection) => void;
-}) {
+}
+
+/** One account: mark, address, one status line, a "…" menu, the task switch and the calendar fold. */
+export function AccountCard({
+  row,
+  now,
+  syncing,
+  connecting,
+  line,
+  pushing,
+  pushLine,
+  onTogglePush,
+  onToggleCalendar,
+  ticking,
+  tickLine,
+  justConnected,
+  reconnecting,
+  onReconnect,
+  onSync,
+  onAskDisconnect,
+}: AccountCardProps) {
   const state = rowState(row);
   const failing = hasSyncError(row);
+  const warn = state === "needs_reconnect" || failing;
+  const menu =
+    state === "needs_reconnect"
+      ? [
+          { label: "Reconnect", icon: "RefreshCw", onSelect: onReconnect },
+          { label: "Disconnect", icon: "Unplug", danger: true, onSelect: () => onAskDisconnect(row) },
+        ]
+      : [
+          { label: syncing ? "Syncing…" : "Sync now", icon: "RefreshCw", onSelect: () => onSync(row) },
+          { label: "Disconnect", icon: "Unplug", danger: true, onSelect: () => onAskDisconnect(row) },
+        ];
+  // The name of the calendar the member unticked here. Its note shows for that one only.
+  const [unticked, setUnticked] = useState<string | null>(null);
+  const tick = (calendarId: string, on: boolean) => {
+    const cal = row.calendars.find((c) => c.id === calendarId);
+    setUnticked(on ? null : cal?.name ?? null);
+    onToggleCalendar?.(row, calendarId, on);
+  };
   return (
-    <li className="mb-2 rounded-md border border-border bg-background/60 p-2">
-      <div className="mb-1 flex items-center gap-2">
-        <span className="font-medium text-foreground">{PROVIDER_NAME[row.provider]}</span>
-        <Badge tone={state === "needs_reconnect" || failing ? "warning" : "success"}>
-          {state === "needs_reconnect" ? "Sign in again" : failing ? "Sync problem" : "Connected"}
-        </Badge>
+    <li aria-label={row.account_email} className="mb-3 rounded-lg border border-border bg-background/60 p-3">
+      <div className="flex items-start gap-3">
+        <ProviderMark provider={row.provider} />
+        <div className="min-w-0 flex-1">
+          <p className="break-words text-sm font-medium text-foreground">{row.account_email}</p>
+          <p className={`break-words text-xs ${warn ? "text-warning" : "text-muted-foreground"}`}>
+            {accountStatusLine(row, now)}
+          </p>
+        </div>
+        {state === "needs_reconnect" && (
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            loading={reconnecting}
+            disabled={connecting !== null}
+            onClick={onReconnect}
+          >
+            Reconnect
+          </Button>
+        )}
+        <CardMenu name={row.account_email} items={menu} busy={syncing} />
       </div>
-      {state === "needs_reconnect" ? (
-        <p className="mb-1 text-[11px] text-warning">{reconnectLine(row.provider)}</p>
-      ) : (
-        <p className={`mb-1 break-words text-[11px] ${failing ? "text-warning" : "text-muted-foreground"}`}>{connectedLine(row)}</p>
+      {justConnected && (
+        <p role="status" className="mt-2 text-xs text-success">
+          {CONNECTED_LINE}
+        </p>
       )}
-      <p className="mb-1.5 text-[10px] text-muted-foreground">{lastSyncLine(row, now)}</p>
       {state !== "needs_reconnect" && onTogglePush && (
-        <div className="mb-1.5 flex items-center gap-2 text-[11px] text-foreground">
+        <div className="mt-3 flex items-center gap-2 text-sm text-foreground">
           <Switch
             checked={row.push_tasks}
             disabled={pushing}
@@ -354,9 +363,8 @@ function Row({
         </div>
       )}
       {state !== "needs_reconnect" && row.calendars.length > 1 && (
-        <fieldset className="mb-1.5 min-w-0 text-[11px]">
-          <legend className="mb-0.5 font-medium text-foreground">{CALENDARS_TITLE}</legend>
-          <ul className="space-y-0.5">
+        <CollapsibleSection label={chooseCalendarsLabel(row)} keepMounted className="mt-2 [&_h3]:text-xs">
+          <ul className="space-y-1 text-sm">
             {row.calendars.map((cal) => {
               const boxId = `cal-${row.id}-${cal.id}`;
               return (
@@ -366,78 +374,84 @@ function Row({
                     size="sm"
                     checked={cal.on}
                     disabled={ticking || !onToggleCalendar}
-                    onChange={(e) => onToggleCalendar?.(row, cal.id, e.currentTarget.checked)}
+                    onChange={(e) => tick(cal.id, e.currentTarget.checked)}
                   />
                   <label htmlFor={boxId} className="min-w-0 truncate text-foreground" title={cal.name}>
                     {cal.name}
                   </label>
-                  {cal.primary && <span className="shrink-0 text-[10px] text-muted-foreground">Main</span>}
+                  {cal.primary && <span className="shrink-0 text-xs text-muted-foreground">Main</span>}
                 </li>
               );
             })}
           </ul>
-          {row.calendars.some((c) => !c.on) && <p className="mt-0.5 text-[10px] text-muted-foreground">{CALENDAR_OFF_NOTE}</p>}
-        </fieldset>
+          {unticked && !tickLine && row.calendars.some((c) => c.name === unticked && !c.on) && (
+            <p className="mt-1 text-xs text-muted-foreground">{calendarOffNote(unticked)}</p>
+          )}
+        </CollapsibleSection>
       )}
-      <div className="flex flex-wrap gap-2">
-        {state === "needs_reconnect" ? (
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            loading={connecting === row.provider}
-            disabled={connecting !== null}
-            onClick={() => onConnect(row.provider)}
-          >
-            Reconnect
-          </Button>
-        ) : (
-          <Button type="button" variant="secondary" size="sm" icon="RefreshCw" loading={syncing} onClick={() => onSync(row)}>
-            Sync now
-          </Button>
-        )}
-        <Button type="button" variant="destructive" size="sm" onClick={() => onAskDisconnect(row)}>
-          Disconnect
-        </Button>
-      </div>
-      {line && (
-        <p role="status" className="mt-1 text-[10px] text-muted-foreground">
-          {line}
-        </p>
-      )}
-      {pushLine && (
-        <p role="status" className="mt-1 text-[10px] text-muted-foreground">
-          {pushLine}
-        </p>
-      )}
-      {tickLine && (
-        <p role="status" className="mt-1 text-[10px] text-muted-foreground">
-          {tickLine}
-        </p>
+      {[line, pushLine, tickLine].map(
+        (l, i) =>
+          l && (
+            <p key={i} role="status" className="mt-2 text-xs text-muted-foreground">
+              {l}
+            </p>
+          ),
       )}
     </li>
   );
 }
 
+/** "Add a calendar": one button, with a menu of the providers that take one more account. The menu cuts a long label. */
+export function AddCalendarMenu({
+  choices,
+  connecting,
+  onConnect,
+}: {
+  choices: { provider: Provider; label: string }[];
+  connecting: Provider | null;
+  onConnect: (p: Provider) => void;
+}) {
+  if (choices.length === 0) return null;
+  return (
+    <CardMenu
+      name="Add a calendar"
+      label="Add a calendar"
+      busy={connecting !== null}
+      items={choices.map((c) => ({ label: c.label, icon: "Calendar", onSelect: () => onConnect(c.provider) }))}
+    />
+  );
+}
+
 export function ConnectedCalendarsView(p: SectionViewProps) {
+  // The id of the last row that the member pressed Reconnect on.
+  const [pressedId, setPressedId] = useState<string | null>(null);
   if (!isEnabled(p.list)) return null;
   const list = p.list;
   const offer = connectable(list);
   const err = p.notice?.kind === "error" ? errorCopy(p.notice.code, p.notice.provider) : null;
+  // One success line, in the card of the account. The result card (IN-9d) and a banner would say it again.
+  const connectedProvider = p.notice?.kind === "connected" ? p.notice.provider : null;
   const card = calendarResultCard(p.notice);
+  // The return names a provider and no account. With two rows the line goes above the list.
+  const ofProvider = list.connections.filter((r) => r.provider === connectedProvider);
+  const cardRow = !card && ofProvider.length === 1 && rowState(ofProvider[0]) === "connected" ? ofProvider[0] : undefined;
+  const still = stillReconnectLine(list, p.notice);
   return (
     <section aria-label="Connected calendars">
-      <p className={SECTION_CLS}>Connected calendars</p>
-      {p.notice?.kind === "connected" && (
-        <Banner tone="success" onDismiss={p.onDismissNotice}>
-          {PROVIDER_NAME[p.notice.provider]} is connected. Your events appear in about a minute.
+      {card ? (
+        // IN-9d: with the flag on, the result card IS the one success message. Not a modal.
+        // A calendar row has a built-in app, so the card has no next step.
+        <ConnectResultCardView card={card} onNext={() => undefined} onDismiss={p.onDismissNotice} className="mb-3" />
+      ) : connectedProvider && !cardRow ? (
+        <p role="status" className="mb-3 text-xs text-success">
+          {CONNECTED_LINE}
+        </p>
+      ) : null}
+      {still && (
+        <Banner tone="warning" onDismiss={p.onDismissNotice}>
+          {still}
         </Banner>
       )}
-      {card ? (
-        // IN-9d: the result card under the banner. Not a modal. Dark by flag.
-        // A calendar row has a built-in app, so the card has no next step.
-        <ConnectResultCardView card={card} onNext={() => undefined} onDismiss={p.onDismissNotice} className="mb-2" />
-      ) : null}
       {err && (
         <Banner tone="error" onDismiss={p.onDismissNotice}>
           {err.text}
@@ -445,14 +459,14 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
       )}
       {showsAdminConsent(p.notice) && <AdminConsent />}
       {p.connectError && (
-        <p role="alert" className="mb-2 text-[11px] text-destructive">
+        <p role="alert" className="mb-2 text-xs text-destructive">
           {p.connectError}
         </p>
       )}
       {list.connections.length > 0 && (
         <ul>
           {list.connections.map((row) => (
-            <Row
+            <AccountCard
               key={row.id}
               row={row}
               now={p.now}
@@ -465,7 +479,12 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
               onToggleCalendar={p.onToggleCalendar}
               ticking={p.tickingId === row.id}
               tickLine={p.tickLines?.[row.id]}
-              onConnect={p.onConnect}
+              justConnected={cardRow?.id === row.id}
+              reconnecting={pressedId === row.id && p.connecting === row.provider}
+              onReconnect={() => {
+                setPressedId(row.id);
+                p.onConnect(row.provider, reconnectHint(list, row));
+              }}
               onSync={p.onSync}
               onAskDisconnect={p.onAskDisconnect}
             />
@@ -473,16 +492,16 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
         </ul>
       )}
       {list.connections.length === 0 && offer.length > 0 && (
-        <p className="mb-2 text-[11px] text-muted-foreground">
-          Bring your Google or Outlook events into Calendar. {productName()} writes your timed tasks to a calendar named {productName()}.
+        <p className="mb-3 text-sm text-muted-foreground">
+          Bring your Google or Outlook events into Calendar.
         </p>
       )}
-      <AlsoSyncCalendar className="mb-2" />
-      <div className="mb-2">
-        <ConnectButtons
-          providers={offer.filter((pr) => !list.connections.some((r) => r.provider === pr))}
+      <AlsoSyncCalendar quiet outlookNote className="mb-3" />
+      <div className="mb-3">
+        <AddCalendarMenu
+          choices={addable(list)}
           connecting={p.connecting}
-          onConnect={p.onConnect}
+          onConnect={(pr) => p.onConnect(pr)}
         />
       </div>
       <HowToConnectPanel defaultOpen={p.guideOpen} />
@@ -544,6 +563,7 @@ export function ConnectedCalendarsSection({
   }, []);
 
   async function sync(row: CalendarConnection) {
+    if (syncingId === row.id) return;
     setSyncingId(row.id);
     const r = await syncNow(row.id);
     setSyncLines((m) => ({ ...m, [row.id]: r.kind === "ok" ? syncResultLine(r.result) : r.message }));
@@ -605,14 +625,14 @@ export function ConnectedCalendarsSection({
     if (r.kind === "ok") {
       // The "is connected" banner would contradict the toast.
       onDismissNotice();
-      toast.show({ key: "calendar-disconnect", variant: "success", title: `${PROVIDER_NAME[row.provider]} is disconnected.` });
+      toast.show({ key: "calendar-disconnect", variant: "success", title: `${row.account_email || PROVIDER_NAME[row.provider]} is disconnected.` });
     } else {
       toast.show({ key: "calendar-disconnect", variant: "error", title: r.message });
     }
     refreshConnections();
   }
 
-  const copy = asking ? disconnectCopy(asking.provider) : null;
+  const copy = asking ? disconnectCopy(asking.provider, asking.account_email) : null;
   return (
     <>
       <ConnectedCalendarsView
@@ -629,7 +649,7 @@ export function ConnectedCalendarsSection({
         tickingId={tickingId}
         tickLines={tickLines}
         now={now}
-        onConnect={(p) => void connect(p)}
+        onConnect={(p, hint) => void connect(p, hint)}
         onSync={(row) => void sync(row)}
         onAskDisconnect={setAsking}
         onDismissNotice={onDismissNotice}
@@ -646,43 +666,6 @@ export function ConnectedCalendarsSection({
         onCancel={() => setAsking(null)}
       />
     </>
-  );
-}
-
-/**
- * The offer on the Calendar page: the same buttons, only when enabled and nothing is connected.
- * A provider with a mailbox offer shows the offer (CE-10d) and not the generic prompt.
- */
-export function CalendarConnectPrompt({ onOpenGuide }: { onOpenGuide?: () => void }) {
-  const res = useCalendarConnections();
-  const { connecting, error, connect } = useConnect();
-  if (!showsPrompt(res.data)) return null;
-  const offered = new Set(visibleOffers(res.data).map((o) => o.provider));
-  const generic = connectable(res.data).filter((p) => !offered.has(p));
-  return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2 text-xs text-muted-foreground">
-      <AlsoSyncCalendar className="basis-full" />
-      {generic.length > 0 && (
-        <>
-          <span className="min-w-0 flex-1 basis-48">
-            {offered.size > 0
-              ? `Bring your ${generic.map((p) => PROVIDER_NAME[p]).join(" or ")} events into Calendar.`
-              : "Bring your Google or Outlook events into Calendar."}
-          </span>
-          <ConnectButtons providers={generic} connecting={connecting} onConnect={(p) => void connect(p)} />
-        </>
-      )}
-      {onOpenGuide && (
-        <Button type="button" variant="text" size="sm" onClick={onOpenGuide}>
-          How to connect
-        </Button>
-      )}
-      {error && (
-        <p role="alert" className="basis-full text-destructive">
-          {error}
-        </p>
-      )}
-    </div>
   );
 }
 

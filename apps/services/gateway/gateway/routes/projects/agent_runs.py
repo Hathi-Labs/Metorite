@@ -131,10 +131,12 @@ from acb_auth import UserContext, agent_oauth, get_current_user
 from acb_auth.agent_oauth import ACTOR_VIA_PATTERN, PROJECTS_WRITE, actor_via_for
 from acb_common import get_logger
 from acb_common.brand import branded, product_name
+from acb_common.db import current_tenant
 from acb_common.image_probe import RASTER_MIMES
 from acb_common.no_person import NO_PERSON_PRESENT, NO_PERSON_TEXT, no_person_present
 from fastapi import Depends, HTTPException, Query, Response
-from gateway.routes.projects import limit_pause
+from gateway import agent_places
+from gateway.routes.projects import agent_results, limit_pause
 from gateway.routes.projects.attachments import served_url
 from gateway.routes.projects.authority import LED_SUBTREE_SQL
 from gateway.routes.projects.claim_gate import check_claim_gate
@@ -180,6 +182,7 @@ from gateway.routes.projects.filters import (
     addressed_answer_sql,
     addressee_sql,
     agent_questions_allowed,
+    agent_ready_allowed,
     agent_run_lease_s,
     agent_run_waiting_cap_min,
     agent_runs_enabled,
@@ -209,6 +212,7 @@ from gateway.routes.projects.filters import (
     task_closed_sql,
     waiting_of,
 )
+from gateway.routes.projects.forge_checks import CLI_KEY_PATTERN
 from gateway.routes.projects.notifications import (
     deliverable,
     excerpt_of,
@@ -423,6 +427,13 @@ class StartIn(BaseModel):
     host_kind: HostKind | None = None
     dispatched_by: str | None = Field(default=None, pattern=DISPATCHED_BY_PATTERN)
     role: RunRole | None = None
+    #: FORGE-3b. The key of a CLI on a start at a seat of Metorite Forge.
+    #: Any other start that sends it is 422 (``agent_run_starts.check_start``).
+    agent: str | None = Field(default=None, pattern=CLI_KEY_PATTERN)
+    #: FORGE-9c. A person states that the start must open a NEW run. Then a
+    #: start that finds the caller's own open run is 409, and it writes no
+    #: prompt (:func:`_refuse_stated_join`). An agent that sends it is 422.
+    new_run: bool | None = None
 
 
 #: Task 1045a. The longest ``note`` of a wait, in characters.
@@ -1124,6 +1135,32 @@ async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlac
                       model=place.model, host_kind=BOX_HOST_KIND, role=place.role)
 
 
+#: FORGE-W3. The runs of one member's connections in a window, one row for
+#: each connection and machine, for the names of ``GET /agent-access/connections``.
+#: ``pm_agent_runs_member`` (organization, member, created_at) serves it, and
+#: RLS keeps it in the bound tenant. A press that no agent wrote on is no use.
+_PLACE_USES_SQL = (
+    "SELECT r.connection_id, r.agent_host, r.agent_host_kind,"
+    "       max(r.last_agent_activity_at) AS newest"
+    "  FROM pm_agent_runs r"
+    f" WHERE r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.member_email = :me AND r.created_at >= :since"
+    "   AND r.task_id IS NOT NULL"
+    "   AND r.connection_id = ANY(CAST(:ids AS uuid[]))"
+    "   AND r.last_agent_activity_at IS NOT NULL"
+    " GROUP BY r.connection_id, r.agent_host, r.agent_host_kind"
+)
+
+
+async def place_uses(email: str, connection_ids: list[str], since: Any) -> list[Any]:
+    """FORGE-W3. The runs of *email* on *connection_ids* since *since*, in ONE
+    query in the tenant session. The member comes from the session of the
+    caller, never from input. Display data only."""
+    async with _tenant_session() as db:
+        return list((await db.execute(text(_PLACE_USES_SQL), {
+            "me": email.lower(), "ids": connection_ids, "since": since})).fetchall())
+
+
 #: Task 4594 (MCP-HOST). The place of the newest OTHER run of the same member,
 #: client stamp and connection, in any status and with any session key, that
 #: has a host. A connection is usually one machine. The stamp cannot tell two
@@ -1329,6 +1366,176 @@ def _activity_out(row: Any) -> dict[str, Any]:
     }
 
 
+#: SW-121a (Q24a, owner answer ``8e5baab5``). The organization roles that may
+#: be a stand-in: a person whom an addressee lets answer for them. The create
+#: reads them from the database (:data:`RANKED_SQL`), and the answer reads
+#: them from the session (:func:`holds_stand_in_role`).
+STAND_IN_ROLES: frozenset[str] = frozenset({"owner", "admin"})
+
+#: SW-121a, rule 2 test 1. The active record that names the addressee as its
+#: giver and the reader as its stand-in, in the bound org (FORCE RLS). No
+#: chain: only ``giver = :giver`` counts (rule 3). The stand-in must still be
+#: an active member of the bound org, read as :data:`RANKED_SQL` reads it, so
+#: a member who left does not answer on a session that still says admin.
+def _active_stand_in_where(giver: str, me: str | None, alias: str = "s") -> str:
+    """SW-121e. The WHERE of an active record over the alias *alias* (default
+    ``s``; the reader uses ``sis`` so it cannot shadow an outer ``s``): its giver
+    is the SQL expression *giver*, and its stand-in is *me*. With *me* None,
+    any stand-in of the giver (the pool of :func:`question_audience`). The
+    one text of the write test (:data:`_ACTIVE_STAND_IN_SQL`) and of the
+    reader test (:func:`answer_right_sql`)."""
+    a = alias
+    who = "" if me is None else f" AND {a}.stand_in = {me}"
+    return (
+        f" WHERE {a}.giver = {giver}{who} AND {a}.revoked_at IS NULL"
+        f"   AND ({a}.expires_at IS NULL OR {a}.expires_at > now())"
+        "   AND EXISTS (SELECT 1 FROM app_user su"
+        f"     WHERE lower(su.email) = {a}.stand_in AND su.status = 'active'"
+        f"      AND su.organization_id = {BOUND_ORG_SQL})"
+    )
+
+
+def _giver_only_sql(question: str) -> str:
+    """SW-121e. The SQL twin of ``content.get(GIVER_ONLY_KEY)`` in
+    :func:`_stand_in_test`: the question alias *question* holds a true mark."""
+    falsy = ", ".join(f"'{v}'::jsonb" for v in ("null", "false", "0", '""', "[]", "{}"))
+    return f"coalesce(({question}.content -> '{GIVER_ONLY_KEY}') NOT IN ({falsy}), false)"
+
+
+def _not_before_reopen_sql(q: str) -> str:
+    """SW-127 (``agent_coordination.md`` §5.13, FM 14). The elicitation alias
+    *q* was not asked before the newest ``reopens`` marker (RA-4b) of its run:
+    the member prompt that reopened a finished run. A finish ends the
+    questions of a run, so after a reopen an old question is not open. A task
+    reopen writes no marker, so the question of a run that it puts back stays
+    open. A run that ended and did not reopen keeps its question: SW-117 lets
+    another run wait on that dangling question.
+
+    ONE text. :data:`_OPEN_ELICITATIONS_SQL` (the run wire, For me, the wait
+    holder) and :func:`_newest_open_question` (the answer, the outside
+    decision, the archive approval) both read it. Fence:
+    ``tests/unit/test_agent_run_reopen_question_r8.py``."""
+    return (
+        f" AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities m"
+        f"                  WHERE m.run_id = {q}.run_id AND m.type = 'prompt'"
+        f"                    AND m.content ? 'reopens' AND m.seq > {q}.seq)"
+    )
+
+
+#: SW-122. The test of "the activity ``a`` is an open elicitation". ONE text:
+#: :data:`_OPEN_ELICITATIONS_SQL` and :func:`open_question_sql` both read it.
+_OPEN_ELICITATION_TEST = (
+    "   AND a.type = 'elicitation'"
+    "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities p"
+    "                    WHERE p.run_id = a.run_id AND p.in_reply_to = a.id)"
+    + _not_before_reopen_sql("a")
+)
+
+
+#: SW-121e2 (``agent_coordination.md`` §5.13.8, "The gone addressee"). The two
+#: binds of :data:`_NEEDS_AGENT_REASON_SQL`. Each executor of
+#: :data:`_RUN_SELECT` passes both (:func:`needs_agent_binds`). A missed bind
+#: raises ``StatementError``. Fence: ``tests/unit/test_addressee_gone.py``.
+ADDR_GONE_BIND = "addr_gone_on"
+STAND_INS_BIND = "stand_ins_on"
+
+
+def needs_agent_binds(organization_id: str | None) -> dict[str, bool]:
+    """SW-121e2. The binds of :data:`_NEEDS_AGENT_REASON_SQL` for the org
+    *organization_id*: ``AGENT_ANSWER_ADDRESSEE_ORGS``
+    (:func:`filters.answer_addressee_only`) and ``AGENT_ANSWER_STAND_INS_ORGS``
+    (:func:`filters.answer_stand_ins_on`). The org comes from the session or
+    from :func:`acb_common.db.current_tenant`, never from request input (R5).
+    With no org, both are false, so ``needs_agent`` is as on ``main``."""
+    org = str(organization_id or "").strip() or None
+    return {ADDR_GONE_BIND: answer_addressee_only(org),
+            STAND_INS_BIND: answer_stand_ins_on(org)}
+
+
+def _bound_needs_agent_binds() -> dict[str, bool]:
+    """SW-121e2. :func:`needs_agent_binds` for the bound tenant of the
+    session (``current_tenant``). The sweep opens ``tenant_session(org)`` and
+    never calls ``bind_tenant``, so there ``current_tenant()`` is None and
+    both binds are false. Its closers do not read ``needs_agent``."""
+    return needs_agent_binds(current_tenant())
+
+
+def _active_member_sql(address: str) -> str:
+    """SW-121e2. The SQL expression *address* names an active ``app_user`` of
+    the bound org. The text of the member arm of :data:`_ASK_FOR_SQL`."""
+    return (
+        "EXISTS (SELECT 1 FROM app_user gu"
+        f" WHERE lower(gu.email) = {address} AND gu.status = 'active'"
+        f"  AND gu.organization_id = {BOUND_ORG_SQL})"
+    )
+
+
+def _stand_in_role_sql(stand_in: str) -> str:
+    """SW-121e2. The SQL expression *stand_in* holds a role of
+    :data:`STAND_IN_ROLES` in the bound org, read from the database as
+    :func:`ranked_sql` reads it. A list read has no ``:me``, so the roles are
+    an SQL literal and not a bind."""
+    roles = ", ".join(f"'{r}'" for r in sorted(STAND_IN_ROLES))
+    return (
+        "EXISTS (SELECT 1 FROM app_user gr"
+        "   JOIN user_role gur ON gur.user_id = gr.id"
+        "   JOIN org_role gro ON gro.id = gur.role_id"
+        f"  WHERE lower(gr.email) = {stand_in} AND gr.status = 'active'"
+        f"   AND gr.organization_id = {BOUND_ORG_SQL}"
+        "   AND gro.organization_id = gr.organization_id"
+        f"   AND gro.slug IN ({roles}))"
+    )
+
+
+def _live_stand_in_sql(giver: str, member: str) -> str:
+    """SW-121e2. An active record names the SQL expression *giver* as its
+    giver (:func:`_active_stand_in_where`, the one record test), and its
+    stand-in holds a stand-in role and is not the run's member *member*
+    (Q24h). The test "can open the task" runs on the single read only."""
+    return (
+        "EXISTS (SELECT 1 FROM pm_answer_stand_ins gs"
+        + _active_stand_in_where(giver, None, "gs")
+        + f" AND {_stand_in_role_sql('gs.stand_in')}"
+        f" AND gs.stand_in <> lower({member}))"
+    )
+
+
+def addressee_gone_sql(run: str, stand_ins: str = f":{STAND_INS_BIND}") -> str:
+    """SW-121e2. True when the newest open question of the run alias *run*
+    names a person (:func:`filters.addressee_sql`) and nobody of the
+    question can answer it in the bound org:
+
+    * the addressee has no active ``app_user``,
+    * the person in ``also_for`` has no active ``app_user``, and
+    * with *stand_ins* true, no stand-in of the addressee passes
+      :func:`_live_stand_in_sql`, or the question is ``giver_only``.
+
+    A question with no ``for`` is never gone. The single read adds the test
+    "can open the task" in Python (:func:`_gone_on_single_read`)."""
+    giver = addressee_sql("gq")
+    also = f"lower(nullif(gq.content ->> '{ALSO_FOR_KEY}', ''))"
+    test = (
+        f"coalesce({giver}, '') <> ''"
+        f" AND NOT {_active_member_sql(giver)}"
+        f" AND NOT {_active_member_sql(also)}"
+        f" AND NOT ({stand_ins} AND NOT {_giver_only_sql('gq')}"
+        f"          AND {_live_stand_in_sql(giver, f'{run}.member_email')})"
+    )
+    return (
+        "EXISTS (SELECT 1 FROM (SELECT a.id, a.run_id, a.content"
+        "   FROM pm_agent_run_activities a"
+        f"  WHERE a.run_id = {run}.id" + _OPEN_ELICITATION_TEST
+        + "  ORDER BY a.seq DESC LIMIT 1) gq"
+        f" WHERE {test})"
+    )
+
+
+#: SW-121e2. The statuses of a run whose question can be gone. A question
+#: moves its run to ``awaiting`` (``_MOVES``). ONE text for the arm of
+#: :data:`_NEEDS_AGENT_REASON_SQL` and for the key of :func:`_runs_out`.
+GONE_STATUSES: tuple[str, ...] = ("in_progress", "awaiting")
+_GONE_STATUSES = ", ".join(f"'{s}'" for s in GONE_STATUSES)
+
 #: ``needs_agent``: the reason that a run waits for an agent, or NULL. ONE
 #: text for the filter ``needs_agent=true`` (:data:`_NEEDS_AGENT_SQL`) and for
 #: the field of the runs wire, so the two cannot disagree.
@@ -1342,11 +1549,20 @@ def _activity_out(row: Any) -> dict[str, Any]:
 #: * ``stranded``: SW-10a. The sweep nudged the member about this run, and no
 #:   activity came since (``filters.open_strand_sql``). Derived from the
 #:   ``pm_agent_run_strands`` table, with no column on the run.
+#: * ``addressee_gone``: SW-121e2. With ``AGENT_ANSWER_ADDRESSEE_ORGS`` on
+#:   (``:addr_gone_on``), nobody can answer the open question of an open
+#:   run (:func:`addressee_gone_sql`). A question moves its run to
+#:   ``awaiting`` (``_MOVES``), so the arm reads ``awaiting`` as well as the
+#:   ``in_progress`` of the spec text. It comes after
+#:   ``answered`` and ``stranded``, so those win. The text binds
+#:   ``:addr_gone_on`` and ``:stand_ins_on`` (:func:`needs_agent_binds`).
 _NEEDS_AGENT_REASON_SQL = (
     "(CASE WHEN r.status = 'created' THEN 'queued'"
     " WHEN r.status = 'stopping' THEN 'stopping'"
     f" WHEN r.status = 'in_progress' AND {AGENT_RUN_ANSWER_WAITS_SQL} THEN 'answered'"
     f" WHEN {open_strand_sql('r')} THEN 'stranded'"
+    f" WHEN r.status IN ({_GONE_STATUSES}) AND :{ADDR_GONE_BIND}"
+    f"  AND {addressee_gone_sql('r')} THEN 'addressee_gone'"
     " END)"
 )
 
@@ -1393,35 +1609,6 @@ _RUN_SELECT = (
     "   WHERE lower(u.email) = lower(r.member_email) LIMIT 1) AS member_name "
     "FROM pm_agent_runs r"
     f" JOIN (SELECT {BOUND_ORG_SQL} AS id) bound_org ON r.organization_id = bound_org.id"
-)
-
-def _not_before_reopen_sql(q: str) -> str:
-    """SW-127 (``agent_coordination.md`` §5.13, FM 14). The elicitation alias
-    *q* was not asked before the newest ``reopens`` marker (RA-4b) of its run:
-    the member prompt that reopened a finished run. A finish ends the
-    questions of a run, so after a reopen an old question is not open. A task
-    reopen writes no marker, so the question of a run that it puts back stays
-    open. A run that ended and did not reopen keeps its question: SW-117 lets
-    another run wait on that dangling question.
-
-    ONE text. :data:`_OPEN_ELICITATIONS_SQL` (the run wire, For me, the wait
-    holder) and :func:`_newest_open_question` (the answer, the outside
-    decision, the archive approval) both read it. Fence:
-    ``tests/unit/test_agent_run_reopen_question_r8.py``."""
-    return (
-        f" AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities m"
-        f"                  WHERE m.run_id = {q}.run_id AND m.type = 'prompt'"
-        f"                    AND m.content ? 'reopens' AND m.seq > {q}.seq)"
-    )
-
-
-#: SW-122. The test of "the activity ``a`` is an open elicitation". ONE text:
-#: :data:`_OPEN_ELICITATIONS_SQL` and :func:`open_question_sql` both read it.
-_OPEN_ELICITATION_TEST = (
-    "   AND a.type = 'elicitation'"
-    "   AND NOT EXISTS (SELECT 1 FROM pm_agent_run_activities p"
-    "                    WHERE p.run_id = a.run_id AND p.in_reply_to = a.id)"
-    + _not_before_reopen_sql("a")
 )
 
 def question_cols(alias: str) -> str:
@@ -1502,6 +1689,45 @@ def _host_source_out(row: Any) -> str | None:
 _stranded_out = stranded_of
 
 
+#: SW-121e2. The key of ``open_elicitation`` on the runs wire: nobody can
+#: answer the question (:func:`addressee_gone_sql`). Present only with
+#: ``AGENT_ANSWER_ADDRESSEE_ORGS`` on for the run's org, so a flag-off wire
+#: is unchanged.
+ADDRESSEE_GONE_KEY = "addressee_gone"
+
+#: SW-121e2. The ``needs_agent`` value of a run whose question nobody can
+#: answer. The SQL arm of :data:`_NEEDS_AGENT_REASON_SQL` writes it, and so
+#: does the single read (:func:`_gone_on_single_read`).
+NEEDS_AGENT_ADDRESSEE_GONE = "addressee_gone"
+
+
+def _gone_runs_sql() -> str:
+    """SW-121e2. The runs of ``:ids`` whose open question nobody can answer,
+    by the one text of :data:`_NEEDS_AGENT_REASON_SQL`."""
+    return (f"SELECT r.id FROM pm_agent_runs r"
+            f" WHERE r.id = ANY(CAST(:ids AS uuid[])) AND r.task_id IS NOT NULL"
+            f" AND r.status IN ({_GONE_STATUSES}) AND {addressee_gone_sql('r')}")
+
+
+async def gone_run_ids(db: Any, run_ids: list[str]) -> set[str] | None:
+    """SW-121e3 (task 6002). The runs of *run_ids* whose open question nobody
+    can answer, by :func:`_gone_runs_sql`, the one text. The list of
+    ``agent_questions.py`` reads it. The org is the bound tenant of the
+    session (:func:`_bound_needs_agent_binds`), never request input (R5).
+    ``None`` when ``AGENT_ANSWER_ADDRESSEE_ORGS`` does not hold the org, so
+    the caller sends no key and a flag-off wire is the wire of ``main``."""
+    binds = _bound_needs_agent_binds()
+    if not binds[ADDR_GONE_BIND]:
+        return None
+    if not run_ids:
+        return set()
+    found = await db.execute(
+        text(_gone_runs_sql()),
+        {"ids": list(run_ids), STAND_INS_BIND: binds[STAND_INS_BIND]},
+    )
+    return {str(row.id) for row in found.fetchall()}
+
+
 async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
     """The wire shape of each run, with its derived ``state``, its open
     elicitation, its newest ephemeral line and its open strand (SW-10a).
@@ -1532,6 +1758,16 @@ async def _runs_out(db: Any, rows: list[Any]) -> list[dict[str, Any]]:
         if waits:
             for found in (await db.execute(text(_WAITING_NOTES_SQL), {"ids": waits})).fetchall():
                 notes[str(found.run_id)] = found.note
+        # SW-121e2: the gone addressee, only with AGENT_ANSWER_ADDRESSEE_ORGS on
+        # for the org of the run's row (R5), so a flag-off wire is unchanged.
+        gone_binds = needs_agent_binds(str(getattr(rows[0], "organization_id", "") or ""))
+        if gone_binds[ADDR_GONE_BIND] and questions:
+            gone = {str(found.id) for found in (await db.execute(
+                text(_gone_runs_sql()),
+                {"ids": list(questions), STAND_INS_BIND: gone_binds[STAND_INS_BIND]},
+            )).fetchall()}
+            for run_key, question in questions.items():
+                question[ADDRESSEE_GONE_KEY] = run_key in gone
         if answer_change_enabled():
             for found in (await db.execute(
                 text(live_answer_sql("p.run_id = ANY(CAST(:ids AS uuid[]))")),
@@ -1670,7 +1906,8 @@ async def _load_run(db: Any, run_id: str, *, app: bool = False) -> Any:
     """One run by id, or 404. A task run, or with *app* an app run. A run of
     the other subject is 404, never a 500 on its NULL task."""
     row = (await db.execute(
-        text(_LOAD_APP_RUN_SQL if app else _LOAD_TASK_RUN_SQL), {"rid": run_id},
+        text(_LOAD_APP_RUN_SQL if app else _LOAD_TASK_RUN_SQL),
+        {"rid": run_id, **_bound_needs_agent_binds()},
     )).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Agent run not found")
@@ -2735,7 +2972,23 @@ async def _write_activity(
               if waiting is not None and new_status == "in_progress" else None),
         wait_ref=wait_ref,
     )
+    # FORGE-6a: after the write, never on a replay (returned above).
+    await _after_person_prompt(db, run, user, kind=kind, answered=in_reply_to is not None,
+                               withdraws=withdraws)
     return _Written(made, True, commented, cleared)
+
+
+async def _after_person_prompt(db: Any, run: Any, user: UserContext, *, kind: str,
+                               answered: bool, withdraws: str | None) -> None:
+    """FORGE-6a (``metorite_forge.md`` §4.9). A NEW prompt of a person on the
+    locked run, in the transaction of :func:`_write_activity`. An answer of
+    the run's member makes one start order, and a withdraw cancels one that
+    did not start (``agent_run_starts.after_member_prompt``)."""
+    if kind != "prompt" or _agent_via(user) is not None:
+        return
+    from gateway.routes.projects import agent_run_starts as forge
+
+    await forge.after_member_prompt(db, run, user, answered=answered, withdraws=withdraws)
 
 
 async def _giver_name(db: Any, content: dict[str, Any]) -> str | None:
@@ -3138,7 +3391,7 @@ async def list_task_agent_runs(
                 "   AND r.task_id IS NOT NULL"
                 " ORDER BY r.created_at DESC, r.id DESC LIMIT 50"
             ),
-            {"tid": task_id},
+            {"tid": task_id, **needs_agent_binds(getattr(user, "organization_id", None))},
         )).fetchall()
         # SW-24. The newest handoff note of the task, for `get_task_context`.
         # It rides on this read, so the context makes no new gateway call.
@@ -3344,6 +3597,52 @@ async def _take_over(db: Any, holder: Any, *, me: str, via: str | None) -> bool:
     return True
 
 
+#: FORGE-6b (``metorite_forge.md`` §14.2 FORGE-6b item 6). The abandon of a
+#: run whose answer went to a new run. It is not :func:`_take_over`: the
+#: guard there tests ``last_activity_at``, and the answer changed it. It moves
+#: the run only while its status is open.
+_ANSWER_ABANDON_SQL = (
+    "UPDATE pm_agent_runs SET status = :to, ended_at = :ts, session_key = NULL"
+    " WHERE id = CAST(:rid AS uuid) AND task_id IS NOT NULL AND status = ANY(:open)"
+    " RETURNING id"
+)
+
+
+async def hand_run_to_seat(db: Any, run: Any, *, seat: str, via: str,
+                           body: str) -> str | None:
+    """FORGE-6b (``metorite_forge.md`` §4.9 item 2). On the LOCKED open
+    *run* of a task: move it to ``abandoned``, and open a new ``created``
+    run of the same task and member at *seat*, with the stamp *via*, no
+    session key and no act of an agent. The id of the new run, or ``None``
+    when the run was not open or the insert found another open run of the
+    task. The caller holds a savepoint and rolls it back on ``None``.
+
+    The abandon comes first, because the index
+    ``pm_agent_runs_one_open_per_task`` is not deferrable. As in
+    :func:`_take_over`, the open children end and the question bells close.
+    *body* is the fixed system line on the old run. Only
+    ``agent_run_starts.start_answer_run`` calls it."""
+    rid = str(run.id)
+    ts = await _clock(db)
+    to = transition(run.status, "abandon")
+    gone = (await db.execute(text(_ANSWER_ABANDON_SQL), {
+        "to": to, "ts": ts, "rid": rid, "open": list(AGENT_RUN_OPEN_STATUSES)})).fetchone()
+    if gone is None:
+        return None
+    await _end_children(db, rid, to, ts)
+    # The answer moved the run out of `awaiting`, so this marks no bell in the
+    # common case. A run that asked again keeps no bell that asks.
+    await _close_question_bells(db, run, to)
+    await _system_activity(db, run, actor_email=run.member_email, via=None, body=body)
+    made = (await db.execute(text(_INSERT_RUN_SQL), {
+        "tid": str(run.task_id), "me": run.member_email, "cid": seat, "via": via,
+        "status": "created", "by": run.member_email, "started": None, "link": None,
+        "ts": ts, "agent_ts": None, "key": None, "sk": None, "label": None, "own": None,
+        **_place_binds(None),
+    })).fetchone()
+    return str(made.id) if made is not None else None
+
+
 #: Task 4996. The caller's own connection as a row of the bound org, so
 #: ``filters.connection_gone_sql`` reads it as it reads the connection of a
 #: run. ONE text for the gate check (:data:`_OWN_CONNECTION_GONE_SQL`) and
@@ -3421,6 +3720,24 @@ def _agent_connection(user: UserContext) -> str | None:
     return str(agent.connection_id) if agent is not None else None
 
 
+async def check_fix_run(db: Any, run: Any, user: UserContext) -> None:
+    """FORGE-12 (``metorite_forge.md`` §9 rule B4). The ONE call of
+    ``agent_run_starts.check_fix_claim`` for a route that writes on a run it
+    has locked. It does nothing for a person, and for a run with no task.
+
+    Each agent write route on one run calls it after :func:`_lock_run`: the
+    activity, the plan, the outside decision, the dispatch, the finish, the
+    release, and the sub-agent and job reports (:func:`_parent_for_child`).
+    The gate :func:`_gate_task` calls ``check_fix_claim`` itself for a start,
+    an adoption and a takeover."""
+    if getattr(user, "agent", None) is None or getattr(run, "task_id", None) is None:
+        return
+    from gateway.routes.projects import agent_run_starts as forge
+
+    await forge.check_fix_claim(db, str(run.task_id), connection=_agent_connection(user),
+                                organization_id=getattr(user, "organization_id", None))
+
+
 async def _own_run(db: Any, args: dict[str, Any], session: str | None) -> Any | None:
     """The caller's own open run (:data:`_OPEN_RUN_SQL`), or None. SW-7: an
     agent session adopts an own run that has no session key.
@@ -3481,7 +3798,18 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
     A takeover locks only the old run, with the guard on ``last_activity_at``.
     So the gate never takes the task row before a run, which keeps the lock
     order of ``open_run_for_claim`` (run, then task row).
+
+    FORGE-12 (``metorite_forge.md`` §9 rule B4). For an AGENT caller, the
+    gate first runs ``agent_run_starts.check_fix_claim``. So a start, an
+    adoption and a takeover of a task with an open fix order need the pinned
+    box connection too, as the claim does. A person passes ``None``, and
+    with ``FORGE_FIX_ORGS`` off the check does nothing.
     """
+    if connection is not None:
+        from gateway.routes.projects import agent_run_starts as forge
+
+        await forge.check_fix_claim(db, task_id, connection=connection,
+                                    organization_id=current_tenant())
     args = _open_run_args(task_id, me, via, connection, session)
     own = await _own_run(db, args, session)
     if own is not None:
@@ -3963,9 +4291,10 @@ _OPEN_RUN_SQL = (
 def _open_run_args(task_id: str, me: str, via: str,
                    connection: str | None, session: str | None) -> dict[str, Any]:
     """The binds of :data:`_OPEN_RUN_SQL`. *connection* (SW-13c) and
-    *session* (SW-7) have no default, so each caller names them."""
+    *session* (SW-7) have no default, so each caller names them. SW-121e2:
+    the binds of ``needs_agent``, for the bound tenant of the session."""
     return {"tid": task_id, "me": me, "via": via, "cid": connection, "sk": session,
-            "open": list(AGENT_RUN_OPEN_STATUSES)}
+            "open": list(AGENT_RUN_OPEN_STATUSES), **_bound_needs_agent_binds()}
 
 
 #: SW-7: the adoption of a run with no session key by the first agent
@@ -3992,13 +4321,61 @@ async def _replay_start(db: Any, me: str, key: str | None, task_id: str) -> dict
     by_key = (await db.execute(
         text(f"{_RUN_SELECT} WHERE r.member_email = :me AND r.idempotency_key = :key"
              " AND r.task_id IS NOT NULL"),
-        {"me": me, "key": key},
+        {"me": me, "key": key, **_bound_needs_agent_binds()},
     )).fetchone()
     if by_key is None:
         return None
     if str(by_key.task_id) != task_id:
         raise HTTPException(status_code=409, detail="This idempotency_key started another run.")
     return {"run": (await _runs_out(db, [by_key]))[0], "created": False}
+
+
+#: FORGE-9c. The 409 of a stated start that finds the caller's own open run.
+STATED_START_JOINS = (
+    "You already have an agent session on this task. Nothing was sent. "
+    "Answer it or stop it on the task."
+)
+
+
+def _refuse_stated_join(via: str | None, payload: StartIn) -> None:
+    """FORGE-9c (``metorite_forge.md`` §4.5). A person's start that states
+    ``new_run`` and finds the caller's own open run is 409. So the body never
+    becomes a prompt that answers the run's open question.
+
+    The caller calls it at the head of the join, after the replay read of
+    ``idempotency_key``. A retry after a lost 201 replays its first answer
+    and is never refused. A start that does not state it joins as before."""
+    if via is None and payload.new_run:
+        raise HTTPException(status_code=409, detail=STATED_START_JOINS)
+
+
+async def member_connection_stamp(db: Any, connection_id: str, me: str) -> tuple[Any, str]:
+    """``(row, client_via)`` of the live connection *connection_id* of the
+    member *me*, or ``(None, "")`` for a connection of another member, or
+    one that is revoked or expired. The ONE read of the stamp of a member's
+    connection: the member start, and the new run of an answer (FORGE-6b,
+    ``agent_run_starts.start_answer_run``). The caller tests the stamp with
+    ``ACTOR_VIA_PATTERN``.
+
+    EA-13a: the stamp of the connection's own client id, the one branch 0
+    gives the agent's calls on this connection."""
+    conn = (await db.execute(
+        text(
+            "SELECT id, client_origin, client_id, credential, client_name"
+            "  FROM agent_connection "
+            " WHERE id = CAST(:cid AS uuid) AND lower(member_email) = :me "
+            "   AND revoked_at IS NULL AND expires_at > now()"
+        ),
+        {"cid": connection_id, "me": str(me).strip().lower()},
+    )).fetchone()
+    if conn is None:
+        return None, ""
+    return conn, actor_via_for(
+        conn.client_origin, client_id=conn.client_id,
+        # EA-19b: the stamp of a box connection.
+        credential=conn.credential, connection_id=str(conn.id),
+        client_name=conn.client_name,
+    )
 
 
 @router.post("/tasks/{task_id}/agent-runs", status_code=201, dependencies=_ENABLED)
@@ -4038,47 +4415,33 @@ async def start_agent_run(
     # SW-107: the run that dispatched it. A person's is 422.
     dispatched_by = dispatched_by_of(user, payload.dispatched_by)
     dropped: str | None = None
-    if via is not None and (payload.connection_id is not None or payload.body is not None):
+    if via is not None and (payload.connection_id is not None or payload.body is not None
+                            or payload.new_run is not None):
         raise HTTPException(
-            status_code=422, detail="An agent sends no connection_id and no body to start a run.",
+            status_code=422,
+            detail="An agent sends no connection_id, no body and no new_run to start a run.",
         )
     if via is None and (not payload.connection_id or not body):
         raise HTTPException(
             status_code=422, detail="A member names one of their connections and an instruction.",
         )
+    # FORGE-3b: a member start at a seat writes its start order (one door).
+    from gateway.routes.projects import agent_run_starts as forge
+
+    forge_on, order = forge.forge_start(user, payload), None
 
     written: _Written | None = None
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
+        forge_on = await forge.check_start(db, user, task, payload, on=forge_on)
         if via is not None:
             client_via, connection_id = via, str(user.agent.connection_id)  # type: ignore[union-attr]
             # SW-104 (SW-50): a box token's connection name wins over `host`.
             place = await _box_place(db, user, place)
         else:
             cid = _parse_uuid(str(payload.connection_id), "Connection")
-            conn = (await db.execute(
-                text(
-                    "SELECT id, client_origin, client_id, credential, client_name"
-                    "  FROM agent_connection "
-                    " WHERE id = CAST(:cid AS uuid) AND lower(member_email) = :me "
-                    "   AND revoked_at IS NULL AND expires_at > now()"
-                ),
-                {"cid": cid, "me": me},
-            )).fetchone()
-            # EA-13a: the stamp of the connection's own client id, the one
-            # branch 0 gives the agent's calls on this connection.
-            origin = getattr(conn, "client_origin", None)
-            client_via = (
-                actor_via_for(
-                    origin, client_id=getattr(conn, "client_id", None),
-                    # EA-19b: the stamp of a box connection.
-                    credential=getattr(conn, "credential", None),
-                    connection_id=str(getattr(conn, "id", "")),
-                    client_name=getattr(conn, "client_name", None),
-                )
-                if conn else ""
-            )
+            conn, client_via = await member_connection_stamp(db, cid, me)
             if conn is None or not ACTOR_VIA_PATTERN.fullmatch(client_via):
                 raise HTTPException(
                     status_code=422, detail="Name one of your own live agent connections.",
@@ -4089,6 +4452,8 @@ async def start_agent_run(
         if replay is not None:
             response.status_code = 200
             return replay
+        # FORGE-3b: after the replay read, so a replay commits no takeover.
+        await forge.free_stale_own_run(db, user, task, on=forge_on)
 
         # SW-45 (review P1): an agent's start on a task that does not hold
         # the member holds it as a claim does. So the claim's ONE check runs here, before
@@ -4147,10 +4512,16 @@ async def start_agent_run(
                                                    dispatched_by)
             existing = await _load_run(db, str(existing.id))
         if existing is not None:
+            # FORGE-9c: a person who states a new run never joins one. First,
+            # so it writes no prompt and no order read.
+            _refuse_stated_join(via, payload)
             # The open run is the answer (EA12-6). A member's instruction is
             # not dropped: it is a prompt on that run, and the status machine
             # decides. A refusal is a 409 that names the run's status.
-            if via is None:
+            # FORGE-3b: a double click joins with no second order. Only a run
+            # still `created`, or a start of `/starts`, takes no prompt.
+            order = await forge.order_of_run(db, str(existing.id), on=forge_on)
+            if via is None and not await forge.skips_prompt(db, existing, payload, on=forge_on):
                 locked = await _lock_run(db, str(existing.id))
                 written = await _write_activity(
                     db, locked, user, kind="prompt", key=payload.idempotency_key, body=body,
@@ -4171,6 +4542,10 @@ async def start_agent_run(
                 written = await _write_activity(
                     db, run, user, kind="prompt", key=None, body=body, event="member_start",
                 )
+            # FORGE-3b: the order commits with the run, or neither does.
+            order = await forge.write_order(db, on=forge_on, run_id=str(made.id),
+                                            task_id=task_id, me=me, seat=connection_id,
+                                            agent=payload.agent)
             run = await _load_run(db, str(made.id))
             out = (await _runs_out(db, [run]))[0]
             created = True
@@ -4182,7 +4557,7 @@ async def start_agent_run(
     # the fixed text of a dropped dispatcher.
     result = _with_scope_warning({"run": out, "created": created}, scope_note)
     warn_dispatch(result, dropped)
-    return result
+    return forge.with_start(result, order, on=forge_on)
 
 
 async def _start_scope(db: Any, user: UserContext, via: str | None, task: Any,
@@ -4634,7 +5009,8 @@ async def _parent_for_child(db: Any, user: UserContext, parent_id: str, *,
     that holds its task, on a task that the person still sees."""
     refused = HTTPException(status_code=404, detail=CHILD_PARENT_REFUSED)
     await db.execute(text(_LOCK_TASK_RUN_SQL), {"rid": parent_id})
-    parent = (await db.execute(text(_LOAD_TASK_RUN_SQL), {"rid": parent_id})).fetchone()
+    parent = (await db.execute(text(_LOAD_TASK_RUN_SQL), {
+        "rid": parent_id, **needs_agent_binds(getattr(user, "organization_id", None))})).fetchone()
     if (parent is None or getattr(parent, "kind", "run") != "run"
             or parent.member_email != _member(user) or parent.connection_id is None):
         raise refused
@@ -4652,6 +5028,9 @@ async def _parent_for_child(db: Any, user: UserContext, parent_id: str, *,
         raise refused
     if str(parent.connection_id) != (_agent_connection(user) or ""):
         raise HTTPException(status_code=403, detail=CHILD_OTHER_CONNECTION)
+    # FORGE-12 (§9 rule B4): a sub-agent or a job of a fix run needs the
+    # pinned box connection too.
+    await check_fix_run(db, parent, user)
     if start:
         await _check_open_parent(db, user, parent)
     return parent
@@ -5523,6 +5902,7 @@ async def dispatch_task(
         if getattr(run, "kind", "run") != "run" or run.task_id is None:
             raise HTTPException(status_code=404, detail="Agent run not found")
         _own_open_run(run, user, own=await may_end_run(db, run, user))
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         task = await load_visible_task(db, await resolve_visibility(db, user), task_id)
         row = (await db.execute(text(_INSERT_DISPATCH_SQL), {
             "tid": str(task.id), "rid": run_id, "label": label, "by": _member(user),
@@ -5552,6 +5932,45 @@ def _waiting_on_clause(user: UserContext, won: str) -> tuple[str, dict[str, Any]
     return waits_on_sql("r", me="won", rule=rule), binds
 
 
+#: FORGE-W4. How long an ended run stays on the list of sessions, in hours.
+SESSIONS_ENDED_H = 24
+#: FORGE-W4 (``metorite_forge.md`` §11.5). The sessions of the chat: the open
+#: runs, and the runs that ended in the last :data:`SESSIONS_ENDED_H` hours.
+_SESSIONS_SQL = (
+    "(r.status = ANY(:open_runs)"
+    f" OR r.ended_at > now() - interval '{SESSIONS_ENDED_H} hours')"
+)
+
+
+def _state_clauses(clauses: list[str], params: dict[str, Any], status: str | None,
+                   needs_agent: bool, sessions: bool) -> None:
+    """Add the clauses of :func:`list_my_agent_runs` that read the state of a
+    run, and their binds."""
+    if status == "stale":
+        # `stale` is never stored (§12.1). It is the derived state.
+        clauses.append(f"({AGENT_RUN_STATE_SQL}) = 'stale'")
+    elif status is not None:
+        clauses.append("r.status = :status")
+        params["status"] = status
+    if needs_agent:
+        clauses.append(_NEEDS_AGENT_SQL)
+    if sessions:
+        clauses.append(_SESSIONS_SQL)
+        params["open_runs"] = list(AGENT_RUN_OPEN_STATUSES)
+
+
+def _name_sessions(rows: list[dict[str, Any]], sessions: bool) -> None:
+    """FORGE-W4. Give each row of a ``sessions=true`` read its ``name``
+    (:func:`agent_places.session_name`, spec §11.4): its label, else the number
+    and the title of its task. Both are in the row already, so the name shows
+    nothing new. The read of the edge never sends ``sessions``, so this text
+    never reaches an outside agent with no frame."""
+    for row in rows if sessions else ():
+        task = row.get("task") or {}
+        row["name"] = agent_places.session_name(
+            row.get("agent_label"), task.get("number"), task.get("title"))
+
+
 @router.get("/agent-runs", dependencies=_ENABLED)
 async def list_my_agent_runs(
     status: str | None = None,
@@ -5562,6 +5981,7 @@ async def list_my_agent_runs(
     cursor: str | None = None,
     order: str = Query("newest", pattern="^(newest|oldest)$"),
     with_task: bool = False,
+    sessions: bool = False,
     waiting_on: str | None = Query(None, max_length=320),
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -5571,6 +5991,9 @@ async def list_my_agent_runs(
     session calls this with ``needs_agent=true`` first. ``order=oldest`` lists
     the oldest run first (the "Waiting for you" list). ``with_task=true`` adds
     ``task: {number, title, project_name}`` to each row, from one more query.
+    ``sessions=true`` (FORGE-W4) keeps the open runs, and the runs that ended
+    in the last :data:`SESSIONS_ENDED_H` hours, and it gives each row its
+    ``name`` (:func:`_name_sessions`). The chat tool ``agent_sessions`` sends it.
 
     SW-122. ``waiting_on`` names a person. Then the rows are the runs that For
     me of that person lists (:func:`waits_on_sql`), from each member, and not
@@ -5603,20 +6026,23 @@ async def list_my_agent_runs(
             "EXISTS (SELECT 1 FROM pm_tasks t WHERE t.id = r.task_id"
             f" AND {task_visibility_clause(vis)})",
         ]
-        params: dict[str, Any] = {**vis.params, "me": _member(user)}
+        params: dict[str, Any] = {
+            **vis.params, "me": _member(user),
+            **needs_agent_binds(getattr(user, "organization_id", None))}
         if won is not None:
             # SW-122. For me of the named person replaces "the caller's own
             # runs". The visibility clause above stays.
             clauses[0], binds = _waiting_on_clause(user, won)
             params.update(binds)
-        if status == "stale":
-            # `stale` is never stored (§12.1). It is the derived state.
-            clauses.append(f"({AGENT_RUN_STATE_SQL}) = 'stale'")
-        elif status is not None:
-            clauses.append("r.status = :status")
-            params["status"] = status
-        if needs_agent:
-            clauses.append(_NEEDS_AGENT_SQL)
+        _state_clauses(clauses, params, status, needs_agent, sessions)
+        # FORGE-5 (§4.9): one starter for each run. With FORGE_ORGS on, the
+        # needs_agent list leaves out a run whose order a Foreman holds. A
+        # `waiting` order keeps the run on the list. Off, no clause is added.
+        from gateway.routes.projects import agent_run_starts as forge
+
+        hide = forge.one_starter_clause(user) if needs_agent else None
+        if hide is not None:
+            clauses.append(hide)
         if task_id:
             clauses.append("r.task_id = CAST(:tid AS uuid)")
             params["tid"] = _parse_uuid(task_id, "Task")
@@ -5663,6 +6089,7 @@ async def list_my_agent_runs(
             }
             for item in out:
                 item["task"] = facts.get(item["task_id"])
+        _name_sessions(out, sessions)
     return {"rows": out, "next_cursor": str(offset + limit) if more else None}
 
 
@@ -5743,13 +6170,78 @@ async def _stamp_returned(db: Any, run: Any, rows: list[Any], locked: bool) -> l
     return rows
 
 
+#: SW-121e2. The active people of ``:people`` in the bound org, by the text
+#: of the member arm of :data:`_ASK_FOR_SQL`.
+_ACTIVE_PEOPLE_SQL = (
+    "SELECT lower(gu.email) AS email FROM app_user gu"
+    " WHERE lower(gu.email) = ANY(:people) AND gu.status = 'active'"
+    f"  AND gu.organization_id = {BOUND_ORG_SQL}"
+)
+
+#: SW-121e2. The stand-ins of ``:giver`` that pass the record test, the role
+#: test and "not the run's member" (:func:`_live_stand_in_sql`, the same
+#: tests). The single read then tests "can open the task".
+_LIVE_STAND_INS_SQL = (
+    "SELECT gs.stand_in FROM pm_answer_stand_ins gs"
+    + _active_stand_in_where(":giver", None, "gs")
+    + f" AND {_stand_in_role_sql('gs.stand_in')}"
+    " AND gs.stand_in <> lower(:member)"
+)
+
+
+async def _gone_on_single_read(db: Any, run: Any, out_run: dict[str, Any]) -> None:
+    """SW-121e2 (spec §5.13.8, "The gone addressee", item 2). On the read of
+    one run, the addressee is also gone when they cannot open the task
+    (:func:`notifications.deliverable`). The list never runs this test, and
+    no SQL twin of the visibility closure exists.
+
+    It acts only when :func:`_runs_out` put the key on the question (the flag
+    is on) and the SQL found the question not gone. The question is not gone
+    when the addressee, the person in ``also_for`` or a stand-in of
+    :func:`_live_stand_in_sql` is active and can open the task. Else the key
+    reads true, and ``needs_agent`` reads ``addressee_gone`` when the SQL gave
+    no other reason, so ``queued``, ``stopping``, ``answered`` and
+    ``stranded`` win."""
+    shown = out_run.get("open_elicitation")
+    if (not isinstance(shown, dict) or shown.get(ADDRESSEE_GONE_KEY) is not False
+            or getattr(run, "status", None) not in GONE_STATUSES):
+        return
+    question = await _newest_open_question(db, str(run.id))
+    named = addressee_of(question)
+    if named is None or str(question.id) != shown.get("id"):
+        return
+    task_id = str(run.task_id)
+    people = [p for p in (named, also_for_named(question)) if p]
+    active = [str(r.email) for r in (await db.execute(
+        text(_ACTIVE_PEOPLE_SQL), {"people": people})).fetchall()]
+    if active and await deliverable(db, active, task_id):
+        return
+    content = from_jsonb(getattr(question, "content", None)) or {}
+    if answer_stand_ins_on(str(getattr(run, "organization_id", "") or "")) and not content.get(
+            GIVER_ONLY_KEY):
+        stand_ins = sorted({str(r.stand_in) for r in (await db.execute(
+            text(_LIVE_STAND_INS_SQL),
+            {"giver": named, "member": str(run.member_email or "")})).fetchall()})
+        if stand_ins and await deliverable(db, stand_ins, task_id):
+            return
+    shown[ADDRESSEE_GONE_KEY] = True
+    if out_run.get("needs_agent") is None:
+        out_run["needs_agent"] = NEEDS_AGENT_ADDRESSEE_GONE
+
+
 async def _read_run(
     user: UserContext, run_id: str, after: int | None, order: RunOrder = "oldest",
-) -> tuple[dict, list]:
+    deadline: float | None = None,
+) -> tuple[dict, list, bool]:
     """One read of the long poll. It opens and closes its own session, and it
     checks the task again each time, so a revoke takes effect at the next
     read (EA12-4). SW-125: with *order* ``newest``, the page is the newest
-    :data:`MAX_ACTIVITIES` rows after *after*, newest first."""
+    :data:`MAX_ACTIVITIES` rows after *after*, newest first.
+
+    SW-121e2. The third value is True when this read ends the long poll: it
+    found activities, or *deadline* passed, or there is no *deadline*. Only
+    that read runs :func:`_gone_on_single_read`, so a 2-second tick does not
+    run the visibility test of each person again."""
     async with _tenant_session() as db:
         run = await _load_visible_run(db, user, run_id)
         own = _reads_for_member(run, user)
@@ -5773,6 +6265,10 @@ async def _read_run(
         if own:
             rows = await _stamp_returned(db, run, rows, locked)
         out_run = (await _runs_out(db, [run]))[0]
+        final = bool(rows) or deadline is None or time.monotonic() >= deadline
+        if final:
+            # SW-121e2: the single read adds the test "can open the task".
+            await _gone_on_single_read(db, run, out_run)
         # EA-18b. With the flag on, a person's read says if they may answer the
         # open question, from the ONE rule of the write route. The run panel
         # shows a read-only card from it. With the flag off the key is absent.
@@ -5780,7 +6276,13 @@ async def _read_run(
             getattr(user, "organization_id", None),
         ):
             out_run["can_answer"] = await may_answer_run(db, run, user)
-        return out_run, [_activity_out(r) for r in rows]
+        # FORGE-W5: the files and links added to the task while the run lived.
+        # The run is visible, so the task is. Two bounded queries.
+        # A person's read only: the agent has no use for it, and its long poll
+        # reads again every 2 seconds.
+        if _agent_via(user) is None:
+            out_run["results"] = await agent_results.results_of(db, run)
+        return out_run, [_activity_out(r) for r in rows], final
 
 
 @router.get("/agent-runs/{run_id}", dependencies=_ENABLED)
@@ -5805,13 +6307,67 @@ async def get_agent_run(
     run_id = _parse_uuid(run_id, "Agent run")
     deadline = time.monotonic() + wait_s
     while True:
-        run, activities = await _read_run(user, run_id, after, order)
-        left = deadline - time.monotonic()
-        if activities or left <= 0:
+        run, activities, final = await _read_run(user, run_id, after, order, deadline)
+        if final:
             break
-        await _sleep(min(POLL_S, left))
+        await _sleep(max(0.0, min(POLL_S, deadline - time.monotonic())))
     cursor = max((a["seq"] for a in activities), default=after)
     return {"run": run, "activities": activities, "cursor": cursor}
+
+
+#: FORGE-W8. The one write of ``pm_agent_run_seen`` (migration 763). ONE
+#: statement reads the run under the tenant session (FORCE RLS on both tables)
+#: and stores its ``ended_at`` as ``seen_at``. So the mark hides exactly the
+#: end that the caller's read saw, and never an end that commits later. An
+#: open run (``ended_at`` NULL) gets no row. A second mark updates only the
+#: caller's own row, through the key (org, run, member), to the end it read.
+#: The org of a new row comes from the DEFAULT, the bound tenant, and the run
+#: must be of the same org (the org arm, and the same-org guard of 491).
+_MARK_SEEN_SQL = (
+    "INSERT INTO pm_agent_run_seen (run_id, member_email, seen_at)"
+    " SELECT r.id, :me, r.ended_at FROM pm_agent_runs r"
+    " WHERE r.id = CAST(:rid AS uuid) AND r.task_id IS NOT NULL"
+    f"   AND r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.ended_at IS NOT NULL"
+    " ON CONFLICT ON CONSTRAINT pm_agent_run_seen_one"
+    " DO UPDATE SET seen_at = EXCLUDED.seen_at"
+    " RETURNING seen_at"
+)
+
+
+@router.post("/agent-runs/{run_id}/seen", dependencies=_ENABLED)
+async def mark_agent_run_seen(
+    run_id: str, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The caller saw the result of this run (FORGE-W8, ``metorite_forge.md``
+    §11.6a). The board card then stops saying Ready for this caller only.
+
+    * Dark: ``AGENT_READY_ORGS`` (:func:`agent_ready_allowed`) must hold the
+      org, or the route answers 404 before any read, as the other dark routes
+      of this module do.
+    * A person only. A signed agent gets 403, because the mark says that a
+      person looked.
+    * A run that does not exist and a run whose task the caller cannot see
+      get the same 404 (:func:`_load_visible_run`).
+    * The address is the signed session's, in lower case. No body, query or
+      header value names the member (R5).
+    * The mark stores the ``ended_at`` that it read, so it hides that end
+      only, and the run reads Ready again when it ends again. A second mark
+      updates the caller's own row only, and the table keeps one row.
+    * An open run gets no row. The answer is still 200, with ``seen: false``.
+      For an ended run the answer is ``{run_id, seen: true}``.
+    """
+    if not agent_ready_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    run_id = _parse_uuid(run_id, "Agent run")
+    if _agent_via(user) is not None:
+        raise HTTPException(status_code=403, detail="Only a member marks a run seen.")
+    me = _member(user)
+    async with _tenant_session() as db:
+        await _load_visible_run(db, user, run_id)
+        stored = (await db.execute(
+            text(_MARK_SEEN_SQL), {"rid": run_id, "me": me})).fetchone()
+    return {"run_id": run_id, "seen": stored is not None}
 
 
 @router.post("/agent-runs/{run_id}/activities", status_code=201, dependencies=_ENABLED)
@@ -5838,6 +6394,12 @@ async def post_agent_activity(
         run = await _lock_run(db, run_id)
         if not agent:
             await _refuse_an_outside_answer(db, run, user, payload)
+        else:
+            # FORGE-12 (§9 rule B4): an agent writes on the run of a task with
+            # an open fix order only from the pinned box connection. A run
+            # that the seat holds with no session reaches this route without
+            # the gate, so the route checks it too (:func:`check_fix_run`).
+            await check_fix_run(db, run, user)
         written = await _write_activity(
             db, run, user, kind=payload.type, key=payload.idempotency_key,
             body=_clean_body(payload.body), options=payload.options,
@@ -5974,6 +6536,7 @@ async def finish_agent_run(
         run = await _lock_run(db, run_id)
         # Task 5019: before the replay and before any write.
         await _refuse_dead_connection(db, _agent_connection(user))
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         replay = await _existing_activity(db, run_id, payload.idempotency_key)
         if replay is not None:
             out_run = (await _runs_out(db, [run]))[0]
@@ -6110,12 +6673,6 @@ async def may_end_run(db: Any, run: Any, user: UserContext) -> bool:
 #: member (H-409 item 2, :data:`RELEASE_ADMIN_PERMISSION`). An answer is no
 #: end. "Manager" is this role, not the manager of a space.
 ANSWER_REVIEW_ROLES: frozenset[str] = frozenset({"owner", "admin", "manager"})
-
-#: SW-121a (Q24a, owner answer ``8e5baab5``). The organization roles that may
-#: be a stand-in: a person whom an addressee lets answer for them. The create
-#: reads them from the database (:data:`RANKED_SQL`), and the answer reads
-#: them from the session (:func:`holds_stand_in_role`).
-STAND_IN_ROLES: frozenset[str] = frozenset({"owner", "admin"})
 
 #: The 403 of an answer from a person outside the set. It says who may answer
 #: and what the person can do next. A comment stays open to them.
@@ -6381,11 +6938,6 @@ def answer_right_sql(run: str, *, me: str = "me", run_id: str | None = None,
     return f"(CASE WHEN {addressed} THEN (CASE{arms} END) ELSE {main} END)"
 
 
-def _giver_only_sql(question: str) -> str:
-    """SW-121e. The SQL twin of ``content.get(GIVER_ONLY_KEY)`` in
-    :func:`_stand_in_test`: the question alias *question* holds a true mark."""
-    falsy = ", ".join(f"'{v}'::jsonb" for v in ("null", "false", "0", '""', "[]", "{}"))
-    return f"coalesce(({question}.content -> '{GIVER_ONLY_KEY}') NOT IN ({falsy}), false)"
 
 
 def _stand_in_reader_sql(run: str, rid: str, me: str, role: str) -> str:
@@ -6481,29 +7033,6 @@ ANSWER_GIVER_ONLY_TEXT = (
     "Only {named} can answer this question. It is about a flag flip, a "
     "production act, money or identity. Add a comment on the task."
 )
-
-#: SW-121a, rule 2 test 1. The active record that names the addressee as its
-#: giver and the reader as its stand-in, in the bound org (FORCE RLS). No
-#: chain: only ``giver = :giver`` counts (rule 3). The stand-in must still be
-#: an active member of the bound org, read as :data:`RANKED_SQL` reads it, so
-#: a member who left does not answer on a session that still says admin.
-def _active_stand_in_where(giver: str, me: str | None, alias: str = "s") -> str:
-    """SW-121e. The WHERE of an active record over the alias *alias* (default
-    ``s``; the reader uses ``sis`` so it cannot shadow an outer ``s``): its giver
-    is the SQL expression *giver*, and its stand-in is *me*. With *me* None,
-    any stand-in of the giver (the pool of :func:`question_audience`). The
-    one text of the write test (:data:`_ACTIVE_STAND_IN_SQL`) and of the
-    reader test (:func:`answer_right_sql`)."""
-    a = alias
-    who = "" if me is None else f" AND {a}.stand_in = {me}"
-    return (
-        f" WHERE {a}.giver = {giver}{who} AND {a}.revoked_at IS NULL"
-        f"   AND ({a}.expires_at IS NULL OR {a}.expires_at > now())"
-        "   AND EXISTS (SELECT 1 FROM app_user su"
-        f"     WHERE lower(su.email) = {a}.stand_in AND su.status = 'active'"
-        f"      AND su.organization_id = {BOUND_ORG_SQL})"
-    )
-
 
 _ACTIVE_STAND_IN_SQL = (
     "SELECT s.id FROM pm_answer_stand_ins s"
@@ -7177,6 +7706,7 @@ async def release_agent_run(
             raise HTTPException(
                 status_code=403, detail="You may not release this agent run.",
             )
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         # SW-118: the taker rides into the one release body, which checks
         # it after the replay check and before any write.
         to = payload.handoff.to if payload.handoff is not None else None
@@ -8520,6 +9050,63 @@ async def open_run_for_claim(db: Any, task_id: str, user: UserContext,
     return run_id
 
 
+#: FORGE-5 (``metorite_forge.md`` §4.6). The statuses of a run that a claim
+#: with a start order takes from the stamp of its seat. A ``stopping`` run
+#: stays with its seat: the agent must stop, not take it.
+SEAT_TAKE_STATUSES: tuple[str, ...] = ("created", "in_progress", "awaiting")
+
+#: FORGE-5. The run moves from the stamp of its seat to the caller's own
+#: connection, stamp and MCP session, in one guarded UPDATE. The guard is the
+#: seat stamp: the seat connection and no session key. So two sessions that
+#: race give the run to ONE of them, and the other then gets ``task_held``
+#: from the gate. The live arm of :data:`OWN_CONNECTION_LIVE_SQL` writes no
+#: row for a connection that a revoke ended (task 4996).
+_TAKE_SEAT_RUN_SQL = (
+    "UPDATE pm_agent_runs SET connection_id = CAST(:cid AS uuid),"
+    " client_via = CAST(:via AS text), session_key = CAST(:sk AS text),"
+    " status = CAST(:to AS text),"
+    " started_at = COALESCE(pm_agent_runs.started_at, CAST(:ts AS timestamptz)),"
+    " last_activity_at = CAST(:ts AS timestamptz),"
+    " last_agent_activity_at = CAST(:ts AS timestamptz)"
+    f"{OWN_CONNECTION_LIVE_SQL}"
+    "  AND pm_agent_runs.id = CAST(:rid AS uuid) AND pm_agent_runs.task_id IS NOT NULL"
+    "  AND pm_agent_runs.member_email = :me AND pm_agent_runs.status = :was"
+    "  AND pm_agent_runs.connection_id = CAST(:seat AS uuid)"
+    "  AND pm_agent_runs.session_key IS NULL"
+    " RETURNING pm_agent_runs.id"
+)
+
+
+async def take_seat_run(db: Any, user: UserContext, run: Any, *, seat: str) -> bool:
+    """FORGE-5 (§4.6). The AGENT caller takes *run* from the stamp of its
+    *seat*, and True when it did. ``agent_run_starts.claim_with_order`` calls
+    it after it checked the order. *run* is the row of :func:`_lock_run`, so
+    it was read under the lock, and this function reads it no second time.
+
+    The run must still hold the seat stamp: the connection *seat*, no session
+    key, and a status of :data:`SEAT_TAKE_STATUSES`. Then the run takes the
+    caller's connection, stamp and session, all from ``UserContext.agent``,
+    never from a body. ``created`` moves to ``in_progress`` by the status
+    machine (``agent_activity``). Any other run is left as it is, and the
+    gate of the claim decides: the caller's own run, or ``task_held``. A dead
+    own connection is the 401 of branch 0 (task 4996)."""
+    connection = _agent_connection(user)
+    await _refuse_dead_connection(db, connection)
+    if (run.status not in SEAT_TAKE_STATUSES or run.session_key is not None
+            or str(run.connection_id or "") != seat):
+        return False
+    ts = await _clock(db)
+    moved = (await db.execute(text(_TAKE_SEAT_RUN_SQL), {
+        "cid": connection, "via": _agent_via(user), "sk": _agent_session(user),
+        "to": transition(run.status, "agent_activity"), "was": run.status, "ts": ts,
+        "own": connection, "rid": str(run.id), "me": _member(user), "seat": seat,
+    })).fetchone()
+    if moved is None:
+        await _refuse_dead_connection(db, connection)
+        return False
+    return True
+
+
 def check_run_link(value: str | None) -> str | None:
     """The https check of ``external_link`` for the claim route (CIV-14a)."""
     return _check_link(value)
@@ -8817,6 +9404,7 @@ async def record_outside_decision(
         if not await may_end_run(db, run, user):
             raise _refusal(403, OUTSIDE_NOT_YOURS,
                            "This agent run belongs to another member or another agent client.")
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         replay = await _existing_activity(db, run_id, key)
         if replay is not None:
             if not _marked_outside(replay):
@@ -8918,6 +9506,7 @@ async def set_run_plan(
             raise HTTPException(
                 status_code=403,
                 detail="This agent run belongs to another member or another agent client.")
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         written = await _write_activity(
             db, run, user, kind="action", key=None, body=None,
             action=PLAN_ACTION, parameters=counts,

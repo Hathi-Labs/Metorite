@@ -5,7 +5,9 @@ It is a lexical search at query time. It has no index, no vector and no sweep,
 so a record is found as soon as its write commits.
 
 **What it reads.** An app opts in with ``shell.search``, a list of object
-names in its manifest. The search reads ONLY those objects. It reads them for
+names in its manifest. The search reads ONLY those objects. The manifest is
+that of the PUBLISHED version, for the owner too (STU-RUN-2,
+``packages_store.list_live_packages``), so a draft changes no search. It reads them for
 the packages that the member OWNS, and for the apps that the member has
 INSTALLED while ``PACKAGE_HOST_ORGS`` holds the org. This is the rule of the
 action door (``routes/studio/invoke.py::_check``). A paused package of the
@@ -150,7 +152,7 @@ async def _candidates(db: Any, member: str, org: str | None) -> list[tuple[Any, 
 
     owned: list[tuple[Any, bool]] = []
     seen: set[str] = set()
-    for pkg in await packages_store.list_packages(db, member):
+    for pkg in await packages_store.list_live_packages(db, member):
         seen.add(str(pkg.id))
         if pkg.paused_at is None and _names(pkg.manifest):
             owned.append((pkg, False))

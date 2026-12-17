@@ -71,6 +71,7 @@ import { TOUR_HREF, useGuideAllowed } from "@/lib/shell/guide";
 import { TAKE_TOUR_ITEM, accountMenu, type AccountLink, type AccountMenuItem } from "@/lib/shell/shellNav";
 import { CHANGE_LAYOUT } from "@/lib/shell/shellPrefs";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
+import { useMyUsageEnabled } from "@/lib/useMyUsage";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 
 /**
@@ -294,7 +295,15 @@ function initial(name: string | null | undefined, email: string): string {
 }
 
 /** A round initial, in the account's own stable hue, as Gmail does. */
-function Avatar({ email, name, size = "md" }: { email: string; name?: string | null; size?: "xs" | "sm" | "md" | "lg" }) {
+function Avatar({
+  email,
+  name,
+  size = "md",
+}: {
+  email: string;
+  name?: string | null;
+  size?: "xs" | "sm" | "md" | "lg";
+}) {
   const box =
     size === "lg"
       ? "h-10 w-10 text-base"
@@ -648,7 +657,8 @@ export function footBox(rect: { left: number; top: number }, innerHeight: number
  * the trigger. Fences: `shellAccount.test.ts` and `e2e/shell-account.spec.ts`.
  *
  * The classic frame (shell bar off) keeps `SidebarAccountFooter`. The phone
- * has no sidebar, so this never shows there.
+ * has no sidebar, so this never shows there. An Aroh build draws this same
+ * foot (AROH-11b, task 6220).
  */
 export function AccountFoot({
   collapsed,
@@ -673,6 +683,8 @@ export function AccountFoot({
   const assistant = useAssistantProfileEnabled();
   // WS-MCP SW-31b: the "Agents" row, only while AGENT_GUIDANCE_ORGS holds the org.
   const agents = useAgentGuidanceEnabled();
+  // ORG-USAGE-3a: the "Your usage" row, only on a 200 of the own read.
+  const usage = useMyUsageEnabled();
   // WS-OB GD-5a: "Take the tour", only while GUIDE_ORGS holds the org.
   const tour = useGuideAllowed();
   const router = useRouter();
@@ -737,6 +749,23 @@ export function AccountFoot({
     setOpen((o) => !o);
   };
 
+  const menu = (
+    <AccountFootMenu
+      accounts={accounts}
+      orgName={orgName}
+      sections={sections}
+      layout={layout}
+      assistant={assistant}
+      agents={agents}
+      usage={usage}
+      tour={tour}
+      go={router.push}
+      onChanged={() => void reload(true)}
+      onCover={setCover}
+      onDone={close}
+      push={push}
+    />
+  );
   return (
     <div data-account-foot="" className={block}>
       <div ref={rootRef} className={collapsed ? "flex flex-col" : ""}>
@@ -793,20 +822,7 @@ export function AccountFoot({
             style={{ left: box.left, bottom: box.bottom, maxHeight: box.maxHeight }}
             className="fixed z-[60] w-80 max-w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain rounded-md border border-border bg-card shadow-md"
           >
-            <AccountFootMenu
-              accounts={accounts}
-              orgName={orgName}
-              sections={sections}
-              layout={layout}
-              assistant={assistant}
-              agents={agents}
-              tour={tour}
-              go={router.push}
-              onChanged={() => void reload(true)}
-              onCover={setCover}
-              onDone={close}
-              push={push}
-            />
+            {menu}
           </div>
         )}
         {cover && <SwitchingCover email={cover.email} message={cover.message} />}
@@ -853,6 +869,7 @@ export function AccountFootMenu({
   pages = true,
   assistant = false,
   agents = false,
+  usage = false,
   tour = false,
   go,
   push,
@@ -869,6 +886,8 @@ export function AccountFootMenu({
   assistant?: boolean;
   /** True adds the "Agents" row to Settings (SW-31b). `AccountFoot` reads it. */
   agents?: boolean;
+  /** True adds the "Your usage" row to You (ORG-USAGE-3a). `AccountFoot` reads the own read. */
+  usage?: boolean;
   /** True adds "Take the tour" to Settings (WS-OB GD-5a). `AccountFoot` reads the guide's switch. */
   tour?: boolean;
   /**
@@ -913,7 +932,7 @@ export function AccountFootMenu({
     }
   };
 
-  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, tour });
+  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, usage, tour });
 
   const row = (item: AccountMenuItem) => {
     switch (item.kind) {
@@ -1085,7 +1104,8 @@ export function AccountFootMenu({
 
 /**
  * The account acts for a member with NO organization (review of 2026-10-14,
- * P1). `AccessGate` shows them in its org-less card, on every frame.
+ * P1). `onboarding/NoMembership.tsx` shows them after "Sign in with another
+ * address", when this browser holds another account (task 6025).
  *
  * The sidebar does not mount for an org-less member (`Sidebar.tsx`, the
  * `canPoll` gate), so the foot cannot carry them. Before 2026-10-14 the bar's

@@ -11,7 +11,7 @@ The claims, each written so a wrong build fails it:
   and the fifth waits for a slot.
 * **Its own time.** Each source has ``SOURCE_TIMEOUT_S`` from its own start,
   and only the slow source is named in ``skipped``, in registry order.
-* **No shared options.** Each source gets its own ``budget_s``.
+* **No shared options.** Each source gets its own options.
 * **The words held.** ``find_tasks`` says "No task has all the words" and
   lists the tasks that hold most of them, when the route marks a fallback.
 
@@ -79,7 +79,7 @@ class _World:
 
 
 def _ask(monkeypatch: pytest.MonkeyPatch, sources: list[_Source], *,
-         timed: bool = False, budget: float = 4.0) -> tuple[dict, list[str], float]:
+         budget: float = 4.0) -> tuple[dict, list[str], float]:
     registry = {s.key: s for s in sources}
     monkeypatch.setattr(company, "REGISTRY", registry)
 
@@ -87,8 +87,7 @@ def _ask(monkeypatch: pytest.MonkeyPatch, sources: list[_Source], *,
         loop = asyncio.get_running_loop()
         found, skipped, _k = await company._ask_each(
             SimpleNamespace(), "Sharath 3D printer", list(registry), 5, hybrid=False,
-            options={"after": None}, since=None, deadline=loop.time() + budget,
-            timed=timed)
+            options={"after": None}, since=None, deadline=loop.time() + budget)
         return found, skipped
 
     began = time.monotonic()
@@ -151,10 +150,8 @@ def test_the_time_of_a_source_counts_from_its_own_start(monkeypatch) -> None:
 def test_each_source_gets_its_own_options(monkeypatch) -> None:
     world = _World()
     sources = [_Source(f"s{i}", world, delay=0.02) for i in range(3)]
-    _ask(monkeypatch, sources, timed=True, budget=3.0)
-    budgets = {key: opts["budget_s"] for key, opts in world.options.items()}
-    assert set(budgets) == {"s0", "s1", "s2"}
-    assert all(0 < b <= company.SOURCE_TIMEOUT_S for b in budgets.values())
+    _ask(monkeypatch, sources, budget=3.0)
+    assert world.options == {f"s{i}": {"after": None} for i in range(3)}
     # Distinct dict objects: a shared one would hold the last write for all.
     assert len({id(o) for o in world.options.values()}) == 3
 

@@ -377,7 +377,7 @@ describe("the error boundary", () => {
 
   it("wraps the CRM views in the page, keyed by view", () => {
     const page = read("../page.tsx");
-    expect(page).toMatch(/<CrmBoundary key=\{boundaryKey\(withShownSection\(view, sectionCtx\), pipelineId\)\}>/);
+    expect(page).toMatch(/<CrmBoundary key=\{boundaryKey\(withShownSection\(view, sectionCtx\), listPipelineId\)\}>/);
     expect(page.indexOf("<CrmBoundary")).toBeLessThan(page.indexOf("<PipelineSettings"));
     expect(page.indexOf("<PipelineSettings")).toBeLessThan(page.indexOf("</CrmBoundary>"));
   });
@@ -448,7 +448,7 @@ describe("related lists, hardened (review P2)", () => {
     const { boundaryKey } = await import("../lib/boundary");
     expect(boundaryKey({ tab: "deals", layout: "board" }, null)).toBe("deals:board");
     expect(boundaryKey({ tab: "deals", layout: "list" }, "p2")).toBe("deals:list:p2");
-    expect(read("../page.tsx")).toMatch(/<CrmBoundary key=\{boundaryKey\(withShownSection\(view, sectionCtx\), pipelineId\)\}>/);
+    expect(read("../page.tsx")).toMatch(/<CrmBoundary key=\{boundaryKey\(withShownSection\(view, sectionCtx\), listPipelineId\)\}>/);
   });
 
   it("opens the list for an old link that carries a filter", async () => {

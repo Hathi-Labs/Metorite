@@ -177,8 +177,12 @@ describe("stageAccent (WS-53 CRM-C2)", () => {
     expect(stageAccent(stage("gray", type), "mirror")).toBe(accentForHue(hue));
   });
 
-  it("keeps a Native admin's gray, because a person chose it", () => {
-    expect(stageAccent(stage("gray", "won"), "native")).toBe(accentForHue("gray"));
+  it("reads a stored gray as the column default, whatever the name says", () => {
+    expect(stageAccent(stage("gray", "won", "Payment Complete"), "native")).toBe(accentForHue("green"));
+  });
+
+  it("reads the default gray of a won stage as automatic: the kind decides (CRM 3b)", () => {
+    expect(stageAccent(stage("gray", "won"), "native")).toBe(accentForHue("green"));
   });
 
   it("gives a closed or a paused stage an icon, so colour is not alone", () => {

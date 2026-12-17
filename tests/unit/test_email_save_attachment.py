@@ -361,7 +361,11 @@ def test_the_flag_off_keeps_the_read_tool_and_saves_nothing(
     assert "not on" in _run(one)
     assert not gw.downloads and _files(ws) == []
     assert _params() == ["email_id", "attachment", "offset"]
-    assert _built().__doc__ == agents.read_email_attachment.__doc__
+    # The read tool, in the form that ATTACHMENT_OCR gives (task 6040).
+    from acb_skills.attachment_ocr import ocr_words
+
+    assert _built().__doc__ == ocr_words(
+        agents.read_email_attachment.__doc__, agents._OCR_OFF, agents._OCR_ON)
 
 
 def test_the_flag_on_adds_save_file_and_no_tool(

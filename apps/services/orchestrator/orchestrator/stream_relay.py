@@ -2559,6 +2559,18 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                 # and unmarked while it lives.
                 with contextlib.suppress(BaseException):
                     await _org_mark.end()
+                # Task 6228: a run that a member stopped, with no answer text,
+                # ends with one line of what it did so far. Only while this run
+                # still holds the thread, so a new run's stream gets no line.
+                # Before mark_inactive, so a live reader still takes it, and
+                # before on_complete, so the save folds it. Never raises.
+                if _RUN_TOKENS.get(thread_id) is _run_token:
+                    with contextlib.suppress(BaseException):
+                        from orchestrator.run_end_line import push_stopped_line
+
+                        await asyncio.shield(push_stopped_line(
+                            thread_id, organization_id=organization_id,
+                            holds_thread=lambda: _RUN_TOKENS.get(thread_id) is _run_token))
                 try:
                     await mark_inactive(thread_id, organization_id=organization_id)
                 except Exception:  # noqa: BLE001
@@ -2657,6 +2669,8 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
             from orchestrator.steer import buffer_guidance  # noqa: PLC0415
             buffered = buffer_guidance(
                 thread_id, author, text, signal_id=sid, typed=typed,
+                # ASK-1: the picks of a question card, when the sender had any.
+                card_picks=command.get("card_picks"),
             )
         except Exception:  # noqa: BLE001
             return False

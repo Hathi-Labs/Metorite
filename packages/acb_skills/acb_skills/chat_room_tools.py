@@ -302,6 +302,14 @@ async def _target_marked(cid: str) -> bool:
 # ── Small helpers ───────────────────────────────────────────────────────────
 
 
+def _in_words(text: str, cid: str = "") -> str:
+    """*text* in the words of a team chat, when the chat of this run read one,
+    or the chat *cid* (TC-3a, ``egress.in_words_of_mark``). It picks words only."""
+    from acb_skills.egress import in_words_of_mark
+
+    return in_words_of_mark(text, {"session_id": cid} if cid else None)
+
+
 def _refusal(message: str, **extra: Any) -> dict[str, Any]:
     return {"ok": False, "error": message, **extra}
 
@@ -570,7 +578,7 @@ async def _start(chat_id: Any) -> tuple[str, str, dict[str, Any] | None]:
     if refused:
         return "", "", _refusal(refused)
     if await _write_held():
-        return "", "", _refusal(_HELD)
+        return "", "", _refusal(_in_words(_HELD))
     cid, bad = _target(chat_id)
     if bad:
         return "", "", _refusal(bad)
@@ -680,13 +688,13 @@ async def share_chat(chat_id: str, person: str, role: str = "member") -> dict[st
     if why:
         return _refusal(why)
     if await _target_marked(cid):
-        return _refusal(_TARGET_MARKED)
+        return _refusal(_in_words(_TARGET_MARKED, cid))
     detail = _share_card(subject, name, picked, row, room)
     stopped = await _card("share", "Share this chat?", detail, member, cid, room)
     if stopped is not None:
         return stopped
     if await _target_marked(cid):
-        return _refusal(_TARGET_MARKED, decision="approved")
+        return _refusal(_in_words(_TARGET_MARKED, cid), decision="approved")
     again, why = await _directory(member, text)
     if again is None:
         return _refusal(why, decision="approved")
@@ -1059,7 +1067,7 @@ async def set_chat_history(chat_id: str, history: str) -> dict[str, Any]:
     if now == value:
         return _refusal(_SAME_HISTORY)
     if value == "full" and await _target_marked(cid):
-        return _refusal(_TARGET_MARKED)
+        return _refusal(_in_words(_TARGET_MARKED, cid))
     detail = _history_card(member, room, _title(row, room), value)
     if detail is None:
         return _refusal(_TOO_MANY)
@@ -1067,7 +1075,7 @@ async def set_chat_history(chat_id: str, history: str) -> dict[str, Any]:
     if stopped is not None:
         return stopped
     if value == "full" and await _target_marked(cid):
-        return _refusal(_TARGET_MARKED, decision="approved")
+        return _refusal(_in_words(_TARGET_MARKED, cid), decision="approved")
     status, body = await _write("history", "PATCH", f"/chat/sessions/{_ct._q(cid)}/room",
                                 member, {"history_visibility": value})
     if status != 200:
@@ -1133,7 +1141,7 @@ async def add_chat_agent(chat_id: str, agent: str) -> dict[str, Any]:
     if name not in usable:
         return _refusal(_NO_AGENT)
     if await _target_marked(cid):
-        return _refusal(_TARGET_MARKED)
+        return _refusal(_in_words(_TARGET_MARKED, cid))
     detail = (f"Add the agent {_shown(name, MAX_AGENT_CHARS)} to {_title(row, room)}. It "
               f"answers only when someone types {_mention(name)}, and then it reads the "
               "messages of the chat. The agent that answers by default stays.")
@@ -1143,7 +1151,7 @@ async def add_chat_agent(chat_id: str, agent: str) -> dict[str, Any]:
     if stopped is not None:
         return stopped
     if await _target_marked(cid):
-        return _refusal(_TARGET_MARKED, decision="approved")
+        return _refusal(_in_words(_TARGET_MARKED, cid), decision="approved")
     status, body = await _write("add_agent", "POST", f"/chat/sessions/{_ct._q(cid)}/agents",
                                 member, {"agent_name": name, "role": "mentioned"})
     if status != 200:

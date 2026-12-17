@@ -29,7 +29,7 @@
 import { APP_REQUESTS_KEY } from "@/app/integrations/lib/appRequests";
 import { placementOf } from "@/lib/chatPlacement";
 import { invalidate } from "@/lib/dataCache";
-import { isLiveDoorKey } from "@/lib/studio/liveKey";
+import { APP_PAGE_KEY_PREFIX, isLiveDoorKey } from "@/lib/studio/liveKey";
 import { bareToolName } from "@/lib/toolSteps";
 
 /** The window event name. */
@@ -51,7 +51,9 @@ export type LiveApp =
  * reads this so a new write tool for one of them has to leave the list.
  */
 export const APPS_WITHOUT_WRITE_TOOLS: Readonly<Record<string, string>> = {
+  "team-chats": "the four tools of the pack `team-chats` only read. The add-group job opens the form and saves nothing.",
   people: "no assistant tool writes a person. `people_for` is a read, and the profile tools write the settings page.",
+  "company-map": "the Company map only reads deals and leads. A CRM write changes the CRM app, and the map reads the new figures on its next load.",
 };
 
 /** Email write tools (`chatPlacement.ts`, the Email block of WRITE). */
@@ -69,7 +71,8 @@ const EMAIL_WRITES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * CRM write tools (`agent-crm`). Each asks the member first. A new pipeline
+ * CRM write tools (`agent-crm`). Each asks the member first, but a draft web
+ * form saves at once (CRM-M10 WF-6a). A new pipeline
  * (CRM-M3a) wakes the pipeline read, so an open Deals board shows the switcher.
  * A stage or a lost reason (CRM-M2e) changes the CRM app, so the CRM re-reads.
  * A field rule or a plan version (CRM-M2f, CRM-M2i) changes the Field map, so
@@ -80,6 +83,8 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   // P-3 (task 3954): a suggestion of the field map changes what a list shows.
   "crm_decide_suggestion", "crm_rerun_analysis",
   "crm_update_record", "crm_update_task", "crm_create_pipeline",
+  // CRM-SET SET-1a (task 6263): a whole setup of pipelines and stages, and its Undo.
+  "crm_apply_setup",
   "crm_edit_status", "crm_edit_lost_reason",
   // Task 3994: a delete of a stage or a lost reason, and a new stage order.
   "crm_delete_status", "crm_delete_lost_reason", "crm_order_statuses",
@@ -107,6 +112,14 @@ const CRM_WRITES: ReadonlySet<string> = new Set([
   // CRM-M10 S10b (task 5352): the seven writes of a web form.
   "crm_create_form", "crm_update_form", "crm_pause_form", "crm_publish_form",
   "crm_close_form", "crm_new_form_link", "crm_delete_form",
+  // CRX-1b (task 2734): a module that a company makes, and a record of one.
+  "crm_create_module", "crm_add_module_record",
+  // WF-2d (task 5897): a module from the questions of a form.
+  "crm_module_from_form",
+  // WF-3c (task 6092): the changes of a live form.
+  "crm_publish_form_changes", "crm_restore_form",
+  // CRX 10f-1 (task 6199): a price of a catalog product.
+  "crm_add_price", "crm_change_price",
 ]);
 
 /** Knowledge write tools: a proposal lands in the review queue. */
@@ -219,6 +232,14 @@ export function announceAssistantWrite(toolName: string): LiveApp[] {
   // STU-I8d: a save changes the connections that the draft names. Drop the reads of the connections of
   // every package, so a Connect card in the chat and the IDE read them again.
   if (CONNECT_WRITES.has(bareToolName(toolName))) invalidate(CONNECTIONS_KEY_PREFIX);
+  // A publish of Mira makes a new version. Drop the package read of each app page, so an open page
+  // reads the live version again and draws its new screen. The tool end names no package, so all go.
+  if (bareToolName(toolName) === "studio_publish") invalidate(APP_PAGE_KEY_PREFIX);
+  // CRM-SET SET-2 (task 6265): a setup that Mira applied ends the start panel of the empty CRM,
+  // for this member, on the server. The panel must not offer the first setup again.
+  if (bareToolName(toolName) === "crm_apply_setup") {
+    void import("@/lib/shell/shellPrefs").then((m) => m.closeCrmStart()).catch(() => undefined);
+  }
   try {
     window.dispatchEvent(new CustomEvent(ASSISTANT_WROTE_EVENT, { detail: { apps, tool: bareToolName(toolName) } }));
   } catch {

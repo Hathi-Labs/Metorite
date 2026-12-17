@@ -79,6 +79,7 @@ export function EmptyState({
    */
   tone = "muted",
   className = "",
+  children,
 }: {
   /** Lucide name for the glyph above the copy. */
   icon: string;
@@ -88,6 +89,8 @@ export function EmptyState({
   action?: EmptyStateAction;
   tone?: "muted" | "success";
   className?: string;
+  /** Extra content under the action, such as a help link (CRX-HELP). */
+  children?: React.ReactNode;
 }) {
   const reasonId = useId();
   const reasonShown = Boolean(action?.disabled && action.disabledReason);
@@ -127,6 +130,7 @@ export function EmptyState({
           {action?.disabledReason}
         </p>
       ) : null}
+      {children}
     </div>
   );
 }

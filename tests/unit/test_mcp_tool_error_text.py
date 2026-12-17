@@ -523,6 +523,147 @@ async def test_a_transport_fault_still_raises(make: Any) -> None:
     assert [e["outcome"] for e in logs if e["event"] == "mcp.call"] in (["error"], ["timeout"])
 
 
+# ── Task 6024: "too many requests" asks for a wait ──────────────────────────
+
+
+@pytest.mark.parametrize(("make", "words", "next_words"), [
+    (_is_error_answer, "Too many requests", "write again in a few minutes"),
+    (_is_error_answer, "HTTP 429: rate limit exceeded", "write again in a few minutes"),
+    (_json_rpc_error, "Rate limit reached", "write again in a few minutes"),
+    (_is_error_answer, "API daily limit exceeded", "opens again tomorrow"),
+], ids=["is-error", "429", "json-rpc", "daily"])
+async def test_a_busy_server_asks_for_a_wait_and_not_for_a_new_argument(
+        make: Any, words: str, next_words: str) -> None:
+    """The words of the server stay in the frame. They only choose the
+    ``Next:`` line. Mutation: use ``_ERROR_NEXT`` for each error, and this
+    fails."""
+    fn = _function()
+    ctx = _ctx(fn)
+    await _bounded(_gate(fn).process(ctx, _Fails(make(message=f"{words}. {INJECTION}"))))
+    inside = _assert_busy_text(ctx.result, next_words)
+    assert INJECTION.split()[0] in inside
+
+
+def _assert_busy_text(text: str, next_words: str) -> str:
+    assert is_refusal(text)
+    (block,) = _blocks(text)
+    after = text.rsplit(">>>", 1)[-1]
+    assert after.strip().startswith("Next: ") and next_words in after, after
+    assert "Fix the arguments" not in after
+    assert "Answer with each part that you have" in after
+    outside = text.replace(block[2], "")
+    assert INJECTION not in outside
+    return block[2]
+
+
+class _Answers429:
+    """A remote call whose server says 429. The MCP SDK drops the status, and
+    MAF raises a timeout later. The status hook of the client saw the 429."""
+
+    def __init__(self, codes: list[int], exc: BaseException) -> None:
+        self.codes, self.exc, self.count = codes, exc, 0
+
+    async def __call__(self) -> None:
+        self.count += 1
+        self.codes.append(429)
+        raise self.exc
+
+
+def _lost_429() -> BaseException:
+    return _raised(_tool_exc("Timed out"), cause=_mcp_error(408, "Timed out"))
+
+
+def _status_429() -> BaseException:
+    import httpx
+
+    request = httpx.Request("POST", SERVER_URL)
+    return _raised(_tool_exc("Failed to call tool."), cause=httpx.HTTPStatusError(
+        "429", request=request, response=httpx.Response(429, request=request)))
+
+
+async def test_a_429_in_the_middle_of_a_call_is_busy_and_not_function_failed() -> None:
+    """Mutation: drop ``_answer_no_answer``, and the call raises."""
+    fn = _function()
+    gate = _gate(fn)
+    codes: list[int] = [429, 200]  # a 429 of an EARLIER call says nothing
+    gate.tools[0].__dict__[_maf_mcp._CODES_KEY] = codes
+    remote = _Answers429(codes, _lost_429())
+    ctx = _ctx(fn)
+    with structlog.testing.capture_logs() as logs:
+        await _bounded(gate.process(ctx, remote))
+    assert is_refusal(ctx.result) and "zoho-books is busy" in ctx.result, ctx.result
+    assert "(status 429)" in ctx.result and URL_KEY not in ctx.result
+    (line,) = [e for e in logs if e["event"] == "mcp.call_error"]
+    assert (line["kind"], line["code"]) == ("http_429", 429)
+    assert [e["outcome"] for e in logs if e["event"] == "mcp.call"] == ["error"]
+    # The run stops the tool after ERROR_RETRY_MAX errors, as for each error.
+    for _ in range(3):
+        await _bounded(gate.process(_ctx(fn), remote))
+    assert remote.count == _maf_mcp.ERROR_RETRY_MAX
+
+
+async def test_a_429_in_the_chain_is_busy() -> None:
+    fn = _function()
+    ctx = _ctx(fn)
+    await _bounded(_gate(fn).process(ctx, _Fails(_status_429())))
+    assert "zoho-books is busy" in ctx.result
+
+
+async def test_a_429_of_an_earlier_call_keeps_the_fault() -> None:
+    fn = _function()
+    gate = _gate(fn)
+    gate.tools[0].__dict__[_maf_mcp._CODES_KEY] = [429, 200]
+    with pytest.raises(BaseException) as raised:
+        await _bounded(gate.process(_ctx(fn), _Fails(exc := _lost_429())))
+    assert raised.value is exc
+
+
+@pytest.mark.parametrize("fault", [
+    _lost_429, _status_429, _connect_error,
+    lambda: _raised(_tool_exc("Connection closed"), cause=_mcp_error(-32000, "Connection closed")),
+    lambda: _raised(_tool_exc("connection lost"), cause=_mcp_error(32600, "Session terminated")),
+    lambda: TimeoutError(),
+], ids=["beside-a-429", "429-in-the-chain", "reconnect-failed", "closed", "session-lost",
+        "timeout"])
+async def test_a_write_beside_a_429_of_another_call_may_have_been_done(fault: Any) -> None:
+    """Review of PR 4305 (P1). The model sends three writes of one server in
+    one step. The server takes 1 and 2, and answers 429 to 3. The SDK then
+    loses the session, so all three fail, and 1 and 2 see the 429 of 3 in the
+    shared list. A text that offers to try again makes the invoice twice.
+
+    Mutation: take a 429 of ``codes`` for a write, or let the fault raise, and
+    this fails."""
+    fn = _function()
+    gate = _gate(fn, hints={"readOnlyHint": False, "destructiveHint": False})
+    codes: list[int] = [200, 202, 200, 200]
+    gate.tools[0].__dict__[_maf_mcp._CODES_KEY] = codes
+    remote = _Answers429(codes, fault())
+    texts = []
+    with structlog.testing.capture_logs() as logs:
+        for _ in range(4):
+            ctx = _ctx(fn)
+            await _bounded(gate.process(ctx, remote))
+            texts.append(ctx.result)
+    assert remote.count == _maf_mcp.ERROR_RETRY_MAX, "a fourth write reached the server"
+    for text in texts[:3]:
+        assert is_refusal(text)
+        assert "It may have been done. Check before you do it again." in text, text
+        assert "busy" not in text and "try again" not in text and "write again" not in text
+    lines = [e for e in logs if e["event"] == "mcp.call_error"]
+    assert {e["kind"] for e in lines} == {"lost_write"} and len(lines) == 3
+    assert {e["outcome"] for e in logs if e["event"] == "mcp.call"} <= {
+        "error", "timeout", "refused"}
+
+
+async def test_a_write_that_the_guard_refused_still_raises() -> None:
+    """No request went out, so nothing can be done."""
+    fn = _function()
+    exc = _raised(_tool_exc("refused"), cause=outbound_guard.OutboundRefused("x", "private"))
+    with pytest.raises(BaseException) as raised:
+        await _bounded(_gate(fn, hints={"readOnlyHint": False}).process(_ctx(fn), _Fails(exc)))
+    assert raised.value is exc
+
+
 def test_the_classifier_reads_the_map_of_the_failure_log() -> None:
     """The one map of ``tool_failure_log.md`` §4.3 decides first."""
     from acb_common import failure_log
@@ -628,6 +769,45 @@ async def test_a_marked_session_still_asks_the_card_before_the_call(monkeypatch)
         await _bounded(task)
     assert call.count == 1
     _assert_error_text(ctx.result)
+
+
+async def test_a_429_is_no_way_around_the_card_of_a_server_after_mail() -> None:
+    """Task 6023 and task 6024 together. A run that holds the email pack asks
+    the card for each write of a server. The write then meets a 429. The text
+    says that it may have been done, and the NEXT write asks its card again.
+    Mutation: call the remote before the card, or skip the card after a
+    ``lost_write``, and this fails."""
+    fn = _function()
+    gate = _gate(fn, hints={"readOnlyHint": False, "destructiveHint": False})
+    server = gate.tools[0]
+    server.__dict__[_maf_mcp._AFTER_MAIL_KEY] = True
+    codes: list[int] = [429]
+    server.__dict__[_maf_mcp._CODES_KEY] = codes
+    remote = _Answers429(codes, _lost_429())
+
+    async def _one(answer: str) -> Any:
+        ctx = _ctx(fn)
+        before = remote.count
+        with _card_channel() as queue:
+            task = asyncio.create_task(gate.process(ctx, remote))
+            while True:
+                event = await asyncio.wait_for(queue.get(), timeout=5)
+                if event and event.get("name") == "confirmation_requested":
+                    break
+            assert remote.count == before, "the write ran before its card"
+            executor._pending_user_input[event["value"]["request_id"]].set_result(
+                {"answer": answer})
+            await _bounded(task)
+        return ctx.result
+
+    first = await _one("APPROVE")
+    assert remote.count == 1
+    assert "It may have been done. Check before you do it again." in first
+    denied = await _one("REJECT")
+    assert remote.count == 1, "a write ran with no approval"
+    assert "It may have been done" not in denied
+    again = await _one("APPROVE")
+    assert remote.count == 2 and "It may have been done" in again
 
 
 # ── End to end: MAF's own call path against a real MCP server ───────────────

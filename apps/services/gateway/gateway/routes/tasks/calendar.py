@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -794,10 +795,40 @@ def _horizon_from_note(
     return None
 
 
+async def _meetings_of(
+    db: Any, user: Any, win_start: datetime, win_end: datetime, now: datetime,
+) -> list[tuple[datetime, datetime]]:
+    """The busy time of my calendar entries near the window (CE-20,
+    ``calendar_events_reminders.md`` §8.1 point 6): the events of Metorite,
+    Google and Outlook that the Calendar shows me. A free, cancelled, declined
+    or all-day entry takes no time. The read ends late, because the horizon of
+    a plan note may move the end of the window."""
+    from gateway.calendar_sync.flags import invites_allowed
+    from gateway.routes.tasks.entries import events_enabled, read_my_entries
+
+    # The gates of the grid read (routes/projects/personal.py). A dispatched
+    # run reads no entry of the member (H-444 gap 4).
+    may = getattr(user, "has_permission", None)
+    if (not events_enabled() or getattr(user, "run_agent", None)
+            or not (may and may("feature:tasks"))):
+        return []
+    org = str(getattr(user, "organization_id", None) or "") or None
+    found: list[tuple[datetime, datetime]] = []
+    for row in await read_my_entries(
+            db, _uid(user).lower(), min(win_start, now),
+            max(win_end, now) + timedelta(days=1), invites=invites_allowed(org)):
+        start, end = _parse_iso(row["starts_at"]), _parse_iso(row["ends_at"])
+        if (start and end and end > start and row["busy"]
+                and row["status"] != "cancelled" and row["my_rsvp"] != "declined"):
+            found.append((start, end))
+    return found
+
+
 async def _replan_core(
     db: Any, uid: str, win_start: datetime, win_end: datetime,
     req: PlanDayRequest, now: datetime, one_thing_id: str | None,
     include_new: bool, src: TaskSource,
+    meetings: Sequence[tuple[datetime, datetime]] = (),
 ) -> DayPlan:
     """The unified day (re)planner behind both "Rebuild my day" and "Fit what's
     left". It reshuffles today's not-done FLEXIBLE blocks (past + future) into
@@ -830,7 +861,8 @@ async def _replan_core(
     # coerces NULL→False, which would wrongly treat unflagged blocks as fixed.
     sched_rows = await src.scheduled_today(db, uid, day0, day1)
     movable: list[Any] = []
-    busy: list[tuple[datetime, datetime]] = []
+    # A meeting of my calendar is an obstacle, as a fixed block is (CE-20).
+    busy: list[tuple[datetime, datetime]] = list(meetings)
     done_mins = 0
     for r in sched_rows:
         bs = _parse_iso(getattr(r, "scheduled_start", None))
@@ -1042,7 +1074,8 @@ async def _plan_window(
         one = await _one_thing_for(db, uid, win_start.date())
         return await _replan_core(
             db, uid, win_start, win_end, req, now, one,
-            include_new=include_new, src=src)
+            include_new=include_new, src=src,
+            meetings=await _meetings_of(db, user, win_start, win_end, now))
 
 
 def _window_of(req: PlanDayRequest) -> tuple[datetime, datetime]:
@@ -1441,7 +1474,8 @@ async def plan_today(
         one = await _one_thing_for(db, uid, local_day)
         plan = await _replan_core(
             db, uid, win_start, win_end, pdr, now, one, include_new=True,
-            src=agent_source())
+            src=agent_source(),
+            meetings=await _meetings_of(db, user, win_start, win_end, now))
         return await _resolve_agent_plan(
             db, uid, local_day, "plan", req.apply, plan, now)
 

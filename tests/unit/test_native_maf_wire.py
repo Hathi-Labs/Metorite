@@ -24,6 +24,7 @@ script (:class:`tests.unit._native_maf_harness.ScriptedModel`).
 from __future__ import annotations
 
 import pytest
+from acb_common import get_settings
 
 from tests.unit._native_maf_harness import (
     ScriptedModel,
@@ -92,7 +93,11 @@ def test_every_think_mode_reaches_the_model_and_finishes(
 @pytest.mark.parametrize("name", sorted(_NATIVE))
 def test_the_schema_the_model_sees_is_the_factorys(name: str, monkeypatch) -> None:
     """Gating an own tool swaps its ``func`` only. The name, the description
-    and the parameter schema on the wire stay the ones the factory built."""
+    and the parameter schema on the wire stay the ones the factory built.
+
+    FORGE-W4: AGENT_CHAT_START_ORGS is on here, for a run of an org off it loses
+    the tools of the member's coding agents (``test_agents_pack_off.py``)."""
+    monkeypatch.setattr(get_settings(), "agent_chat_start_orgs", "*")
     expected = _own_tool_specs(_NATIVE[name])
     model = ScriptedModel([text_turn("done")])
     drive_native(name, _NATIVE[name], monkeypatch, model)

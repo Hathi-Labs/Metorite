@@ -49,3 +49,11 @@ describe("cardFromEvent with a plan", () => {
     expect(c?.plan).toBeUndefined();
   });
 });
+
+describe("planFromEvent first flag (STU-PLAN-CARD)", () => {
+  it("reads first only when it is true", () => {
+    expect(planFromEvent({ name: "A", first: true })!.first).toBe(true);
+    expect(planFromEvent({ name: "A", first: "yes" })!.first).toBe(false);
+    expect(planFromEvent({ name: "A" })!.first).toBe(false);
+  });
+});

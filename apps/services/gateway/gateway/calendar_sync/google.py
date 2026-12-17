@@ -41,20 +41,25 @@ from urllib.parse import quote, urlencode
 from acb_common.ical import norm_uid, recurrence_id_date, recurrence_id_timed
 from acb_common.invite import address
 
-from gateway.calendar_sync.http import CalendarHttp, Http
+from gateway.calendar_sync.http import CalendarHttp, Http, log_forbidden
 from gateway.calendar_sync.provider import (
+    FIELDS_PROPERTY,
+    FULL_PROPERTY,
     METORITE_CALENDAR_NAME,
     AccountIdentity,
     CalendarInfo,
     CursorExpired,
     NeedsReconnect,
     OutEvent,
+    OutMeeting,
     OutResult,
     ProviderError,
     RateLimited,
     RemoteEvent,
     SyncResult,
     Window,
+    sent_notes,
+    sent_place,
 )
 from gateway.crm_sources.base import OAuthClientConfig, SourceCredential
 from gateway.kb_sources.google_drive import auth as google_auth
@@ -65,11 +70,22 @@ SOURCE = "google"
 SCOPE_READ = "https://www.googleapis.com/auth/calendar.readonly"
 SCOPE_APP = "https://www.googleapis.com/auth/calendar.app.created"
 SCOPES: tuple[str, ...] = ("openid", "email", SCOPE_READ, SCOPE_APP)
+#: MEET-1 (§8.5 rule 8). Write events to the calendars that the member OWNS,
+#: so a meeting goes out of the member's own calendar and not "Metorite". The
+#: connect asks it only for an org that ``CALENDAR_SEND_INVITES_ORGS`` names.
+SCOPE_SEND = "https://www.googleapis.com/auth/calendar.events.owned"
+#: Any of these lets Metorite write a meeting to the primary calendar. The
+#: two wider ones come from another app of the same Google client.
+SEND_SCOPES: frozenset[str] = frozenset({
+    SCOPE_SEND,
+    "https://www.googleapis.com/auth/calendar.events",
+    "https://www.googleapis.com/auth/calendar",
+})
 
 #: The scopes a calendar grant is expected to carry. The check refuses a grant
 #: only for a missing read scope or refresh token (D215 point 1 allows more).
 ALLOWED_SCOPES: frozenset[str] = frozenset({
-    SCOPE_READ, SCOPE_APP, "openid", "email", "profile",
+    SCOPE_READ, SCOPE_APP, SCOPE_SEND, "openid", "email", "profile",
     "https://www.googleapis.com/auth/userinfo.email",
     "https://www.googleapis.com/auth/userinfo.profile",
 })
@@ -89,7 +105,8 @@ EVENT_FIELDS = (
     "nextPageToken,nextSyncToken,items(id,etag,updated,status,htmlLink,summary,"
     "description,location,start,end,transparency,eventType,recurringEventId,iCalUID,organizer(email),"
     "originalStartTime,hangoutLink,conferenceData/entryPoints(entryPointType,uri),"
-    "attendees(self,responseStatus))")
+    "attendeesOmitted,attendees(email,self,organizer,resource,responseStatus),"
+    "extendedProperties/private)")
 #: A safety stop: 100 pages of up to 100 events in one read.
 MAX_PAGES = 100
 
@@ -106,6 +123,11 @@ class _FormShim:
 
     async def post(self, url: str, *, form: Mapping[str, str], headers: Any = None) -> Any:
         return await self._http.post_form(url, form=form, headers=headers)
+
+
+def can_send(scopes: Any) -> bool:
+    """True when a grant may write a meeting to the member's own calendar."""
+    return bool(SEND_SCOPES & {str(x) for x in (scopes or ())})
 
 
 def grant_refusal(cred: SourceCredential) -> str | None:
@@ -130,6 +152,30 @@ def _my_rsvp(item: Mapping[str, Any]) -> str | None:
         if isinstance(who, Mapping) and who.get("self") is True:
             return _RSVP.get(str(who.get("responseStatus")))
     return None
+
+
+def _guests(item: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """MEET-3. The guest addresses, or ``None`` when Google cut the list
+    (``attendeesOmitted``, the ``maxAttendees`` of the sync)."""
+    if item.get("attendeesOmitted") is True:
+        return None
+    out: list[str] = []
+    for who in item.get("attendees") or ():
+        if not isinstance(who, Mapping) or who.get("self") is True:
+            continue
+        if who.get("organizer") is True or who.get("resource") is True:
+            continue
+        email = address(who.get("email"))
+        if email and email not in out:
+            out.append(email)
+    return tuple(out)
+
+
+def _fields_hash(item: Mapping[str, Any], name: str = FIELDS_PROPERTY) -> str | None:
+    props = item.get("extendedProperties")
+    private = props.get("private") if isinstance(props, Mapping) else None
+    value = private.get(name) if isinstance(private, Mapping) else None
+    return _text(value, 200)
 
 
 def _utc(value: str) -> datetime:
@@ -193,6 +239,9 @@ def map_event(item: Mapping[str, Any]) -> RemoteEvent | None:
         organizer_email=address((item.get("organizer") or {}).get("email")
                                 if isinstance(item.get("organizer"), Mapping) else None),
         my_rsvp=_my_rsvp(item),
+        guests=_guests(item),
+        fields_hash=_fields_hash(item),
+        full_hash=_fields_hash(item, FULL_PROPERTY),
     )
     original = item.get("originalStartTime")
     instance = common["external_series_id"] is not None
@@ -248,6 +297,59 @@ def _out_body(event: OutEvent) -> dict[str, Any]:
     return body
 
 
+#: MEET-1. A meeting goes to the member's own main calendar.
+MEETING_CALENDAR = "primary"
+
+
+def _meeting_body(meeting: OutMeeting) -> dict[str, Any]:
+    """The Google body of a meeting. The member's own link goes into the
+    place and the notes, because Google has no field for a link of another
+    service."""
+    body = _meeting_fields(meeting)
+    body["id"] = meeting.client_id
+    if meeting.call == "meet":
+        body["conferenceData"] = {"createRequest": {
+            "requestId": meeting.client_id,
+            "conferenceSolutionKey": {"type": "hangoutsMeet"}}}
+    return body
+
+
+def _meeting_fields(meeting: OutMeeting) -> dict[str, Any]:
+    """The fields of a meeting that a create and an update both send: the
+    title, the time, the place, the notes, the guests and the hash (MEET-3).
+    An update sends the whole guest list, so a removed guest goes."""
+    body = _out_body(OutEvent(
+        title=meeting.title, notes=sent_notes(meeting), location=sent_place(meeting),
+        starts_at=meeting.starts_at, ends_at=meeting.ends_at,
+        start_date=meeting.start_date, end_date=meeting.end_date, tz=meeting.tz,
+        busy=meeting.busy))
+    body["attendees"] = [
+        {"email": g.email, **({"displayName": g.name} if g.name else {})}
+        for g in meeting.guests]
+    private = {k: v for k, v in ((FIELDS_PROPERTY, meeting.fields_hash),
+                                 (FULL_PROPERTY, meeting.full_hash)) if v}
+    if private:
+        body["extendedProperties"] = {"private": private}
+    return body
+
+
+def _meeting_result(answer: Any, wants_call: bool) -> OutResult:
+    if not isinstance(answer, Mapping) or not answer.get("id"):
+        raise ProviderError("no_event_id")
+    link = _conference(answer)
+    status = ""
+    data = answer.get("conferenceData")
+    if isinstance(data, Mapping):
+        req = data.get("createRequest")
+        if isinstance(req, Mapping) and isinstance(req.get("status"), Mapping):
+            status = str(req["status"].get("statusCode") or "")
+    return OutResult(
+        external_id=str(answer["id"]), etag=_text(answer.get("etag"), 200),
+        url=_text(answer.get("htmlLink"), 2000), conference_url=link,
+        call_pending=wants_call and link is None and status == "pending",
+        event=map_event(answer))
+
+
 # ── The provider ────────────────────────────────────────────────────────────
 
 
@@ -264,14 +366,20 @@ class GoogleCalendar:
 
     # OAuth
 
-    def consent_url(self, *, state: str, login_hint: str | None = None) -> str:
+    def consent_url(
+        self, *, state: str, login_hint: str | None = None, send: bool = False,
+    ) -> str:
+        """The consent URL. *send* adds ``calendar.events.owned`` (MEET-1). The
+        route passes it only for an org that the send flag names."""
         params = {
             "client_id": self._client.client_id,
             "redirect_uri": self._client.redirect_uri,
             "response_type": "code",
-            "scope": " ".join(SCOPES),
+            "scope": " ".join((*SCOPES, SCOPE_SEND) if send else SCOPES),
             "access_type": "offline",
-            "prompt": "consent",  # a new refresh token on each consent
+            # consent: a new refresh token on each consent. With no hint, the
+            # member chooses the account (CE-10i-3).
+            "prompt": "consent" if login_hint else "consent select_account",
             "include_granted_scopes": "true",
             "state": state,
         }
@@ -302,8 +410,11 @@ class GoogleCalendar:
     async def _call(
         self, cred: SourceCredential, method: str, path: str, *,
         params: Mapping[str, str] | None = None, body: Any = None,
+        if_match: str | None = None,
     ) -> Any:
         headers = {"Authorization": f"Bearer {cred.access_token}"}
+        if if_match:
+            headers["If-Match"] = if_match
         url = f"{API}/{path}"
         if method == "GET":
             answer = await self._http.get(url, params=params, headers=headers)
@@ -332,8 +443,15 @@ class GoogleCalendar:
             raise ProviderError("not_found")
         if status == 409:
             raise ProviderError("exists")
+        if status == 412:
+            # MEET-3: only a request with If-Match gets it. The event changed.
+            raise ProviderError("conflict")
         if status == 403:
-            raise ProviderError("forbidden")
+            # Task 5844. Each 403 logs its reason word, and an API that is
+            # switched off in OUR Google project is not the member's fault.
+            off = bool(_reasons(answer.json()) & _SERVICE_OFF)
+            log_forbidden(PROVIDER, reason, path, service_off=off)
+            raise ProviderError("service_off" if off else "forbidden")
         raise ProviderError("server_error" if status >= 500 else "bad_request")
 
     async def account_identity(self, cred: SourceCredential) -> AccountIdentity:
@@ -440,6 +558,121 @@ class GoogleCalendar:
         return OutResult(external_id=new_id, etag=_text(body.get("etag"), 200),
                          url=_text(body.get("htmlLink"), 2000))
 
+    # Meetings (MEET-1, §8.5 rules 7 and 8)
+
+    async def create_meeting(self, cred: SourceCredential, meeting: OutMeeting) -> OutResult:
+        """Write *meeting* to the calendar ``primary`` of the account, never to
+        "Metorite", and let Google send each invite (``sendUpdates=all``).
+
+        The event id is ``meeting.client_id``. A 409 means an earlier create
+        landed and its answer was lost: the event is read and adopted, and no
+        second invite goes."""
+        if not can_send(cred.scopes):
+            raise ProviderError("needs_permission")
+        body = _meeting_body(meeting)
+        try:
+            answer = await self._call(
+                cred, "POST", f"calendars/{MEETING_CALENDAR}/events",
+                params={"conferenceDataVersion": "1", "sendUpdates": "all"}, body=body)
+        except ProviderError as exc:
+            if exc.code != "exists":
+                raise
+            found = await self.find_meeting(cred, meeting.client_id)
+            if found is None:
+                raise
+            return found
+        return _meeting_result(answer, meeting.call == "meet")
+
+    async def find_meeting(self, cred: SourceCredential, event_id: str) -> OutResult | None:
+        """The event with *event_id* on the calendar ``primary``, or ``None``.
+        A Try again reads it before any create (§8.5 rule 7)."""
+        if not can_send(cred.scopes):
+            raise ProviderError("needs_permission")
+        try:
+            answer = await self._call(
+                cred, "GET",
+                f"calendars/{MEETING_CALENDAR}/events/{quote(event_id, safe='')}",
+                params={"conferenceDataVersion": "1"})
+        except ProviderError as exc:
+            if exc.code == "not_found":
+                return None
+            raise
+        except CursorExpired:  # 410: the id is gone
+            return None
+        if isinstance(answer, Mapping) and answer.get("status") == "cancelled":
+            # The member deleted it at Google. Never adopt it as sent, and
+            # never make it again: the id is taken (audit P2-1).
+            raise ProviderError("deleted_at_provider")
+        return _meeting_result(answer, True)
+
+    # Change or cancel a meeting (MEET-3, §8.5 rules 16 to 18)
+
+    def _meeting_path(self, event_id: str) -> str:
+        return f"calendars/{MEETING_CALENDAR}/events/{quote(event_id, safe='')}"
+
+    async def update_meeting(
+        self, cred: SourceCredential, event_id: str, meeting: OutMeeting,
+        etag: str | None,
+    ) -> OutResult:
+        """Change the meeting on the calendar ``primary``, never through
+        :meth:`upsert_event`, which sends ``sendUpdates=none``. Google mails
+        each guest, a removed guest too (``sendUpdates=all``).
+
+        *etag* goes as ``If-Match``. A 412 raises ``conflict``. A 404 or a 410
+        raises ``gone``. The call link is not sent, so Google keeps it."""
+        if not can_send(cred.scopes):
+            raise ProviderError("needs_permission")
+        body = _meeting_fields(meeting)
+        # A place or notes that the member cleared is cleared at Google too.
+        body.setdefault("location", "")
+        body.setdefault("description", "")
+        try:
+            answer = await self._call(
+                cred, "PATCH", self._meeting_path(event_id),
+                params={"conferenceDataVersion": "1", "sendUpdates": "all"},
+                body=body, if_match=etag)
+        except ProviderError as exc:
+            if exc.code == "not_found":
+                raise ProviderError("gone") from None
+            raise
+        except CursorExpired:
+            raise ProviderError("gone") from None
+        return _meeting_result(answer, False)
+
+    async def cancel_meeting(self, cred: SourceCredential, event_id: str) -> None:
+        """Delete the meeting, with no ``If-Match``. Google mails the cancel
+        to each guest. A 404 or a 410 means that it is already gone."""
+        if not can_send(cred.scopes):
+            raise ProviderError("needs_permission")
+        try:
+            await self._call(cred, "DELETE", self._meeting_path(event_id),
+                             params={"sendUpdates": "all"})
+        except ProviderError as exc:
+            if exc.code != "not_found":
+                raise
+        except CursorExpired:
+            return
+
+    async def read_meeting(self, cred: SourceCredential, event_id: str) -> RemoteEvent | None:
+        """The meeting as Google holds it now, with every guest and the hash,
+        or ``None`` when it is gone. A deleted event comes back with the
+        status ``cancelled``."""
+        if not can_send(cred.scopes):
+            raise ProviderError("needs_permission")
+        try:
+            answer = await self._call(cred, "GET", self._meeting_path(event_id))
+        except ProviderError as exc:
+            if exc.code == "not_found":
+                return None
+            raise
+        except CursorExpired:
+            return None
+        if not isinstance(answer, Mapping):
+            return None
+        if answer.get("status") == "cancelled":
+            return RemoteEvent(external_id=event_id, status="cancelled", deleted=True)
+        return map_event(answer)
+
     async def delete_event(
         self, cred: SourceCredential, calendar_id: str, external_id: str,
     ) -> None:
@@ -471,6 +704,21 @@ class PageTooLarge(ProviderError):
 
 
 _RATE_REASONS = frozenset({"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"})
+
+
+#: Task 5844. The Calendar API is off in the Google Cloud project of the app.
+#: The old body says the first word, and ``error.details`` the second.
+_SERVICE_OFF = frozenset({"accessNotConfigured", "SERVICE_DISABLED"})
+
+
+def _reasons(body: Any) -> set[str]:
+    """Each reason word of a Google error, from ``errors`` and ``details``."""
+    err = body.get("error") if isinstance(body, Mapping) else None
+    if not isinstance(err, Mapping):
+        return set()
+    return {str(item["reason"]) for key in ("errors", "details")
+            for item in (err.get(key) if isinstance(err.get(key), list) else ())
+            if isinstance(item, Mapping) and item.get("reason")}
 
 
 def _reason(body: Any) -> str:

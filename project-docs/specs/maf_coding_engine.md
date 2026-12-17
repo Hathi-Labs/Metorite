@@ -4004,7 +4004,9 @@ production flip of `MAF_NATIVE_SESSIONS` is WS43-G13.
   history provider to the shared agent.
 - Tier 1 loads the session. Tier 2 uses it again when Tier 1 fails before
   any output. Each run saves only after it finishes, and Tier 1 saves before
-  `RUN_FINISHED`.
+  `RUN_FINISHED`. One stop is the exception (RUN-CEIL-1, task 4718): a run
+  that used the credits of one answer saves too
+  (`chat_failure_modes.md` §4.8b).
 - `maf_session_max_bytes` (`MAF_SESSION_MAX_BYTES`, 8 MiB) is the byte
   backstop.
 

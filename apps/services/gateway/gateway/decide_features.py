@@ -283,6 +283,10 @@ FEATURE_TABLE: tuple[Feature, ...] = (
     Feature("crm.map_target", "crm", "choice", on=True),
     Feature("crm.map_stage", "crm", "choice", on=True),
     Feature("crm.map_catalogue", "crm", "choice", on=True),
+    # CRX 2b (task 6056): "Suggest groups" of the values of a field
+    # (`routes/crm/value_groups.py`). It has no old path, so `on` is legal. It
+    # starts `off`, and a mode other than `off` is an owner flip.
+    Feature("crm.value_groups", "crm", "choice", on=True),
     Feature("projects.align", "projects", "choice", on=True),
     # DEC-2a: the three yes/no steps of Tasks AI. Each has an old LLM call that
     # stays the fallback, so `on` is legal (`routes/tasks/projects_decide.py`).

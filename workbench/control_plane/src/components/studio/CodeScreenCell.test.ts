@@ -64,7 +64,7 @@ describe("the asker of the card of a screen", () => {
 describe("the cell over a stubbed screen read", () => {
   const draw = (load: ScreenLoad, access: "viewer" | "owner" = "viewer") => {
     current.load = load;
-    return renderToStaticMarkup(createElement(CodeScreenCell, { pkg: "p1", access, screen: "kiosk", door: {} as StudioDataDoor }));
+    return renderToStaticMarkup(createElement(CodeScreenCell, { pkg: "p1", access, from: "live", screen: "kiosk", door: {} as StudioDataDoor }));
   };
 
   it("a code_paused refusal draws the D1 words and no Retry", () => {

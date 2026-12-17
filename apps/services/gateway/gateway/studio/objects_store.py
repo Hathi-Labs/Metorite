@@ -783,6 +783,13 @@ _SET_HOT_SQL = (
     "AND key = :key"
 )
 
+#: CRX-1a. The spec of one field (:func:`set_field_options`).
+_SET_SPEC_SQL = (
+    "UPDATE studio_object_fields SET spec = CAST(:spec AS jsonb) "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
+    "AND key = :key"
+)
+
 _UNHOT_SQL = (
     "DELETE FROM studio_record_hot "
     f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
@@ -1051,6 +1058,10 @@ class LookupBudgetExceeded(BudgetExceeded):
     the write."""
 
 
+class OptionGone(ObjectStoreError):
+    """A new list of options leaves out a stored option (CRX-1a)."""
+
+
 class RecordNotFound(ObjectStoreError):
     """A write names no such object or record in the package of the batch."""
 
@@ -1279,8 +1290,9 @@ def _sqlstate(exc: DBAPIError) -> str | None:
     return None if code is None else str(code)
 
 
-async def _lock_org(db: Any, share_package: str | None = None) -> bool:
-    """Take the advisory lock of the org, and wait at most
+async def _lock_org(db: Any, share_package: str | None = None, *,
+                    wait_ms: int | None = None) -> bool:
+    """Take the advisory lock of the org, and wait at most *wait_ms*, or
     :data:`ORG_LOCK_WAIT_MS`. Each write and each registry change comes here.
 
     The wait sits in its own SAVEPOINT, because a lock timeout aborts the
@@ -1309,7 +1321,8 @@ async def _lock_org(db: Any, share_package: str | None = None) -> bool:
     ``_SHARE_PACKAGE_SQL`` in place of the org lock and answers True when the
     row is there. The bounded wait stays in this one function.
     """
-    wait = await db.execute(text(_LOCK_WAIT_SQL), {"ms": str(ORG_LOCK_WAIT_MS)})
+    wait = await db.execute(text(_LOCK_WAIT_SQL), {
+        "ms": str(ORG_LOCK_WAIT_MS if wait_ms is None else wait_ms)})
     old = str(wait.one()[0])
     found = True
     try:
@@ -1597,6 +1610,43 @@ async def set_field_hot(db: Any, object_id: str, key: str, hot: bool) -> bool:
             f"This object holds more than {MAX_HOT_BACKFILL} records, so a field cannot turn hot.")
     await db.execute(text(_SET_HOT_SQL), {"oid": oid, "key": key, "hot": True})
     await _backfill(db, oid, field)
+    await db.execute(text(_TOUCH_OBJECT_SQL), {"oid": oid})
+    return True
+
+
+async def set_field_options(db: Any, object_id: str, key: str,
+                            options: Sequence[str]) -> bool:
+    """Give the select field *key* of the object *object_id* a longer list of
+    *options*, in any order (CRX-1a, the stages of a CRM module).
+
+    Each stored option stays, so no record holds an option that is not in the
+    list: a list that leaves one out raises :class:`OptionGone`. The order is
+    for a reader only. No record and no hot row reads it. Each new option goes
+    through ``studio_fields.parse_field_spec``, which raises
+    :class:`~acb_common.studio_fields.FieldError`. Answers False when the bound
+    org holds no such select field.
+
+    The locks are those of :func:`set_field_hot`: the org, then the object row.
+    ⚠️ A sync compares the options of a manifest with the stored ones
+    (``field_changed``), so the caller changes the manifest in the same
+    transaction. The one caller is ``packages_store.set_org_object_options``."""
+    oid = _uuid(object_id, "object_id")
+    await _lock_org(db)
+    if (await db.execute(text(_LOCK_OBJECT_SQL), {"oid": oid})).first() is None:
+        return False
+    current = next((f for f in await _fields(db, oid) if f.key == key), None)
+    # Only a select field holds options (``studio_fields._check_options``).
+    if current is None or not current.options:
+        return False
+    wanted = tuple(str(o) for o in options)
+    if set(current.options or ()) - set(wanted):
+        raise OptionGone("An option of a stored field cannot go.")
+    if wanted == current.options:
+        return True
+    spec = replace(current, options=wanted).stored_spec()
+    parse_field_spec({**spec, "key": key, "type": current.type, "hot": current.hot})
+    await db.execute(text(_SET_SPEC_SQL), {
+        "oid": oid, "key": key, "spec": json.dumps(spec, ensure_ascii=False)})
     await db.execute(text(_TOUCH_OBJECT_SQL), {"oid": oid})
     return True
 
@@ -2001,9 +2051,10 @@ async def _plan_fields(db: Any, item: _Item, row: StudioObject,
                 "A published field cannot go yet."))
 
 
-async def _plan_sync(db: Any, rows: Sequence[StudioObject],
-                     objects: Sequence[Any]) -> tuple[list[_Item], list[SyncProblem]]:
-    """The whole plan, from reads only. A problem in the list means no write."""
+async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[Any],
+                     keep: Collection[str] = ()) -> tuple[list[_Item], list[SyncProblem]]:
+    """The whole plan, from reads only. A problem in the list means no write.
+    *keep* names stored objects that the plan does not touch."""
     problems: list[SyncProblem] = []
     items: list[_Item] = []
     by_name = {r.name: r for r in rows}
@@ -2027,7 +2078,8 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject],
         items.append(item)
     kept = {i.name for i in items}
     for row in rows:
-        if row.name not in kept and not any(p.object == row.name for p in problems):
+        if (row.name not in kept and row.name not in keep
+                and not any(p.object == row.name for p in problems)):
             problems.append(SyncProblem(
                 OBJECT_REMOVED, row.name,
                 message=f"Object `{row.name}` is not in the manifest. A published object "
@@ -2283,8 +2335,8 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
         tuple(done.accessed), tuple(done.optioned))
 
 
-async def sync_objects(db: Any, actor: str, *, package_id: str,
-                       objects: Sequence[Any]) -> SyncResult | None:
+async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequence[Any],
+                       keep: Collection[str] = ()) -> SyncResult | None:
     """Bring the stored objects of the package *package_id* to the list
     *objects*, the ``objects`` of one manifest (STU-A5, ``ai_studio.md`` §14).
 
@@ -2307,6 +2359,11 @@ async def sync_objects(db: Any, actor: str, *, package_id: str,
     records. A problem raises :class:`ObjectsOutOfSync` with the list, and the write phase
     runs in a SAVEPOINT, so no part of it stays. Records are never rewritten.
 
+    *keep* names stored objects that this call leaves as they are, and that
+    *objects* does not hold. ``packages_store._sync_system`` passes the objects
+    that an org made in a system package (CRX-1a), so a rule of a field that a
+    later release makes stricter never refuses a stored one of them.
+
     Answers None when the bound org holds no Studio package of the id, and the
     :class:`SyncResult` otherwise. It raises :class:`StoreBusy` when the org
     lock does not come in time.
@@ -2325,7 +2382,7 @@ async def sync_objects(db: Any, actor: str, *, package_id: str,
     if (await db.execute(text(_PACKAGE_SQL), {"pid": pid})).first() is None:
         return None
     rows = await list_objects(db, pid)
-    items, problems = await _plan_sync(db, rows, objects)
+    items, problems = await _plan_sync(db, rows, objects, keep)
     if problems:
         raise ObjectsOutOfSync(problems)
     return await _apply_sync(db, who, pid, items)
@@ -2426,13 +2483,43 @@ class ObjectCount:
     capped: bool
 
 
-async def lock_org(db: Any) -> None:
+async def hot_room(db: Any) -> int:
+    """The hot fields that the bound org can still add: :data:`MAX_HOT_PER_ORG`
+    less the hot fields that it holds. Never below 0. One statement.
+
+    ``packages_store._sync_system`` reads it under the org lock, so no other
+    write changes the count before the sync (CRX 10f-1)."""
+    return max(0, MAX_HOT_PER_ORG - await _org_hot(db))
+
+
+async def lock_org(db: Any, *, wait_ms: int | None = None) -> None:
     """Take the advisory lock of the org with the bound of :func:`_lock_org`.
 
     The delete of a package (A5c-1) calls it right after it locks the
     ``apps`` row ``FOR UPDATE``: the one lock order. The lock holds to the end
-    of the caller's transaction. Raises :class:`StoreBusy` at the bound."""
+    of the caller's transaction. Raises :class:`StoreBusy` at the bound.
+
+    *wait_ms* is a shorter bound. The post of a web form passes one (WF-2c),
+    because a visitor must not hold a pool connection while a publish runs. A
+    write after it finds the lock held, so it waits no more."""
+    await _lock_org(db, wait_ms=wait_ms)
+
+
+async def lock_package(db: Any, package_id: str) -> bool:
+    """STU-FILE Q2. The first two locks of :func:`lock_record`, for a write of a
+    file row that names no record: the ``apps`` row of the package *package_id*
+    ``FOR KEY SHARE``, then the org lock. False when the bound org holds no
+    Studio package of the id, and then no org lock is held.
+
+    The INSERT of a file row reads the ``apps`` row for its foreign key, so the
+    row comes first here too, in the one lock order. The locks hold to the end
+    of the caller's transaction. Raises :class:`StoreBusy` past the bound of a
+    wait, and the caller's transaction stays usable. Fence:
+    ``test_r8_an_upload_and_a_package_delete_never_deadlock``."""
+    if not await _lock_org(db, share_package=_uuid(package_id, "package_id")):
+        return False
     await _lock_org(db)
+    return True
 
 
 @asynccontextmanager
@@ -3982,6 +4069,19 @@ _BUCKET_KEY: Mapping[str, str] = {
     "month": "date_trunc('month', gk.v_ts AT TIME ZONE 'UTC')",
 }
 
+#: C2d-b. The same keys for the second axis, with the alias `g2k` and the bind
+#: `:g2k`, so the two hot rows of one candidate never meet.
+_SECOND = re.compile(r"\b(gk|gr)\b")
+
+
+def _second_axis(sql: str) -> str:
+    return _SECOND.sub(lambda m: "g2k" if m.group(1) == "gk" else "g2r", sql)
+
+
+_GROUP_ROW_2 = _second_axis(_GROUP_ROW)
+_GROUP_KEY_2: Mapping[str, str] = {t: _second_axis(k) for t, k in _GROUP_KEY.items()}
+_BUCKET_KEY_2: Mapping[str, str] = {b: _second_axis(k) for b, k in _BUCKET_KEY.items()}
+
 #: The key of an aggregate with no group: one group for every record.
 _NO_GROUP_KEY = "CAST(NULL AS text)"
 assert set(_GROUP_KEY) | {"date", "datetime"} == studio_query.GROUP_TYPES, \
@@ -4029,6 +4129,35 @@ class AggregateResult:
     folded: int
     #: The measures over every record that the filter keeps.
     total: AggregateGroup
+    #: C2d-b. With two group keys, one cell for each pair that holds a record,
+    #: in the order of the first key and then the second. Empty with fewer.
+    cells: tuple[AggregateCell, ...] = ()
+
+
+@dataclass(frozen=True)
+class AggregateCell:
+    """One cell of a matrix (C2d-b): the records with one pair of keys."""
+
+    #: The key of the first axis, as :attr:`AggregateGroup.key`.
+    key: Any
+    #: The key of the second axis.
+    key2: Any
+    #: The records of the cell.
+    count: int
+    #: One value for each measure, as :attr:`AggregateGroup.values`.
+    values: tuple[Any, ...]
+
+
+def _q_agg_key2(agg: studio_query.Aggregate, params: dict[str, Any]) -> tuple[str, str]:
+    """C2d-b. The key of the second group of each candidate, and the join of
+    its hot row. The statement of the cells reads it."""
+    assert agg.group2 is not None
+    params["g2k"] = agg.group2.field.key
+    if agg.group2.bucket is not None:
+        key = _BUCKET_KEY_2[agg.group2.bucket]
+    else:
+        key = _GROUP_KEY_2[agg.group2.field.type]
+    return key, f" {_GROUP_ROW_2}"
 
 
 def _q_agg_key(agg: studio_query.Aggregate, params: dict[str, Any]) -> tuple[str, str]:
@@ -4059,6 +4188,25 @@ def _q_agg_currency(j: int) -> str:
             f"WHERE mc{j}.{_OF_ORG} AND mc{j}.{_OF_OBJECT} AND mc{j}.id = c.id), '') END)")
 
 
+def _q_agg_cands(agg: studio_query.Aggregate, params: dict[str, Any]) -> tuple[str, str, str]:
+    """The ``WITH`` head, the guard and the candidates of an aggregate. Each
+    statement of one aggregate reads the same records."""
+    conditions = agg.conditions
+    guard = "CAST(NULL AS bigint)"
+    if agg.query().cold():
+        params["small"] = studio_query.SMALL_OBJECT
+        count_hot = _q_count(conditions, params, _GUARD_CAP, only_hot=True)
+        found = _q_filtered(conditions, params, "c.id AS id", gate=_GUARD_GATE, ordered=False)
+        with_sql = f"WITH g AS ({count_hot}), m AS MATERIALIZED ({found}), "
+        guard = "(SELECT g.n FROM g)"
+        cands = "m c"
+    else:
+        ids = _q_filtered(conditions, params, "c.id AS id", ordered=False)
+        with_sql = "WITH "
+        cands = f"({ids}) c"
+    return with_sql, guard, cands
+
+
 def build_aggregate(agg: studio_query.Aggregate, *, object_id: str, package_id: str,
                     access: tuple[Sequence[str], str] | None = None
                     ) -> tuple[str, dict[str, Any]]:
@@ -4082,19 +4230,7 @@ def build_aggregate(agg: studio_query.Aggregate, *, object_id: str, package_id: 
                               "hk": list(agg.hot_keys()), "groups": studio_query.MAX_GROUPS}
     if access is not None:
         params["akeys"], params["me"] = list(access[0]), access[1]
-    conditions = agg.conditions
-    guard = "CAST(NULL AS bigint)"
-    if agg.query().cold():
-        params["small"] = studio_query.SMALL_OBJECT
-        count_hot = _q_count(conditions, params, _GUARD_CAP, only_hot=True)
-        found = _q_filtered(conditions, params, "c.id AS id", gate=_GUARD_GATE, ordered=False)
-        with_sql = f"WITH g AS ({count_hot}), m AS MATERIALIZED ({found}), "
-        guard = "(SELECT g.n FROM g)"
-        cands = "m c"
-    else:
-        ids = _q_filtered(conditions, params, "c.id AS id", ordered=False)
-        with_sql = "WITH "
-        cands = f"({ids}) c"
+    with_sql, guard, cands = _q_agg_cands(agg, params)
     key, joins = _q_agg_key(agg, params)
     cols = sums = totals = keep = rest = ""
     for j, field in enumerate(agg.measure_fields()):
@@ -4122,6 +4258,48 @@ def build_aggregate(agg: studio_query.Aggregate, *, object_id: str, package_id: 
     return (f"{head}, r AS ({ranks}), p AS (({kept}) UNION ALL ({folded})) "
             f"SELECT v.n, {guard}, w.*, p.* FROM v CROSS JOIN w LEFT JOIN p ON true "
             "ORDER BY p.part, p.rk"), params
+
+
+def build_aggregate_cells(agg: studio_query.Aggregate, *, object_id: str, package_id: str,
+                          access: tuple[Sequence[str], str] | None = None
+                          ) -> tuple[str, dict[str, Any]]:
+    """C2d-b. The one statement of the cells of the matrix of *agg*, which
+    holds two group keys. Pure.
+
+    The first row holds ``v.n`` and the guard, as :func:`build_aggregate`
+    does. Then it holds the count of the distinct values of each axis (a
+    record with no value is one value), and one row for each cell: the two
+    keys, the records, and the sum and the count of each field of the
+    measures. A money field adds its lowest and its highest currency in the
+    cell. A cell row exists only when each axis holds at most
+    ``:axis`` values. The count reads the records under the row rule *access*,
+    so the cap never shows how many values hidden rows hold.
+    """
+    assert agg.group is not None and agg.group2 is not None
+    params: dict[str, Any] = {"oid": object_id, "pid": package_id, "hk": list(agg.hot_keys()),
+                              "axis": studio_query.MAX_AXIS_VALUES}
+    if access is not None:
+        params["akeys"], params["me"] = list(access[0]), access[1]
+    with_sql, guard, cands = _q_agg_cands(agg, params)
+    key, joins = _q_agg_key(agg, params)
+    key2, more = _q_agg_key2(agg, params)
+    joins += more
+    cols = sums = ""
+    for j, field in enumerate(agg.measure_fields()):
+        params[f"mk{j}"] = field.key
+        joins += f" {_q_agg_value(j)}"
+        cols += f", mv{j}.v_num AS n{j}"
+        sums += f", sum(x.n{j}) AS s{j}, count(x.n{j}) AS c{j}"
+        if field.type == "money":
+            cols += f", {_q_agg_currency(j)} AS q{j}"
+            sums += f", min(x.q{j}) AS lo{j}, max(x.q{j}) AS hi{j}"
+    head = (f"{with_sql}v AS ({_STILL_HOT_SQL}), "
+            f"x AS (SELECT {key} AS k, {key2} AS k2{cols} FROM {cands}{joins}), "
+            "d AS (SELECT (SELECT count(*) FROM (SELECT x.k FROM x GROUP BY x.k) s1) AS d1, "
+            "(SELECT count(*) FROM (SELECT x.k2 FROM x GROUP BY x.k2) s2) AS d2), "
+            f"a AS (SELECT x.k, x.k2, count(*) AS n{sums} FROM x GROUP BY x.k, x.k2)")
+    return (f"{head} SELECT v.n, {guard}, d.d1, d.d2, a.* FROM v CROSS JOIN d "
+            "LEFT JOIN a ON d.d1 <= :axis AND d.d2 <= :axis"), params
 
 
 def _plain_number(value: Decimal) -> Decimal:
@@ -4190,7 +4368,61 @@ def _measure_values(agg: studio_query.Aggregate, count: int,
     return tuple(out)
 
 
-def _aggregate_result(agg: studio_query.Aggregate, rows: Sequence[Any]) -> AggregateResult:
+_AXIS_MESSAGE = ("An axis of a matrix takes at most {cap} values, and this read holds more. "
+                 "Filter first, or bucket the date.")
+
+
+_RACE_MESSAGE = "The data changed during the read. Try again."
+
+
+def _cell_rows(agg: studio_query.Aggregate, rows: Sequence[Any], n_records: int,
+               currency: Mapping[str, str | None]) -> tuple[AggregateCell, ...]:
+    """C2d-b. The cells of the rows of :func:`build_aggregate_cells`, in the
+    order of the first key and then the second. A count past
+    :data:`~acb_common.studio_query.MAX_AXIS_VALUES` on an axis raises
+    :class:`QueryError` ``query_too_big``.
+
+    The cells come from a second statement, so a write may land between the
+    two. Each cell holds one currency per money measure, as the total does
+    (else the same refusal), and that currency is the one that the first
+    statement found. The counts of the cells add up to *n_records*, the count
+    of the first statement. Any gap raises the retryable ``query_timeout``."""
+    assert agg.group is not None and agg.group2 is not None
+    first = rows[0]
+    if int(first[2]) > studio_query.MAX_AXIS_VALUES or int(first[3]) > studio_query.MAX_AXIS_VALUES:
+        raise QueryError(studio_query.TOO_BIG,
+                         _AXIS_MESSAGE.format(cap=studio_query.MAX_AXIS_VALUES))
+    fields = agg.measure_fields()
+    cells: list[AggregateCell] = []
+    seen = 0
+    for row in rows:
+        if row[6] is None:
+            continue  # no record, so no cell
+        count = int(row[6])
+        seen += count
+        at = 7
+        sums: dict[str, tuple[Any, Any]] = {}
+        for f in fields:
+            sums[f.key] = (row[at], int(row[at + 1] or 0))
+            at += 2
+            if f.type == "money":
+                # A cell with no amount has no currency, and its sum is 0.
+                cur = _one_currency(f, row[at], row[at + 1])
+                if cur is not None and cur != currency.get(f.key):
+                    raise QueryError(studio_query.TIMEOUT, _RACE_MESSAGE)
+                at += 2
+        cells.append(AggregateCell(_group_key(agg.group, row[4]), _group_key(agg.group2, row[5]),
+                                   count, _measure_values(agg, count, sums)))
+    if seen != n_records:
+        raise QueryError(studio_query.TIMEOUT, _RACE_MESSAGE)
+    by_first, by_second = _group_order(agg.group), _group_order(agg.group2)
+    cells.sort(key=lambda c: (by_first(AggregateGroup(c.key, 0, ())),
+                              by_second(AggregateGroup(c.key2, 0, ()))))
+    return tuple(cells)
+
+
+def _aggregate_result(agg: studio_query.Aggregate, rows: Sequence[Any],
+                      cell_rows: Sequence[Any] = ()) -> AggregateResult:
     """The result of the rows of :func:`build_aggregate`. A money sum of two
     currencies raises :class:`QueryError` here, before any value leaves."""
     fields = agg.measure_fields()
@@ -4226,39 +4458,54 @@ def _aggregate_result(agg: studio_query.Aggregate, rows: Sequence[Any]) -> Aggre
         else:
             other = AggregateGroup(None, count, values)
     kept.sort(key=_group_order(agg.group))
+    cells = (_cell_rows(agg, cell_rows, n_records, currency)
+             if agg.group2 is not None else ())
     return AggregateResult(agg.measures, currencies, tuple(kept), other,
-                           max(0, n_groups - studio_query.MAX_GROUPS), total)
+                           max(0, n_groups - studio_query.MAX_GROUPS), total, cells)
 
 
 async def _read_aggregate(timed: _Timed, oid: str, pid: str, filter: Any, group_by: Any,
                           measures: Any, access: tuple[Sequence[str], str] | None = None
-                          ) -> tuple[studio_query.Aggregate, list[Any]]:
+                          ) -> tuple[studio_query.Aggregate, list[Any], list[Any]]:
     """The fields, then the aggregate statement. A field that turned cold
     after the store read the fields has lost its hot rows, so the store reads
-    the fields and runs the aggregate once more, as :func:`_read_page` does."""
+    the fields and runs the aggregate once more, as :func:`_read_page` does.
+    With two group keys (C2d-b), a second statement reads the cells. It holds
+    the same row rule, and it checks ``v.n`` too. The third item is its rows,
+    and it is empty with fewer than two keys."""
     for _ in range(2):
         agg = studio_query.parse_aggregate(await _fields(timed, oid), filter, group_by, measures)
         sql, params = build_aggregate(agg, object_id=oid, package_id=pid, access=access)
         rows = (await timed.execute(text(sql), params)).all()
         if int(rows[0][0]) == len(agg.hot_keys()):
             _check_hot_or_small(rows, agg.query())
-            return agg, rows
+            if agg.group2 is None:
+                return agg, rows, []
+            sql, params = build_aggregate_cells(agg, object_id=oid, package_id=pid, access=access)
+            cells = (await timed.execute(text(sql), params)).all()
+            if int(cells[0][0]) == len(agg.hot_keys()):
+                _check_hot_or_small(cells, agg.query())
+                return agg, rows, cells
     raise QueryError(studio_query.TIMEOUT, _CHANGED_MESSAGE)
 
 
 def _refuse_hidden_aggregate(view: _View, items: Sequence[Mapping[str, Any]],
-                             group_by: Any, measures: Sequence[Mapping[str, Any]]) -> None:
+                             groups: Sequence[Mapping[str, Any]],
+                             measures: Sequence[Mapping[str, Any]]) -> None:
     """C2d-a. A filter, a group or a measure on a key that is hidden from the
-    viewer would show the value, so it is refused before any read."""
+    viewer would show the value, so it is refused before any read. C2d-b:
+    *groups* holds each group key, so a hidden key on the second axis is
+    refused too."""
     _refuse_hidden_query(view, items, None)
     hidden = view.maybe_hidden()
     if not hidden:
         return
-    key = group_by.get("field") if isinstance(group_by, Mapping) else None
-    if isinstance(key, str) and key in hidden:
-        raise QueryError(studio_query.OP_NOT_ALLOWED,
-                         f"Field `{key}` is hidden from you, so a query cannot group "
-                         "by it.", key)
+    for group in groups:
+        key = group.get("field")
+        if isinstance(key, str) and key in hidden:
+            raise QueryError(studio_query.OP_NOT_ALLOWED,
+                             f"Field `{key}` is hidden from you, so a query cannot group "
+                             "by it.", key)
     for measure in measures:
         key = measure.get("field")
         if isinstance(key, str) and key in hidden:
@@ -4292,6 +4539,11 @@ async def aggregate_records(db: Any, *, package_id: str, object_id: str, viewer:
     H-333). The :data:`~acb_common.studio_query.MAX_GROUPS` groups with the
     most records stay, and the rest fold into :attr:`AggregateResult.other`.
 
+    C2d-b: *group_by* may be a list of two groups, the row axis and the column
+    axis. The result then also holds :attr:`AggregateResult.cells`. An axis
+    with more than :data:`~acb_common.studio_query.MAX_AXIS_VALUES` values
+    that the viewer reads is refused with ``query_too_big``, and nothing folds.
+
     C2d-a: *viewer* is REQUIRED, and the call reads what :func:`query_records`
     reads for it. The row rule joins each part of the one statement. A filter,
     a group or a measure on a hidden key is refused. A viewer whose roles read
@@ -4301,20 +4553,21 @@ async def aggregate_records(db: Any, *, package_id: str, object_id: str, viewer:
     deadline = _clock() + studio_query.TIMEOUT_MS / 1000
     oid = _uuid(object_id, "object_id")
     pid = _uuid(package_id, "package_id")
-    items, group, shaped = studio_query.check_aggregate_shape(filter, group_by, measures)
+    items, groups, shaped = studio_query.check_aggregate_shape(filter, group_by, measures)
     await _warm_f8(db, deadline)
     async with _time_limit(db, deadline) as timed:
         view = await _view(timed, oid, pid, who)
         if view is None:
             return None
-        _refuse_hidden_aggregate(view, items, group, shaped)
+        _refuse_hidden_aggregate(view, items, groups, shaped)
         if not view.scope.reads:
             fields = await _fields(timed, oid)
             return _empty_aggregate(
                 studio_query.parse_aggregate(fields, filter, group_by, measures))
         access = (view.scope.where_keys, who.email) if view.scope.row_bound else None
-        agg, rows = await _read_aggregate(timed, oid, pid, filter, group_by, measures, access)
-    return _aggregate_result(agg, rows)
+        agg, rows, cell_rows = await _read_aggregate(
+            timed, oid, pid, filter, group_by, measures, access)
+    return _aggregate_result(agg, rows, cell_rows)
 
 
 # --- the batch (C1b) --------------------------------------------------------
@@ -5338,6 +5591,8 @@ _FILE_NOT_CLAIMED = ("Field `{key}` takes a file that you uploaded to this field
 #: STU-FILE Q5. The most files of one ``many`` file field.
 MAX_FILES_PER_FIELD = 20
 _TOO_MANY_FILES = "Field `{key}` holds at most {n} files."
+#: The same sentence, for the card of an ask (``invoke._ask_files``), so the card and the store refuse alike.
+TOO_MANY_FILES_TEXT = _TOO_MANY_FILES
 
 
 def _file_ids(value: Any) -> list[str]:

@@ -5,8 +5,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { approveFailure, connectTitle, defaultForm, lookupFailure, type Lookup } from "../lib/connectorPairing";
+import { approveFailure, companiesNote, connectTitle, defaultForm, lookupFailure, programName, replaceWarning, successLine, type Lookup } from "../lib/connectorPairing";
+import { CONNECTOR_NOTICE_PARAGRAPHS } from "../lib/connectorNotice";
 import { ApproveStep, CodeStep, DoneStep } from "./ConnectorPairModal";
+import { DOWNLOAD_LABEL, DOWNLOAD_MACOS_LABEL } from "./ConnectorDownloadButton";
 
 const noop = () => undefined;
 const LOOKUP: Lookup = {
@@ -73,8 +75,26 @@ describe("the Download button (LNK-5)", () => {
   });
   it("shows a link to the address when the signal gives one", () => {
     const html = code({ downloadHref: "https://link.example.test/connectors/download/installer" });
-    expect(html).toContain("Download the program");
+    // CONN-10b: one action has one label, the same in the app bar and in the guide.
+    expect(html).toContain(DOWNLOAD_LABEL);
     expect(html).toContain('href="https://link.example.test/connectors/download/installer"');
+  });
+  it("shows a second button for macOS beside the Windows one (CONN-11f)", () => {
+    const html = code({ downloadHref: "https://link.example.test/connectors/download/installer", downloadMacos: true });
+    expect(html).toContain(DOWNLOAD_MACOS_LABEL);
+    expect(DOWNLOAD_MACOS_LABEL).toBe("Download for macOS");
+    expect(html).toContain('href="https://link.example.test/connectors/download/installer-macos"');
+    expect(html.indexOf(DOWNLOAD_LABEL)).toBeLessThan(html.indexOf(DOWNLOAD_MACOS_LABEL));
+  });
+  it("shows no macOS button while the second signal is off", () => {
+    const html = code({ downloadHref: "https://link.example.test/connectors/download/installer", downloadMacos: false });
+    expect(html).toContain(DOWNLOAD_LABEL);
+    expect(html).not.toContain("macOS");
+    expect(code({ downloadHref: "https://link.example.test/connectors/download/installer" })).not.toContain("macOS");
+  });
+  it("shows no macOS button while the signal is off", () => {
+    expect(code({})).not.toContain("macOS");
+    expect(code({ downloadMacos: true })).not.toContain("macOS");
   });
   it("takes the signal from the page, so the box never appears after the dialog opens", () => {
     const src = readFileSync(join(__dirname, "ConnectorPairModal.tsx"), "utf-8");
@@ -142,8 +162,8 @@ describe("the replace confirm, the countdown and the stale notice", () => {
   it("shows the replace warning and a tick for a link row of the same name", () => {
     const html = approve({ clash: { kind: "link", machine: "OLD-PC" }, lookup: { ...LOOKUP, machine: "NEW-PC" } });
     expect(html).toContain("Replace OLD-PC with NEW-PC?");
-    expect(html).toContain("The program on OLD-PC stops until you connect it again.");
-    expect(html).toContain("I understand the program there stops");
+    expect(html).toContain(`The ${programName()} on OLD-PC stops until you connect it again.`);
+    expect(html).toContain(`I understand the ${programName()} there stops`);
   });
   it("shows a stop line for a URL row of the same name", () => {
     expect(approve({ clash: { kind: "url" } })).toContain("A connection with this name exists. Use another name.");
@@ -219,7 +239,7 @@ describe("the words and the marker of the notice", () => {
     expect(html).not.toContain("choose below");
   });
   it("marks the text as a draft beside the heading", () => {
-    expect(approve()).toContain("Draft text, waits on the owner");
+    expect(approve()).toContain("Draft text, not final yet");
   });
 });
 
@@ -236,7 +256,7 @@ describe("the link state line of a list row", () => {
 describe("the done step", () => {
   it("says who waits for the customer", () => {
     const html = renderToStaticMarkup(createElement(DoneStep, { machine: "OFFICE-PC", onClose: noop }));
-    expect(html).toContain("Waiting for OFFICE-PC. The customer confirms there.");
+    expect(html).toContain("Waiting for OFFICE-PC. Confirm the connection on that computer.");
   });
 });
 
@@ -322,3 +342,48 @@ function off() {
 function notice() {
   return approveFailure(409, { code: "notice_changed" }, null, "everyone").text;
 }
+
+// LCJ-2c (task 5869): the words of every link screen. The program has one name,
+// `programName()`. No screen says "the program", "the connector" or "the
+// machine" in lower case. The notice paragraphs are DRAFT text that waits on the
+// owner's wording (LNK-Q2), so this fence leaves them out.
+const SOFT = /\b[Pp]rogram\b|\bconnector\b|\b[Mm]achine\b|\bcustomer's\b|waits on the owner/;
+describe("plain words on the link screens (LCJ-2c)", () => {
+  it("names the program with one brand name", () => {
+    expect(programName()).toMatch(/ Connector$/);
+  });
+  it("keeps the soft words off the approval step, in any state", () => {
+    const states = [
+      approve(),
+      approve({ lookup: { ...LOOKUP, domain_matches: false } }),
+      approve({ clash: { kind: "link", machine: "OFFICE-PC" } as never, form: { ...defaultForm("d@acme.in", "OFFICE-PC", "on"), name: "tally-x" } }),
+      approve({ clash: { kind: "url" } as never }),
+      approve({ access: "no_manage" as never }),
+    ];
+    for (const html of states) {
+      const text = textOf(html).replace(/&#x27;/g, "'");
+      // The notice paragraphs are draft text. Cut them out before the check.
+      const withoutNotice = CONNECTOR_NOTICE_PARAGRAPHS.reduce((t, p) => t.split(textOf(p)).join(" "), text);
+      expect(withoutNotice).not.toMatch(SOFT);
+    }
+  });
+  it("keeps the soft words off the code step and the done step", () => {
+    const code = renderToStaticMarkup(
+      createElement(CodeStep, { code: "", error: null, busy: false, downloadHref: "https://x.test/i", onCode: noop, onLookup: noop, onCancel: noop }),
+    );
+    expect(textOf(code)).not.toMatch(SOFT);
+    expect(textOf(code)).toContain(`Code from the ${programName()}`);
+    expect(textOf(renderToStaticMarkup(createElement(DoneStep, { machine: "OFFICE-PC", onClose: noop })))).not.toMatch(SOFT);
+  });
+  it("keeps the soft words out of every refusal, the replace warning and the success line", () => {
+    const texts = [
+      ...[0, 400, 403, 404, 409, 410, 422, 429, 500, 503].map((s) => lookupFailure(s, null, null).text),
+      ...["notice_changed", "name_taken", "other_domain"].map((c) => approveFailure(409, { code: c } as never, null, "everyone").text),
+      approveFailure(500, null, null, "everyone").text,
+      replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-x", "NEW-PC"),
+      successLine("OFFICE-PC"),
+      companiesNote(),
+    ];
+    for (const t of texts) expect(t).not.toMatch(SOFT);
+  });
+});

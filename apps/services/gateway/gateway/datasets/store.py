@@ -95,6 +95,16 @@ NOT_FOUND = "Dataset not found."
 MAIL_REFUSED = branded(
     "The data fetch did not run. This chat holds text from email, and Metorite "
     "keeps no copy of email in a dataset. Answer with what you have.")
+
+
+def mail_refused() -> str:
+    """:data:`MAIL_REFUSED`, in the words of a team chat when the chat of this
+    run read one (TC-3a, ``egress.in_words_of_mark``)."""
+    from acb_skills.egress import in_words_of_mark
+
+    return in_words_of_mark(MAIL_REFUSED)
+
+
 #: The refusal while ``DATASETS_ORGS`` does not hold the org.
 OFF_TEXT = "Datasets are off for this organization."
 #: The refusal of a set over the bytes of the org.
@@ -237,6 +247,28 @@ def datasets_allowed(organization_id: Any) -> bool:
         return False
     try:
         raw = str(getattr(get_settings(), "datasets_orgs", "") or "")
+    except Exception:
+        return False
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def subagent_data_tools_allowed(organization_id: Any) -> bool:
+    """True when ``SUBAGENT_DATA_TOOLS_ORGS`` holds the org, or holds ``*``.
+    Default OFF. DATA-3b-1 (task 5416, ``datasets.md`` §9).
+
+    THE reader of the flag. On, a spawn job may name ``data_query``, and the
+    worker attaches it with the parent's org, member and folded check
+    (``orchestrator._tool_injection``). It never opens ``data_fetch``. It reads
+    ``get_settings()`` on each call, so a flag reload applies a change with no
+    restart. No org is False, and a fault reads as off. Any value other than
+    empty is OWNER-ONLY (``work_plan.md`` §6 D4).
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    try:
+        raw = str(getattr(get_settings(), "subagent_data_tools_orgs", "") or "")
     except Exception:
         return False
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
@@ -529,7 +561,7 @@ async def create_data_set(
     args_json = _dumps(dict(args or {}))
     columns_json = _dumps(list(columns))
     if await _holds_mail(org, member, run):
-        raise DataSetRefused("mail", MAIL_REFUSED)
+        raise DataSetRefused("mail", mail_refused())
 
     handle = HANDLE_PREFIX + secrets.token_hex(16)
     async with tenant_session(org) as db:
@@ -918,5 +950,6 @@ __all__ = [
     "quota_text",
     "read_rows",
     "read_set",
+    "subagent_data_tools_allowed",
     "sweep_org",
 ]

@@ -177,7 +177,7 @@ describe("a refused edit changes nothing (review of #795)", () => {
     expect(route).toMatch(/\.\.\.\(userMessageId\s*\?\s*\{\s*user_message_id: userMessageId,/);
     expect(route).not.toMatch(/supersedes, user_message_id/);
     // The stop resolves with the reason of a failed cancel (UXD-4).
-    expect(src).toMatch(/stopGeneration = useCallback\(\(\): Promise<string \| null> =>/);
+    expect(src).toMatch(/stopGeneration = useCallback\(\(source\?: CancelSource\): Promise<string \| null> =>/);
     // A stale poll must not resurrect a superseded row.
     expect(src).toMatch(/if \(isSuperseded\(threadId, rm\.id\)\) continue;/);
   });
@@ -221,8 +221,9 @@ describe("an edit held during an app update is sent as a supersede (#797 + #795)
     const src = readFileSync(join(__dirname, "..", "hooks", "useAgentChat.ts"), "utf8");
     expect(src).toMatch(/if \(before\.outage\) \{ holdEdit\(false\); return; \}/);
     expect(src).toMatch(/if \(opts\?\.fromHold\) holdEdit\(true\);/);
-    expect(src).toMatch(/!accepted && isUpdateOutage\(\{ status: res\.status, gotResponse: true \}\)/);
-    expect(src).toMatch(/if \(isUpdateOutage\(\{ status: failedStatus, gotResponse, err \}\)\) holdEdit\(!!opts\?\.fromHold\);/);
+    // Task 5635: each check also reads the Retry-After of the answer.
+    expect(src).toMatch(/!accepted && isUpdateOutage\(\{ status: res\.status, gotResponse: true, retryAfter: resRetryAfter \}\) && mayHold\(threadId\)/);
+    expect(src).toMatch(/if \(isUpdateOutage\(\{ status: failedStatus, gotResponse, err, retryAfter: failedRetryAfter \}\) && mayHold\(threadId\)\) holdEdit\(!!opts\?\.fromHold\);/);
     // An edit is never collapsed into a held plain send. A steer that
     // started a run (`adopt`) plans for itself too (lib/chatSteer.ts).
     expect(src).toMatch(/const plan = supersedes \|\| adopt\s*\?\s*"send"\s*:\s*followUp[\s\S]{0,120}?:\s*planSend\(before, text, held\?\.id\);/);

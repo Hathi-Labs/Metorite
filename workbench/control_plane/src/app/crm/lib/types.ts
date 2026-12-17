@@ -28,9 +28,10 @@ export type Status = {
   /** The win chance in percent. Both kinds carry it since migration 288. */
   probability?: number | null;
   /**
-   * Deal statuses only (WS-26h) — the deal columns a deal must carry before it
-   * may ENTER this stage. The gateway always sends it (empty on a lead
-   * status), and it is optional here only for the R6 window in which a
+   * WS-26h — the fields a record must carry before it may ENTER this stage.
+   * CRX 9d (migration 762): a lead status has them too, and a name may be
+   * `custom.<key>`, for an org on `CRM_STAGE_RULES_ORGS` only. The gateway
+   * always sends it, and it is optional here only for the R6 window in which a
    * newer browser bundle meets an older gateway.
    */
   required_fields?: string[];
@@ -291,7 +292,20 @@ export type CrmReports = {
   funnel: FunnelReport;
   winLoss: WinLossReport;
   owners: OwnerLeaderboard;
+  /** The leads and conversions of each lead pipeline (CRM-M3f). Null when the read failed. */
+  leadPipelines?: LeadPipelineReport | null;
 };
+
+/** One row of `GET /crm/reports/lead-pipelines`. `id` is null for the default list. */
+export type LeadPipelineRow = {
+  id: string | null;
+  name: string;
+  leads: number;
+  converted: number;
+  percent: number;
+};
+
+export type LeadPipelineReport = { pipelines: LeadPipelineRow[] };
 
 type Provenance = {
   source?: string;
@@ -362,6 +376,8 @@ export type Lead = Provenance & {
   converted_organization_id?: string | null;
   /** The link that decides "converted", never the timestamp (§3.3 / B6). */
   converted_deal_id?: string | null;
+  /** CRM-M4b: the lead pipeline. Absent: the lead is on the default lead list. */
+  pipeline_id?: string | null;
   /** CRM-X3. Null: nothing is planned. Absent: an older gateway. */
   next_activity?: NextActivity | null;
 };
@@ -408,6 +424,8 @@ export type Deal = Provenance & {
 export type CrmRecord = Deal | Lead | Contact | Organization;
 
 export type ListResponse<T = Record<string, unknown>> = {
+  /** CRX 10c: set when "Best first" ranked the newest leads only. The number it ranks. */
+  ranked_cap?: number;
   rows: T[];
   total: number;
 };
@@ -453,6 +471,8 @@ export type PipelineStage = {
   type: StatusType;
   probability?: number | null;
   forecast_category?: string | null;
+  /** CRM-M3b: the warning days of the stage in this pipeline. */
+  max_dwell_days?: number | null;
 };
 
 /**
@@ -526,6 +546,24 @@ export type EmailThread = {
   status?: string | null;
 };
 
+/** A meeting of the Calendar on a deal or a contact (CRX 8c). */
+export type Meeting = {
+  id: string;
+  title: string;
+  location?: string | null;
+  conference_url?: string | null;
+  /** A timed meeting holds the two instants, an all-day one the two dates. */
+  starts_at?: string | null;
+  ends_at?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  all_day: boolean;
+  status: string;
+  owner_email: string;
+  is_mine: boolean;
+  at: string;
+};
+
 export type TimelineEntry = {
   /**
    * A CLOSED union, deliberately: it is the fence that makes the gateway's
@@ -533,13 +571,14 @@ export type TimelineEntry = {
    * Adding a kind here without adding its payload field below (and a branch in
    * `timelineBranch`) is the shape of the bug this comment exists to prevent.
    */
-  kind: "activity" | "status_change" | "email_thread";
+  kind: "activity" | "status_change" | "email_thread" | "meeting";
   at?: string | null;
   /** 'lead' marks a deal inheriting its originating lead's history (§5.3). */
   origin: "own" | "lead";
   activity?: Activity | null;
   status_change?: StatusChange | null;
   email_thread?: EmailThread | null;
+  meeting?: Meeting | null;
 };
 
 export type DealContact = {

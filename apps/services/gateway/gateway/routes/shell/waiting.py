@@ -84,6 +84,7 @@ from gateway.routes.shell.needs import (
     _proposer,
     _who,
     approval_href,
+    decision_asker,
     link,
     run_providers,
     task_href,
@@ -107,8 +108,6 @@ APP_REQUESTS_HREF = "/integrations?view=agents"
 #: The fixed title of a chat question. The question text stays out.
 CHAT_ASK_TITLE = "An agent asked you a question in a chat"
 
-#: Who asked a decision that no member asked, by its source.
-_DECISION_SOURCE_WORDS = {"align": "The alignment check", "auto": "An unattended run"}
 
 
 def waiting_allowed(organization_id: str | None) -> bool:
@@ -170,10 +169,7 @@ async def _decisions(user: UserContext) -> Found:
     for row in rows:
         task_id = str(row["subject_id"])
         href = task_href(task_id)
-        asked_by = str(row.get("asked_by") or "")
-        waiter = row.get("asked_by_name") or (
-            _who(asked_by) if "@" in asked_by
-            else _DECISION_SOURCE_WORDS.get(str(row.get("source") or ""), _who(asked_by)))
+        waiter = decision_asker(row)
         out.append(_row(kind="decision", ref=str(row["id"]), title=row.get("question"),
                         waiter=waiter, href=href, since=row.get("created_at"),
                         acts=[link("answer", "Answer", href)]))

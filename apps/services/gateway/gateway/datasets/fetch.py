@@ -31,6 +31,16 @@ of the set (``rows``, ``bytes``, ``org_bytes``) ends it ``partial``, and the
 set names the bound in ``stopped_by``. A refusal or a fault after the set was
 made ends it ``failed``, and the sweep deletes it (§14).
 
+**The meaning ref (§6.1, DATA-3a-ref, task 5560).** Before the walk,
+``_open`` reads the approved meaning model of the connection once, in a short
+``tenant_session(org)``, through ``semantic_model.read_approved``. With
+``CONNECTION_MODEL_ORGS`` off for the org, it opens no session and runs no
+model SQL. :func:`with_refs` gives a matched column the key ``ref``:
+``{"entity", "key", "version"}`` and nothing more. The entity key is
+``Projection.items``, and the field key is the projected field name. The
+column copies no label, meaning, synonym or description of the model. The
+ref stays in ``data_sets.columns``, and the answer never holds it.
+
 **The answer (§11.2).** The handle, the state, the row count, the columns and
 at most :data:`bounds.FETCH_PREVIEW_ROWS` preview rows, in at most
 :data:`bounds.FETCH_ANSWER_BYTES` bytes of data. A wide set loses preview
@@ -45,7 +55,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -96,6 +106,63 @@ def columns_of(op: Any) -> list[dict[str, str]]:
              "type": declared.get(name) or (
                  MONEY_TYPE if name in money else DATE_TYPE if name in dates else TEXT_TYPE)}
             for name in projection.fields]
+
+
+#: The keys of a ref (§6.1). A ref holds these keys and no other.
+REF_KEYS = ("entity", "key", "version")
+
+
+def with_refs(columns: Sequence[Mapping[str, Any]], op: Any,
+              model: Any) -> list[dict[str, Any]]:
+    """The *columns* of a set of *op*, each matched column with its meaning
+    ref (§6.1, DATA-3a-ref). *model* is the ``ApprovedModel`` of
+    ``semantic_model.read_approved``, or None.
+
+    The match rule: the entity key is ``Projection.items`` of *op*, and the
+    field key is the column name. A column matches when the ``fields`` part
+    of the ``code`` section holds an item with that entity and that key. The
+    ref is ``{"entity", "key", "version"}``. It copies no label, meaning,
+    synonym or description. No model, no entity or no match gives no ref."""
+    out = [dict(c) for c in columns]
+    projection = getattr(op, "projection", None)
+    entity = getattr(projection, "items", None)
+    body = getattr(model, "body", None)
+    if not isinstance(entity, str) or not entity or not isinstance(body, Mapping):
+        return out
+    code = body.get("code")
+    items = code.get("fields") if isinstance(code, Mapping) else None
+    if not isinstance(items, list):
+        return out
+    keys = {item.get("key") for item in items
+            if isinstance(item, Mapping) and item.get("entity") == entity
+            and isinstance(item.get("key"), str)}
+    version = int(model.version)
+    for column in out:
+        name = column.get("name")
+        if isinstance(name, str) and name in keys:
+            column["ref"] = {"entity": entity, "key": name, "version": version}
+    return out
+
+
+async def _approved_model(org: str, connection_id: Any) -> Any:
+    """The approved model of *connection_id* in *org*, or None (§6.1).
+
+    With ``CONNECTION_MODEL_ORGS`` off for *org*, it opens no session and
+    runs no SQL. The read is one short ``tenant_session(org)``, so no session
+    stays open over a request of the walk. *org* comes from the caller (R5).
+    A fault gives None, and the fetch goes on with no ref."""
+    from gateway.connections import semantic_model
+
+    if not semantic_model.connection_model_allowed(org):
+        return None
+    from gateway.db import tenant_session
+
+    try:
+        async with tenant_session(org) as db:
+            return await semantic_model.read_approved(db, connection_id)
+    except Exception as exc:  # the class only
+        _log.warning("datasets.fetch_model_failed", error=type(exc).__name__)
+        return None
 
 
 @dataclass(frozen=True)
@@ -180,7 +247,8 @@ async def _end(caller: Any, handle: str, state: str, stopped_by: str | None) -> 
 
 async def run_fetch(caller: Any, run: store.RunRef | None, connection: Any, op: Any, args: Any,
                     *, walk_seconds: float,
-                    body_of: Callable[[Any, Any], Any] | None = None) -> Outcome:
+                    body_of: Callable[[Any, Any], Any] | None = None,
+                    on_wait: Callable[[float], Awaitable[object]] | None = None) -> Outcome:
     """Fetch the class A list op *op* of the API connection *connection* into
     a new dataset of the caller (§4.1). It never raises, except that a
     cancel marks the set ``failed`` and goes on (task 5517).
@@ -188,7 +256,8 @@ async def run_fetch(caller: Any, run: store.RunRef | None, connection: Any, op: 
     With ``DATASETS_ORGS`` off it refuses with ``off`` and sends nothing.
     *body_of* is ``routes.chat_body`` (a test can pass its own): the model of
     the route checks *op* and *args*, so a value of the wrong type is the
-    route's ``bad_body``."""
+    route's ``bad_body``. With *on_wait*, the walk waits for a busy API and
+    sends the page one more time (task 6024)."""
     from fastapi import HTTPException
 
     from gateway.routes import api_connections as routes
@@ -210,13 +279,16 @@ async def run_fetch(caller: Any, run: store.RunRef | None, connection: Any, op: 
         with _tenant_of(org) as bound:
             if (not bound or run is None
                     or await egress.run_holds_mail(run.agent_name, None)):
-                raise store.DataSetRefused("mail", store.MAIL_REFUSED)
+                raise store.DataSetRefused("mail", store.mail_refused())
+        # §6.1: one read of the approved model, before the walk (DATA-3a-ref).
+        model = await _approved_model(org, source.connection_id)
+        columns = with_refs(columns_of(source.op), source.op, model)
         found = await store.create_data_set(
             caller, run, source_kind="api", connection_id=source.connection_id,
             op=source.op.name, args=dict(args) if isinstance(args, Mapping) else {},
-            columns=columns_of(source.op))
+            columns=columns)
         made["set"] = found
-        made["columns"] = columns_of(source.op)
+        made["columns"] = columns
 
     async def _rows(rows: list[dict[str, Any]]) -> None:
         got = await store.append_rows(caller, made["set"].handle, rows)
@@ -231,7 +303,8 @@ async def run_fetch(caller: Any, run: store.RunRef | None, connection: Any, op: 
         fetched = await routes.fetch_for(
             caller, connection, make_body(op, args), open_set=_open, on_rows=_rows,
             walk_seconds=walk_seconds, max_rows=bounds.FETCH_MAX_ROWS,
-            wire_cap=bounds.FETCH_PAGE_WIRE_CAP, max_seconds=float(bounds.FETCH_SECONDS))
+            wire_cap=bounds.FETCH_PAGE_WIRE_CAP, max_seconds=float(bounds.FETCH_SECONDS),
+            on_wait=on_wait)
     except store.DataSetRefused as exc:
         await _fail(caller, made)
         return Outcome(None, exc.text, exc.reason)
@@ -300,8 +373,10 @@ async def _read(caller: Any, handle: str) -> store.DataSet | None:
 
 __all__ = [
     "FAILED_TEXT",
+    "REF_KEYS",
     "Outcome",
     "answer",
     "columns_of",
     "run_fetch",
+    "with_refs",
 ]

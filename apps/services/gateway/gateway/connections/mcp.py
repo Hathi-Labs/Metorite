@@ -1801,6 +1801,34 @@ async def link_stale_meta(org: str) -> list[tuple[StoredServer, datetime | None]
     return out
 
 
+#: LCJ-1f (task 5998): the kinds of a ``link`` row that read TallyPrime. A row
+#: with no kind is a Tally row, as in the source line of LCJ-3+4.
+TALLY_KINDS = frozenset({"", "tally"})
+
+
+async def tally_link_present(org: str) -> bool | None:
+    """True when *org* has a Tally ``link`` row in any state but
+    ``disconnected`` (LCJ-1f, task 5998). A live row, a row with no poll and
+    a row that waits for its first poll or a new code all count. The chat
+    offer of Connect Tally needs False.
+
+    * An org off ``LINK_CONNECTOR_ORGS`` gives ``None``, with no read.
+    * It reads the rows under ``tenant_session(org)``, so row level security
+      and an org predicate bind the read. It reads no health key, writes no
+      row and opens no header blob. The org comes from the run (R5).
+
+    A fault raises. The caller reads a fault as "no offer"."""
+    from acb_auth import connector_pairing
+
+    org = _org(org)
+    if not connector_pairing.link_connector_allowed(org):
+        return None
+    async with tenant_session(org) as db:
+        conns = await store.list_by_prefix(db, org, PREFIX, OWNING_APP)
+    return any(_is_link(c) and _link_kind(c) in TALLY_KINDS
+               and c.status != store.STATUS_DISCONNECTED for c in conns)
+
+
 # ── A local connector that needs an admin (LCJ-5, task 5879) ────────────────
 #
 # One rule for two surfaces: the "Connect again" act of the Connections row

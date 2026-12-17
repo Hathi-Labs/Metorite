@@ -69,9 +69,15 @@ def test_the_command_line_exits_zero() -> None:
     assert run.main(["--scripted"]) == run.EXIT_PASS
 
 
-def test_the_request_holds_the_tool_the_rule_the_note_and_the_words() -> None:
-    from acb_skills.addendum import IMAGE_CALL_RULE
+@pytest.mark.parametrize("ocr", [False, True], ids=["ocr-off", "ocr-on"])
+def test_the_request_holds_the_tool_the_rule_the_note_and_the_words(
+    monkeypatch: pytest.MonkeyPatch, ocr: bool,
+) -> None:
+    from acb_common import get_settings
+    from acb_skills.addendum import IMAGE_CALL_RULE, IMAGE_CALL_RULE_OCR
 
+    monkeypatch.setattr(get_settings(), "attachment_ocr", ocr, raising=False)
+    rule = IMAGE_CALL_RULE_OCR if ocr else IMAGE_CALL_RULE
     case = _case("C2")
     models = run.script_for(case)
     with hs.ImageHarness() as harness:
@@ -80,7 +86,7 @@ def test_the_request_holds_the_tool_the_rule_the_note_and_the_words() -> None:
     first = models[ORCHESTRATOR].bodies[0]
     assert hs.TOOL in hs.tool_names(first)
     (tool,) = [t for t in first["tools"] if (t.get("function") or t)["name"] == hs.TOOL]
-    assert run._flat(IMAGE_CALL_RULE) in run._flat((tool.get("function") or tool)["description"])
+    assert run._flat(rule) in run._flat((tool.get("function") or tool)["description"])
     assert run.request_problems(case, models[ORCHESTRATOR]) == []
     assert harness.analyzed and harness.analyzed[0][0] == case.file_name
 

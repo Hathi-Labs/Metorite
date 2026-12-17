@@ -133,6 +133,12 @@ def paged(items: Sequence[Any], offset: Any = 0, limit: Any = 0, *,
                           page_size=page_size))
 
 
+def first_names(names: Sequence[Any], limit: int) -> tuple[list[Any], int]:
+    """The first *limit* of *names*, and how many more there are. For the names
+    inside one sentence, which then says "and N more". Rows use :func:`paged`."""
+    return list(names[:limit]), max(0, len(names) - limit)
+
+
 def prefix_limit(offset: Any, limit: Any, *, default: int, cap: int,
                  maximum: int = PAGE_MAX) -> tuple[int, int, int]:
     """``(start, size, ask)`` for a backend that has a LIMIT and no OFFSET.

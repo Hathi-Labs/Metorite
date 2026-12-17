@@ -83,6 +83,33 @@ _role_read_failed: ContextVar[bool] = ContextVar(
 )
 
 
+#: The address whose identity read, in THIS request, worked and named no
+#: organization (task 6025). A sibling of ``_identity_read_failed``. It holds
+#: the address, so a read of another person's identity can never stand for the
+#: caller's. Absent, nothing may say "you are not a member": a route that lost
+#: the tenant of a REAL member on the way looks the same from outside.
+_identity_no_org: ContextVar[str | None] = ContextVar(
+    "acb_auth_identity_no_org", default=None,
+)
+
+
+def note_identity(email: str | None, organization_id: str | None) -> None:
+    """Record what the identity read of the CALLER found.
+
+    Only ``deps._resolve_and_bind`` calls it, right after the read.
+    """
+    known = not organization_id and not _identity_read_failed.get()
+    key = (email or "").strip().lower()
+    _identity_no_org.set(key if known and key else None)
+
+
+def identity_has_no_org(email: str | None) -> bool:
+    """True when this request read the identity of *email*, the read worked,
+    and it named no organization. It is a fact, and never a guess."""
+    key = (email or "").strip().lower()
+    return bool(key) and _identity_no_org.get() == key
+
+
 def role_read_failed() -> bool:
     """True when this task's last :func:`resolve_access` hit a database outage.
 
@@ -329,8 +356,9 @@ _ACCESS_SQL = """
 #: in hand, inside a savepoint, and its failure narrows integrations only
 #: (:func:`read_integration_rules`).
 #:
-#: ``organization`` and ``org_group`` carry no row security, so the statement
-#: names the org on both (R5). The org is the org of the member's ``app_user``
+#: ``organization`` carries no row security. ``org_group`` has it since
+#: migration 776, but a role that bypasses RLS reads every company. So the
+#: statement names the org on both (R5). The org is the org of the member's ``app_user``
 #: row, or the org of the run, never a request field. ``org_group_member``
 #: has the row policy of ``user_role``, so this group read agrees with the
 #: role read of :data:`_ACCESS_SQL`.
@@ -1020,6 +1048,86 @@ async def mirror_membership_status(
 # after `decision.admit` — mirroring where the registry does it, and NEVER on the
 # per-request access path (the same farmable-surface argument that keeps the
 # resolve itself off `_with_resolved_access`).
+
+#: The status of this email's ``app_user`` row in ONE org, when it is
+#: ``active`` or ``invited``. Run inside ``tenant_session(org)``: ``app_user``
+#: is RLS-FORCED, and the org is also a predicate, so the bind never widens it.
+_APP_USER_STATUS_IN_ORG_SQL = """
+    SELECT status
+      FROM app_user
+     WHERE lower(email) = lower(:email)
+       AND organization_id = CAST(:org AS uuid)
+       AND status IN ('active', 'invited')
+     LIMIT 1
+"""
+
+
+async def repair_shadow_membership(
+    *, email: str, org_id: str, display_name: str = "",
+) -> bool:
+    """Mirror a missing shadow membership for a real ``app_user`` of *org_id*.
+
+    Task 6336, the verifier's P1. Every ``app_user`` writer makes the shadow row
+    only through :func:`mirror_identity_membership`, which is best-effort. When
+    it failed, the sign-in resolve used to repair the row with its own INSERT.
+    That INSERT also made a membership for a person who is NOT a member
+    (Fault 2), so the resolve now asks here first. This function mirrors ONLY
+    when the org holds an ``active`` or ``invited`` ``app_user`` row for the
+    email, with that row's status, through the one mirror seam. A person of
+    another tenant has no such row, so nothing is written for them.
+
+    True when it called the mirror. Never raises: a failed read answers False,
+    and the caller then writes nothing.
+    """
+    email = (email or "").strip()
+    if not email or not org_id:
+        return False
+    try:
+        from sqlalchemy import text  # noqa: PLC0415
+
+        async with tenant_session(org_id) as session:
+            status = (
+                await session.execute(
+                    text(_APP_USER_STATUS_IN_ORG_SQL),
+                    {"email": email, "org": org_id},
+                )
+            ).scalar_one_or_none()
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("shadow_repair_read_failed", error=str(exc)[:200])
+        return False
+    if status is None:
+        return False
+    await mirror_identity_membership(
+        email=email, display_name=display_name, org_id=org_id, status=str(status),
+    )
+    return True
+
+
+#: Is this person an ``active`` or ``invited`` member of this tenant org?
+#: Task 6336 (Fault 2). ``console_resolve._record_answer`` writes its
+#: projection only for a "yes", and touches the row with the UPDATE below.
+OWN_MEMBERSHIP_SQL = """
+    SELECT ui.id::text AS uid
+      FROM user_identity ui
+      JOIN org_membership m ON m.user_id = ui.id
+     WHERE lower(ui.email) = :email
+       AND m.organization_id = CAST(:org AS UUID)
+       AND m.status IN ('active', 'invited')
+     LIMIT 1
+"""
+
+#: `resolved_at` moves and NOTHING else is rewritten — clause 8. An UPDATE of
+#: the row that exists, never an INSERT (task 6336, Fault 2). The column
+#: default of `org_membership.status` is `'active'` (159_control_plane.sql),
+#: and with IDENTITY_CUTOVER on, an active row IS tenant access. So an INSERT
+#: in the resolve made a Console answer into a tenant grant.
+TOUCH_OWN_MEMBERSHIP_SQL = """
+    UPDATE org_membership
+       SET resolved_at = now()
+     WHERE organization_id = CAST(:org AS UUID)
+       AND user_id = CAST(:uid AS UUID)
+       AND status IN ('active', 'invited')
+"""
 
 #: The orgs this address is INVITED to, read UNBOUND from the RLS-EXEMPT shadow
 #: (`user_identity ⋈ org_membership` — the identity-plane tables, readable
@@ -1947,16 +2055,20 @@ async def resolve_session_access(
         # read through the ONE GUC seam `tenant_session()` (`SET LOCAL
         # app.tenant_id`, reused not forked — R5), exactly as `resolve_access`'s
         # role leg does. Flag OFF, or ON with nothing bound, stays the raw
-        # unbound session: byte-identical to today. The two BACKGROUND callers —
-        # `executor._integration_authorizer` and `chat_fold._run_authority` —
-        # run with no request context, so `current_tenant()` is None and they
-        # take that same unbound branch: never `TenantUnbound` (the bind branch
-        # is entered only when a tenant is actually bound), fail-closed under
-        # phase-4 RLS (0 rows → the fold degrades to actor-only) until H4 threads
-        # an explicit tenant through those service paths (§H6 pre-flip checklist).
-        if identity_cutover_enabled() and current_tenant() is not None:
+        # unbound session: byte-identical to today.
+        #
+        # Task 6061a: the background callers bind too. `chat_fold._run_authority`
+        # binds the run's own org. The run paths of the executor bind the org
+        # that their caller passes. So flag ON with nothing bound is a defect of
+        # the caller. The read then sees no row and the fold is actor-only,
+        # which OPENS a shared room. A solo run looks the same from here, so
+        # this only warns, and the answer does not change.
+        cutover = identity_cutover_enabled()
+        if cutover and current_tenant() is not None:
             session_cm = tenant_session()
         else:
+            if cutover:
+                _log.warning("session_access_unbound", session=session_id)
             session_cm = _get_session_factory()()
         async with session_cm as session:
             subjects = [

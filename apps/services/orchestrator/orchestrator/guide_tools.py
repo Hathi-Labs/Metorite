@@ -194,7 +194,8 @@ async def member_is_admin() -> bool:
 
 def _tally_guide_open(organization_id: object) -> bool:
     """The Add menu shows "Connect Tally" only when BOTH flags hold the org
-    (``connectGuide.ts`` ``guideEntries``): the guide says to pick it, so it needs both."""
+    (``connectGuide.ts`` ``guideEntries``). The page mounts the ``connect-tally``
+    job of the guide on the same gate (LCJ-1e), so the guide needs both."""
     from acb_auth.connector_pairing import link_connector_allowed
 
     return connect_guide_allowed(organization_id) and link_connector_allowed(organization_id)
@@ -217,10 +218,37 @@ def flag_open(guide: Guide) -> bool:
         return False
 
 
-def may_run(guide: Guide, features: frozenset[str] | None, admin: bool) -> bool:
+async def org_facts(guides: tuple[Guide, ...]) -> frozenset[str]:
+    """The facts of the run's org that these guides need (``Guide.needs``).
+
+    Only a fact that some guide needs is read. ``crm_native`` is the CRM mode,
+    read as the member (``acb_skills.crm_tools.crm_mode``, the read that run
+    assembly uses). A failed read leaves the fact out, so the guide stays hidden.
+    """
+    facts: set[str] = set()
+    if any("crm_native" in g.needs for g in guides):
+        try:
+            from acb_skills.crm_tools import crm_mode
+
+            if await crm_mode() == "native":
+                facts.add("crm_native")
+        except Exception:
+            pass
+    return frozenset(facts)
+
+
+def may_run(
+    guide: Guide,
+    features: frozenset[str] | None,
+    admin: bool,
+    facts: frozenset[str] = frozenset(),
+) -> bool:
     """The rule in the module doc. *features* None means nobody is known.
-    A guide with its own flag (:data:`GUIDE_FLAGS`) also needs the flag open."""
+    A guide with its own flag (:data:`GUIDE_FLAGS`) also needs the flag open.
+    A guide that ``needs`` a fact of the org needs it in *facts*."""
     if not flag_open(guide):
+        return False
+    if not set(guide.needs) <= facts:
         return False
     if guide.feature is not None and (features is None or guide.feature not in features):
         return False
@@ -237,7 +265,8 @@ async def runnable_guides() -> list[Guide]:
     """The guides that the run's member may run, in file order."""
     features = await _iap.member_features()
     admin = await member_is_admin()
-    return [g for g in all_guides() if may_run(g, features, admin)]
+    facts = await org_facts(all_guides())
+    return [g for g in all_guides() if may_run(g, features, admin, facts)]
 
 
 def steps_text(guide: Guide) -> str:
@@ -294,7 +323,7 @@ async def show(guide_id: str) -> dict[str, Any]:
     # not spend the move.
     queue._show_in_app_done = _iap.MOVE_PENDING  # type: ignore[attr-defined]
     features = await _iap.member_features()
-    if not may_run(guide, features, await member_is_admin()):
+    if not may_run(guide, features, await member_is_admin(), await org_facts((guide,))):
         queue._show_in_app_done = False  # type: ignore[attr-defined]
         return {"error": "the member may not run that guide"}
     queue._show_in_app_done = True  # type: ignore[attr-defined]

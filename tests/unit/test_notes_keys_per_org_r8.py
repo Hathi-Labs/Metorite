@@ -1,45 +1,46 @@
-"""Task 3844 — the notes keys are per org (the expand half, R6).
+"""Task 3844 and task 3886 — the notes keys are per org (R6).
 
 Migration 125 made ``owner_email`` alone the primary key of ``copilot_config``
 (``copilot_config_pkey``). Migration 99 made ``(user_id, lower(term))`` unique
 over all orgs on ``notes_glossary`` (``notes_glossary_user_term_idx``). FORCE
 RLS hides the row of another org, but a unique index does not. So the insert
-of org B fails when org A holds the key, and the error tells org B that
-another org holds it.
+of org B failed when org A held the key, and the error told org B that
+another org held it.
 
 The fix is an expand/contract pair (R6), because the deploy applies
 migrations before it restarts the services:
 
-* **Expand (the migration ``*_notes_keys_per_org.sql``, this release).** It
+* **Expand (the migration ``*_notes_keys_per_org.sql``, task 3844).** It
   adds ``copilot_config_org_owner_key`` on ``(organization_id, owner_email)``
   and ``notes_glossary_org_user_term_idx`` on
   ``(organization_id, user_id, lower(term))``. It keeps the old keys. The
-  three writers name the new indexes as their conflict targets. A same-org
-  write updates the row. A write of a key that another org holds still fails,
-  on the old key.
-* **Contract (a later release, task 3886).** It moves the primary key of
-  ``copilot_config`` from ``owner_email`` to ``copilot_config_org_owner_key``
-  (``PRIMARY KEY USING INDEX``, as PR 2719 does for ``agent_avatars``), so
-  the table never has no primary key. It removes
+  three writers name the new indexes as their conflict targets.
+* **Contract (the migration ``*_notes_keys_per_org_contract.sql``, task
+  3886, a later release).** It moves the primary key of ``copilot_config``
+  to ``copilot_config_org_owner_key`` (``PRIMARY KEY USING INDEX``, as PR
+  2719 does for ``agent_avatars``), so the table never has no primary key.
+  Postgres renames the index to ``copilot_config_org_owner_pkey``. It drops
   ``notes_glossary_user_term_idx``, and ``notes_glossary`` keeps its ``id``
-  primary key. Then each org keeps its own row for one key, and the two
-  strict xfails in ``test_notes_tenant_isolation_r8.py`` come out.
+  primary key. Now each org keeps its own row for one key.
 
 The DB tests run on a REAL, phase-4-promoted catalog, as the NOSUPERUSER
 NOBYPASSRLS app role, through the real route functions and the real
 ``acb_common.db.tenant_session`` (``bind_tenant`` binds the org, as the auth
-dependency does). The contract test drops the old keys in the module's
-promoted database, and restores them at the end.
+dependency does). The ladder applies both migrations, so the module's
+promoted database is in the contract state.
 
 Mutations this suite catches (R7):
 
-* a new index removed from the migration: the same-org write fails, because
-  no unique rule matches the conflict target;
+* the contract removed, or its old primary key kept: the schema test goes
+  red, the write of org B fails on the old key, and the old SQL strings
+  still resolve;
+* the glossary drop removed from the contract: the schema test and the
+  cross-org glossary write go red;
+* the NULL guard removed from the contract: the refusal test goes red;
+* a contract that cannot run twice: the replay test goes red;
 * a writer back to its old conflict target: the hermetic source fence goes
-  red, and the write after the contract drop fails, because no unique rule on
-  the old columns remains;
-* an old key dropped in the expand migration: the pin of the cross-org
-  failure goes red, and the old SQL strings fail.
+  red, and the write fails, because no unique rule on the old columns
+  remains.
 
 Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
 ``<db>_h3rls``)::
@@ -62,7 +63,6 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
 
 from tests.unit import _r8_lists as r8_lists
 
@@ -87,13 +87,18 @@ _EXPAND = sorted(
     p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
     if f"CREATE UNIQUE INDEX IF NOT EXISTS {_CFG_NEW}" in p.read_text(encoding="utf-8")
 )
+#: The contract file, found by CONTENT, never by number (R1).
+_CONTRACT = sorted(
+    p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
+    if f"PRIMARY KEY USING INDEX {_CFG_NEW}" in p.read_text(encoding="utf-8")
+)
 
 TAG = uuid.uuid4().hex[:8]
 _DOMAIN = f"{TAG}.k3844.test"
 _LIKE = f"%@{_DOMAIN}"
 
-#: The SQL of the OLD gateway, word for word. It runs during a deploy, after
-#: the migration and before the restart, so it must still work.
+#: The SQL of the OLD gateway, word for word. After the contract no unique
+#: rule matches its conflict targets, so it fails.
 _OLD_CFG_SQL = (
     "INSERT INTO copilot_config (owner_email, instructions) "
     "VALUES (:e, :i) ON CONFLICT (owner_email) DO UPDATE "
@@ -122,6 +127,57 @@ def test_the_expand_migration_is_found_and_keeps_the_old_keys() -> None:
     code = "\n".join(
         line for line in body.splitlines() if not line.lstrip().startswith("--"))
     assert not re.search(r"\bDROP\b", code, re.I), "the expand file drops something"
+
+
+def _code(path: Path) -> str:
+    """The SQL of *path* with no ``--`` comment line."""
+    return "\n".join(
+        line for line in path.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("--"))
+
+
+def _number(path: Path) -> int:
+    return int(path.name.split("_", 1)[0])
+
+
+def test_the_contract_migration_is_found_and_drops_only_the_old_keys() -> None:
+    """One file moves the primary key and drops the old glossary key. It runs
+    after the expand file, it refuses a NULL org, and the drop and the add of
+    the primary key are one statement, so the table always has a key."""
+    assert len(_CONTRACT) == 1, _CONTRACT
+    assert len(_EXPAND) == 1, _EXPAND
+    assert _number(_CONTRACT[0]) > _number(_EXPAND[0]), (_CONTRACT, _EXPAND)
+    code = _code(_CONTRACT[0])
+    assert "SET LOCAL lock_timeout" in code
+    assert code.count("RAISE EXCEPTION") == 2, "a NULL-org guard is missing"
+    for table in ("copilot_config", "notes_glossary"):
+        assert f"FROM {table} WHERE organization_id IS NULL" in code, table
+    assert re.search(
+        r"DROP CONSTRAINT %I,\s*'\s*'ADD CONSTRAINT " + _CFG_CONTRACT_PK, code), (
+        "the drop and the add of the primary key are not one statement")
+    assert f"DROP INDEX IF EXISTS {_GLS_OLD};" in code
+    drops = re.findall(r"\bDROP\s+(\w+)", code)
+    assert sorted(d.upper() for d in drops) == ["CONSTRAINT", "INDEX"], drops
+
+
+#: The bound org, as the notes reads name it (the idiom of ``chat_search``).
+_BOUND_ORG = (
+    "organization_id = "
+    "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+)
+
+
+def test_each_settings_read_names_the_bound_org() -> None:
+    """Defence in depth (task 3886). Each org may now hold a row for one
+    address, so a read by ``owner_email`` alone would pick any org's row for
+    a role that bypasses RLS. Each read also names the bound org."""
+    from gateway.routes.notes import copilot_agenda, settings
+
+    for name, sql in (("settings._SETTINGS_SQL", settings._SETTINGS_SQL),
+                      ("copilot_agenda._INSTRUCTIONS_SQL",
+                       copilot_agenda._INSTRUCTIONS_SQL)):
+        assert _BOUND_ORG in sql, f"{name} does not name the bound org: {sql}"
+    assert not hasattr(copilot_agenda, "instructions_for_meeting")
 
 
 #: The writers of each table, and the old conflict target that they must not
@@ -260,20 +316,136 @@ def _index_def(db, name: str) -> str | None:
             {"n": name}).scalar()
 
 
-# ── Expand: both keys exist ─────────────────────────────────────────────────
+# ── Contract: only the per-org keys exist ───────────────────────────────────
+
+def _primary_key(db, table: str) -> tuple[str | None, str | None]:
+    """The name and the index definition of the primary key of *table*."""
+    with db.admin_engine.connect() as c:
+        row = c.execute(text(
+            "SELECT c.conname, pg_get_indexdef(c.conindid) FROM pg_constraint c "
+            "WHERE c.conrelid = CAST(:t AS regclass) AND c.contype = 'p'"),
+            {"t": table}).first()
+    return (row[0], row[1]) if row is not None else (None, None)
+
 
 @_DB_GATE
-def test_the_expand_schema_holds_both_keys(keys_db) -> None:
-    """The new per-org indexes exist, and the old keys stay, so the old
-    gateway's conflict targets still work during a deploy."""
-    cfg_new = _index_def(keys_db, _CFG_NEW)
+def test_the_contract_schema_holds_only_the_per_org_keys(keys_db) -> None:
+    """The primary key of copilot_config is the per-org key, the old keys are
+    gone, and the per-org glossary index stays."""
+    name, indexdef = _primary_key(keys_db, "copilot_config")
+    assert name == _CFG_CONTRACT_PK, name
+    assert indexdef is not None
+    assert indexdef.endswith("(organization_id, owner_email)"), indexdef
+    assert _index_def(keys_db, _CFG_CONTRACT_PK) == indexdef
+    assert _index_def(keys_db, _CFG_OLD) is None, "the old primary key stays"
+    assert _index_def(keys_db, _CFG_NEW) is None, "the index kept its old name"
+    assert _index_def(keys_db, _GLS_OLD) is None, "the old glossary key stays"
     gls_new = _index_def(keys_db, _GLS_NEW)
-    assert cfg_new is not None and "UNIQUE" in cfg_new
-    assert cfg_new.endswith("(organization_id, owner_email)"), cfg_new
     assert gls_new is not None and "UNIQUE" in gls_new
     assert gls_new.endswith("(organization_id, user_id, lower(term))"), gls_new
-    assert _index_def(keys_db, _CFG_OLD).endswith("(owner_email)")
-    assert _index_def(keys_db, _GLS_OLD).endswith("(user_id, lower(term))")
+
+
+def _apply_contract(db) -> None:
+    """Run the contract file verbatim, as the runner does: in autocommit, so
+    its own BEGIN and COMMIT hold the transaction. A raw DBAPI cursor with no
+    parameters, so psycopg makes no placeholder pass over ``%I``."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    eng = create_engine(db.admin_engine.url, isolation_level="AUTOCOMMIT",
+                        poolclass=NullPool)
+    try:
+        with eng.connect() as c, c.connection.dbapi_connection.cursor() as cur:
+            cur.execute(_CONTRACT[0].read_text(encoding="utf-8"))
+    finally:
+        eng.dispose()
+
+
+def _per_org_cfg_keys(db) -> int:
+    """The unique indexes of copilot_config on (organization_id, owner_email)."""
+    with db.admin_engine.connect() as c:
+        return c.execute(text(
+            "SELECT count(*) FROM pg_indexes WHERE tablename = 'copilot_config' "
+            "AND indexdef LIKE 'CREATE UNIQUE INDEX %' "
+            "AND indexdef LIKE '%(organization_id, owner_email)'")).scalar_one()
+
+
+@pytest.fixture
+def expand_state(keys_db) -> Iterator[Any]:
+    """The schema of the release before the contract: the old primary key, the
+    per-org index under its expand name and the old glossary key. The rows of
+    this module go first, because the old keys are over all orgs. At the end
+    the contract file runs again, so the module ends in the contract state."""
+    with keys_db.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM copilot_config WHERE owner_email LIKE :l"),
+                  {"l": _LIKE})
+        c.execute(text("DELETE FROM notes_glossary WHERE user_id LIKE :l"),
+                  {"l": _LIKE})
+        c.execute(text(f"ALTER TABLE copilot_config DROP CONSTRAINT {_CFG_CONTRACT_PK}"))
+        c.execute(text(f"CREATE UNIQUE INDEX {_CFG_NEW} "
+                       "ON copilot_config (organization_id, owner_email)"))
+        c.execute(text(f"ALTER TABLE copilot_config ADD CONSTRAINT {_CFG_OLD} "
+                       "PRIMARY KEY (owner_email)"))
+        c.execute(text(f"CREATE UNIQUE INDEX {_GLS_OLD} "
+                       "ON notes_glossary (user_id, lower(term))"))
+    try:
+        yield keys_db
+    finally:
+        _apply_contract(keys_db)
+
+
+@_DB_GATE
+def test_the_contract_runs_twice_from_the_expand_state(expand_state) -> None:
+    """The first run moves the primary key and drops the old glossary key. The
+    second run changes nothing and does not fail (the runner tries a file
+    again after a lock timeout)."""
+    db = expand_state
+    assert _primary_key(db, "copilot_config")[0] == _CFG_OLD
+    assert _index_def(db, _GLS_OLD) is not None
+    for run in (1, 2):
+        _apply_contract(db)
+        name, indexdef = _primary_key(db, "copilot_config")
+        assert name == _CFG_CONTRACT_PK, (run, name)
+        assert indexdef is not None
+        assert indexdef.endswith("(organization_id, owner_email)"), (run, indexdef)
+        assert _index_def(db, _CFG_OLD) is None, run
+        assert _index_def(db, _CFG_NEW) is None, run
+        assert _index_def(db, _GLS_OLD) is None, run
+        assert _index_def(db, _GLS_NEW) is not None, run
+        assert _per_org_cfg_keys(db) == 1, run
+
+
+@_DB_GATE
+@pytest.mark.parametrize("table", ["copilot_config", "notes_glossary"])
+def test_the_contract_refuses_a_row_with_no_org(expand_state, table: str) -> None:
+    """A database that never ran the tenancy phases can hold a row with no
+    org. The contract refuses it by name and changes nothing. RLS is off on
+    the table for the case, so the owner sees the row, as a superuser does."""
+    db = expand_state
+    user_col = "owner_email" if table == "copilot_config" else "user_id"
+    extra = "" if table == "copilot_config" else ", term"
+    value = "" if table == "copilot_config" else ", 'NullOrg'"
+    email = _email("null")
+    with db.admin_engine.begin() as c:
+        c.execute(text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"))
+        c.execute(text(f"ALTER TABLE {table} DISABLE ROW LEVEL SECURITY"))
+        c.execute(text(f"ALTER TABLE {table} ALTER COLUMN organization_id DROP NOT NULL"))
+        c.execute(text(f"INSERT INTO {table} ({user_col}, organization_id{extra}) "
+                       f"VALUES (:e, NULL{value})"), {"e": email})
+    try:
+        # The raw DBAPI cursor raises the error class of the driver.
+        with pytest.raises(Exception) as err:
+            _apply_contract(db)
+        assert f"{table} has rows with no organization" in str(err.value), err.value
+        # The RAISE rolled back the whole file.
+        assert _primary_key(db, "copilot_config")[0] == _CFG_OLD
+        assert _index_def(db, _GLS_OLD) is not None
+    finally:
+        with db.admin_engine.begin() as c:
+            c.execute(text(f"DELETE FROM {table} WHERE {user_col} = :e"), {"e": email})
+            c.execute(text(f"ALTER TABLE {table} ALTER COLUMN organization_id SET NOT NULL"))
+            c.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
+            c.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
 
 
 @_DB_GATE
@@ -302,83 +474,52 @@ def test_a_same_org_glossary_add_is_idempotent_through_the_new_key(as_app) -> No
 
 
 @_DB_GATE
-def test_the_old_conflict_targets_still_resolve(as_app) -> None:
+@pytest.mark.parametrize("which", ["copilot_config", "notes_glossary"])
+def test_the_old_conflict_targets_no_longer_resolve(as_app, which: str) -> None:
     """The OLD gateway's SQL, word for word, as the app role bound to org A.
-    It runs between the migration and the restart, so it must not fail."""
-    a = as_app.org_a
-    email = _email("old")
-    url = as_app.app_url
+    No unique rule on the old columns remains, so Postgres refuses it. This
+    is why the contract ships only one release after the expand (R6)."""
     from sqlalchemy import create_engine
+    from sqlalchemy.exc import ProgrammingError
     from sqlalchemy.pool import NullPool
 
-    eng = create_engine(url, future=True, poolclass=NullPool)
+    email = _email("old")
+    sql, params = (
+        (_OLD_CFG_SQL, {"e": email, "i": "one"}) if which == "copilot_config"
+        else (_OLD_GLS_SQL, {"u": email, "t": "Grafana"}))
+    eng = create_engine(as_app.app_url, future=True, poolclass=NullPool)
     try:
-        for value, term in (("one", "Grafana"), ("two", "grafana")):
-            with eng.begin() as c:
-                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
-                          {"o": a})
-                c.execute(text(_OLD_CFG_SQL), {"e": email, "i": value})
-                c.execute(text(_OLD_GLS_SQL), {"u": email, "t": term})
+        with pytest.raises(ProgrammingError) as err, eng.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"),
+                      {"o": as_app.org_a})
+            c.execute(text(sql), params)
     finally:
         eng.dispose()
-    assert _cfg_rows(as_app, email) == {a: "two"}
-    assert _gls_rows(as_app, email) == {a: ["grafana"]}
+    assert "no unique or exclusion constraint" in str(err.value), err.value
+    assert _cfg_rows(as_app, email) == {} and _gls_rows(as_app, email) == {}
 
 
 @_DB_GATE
-def test_a_key_another_org_holds_still_fails_on_the_old_key(as_app) -> None:
-    """Pins the EXPAND behaviour on purpose. Org B's write does not match org
-    A's row on the new index, so it inserts, and the old key refuses it. The
-    contract release flips this case. Org A's row stays as it was."""
+def test_a_key_another_org_holds_is_a_new_row_of_that_org(as_app) -> None:
+    """The contract flips the expand pin. Org B's write of a key that org A
+    holds inserts the row of org B. Org A's row stays as it was."""
     a, b = as_app.org_a, as_app.org_b
     email = _email("shared")
     _write_instructions(email, a, "a-value")
     _add_term(email, a, "Shared")
 
-    with pytest.raises(IntegrityError) as cfg_err:
-        _write_instructions(email, b, "b-value")
-    assert _CFG_OLD in str(cfg_err.value)
+    _write_instructions(email, b, "b-value")
+    _add_term(email, b, "shared")
 
-    with pytest.raises(IntegrityError) as gls_err:
-        _add_term(email, b, "shared")
-    assert _GLS_OLD in str(gls_err.value)
-
-    assert _cfg_rows(as_app, email) == {a: "a-value"}
-    assert _gls_rows(as_app, email) == {a: ["Shared"]}
+    assert _cfg_rows(as_app, email) == {a: "a-value", b: "b-value"}
+    assert _gls_rows(as_app, email) == {a: ["Shared"], b: ["shared"]}
 
 
-# ── Contract: the old keys are gone ─────────────────────────────────────────
-
-@pytest.fixture
-def contracted(as_app) -> Iterator[Any]:
-    """The contract state, as the later release (task 3886) makes it: the
-    primary key of copilot_config moves to the per-org index, and the old
-    glossary key goes. Restored at the end, after the rows that share a key go."""
-    with as_app.admin_engine.begin() as c:
-        c.execute(text(f"ALTER TABLE copilot_config DROP CONSTRAINT {_CFG_OLD}"))
-        c.execute(text(f"ALTER TABLE copilot_config ADD CONSTRAINT {_CFG_CONTRACT_PK} "
-                       f"PRIMARY KEY USING INDEX {_CFG_NEW}"))
-        c.execute(text(f"DROP INDEX {_GLS_OLD}"))
-    try:
-        yield as_app
-    finally:
-        with as_app.admin_engine.begin() as c:
-            c.execute(text("DELETE FROM copilot_config WHERE owner_email LIKE :l"),
-                      {"l": _LIKE})
-            c.execute(text("DELETE FROM notes_glossary WHERE user_id LIKE :l"),
-                      {"l": _LIKE})
-            c.execute(text(f"ALTER TABLE copilot_config DROP CONSTRAINT {_CFG_CONTRACT_PK}"))
-            c.execute(text(f"CREATE UNIQUE INDEX {_CFG_NEW} "
-                           "ON copilot_config (organization_id, owner_email)"))
-            c.execute(text(f"ALTER TABLE copilot_config ADD CONSTRAINT {_CFG_OLD} "
-                           "PRIMARY KEY (owner_email)"))
-            c.execute(text(f"CREATE UNIQUE INDEX {_GLS_OLD} "
-                           "ON notes_glossary (user_id, lower(term))"))
-
+# ── Contract: each org keeps its own row ────────────────────────────────────
 
 @_DB_GATE
-def test_after_the_contract_each_org_keeps_its_own_row(contracted) -> None:
-    db = contracted
+def test_after_the_contract_each_org_keeps_its_own_row(as_app) -> None:
+    db = as_app
     a, b = db.org_a, db.org_b
     email = _email("both")
 

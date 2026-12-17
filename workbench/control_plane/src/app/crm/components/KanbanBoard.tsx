@@ -39,6 +39,7 @@ import Icon from "@/components/Icon";
 import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import { TaskMeta } from "@/components/TaskMeta";
 import Button from "@/components/ui/Button";
+import InfoTip from "@/components/ui/InfoTip";
 import SelectButton from "@/components/ui/SelectButton";
 import { SkeletonBoard } from "@/components/ui/Skeleton";
 import { useViewMode } from "@/components/ViewModeProvider";
@@ -63,16 +64,19 @@ import {
 import {
   cardFacts,
   cardNextChip,
+  groupsClosed,
   shownCardFields,
   splitClosed,
   toggleId,
   type CardFact,
 } from "../lib/boardShape";
 import { cardLabel } from "../lib/cardLabel";
+import { helpNames, termText, type HelpNames, type ModuleHelp } from "../lib/moduleHelp";
+import { HelpLink } from "./ModuleHelpLine";
 import { isLocked, type CrmMode } from "../lib/connect";
 import { isRetired } from "../lib/emptyStages";
-import type { FieldDef } from "../lib/fields";
-import { money, shortEmail, stageAgeLabel } from "../lib/format";
+import { ownerName, type FieldDef } from "../lib/fields";
+import { money, stageAgeLabel } from "../lib/format";
 import { CLOSED_CHOICE, laneChoices, moveTargets, MOVE_LABEL, shownChoice, showsMoveTo } from "../lib/phoneLane";
 import { plusLabel } from "../lib/reports";
 import { STATUS_TYPE_LABELS } from "../lib/settings";
@@ -97,6 +101,9 @@ export default function KanbanBoard({
   mode = null,
   cursorId = null,
   emptyNote,
+  help,
+  onNew,
+  names,
   onMore,
   moreLane = null,
   failed = false,
@@ -124,6 +131,15 @@ export default function KanbanBoard({
    * why: a filter, a module that Zoho turned off, or no record yet.
    */
   emptyNote?: string;
+  /**
+   * CRX-HELP: what this board is for. An empty board, with no filter on, says
+   * it, offers "What is a deal?" and the add button.
+   */
+  help?: ModuleHelp;
+  /** The add button of an empty board. Absent: the caller may not create. */
+  onNew?: () => void;
+  /** The org's record names, for the tips of the lane heads. */
+  names?: HelpNames;
   /**
    * "Show more" in a lane whose count is larger than its cards: read the
    * next page of that lane. Omitted, no lane draws the button.
@@ -216,10 +232,10 @@ export default function KanbanBoard({
     );
   }
 
-  // The won and the lost deals in one lane (CRM-X8b), on the Deals board only.
   const all = lanes as Array<BoardLane | LeadLane>;
-  const { open, closed } =
-    isDeals && shape?.shape.mergeClosed ? splitClosed(all) : { open: all, closed: [] };
+  // CRM tidy 3a: with "Won and Lost at the end", the open stages in order, then
+  // the won and the lost apart. Off, the board keeps the saved order (D137).
+  const { open, closed } = groupsClosed(shape?.shape) ? splitClosed(all) : { open: all, closed: [] };
 
   /** The three drop handlers of one stage: a lane, folded or not, or a row of the closed lane. */
   const dropProps = (status: Status) => ({
@@ -342,7 +358,7 @@ export default function KanbanBoard({
         // only with records, and says so.
         hidden={isRetired(lane.status)}
         empty={lane.rows.length === 0 ? "Nothing here" : undefined}
-        totals={<LaneTotals lane={lane} isDeals={isDeals} />}
+        totals={<LaneTotals lane={lane} isDeals={isDeals} names={names} />}
         footer={moreButton(lane)}
         {...dropProps(lane.status)}
         {...(DESIGN_REFRESH ? { "data-rf-crm-lane": "" } : {})}
@@ -352,7 +368,9 @@ export default function KanbanBoard({
     );
   };
 
-  /** The merged won and lost lane (CRM-X8b). */
+  const noun = (n: number) => (isDeals ? (n === 1 ? "deal" : "deals") : n === 1 ? "lead" : "leads");
+
+  /** The won and lost lane: narrow and quiet, at the end (CRM-X8b, tidy 3a). */
   const closedLane = () => (
     <BoardColumn
       key="closed"
@@ -360,11 +378,14 @@ export default function KanbanBoard({
       header={{
         accent: accentForHue("gray"),
         title: CLOSED_LANE_TITLE,
-        // A count of deals. The lane draws no money of its own.
+        // A count of cards. The lane draws no money of its own.
         count: closed.reduce((n, lane) => n + lane.count, 0),
         icon: "Archive",
       }}
       fullWidth={phone}
+      // `data-quiet-lane` draws the lane narrow and dashed, with and without the
+      // refresh look (globals.css). A phone shows the lane at full width.
+      {...(phone ? {} : { "data-quiet-lane": "" })}
       {...(DESIGN_REFRESH ? { "data-rf-crm-lane": "" } : {})}
     >
       {closed.map((lane) => {
@@ -374,7 +395,7 @@ export default function KanbanBoard({
           <div
             key={status.id}
             role="group"
-            aria-label={`${status.name}, ${lane.count} ${lane.count === 1 ? "deal" : "deals"}`}
+            aria-label={`${status.name}, ${lane.count} ${noun(lane.count)}`}
             data-closed-stage={status.id}
             className={`tech-transition flex shrink-0 flex-col gap-2 rounded-md border border-border bg-background p-2 ${
               over === status.id && !readOnly ? "ring-2 ring-primary/40" : ""
@@ -394,7 +415,7 @@ export default function KanbanBoard({
             </div>
             <div className="px-1 text-[10px] text-muted-foreground">
               {/* The figures of this stage, as the gateway sent them. */}
-              <LaneTotals lane={lane} isDeals paged={showing} />
+              <LaneTotals lane={lane} isDeals={isDeals} paged={showing} />
             </div>
             {lane.count > 0 ? (
               <Button
@@ -403,13 +424,13 @@ export default function KanbanBoard({
                 className="w-full justify-start"
                 icon={showing ? "ChevronDown" : "ChevronRight"}
                 aria-expanded={showing}
-                aria-label={`${showing ? "Hide" : "Show"} the ${status.name} deals`}
+                aria-label={`${showing ? "Hide" : "Show"} the ${status.name} ${noun(2)}`}
                 disabled={!shape}
                 onClick={() =>
                   shape?.change({ openClosed: toggleId(shape.shape.openClosed, status.id) })
                 }
               >
-                {showing ? "Hide deals" : "Show deals"}
+                {showing ? `Hide ${noun(2)}` : `Show ${noun(2)}`}
               </Button>
             ) : null}
             {showing ? cardsOf(lane) : null}
@@ -423,9 +444,24 @@ export default function KanbanBoard({
   const emptyLine =
     !loading && emptyNote ? (
       // The lanes stay, so the stages stay in view (CRM-Q17b item 4).
-      <p role="status" className="shrink-0 border-b border-border px-4 py-2 text-xs text-muted-foreground">
-        {emptyNote}
-      </p>
+      <div
+        role="status"
+        data-testid="board-empty-line"
+        className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-4 py-2 text-xs text-muted-foreground"
+      >
+        <span>{emptyNote}</span>
+        {help ? (
+          <>
+            <span>{help.empty}</span>
+            <HelpLink help={help} />
+            {onNew ? (
+              <Button variant="secondary" size="sm" icon="Plus" onClick={onNew}>
+                {`New ${help.noun}`}
+              </Button>
+            ) : null}
+          </>
+        ) : null}
+      </div>
     ) : null;
 
   if (phone) {
@@ -489,15 +525,21 @@ function LaneTotals({
   lane,
   isDeals,
   paged = true,
+  names,
 }: {
   lane: BoardLane | LeadLane;
   isDeals: boolean;
+  /** The org's record names, for the tip of the win chance (CRX-HELP). */
+  names?: HelpNames;
   /** The cards of the lane show, so "showing N" has a meaning. */
   paged?: boolean;
 }) {
   const compact = useCompactMoney();
   // The lane's other currencies (task 887). The app adds no two currencies.
   const plus = isDeals ? plusLabel(lane.others, (o) => o.amount) : "";
+  // Only an open stage has a forecast to explain: won, lost and on hold have none.
+  const forecasted = isDeals && !["won", "lost", "on_hold"].includes(lane.status.type);
+  const tipNames = names ?? helpNames();
   const lines = isDeals
     ? {
         first: `${compact(lane.amount, lane.currency)} total`,
@@ -510,7 +552,16 @@ function LaneTotals({
   return (
     <span className="flex flex-col gap-0.5 tabular-nums" data-testid="lane-stat-block">
       <span className="text-xs font-medium text-foreground">{lines.first}</span>
-      <span className="text-muted-foreground">{lines.second}</span>
+      <span className="text-muted-foreground">
+        {lines.second}
+        {forecasted ? (
+          // CRX-HELP: the win chance and "weighted", in words.
+          <InfoTip label="Win chance and weighted" title="Win chance and weighted">
+            <p>{termText("win-chance", tipNames)}</p>
+            <p>{termText("weighted", tipNames)}</p>
+          </InfoTip>
+        ) : null}
+      </span>
       {isDeals && plus && (
         <span className="text-muted-foreground" data-testid="lane-other-currencies">
           {plus}
@@ -657,7 +708,9 @@ function RecordCard({
           {showOwner ? (
             <>
               <Icon name="User" className="w-3 h-3 shrink-0" />
-              <span className="truncate">{shortEmail(card.owner_email)}</span>
+              <span className="truncate" title={card.owner_email ?? undefined}>
+                {ownerName(card as unknown as Record<string, unknown>)}
+              </span>
             </>
           ) : null}
           {warnLost && (

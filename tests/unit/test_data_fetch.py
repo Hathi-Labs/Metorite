@@ -26,8 +26,8 @@ Plus the egress (the wire cap, the one seam, the namespaces, a Redis fault),
 the tool (the gate, the schema, the attach) and the fence of P2-2 of the
 DATA-2a review: no tool argument reaches a ``RunRef``.
 
-Mutation table. F1, F4, F5 and F9 were run on 2026-12-06, and each one broke
-its test. Each row names a mutation and the test that it breaks.
+Mutation table. F1, F4, F5 and F9 were run on 2026-12-06, and F18 to F20 on
+2026-12-14. Each one broke its test. Each row names a mutation and the test that it breaks.
 
 | # | Mutation | Test that fails |
 |---|---|---|
@@ -48,6 +48,9 @@ its test. Each row names a mutation and the test that it breaks.
 | F15 | ``columns_of`` ignores ``Projection.types`` (DATA-3a) | ``test_8_list_bills_types_each_projected_field`` |
 | F16 | ``columns_of`` drops the summary rule of an untyped field | ``test_8_an_op_with_no_types_keeps_the_summary_rule`` |
 | F17 | ``columns_of`` reads the summary rule before the declared type | ``test_8_a_declared_type_wins_over_the_summary_rule`` |
+| F18 | ``_approved_model`` drops the flag check (DATA-3a-ref) | ``test_9_with_the_flag_off_no_ref_and_no_model_read`` |
+| F19 | ``with_refs`` copies the label of the model field | ``test_9_an_approved_model_gives_a_matched_column_its_ref_and_nothing_more`` |
+| F20 | ``with_refs`` matches a key of any entity | ``test_9_an_approved_model_gives_a_matched_column_its_ref_and_nothing_more`` |
 """
 
 from __future__ import annotations
@@ -352,7 +355,7 @@ async def test_2_a_redis_fault_refuses_the_fetch_and_sends_nothing(monkeypatch) 
     (handle,) = sets.sets
     assert sets.sets[handle]["state"] == "failed"
     text = data_tools.fetch_refusal_text(out)
-    assert text.startswith("This connection cannot answer now")
+    assert "Metorite had a fault of its own" in text and "sent no request" in text
 
 
 async def test_2_a_failed_page_fails_the_set(monkeypatch) -> None:
@@ -860,3 +863,177 @@ def test_8_a_typed_date_column_compiles_as_a_date_in_data_query() -> None:
     with pytest.raises(QueryError):
         dq.compile_query(df.columns_of(plain), {
             "filter": [{"field": "date", "op": "lt", "value": "2026-09-01"}]})
+
+
+# ── 9. The meaning ref (DATA-3a-ref, task 5560, §6.1) ───────────────────────
+
+#: A model text that must never reach a column or the answer.
+_MODEL_TEXT = "Amount owed R8-LABEL"
+_MODEL_RULE = "Dues means the balance R8-RULE."
+
+
+def _model_body() -> dict[str, Any]:
+    """An approved body: ``balance`` of ``invoices`` with a label, ``total``
+    of ``invoices``, and ``customer_name`` of another entity."""
+    return {"v": 1,
+            "code": {"entities": [{"key": "invoices", "label": "Invoices"}, {"key": "bills"}],
+                     "fields": [
+                         {"entity": "invoices", "key": "balance", "type": "money",
+                          "label": _MODEL_TEXT},
+                         {"entity": "invoices", "key": "total", "type": "money"},
+                         {"entity": "bills", "key": "customer_name", "type": "text"}]},
+            "ai": {}, "admin": {"instructions": [{"text": _MODEL_RULE}]}}
+
+
+def _approved(version: int = 3) -> Any:
+    from gateway.connections import semantic_model as sm
+
+    return sm.ApprovedModel(
+        connection_id=str(uuid.uuid4()), version=version, body=_model_body(),
+        shape_hash="0" * 64, made_by="admin", approved_role="admin",
+        approved_at=None, untrusted_origin=False)
+
+
+def _model_world(monkeypatch: pytest.MonkeyPatch, *, on: bool = True,
+                 model: Any = None, fail: bool = False) -> dict[str, list[Any]]:
+    """``CONNECTION_MODEL_ORGS`` on or off, a fake ``tenant_session`` and a
+    fake ``read_approved``. Each call lands in the returned lists."""
+    import contextlib as _cl
+
+    from acb_common import get_settings
+    from gateway import db as gdb
+    from gateway.connections import semantic_model as sm
+
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*" if on else "",
+                        raising=False)
+    seen: dict[str, list[Any]] = {"sessions": [], "reads": []}
+
+    @_cl.asynccontextmanager
+    async def _session(org: str) -> Any:
+        seen["sessions"].append(org)
+        yield object()
+
+    async def _read(db: Any, connection_id: Any) -> Any:
+        seen["reads"].append(connection_id)
+        if fail:
+            raise RuntimeError("the database is gone")
+        return model
+
+    monkeypatch.setattr(gdb, "tenant_session", _session)
+    monkeypatch.setattr(sm, "read_approved", _read)
+    return seen
+
+
+def _no_model_text(value: Any) -> None:
+    text = json.dumps(value, default=str)
+    assert _MODEL_TEXT not in text and _MODEL_RULE not in text and "Invoices" not in text
+
+
+async def test_9_an_approved_model_gives_a_matched_column_its_ref_and_nothing_more(
+        monkeypatch) -> None:
+    """Done when 1 and 5 of DATA-3a-ref. ``balance`` and ``total`` of
+    ``invoices`` carry ``ref``. ``customer_name`` is a field of ``bills`` in
+    the model, so it has no ref. A column holds ``name``, ``type`` and
+    ``ref`` only, and no model text. The answer keeps ``{name: type}``.
+    Mutations: the ref copies the label -> red. The match ignores the
+    entity -> ``customer_name`` gets a ref -> red."""
+    sets, _wire, _raw = _world(monkeypatch, _pages(INVOICES[:10]))
+    seen = _model_world(monkeypatch, model=_approved(3))
+    out = await _fetch()
+    assert out.body is not None, (out.refusal, out.code, out.http)
+    assert seen["sessions"] == [f.user().organization_id] and len(seen["reads"]) == 1
+    (handle,) = sets.sets
+    columns = sets.sets[handle]["columns"]
+    refs = {c["name"]: c["ref"] for c in columns if "ref" in c}
+    assert refs == {"balance": {"entity": "invoices", "key": "balance", "version": 3},
+                    "total": {"entity": "invoices", "key": "total", "version": 3}}
+    for column in columns:
+        assert set(column) <= {"name", "type", "ref"}, column
+        if "ref" in column:
+            assert tuple(column["ref"]) == df.REF_KEYS
+    _no_model_text(columns)
+    # The types do not change, and the answer keeps its shape.
+    plain = df.columns_of(ZOHO_BOOKS.op(_OP))
+    assert [{k: c[k] for k in ("name", "type")} for c in columns] == plain
+    assert out.body["columns"] == {c["name"]: c["type"] for c in plain}
+    assert "ref" not in json.dumps(out.body) and "version" not in json.dumps(out.body)
+    _no_model_text(out.body)
+
+
+async def test_9_with_the_flag_off_no_ref_and_no_model_read(monkeypatch) -> None:
+    """Done when 3. With ``CONNECTION_MODEL_ORGS`` off for the org, the fetch
+    opens no session for the model and calls no ``read_approved``. The types
+    stay. Mutation: drop the flag check of ``_approved_model`` -> a session
+    opens -> red."""
+    sets, _wire, _raw = _world(monkeypatch, _pages(INVOICES[:10]))
+    seen = _model_world(monkeypatch, on=False, model=_approved())
+    out = await _fetch()
+    assert out.body is not None
+    assert seen == {"sessions": [], "reads": []}
+    (handle,) = sets.sets
+    assert sets.sets[handle]["columns"] == df.columns_of(ZOHO_BOOKS.op(_OP))
+
+
+async def test_9_no_approved_model_and_a_failed_read_give_no_ref(monkeypatch) -> None:
+    """``read_approved`` gives None for a draft (D-SEM-11), and a failed read
+    gives None too. The fetch lands its rows with no ref."""
+    for fail in (False, True):
+        sets, _wire, _raw = _world(monkeypatch, _pages(INVOICES[:10]))
+        _model_world(monkeypatch, model=None, fail=fail)
+        out = await _fetch()
+        assert out.body is not None and out.body["rows"] == 10, fail
+        (handle,) = sets.sets
+        assert all("ref" not in c for c in sets.sets[handle]["columns"]), fail
+
+
+def test_9_the_fetch_reads_the_approved_model_only() -> None:
+    """D-SEM-11: the fetch never reads a draft. ``_approved_model`` calls
+    ``read_approved`` and no other read of the writer. Mutation: call
+    ``read_model_row`` -> red."""
+    src = ast.unparse(ast.parse((_ROOT / "apps/services/gateway/gateway/datasets/fetch.py")
+                                .read_text(encoding="utf-8")))
+    assert "semantic_model.read_approved(" in src
+    for name in ("read_model_row", "read_shape", "read_approved_all", "save_draft"):
+        assert name not in src, name
+
+
+def test_9_with_refs_needs_a_model_an_entity_and_a_match() -> None:
+    op = ZOHO_BOOKS.op(_OP)
+    plain = df.columns_of(op)
+    assert df.with_refs(plain, op, None) == plain
+    no_items = replace(op, projection=replace(op.projection, items=""))
+    assert df.with_refs(plain, no_items, _approved()) == plain
+    other = replace(op, projection=replace(op.projection, items="bills"))
+    got = df.with_refs(plain, other, _approved(7))
+    assert {c["name"]: c["ref"] for c in got if "ref" in c} == {
+        "customer_name": {"entity": "bills", "key": "customer_name", "version": 7}}
+    # The input list is not changed.
+    assert all("ref" not in c for c in plain)
+
+
+def test_9_each_reader_of_the_columns_reads_the_same_with_refs() -> None:
+    """Done when 6. ``data_query`` (``query.fields_of`` and
+    ``compile_query``), ``make_document`` (``spreadsheets._dataset_fields``,
+    the XLSX and CSV writer types) and the DATA-2g tables (``compile_query``
+    with ``list_cap``) read a column with ``ref`` as one with none."""
+    from types import SimpleNamespace
+
+    from acb_skills import spreadsheets
+    from gateway.datasets import query as dq
+
+    op = ZOHO_BOOKS.op(_OP)
+    plain = df.columns_of(op)
+    refd = df.with_refs(plain, op, _approved())
+    assert any("ref" in c for c in refd)
+    assert dq.fields_of(refd) == dq.fields_of(plain)
+    q = {"filter": [{"field": "balance", "op": "gt", "value": 1}],
+         "group_by": {"field": "customer_name"},
+         "measures": [{"op": "sum", "field": "balance"}]}
+    a, b = dq.compile_query(refd, q), dq.compile_query(plain, q)
+    assert (a.sql, a.params) == (b.sql, b.params)
+    rows_q = {"sort": {"field": "balance"}, "limit": 5}
+    a = dq.compile_query(refd, rows_q, list_cap=bounds.MAX_TABLE_ROWS)
+    b = dq.compile_query(plain, rows_q, list_cap=bounds.MAX_TABLE_ROWS)
+    assert (a.sql, a.params) == (b.sql, b.params)
+    assert (spreadsheets._dataset_fields(SimpleNamespace(columns=refd))
+            == spreadsheets._dataset_fields(SimpleNamespace(columns=plain)))

@@ -146,7 +146,37 @@ NODE_TYPE_META = [
 #: run (``service._MEMBER_BLIND_WRITE_TYPES``: every run door refuses them).
 #: ``studio_write`` has no form yet (WFC-4a-2). The Copilot prompt forbids the
 #: two task types by name. Fence: ``tests/unit/test_workflows_node_offer.py``.
-UNOFFERED_NODE_TYPES = frozenset({"pm_task", "pm_lifecycle", "studio_write"})
+#: CH-TEAM-2b: ``channel_post`` is never in the search or the Copilot
+#: shortlist. The catalog lists :data:`CHANNEL_POST_META` only for an org of
+#: ``channel_post.org_allowed`` (:func:`node_types_for`).
+UNOFFERED_NODE_TYPES = frozenset({"pm_task", "pm_lifecycle", "studio_write", "channel_post"})
+
+#: The palette entry of the channel post (CH-TEAM-2b decision 7). It is not in
+#: :data:`NODE_TYPE_META`, so the search never offers it. Only
+#: :func:`node_types_for` adds it, and only for an org that the step opens.
+CHANNEL_POST_META: dict[str, str] = {
+    "type": "channel_post",
+    "category": "action",
+    "label": "Post to a team channel",
+    "description": (
+        "Post a fixed text, with links to records, to a team channel. Put a "
+        "Human approval node directly above it: the owner of the workflow "
+        "approves each post. The text takes no values from other steps."
+    ),
+}
+
+
+def node_types_for(organization_id: str | None) -> list[dict[str, str]]:
+    """The node types of the palette of one org (CH-TEAM-2b decision 7).
+
+    :data:`NODE_TYPE_META`, plus :data:`CHANNEL_POST_META` only when
+    ``channel_post.org_allowed`` opens the org. The org is the session's,
+    never request input."""
+    from gateway.routes.workflows.channel_post import org_allowed
+
+    if org_allowed(organization_id):
+        return [*NODE_TYPE_META, CHANNEL_POST_META]
+    return list(NODE_TYPE_META)
 
 #: The topics a workflow can bind an event trigger to: the `pm.*` events
 #: (WS-27f) and the core app events (STU-E12a, `people.person.updated`, and
@@ -178,6 +208,17 @@ EVENT_TOPICS = [
     {"source": "crm", "event_type": "crm.form.submitted", "label": "Form submitted"},
 ]
 
+#: The five CRM record events (CRX 4b). Like the WhatsApp topic, :func:`event_topics`
+#: serves them only to an org on ``CORE_EVENTS_ORGS``, because an org off the
+#: flag never gets the event and a published workflow would wait for ever.
+CRM_RECORD_TOPICS = [
+    {"source": "crm", "event_type": "crm.lead.created", "label": "Lead made"},
+    {"source": "crm", "event_type": "crm.deal.created", "label": "Deal made"},
+    {"source": "crm", "event_type": "crm.deal.stage_changed", "label": "Deal changed stage"},
+    {"source": "crm", "event_type": "crm.deal.won", "label": "Deal won"},
+    {"source": "crm", "event_type": "crm.deal.lost", "label": "Deal lost"},
+]
+
 #: The old name of the one list, kept for a reader that still imports it.
 PM_EVENT_TOPICS = EVENT_TOPICS
 
@@ -205,11 +246,15 @@ def event_topics(organization_id: str | None) -> list[dict[str, str]]:
     :data:`EVENT_TOPICS`, the same object as before WB-46a. On, the list
     ends with :data:`CHANNEL_EVENT_TOPIC`. The org comes from the session of
     the caller, never from input."""
+    from gateway.core_events import core_events_allowed
     from gateway.routes.whatsapp.org_events import channel_events_enabled
 
+    topics = EVENT_TOPICS
+    if core_events_allowed(organization_id):
+        topics = [*topics, *CRM_RECORD_TOPICS]
     if channel_events_enabled(organization_id):
-        return [*EVENT_TOPICS, CHANNEL_EVENT_TOPIC]
-    return EVENT_TOPICS
+        return [*topics, CHANNEL_EVENT_TOPIC]
+    return topics
 
 CONDITION_OPS = [
     "equals",
@@ -378,7 +423,7 @@ async def get_catalog(
     from gateway.routes.workflows.core import parse_jsonb
 
     return {
-        "node_types": NODE_TYPE_META,
+        "node_types": node_types_for(getattr(user, "organization_id", None)),
         "condition_ops": CONDITION_OPS,
         "event_topics": event_topics(getattr(user, "organization_id", None)),
         "agents": _agent_entries(),

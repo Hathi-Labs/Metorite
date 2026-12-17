@@ -14,6 +14,9 @@ DATA-2c (task 5410) is the query and the chat tool `data_query`. DATA-2d
 (task 5411) is the `age` bucket of the query (§6.2). DATA-2e
 (task 5412) is the file: `make_document` reads a dataset source (§7).
 
+DATA-3b-1 (task 5416) is built, dark behind `SUBAGENT_DATA_TOOLS_ORGS`. A
+spawn job may name `data_query`, and no child holds `data_fetch` (§9).
+
 DATA-2f (task 5413) is built for the texts: the "too large" texts and the spill
 of `api_read` name `data_fetch` in a run that holds it. The measurement moved
 to task 5532.
@@ -23,6 +26,13 @@ DATA-2g (task 5414) is the bound table. A `make_document` report table runs a
 
 DATA-3a (task 5415) is built for the types half, dark behind the same flag.
 `Projection.types` gives the Zoho Books fields their column types (§6.1). The meaning ref moved to task 5560.
+
+DATA-3a-ref (task 5560) is built, dark behind `DATASETS_ORGS` and
+`CONNECTION_MODEL_ORGS`. A column of a set keeps a ref to its field in the
+approved meaning model (§6.1). No API connection has a model before SEM-18b.
+
+DATA-3c (task 5417) is built, dark behind `SALESFORCE_MIRROR_ORGS`. The tool
+`mirror_count_records` takes `average_field` and gives the mean of one number field (§17.2).
 
 No other slice is built. The spec holds the state of each slice in §17.
 
@@ -99,7 +109,7 @@ Books. The chat failed for four reasons. Each one is a fact of the code.
 |---|---|---|
 | 1 | Each answer of an op is at most 64 KiB, and a cut answer is refused. A large Total Tools invoice fills it at 5 to 15 rows | `gateway/connections/api/template.py:180` `MAX_ANSWER_CAP`, `gateway/outbound_guard.py:90` `MAX_ANSWER_BYTES` |
 | 2 | The gateway total adds the field that the template marks, `total`. The amount still owed is `balance` | `routes/api_connections.py:378` `_total`, the `Total.field` of the template |
-| 3 | A sub-agent cannot call an API tool. The job check asks the risk registry, and `api_tools` sets `__tool_risk__` but never calls `annotate()`. So `api_read` reads as "not read-only". The child build also attaches no API tool | `acb_skills/subagent_contract.py:251` `annotated_read_only`, `orchestrator/api_tools.py:300`. `orchestrator/executor.py:4077` `_run_sub_agent_streaming` calls no `_inject_api_connections` (its only calls are at lines 6715 and 8672) |
+| 3 | On 2026-12-06, a sub-agent could not call an API tool. The job check asked the risk registry, and `api_read` had no entry. The child build attached no API tool. **Fixed** by API-10c-S (task 5435): the registry marks the three API tools read-only, and the spawn worker attaches them as the parent's member | `acb_skills/subagent_contract.py:268` `annotated_read_only`, `acb_skills/tool_annotations.py:257` to `:259`, `orchestrator/_tool_injection.py:8366` `_inject_job_api_tools` |
 | 4 | The model paged through the list itself, 49 rows a call, and each page went into its context | `api_tools.py` `api_read`, one op a call |
 
 Task 5396 (API-10c-P, another lane) fixes the case itself. It adds a
@@ -386,10 +396,35 @@ The grammar needs typed fields. A dataset gets them in this order:
    `date`. Each other field is `text`.
 2. **The meaning model** of the connection, when it exists
    (`connection_semantic_models`, behind `CONNECTION_MODEL_ORGS`). A column
-   keeps a ref to its field there (task 5560 defines and builds the ref).
+   keeps a ref to its field there (DATA-3a-ref, task 5560).
    The model gives the label, the synonyms
    and the measure rules, such as "the amount owed is `balance`". The dataset
    copies no meaning (`building_blocks.md` §10.1).
+
+   **The ref.** A matched column holds the key `ref` in its entry of
+   `data_sets.columns`: `{"entity": <entity key>, "key": <field key>,
+   "version": <approved version>}`. The ref holds these three keys only. The
+   column gets no label, meaning, synonym or description from the model.
+
+   **The match rule.** The entity key is `Projection.items` of the op. The
+   field key is the projected field name. A column matches when the `fields`
+   part of the `code` section of the approved model holds an item with that
+   `entity` and that `key`. No match gives no ref. A draft or an archived
+   model gives no ref.
+
+   **The read.** `fetch._open` calls `semantic_model.read_approved` once for
+   each fetch, before the walk, in a short `tenant_session(org)`. The org
+   comes from the caller. With `CONNECTION_MODEL_ORGS` off for the org, the
+   fetch opens no session and runs no model SQL. A read that fails gives no
+   ref, and the fetch continues.
+
+   **The answer.** The answer of `data_fetch` does not change. It keeps
+   `columns` as `{name: type}`, so no ref and no model text get to the model.
+
+   **The known gap.** The profiler makes a model only for an `mcp:` row
+   (`profiler._server_of`). So no API connection has a model on production,
+   and no set of an API op gets a ref yet. SEM-18b of `semantic_model.md`
+   (the profile of an API connection) closes the gap. Its task is 6339.
 3. **Inference**, for an MCP tool or a file with no projection. The type rule
    of the DOC-6 writer (`xlsx_export.infer_type`) reads the first 1,000 rows.
    An inferred column says `inferred`, and the chat says so in its answer.
@@ -684,21 +719,42 @@ handle as its input, and it never fetches (rule 4 and rule 5 of
 
 ## 9. Sub-agents (DATA-3b)
 
-A sub-agent of `spawn_subagents` gets the API read tools and the data tools,
+A sub-agent of `spawn_subagents` gets the API read tools and `data_query`,
 under the grant of its parent:
 
-- The tools `api_find_operations`, `api_describe_operation`, `api_read`,
-  `data_fetch` and `data_query` get a risk note of `read_only` in the registry
-  (`tool_annotations`). A fetch writes only the member's own dataset, and it
-  changes nothing at the source.
-- The child build (`executor._run_sub_agent_streaming`) attaches the API tools
-  with the folded access of the parent run, through `_inject_api_connections`.
-  The gate (`_maf_mcp.McpPermissionGate`) runs in the child too.
-- The job check (`subagent_contract._refusal`) counts the API tools of the
-  parent as tools of the parent.
-- The parent fetches once. The children query the same dataset by slices. A
-  child that fetches spends the same limiter and the same daily budget as the
-  parent.
+- **Built by API-10c-S (task 5435).** The registry (`tool_annotations`) marks
+  `api_find_operations`, `api_describe_operation` and `api_read` read-only.
+  `_inject_api_connections` gives the names that attached, and the executor
+  adds them to `run_tools`. So the job check (`subagent_contract._refusal`)
+  counts them as tools of the parent. The spawn worker attaches them through
+  `_tool_injection._inject_job_api_tools`, with the one gate `_api_run_gate`.
+  `api_connections.md` §4.0 holds the row.
+- **Built by DATA-3b-1 (task 5416), dark.** The registry marks `data_query`
+  read-only, with `open_world` False. When `SUBAGENT_DATA_TOOLS_ORGS` holds
+  the org, `_inject_api_connections` adds `data_query` to the returned names,
+  if it attached. A job that names it gets it from `data_tools.attach` with
+  `fetch=False`, with the org, the member and the folded check of the same
+  gate. A worker that holds a mail pack gets no data tool. The reader of the
+  flag is `gateway.datasets.store.subagent_data_tools_allowed`.
+- **Not built: `data_fetch` in a child (DATA-3b-2, task 5562).** It has no
+  registry entry, and its name never joins `run_tools`. So a job that names
+  it gets "this chat has no tool". The parent fetches once, and the children
+  query the same dataset by slices.
+
+DATA-3b-2 has three open questions. The spec must answer each one before an
+agent builds it:
+
+1. **The mail mark.** The spawn runs the worker with no thread, so the
+   worker's session is its own run id. `store._holds_mail` reads the mark of
+   that session, and a new batch session reads as clear. Which mark does a
+   child fetch read? The test: "a child of a mail-holding parent gets the
+   mail refusal".
+2. **The API gate.** `data_fetch` joins the gate of `api_read` as one more
+   `ApiTool`. A job that names only `data_fetch` attaches no API tool today.
+   How does such a job get the gate?
+3. **The risk note.** If the registry marks `data_fetch` read-only, each
+   reader of `read_only` changes, the card gate first. `data_fetch` writes
+   the member's own dataset. Which readers must still see it as a write?
 
 ---
 
@@ -766,7 +822,7 @@ reason, or name the slice of §17 that removes them.
 | 4 | Mixed currency is a 422 | `api_connections.py:409` | Platform | 5396. `data_query` groups by currency |
 | 5 | 10 calls a member and 60 an org each minute | `gw/connections/mcp_tools.py:1094` | Platform | 5396. The fetch spends its own namespace (§4.1) |
 | 6 | 3 refused answers stop a tool for the turn | `orch/watchdog.py:99` | Model | 5396. Stays |
-| 7 | `api_read` is not read-only for a sub-agent | `sk/subagent_contract.py:251`, `orch/api_tools.py:300` | Model | 5396. DATA-3b adds the data tools |
+| 7 | `api_read` is not read-only for a sub-agent | `sk/subagent_contract.py:268`, `orch/api_tools.py:303` | Model | Fixed by 5435. DATA-3b-1 adds `data_query`. DATA-3b-2 plans `data_fetch` |
 | 8 | 5 jobs, 2 spawns, 4 rounds, 120 s | `sk/subagent_contract.py:107` to `:119` | Model | Stays. Children query one dataset (§9) |
 | 9 | `compute_run`: 50 an org, 20 a member, 8 refs, 2 MiB, 8 KiB out | `sk/compute_run.py:49` to `:67` | Platform | DATA-4a: a `dset_` input with its own cap. The daily count stays for code |
 | 10 | `query_insights` 1 to 50 rows, no offset | `em/agents.py:2864`, `gw/routes/email/automation/insights.py:63` | Model | DATA-7a: an offset and totals in SQL |
@@ -787,7 +843,7 @@ reason, or name the slice of §17 that removes them.
 | 25 | 3 packs, 110 request tools | `sk/tool_packs.py:3242` | Model | Stays. This spec adds two tools |
 | 26 | MCP: 128 tools, 8 servers, no size cap on a result | `orch/_maf_mcp.py:252` to `:261` | Model | DATA-5a (a paging walk), DATA-5c (a list result to a dataset) |
 | 27 | History, 500,000 tokens on `tier-balanced`, `tier-powerful` and `tier-code`, 96,000 on each other tier, and 1,000 messages (task 5883, 2026-12-10) | `orch/executor.py` `_history_max_tokens` | Model | Stays |
-| 28 | Salesforce mirror: 32 KiB, 50 rows, counts and groups but no sum | `orch/mirror_tools.py:70`, `:559` | Model | CAPS-4 (task 5431): 1,000 rows, 1 MiB when the spill covers the run, and a sum. DATA-3c: an average through the one grammar |
+| 28 | Salesforce mirror: 32 KiB, 50 rows, counts and groups but no sum | `orch/mirror_tools.py:75` (`MAX_ANSWER_BYTES`), `:81` (`SPILLED_ANSWER_BYTES`) and `mirror_count_records` | Model | CAPS-4 (task 5431): 1,000 rows, 1 MiB when the spill covers the run, and a sum (`sum_field`). DATA-3c: an average (`average_field`) on the same mirror tool. The mirror tool keeps its own filter grammar |
 
 **Caps that the audit did not list,** read for this spec:
 
@@ -960,7 +1016,7 @@ slice needs an owner act or an owner answer before it can finish.
 |---|---|---|---|---|
 | 1 | DATA-D1 | 5401 | In the Total Tools chat, "all unpaid invoices over 90 days" gives the complete balance by customer and by age, and an Excel file of every invoice | 5396, DATA-1a |
 | 2 | DATA-D2 | 5402 | A follow-up, "only one branch, top 10 by balance", answers from the same fetch with no new API call, and gives a new Excel file. The projection of 5396 keeps `branch_name` (task 5396, build item 1) | DATA-2a to DATA-2g |
-| 3 | DATA-D3 | 5403 | The same works for a second template and the Salesforce mirror, and three sub-agents split one analysis over one dataset | DATA-3a, DATA-3b, DATA-3c, DATA-3d (task 5561: a second template needs paging and a projection first), task 5560 (the ref) |
+| 3 | DATA-D3 | 5403 | Zoho Books datasets and the Salesforce mirror (its sum and average) answer the same kind of question, and three sub-agents split one analysis over one dataset. ~~A second template~~ Dropped by the owner on 2026-12-15 (task 5561, option a) | DATA-3a, DATA-3a-ref (task 5560), DATA-3b-1, DATA-3c |
 | 4 | DATA-D4 | 5404 | "AR aging" is one saved call. A payment allocation runs as code over the dataset | DATA-4a, DATA-4b |
 | 5 | DATA-D5 | 5405 | An MCP server that pages, an uploaded 50,000-row CSV and a mail list of 2,000 threads answer through the same tools, each with a full file | DATA-5a, DATA-5b, DATA-5c, DATA-7a, DATA-7b |
 | 6 | DATA-D6 | 5406 | Invoices stay fresh with no fetch, and a question joins invoices to CRM deals | DATA-6a, DATA-6b |
@@ -979,10 +1035,11 @@ slice needs an owner act or an owner answer before it can finish.
 | DATA-2f | 2 | **Built for the texts (task 5413), dark.** The words of the tools: the "too large" refusal of `api_read` and the spill line of a list name `data_fetch`. The D247.3 measurement moved to task 5532 | LOW | AGENT-SAFE | `DATASETS_ORGS` | `test_api_chat_tools.py` (extended) | The two texts name `data_fetch`. ~~The 20 scripted questions of §5.1 have a baseline and a result on the task. The measurement costs at most USD 0.50, or the owner approves it first~~ Moved to task 5532 | DATA-2b | 5413 |
 | DATA-2g | 2 | **Built (task 5414), dark.** A `make_document` report table binds a `data_query` result, and the server draws its rows (audit row 16, §7a) | HIGH (a server read of tenant rows) | AGENT-SAFE | `DATASETS_ORGS` | `test_document_dataset_tables.py` (new), `test_document_dataset_tables_r8.py` (new, R8), `test_wac_documents.py`, `test_genui_report_refusal.py`, `test_data_query_compile.py`, `test_data_query_limit.py`, `test_tool_schema_diet.py` | `make_document` format `report` only (§7a). A table of 200 rows from a query shows each row. The model sends the query, never a row. R8: a handle of org B, of another member, of a revoked grant, of a room member without the grant and of an expired set gives "not found". The flag off gives the off text. One table spends one `data_query` count | DATA-2c | 5414 |
 | DATA-3a | 3 | Column types from the projection of any template (`Projection.types`). ~~The meaning ref from the meaning model~~ Moved to task 5560 | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | `test_data_fetch.py` (extended), `test_api_projection.py` (extended) | `list_bills` of the Zoho Books template gets a typed column for each projected field. `ops_hash` does not change. ~~A column with a model field carries its ref, and no meaning text~~ Moved to task 5560 | DATA-2b | 5415 |
-| DATA-3a-ref | 3 | The meaning ref of a column: `ref: {entity, key, version}` from the approved meaning model. The entity is `projection.items`, and the key is the projected field name. No match gives no ref | STANDARD | AGENT-SAFE | `DATASETS_ORGS` and `CONNECTION_MODEL_ORGS` | `test_data_fetch.py` (extended), `test_data_fetch_r8.py` (extended, R8) | A column with a model field carries its ref, and no meaning text. A draft model gives no ref. A model of org B gives no ref to a set of org A | DATA-3a | 5560 |
-| DATA-3d | 3 | Paging and a typed projection on a Salesforce list op, so a second template can fill a set. An audit comes first | HIGH (egress) | AGENT-SAFE | `DATASETS_ORGS` | `test_api_projection.py` (extended), `test_data_fetch.py` (extended), `test_api_connect_salesforce.py` (extended) | A fetch of the Salesforce list op lands typed columns, and `fetch_for` no longer gives `NO_FETCH` for it | DATA-3a | 5561 |
-| DATA-3b | 3 | Sub-agents hold `data_fetch` and `data_query`, and the child build attaches the API tools with the parent's folded access. The risk note of `api_read` (audit row 7) is the work of 5396 | HIGH (permission) | AGENT-SAFE | `SUBAGENT_DATA_TOOLS_ORGS` | `test_subagent_contract.py` (extended), `test_api_connections_r8.py` (extended) | A job that names `data_query` runs. A child of org A cannot read a set of org B. A child cannot hold a tool that its parent does not hold | DATA-2b, DATA-2c | 5416 |
-| DATA-3c | 3 | The Salesforce mirror tool takes the `sum` and `average` measures of the one grammar (audit row 28) | HIGH (SQL) | AGENT-SAFE | `SALESFORCE_MIRROR_ORGS` (existing) | `test_mirror_chat_tools.py` (extended) | The sum of `Amount` by stage equals the fixture sum. A member sees no sum over a row that the member cannot read | MIR-4 | 5417 |
+| DATA-3a-ref | 3 | **BUILT dark (task 5560).** The meaning ref of a column: `ref: {entity, key, version}` from the approved meaning model. The entity is `projection.items`, and the key is the projected field name. No match gives no ref | STANDARD | AGENT-SAFE | `DATASETS_ORGS` and `CONNECTION_MODEL_ORGS` | `test_data_fetch.py` (extended), `test_data_fetch_r8.py` (extended, R8) | A column with a model field carries its ref, and no meaning text. A draft model gives no ref. With `CONNECTION_MODEL_ORGS` off, no ref and no model SQL. A model of org B gives no ref to a set of org A. The `data_fetch` answer does not change | DATA-3a | 5560 |
+| DATA-3d | 3 | **Dropped (task 5561, owner choice a, 2026-12-15).** ~~Paging and a typed projection on a Salesforce list op~~. The Opus audit found that no Salesforce op can fill a set without a fixed SOQL op (a non-goal of `api_connections.md` §2.13), a new paging kind and a new `ops_hash`. The Salesforce mirror already copies these records, so the mirror carries the Salesforce half of the demo | HIGH (egress) | AGENT-SAFE | `DATASETS_ORGS` | `test_api_projection.py` (extended), `test_data_fetch.py` (extended), `test_api_connect_salesforce.py` (extended) | A fetch of the Salesforce list op lands typed columns, and `fetch_for` no longer gives `NO_FETCH` for it | DATA-3a | 5561 |
+| DATA-3b-1 | 3 | **Built (task 5416), dark.** A spawn job may name `data_query`. The worker attaches it with the parent's org, member and folded check, through `_api_run_gate`. The flag gates the parse and the worker attach. No child holds `data_fetch`. The API tools of a child are API-10c-S (task 5435), with no flag of their own | HIGH (permission) | AGENT-SAFE. The flip is OWNER-ONLY (`work_plan.md` §6 D4) | `SUBAGENT_DATA_TOOLS_ORGS` | `test_subagent_contract.py` (extended), `test_spawn_api_tools.py` (extended), `test_data_query_r8.py` (R8), `test_flag_reload.py` | A job that names `data_query` returns the totals of a set of the parent's member. The flag off, or a parent without the tool, gives "this chat has no tool". A job that names `data_fetch` is refused. A worker of org A with a handle of org B, or without the grant, gets "not found" | DATA-2c, 5435 | 5416 |
+| DATA-3b-2 | 3 | A child holds `data_fetch`. First the spec answers the three open questions of §9: the mail mark, the API gate and the risk note | HIGH (permission, egress) | AGENT-SAFE, after the spec answers §9 | `SUBAGENT_DATA_TOOLS_ORGS` | `test_spawn_api_tools.py` (extended), `test_data_fetch_r8.py` (extended, R8) | A job that names `data_fetch` makes a set of the parent's member. A child of a mail-holding parent gets the mail refusal. A child fetch spends the parent's limiter and daily budget | DATA-3b-1, DATA-2b | 5562 |
+| DATA-3c | 3 | The average only. CAPS-4 (task 5431) built the sum (`sum_field`, MR11 of `crm_connectors.md`). `mirror_count_records` takes `average_field` beside `sum_field`, and the filter grammar does not change. The types `double`, `int`, `long`, `percent` and `currency` take an average. Postgres computes the count and the sum of the plain numbers (`SUM_SHAPE`), over all matching records and in each group. The tool gives the mean of each, and `averaged`, the count of the values that it used. A value that is not a plain number stays out. Task 6340 (DATA-3e) makes `SUM_SHAPE` and `jsonb_casts.number_of` one number rule. Currency follows the rule of the sum: on an object with `CurrencyIsoCode`, the reader refuses an average of a `currency` field unless `group_by` is `CurrencyIsoCode`. A call takes one measure, so `sum_field` and `average_field` together give the bad-argument text. Visibility is the grant (MIR-Q6), and no per-row rule exists. The average uses the same `_open`, WHERE and statement timeout as the count (audit row 28) | HIGH (SQL) | AGENT-SAFE | `SALESFORCE_MIRROR_ORGS` (existing) | `test_mirror_chat_tools.py`, `test_caps4_files_mirror.py`, `test_salesforce_mirror_fence.py`, `test_tool_schema_diet.py`, and `test_mirror_chat_r8.py` (R8) | 1. On the MR18 seed, the average of `Amount` over all `Opportunity` records equals the fixture mean. The average of each `StageName` group equals the fixture mean of that stage. 2. The average leaves out a value that is not a plain number, and `averaged` gives the count of the values that it used. 3. A text field or a hostile key gives `BAD_ARGUMENT_TEXT`, and the SQL text does not change. 4. On an object with `CurrencyIsoCode`, the reader refuses an average of a `currency` field unless `group_by` is `CurrencyIsoCode`. 5. A member without `integrations:manage`, and a caller of org B, get `NOT_FOUND_TEXT` and no figure | MIR-4, CAPS-4 (task 5431) | 5417 |
 | DATA-4a | 4 | `compute_run` takes a `dset_` input as a CSV file, with its own measured input cap | HIGH (sandbox, tenant data) | AGENT-SAFE | `COMPUTE_RUN_ORGS` and `DATASETS_ORGS` | `test_compute_run.py` (extended) | A run reads a 1,000-row set as CSV. A handle of another member gives "not found". An input over the cap is refused before a container starts | DATA-2a, 5399 | 5418 |
 | DATA-4b | 4 | AR aging as a saved skill: a chain of `data_fetch`, `data_query` and `make_document` | STANDARD | AGENT-SAFE | `DATASETS_ORGS` | advisory until the save path of D224 rung 1 names its test | A new chat runs "AR aging" as one saved call and gets the same totals and file as rung 2 | DATA-2b to DATA-2e | 5419 |
 | DATA-5a | 5 | The paging mark of an MCP tool, certified by an admin with the mail question, and the MCP walk | HIGH (egress) | AGENT-SAFE | `MCP_PAGING_ORGS` | `test_data_fetch_mcp.py` (new) | A fake server of 3 pages lands every item. A tool with no certified mark is refused. A tool marked as mail is refused | DATA-2b | 5420 |
@@ -1028,11 +1085,17 @@ currency, and the file total refuses a mix. A base-currency (`bcy_*`) field
 is money only where the row has no currency field. Otherwise it is a number. The fences of DATA-3a are `test_data_fetch.py` and
 `test_api_projection.py`.
 
+**Built.** DATA-3a-ref (task 5560), dark behind `DATASETS_ORGS` and
+`CONNECTION_MODEL_ORGS`. `fetch._approved_model` reads the approved model once
+for each fetch, and `fetch.with_refs` writes the ref of §6.1. The answer of
+`data_fetch` does not change. The fences are `test_data_fetch.py` and
+`test_data_fetch_r8.py` (R8).
+
 Two parts are not built in DATA-2b:
 
 - The `usage_event` of each fetch at price 0 (§13). A later slice writes it,
   with the one of each query.
-- A sub-agent holds no dataset tool. DATA-3b gives it both tools.
+- A sub-agent holds no `data_fetch`. DATA-3b-2 (task 5562) plans it.
 
 **Built.** DATA-2c (task 5410), dark behind `DATASETS_ORGS`:
 
@@ -1102,14 +1165,15 @@ timeout 900 uv run pytest -q -rs tests/unit/test_document_dataset_tables_r8.py
 timeout 900 uv run pytest -q -rs tests/unit/test_data_query_r8.py
 # DATA-3a
 timeout 600 uv run pytest -q tests/unit/test_data_fetch.py tests/unit/test_api_projection.py
-# DATA-3a-ref
-timeout 900 uv run pytest -q -rs tests/unit/test_data_fetch.py tests/unit/test_data_fetch_r8.py
-# DATA-3d
-timeout 600 uv run pytest -q tests/unit/test_api_projection.py tests/unit/test_data_fetch.py tests/unit/test_api_connect_salesforce.py
-# DATA-3b
-timeout 900 uv run pytest -q tests/unit/test_subagent_contract.py tests/unit/test_api_connections_r8.py
+# DATA-3a-ref (the R8 file in its own process)
+timeout 600 uv run pytest -q tests/unit/test_data_fetch.py
+timeout 900 uv run pytest -q -rs tests/unit/test_data_fetch_r8.py
+# DATA-3b-1
+timeout 900 uv run pytest -q tests/unit/test_subagent_contract.py tests/unit/test_spawn_api_tools.py tests/unit/test_spawn_subagents.py tests/unit/test_flag_registry.py tests/unit/test_flag_doc_sorted.py tests/unit/test_integrations_env_hardening.py
+timeout 900 uv run pytest -q -rs tests/unit/test_data_query_r8.py
 # DATA-3c
-timeout 600 uv run pytest -q tests/unit/test_mirror_chat_tools.py
+timeout 600 uv run pytest -q tests/unit/test_mirror_chat_tools.py tests/unit/test_caps4_files_mirror.py tests/unit/test_salesforce_mirror_fence.py tests/unit/test_tool_schema_diet.py
+timeout 900 uv run pytest -q -rs tests/unit/test_mirror_chat_r8.py
 # DATA-4a
 timeout 600 uv run pytest -q tests/unit/test_compute_run.py
 # DATA-4b: advisory until the save path names its test. Run the rung 2 suites

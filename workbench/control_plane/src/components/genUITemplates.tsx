@@ -54,6 +54,8 @@ import {
 } from "@/lib/report";
 import { hasMoreToTheRight } from "@/lib/scrollCue";
 import PlanCardBody from "@/components/PlanCardBody";
+import FormPreviewCard from "@/components/FormPreviewCard";
+import { CrmSetupPath, CrmSetupUnderstood } from "@/components/genui/CrmSetupCards";
 import Badge from "@/components/ui/Badge";
 import RecommendedBadge, { RECOMMENDED_RING } from "@/components/RecommendedBadge";
 import { pickedFromAnswer } from "@/lib/askAnswers";
@@ -274,6 +276,26 @@ export const TEMPLATE_CATALOG: TemplateSpec[] = [
     summary: "The hello a new member sees in the assistant, with three chips: Show me around, What can you do here?, I'll look around. The server writes it as the chat's first row. An agent does not emit it.",
     data: "{ chips:[{ id('tour'|'ask'|'look'), label }] }",
     family: "result",
+  },
+  // ── A form that Mira made (CRM-M10 WF-6b, task 5906) ─────────────────────
+  {
+    name: "formPreview",
+    summary: "A web form that the CRM made, as a picture of its page, with Open. The data holds the form id only. The server writes it after a new form. An agent does not emit it.",
+    data: "{ form_id }",
+    family: "result",
+  },
+  // ── The CRM setup chat (CRM-SET SET-1b, task 6264) ───────────────────────
+  {
+    name: "crmSetupUnderstood",
+    summary: "\"What I understood\": one fact of the member's business on each line, with its source. A pencil edits a line, and \"That's right\" sends the lines back — pair with hitl. It writes nothing.",
+    data: "{ title?, facts:[{ text, source? }] }",
+    family: "waits",
+  },
+  {
+    name: "crmSetupPath",
+    summary: "\"Your sales path\": each pipeline as a row of stage chips with a win chance. The member renames, adds or removes a chip, and Apply sends the plan back for crm_apply_setup — pair with hitl. It writes nothing.",
+    data: "{ title?, question?, pipelines:[{ name, kind?('deal'|'lead'), stages:[{ name, type?('open'|'ongoing'|'on_hold'|'won'|'lost'), win_chance? }] }] }",
+    family: "waits",
   },
 ];
 
@@ -1172,6 +1194,10 @@ export const OWN_HEAD_TEMPLATES: ReadonlySet<string> = new Set([
   // The hello (WS-BUD BUD-1) draws no head at all: the chat's title says Welcome.
   // It is here so the frame adds no generic "Card" header over its chips.
   "buddyHello",
+  // A form that Mira made (WF-6b). Its file draws the head.
+  "formPreview",
+  // The CRM setup cards (SET-1b). `genui/CrmSetupCards.tsx` draws the head.
+  "crmSetupUnderstood", "crmSetupPath",
 ]);
 
 /** The dot of a report's milestone, by its state (`make_document`'s states). */
@@ -1971,6 +1997,9 @@ export const TEMPLATE_REGISTRY: Record<string, TemplateRenderer> = {
   report: (data) => <ReportTemplate data={data} />,
   reminderCard: (data, ctx) => <ReminderCard data={data} ctx={ctx} />,
   buddyHello: (data, ctx) => <BuddyHello data={data} ctx={ctx} />,
+  formPreview: (data) => <FormPreviewCard data={data} />,
+  crmSetupUnderstood: (data, ctx) => <CrmSetupUnderstood data={data} ctx={ctx} />,
+  crmSetupPath: (data, ctx) => <CrmSetupPath data={data} ctx={ctx} />,
 };
 
 /** Render a template node, or an inert fallback if the name is unknown. */

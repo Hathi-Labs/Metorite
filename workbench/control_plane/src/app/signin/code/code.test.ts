@@ -176,5 +176,11 @@ describe("the code page is reachable, and only while OTP is armed", () => {
     // The provider is also called with the canonical value, so the address the
     // send leg normalises is already normal.
     expect(signInForm).toMatch(/signIn\(p\.id,\s*\{\s*email:\s*canonical/);
+    // Task 6341: the Aroh card (`ArohForm`) is a second write site. It holds
+    // the same rule, so a code is never burned on Aroh either.
+    const aroh = signInForm.split("// ══ The Aroh ")[1] ?? "";
+    expect(aroh).toContain("canonicalOtpIdentifier(email)");
+    expect(aroh).toMatch(/setItem\(\s*OTP_EMAIL_STORAGE_KEY,\s*canonical,?\s*\)/);
+    expect(aroh).toMatch(/signIn\(emailProvider\.id,\s*\{\s*email:\s*canonical/);
   });
 });

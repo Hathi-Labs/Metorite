@@ -336,7 +336,7 @@ async def test_a_failed_stored_read_logs_and_answers_none(monkeypatch, where) ->
 
     monkeypatch.setattr(gdb, "tenant_session", lambda *a, **kw: _Session())
     monkeypatch.setattr(my_day_loop, "_read_day", boom if where == "read_day" else read_day)
-    monkeypatch.setattr(planner, "_org_zone", boom if where == "org_zone" else org_zone)
+    monkeypatch.setattr(planner, "org_zone", boom if where == "org_zone" else org_zone)
     monkeypatch.setattr(store, "read_latest_run", boom)
     logged: list[tuple[str, dict]] = []
     monkeypatch.setattr(chat_brief._log, "warning",

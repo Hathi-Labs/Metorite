@@ -293,7 +293,7 @@ describe("P1-4: the focus goes into the form and comes back", () => {
   it("wires the rules into the panel and the form, through the shell's command seam", () => {
     const panel = source("components", "DecisionPanel.tsx");
     expect(panel).toMatch(
-      /if \(giveBack === 0\) return;[\s\S]{0,200}focusAfterClose\(opener\.current, waitBox\.current\?\.querySelector\("button"\) \?\? null, \(el\) =>\s*openerReachable\(el as unknown as Placed, \(x, y\) => document\.elementFromPoint\(x, y\)\)/,
+      /if \(giveBack === 0\) return;[\s\S]{0,200}focusAfterClose\(opener\.current, waitBox\.current\?\.querySelector\("button"\) \?\? document\.querySelector<HTMLElement>\("\[data-wait-open\]"\), \(el\) =>\s*openerReachable\(el as unknown as Placed, \(x, y\) => document\.elementFromPoint\(x, y\)\)/,
     );
     expect(panel).toContain("<div ref={waitBox}>");
     // F2: each open, and each W while open, focuses "Who"; the opener stays.

@@ -193,7 +193,9 @@ class _Board(_Gateway):
         does NOT filter by ``client_via``, so the edge's own check is tested."""
         rows = list(self.runs)
         if pairs.get("needs_agent") == "true":
-            rows = [r for r in rows if r["state"] in ("queued", "answered", "stopping")]
+            # SW-121e2: a row that carries the gateway's own reason passes too.
+            rows = [r for r in rows if r["state"] in ("queued", "answered", "stopping")
+                    or r.get("needs_agent") is not None]
         status = pairs.get("status")
         if status == "stale":  # the derived state, as the route reads it
             rows = [r for r in rows if r["state"] == "stale"]
@@ -519,6 +521,19 @@ class TestMyWork:
             (held, "held_by_you", _uuid(5104)),
             (free, "assigned", None),
         ]
+
+    async def test_y2b_a_run_whose_addressee_is_gone_is_listed(self, board):
+        """SW-121e2 (spec §5.13.8, "The gone addressee"). The gateway's
+        ``needs_agent`` ``addressee_gone`` gives the row ``run_addressee_gone``,
+        also on an ``awaiting`` run, and the run keeps the key on its open
+        question. Mutation M-e2-4: drop the entry of ``WAITING_REASONS``."""
+        gone = _uuid(7110)
+        board.tasks[gone] = _task_row(gone)
+        board.runs = [{**_run(_uuid(5110), gone, state="awaiting", status="awaiting"),
+                       "needs_agent": "addressee_gone"}]
+        rows = await _work()
+        assert [(r["task_id"], r["reason"], r["run_id"]) for r in rows] == [
+            (gone, "run_addressee_gone", _uuid(5110))]
 
     async def test_y3_a_waiting_run_of_another_client_is_not_listed(self, board):
         theirs = _uuid(7201)

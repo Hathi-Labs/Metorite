@@ -838,6 +838,8 @@ def _mailbox_namespaces() -> tuple[str, ...]:
       ``key(ns, account_id, message_id)``.
     * ``email_ingestion/llm_cap.py``: the daily budget count,
       ``key(ns, account_id, day)``.
+    * ``transport/imap_inline_files.py``: the place in the old mail,
+      ``key(ns, account_id, "place")``.
 
     The HTML, the inline pictures and the attachment bytes carry a message row
     id, not the mailbox id. They end within one hour. The imports are local,
@@ -847,9 +849,10 @@ def _mailbox_namespaces() -> tuple[str, ...]:
     from gateway.routes.email.automation.engine import BLANK_RULE_NAMESPACE
     from gateway.routes.email.automation.replyzero import STATUS_BACKOFF_NAMESPACE
     from gateway.routes.email.digest import BRIEF_CACHE_NAMESPACE
+    from gateway.routes.email.transport.imap_inline_files import NAMESPACE
 
     return (BRIEF_CACHE_NAMESPACE, STATUS_BACKOFF_NAMESPACE,
-            BLANK_RULE_NAMESPACE, BUDGET_NAMESPACE)
+            BLANK_RULE_NAMESPACE, BUDGET_NAMESPACE, NAMESPACE)
 
 
 def _redis() -> Any:

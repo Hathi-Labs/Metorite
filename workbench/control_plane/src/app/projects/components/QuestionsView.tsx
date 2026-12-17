@@ -73,6 +73,7 @@ import {
   taskHref,
   asksLine,
   whyTag,
+  goneOfRow,
   agentName,
 } from "../lib/agentQuestions";
 import {
@@ -557,7 +558,7 @@ export function QuestionsView({
             <ul className="divide-y divide-border rounded-md border border-border bg-card">
               {group.rows.map((row) => {
                 const done = sent[row.activity_id] ?? null;
-                const tag = whyTag(row.why, row.addressee);
+                const tag = whyTag(row.why, row.addressee, row.addressee_gone === true);
                 const second = runLine(row, now);
                 return (
                   <li
@@ -611,6 +612,7 @@ export function QuestionsView({
                       answer={done}
                       open
                       canAnswer={row.can_answer}
+                      addresseeGone={goneOfRow(row)}
                       archiveMine={answerRoute(row) === "archive-approval" && !noArchiveDecision}
                       kind={row.question.kind}
                       busy={busy === row.activity_id}

@@ -635,6 +635,80 @@ def test_r8_a_publish_of_draft_files_needs_their_hash(world) -> None:
     assert _draft(world, built) == (APP, _sha(APP))
 
 
+# ── STU-IDE-PUB (task 5989). The body that the Studio editor posts ────────
+
+
+async def _editor_body(user: UserContext, pid: str, notes: str = "  v1  ") -> dict[str, Any]:
+    """The body of ``publishDraft`` in ``src/lib/studio/publish.ts``, built as the
+    editor builds it: the notes trimmed, ``based_on`` from the draft read, and
+    ``files_based_on`` from the files read, with no key for a draft with no files."""
+    pkg = await _call(user, packages.get_package, package_id=pid)
+    read = await _call(user, packages.get_draft_files, package_id=pid)
+    assert not isinstance(pkg, HTTPException) and not isinstance(read, HTTPException)
+    body: dict[str, Any] = {"notes": notes.strip(), "based_on": pkg["package"]["manifest_hash"]}
+    if read["draft_files_sha256"]:
+        body["files_based_on"] = read["draft_files_sha256"]
+    return body
+
+
+async def _post_publish(user: UserContext, pid: str, body: dict[str, Any]) -> Any:
+    return await _call(user, packages.publish, package_id=pid, request=_Request(body))
+
+
+def test_r8_the_editor_body_publishes_an_app_with_code(world) -> None:
+    """The fault: the editor sent {notes, based_on} only, so every app with code got 409."""
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        await _put(ana, pid, APP)
+        old = await _post_publish(ana, pid, {"notes": "", "based_on": (await _editor_body(ana, pid))["based_on"]})
+        body = await _editor_body(ana, pid)
+        return pid, old, body, await _post_publish(ana, pid, body)
+
+    pid, old, body, got = _run(world, go)
+    assert _is_http(old, 409, "draft_changed") and old.detail["reason"] == "files_unnamed", old
+    assert set(body) == {"notes", "based_on", "files_based_on"}
+    assert not isinstance(got, HTTPException), got.detail
+    assert _versions(world, pid) == [(1, APP, _sha(APP), "auto")]
+
+
+def test_r8_the_editor_body_with_a_stale_files_hash_is_409(world) -> None:
+    """The member saw one version of the files. Mira then wrote another. Nothing goes live."""
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        first = await _put(ana, pid, APP)
+        body = await _editor_body(ana, pid)
+        assert body["files_based_on"] == first["draft_files_sha256"]
+        await _put(ana, pid, APP_TWO, based_on=first["draft_files_sha256"])
+        return pid, await _post_publish(ana, pid, body)
+
+    pid, got = _run(world, go)
+    assert _is_http(got, 409, "draft_changed"), got
+    assert got.detail.get("reason") != "files_unnamed"
+    assert _versions(world, pid) == []
+
+
+def test_r8_the_editor_body_of_an_app_with_no_files_names_no_files_hash(world) -> None:
+    """A draft with no files reads ``draft_files_sha256`` null. The editor then sends no
+    ``files_based_on``. The hash of an empty map is NOT the answer: the store compares with null."""
+    ana = _user("ana", world.a)
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        body = await _editor_body(ana, pid)
+        empty = await _post_publish(ana, pid, {**body, "files_based_on": hashlib.sha256(b"{}").hexdigest()})
+        return pid, body, empty, await _post_publish(ana, pid, body)
+
+    pid, body, empty, got = _run(world, go)
+    assert "files_based_on" not in body
+    assert _is_http(empty, 409, "draft_changed"), empty
+    assert not isinstance(got, HTTPException), got.detail
+    assert _versions(world, pid) == [(1, None, None, "auto")]
+
+
 # ── G16b: a chat publishes the files that its plan card names ──────────────
 
 
@@ -738,3 +812,125 @@ def test_r8_a_chat_publishes_the_files_that_its_plan_card_names(world, chat,
     assert second["ok"] is False and second["code"] == "draft_changed", second
     assert second["errors"][0]["message"] == st._PKG_FILES_MOVED
     assert len(_versions(world, pid)) == 1, "the file save after the plan published nothing"
+
+
+# ── The publish card of the code-first flow ────────────────────────────────
+
+
+def test_r8_one_version_gives_its_files_to_its_owner_only(world, app_engine) -> None:  # noqa: F811
+    """``GET /studio/packages/{id}/versions/{n}?files=1``: the files of THAT version, not of the draft and
+    not of the live one. Without the key, the answer holds none. Another member, and the same address in
+    another org, read nothing."""
+    _assert_non_priv(app_engine)
+    ana, bob, ana_in_b = _user("ana", world.a), _user("bob", world.a), _user("ana", world.b)
+
+    async def go() -> dict[str, Any]:
+        pid = await _create(ana)
+        await _publish(ana, pid)  # version 1 holds no files
+        saved = await _put(ana, pid, APP)
+        await _publish(ana, pid, files_based_on=saved["draft_files_sha256"])
+        await _put(ana, pid, APP_TWO, based_on=saved["draft_files_sha256"])
+
+        async def read(user: UserContext, version: str, **kw: Any) -> Any:
+            return await _call(user, packages.get_version, package_id=pid, version=version, **kw)
+
+        out = {"one": await read(ana, "1", files="1"), "two": await read(ana, "2", files="1"),
+               "plain": await read(ana, "2"), "bob": await read(bob, "2", files="1"),
+               "b": await read(ana_in_b, "2", files="1"), "none": await read(ana, "9", files="1")}
+        async with tenant_session(world.b) as db:
+            out["store_b"] = await store.version_files(db, ana.email, pid, 2)
+        async with tenant_session(world.a) as db:
+            out["store_bob"] = await store.version_files(db, bob.email, pid, 2)
+        return out
+
+    got = _run(world, go)
+    assert got["one"]["files"] == {} and got["two"]["files"] == APP
+    assert got["two"]["version"]["version"] == 2 and "manifest" in got["two"]["version"]
+    assert "files" not in got["plain"]
+    for key in ("bob", "b", "none"):
+        assert isinstance(got[key], HTTPException) and got[key].status_code == 404, (key, got[key])
+    assert got["store_b"] == {} and got["store_bob"] == {}
+
+
+def test_r8_the_publish_card_publishes_what_it_showed_or_nothing(
+    world, app_engine, monkeypatch,  # noqa: F811
+) -> None:
+    """The code-first flow on the real routes and store. The first publish and an update each show one card,
+    and no plan card shows. A save that lands while the card is open is never published, though the member
+    pressed Publish: the store compares the two hashes of the card under its row lock. The next card says
+    what changed since. Mutation: send the hash of a read after the card -> red (version 3 holds the
+    files that no card showed)."""
+    _assert_non_priv(app_engine)
+    ana = _user("ana", world.a)
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", world.a)
+    app = FastAPI()
+    app.include_router(studio_router)
+
+    async def as_member(request: Request) -> UserContext:
+        return UserContext(email=request.headers.get("X-User-Email", ""), role=UserRole.EMPLOYEE,
+                           access=build_access(["feature:studio"]), organization_id=world.a)
+
+    app.dependency_overrides[get_current_user] = as_member
+    real = httpx.AsyncClient
+    monkeypatch.setattr(st.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.ASGITransport(app=app), **kw))
+    monkeypatch.setattr(st, "_current_user_email", lambda: _email("ana"))
+    monkeypatch.setattr(st, "_run_org", lambda: world.a)
+    plans = _Plans()
+    monkeypatch.setattr(st, "_plan_redis", lambda: plans)
+    monkeypatch.setattr(st, "_UNWITHDRAWN", {})
+    cards: list[dict[str, Any]] = []
+    during: list[Callable[[], Awaitable[Any]]] = []
+
+    async def card(title, detail="", context="", **kw):
+        cards.append({"title": title, "context": str(context), **kw})
+        if during:
+            await during.pop()()
+        return True
+
+    async def clear(ctx=None) -> bool:
+        return False
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", card)
+    monkeypatch.setattr(ask_tools, "confirmation_channel_open", lambda: True)
+    monkeypatch.setattr(egress, "write_must_show_card", clear)
+    monkeypatch.setattr(egress, "chat_is_held", clear)
+
+    unseen = {**APP_TWO, "screens/Secret.tsx": "export default () => null\n"}
+
+    async def go() -> dict[str, Any]:
+        pid = await _create(ana)
+        saved = await _put(ana, pid, APP)
+        token = bind_tenant(world.a)
+        try:
+            first = await st.studio_publish(pid)
+            same = await st.studio_publish(pid)
+            two = await _put(ana, pid, APP_TWO, based_on=saved["draft_files_sha256"])
+
+            async def race() -> None:
+                landed = await _put(ana, pid, unseen, based_on=two["draft_files_sha256"])
+                assert not isinstance(landed, HTTPException), landed.detail
+
+            during.append(race)
+            raced = await st.studio_publish(pid)
+            after_race = len(_versions(world, pid))
+            update = await st.studio_publish(pid)
+        finally:
+            release_tenant(token)
+        return {"pid": pid, "first": first, "same": same, "raced": raced, "after": after_race,
+                "update": update}
+
+    got = _run(world, go)
+    pid = got["pid"]
+    assert got["first"]["ok"] and got["first"]["version"] == 1, got["first"]
+    assert got["same"]["ok"] is False and "live already" in got["same"]["errors"][0]["message"], got["same"]
+    assert got["raced"]["ok"] is False and got["raced"]["errors"][0]["message"] == st._PUBLISH_MOVED, got["raced"]
+    assert got["after"] == 1, "the raced publish wrote nothing"
+    assert got["update"]["ok"] and got["update"]["version"] == 2, got["update"]
+    assert [c["title"] for c in cards] == ["Publish Visits?", "Publish version 2 of Visits?",
+                                           "Publish version 2 of Visits?"]
+    assert all(c["plan"]["kind"] == "publish" for c in cards)
+    texts = [r["text"] for c in cards[1:2] for g in c["plan"]["groups"] for r in g["rows"]]
+    assert "Secret" not in texts and "Secret" in [r["text"] for r in cards[2]["plan"]["groups"][0]["rows"]]
+    assert cards[2]["plan"]["since"] == ["Secret: new screen"]
+    assert [(v, files) for v, files, _sha256, _r in _versions(world, pid)] == [(1, APP), (2, unseen)]

@@ -477,7 +477,11 @@ async function compileInSlot(code: string, limits: CompileLimits): Promise<Compi
     logLevel: "silent",
     legalComments: "none",
     // Keep the bundle honest: no process.env leakage into artifact code.
-    define: { "process.env.NODE_ENV": '"production"' },
+    // ⚠️ `lib/icons.tsx` reads the brand when it loads (AROH-10h, task 6080),
+    // and a frame has no `process`. The empty brand is Metorite: a frame draws
+    // Lucide in each brand, and the bundler drops each Phosphor glyph.
+    // Fence: `lib/iconPackFrames.test.ts`.
+    define: { "process.env.NODE_ENV": '"production"', "process.env.NEXT_PUBLIC_BRAND": '""' },
     plugins: [
       {
         name: "artifact-virtual-entry",

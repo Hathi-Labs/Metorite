@@ -112,7 +112,9 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) WIN=1 ;; *) WIN=0 ;; esac
 # matches it reaches a person or a third party, so it stays OFF here.
 # tests/unit/test_dev_up.py fails when the two copies differ. MAIL holds
 # CRM_FORMS_MAIL_ORGS, which has no EMAIL in its name (CRM-FORMS S13a).
-HELD='(WHATSAPP|MEETING_BOT|EMAIL|MAIL|REACH_|INVITE|CUSTOMER_CONSOLE|SELF_SERVE|SIGNUP|GMAIL|MSFT|SYNC|SEND|OUTBOUND|NOTIFY|PUSH|DIGEST|WEBHOOK|SMS|SCHEDULER)'
+# FILE_SWEEP reaches no person. It deletes each stored file that its own database
+# does not name, so a copy of production must never run it (STU-FILE slice 5).
+HELD='(WHATSAPP|MEETING_BOT|EMAIL|MAIL|REACH_|INVITE|CUSTOMER_CONSOLE|SELF_SERVE|SIGNUP|GMAIL|MSFT|SYNC|SEND|OUTBOUND|NOTIFY|PUSH|DIGEST|WEBHOOK|SMS|SCHEDULER|FILE_SWEEP)'
 SWITCH='^(NEXT_PUBLIC_[A-Z0-9_]+|[A-Z0-9_]+_ENABLED|[A-Z0-9_]+_LENS|IDENTITY_CUTOVER|ACB_GRAPH_TENANT_BIND)$'
 # Also OFF here: the Console bootstrap needs the Console database, and the
 # local stack does not run one.
@@ -193,6 +195,14 @@ orgs_on() {
 # SWITCH pattern, so production's flags cannot carry it. The stack on this PC holds
 # two made-up orgs, so a fixed line here flips no box. APP_REQUESTS_ORGS=* is the
 # same for the list "Waiting for you" of MCP-P1b-1, so the owner can preview it.
+# CALENDAR_EVENTS=true (gateway) and NEXT_PUBLIC_CALENDAR_EVENTS=1 (web app) turn on the
+# calendar EVENT STORE only. CALENDAR_EVENTS is not in the SWITCH pattern, so the flags file
+# cannot carry it. The flags file has no NEXT_PUBLIC_CALENDAR_EVENTS line, so the fixed line
+# sets it. Production sets the web half in deploy/gcp/env/workbench.env.local.template.
+# Without them a local stack made no calendar event, and the demo seed printed "CALENDAR_EVENTS
+# is off". Calendar sync to Google and Outlook stays off: every CALENDAR_SYNC_* name is an org
+# list that defaults to empty, and no line here sets one. This stack holds made-up orgs, so
+# the fixed lines flip no box. Fence: tests/unit/test_dev_up.py (TestCalendarEvents).
 # The direct-write key of AI Studio (STU-D2b). Both halves need the same key: the web app
 # signs the proof, and the gateway checks it. The key is NOT in this repo and NOT in the
 # flags file. The operator sets DEV_UP_STUDIO_DIRECT_KEY in the shell that starts the
@@ -301,6 +311,7 @@ gateway_env() {
     "EXECUTIVE_EMAILS=$ME" \
     "STUDIO_ORGS=*" \
     "APP_REQUESTS_ORGS=*" \
+    "CALENDAR_EVENTS=true" \
     "GATEWAY_URL=http://127.0.0.1:$GW_PORT" \
     "FORMS_PUBLIC_BASE_URL=http://localhost:$GW_PORT" \
     "GATEWAY_SESSION_SECRET=dev-session-$TOKEN"
@@ -309,6 +320,20 @@ gateway_env() {
   tool_build_env
   profile_env root
   model_url_env
+  maps_env
+}
+
+# maps_env: the street map file of the stack (STU-MAPS MAPS-1a D6, task 6249).
+# The default is the fixture of 11c (8 tiles), so a map draws with no build.
+# DEV_UP_MAPS_PMTILES names another file, such as the 22 MB `local` build:
+#   bash scripts/maps/build_street_map.sh local C:/maps-data/street_map_local.pmtiles
+#   DEV_UP_MAPS_PMTILES=C:/maps-data/street_map_local.pmtiles bash scripts/dev_up.sh --restart gateway
+# The map routes stay dark until MAPS_ORGS or CRM_MAP_ORGS holds the org
+# (DEV_UP_ORGS_ON="MAPS_ORGS").
+maps_env() {
+  local f="${DEV_UP_MAPS_PMTILES:-$REPO/tests/fixtures/maps/street_map_fixture.pmtiles}"
+  [ "$WIN" = 1 ] && f="$(cygpath -m "$f" 2>/dev/null || printf '%s' "$f")"
+  printf 'MAPS_PMTILES_PATH=%s\n' "$f"
 }
 
 # DEV_SIGNED_IN_EMAIL: the member that src/lib/gateway.ts signs in as when the
@@ -321,6 +346,7 @@ web_env() {
     "GATEWAY_INTERNAL_TOKEN=$TOKEN" \
     "EXECUTIVE_EMAILS=$ME" \
     "DEV_SIGNED_IN_EMAIL=$ME" \
+    "NEXT_PUBLIC_CALENDAR_EVENTS=1" \
     "NEXT_TELEMETRY_DISABLED=1"
   studio_key_env
   profile_env workbench
@@ -706,7 +732,9 @@ while IFS='|' read -r ext nsp; do
   nsp="${nsp%$'\r'}"
   # A name may hold a hyphen: uuid-ossp. The SQL below quotes the name.
   [[ "$ext" =~ ^[a-z0-9_-]+$ && "$nsp" =~ ^[a-z0-9_]+$ ]] || continue
-  if printf '%s\n' "$available" | grep -qxF "$ext"; then
+  # No pipe here (task 6088). grep -q stops at the first match, printf can then
+  # die of SIGPIPE, and pipefail reads that as "not in the image".
+  if grep -qxF "$ext" <<<"$available"; then
     q -c "CREATE SCHEMA IF NOT EXISTS \"$nsp\"; CREATE EXTENSION IF NOT EXISTS \"$ext\" WITH SCHEMA \"$nsp\" CASCADE" < /dev/null
   else
     echo "extension $ext is not in the image, so it is skipped"

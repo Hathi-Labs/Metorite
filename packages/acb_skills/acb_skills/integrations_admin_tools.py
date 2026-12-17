@@ -330,6 +330,26 @@ async def _get(path: str, params: dict[str, str] | None = None) -> _Reply:
     return await _send("GET", path, params=params)
 
 
+async def my_agent_connections() -> tuple[list[dict[str, Any]], str]:
+    """The member's own live agent connections, as the route gives them, and
+    ``""``. Or no row, and the sentence that says why.
+
+    For another tool of the chat (FORGE-W4, ``skill_projects.agent_starts``),
+    so one seam reads ``GET /agent-access/connections``. The route needs an
+    active member of the bound organization and no other right. It answers 404
+    while agent access is off. Each text in a row is of other people."""
+    try:
+        reply = await _get(MY_AGENTS_PATH)
+    except _Refused as exc:
+        return [], str(exc)
+    if not reply.ok:
+        return [], str(_fail(reply).get("error") or _SHAPE)
+    rows = _list_of(reply, "connections")
+    if rows is None:
+        return [], _SHAPE
+    return [row for row in rows if isinstance(row, dict)], ""
+
+
 # ── The plain words of a refusal ────────────────────────────────────────────
 
 

@@ -138,7 +138,7 @@ def seed_github_row(
             "scope_kind, status, provider_meta, connected_by) VALUES (CAST(:o AS uuid), "
             "'github', 'integrations', 'org', :s, CAST(:m AS jsonb), 'admin@gh.test') "
             "ON CONFLICT (organization_id, provider, owning_app, scope_kind, "
-            "(COALESCE(member_email, ''))) DO UPDATE SET status = EXCLUDED.status, "
+            "(COALESCE(member_email, '')), account_key) DO UPDATE SET status = EXCLUDED.status, "
             "provider_meta = EXCLUDED.provider_meta RETURNING id"),
             {"o": org, "s": status, "m": json.dumps(meta)}).scalar_one())
 

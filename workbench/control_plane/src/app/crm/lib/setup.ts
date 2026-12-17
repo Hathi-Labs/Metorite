@@ -53,6 +53,16 @@ export type HubAction = {
   dialog?: { then: ResetThen; title: string };
 };
 
+/**
+ * True when the action empties the CRM. Each one opens the start-over dialog,
+ * so `dialog` is the whole rule. The hub draws such a button in the danger
+ * style (CRM clean-up 1c). "Connect Zoho" from Native mode is one. "Connect
+ * Zoho" on a CRM that holds no records has no dialog and is not.
+ */
+export function removesRecords(action: HubAction): boolean {
+  return action.dialog !== undefined;
+}
+
 export const ACTIONS: Record<HubActionId, HubAction> = {
   "use-metorite": {
     id: "use-metorite",

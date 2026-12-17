@@ -767,9 +767,8 @@ def _seed_shared_room(admin_engine, *, org_id: str, actor_email: str,
     ``group:<slug>`` subject — so ``resolve_session_access``'s expansion touches
     ``chat_session_participant`` (the participant read), ``org_group_member`` and
     ``app_user`` (the ``_GROUP_MEMBER_SQL`` group leg), ALL FORCE-RLS'd after
-    phases 3+4. ``org_group`` itself is RLS-EXEMPT (``gen_tenant_migration``:
-    "carries organization_id since 138"), so the group ROW is readable unbound —
-    the members are not. Every INSERT stamps ``organization_id`` explicitly: the
+    phases 3+4. ``org_group`` itself has had RLS since migration 776 (it was EXEMPT
+    before), so a bound read is needed for the group ROW too, and the members. Every INSERT stamps ``organization_id`` explicitly: the
     phase-1 DEFAULT reads the unset GUC (NULL) as the admin, and these tables are
     NOT NULL / FORCE-RLS'd after promotion."""
     _seed_active_member(admin_engine, org_id=org_id, email=actor_email,
@@ -1811,10 +1810,13 @@ _PARITY_GAP_SQL = """
 
 #: The reverse gap (H6a review P2): an ACTIVE membership whose email has no
 #: active ``app_user`` row in the same org. The Console upsert
-#: (``console_resolve._UPSERT_MEMBERSHIP_SQL``) writes one when it places an
-#: email in a second org: the row takes the DEFAULT 'active'. Then flag ON
+#: (``console_resolve._UPSERT_MEMBERSHIP_SQL``) wrote one when it placed an
+#: email in a second org: the row took the DEFAULT 'active'. Then flag ON
 #: sees two active orgs and denies, and flag OFF binds the ``app_user`` org.
 #: The forward read above cannot see this shape. Run it before the flip.
+#: Task 6336 closed that source: the projection write is now an UPDATE of an
+#: active or invited row (``access.TOUCH_OWN_MEMBERSHIP_SQL``). Rows written before
+#: it can still exist, so this read stays.
 _REVERSE_GAP_SQL = """
     SELECT lower(ui.email)          AS email,
            m.organization_id::text  AS org

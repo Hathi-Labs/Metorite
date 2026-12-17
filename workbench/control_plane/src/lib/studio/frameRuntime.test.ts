@@ -37,7 +37,8 @@ import * as KitToast from "./kit/toast";
 import { arrowFor } from "@/components/ui/SelectButton";
 import { ENTITY_ICONS } from "@/components/ui/EntityPill";
 
-import { FRAME_CSP, buildSrcDoc } from "@/lib/theme/sandbox-frame";
+import { FRAME_CSP, SCREEN_MAP_CSP, buildSrcDoc } from "@/lib/theme/sandbox-frame";
+import { SCREEN_ICON_CAP } from "@/components/SandboxedHtml";
 import { THEME } from "@/lib/theme/themes";
 
 import { buildFrameBundle, buildFrameCss, buildScreenRuntime, kitClosure } from "./frameBuild";
@@ -51,10 +52,12 @@ import {
   KIT_MARKDOWN_SHIM,
   KIT_PICKER_SHIM,
   KIT_WRITES_SHIM,
+  MAP_KIT_ICON_NAMES,
   frameAliasCss,
   frameMarkup,
   refusedIn,
   refusedSpecifier,
+  screenIconNames,
 } from "./frameRuntime";
 import { openThroughParent } from "./kitLink";
 
@@ -315,6 +318,14 @@ describe("the frame stylesheet (L4 pin 3)", () => {
     expect(artifact).toContain("button, .cc-btn {");
     expect(screen).not.toContain("button, .cc-btn {");
     expect(screen).not.toContain(".cc-card {");
+    // STU-MAPS MAPS-1a done-when 2: a screen with the map fact gets FRAME_CSP plus `worker-src blob:` and nothing
+    // more. The artifact frame keeps FRAME_CSP with the fact too. Mutation: drop `maps &&` or `kind === "screen" &&`
+    // from the CSP pick of buildSrcDoc -> red.
+    const mapScreen = buildSrcDoc("<div></div>", THEME, "light", {}, "classic", "screen", true);
+    expect(mapScreen).toContain(`content="${SCREEN_MAP_CSP}"`);
+    expect(SCREEN_MAP_CSP.slice(FRAME_CSP.length)).toBe("; worker-src blob:");
+    expect(buildSrcDoc("<div></div>", THEME, "light", {}, "classic", "artifact", true)).toContain(`content="${FRAME_CSP}"`);
+    expect(screen).not.toContain("worker-src");
   });
 
   it("puts the stylesheet before the root, and escapes a closing tag", () => {
@@ -452,7 +463,24 @@ describe("the runtime asset of a screen (L1a D3)", () => {
       .map((m) => m[1].replace(/(^|-)([a-z0-9])/g, (_, _dash, c: string) => c.toUpperCase()));
     expect(templated).toEqual(["Table2", "ArrowRight"]);
     expect([...new Set([...literal, ...pills, ...arrows, ...templated])].sort()).toEqual([...KIT_ICON_NAMES].sort());
+    // STU-FILE slice 8: the map of a screen holds each kit name and room for the names of the screen.
+    // Mutation (2026-12-09): set the screen cap back to 40 -> red, and the Download icon of FileView goes.
+    expect(SCREEN_ICON_CAP - KIT_ICON_NAMES.length).toBeGreaterThanOrEqual(30);
   }, 60_000);
+
+  // STU-MAPS MAPS-1a D3. Mutation: drop "RotateCw" from MAP_KIT_ICON_NAMES -> red, and Try again loses its icon.
+  it("names each icon that the map part draws, and sends them only to a screen that imports the map", () => {
+    const part = "src/components/ui/MapView.tsx";
+    const literal = kitIconLiterals([part]);
+    const text = readFileSync(path.join(ROOT, part), "utf8");
+    for (const m of text.matchAll(/\bicon=\{([^}]*)\}/g)) for (const q of m[1].matchAll(/"([A-Z][A-Za-z0-9]+)"/g)) literal.add(q[1]);
+    expect([...literal].sort()).toEqual([...MAP_KIT_ICON_NAMES].sort());
+    const files = { "index.tsx": '<Icon name="Truck" />' };
+    expect(screenIconNames(files, true)).not.toContain("RotateCw");
+    const withMap = screenIconNames(files, true, true);
+    // The names of the screen, then the names of the map, then the kit: the cap never drops a zoom button.
+    expect(withMap.slice(0, 1 + MAP_KIT_ICON_NAMES.length)).toEqual(["Truck", ...MAP_KIT_ICON_NAMES]);
+  });
 });
 
 // L1a D5 and L1b D7. Mutations: drop the preventDefault of `openThroughParent`, or
@@ -580,6 +608,64 @@ describe("the door of the frame logs an unknown action (STU-CF-R3)", () => {
       expect(Object.keys(got)).toEqual(["0"]);
     } finally {
       console.error = real;
+      g.window = before;
+    }
+  });
+});
+
+// STU-FILE Q6 (slice 7, task 5775). The door of the frame asks the parent for a file through cc.door, and refuses a
+// write that holds bytes before any post, with console.error. Mutation (2026-12-09): drop the `holdsBytes` check
+// of `frameDoor().run` -> "refuses a run with a File" turns red.
+describe("the door of the frame and a file (STU-FILE Q6)", () => {
+  it("maps pickFile, file and download to cc.door, and refuses a run with a File before any post", async () => {
+    const { frameDoor } = await import("./screenRuntime");
+    const calls: unknown[][] = [];
+    const preview = new ArrayBuffer(2);
+    const bytes = new ArrayBuffer(3);
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    g.window = { cc: { door: {
+      read: async () => [],
+      run: async (...a: unknown[]) => { calls.push(["run", ...a]); return { ok: true }; },
+      pickFile: async (o: unknown) => { calls.push(["pickFile", o]); return { id: "f1", name: "r.jpg", mime: "image/jpeg", size: 9, preview }; },
+      file: async (r: unknown) => { calls.push(["file", r]); return { name: "a.pdf", mime: "application/pdf", size: 3, bytes }; },
+      download: async (r: unknown) => { calls.push(["download", r]); return true; },
+    } } };
+    const logged: unknown[][] = [];
+    const real = console.error;
+    console.error = (...a: unknown[]) => { logged.push(a); };
+    try {
+      const door = frameDoor();
+      const ref = { object: "expense", record: "r", field: "receipt", id: "f1" };
+      expect(await door.pickFile!({ object: "expense", field: "receipt" })).toEqual({ id: "f1", name: "r.jpg", mime: "image/jpeg", size: 9, preview });
+      expect(await door.file!(ref)).toEqual({ name: "a.pdf", mime: "application/pdf", size: 3, bytes });
+      expect(await door.download!(ref)).toBe(true);
+      const refused = await door.run("object:expense.create", { data: { receipt: new File([new Uint8Array([1])], "r.png") } });
+      expect(refused).toEqual({ ok: false, message: "Pick the file with door.pickFile first, then save its {id}." });
+      expect(logged).toEqual([["Pick the file with door.pickFile first, then save its {id}."]]);
+      expect(calls.map((c) => c[0])).toEqual(["pickFile", "file", "download"]);
+    } finally {
+      console.error = real;
+      g.window = before;
+    }
+  });
+
+  // Dark: off STUDIO_FILE_UPLOAD_ORGS the SDK has no file method, so the door has none and `FileField` says so.
+  // Mutation (2026-12-10): give `frameDoor` a pickFile that throws, whatever the SDK holds -> red.
+  it("has no file method when the SDK has none, and a run goes on as before", async () => {
+    const { frameDoor } = await import("./screenRuntime");
+    const { canPick } = await import("./kit/fileFieldModel");
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    const ran: unknown[][] = [];
+    g.window = { cc: { door: { read: async () => [], run: async (...a: unknown[]) => { ran.push(a); return { ok: true }; } } } };
+    try {
+      const door = frameDoor();
+      expect([door.pickFile, door.file, door.download]).toEqual([undefined, undefined, undefined]);
+      expect(canPick(door)).toBe(false);
+      await door.run("object:expense.create", { data: { receipt: new File([new Uint8Array([1])], "r.png") } });
+      expect(ran).toHaveLength(1);
+    } finally {
       g.window = before;
     }
   });

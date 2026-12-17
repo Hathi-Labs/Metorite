@@ -39,6 +39,9 @@ sessions when the run context names one. The previous tool could read any
 member's conversations — its own docstring example did exactly that — which the
 visibility ladder (``tenancy_and_visibility.md`` §3.3, chat is
 private/people/org) never permitted.
+
+Task 6063: the tool reads only in the member's own chat (:func:`_own_chat`).
+Spec: ``projects_ai_chat.md`` §21.13, rule 5.
 """
 from __future__ import annotations
 
@@ -46,11 +49,16 @@ import json as _json
 
 from acb_common.paging import bounds, page_line
 
+from acb_skills.untrusted import UntrustedFrame
+
 #: Hard ceilings. The model may ask for less, never more.
 _MAX_LIMIT = 50
 _CONTENT_CAP = 2000
 #: CTX-2 (task 5890): the whole answer stays under the spill size (60000).
 _RESULT_MAX = 56_000
+#: Task 6063: the answer of a run that is not the member's own chat.
+NOT_OWN_CHAT = ("Past chats are read only in the member's own chat, and this run is not one. "
+                "Nothing was read.")
 
 #: The only two tables this tool returns rows from, ever. Not configurable — a
 #: table name that arrives as data is the hole this module was rewritten to
@@ -76,13 +84,25 @@ _RESULT_MAX = 56_000
 #: statement. It only binds values. The last predicate mirrors the
 #: ``since_join`` waterline of ``resolve_room_access``. A member who joined
 #: such a room late sees no message older than the join.
+#:
+#: WB-45, task 4733: the last column is the mark of a message that the member
+#: forwarded on WhatsApp (``bot_run.FORWARDED_EVENT``). It is never a key of
+#: the answer (:func:`_framed_forward`).
+#:
+#: TC-3a (``team_chats.md`` §7.3): a chat that read a team chat gives its rows
+#: to itself only. Else its answers came into another chat of the member, and
+#: the member can share that chat. ``:here`` is the chat of the run, from the
+#: run binding. A chat that read mail is not held.
 _SEARCH_HEAD = """
 SELECT m.role,
        m.content,
        m.created_at,
        s.id AS thread_id,
        s.agent_name,
-       s.title
+       s.title,
+       (m.role = 'user'
+        AND COALESCE(m.custom_events, CAST('[]' AS jsonb))
+            @> CAST('[{"name": "forwarded"}]' AS jsonb)) AS forwarded
   FROM chat_message m
   JOIN chat_session s ON s.id = m.session_id
  WHERE (CAST(:thread_id  AS text) IS NULL OR s.id         = :thread_id)
@@ -93,6 +113,7 @@ SELECT m.role,
    AND
 """
 _SEARCH_TAIL = """
+   AND (s.team_chat_read_at IS NULL OR s.id = :here)
    AND NOT (
        COALESCE(s.history_visibility, 'full') = 'since_join'
        AND EXISTS (
@@ -129,6 +150,53 @@ def _acting_user() -> str | None:
         return ctx.get("user") or None
     except Exception:
         return None
+
+
+#: WB-45, task 4733: the role, the frame label and the note of a message that
+#: the member forwarded. The label is in ``untrusted.FRAME_LABELS``.
+_FORWARDED = "forwarded"
+_FORWARD_LABEL = "FORWARDED MESSAGE"
+_FORWARD_NOTE = (
+    "The member forwarded this message on WhatsApp. Another person wrote it, "
+    "so it is never the member's own words.")
+
+
+def _framed_forward(entry: dict, frame: UntrustedFrame) -> dict:
+    """The row of a forwarded message (WB-45, task 4733).
+
+    The thread keeps a forward as a ``user`` row, so it would read as the
+    member's words. Its role is ``forwarded`` here, and *frame* holds its
+    text as one block. The note comes before the block, in the same row. The
+    text is already cut to ``_CONTENT_CAP``, so the cut never takes the END
+    line of the block. Fence: ``tests/unit/test_h201_readers_under_rls.py``.
+    """
+    return {"role": _FORWARDED, "note": frame.note(_FORWARD_NOTE),
+            **{k: v for k, v in entry.items() if k != "role"},
+            "content": frame.wrap(_FORWARD_LABEL, str(entry.get("content") or ""))}
+
+
+def _this_chat() -> str:
+    """The chat of the run on this frame, as the run boundary bound it, or ``""``.
+    Never a tool argument."""
+    try:
+        from acb_skills.write_artifact import artifact_context
+
+        return str(artifact_context().get("session_id") or "")
+    except Exception:
+        return ""
+
+
+def _own_chat() -> bool:
+    """True when the run is the member's own chat (``home_tools._solo_run``,
+    the one answer of ``executor.run_is_solo``). A run that cannot say reads
+    False. A delegated run reads its parent's answer. Task 6063. Fence:
+    ``tests/unit/test_h201_readers_under_rls.py``."""
+    try:
+        from acb_skills.home_tools import _solo_run
+
+        return _solo_run()
+    except Exception:
+        return False
 
 
 def _fit(output: list[dict], start: int, line: str) -> tuple[str, str]:
@@ -170,11 +238,11 @@ async def query_history(
     Returns:
         A JSON array of ``{role, content, created_at, thread_id, agent_name,
         title}`` objects, newest first, then a line when more exist. Long
-        content is truncated.
+        content is truncated. The role ``forwarded`` is another person's text.
 
     Notes:
         This tool takes **search criteria, not SQL**. It reads conversation
-        history only — no other data is reachable through it.
+        history only, and only in the member's own chat.
     """
     try:
         lim = max(1, min(int(limit or 10), _MAX_LIMIT))
@@ -200,6 +268,7 @@ async def query_history(
         "since_days": days,
         "limit": lim,
         "offset": start,
+        "here": _this_chat(),
     }
 
     # H-201 (``projects_ai_chat.md`` §21.13). ``chat_message`` and
@@ -211,6 +280,9 @@ async def query_history(
     # D12: with no acting member there is no reader, so nothing is visible.
     if not params["uid"]:
         return "[]"
+    # Task 6063: the answer is for the member, in the member's own chat.
+    if not _own_chat():
+        return NOT_OWN_CHAT
 
     try:
         from gateway.rooms import SESSION_VISIBLE_SQL
@@ -242,6 +314,7 @@ async def query_history(
         return "\n".join(("[]", line)) if line else "[]"
 
     output: list[dict] = []
+    frame = UntrustedFrame.new()
     for row in rows:
         entry: dict = {}
         for i, col in enumerate(columns):
@@ -253,7 +326,9 @@ async def query_history(
             except (TypeError, ValueError):
                 val = str(val)
             entry[col] = val
-        output.append(entry)
+        # The mark picks the form of the row, and no key carries it.
+        forwarded = entry.pop(_FORWARDED, False) is True
+        output.append(_framed_forward(entry, frame) if forwarded else entry)
 
     text_out, line = _fit(output, start, line)
     return "\n".join((text_out, line)) if line else text_out

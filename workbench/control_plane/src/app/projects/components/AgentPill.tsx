@@ -28,7 +28,8 @@ export interface AgentPillProps extends AgentPillFacts {
   className?: string;
 }
 
-const SIZE = {
+/** The two sizes of an agent chip. `AgentReady` draws the same two. */
+export const AGENT_CHIP_SIZE = {
   xs: { chip: "px-1 py-0.5 text-[10px]", icon: 10 },
   sm: { chip: "px-1.5 py-0.5 text-[10px]", icon: 11 },
 } as const;
@@ -37,13 +38,15 @@ export function AgentPill({ state, size = "xs", className = "", ...facts }: Agen
   const known = asAgentState(state);
   if (!known) return null;
   const { text, title } = agentPillText(known, facts);
-  const visual = agentStateVisual(known);
-  const dims = SIZE[size];
+  // SW-121e3: a gone question draws the neutral `waiting` look. No new colour.
+  const look = known === "awaiting" && facts.gone === true ? "waiting" : known;
+  const visual = agentStateVisual(look);
+  const dims = AGENT_CHIP_SIZE[size];
   return (
     <span
       data-agent-pill={known}
       title={title}
-      className={`${BADGE_SHAPE} max-w-full shrink-0 whitespace-nowrap ${dims.chip} ${agentStateChip(known)} ${className}`}
+      className={`${BADGE_SHAPE} max-w-full shrink-0 whitespace-nowrap ${dims.chip} ${agentStateChip(look)} ${className}`}
     >
       {visual ? <Icon name={visual.icon} size={dims.icon} className="shrink-0" aria-hidden /> : null}
       <span className="truncate">{text}</span>

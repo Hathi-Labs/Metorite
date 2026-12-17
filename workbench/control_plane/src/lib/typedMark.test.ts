@@ -111,6 +111,8 @@ describe("each send path of the chat", () => {
     expect(marked).toEqual([
       // STU-B2c-2c: the ask also passes `onKept`, which carries no mark.
       "autoSend.text, askTyped ? { typed: true, onKept } : { onKept }",
+      // CO-19a: a moved message with files carries the mark of the box it left.
+      "composeMessage(moved.text, att.items), moved.typed ? { typed: true } : undefined",
       "withFiles ? composeMessage(input, att.items) : input, typed ? { typed: true } : undefined",
     ]);
     // Every other call names its words only. HRD-17c: it may add the hold
@@ -121,6 +123,9 @@ describe("each send path of the chat", () => {
     // The composer reads the mark of the box, never a fixed `true`.
     expect(chat).toContain("const typed = composerTyped(boxMarkRef.current);");
     expect(chat).toContain("const askTyped = autoSend.typed === true;");
+    // CO-19a: the move reads the same two sources, and never a fixed `true`.
+    expect(chat).toContain("typed: composerTyped(boxMarkRef.current), via });");
+    expect(chat).toContain('typed: m.typed === true, via: "menu" });');
   });
 
   it("a pill, a choice, a feed starter and a card action go through handleChoice, with no mark", () => {

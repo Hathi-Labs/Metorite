@@ -36,7 +36,10 @@ export function boundaryKey(
     : view.section
       ? `${view.tab}:${view.section}`
       : view.tab;
-  return `${tab}:${view.layout}${pipelineId ? `:${pipelineId}` : ""}`;
+  // The Reports tab keeps its blocks when the pipeline changes: the Funnel card
+  // holds choices of its own (CRX 4d, task 6059).
+  const pipeline = view.tab === "reports" ? null : pipelineId;
+  return `${tab}:${view.layout}${pipeline ? `:${pipeline}` : ""}`;
 }
 
 /** The sentence for this error. A stale tab gets the "updated" words. */

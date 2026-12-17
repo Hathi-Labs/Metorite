@@ -258,12 +258,11 @@ REASONS = tuple(REASON_TEXT)
 #: PERM-1 (task 5527): the text of a reason while ``PERM_READ_GRANT_ORGS`` is on for
 #: the run's org. The reason codes and the counts stay the same. No text names a new
 #: chat, and none says that the reads of a granted system are off (the owner,
-#: 2026-12-07). ``mail`` here names a system that the run held whole: it is set to
-#: always confirm, or no tool of it says it only reads.
+#: 2026-12-07). ``mail`` here names a system that the run left out, because no member
+#: watches it and so none can approve a card (task 6023).
 PERM1_REASON_TEXT: dict[str, str] = {
-    "mail": ("This chat read mail, so this system is not in this message. An admin set it "
-             "to ask before each tool, or none of its tools says it only reads. Say so in "
-             "one sentence."),
+    "mail": ("This message reads mail, and no member can approve a step here, so this "
+             "system is not in it. Say so in one sentence."),
     "asks_each_call": ("This chat read mail, so each tool of this system that can change data "
                        "asks the member's approval. A tool that says it only reads runs with "
                        "no approval."),
@@ -341,6 +340,18 @@ MIRROR_LINE = (
     "and its field keys. Then read its records with mirror_read_records, or count them "
     "with mirror_count_records. Each answer says how old the copy is."
 )
+
+
+#: CSY-12 (§3.6): the text of ``unreachable`` for a server whose breaker is open.
+#: ``{since}`` is the time of its first failed turn, ``HH:MM`` in UTC. It wins
+#: over the CSY-13 text (:func:`unanswered_text`), because this message made no
+#: try: "could not reach this system ... in this message" would be false. The
+#: CSY-13 rule of this message still holds in its breaker form: the outage
+#: started at ``{since}``, so it is no cause of a message before then
+#: without a tool result that shows it.
+NOT_ANSWERING_TEXT = ("This system has not answered since {since} UTC, so this message did not "
+                      "try it. Say so, and do not guess its data. Do not give it as the cause of "
+                      "a message before {since} UTC unless a tool result here shows that.")
 
 
 #: CSY-13 (task 5299, §3.6): the parts of the line of a server that did not
@@ -451,12 +462,30 @@ def source_rule(line: str) -> str:
     return f"  When you answer from this system, end the answer with this line: {line}"
 
 
+#: LCJ-1f (task 5998): the key of the offer line among the reason lines. A
+#: server name holds ``a-z``, ``0-9`` and ``-`` only, so no server takes it,
+#: and the ``~`` puts the line after each server line.
+TALLY_OFFER_KEY = "~connect-tally"
+#: LCJ-1f: the one line that tells the model how to answer a question about
+#: Tally books while the org has no Tally computer. It names no server, no
+#: tool route and no port. A pinned text.
+TALLY_OFFER_LINE = (
+    "- TallyPrime: No computer with TallyPrime is connected to this organization. "
+    "When the member asks about Tally books, tell the member this. "
+    "Then offer to start the guide integrations.connect-tally. "
+    "It opens Connect Tally, where the member can connect a computer."
+)
+
+
 def reason_line(label: str, name: str, reason: str, detail: Unanswered | None = None,
-                *, reads_granted: bool = False, link: LinkNote | None = None) -> str:
+                *, reads_granted: bool = False, link: LinkNote | None = None,
+                since: int | None = None) -> str:
     """One line for a server that is out of reach: its label and the fixed text of
     its reason. An unknown reason gives no line. CSY-13: *detail* gives the
-    ``unreachable`` line the time and the last chat tool call. With no
-    *detail*, the bytes are those of CSY-5. PERM-1: *reads_granted* True picks
+    ``unreachable`` line the time and the last chat tool call. CSY-12: *since*,
+    the epoch seconds of the first failed turn of a server whose breaker is
+    open, gives :data:`NOT_ANSWERING_TEXT`, and it wins over *detail*. With
+    neither, the bytes are those of CSY-5. PERM-1: *reads_granted* True picks
     the text of :data:`PERM1_REASON_TEXT`. False, the default, keeps the bytes."""
     if reason == LINK_NO_POLL:
         shown = escape(" ".join(str(label or name or "").split())) or escape(name)
@@ -466,7 +495,14 @@ def reason_line(label: str, name: str, reason: str, detail: Unanswered | None = 
         text = PERM1_REASON_TEXT.get(reason, text)
     if text is None:
         return ""
-    if reason == "unreachable" and detail is not None:
+    if reason == "asks_each_call":
+        # TC-3a: this reason comes from the mark of the chat, so it names it.
+        from acb_skills.egress import in_words_of_mark
+
+        text = in_words_of_mark(text)
+    if reason == "unreachable" and isinstance(since, int) and since > 0:
+        text = NOT_ANSWERING_TEXT.format(since=datetime.fromtimestamp(since, UTC).strftime("%H:%M"))
+    elif reason == "unreachable" and detail is not None:
         text = unanswered_text(detail)
     shown = escape(" ".join(str(label or name or "").split())) or escape(name)
     return f"- {shown} ({escape(name)}): {text}"

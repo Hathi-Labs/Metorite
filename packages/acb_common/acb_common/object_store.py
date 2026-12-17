@@ -48,15 +48,27 @@ other value turns the store off.
 whether a caller may use the store. Each call raises
 :class:`ObjectStoreDisabled` when it is off, so no caller writes by accident.
 
-**Async.** boto3 is synchronous. Each call runs in a worker thread. The key
-check runs on the caller's frame before the thread starts, so a refused key
-never reaches the store.
+**Async.** boto3 is synchronous. Each call runs in a thread of the one pool of
+this seam (:func:`_run`, :data:`POOL_THREADS` threads). The key check runs on
+the caller's frame before the thread starts, so a refused key never reaches
+the store.
+
+**The pool is bounded, and it is not the default pool of asyncio** (STU-FILE
+slice 2). The default pool holds about 6 threads on the production box, and
+each ``asyncio.to_thread`` call of the process shares it. A store that does not
+answer holds a thread until the read timeout (60 s). So with the default pool, a
+few slow downloads made each other ``to_thread`` call of the gateway wait. Now
+only the calls of this seam wait. Fence: ``test_object_store.py``
+(``test_a_stalled_store_never_holds_the_default_thread_pool`` and
+``test_the_seam_uses_its_own_thread_pool_only``).
 
 No other module may import an S3 client. The fence greps the tree.
 """
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import hashlib
 import json
 import re
@@ -66,7 +78,10 @@ import urllib.parse
 import urllib.request
 import uuid
 import weakref
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -76,7 +91,9 @@ _log = get_logger("acb_common.object_store")
 
 __all__ = [
     "Chunks",
+    "ListedKey",
     "ObjectKeyRefused",
+    "ObjectListStopped",
     "ObjectNotFound",
     "ObjectStoreDisabled",
     "ObjectStoreError",
@@ -88,6 +105,7 @@ __all__ = [
     "get_bytes",
     "head",
     "iter_chunks",
+    "list_keys",
     "new_key",
     "put_bytes",
     "put_file",
@@ -136,6 +154,10 @@ class ObjectNotFound(ObjectStoreError):
     """No object at that key."""
 
 
+class ObjectListStopped(ObjectStoreError):
+    """The caller of :func:`list_keys` stopped it before its end."""
+
+
 @dataclass(frozen=True)
 class StoredObject:
     """What a put returns, and what :func:`head` reads."""
@@ -144,6 +166,14 @@ class StoredObject:
     size: int
     content_type: str
     sha256: str | None = None
+
+
+@dataclass(frozen=True)
+class ListedKey:
+    """One object of :func:`list_keys`: its key, and when the store wrote it."""
+
+    key: str
+    modified: datetime
 
 
 def _backend(s: Any) -> str:
@@ -392,6 +422,31 @@ def _fail(op: str, exc: Exception) -> ObjectStoreError:
     return ObjectStoreError(f"the object store refused {op}: {code}")
 
 
+# ── The thread pool ───────────────────────────────────────────────────────────
+
+#: The threads of the pool of this seam. The serve route of Studio holds at most
+#: 6 streams and the upload route at most 6 puts, and the close of a stream
+#: that a client left takes a thread beside its read. A call past the bound
+#: waits for a thread, and it holds no thread of another part of the process.
+POOL_THREADS = 12
+
+#: A thread starts only when a call needs it, so a store that is off costs none.
+_POOL = ThreadPoolExecutor(max_workers=POOL_THREADS, thread_name_prefix="object-store")
+
+
+def _start(fn: Callable[..., Any], *args: Any) -> asyncio.Future[Any]:
+    """Start *fn* in a thread of :data:`_POOL`, with the context of the caller,
+    as ``asyncio.to_thread`` does. Each call of this seam comes here."""
+    context = contextvars.copy_context()
+    return asyncio.get_running_loop().run_in_executor(
+        _POOL, functools.partial(context.run, fn, *args))
+
+
+async def _run(fn: Callable[..., Any], *args: Any) -> Any:
+    """Run *fn* in a thread of :data:`_POOL` and answer its result."""
+    return await _start(fn, *args)
+
+
 # ── The calls ─────────────────────────────────────────────────────────────────
 
 
@@ -415,7 +470,7 @@ async def put_bytes(
     if len(data) > _cap(max_bytes):
         raise ObjectTooLarge(f"{len(data)} bytes is over the cap")
     key = new_key(app, suffix=suffix, organization_id=organization_id)
-    return await asyncio.to_thread(_sync_put_bytes, key, data, content_type)
+    return await _run(_sync_put_bytes, key, data, content_type)
 
 
 def _sync_put_file(key: str, path: Path, content_type: str) -> StoredObject:
@@ -446,7 +501,7 @@ async def put_file(
     if p.stat().st_size > _cap(max_bytes):
         raise ObjectTooLarge(f"{p.stat().st_size} bytes is over the cap")
     key = new_key(app, suffix=suffix, organization_id=organization_id)
-    return await asyncio.to_thread(_sync_put_file, key, p, content_type)
+    return await _run(_sync_put_file, key, p, content_type)
 
 
 def _sync_get(key: str, max_bytes: int) -> bytes:
@@ -473,7 +528,7 @@ async def get_bytes(key: str, *, organization_id: str | None = None, max_bytes: 
     if not enabled():
         raise ObjectStoreDisabled("the object store is off")
     check_key(key, organization_id=organization_id)
-    return await asyncio.to_thread(_sync_get, key, max_bytes)
+    return await _run(_sync_get, key, max_bytes)
 
 
 def _sync_open(key: str, byte_range: tuple[int, int] | None) -> Any:
@@ -514,7 +569,7 @@ async def iter_chunks(
     if not enabled():
         raise ObjectStoreDisabled("the object store is off")
     check_key(key, organization_id=organization_id)
-    body = await asyncio.to_thread(_sync_open, key, byte_range)
+    body = await _run(_sync_open, key, byte_range)
     return Chunks(body, chunk_size)
 
 
@@ -540,8 +595,11 @@ class Chunks:
     **The close never runs on the event loop.** A close waits for the lock of
     the buffer, and a read in flight holds that lock until the store answers
     (up to the read timeout of 60 s). So :meth:`aclose` hands the close to a
-    thread, and a cancel of the caller does not stop it. :attr:`closing` is
-    done when the body is closed, and so when no read is in flight.
+    thread of the pool of this seam, and a cancel of the caller does not stop
+    it. :attr:`closing` is done when the body is closed, and so when no read is
+    in flight. A close that waits for a thread never waits for ever: a read
+    that holds the lock has a thread already, and a read with no thread yet
+    holds no lock.
     """
 
     def __init__(self, body: Any, chunk_size: int) -> None:
@@ -571,7 +629,7 @@ class Chunks:
         if self._closed:
             raise StopAsyncIteration
         try:
-            block = await asyncio.to_thread(self._body.read, self._chunk_size)
+            block = await _run(self._body.read, self._chunk_size)
         except BaseException:
             await self.aclose()
             raise
@@ -590,9 +648,65 @@ class Chunks:
         # Before the thread starts: a drop of this object must not close the
         # body on the event loop.
         self._finalizer.detach()
-        self._closing = asyncio.get_running_loop().run_in_executor(
-            None, _close_quietly, self._body)
+        self._closing = _start(_close_quietly, self._body)
         await asyncio.shield(self._closing)
+
+
+def _sync_list(prefix: str, token: str | None) -> tuple[list[tuple[str, Any]], str | None]:
+    """One page of the list under *prefix*: each key with its time, and the
+    token of the next page, or None at the end."""
+    kwargs: dict[str, Any] = {"Bucket": _bucket(), "Prefix": prefix}
+    if token is not None:
+        kwargs["ContinuationToken"] = token
+    try:
+        page = _CREDS.client().list_objects_v2(**kwargs)
+    except ObjectStoreError:
+        raise
+    except Exception as exc:
+        raise _fail("list", exc) from None
+    entries = [(str(o.get("Key") or ""), o.get("LastModified")) for o in page.get("Contents") or ()]
+    if not page.get("IsTruncated"):
+        return entries, None
+    following = str(page.get("NextContinuationToken") or "")
+    if not following or following == token:
+        raise ObjectStoreError("the list of the object store stopped before its end")
+    return entries, following
+
+
+async def list_keys(app: str, *, organization_id: str | None = None,
+                    stop: Callable[[], bool] | None = None) -> list[ListedKey]:
+    """Each object of the app slug *app* of the caller's tenant (STU-FILE Q9).
+
+    The prefix ``<org>/<app>/`` comes from the tenant check of this seam,
+    never from text of the caller. So a list never holds a key of another
+    organization or of another app, and a key of another shape is left out.
+
+    It reads each page. A page that fails raises, so a list that stops in the
+    middle never reads as a full one. *stop* is asked before each page, and a
+    True raises :class:`ObjectListStopped`, so a job that the process stops
+    does not read a long list to its end. It holds each key in memory, so it is
+    for a background job and not for a request.
+    """
+    if not enabled():
+        raise ObjectStoreDisabled("the object store is off")
+    if not _APP_RE.fullmatch(app or ""):
+        raise ObjectKeyRefused(f"app slug {app!r} is not allowed")
+    org = _tenant(organization_id)
+    found: list[ListedKey] = []
+    token: str | None = None
+    while True:
+        if stop is not None and stop():
+            raise ObjectListStopped("the list was stopped before its end")
+        entries, token = await _run(_sync_list, f"{org}/{app}/", token)
+        for key, modified in entries:
+            m = _KEY_RE.fullmatch(key)
+            if m is None or m.group("org") != org or m.group("app") != app:
+                continue
+            if not isinstance(modified, datetime) or modified.tzinfo is None:
+                raise ObjectStoreError("the list of the object store gives no time of an object")
+            found.append(ListedKey(key, modified))
+        if token is None:
+            return found
 
 
 def _sync_head(key: str) -> StoredObject | None:
@@ -612,7 +726,7 @@ async def head(key: str, *, organization_id: str | None = None) -> StoredObject 
     if not enabled():
         raise ObjectStoreDisabled("the object store is off")
     check_key(key, organization_id=organization_id)
-    return await asyncio.to_thread(_sync_head, key)
+    return await _run(_sync_head, key)
 
 
 def _sync_delete(key: str) -> None:
@@ -631,4 +745,4 @@ async def delete(key: str, *, organization_id: str | None = None) -> None:
     if not enabled():
         raise ObjectStoreDisabled("the object store is off")
     check_key(key, organization_id=organization_id)
-    await asyncio.to_thread(_sync_delete, key)
+    await _run(_sync_delete, key)

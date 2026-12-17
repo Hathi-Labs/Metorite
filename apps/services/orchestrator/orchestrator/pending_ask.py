@@ -388,6 +388,47 @@ def close_thread_asks(
     return int(result.rowcount or 0)
 
 
+#: The kinds of a question card (ASK-1). An approval card is not one:
+#: typed words never approve anything, so a message never closes it here.
+QUESTION_KINDS: tuple[str, ...] = ("questions", "ask_user", "generative_ui")
+
+
+def close_parked_questions(
+    organization_id: str, thread_id: str, actor_email: str,
+) -> list[str]:
+    """Close each PARKED question of *thread_id* that *actor_email* was asked.
+
+    ASK-1 (task 5887): after ``CHAT_ASK_PARK_SECONDS`` the run parked, and a
+    message that the member types then starts a new run. That run reads the
+    words, so the parked card closes, and a late answer finds no waiting row:
+    the card is never answered twice. Only the member that the card asks
+    closes it, and only a question card closes. Returns the closed request
+    ids, so the new run can close each card in each tab. Runs in the caller's
+    tenant. Sync: callers run it in a thread. R8 fence:
+    ``tests/unit/test_pending_ask_store.py``.
+    """
+    from acb_graph import tenant_session  # type: ignore[import-untyped, unused-ignore]
+    from sqlalchemy import text
+
+    who = (actor_email or "").strip().lower()
+    if not organization_id or not thread_id or not who:
+        return []
+    with tenant_session(organization_id) as s:
+        rows = s.execute(
+            text(
+                "UPDATE chat_pending_ask SET state = 'closed', "
+                "  answered_at = COALESCE(answered_at, now()), stored_call = NULL "
+                "WHERE organization_id = CAST(:org AS uuid) AND thread_id = :tid "
+                "  AND state = 'parked' AND actor_email = :who "
+                "  AND kind = ANY(:kinds) "
+                "RETURNING request_id"
+            ),
+            {"org": organization_id, "tid": thread_id, "who": who,
+             "kinds": list(QUESTION_KINDS)},
+        ).all()
+    return [str(r[0]) for r in rows]
+
+
 def read_ask(organization_id: str, request_id: str) -> dict[str, Any] | None:
     """One row of the caller's tenant that still waits, or None."""
     from acb_graph import tenant_session  # type: ignore[import-untyped, unused-ignore]
@@ -496,6 +537,51 @@ def answered_since(organization_id: str, *, thread_id: str, member: str,
     return out
 
 
+#: Task 6226 (reviews of 41961414): each card of one thread and member that
+#: the member approved after a parked card was asked: a bare ``APPROVE`` or an
+#: ``APPROVE <payload>``, whatever its title. The org predicate stands beside
+#: RLS, as in ``move_ask``. It reads the short columns of ``answered_since``:
+#: no payload and no ``stored_call``.
+_APPROVALS_SINCE_SQL = (
+    f"SELECT {_ANSWERED_COLUMNS} FROM chat_pending_ask "
+    "WHERE organization_id = CAST(:org AS uuid) AND thread_id = :tid "
+    "  AND actor_email = :actor AND kind = 'confirmation' AND state = 'answered' "
+    "  AND request_id <> :rid AND answered_at > CAST(:since AS timestamptz) "
+    "  AND (upper(btrim(coalesce(answer, ''))) = 'APPROVE' OR answer LIKE 'APPROVE %') "
+    "ORDER BY answered_at LIMIT :lim"
+)
+#: The most rows that :func:`approvals_since` reads. A caller that gets this
+#: many cannot know that it saw each one, so it fails closed.
+APPROVALS_MAX = 50
+
+
+def approvals_since(organization_id: str, *, thread_id: str, member: str, since: str,
+                    request_id: str) -> list[dict[str, Any]]:
+    """The other cards of *thread_id* that *member* approved after *since*,
+    oldest first: ``request_id``, ``answer`` and ``answered_at``.
+
+    The late Send of a parked plain card (task 6226) reads it before its
+    claim. A newer approved card may have sent the same mail, and no title
+    says which cards send. Sync: callers run it in a thread. R8 fence:
+    ``tests/unit/test_late_plain_card_send_r8.py``."""
+    from acb_graph import tenant_session  # type: ignore[import-untyped, unused-ignore]
+    from sqlalchemy import text
+
+    with tenant_session(organization_id) as s:
+        rows = s.execute(text(_APPROVALS_SINCE_SQL), {
+            "org": organization_id, "tid": thread_id,
+            "actor": (member or "").strip().lower(), "rid": request_id, "since": since,
+            "lim": APPROVALS_MAX,
+        }).fetchall()
+    out = []
+    for r in rows:
+        m = dict(r._mapping)
+        if m.get("answered_at") is not None:
+            m["answered_at"] = m["answered_at"].isoformat()
+        out.append(m)
+    return out
+
+
 def waiting_asks(
     organization_id: str,
     *,
@@ -528,6 +614,71 @@ def waiting_asks(
             params,
         ).fetchall()
     return [_row(r) for r in rows]
+
+
+#: A row in one of these states waits no more.
+SETTLED = ("answered", "closed")
+
+#: How many request ids one settled read takes.
+SETTLED_IDS_MAX = 30
+
+
+def request_ids_of(raw: str) -> list[str]:
+    """The request ids of a comma list that a browser sent: each id has the
+    shape of one (``uuid4().hex``), and there are :data:`SETTLED_IDS_MAX` at
+    most. Anything else drops."""
+    ids = [part.strip() for part in (raw or "").split(",")]
+    return [i for i in ids if _REQUEST_ID.match(i)][:SETTLED_IDS_MAX]
+
+
+def settled_asks(
+    organization_id: str, *, thread_id: str, actor_email: str, request_ids: list[str],
+) -> list[str]:
+    """The ids of *request_ids* whose row PROVES that the card waits no more.
+
+    ASK-1b (task 5887, review P1-2): the chat takes a card away only on this
+    proof. A row that is missing proves nothing: the insert of a live card
+    can fail or be slow, and a read can fail. So only a row of this member,
+    in this thread, that reads ``answered`` or ``closed`` counts. A row of
+    another member is never proof, so a member of a room loses no card that
+    asks somebody else. Sync: callers run it in a thread. R8 fence:
+    ``tests/unit/test_pending_ask_store.py``.
+    """
+    from acb_graph import tenant_session  # type: ignore[import-untyped, unused-ignore]
+    from sqlalchemy import text
+
+    who = (actor_email or "").strip().lower()
+    if not organization_id or not thread_id or not who or not request_ids:
+        return []
+    with tenant_session(organization_id) as s:
+        rows = s.execute(
+            text(
+                "SELECT request_id FROM chat_pending_ask "
+                "WHERE organization_id = CAST(:org AS uuid) AND thread_id = :tid "
+                "  AND actor_email = :who AND request_id = ANY(:ids) "
+                "  AND state = ANY(:settled)"
+            ),
+            {"org": organization_id, "tid": thread_id, "who": who,
+             "ids": list(request_ids), "settled": list(SETTLED)},
+        ).all()
+    return [str(r[0]) for r in rows]
+
+
+def waits_here(request_id: str) -> bool:
+    """True while a run in this process waits on *request_id* now.
+
+    A card can be shown again under its own id: the new-mail card does, when
+    the revise of a chat message did not run
+    (``agent-email-assistant._ask_until_revised``). The insert keeps the old
+    row (``ON CONFLICT DO NOTHING``), so that row still reads ``answered``
+    while the card waits. Then the row is no proof."""
+    try:
+        from orchestrator.executor import _pending_user_input
+
+        fut = _pending_user_input.get(request_id)
+        return fut is not None and not fut.done()
+    except Exception:
+        return False
 
 
 def read_stored_call(organization_id: str, request_id: str) -> dict[str, Any] | None:
@@ -1226,6 +1377,19 @@ async def park(request_id: str, thread_id: str, fut: Any = None) -> bool:
 
         for event in closed_card_text_events(take_park_line(str(row.get("question") or ""))):
             await stream_relay.push_event(thread_id, event, organization_id=org)
+    with contextlib.suppress(Exception):
+        # Task 6226: a parked reply with no answer text says that it waits.
+        # Only where no late Approve goes on in this same reply (RESUME-2b,
+        # case A): there the line would stay in the middle of the resumed
+        # answer, so the save adds it to the row only
+        # (`gateway.chat_fold.persist_final_assistant_message`).
+        from acb_skills.late_approve import late_approve_on
+        from acb_skills.stored_call import chat_resume_on
+
+        from orchestrator.run_end_line import push_waiting_line
+
+        if not (chat_resume_on(org) and late_approve_on(org)):
+            await push_waiting_line(thread_id, organization_id=org)
     with contextlib.suppress(Exception):
         await stream_relay.push_event(thread_id, {
             "type": "RUN_FINISHED", "threadId": thread_id, "parked": True,

@@ -37,6 +37,7 @@ _PATHS = (
     "routes/crm/sync_zoho",
     "routes/email/automation/send_later",
     "routes/knowledge/proposal_expiry",
+    "studio/files_sweep",
 )
 MODULES = tuple("gateway." + path.replace("/", ".") for path in _PATHS)
 

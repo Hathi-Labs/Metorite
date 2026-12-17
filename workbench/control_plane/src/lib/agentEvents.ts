@@ -18,6 +18,8 @@
 
 import { useEffect, useRef } from "react";
 
+import type { TurnPlace } from "@/lib/cardSlots";
+
 // ── Types ──────────────────────────────────────────────────────────────────
 
 export interface AgentEventPayload {
@@ -25,6 +27,8 @@ export interface AgentEventPayload {
   name?: string;
   /** Custom event value */
   value?: unknown;
+  /** ASK-1b: where a question card stands in its reply (`lib/cardSlots.ts` `turnPlaceOf`). */
+  place?: TurnPlace;
   /** Delta text chunk (for onTextDelta) */
   delta?: string;
   /** Tool event data */

@@ -44,7 +44,9 @@ from typing import Any
 from acb_common import get_logger
 
 __all__ = [
+    "BUDGET_CODES",
     "RUN_ERROR_CODES",
+    "budget_code",
     "classify_run_error",
     "classify_status",
     "run_error_event",
@@ -102,14 +104,18 @@ RUN_ERROR_CODES: tuple[str, ...] = (
     # already took THIS member's answer, so the words stay out of the composer.
     "answered_by_you",
     # STU-J3b-2b: a 403 whose reason is `build_cap_exceeded` (the Studio build
-    # used its credits) or `run_ceiling_exceeded`. Each other 403 stays
-    # `permission`.
+    # used its credits). `run_ceiling_exceeded` is `answer_cap`, the last code.
+    # Each other 403 stays `permission`.
     "credit_cap",
     # Task 4731 (WB-45), the browser's own: a 409 whose body names
     # `forwarded_thread`. The thread holds a message that was forwarded on
     # WhatsApp, so the gateway refuses each web run in it, and the card
     # offers no Retry. Each other 409 stays `run_in_progress`.
     "forwarded_thread",
+    # RUN-CEIL-1 (task 4718): a 403 whose reason is `run_ceiling_exceeded`. One
+    # answer used the credits that one answer may use. The work so far is
+    # saved, and the chat offers Continue.
+    "answer_cap",
 )
 
 #: The longest raw text a RUN_ERROR keeps. It is shown inside the fold only.
@@ -194,8 +200,9 @@ def _status_of(exc: BaseException) -> int | None:
     return None
 
 
-#: The 403 reasons that name the credit cap (STU-J3b-2b).
-_CREDIT_CAP_REASONS = frozenset({"build_cap_exceeded", "run_ceiling_exceeded"})
+#: The 403 reasons that name a credit cap, and the code of each one. A Studio
+#: build has a draft (STU-J3b-2b). A chat answer has none (RUN-CEIL-1).
+_CAP_CODES = {"build_cap_exceeded": "credit_cap", "run_ceiling_exceeded": "answer_cap"}
 
 
 def _reason_of(exc: BaseException) -> str | None:
@@ -218,10 +225,9 @@ def _code_of(exc: BaseException) -> str | None:
     if isinstance(exc, asyncio.CancelledError):
         return "cancelled"
     status = _status_of(exc)
-    if status == 403 and _reason_of(exc) in _CREDIT_CAP_REASONS:
-        return "credit_cap"
     if status is not None:
-        return classify_status(status)
+        cap = _CAP_CODES.get(_reason_of(exc) or "") if status == 403 else None
+        return cap or classify_status(status)
     if "ContentFilter" in type(exc).__name__:
         return "model_refused"
     # The OpenAI SDK's errors, by class NAME in the MRO. Importing the SDK
@@ -267,6 +273,31 @@ def classify_run_error(exc: BaseException) -> str:
     return "unknown"
 
 
+#: The codes of a budget refusal (task 6368). Each one ends the turn: no retry,
+#: no recovery call, no repair, and the sibling sub-runs stop
+#: (``acb_llm.budget_stop``).
+BUDGET_CODES: frozenset[str] = frozenset({"credits", "answer_cap", "credit_cap"})
+
+
+def budget_code(exc: BaseException | None) -> str | None:
+    """The budget code that *exc* carries anywhere in its chain, or None.
+
+    It reads every link, not only the first link that names a code. So a
+    402 inside a ``ChatClientException`` or under an ``AgentRunError`` is
+    found. It never raises.
+    """
+    if exc is None:
+        return None
+    try:
+        for cur in _chain(exc):
+            code = _code_of(cur)
+            if code in BUDGET_CODES:
+                return code
+    except Exception:
+        pass
+    return None
+
+
 def run_ref(run_id: str | None = None) -> str:
     """A short id the member can read out. Eight hex characters.
 
@@ -299,6 +330,12 @@ def run_error_event(
         code = classify_run_error(exc) if exc is not None else "unknown"
     if code not in RUN_ERROR_CODES:
         code = "unknown"
+    if code in BUDGET_CODES:
+        # Task 6368: the turn stops, so no sibling and no parent sends again.
+        with contextlib.suppress(Exception):
+            from acb_llm import budget_stop
+
+            budget_stop.note(code)
     ref = run_ref(run_id)
     text = message if message is not None else (str(exc) if exc is not None else "")
     # Logging must not fail the error path.

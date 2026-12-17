@@ -6,8 +6,8 @@
  * start one job with no screen, how to resume a session, and how to read an
  * output line into an event.
  *
- * Template items are a string or `{ if: 'model'|'session', args: [...] }`.
- * A placeholder (`{job}` `{folder}` `{model}` `{session}`) is always a whole
+ * Template items are a string or `{ if: 'model'|'session'|'mcp'|'edits'|'commands', args: [...] }`.
+ * A placeholder (`{job}` `{folder}` `{model}` `{session}` `{mcp}`) is always a whole
  * argument. The job text never passes through a shell.
  *
  * `proof` says what we confirmed, for each of start, resume and parse:
@@ -16,7 +16,7 @@
  *   help      the installed `--help` lists the flag. We did not run it.
  *   untested  we could not confirm it. Treat it as a guess.
  *
- * @typedef {{text?:string,chunk?:boolean,sessionId?:string,done?:boolean,error?:string,limit?:string,question?:string}} Event
+ * @typedef {{text?:string,chunk?:boolean,sessionId?:string,mode?:string,done?:boolean,error?:string,limit?:string,question?:string}} Event
  * @typedef {string|{if?:string,args:string[]}} Item
  * @typedef {{args:Item[],stdin:boolean}} Launch
  * @typedef {{id:string,label:string,programs:string[],versionArgs:string[],
@@ -24,7 +24,8 @@
  *   start:Launch|null,resume:Launch|null,newSessionId:boolean,
  *   parse:(line:string)=>Event|null,
  *   proof:{start:string,resume:string,parse:string},
- *   source:{url:string,date:string},notes:string,custom?:boolean,allowUnsafe?:boolean}} Adapter
+ *   source:{url:string,date:string},notes:string,custom?:boolean,allowUnsafe?:boolean,mcp?:boolean,
+ *   commandsMode?:string}} Adapter
  */
 import path from 'node:path';
 import { homeDir, readJson } from './store.mjs';
@@ -50,7 +51,7 @@ function fail(msg, ev = {}) {
 function parseClaude(line) {
   const o = json(line);
   if (!o) return line.trim() ? { text: line } : null;
-  if (o.type === 'system' && o.session_id && o.subtype === 'init') return { sessionId: o.session_id };
+  if (o.type === 'system' && o.session_id && o.subtype === 'init') return { sessionId: o.session_id, ...(typeof o.permissionMode === 'string' ? { mode: o.permissionMode } : {}) };
   if (o.type === 'rate_limit_event' && o.rate_limit_info && o.rate_limit_info.status && o.rate_limit_info.status !== 'allowed') {
     return { limit: `Claude rate limit: ${o.rate_limit_info.status}` };
   }
@@ -139,17 +140,38 @@ const parsePlain = (line) => (line.trim() ? { text: line } : null);
 
 const model = (...flag) => ({ if: 'model', args: [...flag, '{model}'] });
 
+/**
+ * A job of `foreman watch` reaches Metorite as this machine. `{mcp}` is a file
+ * that names a header command and holds no token. `--strict-mcp-config` drops
+ * every other MCP server, so no other sign-in of the person can take its place.
+ * An entry that can do this sets `mcp: true`, and only Claude Code can today.
+ */
+const claudeMcp = { if: 'mcp', args: ['--mcp-config', '{mcp}', '--strict-mcp-config', '--allowedTools', 'mcp__metorite__*'] };
+
+/**
+ * What Claude Code may do without a person to ask. A folder that a person allowed
+ * with `--commands` gives `auto`: Claude Code checks each command before it runs
+ * it. Any other folder gives `acceptEdits`, with no shell at all: the settings of
+ * a project can allow commands, and a refused tool wins over them. Foreman never
+ * passes a mode that skips the checks.
+ */
+const CLAUDE_SHELLS = ['Bash', 'PowerShell', 'Monitor'];
+const claudeModes = [
+  { if: 'commands', args: ['--permission-mode', 'auto'] },
+  { if: 'edits', args: ['--permission-mode', 'acceptEdits', '--disallowedTools', ...CLAUDE_SHELLS] },
+];
+
 /** @type {Adapter[]} */
 export const ADAPTERS = [
   {
     id: 'claude', label: 'Claude Code', programs: ['claude'], versionArgs: ['--version'],
     status: { args: ['auth', 'status'], loggedIn: (out) => { try { return JSON.parse(out).loggedIn === true; } catch { return null; } } },
-    start: { stdin: true, args: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', { if: 'session', args: ['--session-id', '{session}'] }, model('--model')] },
-    resume: { stdin: true, args: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--resume', '{session}', model('--model')] },
-    newSessionId: true, parse: parseClaude,
+    start: { stdin: true, args: ['-p', ...claudeModes, '--output-format', 'stream-json', '--verbose', { if: 'session', args: ['--session-id', '{session}'] }, claudeMcp, model('--model')] },
+    resume: { stdin: true, args: ['-p', ...claudeModes, '--output-format', 'stream-json', '--verbose', '--resume', '{session}', claudeMcp, model('--model')] },
+    newSessionId: true, parse: parseClaude, mcp: true, commandsMode: 'auto',
     proof: { start: 'live', resume: 'docs', parse: 'live' },
     source: { url: 'https://code.claude.com/docs/en/headless', date: '2026-12-10' },
-    notes: 'acceptEdits lets it edit files and refuses other asks. The line shapes were seen in one live call. The --session-id flag is in `claude --help` (2.1.333), and it is not on the cited page.',
+    notes: 'acceptEdits lets it edit files and refuses other asks. auto lets it run the commands that Claude Code judges safe. The line shapes were seen in one live call. The --session-id flag is in `claude --help` (2.1.333), and it is not on the cited page.',
   },
   {
     id: 'codex', label: 'OpenAI Codex CLI', programs: ['codex'], versionArgs: ['--version'],
@@ -245,14 +267,14 @@ export function getAdapter(id) {
  * Fill a template. Each placeholder is a whole argument.
  * An item with `if` is dropped when its value is missing.
  * @param {Item[]} template
- * @param {{job?:string,folder?:string,model?:string,session?:string}} v
+ * @param {{job?:string,folder?:string,model?:string,session?:string,mcp?:string,edits?:boolean,commands?:boolean}} v
  * @returns {string[]}
  */
 export function expand(template, v) {
   if (v.session !== undefined && !validSessionId(v.session)) throw new Error('The session id is not a valid session id. Start a new job instead.');
   const out = [];
   const put = (s) => {
-    const m = /^\{(job|folder|model|session)\}$/.exec(s);
+    const m = /^\{(job|folder|model|session|mcp)\}$/.exec(s);
     // The job text always starts with a fixed line, so no CLI reads it as an option.
     out.push(m ? (m[1] === 'job' ? `Task:\n${v.job}` : String(v[m[1]])) : s);
   };
@@ -268,7 +290,7 @@ export function expand(template, v) {
 
 /** Fence helper: the start and resume argv of every built-in, with sample values. */
 export function sampleArgv(a) {
-  const v = { job: 'job', folder: 'folder', model: 'm', session: 's' };
+  const v = { job: 'job', folder: 'folder', model: 'm', session: 's', mcp: 'mcp.json', edits: true, commands: true };
   return [a.start, a.resume].filter(Boolean).map((l) => expand(l.args, v));
 }
 

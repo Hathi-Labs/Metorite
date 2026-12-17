@@ -112,10 +112,16 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "TENANT_SESSION_ABORT_MODE",
     # What a service does at start with an empty or public secret (task 574).
     "SECRET_STARTUP_CHECK",
+    # The sign-up rules of a deployment (task 6341): the seats of a signup with
+    # no team size, the max team size, and whether the state is optional.
+    "SIGNUP_DEFAULT_CORE_SEATS",
+    "SIGNUP_MAX_TEAM_SIZE",
+    "SIGNUP_STATE_OPTIONAL",
     # What the agent import gate does with a spawn off the env allowlist (task 691).
     "AGENT_ENV_GATE",
     # Sign-in and access. EXECUTIVE_EMAILS grants the EXECUTIVE role, and
-    # ALLOWED_EMAIL_DOMAIN decides who may sign in at all.
+    # ALLOWED_EMAIL_DOMAIN says which addresses are the company's. It labels
+    # an address and never refuses a sign-in (acb_auth deps.py, task 6315).
     "ALLOWED_EMAIL_DOMAIN", "EXECUTIVE_EMAILS", "ACCESS_LEGACY_FALLBACK",
     "IDENTITY_CUTOVER", "SELF_MUTATION_DISABLED", "WORKSPACE_BASE_DOMAIN",
     "SHARED_TOKEN",
@@ -193,6 +199,20 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # (workbench/control_plane/e2e/touch-targets.spec.ts). A test-only read of
     # the test runner. No integration may write it.
     "TOUCH_OUT",
+    # STU-MAPS 11c (task 6242): the street map file that the map e2e harness
+    # serves in place of the fixture (workbench/control_plane/e2e/maps/
+    # mapHarness.ts). A test-only read of the test runner. No integration may
+    # write it.
+    "MAPS_TILES",
+    # STU-MAPS MAPS-1a D1 and D6 (task 6249): the orgs whose Studio screens and
+    # chat draw a map, and the path of the street map file on the box. The
+    # path names a file of the deployment, so only the operator writes them.
+    # The `CRM_` prefix covers CRM_MAP_ORGS.
+    "MAPS_ORGS", "MAPS_PMTILES_PATH",
+    # STU-MAPS MAPS-2 D1 and D2 (task 6250): the orgs whose Studio screens may
+    # ask for a road route, and the key of hosted openrouteservice. A route
+    # sends coordinates to a third party, so only the owner writes them.
+    "MAPS_ROUTE_ORGS", "MAPS_ORS_API_KEY",
     # WS-FIND FIND-2 (find_engine.md section 8): the orgs whose search hits say
     # how they matched. It changes the order and the text of each answer, so
     # only the owner writes it (work_plan.md section 6 D4).
@@ -218,6 +238,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # child spends model tokens at the org's cost, so only the owner writes it
     # (work_plan.md §6 D4).
     "SPAWN_SUBAGENTS_ORGS",
+    # WS-DATA DATA-3b-1 (task 5416): the orgs whose spawn job may name
+    # `data_query`. It moves which tools a sub-agent holds, so only the owner
+    # writes it (work_plan.md §6 D4).
+    "SUBAGENT_DATA_TOOLS_ORGS",
     # RSA-2 (one_assistant_context.md §10.8): the orgs whose chat runs with no
     # Email or Projects specialist. It moves what the chat can do, so only the
     # owner writes it (work_plan.md §6 D4). The name has no `TOOL_` prefix, so
@@ -237,6 +261,14 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # a held chat in a fresh chat. It opens a way around a hold, so only the
     # owner writes it (work_plan.md §6 D4).
     "CHAT_CONTINUE_ORGS",
+    # chat_organization.md §7.4 CO-19a: the orgs where a member may move a
+    # typed message to a new chat. It changes the chat of each member, so
+    # only the operator writes it. The `CHAT_` prefix covers it too.
+    "CHAT_MOVE_ORGS",
+    # chat_organization.md §7.4 CO-19b: the orgs where the chat offers the
+    # move for a message that looks like a new request. Only the operator
+    # writes it.
+    "CHAT_MOVE_OFFER_ORGS",
     # projects_ai_chat.md §31 VOX-1: the orgs whose chat shows the mic. Each
     # clip draws AI credits, so only the operator writes it.
     "CHAT_VOICE_ORGS",
@@ -252,6 +284,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # §18.10: the orgs whose chat shows a new mail on the card that the member
     # edits. It changes the card of a send, so only the operator writes it.
     "EMAIL_EDIT_CARD_ORGS",
+    # §18.9.2 (task 6226): the orgs where a late Approve of the plain send
+    # card sends its recorded mail. It sends mail, so only the operator writes
+    # it. The `CHAT_` prefix covers it too.
+    "CHAT_LATE_PLAIN_SEND_ORGS",
     # crm_platform.md CRM-Q30c (task 3868): the orgs whose CRM read tools say
     # how old the Zoho mirror of a module is. It changes what the chat reads
     # for the org, so only the operator writes it. The `CRM_` prefix covers it
@@ -270,6 +306,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # credits, so only the operator writes it. The `CRM_` prefix covers it
     # too, and the exact name keeps the fence if that prefix ever narrows.
     "CRM_MODULE_REREAD_ORGS",
+    # proactive_agent.md §13.10, MAP-2 and MAP-3 (tasks 5811 and 5812): the orgs
+    # that get the sales stretch of the Company map. It changes what members of
+    # the org read, so only the operator writes it (gate enforcement-flip).
+    "COMPANY_MAP_ORGS",
     # api_connections.md API-1 (D-API-8): the orgs whose chat may call an
     # outside API through a connection. It opens an egress path for the org,
     # so only the operator writes it.
@@ -303,6 +343,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # files. A wrong folder serves files to the public, so only the owner
     # writes them.
     "LINK_DOWNLOAD_ON", "CONNECTOR_DIST_DIR",
+    # CONN-11f: LINK_DOWNLOAD_MACOS_ON adds the macOS package to that public
+    # download. The owner writes it, as for LINK_DOWNLOAD_ON.
+    "LINK_DOWNLOAD_MACOS_ON",
     # WS-LNK LCJ-1: CONNECT_GUIDE_ORGS shows the guided connect dialogs of a
     # local connector in the Add menu of an org. The owner previews them
     # first, so only the owner writes it.
@@ -362,6 +405,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # function of migration 670. It moves a tenant read, so only the
     # operator writes it.
     "MAIL_SEARCH_INDEX_ORGS",
+    # Task 6027: the orgs whose vector read of company search takes the
+    # exact read or the quantized index of migration 733. It moves a tenant
+    # read, so only the operator writes it.
+    "MAIL_SEARCH_VECTOR_ORGS",
     # FS-2 (task 5829): the orgs whose chat full-text mail read goes in
     # windows, with a time budget. It changes what the read returns, so only
     # the operator writes it.
@@ -378,6 +425,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the org's own OAuth client for an MCP server. It opens a path for a
     # client secret, so only the owner writes it.
     "MCP_OAUTH_OWN_CLIENT_ORGS",
+    # CSY-12: the orgs whose chat keeps the health of each MCP server, skips
+    # a server that stopped answering, and rings the bell of its admin. It
+    # changes the reach of each turn, so only the operator writes it.
+    "MCP_SERVER_HEALTH_ORGS",
     # INT-WALK-2 (integrations_console.md §3.5): the orgs whose console shows
     # the last Test of an MCP row. It changes what an admin reads about each
     # server, so only the operator writes it.
@@ -434,12 +485,20 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # of run_my_fleet. The text tells an agent how to switch accounts on a
     # machine, so only the operator writes it.
     "FLEET_PLAYBOOK_ORGS",
+    # FORGE-2: FORGE_PLAYBOOK_ORGS is the second flag of the topic `foreman`.
+    # The text tells an agent to start other agents on the machine, so only the
+    # operator writes it.
+    "FORGE_PLAYBOOK_ORGS",
     # SW-68a: MY_WORK_PLAN_ORDER_ORGS turns on the plan order of `my_work`. It
     # changes which task an agent takes first, so only the operator writes it.
     "MY_WORK_PLAN_ORDER_ORGS",
     # WS-OPS OPM-1: OPS_APPS_ORGS opens the Operations listings for an org. A
     # tenant that set it could open them for every org on the box.
     "OPS_APPS_ORGS",
+    # FORGE-W4: AGENT_CHAT_START_ORGS lets the chat of an org start a coding
+    # agent on a machine of the member. A tenant that set it could open it for
+    # every org on the box, so only the operator writes it.
+    "AGENT_CHAT_START_ORGS",
     # SW-45: AGENT_CLAIM_SCOPE_MODES warns on or refuses an agent claim outside
     # the member's own apps. A tenant that set it would change the claims of
     # every org, so only the operator writes it.
@@ -510,6 +569,16 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # team channel for an org. A policy decides what the bot posts in a group,
     # so only the owner writes it (D-CHT-6).
     "TEAM_CHANNELS_ORGS",
+    # D271 TC-2a (task 6036): TEAM_CHATS_ORGS opens the history of a work
+    # group for an org. A tenant must not open it, so only the owner writes it.
+    "TEAM_CHATS_ORGS",
+    # D272 TC-WA-1 (task 4485): TEAM_CHATS_CONNECT_ORGS opens Connect WhatsApp
+    # and the door of the link service for an org. WA_GROUP_TRIAL_SECRET is
+    # the key of the wire, and WA_GROUP_TRIAL_CONTROL is the address of the
+    # service. A tenant must not set one, so only the owner writes them.
+    "TEAM_CHATS_CONNECT_ORGS",
+    "WA_GROUP_TRIAL_SECRET",
+    "WA_GROUP_TRIAL_CONTROL",
     # WS-MCP MCP-P1b-1: APP_REQUESTS_ORGS opens the approval store of the app
     # door for an org. A request waits for a member and can then run, so only
     # the owner writes it.
@@ -532,6 +601,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # teammate's agent run. It widens who may write to a run, so only the
     # owner writes it.
     "APP_LEAD_RUNS_ORGS",
+    # WS-MCP FORGE-W6: MCP_FILE_UPLOAD_ORGS lets an outside agent attach a
+    # file to a task. A tenant must not open it for another org, so only the
+    # owner writes it.
+    "MCP_FILE_UPLOAD_ORGS",
     # WS-55 CIV-14b: MCP_IMAGE_UPLOAD_ORGS lets an outside agent upload an
     # image to a task and show it on a question. A tenant must not open it
     # for another org, so only the owner writes it.
@@ -564,6 +637,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-AGA AGA-6: AGENTS_VIEW_ORGS opens the member view of agents for an
     # org. The view reads the agent runs of the org, so only the owner writes it.
     "AGENTS_VIEW_ORGS",
+    # ORG-USAGE-1 (D273): MEMBER_USAGE_ORGS opens the usage report of an org.
+    # The report shows the counts of each member to the admins, so only the
+    # owner writes it.
+    "MEMBER_USAGE_ORGS",
     # WS-MCP SW-102: AGENT_MAP_ORGS opens the map read of the agent runs for
     # an org. The map reads the runs of the org, so only the owner writes it.
     "AGENT_MAP_ORGS",
@@ -574,6 +651,22 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # On, a box token with box:runner writes the health of its box, so only
     # the owner writes it.
     "AGENT_BOX_HEALTH_ORGS",
+    # FORGE-3: FORGE_ORGS lets a member of an org order a start of a coding
+    # agent on a machine. A tenant must not open it for another org, so only
+    # the owner writes it.
+    "FORGE_ORGS",
+    # FORGE-12: FORGE_FIX_ORGS opens the fix of a bug for an org, and binds
+    # the claim of a fix to a pinned box connection. A tenant must not change
+    # it for another org, so only the owner writes it.
+    "FORGE_FIX_ORGS",
+    # FORGE-W8: AGENT_READY_ORGS shows Ready on the board cards of an org and
+    # opens the write of a seen mark. A tenant must not open it for another
+    # org, so only the owner writes it.
+    "AGENT_READY_ORGS",
+    # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
+    # map of its member. A tenant must not open it for another org, so only
+    # the owner writes it.
+    "FOREMAN_MAP_ORGS",
     # EOS-5: AGENT_BLOCKER_NUDGE_ORGS sends an early bell to the members of an
     # org and changes its Needs attention list, so only the owner writes it.
     "AGENT_BLOCKER_NUDGE_ORGS",
@@ -581,6 +674,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # machine and sends a bell to the members and the admins of an org, so
     # only the owner writes it.
     "AGENT_LIMIT_ALERTS_ORGS",
+    # FORGE-W10b: AGENT_ACCOUNT_PRIVACY_ORGS hides the accounts of a machine
+    # from each caller who is not the person of that machine. It changes what
+    # an admin of an org sees, so only the owner writes it.
+    "AGENT_ACCOUNT_PRIVACY_ORGS",
     # WS-MCP SW-108b-1: AGENT_DISPATCH_RECORD_ORGS lets an orchestrator write a
     # dispatch record for an org. A tenant must not open it for another org,
     # so only the owner writes it.
@@ -622,7 +719,7 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-67 OA-3: OCR of a scanned file. It starts a child process for each
     # scan that any member reads, so only the operator writes it
     # (one_assistant_context.md §4).
-    "ATTACHMENT_OCR",
+    "ATTACHMENT_CHECK", "ATTACHMENT_OCR",
     # WS-58 MD-5a: My Day's read cache. It changes what every member's feed
     # serves, so only the operator writes it (my_day_feed.md §8.4 item 7).
     "MY_DAY_CACHE",
@@ -651,6 +748,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # capture run sets them. They choose the look and the size of a capture.
     "HELLO_ACCENT", "HELLO_DENSITY", "HELLO_HEIGHT", "HELLO_NAME",
     "HELLO_SHOTS", "HELLO_THEME", "HELLO_WIDTH",
+    # WF-6b (task 5906): the capture rig of e2e/crm-form-chat.spec.ts. Only a local
+    # capture run sets them. They choose the page, the look and the size of a capture.
+    "FORMCHAT_ACCENT", "FORMCHAT_DENSITY", "FORMCHAT_DOCK", "FORMCHAT_HEIGHT",
+    "FORMCHAT_NAME", "FORMCHAT_PAGE", "FORMCHAT_SHOTS", "FORMCHAT_THEME",
+    "FORMCHAT_WIDTH",
     # STU-L1a (task 4785): the capture rig of e2e/studio-custom-screen.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "CUSTOM_SCREEN_SHOTS",
@@ -660,6 +762,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # STU-L4a (task 4784): the capture rig of e2e/studio-kit-frame.spec.ts.
     # Only a local capture run sets it. It names the folder for the captures.
     "KIT_FRAME_SHOTS",
+    # G16 (the publish card): the capture rig of e2e/studio-publish-card.spec.ts.
+    # Only a local capture run sets it. It names the folder for the captures.
+    "PUBLISH_CARD_SHOTS",
     # STU-CF-R1 (task 5554): the rig of e2e/studio-kit-mount.visual.ts. Only a local capture run
     # sets them. They name the screen, the rows, the width, the name and the folder of a capture.
     "KIT_NAME", "KIT_ROWS", "KIT_SCREEN", "KIT_SHOTS", "KIT_WIDTH",
@@ -742,6 +847,11 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "FAILED", "FORENSICS", "OURS_FAILED", "ROUTES", "SCRATCH", "STAMP",
     "SVC_USER", "UNITS", "UNITS_CHANGED", "VENV_OWNER", "VERIFY_RESTORE",
     "UX_OUT",
+    # Task 5675: the memory block of health-watchdog.sh. It reads each one
+    # from a WATCHDOG_* name (that prefix is on the list too). They set when
+    # the root watchdog restarts a unit, so no tenant may write them.
+    "MEMINFO", "MEM_ALERT_PCT", "MEM_ALERT_TAG", "MEM_LIMIT_ALERT_PCT",
+    "MEM_OOM_WINDOW", "MEM_PRESSURE_PCT", "MEM_RESTART_MIN_PCT",
     # Task 5593: the UX lint of the visual rig (warn, fail or off).
     "UX_LINT",
     # STU-B2c-1: vps_apply.sh holds the key of the Studio direct proof here.
@@ -771,6 +881,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # LIMIT-1b (task 4703): the same reporter finds machine.env on Windows
     # from the profile folder.
     "USERPROFILE",
+    # HARNESS-SWEEP (task 6299): scripts/sweep.py finds Git Bash on Windows
+    # under the Program Files folder. It runs on a developer's machine.
+    "PROGRAMFILES",
     # STU-C10c (task 3094): the settings of scripts/measure_studio_hot.py, a
     # measure for a scratch database. No tenant or tool may write them.
     "MEASURE_HOTS", "MEASURE_MODE", "MEASURE_ORGS", "MEASURE_OUT", "MEASURE_SAMPLES",
@@ -890,6 +1003,12 @@ PLATFORM_ENV_PREFIXES: tuple[str, ...] = (
     # WS-CAL CE-19: an answer from Metorite sends a reply to a real person. A
     # tenant that set it could send replies for every org.
     "CALENDAR_RSVP_ORGS",
+    # MEET-1: a send makes Google or Microsoft mail each guest, a real
+    # person. A tenant that set it could send invites for every org.
+    "CALENDAR_SEND_INVITES_ORGS",
+    # CE-10i-2 (D267): several calendar accounts for one member. A tenant that
+    # set it could turn it on for every org.
+    "CALENDAR_MULTI_ACCOUNT_ORGS",
     # WS-BRIEF BR-1a: the shared job queue. JOB_QUEUE is the switch of the job
     # worker, so a tenant that set it could start the worker for every org.
     "JOB_QUEUE",

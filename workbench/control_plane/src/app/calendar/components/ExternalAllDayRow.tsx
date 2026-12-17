@@ -8,6 +8,7 @@
 import { useState } from "react";
 
 import { allDayRow, entryLabel, type ExternalView } from "../lib/externalEntries";
+import { categoricalAccent } from "@/lib/categorical";
 import { externalLook } from "./externalLook";
 
 export function ExternalAllDayRow({
@@ -38,9 +39,12 @@ export function ExternalAllDayRow({
           onClick={() => onOpen(b.entry.id)}
           title={b.entry.title}
           aria-label={entryLabel(b.entry)}
-          className={`mx-0.5 truncate rounded px-1.5 py-0.5 text-left text-[11px] leading-tight focus-visible:ring-2 focus-visible:ring-ring ${externalLook(b.entry)}`}
+          className={`relative mx-0.5 truncate rounded px-1.5 py-0.5 text-left text-[11px] leading-tight focus-visible:ring-2 focus-visible:ring-ring ${externalLook(b.entry)}`}
           style={{ gridColumn: `${b.from + 2} / ${b.to + 3}`, gridRow: b.lane + 1 }}
         >
+          {b.entry.calendar && !b.entry.declined && !b.entry.cancelled && (
+            <span aria-hidden data-calendar-colour="" className={`absolute inset-y-0 left-0 w-[3px] ${categoricalAccent(b.entry.calendar).dot}`} />
+          )}
           {b.entry.title}
         </button>
       ))}

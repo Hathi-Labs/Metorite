@@ -97,6 +97,17 @@ export function kitPlugin(root: string = ROOT, opts: KitBuildOptions = {}): Plug
   };
 }
 
+/**
+ * The defines of a build of kit code for the frame: the kit closure, and the kit source of a vendor file
+ * (`@cc/ui/maps`, MAPS-1a D3). ⚠️ The empty brand is for `lib/icons.tsx`, which reads the brand when it
+ * loads (AROH-10h, task 6080). A frame has no `process`, and it draws Lucide in each brand. Fence:
+ * `lib/iconPackFrames.test.ts`. One object, so this file holds one direct brand check (`arohLookFence.test.ts`).
+ */
+const KIT_DEFINE: Readonly<Record<string, string>> = Object.freeze({
+  "process.env.NODE_ENV": '"production"',
+  "process.env.NEXT_PUBLIC_BRAND": '""',
+});
+
 function kitOptions(root: string, opts: KitBuildOptions = {}): BuildOptions {
   return {
     minify: opts.minify === true,
@@ -109,7 +120,7 @@ function kitOptions(root: string, opts: KitBuildOptions = {}): BuildOptions {
     jsx: "automatic",
     logLevel: "silent",
     legalComments: "none",
-    define: { "process.env.NODE_ENV": '"production"' },
+    define: { ...KIT_DEFINE },
     tsconfig: path.join(root, "tsconfig.json"),
     plugins: [kitPlugin(root, opts)],
   };
@@ -419,24 +430,68 @@ export interface ScreenVendorBuild {
 }
 
 /**
+ * A script that puts `css` FIRST in the head of the frame, as one `<style>` (MAPS-1a D3). First, so the kit sheet
+ * and the screen sheet in the body come later and win for each class that they define too: a class of the map part
+ * then never beats the order of a shorthand and a longhand of the screen. `style-src 'unsafe-inline'` of the frame
+ * lets a `<style>` element in. A frame with no document (a node test) skips it.
+ */
+export function vendorSheetScript(spec: string, css: string): string {
+  return (
+    `(function(){if(typeof document==="undefined")return;var s=document.createElement("style");` +
+    `s.setAttribute("data-cc-vendor",${JSON.stringify(spec)});s.textContent=${JSON.stringify(css)};` +
+    `var h=document.head||document.documentElement;h.insertBefore(s,h.firstChild);})();\n`
+  );
+}
+
+/** The worker of a package as a classic script: its last `export {…}` comes off (the spike of task 6235). */
+export function classicWorker(src: string): string {
+  return src.replace(/export\s*\{[^}]*\};?\s*(\/\/# sourceMappingURL[^\n]*)?\s*$/, "");
+}
+
+/** The first 12 hex of the sha256 over the source files of a kit build, sorted: the `version` of a kit source. */
+export function kitSourceVersion(root: string, inputs: readonly string[]): string {
+  const hash = createHash("sha256");
+  for (const f of [...inputs].filter((p) => !p.includes("node_modules/")).sort()) {
+    hash.update(f).update("\u0000").update(readFileSync(path.join(root, f))).update("\u0000");
+  }
+  return `kit-${hash.digest("hex").slice(0, 12)}`;
+}
+
+/**
  * One minified IIFE for each curated library. It registers the exports of the library into
  * `__ccScreen.modules[spec]`. React and the libraries that it `needs` come from that table too,
  * so the frame has one React and one `three`.
+ *
+ * MAPS-1a D3 adds two shapes:
+ *
+ * - **A package with a worker and a sheet** (`maplibre-gl`). The file puts the sheet of the package first in the head,
+ *   and gives `setWorkerUrl` a `blob:` URL of the worker with the suffix `#.cjs`. The frame has `connect-src 'none'`,
+ *   so the engine cannot fetch its worker. It has `worker-src blob:` with the `studio_maps` fact only.
+ * - **A kit source** (`source: "kit"`, `@cc/ui/maps`). The build bundles its repo file with the kit plugin: the
+ *   icon shim, the `next/link` shim, and the refusal of a network call. Each other library of the list comes from the
+ *   frame, so the engine goes in once. The sheet of the file is the frame CSS of its own source files
+ *   (`buildFrameCss`), first in the head. Its `version` is the sha256 of those files (`kitSourceVersion`).
  */
 export async function buildScreenVendors(root: string = ROOT, only?: readonly string[]): Promise<ScreenVendorBuild[]> {
   const fromFrame = (spec: string) => `module.exports = globalThis.${SCREEN_RUNTIME_GLOBAL}.modules[${JSON.stringify(spec)}];\n`;
   return Promise.all(
     SCREEN_VENDOR_IMPORTS.filter((v) => !only || only.includes(v.spec)).map(async (v) => {
       const shared = new Set([...FRAME_SHARED, ...SCREEN_VENDOR_IMPORTS.filter((o) => o.spec !== v.spec).map((o) => o.spec)]);
+      const kit = v.source === "kit";
+      if (kit && !v.entry) throw new Error(`The kit source ${v.spec} names no entry file.`);
+      const pkgDir = path.join(root, "node_modules", v.pkg ?? v.spec);
+      // An alias (`pkg`) is the package that goes in. The frame names the module `spec`. A kit source is a repo file.
+      const from = kit ? path.join(root, v.entry as string) : (v.pkg ?? v.spec);
+      const worker = !kit && v.worker ? classicWorker(readFileSync(path.join(pkgDir, v.worker), "utf8")) : null;
+      const entry =
+        `import * as m from ${JSON.stringify(from)};\n` +
+        (worker === null
+          ? ""
+          : `m.setWorkerUrl(URL.createObjectURL(new Blob([${JSON.stringify(worker)}], { type: "text/javascript" })) + "#.cjs");\n`) +
+        `globalThis.${SCREEN_RUNTIME_GLOBAL}.register(${JSON.stringify(v.spec)}, m);\n`;
       const result = await build({
         absWorkingDir: root,
-        stdin: {
-          // An alias (`pkg`) is the package that goes in. The frame names the module `spec`.
-          contents: `import * as m from ${JSON.stringify(v.pkg ?? v.spec)};\nglobalThis.${SCREEN_RUNTIME_GLOBAL}.register(${JSON.stringify(v.spec)}, m);\n`,
-          resolveDir: root,
-          sourcefile: "vendor-entry.js",
-          loader: "js",
-        },
+        stdin: { contents: entry, resolveDir: root, sourcefile: "vendor-entry.js", loader: "js" },
         bundle: true,
         write: false,
         metafile: true,
@@ -447,7 +502,14 @@ export async function buildScreenVendors(root: string = ROOT, only?: readonly st
         minify: true,
         logLevel: "silent",
         legalComments: "none",
-        define: { "process.env.NODE_ENV": '"production"' },
+        ...(kit
+          ? {
+              jsx: "automatic" as const,
+              tsconfig: path.join(root, "tsconfig.json"),
+              // The defines of `kitOptions`: a frame has no `process`, and it draws Lucide in each brand.
+              define: { ...KIT_DEFINE },
+            }
+          : { define: { "process.env.NODE_ENV": '"production"' } }),
         plugins: [
           {
             name: "cc-vendor-frame",
@@ -455,13 +517,29 @@ export async function buildScreenVendors(root: string = ROOT, only?: readonly st
               // This library is not in `shared`, so its entry import reads the real package.
               b.onResolve({ filter: /^[^./]/ }, (args) => (shared.has(args.path) ? { path: args.path, namespace: "cc-vendor-frame" } : null));
               b.onLoad({ filter: /.*/, namespace: "cc-vendor-frame" }, (args) => ({ contents: fromFrame(args.path), loader: "js" }));
+              // A kit source imports the sheet of a library that the frame already holds (MapView imports the sheet of
+              // the engine). The vendor file of that library brings the sheet, so the import is empty here.
+              b.onResolve({ filter: /\.css$/ }, (args) => (kit ? { path: args.path, namespace: "cc-vendor-empty" } : null));
+              b.onLoad({ filter: /.*/, namespace: "cc-vendor-empty" }, () => ({ contents: "", loader: "js" }));
             },
           },
+          ...(kit ? [kitPlugin(root, { iconShim: true })] : []),
         ],
       });
-      const js = result.outputFiles?.[0]?.text ?? "";
-      const inputs = Object.keys(result.metafile?.inputs ?? {}).map((f) => rel(path.resolve(root, f), root));
-      return { spec: v.spec, version: v.version, js, sha256: createHash("sha256").update(js).digest("hex"), inputs };
+      const bundle = result.outputFiles?.[0]?.text ?? "";
+      const keys = Object.keys(result.metafile?.inputs ?? {});
+      const inputs = keys.map((f) => rel(path.resolve(root, f), root));
+      // The repo files of a kit source: no package, no module of a plugin namespace (`cc-vendor-frame:react`), no stdin.
+      const own = keys
+        .filter((k) => !k.includes("node_modules/") && !/^[a-z-]+:/.test(k) && !k.startsWith("<") && k !== "vendor-entry.js")
+        .map((k) => rel(path.resolve(root, k), root));
+      let sheet = "";
+      // The classes of the part live in its script files. The JSON of a style holds no class.
+      if (kit) sheet = await buildFrameCss(own.filter((p) => /\.[cm]?[jt]sx?$/.test(p)), root);
+      else if (v.css) sheet = readFileSync(path.join(pkgDir, v.css), "utf8");
+      const js = (sheet ? vendorSheetScript(v.spec, sheet) : "") + bundle;
+      const version = kit ? kitSourceVersion(root, own) : v.version;
+      return { spec: v.spec, version, js, sha256: createHash("sha256").update(js).digest("hex"), inputs };
     }),
   );
 }

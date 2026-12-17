@@ -210,13 +210,15 @@ class TestTheNudgeMark:
         res = _client(_user()).put("/auth/me/shell", json=body)
         assert res.status_code == 200, res.text
         [(sql, params)] = _writes(fake)
-        assert ("DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, "
+        assert ("DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, "
                 "ARRAY['chat_first_message_at'], "
                 "COALESCE(user_settings.shell_prefs->'chat_first_message_at', "
                 "CAST('null' AS jsonb)), true), ARRAY['tour_seen_at'], "
                 "COALESCE(user_settings.shell_prefs->'tour_seen_at', "
                 "CAST('null' AS jsonb)), true), ARRAY['buddy_hello_at'], "
                 "COALESCE(user_settings.shell_prefs->'buddy_hello_at', "
+                "CAST('null' AS jsonb)), true), ARRAY['crm_start_closed_at'], "
+                "COALESCE(user_settings.shell_prefs->'crm_start_closed_at', "
                 "CAST('null' AS jsonb)), true)") in sql
         assert sql.endswith("RETURNING shell_prefs")
         assert json.loads(params["shell_prefs"])["preset"] == "engineer"
@@ -246,7 +248,7 @@ class TestTheNudgeMark:
         # The nudge mark is written as named. Only the omitted tour mark is
         # kept (WS-OB GD-5a).
         assert "ARRAY['chat_first_message_at']" not in sql
-        assert "DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, ARRAY['tour_seen_at']" in sql
+        assert "DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, ARRAY['tour_seen_at']" in sql
         assert json.loads(params["shell_prefs"])["chat_first_message_at"] is None
 
     def test_a_member_with_no_row_reads_null(self, fake: _FakeDB) -> None:
@@ -321,9 +323,29 @@ class TestTheTourMark:
         res = _client(_user()).put("/auth/me/shell", json=body)
         assert res.status_code == 200, res.text
         [(sql, _)] = _writes(fake)
-        assert ("DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, "
+        assert ("DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs, "
                 "ARRAY['tour_seen_at'], ") in sql
         assert "ARRAY['chat_first_message_at']" not in sql
+
+    def test_the_crm_start_mark_is_a_first_mark_of_the_server_time(self, fake: _FakeDB) -> None:
+        """CRM-SET SET-2 (task 6265): "I'll set it up myself" sends the key alone.
+        The server stamps its own time, and the first write wins."""
+        res = _client(_user()).put("/auth/me/shell", json={"crm_start_closed_at": "2001-01-01T00:00:00Z"})
+        assert res.status_code == 200, res.text
+        [(sql, params)] = _writes(fake)
+        stored = json.loads(params["shell_prefs"])
+        assert set(stored) == {"crm_start_closed_at"}
+        assert stored["crm_start_closed_at"] != "2001-01-01T00:00:00Z"
+        assert "COALESCE(NULLIF(user_settings.shell_prefs->'crm_start_closed_at'" in sql
+
+    def test_a_layout_save_never_writes_the_crm_start_mark(self, fake: _FakeDB) -> None:
+        fake.stored = json.dumps({"answered": "skipped", "crm_start_closed_at": STAMP})
+        body = {"answered": "skipped", "crm_start_closed_at": None}
+        res = _client(_user()).put("/auth/me/shell", json=body)
+        assert res.status_code == 200, res.text
+        [(sql, params)] = _writes(fake)[-1:]
+        assert "ARRAY['crm_start_closed_at'], COALESCE(user_settings.shell_prefs->'crm_start_closed_at'" in sql
+        assert json.loads(params["shell_prefs"])["crm_start_closed_at"] is None
 
     def test_a_client_put_never_writes_the_hello_mark(self, fake: _FakeDB) -> None:
         """BUD-1: the hello route is the ONLY writer of ``buddy_hello_at``.
@@ -787,6 +809,104 @@ class TestTheChatPinFlag:
         assert "chat_pin" not in json.loads(params["shell_prefs"])
 
 
+# ── The chat move flag (WS-CO CO-19a, `chat_organization.md` §7.4) ──────────
+
+
+def _chat_move_orgs(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "chat_move_orgs", raw, raising=False)
+
+
+class TestTheChatMoveFlag:
+    """The chat offers the move to a new chat only when the read says
+    `chat_move: true`. `acb_common.chat_continue_flag.move_allowed` is the one
+    reader, and the org is the session's. Mutation: send
+    `continue_allowed(bound)` or `pin_allowed(bound)` as `chat_move` -> red."""
+
+    @pytest.mark.parametrize(("raw", "org", "on"), [
+        ("*", "org-a", True),
+        ("org-b, ORG-A", "org-a", True),
+        ("org-b", "org-a", False),
+        ("", "org-a", False),
+        ("*", None, False),
+    ])
+    def test_the_read_says_chat_move_for_the_session_s_org(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+        raw: str, org: str | None, on: bool,
+    ) -> None:
+        from acb_common import get_settings
+
+        _chat_move_orgs(monkeypatch, raw)
+        _chat_pin_orgs(monkeypatch, "")
+        monkeypatch.setattr(get_settings(), "chat_continue_orgs", "", raising=False)
+        assert _client(_in_org(org)).get("/auth/me/shell").json()["chat_move"] is on
+
+    def test_the_org_comes_from_the_session_never_the_request(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _chat_move_orgs(monkeypatch, "org-b")
+        res = _client(_in_org("org-a")).get(
+            "/auth/me/shell?organization_id=org-b", headers={"X-Organization-Id": "org-b"},
+        )
+        assert res.json()["chat_move"] is False
+
+    def test_a_save_answers_with_the_flag_and_never_stores_it(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _chat_move_orgs(monkeypatch, "*")
+        body = {"pins": ["/tasks"], "chat_move": False}
+        res = _client(_in_org("org-a")).put("/auth/me/shell", json=body)
+        assert res.status_code == 200, res.text
+        assert res.json()["chat_move"] is True
+        [(_, params)] = _writes(fake)
+        assert "chat_move" not in json.loads(params["shell_prefs"])
+
+
+# ── The offer line of a new request (WS-CO CO-19b, `chat_organization.md` §7.4) ─
+
+
+class TestTheChatMoveOfferFlag:
+    """The chat shows the offer line only when the read says
+    `chat_move_offer: true`. The line uses the move, so the read needs
+    `CHAT_MOVE_OFFER_ORGS` AND `CHAT_MOVE_ORGS`. Mutation: send
+    `move_offer_allowed(bound)` alone -> red. Send `move_allowed(bound)` alone
+    -> red."""
+
+    @pytest.mark.parametrize(("offer", "move", "org", "on"), [
+        ("*", "*", "org-a", True),
+        ("org-a", "org-a", "org-a", True),
+        ("*", "", "org-a", False),
+        ("", "*", "org-a", False),
+        ("org-b", "*", "org-a", False),
+        ("*", "*", None, False),
+    ])
+    def test_the_read_needs_both_lists(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+        offer: str, move: str, org: str | None, on: bool,
+    ) -> None:
+        from acb_common import get_settings
+
+        _chat_move_orgs(monkeypatch, move)
+        monkeypatch.setattr(get_settings(), "chat_move_offer_orgs", offer, raising=False)
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["chat_move_offer"] is on
+
+    def test_a_save_answers_with_the_flag_and_never_stores_it(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from acb_common import get_settings
+
+        _chat_move_orgs(monkeypatch, "*")
+        monkeypatch.setattr(get_settings(), "chat_move_offer_orgs", "*", raising=False)
+        body = {"pins": ["/tasks"], "chat_move_offer": False}
+        res = _client(_in_org("org-a")).put("/auth/me/shell", json=body)
+        assert res.status_code == 200, res.text
+        assert res.json()["chat_move_offer"] is True
+        [(_, params)] = _writes(fake)
+        assert "chat_move_offer" not in json.loads(params["shell_prefs"])
+
+
 # ── The chat topics flag (WS-CO CO-2b, `chat_organization.md` §6) ───────────
 
 
@@ -1160,11 +1280,15 @@ class TestTheWrite:
         assert res.status_code == 200
         assert res.json() == {**me.EMPTY_SHELL, "guide": False, "module_runs": False,
                               "skill_offer": False, "chat_pin": False,
-                              "chat_topics": False,
+                              "chat_topics": False, "chat_move": False,
+                              "chat_move_offer": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
-                              "studio_logo": False}
+                              "studio_logo": False, "studio_file_upload": False,
+                              "studio_screen_click_writes": False,
+                              "chat_files_stay": False, "studio_maps": False,
+                              "studio_maps_route": False}
         [(sql, params)] = _writes(fake)
         assert sql.startswith("UPDATE user_settings SET shell_prefs = NULL")
         assert params == {"uid": "ana@alpha.example"}
@@ -1184,7 +1308,7 @@ class TestTheWrite:
         assert params["day_start_hour"] == 8 and params["day_end_hour"] == 19
         # An existing row takes the layout only, never the seed. The body
         # omits the nudge mark, so the stored one is kept in SQL (CF-2).
-        assert "DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs" in sql
+        assert "DO UPDATE SET shell_prefs = jsonb_set(jsonb_set(jsonb_set(jsonb_set(jsonb_set(EXCLUDED.shell_prefs" in sql
         assert sql.endswith("updated_at = now() RETURNING shell_prefs")
         assert "day_start_hour = EXCLUDED" not in sql
 
@@ -1203,17 +1327,39 @@ class TestTheWrite:
 # ── The read ───────────────────────────────────────────────────────────────
 
 
+class TestTheFilesOfADeletedChat:
+    """WS-60 AM-10. `chat_files_stay` is the artifact registry's own switch, so
+    the delete question of a chat never says a thing that the delete does not
+    do. Mutation: answer a constant -> red."""
+
+    @pytest.mark.parametrize("on", [True, False])
+    def test_the_read_says_what_a_chat_delete_does(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch, on: bool,
+    ) -> None:
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "artifact_registry_enabled", on)
+        assert _client(_user()).get("/auth/me/shell").json()["chat_files_stay"] is on
+        body = {"pins": ["/tasks"], "chat_files_stay": not on}
+        res = _client(_user()).put("/auth/me/shell", json=body)
+        assert res.status_code == 200 and res.json()["chat_files_stay"] is on
+
+
 class TestTheRead:
     def test_no_row_is_never_asked(self, fake: _FakeDB) -> None:
         res = _client(_user()).get("/auth/me/shell")
         assert res.status_code == 200
         assert res.json() == {**me.EMPTY_SHELL, "guide": False, "module_runs": False,
                               "skill_offer": False, "chat_pin": False,
-                              "chat_topics": False,
+                              "chat_topics": False, "chat_move": False,
+                              "chat_move_offer": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
-                              "studio_logo": False}
+                              "studio_logo": False, "studio_file_upload": False,
+                              "studio_screen_click_writes": False,
+                              "chat_files_stay": False, "studio_maps": False,
+                              "studio_maps_route": False}
 
     def test_a_failed_read_is_503_never_the_empty_layout(self, fake: _FakeDB) -> None:
         fake.fail = True
@@ -1227,14 +1373,19 @@ class TestTheRead:
         assert body == {"preset": None, "answered": "skipped", "pins": ["/tasks"],
                         "known": None, "cardOrder": None, "newOrder": ["capture"],
                         "chat_first_message_at": None, "tour_seen_at": None,
-                        "buddy_hello_at": None, "openOn": None, "guide": False,
+                        "buddy_hello_at": None, "crm_start_closed_at": None,
+                        "openOn": None, "guide": False,
                         "module_runs": False,
                         "skill_offer": False, "chat_pin": False,
-                        "chat_topics": False,
+                        "chat_topics": False, "chat_move": False,
+                        "chat_move_offer": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
-                              "studio_logo": False}
+                              "studio_logo": False, "studio_file_upload": False,
+                              "studio_screen_click_writes": False,
+                              "chat_files_stay": False, "studio_maps": False,
+                              "studio_maps_route": False}
 
     def test_a_stale_known_entry_is_dropped_not_refused(self, fake: _FakeDB) -> None:
         fake.stored = json.dumps({"answered": "answered", "preset": "engineer",
@@ -1411,3 +1562,156 @@ class TestTheStudioLogoFact:
         assert "studio_logo" in me.READ_ONLY_ANSWER_KEYS
         with pytest.raises(ValidationError, match="studio_logo"):
             me.ShellPrefs.model_validate({"studio_logo": True})
+
+
+class TestTheStudioFileUploadFact:
+    """STU-FILE Q10: the shell read says `studio_file_upload: true` only for an org on
+    STUDIO_FILE_UPLOAD_ORGS and on STUDIO_CODE_FIRST_ORGS. Mutation (2026-12-10): drop the
+    code-first test of `acb_common.studio_flags.file_upload_on`, or answer True always -> red."""
+
+    @pytest.mark.parametrize(("raw", "first", "org", "on"), [
+        ("*", "*", "org-a", True),
+        ("org-b, ORG-A", "org-a", "org-a", True),
+        ("org-b", "*", "org-a", False),
+        ("", "*", "org-a", False),
+        ("*", "", "org-a", False),
+        ("*", "*", None, False),
+    ])
+    def test_the_read_needs_both_flags(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch, raw: str, first: str,
+        org: str | None, on: bool,
+    ) -> None:
+        from acb_common import get_settings
+
+        _code_first_orgs(monkeypatch, first)
+        # ``__dict__``, so the case runs also before slice 2 registers the setting.
+        monkeypatch.setitem(get_settings().__dict__, "studio_file_upload_orgs", raw)
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["studio_file_upload"] is on
+
+    def test_the_layout_model_refuses_the_key(self) -> None:
+        from pydantic import ValidationError
+
+        assert "studio_file_upload" in me.READ_ONLY_ANSWER_KEYS
+        with pytest.raises(ValidationError, match="studio_file_upload"):
+            me.ShellPrefs.model_validate({"studio_file_upload": True})
+
+
+class TestTheStudioMapsFact:
+    """STU-MAPS MAPS-1a D1 (task 6249): the shell read says `studio_maps: true` only for
+    an org on MAPS_ORGS and on STUDIO_CODE_FIRST_ORGS. CRM_MAP_ORGS opens the tile routes,
+    and never the fact. Mutation (2026-12-13): drop `code_first_on(bound)` from the fact
+    in `me._answer`, and the case with code first off turns red."""
+
+    @pytest.mark.parametrize(("maps", "crm", "first", "org", "on"), [
+        ("*", "", "*", "org-a", True),
+        ("org-b, ORG-A", "", "org-a", "org-a", True),
+        ("org-b", "", "*", "org-a", False),
+        ("", "", "*", "org-a", False),
+        ("", "*", "*", "org-a", False),
+        ("*", "", "", "org-a", False),
+        ("*", "", "*", None, False),
+    ])
+    def test_the_read_needs_both_flags(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch, maps: str, crm: str,
+        first: str, org: str | None, on: bool,
+    ) -> None:
+        from acb_common import get_settings
+
+        _code_first_orgs(monkeypatch, first)
+        monkeypatch.setattr(get_settings(), "maps_orgs", maps, raising=False)
+        monkeypatch.setattr(get_settings(), "crm_map_orgs", crm, raising=False)
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["studio_maps"] is on
+
+    def test_the_layout_model_refuses_the_key(self) -> None:
+        from pydantic import ValidationError
+
+        assert "studio_maps" in me.READ_ONLY_ANSWER_KEYS
+        with pytest.raises(ValidationError, match="studio_maps"):
+            me.ShellPrefs.model_validate({"studio_maps": True})
+
+
+class TestTheStudioMapsRouteFact:
+    """STU-MAPS MAPS-2 D1 (task 6250): the shell read says `studio_maps_route: true` only for
+    an org on MAPS_ROUTE_ORGS, MAPS_ORGS and STUDIO_CODE_FIRST_ORGS. The SDK of a screen has
+    `cc.maps.route` only then. CRM_MAP_ORGS opens the tiles of `route_on`, but never
+    `studio_maps`, so it never opens the fact. Mutation (2026-12-13): drop `maps_on(bound)`
+    from the fact -> the `crm` case turns red."""
+
+    @pytest.mark.parametrize(("route", "maps", "crm", "first", "org", "on"), [
+        ("*", "*", "", "*", "org-a", True),
+        ("org-b, ORG-A", "org-a", "", "org-a", "org-a", True),
+        ("", "*", "", "*", "org-a", False),
+        ("org-b", "*", "", "*", "org-a", False),
+        ("*", "", "", "*", "org-a", False),
+        ("*", "", "*", "*", "org-a", False),
+        ("*", "*", "", "", "org-a", False),
+        ("*", "*", "", "*", None, False),
+    ])
+    def test_the_read_needs_three_flags(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch, route: str, maps: str, crm: str,
+        first: str, org: str | None, on: bool,
+    ) -> None:
+        from acb_common import get_settings
+
+        _code_first_orgs(monkeypatch, first)
+        monkeypatch.setattr(get_settings(), "maps_route_orgs", route, raising=False)
+        monkeypatch.setattr(get_settings(), "maps_orgs", maps, raising=False)
+        monkeypatch.setattr(get_settings(), "crm_map_orgs", crm, raising=False)
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["studio_maps_route"] is on
+
+    def test_the_layout_model_refuses_the_key(self) -> None:
+        from pydantic import ValidationError
+
+        assert "studio_maps_route" in me.READ_ONLY_ANSWER_KEYS
+        with pytest.raises(ValidationError, match="studio_maps_route"):
+            me.ShellPrefs.model_validate({"studio_maps_route": True})
+
+
+def _click_orgs(monkeypatch: pytest.MonkeyPatch, studio: str, click: str) -> None:
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "studio_orgs", studio, raising=False)
+    monkeypatch.setattr(get_settings(), "studio_screen_click_writes_orgs", click, raising=False)
+
+
+class TestTheScreenClickWritesFact:
+    """STU-L1e (task 6191): the shell read says `studio_screen_click_writes: true` only for an
+    org on STUDIO_SCREEN_CLICK_WRITES_ORGS and STUDIO_ORGS. The parent sends a click write of a
+    custom screen only then. `gateway.routes.studio.flags.screen_click_writes_allowed` is the one
+    reader, and the org is the session's. Mutation: answer True always, or drop the STUDIO_ORGS
+    check -> red."""
+
+    @pytest.mark.parametrize(("studio", "click", "org", "on"), [
+        ("*", "*", "org-a", True),
+        ("org-a", "org-b, ORG-A", "org-a", True),
+        ("*", "org-b", "org-a", False),
+        ("*", "", "org-a", False),
+        ("", "*", "org-a", False),
+        ("*", "*", None, False),
+    ])
+    def test_the_read_says_click_writes_for_the_session_s_org(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch, studio: str, click: str,
+        org: str | None, on: bool,
+    ) -> None:
+        _click_orgs(monkeypatch, studio, click)
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["studio_screen_click_writes"] is on
+
+    def test_the_org_comes_from_the_session_never_the_request(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _click_orgs(monkeypatch, "*", "org-b")
+        res = _client(_in_org("org-a")).get(
+            "/auth/me/shell?organization_id=org-b", headers={"X-Organization-Id": "org-b"},
+        )
+        assert res.json()["studio_screen_click_writes"] is False
+
+    def test_the_layout_model_refuses_the_key(self) -> None:
+        from pydantic import ValidationError
+
+        assert "studio_screen_click_writes" in me.READ_ONLY_ANSWER_KEYS
+        with pytest.raises(ValidationError, match="studio_screen_click_writes"):
+            me.ShellPrefs.model_validate({"studio_screen_click_writes": True})

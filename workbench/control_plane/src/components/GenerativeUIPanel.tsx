@@ -102,6 +102,8 @@ const PANEL_HIDDEN_EVENTS = new Set([
   // A closed card. The chat translator saves every custom event on the
   // message, so a reloaded thread carries this one too.
   "confirmation_resolved",
+  // A question card that the server closed (ASK-1): saved on the message too.
+  "question_resolved",
   // A refused approve (task 3827): saved on the message like the one above.
   "confirmation_not_done",
   // WT-6a: the Undo of an archive receipt. The receipt line draws it.
@@ -137,6 +139,9 @@ const PANEL_HIDDEN_EVENTS = new Set([
   // The step-line mark of a turn (task 5843, `lib/stepNarration.ts`). A
   // label: the chat draws the step lines, and the fold shows no data for it.
   "step_narration",
+  // The map card of show_map (STU-MAPS MAPS-1b-i). `MapToolCard` draws it, so the fold must not
+  // show its points again as data.
+  "map_card",
 ]);
 
 /** A typed renderer for a specific custom-event `name`, returning the card body

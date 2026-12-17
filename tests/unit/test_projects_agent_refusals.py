@@ -104,7 +104,9 @@ def test_the_wrapper_keeps_the_name_the_signature_and_the_annotation() -> None:
         assert t.func.__name__ == name
         assert inspect.signature(t.func) == inspect.signature(raw), name
         assert getattr(t.func, "__tool_risk__", None) == raw.__tool_risk__, name
-        assert t.func.__tool_risk__.get("open_world") is False, name
+        # FORGE-W4: the instruction of `start_agent` leaves Metorite for a machine
+        # of the member, so it is the one tool that says True.
+        assert t.func.__tool_risk__.get("open_world") is (name == "start_agent"), name
 
 
 # ── F4: a 404, a 403 and a 422 reach the model with the gateway's detail ─────

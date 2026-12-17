@@ -111,7 +111,7 @@ def test_the_revoke_lines_hold_ids_and_never_the_hash(monkeypatch):
 
 @pytest.mark.parametrize(("path", "extra", "query", "status"), [
     ("/crm/leads", {}, "", 200),
-    ("/crm/aggregate", {}, "", 404),
+    ("/crm/terms/resolve", {}, "", 404),
     ("/crm/export/all.zip", {}, "", 403),
     ("/crm/leads", {"X-User-Email": kit.OTHER_MEMBER}, "", 401),
     ("/crm/leads", {}, f"page_size={QUERY_VALUE}", 422),

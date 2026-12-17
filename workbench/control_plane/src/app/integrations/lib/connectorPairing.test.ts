@@ -16,6 +16,8 @@ import {
   linkFlagOf,
   linkDownloadOf,
   downloadUrl,
+  linkDownloadMacosOf,
+  macosDownloadUrl,
   approveBlock,
   countdown,
   editForm,
@@ -23,7 +25,7 @@ import {
   nameClash,
   replaceWarning,
   freeName,
-  COMPANIES_NOTE,
+  companiesNote,
   approveBody,
   approveFailure,
   defaultForm,
@@ -40,6 +42,7 @@ import {
   kindLabel,
   namePlaceholders,
   type Lookup,
+  programName,
 } from "./connectorPairing";
 
 const LOOKUP: Lookup = {
@@ -275,7 +278,7 @@ describe("the answers of the approve", () => {
     expect(approveBody("ABCD2345", form).notice_version).toBe(CONNECTOR_NOTICE_VERSION);
   });
   it("names the machine on success", () => {
-    expect(successLine("OFFICE-PC")).toBe("Waiting for OFFICE-PC. The customer confirms there.");
+    expect(successLine("OFFICE-PC")).toBe("Waiting for OFFICE-PC. Confirm the connection on that computer.");
   });
 });
 
@@ -308,7 +311,7 @@ describe("a name that exists already", () => {
   });
   it("asks to replace the old computer with the new one", () => {
     expect(replaceWarning({ kind: "link", machine: "OFFICE-PC" }, "tally-office", "NEW-PC")).toBe(
-      "Replace OFFICE-PC with NEW-PC? The program on OFFICE-PC stops until you connect it again. " +
+      `Replace OFFICE-PC with NEW-PC? The ${programName()} on OFFICE-PC stops until you connect it again. ` +
         "This form sets who may use it again.",
     );
     expect(replaceWarning({ kind: "link", machine: "" }, "tally-office", "NEW-PC")).toContain(
@@ -323,8 +326,12 @@ describe("a name that exists already", () => {
     expect(freeName("tally-office", null)).toBe("tally-office");
   });
   it("says where the companies change", () => {
-    expect(COMPANIES_NOTE).toContain("http://127.0.0.1:8765/setup");
-    expect(COMPANIES_NOTE).toContain("Choose the companies there.");
+    expect(companiesNote()).toContain("http://127.0.0.1:8765/setup");
+    expect(companiesNote()).toContain("Choose the companies there.");
+  });
+  it("names the program with programName() (LCJ-2c)", () => {
+    expect(companiesNote()).toContain(`The ${programName()} on that computer`);
+    expect(companiesNote()).not.toMatch(/\b[Pp]rogram\b|\bconnector\b|\b[Mm]achine\b/);
   });
   const ready = () => ({ ...defaultForm("d@a.in", "PC", "on"), name: "tally-office", accepted: true });
   it("needs a confirm tick to replace a link row", () => {
@@ -387,6 +394,19 @@ describe("the download signal and address (LNK-5)", () => {
   it("builds the address on the public host of the link door", () => {
     const b = { key: "metorite", mcp_host: "mcp.example.test" } as Parameters<typeof downloadUrl>[0];
     expect(downloadUrl(b)).toBe("https://mcp.example.test/connectors/download/installer");
+  });
+  it("reads the second boolean of the connections read", () => {
+    expect(linkDownloadMacosOf({ link_download_macos: true })).toBe(true);
+    expect(linkDownloadMacosOf({ link_download_macos: "true" })).toBe(false);
+    expect(linkDownloadMacosOf({ link_download: true })).toBe(false);
+    expect(linkDownloadMacosOf(null)).toBe(false);
+  });
+  it("drops a query or a hash from the macOS address", () => {
+    expect(macosDownloadUrl("https://h.test/connectors/download/installer?x=1#y")).toBe("https://h.test/connectors/download/installer-macos");
+  });
+  it("builds the macOS address beside the Windows one", () => {
+    const b = { key: "metorite", mcp_host: "mcp.example.test" } as Parameters<typeof downloadUrl>[0];
+    expect(macosDownloadUrl(downloadUrl(b) as string)).toBe("https://mcp.example.test/connectors/download/installer-macos");
   });
   it("gives no address when the brand has no public host", () => {
     const b = { key: "aroh", mcp_host: "" } as Parameters<typeof downloadUrl>[0];

@@ -63,6 +63,7 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
+import { isPlausibleAddress } from "@/app/calendar/lib/calendarIds";
 import { bounceQuery } from "../../bounce";
 
 export const dynamic = "force-dynamic";
@@ -75,13 +76,17 @@ const CALENDAR_PAGE = "/calendar";
 
 /** The two Location shapes of the calendar hand-over, or null. */
 function calendarLocation(target: URL): string | null {
-  const names = [...target.searchParams.keys()];
-  if (names.length !== 1) return null;
+  // CE-10i: a connect may also name the account that still needs a sign-in. A value that is no
+  // address goes, and the connect that worked still reads as one.
+  const still = target.searchParams.getAll("calendar_reconnect");
+  const names = [...target.searchParams.keys()].filter((n) => n !== "calendar_reconnect");
+  if (names.length !== 1 || still.length > 1) return null;
   const value = target.searchParams.get(names[0]) ?? "";
   if (names[0] === "calendar_connected" && (value === "google" || value === "outlook")) {
-    return `${CALENDAR_PAGE}?calendar_connected=${value}`;
+    const tail = isPlausibleAddress(still[0]) ? `&calendar_reconnect=${encodeURIComponent(still[0])}` : "";
+    return `${CALENDAR_PAGE}?calendar_connected=${value}${tail}`;
   }
-  if (names[0] === "calendar_error" && /^[a-z0-9_]{1,64}$/.test(value)) {
+  if (names[0] === "calendar_error" && still.length === 0 && /^[a-z0-9_]{1,64}$/.test(value)) {
     return `${CALENDAR_PAGE}?calendar_error=${value}`;
   }
   return null;

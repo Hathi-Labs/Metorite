@@ -1005,10 +1005,14 @@ def test_each_r8_shard_runs_the_r8_files_in_pr_checks_split(parsed: dict, pr_che
 
 
 def test_a_hung_r8_shard_cannot_hold_the_release_for_hours(parsed: dict) -> None:
-    """A shard took about 20 min in the measurement. 60 min is three times
-    that. A hung shard ends red in one hour, and a re-run gets the
-    release out inside the same slot window."""
-    assert parsed["jobs"][R8_SUITE].get("timeout-minutes") == 60
+    """Task 6183. A shard took about 20 min when this limit was first set at
+    60. In December 2026 the shards of four release runs took 32 to 55 min,
+    and on 2026-12-11 shard 3 hit 60 at 96%, so the 21:30 release shipped
+    nothing. A slow shard is now likelier than a hung one. 90 min gives the
+    slow shard room. The cost: a shard that really hangs ends red after 90
+    min, and the re-run then misses the slot window, so the next slot takes
+    the release. More shards would keep 60 (the follow-up of task 6183)."""
+    assert parsed["jobs"][R8_SUITE].get("timeout-minutes") == 90
 
 
 def test_the_r8_gate_reads_every_shard_and_runs_the_guard(parsed: dict) -> None:

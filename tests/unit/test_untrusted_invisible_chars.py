@@ -102,6 +102,10 @@ def _builders(path: Path) -> list[int]:
 
 _TS_BUILDER_RE = re.compile(r"""["']?untrusted_text["']?\s*:\s*[^{\s]""")
 
+#: The tests of the Foreman play the Metorite server, so they fake what the door
+#: sends (FORGE-W2). Its package ships no test. Its own code stays in the scan.
+_FAKE_SERVER = _REPO / "apps/connectors/foreman/test"
+
 
 def test_only_door_values_builds_the_shape() -> None:
     """M2. Only the shared module builds ``{"untrusted_text": ...}``."""
@@ -109,6 +113,8 @@ def test_only_door_values_builds_the_shape() -> None:
     for root in (_REPO / "apps", _REPO / "packages"):
         for path in root.rglob("*"):
             if {"node_modules", ".venv", "__pycache__", ".next"} & set(path.parts):
+                continue
+            if path.is_relative_to(_FAKE_SERVER):
                 continue
             rel = path.relative_to(_REPO).as_posix()
             if path.suffix == ".py":

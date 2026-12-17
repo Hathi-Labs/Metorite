@@ -202,6 +202,9 @@ export function TaskPanel({
   // S6e — the way back (§4.8 point 4): what I filed this task as in My
   // Tasks. Null with the lens off, and null when I hold no overlay row.
   const [mine, setMine] = useState<MyOverlay>(null);
+  // SW-121e3: nobody can answer the open question of the run, for the pill.
+  // It lives here and not in the task row, so a save of the row keeps it.
+  const [gone, setGone] = useState<{ id: string; gone: boolean }>({ id: "", gone: false });
   const { current: currentStatus, tone: statusTone } = resolveStatus(task, statuses);
   // OP-2b — the store's row for this task, when the one task store holds it.
   // The strip writes through the store, so the My work list moves with it.
@@ -395,6 +398,7 @@ export function TaskPanel({
             memberEmail={task.agent_member_email}
             note={task.agent_note}
             waiting={task.agent_waiting}
+            gone={gone.id === task.id && gone.gone}
             viewerEmail={me}
             labels={personLabels}
           />
@@ -458,6 +462,7 @@ export function TaskPanel({
         task={task}
         statuses={statuses}
         onChanged={onChanged}
+        onRunGone={(id, g) => setGone({ id, gone: g })}
         onTaskAdded={onTaskAdded}
         fields={fields}
         tags={tags}

@@ -82,8 +82,10 @@ STORE = ROOT / "apps/services/gateway/gateway/connections/store.py"
 ATTENTION = ROOT / "apps/services/gateway/gateway/connections/attention.py"
 TABLE = "integration_attention"
 #: The six writers of the registry that can leave a row ``connected``.
-WRITERS = {"save_credential", "save_no_secret", "save_headers", "attach_oauth_credential",
-           "update_oauth_public", "set_status"}
+#: CE-10i-1 (task 5910) adds ``save_credential_by_id``: the calendar callback
+#: writes a consent into the row that exists, by id.
+WRITERS = {"save_credential", "save_credential_by_id", "save_no_secret", "save_headers",
+           "attach_oauth_credential", "update_oauth_public", "set_status"}
 
 
 def _user(email: str = OWEN, grants: list[str] | None = None) -> UserContext:

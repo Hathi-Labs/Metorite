@@ -60,9 +60,10 @@ from acb_common.settings import Settings
 from gateway import chat_no_shrink as ns
 from gateway.routes import chat
 
-#: sha256 of ``_MESSAGE_UPSERT_SQL`` on ``origin/main`` before HRD-17e-1
-#: (f7d109bc4). The flag-off write must run this text, byte for byte.
-PINNED_UPSERT_SHA256 = "93dd9a0eea8d179de9ccc9ca352ef2d764df90463d1728dc50a0eba9d9a64a1c"
+#: sha256 of ``_MESSAGE_UPSERT_SQL``. The flag-off write must run this text,
+#: byte for byte. HRD-17e-1 pinned the text of f7d109bc4. Task 4733 (WB-45)
+#: moved the pin: ``custom_events`` keeps the mark of a WhatsApp forward.
+PINNED_UPSERT_SHA256 = "54fe24e3f44b7f6d711812795c8db08a1ffdaa28ebcd8ba0473f032847717b40"
 
 ORG_A = "org-a-3646"
 ORG_B = "org-b-3646"

@@ -81,6 +81,9 @@ const ANSWER: readonly string[] = [
   // the read like `render_tasks`. Its text result is for the model, and its
   // card (`components/studio/StudioRecordsCard.tsx`) never writes.
   "studio_record_list",
+  // STU-MAPS MAPS-1b-i: a map of places or of figures by region. Its text result is for the
+  // model, and its card (`components/maps/MapToolCard.tsx`) reads the `map_card` event.
+  "show_map",
 ];
 
 /** Reads. Projects names are manifest class A (held by the Python fence). */
@@ -139,6 +142,9 @@ const EVIDENCE: readonly string[] = [
   "agent_questions",
   // SW-121c (task 5039): who answers for the member, a read.
   "answer_stand_ins",
+  // FORGE-W4: the machines and the sessions of the member's own agents.
+  "agent_places",
+  "agent_sessions",
   "report_render",
   "open_in_app",
   "show_view",
@@ -225,6 +231,11 @@ const EVIDENCE: readonly string[] = [
   "crm_form_embed",
   // CRM-M10-UX-4 (task 5014): the test submit of a form. The CRM keeps nothing.
   "crm_test_form",
+  // CRX-4f (task 6059): the read of the funnel.
+  "crm_funnel",
+  // CRX 10f-1 (task 6199): the reads of the products and their prices.
+  "crm_list_products",
+  "crm_list_prices",
   // ── Every data agent (WS-48, `acb_skills/narrowing.py`) ────────────────
   // `narrow_and_read` searches, picks and reads, and changes nothing. One
   // name serves the email and the WhatsApp agents.
@@ -275,6 +286,9 @@ const WRITE: readonly string[] = [
   "watch",
   // WS-55 EA-18d: the member answers one agent question, one card.
   "answer_agent_question",
+  // FORGE-W4: the member starts or stops a coding agent, one card each.
+  "start_agent",
+  "stop_agent",
   // SW-121c (task 5039): the member names or ends a stand-in, one card each.
   "add_answer_stand_in",
   "remove_answer_stand_in",
@@ -442,6 +456,8 @@ const WRITE: readonly string[] = [
   "crm_update_task",
   // WS-CRM CRM-M3a: a new deal pipeline, on one card.
   "crm_create_pipeline",
+  // CRM-SET SET-1a (task 6263): a whole CRM setup on one card, and its Undo.
+  "crm_apply_setup",
   // WS-CRM CRM-M2e (task 3951): a stage, a lead status or a lost reason.
   "crm_edit_status",
   "crm_edit_lost_reason",
@@ -486,6 +502,7 @@ const WRITE: readonly string[] = [
   // P-3i (task 3959): the rename of a record type.
   "crm_rename_records",
   // CRM-M10 S10b (task 5352): the seven writes of a web form, each on a card.
+  // WF-6a (task 5905): a write of a draft has no card.
   "crm_create_form",
   "crm_update_form",
   "crm_pause_form",
@@ -493,6 +510,17 @@ const WRITE: readonly string[] = [
   "crm_close_form",
   "crm_new_form_link",
   "crm_delete_form",
+  // CRX-1b (task 2734): a module that a company makes, and a record of one.
+  "crm_create_module",
+  "crm_add_module_record",
+  // WF-2d (task 5897): a module from the questions of a form.
+  "crm_module_from_form",
+  // WF-3c (task 6092): the changes of a live form.
+  "crm_publish_form_changes",
+  "crm_restore_form",
+  // CRX 10f-1 (task 6199): a price of a catalog product.
+  "crm_add_price",
+  "crm_change_price",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",
@@ -579,7 +607,9 @@ export function familyOf(name: string): CardFamily | undefined {
 // ── Generative UI: an ask or an answer ─────────────────────────────────────
 
 /** The templates the member fills in and submits. */
-export const ASK_TEMPLATES: ReadonlySet<string> = new Set(["formCard", "optionPicker", "planCard"]);
+export const ASK_TEMPLATES: ReadonlySet<string> = new Set([
+  "formCard", "optionPicker", "planCard", "crmSetupUnderstood", "crmSetupPath",
+]);
 
 const MAX_DEPTH = 20;
 

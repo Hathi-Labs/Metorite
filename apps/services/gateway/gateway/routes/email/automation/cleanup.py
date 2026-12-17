@@ -72,6 +72,11 @@ from gateway.routes.email.core import (
 from pydantic import BaseModel
 from sqlalchemy import text
 
+#: The name of the sweep's log rows is "<this> · <category>". The preset seed
+#: leaves these rows out of its "ran rules before" read
+#: (``rules._CLEANER_LOG_PATTERNS``, task 5759). Change both together.
+CLEANER_LOG_NAME = "Email Cleaner"
+
 # Consensus bars. Deliberately conservative: a wrong bulk label is worse than an
 # uncategorized sender, because the cleaner offers destructive actions on top of
 # it. "dominance" = share of the sender's/domain's labelled mail carrying the
@@ -709,7 +714,7 @@ async def sweep_uncategorized(
                                            :frm, 'APPLIED', true, '["LABEL"]',
                                            :reason)"""
                             ), {"aid": account_id,
-                                "rname": f"Email Cleaner · {cat}",
+                                "rname": f"{CLEANER_LOG_NAME} · {cat}",
                                 "mid": str(r.id), "pmid": r.provider_message_id,
                                 "subj": r.subject or "",
                                 "frm": frm.get("email", ""),

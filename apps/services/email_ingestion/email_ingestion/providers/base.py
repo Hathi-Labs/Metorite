@@ -249,6 +249,21 @@ class ProviderMailTooLarge(Exception):
             f"The provider refused a mail of {size} bytes as too large.")
 
 
+class ProviderFileRefused(Exception):
+    """A provider does not hand over a file of a mail (task 6029).
+
+    ``reason`` is a sentence for the member, with no name and no address. The
+    gateway answers it with ``status``: 404 when the mailbox no longer holds
+    that file, 413 when its mail is too large to read, and 503 when the search
+    for it did not finish. ``code`` is one word for the log line."""
+
+    def __init__(self, code: str, reason: str, status: int = 404) -> None:
+        self.code = code
+        self.reason = reason
+        self.status = status
+        super().__init__(reason)
+
+
 class _RefreshableProvider(Protocol):
     """What :class:`RefreshingBearer` reads from an OAuth provider."""
 
@@ -470,10 +485,11 @@ def canonical_folder(name: str | None) -> str:
 
 
 # Anchor tags + the words that signal an unsubscribe / opt-out link in a body.
-_UNSUB_ANCHOR_RE = re.compile(
-    r'<a\b[^>]*\bhref\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a>',
-    re.IGNORECASE | re.DOTALL,
-)
+# 🔴 In linear time (task 6029). One pattern for the anchor and its text tried
+# each ``<a`` to the end of the mail. Any sender could hold the process with it.
+_ANCHOR_OPEN = re.compile(r"<a\b([^<>]*)>", re.IGNORECASE)
+_ANCHOR_CLOSE = re.compile(r"</a>", re.IGNORECASE)
+_ANCHOR_HREF = re.compile(r"""\bhref\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
 _UNSUB_WORDS = (
     "unsubscribe", "opt out", "opt-out", "optout", "manage preferences",
     "manage your subscription", "manage subscription", "email preferences",
@@ -493,11 +509,22 @@ def find_unsubscribe_link_in_html(html: str | None) -> str | None:
     """
     if not html:
         return None
-    for m in _UNSUB_ANCHOR_RE.finditer(html):
-        href = (m.group(1) or "").strip()
+    pos = 0
+    while (tag := _ANCHOR_OPEN.search(html, pos)) is not None:
+        pos = tag.end()
+        hrefs = _ANCHOR_HREF.findall(tag.group(1))
+        if not hrefs:
+            continue
+        close = _ANCHOR_CLOSE.search(html, pos)
+        if close is None:
+            return None  # no later anchor closes either
+        inner, pos = html[pos:close.start()], close.end()
+        href = hrefs[-1].strip()
         if not href.lower().startswith("http"):
             continue
-        text = re.sub(r"<[^>]+>", " ", m.group(2) or "").lower()
+        # No `<` after the last `>` is a tag, and the pattern would look for one.
+        cut = inner.rfind(">") + 1
+        text = (re.sub(r"<[^>]+>", " ", inner[:cut]) + inner[cut:]).lower()
         haystack = f"{href.lower()} {text}"
         if any(word in haystack for word in _UNSUB_WORDS):
             # Decode the entity-escaped ampersands mailers put in href query
@@ -556,6 +583,10 @@ class Attachment:
     #: Outlook: the attachment id. ``provider_attachment_id`` is only the
     #: download handle, and Gmail changes it on each fetch.
     provider_part_id: str | None = None
+    #: True for a file with no ``attachment`` disposition (task 6040). The
+    #: import listed none before, so no row from before migration 660 is its
+    #: own, and ``persist`` never gives it one by its name and size.
+    inline: bool = False
 
 
 @dataclass(frozen=True)
@@ -599,6 +630,64 @@ class InlineRead:
 
     images: list[InlineImage] = field(default_factory=list)
     complete: bool = True
+
+
+#: The types of an inline part that are the mail itself, its proof or what its
+#: mail app put there, and never a file of the member.
+_INLINE_NO_FILE_TYPES = frozenset({
+    "text/plain", "text/html", "text/enriched", "text/x-amp-html",
+    "text/calendar", "application/ics", "application/pgp-signature",
+    "application/pgp-encrypted", "application/pkcs7-signature",
+    "application/x-pkcs7-signature", "application/pkcs7-mime",
+    "application/x-pkcs7-mime", "text/rfc822-headers", "text/vcard",
+    "text/x-vcard", "text/directory", "application/ms-tnef", "application/x-mso",
+    "application/vnd.ms-officetheme", "application/applefile",
+})
+#: The same, by the name: the parts that Word and Outlook put in a mail, and
+#: the card of a signature.
+_INLINE_NO_FILE_SUFFIXES = (
+    ".mso", ".wmz", ".emz", ".wmf", ".emf", ".thmx", ".vcf", ".ics", ".asc", ".p7s",
+    ".p7m",
+)
+_INLINE_NO_FILE_NAMES = frozenset({
+    "winmail.dat", "filelist.xml", "colorschememapping.xml", "header.htm", "header.html",
+})
+
+#: The image types that hold a drawing or a scan, and never a logo.
+_DRAWING_TYPES = frozenset({
+    "image/tiff", "image/vnd.dwg", "image/vnd.dxf", "image/x-dwg", "image/x-dxf",
+})
+
+#: The type of a part that names none. ``mimetypes`` reads a table of the
+#: system, and the read of an IMAP file must find what the import found.
+_TYPE_OF_SUFFIX = {
+    **dict.fromkeys((".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".heic",
+                     ".ico"), "image/x-picture"),
+    **dict.fromkeys((".txt", ".htm", ".html"), "text/plain"),
+}
+
+
+def inline_document(filename: str | None, mime_type: str | None) -> bool:
+    """True when an inline part is a file that a member wants, and no picture
+    and no text of the mail. The ONE rule of the three providers (task 6040).
+
+    Apple Mail and many scanners send a PDF or an Office file with
+    ``Content-Disposition: inline``, or with a name and no disposition. The
+    part must have a name. A picture is not here: Gmail and Outlook show it
+    in the body, and IMAP has its own rule (``imap._inline_file``).
+    """
+    name = str(filename or "").strip().lower()
+    kind = str(mime_type or "").split(";", 1)[0].strip().lower()
+    if kind in ("", "application/octet-stream"):
+        kind = _TYPE_OF_SUFFIX.get(
+            "." + name.rpartition(".")[2], "application/octet-stream")
+    main = kind.partition("/")[0]
+    if (not name or kind in _INLINE_NO_FILE_TYPES or name in _INLINE_NO_FILE_NAMES
+            or name.endswith(_INLINE_NO_FILE_SUFFIXES)):
+        return False
+    if main == "multipart" or (main == "image" and kind not in _DRAWING_TYPES):
+        return False
+    return main != "message" or kind == "message/rfc822"
 
 
 def normalize_content_id(value: str | None) -> str:
@@ -677,6 +766,11 @@ class EmailMessage:
     # item with no ``receivedDateTime`` that is not a draft with a
     # ``lastModifiedDateTime``. The upsert then keeps a stored date.
     received_at_estimated: bool = False
+    # True when the server can give ``provider_message_id`` to ANOTHER mail
+    # later (task 6029). Only the IMAP parse sets it: an IMAP UID names another
+    # mail after the server builds the folder again. Gmail and Outlook never
+    # use an id twice. ``persist.upsert_message`` then empties the row first.
+    provider_id_reusable: bool = False
 
 
 @dataclass
@@ -811,6 +905,10 @@ class BaseEmailProvider(ABC):
     #: an IMAP UID can name another mail after a change of UIDVALIDITY. Call
     #: the trash through :func:`trash_checked`, which reads this flag.
     TRASH_CHECKS_MESSAGE_ID: bool = False
+
+    #: True when a stored id can name another mail, so a read of a stored mail
+    #: needs its proof (task 6066). Only IMAP. Call :func:`read_stored_mail`.
+    READS_CHECK_STORED_MAIL: bool = False
 
     #: The ``max_days`` of the floor of this mailbox (WS-17 HIST-1). The
     #: scheduler sets it from ``window_policy.window_max_days(row)`` before
@@ -1415,6 +1513,79 @@ async def trash_checked(
     if trash_checks_message_id(provider):
         return await provider.trash_message(provider_message_id, message_id=message_id)
     return await provider.trash_message(provider_message_id)
+
+
+#: Task 4095 (``email_app_master_plan.md`` §18.13.3): the stored Message-ID
+#: of a row. An IMAP row from before task 4100 keeps it as the thread id and
+#: leaves ``internet_message_id`` empty, so the read falls back to
+#: ``thread_id``, as ``reply_card._read_reply_to`` does.
+#:
+#: Task 4100: a Drafts or Sent row reads no ``thread_id``. The IMAP parse puts
+#: the In-Reply-To of the parent in ``thread_id`` when a mail has no
+#: Message-ID, and an old Drafts or Sent row holds a bare UID that can name
+#: that parent in INBOX. So such a row gives NULL, and its trash moves nothing.
+#: Since task 4100 the parse stores the mail's own Message-ID in
+#: ``internet_message_id``, which wins for each folder. The gate names the
+#: folders and not ``inbox``, because the delete route and the bulk route
+#: write ``folder = 'trash'`` before this read. Known limit: an old Drafts or
+#: Sent row that those two routes trash has already lost its folder here.
+STORED_MESSAGE_ID_EXPR = (
+    "COALESCE(NULLIF(internet_message_id, ''),"
+    " CASE WHEN LOWER(COALESCE(folder, '')) NOT IN ('drafts', 'draft', 'sent')"
+    " THEN thread_id END)")
+
+#: The columns that :meth:`StoredMail.of` reads. A Sent row with the id
+#: ``<mailbox>:<uid>`` names a mail of that mailbox (``_rekey_legacy_imap_rows``),
+#: so its ``thread_id`` counts too. A read of it needs the arrival date as well.
+STORED_MAIL_COLUMNS = (
+    f"internet_message_id AS own_id, COALESCE({STORED_MESSAGE_ID_EXPR},"
+    " CASE WHEN LOWER(folder) = 'sent' AND provider_message_id ~ ':[0-9]+$'"
+    " THEN thread_id END) AS message_id, received_at")
+
+
+@dataclass(frozen=True)
+class StoredMail:
+    """What a row says about its mail, so that a read can prove that the mail
+    at the stored id is the same one (task 6066)."""
+
+    #: The Message-ID of the mail, or None when the row holds none for sure.
+    own_id: str | None = None
+    #: :data:`STORED_MESSAGE_ID_EXPR`. With no ``own_id`` it can name the parent.
+    message_id: str | None = None
+    #: The INTERNALDATE of the mail, as the import stored it.
+    received_at: datetime | None = None
+
+    @classmethod
+    def of(cls, row: Any) -> StoredMail:
+        return cls(getattr(row, "own_id", None), getattr(row, "message_id", None),
+                   getattr(row, "received_at", None))
+
+
+def reads_check_stored_mail(provider: Any) -> bool:
+    """True when a read of a stored mail of ``provider`` needs its
+    :class:`StoredMail`. It asks for ``True`` itself, because an attribute of a
+    ``MagicMock`` fake is a mock."""
+    return getattr(provider, "READS_CHECK_STORED_MAIL", False) is True
+
+
+async def read_stored_mail(
+    provider: Any, provider_message_id: str, stored: StoredMail | None, *,
+    body_only: bool = False, search: bool = True,
+) -> EmailMessage:
+    """The full mail of one stored row. THE one read of it (task 6066).
+
+    A UID of IMAP can name another mail after the server built the folder
+    again. So IMAP raises :class:`ProviderFileRefused` when nothing proves that
+    the mail is the one of ``stored``, and the caller then shows and stores no
+    text. With ``search`` it looks for a mail that moved. The id of Gmail and of
+    Outlook is stable, so they get the call as before. ``body_only`` is for
+    them."""
+    if reads_check_stored_mail(provider):
+        return await provider.get_checked_message(
+            provider_message_id, stored or StoredMail(), search=search)
+    if body_only:
+        return await provider.get_message_body(provider_message_id)
+    return await provider.get_message(provider_message_id)
 
 
 def local_folder_after_move(provider: Any, name: str) -> str | None:

@@ -97,3 +97,65 @@ describe("StudioPlanBody draws each twin of the card text", () => {
     expect(bad.filesSummary).toBeNull();
   });
 });
+
+// STU-PLAN-CARD (task 5554): the plan card of a code-first org reads in five seconds.
+describe("StudioPlanBody in first mode", () => {
+  const first = planFromEvent({
+    name: "Cat feeding", icon: "Cat", first: true, purpose: "Reminds you how and when to feed your cat.",
+    screens: [{ name: "Cat feeding", line: "" }],
+    data: [{ name: "Feeding schedule", fields: ["Meal", "Time", "Food type"], more: 0 }, { name: "Feeding log", fields: ["Day"], more: 0 }],
+    actions: ["Add, change, delete and list feeding slots"], connections: ["Gmail"], workflows: ["Daily reminder"],
+    skill: "A skill for the chat, with 2 actions.", audience: "You, on a phone or laptop",
+    custom: [{ kind: "screen", need: "A feeding screen", gap: "No ready-made screen shows a year of feeding." }],
+    notes: ["Record actions were NOT added for Meal, because the app is too big."],
+    files: [{ path: "screens/main/index.tsx", lines: 40 }], runtime: "", cost: "",
+    approve: "Approve starts the build.",
+  })!;
+  const closed = renderToStaticMarkup(createElement(StudioPlanBody, { plan: first }));
+  const open = renderToStaticMarkup(createElement(StudioPlanBody, { plan: first, detailsOpen: true }));
+  const BANNED = /\bhot\b|\brequired\b|\brules?\b|\bparts?\b|\bpriced\b|\bhash\b|\(choice\)|\(long text\)|HH:MM|custom screen/i;
+
+  it("shows the must-see rows when it is closed: a connection, a workflow, a skill and a warning", () => {
+    expect(closed).toContain('data-plan-row="connections"');
+    expect(closed).toContain("Gmail");
+    expect(closed).toContain('data-plan-row="workflows"');
+    expect(closed).toContain("Daily reminder");
+    expect(closed).toContain('data-plan-row="skill"');
+    expect(closed).toContain("data-plan-note");
+    expect(closed).toContain("Nothing goes live yet.");
+  });
+  it("keeps the details out of the closed card, and opens them on a native button", () => {
+    expect(closed).not.toContain("data-plan-details");
+    expect(closed).not.toContain("Add, change, delete and list feeding slots");
+    // A button takes Enter and Space with no code of ours.
+    expect(closed).toMatch(/<button[^>]*aria-expanded="false"[^>]*>/);
+    expect(open).toContain("data-plan-details");
+    expect(open).toContain("Add, change, delete and list feeding slots");
+  });
+  it("reads a screen custom piece as no server code, and a server piece as a row", () => {
+    expect(closed).not.toContain('data-plan-row="server-code"');
+    const server = planFromEvent({ ...first, name: "Cat feeding", first: true, custom: [{ kind: "sandbox", need: "A price run", gap: "x" }] })!;
+    expect(renderToStaticMarkup(createElement(StudioPlanBody, { plan: server }))).toContain('data-plan-row="server-code"');
+  });
+  it("uses no banned word, open or closed", () => {
+    expect(closed).not.toMatch(BANNED);
+    expect(open).not.toMatch(BANNED);
+  });
+  it("is the card of before without the first flag", () => {
+    const old = renderToStaticMarkup(createElement(StudioPlanBody, { plan: planFromEvent({ ...first, name: "Cat feeding", first: false })! }));
+    expect(old).toContain('data-plan-section="screens"');
+    expect(old).not.toContain("data-plan-first");
+  });
+  it("draws one title, and the words of the two buttons", () => {
+    const card = renderToStaticMarkup(createElement(ConfirmationCard, {
+      title: "Build «Cat feeding»?", detail: "3 parts.", context: "App «cat-feeding»", fenced: true, plan: first,
+      onApprove: () => {}, onReject: () => {},
+    }));
+    expect(card).toContain("Build Cat feeding?");
+    expect(card).not.toContain(">Approval<");
+    expect(card).toContain("Build it");
+    expect(card).toContain("Not now");
+    expect(card).toContain("data-confirmation-approve");
+    expect(card).not.toContain("Reject");
+  });
+});

@@ -1,0 +1,179 @@
+[
+ {
+  "md": "**Hi** Kim,\n\nThe plan is ready.",
+  "rich": true,
+  "html": "<p><strong>Hi</strong> Kim,</p><p>The plan is ready.</p>"
+ },
+ {
+  "md": "Thanks for *this*, and **that**.\n",
+  "rich": true,
+  "html": "<p>Thanks for <em>this</em>, and <strong>that</strong>.</p>"
+ },
+ {
+  "md": "See the [plan](https://x.test/plan) now.",
+  "rich": true,
+  "html": "<p>See the plan (<a href=\"https://x.test/plan\">https://x.test/plan</a>) now.</p>"
+ },
+ {
+  "md": "Call [Kim](tel:+911234567890) or [mail](mailto:kim@x.test).",
+  "rich": true,
+  "html": "<p>Call Kim (<a href=\"tel:+911234567890\">tel:+911234567890</a>) or mail (<a href=\"mailto:kim@x.test\">mailto:kim@x.test</a>).</p>"
+ },
+ {
+  "md": "**Hi**\n\n- one\n- **two**\n\n1. first\n2. second\n",
+  "rich": true,
+  "html": "<p><strong>Hi</strong></p><ul><li>one</li><li><strong>two</strong></li></ul><ol><li>first</li><li>second</li></ol>"
+ },
+ {
+  "md": "**Hi**\n\nRegards,\nVij",
+  "rich": true,
+  "html": "<p><strong>Hi</strong></p><p>Regards,<br>Vij</p>"
+ },
+ {
+  "md": "Plan:\n\n- see [the plan](https://x.test/p)\n- *then* ship\n\nThanks",
+  "rich": true,
+  "html": "<p>Plan:</p><ul><li>see the plan (<a href=\"https://x.test/p\">https://x.test/p</a>)</li><li><em>then</em> ship</li></ul><p>Thanks</p>"
+ },
+ {
+  "md": "**y** x a**b**c",
+  "rich": false,
+  "literal": true,
+  "html": "<p><strong>y</strong> x a**b**c</p>"
+ },
+ {
+  "md": "Use **x** and __init__ here",
+  "rich": false,
+  "literal": true,
+  "html": "<p>Use <strong>x</strong> and __init__ here</p>"
+ },
+ {
+  "md": "**a** and 2*3*4",
+  "rich": false,
+  "literal": true,
+  "html": "<p><strong>a</strong> and 2*3*4</p>"
+ },
+ {
+  "md": "**a** and 2 * 3",
+  "rich": false,
+  "literal": true,
+  "html": "<p><strong>a</strong> and 2 * 3</p>"
+ },
+ {
+  "md": "**a** < b",
+  "rich": false
+ },
+ {
+  "md": "**a** & b",
+  "rich": false
+ },
+ {
+  "md": "**a**\n\n# H",
+  "rich": false
+ },
+ {
+  "md": "**a**\n\n| a | b |\n|---|---|\n| 1 | 2 |",
+  "rich": false
+ },
+ {
+  "md": "**a**\n\n* x\n* y",
+  "rich": false
+ },
+ {
+  "md": "**a**\n\nline  \nbreak",
+  "rich": false
+ },
+ {
+  "md": "**a**\n\n\n**b**",
+  "rich": false
+ },
+ {
+  "md": "- a\n\n- b",
+  "rich": false
+ },
+ {
+  "md": "- ",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "- \nHi",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "(1) - \n\n- \n\nHi",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "1. a\n1.",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "1. a\n2. b\n3.",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "1. **b** c\n-\n",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "1. a\n2)",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "- 2024. Plan",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "- 1)",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "1. - x",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "- 1. **b** c",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "- \n\n- a",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "**a**\n\n2024. Plan",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "**a**\n\n-",
+  "rich": false,
+  "marker": true
+ },
+ {
+  "md": "**Hi**  ",
+  "rich": false
+ },
+ {
+  "md": " \n*it*",
+  "rich": false
+ },
+ {
+  "md": "[plan](https://x.test/plan)\n  ",
+  "rich": false
+ },
+ {
+  "md": "*a* \nb",
+  "rich": false
+ }
+]

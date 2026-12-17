@@ -95,8 +95,14 @@ onClear(() => {
   setSkillOffer(false);
   // A new member: the chat pin is off until their own read says so (CO-11).
   setChatPin(false);
+  // A new member: the chat move is off until their own read says so (CO-19a).
+  setChatMove(false);
+  // A new member: the offer line is off until their own read says so (CO-19b).
+  setChatMoveOffer(false);
   // A new member: the chat topics are off until their own read says so (CO-2b).
   setChatTopics(false);
+  // A new member: a chat's files go with it until their own read says so (AM-10).
+  chatFilesStayHere = false;
   // A new member: the Agents lenses are off until their own read says so (AMR-1).
   setAgentLenses(false);
   // A new member: the catalog console is off until their own read says so (INT-UX).
@@ -107,6 +113,14 @@ onClear(() => {
   setStudioCodeFirst(false);
   // A new member: the Studio logo menu is off until their own read says so (STU-LOGO).
   setStudioLogo(false);
+  // A new member: the file upload of a Studio screen is off until their own read says so (STU-FILE).
+  setStudioFileUpload(false);
+  // A new member: the click write of a Studio screen is off until their own read says so (STU-L1e).
+  setStudioScreenClickWrites(false);
+  // A new member: the map of a Studio screen is off until their own read says so (STU-MAPS MAPS-1a).
+  setStudioMaps(false);
+  // A new member: the road route of a Studio screen is off until their own read says so (STU-MAPS MAPS-2).
+  setStudioMapsRoute(false);
 });
 
 /** Tests only: start a new page. */
@@ -116,6 +130,8 @@ export function __newShellPageForTests(): void {
   askedHere = false;
   confirmedSeq = saveSeq;
   tourSeenHere = false;
+  markTries = 0;
+  markNextAt = 0;
 }
 
 export function markAsked(): void {
@@ -296,6 +312,129 @@ export function useChatPinOn(): boolean {
 /** Tests only: set what the shell read said about the chat pin. */
 export function __setChatPinForTests(on: boolean): void {
   setChatPin(on);
+}
+
+// ── The chat move (WS-CO CO-19a, `chat_organization.md` §7.4) ──────────────
+//
+// `chat_move` is a fact of the server, as `chat_pin` is: `CHAT_MOVE_ORGS` on
+// the gateway holds the member's org. The dock passes the move to the chat
+// (Ctrl+Shift+Enter and "Move to a new chat") only when it is true. The shell
+// read is the one writer. Before the read answers, after a failed read and
+// after a member change, it reads as off.
+
+let chatMoveHere = false;
+const chatMoveListeners = new Set<() => void>();
+
+function setChatMove(on: boolean): void {
+  if (chatMoveHere === on) return;
+  chatMoveHere = on;
+  chatMoveListeners.forEach((l) => l());
+}
+
+/**
+ * The chat move switch in an answer: true only when the gateway says
+ * `chat_move: true`. A missing field, as from an older gateway, is off.
+ */
+export function chatMoveOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { chat_move?: unknown }).chat_move === true;
+}
+
+/** What the last shell read of this page said about the chat move. */
+export function chatMoveAllowed(): boolean {
+  return chatMoveHere;
+}
+
+/** Live: whether the member may move a message to a new chat (CO-19a). */
+export function useChatMoveOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      chatMoveListeners.add(l);
+      return () => {
+        chatMoveListeners.delete(l);
+      };
+    },
+    chatMoveAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the chat move. */
+export function __setChatMoveForTests(on: boolean): void {
+  setChatMove(on);
+}
+
+// ── The offer line of a new request (WS-CO CO-19b, `chat_organization.md` §7.4) ─
+//
+// `chat_move_offer` is a fact of the server: `CHAT_MOVE_OFFER_ORGS` and
+// `CHAT_MOVE_ORGS` both hold the member's org. The chat shows the line
+// "Looks like a new request" only when it is true. The shell read is the one
+// writer. Before the read answers, after a failed read and after a member
+// change, it reads as off.
+
+let chatMoveOfferHere = false;
+const chatMoveOfferListeners = new Set<() => void>();
+
+function setChatMoveOffer(on: boolean): void {
+  if (chatMoveOfferHere === on) return;
+  chatMoveOfferHere = on;
+  chatMoveOfferListeners.forEach((l) => l());
+}
+
+/**
+ * The offer switch in an answer: true only when the gateway says
+ * `chat_move_offer: true`. A missing field, as from an older gateway, is off.
+ */
+export function chatMoveOfferOn(body: unknown): boolean {
+  return !!body && typeof body === "object"
+    && (body as { chat_move_offer?: unknown }).chat_move_offer === true;
+}
+
+/** What the last shell read of this page said about the offer line. */
+export function chatMoveOfferAllowed(): boolean {
+  return chatMoveOfferHere;
+}
+
+/** Live: whether the chat may show the offer line of a new request (CO-19b). */
+export function useChatMoveOfferOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      chatMoveOfferListeners.add(l);
+      return () => {
+        chatMoveOfferListeners.delete(l);
+      };
+    },
+    chatMoveOfferAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the offer line. */
+export function __setChatMoveOfferForTests(on: boolean): void {
+  setChatMoveOffer(on);
+}
+
+// ── The files of a deleted chat (WS-60 AM-10, `artifact_management.md`) ────
+//
+// `chat_files_stay` is a fact of the server: the artifact registry is on, so a
+// chat delete keeps the chat's files. The delete question reads it
+// (`lib/chatDelete.ts`). Before the read answers, after a failed read and
+// after a member change, it reads as off, and the question warns of a loss.
+
+let chatFilesStayHere = false;
+
+/** True only when the gateway says `chat_files_stay: true`. */
+export function chatFilesStayOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { chat_files_stay?: unknown }).chat_files_stay === true;
+}
+
+/** What the last shell read of this page said about the files of a chat. */
+export function chatFilesStay(): boolean {
+  return chatFilesStayHere;
+}
+
+/** Tests only: set what the shell read said about the files of a chat. */
+export function __setChatFilesStayForTests(on: boolean): void {
+  chatFilesStayHere = on;
 }
 
 // ── The chat topics (WS-CO CO-2b, `chat_organization.md` §6) ───────────────
@@ -597,6 +736,187 @@ export function __setStudioLogoForTests(on: boolean): void {
   setStudioLogo(on);
 }
 
+// ── The file upload of a Studio screen (STU-FILE, `ai_studio_rows/STU-FILE.md` Q10) ──
+//
+// `studio_file_upload` is a fact of the server, as `studio_code_first` is:
+// `STUDIO_FILE_UPLOAD_ORGS` on the gateway holds the member's org. Off, the
+// frame of a screen has no file method. Before the read answers, after a
+// member change and after a FAILED read, it reads as off.
+
+let studioFileUploadHere = false;
+const studioFileUploadListeners = new Set<() => void>();
+
+function setStudioFileUpload(on: boolean): void {
+  if (studioFileUploadHere === on) return;
+  studioFileUploadHere = on;
+  studioFileUploadListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `studio_file_upload: true`. A missing field is off. */
+export function studioFileUploadOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_file_upload?: unknown }).studio_file_upload === true;
+}
+
+/** What the last shell read of this page said about the file upload. */
+export function studioFileUploadAllowed(): boolean {
+  return studioFileUploadHere;
+}
+
+/** Live: whether a screen of a Studio app may take a file (STU-FILE). */
+export function useStudioFileUploadOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioFileUploadListeners.add(l);
+      return () => {
+        studioFileUploadListeners.delete(l);
+      };
+    },
+    studioFileUploadAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the file upload. */
+export function __setStudioFileUploadForTests(on: boolean): void {
+  setStudioFileUpload(on);
+}
+
+// ── The click write of a Studio screen (STU-L1e, task 6191, `ai_studio_rows/L1.md`) ──
+//
+// `studio_screen_click_writes` is a fact of the server, as `studio_file_upload` is:
+// `STUDIO_SCREEN_CLICK_WRITES_ORGS` and `STUDIO_ORGS` on the gateway hold the
+// member's org. On, a real click on Save in a custom screen stores a create or
+// an update at once. Off, each screen write draws the card of L1c. Before the
+// read answers, after a member change and after a FAILED read, it reads as off.
+
+let studioScreenClickWritesHere = false;
+const studioScreenClickWritesListeners = new Set<() => void>();
+
+function setStudioScreenClickWrites(on: boolean): void {
+  if (studioScreenClickWritesHere === on) return;
+  studioScreenClickWritesHere = on;
+  studioScreenClickWritesListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `studio_screen_click_writes: true`. A missing field is off. */
+export function studioScreenClickWritesOn(body: unknown): boolean {
+  return !!body && typeof body === "object"
+    && (body as { studio_screen_click_writes?: unknown }).studio_screen_click_writes === true;
+}
+
+/** What the last shell read of this page said about the click write of a screen. */
+export function studioScreenClickWritesAllowed(): boolean {
+  return studioScreenClickWritesHere;
+}
+
+/** Live: whether a real click on Save in a Studio screen stores at once (STU-L1e). */
+export function useStudioScreenClickWritesOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioScreenClickWritesListeners.add(l);
+      return () => {
+        studioScreenClickWritesListeners.delete(l);
+      };
+    },
+    studioScreenClickWritesAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the click write of a screen. */
+export function __setStudioScreenClickWritesForTests(on: boolean): void {
+  setStudioScreenClickWrites(on);
+}
+
+// ── The map of a Studio screen (STU-MAPS MAPS-1a D1, task 6249, `ai_studio_rows/STU-MAPS.md`) ──
+//
+// `studio_maps` is a fact of the server, as `studio_file_upload` is:
+// `MAPS_ORGS` and `STUDIO_CODE_FIRST_ORGS` on the gateway hold the member's
+// org. On, the frame of a screen may draw a map (MAPS-1a D2 to D4). Before the
+// read answers, after a member change and after a FAILED read, it reads as off.
+
+let studioMapsHere = false;
+const studioMapsListeners = new Set<() => void>();
+
+function setStudioMaps(on: boolean): void {
+  if (studioMapsHere === on) return;
+  studioMapsHere = on;
+  studioMapsListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `studio_maps: true`. A missing field is off. */
+export function studioMapsOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_maps?: unknown }).studio_maps === true;
+}
+
+/** What the last shell read of this page said about the map of a screen. */
+export function studioMapsAllowed(): boolean {
+  return studioMapsHere;
+}
+
+/** Live: whether the frame of a Studio screen may draw a map (STU-MAPS MAPS-1a). */
+export function useStudioMapsOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioMapsListeners.add(l);
+      return () => {
+        studioMapsListeners.delete(l);
+      };
+    },
+    studioMapsAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the map of a screen. */
+export function __setStudioMapsForTests(on: boolean): void {
+  setStudioMaps(on);
+}
+
+// ── The road route of a Studio screen (STU-MAPS MAPS-2 D1, task 6250) ──
+//
+// `studio_maps_route` is a fact of the server: `MAPS_ROUTE_ORGS` (with the tiles on), `MAPS_ORGS` and
+// `STUDIO_CODE_FIRST_ORGS` hold the member's org. On, the SDK of a screen frame has `cc.maps.route`. Before the read
+// answers, after a member change and after a FAILED read, it reads as off.
+
+let studioMapsRouteHere = false;
+const studioMapsRouteListeners = new Set<() => void>();
+
+function setStudioMapsRoute(on: boolean): void {
+  if (studioMapsRouteHere === on) return;
+  studioMapsRouteHere = on;
+  studioMapsRouteListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `studio_maps_route: true`. A missing field is off. */
+export function studioMapsRouteOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_maps_route?: unknown }).studio_maps_route === true;
+}
+
+/** What the last shell read of this page said about the road route of a screen. */
+export function studioMapsRouteAllowed(): boolean {
+  return studioMapsRouteHere;
+}
+
+/** Live: whether the frame of a Studio screen may ask for a road route (STU-MAPS MAPS-2). */
+export function useStudioMapsRouteOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioMapsRouteListeners.add(l);
+      return () => {
+        studioMapsRouteListeners.delete(l);
+      };
+    },
+    studioMapsRouteAllowed,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the road route of a screen. */
+export function __setStudioMapsRouteForTests(on: boolean): void {
+  setStudioMapsRoute(on);
+}
+
 /**
  * "Open on" of one app in a layout (§4.6.5). Home is the default, so a
  * missing layout, a missing map and a missing app all read as Home.
@@ -644,6 +964,10 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setAppHome(false);
     setStudioCodeFirst(false);
     setStudioLogo(false);
+    setStudioFileUpload(false);
+    setStudioScreenClickWrites(false);
+    setStudioMaps(false);
+    setStudioMapsRoute(false);
     throw new Error(`shell layout ${res.status}`);
   }
   const body: unknown = await res.json();
@@ -652,6 +976,10 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setAppHome(false);
     setStudioCodeFirst(false);
     setStudioLogo(false);
+    setStudioFileUpload(false);
+    setStudioScreenClickWrites(false);
+    setStudioMaps(false);
+    setStudioMapsRoute(false);
     throw new Error("shell layout: not a layout");
   }
   confirmed = layout;
@@ -667,8 +995,13 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setSkillOffer(skillOfferOn(body));
   // And it tells the chat list whether it shows Pin and the Pinned group (CO-11).
   setChatPin(chatPinOn(body));
+  // And it tells the dock whether the chat offers the move to a new chat (CO-19a).
+  setChatMove(chatMoveOn(body));
+  // And it tells the chat whether it shows the offer line of a new request (CO-19b).
+  setChatMoveOffer(chatMoveOfferOn(body));
   // And it tells the chat whether it shows the topic groups and chip (CO-2b).
   setChatTopics(chatTopicsOn(body));
+  chatFilesStayHere = chatFilesStayOn(body);
   // And it tells the Agents view of Projects whether it draws the lenses (AMR-1).
   setAgentLenses(agentLensesOn(body));
   // And it tells Integrations whether it draws the catalog console (INT-UX).
@@ -679,6 +1012,14 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setStudioCodeFirst(studioCodeFirstOn(body));
   // And it tells the bar of the Studio IDE whether it shows the logo menu (STU-LOGO).
   setStudioLogo(studioLogoOn(body));
+  // And it tells the frame of a Studio screen whether it may take a file (STU-FILE).
+  setStudioFileUpload(studioFileUploadOn(body));
+  // And it tells a Studio screen whether a real click on Save stores at once (STU-L1e).
+  setStudioScreenClickWrites(studioScreenClickWritesOn(body));
+  // And it tells the frame of a Studio screen whether it may draw a map (STU-MAPS MAPS-1a).
+  setStudioMaps(studioMapsOn(body));
+  // And whether it may ask for a road route (STU-MAPS MAPS-2).
+  setStudioMapsRoute(studioMapsRouteOn(body));
   return layout;
 }
 
@@ -729,7 +1070,7 @@ export function keepDroppedHidden(saved: StoredShell, href: string): StoredShell
 
 export function bodyFor(
   next: StoredShell | null,
-): (Omit<StoredShell, "chat_first_message_at" | "tour_seen_at" | "buddy_hello_at" | "openOn"> & { chat_first_message_at?: string }) | null {
+): (Omit<StoredShell, "chat_first_message_at" | "tour_seen_at" | "buddy_hello_at" | "crm_start_closed_at" | "openOn"> & { chat_first_message_at?: string }) | null {
   if (!next) return null;
   const { preset, answered, pins, known, cardOrder, newOrder, chat_first_message_at } = next;
   const rest = { preset, answered, pins: capSystemFirst(pins), known: capSystemFirst(known), cardOrder, newOrder };
@@ -820,7 +1161,25 @@ export { NUDGE_PREFIX, nudgeKey, readNudgeRetired } from "./shellCache";
 // and a second call does nothing.
 let nudgeRetiredHere = false;
 const nudgeListeners = new Set<() => void>();
+
+/**
+ * The wait before each write of the mark, after the last one failed. Its
+ * length is the most writes of one page (task 6025): each message wrote the
+ * mark again while the server refused it, 276 times in 15 minutes.
+ */
+export const MARK_WAITS_MS: readonly number[] = [0, 30_000, 120_000];
+let markTries = 0;
+let markNextAt = 0;
+
+/** A 401 or a 403 is final. Any other failure waits for its next turn. */
+function markFailed(status: number | null): void {
+  markTries = status === 401 || status === 403 ? MARK_WAITS_MS.length : markTries + 1;
+  markNextAt = Date.now() + (MARK_WAITS_MS[markTries] ?? 0);
+}
+
 onClear(() => {
+  markTries = 0;
+  markNextAt = 0;
   nudgeRetiredHere = false;
   nudgeListeners.forEach((l) => l());
 });
@@ -893,7 +1252,8 @@ export function nudgeShows(a: {
  * star another device saved later is never written over (review of #1206).
  * A layout the page already holds as stamped is left alone.
  *
- * A second call, and every call after the server said yes, does nothing.
+ * A second call, and every call after the server said yes, does nothing. A
+ * write that failed goes again with a later message, `MARK_WAITS_MS` times.
  */
 export async function markChatFirstMessage(scope: string | null | undefined): Promise<void> {
   if (!nudgeRetiredHere) {
@@ -903,6 +1263,7 @@ export async function markChatFirstMessage(scope: string | null | undefined): Pr
   writeNudgeRetired(scope);
   const latest = latestShell() ?? confirmed;
   if (latest?.chat_first_message_at) return;
+  if (markTries >= MARK_WAITS_MS.length || Date.now() < markNextAt) return;
   const now = new Date().toISOString();
   // The screen takes the mark at once, so the bubble never comes back
   // while the write is out. The server's merged answer replaces it.
@@ -913,12 +1274,16 @@ export async function markChatFirstMessage(scope: string | null | undefined): Pr
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_first_message_at: now }),
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      markFailed(res.status);
+      return;
+    }
     const saved = asLayout(await res.json());
     if (!saved) return;
     confirmed = saved;
     put(SHELL_PREFS_PATH, saved);
   } catch {
+    markFailed(null);
     /* the browser copy holds for this device; another device shows it once */
   }
 }
@@ -956,6 +1321,40 @@ export async function markTourSeen(): Promise<void> {
     if (settledSeq === saveSeq) put(SHELL_PREFS_PATH, saved);
   } catch {
     /* a lost record: the tour itself is not affected */
+  }
+}
+
+// ── The CRM start mark (CRM-SET SET-2, task 6265) ──────────────────────────
+//
+// `crm_start_closed_at` is one field of the layout, a first mark on the path of
+// the tour mark. The empty CRM shows its start panel until it is set. The member
+// owns it on the server, so it follows them to each device.
+
+/**
+ * The member chose "I'll set it up myself". The server takes the time once,
+ * as a KEY-ONLY write, and keeps the first. It shows at once, and a refusal
+ * puts the panel back and throws, so the caller can say so.
+ */
+export async function closeCrmStart(): Promise<void> {
+  const latest = latestShell() ?? confirmed;
+  if (latest?.crm_start_closed_at) return;
+  const stamp = new Date().toISOString();
+  if (latest) put(SHELL_PREFS_PATH, { ...latest, crm_start_closed_at: stamp });
+  try {
+    const res = await fetch(SHELL_PREFS_PATH, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ crm_start_closed_at: stamp }),
+    });
+    if (!res.ok) throw new Error(`shell layout ${res.status}`);
+    const saved = asLayout(await res.json());
+    if (!saved) throw new Error("shell layout: not a layout");
+    confirmed = saved;
+    if (settledSeq === saveSeq) put(SHELL_PREFS_PATH, saved);
+  } catch (err) {
+    const back = confirmed ?? latest;
+    if (back && settledSeq === saveSeq) put(SHELL_PREFS_PATH, back);
+    throw err;
   }
 }
 

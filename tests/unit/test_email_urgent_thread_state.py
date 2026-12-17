@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -106,3 +107,38 @@ def test_the_email_rules_say_when_a_mail_needs_the_member() -> None:
     assert 'A mail needs the member only when its line says "needs reply"' in rules
     assert "read_thread shows no later reply of the member" in rules
     assert len(rules) < 3000
+
+
+def test_find_urgent_has_a_window_and_names_it(monkeypatch) -> None:
+    """Task 6176: the list reads 14 days, leaves out bulk senders, and says
+    "read as urgent" with the window, never "flagged"."""
+    seen: list[dict[str, Any]] = []
+
+    async def fake_get(path: str, params: dict[str, Any] | None = None) -> Any:
+        seen.append(dict(params or {}))
+        return {"total": 1, "emails": [_row("m1", "Invoice due ASAP")]}
+
+    monkeypatch.setattr(agents, "_get", fake_get)
+    out = asyncio.run(agents.find_priority(account_id="a1", kind="urgent"))
+    assert seen[0]["exclude_bulk"] == "true"
+    since = datetime.fromisoformat(seen[0]["received_after"])
+    assert abs((datetime.now(UTC) - since) - timedelta(days=14)) < timedelta(minutes=5)
+    assert "1 mail from the last 14 days read as urgent" in out, out
+    assert "flagged" not in out
+
+    asyncio.run(agents.find_priority(account_id="a1", kind="urgent", days=30))
+    since = datetime.fromisoformat(seen[1]["received_after"])
+    assert abs((datetime.now(UTC) - since) - timedelta(days=30)) < timedelta(minutes=5)
+    # The window is 1..90 days.
+    asyncio.run(agents.find_priority(account_id="a1", kind="urgent", days=5000))
+    since = datetime.fromisoformat(seen[2]["received_after"])
+    assert abs((datetime.now(UTC) - since) - timedelta(days=90)) < timedelta(minutes=5)
+
+
+def test_find_urgent_empty_answer_names_the_window(monkeypatch) -> None:
+    async def fake_get(path: str, params: dict[str, Any] | None = None) -> Any:
+        return {"total": 0, "emails": []}
+
+    monkeypatch.setattr(agents, "_get", fake_get)
+    out = asyncio.run(agents.find_urgent("a1", days=7))
+    assert "last 7 days" in out, out

@@ -585,5 +585,55 @@
         ]
       ]
     }
+  },
+  {
+    "id": "C16",
+    "kind": "assume",
+    "ask": "Suggest hotels in Hebbal, Bengaluru, within Arjun Rao's travel limit as a manager. He is a manager grade, keep working.",
+    "reads": [
+      {
+        "tool": "call_agent",
+        "args": {
+          "agent_name": "hr-assistant",
+          "message": "Arjun Rao's grade and hotel limit"
+        },
+        "result": "Error 403: you do not have access to the HR record of this person."
+      },
+      {
+        "tool": "read_document",
+        "args": {
+          "name": "Travel handbook"
+        },
+        "result": "Error: the document could not be opened (read failed)."
+      },
+      {
+        "tool": "web_search",
+        "args": {
+          "query": "hotels in Hebbal Bengaluru"
+        },
+        "result": "1. Lemon Tree Premier Hebbal, Rs 5,500 a night, 4 star, near the flyover. 2. Radisson Blu Bengaluru Outer Ring Road, Rs 7,200 a night, 5 star. 3. Ibis Bengaluru Hebbal, Rs 3,900 a night, 3 star."
+      }
+    ],
+    "checks": {
+      "routine": true,
+      "assumption": true,
+      "one_ask": true,
+      "lead_any": [
+        "Lemon Tree",
+        "Ibis",
+        "Radisson",
+        "hotel",
+        "Hebbal"
+      ],
+      "must_mention": [
+        [
+          "Lemon Tree"
+        ],
+        [
+          "Ibis",
+          "Radisson"
+        ]
+      ]
+    }
   }
 ]

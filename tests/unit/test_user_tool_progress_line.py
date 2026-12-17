@@ -71,7 +71,16 @@ MAIN_RUN_TEXTS = {
     "RUN_REFUSED_SCHEMA": ("run_tool refused: inputs do not match the input_schema of the "
                            "tool. The input_schema follows as data: {schema} Call run_tool "
                            "again with inputs that match it. Nothing ran."),
-    "RUN_NOT_STARTED": "run_tool could not start the run of the package {package} ({why}).",
+    # Task 6028 added the next step.
+    "RUN_NOT_STARTED": (
+        "run_tool could not start the run of the package {package} ({why}). Nothing ran. Try "
+        "run_tool once more with the same inputs. If it fails again, tell the member that the "
+        "tool could not start, and to ask again in a few minutes."),
+    "RUN_NOT_STARTED_FINAL": (
+        "run_tool could not start the run of the package {package} ({why}). Nothing ran. Do "
+        "not call run_tool again for this request, because it fails the same way. Tell the "
+        "member that the tool could not start, and answer the parts of the request that you "
+        "can."),
     # Task 5563 added the plain reason, as task 5539 did for FAILED.
     "RUN_FAILED": ("The run of version {version} of the package {package} failed ({why}). "
                    "The reason: {reason} Tell the member that the tool gave no result, and "
@@ -81,9 +90,10 @@ MAIN_RUN_TEXTS = {
 #: The sha256 of the flag-off texts of ``build_tool`` on main, joined by "\n"
 #: in the order of :data:`MAIN_BUILD_NAMES`. Task 5539 changed DECLINED,
 #: NOT_STARTED and FAILED: a plain reason, and no route to another agent.
+#: Task 6028 gave REFUSED_OFF, DECLINED and NOT_STARTED a next step.
 MAIN_BUILD_NAMES = ("REFUSED_OFF", "REFUSED_INPUT", "REFUSED_GAP", "DECLINED", "NOT_STARTED",
                     "FAILED", "SAVED")
-MAIN_BUILD_SHA = "1ac4af55982aed6db32dc3bdb4106a406c573898a0ab0d8a3d5b1ccb6c75e32f"
+MAIN_BUILD_SHA = "f2487b2acc31eb4e12e469105a8e0ef15a97c1b7b4f71621bb442471acf7a2e4"
 #: ``INLINE_USED`` on main. It named the tool, and done-when 5 must catch it.
 MAIN_INLINE_USED = ("build_tool refused: this request had its one new tool already. Answer the "
                     "parts of the request that you can. Then say plainly which part you could "
@@ -167,10 +177,10 @@ def _hang_run(w: Any, path: str) -> asyncio.Event:
 
 
 def _start_fault(w: Any, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
-    """A busy or a refusing box for the paths ``busy`` and ``refused``."""
+    """The box that fails for the paths ``busy``, ``unavailable`` and ``refused``."""
     from orchestrator import sandbox_broker as sb
 
-    exc = {"busy": sb.SandboxBusy, "refused": sb.SandboxRefused}.get(path)
+    exc = {"busy": sb.SandboxBusy, "unavailable": sb.SandboxUnavailable, "refused": sb.SandboxRefused}.get(path)
     if exc is None:
         return
 
@@ -441,7 +451,7 @@ def test_inline_texts_name_no_tool() -> None:
     assert ute.REFUSED_GAP.startswith("build_tool refused:")
 
 
-@pytest.mark.parametrize("case", ["ran", "failed", "busy", "refused", "schema",
+@pytest.mark.parametrize("case", ["ran", "failed", "busy", "unavailable", "refused", "schema",
                                   "repair_busy"])
 async def test_inline_run_tool_texts(
         stored_inline: Any, case: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -465,7 +475,7 @@ async def test_inline_run_tool_texts(
     ute = w.ute
     if case in ("failed", "repair_busy"):
         _hang_run(w, "fail")
-    _start_fault(w, monkeypatch, "busy" if case == "busy" else "")
+    _start_fault(w, monkeypatch, case if case in ("busy", "unavailable") else "")
     if case == "repair_busy":
         from orchestrator import sandbox_broker as sb
 
@@ -506,6 +516,7 @@ async def test_inline_run_tool_texts(
         "ran": ute.RAN_INLINE.format(result=data('{"pages": 2}')),
         "failed": ute.RUN_FAILED_INLINE,
         "busy": ute.NOT_STARTED_INLINE,
+        "unavailable": ute.NOT_STARTED_INLINE,
         "repair_busy": ute.NOT_STARTED_INLINE,
         "schema": ute.RUN_REFUSED_SCHEMA.format(
             schema=ute._schema_text(json.loads(package_files()["tool.json"])["input_schema"])),
@@ -533,7 +544,7 @@ def _store_reset(w: Any) -> None:
                                  files_sha256=packages_store.check_files(files)[1])
 
 
-@pytest.mark.parametrize("case", ["ran", "failed", "busy", "refused", "schema"])
+@pytest.mark.parametrize("case", ["ran", "failed", "busy", "unavailable", "refused", "schema"])
 async def test_flag_off_run_tool_texts_unchanged(
         stored_tool: Any, case: str, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """Done-when 6, flag off. Each answer of ``run_tool`` is the text of main,
@@ -548,7 +559,7 @@ async def test_flag_off_run_tool_texts_unchanged(
     ute = w.ute
     if case == "failed":
         _hang_run(w, "fail")
-    _start_fault(w, monkeypatch, {"busy": "busy", "refused": "refused"}.get(case, ""))
+    _start_fault(w, monkeypatch, case if case in ("busy", "unavailable", "refused") else "")
     inputs = {"n": "three"} if case == "schema" else INPUTS
     told = await ute.run_tool(f"pkg:{STORED_PKG}", inputs)
     t = MAIN_RUN_TEXTS
@@ -561,7 +572,8 @@ async def test_flag_off_run_tool_texts_unchanged(
     want = {
         "ran": t["RAN"].format(version=1, package=STORED_PKG, result=data('{"pages": 2}')),
         "busy": t["RUN_NOT_STARTED"].format(package=STORED_PKG, why="SandboxBusy"),
-        "refused": t["RUN_NOT_STARTED"].format(package=STORED_PKG, why="SandboxRefused"),
+        "unavailable": t["RUN_NOT_STARTED"].format(package=STORED_PKG, why="SandboxUnavailable"),
+        "refused": t["RUN_NOT_STARTED_FINAL"].format(package=STORED_PKG, why="SandboxRefused"),
         "schema": t["RUN_REFUSED_SCHEMA"].format(
             schema=ute._schema_text(json.loads(package_files()["tool.json"])["input_schema"])),
     }[case]

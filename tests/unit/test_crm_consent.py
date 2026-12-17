@@ -18,9 +18,11 @@ What it pins:
 * The check order of a post: the honeypot, then ``ft``, then the version,
   then the values. A missing or stale version is 422 ``reload``.
 * The marketing rule: the JSON ``true``, a box that showed, a valid email.
-* Append only: ``public_form.py`` is the one file that writes
-  ``crm_consents``, and only with INSERT. The migration has no trigger, no
-  address hash and no member column.
+* Append only: ``public_form.py`` is the one file that inserts in
+  ``crm_consents``. ``form_erase.py`` (CRM-M10-UX-7b, owner answer D1 of task
+  5017) is the one file that deletes a row, with the submission of the row.
+  No file updates a row. The migration has no trigger, no address hash and no
+  member column.
 * The start over keeps the table, and the member purge never names it.
 
 The R8 half, on a real database, is ``tests/unit/test_crm_consent_r8.py``.
@@ -259,7 +261,7 @@ _WRITE_RE = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE)\s+(TABL
                        re.IGNORECASE)
 
 
-def test_only_public_form_writes_crm_consents_and_only_with_insert() -> None:
+def test_only_public_form_inserts_and_only_form_erase_deletes_crm_consents() -> None:
     hits: dict[str, set[str]] = {}
     for top in _CODE_DIRS:
         for path in (_ROOT / top).rglob("*.py"):
@@ -268,7 +270,11 @@ def test_only_public_form_writes_crm_consents_and_only_with_insert() -> None:
             for match in _WRITE_RE.finditer(path.read_text(encoding="utf-8", errors="replace")):
                 verb = re.sub(r"\s+", " ", match.group(1).upper())
                 hits.setdefault(str(path.relative_to(_ROOT)).replace("\\", "/"), set()).add(verb)
-    assert hits == {"apps/services/gateway/gateway/routes/crm/public_form.py": {"INSERT INTO"}}, hits
+    assert hits == {
+        "apps/services/gateway/gateway/routes/crm/public_form.py": {"INSERT INTO"},
+        # UX-7b (task 5017, D1): the delete of one submission takes its rows.
+        "apps/services/gateway/gateway/routes/crm/form_erase.py": {"DELETE FROM"},
+    }, hits
 
 
 def test_the_migration_shape() -> None:

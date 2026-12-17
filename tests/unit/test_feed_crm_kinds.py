@@ -227,7 +227,8 @@ class TestDarkUntilListed:
         # WS-53 CRM-Q28 item 14 adds `digest_ready`, which reads the org's
         # weekly digest and no record of the member. WS-53 CRM-Q32-4 adds
         # `crm_open_questions`, which reads one cursor row of the org.
-        assert p.kinds == frozenset({*CRM_KINDS, "digest_ready", "crm_open_questions"}
+        assert p.kinds == frozenset({*CRM_KINDS, "digest_ready", "crm_open_questions",
+                                     "deals_waiting"}
                                     ) == feed.CRM_KINDS
         assert shell.source_app("crm") == "crm"
 
@@ -531,7 +532,7 @@ class TestTheSessions:
         _seed(crm)
         found = _bound(lambda: feed._crm(member(*CRM_MEMBER)))
         assert len(crm.opened) <= 2
-        assert {s.kind for s in found.signals()} == set(CRM_KINDS)
+        assert {s.kind for s in found.signals()} == {*CRM_KINDS, "deals_waiting"}
         assert found.zone == crm.f.zone
 
 
@@ -576,7 +577,7 @@ class TestTheStateFacts:
         _seed(crm)
         found = _bound(lambda: feed._crm(member(*CRM_MEMBER)))
         allowed = {"crm_followup_due": {"due_at"}, "deal_close_passed": {"due_at"},
-                   "deal_quiet": {"waiting_since"}}
+                   "deal_quiet": {"waiting_since"}, "deals_waiting": set()}
         for s in found.signals():
             assert set(s.facts) & set(state.STATE_FACTS) == allowed[s.kind], s.kind
 
@@ -586,7 +587,8 @@ class TestTheStateFacts:
         found = _bound(lambda: feed._crm(member(*CRM_MEMBER)))
         need = {"crm_followup_due": {"due_at", "subject"},
                 "deal_quiet": {"stage", "stage_days", "stage_limit"},
-                "deal_close_passed": {"due_at"}}
+                "deal_close_passed": {"due_at"},
+                "deals_waiting": {"count", "oldest", "stage", "stage_days"}}
         for s in found.signals():
             assert need[s.kind] <= set(s.facts), s.kind
 

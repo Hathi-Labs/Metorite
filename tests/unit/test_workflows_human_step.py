@@ -283,8 +283,14 @@ def test_the_scan_binds_the_org_and_lives_in_the_one_org_loop() -> None:
     org_loop = ast.get_source_segment(src, wait) or ""
     assert "unattended.org_allowed(org)" in org_loop
     assert org_loop.index("unattended.org_allowed(org)") < org_loop.index("scan_done_tasks(org)")
-    # One scheduler: no second loop over the orgs.
-    assert src.count("await _organization_ids()") == 2
+    # One scheduler: no second loop over the orgs of the workflows. FO-43c-2b
+    # (task 6100) adds the one loop of `scan_channel_acts`, because Q-B of its
+    # spec gates the settle of a team channel act by its own flags and never
+    # by WORKFLOW_UNATTENDED_ORGS (`test_auto_park.py::test_f5_...` holds it).
+    assert src.count("await _organization_ids()") == 3
+    channel = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
+                   and n.name == "scan_channel_acts")
+    assert (ast.get_source_segment(src, channel) or "").count("await _organization_ids()") == 1
 
 
 def test_the_task_id_never_comes_from_a_payload() -> None:

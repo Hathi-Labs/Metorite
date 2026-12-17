@@ -381,7 +381,9 @@ def register_email_post_sync_hooks() -> None:
     from gateway.routes.email.automation.followups import (
         _maybe_send_follow_up_reminders,
     )
+    from gateway.routes.email.automation.insights_job import extract_insights
     from gateway.routes.email.digest import _maybe_send_digest
+    from gateway.routes.email.transport.imap_inline_files import fill_old_mail
     from gateway.routes.email.transport.sync import _ensure_subscription
 
     async def _classify_threads(account_id: str) -> None:
@@ -401,6 +403,12 @@ def register_email_post_sync_hooks() -> None:
     register_post_sync_hooks(
         on_new_mail=process_new_mail,
         classify_threads=as_mailbox_owner(_classify_threads),
+        # WS-17 EM-T14b-2: NOT wrapped here. It reads its flag first and wraps
+        # itself in as_mailbox_owner after, so with the flag off the hook
+        # opens no session (§13.5 item 1).
+        extract_insights=extract_insights,
+        # Task 6040: no model runs, so it needs no owner.
+        fill_old_mail=fill_old_mail,
         send_digest=as_mailbox_owner(_maybe_send_digest),
         send_follow_up_reminders=as_mailbox_owner(_follow_up),
         ensure_subscription=as_mailbox_owner(_ensure_subscription),

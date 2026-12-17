@@ -14,6 +14,7 @@ import {
   TAKE_TOUR_ITEM,
   TEAM_GROUPS,
   HOME_PANE,
+  USAGE_LINK,
   accountLinks,
   accountMenu,
   desktopFrame,
@@ -31,7 +32,7 @@ describe("the sidebar holds places to work, by team", () => {
     expect(shape(shellSidebar(visibleSections(ALL, true)))).toEqual([
       ["personal", ["/calendar", "/email", "/artifacts"]],
       // Knowledge since 2026-10-18 (WS-61 KB-12), when its pane went live.
-      ["across", ["/projects", "/crm", "/people", "/knowledge"]],
+      ["across", ["/projects", "/crm", "/people", "/knowledge", "/team-chats", "/company-map"]],
       ["studio", ["/chat", "/studio"]],
       ["admin", ["/approvals", "/settings/organization", "/settings/appearance", "/integrations"]],
     ]);
@@ -196,6 +197,48 @@ describe("the Agents row of the account menu (SW-31b)", () => {
   });
 });
 
+// ORG-USAGE-3a (`launch_surface.md` §12, D273). "Your usage" shows only when
+// the own read answers 200, so an org off `MEMBER_USAGE_ORGS` gets no link.
+// Mutation: show the row with `usage` off, and the first test fails. Put it
+// in Settings, and the fourth test fails.
+describe("the Your usage row of the account menu (ORG-USAGE-3a)", () => {
+  const member = visibleSections(ALL, false);
+
+  it("is absent when the own read is not a 200, and by default", () => {
+    for (const links of [accountLinks(member), accountLinks(member, { usage: false })]) {
+      expect(links.map((l) => l.href)).not.toContain("/settings/usage");
+    }
+    const menu = accountMenu(member, { layout: true, switcher: false, others: 0, usage: false });
+    expect(menu.flatMap((g) => g.items).some((i) => i.kind === "link" && i.href === "/settings/usage")).toBe(false);
+  });
+
+  it("shows once, right after My access, on a 200 of the own read", () => {
+    expect(accountLinks(member, { usage: true }).map((l) => l.href)).toEqual([
+      "/people/me",
+      MY_ACCESS.href,
+      "/settings/usage",
+      "/settings/appearance",
+    ]);
+    expect(USAGE_LINK).toEqual({ href: "/settings/usage", label: "Your usage", icon: "BarChart3" });
+  });
+
+  it("an unresolved viewer gets no row, also on a 200", () => {
+    expect(accountLinks(visibleSections(null, true), { usage: true })).toEqual([]);
+  });
+
+  it("sits in You, not in Settings, in the foot menu", () => {
+    const groups = accountMenu(member, { layout: true, switcher: false, others: 0, usage: true });
+    const hrefs = (id: string) =>
+      (groups.find((g) => g.id === id)?.items ?? []).flatMap((i) => (i.kind === "link" ? [i.href] : []));
+    expect(hrefs("you")).toEqual(["/people/me", "/people/access", "/settings/usage"]);
+    expect(hrefs("settings")).toEqual(["/settings/appearance"]);
+  });
+
+  it("is not a pane, so the live set does not change", () => {
+    expect(PANES.some((p) => p.href === "/settings/usage")).toBe(false);
+  });
+});
+
 
 /**
  * The sidebar foot's one menu (owner, 2026-10-14): the accounts, then You,
@@ -332,7 +375,7 @@ describe("All apps lists every app the member holds, never a preference", () => 
     expect(shape(launcherGroups(visibleSections(ALL, true)))).toEqual([
       ["personal", ["/calendar", "/email", "/artifacts"]],
       // Knowledge since 2026-10-18 (WS-61 KB-12), when its pane went live.
-      ["across", ["/projects", "/crm", "/people", "/knowledge"]],
+      ["across", ["/projects", "/crm", "/people", "/knowledge", "/team-chats", "/company-map"]],
       ["studio", ["/chat", "/studio"]],
       ["admin", ["/approvals", "/settings/organization", "/settings/appearance", "/integrations"]],
     ]);
@@ -443,4 +486,5 @@ describe("the star model: each category lists only its starred apps (owner, 2026
     expect(shellSidebar(all, { pins: null, known: null })).toEqual(shellSidebar(all));
   });
 });
+
 

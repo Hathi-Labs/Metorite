@@ -2404,11 +2404,16 @@ class _Payer:
     counter, and ``decide_features.ask``."""
 
     def __init__(self, org: str, member: str | None, utc_date: str,
-                 should_stop: Callable[[], bool]) -> None:
+                 should_stop: Callable[[], bool], *, namespace: str = NAMESPACE,
+                 cap: int = DAILY_REQUESTS) -> None:
         self.org = org
         self.member = member
         self.utc_date = utc_date
         self.should_stop = should_stop
+        #: The day counter and its cap. A caller that is no mapping run counts
+        #: on its own key, so it takes nothing from the pipeline.
+        self.namespace = namespace
+        self.cap = cap
         self.checked = False
 
     async def __call__(self, feature: str,
@@ -2426,7 +2431,8 @@ class _Payer:
             if await note_labels._member_left(self.org, self.member) is not None:
                 raise Stop("member_left")
             self.checked = True
-        if not await reserve_requests(self.org, self.utc_date, len(requests)):
+        if not await reserve_requests(self.org, self.utc_date, len(requests), self.cap,
+                                      namespace=self.namespace):
             raise Stop("daily_cap")
         built = requests[0] if len(requests) == 1 else list(requests)
         questions = sum(len(q) for _s, q in requests)

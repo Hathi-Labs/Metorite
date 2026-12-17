@@ -44,6 +44,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.linear_text import strip_tags
 from acb_skills.narrowing import (
     BODY_CLIP,
     MAX_CANDIDATES,
@@ -126,7 +127,6 @@ TEXT_LIMIT = 500
 MAX_LABELS = 10
 
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
-_TAG = re.compile(r"<[^>]+>")
 
 
 # ── The values ───────────────────────────────────────────────────────────────
@@ -282,7 +282,7 @@ def candidate_of(row: Mapping[str, Any]) -> Candidate:
     of the mail, so a match deep in the body would not reach PICK, and a
     confident ``no`` could drop the mail (review P2, WS-48 N2).
     """
-    highlight = " ".join(_TAG.sub("", str(row.get("highlight") or "")).split())
+    highlight = " ".join(strip_tags(str(row.get("highlight") or "")).split())
     snippet = highlight or row.get("snippet") or ""
     return Candidate(
         id=str(row.get("id") or ""),
@@ -297,7 +297,7 @@ def _body(message: Mapping[str, Any]) -> str:
     text = str(message.get("body_text") or "").strip()
     if not text:
         html = str(message.get("body_html") or "")
-        text = " ".join(_TAG.sub(" ", html).split())
+        text = " ".join(strip_tags(html, " ").split())
     return text[:BODY_CLIP]
 
 

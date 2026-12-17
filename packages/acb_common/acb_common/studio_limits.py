@@ -41,6 +41,19 @@ LIMITS = MappingProxyType(
                 "input_bytes": 1 * MIB,
                 "output_bytes": 4 * MIB,
                 "door_calls_per_second": 20,
+                # STU-FILE Q6 (task 5775): the file of one pick. The parent and the BFF refuse
+                # a larger file before they read it. It equals the input cap of the upload
+                # route (``signature_image.MAX_CAPTURE_UPLOAD_BYTES``).
+                "upload_bytes": 15 * MIB,
+                # The wait for the member and the upload of one pick.
+                "pick_seconds": 300,
+                # The picks of one mount of a screen frame.
+                "uploads_per_mount": 20,
+                # STU-MAPS MAPS-1a D4 and D6 (task 6249): the plain bytes of one map answer.
+                # The gateway refuses a larger tile with 500 ``tile_too_large``
+                # (``gateway/maps/street_map.py``), and the lane of a screen frame refuses a
+                # larger answer with ``limit_exceeded``.
+                "map_tile_bytes": 512 * KIB,
             }
         ),
         "server": MappingProxyType(

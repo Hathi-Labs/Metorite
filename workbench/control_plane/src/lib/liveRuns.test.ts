@@ -151,6 +151,45 @@ describe("one poller for the whole app", () => {
   });
 
   // WS-51 S5. An outage must never read as "every run ended".
+  // Task 6025: a person with no organization got 403 here 340 times in 15
+  // minutes. Mutation: drop the `_refused` arm of `_poll`, and this fails.
+  it.each([401, 403])("stops after a %i, and the next ask starts it again", async (status) => {
+    fetchMock.mockImplementation(async () => ({ ok: false, status, json: async () => ({}) }));
+    const off = subscribeLiveRuns(() => {});
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // A tab that hides asks nothing. A chat that opens asks once.
+    setHidden(true);
+    await vi.advanceTimersByTimeAsync(10 * HIDDEN_MS);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    refreshLiveRuns();
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // The answer is good again, so the loop goes on.
+    fetchMock.mockImplementation(async () => ({ ok: true, status: 200, json: async () => [] }));
+    setHidden(false);
+    await flush();
+    await vi.advanceTimersByTimeAsync(3 * VISIBLE_MS);
+    expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(5);
+    off();
+  });
+
+  it("asks again for another member after a refusal", async () => {
+    fetchMock.mockImplementation(async () => ({ ok: false, status: 403, json: async () => ({}) }));
+    const off = subscribeLiveRuns(() => {});
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    bindIdentity("first@example.com", "org-a");
+    await flush();
+    const asked = fetchMock.mock.calls.length;
+    bindIdentity("second@example.com", "org-b");
+    await flush();
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(asked);
+    off();
+  });
+
   it("keeps the last list on a partial answer, a failed answer and a throw, and records the outage", async () => {
     payload = [{ threadId: "t1", agentName: "orchestrator" }, { threadId: "t2", agentName: "orchestrator" }];
     const off = subscribeLiveRuns(() => {});

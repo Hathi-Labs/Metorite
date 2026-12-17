@@ -1538,12 +1538,19 @@ def clean_payload(payload: BaseModel) -> dict[str, Any]:
 #: The caller's `group:<slug>` subjects. Joined through `app_user` because the
 #: grant subject names a group and the session carries an email — and matched
 #: case-insensitively on both sides (R10).
+#:
+#: The last line holds the group to the org of the member (task 6061b). Row
+#: level security on `org_group` holds it too, and this line keeps the answer
+#: the same on a role that bypasses it. Five modules reuse the statement: they
+#: replace the ONE `:email` and append `AND ...` after the last line, so the
+#: WHERE clause stays last and `:email` stays single.
 _MY_GROUPS_SQL = """
 SELECT 'group:' || g.slug AS subject
 FROM org_group g
 JOIN org_group_member m ON m.group_id = g.id
 JOIN app_user au ON au.id = m.user_id
 WHERE lower(au.email) = :email AND au.status = 'active'
+  AND g.organization_id = au.organization_id
 """
 
 #: The caller's TENANT (WS-29a/b, D-MT-1 (a)). One person belongs to exactly one
@@ -3672,6 +3679,13 @@ async def remap_task_statuses(
         ),
         {"ids": sorted(moved), "closing": sorted(CLOSING_CATEGORIES)},
     )).fetchall()
+    # WS-MCP SW-18e (task 5932). This write skips `apply_status_transition`,
+    # so it ends here each wait for review that it left out of the review
+    # lane, and closes its bells. A wait that stays in the lane holds.
+    # Imported here: `agent_review` imports this module.
+    from gateway.routes.projects.agent_review import end_waits_out_of_lane
+
+    await end_waits_out_of_lane(db, moved)
     return {
         "moved": len(moved),
         "completed": sum(1 for r in counts if r.closed),
@@ -4399,9 +4413,12 @@ async def apply_status_transition(
         values["completed_at"] = None
 
     row = await update_row(db, "pm_tasks", str(task.id), values)
-    # WS-MCP SW-18a. Any status move ends a wait for review: a person who
-    # moves the task by hand decides, through every door (the PATCH, Mark
-    # done, the bulk edit, a workflow). The redirect of an agent's done
+    # WS-MCP SW-18a. Any status move through THIS seam ends a wait for
+    # review: a person who moves the task by hand decides, through every door
+    # that calls it (the PATCH, Mark done, the bulk edit, a workflow). A
+    # direct write of `status_id` (a remap, a move across status sets, the
+    # delete of a status) ends only a wait that it leaves out of the review
+    # lane (`agent_review.end_waits_out_of_lane`, SW-18e). The redirect of an agent's done
     # starts a new wait AFTER this (`agent_review.record_request`). The test
     # reads the row that the UPDATE returned, so a caller's partial row
     # cannot hide a wait.
@@ -5154,8 +5171,8 @@ def validate_grant_subject(subject: str) -> str:
 
 
 #: The groups of one organization, for the grant routes (WS-64 OP-6b, fix
-#: round 1). ``org_group`` has no row security, so the statement names the
-#: organization, as ``report_scope`` does.
+#: round 1). ``org_group`` has row security since migration 776. A role that bypasses
+#: RLS reads every company, so the statement names the organization, as ``report_scope`` does.
 _ORG_GROUPS_SQL = (
     "SELECT slug, display_name FROM org_group "
     " WHERE organization_id = CAST(:org AS uuid) ORDER BY slug"
