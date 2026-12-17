@@ -22,8 +22,9 @@ and `deploy/hostinger/` do not name it. `tests/unit/test_gcp_deploy.py` fails
 if one of them does.
 
 The data is two made-up organizations, Kite & Co. and Northwind, as
-`scripts/dev_up.sh` seeds them. It holds no real data. Mail, WhatsApp, the
-meeting bot, Reach and the workflow scheduler are OFF.
+`scripts/dev_up.sh` seeds them. It holds no real data. Mail, the WhatsApp
+bridge, the meeting bot, Reach and the workflow scheduler are OFF. The
+WhatsApp link service is OFF on the test stack (§5e).
 
 ## 2. The files
 
@@ -37,6 +38,7 @@ meeting bot, Reach and the workflow scheduler are OFF.
 | `render_env.sh` | The VM, as root | Writes the five env files from `env/*.template` and Secret Manager |
 | `deploy.sh` | The VM, as root | Redis, `uv sync`, the databases, the builds, the services, the seed |
 | `db_init.sh` | The VM, as `acb` | The steps of `build_database` in `dev_up.sh`, over libpq |
+| `wa_link.sh` | The VM, as root | The WhatsApp link service, behind the key `aroh-wa-link` (§5e) |
 | `units/` | The VM | The metadata guard, and four drop-ins for the Hostinger units |
 | `caddy/Caddyfile.template` | The VM | Five hosts: `app.`, `api.`, `operator.`, `mcp.` and `forms.` (`/f/*` only) |
 | `env/*.template` | The VM | The env files, with placeholders and no value of a secret |
@@ -157,6 +159,7 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-knowledge-orgs` | `none` (always written) | The org ids that may reach Knowledge, the same way: `KNOWLEDGE_ENABLED` and `KNOWLEDGE_ORGS`. `KNOWLEDGE_EMBED` stays empty, so the index stays lexical and spends no embed credits (task 5936) |
 | `aroh-metorite-parity` | `off` (always written) | `on` merges `parity/metorite_flags.env` into the gateway env (§5c). Set `AROH_METORITE_PARITY` in the conf file |
 | `aroh-decide` | `off` (always written) | `on` merges `parity/decide.env`: Jev decide (§5c). Set `AROH_DECIDE` in the conf file |
+| `aroh-wa-link` | `off` (always written) | `on` builds and runs the WhatsApp link service, and renders its secret as `WA_GROUP_TRIAL_SECRET` of the gateway (§5e, task 6398). Set `AROH_WA_LINK` in the conf file. `off` stops and disables the unit, and renders the secret empty |
 | `aroh-self-signup` | `off` (always written) | `on` renders `SELF_SERVE_SIGNUP_ENABLED=true` in the gateway and the workbench env: public sign-up, as on Metorite (task 6336). Set `AROH_SELF_SIGNUP` in the conf file. A sign-up org mirrors onto the Console with the box key, and it starts on the normal trial, with AI. The box key holds `provision` only while this key is `on` (`cc_key.sh`). The render keeps sign-up off on a boot where the deployment arm is not proven, because with the org key every org would bill Dewin. `on` also writes the marker `/etc/aroh/signup-was-on` (§5c) |
 
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
@@ -318,6 +321,77 @@ of Metorite first.
 Fences: `src/lib/entraEmailVerified.test.ts`, `src/app/signin/signin.test.ts`
 and `tests/unit/test_gcp_deploy.py`.
 
+## 5e. The WhatsApp link service (AROH-WA, task 6398)
+
+The service is `apps/services/wa_group_trial`. It holds one linked device for
+each org, and it only listens. Each org connects its number on the page Team
+chats, with Connect WhatsApp (`project-docs/specs/team_chats.md` §7.12). The
+parity overlay opens that button for every org (`TEAM_CHATS_CONNECT_ORGS=*`).
+
+**What the deploy does.** The key `aroh-wa-link` controls all of it. With
+`on`:
+
+1. Each render runs `wa_link.sh secret`. It makes the store key and the env
+   file in `/etc/acb-wa-group-trial` (root, 0600) when they do not exist. Then
+   the render writes the same secret into the gateway env as
+   `WA_GROUP_TRIAL_SECRET`.
+2. Each deploy runs `wa_link.sh apply` after the gateway is up, as step 7c.
+   It builds the binary from the root clone in the image `golang:1.26.12`. It
+   installs the Hostinger unit with the drop-in `60-aroh-wa-link.conf`, then
+   enables the unit and restarts it on the new binary.
+3. The unit runs as its own user, `acb-wa-trial`. The drop-in denies the
+   metadata server, and it hides `/opt/aroh`, `/etc/aroh` and `/run/aroh`.
+   The service reaches WhatsApp through Cloud NAT.
+
+The shared script `deploy/hostinger/wa_group_trial.sh` does the build, the
+user, the key, the env file and the unit file. `wa_link.sh` does only the
+switch, the start, the stop and the evidence.
+
+**The evidence.** Step 7c prints one line to the serial port:
+
+- `AROH-WA state=active sha=<sha> devices=<n> connected=<n> gateway_secret=match egress=ok metadata=denied`
+- `AROH-WA state=off`
+- `AROH-WA state=failed reason=<step> exit=<code>`
+
+`gateway_secret` must be `match`. `egress=ok` means that a probe with the same
+deny got an answer from `web.whatsapp.com`. `metadata=denied` means that the
+same probe got no answer from the metadata server. Exit 78 is a missing or
+unsafe setting of the service. No line holds a secret, a key, a phone, a name
+or a message.
+
+**A failure does not stop the deploy.** A failed build, a unit with no deny or
+a unit that does not stay up prints `state=failed`. The app still serves,
+and Connect WhatsApp shows that the service is down. A unit with no deny does
+not start. When the metadata probe gets an answer, the step stops the unit.
+
+**To turn it on.**
+
+1. Set `AROH_WA_LINK=on` in `gcp.prod.conf`, and merge.
+2. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <commit SHA>`.
+3. Release that commit (§12a). Read the `AROH-WA` line.
+
+**To turn it off.** Set `AROH_WA_LINK=off`, then do steps 2 and 3. The deploy
+stops and disables the unit, and the render writes the secret empty. The key,
+the secret and each paired device stay on the disk. So `on` again resumes each
+device, and nobody scans again.
+
+**A boot and a release keep each pairing.** The store key and the secret are
+on the disk of the VM, and each step keeps a file that exists. The state of
+each device is in `/var/lib/acb-wa-group-trial`, on the same disk.
+
+**A rebuilt VM loses each pairing.** A new disk has no store key, no secret and
+no state. The first deploy makes a new key and a new secret. Each org admin
+must then open Team chats and scan the code again. Secret Manager does not hold
+the key, on purpose: the key opens every session store, and it must stay on
+the box.
+
+**A rollback keeps the newer binary.** `infra.sh rollback` runs no deploy step,
+so the service keeps the binary of the newer release. The next release or boot
+builds again.
+
+**The ops channel.** `infra.sh status` shows the state of the unit. `logs` and
+`restart` do not take this unit.
+
 ## 6. How to open the stack
 
 **The operator console:** open `https://operator.<base>/`. Sign in with the
@@ -437,7 +511,8 @@ Cloud SQL is on AROH-1. A stopped VM pays for its disk and nothing more.
 ## 10. What this box does not run
 
 The backup timer, the health watchdog, the WhatsApp bridge, the meeting bot,
-the smoke timer and the release timer. The MCP edge runs, dark (§7a). Cloud SQL keeps its own
+the smoke timer and the release timer. The WhatsApp link service runs only with
+`aroh-wa-link` set to `on` (§5e). The MCP edge runs, dark (§7a). Cloud SQL keeps its own
 backups. The release timer stays on the home server, and this box must never
 hold it.
 
@@ -494,10 +569,11 @@ Task 4257 holds the describe output of each resource.
    The first boot deploys. A later deploy is the release of §12a.
 
 **The evidence** is in the serial port:
-`gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|EDGE|ORG|CONSOLE|PROBE)'`.
+`gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod | grep -a -E 'AROH-(DEPLOYED|EDGE|ORG|CONSOLE|PROBE|WA)'`.
 
 - `AROH-DEPLOYED` gives the commit and the HTTP code of each host.
 - `AROH-EDGE` gives the state of the MCP edge. `http=404` is the dark edge (§7a).
+- `AROH-WA` gives the state of the WhatsApp link service (§5e).
 - `AROH-PROBE` gives the database read: `ssl=t`, the count of migrations,
   `orgs` (each organization except the ladder's `default`) and `default_org`.
   With `aroh-seed=none`, a new database reads `orgs=0 default_org=1`.

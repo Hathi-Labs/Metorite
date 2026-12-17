@@ -9,6 +9,7 @@
 # `release` from scripts/vps_apply.sh.
 #
 #   sudo bash deploy/hostinger/wa_group_trial.sh install   # build, user, key, env file. Starts nothing
+#   sudo bash deploy/hostinger/wa_group_trial.sh files     # the key and the env file only. No build
 #   sudo bash deploy/hostinger/wa_group_trial.sh adopt <org id>   # move the old device, after a backup
 #   sudo bash deploy/hostinger/wa_group_trial.sh resume <org id> <group id>
 #   sudo bash deploy/hostinger/wa_group_trial.sh start     # start it once, with no enable
@@ -17,6 +18,16 @@
 #   sudo bash deploy/hostinger/wa_group_trial.sh release   # the release: only when the unit is enabled
 #
 # No command prints a secret, a key, a message, a name or a phone.
+#
+# Three settings, for a host that is not the Hostinger box:
+#   APP_DIR          the checkout that holds the service and the unit file.
+#                    Give a clone that root owns, where one exists.
+#   WA_APP_ENV       the app env file that gets the secret line once. The
+#                    default is $APP_DIR/.env. `none` writes no line: a host
+#                    whose own render writes the line at each render.
+#   WA_UNIT_DROPINS  a folder of drop-ins (*.conf) for the unit. Empty (the
+#                    default) leaves the drop-in folder as it is. A folder
+#                    makes the drop-in folder hold its files and no others.
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/acb/app}"
@@ -29,7 +40,8 @@ etc="/etc/acb-wa-group-trial"
 state="/var/lib/acb-wa-group-trial"
 backups="/var/backups"
 # The gateway holds the same secret. It reads it from the app env.
-app_env="$APP_DIR/.env"
+app_env="${WA_APP_ENV:-$APP_DIR/.env}"
+dropins="${WA_UNIT_DROPINS:-}"
 org_shape='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 
 die() { echo "wa_group_trial: $*" >&2; exit 1; }
@@ -51,20 +63,27 @@ build_binary() {
   rm -rf "$build"
 }
 
-# install_unit puts the unit file of this checkout in place.
+# install_unit puts the unit file of this checkout in place, and the drop-ins
+# of WA_UNIT_DROPINS when it names a folder.
 install_unit() {
   if ! cmp -s "$APP_DIR/deploy/hostinger/$unit.service" "/etc/systemd/system/$unit.service"; then
     install -m 0644 "$APP_DIR/deploy/hostinger/$unit.service" "/etc/systemd/system/$unit.service"
   fi
+  if [ -n "$dropins" ]; then
+    [ -d "$dropins" ] || die "no drop-in folder $dropins"
+    rm -rf -- "/etc/systemd/system/$unit.service.d"
+    install -d -m 0755 "/etc/systemd/system/$unit.service.d"
+    local c
+    for c in "$dropins"/*.conf; do
+      [ -f "$c" ] && install -m 0644 "$c" "/etc/systemd/system/$unit.service.d/"
+    done
+  fi
   systemctl daemon-reload
 }
 
-# install builds the binary, and makes the user, the folder, the key and the
-# env file. It keeps a key and a secret that exist, so a second install never
-# breaks a pairing. It starts nothing.
-install_trial() {
-  build_binary
-  id "$user_name" >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin --no-create-home "$user_name"
+# make_files makes the folder, the store key and the env file. It keeps a key
+# and a secret that exist, so a second run never breaks a pairing.
+make_files() {
   install -d -o root -g root -m 0700 "$etc"
   if [ ! -s "$etc/store.key" ]; then
     (umask 077 && openssl rand -hex 64 > "$etc/store.key")
@@ -75,9 +94,18 @@ install_trial() {
       "$(openssl rand -hex 32)" > "$etc/env")
   fi
   chmod 0600 "$etc/env"
+}
+
+# install builds the binary, and makes the user, the folder, the key and the
+# env file. It keeps a key and a secret that exist, so a second install never
+# breaks a pairing. It starts nothing.
+install_trial() {
+  build_binary
+  id "$user_name" >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin --no-create-home "$user_name"
+  make_files
   # The gateway gets the same secret. The flag TEAM_CHATS_CONNECT_ORGS opens
   # the door, and it stays an owner act (team_chats.md section 10).
-  if [ -f "$app_env" ] && ! grep -q '^WA_GROUP_TRIAL_SECRET=' "$app_env"; then
+  if [ "$app_env" != none ] && [ -f "$app_env" ] && ! grep -q '^WA_GROUP_TRIAL_SECRET=' "$app_env"; then
     local secret
     secret="$(sed -n 's/^WA_GROUP_TRIAL_SECRET=//p' "$etc/env")"
     printf '\n# TC-WA: the WhatsApp link service. The same secret as /etc/acb-wa-group-trial/env.\nWA_GROUP_TRIAL_SECRET=%s\n' \
@@ -115,6 +143,7 @@ backup_state() {
 
 case "${1:-}" in
   install) install_trial ;;
+  files) make_files ;;
   adopt)
     [[ "${2:-}" =~ $org_shape ]] || die "name the org: sudo bash $0 adopt <org id>"
     [ -x "$bin" ] || die "not installed: sudo bash $0 install"
@@ -157,5 +186,5 @@ case "${1:-}" in
     sleep 3
     systemctl is-active --quiet "$unit" || die "it did not start: journalctl -u $unit -n 20"
     echo "    $unit is active with the binary of this commit" ;;
-  *) sed -n '2,20p' "$0"; exit 2 ;;
+  *) sed -n '2,30p' "$0"; exit 2 ;;
 esac

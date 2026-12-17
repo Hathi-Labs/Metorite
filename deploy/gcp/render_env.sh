@@ -7,7 +7,8 @@
 # (sa-aroh-app-test on the test VM, sa-aroh-prod on aroh-prod-1). Root reads them over the REST API
 # with the token of the metadata server. The user acb cannot reach that server
 # (units/aroh-metadata-guard.service). No value is printed, and no value
-# touches the disk outside the five env files and the CA file.
+# touches the disk outside the five env files and the CA file. One value comes
+# from the VM itself: the secret of the WhatsApp link service (wa_link.sh).
 #
 # Each env file keeps its inode. The gateway sandbox binds the inode of .env
 # at start (deploy/hostinger/AGENTS.md, tests/unit/test_env_inode.py). So the
@@ -173,6 +174,24 @@ for pk in aroh-metorite-parity:metorite_flags.env aroh-decide:decide.env; do
     *) fail "${pk%%:*} must be on or off" ;;
   esac
 done
+# The WhatsApp link service (AROH-WA, task 6398). The metadata key
+# aroh-wa-link is `on` or `off`, and a missing key is OFF. `on` renders the
+# secret of the service as WA_GROUP_TRIAL_SECRET of the gateway, at each
+# render, so the two halves always hold the same secret. wa_link.sh makes the
+# key and the env file of the service when they are missing, and prints the
+# secret. A failure there never stops the render: the secret stays empty, and
+# an empty secret closes the door of the gateway. `off` renders it empty.
+wa_link="$(md_key instance/attributes/aroh-wa-link)" || exit 1
+case "${wa_link:-off}" in on|off) ;; *) fail "aroh-wa-link must be on or off" ;; esac
+wa_secret=""
+if [ "${wa_link:-off}" = on ]; then
+  if wa_secret="$(bash "$GCP_DIR/wa_link.sh" secret)" && [[ "$wa_secret" =~ ^[0-9a-f]{64}$ ]]; then
+    note "aroh-wa-link is on: the gateway gets the secret of the WhatsApp link service"
+  else
+    wa_secret=""
+    note "!! aroh-wa-link is on, but wa_link.sh gave no secret. The door of the gateway stays shut."
+  fi
+fi
 # The deployment-key arm of the Router (task 5999). The metadata key
 # aroh-cc-deployment-key turns it on. deploy/gcp/cc_key.sh mints the key into
 # /etc/aroh/cc-deployment-key (root, 0600), mirrors the members of Dewin and
@@ -465,6 +484,7 @@ declare -A var=(
   [VERTEX_PROJECT]="$vertex_project"
   [VERTEX_LOCATION]="$vertex_location"
   [LINK_DOWNLOAD_ON]="${link_download:-false}"
+  [WA_GROUP_TRIAL_SECRET]="${wa_secret:-}"
 )
 
 # render TEMPLATE TARGET [OVERLAY...]: fill each placeholder, merge each

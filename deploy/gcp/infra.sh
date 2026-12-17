@@ -93,6 +93,9 @@ AROH_ROUTER_SERVING="${AROH_ROUTER_SERVING:-}"
 # into the gateway env. AROH_DECIDE `on` merges parity/decide.env (Jev).
 AROH_METORITE_PARITY="${AROH_METORITE_PARITY:-}"
 AROH_DECIDE="${AROH_DECIDE:-}"
+# The WhatsApp link service (task 6398): `on` builds and runs it on the VM,
+# and renders its secret into the gateway env (deploy/gcp/wa_link.sh).
+AROH_WA_LINK="${AROH_WA_LINK:-}"
 # The Outlook connect (task 6209): `on` renders the two outlook-oauth-* secrets.
 AROH_OUTLOOK_CONNECT="${AROH_OUTLOOK_CONNECT:-}"
 # Public self-serve signup (task 6336): `on` renders SELF_SERVE_SIGNUP_ENABLED=true
@@ -118,6 +121,7 @@ case "$AROH_MICROSOFT_VERIFIED_DOMAIN" in ""|on|off) ;; *) fail "AROH_MICROSOFT_
 case "$AROH_ROUTER_SERVING" in ""|on|off) ;; *) fail "AROH_ROUTER_SERVING must be on or off" ;; esac
 case "$AROH_METORITE_PARITY" in ""|on|off) ;; *) fail "AROH_METORITE_PARITY must be on or off" ;; esac
 case "$AROH_DECIDE" in ""|on|off) ;; *) fail "AROH_DECIDE must be on or off" ;; esac
+case "$AROH_WA_LINK" in ""|on|off) ;; *) fail "AROH_WA_LINK must be on or off" ;; esac
 case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must be on or off" ;; esac
 case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on or off" ;; esac
 case "$AROH_CC_DEPLOYMENT_KEY" in ""|on|off) ;; *) fail "AROH_CC_DEPLOYMENT_KEY must be on or off" ;; esac
@@ -259,6 +263,9 @@ vm_metadata() {  # SQL_IP [REF]
   # reason: `off` clears an old `on`, and the render then merges no overlay.
   m="$m,aroh-metorite-parity=${AROH_METORITE_PARITY:-off}"
   m="$m,aroh-decide=${AROH_DECIDE:-off}"
+  # The WhatsApp link service (task 6398). Always written, for the same
+  # reason: `off` clears an old `on`, and the deploy then stops the unit.
+  m="$m,aroh-wa-link=${AROH_WA_LINK:-off}"
   # The deployment-key arm (task 5999). Always written, for the same reason:
   # `off` clears an old `on`, and `none` clears an old org.
   m="$m,aroh-cc-deployment-key=${AROH_CC_DEPLOYMENT_KEY:-off}"
