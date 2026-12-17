@@ -586,6 +586,8 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
          "- http.status method=POST path=/v1/chat/completions status=403"),
         ('INFO:     10.0.0.4:5012 - "GET /v1/orgs/1f2e/seats HTTP/1.1" 200 OK', None),
         ('INFO:     10.0.0.4:5012 - "GET /admin/x HTTP/1.1" 403 Forbidden', None),
+        ('INFO:     10.0.0.4:5012 - "GET /v1/users/alice HTTP/1.1" 403 Forbidden', None),
+        ('INFO:     10.0.0.4:5012 - "POST /v1/decide?who=jo@x.com HTTP/1.1" 403 Forbidden', None),
     ],
 )
 def test_the_log_filter_keeps_only_listed_events_and_fields(line: str, kept: str | None) -> None:

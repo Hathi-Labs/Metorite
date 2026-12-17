@@ -62,8 +62,12 @@ REASON = re.compile(r"""['"]reason['"]\s*:\s*['"]([a-z_]{1,40})['"]""")
 # Task 6395: a uvicorn access line of the Console Router door, such as
 # `INFO:     127.0.0.1:5012 - "POST /v1/chat/completions HTTP/1.1" 403 Forbidden`.
 # It becomes `- http.status method=POST path=/v1/chat/completions status=403`.
-# The address goes. A path with a digit (an id) or outside /v1/ goes.
-ACCESS = re.compile(r'"(GET|POST|PUT|PATCH|DELETE) (/v1/[a-z_/.-]{1,60}) HTTP/[0-9.]+" ([1-5][0-9]{2})(?:\s|$)')
+# The address goes. Only the fixed Router doors of customer_console/main.py
+# leave, so no name or id in a path can leave.
+ACCESS = re.compile(
+    r'"(POST) (/v1/(?:chat/completions|audio/transcriptions|images/generations|audio/speech|embeddings|decide))'
+    r' HTTP/[0-9.]+" ([1-5][0-9]{2})(?:\s|$)'
+)
 # The console form quotes a value with a space: router_detail='a b; c'.
 DETAIL = re.compile(r"""router_detail=('[^']{0,400}'|"[^"]{0,400}"|\S*)""")
 # Fields that list names a tenant may choose (an MCP server, a tool). Only
