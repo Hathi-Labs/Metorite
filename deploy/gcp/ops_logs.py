@@ -117,23 +117,28 @@ PAIR = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63})=(\S+)")
 BRACKET = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63})=(\{[^{}]{0,2000}\}|\[[^\[\]]{0,2000}\])")
 
 
-def refusal_slug(detail: object) -> str:
-    """The fixed slug of a Router refusal text. Never the text itself."""
+def refusal_slug(detail: object, *, reason: bool = True) -> str:
+    """The fixed slug of a Router refusal text. Never the text itself.
+
+    *reason* False skips the free `reason` key (task 6395): a Console body
+    leaves only as a listed prefix, an org state or `other`.
+    """
     if not isinstance(detail, str):
         return "other"
-    text = detail.strip().strip("'\"")
+    # The console renderer escapes a quote inside a quoted value (\' or \").
+    text = detail.replace("\\'", "'").replace('\\"', '"').strip().strip("'\"")
     if not text:
         return "none"
     m = DETAIL.match(text)
     if m:
-        text = m.group(1)
+        text = m.group(1).strip()
     for prefix, slug in REFUSALS:
         if text.startswith(prefix):
             return slug
     m = ORG_STATE.match(text)
     if m:
         return "org_" + m.group(1)
-    m = REASON.search(text)
+    m = REASON.search(text) if reason else None
     if m:
         return m.group(1)
     return "other"
@@ -167,10 +172,12 @@ def _count(key: str, value: object) -> list[str]:
 def _pairs(key: str, value: object) -> list[str]:
     if key == "refusal":
         return []  # only REFUSALS makes this field
-    if key in ("router_detail", "body"):
-        # Task 6395: `body` is the Console's answer in the gateway's member
-        # mirror warnings. Only its fixed slug leaves, never the text.
+    if key == "router_detail":
         return [f"refusal={refusal_slug(value)}"]
+    if key == "body":
+        # Task 6395: `body` is the Console's answer in the gateway's member
+        # mirror warnings. Only a listed slug leaves, never the text.
+        return [f"refusal={refusal_slug(value, reason=False)}"]
     if DROP.search(key):
         return []
     if key in COUNT_FIELDS:

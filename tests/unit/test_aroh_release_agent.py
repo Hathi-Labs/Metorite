@@ -671,6 +671,15 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         ('{"event":"member_invite_console_refused","timestamp":"2026-12-17T12:37:51Z","status":403,'
          '"email":"jo@x.com","body":"{\'detail\': \'organization is suspended; membership is locked\'}"}',
          "2026-12-17T12:37:51Z member_invite_console_refused status=403 refusal=org_suspended"),
+        # Task 6395 review: the real structlog ConsoleRenderer line, which escapes
+        # the quotes of a detail that holds an apostrophe.
+        ("2026-12-17T12:37:51Z [warning  ] member_invite_console_refused  body='{\\'detail\\': "
+         "\"deployment key lacks the \\'member_admin\\' capability\"}' email=jo@x.com status=403",
+         "2026-12-17T12:37:51Z member_invite_console_refused refusal=key_capability status=403"),
+        # A free `reason` key in a Console body never leaves as a slug.
+        ("2026-12-17T12:37:51Z [warning  ] member_invite_console_refused  email=jo@x.com status=403 "
+         "body=\"{'detail': [{'reason': 'annlee'}]}\"",
+         "2026-12-17T12:37:51Z member_invite_console_refused refusal=other status=403"),
     ],
 )
 def test_the_log_filter_keeps_only_listed_events_and_fields(line: str, kept: str | None) -> None:
