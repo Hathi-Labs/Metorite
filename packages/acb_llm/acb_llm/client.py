@@ -572,16 +572,40 @@ def _compute_cost(model: str, response: Any, stats: dict[str, int]) -> float | N
     except Exception:
         pass
     try:
-        from litellm import cost_per_token
-        p, comp = cost_per_token(
-            model=model,
-            prompt_tokens=int(stats.get("prompt_tokens", 0) or 0),
-            completion_tokens=int(stats.get("completion_tokens", 0) or 0),
+        total = token_cost_usd(
+            model,
+            int(stats.get("prompt_tokens", 0) or 0),
+            int(stats.get("completion_tokens", 0) or 0),
         )
-        total = float(p or 0.0) + float(comp or 0.0)
         return round(total, 8) if total >= 0 else None
     except Exception:
         return None
+
+
+def token_cost_usd(
+    model: str, prompt: int, completion: int, *, cached: int = 0, written: int = 0,
+) -> float:
+    """The USD of token counts on *model*, by litellm's price map. It makes no request.
+
+    *prompt* holds all the input tokens, the cached ones too, as the OpenAI
+    usage gives them. litellm prices the *cached* part at the cache-read
+    rate and the *written* part at the cache-write rate. The cache keywords
+    go to litellm only when they are not zero, so a call with neither is
+    the call that ``_compute_cost`` always made. It raises what litellm
+    raises: the caller decides what an unknown price means. The one reader
+    outside this module is ``orchestrator.answer_limits`` (task 6367).
+    """
+    from litellm import cost_per_token
+
+    kwargs: dict[str, int] = {}
+    if cached:
+        kwargs["cache_read_input_tokens"] = cached
+    if written:
+        kwargs["cache_creation_input_tokens"] = written
+    p, comp = cost_per_token(
+        model=model, prompt_tokens=prompt, completion_tokens=completion, **kwargs,
+    )
+    return float(p or 0.0) + float(comp or 0.0)
 
 
 def _emit_usage(

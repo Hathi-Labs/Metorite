@@ -789,6 +789,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_chat_reads_guidance.py.
     chat_guidance_orgs: str = ""
 
+    # ── The hand-off guard of one chat turn (task 6367, Aroh) ───────────────
+    #
+    # CHAT_HANDOFF_GUARD_ORGS: a comma list of organization ids, or `*`.
+    # Empty: off, the default, and each hand-off is as before. On, the
+    # specialist tools and `delegate_to_agent` ask the cycle and depth rule of
+    # `call_agent` too, and the chain of each turn starts at the root agent.
+    # So no sub-run calls `orchestrator` or an ancestor, and the depth counts
+    # the first hop. The one reader is
+    # `acb_skills.agent_tools.handoff_guard_on`. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). It calls no model.
+    # Fence: tests/unit/test_chat_runaway.py.
+    chat_handoff_guard_orgs: str = ""
+
     # ── The shadow join log (chat_organization.md §7, WS-CO CO-4) ──────────
     #
     # `chat_join_shadow_orgs` lists the organization ids where the first
@@ -1003,6 +1016,32 @@ class FlagRegistry(BaseSettings):
     # applies a change (`gateway/flag_reload.py`). It calls no model.
     # Fence: tests/unit/test_send_once.py.
     chat_send_once_orgs: str = ""
+
+    # ── The spend limit of one chat answer (task 6367, Aroh) ────────────────
+    #
+    # CHAT_SPEND_LIMIT_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default, and each run is as before. On, the root run and each
+    # sub-run of one chat answer add the USD of each model response to one
+    # sum. A workflow, a batch run and a background run count nothing.
+    # At `CHAT_SPEND_LIMIT_USD` (settings.py) or above, each next model
+    # request of the answer goes out with `tool_choice` "none", so each run
+    # writes its closing answer. The one reader is
+    # `orchestrator.answer_limits.spend_limit_on`. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). Fence: tests/unit/test_chat_runaway.py.
+    chat_spend_limit_orgs: str = ""
+
+    # ── The step limit of one chat answer (task 6367, Aroh) ─────────────────
+    #
+    # CHAT_STEP_LIMIT_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default, and each run is as before. On, the root run and each
+    # sub-run of one chat answer count their model requests in one count. A
+    # workflow, a batch run and a background run count nothing. After
+    # `CHAT_STEP_LIMIT` (settings.py) requests, each next request goes out
+    # with `tool_choice` "none", and a tool call that still comes does not
+    # run. The one reader is `orchestrator.answer_limits.step_limit_on`. A
+    # SIGHUP reload applies a change (`gateway/flag_reload.py`).
+    # Fence: tests/unit/test_chat_runaway.py.
+    chat_step_limit_orgs: str = ""
 
     # ── The step lines of a long chat turn (task 5843, projects_ai_chat.md §24.13)
     #

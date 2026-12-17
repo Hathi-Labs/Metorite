@@ -4343,6 +4343,59 @@ async def _load_agent_off_loop(agent_name: str, **kwargs: Any) -> Any:
         )
 
 
+def _open_answer_count(organization_id: str | None) -> None:
+    """Open the count of the answer limits for this chat turn (task 6367).
+
+    Only a top-level chat answer calls it. With both limit flags off for the
+    org it opens nothing. *organization_id* is the server's value of the run,
+    never request input. It never raises.
+    """
+    with contextlib.suppress(Exception):
+        from orchestrator.answer_limits import open_answer_count
+
+        open_answer_count(organization_id)
+
+
+def _handoff_guarded(fn: Any) -> Any:
+    """The hand-off guard of the streaming seam (task 6367, Aroh).
+
+    The specialist tools and ``delegate_to_agent`` come straight to
+    :func:`_run_sub_agent_streaming`, and until now no cycle or depth rule
+    covered them. With ``CHAT_HANDOFF_GUARD_ORGS`` on for the run's org,
+    ``acb_skills.agent_tools.handoff_enter`` asks ``_delegation_refusal``
+    before any work, and grows ``_delegation_chain`` for the length of the
+    sub-run. The token is reset in the ``finally``.
+
+    ``call_agent`` and each branch of a fan-out ask the rule and grow the
+    chain first, so they pass ``chain_recorded=True`` and the seam does not
+    ask a second time. With the flag off ``handoff_enter`` gives None, and
+    the seam runs as before. Fence: ``tests/unit/test_chat_runaway.py``.
+    """
+
+    @functools.wraps(fn)
+    async def _guarded(*args: Any, chain_recorded: bool = False, **kwargs: Any) -> str:
+        token = None
+        if not chain_recorded:
+            from acb_skills.agent_tools import handoff_enter
+
+            agent_name = args[0] if args else kwargs.get("agent_name", "")
+            entered = handoff_enter(str(agent_name))
+            if isinstance(entered, str):
+                return entered
+            token = entered
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            if token is not None:
+                from acb_skills.agent_tools import _delegation_chain
+
+                with contextlib.suppress(Exception):
+                    _delegation_chain.reset(token)
+
+    return _guarded
+
+
+@_handoff_guarded
 async def _run_sub_agent_streaming(
     agent_name: str,
     message_str: str,
@@ -7090,6 +7143,11 @@ async def run_agent(
     # Task 6368: a top run opens the turn, and a nested run joins its
     # parent's. A budget refusal in any run of the turn stops them all.
     _turn = _budget_stop.open_turn()
+    # Task 6367: a top-level chat answer of the batch path (the WhatsApp
+    # chat sends mode "chat") opens the count of the answer limits. A nested
+    # run joins its parent's count, and any other top-level run has none.
+    if _turn.opened and isinstance(event_payload, dict) and event_payload.get("mode") == "chat":
+        _open_answer_count(organization_id)
     # WS-63 PZ-2: closed in the same finally as the identity.
     _solo_token = _bind_solo_room(solo_room)
     # WS-63 PZ-6a: True only for a solo run. ``_run_agent_inner`` closes it
@@ -8636,6 +8694,10 @@ async def run_agent_stream(
     # Task 6368: the turn of the budget stop. A top run opens it, and a
     # nested run joins it. Closed in this generator's finally.
     _budget_turn = _budget_stop.open_turn()
+    # Task 6367: the member's chat answer opens the count of the answer
+    # limits. A nested run joins the count of its parent's turn.
+    if _budget_turn.opened:
+        _open_answer_count(organization_id)
 
     # ── Run correlation (E2 observability) ─────────────────────────────────
     # Bind run_id/thread_id/agent/user into structlog contextvars so EVERY log
