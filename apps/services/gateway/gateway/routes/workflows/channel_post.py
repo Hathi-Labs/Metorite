@@ -34,6 +34,22 @@ node, only on the resume of the decided scan (``service.ParkedApproval``):
 Each refusal fails the node with words that name the reason, so the run
 console says why. A refusal after the decision read writes a ``refused`` row.
 
+**Act and report (CH-TEAM-2c, task 6009).** The owner may move one step up
+with the level route (``channel_post_level.py``). Before the engine runs,
+``service._execute_run`` asks :func:`level_grants`. A step at Act and report,
+under an admin cap that allows it, with the stored channel and the stored
+digest, gets a :class:`LevelGrant`, and its gate joins
+``resolved_approvals``. The grant needs a gate that clears the post and
+nothing else (``graph.gate_clears_only``), because each node below a
+cleared gate runs. Each other gate parks as above (DW4). A wider scope sets
+the level back (``scope_changed``), and a changed channel or digest sets it
+back (``config_changed``), at run time and not in publish. :func:`set_back_on_failure` sets each level back after a
+failed run. The claim reads the level and the cap again
+(:func:`_claim_level`), so a down-move before the claim stops the send. The
+ledger row has no decision and the level ``act_and_report``. Each sent post
+and each set-back files one report task for the owner
+(``park.file_owner_report``).
+
 **The text (decision 5).** The config is literal: :func:`pinned_post` reads
 the pinned graph of the run, and it refuses a ``{{`` in any value, as publish
 does (``graph._validate_channel_post_config``). No output of an agent node
@@ -52,13 +68,16 @@ Rules that must stay true:
 * The org is the org of the run row. The reader is the stored owner. Neither
   comes from node input, a model or a request (R5).
 
-Fences: ``tests/unit/test_workflow_channel_post.py`` and
-``tests/unit/test_workflow_channel_post_r8.py`` (R8).
+Fences: ``tests/unit/test_workflow_channel_post.py``,
+``tests/unit/test_workflow_channel_post_r8.py`` (R8),
+``tests/unit/test_workflow_channel_post_ladder.py`` and
+``tests/unit/test_workflow_channel_post_ladder_r8.py`` (R8).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import uuid
@@ -73,6 +92,7 @@ from gateway.routes.workflows.engine.graph import (
     CHANNEL_POST_KEYS,
     CHANNEL_POST_TEXT_MAX,
     channel_post_refs,
+    gate_clears_only,
     runtime_gate_of,
 )
 from gateway.routes.workflows.engine.handlers import NodeExecutionError
@@ -94,6 +114,9 @@ SPENT = "spent"
 READER_NOT_IN_ORG = "reader_not_in_org"
 NOT_APPROVED = "not_approved"
 DIGEST_CHANGED = "digest_changed"
+#: The refusal at Act and report when the claim reads a lower level or cap,
+#: or another config, than the gate read (CH-TEAM-2c). It writes a row.
+LEVEL_CHANGED = "level_changed"
 
 #: The words of each refusal that a member reads in the run console. Each
 #: names the code, so a log search finds it. A code with no entry reads as
@@ -118,6 +141,8 @@ _WORDS: dict[str, str] = {
                  "sent again (duplicate).",
     "no_channel": "The team channel of this step does not exist in this "
                   "organization. Nothing was sent (no_channel).",
+    LEVEL_CHANGED: "The step went back to Ask each run, or an admin lowered the "
+                   "cap, before the post went. Nothing was sent (level_changed).",
 }
 
 #: The words of an end where the mail went, or may have gone. The code
@@ -334,6 +359,35 @@ async def park_post(
     )
 
 
+@dataclass(frozen=True)
+class LevelGrant:
+    """The gate of one post that the stored level clears (CH-TEAM-2c).
+
+    Only :func:`level_grants` makes one, in ``service._execute_run``, from the
+    stored level, the admin cap, the run's pinned graph and the stored
+    owner. It names the node, its gate, the channel and the digest that the
+    claim checks again (``post_levels.confirm_grant``)."""
+
+    node_id: str
+    gate: str
+    channel_id: str
+    digest: str
+
+
+def _cleared_by(
+    gate: str | None, parked: Any, level: LevelGrant | None, node_id: str,
+) -> str | None:
+    """``parked`` or ``level``: what clears the gate *gate* of *node_id*, or
+    None. The parked decision of the same gate wins."""
+    if gate is None:
+        return None
+    if parked is not None and getattr(parked, "gate", None) == gate:
+        return "parked"
+    if level is not None and level.node_id == node_id and level.gate == gate:
+        return "level"
+    return None
+
+
 def precheck(
     *,
     organization_id: str,
@@ -341,23 +395,25 @@ def precheck(
     parked: Any,
     serialized: dict[str, Any] | None,
     node_id: str,
+    level: LevelGrant | None = None,
 ) -> str | None:
     """The refusals before any read, or None. Pure, but for the flag reads.
 
-    Only the resume of the decided scan passes: a run with an org, not a
-    Test of the draft, with the parked decision of the approval directly
-    above this node, in an org that :func:`org_allowed` opens, with a config
-    that keeps the rule of publish.
+    Only two paths pass. The resume of the decided scan, with the parked
+    decision of the approval directly above this node (CH-TEAM-2b). Or a
+    run where the stored level clears that approval (*level*, CH-TEAM-2c).
+    Each needs a run with an org, not a Test of the draft, in an org that
+    :func:`org_allowed` opens, with a config that keeps the rule of publish.
     """
     if not organization_id:
         return NO_ORG
     if test_run:
         return TEST_RUN
-    if parked is None:
+    if parked is None and level is None:
         return NO_DECISION
     if not org_allowed(organization_id):
         return FLAG_OFF
-    if runtime_gate_of(serialized or {}, node_id) != getattr(parked, "gate", None):
+    if _cleared_by(runtime_gate_of(serialized or {}, node_id), parked, level, node_id) is None:
         return BAD_GATE
     if pinned_post(serialized, node_id) is None:
         return BAD_CONFIG
@@ -380,6 +436,7 @@ async def run_post(
     test_run: bool,
     owner_of: Callable[[str, str], Awaitable[tuple[str, str]]],
     spent: set[str],
+    levels: dict[str, LevelGrant] | None = None,
 ) -> dict[str, Any]:
     """Run the step *node_id* once (CH-TEAM-2b, steps 1 to 5).
 
@@ -387,18 +444,26 @@ async def run_post(
     org of the run. *spent* is the set of gates of this execution that a post
     used, so one decision clears one post. Raises ``NodeExecutionError`` with
     the words of :func:`refusal_words` on each refusal.
+
+    *levels* (CH-TEAM-2c) holds the gates that the stored level cleared. Such
+    a post has no decision. The claim reads the level and the cap again
+    (:func:`_claim_level`), the row has the level ``act_and_report``, and a
+    sent post files one report task for the owner.
     """
     from acb_common.db import bind_tenant, release_tenant
-    from gateway.team_channels import posts
+    from gateway.team_channels import post_levels, posts
 
     org = str(organization_id or "").strip().lower()
+    level = (levels or {}).get(node_id)
     code = precheck(organization_id=org, test_run=test_run, parked=parked,
-                    serialized=serialized, node_id=node_id)
-    if code is None and parked.gate in spent:
+                    serialized=serialized, node_id=node_id, level=level)
+    gate = runtime_gate_of(serialized or {}, node_id) or ""
+    if code is None and gate in spent:
         code = SPENT
     if code is not None:
         raise _refuse(run_id, code)
-    spent.add(parked.gate)
+    spent.add(gate)
+    by_level = _cleared_by(gate, parked, level, node_id) == "level"
     post = pinned_post(serialized, node_id)
     if post is None:  # precheck read the same config, so this does not happen
         raise _refuse(run_id, BAD_CONFIG)
@@ -407,22 +472,39 @@ async def run_post(
     facts = posts.PostFacts(
         organization_id=org, channel_id=post.channel_id, workflow_id=workflow_id,
         run_id=run_id, node_id=node_id, reader=reader,
-        decision_id=parked.decision_id, digest=digest)
+        decision_id=None if by_level else parked.decision_id, digest=digest,
+        level=post_levels.ACT_AND_REPORT if by_level else post_levels.ASK_EACH_RUN)
     token = bind_tenant(org)
+    claimed = False
     try:
-        claim = await _claim(facts, parked, posts)
+        if by_level:
+            claim = await _claim_level(facts, posts, post_levels)
+        else:
+            claim = await _claim(facts, parked, posts)
         if not claim.may_send:
             raise _refuse(run_id, claim.reason)
+        claimed = True
         result = await _send(facts, post, claim, posts)
+    except asyncio.CancelledError:
+        # A cancel after the claim leaves the row unsure: the mail may have
+        # gone. At Act and report, the owner gets that report (D131.3).
+        if by_level and claimed:
+            with contextlib.suppress(Exception):
+                await asyncio.shield(_report_sent(facts, post, unsure=True))
+        raise
     finally:
         release_tenant(token)
+    if by_level:
+        state = posts.settle_state(bool(result.sent), str(result.reason or ""))
+        if state in (posts.SENT, posts.UNSURE):
+            await _report_sent(facts, post, unsure=state == posts.UNSURE)
     if not result.sent:
         raise _refuse(run_id, str(result.reason or "failed"))
     removed = len(result.verdict.removed) if result.verdict is not None else 0
     _log.info("workflows.channel_post_sent", run_id=run_id, post_id=claim.post_id,
-              removed=removed)
+              removed=removed, level=facts.level)
     return {"sent": True, "post_id": claim.post_id, "channel_id": post.channel_id,
-            "refs_removed": removed}
+            "refs_removed": removed, "level": facts.level}
 
 
 async def _claim(facts: Any, parked: Any, posts: Any) -> Any:
@@ -439,6 +521,21 @@ async def _claim(facts: Any, parked: Any, posts: Any) -> Any:
             return await posts.record_refused(db, facts, NOT_APPROVED)
         if approved != facts.digest:
             return await posts.record_refused(db, facts, DIGEST_CHANGED)
+        return await posts.claim_post(db, facts)
+
+
+async def _claim_level(facts: Any, posts: Any, post_levels: Any) -> Any:
+    """The claim at Act and report (CH-TEAM-2c), in ONE transaction of the
+    run's org. It reads the level and the cap again under FOR SHARE, so a
+    down-move that commits first stops the send (``level_changed``). The
+    digest binds the reader, so a new owner stops it too."""
+    async with _tenant_session(facts.organization_id) as db:
+        if not await park._owner_in_org(db, facts.reader, facts.organization_id):
+            return await posts.record_refused(db, facts, READER_NOT_IN_ORG)
+        if not await post_levels.confirm_grant(
+                db, workflow_id=facts.workflow_id, node_id=facts.node_id,
+                channel_id=facts.channel_id, digest=facts.digest):
+            return await posts.record_refused(db, facts, LEVEL_CHANGED)
         return await posts.claim_post(db, facts)
 
 
@@ -505,3 +602,241 @@ async def _settle_cancelled(facts: Any, claim: Any, posts: Any) -> None:
         await asyncio.shield(_write())
     except Exception:
         _log.warning("workflows.channel_post_cancel_unsettled", post_id=claim.post_id)
+
+
+# ── CH-TEAM-2c: the level, the set-back and the report ──────────────────────
+
+#: The first lines of the report of a post at Act and report.
+REPORT_SENT_TEXT = (
+    "A workflow posted to a team channel with no approval, because its step "
+    "is at Act and report. A sent mail cannot come back. To approve each post "
+    "again, move the step back to Ask each run."
+)
+#: The first lines of the report of a post at Act and report whose send
+#: ended ``unsure``: a raise or a cancel after the claim.
+REPORT_UNSURE_TEXT = (
+    "A workflow tried to post to a team channel with no approval, because its "
+    "step is at Act and report. The send did not end clearly, so the mail may "
+    "have gone. Look in the channel before you send the post again."
+)
+#: The words of each reason to set a level back (D131.6).
+_SET_BACK_WORDS: dict[str, str] = {
+    "run_failed": "A run of the workflow failed.",
+    "config_changed": "The channel, the text, the refs or the owner of the step "
+                      "changed after you moved it to Act and report.",
+    "scope_changed": "A step now runs beside the post or after it, under the same "
+                     "approval. Act and report clears the post only.",
+}
+
+
+def report_sent_title(channel_title: str, text: str) -> str:
+    """The title of the report of a sent post."""
+    title = _clip(channel_title, _TITLE_IN_QUESTION) or "a team channel"
+    return f'Posted to "{title}": "{_clip(text, _TEXT_IN_QUESTION)}"'
+
+
+def report_unsure_title(channel_title: str, text: str) -> str:
+    """The title of the report of a post that may have gone."""
+    title = _clip(channel_title, _TITLE_IN_QUESTION) or "a team channel"
+    return f'May have posted to "{title}": "{_clip(text, _TEXT_IN_QUESTION)}"'
+
+
+def report_sent_detail(channel_title: str, post: PinnedPost, *, unsure: bool = False) -> str:
+    """The description of the report of a sent post, or of a post that may
+    have gone (*unsure*): the channel, the whole text and each ref."""
+    head = REPORT_UNSURE_TEXT if unsure else REPORT_SENT_TEXT
+    lines = [head, "", f"Channel: {channel_title}", "", "The post:", post.text]
+    if post.refs:
+        lines.extend(["", f"Records ({len(post.refs)}):"])
+        lines.extend(f"- {ref_link(kind, rid)}" for kind, rid in post.refs)
+    return "\n".join(lines)
+
+
+def set_back_title(workflow_name: str) -> str:
+    """The title of the report of a set-back."""
+    return f'Each post of "{_clip(workflow_name, 60) or "a workflow"}" asks you again'
+
+
+def set_back_detail(workflow_name: str, node_id: str, reason: str) -> str:
+    """The description of the report of a set-back. It names the reason."""
+    why = _SET_BACK_WORDS.get(reason, "The level went back.")
+    return "\n".join([
+        f'The step "{node_id}" of the workflow "{workflow_name}" is at Ask each run '
+        "again. Each post now waits for your approval.",
+        "",
+        f"Why: {why} ({reason})",
+    ])
+
+
+async def _report_sent(facts: Any, post: PinnedPost, *, unsure: bool = False) -> None:
+    """One report task for the owner after a post at Act and report went,
+    or may have gone (*unsure*, D131.3). It never raises: the post went, or
+    may have gone, so a failed report only logs."""
+    from gateway.team_channels.store import resolve_channel
+
+    try:
+        async with _tenant_session(facts.organization_id) as db:
+            channel = await resolve_channel(db, post.channel_id)
+            title = channel.title if channel is not None else "a team channel"
+            name = report_unsure_title if unsure else report_sent_title
+            await park.file_owner_report(
+                db, owner=facts.reader, title=name(title, post.text),
+                description=report_sent_detail(title, post, unsure=unsure))
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _log.warning("workflows.channel_post_report_failed", run_id=facts.run_id,
+                     error=type(exc).__name__)
+        return
+    await park.bump_owner_my_day(facts.organization_id, facts.reader)
+
+
+async def set_back(
+    db: Any, *, workflow_id: str, workflow_name: str, node_id: str, owner: str,
+    reason: str, by: str | None = None,
+) -> bool:
+    """Write Ask each run for *node_id* with *reason*, and file one report
+    task for *owner* in a SAVEPOINT. True when the level moved. A failed
+    report keeps the set-back. An empty *owner* files no report. *by* is the
+    member who moved it, or None for the run (``system:workflow:<id>``).
+    Nothing here commits, and the caller bumps My Day after its commit."""
+    from gateway.team_channels import post_levels
+
+    moved = await post_levels.set_back(
+        db, workflow_id=workflow_id, node_id=node_id, by=by or park.asker(workflow_id),
+        reason=reason)
+    if moved is None:
+        return False
+    _log.info("workflows.channel_post_level_set_back", workflow_id=workflow_id,
+              node_id=node_id, reason=reason)
+    if owner:
+        try:
+            async with db.begin_nested():
+                await park.file_owner_report(
+                    db, owner=owner, title=set_back_title(workflow_name),
+                    description=set_back_detail(workflow_name, node_id, reason))
+        except Exception as exc:
+            _log.warning("workflows.channel_post_set_back_report_failed",
+                         workflow_id=workflow_id, error=type(exc).__name__)
+    return True
+
+
+async def level_grants(
+    *,
+    organization_id: str | None,
+    workflow_id: str,
+    workflow_name: str,
+    serialized: dict[str, Any] | None,
+    parked: Any,
+    test_run: bool,
+    owner_of: Callable[[str, str], Awaitable[tuple[str, str]]],
+) -> dict[str, LevelGrant]:
+    """The posts of this run that the stored level clears (CH-TEAM-2c).
+
+    ``service._execute_run`` calls it before the engine runs, and it adds
+    the gate of each grant to ``resolved_approvals``. Then EACH node below
+    the gate runs, so a grant needs the post-only scope of the run's pinned
+    graph (``graph.gate_clears_only``, D131.3). A grant also needs a stored
+    level of Act and report, a cap that allows it, the stored channel, and
+    the stored digest (``post_levels.choose``). A wider scope sets the level
+    back (``scope_changed``), and a changed channel or digest sets it back
+    (``config_changed``). Then the gate parks as in CH-TEAM-2b. The check
+    runs here, at run time, so a new version with a new branch under the
+    gate parks too.
+
+    It never raises. A fault gives no grant, so each gate parks (fail
+    closed). A run with no org, a Test of the draft, a run with no post and
+    an org that :func:`org_allowed` does not open read nothing.
+    """
+    from gateway.team_channels import post_levels
+
+    org = str(organization_id or "").strip().lower()
+    nodes = post_nodes(serialized)
+    if not org or test_run or not nodes or not org_allowed(org):
+        return {}
+    grants: dict[str, LevelGrant] = {}
+    moved = False
+    try:
+        _, owner = await owner_of(workflow_id, org)
+        async with _tenant_session(org) as db:
+            stored = await post_levels.read_levels(db, workflow_id)
+            if any(s.level == post_levels.ACT_AND_REPORT for s in stored.values()):
+                cap = (await post_levels.read_cap(db)).level
+                for node_id in nodes:
+                    gate = runtime_gate_of(serialized or {}, node_id)
+                    if gate is None or _cleared_by(gate, parked, None, node_id) == "parked":
+                        continue
+                    post = pinned_post(serialized, node_id)
+                    digest = post_digest(post.channel_id, post.text, post.refs, owner) \
+                        if post is not None else None
+                    choice = post_levels.choose(
+                        stored.get(node_id), cap,
+                        channel_id=post.channel_id if post is not None else None,
+                        digest=digest,
+                        post_only=gate_clears_only(serialized or {}, node_id))
+                    if choice.grant and post is not None and digest is not None:
+                        grants[node_id] = LevelGrant(node_id=node_id, gate=gate,
+                                                     channel_id=post.channel_id, digest=digest)
+                    elif choice.set_back is not None:
+                        moved = await set_back(
+                            db, workflow_id=workflow_id, workflow_name=workflow_name,
+                            node_id=node_id, owner=owner, reason=choice.set_back) or moved
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # fail closed: each gate parks
+        _log.warning("workflows.channel_post_level_read_failed", workflow_id=workflow_id,
+                     error=type(exc).__name__)
+        return {}
+    if moved:
+        await park.bump_owner_my_day(org, owner)
+    return grants
+
+
+async def set_back_on_failure(
+    *,
+    organization_id: str | None,
+    workflow_id: str,
+    workflow_name: str,
+    serialized: dict[str, Any] | None,
+    status: str,
+    test_run: bool,
+    owner_of: Callable[[str, str], Awaitable[tuple[str, str]]],
+) -> int:
+    """Set each level of the workflow back to Ask each run after a failed
+    run (D131.6). ``service._execute_run`` calls it beside
+    ``evaluate_automation_health``. Returns the count of levels that moved.
+
+    Only a ``failed`` run of a workflow with the step, with an org and not a
+    Test of the draft, reads anything. It never raises: the run already
+    ended, and a fault only logs.
+    """
+    from gateway.team_channels import post_levels
+
+    org = str(organization_id or "").strip().lower()
+    if status != "failed" or test_run or not org or not post_nodes(serialized):
+        return 0
+    moved = 0
+    owner = ""
+    try:
+        try:
+            _, owner = await owner_of(workflow_id, org)
+        except Exception:  # the set-back still runs, with no report
+            owner = ""
+        async with _tenant_session(org) as db:
+            stored = await post_levels.read_levels(db, workflow_id)
+            for node_id, row in sorted(stored.items()):
+                if row.level != post_levels.ACT_AND_REPORT:
+                    continue
+                if await set_back(db, workflow_id=workflow_id, workflow_name=workflow_name,
+                                   node_id=node_id, owner=owner,
+                                   reason=post_levels.RUN_FAILED):
+                    moved += 1
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _log.warning("workflows.channel_post_set_back_failed", workflow_id=workflow_id,
+                     error=type(exc).__name__)
+        return 0
+    if moved and owner:
+        await park.bump_owner_my_day(org, owner)
+    return moved
