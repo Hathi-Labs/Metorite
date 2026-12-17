@@ -95,11 +95,33 @@ def test_pin_link_url_is_brand_host(brand):
 
 
 @pytest.mark.parametrize("brand", ["metorite", "aroh"])
-def test_pins_start_unpublished(brand, dest):
+def test_a_published_pin_names_its_own_release_asset(brand):
+    """The pin names the release asset of its own brand, with a SHA-256 and a size.
+
+    Mutation: point the aroh pin at the metorite asset and this test fails.
+    """
     pin = json.loads(PINS[brand].read_text(encoding="utf-8"))
-    assert pin["state"] == "unpublished"
-    assert pin["asset_url"] is None and pin["sha256"] is None
-    r = _run(PINS[brand], brand, dest)
+    assert pin["state"] == "published"
+    product = {"metorite": "Metorite", "aroh": "Aroh"}[brand]
+    tag = f"connector-{pin['version']}-{brand}"
+    want = f"https://github.com/Hathi-Labs/Metorite/releases/download/{tag}/{product}ConnectorSetup-{pin['version']}.exe"
+    assert pin["asset_url"] == want
+    assert len(pin["sha256"]) == 64 and set(pin["sha256"]) <= set("0123456789abcdef")
+    assert isinstance(pin["size"], int) and pin["size"] > 1_000_000
+
+
+def test_both_pins_carry_one_version():
+    a = json.loads(PINS["metorite"].read_text(encoding="utf-8"))
+    b = json.loads(PINS["aroh"].read_text(encoding="utf-8"))
+    assert a["version"] == b["version"]
+
+
+def test_an_unpublished_pin_is_refused(tmp_path, dest):
+    pin = json.loads(PINS["aroh"].read_text(encoding="utf-8"))
+    pin.update(state="unpublished", version=None, asset_url=None, sha256=None, size=None)
+    path = tmp_path / "unpublished.json"
+    path.write_text(json.dumps(pin), encoding="utf-8")
+    r = _run(path, "aroh", dest)
     assert r.returncode == 1
     assert list(dest.iterdir()) == []
 
