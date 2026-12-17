@@ -33,7 +33,10 @@ EVENTS = frozenset({
 })
 # Text fields that the order names (task 6362 comment f8414acd), plus the
 # route words. The value must be a short plain word, or the field goes.
-TEXT_FIELDS = frozenset({"agent", "tier", "request", "model", "tools", "servers", "turn_kind", "route", "kind"})
+TEXT_FIELDS = frozenset({"agent", "tier", "request", "model", "turn_kind", "route", "kind"})
+# Fields that list names a tenant may choose (an MCP server, a tool). Only
+# their count leaves the VM, plus the sum of a name -> number dict (task 6366).
+COUNT_FIELDS = frozenset({"servers", "tools", "always_confirm", "read_only_key"})
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,79}")
 NUMBER = re.compile(r"-?[0-9]{1,15}(\.[0-9]{1,6})?")
 # A field that names a person, an organization or a session goes, even with a
@@ -46,6 +49,40 @@ PAIR = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63})=(\S+)")
 BRACKET = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63})=(\{[^{}]{0,2000}\}|\[[^\[\]]{0,2000}\])")
 
 
+def _num(v: object) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _count(key: str, value: object) -> list[str]:
+    """A name list or a name -> number dict becomes KEY_n (and KEY_sum).
+    A plain number stays: it is already a count."""
+    if _num(value):
+        return [f"{key}={value}"]
+    if isinstance(value, str) and NUMBER.fullmatch(value.strip("'\"")):
+        return [f"{key}={value.strip(chr(39) + chr(34))}"]
+    if isinstance(value, dict):
+        out = [f"{key}_n={len(value)}"]
+        nums = [v for v in value.values() if _num(v)]
+        if nums and len(nums) == len(value):
+            out.append(f"{key}_sum={sum(nums):g}")
+        return out
+    if isinstance(value, list):
+        return [f"{key}_n={len(value)}"]
+    if isinstance(value, str):
+        value = value.strip("'\"")
+        return [f"{key}_n={len([p for p in value.split(',') if p])}"]
+    return []
+
+
+def _pairs(key: str, value: object) -> list[str]:
+    if DROP.search(key):
+        return []
+    if key in COUNT_FIELDS:
+        return _count(key, value)
+    kept = _keep(key, value)
+    return [] if kept is None else [f"{key}={kept}"]
+
+
 def _keep(key: str, value: object) -> str | None:
     if DROP.search(key):
         return None
@@ -54,11 +91,11 @@ def _keep(key: str, value: object) -> str | None:
     if isinstance(value, (int, float)):
         value = str(value)
     if isinstance(value, dict):
-        # name -> number only (servers={name: tokens}); anything else goes.
-        parts = [f"{n}:{v}" for n, v in value.items()
-                 if isinstance(n, str) and WORD.fullmatch(n) and isinstance(v, (int, float))
-                 and not isinstance(v, bool)]
-        return ",".join(parts) if parts else None
+        # A dict keeps no names: its count and, when all numbers, its sum.
+        nums = [v for v in value.values() if _num(v)]
+        if value and len(nums) == len(value):
+            return f"n:{len(value)},sum:{sum(nums):g}"
+        return None
     if isinstance(value, list):
         if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
             return ",".join(str(v) for v in value) if value else None
@@ -107,7 +144,7 @@ def parse(line: str) -> str | None:
         return None
     ts = ts.replace(" ", "T", 1) if isinstance(ts, str) else ts
     ts = ts if isinstance(ts, str) and re.fullmatch(r"[0-9T:.,+Z-]{8,40}", ts) else "-"
-    kept = [f"{k}={v}" for k, v in ((k, _keep(k, v)) for k, v in fields) if v is not None]
+    kept = [p for k, v in fields for p in _pairs(k, v)]
     return " ".join([ts, event, *kept])
 
 

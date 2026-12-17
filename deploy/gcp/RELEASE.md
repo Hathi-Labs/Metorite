@@ -355,9 +355,18 @@ VM.
 | `infra.sh status` | The live sha, the units, the disk, the memory and the last AROH-* lines (guest attribute `aroh-ops/status`) |
 | `infra.sh logs <since> [unit]` | The allow-listed events of one unit since `30m`, `6h` or up to `7d` (default `acb-gateway`). Only their numbers and a few plain words. Rows on serial port 2 (task 6365) |
 | `infra.sh sql <template>` | One fixed read-only query of `deploy/gcp/ops_sql/`: `agent_run_timings` or `agent_run_summary`. Rows on serial port 2 (task 6365) |
+| `infra.sh restart <unit>` | Restart one live `acb-*` unit, then wait for its health URL. It refuses while a release or its candidates run. The line `AROH-RESTART` on port 2 gives the state (task 6366) |
+| `infra.sh flags` | The flag names of the app `.env`, each with `on`, `off`, `all` or `n=<count>`. Read-only, and it never prints a value (task 6366) |
+
+⚠️ **`restart` stops the unit for its start time.** A restart of `acb-gateway`
+ends the chat runs in flight, and api answers 502 for 10 to 25 s. Use a
+release when you can. Report each production restart with its line.
+
+`flags` flips nothing. A flip stays OWNER-GATE, by `docs/flag_reload.md`.
 
 `logs` keeps only the events of `ops_logs.py`, which are the events of the
-Metorite eval. Of each event it keeps the fields with a number. It also keeps
+Metorite eval. A field that lists names, such as `servers` or `tools`, leaves
+only its count and its sum, because a tenant chooses those names. Of each event it keeps the fields with a number. It also keeps
 a few named fields, such as `model` and `tier`, when the value is one plain word. An address, an id of a person and free text never
 pass. `sql` runs as `acb`, with only the `PG*` names of the app `.env`, in a
 read-only session and a `BEGIN READ ONLY` block.
@@ -382,7 +391,7 @@ secret value comes out.
 already has root on the VM, through `startup-script` and a reset. The agent
 takes only the commands of its allow-list.
 
-**Later commands.** `restart <unit>` and `flags` come in a later slice
-(task 6366). Each one reaches the VM with an ordinary
+`logs` and `sql` end after 300 s. `sql` sends at most 3000 lines for all the
+organizations together, then the line `AROH-SQL-TRUNCATED`. Each one reaches the VM with an ordinary
 release, because the release installs the new agent. No second bootstrap is
 needed.

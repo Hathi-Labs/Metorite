@@ -24,7 +24,8 @@ SHA = re.compile(r"[0-9a-f]{40}")
 BACKUP = re.compile(r"[0-9]{1,32}")
 BY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # cmd -> does it take a sha and a backup id ("-" when it does not).
-COMMANDS = {"release": True, "rollback": False, "status": False, "logs": False, "sql": False}
+COMMANDS = {"release": True, "rollback": False, "status": False, "logs": False, "sql": False,
+            "restart": False, "flags": False}
 # logs (task 6365): the units whose journal the agent may read, and how far
 # back. The agent keeps only allow-listed events and fields (ops_logs.py).
 LOG_UNITS = {
@@ -35,6 +36,10 @@ SINCE = re.compile(r"([1-9][0-9]{0,3})([mhd])")
 SINCE_MAX = 7 * 86400
 # sql (task 6365): the fixed read-only templates, one file each in ops_sql/.
 SQL_TEMPLATES = {"agent_run_timings", "agent_run_summary"}
+# restart (task 6366): the live acb-* units only. Not caddy, not the agent,
+# and not acb: a restart of acb.service restarts the gateway too (Requires=),
+# with no candidate (deploy.sh step 6).
+RESTART_UNITS = {u for u in LOG_UNITS if u.startswith("acb-")}
 
 
 def check(raw: str, max_age: int, now: float) -> list[str]:
@@ -76,6 +81,11 @@ def check(raw: str, max_age: int, now: float) -> list[str]:
         if tpl not in SQL_TEMPLATES:
             return ["bad", "template is not on the list", rid]
         a1, a2 = tpl, "-"
+    elif cmd == "restart":
+        unit = r.get("unit")
+        if unit not in RESTART_UNITS:
+            return ["bad", "unit is not on the restart list", rid]
+        a1, a2 = unit, "-"
     if not isinstance(at, int) or isinstance(at, bool):
         return ["bad", "no at", rid]
     age = now - at

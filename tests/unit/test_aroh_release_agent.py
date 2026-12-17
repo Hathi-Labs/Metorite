@@ -75,7 +75,7 @@ def _req(**kw: object) -> str:
         (_req(), "ok", ""),
         (_req(cmd="rollback", sha="-", backup="-"), "ok", ""),
         (_req(cmd="status", sha="-", backup="-"), "ok", ""),
-        (_req(cmd="restart", sha="-", backup="-"), "bad", "unknown cmd"),
+        (_req(cmd="reboot", sha="-", backup="-"), "bad", "unknown cmd"),
         (_req(cmd="sh -c id"), "bad", "unknown cmd"),
         (_req(sha="A" * 40), "bad", "sha is not 40 hex"),
         (_req(sha=SHA + ";id"), "bad", "sha is not 40 hex"),
@@ -212,6 +212,38 @@ echo "2026-12-17T01:00:00Z|2026-12-17T01:00:04Z|4120|assistant|gpt-5|900|120|102
 echo "2026-12-17T01:01:00Z|2026-12-17T01:01:02Z|2010|{FAKE_MAIL}|gpt-5|10|20|30|0|ok"
 """
 
+# restart (task 6366): a fake systemctl that logs its args. acb answers
+# active; acb-agent-edge never comes up.
+FAKE_AGENT_SYSTEMCTL = """#!/usr/bin/env bash
+echo "systemctl $*" >> "$AROH_TEST_CALLS"
+if [ "$1" = list-units ]; then
+  [ -f "$AROH_TEST_BUSY" ] && echo "aroh-cand-gw.service loaded active running x"
+  exit 0
+fi
+if [ "$1" = is-active ]; then
+  [ "$2" = acb-agent-edge.service ] && { echo failed; exit 3; }
+  echo active
+fi
+"""
+# The health URLs answer 200; the edge never answers.
+FAKE_CURL = """#!/usr/bin/env bash
+case "$*" in *8091*) printf 000 ;; *) printf 200 ;; esac
+"""
+# flags (task 6366): an app .env with secrets, org ids and flags.
+FAKE_ORG = "0" * 8 + "-1111-2222-3333-" + "4" * 12
+FAKE_APP_ENV = f"""# app .env
+POSTGRES_PASSWORD={FAKE_TOKEN}
+CRM_ORGS={FAKE_ORG},{FAKE_ORG.replace("0", "9")}
+TOOL_PACKS_ORGS=*
+AGENT_QUESTIONS_ORGS=
+DECIDE_FEATURE_MODES='{FAKE_ORG}:shadow'
+AGENT_RUN_SWEEP_ENABLED=true
+NATIVE_GEMINI_ENABLED=0
+SMTP_FROM={FAKE_MAIL}
+export DEMO_ENABLE=yes
+lower_ORGS=x
+"""
+
 
 @pytest.fixture()
 def agent(tmp_path: Path):
@@ -224,6 +256,12 @@ def agent(tmp_path: Path):
     shutil.copy(GCP / "release_request.py", lib / "release_request.py")
     (lib / "remote_release.sh").write_text(FAKE_REMOTE, encoding="utf-8")
     shutil.copy(GCP / "ops_logs.py", lib / "ops_logs.py")
+    shutil.copy(GCP / "ops_flags.py", lib / "ops_flags.py")
+    (tmp_path / "systemctl").write_text(FAKE_AGENT_SYSTEMCTL, encoding="utf-8")
+    (tmp_path / "systemctl").chmod(0o755)
+    (tmp_path / "curl").write_text(FAKE_CURL, encoding="utf-8")
+    (tmp_path / "curl").chmod(0o755)
+    (tmp_path / "app.env").write_text(FAKE_APP_ENV, encoding="utf-8")
     (lib / "ops_sql.sh").write_text(FAKE_SQL, encoding="utf-8")
     (tmp_path / "journalctl").write_text(FAKE_JOURNAL, encoding="utf-8")
     (tmp_path / "journalctl").chmod(0o755)
@@ -239,6 +277,11 @@ def agent(tmp_path: Path):
         "AROH_AGENT_SERIAL2": str(tmp_path / "serial2.log"),
         "AROH_AGENT_JOURNALCTL": str(tmp_path / "journalctl"),
         "AROH_AGENT_LIVE_LINK": str(tmp_path / "app"),
+        "AROH_AGENT_SYSTEMCTL": str(tmp_path / "systemctl"),
+        "AROH_AGENT_APP_ENV": str(tmp_path / "app.env"),
+        "AROH_AGENT_RESTART_TRIES": "3",
+        "AROH_AGENT_CURL": str(tmp_path / "curl"),
+        "AROH_TEST_BUSY": str(tmp_path / "busy"),
         "AROH_TEST_CALLS": str(tmp_path / "calls"),
     }
     procs: list[subprocess.Popen[bytes]] = []
@@ -411,6 +454,15 @@ def _ops(**kw: object) -> str:
         (_ops(cmd="sql", template="../../etc/shadow"), ["bad", "template is not on the list", "r1"]),
         (_ops(cmd="sql", template="SELECT 1"), ["bad", "template is not on the list", "r1"]),
         (_req(cmd="sql", template="agent_run_timings"), ["bad", "sql takes sha - and backup -", "r1"]),
+        # Task 6366: restart takes a live acb-* unit only; flags takes nothing.
+        (_ops(cmd="restart", unit="acb-gateway"), ["ok", "r1", "restart", "acb-gateway", "-", "dev.box"]),
+        (_ops(cmd="restart", unit="acb"), ["bad", "unit is not on the restart list", "r1"]),
+        (_ops(cmd="restart", unit="caddy"), ["bad", "unit is not on the restart list", "r1"]),
+        (_ops(cmd="restart", unit="aroh-ops-agent"), ["bad", "unit is not on the restart list", "r1"]),
+        (_ops(cmd="restart", unit="acb-gateway;reboot"), ["bad", "unit is not on the restart list", "r1"]),
+        (_ops(cmd="restart"), ["bad", "unit is not on the restart list", "r1"]),
+        (_ops(cmd="flags"), ["ok", "r1", "flags", "-", "-", "dev.box"]),
+        (_req(cmd="flags"), ["bad", "flags takes sha - and backup -", "r1"]),
     ],
 )
 def test_ops_request_check(raw: str, answer: list[str]) -> None:
@@ -482,7 +534,17 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         ("\x1b[2m2026-12-17T01:00:01Z\x1b[0m [\x1b[32minfo     \x1b[0m] \x1b[1mmcp.attached\x1b[0m servers=3",
          "2026-12-17T01:00:01Z mcp.attached servers=3"),
         ("2026-12-17T01:00:01Z [info     ] mcp.schema_budget servers={'gmail': 812, 'a b': 1} total=813",
-         "2026-12-17T01:00:01Z mcp.schema_budget servers=gmail:812 total=813"),
+         "2026-12-17T01:00:01Z mcp.schema_budget servers_n=2 servers_sum=813 total=813"),
+        # Task 6366: a name a tenant chose never leaves, only the count.
+        ("2026-12-17T01:00:01Z [info     ] mcp.attached servers=['jo-console-v2', 'gmail'] "
+         "always_confirm=['send_mail'] read_only_key=[]",
+         "2026-12-17T01:00:01Z mcp.attached servers_n=2 always_confirm_n=1 read_only_key_n=0"),
+        ("2026-12-17T01:00:01Z [info     ] mcp.attached servers=jo-console-v2,gmail",
+         "2026-12-17T01:00:01Z mcp.attached servers_n=2"),
+        ('{"event":"mcp.schema_budget","timestamp":"2026-12-17T01:00:01Z","servers":{"jo-console":480},"total":480}',
+         "2026-12-17T01:00:01Z mcp.schema_budget servers_n=1 servers_sum=480 total=480"),
+        ("2026-12-17T01:00:01Z [info     ] executor.setup_steps_ms steps={'jo-step': 5, 'b': 7}",
+         "2026-12-17T01:00:01Z executor.setup_steps_ms steps=n:2,sum:12"),
         ('{"event":"decide.decided","timestamp":"2026-12-17T01:00:01Z","ms":12,"org_id":5,"reason":"x y"}',
          "2026-12-17T01:00:01Z decide.decided ms=12"),
         ("2026-12-17T01:00:01Z [info     ] chat.message ms=5", None),
@@ -497,7 +559,7 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         ("2026-12-16 19:22:17 [info     ] ai_route.chosen tier=2 kind=chat request=r-1 user_id=9",
          "2026-12-16T19:22:17 ai_route.chosen tier=2 kind=chat request=r-1"),
         ("2026-12-17T01:00:01Z [info     ] mcp.attached servers=[1,{2:3}] n=1",
-         "2026-12-17T01:00:01Z mcp.attached n=1"),
+         "2026-12-17T01:00:01Z mcp.attached servers_n=2 n=1"),
     ],
 )
 def test_the_log_filter_keeps_only_listed_events_and_fields(line: str, kept: str | None) -> None:
@@ -563,7 +625,9 @@ def test_nothing_secret_reaches_port_2(agent) -> None:
         ("x\x1f=y SECRET=a", "x=y SECRET=<redacted>"),
         ("bot_tokens=123456789:AAHsecretvalue", "bot_tokens=<redacted>"),
         ("refresh_tokens=1.2.abcSECRET", "refresh_tokens=<redacted>"),
-        ("tokens=1 total_tokens=2|first_token_ms=900", "tokens=1 total_tokens=2|first_token_ms=900"),
+        ("tokens=1 total_tokens=2 first_token_ms=900", "tokens=1 total_tokens=2 first_token_ms=900"),
+        # Task 6366: the count guard no longer stops at a pipe.
+        ("api_tokens=12|AbCdSecret", "api_tokens=<redacted>"),
     ],
 )
 def test_redact_keeps_token_counts_and_nothing_else(line: str, out: str) -> None:
@@ -573,3 +637,105 @@ def test_redact_keeps_token_counts_and_nothing_else(line: str, out: str) -> None
     r = subprocess.run(["bash", "-c", fn + '\nprintf "%s\\n" "$1" | redact', "sh", line],
                        capture_output=True, text=True, timeout=30)
     assert r.stdout.strip() == out
+
+
+def test_agent_restart_waits_for_the_unit_and_reports_it(agent) -> None:
+    """Task 6366: restart one live unit; the end line holds its state."""
+    md, tmp, start = agent
+    start()
+    md.set_request(_ops(id="rs-1", cmd="restart", unit="acb-customer-console", at=int(time.time())))
+    md.wait_guest("aroh-release/state", "rs-1 done 0")
+    port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
+    assert "aroh-ops[rs-1]: AROH-RESTART unit=acb-customer-console state=active http=200 http2=200 " in port2
+    assert "aroh-ops[rs-1]: AROH-OPS-END rc=0" in port2
+    calls = _calls(tmp)
+    assert "systemctl restart acb-customer-console.service" in calls
+    assert "AROH-OPS id=rs-1 cmd=restart by=dev.box phase=done rc=0" in (tmp / "serial.log").read_text(encoding="utf-8")
+
+
+def test_agent_restart_names_a_unit_that_does_not_come_back(agent) -> None:
+    md, tmp, start = agent
+    start()
+    md.set_request(_ops(id="rs-2", cmd="restart", unit="acb-agent-edge", at=int(time.time())))
+    md.wait_guest("aroh-release/state", "rs-2 done 1")
+    port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
+    assert "AROH-RESTART unit=acb-agent-edge state=failed http=- " in port2
+    assert "aroh-ops[rs-2]: AROH-OPS-END rc=1" in port2
+
+
+def test_agent_restart_refuses_while_candidates_or_a_release_run(agent) -> None:
+    """Review of PR 4646: a restart in the middle of a switch serves old code."""
+    import fcntl
+    md, tmp, start = agent
+    start()
+    (tmp / "busy").write_text("1", encoding="utf-8")
+    md.set_request(_ops(id="rs-3", cmd="restart", unit="acb-gateway", at=int(time.time())))
+    md.wait_guest("aroh-release/state", "rs-3 done 2")
+    (tmp / "busy").unlink()
+    with open(tmp / "run" / "release.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        md.set_request(_ops(id="rs-4", cmd="restart", unit="acb-gateway", at=int(time.time())))
+        md.wait_guest("aroh-release/state", "rs-4 done 2")
+    port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
+    assert "AROH-RESTART unit=acb-gateway state=refused reason=a-release-or-candidate-runs rc=2" in port2
+    assert "AROH-RESTART unit=acb-gateway state=refused reason=a-release-holds-the-lock rc=2" in port2
+    assert not [c for c in _calls(tmp) if c.startswith("systemctl restart")]
+    # The globs name the units that remote_release.sh and release.sh start.
+    assert ("systemctl list-units --plain --no-legend --state=active,activating "
+            "aroh-release-[0-9]* aroh-cand-*") in _calls(tmp)
+
+
+def test_agent_restart_waits_for_the_gateway_health() -> None:
+    text = (GCP / "aroh-ops-agent.sh").read_text(encoding="utf-8")
+    body = text.split("do_restart() {", 1)[1].split("\n}", 1)[0]
+    assert "acb-gateway)           url=http://127.0.0.1:8080/health; want='^200$'" in body
+    assert 'timeout 150 "$SYSTEMCTL" restart' in body
+    assert 'exec 8>"$RUN/release.lock"' in body
+
+
+def test_agent_flags_prints_names_and_states_only(agent) -> None:
+    """⚠️ Task 6366: flags prints no value, no org id, no secret."""
+    md, tmp, start = agent
+    start()
+    md.set_request(_ops(id="fl-1", cmd="flags", at=int(time.time())))
+    md.wait_guest("aroh-release/state", "fl-1 done 0")
+    port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
+    rows = [ln.split(": ", 1)[1] for ln in port2.splitlines() if ln.startswith("aroh-ops[fl-1]: ")]
+    assert rows == [
+        "AGENT_QUESTIONS_ORGS off",
+        "AGENT_RUN_SWEEP_ENABLED on",
+        "CRM_ORGS n=2",
+        "DECIDE_FEATURE_MODES n=1",
+        "DEMO_ENABLE on",
+        "NATIVE_GEMINI_ENABLED off",
+        "TOOL_PACKS_ORGS all",
+        "AROH-FLAGS-SUMMARY flags=7 on=5 rc=0",
+        "AROH-OPS-END rc=0",
+    ]
+    out = "\n".join((tmp / f).read_text(encoding="utf-8") for f in ("serial.log", "serial2.log")) + "\n".join(md.puts)
+    for leak in (FAKE_ORG, FAKE_TOKEN, FAKE_MAIL, "POSTGRES", "SMTP", "shadow"):
+        assert leak not in out, leak
+
+
+def test_flags_answers_without_an_env_file(tmp_path: Path) -> None:
+    r = subprocess.run([sys.executable, "-I", str(GCP / "ops_flags.py"), str(tmp_path / "none")],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 3 and r.stdout.startswith("AROH-FLAGS-SUMMARY flags=0 rc=3")
+
+
+def test_sql_output_has_one_total_cap(tmp_path: Path) -> None:
+    """Task 6366: 3000 lines for all the organizations together."""
+    text = (GCP / "ops_sql.sh").read_text(encoding="utf-8")
+    awk = text.split("| awk -v max=3000 '", 1)[1].split("'", 1)[0]
+    r = subprocess.run(["awk", "-v", "max=3000", awk], input="".join(f"{i}\n" for i in range(4500)),
+                       capture_output=True, text=True, timeout=30)
+    lines = r.stdout.splitlines()
+    assert len(lines) == 3001 and lines[-1] == "AROH-SQL-TRUNCATED lines=4500 printed=3000"
+
+
+def test_the_agent_bounds_logs_and_sql_in_time() -> None:
+    text = (GCP / "aroh-ops-agent.sh").read_text(encoding="utf-8")
+    assert 'timeout "$OPS_TIMEOUT" "$JOURNALCTL"' in text
+    assert 'timeout "$OPS_TIMEOUT" bash "$LIB/ops_sql.sh"' in text
+    boot = (GCP / "bootstrap.sh").read_text(encoding="utf-8")
+    assert "ops_flags.py:ops_flags.py" in boot
