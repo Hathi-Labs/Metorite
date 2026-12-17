@@ -185,10 +185,14 @@ It needs five things:
 - The job queue runs.
 - The Router is on.
 - The group has a reader.
-- The newest import names an active member.
+- The group has an active payer: the member of the newest import first, else the admin who linked it from Connect WhatsApp (D-TCH-11a).
 - The company has credits.
 
 Check `team_chats.insights_end` for the `reason`. A member who left leaves a gap, and task 6169 closes it.
+
+**A live group and the cap of the day.** A group that is linked from Connect WhatsApp never ends. So the job calls the model each day for each busy group. Only the cap of the org bounds that cost: 100 calls in a UTC day (`gateway/jobs/daily_cap.py`). At the cap, the job ends with the reason `daily_cap` before the call. The cursor of the group does not move, so the next day reads the same messages.
+
+A purge of the linker clears `linked_by`. The job then reads the group no more, until an admin links it again.
 
 ## 8. Mira's demo check
 

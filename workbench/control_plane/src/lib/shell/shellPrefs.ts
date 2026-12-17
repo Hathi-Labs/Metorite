@@ -1070,7 +1070,7 @@ export function keepDroppedHidden(saved: StoredShell, href: string): StoredShell
 
 export function bodyFor(
   next: StoredShell | null,
-): (Omit<StoredShell, "chat_first_message_at" | "tour_seen_at" | "buddy_hello_at" | "openOn"> & { chat_first_message_at?: string }) | null {
+): (Omit<StoredShell, "chat_first_message_at" | "tour_seen_at" | "buddy_hello_at" | "crm_start_closed_at" | "openOn"> & { chat_first_message_at?: string }) | null {
   if (!next) return null;
   const { preset, answered, pins, known, cardOrder, newOrder, chat_first_message_at } = next;
   const rest = { preset, answered, pins: capSystemFirst(pins), known: capSystemFirst(known), cardOrder, newOrder };
@@ -1321,6 +1321,40 @@ export async function markTourSeen(): Promise<void> {
     if (settledSeq === saveSeq) put(SHELL_PREFS_PATH, saved);
   } catch {
     /* a lost record: the tour itself is not affected */
+  }
+}
+
+// ── The CRM start mark (CRM-SET SET-2, task 6265) ──────────────────────────
+//
+// `crm_start_closed_at` is one field of the layout, a first mark on the path of
+// the tour mark. The empty CRM shows its start panel until it is set. The member
+// owns it on the server, so it follows them to each device.
+
+/**
+ * The member chose "I'll set it up myself". The server takes the time once,
+ * as a KEY-ONLY write, and keeps the first. It shows at once, and a refusal
+ * puts the panel back and throws, so the caller can say so.
+ */
+export async function closeCrmStart(): Promise<void> {
+  const latest = latestShell() ?? confirmed;
+  if (latest?.crm_start_closed_at) return;
+  const stamp = new Date().toISOString();
+  if (latest) put(SHELL_PREFS_PATH, { ...latest, crm_start_closed_at: stamp });
+  try {
+    const res = await fetch(SHELL_PREFS_PATH, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ crm_start_closed_at: stamp }),
+    });
+    if (!res.ok) throw new Error(`shell layout ${res.status}`);
+    const saved = asLayout(await res.json());
+    if (!saved) throw new Error("shell layout: not a layout");
+    confirmed = saved;
+    if (settledSeq === saveSeq) put(SHELL_PREFS_PATH, saved);
+  } catch (err) {
+    const back = confirmed ?? latest;
+    if (back && settledSeq === saveSeq) put(SHELL_PREFS_PATH, back);
+    throw err;
   }
 }
 

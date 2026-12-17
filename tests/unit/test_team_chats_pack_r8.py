@@ -97,7 +97,7 @@ from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 (fixtures)
 
 pytestmark = _DB_GATE
 
-NAMES = ("list_team_chats", "search_team_chats", "read_team_chat")
+NAMES = ("list_team_chats", "search_team_chats", "read_team_chat", "team_chats_day")
 PACK = "team-chats"
 #: The people of org A who are on no list in these tests.
 STRANGERS = ("owner", "admin", "ben", "nobody")
@@ -227,6 +227,8 @@ def _asks(chat: str, message: str) -> list[tuple[str, dict[str, Any]]]:
         ("read_team_chat", {"chat": chat}), ("read_team_chat", {"chat": chat, "around": message}),
         ("read_team_chat", {"chat": f"/team-chats/{chat}?message={message}"}),
         ("read_team_chat", {"chat": "Dispatch", "since": "2020-01-01"}),
+        # TC-9b (task 6321): the day of the groups.
+        ("team_chats_day", {}), ("team_chats_day", {"day": "yesterday"}),
     ]
 
 
@@ -395,7 +397,7 @@ async def test_dw2_a_chat_that_takes_no_mark_gets_no_row(ns, gateway, monkeypatc
     run that started before the share does, and the mark still holds."""
     await _dispatch(ns, "asha")
     calls = [("list_team_chats", {}), ("search_team_chats", {"words": "secret"}),
-             ("read_team_chat", {"chat": "Dispatch"})]
+             ("read_team_chat", {"chat": "Dispatch"}), ("team_chats_day", {"day": "yesterday"})]
     shared = _chat(ns, "asha", also=("nobody",))
     theirs, missing = _chat(ns, "ben"), f"tc3b-{uuid.uuid4().hex[:12]}"
     for sid, code in ((shared, "shared"), (theirs, "not_a_chat"), (missing, "not_a_chat")):
@@ -430,7 +432,7 @@ async def test_dw4_a_room_a_workflow_and_a_delegated_run_get_a_refusal(ns, gatew
         if solo:
             derive_artifact_context(**more)
         for name, args in (("list_team_chats", {}), ("search_team_chats", {"words": "secret"}),
-                           ("read_team_chat", {"chat": "Dispatch"})):
+                           ("read_team_chat", {"chat": "Dispatch"}), ("team_chats_day", {})):
             assert await getattr(tc, name)(**args) == tc.refusal("own_chat_only")
     assert gateway.paths == [] and not _used(ns, sid)
 
@@ -455,6 +457,7 @@ async def test_the_tools_of_a_real_pack_read_and_mark_the_chat(ns, gateway) -> N
             assert "Dispatch" in await tools["list_team_chats"]()
             assert "secret box" in await tools["search_team_chats"](words="secret")
             assert "secret box" in await tools["read_team_chat"](chat="Dispatch")
+            assert "Dispatch" in await tools["team_chats_day"](day="today")
         assert _used(ns, sid)
 
 

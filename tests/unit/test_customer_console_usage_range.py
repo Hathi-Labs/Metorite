@@ -317,3 +317,87 @@ class TestTheMemberDoorWindow:
     def test_an_unanswerable_window_is_422(self, client, org, member_door, window):
         r = _members_door(client, member_door, org, **window)
         assert r.status_code == 422, r.text
+
+
+# ── ORG-USAGE-3a: the activity door takes the window with the self scope ────
+#
+# `launch_surface.md` §12.8, slice ORG-USAGE-3. The member's own usage page
+# reads the credits of the acting member over the 7 India days of the report,
+# with `scope = self`. It must keep a call of day 8 and a colleague's call out,
+# answer as before with no window, and refuse a window on the by-app door.
+
+
+def _activity_door(client, key: str, slug: str, actor: str | None = None, **body):
+    return client.post(
+        "/registry/usage/activity",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"actor_email": actor or f"o@{slug}.com", **body},
+    )
+
+
+class TestTheSelfDoorWindow:
+    def test_the_self_scope_reads_the_actor_in_the_window(self, client, org, member_door):
+        today = datetime.now(IST).date()
+        owner = f"o@{org}.com"
+        _spend(org, owner, datetime.now(IST) - timedelta(minutes=5), "2")
+        _spend(org, owner.upper(), datetime.now(IST) - timedelta(minutes=4), "1")
+        _spend(org, owner, datetime.combine(today - timedelta(days=7),
+                                            datetime.min.time(), tzinfo=IST)
+               + timedelta(hours=12), "5")  # day 8: out of the window
+        _spend(org, f"colleague@{org}.com", datetime.now(IST) - timedelta(minutes=5), "40")
+        r = _activity_door(client, member_door, org, scope="self",
+                           start=(today - timedelta(days=6)).isoformat(),
+                           end=today.isoformat())
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["windowDays"] == 7
+        assert body["member"] == owner
+        # The upper-case spelling is the same person (CITEXT). The colleague's
+        # call and the call of day 8 are out.
+        assert sum(Decimal(x["credits"]) for x in body["rows"]) == Decimal(3)
+
+    def test_the_window_cuts_at_midnight_in_India(self, client, org, member_door):
+        today = datetime.now(IST).date()
+        last = today - timedelta(days=7)
+        first = last - timedelta(days=6)
+        owner = f"o@{org}.com"
+        _spend(org, owner, datetime.combine(last, datetime.min.time(), tzinfo=IST)
+               + timedelta(hours=23, minutes=30), "3")  # inside: 23:30 on the last day
+        _spend(org, owner, datetime.combine(last + timedelta(days=1), datetime.min.time(),
+                                            tzinfo=IST) + timedelta(minutes=10), "40")
+        r = _activity_door(client, member_door, org, scope="self",
+                           start=first.isoformat(), end=last.isoformat())
+        assert r.status_code == 200, r.text
+        assert [Decimal(x["credits"]) for x in r.json()["rows"]] == [Decimal(3)]
+
+    def test_no_window_answers_as_before(self, client, org, member_door):
+        _spend(org, f"o@{org}.com", datetime.now(IST) - timedelta(days=20), "7")
+        r = _activity_door(client, member_door, org, scope="self")
+        assert r.status_code == 200, r.text
+        assert r.json()["windowDays"] == 30
+        assert sum(Decimal(x["credits"]) for x in r.json()["rows"]) == Decimal(7)
+
+    def test_the_by_app_door_refuses_a_window(self, client, org, member_door):
+        today = datetime.now(IST).date().isoformat()
+        r = client.post(
+            "/registry/usage/apps",
+            headers={"Authorization": f"Bearer {member_door}"},
+            json={"actor_email": f"o@{org}.com", "scope": "self",
+                  "start": today, "end": today},
+        )
+        assert r.status_code == 422, r.text
+
+    @pytest.mark.parametrize("field", ["member", "user_email", "organization_id"])
+    def test_a_field_that_names_a_person_is_422(self, client, org, member_door, field):
+        r = _activity_door(client, member_door, org, scope="self",
+                           **{field: f"colleague@{org}.com"})
+        assert r.status_code == 422, r.text
+
+    @pytest.mark.parametrize("window", [
+        {"start": "2026-08-31", "end": "2026-08-01"},  # backwards
+        {"end": "2026-08-31"},  # an end with no start
+        {"start": "2024-01-01", "end": "2026-08-31"},  # over a year
+    ])
+    def test_an_unanswerable_window_is_422(self, client, org, member_door, window):
+        r = _activity_door(client, member_door, org, scope="self", **window)
+        assert r.status_code == 422, r.text

@@ -664,6 +664,17 @@ def recheck_process(act: dict, claude_dir: Path, limits: Limits | None = None,
     return None, session_state(env, p, limit_s, limits)[0]
 
 
+def merged_at_head(head: str, branch: str, merged_heads: dict[str, set[str]]) -> bool:
+    """THE merged test of a worktree or a branch: a MERGED PR of `branch` has `head` as its head.
+
+    One seam (task 6299). Job 2 below, `lane_release.py` step 6 and
+    `scripts/sweep.py` all call it, so two rules never act on one tree. A PR
+    that closed without a merge never counts: its work is only on GitHub's PR
+    ref. `merged_heads` maps a branch to the head SHAs of its MERGED PRs.
+    """
+    return bool(head) and head in merged_heads.get(branch, set())
+
+
 def plan(env: Env, stack_hours: float = DEFAULT_STACK_HOURS, limits: Limits | None = None) -> list[dict]:
     """Return the acts: {"act": "stop-stack"|"remove-worktree"|"stop-process", ...}. Pure."""
     acts: list[dict] = []
@@ -680,7 +691,7 @@ def plan(env: Env, stack_hours: float = DEFAULT_STACK_HOURS, limits: Limits | No
     for wt in env.worktrees:
         if wt.dirty or _busy(env, wt):
             continue
-        if wt.head and wt.head in env.merged_heads.get(wt.branch, set()):
+        if merged_at_head(wt.head, wt.branch, env.merged_heads):
             acts.append({"act": "remove-worktree", "slug": wt.path.name.removeprefix("wt-"), "path": str(wt.path), "why": f"PR merged at {wt.head[:9]}"})
     return acts + stale_processes(env, limits)
 

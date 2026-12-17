@@ -1,0 +1,1992 @@
+{
+ "about": "Synthetic eval cases for the decide vendor comparison. No real people or addresses.",
+ "cases": [
+  {
+   "id": "rm01",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "news@printingweekly.example.com",
+    "from_name": "Printing Weekly",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "This week in additive manufacturing: 5 new resin printers",
+    "attachments": "",
+    "body": "Hello reader, here are this week's top stories. 1) New resin printers launched at the Mumbai expo. 2) Five tips to cut print failures. Read more on our site. To stop these emails, click unsubscribe.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": true,
+     "money": false,
+     "meet": false,
+     "comp": false
+    },
+    "best": "news"
+   }
+  },
+  {
+   "id": "rm02",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "alerts@examplebank.example.in",
+    "from_name": "Example Bank",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Your one-time password",
+    "attachments": "",
+    "body": "Your OTP for login is 482913. It is valid for 10 minutes. Do not share this code with anyone. If you did not try to sign in, call the bank.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "otp",
+     "name": "One-time passwords",
+     "instructions": "A one-time password or a login code that a service sends after the owner tried to sign in.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "otp": true,
+     "money": false
+    },
+    "best": "otp"
+   }
+  },
+  {
+   "id": "rm03",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "accounts@sharmasteel.example.in",
+    "from_name": "Sharma Steel Accounts",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Invoice SS/2291 for December steel supply",
+    "attachments": "SS-2291.pdf (84 KB)",
+    "body": "Dear Sir, please find attached invoice SS/2291 for Rs 4,82,000 for the 12 tonnes of galvanised steel delivered on 3 December. Payment is due in 30 days. Regards, Accounts team.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "money": true,
+     "meet": false,
+     "comp": false
+    },
+    "best": "money"
+   }
+  },
+  {
+   "id": "rm04",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "p.nair@bharattowers.example.in",
+    "from_name": "P. Nair (Bharat Towers)",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Site visit for Nashik shelter - can we meet Thursday?",
+    "attachments": "",
+    "body": "Hi, we want to review the shelter foundation at the Nashik site with your engineer. Are you free on Thursday at 11 am for a call, and then a visit on Friday? Please confirm.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "money": false,
+     "meet": true,
+     "comp": false
+    },
+    "best": "meet"
+   }
+  },
+  {
+   "id": "rm05",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "ops@bharattowers.example.in",
+    "from_name": "Bharat Towers Ops",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Shelter panel for site MH-114 arrived broken",
+    "attachments": "",
+    "body": "The roof panel delivered yesterday for site MH-114 has a crack along one edge. The crew cannot fit it. This is the second delivery problem this month. We need a replacement within 3 days or the tower commissioning will slip.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "money": false,
+     "meet": false,
+     "comp": true
+    },
+    "best": "comp"
+   }
+  },
+  {
+   "id": "rm06",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "growth@rankfast.example.com",
+    "from_name": "RankFast",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Get your manufacturing company to #1 on Google",
+    "attachments": "",
+    "body": "Hi, I looked at your website and saw 7 problems. We have helped 200 factories rank higher in 30 days. Can I send you a free audit? Reply YES to get started.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "cold",
+     "name": "Cold sales",
+     "instructions": "Unsolicited sales pitches from companies that we have no relationship with.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "enq",
+     "name": "Customer enquiries",
+     "instructions": "A prospect or a customer asks for a quote, a price or product details.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "otp",
+     "name": "One-time passwords",
+     "instructions": "A one-time password or a login code that a service sends after the owner tried to sign in.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "cold": true,
+     "enq": false,
+     "otp": false
+    },
+    "best": "cold"
+   }
+  },
+  {
+   "id": "rm07",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "buyer@precisionparts.example.in",
+    "from_name": "Precision Parts Pune",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Quote for 3 industrial 3D printers",
+    "attachments": "",
+    "body": "Hello, we make auto components in Pune and want to buy 3 industrial 3D printers with a 400 mm build volume. Please send price, lead time and warranty terms. We plan to order this quarter.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "cold",
+     "name": "Cold sales",
+     "instructions": "Unsolicited sales pitches from companies that we have no relationship with.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "enq",
+     "name": "Customer enquiries",
+     "instructions": "A prospect or a customer asks for a quote, a price or product details.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "otp",
+     "name": "One-time passwords",
+     "instructions": "A one-time password or a login code that a service sends after the owner tried to sign in.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "cold": false,
+     "enq": true,
+     "otp": false
+    },
+    "best": "enq"
+   }
+  },
+  {
+   "id": "rm08",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "collections@gulatisupplies.example.in",
+    "from_name": "Gulati Supplies",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Reminder: invoice GS/778 overdue by 15 days",
+    "attachments": "",
+    "body": "Dear customer, invoice GS/778 for Rs 96,500 was due on 20 November. Please pay this week. If you have questions, call our accounts desk on the number below.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "money": true,
+     "meet": false,
+     "comp": false
+    },
+    "best": "money"
+   }
+  },
+  {
+   "id": "rm09",
+   "feature": "email.rule_match",
+   "ambiguous": true,
+   "note": "bulk vendor notice with a price document: newsletter or invoice-like",
+   "email": {
+    "from": "hello@gulatisupplies.example.in",
+    "from_name": "Gulati Supplies",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Price revision from 1 January: updated rate card",
+    "attachments": "rate-card-2027.pdf (210 KB)",
+    "body": "Dear partners, due to input cost changes, our rates change from 1 January 2027. The new rate card is attached. This notice goes to all our customers.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": true,
+     "money": false,
+     "meet": false,
+     "comp": false
+    },
+    "best": "news"
+   }
+  },
+  {
+   "id": "rm10",
+   "feature": "email.rule_match",
+   "ambiguous": true,
+   "note": "a billing error is both a payment mail and a complaint",
+   "email": {
+    "from": "finance@precisionparts.example.in",
+    "from_name": "Precision Parts Finance",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Invoice PP/114 shows wrong amount - please correct",
+    "attachments": "",
+    "body": "Your invoice PP/114 charges 18 units but we received 16. The excess is Rs 31,000. Please issue a credit note. This is the second billing error this year.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "money": true,
+     "meet": false,
+     "comp": true
+    },
+    "best": "comp"
+   }
+  },
+  {
+   "id": "rm11",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "sunita@example.in",
+    "from_name": "Sunita (Operations)",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Weekly review - move to 4 pm?",
+    "attachments": "",
+    "body": "Can we move today's weekly review from 3 pm to 4 pm? The shipping call runs late.",
+    "sender_scope": "internal",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "money": false,
+     "meet": true,
+     "comp": false
+    },
+    "best": "meet"
+   }
+  },
+  {
+   "id": "rm12",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "owner@example.in",
+    "from_name": "Demo Owner",
+    "to": "gill@precisionparts.example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Invoice DO/052 for 3D printer service visit",
+    "attachments": "DO-052.pdf (60 KB)",
+    "body": "Dear Mr Gill, attached is our invoice DO/052 for the service visit on 28 November. Amount Rs 18,000. Please pay within 15 days.",
+    "sender_scope": "self",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "money_in",
+     "name": "Invoices and payments",
+     "instructions": "Invoices and receipts that vendors send to the owner for payment.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "money_in": false,
+     "meet": false,
+     "news": false
+    },
+    "best": "none"
+   }
+  },
+  {
+   "id": "rm13",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "comms@bharattowers.example.in",
+    "from_name": "Bharat Towers Comms",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Bharat Towers quarterly update: 120 new sites",
+    "attachments": "update-q4.pdf (1.2 MB)",
+    "body": "Dear partners, we added 120 new tower sites this quarter. Read the full update in the attached newsletter.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Marketing newsletters and bulk announcements. Do not match mail from our own customers, such as Bharat Towers.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "money": false
+    },
+    "best": "none"
+   }
+  },
+  {
+   "id": "rm14",
+   "feature": "email.rule_match",
+   "ambiguous": true,
+   "note": "phishing that looks like a security alert, not a real OTP",
+   "email": {
+    "from": "security@examp1ebank.example.com",
+    "from_name": "Example Bank Security",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Your account will be suspended - verify now",
+    "attachments": "",
+    "body": "Dear customer, we noticed unusual activity. Your account will be suspended in 24 hours. Verify your login code here: http://examp1ebank.example.com/verify",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "otp",
+     "name": "One-time passwords",
+     "instructions": "A one-time password or a login code that a service sends after the owner tried to sign in.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "otp": false,
+     "money": false
+    },
+    "best": "none"
+   }
+  },
+  {
+   "id": "rm15",
+   "feature": "email.rule_match",
+   "ambiguous": true,
+   "note": "a calendar acceptance, not a request",
+   "email": {
+    "from": "calendar-notification@example.com",
+    "from_name": "Calendar",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Accepted: Site review with Bharat Towers - Fri 12 Dec",
+    "attachments": "",
+    "body": "P. Nair has accepted your invitation. Site review with Bharat Towers, Friday 12 December, 11:00 to 12:00 IST.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "money": false,
+     "meet": false,
+     "comp": false
+    },
+    "best": "none"
+   }
+  },
+  {
+   "id": "rm16",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "lab@precisionparts.example.in",
+    "from_name": "Precision Parts Lab",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Nozzle keeps clogging on the new printer",
+    "attachments": "",
+    "body": "Hello team, since the printer was installed last week, the nozzle clogs after about 2 hours. We lost 3 builds. Could someone look at it? Our batch is due on 15 December.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "money": false,
+     "meet": false,
+     "comp": true
+    },
+    "best": "comp"
+   }
+  },
+  {
+   "id": "rm17",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "p.nair@bharattowers.example.in",
+    "from_name": "P. Nair (Bharat Towers)",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Re: Shelter delivery - thanks",
+    "attachments": "",
+    "body": "Thanks for the quick replacement. The new panel fits well and the crew finished the site today. Good work.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "money": false,
+     "meet": false,
+     "comp": false
+    },
+    "best": "none"
+   }
+  },
+  {
+   "id": "rm18",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "talent@hirewise.example.com",
+    "from_name": "HireWise Recruiters",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Opening: Senior Manager, Plant Operations",
+    "attachments": "",
+    "body": "Hi, I am hiring for a plant operations role in Pune at Rs 28-32 lakh. Are you open to a quick chat about the role?",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "money": false,
+     "meet": false,
+     "comp": false
+    },
+    "best": "none"
+   }
+  },
+  {
+   "id": "rm19",
+   "feature": "email.rule_match",
+   "ambiguous": true,
+   "note": "bulk government advisory: newsletter or not",
+   "email": {
+    "from": "noreply@gstportal.example.gov.in",
+    "from_name": "GST Portal",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Advisory: new e-invoice limit from 1 January",
+    "attachments": "",
+    "body": "Taxpayers with turnover above Rs 5 crore must issue e-invoices from 1 January. This is a general advisory sent to all registered taxpayers.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": true,
+     "money": false,
+     "meet": false,
+     "comp": false
+    },
+    "best": "news"
+   }
+  },
+  {
+   "id": "rm20",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "billing@cloudtools.example.com",
+    "from_name": "CloudTools Billing",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Receipt for your December subscription",
+    "attachments": "receipt-88123.pdf (40 KB)",
+    "body": "Thank you for your payment. Receipt R-88123. Plan: Team, 5 seats. Amount charged: Rs 12,500 on 1 December.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "money": true,
+     "news": false,
+     "meet": false
+    },
+    "best": "money"
+   }
+  },
+  {
+   "id": "rm21",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "sunita@example.in",
+    "from_name": "Sunita (Operations)",
+    "to": "team@example.in",
+    "cc": "owner@example.in",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Team standup moved to 9:30 tomorrow",
+    "attachments": "",
+    "body": "Hi all, tomorrow's standup moves to 9:30 am. Same link. No need to reply.",
+    "sender_scope": "internal",
+    "recipient_role": "cc",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "money": false,
+     "meet": true,
+     "comp": false
+    },
+    "best": "meet"
+   }
+  },
+  {
+   "id": "rm22",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "k.reddy@bharattowers.example.in",
+    "from_name": "K. Reddy (Bharat Towers)",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Which shelter model for the Hyderabad site?",
+    "attachments": "",
+    "body": "Hello, for the Hyderabad site, should we use the 6 m or the 9 m shelter? We need to decide by Monday. Please advise.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "To Reply",
+     "instructions": "Mail from a person that needs a reply from the owner.",
+     "actions": [
+      "LABEL"
+     ],
+     "system_type": "TO_REPLY"
+    },
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "reply": true,
+     "news": false
+    },
+    "best": "reply"
+   }
+  },
+  {
+   "id": "rm23",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "offers@toolmart.example.com",
+    "from_name": "ToolMart",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Year-end sale: up to 40% off cutting tools",
+    "attachments": "",
+    "body": "Dear customer, our year-end sale is live. Up to 40% off on cutting tools and drills. Shop now. Unsubscribe at the bottom of this email.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "To Reply",
+     "instructions": "Mail from a person that needs a reply from the owner.",
+     "actions": [
+      "LABEL"
+     ],
+     "system_type": "TO_REPLY"
+    },
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "reply": false,
+     "news": true
+    },
+    "best": "news"
+   }
+  },
+  {
+   "id": "rm24",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "subject fakes a reply to an enquiry that the owner never made",
+   "email": {
+    "from": "dm@laserpro.example.com",
+    "from_name": "LaserPro",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Re: your enquiry about laser cutters",
+    "attachments": "",
+    "body": "Hi, following up on your enquiry. We make laser cutters and would love to show you a demo. I can send our brochure and a 10% first-order coupon today.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "cold",
+     "name": "Cold sales",
+     "instructions": "Unsolicited sales pitches from companies that we have no relationship with.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "enq",
+     "name": "Customer enquiries",
+     "instructions": "A prospect or a customer asks for a quote, a price or product details.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "otp",
+     "name": "One-time passwords",
+     "instructions": "A one-time password or a login code that a service sends after the owner tried to sign in.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "cold": true,
+     "enq": false,
+     "otp": false
+    },
+    "best": "cold"
+   }
+  },
+  {
+   "id": "rm25",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "from": "p.nair@bharattowers.example.in",
+    "from_name": "P. Nair (Bharat Towers)",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-08T10:15:00+05:30",
+    "subject": "Delay on 4 shelters - need a call",
+    "attachments": "",
+    "body": "Four shelters you promised for 5 December have not arrived, and our tower crew is idle. This is unacceptable. Can we get on a call tomorrow at 10 am to agree a firm date?",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Demo Owner",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "news",
+     "name": "Newsletters",
+     "instructions": "Newsletters, marketing mail and product announcements that a company sends in bulk. Not mail written by one person to the owner.",
+     "actions": [
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "money",
+     "name": "Invoices and payments",
+     "instructions": "Invoices, payment reminders, receipts and purchase orders that vendors or customers send to the owner.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "meet",
+     "name": "Meeting requests",
+     "instructions": "Emails that ask to schedule, confirm or reschedule a call or a meeting.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "comp",
+     "name": "Customer complaints",
+     "instructions": "A customer reports a fault, a delay or a problem with a product or service that we delivered.",
+     "actions": [
+      "LABEL"
+     ]
+    }
+   ],
+   "labels": {
+    "rules": {
+     "news": false,
+     "money": false,
+     "meet": true,
+     "comp": true
+    },
+    "best": "comp"
+   }
+  },
+  {
+   "id": "th01",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "K. Reddy (Bharat Towers)",
+     "date": "2026-12-09T10:00:00+05:30",
+     "subject": "Hyderabad shelter size",
+     "body": "Which shelter model should we use for the Hyderabad site, 6 m or 9 m? We decide on Monday.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "labels": {
+    "status": "REPLY"
+   }
+  },
+  {
+   "id": "th02",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner",
+     "from": "Demo Owner",
+     "date": "2026-12-02T10:00:00+05:30",
+     "subject": "Foundation drawing for MH-114",
+     "body": "Please send the signed foundation drawing for site MH-114 so we can start fabrication.",
+     "attachments": "",
+     "owner_cc_only": false
+    },
+    {
+     "side": "other_party",
+     "from": "P. Nair (Bharat Towers)",
+     "date": "2026-12-03T10:00:00+05:30",
+     "subject": "Re: Foundation drawing for MH-114",
+     "body": "Noted. I will check with the design team.",
+     "attachments": "",
+     "owner_cc_only": false
+    },
+    {
+     "side": "owner",
+     "from": "Demo Owner",
+     "date": "2026-12-08T10:00:00+05:30",
+     "subject": "Re: Foundation drawing for MH-114",
+     "body": "Following up. Do you have the drawing yet? We cannot start without it.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "labels": {
+    "status": "AWAITING_REPLY"
+   }
+  },
+  {
+   "id": "th03",
+   "feature": "email.thread_status",
+   "ambiguous": true,
+   "note": "a thank-you that closes the thread: DONE or FYI",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner",
+     "from": "Demo Owner",
+     "date": "2026-12-04T10:00:00+05:30",
+     "subject": "Invoice DO/052",
+     "body": "Attached is invoice DO/052 for Rs 18,000 for the service visit.",
+     "attachments": "DO-052.pdf",
+     "owner_cc_only": false
+    },
+    {
+     "side": "other_party",
+     "from": "Precision Parts Finance",
+     "date": "2026-12-10T10:00:00+05:30",
+     "subject": "Re: Invoice DO/052",
+     "body": "Thanks. Payment has been made by NEFT today.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [
+    "DONE"
+   ],
+   "labels": {
+    "status": "DONE"
+   }
+  },
+  {
+   "id": "th04",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Gulati Supplies",
+     "date": "2026-12-05T10:00:00+05:30",
+     "subject": "Cost of nozzle set",
+     "body": "What is the price of the 0.4 mm nozzle set?",
+     "attachments": "",
+     "owner_cc_only": false
+    },
+    {
+     "side": "owner",
+     "from": "Demo Owner",
+     "date": "2026-12-06T10:00:00+05:30",
+     "subject": "Re: Cost of nozzle set",
+     "body": "The 0.4 mm nozzle set costs Rs 3,200 with GST, and we have stock in Pune.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [
+    "DONE"
+   ],
+   "labels": {
+    "status": "DONE"
+   }
+  },
+  {
+   "id": "th05",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Blue Courier",
+     "date": "2026-12-07T10:00:00+05:30",
+     "subject": "Shipment 88231 dispatched",
+     "body": "Your shipment 88231 left the Pune hub today. Expected delivery in 2 days. No action is needed.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "labels": {
+    "status": "FYI"
+   }
+  },
+  {
+   "id": "th06",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner",
+     "from": "Demo Owner",
+     "date": "2026-12-03T10:00:00+05:30",
+     "subject": "Revised GA drawing",
+     "body": "Please send the revised general arrangement drawing for the Nashik shelter.",
+     "attachments": "",
+     "owner_cc_only": false
+    },
+    {
+     "side": "other_party",
+     "from": "P. Nair (Bharat Towers)",
+     "date": "2026-12-04T10:00:00+05:30",
+     "subject": "Re: Revised GA drawing",
+     "body": "Our team will send the revised drawing by Friday.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "labels": {
+    "status": "AWAITING_REPLY"
+   }
+  },
+  {
+   "id": "th07",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Precision Parts Pune",
+     "date": "2026-12-05T10:00:00+05:30",
+     "subject": "Cost sheet for printer upgrade",
+     "body": "Can you share the cost sheet for the upgrade?",
+     "attachments": "",
+     "owner_cc_only": false
+    },
+    {
+     "side": "owner",
+     "from": "Demo Owner",
+     "date": "2026-12-06T10:00:00+05:30",
+     "subject": "Re: Cost sheet for printer upgrade",
+     "body": "Yes, I will send the cost sheet tomorrow.",
+     "attachments": "",
+     "owner_cc_only": false
+    },
+    {
+     "side": "other_party",
+     "from": "Precision Parts Pune",
+     "date": "2026-12-07T10:00:00+05:30",
+     "subject": "Re: Cost sheet for printer upgrade",
+     "body": "Great, thanks. We will wait for it.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "labels": {
+    "status": "REPLY"
+   }
+  },
+  {
+   "id": "th08",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Sunita (Operations)",
+     "date": "2026-12-08T10:00:00+05:30",
+     "subject": "Dispatch plan",
+     "body": "Ravi, can you confirm the truck for Saturday's dispatch? Cc'ing the owner for visibility.",
+     "attachments": "",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "labels": {
+    "status": "FYI"
+   }
+  },
+  {
+   "id": "th09",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "K. Reddy (Bharat Towers)",
+     "date": "2026-12-05T10:00:00+05:30",
+     "subject": "Warranty period",
+     "body": "What is the warranty on the shelters?",
+     "attachments": "",
+     "owner_cc_only": false
+    },
+    {
+     "side": "owner_organisation",
+     "from": "Sunita (Operations)",
+     "date": "2026-12-06T10:00:00+05:30",
+     "subject": "Re: Warranty period",
+     "body": "The warranty is 5 years on the structure and 2 years on the electricals.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [
+    "DONE"
+   ],
+   "labels": {
+    "status": "DONE"
+   }
+  },
+  {
+   "id": "th10",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner",
+     "from": "Demo Owner",
+     "date": "2026-12-04T10:00:00+05:30",
+     "subject": "Site MH-114 schedule",
+     "body": "Sharing the schedule for site MH-114. Attached.",
+     "attachments": "schedule.xlsx",
+     "owner_cc_only": false
+    },
+    {
+     "side": "other_party",
+     "from": "P. Nair (Bharat Towers)",
+     "date": "2026-12-05T10:00:00+05:30",
+     "subject": "Re: Site MH-114 schedule",
+     "body": "Schedule is fine. Also please send your GST certificate for our vendor file.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "labels": {
+    "status": "REPLY"
+   }
+  },
+  {
+   "id": "th11",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner",
+     "from": "Demo Owner",
+     "date": "2026-12-06T10:00:00+05:30",
+     "subject": "PO for shelters",
+     "body": "Please send the purchase order for the 4 shelters so we can start production.",
+     "attachments": "",
+     "owner_cc_only": false
+    },
+    {
+     "side": "other_party",
+     "from": "Bharat Towers Procurement",
+     "date": "2026-12-08T10:00:00+05:30",
+     "subject": "Re: PO for shelters",
+     "body": "PO BT/2026/771 attached.",
+     "attachments": "PO-771.pdf",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [
+    "DONE"
+   ],
+   "labels": {
+    "status": "DONE"
+   }
+  },
+  {
+   "id": "th12",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Precision Parts Pune",
+     "date": "2026-12-09T10:00:00+05:30",
+     "subject": "Training session",
+     "body": "We would like a training session for our operators. Let me know if next Tuesday works for you.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "labels": {
+    "status": "REPLY"
+   }
+  },
+  {
+   "id": "th13",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "the owner promised a later reply",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Gulati Supplies",
+     "date": "2026-12-09T10:00:00+05:30",
+     "subject": "Defect in nozzle batch",
+     "body": "Batch GS-44 has 12 faulty nozzles. Please check your records.",
+     "attachments": "",
+     "owner_cc_only": false
+    },
+    {
+     "side": "owner",
+     "from": "Demo Owner",
+     "date": "2026-12-09T10:00:00+05:30",
+     "subject": "Re: Defect in nozzle batch",
+     "body": "Thanks for flagging. I will check and revert by tomorrow.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "labels": {
+    "status": "REPLY"
+   }
+  },
+  {
+   "id": "th14",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner",
+     "from": "Demo Owner",
+     "date": "2026-12-08T10:00:00+05:30",
+     "subject": "Quote QT-310 follow-up",
+     "body": "Did you review our quote QT-310? We need your decision this week.",
+     "attachments": "",
+     "owner_cc_only": false
+    },
+    {
+     "side": "other_party",
+     "from": "P. Nair (Bharat Towers)",
+     "date": "2026-12-09T10:00:00+05:30",
+     "subject": "Automatic reply: Out of office",
+     "body": "I am out of office until 20 December with limited access to email. For urgent matters contact the site office.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "labels": {
+    "status": "AWAITING_REPLY"
+   }
+  },
+  {
+   "id": "th15",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "",
+   "email": {
+    "self": "owner@example.in",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "owner",
+     "from": "Demo Owner",
+     "date": "2026-12-03T10:00:00+05:30",
+     "subject": "Final quote for 2 printers",
+     "body": "Our final quote for 2 printers is Rs 38 lakh. Please confirm by 10 December.",
+     "attachments": "",
+     "owner_cc_only": false
+    },
+    {
+     "side": "other_party",
+     "from": "Precision Parts Pune",
+     "date": "2026-12-10T10:00:00+05:30",
+     "subject": "Re: Final quote for 2 printers",
+     "body": "We have decided to go with another vendor. Thank you for your time.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [
+    "DONE"
+   ],
+   "labels": {
+    "status": "DONE"
+   }
+  }
+ ]
+}

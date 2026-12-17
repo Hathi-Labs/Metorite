@@ -85,6 +85,7 @@ import {
 } from "@/lib/shell/shellNav";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
+import { useMyUsageEnabled } from "@/lib/useMyUsage";
 import { rowMeta, rowName } from "@/lib/shell/navNeeds";
 import { useNavNeeds } from "@/lib/shell/useNavNeeds";
 import { canUseFeature, hasCapability, isOrgless, shouldPollWorkspace } from "@/lib/access";
@@ -605,6 +606,8 @@ function MobileBottomNavInner({
   // WS-63 PZ-25: the "Assistant settings" account row, only with the profile on for this org.
   const assistant = useAssistantProfileEnabled();
   const agents = useAgentGuidanceEnabled();
+  // ORG-USAGE-3a: "Your usage", only on a 200 of the own read.
+  const usage = useMyUsageEnabled();
   // "Home", or "My Day" with that flag on (NS-3). Read once, as above.
   // ⚠️ Read in `useState`, as `shellNavOn` is: with the dev-only
   // `localStorage` override the server and the browser can disagree, and
@@ -824,7 +827,7 @@ function MobileBottomNavInner({
       {/* The rare acts, after the apps: the member's pages, the settings and
           sign-out, in one list (owner review, 2026-10-09). */}
       <div className="mt-auto border-t border-border px-2 py-3">
-        <DrawerAccountFoot you={shellNav ? accountLinks(navSections, { assistant, agents }) : undefined} onNavigate={close}>
+        <DrawerAccountFoot you={shellNav ? accountLinks(navSections, { assistant, agents, usage }) : undefined} onNavigate={close}>
           <ThemeToggleMenuItem onClick={close} />
           <Button variant="ghost" size="none" layout="flex items-center" onClick={() => { toggleView(); close(); }} className="w-full gap-3 px-3 py-2.5 text-sm">
             <AppIcon name="Monitor" size={16} className="shrink-0" />
@@ -900,7 +903,7 @@ function MobileBottomNavInner({
   // so a re-inject cannot loop through the drawer's context.
   // Fences: `e2e/shell-presets.spec.ts`, "a tap before the layout read
   // answers", and `appShellMenuLive.test.ts`.
-  const menuShape = `${navWaiting}|${drawerKey}|${assistant}|${agents}`;
+  const menuShape = `${navWaiting}|${drawerKey}|${assistant}|${agents}|${usage}`;
   useEffect(() => {
     if (menuOpen) open(menuRef.current, "menu");
   }, [menuShape, menuOpen, open]);

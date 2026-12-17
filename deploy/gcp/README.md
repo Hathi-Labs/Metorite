@@ -105,6 +105,7 @@ secret. Each name starts with `aroh-test-`. No value is in git.
 | `db-app-password` | gen | The gateway, as `acb_app` |
 | `acb-master-key` | gen | The provider key store |
 | `gateway-internal-token` | gen | The gateway and the app |
+| `gateway-operator-token` | gen | The gateway operator door, for the operator console (task 6348). Without it, "Assign seat" on an Aroh company answers 503 and changes nothing |
 | `litellm-master-key` | gen | The gateway |
 | `gateway-session-secret` | gen | The gateway |
 | `auth-secret` | gen | The app sign-in (Auth.js) |
@@ -117,7 +118,7 @@ secret. Each name starts with `aroh-test-`. No value is in git.
 | `auth-google-id` | operator, optional | Google sign-in for the app |
 | `auth-google-secret` | operator, optional | Google sign-in for the app |
 | `auth-microsoft-id` | operator, optional | Microsoft sign-in for the app: the client ID of the Entra app (AROH-8, task 5001) |
-| `auth-microsoft-secret` | operator, optional | Microsoft sign-in for the app: the client secret of the Entra app. Keep the Entra default that removes an email of an unverified domain from the token. The app reads the `email` claim |
+| `auth-microsoft-secret` | operator, optional | Microsoft sign-in for the app: the client secret of the Entra app. The app reads the `email` claim. Before production, add the optional claim `xms_edov`, check `removeUnverifiedEmailClaim`, and arm `aroh-microsoft-verified-domain` (§5d) |
 | `resend-api-key` | operator, optional | Email sign-in by a code. It works only when `aroh-email-otp` is `on` (§5) |
 | `gmail-oauth-id` | operator, optional | Gmail mailbox connect: the client ID of the OAuth client of the mail app (task 5935). Its redirect URI is `https://app.<base>/api/email/oauth/gmail/callback`. Its scopes are `gmail.modify` and `gmail.settings.basic`. It works only when `aroh-gmail-connect-members` names a member (§5) |
 | `gmail-oauth-secret` | operator, optional | Gmail mailbox connect: the client secret of the same OAuth client |
@@ -148,11 +149,15 @@ gcloud secrets versions add aroh-test-<id> --project=metorite-513907 --data-file
 | `aroh-sql-sslmode` | `verify-ca` | `require` if `verify-ca` fails on Cloud SQL |
 | `aroh-demo-email` | `dev@fracktal.in` | The seeded executive, as in `dev_up.sh` |
 | `aroh-email-otp` | `off` (always written) | `on` arms email sign-in, if `resend-api-key` exists. Set `AROH_EMAIL_OTP` in the conf file. The sender is `no-reply@<base host>`, so Resend must verify that domain first |
+| `aroh-microsoft-verified-domain` | `off` (always written) | `on` renders `AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN=true`: the app refuses a Microsoft sign-in unless the token says that the owner of the email domain verified it (task 6349). Set `AROH_MICROSOFT_VERIFIED_DOMAIN` in the conf file. ⚠️ Do §5d steps 1 and 2 first. Without the claim `xms_edov`, `on` refuses every Microsoft sign-in |
 | `aroh-router-serving` | `off` (always written) | `on` renders `ROUTER_SERVING_ENABLED=true`: the gateway sends each AI call through the AI Router of this box (task 5952). Set `AROH_ROUTER_SERVING` in the conf file. It needs the secret `cc-org-key`, and the operator console needs a vendor key and tiers. Off, or with no key, each AI call fails, because a box that is not `ACB_ENV=dev` has no direct model arm. ⚠️ The Router meters each call. An unpriced tier bills nothing |
 | `aroh-outlook-connect` | `off` (always written) | `on` renders the secrets `outlook-oauth-id` and `outlook-oauth-secret` as `MSFT_OAUTH_CLIENT_ID` and `MSFT_OAUTH_CLIENT_SECRET`, and `EMAIL_SYNC_ENABLED=true` (task 6209). Set `AROH_OUTLOOK_CONNECT` in the conf file. `off` renders both blank, and the gateway then offers no Outlook connect. ⚠️ The code has no member list for Outlook: `on` lets every member of every org on the box connect an Outlook mailbox, with `Mail.Send` |
 | `aroh-gmail-connect-members` | `none` (always written) | The members who may connect Gmail, separated by `;`. Set `AROH_GMAIL_CONNECT_MEMBERS` in the conf file. A list renders `EMAIL_GMAIL_CONNECT=true`, `EMAIL_GMAIL_CONNECT_MEMBERS` and `EMAIL_SYNC_ENABLED=true`. `none` renders all three off. No value turns Gmail on for every member (task 5935). ⚠️ `EMAIL_SYNC_ENABLED` applies to the whole box: it starts the sync of every mailbox of every organization at gateway start. An empty list stops that start sweep for all of them |
-| `aroh-crm-orgs` | `none` (always written) | The org ids that may reach CRM, separated by `;`. Set `AROH_CRM_ORGS` in the conf file. A list renders `CRM_ENABLED=true` and `CRM_ORGS`. `none` renders CRM off. Each entry must be an org id: `infra.sh` and the render refuse `*` and a typo (task 5936). The `AROH-ORG` line of a release prints the id |
+| `aroh-crm-orgs` | `none` (always written) | The org ids that may reach CRM, separated by `;`. Set `AROH_CRM_ORGS` in the conf file. A list renders `CRM_ENABLED=true` and `CRM_ORGS`. `none` renders CRM off. Each entry must be an org id: `infra.sh` and the render refuse `*` and a typo (task 5936). The `AROH-ORG` line of a release prints the id. ⚠️ Ignored while `aroh-metorite-parity` is `on` (§5c) |
 | `aroh-knowledge-orgs` | `none` (always written) | The org ids that may reach Knowledge, the same way: `KNOWLEDGE_ENABLED` and `KNOWLEDGE_ORGS`. `KNOWLEDGE_EMBED` stays empty, so the index stays lexical and spends no embed credits (task 5936) |
+| `aroh-metorite-parity` | `off` (always written) | `on` merges `parity/metorite_flags.env` into the gateway env (§5c). Set `AROH_METORITE_PARITY` in the conf file |
+| `aroh-decide` | `off` (always written) | `on` merges `parity/decide.env`: Jev decide (§5c). Set `AROH_DECIDE` in the conf file |
+| `aroh-self-signup` | `off` (always written) | `on` renders `SELF_SERVE_SIGNUP_ENABLED=true` in the gateway and the workbench env: public sign-up, as on Metorite (task 6336). Set `AROH_SELF_SIGNUP` in the conf file. A sign-up org mirrors onto the Console with the box key, and it starts on the normal trial, with AI. The box key holds `provision` only while this key is `on` (`cc_key.sh`). The render keeps sign-up off on a boot where the deployment arm is not proven, because with the org key every org would bill Dewin. `on` also writes the marker `/etc/aroh/signup-was-on` (§5c) |
 
 To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-south1-a
 --project=metorite-513907 --metadata=<key>=<value>`. Then run `infra.sh redeploy`.
@@ -161,6 +166,157 @@ To change one: `gcloud compute instances add-metadata aroh-app-test --zone=asia-
 writes it as `BRAND` into each env file, and `deploy.sh` gives it to each
 Next.js build, which inlines it as `NEXT_PUBLIC_BRAND`. A change of brand
 builds both apps again. Metorite's own deploy sets no `BRAND`.
+
+## 5c. Metorite parity (task 6346)
+
+Ishaan, 2026-12-15: "let's give Aroh the same setup as Metorite". Aroh runs
+the same code as Metorite. What differs is the flags. So two overlays in
+`deploy/gcp/parity/` copy the flags of Metorite production.
+
+| Overlay | Key | What it holds |
+|---|---|---|
+| `metorite_flags.env` | `aroh-metorite-parity` | Each per-org flag that Metorite production opens for every org (`*`), and the AI box switches of Metorite |
+| `decide.env` | `aroh-decide` | `DECIDE_ENABLED` and the decide flags (Jev) |
+
+**The merge.** `render_env.sh` fills `app.env.template` first. Then, for each
+overlay whose key is `on`, each `KEY=VALUE` line replaces the line of the same
+key, or goes at the end. So with parity on, `CRM_ORGS` of the template gives
+way to the `*` of Metorite. The render refuses a line that is not `KEY=VALUE`
+or that holds a quote, a space or a placeholder.
+
+**Turn decide on last.** `aroh-decide` sends tenant content to TypeSafe Jev
+through AI/ML API, as Metorite does (H-166). First, on the operator console:
+
+1. On Providers, connect an AI/ML API key.
+2. On `/tiers`, bind the `decide` task of `tier-decide` to
+   `aimlapi/typesafe/jev`.
+
+Then set `AROH_DECIDE=on` in `gcp.prod.conf`, merge, and run `infra.sh
+configure`, then `infra.sh redeploy <commit SHA>`. With decide on and no
+binding, an email feature in `on` leaves each email undecided (D-EM-8).
+
+**Refresh the snapshot.** Run this from a machine with the support access of
+Metorite production (`ssh metorite-prod`). Each call is a dry run, and it
+writes nothing on the box:
+
+    python3 - <<'PY' > /tmp/flags.txt
+    import re; t = open("packages/acb_common/acb_common/flag_registry.py").read()
+    print("\n".join(x.upper() for x in re.findall(r"^    ([a-z_]+): str", t, re.M)))
+    PY
+    ssh metorite-prod 'cd /tmp; while read f; do echo "$f|$(sudo -n -u acb \
+      /opt/acb/app/scripts/flag_flip.sh "$f" --off --task 6346 --dry-run 2>&1 | head -1)"; done' \
+      < /tmp/flags.txt > /tmp/dump.txt
+    python3 scripts/aroh_parity_snapshot.py /tmp/dump.txt <date>
+
+The script prints each flag that it does not copy, with the reason. It skips
+a flag that Metorite opens for HathiLabs only, and a list of Metorite customer
+orgs. It also skips `AGENT_ACCESS_ORGS`, because agent access on Aroh is its
+own owner act. Two lists spend model credits, so they stay with the owner:
+`ASSISTANT_CHAT_SUMMARY_ORGS` and `EMAIL_INSIGHTS_ORGS` (task 6305).
+
+**Parity waits for the deployment arm.** Each overlay opens paid AI paths for
+every org of the box. While the Router hop presents the org key of Dewin, the
+Console bills Dewin for each org. So the render merges no overlay until it
+presents the deployment key (task 5999). `deploy.sh` step 5b renders again
+after it proves the arm.
+
+**A flag flip on Aroh lasts until the next render.** The render writes `.env`
+again at each boot and each `redeploy`. So `flag_flip.sh --off` of a parity
+key comes back as `*` at the next boot. To close a flag for good, take it out
+of the overlay, or turn `aroh-metorite-parity` off.
+
+**Credit stops email triage.** With decide on, `email.rule_match` and
+`email.thread_status` run in `on` for every org, as on Metorite. When the
+AI/ML API key has no credit, each email stays undecided until the credit comes
+back (D-EM-8). Watch the balance of that key.
+
+**Sign-up gets each `*`, as on Metorite (task 6336, Ishaan 2026-12-15:
+"keep it same as Metorite").** A sign-up org gets every parity flag, Jev
+included, and the normal trial of the Console.
+
+**Sign-up is off on aroh-prod until the Console split.** `gcp.prod.conf` sets
+`AROH_SELF_SIGNUP=off`, and the workbench keeps
+`CUSTOMER_CONSOLE_RESOLVE_ENABLED=false`. Dewin and the Kaveri demo share one
+Console org and its Core seats. With resolve on, each member without a seat
+gets a refusal at the seat limit. Sign-up goes on when each tenant has its own
+Console org, with the slug of the tenant and its own seats.
+
+**The org key fails closed once sign-up has been on.** The org key bills every
+org of the box to Dewin. So on a boot where the deployment arm is not proven,
+the render blanks the org key and turns the Router hop off. It does this while
+one of three sources says that sign-up is or was on:
+
+1. The key `aroh-self-signup` is `on`.
+2. The marker `/etc/aroh/signup-was-on` exists.
+3. The tenant database holds a sign-up org (a row with `signup_core_seats`).
+   This source outlives a rebuilt VM, and a `yes` writes the marker again. A
+   database that cannot answer counts as `yes`.
+
+Only a person removes the marker, after the sign-up orgs are gone. Fence:
+`tests/unit/test_aroh_self_signup.py`.
+
+**What it does not copy.** The outbound switches stay off, as on staging
+(`test_every_staging_off_switch_is_off_here`). Public sign-up is task 6336.
+The look (`NEXT_PUBLIC_UI_LOOK`) is the Aroh skin. The vendor keys and the
+tier bindings live in each Console database, so set them on the operator
+console. Fence: `tests/unit/test_aroh_metorite_parity.py`.
+
+## 5d. Microsoft sign-in: refuse an unverified domain (task 6349)
+
+**The risk.** Sign-in uses the tenant `organizations`, so any Entra directory
+can sign in. An admin of any directory can set the `mail` of a user to an
+address of another company. Without this check, the app trusts the `email`
+claim, and the gateway binds the member on that address. This is the "nOAuth"
+account takeover.
+
+**The fix.** `workbench/control_plane/src/lib/entraEmailVerified.ts` refuses
+the sign-in unless the ID token holds `xms_edov: true`. Microsoft sets that
+claim when the owner of the email domain verified it
+([optional claims reference](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference)).
+The switch is `aroh-microsoft-verified-domain` (§5). It is off by default.
+
+Do these steps in order. A person with the Application Administrator role in
+the directory of the Entra app does steps 1 and 2.
+
+1. **Add the optional claim.** In the Entra admin center, open App
+   registrations, then the sign-in app (the client ID of
+   `auth-microsoft-id`). Open Token configuration, then Add optional claim.
+   Select the token type ID, select `xms_edov`, and save. If the portal asks,
+   also add `email`. Microsoft sends `xms_edov` only when the token has an
+   email claim.
+2. **Remove unverified addresses at the source.** By default, Microsoft
+   removes an email of an unverified domain from the token. Two kinds of app
+   keep it. One is a single-tenant app. The other is a multitenant app that
+   had a sign-in with an unverified email before
+   ([authenticationBehaviors](https://learn.microsoft.com/en-us/graph/applications-authenticationbehaviors)).
+   So check the setting, and do not assume it. In Graph Explorer, with
+   `Application.ReadWrite.All`, read the value:
+   `GET https://graph.microsoft.com/v1.0/applications(appId='<client ID>')/authenticationBehaviors`.
+   If `removeUnverifiedEmailClaim` is not `true`, set it:
+   `PATCH https://graph.microsoft.com/v1.0/applications(appId='<client ID>')/authenticationBehaviors`
+   with the body `{"removeUnverifiedEmailClaim": true}`. A `204` is success.
+3. **Check one token.** Sign in once with a work account of a verified domain.
+   Decode the ID token (for example at `jwt.ms`) and confirm `"xms_edov": true`.
+   If the token has no such claim, or its value is not the boolean `true`,
+   do not flip the switch. The app refuses every other form.
+4. **Flip the switch.** A PR sets `AROH_MICROSOFT_VERIFIED_DOMAIN=on` in the
+   conf file. Then run `infra.sh configure` and `infra.sh redeploy`. The render
+   writes `AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN=true`, and the workbench reads
+   it at request time.
+5. **Test the refusal.** A Microsoft sign-in with no `xms_edov: true` goes to
+   `/signin?error=EntraDomainUnverified`.
+
+**To disarm it,** set `AROH_MICROSOFT_VERIFIED_DOMAIN=off`, or remove the line.
+`infra.sh` writes `off` when the name is absent.
+
+**Metorite.** The same flag works on the Hostinger box. Set
+`AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN=true` in
+`/opt/acb/app/workbench/control_plane/.env.local`, the `EnvironmentFile` of
+`acb-workbench.service`, and restart that unit. Do steps 1 to 3 on the Entra app
+of Metorite first.
+
+Fences: `src/lib/entraEmailVerified.test.ts`, `src/app/signin/signin.test.ts`
+and `tests/unit/test_gcp_deploy.py`.
 
 ## 6. How to open the stack
 
