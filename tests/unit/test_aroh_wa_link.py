@@ -142,6 +142,30 @@ def test_the_readme_names_the_key_and_the_evidence_line():
 # ── 2. The install step ──────────────────────────────────────────────────────
 
 
+def _line_at(text: str, line: str) -> tuple[int, int]:
+    """The start and the end of the first line of ``text`` that is ``line``.
+    The test ignores the whitespace at each end of a line. The end includes
+    the newline."""
+    rows = text.split("\n")
+    n = [r.strip() for r in rows].index(line)
+    start = sum(len(r) + 1 for r in rows[:n])
+    return start, start + len(rows[n]) + 1
+
+
+def _bash_n(text: str) -> subprocess.CompletedProcess[str]:
+    """``bash -n`` on ``text``, with extglob on. The C locale makes the
+    messages English, so the check for "warning" reads them."""
+    return subprocess.run(
+        ["bash", "-O", "extglob", "-n"],
+        input=text,
+        capture_output=True,
+        encoding="utf-8",
+        env={**os.environ, "LC_ALL": "C", "LANGUAGE": ""},
+        timeout=30,
+        check=False,
+    )
+
+
 def test_deploy_runs_the_service_after_the_gateway_and_never_fails_on_it():
     """``deploy.sh`` calls ``wa_link.sh apply`` once, at the top level, after
     the gateway, the edge and step 7b, and before the seed.
@@ -152,9 +176,13 @@ def test_deploy_runs_the_service_after_the_gateway_and_never_fails_on_it():
     block, so the test parses no shell grammar. The fence also catches a line
     before the call that carries on into it (``&&``, ``||``, ``|`` or ``\\``).
 
-    ADVISORY: a ``: <<'X'`` heredoc around the call is caught only when the
-    heredoc is still open at the call. A ``f() (`` subshell body and an
-    ``exit`` before the call are not caught. Review catches those."""
+    Bash also finds a ``: <<'X'`` heredoc and a ``f() (`` subshell body that
+    are still open at the call. Bash reads with extglob on, so an extglob
+    pattern in the file parses.
+
+    ADVISORY: an act at run time before the call is not caught. Examples are
+    an ``exit``, a ``set -n`` and a function with the name ``bash``. Review
+    catches those."""
     deploy = _code(_read(GCP / "deploy.sh"))
     call = 'bash "$GCP_DIR/wa_link.sh" apply || printf \'AROH-WA state=failed reason=script rc=%s\\n\' "$?"'
     # The exact line, not a count of a substring: `false && <call>` or
@@ -162,7 +190,7 @@ def test_deploy_runs_the_service_after_the_gateway_and_never_fails_on_it():
     lines = [ln.strip() for ln in deploy.splitlines()]
     assert lines.count(call) == 1, "deploy.sh lost the install step of the WhatsApp link service"
     assert sum(call in ln for ln in lines) == 1
-    at = deploy.index("\n" + call + "\n") + 1
+    at, _ = _line_at(deploy, call)
     # After the gateway (step 7), the edge and step 7b. Before the seed.
     assert deploy.index("wait_ready acb-gateway http://127.0.0.1:8080/health") < at
     assert deploy.index("printf 'AROH-EDGE state=") < at
@@ -173,19 +201,15 @@ def test_deploy_runs_the_service_after_the_gateway_and_never_fails_on_it():
     if shutil.which("bash") is None:
         pytest.skip("needs bash for bash -n (the Windows dev box). pr-check runs on Linux")
     raw = _read(GCP / "deploy.sh")
-    cut = raw.index("\n" + call + "\n") + 1
+    cut, end = _line_at(raw, call)
     line = raw.count("\n", 0, cut) + 1
-    head = raw[: cut + len(call) + 1]
+    head = raw[:end]
     where = f"deploy/gcp/deploy.sh:{line}"
     # The whole file must parse first. Else a broken file would look like a
     # block around the call.
-    whole = subprocess.run(
-        ["bash", "-n"], input=raw, capture_output=True, text=True, timeout=30, check=False
-    )
+    whole = _bash_n(raw)
     assert whole.returncode == 0, f"deploy/gcp/deploy.sh does not parse: {whole.stderr.strip()}"
-    cut_run = subprocess.run(
-        ["bash", "-n"], input=head, capture_output=True, text=True, timeout=30, check=False
-    )
+    cut_run = _bash_n(head)
     assert cut_run.returncode == 0 and "warning" not in cut_run.stderr, (
         f"{where}: a block or a heredoc that is still open holds the install step. "
         f"bash -n on lines 1 to {line}: {cut_run.stderr.strip()}"
@@ -1215,6 +1239,65 @@ def test_a_run_that_dies_before_the_stamp_builds_again(tmp_path: Path):
     assert _read(binary) == "binary-3\n" and _read(stamp) == good
 
 
+#: The final path of the binary, in each spelling: $bin, ${bin},
+#: $bin_dir/wa_group_trial or ${bin_dir}/wa_group_trial. A name with .new
+#: after it is the copy, not the final path.
+_FINAL_BIN = r"\$(?:\{bin\}|bin)(?![\w.])|\$(?:\{bin_dir\}|bin_dir)\"?/wa_group_trial(?![\w.])"
+#: A command that writes a file, at the start of a command. A "{", "(" or "!"
+#: can come first, and so can "sudo" or "command" with their options.
+_WRITER = re.compile(
+    r"\s*(?:[{(!]\s*)*(?:(?:sudo|command)\s+(?:-\S+\s+)*)*(?:install|cp|mv|ln|tee|dd)(?![\w.-])"
+)
+#: A redirection onto the final path, read from the character after a ">".
+_ONTO_BIN = re.compile(r"[>|&\s]*\"?(?:" + _FINAL_BIN + ")")
+
+
+def _writes_the_binary(line: str) -> bool:
+    """True when one shell line writes the final path of the binary. That is
+    a writer command whose words name the path, or a ">" or ">>" onto it.
+
+    The scan splits the line into commands at each ";", "&", "|", "(", ")"
+    and "$(" that is not in quotes. A ">" in quotes is not a redirection.
+
+    ADVISORY: this is not a shell parser. It does not read an alias, a
+    variable that holds the path, or a write by a command in another
+    function."""
+    starts, redirects, stack, start, i = [], [], [], 0, 0
+    while i < len(line):
+        c, top = line[i], (stack[-1] if stack else "")
+        if top == "'":
+            if c == "'":
+                stack.pop()
+        elif c == "\\":
+            i += 1
+        elif top == '"' and c == '"':
+            stack.pop()
+        elif line.startswith("$(", i):
+            stack.append("(")
+            starts.append(line[start:i])
+            start = i + 2
+            i += 1
+        elif top == '"':
+            pass
+        elif c in "'\"":
+            stack.append(c)
+        elif c in ";&|()":
+            if c == "(":
+                stack.append("(")
+            elif c == ")" and top == "(":
+                stack.pop()
+            starts.append(line[start:i])
+            start = i + 1
+        elif c == ">":
+            redirects.append(i + 1)
+        i += 1
+    starts.append(line[start:])
+    final = re.compile(_FINAL_BIN)
+    return any(_WRITER.match(cmd) and final.search(cmd) for cmd in starts) or any(
+        _ONTO_BIN.match(line, at) for at in redirects
+    )
+
+
 @pytest.mark.skipif(
     not (shutil.which("openssl") and shutil.which("git")), reason="needs openssl and git"
 )
@@ -1241,20 +1324,14 @@ def test_a_failed_binary_copy_keeps_the_old_binary(tmp_path: Path):
     copy = body.index('"$build/wa_group_trial" "$bin.new"')
     move = body.index('mv -f "$bin.new" "$bin"')
     assert copy < move
-    # Each line that names the final path, in any spelling: $bin, ${bin},
-    # $bin_dir/wa_group_trial or ${bin_dir}/wa_group_trial. A name with .new
-    # after it is the copy, not the final path. Only the -x check and the
-    # rename may name it, so a second write onto it fails here.
-    final = re.compile(
-        r"\$(?:\{bin\}|bin)(?![\w.])|\$(?:\{bin_dir\}|bin_dir)\"?/wa_group_trial(?![\w.])"
-    )
-    named = [
-        body[body.rfind("\n", 0, m.start()) + 1 : body.find("\n", m.start())].strip()
-        for m in final.finditer(body)
-    ]
-    assert len(named) == 2, f"only the -x check and the rename may name $bin: {named}"
-    assert named[0].startswith('if [ -x "$bin" ] &&'), named
-    assert named[1] == 'mv -f "$bin.new" "$bin"', named
+    # Each line that WRITES the final path. Only the rename may write it, so
+    # a second write onto it fails here. A line that only reads it or names
+    # it in a message does not count. A "\" at the end of a line joins it to
+    # the next line.
+    rows = [ln.strip() for ln in body.replace("\\\n", " ").splitlines()]
+    writes = [ln for ln in rows if _writes_the_binary(ln)]
+    assert writes == ['mv -f "$bin.new" "$bin"'], f"only the rename may write $bin: {writes}"
+    assert any(ln.startswith('if [ -x "$bin" ] &&') for ln in rows), "the -x check is gone"
 
 
 @pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
