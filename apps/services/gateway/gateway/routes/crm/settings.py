@@ -158,6 +158,7 @@ from gateway.routes.crm.flags import (
     products_allowed,
     recycle_bin_allowed,
     saved_funnels_allowed,
+    setup_chat_allowed,
     stage_edit_allowed,
     stage_rules_allowed,
     stage_time_allowed,
@@ -568,6 +569,13 @@ class CrmModeModel(BaseModel):
     places: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRM-SET SET-2 (task 6265): ``true`` when ``CRM_SETUP_CHAT_ORGS`` lets this
+    #: Native CRM be set up in a chat with Mira (``flags.setup_chat_allowed``, the
+    #: one reader). The page then draws the start panel and the "Set up my CRM"
+    #: entry points. Each other CRM leaves it OUT. The apply route checks again.
+    setup_chat: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 11d (task 6243): ``true`` when ``CRM_MAP_ORGS`` gives this Native CRM
     #: the Map layout of the four lists. It needs ``places`` too. Each other CRM
     #: leaves it OUT. The points read checks the flag again.
@@ -721,6 +729,7 @@ async def get_crm_mode(
         stage_rules=True if mode == "native" and stage_rules_allowed(org) else None,
         places=True if mode == "native" and places_allowed(org) else None,
         map=True if mode == "native" and map_allowed(org) else None,
+        setup_chat=True if mode == "native" and setup_chat_allowed(org) else None,
         value_groups=True if mode and value_groups_allowed(org) else None,
         imports=True if mode == "native" and import_allowed(org) else None,
         bulk=True if mode == "native" and bulk_edit_allowed(org) else None,

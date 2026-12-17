@@ -26,17 +26,21 @@ import {
   type OwningApp,
   type RuleKnown,
 } from "./connections";
+import { guideKindOf, type GuideEntry, type GuideKind } from "./connectGuide";
+import { isLinkRow } from "./connectorLink";
+import { BC_KIND } from "./connectorPairing";
 import { viewHref } from "./views";
 
 // ── The cards ─────────────────────────────────────────────────────────────
 
-export type CardKind = "apps" | "mcp" | "apis" | "plugins";
+export type CardKind = "apps" | "mcp" | "apis" | "plugins" | "onprem";
 
 export const KIND_LABEL: Record<CardKind, string> = {
   apps: "Apps",
   mcp: "MCP servers",
   apis: "APIs",
   plugins: "Plugins",
+  onprem: "On-prem",
 };
 
 /** One installed plugin, as `GET /api/integrations/plugins` answers it. */
@@ -63,6 +67,8 @@ export interface CatalogCard {
   /** A row whose key the API keys view takes, such as Apollo.io. */
   key_row: Connector | null;
   plugin: PluginRow | null;
+  /** CONN-10c: a system on an office computer. Connect opens the guide of this kind. */
+  guide: GuideKind | null;
 }
 
 /** The generic "Another system" row. The custom server card stands for it. */
@@ -109,6 +115,7 @@ function emptyCard(key: string, label: string, line: string, domain: string): Ca
     app: null,
     key_row: null,
     plugin: null,
+    guide: null,
   };
 }
 
@@ -125,8 +132,9 @@ export function buildCards(
   plugins: readonly PluginRow[] = [],
   rows: readonly Connector[] = connectorRows(),
   catalog: readonly McpCatalogEntry[] = mcpCatalog(),
+  guides: readonly GuideEntry[] = [],
 ): CatalogCard[] {
-  const cards: CatalogCard[] = [];
+  const cards: CatalogCard[] = [...onPremCards(guides)];
   const byRow = new Map<string, CatalogCard>();
   for (const entry of catalog) {
     const card = emptyCard(`mcp:${entry.id}`, entry.label, entry.line, entry.domain);
@@ -163,6 +171,43 @@ export function buildCards(
   }
   return cards.sort((a, b) => a.label.localeCompare(b.label));
 }
+
+// ── The systems on an office computer (CONN-10c, task 6331) ────────────────
+
+/** The words of each on-prem card. The search finds a card by its name or an alias. */
+const ON_PREM: Record<GuideKind, { label: string; line: string; domain: string; aliases: string[] }> = {
+  tally: {
+    label: "Tally",
+    line: "Reads your TallyPrime books through a program on an office computer.",
+    domain: "tallysolutions.com",
+    aliases: ["TallyPrime", "Tally Prime", "Tally ERP"],
+  },
+  [BC_KIND]: {
+    label: "Business Central (on-premises)",
+    line: "Reads Business Central on your own server through a program on an office computer.",
+    domain: "dynamics.microsoft.com",
+    aliases: ["Business Central", "Dynamics 365 Business Central", "Dynamics NAV", "Navision"],
+  },
+};
+
+/**
+ * One card for each guide that the page offers. The page passes `guideEntries`,
+ * so a card shows only while `LINK_CONNECTOR_ORGS` and `CONNECT_GUIDE_ORGS`
+ * hold the org, for a member with `integrations:manage`. No entry, no card.
+ */
+export function onPremCards(guides: readonly GuideEntry[]): CatalogCard[] {
+  return guides.map((g) => {
+    const words = ON_PREM[g.kind];
+    const card = emptyCard(`onprem:${g.kind}`, words.label, words.line, words.domain);
+    card.aliases = words.aliases;
+    card.guide = g.kind;
+    addKind(card, "onprem");
+    return card;
+  });
+}
+
+/** CONN-10c: the button of an on-prem card. */
+export const ON_PREM_BUTTON = "Connect";
 
 // ── The search ────────────────────────────────────────────────────────────
 
@@ -209,7 +254,7 @@ export function filterKind(cards: readonly CatalogCard[], kind: KindFilter): Cat
 
 /** The pills, each with its count over the searched cards. An empty kind hides. */
 export function kindPills(cards: readonly CatalogCard[]): { id: KindFilter; label: string; count: number }[] {
-  const kinds: CardKind[] = ["apps", "mcp", "apis", "plugins"];
+  const kinds: CardKind[] = ["apps", "mcp", "apis", "plugins", "onprem"];
   return [
     { id: "all", label: "All", count: cards.length },
     ...kinds
@@ -335,6 +380,10 @@ export function cardState(
   if (card.mcp) states.push(...entryRows(card.mcp, rows).map((r) => mcpRowState(card.mcp!, r, tested)));
   for (const c of [card.api, card.app]) {
     if (c) states.push(...connectorRowsOf(c, rows).map(appRowState));
+  }
+  if (card.guide) {
+    const mine = rows.filter((r) => isLinkRow(r) && r.status !== "disconnected" && guideKindOf(r) === card.guide);
+    states.push(...mine.map(appRowState));
   }
   for (const s of ["connected", "needs_reconnect", "added"] as const) {
     if (states.includes(s)) return s;

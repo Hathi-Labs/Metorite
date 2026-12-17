@@ -55,6 +55,8 @@ EXECUTORS: dict[tuple[str, str], str] = {
     ("agent_runs.py", "_parent_for_child"): "needs_agent_binds(",
     ("agent_runs.py", "list_my_agent_runs"): "needs_agent_binds(",
     ("claim_gate.py", "_own_open_run"): "_open_run_args(",
+    ("agent_run_starts.py", "start_answer_run"): "_bound_needs_agent_binds(",
+    ("agent_run_starts.py", "_answer_after_end"): "_bound_needs_agent_binds(",
 }
 
 

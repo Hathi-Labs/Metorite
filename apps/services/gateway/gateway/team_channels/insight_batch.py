@@ -8,8 +8,11 @@ This is a read with NO member. So only the job
 
 :func:`waiting` names the groups with new messages, and :func:`read_batch`
 gives the next batch of one group. A group is read only when it is active,
-when it has a reader who is an active member, and when an active member made
-its newest import. That member pays (D-TCH-11).
+when it has a reader who is an active member, and when it has a payer. The
+payer is the member of the newest import, when that member is active
+(D-TCH-11). Else it is the active member who made the open link of Connect
+WhatsApp (D-TCH-11a). With neither, the job does not read the group. The zone
+of a batch is the zone of the newest import, else the zone of the org.
 
 **The cursor.** ``seq`` counts over every group, and an import that runs holds
 numbers that nobody sees yet. But the imports of ONE group take turns on the
@@ -80,21 +83,37 @@ class Batch:
 #: The kinds that the model sees. The cursor passes the others too.
 _SEEN = "m.kind IN ('text', 'media', 'voice')"
 
-#: An active group ``c`` with a reader, and its payer ``u``.
+#: An active group ``c`` with a reader and a payer (D-TCH-11, D-TCH-11a).
+#: The payer is the member of the newest import (``iu``) when that member is
+#: active. Else it is the active member who made the open link (``lu``). With
+#: neither, the WHERE drops the group. Each join names the org of ``c``.
 _GROUP = f"""team_channels c
- CROSS JOIN LATERAL (
+  LEFT JOIN LATERAL (
        SELECT i.imported_by, i.tz
          FROM team_channel_imports i
         WHERE i.organization_id = c.organization_id
           AND i.channel_id = c.id
         ORDER BY i.created_at DESC, i.id
-        LIMIT 1) last
-  JOIN app_user u
-    ON u.organization_id = c.organization_id
-   AND lower(u.email) = last.imported_by
-   AND u.status = 'active'
+        LIMIT 1) last ON true
+  LEFT JOIN app_user iu
+    ON iu.organization_id = c.organization_id
+   AND lower(iu.email) = last.imported_by
+   AND iu.status = 'active'
+  LEFT JOIN LATERAL (
+       SELECT l.linked_by
+         FROM team_chat_wa_links l
+        WHERE l.organization_id = c.organization_id
+          AND l.channel_id = c.id
+          AND l.unlinked_at IS NULL
+        ORDER BY l.linked_at DESC NULLS LAST, l.id
+        LIMIT 1) link ON true
+  LEFT JOIN app_user lu
+    ON lu.organization_id = c.organization_id
+   AND lu.id = link.linked_by
+   AND lu.status = 'active'
  WHERE c.organization_id = {_BOUND_ORG}
    AND c.state = 'active'
+   AND COALESCE(iu.email, lu.email) IS NOT NULL
    AND EXISTS (
        SELECT 1
          FROM team_channel_readers r
@@ -121,7 +140,7 @@ SELECT c.id::text
 #: SKIP LOCKED: an import that runs holds the row for minutes, and the write
 #: after the call would wait for it. Its end puts a new job on the queue.
 _GROUP_SQL = f"""
-SELECT lower(u.email) AS member, last.tz, c.insight_seq
+SELECT lower(COALESCE(iu.email, lu.email)) AS member, last.tz, c.insight_seq
   FROM {_GROUP}
    AND c.id = CAST(:cid AS uuid)
    FOR NO KEY UPDATE OF c SKIP LOCKED
@@ -201,6 +220,11 @@ async def read_batch(db: Any, channel_id: str) -> Batch | None:
     if group is None:
         return None
     member, tz, was = group
+    if not tz:
+        # A live group has no import. Its zone is the zone of the org.
+        from gateway.brief.planner import org_zone
+
+        tz = (await org_zone(db)).key
     read_at = (await db.execute(text("SELECT clock_timestamp()"))).scalar_one()
     # The top is safe as a cursor. Every insert of a message holds the row lock
     # of its group (``ingest._OPEN_SQL``), and _GROUP_SQL holds it here. So no

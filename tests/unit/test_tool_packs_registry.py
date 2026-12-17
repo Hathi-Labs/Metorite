@@ -1695,7 +1695,7 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
                                           | set(CHAT_FILES_TOOLS)
                                           # TC-3b: the three reads of the team-chats pack.
                                           | {"list_team_chats", "search_team_chats",
-                                             "read_team_chat"}
+                                             "read_team_chat", "team_chats_day"}
                                           # MAPS-1b-i: the one tool of the maps pack.
                                           | {"show_map"}
                                           | set(sf.SKILL_FAMILIES["agent-registry"]["tools"]))

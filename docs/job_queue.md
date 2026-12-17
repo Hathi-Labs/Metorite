@@ -384,7 +384,8 @@ worker.register("email.send_later", send, mode="detached", idempotent=True)
   An import of a group queues the same kind after it commits. It runs only for
   an org that `TEAM_CHATS_ORGS` names, with the Router on. The payload is the
   id of the group. Its effect is `own_rows`. `team_chats.md` §6.2 holds the
-  rules.
+  rules. A group linked from Connect WhatsApp has no import, and the member
+  who linked it pays (D-TCH-11a, §7.13.1).
 - **Fence.** `test_r8_run_org_runs_each_seed_hook_once_for_each_org_and_bucket`
   in `test_job_queue.py`.
 

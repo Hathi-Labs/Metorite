@@ -51,7 +51,7 @@ export type LiveApp =
  * reads this so a new write tool for one of them has to leave the list.
  */
 export const APPS_WITHOUT_WRITE_TOOLS: Readonly<Record<string, string>> = {
-  "team-chats": "the three tools of the pack `team-chats` only read. The add-group job opens the form and saves nothing.",
+  "team-chats": "the four tools of the pack `team-chats` only read. The add-group job opens the form and saves nothing.",
   people: "no assistant tool writes a person. `people_for` is a read, and the profile tools write the settings page.",
   "company-map": "the Company map only reads deals and leads. A CRM write changes the CRM app, and the map reads the new figures on its next load.",
 };
@@ -235,6 +235,11 @@ export function announceAssistantWrite(toolName: string): LiveApp[] {
   // A publish of Mira makes a new version. Drop the package read of each app page, so an open page
   // reads the live version again and draws its new screen. The tool end names no package, so all go.
   if (bareToolName(toolName) === "studio_publish") invalidate(APP_PAGE_KEY_PREFIX);
+  // CRM-SET SET-2 (task 6265): a setup that Mira applied ends the start panel of the empty CRM,
+  // for this member, on the server. The panel must not offer the first setup again.
+  if (bareToolName(toolName) === "crm_apply_setup") {
+    void import("@/lib/shell/shellPrefs").then((m) => m.closeCrmStart()).catch(() => undefined);
+  }
   try {
     window.dispatchEvent(new CustomEvent(ASSISTANT_WROTE_EVENT, { detail: { apps, tool: bareToolName(toolName) } }));
   } catch {

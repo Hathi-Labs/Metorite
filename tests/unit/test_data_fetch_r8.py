@@ -20,6 +20,10 @@ the credential and the Redis of the limiter are fakes
    nothing, and a set of a member whose grant went reads None. A member of
    org B reads none of the set of org A;
 4. a run that holds mail gets the refusal: no set, no row, no request.
+5. (DATA-3a-ref, task 5560) the meaning ref: a draft model gives no ref, an
+   approved one gives ``balance`` its ``{entity, key, version}`` and no label,
+   and the flag off gives none. A model of org B, of its own connection or
+   planted on the connection of org A, gives no ref to a set of org A.
 
 Without the database the suite SKIPS, and the run reads green. A skip is not
 a pass.
@@ -29,6 +33,9 @@ Mutations, each red here: drop the ``on_rows`` call of ``fetch_for`` (case 1,
 ``fetching`` and reads None). Make ``_holds_mail`` of the store and the ask of
 ``fetch.py`` return False (case 4). Drop the grant check of ``_source_consent``
 (case 3, the revoked read).
+Case 5: make ``_READ_SQL`` of ``semantic_model`` take a draft (red). A drop
+of only the org filter of ``_READ_SQL`` stays green, because FORCE RLS hides
+the planted row of org B. Both layers guard the read.
 """
 
 from __future__ import annotations
@@ -312,3 +319,113 @@ async def test_4_a_run_that_holds_mail_gets_the_refusal(db, monkeypatch) -> None
     # A clear session of the same member fetches (the positive control).
     out = await _fetch(db, alice)
     assert out.body is not None and out.body["rows"] == 1000
+
+
+# ── 5. The meaning ref (DATA-3a-ref, task 5560, §6.1) ───────────────────────
+
+_SHAPE = "0123456789abcdef" * 4
+_LABEL = "Amount owed R8-REF-LABEL"
+
+
+def _model_body() -> dict[str, Any]:
+    """The model of a Zoho Books connection: ``balance`` of ``invoices``,
+    with a label that must never reach a column."""
+    return {"v": 1,
+            "code": {"entities": [{"key": "invoices"}],
+                     "fields": [{"entity": "invoices", "key": "balance", "type": "money",
+                                 "label": _LABEL}]},
+            "ai": {}, "admin": {"instructions": [{"text": "Dues means the balance."}]}}
+
+
+async def _model(ns: Any, org: str, cid: Any, *, approve: bool) -> int:
+    """Save a draft of the model of *cid* in *org* through the one writer,
+    and approve it when *approve* is set. The version."""
+    from acb_common.db import tenant_session
+    from gateway.connections import semantic_model as sm
+
+    async with tenant_engine_scope(_dsn(ns)), tenant_session(org) as s:
+        version = await sm.save_draft(s, cid, _model_body(), _SHAPE, False)
+        if approve:
+            await sm.approve(s, cid, version, "admin")
+    return version
+
+
+def _refs(ns: Any, handle: str) -> dict[str, Any]:
+    with ns.admin_engine.connect() as c:
+        columns = c.execute(text("SELECT columns FROM data_sets WHERE id = :h"),
+                            {"h": handle}).scalar_one()
+    for column in columns:
+        assert set(column) <= {"name", "type", "ref"}, column
+    assert _LABEL not in json.dumps(columns)
+    return {c["name"]: c["ref"] for c in columns if "ref" in c}
+
+
+async def test_5_an_approved_model_gives_its_ref_and_a_draft_gives_none(db, monkeypatch) -> None:
+    """Done when 1 and 2 against the real table. A draft gives no ref. After
+    ``approve``, ``balance`` carries ``{entity, key, version}`` and no other
+    model key. The answer keeps ``{name: type}``. With the flag off, the same
+    approved model gives no ref. Mutation: ``_READ_SQL`` reads a draft -> the
+    first fetch gets a ref -> red."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    alice = _Caller(db.org_a, "alice@fetch.test")
+    row = await _connect(db, db.org_a)
+    version = await _model(db, db.org_a, row.id, approve=False)
+    f.use_wire(monkeypatch, f.Wire(answer=_pages()))
+    out = await _fetch(db, alice)
+    assert out.body is not None, (out.refusal, out.code, out.http)
+    assert _refs(db, out.body["dataset"]) == {}
+
+    await _model(db, db.org_a, row.id, approve=True)
+    f.use_wire(monkeypatch, f.Wire(answer=_pages()))
+    out = await _fetch(db, alice)
+    assert out.body is not None
+    assert _refs(db, out.body["dataset"]) == {
+        "balance": {"entity": "invoices", "key": "balance", "version": version + 1}}
+    assert out.body["columns"]["balance"] == "money"
+    assert "ref" not in json.dumps(out.body) and _LABEL not in json.dumps(out.body)
+    # Done when 6: ``data_query`` reads a set whose columns hold a ref.
+    from gateway.datasets import query as dq
+
+    got = await _in(db, dq.run_query, alice, out.body["dataset"], {
+        "measures": [{"op": "sum", "field": "balance"}, {"op": "count"}]})
+    assert got.refusal is None, got.refusal
+    assert Decimal(got.body["totals"]["sum(balance)"]) == sum(
+        Decimal(i["balance"]) for i in INVOICES)
+
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "", raising=False)
+    f.use_wire(monkeypatch, f.Wire(answer=_pages()))
+    out = await _fetch(db, alice)
+    assert out.body is not None and _refs(db, out.body["dataset"]) == {}
+
+
+async def test_5_a_model_of_org_b_gives_no_ref_to_a_set_of_org_a(db, monkeypatch) -> None:
+    """Done when 4. Org B approves a model of its own connection through the
+    writer. A row of org B that names the connection of org A is planted as
+    the superuser (the foreign key check skips RLS). A set of org A gets no
+    ref from either. Org B's own set gets its ref (the positive control)."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    row_a = await _connect(db, db.org_a)
+    row_b = await _connect(db, db.org_b)
+    await _model(db, db.org_b, row_b.id, approve=True)
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO connection_semantic_models (organization_id, connection_id, version, "
+            "state, body, shape_hash, made_by, approved_role, approved_at, untrusted_origin) "
+            "VALUES (CAST(:o AS uuid), CAST(:c AS uuid), 1, 'approved', CAST(:b AS jsonb), "
+            ":h, 'admin', 'admin', now(), false)"),
+            {"o": db.org_b, "c": str(row_a.id), "b": json.dumps(_model_body()), "h": _SHAPE})
+
+    f.use_wire(monkeypatch, f.Wire(answer=_pages()))
+    out = await _fetch(db, _Caller(db.org_a, "alice@fetch.test"))
+    assert out.body is not None, (out.refusal, out.code, out.http)
+    assert _refs(db, out.body["dataset"]) == {}
+
+    f.use_wire(monkeypatch, f.Wire(answer=_pages()))
+    out = await _fetch(db, _Caller(db.org_b, "bob@fetch.test"))
+    assert out.body is not None, (out.refusal, out.code, out.http)
+    assert _refs(db, out.body["dataset"]) == {
+        "balance": {"entity": "invoices", "key": "balance", "version": 1}}

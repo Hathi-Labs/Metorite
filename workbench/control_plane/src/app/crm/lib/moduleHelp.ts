@@ -324,3 +324,95 @@ export function singularOfPlural(plural: string): string {
 function capital(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
+
+// ── Set up the CRM in a chat (CRM-SET SET-2, task 6265) ────────────────────
+//
+// The start panel, the "Set up my CRM" entry points and the Next steps cards
+// take their words from here, in the org's names. Nothing is final, every step
+// can be undone, and no word here scores the member or shows a red state
+// (`crm_conversational.md` §15.2 "Words").
+
+/** The first message of the ONE setup thread. Each entry point sends it. */
+export const SETUP_ASK = "Set up my CRM.";
+
+/**
+ * The ask of "Ask Mira to improve my setup". It is a different ask from the first setup:
+ * the CRM already has pipelines, so Mira shows ONE change at a time, before and after
+ * (`crm_conversational.md` §15.2). It must never start the first-setup flow again.
+ */
+export const IMPROVE_ASK =
+  "I want to improve my CRM setup. Look at my pipelines, and suggest one change at a time. Show each change as before and after.";
+
+/** The id of each Next steps card. */
+export type NextStepId = "first-lead" | "old-customers" | "products";
+
+export type NextStep = {
+  id: NextStepId;
+  /** The title of the card, and the label of its button. */
+  title: string;
+  /** One line. It says what the step is, and how long it takes. */
+  line: string;
+  /** What the assistant is asked when the member presses the card. */
+  ask: string;
+};
+
+export type SetupWords = {
+  title: string;
+  line: string;
+  /** The primary button. */
+  setUp: string;
+  /** The quiet button that closes the panel for good. */
+  self: string;
+  /** The reassurance under the buttons. */
+  note: string;
+  /** The entry point of CRM Home and of the settings. */
+  improve: string;
+  /** The title of the Next steps region. */
+  nextTitle: string;
+  nextLine: string;
+  /** The label of the button that puts a Next steps card away. */
+  dismiss: string;
+};
+
+/** The words of the start panel, the entry points and the Next steps cards. */
+export function setupWords(names: HelpNames): SetupWords {
+  const leads = inSentence(names.leads.plural);
+  const deals = inSentence(names.deals.plural);
+  return {
+    title: "Set up your CRM by chatting",
+    line: `Tell Mira what you sell and to whom. She suggests your sales path and the steps of your ${deals}. You check it, and then she makes it.`,
+    setUp: "Set up my CRM",
+    self: "I'll set it up myself",
+    note: `Nothing is final, and you can undo the setup for 7 days. The CRM works without it, and your ${leads} can wait.`,
+    improve: "Ask Mira to improve my setup",
+    nextTitle: "Next steps",
+    nextLine: "Each one takes a minute or two. Do them in any order, or skip them.",
+    dismiss: "Not now",
+  };
+}
+
+/** The Next steps cards, in the org's names. */
+export function nextSteps(names: HelpNames): NextStep[] {
+  const lead = inSentence(names.leads.singular);
+  const company = inSentence(names.organizations.plural);
+  return [
+    {
+      id: "first-lead",
+      title: `Add my first ${lead}`,
+      line: `Write down one possible buyer. Then you can see how a ${lead} moves along.`,
+      ask: `Help me add my first ${lead}.`,
+    },
+    {
+      id: "old-customers",
+      title: "Bring in my old customers",
+      line: `Add the people and the ${company} you already work with, from a file or by chat.`,
+      ask: "Help me bring in my old customers.",
+    },
+    {
+      id: "products",
+      title: "Add my products",
+      line: "List what you sell, so a deal can name it and its price.",
+      ask: "Help me add my products.",
+    },
+  ];
+}

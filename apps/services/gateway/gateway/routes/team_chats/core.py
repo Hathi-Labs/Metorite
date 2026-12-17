@@ -36,7 +36,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from gateway.db import tenant_session
-from gateway.team_channels import chat_admin
+from gateway.team_channels import chat_admin, wa_link
 from gateway.team_channels.chat_read import ReadableChannel, readable_channels
 from gateway.team_channels.flags import team_chats_allowed
 from gateway.team_channels.ingest import IngestError
@@ -271,6 +271,9 @@ async def chat_rows(db: Any, user: UserContext, *, only: str | None = None) -> l
     extents = await chat_admin.extents(db, ids)
     readers = await chat_admin.readers_of(db, ids) if manage else {}
     reads = {c.id for c in mine}
+    # A group with an open link of Connect WhatsApp gets new messages live
+    # (TC-9a). Only the shown groups, so it tells nobody of another group.
+    live = set(await wa_link.linked_channels(db)) if ids else set()
     out: list[dict[str, Any]] = []
     for c in shown:
         extent = extents[c.id]
@@ -279,6 +282,7 @@ async def chat_rows(db: Any, user: UserContext, *, only: str | None = None) -> l
             "message_count": extent.message_count,
             "first_at": extent.first_at, "last_at": extent.last_at,
             "can_read": c.id in reads,
+            "live": c.id in live,
         }
         if manage:
             row["keep_days"] = c.keep_days

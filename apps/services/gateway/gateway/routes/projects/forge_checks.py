@@ -22,12 +22,18 @@ The caller and the tenant come from the session, never from the request (R5).
 :func:`forge_allowed` is the one reader of ``FORGE_ORGS``. Off, each route of
 ``agent_run_starts.py`` answers 404 before any read, and the member start of
 ``agent_runs.py`` writes no order (FORGE-3b).
+
+:func:`forge_fix_allowed` is the one reader of ``FORGE_FIX_ORGS`` (FORGE-12).
+On, :func:`fix_connection_ok` is rule B4 of §9: the claim of a fix needs a
+box connection that reaches the one project of the task only.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
+from acb_auth import agent_oauth
 from acb_common import get_settings
 from fastapi import HTTPException
 from gateway.routes.projects.core import assert_task_project_open, load_visible_task
@@ -55,6 +61,63 @@ def forge_allowed(organization_id: str | None) -> bool:
     raw = str(getattr(get_settings(), "forge_orgs", "") or "")
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
     return "*" in listed or org in listed
+
+
+def forge_fix_allowed(organization_id: str | None) -> bool:
+    """True when ``FORGE_FIX_ORGS`` holds the org, or holds ``*``. Default OFF.
+
+    FORGE-12 (§9 rule B4, §14.3). The one reader of the flag, in the shape of
+    :func:`forge_allowed`. The org comes from the session, never from request
+    input (R5). It reads ``get_settings()`` on each call, so a flag reload
+    applies a change with no restart.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "forge_fix_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+#: FORGE-12 (§9 rule B4). The code of the 403 of a fix claim from a
+#: connection that can reach more than the one project of the task.
+FIX_NEEDS_PINNED_CONNECTION = "fix_needs_pinned_connection"
+FIX_NEEDS_PINNED_CONNECTION_TEXT = (
+    "A fix needs a machine connection that reaches only the project of this task."
+)
+
+#: FORGE-12 (§9 rule B4). The scopes that a fix connection holds, and no other.
+FIX_SCOPES: frozenset[str] = frozenset({agent_oauth.PROJECTS_READ, agent_oauth.PROJECTS_WRITE})
+
+
+def fix_connection_ok(connection: Any, project_id: str, children: Sequence[str] = ()) -> bool:
+    """FORGE-12 (§9 rule B4). True when *connection*, a row of
+    ``agent_connection``, may claim a fix in the project *project_id*.
+    *children* are the ids of the child projects of *project_id*.
+
+    * Its credential is ``box`` (``agent_oauth.BOX_CREDENTIAL``).
+    * Its scopes are :data:`FIX_SCOPES` exactly. A mail, a CRM or a box
+      scope beside them refuses, and so does one scope alone.
+    * Its pins are the one project *project_id*. A pin of a parent project
+      refuses, because the pin must equal the project of the task.
+    * A pin reaches each child project too (``core._AGENT_REACH_SQL``). So
+      each child must be in ``left_out_projects``, else the rule refuses.
+      This fails closed. The owner may relax it later.
+    * ``include_personal`` is false.
+
+    The values come from the connection row, never from the request (R5).
+    """
+    if connection is None:
+        return False
+    if connection.credential != agent_oauth.BOX_CREDENTIAL:
+        return False
+    if frozenset(connection.scopes or ()) != FIX_SCOPES:
+        return False
+    pins = [str(p) for p in (connection.pinned_projects or ())]
+    if pins != [str(project_id)] or connection.include_personal is not False:
+        return False
+    left_out = {str(p) for p in (getattr(connection, "left_out_projects", None) or ())}
+    return {str(c) for c in children} <= left_out
 
 
 async def check_project(db: Any, vis: Any, task_id: str) -> Any:

@@ -183,6 +183,8 @@ __all__ = [
     "ConsoleBillingUnavailable",
     "ConsoleMemberWriteUnavailable",
     "ConsoleProviderHealthUnavailable",
+    "ConsoleProvisionRefused",
+    "ConsoleProvisionSlugTaken",
     "ConsoleProvisionUnavailable",
     "ConsoleRouterUnavailable",
     "ConsoleSandboxUnavailable",
@@ -282,6 +284,20 @@ class ConsoleProvisionRefused(Exception):
 
     Nothing retries its way out of a malformed body. The reconciler counts this
     as a refusal and reports it at ERROR, so somebody can fix the row.
+    """
+
+
+class ConsoleProvisionSlugTaken(ConsoleProvisionRefused):
+    """The Console answered 409: another org holds this slug. Permanent.
+
+    Task 6336 (Fault 2). The deployment-key arm answers 409 "slug unavailable"
+    when the slug is placed on another box, or has an owner who is not this
+    request's owner. The class docstring of :class:`ConsoleProvisionUnavailable`
+    said a fresh slug cannot meet that. It can: a tenant slug is unique only on
+    its own box, and a Console org of another tenant can hold the same slug. The
+    signup route answers ``SlugTaken`` and removes the tenant org it made, so no
+    tenant org shares a slug with the Console org of another tenant. A subclass
+    of :class:`ConsoleProvisionRefused`, so the reconciler counts it as refused.
     """
 
 
@@ -611,6 +627,8 @@ async def _post_provision(
     # Nothing retries its way out of a malformed body, so it is raised as a
     # distinct type the reconciler counts as REFUSED and reports, rather than
     # burying at warning level in a retry loop nobody reads.
+    if response.status_code == 409:
+        raise ConsoleProvisionSlugTaken("HTTP 409: the slug is held by another org")
     if response.status_code in (400, 422):
         raise ConsoleProvisionRefused(
             f"HTTP {response.status_code}: {response.text[:200]}"
@@ -1118,10 +1136,12 @@ BILLING_READ_DOORS: dict[str, str] = {
 #: (``extra: forbid`` on the Console), so it is sent to these two alone.
 _SCOPED_BILLING_DOORS = frozenset({"usage_activity", "usage_apps"})
 
-#: The one door that takes a window of India days (ORG-USAGE-1,
-#: ``launch_surface.md`` §12.8). Only the usage report sends one. The Billing
-#: page sends none, so its answer does not change.
-_WINDOWED_BILLING_DOORS = frozenset({"usage_members"})
+#: The two doors that take a window of India days (``launch_surface.md``
+#: §12.8). The usage report sends one to the per-member door (ORG-USAGE-1).
+#: The member's own usage page sends one to the activity door, with
+#: ``scope = self`` (ORG-USAGE-3). The Billing page sends none, so its answer
+#: does not change.
+_WINDOWED_BILLING_DOORS = frozenset({"usage_members", "usage_activity"})
 
 #: The words the Console's ``deployment_or_operator`` opens a capability
 #: refusal with. The gateway reads a 403 that starts with them as "this box is
@@ -1144,8 +1164,9 @@ async def billing_read_on_console(
     gateway route decides it from the TENANT plane's ``is_admin``.
 
     ``window`` is ``(start, end)``, two inclusive India days. It goes only to
-    the per-member door (ORG-USAGE-1), as ISO dates. Any other door raises
-    ``ValueError`` before any hop, because the Console would refuse the field.
+    the per-member door (ORG-USAGE-1) and the activity door (ORG-USAGE-3), as
+    ISO dates. Any other door raises ``ValueError`` before any hop, because
+    the Console would refuse the field.
 
     Returns the Console's ``(status_code, body)`` verbatim. Raises
     :class:`ConsoleBillingUnavailable` on an unwired box or a no-answer status.
@@ -1598,21 +1619,29 @@ async def reconcile() -> ReconcileSummary:
             # `unavailable` because the marker stays NULL either way and this
             # summary's fields are the operator's, not a taxonomy; the LOG is
             # what distinguishes the two, and it is the thing somebody reads.
+            # Task 6336: a 409 (`ConsoleProvisionSlugTaken`) arrives here too.
+            # Then another Console org holds the slug, and the detail says so.
             summary["unavailable"] += 1
+            taken = isinstance(exc, ConsoleProvisionSlugTaken)
             _log.error(
                 "console_resolve.reconcile_refused",
                 slug=slug, error=str(exc)[:200],
+                cause="slug_taken" if taken else "shape",
                 detail=(
+                    "another Console org holds this slug (409), and the "
+                    "Console will refuse it on every future pass. A human has "
+                    "to rename or remove the tenant org"
+                    if taken else
                     "the Console refused this org's SHAPE and will refuse it "
                     "on every future pass — a human has to fix the row"
                 ),
             )
             continue
         except ConsoleProvisionUnavailable as exc:
-            # Transient (unwired mid-sweep, network, 5xx) OR the create-only guard
-            # refusing a slug owned by a DIFFERENT identity on the Console — a
-            # forced hijack. Either way: marker stays NULL, no second org/owner is
-            # written, the pass continues.
+            # Transient (unwired mid-sweep, network, 5xx). Task 6336: the
+            # create-only guard's 409 (a slug owned by a DIFFERENT identity) is
+            # `ConsoleProvisionSlugTaken` now, in the branch above. The marker
+            # stays NULL, no second org/owner is written, the pass continues.
             summary["unavailable"] += 1
             _log.warning(
                 "console_resolve.reconcile_unavailable",
@@ -2056,13 +2085,10 @@ _WRITE_REFUSAL_SQL = """
      WHERE id = CAST(:org AS UUID)
 """
 
-#: `resolved_at` moves and NOTHING else is rewritten — clause 8.
-_UPSERT_MEMBERSHIP_SQL = """
-    INSERT INTO org_membership (organization_id, user_id, resolved_at)
-    VALUES (CAST(:org AS UUID), CAST(:uid AS UUID), now())
-    ON CONFLICT (organization_id, user_id) DO UPDATE
-       SET resolved_at = now()
-"""
+#: The projection's membership read and touch live in ``acb_auth.access``
+#: (task 6336, Fault 2): ``OWN_MEMBERSHIP_SQL`` and ``TOUCH_OWN_MEMBERSHIP_SQL``.
+#: They name MEMBERSHIP statuses, the vocabulary of the identity plane. This
+#: module names no status word (``test_console_dependency_boundary.py``).
 
 _RESOLVED_ORGS_SQL = """
     SELECT o.id::text AS id, o.slug AS slug
@@ -2249,6 +2275,51 @@ async def _record_answer(
                 return
 
             org_id = org_row["id"]
+            # ⚠️ Task 6336 (Fault 2): the slug is a join key, not a grant. Two
+            # cases give a Console slug that names a tenant org the person is
+            # not in. One: two tenants share one Console org (an Aroh box). Two:
+            # a public sign-up took the slug of a Console org of another tenant.
+            # So the write runs only for an ACTIVE or INVITED member of the
+            # org. For anyone else it writes nothing and forgets the old
+            # admission, as for an unprovisioned slug. The tenant gate decides
+            # access, and this write never makes a membership.
+            from acb_auth.access import (
+                OWN_MEMBERSHIP_SQL,
+                TOUCH_OWN_MEMBERSHIP_SQL,
+                repair_shadow_membership,
+            )
+
+            member = (
+                await session.execute(
+                    text(OWN_MEMBERSHIP_SQL), {"email": email, "org": org_id},
+                )
+            ).mappings().first()
+            # The verifier's P1: a real app_user of the org whose best-effort
+            # shadow mirror failed has no row here. Under IDENTITY_CUTOVER they
+            # then cannot bind. The repair mirrors their row through the one
+            # seam, and only for an app_user of THIS org.
+            if member is None and await repair_shadow_membership(
+                email=email, org_id=org_id, display_name=display_name or "",
+            ):
+                member = (
+                    await session.execute(
+                        text(OWN_MEMBERSHIP_SQL), {"email": email, "org": org_id},
+                    )
+                ).mappings().first()
+            if member is None:
+                await _forget_others(session, email, keep=set())
+                await session.commit()
+                _log.warning(
+                    "console_resolve.not_a_member",
+                    slug=slug,
+                    detail=(
+                        "the Customer Console answered a slug whose local "
+                        "organization does not hold this person as a member. "
+                        "NOTHING is written: a resolve never makes a tenant "
+                        "membership (task 6336)."
+                    ),
+                )
+                return
             identity = (
                 await session.execute(
                     text(_UPSERT_IDENTITY_SQL),
@@ -2267,7 +2338,7 @@ async def _record_answer(
                  "org": org_id},
             )
             await session.execute(
-                text(_UPSERT_MEMBERSHIP_SQL),
+                text(TOUCH_OWN_MEMBERSHIP_SQL),
                 {"org": org_id, "uid": identity["id"]},
             )
             await _forget_others(session, email, keep={org_id})

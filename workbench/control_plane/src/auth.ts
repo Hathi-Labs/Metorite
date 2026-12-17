@@ -15,6 +15,7 @@ import {
 } from "@/lib/emailOtp";
 import { emailOtpAdapter, reserveOtpSend } from "@/lib/emailOtpAdapter";
 import { refusesUnverifiedGoogleEmail } from "@/lib/googleEmailVerified";
+import { refusesUnverifiedEntraEmail } from "@/lib/entraEmailVerified";
 import { mailSender } from "@/lib/mailTransport";
 
 /**
@@ -351,6 +352,17 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       // `lib/googleEmailVerified.ts` holds the rule and its reasons.
       if (refusesUnverifiedGoogleEmail(process.env, account?.provider, profile)) {
         return "/signin?error=EmailUnverified";
+      }
+
+      // ── Task 6349 · an Entra address must be of a verified domain ───────
+      //
+      // The nOAuth takeover: the issuer `organizations` admits any Entra
+      // directory, and its admin can set any address as the `email` claim.
+      // Ships dark behind `AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN`. It runs
+      // BEFORE the resolve gate, for the same reason as the Google check.
+      // `lib/entraEmailVerified.ts` holds the rule and its reasons.
+      if (refusesUnverifiedEntraEmail(process.env, account?.provider, profile)) {
+        return "/signin?error=EntraDomainUnverified";
       }
 
       if (process.env.CUSTOMER_CONSOLE_RESOLVE_ENABLED !== "true") return true;

@@ -244,6 +244,10 @@ const COLOR_EXCEPTIONS: Record<string, string> = {
     "the Aroh lockup's own fills, white or the Forest to Sky gradient with the ink " +
     "word, copied once from brand/aroh-lockup.svg and its -dark twin. A brand mark " +
     "keeps its colours under every accent, or it stops being the mark",
+  "components/ProviderLogo.tsx":
+    "the Google 'G' and the Microsoft four squares on the sign-in buttons, in the " +
+    "colours that each provider's own button rules require. A brand mark keeps its " +
+    "colours under every accent, or it stops being the mark",
   "app/manifest.ts":
     "the web manifest's splash and frame colours: the browser reads this JSON " +
     "outside the page, where no CSS token exists, so it can only take a literal",
@@ -929,7 +933,11 @@ describe("selects and file pickers go through the primitives", () => {
     "app/people/components/ProfilePanels.tsx": 1,
     "app/people/components/SkillsPanel.tsx": 2,
     "app/settings/billing/page.tsx": 1,
-    "app/signup/SignUpForm.tsx": 1,
+    // The registered-state select, once in each arm of the form. Task 6341
+    // (Ishaan, 2026-12-16) keeps main's form for the default brand, verbatim,
+    // and the Aroh form has the same select for a build without its one-field
+    // flag. Aroh ships with the flag, so a member never sees the second one.
+    "app/signup/SignUpForm.tsx": 2,
     // STU-LAND (task 5554). Not a bare <select>: the studio kit's own compositional `Select`
     // (`lib/studio/kit/select.tsx`), which draws `SelectButton` of the app. The regex cannot tell
     // the two apart, so the one use in the kit's record panel is pinned here.
