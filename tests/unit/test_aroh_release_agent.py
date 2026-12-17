@@ -471,6 +471,12 @@ def test_ops_request_check(raw: str, answer: list[str]) -> None:
 
 
 TENANT_WHERE = "u.organization_id = nullif(current_setting('app.tenant_id', true), '')::uuid"
+# Task 6400: the only places where a router_* template may name run_id.
+RUN_ID_CLAUSES = (
+    "case when u.run_id is null then 0 else dense_rank() over (order by u.run_id) end as run",
+    "case when u.run_id is null then 0\n                    else row_number() over (partition by u.run_id order by u.created_at) end as step",
+    "count(distinct u.run_id) as runs",
+)
 
 
 def test_each_sql_template_is_a_file_and_is_read_only() -> None:
@@ -511,9 +517,16 @@ def test_each_sql_template_is_a_file_and_is_read_only() -> None:
         for fn in ("xml", "ts_stat", "dblink", "lo_", "pg_read", "||"):
             assert fn not in low, (name, fn)
         # No content and no person: these columns hold text or an id.
+        # Task 6400: a router_* template groups the calls of one run, so it may
+        # name run_id only in these exact clauses. Each one gives a number
+        # (an ordinal, a step or a count), never the id itself.
+        rest = low.replace(TENANT_WHERE, "")
+        if name.startswith("router_"):
+            for clause in RUN_ID_CLAUSES:
+                rest = rest.replace(clause, "")
         for col in ("error_message", "error_traceback", "trace", "tool_summary", "user_id", "thread_id",
-                    "run_id", "organization_id"):
-            assert col not in low.replace(TENANT_WHERE, ""), (name, col)
+                    "run_id", "organization_id", "user_email", "request_id", "client_ref"):
+            assert col not in rest, (name, col)
         # A tenant's own name shows only when it is one plain word.
         if "agent_name" in sql:
             assert "THEN agent_name ELSE '(other)'" in sql, name
