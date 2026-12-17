@@ -4311,6 +4311,46 @@ async def _load_agent_off_loop(agent_name: str, **kwargs: Any) -> Any:
         )
 
 
+def _handoff_guarded(fn: Any) -> Any:
+    """The hand-off guard of the streaming seam (task 6367, Aroh).
+
+    The specialist tools and ``delegate_to_agent`` come straight to
+    :func:`_run_sub_agent_streaming`, and until now no cycle or depth rule
+    covered them. With ``CHAT_HANDOFF_GUARD_ORGS`` on for the run's org,
+    ``acb_skills.agent_tools.handoff_enter`` asks ``_delegation_refusal``
+    before any work, and grows ``_delegation_chain`` for the length of the
+    sub-run. The token is reset in the ``finally``.
+
+    ``call_agent`` and each branch of a fan-out ask the rule and grow the
+    chain first, so they pass ``chain_recorded=True`` and the seam does not
+    ask a second time. With the flag off ``handoff_enter`` gives None, and
+    the seam runs as before. Fence: ``tests/unit/test_chat_runaway.py``.
+    """
+
+    @functools.wraps(fn)
+    async def _guarded(*args: Any, chain_recorded: bool = False, **kwargs: Any) -> str:
+        token = None
+        if not chain_recorded:
+            from acb_skills.agent_tools import handoff_enter
+
+            agent_name = args[0] if args else kwargs.get("agent_name", "")
+            entered = handoff_enter(str(agent_name))
+            if isinstance(entered, str):
+                return entered
+            token = entered
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            if token is not None:
+                from acb_skills.agent_tools import _delegation_chain
+
+                with contextlib.suppress(Exception):
+                    _delegation_chain.reset(token)
+
+    return _guarded
+
+
+@_handoff_guarded
 async def _run_sub_agent_streaming(
     agent_name: str,
     message_str: str,

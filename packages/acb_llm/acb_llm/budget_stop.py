@@ -26,14 +26,19 @@ of its parent. A child task copies the context, so it holds the SAME
 :class:`_Turn` object, and a note in one child reaches the others. A note with
 no open turn does nothing.
 
+:func:`turn_slot` gives a per-turn object to another guard of the same turn
+(task 6367: the step and spend limits of one answer). The object lives and
+dies with the turn, so no count crosses two turns.
+
 Fence (R7): ``tests/unit/test_budget_refusal_stops_run.py``.
 """
 from __future__ import annotations
 
 import contextlib
 import contextvars
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 
@@ -46,6 +51,7 @@ __all__ = [
     "note",
     "open_turn",
     "stopped",
+    "turn_slot",
 ]
 
 #: The line for a sub-run that the turn stopped before it gave an answer.
@@ -67,6 +73,8 @@ class _Turn:
 
     live: bool = True
     code: str | None = None
+    #: The per-turn objects of :func:`turn_slot`, by key.
+    slots: dict[str, Any] = field(default_factory=dict)
 
 
 _TURN: contextvars.ContextVar[_Turn | None] = contextvars.ContextVar(
@@ -142,6 +150,22 @@ def stopped() -> str | None:
     if cur is None or not cur.live:
         return None
     return cur.code
+
+
+def turn_slot[T](key: str, make: Callable[[], T]) -> T | None:
+    """The object at *key* of the live turn of this context, or None.
+
+    The first call of a turn makes the object with *make*. Each later call
+    of the same turn, in the top run or in a nested run, gets the SAME
+    object. With no live turn it gives None and makes nothing. Task 6367.
+    """
+    cur = _TURN.get()
+    if cur is None or not cur.live:
+        return None
+    slot = cur.slots.get(key)
+    if slot is None:
+        slot = cur.slots[key] = make()
+    return slot
 
 
 def _refusal(request: httpx.Request, code: str) -> httpx.Response:

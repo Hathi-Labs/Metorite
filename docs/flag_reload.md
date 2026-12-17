@@ -479,6 +479,17 @@ Its one reader is `gateway.routes.agent_guidance.chat_guidance_allowed`. The
 executor asks it at the start of each turn, and the block asks it again. So a
 reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`CHAT_HANDOFF_GUARD_ORGS` turns on the hand-off guard of a chat turn
+(task 6367). For each listed org, the specialist tools and
+`delegate_to_agent` ask the cycle and depth rule of `call_agent`. The chain
+of a turn starts at the root agent, so no sub-run calls `orchestrator` or
+an ancestor. The depth counts the first hand-off.
+
+`*` lists every org, and the default is empty. Empty gives each hand-off of
+before. Its one reader is `acb_skills.agent_tools.handoff_guard_on`. Each
+hand-off asks it, so a reload applies to the next hand-off. Aroh turns it on
+in `deploy/gcp/env/app.env.template`.
+
 `CHAT_JOIN_SHADOW_ORGS` turns on the shadow join log
 (`chat_organization.md` §7, CO-4). For each listed org, the first message of
 a new web chat with Mira writes one row of `chat_join_log`. The row holds the
@@ -699,6 +710,28 @@ The same id with other words gets 409 `send_id_reused`.
 it. Its one reader is `orchestrator.send_once.send_once_on`. The run route
 asks it at each send, so a reload applies to the next send. A flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`CHAT_SPEND_LIMIT_ORGS` turns on the spend limit of one chat answer
+(task 6367). For each listed org, the root run and each sub-run of one
+answer add the USD of each model response to one sum. At
+`CHAT_SPEND_LIMIT_USD` (default 0.50) or above, each next request goes out
+with `tool_choice` "none", so each run writes its closing answer.
+
+`*` lists every org, and the default is empty. Its one reader is
+`orchestrator.answer_limits.spend_limit_on`. Each run asks it, so a reload
+applies to the next run. A reload does not apply `CHAT_SPEND_LIMIT_USD`. A
+restart does.
+
+`CHAT_STEP_LIMIT_ORGS` turns on the step limit of one chat answer (task 6367).
+For each listed org, the root run and each sub-run of one answer count their
+model requests in one count. After `CHAT_STEP_LIMIT` (default 20) requests,
+each next request goes out with `tool_choice` "none". A tool call that still
+comes does not run.
+
+`*` lists every org, and the default is empty. Its one reader is
+`orchestrator.answer_limits.step_limit_on`. Each run asks it, so a reload
+applies to the next run. A reload does not apply `CHAT_STEP_LIMIT`. A
+restart does. Aroh turns it on in `deploy/gcp/env/app.env.template`.
 
 `CHAT_STEP_NARRATION_ORGS` turns on the step lines of a long chat turn
 (`projects_ai_chat.md` §24.13, task 5843). For each listed org, a web chat

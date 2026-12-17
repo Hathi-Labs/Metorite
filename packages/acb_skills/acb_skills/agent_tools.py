@@ -82,6 +82,106 @@ def _child_run_agent(agent_name: str) -> contextlib.AbstractContextManager[None]
     return run_agent_scope(str(agent_name or "").strip().lower())
 
 
+# ── The hand-off guard of one chat turn (task 6367, Aroh) ───────────────────
+# Live eval, task 6364: one chat turn made about 13 sub-runs. The specialist
+# tools and ``delegate_to_agent`` went through the streaming seam
+# (``executor._run_sub_agent_streaming``), which asked no cycle or depth rule
+# and did not grow the chain. The root agent was never in the chain, so a
+# specialist could call ``orchestrator`` again.
+#
+# ``CHAT_HANDOFF_GUARD_ORGS`` (``handoff_guard_on``) turns on three changes:
+#
+# 1. The chain of a turn starts at the root agent. ``_effective_chain`` gives
+#    ``(root,)`` for an empty chain, and ``_chain_with`` seeds the first hop.
+#    The root run itself keeps an empty chain, because ``bool(chain)`` means
+#    "this run is nested" to ``show_in_app``, ``show_guide`` and the spawn.
+# 2. ``_delegation_refusal`` refuses the root, each ancestor and the literal
+#    ``orchestrator``, and the depth counts the hops after the root.
+# 3. The streaming seam asks ``_delegation_refusal`` and grows the chain
+#    (``handoff_enter``), unless its caller did both (``chain_recorded``).
+#
+# Off, each function here gives what it gave before. Fence:
+# ``tests/unit/test_chat_runaway.py``.
+
+#: The main assistant. No sub-run hands off to it when the guard is on.
+_ROOT_AGENT = "orchestrator"
+
+
+def handoff_guard_on(org: object = None) -> bool:
+    """True when ``CHAT_HANDOFF_GUARD_ORGS`` names *org*. THE reader.
+
+    *org* defaults to the bound tenant of the run (``_caller_org``), never
+    request input. A comma list of org ids, or ``*`` for each one. Empty
+    means off. It reads the settings on each call, so a flag reload applies
+    a change. It fails closed.
+    """
+    try:
+        from acb_common import get_settings
+
+        raw = str(getattr(get_settings(), "chat_handoff_guard_orgs", "") or "")
+    except Exception:
+        return False
+    entries = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    if not entries:
+        return False
+    if "*" in entries:
+        return True
+    if org is None:
+        org = _caller_org()
+    return str(org or "").strip().lower() in entries
+
+
+def _root_agent() -> str:
+    """The agent of the run on this frame, from the run binding only."""
+    try:
+        from acb_common import get_run_context
+
+        name = str((get_run_context() or {}).get("agent") or "").strip()
+    except Exception:
+        name = ""
+    return name or _ROOT_AGENT
+
+
+def _effective_chain(guard: bool | None = None) -> tuple[str, ...]:
+    """The ancestry of this run. With the guard on, an empty chain is the root.
+
+    Off, it is ``_delegation_chain.get()``, as before."""
+    chain = _delegation_chain.get()
+    if chain:
+        return chain
+    if guard is None:
+        guard = handoff_guard_on()
+    return (_root_agent(),) if guard else chain
+
+
+def _chain_with(agent_name: str) -> tuple[str, ...]:
+    """The chain that a sub-run of *agent_name* sees. Off: as before."""
+    return (*_effective_chain(), agent_name)
+
+
+def _recorded_kw() -> dict[str, bool]:
+    """``{"chain_recorded": True}`` when the guard is on, else nothing.
+
+    A caller that asked ``_delegation_refusal`` and grew the chain passes it
+    to the streaming seam, so the seam does not ask a second time. Off, the
+    call keeps the arguments of before."""
+    return {"chain_recorded": True} if handoff_guard_on() else {}
+
+
+def handoff_enter(agent_name: str) -> str | contextvars.Token[tuple[str, ...]] | None:
+    """The guard of the streaming seam for ONE hand-off to *agent_name*.
+
+    Off: None, and it asks nothing and sets nothing. On: the refusal text,
+    or the token of the grown chain. The caller resets the token when the
+    sub-run ends."""
+    if not handoff_guard_on():
+        return None
+    refusal = _delegation_refusal(agent_name)
+    if refusal:
+        return refusal
+    return _delegation_chain.set(_chain_with(agent_name))
+
+
 def _delegation_refusal(agent_name: str) -> str | None:
     """Reason this delegation must be refused, or None if allowed."""
     # H-444 gap 4: inside a dispatched run, a child whose name fails the rule
@@ -93,15 +193,18 @@ def _delegation_refusal(agent_name: str) -> str | None:
             f"Delegation refused: {str(agent_name)[:80]!r} is not a valid agent "
             "name for a dispatched run. Use the name of a registered agent."
         )
-    chain = _delegation_chain.get()
-    if agent_name in chain:
+    # Task 6367: with the guard on, the chain starts at the root agent, and
+    # the depth counts the hops after the root.
+    guard = handoff_guard_on()
+    chain = _effective_chain(guard)
+    if agent_name in chain or (guard and agent_name == _ROOT_AGENT):
         loop = " → ".join((*chain, agent_name))
         return (
             f"Delegation refused: cycle detected ({loop}). "
             f"{agent_name!r} is already an ancestor of this run — answer "
             "with the information you already have instead of delegating."
         )
-    if len(chain) >= _MAX_DELEGATION_DEPTH:
+    if len(chain) - (1 if guard else 0) >= _MAX_DELEGATION_DEPTH:
         return (
             f"Delegation refused: max delegation depth "
             f"{_MAX_DELEGATION_DEPTH} reached "
@@ -183,9 +286,7 @@ async def call_agent(agent_name: str, message: str) -> str:
 
     # Extend the ancestry chain for everything the sub-agent does (its own
     # delegations see this chain via context inheritance); reset on exit.
-    _chain_token = _delegation_chain.set(
-        (*_delegation_chain.get(), agent_name)
-    )
+    _chain_token = _delegation_chain.set(_chain_with(agent_name))
     # EM-G11d round 3: a session that read an untrusted agent's answer, on
     # this turn or an earlier one, delegates with no_egress.
     _held = contextlib.ExitStack()
@@ -209,7 +310,7 @@ async def call_agent(agent_name: str, message: str) -> str:
                 return await _answer_of(agent_name, await asyncio.wait_for(
                     _run_sub_agent_streaming(
                         agent_name, message, run_id, event_queue,
-                        model=_parent_model,
+                        model=_parent_model, **_recorded_kw(),
                     ),
                     timeout=_SUB_AGENT_TIMEOUT,
                 ))
@@ -234,7 +335,7 @@ async def call_agent(agent_name: str, message: str) -> str:
                     return await _answer_of(agent_name, await asyncio.wait_for(
                         _run_sub_agent_streaming(
                             agent_name, message, run_id, None,
-                            model=_parent_model,
+                            model=_parent_model, **_recorded_kw(),
                         ),
                         timeout=_SUB_AGENT_TIMEOUT,
                     ))
@@ -415,7 +516,7 @@ async def _run_branch(
                or _worker_refusal(agent_name))
     if refusal:
         return agent_name, refusal
-    _tok = _delegation_chain.set((*_delegation_chain.get(), agent_name))
+    _tok = _delegation_chain.set(_chain_with(agent_name))
     _held = contextlib.ExitStack()
     _held.enter_context(_delegate_held(await _session_marked()))
     _held.enter_context(_child_run_agent(agent_name))
@@ -429,7 +530,7 @@ async def _run_branch(
                 result = await asyncio.wait_for(
                     wire.run_sub(
                         agent_name, message, run_id, wire.event_queue,
-                        model=model),
+                        model=model, **_recorded_kw()),
                     timeout=timeout,
                 )
                 return agent_name, result
@@ -1059,7 +1160,7 @@ async def call_agent_background(agent_name: str, message: str) -> str:
         from orchestrator.executor import run_agent  # noqa: PLC0415
         # Extend the chain BEFORE create_task (the task copies this context),
         # then reset — the parent's own context is unchanged.
-        _tok = _delegation_chain.set((*_delegation_chain.get(), agent_name))
+        _tok = _delegation_chain.set(_chain_with(agent_name))
         # EM-G11d round 3: the task copies this context, so a marked session
         # starts it with no_egress bound.
         _held = contextlib.ExitStack()

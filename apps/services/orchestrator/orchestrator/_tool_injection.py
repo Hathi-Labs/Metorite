@@ -4084,6 +4084,11 @@ def _inject_agent_tools(
     # next call gets a stop line. Dark behind TOOL_TURN_BUDGET_ORGS. It runs
     # before the notice, so a stopped call starts no timer.
     _apply_tool_turn_budget(agents)
+    # Task 6367: the step and spend limits of one answer, one count for the
+    # root run and each sub-run. Dark behind CHAT_STEP_LIMIT_ORGS and
+    # CHAT_SPEND_LIMIT_ORGS. Before the notice, so a stopped call starts no
+    # timer.
+    _apply_answer_limits(agents, agent_name)
     # HRD-6: a slow tool call gets one line for the member. Its middleware
     # wraps each tool call, and the number check's recorder sits inside it.
     _apply_progress_notice(agents)
@@ -4239,6 +4244,37 @@ def _apply_tool_turn_budget(agents: list[Any]) -> None:
     for i, agent in enumerate(agents):
         if isinstance(agent, Agent):
             agents[i] = agent_with_providers(agent, [ToolTurnBudgetProvider()])
+
+
+def _apply_answer_limits(agents: list[Any], agent_name: str | None) -> None:
+    """The step and spend limits of one answer on ONE run (task 6367, Aroh).
+
+    It replaces each native MAF ``Agent`` in *agents* with a per-run view that
+    carries ``orchestrator.answer_limits.AnswerLimitProvider``, as
+    :func:`_apply_tool_turn_budget` does. Each run of one answer, the root and
+    each sub-run, adds to the one count of the turn. With
+    ``CHAT_STEP_LIMIT_ORGS`` and ``CHAT_SPEND_LIMIT_ORGS`` both off for the
+    run's org it changes nothing. The org is the run binding's
+    (:func:`_run_org`), never request input. A Copilot SDK agent and a plain
+    object stay as they are. Fence: ``tests/unit/test_chat_runaway.py``.
+    """
+    from orchestrator.answer_limits import AnswerLimitProvider, spend_limit_on, step_limit_on
+
+    org = _run_org()
+    steps, spend = step_limit_on(org), spend_limit_on(org)
+    if not (steps or spend):
+        return
+    try:
+        from agent_framework import Agent
+    except ImportError as exc:  # pragma: no cover — ships with the platform
+        _log.warning("executor.answer_limits_unavailable", error=str(exc)[:200])
+        return
+    from orchestrator._native_run_context import agent_with_providers
+
+    for i, agent in enumerate(agents):
+        if isinstance(agent, Agent):
+            agents[i] = agent_with_providers(agent, [AnswerLimitProvider(
+                str(agent_name or getattr(agent, "name", "") or ""), steps=steps, spend=spend)])
 
 
 def _apply_steer_turns(agents: list[Any]) -> None:
