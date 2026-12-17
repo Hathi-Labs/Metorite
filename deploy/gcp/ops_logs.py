@@ -36,7 +36,8 @@ EVENTS = frozenset({
     # free text becomes one fixed slug, `refusal` (see REFUSALS).
     "run_error", "acb_llm.router_refused",
     # The gateway's /v1 relay to the Router: the status of each call, timed.
-    "v1.router_stream_refused", "v1.router_served", "v1.router_unavailable",
+    "v1.router_stream_refused", "v1.router_stream_served", "v1.router_served",
+    "v1.router_unavailable",
 })
 # Text fields that the order names (task 6362 comment f8414acd), plus the
 # route words. The value must be a short plain word, or the field goes.
@@ -68,8 +69,14 @@ ACCESS = re.compile(
     r'"(POST) (/v1/(?:chat/completions|audio/transcriptions|images/generations|audio/speech|embeddings|decide))'
     r' HTTP/[0-9.]+" ([1-5][0-9]{2})(?:\s|$)'
 )
-# The console form quotes a value with a space: router_detail='a b; c'.
-DETAIL = re.compile(r"""router_detail=('[^']{0,400}'|"[^"]{0,400}"|\S*)""")
+# The console form quotes a value with a space: error='a b; model=x'. Each
+# quoted value is cut out whole, escapes included, BEFORE PAIR runs, so no
+# k=v inside free text becomes a field (task 6395 review). A quote that does
+# not close ends the line: the rest goes.
+QUOTED = re.compile(
+    r"""([A-Za-z_][A-Za-z0-9_]{0,63})=('(?:[^'\\\n]|\\.){0,4000}'|"(?:[^"\\\n]|\\.){0,4000}")"""
+)
+OPEN_QUOTE = re.compile(r"""=['"]""")
 # Fields that list names a tenant may choose (an MCP server, a tool). Only
 # their count leaves the VM, plus the sum of a name -> number dict (task 6366).
 COUNT_FIELDS = frozenset({"servers", "tools", "always_confirm", "read_only_key"})
@@ -201,9 +208,12 @@ def parse(line: str) -> str | None:
             except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
                 pass
         rest = BRACKET.sub(" ", rest)
-        for d in DETAIL.findall(rest):
-            fields.append(("router_detail", d))
-        rest = DETAIL.sub(" ", rest)
+        for k, v in QUOTED.findall(rest):
+            fields.append((k, v[1:-1]))
+        rest = QUOTED.sub(" ", rest)
+        cut = OPEN_QUOTE.search(rest)
+        if cut:
+            rest = rest[:cut.start()]
         fields += [(k, v) for k, v in PAIR.findall(rest)]
     if not isinstance(event, str) or event not in EVENTS:
         return None

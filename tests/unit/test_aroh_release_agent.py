@@ -581,6 +581,18 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
          "2026-12-17T14:57:31Z v1.router_stream_refused status=403 elapsed_ms=41"),
         ("2026-12-17T14:57:31Z [error    ] v1.router_unavailable error='boom jo@x.com' stream=True elapsed_ms=9",
          "2026-12-17T14:57:31Z v1.router_unavailable elapsed_ms=9"),
+        # Task 6395 review: a k=v inside quoted free text never becomes a field.
+        ("2026-12-17T14:57:31Z [warning  ] v1.router_unavailable          elapsed_ms=3 "
+         "error='console said: model=gpt-ishaan n=5'",
+         "2026-12-17T14:57:31Z v1.router_unavailable elapsed_ms=3"),
+        ("2026-12-17T14:57:31Z [warning  ] acb_llm.router_refused         "
+         "router_detail='tier \"x\" can\\'t serve model=jo_smith where=ishaan' router_status=400 router_tier=fast",
+         "2026-12-17T14:57:31Z acb_llm.router_refused refusal=other router_status=400 router_tier=fast"),
+        ("2026-12-17T14:57:31Z [info     ] agent.run_timing agent=orchestrator note='a b model=x' total_ms=12",
+         "2026-12-17T14:57:31Z agent.run_timing agent=orchestrator total_ms=12"),
+        # A quote that does not close ends the line.
+        ("2026-12-17T14:57:31Z [info     ] agent.run_timing total_ms=12 note='a b model=jo where=x",
+         "2026-12-17T14:57:31Z agent.run_timing total_ms=12"),
         # Task 6395: the status of a Router door call. No address, no id.
         ('INFO:     127.0.0.1:5012 - "POST /v1/chat/completions HTTP/1.1" 403 Forbidden',
          "- http.status method=POST path=/v1/chat/completions status=403"),
