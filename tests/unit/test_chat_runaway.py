@@ -175,6 +175,62 @@ def test_flag_off_the_refusal_is_as_before(guard_off, root_orchestrator):
     assert at.handoff_enter("x") is None
 
 
+class _Rec:
+    def __init__(self) -> None:
+        self.lines: list[tuple[str, dict[str, Any]]] = []
+
+    def info(self, event: str, **kw: Any) -> None:
+        self.lines.append((event, kw))
+
+
+@pytest.fixture
+def log_rec(monkeypatch):
+    import acb_common
+
+    rec = _Rec()
+    monkeypatch.setattr(acb_common, "get_logger", lambda *a, **k: rec)
+    return rec
+
+
+def test_a_guard_refusal_logs_handoff_refused(guard_on, root_orchestrator, log_rec):
+    tok = at._delegation_chain.set(("orchestrator", "email"))
+    try:
+        assert at._delegation_refusal("orchestrator") is not None
+        tok2 = at._delegation_chain.set(("orchestrator", "email", "crm"))
+        try:
+            assert at._delegation_refusal("projects") is not None  # depth 2 reached
+        finally:
+            at._delegation_chain.reset(tok2)
+    finally:
+        at._delegation_chain.reset(tok)
+    assert log_rec.lines == [
+        ("chat.handoff_refused", {"target": "orchestrator", "chain": "orchestrator → email",
+                                  "depth": 1, "reason": "cycle"}),
+        ("chat.handoff_refused", {"target": "projects", "chain": "orchestrator → email → crm",
+                                  "depth": 2, "reason": "depth"}),
+    ]
+
+
+def test_flag_off_a_refusal_logs_nothing_new(guard_off, root_orchestrator, log_rec):
+    tok = at._delegation_chain.set(("agent-a", "agent-b"))
+    try:
+        assert at._delegation_refusal("agent-a") is not None
+        assert at._delegation_refusal("agent-c") is not None
+    finally:
+        at._delegation_chain.reset(tok)
+    assert log_rec.lines == []
+
+
+def test_the_refusal_log_never_raises(monkeypatch):
+    import acb_common
+
+    def _boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("no logger")
+
+    monkeypatch.setattr(acb_common, "get_logger", _boom)
+    at._log_handoff_refused("x", ("orchestrator",), "cycle")
+
+
 async def test_flag_off_the_seam_asks_nothing_and_keeps_the_chain(
     guard_off, root_orchestrator, monkeypatch,
 ):

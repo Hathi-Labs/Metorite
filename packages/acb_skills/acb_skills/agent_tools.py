@@ -182,6 +182,24 @@ def handoff_enter(agent_name: str) -> str | contextvars.Token[tuple[str, ...]] |
     return _delegation_chain.set(_chain_with(agent_name))
 
 
+def _log_handoff_refused(agent_name: str, chain: tuple[str, ...], reason: str) -> None:
+    """Log ``chat.handoff_refused`` for a refusal of the guard (task 6367).
+
+    Only the guard path calls it, so a run with the guard off logs nothing
+    new. It names the agents and the reason, never the task text. It never
+    raises."""
+    try:
+        from acb_common import get_logger
+
+        get_logger("acb_skills.agent_tools").info(
+            "chat.handoff_refused", target=str(agent_name)[:80],
+            chain=" → ".join(chain)[:300], depth=max(len(chain) - 1, 0),
+            reason=reason,
+        )
+    except Exception:  # a log line never costs the turn
+        pass
+
+
 def _delegation_refusal(agent_name: str) -> str | None:
     """Reason this delegation must be refused, or None if allowed."""
     # H-444 gap 4: inside a dispatched run, a child whose name fails the rule
@@ -198,6 +216,8 @@ def _delegation_refusal(agent_name: str) -> str | None:
     guard = handoff_guard_on()
     chain = _effective_chain(guard)
     if agent_name in chain or (guard and agent_name == _ROOT_AGENT):
+        if guard:
+            _log_handoff_refused(agent_name, chain, "cycle")
         loop = " → ".join((*chain, agent_name))
         return (
             f"Delegation refused: cycle detected ({loop}). "
@@ -205,6 +225,8 @@ def _delegation_refusal(agent_name: str) -> str | None:
             "with the information you already have instead of delegating."
         )
     if len(chain) - (1 if guard else 0) >= _MAX_DELEGATION_DEPTH:
+        if guard:
+            _log_handoff_refused(agent_name, chain, "depth")
         return (
             f"Delegation refused: max delegation depth "
             f"{_MAX_DELEGATION_DEPTH} reached "

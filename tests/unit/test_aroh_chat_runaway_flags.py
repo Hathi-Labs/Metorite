@@ -1,16 +1,18 @@
 """Fence for the limits of one chat answer on Aroh only (task 6367, R7).
 
 Ishaan, Aroh decider, decided on 2026-12-17: the hand-off guard and the step
-limit are on for every org of every Aroh box. The spend limit stays blank
-until he answers the question on task 6367. Metorite keeps all three off. So
-the code defaults are off, and only the Aroh gateway template turns them on.
+limit are on for every org of every Aroh box, and the spend limit too, at
+USD 0.50 for one answer (task 6367 comment bf3e50f5). Metorite keeps all
+three off. So the code defaults are off, and only the Aroh gateway template
+turns them on.
 
 This file reads the env files only. It reads no box and no secret.
 
 Mutation notes (each edit must turn a test red):
   - Drop or narrow CHAT_HANDOFF_GUARD_ORGS or CHAT_STEP_LIMIT_ORGS in the
     Aroh template: the template test fails.
-  - Fill CHAT_SPEND_LIMIT_ORGS before Ishaan answers: the template test fails.
+  - Blank or narrow CHAT_SPEND_LIMIT_ORGS, or change its USD: the template
+    test fails.
   - Give a flag a default other than empty: the default test fails.
   - Set one of the keys in a parity overlay or in the local production
     flags: the Metorite test fails.
@@ -52,7 +54,8 @@ def test_the_aroh_template_turns_on_the_guard_and_the_step_limit():
     assert env["CHAT_HANDOFF_GUARD_ORGS"] == "*"
     assert env["CHAT_STEP_LIMIT_ORGS"] == "*"
     assert env["CHAT_STEP_LIMIT"] == "20"
-    assert env["CHAT_SPEND_LIMIT_ORGS"] == "", "blank until Ishaan answers on task 6367"
+    # Ishaan, 2026-12-17, task 6367 comment bf3e50f5: USD 0.50 on Aroh.
+    assert env["CHAT_SPEND_LIMIT_ORGS"] == "*"
     assert env["CHAT_SPEND_LIMIT_USD"] == "0.50"
 
 
