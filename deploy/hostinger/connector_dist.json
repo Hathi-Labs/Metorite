@@ -1,0 +1,9 @@
+{
+  "state": "published",
+  "brand": "metorite",
+  "link_url": "https://mcp.metorite.com",
+  "version": "0.1.0",
+  "asset_url": "https://github.com/Hathi-Labs/Metorite/releases/download/connector-0.1.0-metorite/MetoriteConnectorSetup-0.1.0.exe",
+  "sha256": "8f6f26eae4c83241cac45de0c50ba55e582c2042d727e7b9df5bb97def8b176f",
+  "size": 43696522
+}

@@ -17,7 +17,9 @@ module keeps no second copy of the checks.
 **The callers.** SEM-13 (the profiler) and
 SEM-16 (an admin's edit) call :func:`save_draft`. SEM-16 calls
 :func:`accept_part` and :func:`approve`, behind ``integrations:manage``.
-SEM-14b and SEM-15 call :func:`read_approved`. SEM-20c adds
+SEM-14b and SEM-15 call :func:`read_approved`. DATA-3a-ref
+(``datasets/fetch.py``) calls it for the meaning ref of a column, and takes
+the keys and the version only. SEM-20c adds
 :func:`read_approved_all`, the approved rows of all connections of the bound
 org in one ``SELECT``, with no caller yet. ONT-1d is its first caller. Only the profiler calls
 :func:`read_shape` (SEM-13e-1, §10.10) and :func:`read_model_row`

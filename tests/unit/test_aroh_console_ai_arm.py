@@ -15,8 +15,13 @@ The rules this file fences:
 2. The proof is the Router's own read: each member of Dewin and Kaveri
    resolves to exactly one Console org with AI. A member of an org that is not
    mirrored (a self-signup org) resolves to nothing, so the Router refuses it.
-3. The mirror only ADDS rows. It never changes a membership, never moves a
-   placement, and writes no credit and no seat.
+3. Each tenant org has its OWN Console org (task 6350). Dewin keeps the org of
+   the org key. Kaveri maps to the Console org with its slug, and the
+   Console's provision door makes it once. The old Kaveri rows in Dewin's org
+   are deleted, except for a person who is also a Dewin member.
+4. The mirror never lowers a membership and never moves a placement. It
+   writes no credit and no seat outside the provision door. A second run
+   changes nothing.
 
 The R8 half SKIPS without ``CUSTOMER_CONSOLE_DATABASE_URL`` and
 ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass: run it with
@@ -32,10 +37,11 @@ Mutations (R7):
 | M4 | ``mirror`` says armed while a member does not resolve | ``test_mirror_holds_when_a_member_is_in_a_second_org`` |
 | M5 | ``mirror`` lowers or revives a membership | ``test_mirror_never_lowers_or_revives_a_membership`` |
 | M6 | ``mirror`` moves a placement | ``test_mirror_holds_on_a_placement_elsewhere`` |
-| M7 | Kaveri gets a Console org of its own | ``test_mirror_arms_dewin_and_kaveri_and_a_self_signup_resolves_to_nothing`` |
+| M7 | Kaveri joins Dewin's Console org | ``test_mirror_arms_dewin_and_kaveri_and_a_self_signup_resolves_to_nothing`` |
 | M8 | ``check_key`` keeps a key with an extra ``provision`` | ``test_check_key_reads_live_box_and_capabilities`` |
 | M9 | ``mirror`` arms an app box | ``test_mirror_holds_on_an_app_box`` |
-| M10 | a Kaveri owner gets a role in the paying org | ``test_a_kaveri_owner_is_a_plain_member_of_the_paying_org`` |
+| M10 | a Kaveri row stays in Dewin's org, or a Dewin member's row goes | ``test_a_kaveri_row_in_dewins_org_is_deleted_once`` |
+| M11 | a second run provisions again or grants credits again | ``test_a_second_run_changes_nothing`` |
 """
 from __future__ import annotations
 
@@ -134,14 +140,34 @@ def test_every_console_db_call_exports_the_sql_root_cert():
     assert re.search(r"(?m)^PGSSLROOTCERT=/etc/aroh/", _read(GCP / "env" / "customer_console.env.template"))
 
 
+def _key_caps(signup: str) -> list[str]:
+    """The CC_KEY_CAPS that cc_key.sh asks for, with aroh-self-signup = *signup*."""
+    sh = _read(GCP / "cc_key.sh")
+    base = re.search(r'^CC_KEY_BASE_CAPS="([a-z_,]+)"$', sh, re.M)
+    arm = re.search(rf'^  {signup}\) CC_KEY_CAPS="\$\{{CC_KEY_CAPS:-\$CC_KEY_BASE_CAPS([a-z_,]*)\}}" ;;$', sh, re.M)
+    assert base is not None and arm is not None
+    return (base.group(1) + arm.group(1)).split(",")
+
+
 def test_the_box_key_cannot_provision_a_signup():
-    """A key with ``provision`` would place a self-signup org on the box as a
-    trial org, which may use AI at once (task 6336 owns the hold first)."""
-    m = re.search(r'^CC_KEY_CAPS="\$\{CC_KEY_CAPS:-([a-z_,]+)\}"$', _read(GCP / "cc_key.sh"), re.M)
-    assert m is not None
-    caps = m.group(1).split(",")
+    """With sign-up off, the box key holds no ``provision`` (review of task
+    5999). A sign-up org placed with it would start on a trial with AI."""
+    caps = _key_caps("off")
     assert "serve" in caps and "resolve" in caps
     assert "provision" not in caps
+
+
+def test_the_box_key_provisions_a_signup_only_while_signup_is_on():
+    """Task 6336, Ishaan 2026-12-15: "keep it same as Metorite". With the key
+    aroh-self-signup on, a sign-up mirrors onto the Console with the box key
+    and starts on the normal trial, with no hold. The render turns sign-up on
+    only with the proven deployment arm, so each org bills its own Console org
+    and never the org key of Dewin."""
+    assert "provision" in _key_caps("on")
+    sh = _read(GCP / "cc_key.sh")
+    assert 'signup="$(md_key instance/attributes/aroh-self-signup)" || exit 1' in sh
+    assert '*) fail "aroh-self-signup must be on or off" ;;' in sh
+    assert "SIGNUP_STARTS_SUSPENDED" not in _read(GCP / "env" / "customer_console.env.template")
 
 
 def test_deploy_drops_the_org_key_copy_after_the_box_step():
@@ -204,6 +230,12 @@ def _render(tmp_path: Path, *, switch: str, state: str | None,
         f". '{(GCP / 'gcp.conf').as_posix()}'\n"
         f"AROH_RUN='{run.as_posix()}'\n"
         f"AROH_ETC='{etc.as_posix()}'\n"
+        # Task 6336: the window holds the CA write and the sign-up check of
+        # the database. The stubs give a CA and a database with no sign-up org.
+        "fetch() { printf -- '-----BEGIN CERTIFICATE-----\\nX\\n'; }\n"
+        f"err_file='{(run / 'err').as_posix()}'\n"
+        "timeout() { shift; \"$@\"; }\n"
+        "psql() { cat >/dev/null; echo 0; }\n"
         "fail() { printf 'FAIL %s\\n' \"$*\" >&2; exit 1; }\n"
         "note() { printf 'NOTE %s\\n' \"$*\" >&2; }\n"
         'as_acb() { "$@"; }\n'
@@ -217,7 +249,7 @@ def _render(tmp_path: Path, *, switch: str, state: str | None,
         "load() { [ -n \"${cache[$1]+x}\" ] && return 0; "
         "if [ \"$1\" = cc-org-key ]; then cache[$1]=\"$ORG_KEY\"; else cache[$1]=\"fake-$1\"; fi; }\n"
         "prefix=aroh-prod base=example.test sql_ip=10.44.0.10 sslmode=verify-ca\n"
-        "demo_email='' email_otp=false gmail_connect=false gmail_members=''\n"
+        "demo_email='' email_otp=false ms_verified=false gmail_connect=false gmail_members=''\n"
         "email_sync=false router_serving=true\n"
         "seed='none'\n"
         + _render_code()
@@ -421,15 +453,23 @@ def test_mirror_arms_dewin_and_kaveri_and_a_self_signup_resolves_to_nothing(engi
                             slug_orgs=[kaveri], org_key=org_key)
     assert ok, lines
     assert lines[-1] == "armed"
-    assert f"AROH-CC-AI tenant={dewin} console_org={dewin_cc} placement=new members=4 added=4 resolved=4 raised=0" in lines
-    assert f"AROH-CC-AI tenant={kaveri} console_org={dewin_cc} placement=present members=1 added=1 resolved=1 raised=0" in lines
+    assert (f"AROH-CC-AI tenant={dewin} console_org={dewin_cc} placement=new members=4 "
+            "added=4 resolved=4 raised=0 deleted=0") in lines
+    with cc.begin() as c:
+        kaveri_cc = c.execute(text(
+            "SELECT id::text FROM organization WHERE slug = :s"),
+            {"s": _tenant_slug(tenant, kaveri)}).scalar()
+    # Kaveri has a Console org of its own, with its tenant slug (task 6350).
+    # The provision door made it and its owner row, so the mirror adds none.
+    assert kaveri_cc and kaveri_cc != dewin_cc
+    assert (f"AROH-CC-AI tenant={kaveri} console_org={kaveri_cc} placement=provisioned "
+            "members=1 added=0 resolved=1 raised=0 deleted=0") in lines
     with cc.begin() as c:
         for e in (owner, admin, member, invited):
             vis = store.deployment_visible_orgs(c, deployment_id=dep, email=e)
             assert [v["organization_id"] for v in vis] == [dewin_cc]
-        # Kaveri joins the org of the org key, which paid for it before the arm.
         k_vis = store.deployment_visible_orgs(c, deployment_id=dep, email=k_owner)
-        assert [v["organization_id"] for v in k_vis] == [dewin_cc]
+        assert [v["organization_id"] for v in k_vis] == [kaveri_cc]
         # The self-signup org was not named, so its member resolves to nothing:
         # the Router answers 403 for it.
         assert store.deployment_visible_orgs(c, deployment_id=dep, email=stranger) == []
@@ -444,7 +484,8 @@ def test_mirror_arms_dewin_and_kaveri_and_a_self_signup_resolves_to_nothing(engi
     # A second run is a no-op that still says armed.
     ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
                             slug_orgs=[kaveri], org_key=org_key)
-    assert ok and "placement=present members=4 added=0 resolved=4 raised=0" in lines[0]
+    assert ok and "placement=present members=4 added=0 resolved=4 raised=0 deleted=0" in lines[0]
+    assert "placement=present members=1 added=0 resolved=1 raised=0 deleted=0" in lines[1]
 
     # The tenant moves on: the invited member is active, and the member is an
     # admin. The next boot raises both rows.
@@ -458,7 +499,7 @@ def test_mirror_arms_dewin_and_kaveri_and_a_self_signup_resolves_to_nothing(engi
             {"e": member, "o": dewin})
     ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
                             slug_orgs=[kaveri], org_key=org_key)
-    assert ok and "added=0 resolved=4 raised=2" in lines[0]
+    assert ok and "added=0 resolved=4 raised=2 deleted=0" in lines[0]
     with cc.begin() as c:
         rows = dict(c.execute(text(
             "SELECT ui.email::text, m.role || '/' || m.status FROM org_membership m "
@@ -469,6 +510,7 @@ def test_mirror_arms_dewin_and_kaveri_and_a_self_signup_resolves_to_nothing(engi
 
 @r8
 def test_mirror_writes_no_credit_and_no_seat(engines):
+    """When each Console org exists, the mirror writes no credit and no seat."""
     from sqlalchemy import text
 
     tool = _tool()
@@ -479,6 +521,11 @@ def test_mirror_writes_no_credit_and_no_seat(engines):
     _dewin_cc, org_key = _console_org_with_key(cc, deployment_id=None)
     (k_owner,) = _emails(1)
     kaveri = _tenant_org(tenant, [(k_owner, "owner", "active")])
+    from customer_console import store
+
+    with cc.begin() as c:  # Kaveri's Console org exists already: it is reused
+        slug = _tenant_slug(tenant, kaveri)
+        store.ensure_organization(c, slug=slug, name=slug)
 
     def counts():
         with cc.begin() as c:
@@ -661,35 +708,161 @@ def test_mirror_holds_on_an_app_box(engines):
     assert not ok and lines == [f"held: {label} is an app box"]
 
 
+def _tenant_slug(tenant, org: str) -> str:
+    from sqlalchemy import text
+
+    with tenant.begin() as c:
+        return c.execute(text("SELECT slug FROM organization WHERE id = CAST(:o AS uuid)"),
+                         {"o": org}).scalar()
+
+
+def _rows(cc, org: str) -> dict[str, str]:
+    from sqlalchemy import text
+
+    with cc.begin() as c:
+        return dict(c.execute(text(
+            "SELECT ui.email::text, m.role || '/' || m.status FROM org_membership m "
+            "JOIN user_identity ui ON ui.id = m.user_identity_id "
+            "WHERE m.organization_id = CAST(:o AS uuid)"), {"o": org}).all())
+
+
+def _counts(cc, org: str) -> tuple[int, ...]:
+    from sqlalchemy import text
+
+    with cc.begin() as c:
+        return tuple(c.execute(text(
+            f"SELECT count(*) FROM {t} WHERE organization_id = CAST(:o AS uuid)"),
+            {"o": org}).scalar()
+            for t in ("credit_ledger", "seat_grant", "seat_assignment", "org_subscription",
+                      "org_membership"))
+
+
 @r8
-def test_a_kaveri_owner_is_a_plain_member_of_the_paying_org(engines):
-    """The Kaveri job never makes an owner or an admin of Dewin's Console org."""
+def test_two_tenant_orgs_end_in_two_console_orgs(engines, monkeypatch):
+    """Kaveri gets its own Console org by its slug, made by the provision door,
+    with the trial, the core seats and the starter credits, and its own roles."""
+    # tests/conftest.py turns the starter grant off. Turn it on here, with no
+    # daily cap, because the shared scratch Console may pass 20 grants a day.
+    monkeypatch.setenv("CUSTOMER_CONSOLE_STARTER_CREDITS", "500")
+    monkeypatch.setenv("CUSTOMER_CONSOLE_STARTER_DAILY_CAP", "0")
+    from customer_console import store
     from sqlalchemy import text
 
     tool = _tool()
     cc, tenant = engines
-    label, _ = _box(cc)
-    d_owner, k_owner, k_admin = _emails(3)
+    label, dep = _box(cc)
+    (d_owner,) = _emails(1)
+    k_owner, k_admin, k_member, k_invited = _emails(4)
     dewin = _tenant_org(tenant, [(d_owner, "owner", "active")])
-    kaveri = _tenant_org(tenant, [(k_owner, "owner", "active"), (k_admin, "admin", "active")])
+    kaveri = _tenant_org(tenant, [(k_owner, "owner", "active"), (k_admin, "admin", "active"),
+                                  (k_member, "member", "active"),
+                                  (k_invited, "member", "invited")])
     dewin_cc, org_key = _console_org_with_key(cc, deployment_id=None)
-    from customer_console import store
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
+                            slug_orgs=[kaveri], org_key=org_key)
+    assert ok, lines
+    with cc.begin() as c:
+        kaveri_cc = c.execute(text(
+            "SELECT id::text FROM organization WHERE slug = :s"),
+            {"s": _tenant_slug(tenant, kaveri)}).scalar()
+        assert store.current_placement(c, org_id=kaveri_cc) == dep
+        sub = c.execute(text("SELECT status FROM org_subscription "
+                             "WHERE organization_id = CAST(:o AS uuid)"), {"o": kaveri_cc}).scalar()
+        seats = c.execute(text("SELECT sum(quantity_purchased) FROM seat_grant "
+                               "WHERE organization_id = CAST(:o AS uuid)"), {"o": kaveri_cc}).scalar()
+        credits = c.execute(text("SELECT count(*) FROM credit_ledger "
+                                 "WHERE organization_id = CAST(:o AS uuid)"), {"o": kaveri_cc}).scalar()
+    assert kaveri_cc != dewin_cc
+    assert sub == "trial" and seats == 4 and credits == 1
+    assert _rows(cc, kaveri_cc) == {k_owner: "owner/active", k_admin: "admin/active",
+                                    k_member: "member/active", k_invited: "member/invited"}
+    assert set(_rows(cc, dewin_cc)) == {d_owner}
+    assert f"console_org={kaveri_cc} placement=provisioned members=4 added=3" in lines[1]
 
-    # The Kaveri owner is already a plain member of Dewin on the Console.
+
+@r8
+def test_a_kaveri_row_in_dewins_org_is_deleted_once(engines):
+    """The old guest rows go, a person in both tenant orgs keeps the Dewin row,
+    and a row in any other Console org stays."""
+    from customer_console import store
+    from sqlalchemy import text
+
+    tool = _tool()
+    cc, tenant = engines
+    label, dep = _box(cc)
+    d_owner, k_owner, k_member, both = _emails(4)
+    dewin = _tenant_org(tenant, [(d_owner, "owner", "active"), (both, "member", "active")])
+    kaveri = _tenant_org(tenant, [(k_owner, "owner", "active"), (k_member, "member", "active")])
+    dewin_cc, org_key = _console_org_with_key(cc, deployment_id=dep)
+    other_cc, _ = _console_org_with_key(cc, deployment_id=None)  # not placed here
     with cc.begin() as c:
-        ident = store.ensure_identity(c, email=k_owner)
-        c.execute(text(
-            "INSERT INTO org_membership (organization_id, user_identity_id, role, status) "
-            "VALUES (CAST(:o AS uuid), CAST(:i AS uuid), 'member', 'active')"),
-            {"o": dewin_cc, "i": ident})
-    for _ in range(2):  # a second boot raises nothing either
-        ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
-                                slug_orgs=[kaveri], org_key=org_key)
-        assert ok, lines
-    assert "raised=0" in lines[1]
+        for email in (k_owner, k_member):  # the guest rows of task 5999
+            ident = store.ensure_identity(c, email=email)
+            for org in (dewin_cc, other_cc):
+                c.execute(text(
+                    "INSERT INTO org_membership (organization_id, user_identity_id, role, status) "
+                    "VALUES (CAST(:o AS uuid), CAST(:i AS uuid), 'member', 'active')"),
+                    {"o": org, "i": ident})
+        ident = store.ensure_identity(c, email=k_member)
+        store.grant_seats(c, org_id=dewin_cc, plan_slug="core", quantity=5, reason="manual")
+        store.try_assign_seat(c, org_id=dewin_cc, plan_slug="core", identity_id=ident,
+                              source="core")
+
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
+                            slug_orgs=[kaveri], org_key=org_key)
+    assert ok, lines
+    assert "deleted=2" in lines[1]
+    assert set(_rows(cc, dewin_cc)) == {d_owner, both}
+    assert set(_rows(cc, other_cc)) == {k_owner, k_member}
     with cc.begin() as c:
-        rows = dict(c.execute(text(
-            "SELECT ui.email::text, m.role FROM org_membership m "
-            "JOIN user_identity ui ON ui.id = m.user_identity_id "
-            "WHERE m.organization_id = CAST(:o AS uuid)"), {"o": dewin_cc}).all())
-    assert rows == {d_owner: "owner", k_owner: "member", k_admin: "member"}
+        live = c.execute(text(
+            "SELECT count(*) FROM seat_assignment WHERE organization_id = CAST(:o AS uuid) "
+            "AND released_at IS NULL AND user_identity_id = CAST(:i AS uuid)"),
+            {"o": dewin_cc, "i": ident}).scalar()
+        assert live == 0  # the seat of a deleted row is released, never deleted
+        for e in (k_owner, k_member):
+            vis = store.deployment_visible_orgs(c, deployment_id=dep, email=e)
+            assert [v["slug"] for v in vis] == [_tenant_slug(tenant, kaveri)]
+
+    # The tenant plane holds each email once (app_user_email_lower_key), so no
+    # person is in both tenant orgs. The keep set still guards the delete: a
+    # Dewin member's row stays even when a slug org list names that person.
+    with cc.begin() as c:
+        gone = tool.drop_slug_rows(
+            c, key_console_org=dewin_cc,
+            members=[tool.TenantMember(email=both, status="active", role="member")],
+            keep_emails={d_owner, both})
+    assert gone == 0 and both in _rows(cc, dewin_cc)
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
+                            slug_orgs=[kaveri], org_key=org_key)
+    assert ok and "deleted=0" in lines[1]
+
+
+@r8
+def test_a_second_run_changes_nothing(engines):
+    tool = _tool()
+    cc, tenant = engines
+    label, _ = _box(cc)
+    (d_owner,) = _emails(1)
+    k_owner, k_member = _emails(2)
+    dewin = _tenant_org(tenant, [(d_owner, "owner", "active")])
+    kaveri = _tenant_org(tenant, [(k_owner, "owner", "active"), (k_member, "member", "invited")])
+    dewin_cc, org_key = _console_org_with_key(cc, deployment_id=None)
+    ok, first = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
+                            slug_orgs=[kaveri], org_key=org_key)
+    assert ok, first
+    from sqlalchemy import text
+
+    with cc.begin() as c:
+        kaveri_cc = c.execute(text("SELECT id::text FROM organization WHERE slug = :s"),
+                              {"s": _tenant_slug(tenant, kaveri)}).scalar()
+    before = (_counts(cc, dewin_cc), _counts(cc, kaveri_cc), _rows(cc, dewin_cc),
+              _rows(cc, kaveri_cc))
+    ok, second = _run_mirror(tool, cc, tenant, label=label, key_org=dewin,
+                             slug_orgs=[kaveri], org_key=org_key)
+    assert ok, second
+    assert (_counts(cc, dewin_cc), _counts(cc, kaveri_cc), _rows(cc, dewin_cc),
+            _rows(cc, kaveri_cc)) == before
+    assert second[0].endswith("added=0 resolved=1 raised=0 deleted=0")
+    assert second[1] == (f"AROH-CC-AI tenant={kaveri} console_org={kaveri_cc} placement=present "
+                         "members=2 added=0 resolved=2 raised=0 deleted=0")

@@ -291,9 +291,9 @@ def lock_seat_capacity(conn: Connection, *, org_id: str, plan_slug: str) -> None
     failure mode of this design is slowness, never an over-assignment.
 
     **Who takes it, stated honestly:** both arms of ``POST /registry/resolve``,
-    via the single ``_allocate_core_seat`` path. ``POST /billing/seats``
-    (``main.py``) still does not, and its race is pre-existing — a finding
-    recorded in ``customer_console.md`` §6 CP-2b, not closed here.
+    via the single ``_allocate_core_seat`` path, and ``POST /billing/seats``
+    (``main.py``) since task 6348, which closed the race that
+    ``customer_console.md`` §6 CP-2b recorded.
     """
     conn.execute(
         text("SELECT pg_advisory_xact_lock(hashtext(:key))"),

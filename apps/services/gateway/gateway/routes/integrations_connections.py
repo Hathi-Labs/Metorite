@@ -280,6 +280,9 @@ class ConnectionsOut(BaseModel):
     #: LNK-5: ``LINK_DOWNLOAD_ON`` is on. The pairing dialog shows its Download
     #: button only when this is true.
     link_download: bool = False
+    #: CONN-11f: ``LINK_DOWNLOAD_MACOS_ON`` and ``LINK_DOWNLOAD_ON`` are on. The
+    #: console shows "Download for macOS" only when this is true.
+    link_download_macos: bool = False
     #: LCJ-1 (task 5677): ``CONNECT_GUIDE_ORGS`` holds the org of the session.
     #: The console shows "Connect Tally" and "Connect Business Central
     #: (on-premises)" only when this is true.
@@ -852,6 +855,7 @@ async def list_connections(
         connections=rows, unavailable=unavailable,
         link_connectors=connector_pairing.link_connector_allowed(user.organization_id),
         link_download=connector_download.download_on(),
+        link_download_macos=connector_download.download_macos_on(),
         connect_guide=connect_guide_allowed(user.organization_id),
     )
 

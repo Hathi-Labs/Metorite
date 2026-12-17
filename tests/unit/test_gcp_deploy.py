@@ -137,6 +137,8 @@ def test_every_staging_off_switch_is_off_here():
 RENDER_OFF_BY_DEFAULT = {
     "{{var:EMAIL_OTP_ENABLED}}": "false",
     "{{var:EMAIL_SYNC_ENABLED}}": "false",
+    # Task 6336: the metadata key aroh-self-signup. A missing key is off.
+    "{{var:SELF_SERVE_SIGNUP}}": "false",
 }
 
 
@@ -148,6 +150,25 @@ def test_email_sign_in_is_off_unless_the_metadata_says_on():
     assert 'case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fail' in render
     assert '[EMAIL_OTP_ENABLED]="$email_otp"' in render
     assert '[EMAIL_OTP_FROM]="no-reply@$base"' in render
+
+
+def test_microsoft_verified_domain_is_off_unless_the_metadata_says_on():
+    """Task 6349 (nOAuth). The render writes the Entra check as true only for
+    aroh-microsoft-verified-domain=on. A missing key is OFF, and any other
+    value stops it. Production does not set it: the Entra app must emit the
+    optional claim xms_edov first (README.md §5d)."""
+    render = _read(GCP / "render_env.sh")
+    assert 'ms_verified="$(md_key instance/attributes/aroh-microsoft-verified-domain)" || exit 1' in render
+    assert ('case "${ms_verified:-off}" in on) ms_verified=true ;; off) ms_verified=false ;; *) fail'
+            in render)
+    assert '[MICROSOFT_VERIFIED_DOMAIN]="$ms_verified"' in render
+    wb = _names(_read(ENV / "workbench.env.local.template"), commented=False)
+    assert wb["AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN"] == "{{var:MICROSOFT_VERIFIED_DOMAIN}}"
+    infra = _read(GCP / "infra.sh")
+    assert 'm="$m,aroh-microsoft-verified-domain=${AROH_MICROSOFT_VERIFIED_DOMAIN:-off}"' in infra
+    for conf in ("gcp.conf", "gcp.prod.conf"):
+        active = [ln for ln in _read(GCP / conf).splitlines() if ln.startswith("AROH_MICROSOFT_VERIFIED_DOMAIN=")]
+        assert active == [], (conf, active)
 
 
 def test_microsoft_and_email_sign_in_read_optional_secrets():
@@ -972,18 +993,19 @@ def test_a_setting_in_the_shell_never_reaches_the_metadata(tmp_path: Path, conf:
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
 def test_email_sign_in_switch_is_off_in_the_metadata_by_default(tmp_path: Path, conf: str):
-    """AROH-8 (task 5001). Neither settings file turns email sign-in on, and
-    an exported AROH_EMAIL_OTP never reaches the metadata. The key is always
-    written: add-metadata never removes a key, so an absent key would keep
-    an old `on` after a revert (review finding P2)."""
+    """AROH-8 (task 5001). Only the conf sets email sign-in: prod is on (task
+    6336, 2026-12-15) and the test stack is off. An exported AROH_EMAIL_OTP
+    never reaches the metadata. The key is always written: add-metadata never
+    removes a key, so an absent key would keep an old `on` after a revert."""
+    want, other = ("on", "off") if conf == "gcp.prod.conf" else ("off", "on")
     bin_dir = _fake_gcloud(tmp_path)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
-           "AROH_EMAIL_OTP": "on"}
+           "AROH_EMAIL_OTP": other}
     r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
                        encoding="utf-8", env=env, timeout=60)
     assert r.returncode == 0, r.stderr
     out = r.stdout.replace("\\,", ",")
-    assert "aroh-email-otp=off" in out and "aroh-email-otp=on" not in out
+    assert f"aroh-email-otp={want}" in out and f"aroh-email-otp={other}" not in out
 
 
 # ── AROH-7b (task 4927): the MCP edge, dark, behind mcp.<base> ───────────────
@@ -994,9 +1016,12 @@ EDGE_ENV = ENV / "agent_edge.env.template"
 EDGE_ALLOWED = {
     "DATABASE_URL", "PGSSLROOTCERT", "DB_POOL_SIZE", "DB_MAX_OVERFLOW",
     "AGENT_ISSUER", "AGENT_RESOURCE", "AGENT_AUTHORIZE_URL", "APP_PUBLIC_URL", "BRAND",
+    # CONN-11d and CONN-11e (tasks 6375, 6376): the edge is on.
+    "AGENT_ACCESS_ENABLED", "AGENT_EDGE_SIGNING_KEY", "REDIS_URL", "LINK_CONNECTOR_ORGS",
+    "CONNECTOR_DIST_DIR", "LINK_DOWNLOAD_ON",
 }
 EDGE_FORBIDDEN = {
-    "AGENT_ACCESS_ENABLED", "AGENT_EDGE_SIGNING_KEY", "AGENT_EDGE_SIGNING_KEY_PREVIOUS",
+    "AGENT_EDGE_SIGNING_KEY_PREVIOUS",
     "GATEWAY_INTERNAL_TOKEN", "LITELLM_MASTER_KEY", "ACB_MASTER_KEY", "GATEWAY_SESSION_SECRET",
     "PGPASSWORD", "AGENT_ACCESS_WRITES_ENABLED", "DB_SYNC_POOL_SIZE", "DB_SYNC_MAX_OVERFLOW",
 }
@@ -1005,14 +1030,18 @@ EDGE_FORBIDDEN = {
 def test_the_edge_env_holds_only_its_names():
     names = _names(_read(EDGE_ENV), commented=False)
     assert set(names) == EDGE_ALLOWED
+    # The edge is on (CONN-11d), for every org (owner decision, 2026-12-17).
+    assert names["AGENT_ACCESS_ENABLED"] == "true"
+    assert names["LINK_CONNECTOR_ORGS"] == "*"
     # Not even a commented line names a forbidden setting with a value.
     every = _names(_read(EDGE_ENV), commented=True)
     assert not EDGE_FORBIDDEN & set(every)
     assert not any(n.endswith("_API_KEY") for n in every), "no provider key in the edge env"
-    # Only the DSN reads a secret, and it is the one of the gateway.
+    # Two secrets only: the DSN password of the gateway, and the signing key of
+    # the edge. The key is optional, so a missing secret renders blank (fail closed).
     body = "\n".join(ln for ln in _read(EDGE_ENV).splitlines() if not ln.lstrip().startswith("#"))
     secrets = {arg for kind, arg in PLACEHOLDER.findall(body) if kind.startswith("secret")}
-    assert secrets == {"db-app-password"}
+    assert secrets == {"db-app-password", "agent-edge-signing-key"}
 
 
 def test_the_edge_uses_the_gateway_dsn_and_one_connection():
@@ -1065,11 +1094,17 @@ def test_the_dark_fence_catches_each_form():
 
 
 def test_no_deploy_gcp_file_turns_agent_access_on():
+    # CONN-11d: the edge is on, and ONLY its own env template says so. Any other
+    # file that turns agent access on is a second switch, and a defect.
     files = [p for p in sorted(GCP.rglob("*")) if p.is_file()]
     files.append(HOSTINGER / "acb-agent-edge.service")
     files += sorted(p for p in (HOSTINGER / "acb-agent-edge.service.d").rglob("*") if p.is_file())
-    hits = {str(p.relative_to(ROOT)): h for p in files if (h := _agent_access_hits(_read(p), p.suffix))}
-    assert not hits, f"a file turns agent access on, and the edge must stay dark: {hits}"
+    # A line that only READS the flag, as deploy.sh does to choose its probe, is no switch.
+    hits = {str(p.relative_to(ROOT)): h for p in files
+            if p != EDGE_ENV and (h := [ln for ln in _agent_access_hits(_read(p), p.suffix)
+                                        if "(val AGENT_ACCESS_ENABLED" not in ln])}
+    assert not hits, f"a file other than the edge env turns agent access on: {hits}"
+    assert _agent_access_hits(_read(EDGE_ENV), EDGE_ENV.suffix), "the edge env must turn it on"
 
 
 def test_caddy_serves_the_mcp_host_to_the_edge():
@@ -1118,24 +1153,28 @@ def test_deploy_checks_the_edge_before_anything_changes():
     assert "-H 'Metadata-Flavor: Google' http://169.254.169.254/" in deploy
 
 
-def test_deploy_restarts_the_dark_edge_last_and_goes_on():
+def test_deploy_restarts_the_edge_right_after_the_gateway_and_fails_closed():
     deploy = _read(GCP / "deploy.sh")
-    console = deploy.index("wait_ready acb-operator-console http://127.0.0.1:3002/ 90")
+    gateway = deploy.index("wait_ready acb-gateway http://127.0.0.1:8080/health")
     restart = deploy.index("systemctl restart acb-agent-edge.service")
+    console = deploy.index("wait_ready acb-operator-console http://127.0.0.1:3002/ 90")
     seed = deploy.index("# ── 8. The demo seed")
-    assert deploy.index("wait_ready acb-gateway http://127.0.0.1:8080/health") < console < restart < seed
+    # The edge restarts right after the gateway, before the two surfaces of people.
+    assert gateway < restart < console < seed
     assert deploy.count("systemctl restart acb-agent-edge.service") == 1
-    block = deploy[restart:seed]
+    block = deploy[restart:console]
     assert "edge_url=http://127.0.0.1:8091/.well-known/oauth-authorization-server" in deploy
-    # A 404 counts as up: the dark edge answers 404 on every route.
-    assert '[[ "$edge_code" =~ ^[234][0-9][0-9]$ ]]' in block
-    # While the edge is dark, its failure does not stop the deploy.
-    assert "fail " not in block and "wait_up " not in block and "wait_ready " not in block
+    # With the flag on, only a 200 counts as up. Dark, a 2xx to 4xx still did.
+    assert "edge_want='^200$'" in deploy and "edge_want='^[234][0-9][0-9]$'" in deploy
+    assert '[[ "$edge_code" =~ $edge_want ]]' in block
+    # The edge fails closed, and the metadata key aroh-edge-required turns that off.
+    assert "aroh-edge-required" in deploy
+    assert 'fail "acb-agent-edge did not come up' in block
     assert "journalctl -u acb-agent-edge" in block
     assert "printf 'AROH-EDGE state=%s http=%s\\n' \"$edge_state\"" in block
-    # The comment says what must change when agent access turns on.
+    # The comment says the edge restarts right after the gateway and fails closed.
     head = deploy[deploy.index("# The MCP edge (AROH-7b"):restart]
-    assert "must stop" in head and "right after the" in head
+    assert "RIGHT AFTER" in head and "FAILS CLOSED" in head
 
 
 def test_deploy_prints_the_edge_evidence():
@@ -1229,9 +1268,11 @@ def test_the_deploy_registers_its_box_and_mints_no_key():
     # The token goes to a root-only temp file, then to the key file. Never stdout.
     assert '> "$tmp" 2>>"$err" </dev/null; then' in cc_key
     assert "umask 077" in cc_key and 'mv -f "$tmp" "$key_file"' in cc_key
-    # It never asks for provision: a self-signup org must start with no AI.
-    caps = re.search(r'CC_KEY_CAPS="\$\{CC_KEY_CAPS:-([a-z_,]+)\}"', cc_key)
-    assert caps and "provision" not in caps.group(1).split(",")
+    # Task 6336: it asks for provision only while aroh-self-signup is on,
+    # because then the signup mirrors a new org onto the Console.
+    base = re.search(r'CC_KEY_BASE_CAPS="([a-z_,]+)"', cc_key)
+    assert base and "provision" not in base.group(1).split(",")
+    assert 'on) CC_KEY_CAPS="${CC_KEY_CAPS:-$CC_KEY_BASE_CAPS,provision}" ;;' in cc_key
     assert '"$console_label" "$API_URL"' in step, "the label and the address of THIS stack"
     # The database URL holds a password. It never goes on a command line.
     assert "export_names" in step and "--database" not in step
@@ -1738,14 +1779,16 @@ def test_outlook_connect_is_on_only_when_the_metadata_says_on():
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("conf", ["gcp.prod.conf", "gcp.conf"])
 def test_outlook_connect_reaches_the_metadata_only_from_the_conf(tmp_path: Path, conf: str):
-    """Both confs keep Outlook off today. An exported AROH_OUTLOOK_CONNECT
-    never reaches the metadata, and the key is always written."""
+    """The conf alone sets Outlook: prod is on (task 6336, 2026-12-15) and the
+    test stack is off. An exported AROH_OUTLOOK_CONNECT never reaches the
+    metadata, and the key is always written."""
+    want, other = ("on", "off") if conf == "gcp.prod.conf" else ("off", "on")
     bin_dir = _fake_gcloud(tmp_path)
     env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": conf,
-           "AROH_OUTLOOK_CONNECT": "on"}
+           "AROH_OUTLOOK_CONNECT": other}
     r = subprocess.run(["bash", str(GCP / "infra.sh"), "plan"], capture_output=True, text=True,
                        encoding="utf-8", env=env, timeout=60)
     assert r.returncode == 0, r.stderr
     out = r.stdout.replace("\\,", ",")
-    assert "aroh-outlook-connect=off" in out
-    assert "aroh-outlook-connect=on" not in out
+    assert f"aroh-outlook-connect={want}" in out
+    assert f"aroh-outlook-connect={other}" not in out

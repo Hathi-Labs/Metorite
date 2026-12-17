@@ -1,0 +1,21 @@
+# The release agent of the Aroh VM (AROH-ZDT, task 6362).
+#
+# It runs `infra.sh release` and `rollback` requests from the instance
+# metadata, as root, with no SSH. deploy/gcp/aroh-ops-agent.sh says how.
+# bootstrap.sh installs it and starts it. It never restarts it, so a release
+# that the agent runs never stops the agent under itself. The agent restarts
+# itself between two runs when a release installed a new copy of it.
+# Fence: tests/unit/test_aroh_release_agent.py.
+[Unit]
+Description=Aroh: run release requests from the instance metadata (no SSH)
+Wants=network-online.target
+After=network-online.target google-guest-agent.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /usr/local/lib/aroh/ops-agent.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

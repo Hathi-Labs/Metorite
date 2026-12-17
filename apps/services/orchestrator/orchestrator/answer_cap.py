@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-__all__ = ["RunSteps", "stop_line"]
+__all__ = ["RunSteps", "budget_line", "stop_line"]
 
 #: The code of ``acb_llm.run_errors`` that this module answers.
 CODE = "answer_cap"
@@ -105,3 +105,17 @@ def stop_line(steps: RunSteps, *, kept: bool) -> str:
         parts.append(f"So far I finished {count}{where}.")
     parts.append(_NEXT_KEPT if kept else _NEXT_LOST)
     return " ".join(parts)
+
+
+def budget_line(code: str | None) -> str:
+    """The one line of a batch run that a budget refusal stopped (task 6368).
+
+    The server writes it, with no model call. ``credits`` (a 402) is the
+    sentence of ``acb_llm.routed.OUT_OF_CREDITS``. ``answer_cap`` and
+    ``credit_cap`` are the :func:`stop_line` of a run that kept nothing,
+    because a batch run saves no session."""
+    if code == "credits":
+        from acb_llm.routed import OUT_OF_CREDITS
+
+        return str(OUT_OF_CREDITS)
+    return stop_line(RunSteps(), kept=False)
