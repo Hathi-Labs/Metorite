@@ -141,8 +141,13 @@ case "${router_serving:-off}" in on) router_serving=true ;; off) router_serving=
 link_download=false
 dist_state="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("state") or "")' \
   "$GCP_DIR/connector_dist.json")" || fail "could not read the pin $GCP_DIR/connector_dist.json"
-if [ "$dist_state" = published ]; then link_download=true; fi
-note "the connector pin says '${dist_state:-none}': LINK_DOWNLOAD_ON=$link_download"
+dist_link="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("link_url") or "")' \
+  "$GCP_DIR/connector_dist.json")" || fail "could not read the pin $GCP_DIR/connector_dist.json"
+# The installer of the pin pairs with the host in link_url. A box on another
+# base host (the test stack) would hand out an installer that pairs with
+# production, so its download stays off.
+if [ "$dist_state" = published ] && [ "$dist_link" = "https://mcp.$base" ]; then link_download=true; fi
+note "the connector pin says '${dist_state:-none}' for '${dist_link:-none}': LINK_DOWNLOAD_ON=$link_download"
 # Metorite parity (task 6346, Ishaan 2026-12-15). Two metadata keys, each
 # `on` or `off`, and a missing key is OFF. `on` merges an overlay of
 # deploy/gcp/parity/ into the env file of the gateway (README.md §5c):

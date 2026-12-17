@@ -182,20 +182,25 @@ def _render_block() -> str:
 
 @needs_bash
 @pytest.mark.parametrize(
-    "state,want",
+    "state,base,want",
     [
-        ("unpublished", "false"),
-        ("published", "true"),
-        ("draft", "false"),
-        ("", "false"),
+        ("unpublished", "aroh.si", "false"),
+        ("published", "aroh.si", "true"),
+        ("draft", "aroh.si", "false"),
+        ("", "aroh.si", "false"),
+        # A box on another base host (the test stack) must not hand out an
+        # installer that pairs with production.
+        ("published", "34-1-2-3.sslip.io", "false"),
     ],
 )
-def test_the_render_turns_the_download_on_only_for_a_published_pin(tmp_path, state, want):
-    (tmp_path / "connector_dist.json").write_text(json.dumps({"state": state}), encoding="utf-8")
+def test_the_render_turns_the_download_on_only_for_a_published_pin(tmp_path, state, base, want):
+    pin = {"state": state, "link_url": "https://mcp.aroh.si"}
+    (tmp_path / "connector_dist.json").write_text(json.dumps(pin), encoding="utf-8")
     script = tmp_path / "r.sh"
     script.write_text(
         "set -euo pipefail\n"
         f"GCP_DIR='{tmp_path.as_posix()}'\n"
+        f"base='{base}'\n"
         'fail() { echo "FAIL $*" >&2; exit 1; }\n'
         'note() { echo "NOTE $*" >&2; }\n'
         + _render_block().replace("python3 -I", f"'{sys.executable}' -I")
@@ -208,6 +213,13 @@ def test_the_render_turns_the_download_on_only_for_a_published_pin(tmp_path, sta
     )
     assert r.returncode == 0, r.stderr
     assert r.stdout == want
+
+
+def test_no_comment_line_holds_a_signing_key_value():
+    # A commented line must name no value for the signing key either.
+    for ln in _read(EDGE_TPL).splitlines():
+        if ln.lstrip().startswith("#"):
+            assert "AGENT_EDGE_SIGNING_KEY=" not in ln, ln
 
 
 def test_the_aroh_pin_names_the_aroh_brand_and_host():
