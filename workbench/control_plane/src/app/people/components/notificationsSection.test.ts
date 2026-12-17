@@ -251,3 +251,19 @@ describe("Hide details on the lock screen (WS-66 RE-9a)", () => {
     expect(await saveFeedPref("hide_push_details", true)).toBeNull();
   });
 });
+
+describe("a failure that names a browser address (task 6379)", () => {
+  const draw = (note: { ok: boolean; message: string; copy?: string }) =>
+    renderToStaticMarkup(
+      createElement(NotificationsPanel, {
+        view: { kind: "ready", on: false }, busy: false, note, onToggle: () => {}, onTest: () => {},
+      }),
+    );
+
+  it("draws the note and a Copy button under it", () => {
+    const html = draw({ ok: false, message: "Open brave://settings/privacy.", copy: "brave://settings/privacy" });
+    expect(html).toContain("Open brave://settings/privacy.");
+    expect(html).toContain("Copy address");
+    expect(draw({ ok: false, message: "No address here." })).not.toContain("Copy address");
+  });
+});
