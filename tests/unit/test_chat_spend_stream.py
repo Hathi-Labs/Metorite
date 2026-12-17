@@ -232,16 +232,46 @@ def _offline(monkeypatch) -> None:
     monkeypatch.setattr(llm_client, "token_cost_usd", _no_price)
 
 
+#: 100k in (40k of them cached) and 10k out, by the online rates of 17 Dec.
+OFFLINE_USD = {
+    "hydrogen": 60_000 * 1.5e-06 + 40_000 * 7.5e-08 + 10_000 * 7.5e-06,
+    "argon": 60_000 * 4e-06 + 40_000 * 2e-07 + 10_000 * 2e-05,
+}
+
+
 @pytest.mark.parametrize("name", ["gemini-4-hydrogen", "vertex_ai/gemini-4-hydrogen",
                                   "gemini/gemini-4-argon", "gemini-4-argon"])
 def test_an_offline_box_prices_the_aroh_models_by_the_fallback(monkeypatch, name):
-    from acb_llm.client import token_cost_usd
-
-    online = token_cost_usd(f"vertex_ai/{name.rsplit('/', 1)[-1]}", 100_000, 10_000, cached=40_000)
     _offline(monkeypatch)
     reply = ChatResponse(messages=[], model=name,
                          usage_details={**USAGE, "cache_read_input_token_count": 40_000})
-    assert answer_limits.usd_of(reply, "") == pytest.approx(online, rel=1e-9)
+    want = OFFLINE_USD["hydrogen" if "hydrogen" in name else "argon"]
+    assert answer_limits.usd_of(reply, "") == pytest.approx(want, rel=1e-9)
+
+
+@pytest.mark.parametrize("model", ["gemini-4-hydrogen", "gemini-4-argon"])
+def test_the_fixed_rates_equal_the_online_map(model):
+    from acb_llm.client import token_cost_usd
+
+    try:
+        online = token_cost_usd(f"vertex_ai/{model}", 100_000, 10_000, cached=40_000)
+    except Exception:
+        pytest.skip("this box has the bundled price map only")
+    assert answer_limits._fallback_price(model, 100_000, 10_000, 40_000) == pytest.approx(online)
+
+
+def test_the_map_wins_over_the_fixed_rate_for_a_bare_name(monkeypatch):
+    """Review P2: a bare served name must reach the vertex_ai/ map price."""
+    from acb_llm import client as llm_client
+
+    def _priced(model: str, *a: Any, **k: Any) -> float:
+        if model == f"vertex_ai/{MODEL}":
+            return 999.0
+        raise ValueError(model)
+
+    monkeypatch.setattr(llm_client, "token_cost_usd", _priced)
+    reply = ChatResponse(messages=[], model=MODEL, usage_details=dict(USAGE))
+    assert answer_limits.usd_of(reply, "") == 999.0
 
 
 def test_an_offline_streamed_answer_still_reaches_the_limit(monkeypatch, spend_on, turn):

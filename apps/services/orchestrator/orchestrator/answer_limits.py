@@ -229,9 +229,7 @@ def _price(
             resolved, prompt, completion, cached=cached, written=written,
         ))
     except Exception:
-        cost = None
-    if cost is None or (cost == 0 and (prompt or completion)):
-        return _fallback_price(model, prompt, completion, cached)
+        return None
     return cost
 
 
@@ -340,6 +338,12 @@ def usd_of(response: Any, run_model: str = "") -> float | None:
         # A zero price for tokens that were spent is no price (review P2):
         # litellm gives 0.0 for an id it does not know under a known prefix.
         if cost is not None and (cost > 0 or not (prompt or completion)):
+            return cost
+    # Only when the map priced no name: the fixed rates of the Aroh models
+    # (review: the map must win, so this comes after every name).
+    for model in (*names, _resolved(run_model) if run_model else ""):
+        cost = _fallback_price(model, prompt, completion, cached)
+        if cost is not None:
             return cost
     return None
 
