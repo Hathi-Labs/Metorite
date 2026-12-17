@@ -36,6 +36,7 @@ import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import Icon from "@/components/Icon";
+import PushCopyAddress from "@/components/PushCopyAddress";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import ThemeToggle, { ThemeToggleMenuItem } from "@/components/ThemeToggle";
@@ -173,6 +174,8 @@ export interface AccountPushView {
   busy: string | null;
   error: string | null;
   turnOn: (email: string, slot: number | null) => void;
+  /** An address in `error` that the member copies. */
+  errorCopy?: string | null;
 }
 
 /** The words of each row state that draws. */
@@ -203,6 +206,7 @@ export function useAccountPush(open: boolean, enabled: boolean): AccountPushView
   }, [enabled]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorCopy, setErrorCopy] = useState<string | null>(null);
   // Bumped after a good Turn on, so the effect reads the reach again.
   const [round, setRound] = useState(0);
   useEffect(() => {
@@ -224,15 +228,19 @@ export function useAccountPush(open: boolean, enabled: boolean): AccountPushView
     const run = turnOnFor(slot);
     setBusy(email);
     setError(null);
+    setErrorCopy(null);
     void run.then(
       (res) => {
         setBusy(null);
         if (res.ok) setRound((n) => n + 1);
-        else if (res.reason !== "dismissed") setError(res.message);
+        else if (res.reason !== "dismissed") {
+          setError(res.message);
+          setErrorCopy(res.copy ?? null);
+        }
       },
       () => {
         setBusy(null);
-        setError(`${productName()} could not turn on notifications. Try again.`);
+        setError(`${productName()} could not turn on notifications. Reload the page, then turn them on again.`);
       },
     );
   };
@@ -240,6 +248,7 @@ export function useAccountPush(open: boolean, enabled: boolean): AccountPushView
     rowOf: (email) => pushViewRow(reach, expected, email, pushSupport(), permissionState()),
     busy,
     error,
+    errorCopy,
     turnOn,
   };
 }
@@ -1094,6 +1103,11 @@ export function AccountFootMenu({
           {/* A Turn on that failed says so under the current account. */}
           {g.id === "current" && blocked && <p data-account-push-help="" className="px-4 pb-3 text-xs text-muted-foreground">{BLOCKED_STEP}</p>}
           {g.id === "current" && push?.error && <p role="alert" className="px-4 pb-3 text-xs text-destructive">{push.error}</p>}
+          {g.id === "current" && push?.error && push.errorCopy && (
+            <div className="px-4 pb-3">
+              <PushCopyAddress value={push.errorCopy} />
+            </div>
+          )}
         </div>
       ))}
       {/* Only a test render, with no `AccountFoot` above, draws it here. */}
