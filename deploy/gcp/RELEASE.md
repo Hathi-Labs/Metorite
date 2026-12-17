@@ -76,7 +76,11 @@ before it and the new one.
 ## 4. The order of `release.sh release <sha>`
 
 1. `release_dir.sh prepare`: the folder of the new sha.
-2. `bootstrap.sh`: the units and Caddy, as at a boot. ⚠️ Caddy restarts when
+2. `bootstrap.sh`: Caddy and the packages, as at a boot. It installs no
+   unit. It keeps the unit files of the new sha in
+   `/usr/local/lib/aroh/units/<sha>`. Each live unit gets the files of its
+   own folder when it starts in the switch. So a refusal or a rollback
+   keeps the unit files of the code that runs (task 6378). ⚠️ Caddy restarts when
    its rendered file changed. That is the first release (the side ports).
    It is also the first release after each change of the template. Each
    restart is a blip of about 1 to 2 seconds on all sites.

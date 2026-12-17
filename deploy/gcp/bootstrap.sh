@@ -146,19 +146,21 @@ note "acb gets no answer from 169.254.169.254. OK."
 # acb-agent-edge gets its Hostinger sandbox (50-hardening.conf) and a GCP
 # drop-in that closes the metadata server to it. Its env file sets no
 # AGENT_ACCESS_ENABLED, so every route answers 404 (render_env.sh).
+# units.sh keeps the files as the unit set of the sha of this clone. A
+# release (release.sh) sets AROH_UNITS_STAGE_ONLY=1: the set waits, and the
+# switch installs it when the live units start on the new folder (task 6378).
 say "8. The systemd units"
-UNITS=(acb.service acb-customer-console.service acb-gateway.service acb-workbench.service acb-operator-console.service
-       acb-agent-edge.service)
-for u in "${UNITS[@]}"; do
-  install -m 0644 "$HOSTINGER_DIR/$u" "/etc/systemd/system/$u"
-  install -d -m 0755 "/etc/systemd/system/$u.d"
-  for c in "$HOSTINGER_DIR/$u.d"/*.conf "$GCP_DIR/units/$u.d"/*.conf; do
-    [ -f "$c" ] && install -m 0644 "$c" "/etc/systemd/system/$u.d/"
-  done
-done
-systemctl daemon-reload
-for u in "${UNITS[@]}"; do systemctl enable "$u" >/dev/null 2>&1; done
-note "installed and enabled: ${UNITS[*]}"
+# shellcheck source=deploy/gcp/units.sh
+. "$GCP_DIR/units.sh"
+units_stage "$(src_sha)" "$SRC" || fail "the unit set of $(src_sha | cut -c1-12) could not be stored"
+if [ "${AROH_UNITS_STAGE_ONLY:-}" = 1 ]; then
+  note "stored the unit set of $(src_sha | cut -c1-12). The switch installs it."
+else
+  units_install "$(src_sha)" || fail "the unit set of $(src_sha | cut -c1-12) could not be installed"
+  systemctl daemon-reload
+  for u in "${LIVE_UNITS[@]}"; do systemctl enable "$u" >/dev/null 2>&1; done
+  note "installed and enabled: ${LIVE_UNITS[*]}"
+fi
 
 # ── 9. Caddy ────────────────────────────────────────────────────────────────
 say "9. Caddy"

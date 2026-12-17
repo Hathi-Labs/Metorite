@@ -44,6 +44,8 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=deploy/gcp/switch.sh
 . "$GCP_DIR/switch.sh"
+# shellcheck source=deploy/gcp/units.sh
+. "$GCP_DIR/units.sh"
 require_aroh_vm
 
 cmd="${1:-}"
@@ -220,8 +222,14 @@ zdr_live_stop() {
 }
 
 # The live units start on the folder that /opt/acb/app names now, back
-# ends first, each one waited for.
+# ends first, each one waited for. They start with the unit set of that
+# folder (units.sh), so a step that goes back, or a rollback, never starts
+# old code with the unit files of a newer release (task 6378).
 zdr_live_start() {
+  local live_sha
+  live_sha="$(zdr_sha_of "$(zdr_live_dir)")"
+  units_install "$live_sha" \
+    || note "no unit set for ${live_sha:0:12}: the units installed now stay"
   systemctl daemon-reload
   systemctl start acb-customer-console.service
   wait_code acb-customer-console http://127.0.0.1:8090/health 90 '^200$' || return 1
@@ -297,8 +305,11 @@ if [ "$old" = "$dir" ]; then
   exit 0
 fi
 
-say "2. bootstrap.sh"
-bash "$GCP_DIR/bootstrap.sh" || refuse "bootstrap.sh failed"
+say "2. bootstrap.sh (it stores the unit set of ${sha:0:12}, and installs no unit)"
+# The units installed now are the ones the old release runs with. A release
+# from before task 6378 has no set, so it gets one here.
+units_save_installed "$(zdr_sha_of "$old")" || refuse "the unit set of the live release could not be saved"
+AROH_UNITS_STAGE_ONLY=1 bash "$GCP_DIR/bootstrap.sh" || refuse "bootstrap.sh failed"
 say "3. The env files of the new folder"
 AROH_APP_DIR="$dir" bash "$GCP_DIR/render_env.sh" || refuse "render_env.sh failed"
 say "4. The build phase in the new folder (the migrations run here)"
@@ -309,4 +320,5 @@ zdr_switch "$dir" || exit 1
 
 say "6. The after phase on the live path"
 AROH_DEPLOY_PHASE=after bash "$GCP_DIR/deploy.sh" || fail "the after phase failed. The switch stands: ${sha:0:12} serves."
+units_prune "$sha" "$(zdr_sha_of "$old")"
 say "Released ${sha:0:12}. The previous release is $(zdr_sha_of "$old" | cut -c1-12): bash deploy/gcp/infra.sh rollback"
