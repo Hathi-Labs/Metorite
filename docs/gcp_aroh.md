@@ -823,8 +823,9 @@ turn it on, add the optional claim `xms_edov` to the Entra app, and set
 
 The tier map of Aroh lives in the database of the Aroh Console, in the
 table `tier_binding`. No file in this repo holds it, and no deploy writes
-it. An operator admin with an elevation binds a tier on
-`operator.aroh.si` → **Tiers**. Metorite has its own Console and its own
+it. An operator admin binds a tier on `operator.aroh.si` → **Tiers**. When
+`OPERATOR_ELEVATION_REQUIRED` is on, the bind also needs an elevation
+(`operator_roles.py`, `POST /catalog/bindings`). Metorite has its own Console and its own
 map, so a bind on Aroh does not change Metorite.
 
 **Vendor keys.** The Console reads a vendor key only from
@@ -844,16 +845,23 @@ The proposed chains of the task `chat`:
 | `tier-powerful` | `gemini/gemini-4-hydrogen` → `anthropic/claude-sonnet-5-5` → `gemini/gemini-3.8-flash` |
 | `tier-fast` | the Gemini model of item 10 → `anthropic/claude-haiku-5-5` |
 
+The code catalog lists the Claude ids and `gemini/gemini-3.5-flash-lite`.
+It does not list `gemini/gemini-4-hydrogen` or `gemini/gemini-3.8-flash`, so
+read their exact ids on `operator.aroh.si` → **Catalog** before the bind.
+
 ⚠️ The window of a tier is the smallest window over its chain
 (`router.tier_windows`). A Claude step with a smaller window than Hydrogen
 makes the gateway budget each prompt of that tier to the Claude window.
 
 **Flash-Lite on `tier-fast` (item 10).** The "what kind?" classifier
-(`acb_skills.tier_policy.SYSTEM_ONE_TIER`) and the email labels run on
-`tier-fast`, and no setting moves them to another tier. So a change of
-`tier-fast` moves every `tier-fast` job of Aroh: also the email brief, the
-insights, the first draft rung and the task capture from mail. The gate is
-the eval arm `e_fastlite` of task 6393: the Aroh map with only `tier-fast`
+(`acb_skills.tier_policy.SYSTEM_ONE_TIER`) runs on `tier-fast`, and no
+setting moves it. The email rule picks (the labels) run on `tier-fast` too,
+except when the decide mode is `on`: then Jev answers on `tier-decide`
+(`email/automation/engine.py`). So a change of `tier-fast` moves every
+`tier-fast` job of Aroh. These jobs include the email brief, the insights,
+the draft plan and the task capture from mail.
+
+The gate is the eval arm `e_fastlite` of task 6393: the Aroh map with only `tier-fast`
 on `gemini/gemini-3.5-flash-lite`. Change the map only when that arm shows
 no drop in right answers and no rise in classifier timeouts or errors.
 
