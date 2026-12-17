@@ -4477,7 +4477,8 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
     because a handle that the agent cannot read is a dead end. Call it BEFORE
     the egress and number-check steps, so the middleware is outermost.
 
-    Task 6399: for a run whose org ``SMALL_MESSAGES_ORGS`` names, the same
+    Task 6399: for a run whose org ``SMALL_MESSAGES_ORGS`` and
+    ``SMALL_MESSAGES_CUT_ORGS`` both name, the same
     provider also cuts a long MCP result (:func:`_small_messages_cut`). It then
     goes on each native agent, also with ``TOOL_RESULT_SPILL`` ``off``. An
     agent that the spill does not cover gets ``off`` for its spill part, so
@@ -4524,15 +4525,16 @@ def _apply_tool_result_spill(agents: list[Any], agent_name: str | None) -> None:
 def _small_messages_cut() -> int:
     """Task 6399: the cut of a long tool result for this run, or 0.
 
-    ``SMALL_MESSAGES_RESULT_CHARS`` when ``SMALL_MESSAGES_ORGS`` names the org
-    of the run binding (R5), else 0. A fault reads as 0, so the run keeps
+    ``SMALL_MESSAGES_RESULT_CHARS`` when ``SMALL_MESSAGES_ORGS`` and
+    ``SMALL_MESSAGES_CUT_ORGS`` both name the org of the run binding (R5),
+    else 0. A fault reads as 0, so the run keeps
     each result whole."""
     try:
         from acb_common.settings import small_messages_result_chars
-        from acb_common.small_messages_flag import small_messages_on
+        from acb_common.small_messages_flag import small_messages_cut_on
 
         org = _run_org_or_none()
-        return small_messages_result_chars() if org and small_messages_on(org) else 0
+        return small_messages_result_chars() if org and small_messages_cut_on(org) else 0
     except Exception as exc:  # the class only
         _log.warning("executor.small_messages_check_failed", error=type(exc).__name__)
         return 0

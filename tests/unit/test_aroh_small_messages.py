@@ -40,7 +40,7 @@ pytest.importorskip("agent_framework", reason="MAF not installed")
 
 import acb_common
 from acb_common.db import bind_tenant, release_tenant
-from acb_common.small_messages_flag import small_messages_on
+from acb_common.small_messages_flag import small_messages_cut_on, small_messages_on
 from acb_skills import skill_families as sf
 from acb_skills import tool_packs as tp
 from acb_skills import tool_result_spill as trs
@@ -139,10 +139,14 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     egress._MARKED_SESSIONS.clear()
 
 
-def _flag(monkeypatch: pytest.MonkeyPatch, orgs: str, mode: str = "off") -> None:
-    """Set the flag and the spill mode through the one settings object."""
+def _flag(monkeypatch: pytest.MonkeyPatch, orgs: str, mode: str = "off",
+          cut: str | None = None) -> None:
+    """Set both flags and the spill mode through the one settings object.
+    With no *cut*, ``SMALL_MESSAGES_CUT_ORGS`` takes the value of *orgs*."""
     settings = acb_common.get_settings()
     monkeypatch.setattr(settings, "small_messages_orgs", orgs, raising=False)
+    monkeypatch.setattr(settings, "small_messages_cut_orgs", orgs if cut is None else cut,
+                        raising=False)
     monkeypatch.setattr(settings, "tool_result_spill", mode, raising=False)
 
 
@@ -168,12 +172,29 @@ def test_the_reader_opens_only_a_named_org(
     assert small_messages_on(org) is on
 
 
+@pytest.mark.parametrize(("orgs", "cut", "on"), [
+    ("*", "*", True),
+    (ORG, f"other, {ORG}", True),
+    ("*", "", False),
+    ("", "*", False),
+    ("*", "other", False),
+    ("other", "*", False),
+])
+def test_the_cut_reader_needs_both_lists(
+    monkeypatch: pytest.MonkeyPatch, orgs: str, cut: str, on: bool,
+) -> None:
+    """Mutation: read only one of the two lists -> red."""
+    _flag(monkeypatch, orgs, cut=cut)
+    assert small_messages_cut_on(ORG) is on
+
+
 def test_the_reader_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     def broken() -> Any:
         raise RuntimeError("settings")
 
     monkeypatch.setattr(acb_common, "get_settings", broken)
     assert small_messages_on(ORG) is False
+    assert small_messages_cut_on(ORG) is False
 
 
 def test_the_flag_is_off_in_code_and_the_cut_is_16000() -> None:
@@ -182,6 +203,7 @@ def test_the_flag_is_off_in_code_and_the_cut_is_16000() -> None:
     from acb_common.settings import Settings, small_messages_result_chars
 
     assert FlagRegistry.model_fields["small_messages_orgs"].default == ""
+    assert FlagRegistry.model_fields["small_messages_cut_orgs"].default == ""
     assert Settings.model_fields["small_messages_result_chars"].default == CUT
     assert small_messages_result_chars() == CUT
 
@@ -192,12 +214,13 @@ def test_aroh_turns_it_on_and_metorite_does_not() -> None:
     it. Mutation: drop the template line, or add it to the overlay -> red."""
     aroh = (ROOT / "deploy/gcp/env/app.env.template").read_text(encoding="utf-8")
     assert f"\n{FLAG}=*\n" in aroh
-    for path in ("deploy/gcp/parity/metorite_flags.env", "deploy/gcp/parity/decide.env",
-                 "deploy/gcp/parity/workbench.env", "scripts/dev_up/prod_flags.env",
-                 ".env.example"):
-        file = ROOT / path
-        if file.exists():
-            assert "SMALL_MESSAGES" not in file.read_text(encoding="utf-8"), path
+    # The cut stays off on Aroh until a live MCP eval exists: present, empty.
+    assert re.findall(r"^SMALL_MESSAGES_CUT_ORGS=(.*)$", aroh, re.M) == [""]
+    parity = sorted((ROOT / "deploy/gcp/parity").glob("*"))
+    assert parity, "non-vacuity: the parity overlays exist"
+    for file in [*parity, ROOT / "scripts/dev_up/prod_flags.env", ROOT / ".env.example"]:
+        if file.is_file():
+            assert "SMALL_MESSAGES" not in file.read_text(encoding="utf-8"), file
 
 
 # ── (b) The cut: the text ───────────────────────────────────────────────────
@@ -394,6 +417,37 @@ class TestFlagOff:
         assert (provider.mode, provider.trim_chars) == ("on", 0)
 
 
+class TestCutOff:
+    """``SMALL_MESSAGES_ORGS`` on and ``SMALL_MESSAGES_CUT_ORGS`` off, as on
+    Aroh: the seam is as before, and an MCP result is whole."""
+
+    async def test_the_seam_attaches_nothing_and_logs_nothing(
+            self, bound, monkeypatch) -> None:
+        """Mutation: ignore ``SMALL_MESSAGES_CUT_ORGS`` -> red."""
+        bound()
+        _run_org(monkeypatch)
+        _flag(monkeypatch, "*", cut="")
+        lines: list[str] = []
+        monkeypatch.setattr(trs._log, "info", lambda event, **_kw: lines.append(event))
+        monkeypatch.setattr(ti._log, "info", lambda event, **_kw: lines.append(event))
+        plain, plain_client = _agent(list(SCRIPT), tools=_tools())
+        await plain.run("go")
+        agent, client = _agent(list(SCRIPT), tools=_tools())
+        view = _apply(agent)
+        assert view is agent and not agent.context_providers
+        await view.run("go")
+        assert _tool_texts(client.requests[3]) == [LONG, LONG, "three rows"]
+        assert _sizes(plain_client) == _sizes(client)
+        assert lines == []
+
+    def test_a_spill_view_is_as_before(self, monkeypatch) -> None:
+        _run_org(monkeypatch)
+        _flag(monkeypatch, "*", mode="on", cut="")
+        agent, _ = _agent([], tools=[fetch_small, read_tool_result])
+        [provider] = _apply(agent).context_providers
+        assert (provider.mode, provider.trim_chars) == ("on", 0)
+
+
 class TestFlagOn:
     async def test_only_the_mcp_result_is_cut(self, bound, monkeypatch) -> None:
         """The generic case: any first-party tool stays whole, with no mark
@@ -555,6 +609,45 @@ async def test_through_the_mcp_gate_the_cut_sits_in_one_closed_frame(monkeypatch
     lines = inner.strip("\n").splitlines()
     assert MIDDLE_RE.match(lines[-2]) and lines[-1] == NEXT
     assert len(text) < len(answer)
+
+
+async def test_a_tool_that_the_real_mcp_load_makes_is_cut(bound, monkeypatch) -> None:
+    """A tool that ``RunScopedMCPTool`` loads through MAF's own
+    ``_load_tools_locked``, from a fake session. With both flags on, the
+    seam's cut acts on it. A MAF change to how the load makes the caller
+    turns this red. Mutation: ``_server_made`` gives False -> red."""
+    pytest.importorskip("mcp", reason="mcp not installed")
+    from mcp import types as mcp_types
+    from orchestrator import _maf_mcp
+
+    class _Session:
+        async def list_tools(self, params: Any = None) -> Any:
+            return mcp_types.ListToolsResult(tools=[mcp_types.Tool(
+                name="rows", description="Rows.",
+                inputSchema={"type": "object", "properties": {}})])
+
+    async def _connected(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    bound()
+    _run_org(monkeypatch)
+    _flag(monkeypatch, "*")
+    server = _maf_mcp._run_scoped_tool_class()(name="books", url="http://127.0.0.1:9/mcp")
+    server._ensure_connected = _connected
+    server.session = _Session()
+    await server._load_tools_locked()
+    [loaded] = list(server._functions)
+    assert loaded.additional_properties["_mcp_is_tool"] is True
+    cut = ti._small_messages_cut()
+    assert cut == CUT
+    context = FunctionInvocationContext(function=loaded, arguments={})
+
+    async def call_next() -> None:
+        context.result = LONG
+
+    await SpillToolResults("off", SPILL, PREVIEW, cut).process(context, call_next)
+    assert context.result != LONG and context.result.splitlines()[-1] == NEXT
+    assert trs.TRIMMED_KEY in context.metadata
 
 
 # ── (b) A first-party tool with the MCP marker stays whole ──────────────────
@@ -867,6 +960,18 @@ async def test_flag_on_the_next_turn_loads_the_pack_before_step_1(store, monkeyp
     choice = _choose(nxt)
     assert PACK in choice.slugs and choice.layers[PACK] == "sticky"
     assert FOUND in sf.SKILL_FAMILIES[PACK]["tools"]
+
+
+async def test_the_found_pack_is_sticky_with_the_cut_off(store, monkeypatch) -> None:
+    """Part (a) needs only ``SMALL_MESSAGES_ORGS``. Mutation: make the
+    sticky pack read the cut list too -> red."""
+    _flag(monkeypatch, ORG, cut="")
+    record = _record(await _begin(QUIET))
+    await _search(record)
+    assert await _found_tool_runs(record) is True
+    nxt = await _begin(QUIET)
+    assert [s.slug for s in nxt.sticky] == [PACK]
+    assert _choose(nxt).layers[PACK] == "sticky"
 
 
 async def test_flag_on_a_pack_that_no_search_found_stays_not_sticky(store, monkeypatch) -> None:

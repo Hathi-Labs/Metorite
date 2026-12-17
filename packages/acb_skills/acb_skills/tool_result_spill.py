@@ -38,7 +38,7 @@ Rules that bind:
    the owner's own oldest entry first, then the oldest entry of the heaviest
    owner. Each eviction pass logs ONE ``tool_result.evicted`` line. A read of
    an evicted ref answers :data:`NOT_FOUND`.
-7. **The cut (task 6399).** For an org of ``SMALL_MESSAGES_ORGS``, the same
+7. **The cut (task 6399).** For an org of ``SMALL_MESSAGES_CUT_ORGS``, the same
    middleware cuts the result of an outside MCP tool (:func:`_cut_source`:
    MAF's MCP client made its callable) that did not spill and is longer
    than ``SMALL_MESSAGES_RESULT_CHARS`` (:func:`trim`). The model reads the
@@ -597,7 +597,7 @@ def preview(text: str, ref: str, limit: int, hint: str = "") -> str:
 
 # ── Task 6399: cut a long result, with no handle ─────────────────────────────
 
-#: The one note line after a cut result (task 6399, ``SMALL_MESSAGES_ORGS``).
+#: The one note line after a cut result (task 6399, ``SMALL_MESSAGES_CUT_ORGS``).
 #: It names the characters that the model does not see, and the next step.
 TRIM_NOTE = ("[cut: {cut:,} of {total:,} characters not shown. "
              "Ask a narrower question or a smaller page.]")
@@ -757,7 +757,7 @@ class SpillToolResults(FunctionMiddleware):
 
     In ``shadow`` it only logs one ``tool_result.size`` line per result.
 
-    Task 6399: with *trim_chars* above 0 (``SMALL_MESSAGES_ORGS`` names the
+    Task 6399: with *trim_chars* above 0 (``SMALL_MESSAGES_CUT_ORGS`` names the
     org of the run), the result of an MCP tool that did not spill and is
     longer than *trim_chars* reaches the model as :func:`trim` gives it. A
     first-party result stays whole (:func:`_cut_source`). The rules of the
