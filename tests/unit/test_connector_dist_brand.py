@@ -35,7 +35,16 @@ SHA = hashlib.sha256(DATA).hexdigest()
 
 
 def _run(pin: Path, brand: str, dest: Path, source: Path | None = None):
-    cmd = [sys.executable, str(SCRIPT), "--pin", str(pin), "--box-brand", brand, "--dest", str(dest)]
+    cmd = [
+        sys.executable,
+        str(SCRIPT),
+        "--pin",
+        str(pin),
+        "--box-brand",
+        brand,
+        "--dest",
+        str(dest),
+    ]
     if source:
         cmd += ["--source", str(source)]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -43,7 +52,13 @@ def _run(pin: Path, brand: str, dest: Path, source: Path | None = None):
 
 def _published(tmp_path: Path, brand: str = "metorite", **over) -> Path:
     pin = json.loads(PINS[brand].read_text(encoding="utf-8"))
-    pin.update(state="published", asset_url="https://example.invalid/a.exe", sha256=SHA, size=len(DATA), version="1.0.0")
+    pin.update(
+        state="published",
+        asset_url="https://example.invalid/a.exe",
+        sha256=SHA,
+        size=len(DATA),
+        version="1.0.0",
+    )
     pin.update(over)
     path = tmp_path / f"pin-{brand}.json"
     path.write_text(json.dumps(pin), encoding="utf-8")
@@ -142,6 +157,64 @@ def test_good_source_placed(brand, tmp_path, src, dest):
 def test_box_brand_defaults_from_env(tmp_path, src, dest, monkeypatch):
     pin = _published(tmp_path, "aroh")
     monkeypatch.setenv("BRAND", "aroh")
-    cmd = [sys.executable, str(SCRIPT), "--pin", str(pin), "--dest", str(dest), "--source", str(src)]
+    cmd = [
+        sys.executable,
+        str(SCRIPT),
+        "--pin",
+        str(pin),
+        "--dest",
+        str(dest),
+        "--source",
+        str(src),
+    ]
     assert subprocess.run(cmd, capture_output=True, text=True, timeout=60).returncode == 0
     shutil.rmtree(dest)
+
+
+def _load_place():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("connector_dist_place", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _FakeResp:
+    def __init__(self, body: bytes):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, n=-1):
+        return self.body if n < 0 else self.body[:n]
+
+
+def _fake_opener(monkeypatch, mod, body: bytes):
+    class _Opener:
+        def open(self, url, timeout=0):
+            return _FakeResp(body)
+
+    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *h: _Opener())
+
+
+def test_download_size_must_match_the_pin(monkeypatch):
+    """Mutation: drop the size check in _read_bytes and this test fails."""
+    mod = _load_place()
+    _fake_opener(monkeypatch, mod, b"abcdef")
+    pin = {"asset_url": "https://example.test/x.exe", "size": 4}
+    with pytest.raises(mod.Refused):
+        mod._read_bytes(pin, None)
+    pin["size"] = 6
+    assert mod._read_bytes(pin, None) == b"abcdef"
+
+
+def test_redirect_to_http_is_refused():
+    mod = _load_place()
+    handler = mod._HttpsOnly()
+    with pytest.raises(mod.Refused):
+        handler.redirect_request(None, None, 302, "Found", {}, "http://evil.test/x")

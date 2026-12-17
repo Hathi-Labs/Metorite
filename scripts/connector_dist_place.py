@@ -37,14 +37,34 @@ class Refused(Exception):
     pass
 
 
+MAX_BYTES = 512 * 1024 * 1024
+
+
+class _HttpsOnly(urllib.request.HTTPRedirectHandler):
+    """Refuse a redirect to a URL that is not https."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise Refused(f"The redirect {newurl} is not https")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _read_bytes(pin: dict, source: str | None) -> bytes:
     if source:
         return Path(source).read_bytes()
     url = pin["asset_url"]
     if not str(url).startswith("https://"):
         raise Refused(f"The asset URL {url} is not https")
-    with urllib.request.urlopen(url, timeout=120) as resp:
-        return resp.read()
+    size = pin.get("size")
+    cap = size if isinstance(size, int) and 0 < size <= MAX_BYTES else MAX_BYTES
+    opener = urllib.request.build_opener(_HttpsOnly)
+    with opener.open(url, timeout=120) as resp:
+        data = resp.read(cap + 1)
+    if len(data) > cap:
+        raise Refused(f"The download is larger than {cap} bytes")
+    if isinstance(size, int) and len(data) != size:
+        raise Refused(f"The download has {len(data)} bytes, the pin says {size}")
+    return data
 
 
 def place(pin_path: str, box_brand: str, dest: str, source: str | None = None) -> Path:
