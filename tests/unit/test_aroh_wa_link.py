@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -1241,28 +1242,190 @@ def test_a_run_that_dies_before_the_stamp_builds_again(tmp_path: Path):
 
 #: The final path of the binary, in each spelling: $bin, ${bin},
 #: $bin_dir/wa_group_trial or ${bin_dir}/wa_group_trial. A name with .new
-#: after it is the copy, not the final path.
+#: after it is the copy, not the final path. This form reads the raw text.
 _FINAL_BIN = r"\$(?:\{bin\}|bin)(?![\w.])|\$(?:\{bin_dir\}|bin_dir)\"?/wa_group_trial(?![\w.])"
-#: A command that writes a file, at the start of a command. A "{", "(" or "!"
-#: can come first, and so can "sudo" or "command" with their options.
-_WRITER = re.compile(
-    r"\s*(?:[{(!]\s*)*(?:(?:sudo|command)\s+(?:-\S+\s+)*)*(?:install|cp|mv|ln|tee|dd)(?![\w.-])"
-)
+#: The same path as one shell word, after the quotes go.
+_FINAL_WORD = re.compile(r"\$(?:\{bin\}|bin)|\$(?:\{bin_dir\}|bin_dir)/+wa_group_trial")
+#: The folder of the binary as one shell word.
+_BIN_DIR_WORD = re.compile(r"\$(?:\{bin_dir\}|bin_dir)/*")
 #: A redirection onto the final path, read from the character after a ">".
 _ONTO_BIN = re.compile(r"[>|&\s]*\"?(?:" + _FINAL_BIN + ")")
+#: A redirection word, such as ">", "2>", ">>x" or "2>&1".
+_REDIRECT_WORD = re.compile(r"(?:\d*|&)(?:>>|>\||>&|>|<<<|<<|<&|<>|<)|&>>?")
+#: A variable assignment before a command, such as X=1.
+_ASSIGN_WORD = re.compile(r"[A-Za-z_]\w*=.*")
+#: The shell keywords that can come before a command.
+_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "("})
+#: A command that runs the next command, and its options that take a value.
+_WRAPPERS = {
+    "sudo": frozenset({"-u", "-g", "-p", "-C", "-D", "-h", "-r", "-t", "-U", "-T"}),
+    "command": frozenset(),
+    "env": frozenset({"-u", "-C", "-S"}),
+    "time": frozenset({"-f", "-o"}),
+}
+#: The copy commands. The letters are the short options that take a value.
+#: The last operand, or the folder of -t, is the destination.
+_COPIERS = {"cp": "tS", "install": "mogtS", "mv": "tS", "ln": "tS", "rsync": "efTBM"}
+#: The long options of the copy commands that take the next word as a value.
+_LONG_VALUE = frozenset(
+    {"--mode", "--owner", "--group", "--target-directory", "--suffix", "--rsh", "--filter"}
+)
 
 
-def _writes_the_binary(line: str) -> bool:
-    """True when one shell line writes the final path of the binary. That is
-    a writer command whose words name the path, or a ">" or ">>" onto it.
+def _shell_words(cmd: str) -> list[str]:
+    """The words of one command, with no quotes and no redirection."""
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        words = [w.strip("'\"") for w in cmd.split()]
+    out: list[str] = []
+    skip = False
+    for w in words:
+        if skip:
+            skip = False
+            continue
+        m = _REDIRECT_WORD.match(w)
+        if m:
+            # A bare ">" takes the next word as its file.
+            skip = m.end() == len(w)
+            continue
+        out.append(w)
+    return out
+
+
+def _verb(words: list[str]) -> tuple[str, list[str]] | None:
+    """The command name and its arguments. The keywords, the assignments and
+    the wrappers sudo, command, env and time go first. A path such as
+    /usr/bin/install gives the name install."""
+    opts: frozenset[str] | None = None
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if opts is not None and w.startswith("-") and w != "-":
+            if opts is _WRAPPERS["command"] and w in ("-v", "-V"):
+                return None  # "command -v" finds a command and does not run it.
+            i += 2 if w in opts else 1
+        elif w in _KEYWORDS or _ASSIGN_WORD.fullmatch(w):
+            i += 1
+        elif w.rsplit("/", 1)[-1] in _WRAPPERS:
+            opts = _WRAPPERS[w.rsplit("/", 1)[-1]]
+            i += 1
+        else:
+            return w.rsplit("/", 1)[-1], words[i + 1 :]
+    return None
+
+
+def _option_values(args: list[str], shorts: str, longs: tuple[str, ...]) -> list[str]:
+    """The value of each option in shorts (one letter each) or longs."""
+    values = []
+    for j, a in enumerate(args):
+        nxt = args[j + 1] if j + 1 < len(args) else ""
+        for name in longs:
+            if a == name:
+                values.append(nxt)
+            elif a.startswith(name + "="):
+                values.append(a[len(name) + 1 :])
+        if a.startswith("-") and not a.startswith("--"):
+            # A cluster such as -fsSo: the first letter in shorts takes the
+            # rest of the word, or the next word.
+            for k, ch in enumerate(a[1:], start=1):
+                if ch in shorts:
+                    values.append(a[k + 1 :] or nxt)
+                    break
+    return values
+
+
+def _copy_destinations(verb: str, args: list[str]) -> list[str]:
+    """The paths that a cp, install, mv, ln or rsync writes."""
+    letters = _COPIERS[verb]
+    operands: list[str] = []
+    target = None
+    j, end = 0, False
+    while j < len(args):
+        a = args[j]
+        nxt = args[j + 1] if j + 1 < len(args) else None
+        if end or not a.startswith("-") or a == "-":
+            operands.append(a)
+        elif a == "--":
+            end = True
+        elif a.startswith("--"):
+            name, eq, value = a.partition("=")
+            if name in _LONG_VALUE and not eq:
+                value, j = nxt or "", j + 1
+            if name == "--target-directory":
+                target = value
+        else:
+            for k, ch in enumerate(a[1:], start=1):
+                if ch in letters:
+                    value = a[k + 1 :]
+                    if not value:
+                        value, j = nxt or "", j + 1
+                    if ch == "t" and verb != "rsync":
+                        target = value
+                    break
+        j += 1
+
+    def into(folder: str, source: str) -> str:
+        return folder.rstrip("/") + "/" + source.rstrip("/").rsplit("/", 1)[-1]
+
+    if target is not None:
+        return [into(target, s) for s in operands]
+    if len(operands) < 2:
+        return []
+    dest = operands[-1]
+    if _BIN_DIR_WORD.fullmatch(dest):
+        # A copy into the folder keeps the name of the source.
+        return [into(dest, s) for s in operands[:-1]]
+    return [dest]
+
+
+def _command_writes(cmd: str) -> bool:
+    """True when the words of one command write the final path. A copy
+    counts by its destination only, so a copy FROM the binary is a read."""
+    found = _verb(_shell_words(cmd))
+    if found is None:
+        return False
+    verb, args = found
+    if verb in _COPIERS:
+        paths = _copy_destinations(verb, args)
+    elif verb == "tee":
+        paths = [a for a in args if not a.startswith("-")]
+    elif verb == "dd":
+        paths = [a[3:] for a in args if a.startswith("of=")]
+    elif verb == "curl":
+        paths = _option_values(args, "o", ("--output",))
+    elif verb == "wget":
+        paths = _option_values(args, "O", ("--output-document",))
+    elif verb == "go" and "build" in args:
+        paths = _option_values(args, "o", ())
+    else:
+        return False
+    return any(_FINAL_WORD.fullmatch(p) for p in paths)
+
+
+def _binary_writes(line: str) -> list[str]:
+    """Each command of one shell line that writes the final path of the
+    binary. That is a writer command whose destination is the path, or a
+    ">", ">>" or ">|" onto it.
 
     The scan splits the line into commands at each ";", "&", "|", "(", ")"
     and "$(" that is not in quotes. A ">" in quotes is not a redirection.
+    The words of each command then lose the shell keywords (if, then, else,
+    elif, do, while, until, "!", "{"), the assignments and the wrappers
+    sudo, command, env and time. What is left starts with the command name.
+
+    The writers are cp, install, mv, ln and rsync by their destination, tee
+    by a file argument, dd by "of=", curl by "-o", wget by "-O" and
+    "go build" by "-o".
 
     ADVISORY: this is not a shell parser. It does not read an alias, a
-    variable that holds the path, or a write by a command in another
-    function."""
-    starts, redirects, stack, start, i = [], [], [], 0, 0
+    variable that holds the path, a write by a command in another function,
+    or a wrapper such as nice, nohup, exec, timeout or xargs. A move or a
+    removal of the binary to another path is not a write of the path."""
+    parts: list[str] = []
+    redirects: list[tuple[int, int]] = []
+    stack: list[str] = []
+    start = i = 0
     while i < len(line):
         c, top = line[i], (stack[-1] if stack else "")
         if top == "'":
@@ -1274,28 +1437,80 @@ def _writes_the_binary(line: str) -> bool:
             stack.pop()
         elif line.startswith("$(", i):
             stack.append("(")
-            starts.append(line[start:i])
+            parts.append(line[start:i])
             start = i + 2
             i += 1
         elif top == '"':
             pass
         elif c in "'\"":
             stack.append(c)
+        elif c == "&" and (line[i - 1 : i] in ("<", ">") or line[i + 1 : i + 2] == ">"):
+            pass  # The "&" of ">&", "<&" or "&>" is part of a redirection.
         elif c in ";&|()":
             if c == "(":
                 stack.append("(")
             elif c == ")" and top == "(":
                 stack.pop()
-            starts.append(line[start:i])
+            parts.append(line[start:i])
             start = i + 1
         elif c == ">":
-            redirects.append(i + 1)
+            redirects.append((len(parts), i + 1))
         i += 1
-    starts.append(line[start:])
-    final = re.compile(_FINAL_BIN)
-    return any(_WRITER.match(cmd) and final.search(cmd) for cmd in starts) or any(
-        _ONTO_BIN.match(line, at) for at in redirects
-    )
+    parts.append(line[start:])
+    hits = {n for n, at in redirects if _ONTO_BIN.match(line, at)}
+    return [cmd.strip() for n, cmd in enumerate(parts) if n in hits or _command_writes(cmd)]
+
+
+def _writes_the_binary(line: str) -> bool:
+    """True when one shell line writes the final path of the binary."""
+    return bool(_binary_writes(line))
+
+
+@pytest.mark.parametrize(
+    ("line", "writes"),
+    [
+        ('if ! install -m 0755 "$build/wa_group_trial" "${bin}"; then die "x"; fi', True),
+        ('if [ -n "$build" ]; then cp "$build/wa_group_trial" "$bin"; fi', True),
+        ('else cp x "$bin"', True),
+        ('do cp x "$bin"; done', True),
+        ('while cp x "$bin"; do :; done', True),
+        ('until cp x "$bin"; do :; done', True),
+        ('time cp a "$bin"', True),
+        ('/usr/bin/install -m 0755 a "$bin"', True),
+        ('sudo -u root cp a "$bin"', True),
+        ('command -p cp a "$bin"', True),
+        ('env X=1 cp a "$bin"', True),
+        ('cat a > "$bin"', True),
+        ('cat a >| "$bin"', True),
+        ('a | tee "$bin"', True),
+        ('dd if=a of="$bin"', True),
+        ('cp a "$bin_dir/wa_group_trial"', True),
+        ('cp -t "$bin_dir" "$build/wa_group_trial"', True),
+        ('install -m 0755 "$build/wa_group_trial" "$bin_dir"', True),
+        ('rsync -a "$build/wa_group_trial" "$bin"', True),
+        ('curl -fsSo "$bin" https://example.invalid/x', True),
+        ('go build -o "$bin" .', True),
+        ('mv -f "$bin.new" "$bin" || die "x"', True),
+        ('echo "the binary is in $bin"', False),
+        ('sha256sum "$bin"', False),
+        ('cp "$bin" "$bin_dir/wa_group_trial.prev"', False),
+        ('install -m 0755 a "$bin.new"', False),
+        ('echo "> $bin"', False),
+        ('[ -x "$bin" ] || die "x: $bin"', False),
+        ("command -v install >/dev/null", False),
+        ('install -d -o root -g root -m 0755 "$bin_dir"', False),
+        ('cp a "$bin" 2>&1 >/dev/null', True),
+        ('printf "%s" "$stamp" > "$bin_dir/source.tree.new"', False),
+    ],
+)
+def test_the_binary_write_check_reads_each_form(line: str, writes: bool):
+    """A self-test of ``_writes_the_binary`` on each form it must read."""
+    assert _writes_the_binary(line) is writes, line
+
+
+def test_the_binary_write_check_names_the_writer_command_only():
+    """A guard after the rename stays out of the command that writes."""
+    assert _binary_writes('mv -f "$bin.new" "$bin" || die "x"') == ['mv -f "$bin.new" "$bin"']
 
 
 @pytest.mark.skipif(
@@ -1324,12 +1539,12 @@ def test_a_failed_binary_copy_keeps_the_old_binary(tmp_path: Path):
     copy = body.index('"$build/wa_group_trial" "$bin.new"')
     move = body.index('mv -f "$bin.new" "$bin"')
     assert copy < move
-    # Each line that WRITES the final path. Only the rename may write it, so
-    # a second write onto it fails here. A line that only reads it or names
-    # it in a message does not count. A "\" at the end of a line joins it to
-    # the next line.
+    # Each command that WRITES the final path. Only the rename may write it,
+    # so a second write onto it fails here. A command that only reads it or
+    # names it in a message does not count. A "\" at the end of a line joins
+    # it to the next line.
     rows = [ln.strip() for ln in body.replace("\\\n", " ").splitlines()]
-    writes = [ln for ln in rows if _writes_the_binary(ln)]
+    writes = [cmd for ln in rows for cmd in _binary_writes(ln)]
     assert writes == ['mv -f "$bin.new" "$bin"'], f"only the rename may write $bin: {writes}"
     assert any(ln.startswith('if [ -x "$bin" ] &&') for ln in rows), "the -x check is gone"
 
