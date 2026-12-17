@@ -16,7 +16,10 @@
 #   gh run download <run id> -n connector-windows
 #
 # ⚠️ The builds are UNSIGNED. Signing waits for the certificates
-# (spec §3.8.16.7). Do not copy a build to a public place.
+# (spec §3.8.16.7). The owner allows one public copy (Ishaan, 2026-12-17,
+# CONN-11b task 6373): the publish job below, with publish=true. It makes the
+# release connector-<version>-<brand> and never overwrites an asset. Both
+# brands share one version number.
 #
 # It runs on GitHub-hosted runners only. It never runs on the box
 # (test_box_runner_routing.py). Fence: tests/unit/test_tally_bridge_installer.py.
@@ -35,6 +38,10 @@ on:
         description: "The installer version. Empty reads apps/connectors/tally_bridge/pyproject.toml"
         type: string
         default: ""
+      publish:
+        description: "Also put the Windows installer on a public GitHub Release (unsigned, one release for each brand and version)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -261,5 +268,71 @@ jobs:
         with:
           name: connector-checksums
           path: builds/SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: "Publish the Windows installer (unsigned, public release)"
+    if: ${{ inputs.publish }}
+    needs: [windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download the Windows build
+        uses: actions/download-artifact@v4
+        with:
+          name: connector-windows
+          path: build
+
+      - name: Make the release and write the pin
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIDGE_BRAND: ${{ inputs.brand }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version build/dist-windows.json)"
+          [ "$(jq -r .brand build/dist-windows.json)" = "$BRIDGE_BRAND" ]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          case "$BRIDGE_BRAND" in
+            aroh) product=Aroh; box=gcp ;;
+            *) product=Metorite; box=hostinger ;;
+          esac
+          tag="connector-${version}-${BRIDGE_BRAND}"
+          file="build/${product}ConnectorSetup-${version}.exe"
+          [ -f "$file" ]
+          # The file must match the record.
+          [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$(jq -r .sha256 build/dist-windows.json)" ]
+          # Never overwrite a published asset: a tag or a release that exists stops the run.
+          # Any answer other than "not found" also stops the run.
+          if out="$(gh release view "$tag" --repo "$REPO" 2>&1)"; then echo "The release $tag exists"; exit 1; fi
+          case "$out" in *"release not found"*) ;; *) echo "Cannot tell if the release exists: $out"; exit 1 ;; esac
+          if out="$(gh api "repos/$REPO/git/ref/tags/$tag" 2>&1)"; then echo "The tag $tag exists"; exit 1; fi
+          case "$out" in *"HTTP 404"*) ;; *) echo "Cannot tell if the tag exists: $out"; exit 1 ;; esac
+          gh release create "$tag" "$file" --repo "$REPO" --target "$GITHUB_SHA" \
+            --title "${product} Connector ${version}" \
+            --notes "The ${product} Connector ${version} installer for Windows. The installer is UNSIGNED, so Windows SmartScreen may warn. Check the SHA-256 in the pin file before you run it."
+          asset_url="https://github.com/${REPO}/releases/download/${tag}/${product}ConnectorSetup-${version}.exe"
+          mkdir -p pin
+          cp "deploy/${box}/connector_dist.json" "pin/connector_dist.json"
+          python3 scripts/connector_dist.py pin --record build/dist-windows.json --asset-url "$asset_url" --pin-file pin/connector_dist.json
+          {
+            echo "### Pin for deploy/${box}/connector_dist.json"
+            echo
+            echo '```json'
+            cat pin/connector_dist.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the pin for 7 days
+        uses: actions/upload-artifact@v4
+        with:
+          name: connector-pin-${{ inputs.brand }}
+          path: pin/connector_dist.json
           retention-days: 7
           if-no-files-found: error

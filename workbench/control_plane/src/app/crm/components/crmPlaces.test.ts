@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import { cityHint, pickCity, wantsCityLookup } from "../lib/places";
 import { extraQuery, exportQuery, listQuery } from "../lib/filters";
 import { activeFilterChips, filterFields, removeFilter } from "../lib/filterFields";
 import {
@@ -412,5 +413,45 @@ describe("a change of the place filter alone reads the list again (fix round 4)"
     const deps = effect.slice(effect.indexOf("}, ["), effect.indexOf("]);"));
     expect(deps).toContain("customKey,");
     expect(deps).toContain("placeFilterKey,");
+  });
+});
+
+describe("the city lookup of the form (CRX 11a-c)", () => {
+  it("asks from two letters, spaces not counted", () => {
+    expect(wantsCityLookup("p")).toBe(false);
+    expect(wantsCityLookup("  p ")).toBe(false);
+    expect(wantsCityLookup("pu")).toBe(true);
+  });
+
+  it("a pick fills the city, the state and the country, and keeps the PIN", () => {
+    const form = { ...EMPTY_FORM, pin: "411001" };
+    const next = pickCity(form, { name: "Pune", state_name: "Maharashtra", country_code: "IN" });
+    expect(next).toEqual({ country_code: "IN", state_name: "Maharashtra", city: "Pune", pin: "411001" });
+  });
+
+  it("a city with no state keeps the state only in the same country", () => {
+    const form = { ...EMPTY_FORM, country_code: "DE", state_name: "Bavaria" };
+    expect(pickCity(form, { name: "Munich", state_name: null, country_code: "DE" }).state_name).toBe("Bavaria");
+    const india = { ...EMPTY_FORM, country_code: "IN", state_name: "Karnataka" };
+    const dubai = pickCity(india, { name: "Dubai", state_name: null, country_code: "AE" });
+    expect(dubai.state_name).toBe("");
+    expect(dubai.country_code).toBe("AE");
+    // The PIN of India does not stay beside a city of another country.
+    expect(pickCity({ ...india, pin: "560066" }, { name: "Dubai", state_name: null, country_code: "AE" }).pin).toBe("");
+  });
+
+  it("an empty country reads as India, so a state and a PIN do not follow a city abroad", () => {
+    const form = { ...EMPTY_FORM, state_name: "Karnataka", pin: "560066" };
+    const dubai = pickCity(form, { name: "Dubai", state_name: null, country_code: "AE" });
+    expect(dubai.state_name).toBe("");
+    expect(dubai.pin).toBe("");
+    const pune = pickCity(form, { name: "Pune", state_name: null, country_code: "IN" });
+    expect(pune.state_name).toBe("Karnataka");
+    expect(pune.pin).toBe("560066");
+  });
+
+  it("the hint names the state and the country", () => {
+    expect(cityHint({ name: "Pune", state_name: "Maharashtra", country_code: "IN" })).toBe("Maharashtra, India");
+    expect(cityHint({ name: "X", state_name: null, country_code: "IN" })).toBe("India");
   });
 });

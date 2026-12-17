@@ -11,13 +11,17 @@
 #   2. the root copy /usr/local/lib/acb and /etc/acb/root.env, as on Hostinger,
 #   3. Redis (acb.service with 60-aroh-redis-only.conf),
 #   4. the Python env (uv sync), as acb,
+#      4c. the connector installer (CONN-11e, task 6376): the pin of this
+#          commit names the file, and the placement writes it to the shared
+#          folder. An unpublished pin is a skip. Any other refusal stops it,
 #   5. the databases (db_init.sh), as acb,
 #      5b. the deployment key of the Console (cc_key.sh, task 5999), only
 #          with aroh-cc-deployment-key=on, then the env files again,
 #   6. the two Next.js builds, as acb, when the commit changed,
-#   7. the services, in order, each waited for. The MCP edge comes last,
-#      and it runs dark (AROH-7b, task 4927): its failure does not stop
-#      the deploy. Its checks run at step 4, before anything changes,
+#   7. the services, in order, each waited for. The MCP edge starts right
+#      after the gateway (CONN-11d, task 6375), and its failure stops the
+#      deploy, unless the metadata key aroh-edge-required is `off`. Its
+#      checks run at step 4, before anything changes,
 #   7b. the retire of a replaced Console key (cc_key.sh retire, task 5999),
 #   8. the demo seed, once: two made-up organizations, as dev_up.sh seeds,
 #      and nothing at all when the metadata says aroh-seed=none (production),
@@ -36,8 +40,9 @@
 #   all     (the default, the boot path of startup.sh) every step, 1 to 9,
 #   build   steps 1 to 6, in the NEW release folder (AROH_APP_DIR), while the
 #           live release keeps serving. Step 3 keeps a running Redis,
-#   after   steps 7b to 9, after release.sh switched the live path to the
-#           new folder. release.sh does step 7 itself, with the candidates.
+#   after   the edge of step 7, then steps 7b to 9, after release.sh switched
+#           the live path to the new folder. release.sh does the rest of
+#           step 7 itself, with the candidates.
 #
 # Fence: tests/unit/test_gcp_deploy.py, tests/unit/test_gcp_release.py.
 # ════════════════════════════════════════════════════════════════════════════
@@ -182,6 +187,49 @@ case "$probe_rc" in
   *) fail "the metadata probe of the edge gave exit $probe_rc, not 7 or 28. Stopping, to be safe." ;;
 esac
 
+# ── 4c. The connector installer (CONN-11e, task 6376) ───────────────────────
+# The pin deploy/gcp/connector_dist.json of the ROOT clone names the asset and
+# its SHA-256. scripts/connector_dist_place.py checks the brand, the link URL
+# and the SHA-256, then writes tally-bridge-setup.exe into the shared folder.
+# The edge serves that folder (CONNECTOR_DIST_DIR of agent_edge.env.template).
+# The folder is in the tree of acb (release_dir.sh), so acb writes it, as the
+# render does: root never writes through a path that acb can change.
+#   - The pin says `unpublished`: the script refuses, and this step logs a
+#     skip. The deploy goes on. No file is placed.
+#   - Any other refusal (the brand, the link URL, the SHA-256, the download or
+#     a missing folder) stops the deploy, before the migrations run.
+# The script makes its file 0600 (mkstemp). The edge runs as a DynamicUser,
+# so the step makes the file 0644 after the placement.
+say "4c. The connector installer"
+dist_dir="$AROH_SHARED/connector-dist"
+install -d -m 0755 -o acb -g acb /opt/aroh
+as_acb mkdir -p "$AROH_SHARED" "$dist_dir"
+if [ -L "$AROH_SHARED" ] || [ -L "$dist_dir" ]; then fail "4c: $dist_dir or its parent is a symlink. Stop and look."; fi
+# The edge must reach the folder: search on the parent, read on the folder.
+as_acb chmod o+x "$AROH_SHARED"
+as_acb chmod 0755 "$dist_dir"
+dist_pin="$GCP_DIR/connector_dist.json"
+dist_err="$AROH_RUN/connector-dist.err"
+: > "$dist_err"
+dist_rc=0
+as_acb /usr/bin/python3 -I "$SRC/scripts/connector_dist_place.py" \
+  --pin "$dist_pin" --box-brand aroh --dest "$dist_dir" </dev/null 2>"$dist_err" || dist_rc=$?
+dist_state="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("state") or "")' "$dist_pin")" \
+  || fail "4c: could not read the pin $dist_pin"
+if [ "$dist_rc" = 0 ]; then
+  as_acb chmod 0644 "$dist_dir/tally-bridge-setup.exe"
+  printf 'AROH-CONNECTOR-DIST state=placed brand=aroh dir=%s\n' "$dist_dir"
+elif [ "$dist_state" = unpublished ] && grep -q '^REFUSED: The pin is unpublished' "$dist_err"; then
+  # The brand and the link URL checks ran first and passed. Only the asset
+  # is missing, so this is a skip and not a failure.
+  printf 'AROH-CONNECTOR-DIST state=skipped reason=unpublished\n'
+  note "4c: the pin says unpublished. No installer is placed. The deploy goes on."
+else
+  cat "$dist_err" >&2
+  printf 'AROH-CONNECTOR-DIST state=failed rc=%s\n' "$dist_rc"
+  fail "4c: the connector placement refused (exit $dist_rc, pin state '${dist_state:-none}'). Read the line above."
+fi
+
 # ── 5. The databases ────────────────────────────────────────────────────────
 say "5. The databases"
 as_acb env APP_DIR="$APP" bash "$GCP_DIR/db_init.sh"
@@ -253,28 +301,26 @@ systemctl restart acb-customer-console.service
 wait_ready acb-customer-console http://127.0.0.1:8090/health 90
 systemctl restart acb-gateway.service
 wait_ready acb-gateway http://127.0.0.1:8080/health 120
-systemctl restart acb-workbench.service
-wait_up acb-workbench http://127.0.0.1:3001/ 90
-if [ "$(cat "$AROH_RUN/acb-workbench.code")" = 503 ]; then
-  prefix="$(md instance/attributes/aroh-secret-prefix)"
-  note "The app answers 503: it has no sign-in provider. Add the secrets"
-  note "${prefix:-aroh-test}-auth-google-id and ${prefix:-aroh-test}-auth-google-secret (README.md §6), then redeploy."
-fi
-systemctl restart acb-operator-console.service
-wait_ready acb-operator-console http://127.0.0.1:3002/ 90
+fi  # phase all: the Console and the gateway. The edge below runs in all and after.
 
-fi  # phase all: the four services of step 7. The edge below runs in all and after.
-
-# The MCP edge (AROH-7b, task 4927). Its env file sets no
-# AGENT_ACCESS_ENABLED, so it is DARK: every route answers 404, and a 404
-# counts as up. It restarts LAST, after the two surfaces that people use.
-# While it is dark, an edge that does not come up does NOT stop the deploy:
-# the step prints AROH-EDGE state=failed and the journal, and the later
-# steps (the seed, the first org and the probes) still run.
-# ⚠️ The day agent access turns on, this must change. The gateway checks
-# the stamp that the edge signs, so the edge must restart right after the
-# gateway again (as scripts/vps_apply.sh does), and its failure must stop
-# the deploy again.
+# The MCP edge (AROH-7b, task 4927. CONN-11d, task 6375). Ishaan turned agent
+# access on for the Aroh edge on 2026-12-17, so its env file sets
+# AGENT_ACCESS_ENABLED=true. The gateway checks the user code and the stamp
+# that the edge makes with the shared key, so the edge restarts RIGHT AFTER
+# the gateway, as scripts/vps_apply.sh does. In phase after, release.sh has
+# just restarted the gateway, and the edge is the first act of this file.
+# The edge FAILS CLOSED: an edge that does not come up stops the deploy. With
+# the flag on, only a 200 counts as up. The metadata key aroh-edge-required
+# (on or off, no key is on) turns the stop off with no code change. Then the
+# step prints AROH-EDGE state=failed and the deploy goes on, as before.
+edge_required="$(md_key instance/attributes/aroh-edge-required)" || exit 1
+case "${edge_required:-on}" in on|off) edge_required="${edge_required:-on}" ;; *) fail "aroh-edge-required must be on or off" ;; esac
+edge_env="$APP/apps/services/agent_edge/.env"
+edge_want='^[234][0-9][0-9]$'
+[ "$(val AGENT_ACCESS_ENABLED "$edge_env")" != true ] || edge_want='^200$'
+edge_key=missing
+if [ -n "$(val AGENT_EDGE_SIGNING_KEY "$edge_env")" ]; then edge_key="set"; fi
+[ "$edge_key" = set ] || note "the edge env has no AGENT_EDGE_SIGNING_KEY: each pairing refuses. Run infra.sh secrets, then render again."
 edge_url=http://127.0.0.1:8091/.well-known/oauth-authorization-server
 edge_state=failed
 edge_code=none
@@ -287,17 +333,34 @@ edge_deny="$(systemctl show -p IPAddressDeny --value acb-agent-edge.service)"
 systemctl restart acb-agent-edge.service || true
 for _ in $(seq 1 60); do
   edge_code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "$edge_url" 2>/dev/null || true)"
-  [[ "$edge_code" =~ ^[234][0-9][0-9]$ ]] && break
+  [[ "$edge_code" =~ $edge_want ]] && break
   sleep 1
 done
-if [[ "$edge_code" =~ ^[234][0-9][0-9]$ ]] && systemctl is-active --quiet acb-agent-edge.service; then
+if [[ "$edge_code" =~ $edge_want ]] && systemctl is-active --quiet acb-agent-edge.service; then
   edge_state=active
   note "acb-agent-edge answers $edge_code on $edge_url"
 else
   journalctl -u acb-agent-edge --no-pager -n 40 >&2 || true
-  note "acb-agent-edge did not come up (http=${edge_code:-none}). The edge is dark, so the deploy goes on."
 fi
 printf 'AROH-EDGE state=%s http=%s\n' "$edge_state" "${edge_code:-none}"
+printf 'AROH-EDGE-CONF required=%s signing_key=%s\n' "$edge_required" "$edge_key"
+if [ "$edge_state" != active ]; then
+  [ "$edge_required" = off ] \
+    || fail "acb-agent-edge did not come up (http=${edge_code:-none}). The edge fails closed. To go on without it, set aroh-edge-required=off."
+  note "acb-agent-edge did not come up (http=${edge_code:-none}). aroh-edge-required is off, so the deploy goes on."
+fi
+
+if [ "$phase" = all ]; then
+systemctl restart acb-workbench.service
+wait_up acb-workbench http://127.0.0.1:3001/ 90
+if [ "$(cat "$AROH_RUN/acb-workbench.code")" = 503 ]; then
+  prefix="$(md instance/attributes/aroh-secret-prefix)"
+  note "The app answers 503: it has no sign-in provider. Add the secrets"
+  note "${prefix:-aroh-test}-auth-google-id and ${prefix:-aroh-test}-auth-google-secret (README.md §6), then redeploy."
+fi
+systemctl restart acb-operator-console.service
+wait_ready acb-operator-console http://127.0.0.1:3002/ 90
+fi  # phase all: the two surfaces that people use, after the edge.
 
 # ── 7b. Retire a replaced Console key (task 5999) ───────────────────────────
 # Only now: the services run on the env of step 5b, so no running process

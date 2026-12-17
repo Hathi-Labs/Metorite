@@ -154,6 +154,16 @@ describe("the two forms", () => {
     expect(assistantState().ask?.join).toBe(true);
     closeAssistant();
   });
+
+  it("words asked with `fresh` never join the chat on screen, also when the dock is open (TC-9c, D-TCH-8)", () => {
+    closeAssistant();
+    openAssistant({ text: "a solo chat is on screen", sessionId: "solo-1" });
+    const { freshSeq } = assistantState();
+    openAssistant({ text: "Summarize my WhatsApp groups for today", fresh: true });
+    expect(assistantState().freshSeq).toBe(freshSeq + 1);
+    expect(assistantState().ask?.join).toBe(false);
+    closeAssistant();
+  });
 });
 
 describe("the store", () => {

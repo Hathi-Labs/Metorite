@@ -300,7 +300,8 @@ def find_city(country_code: str, name: str, state_code: str | None = None) -> Ci
 
 def search_cities(country_code: str | None, query: str, limit: int) -> list[City]:
     """The cities whose name starts with *query*, the largest first, at most
-    *limit*. With *country_code*, the cities of that country only."""
+    *limit*. With *country_code*, the cities of that country only. With none,
+    the cities of India come before the rest."""
     key = fold(query)
     if not key:
         return []
@@ -310,7 +311,10 @@ def search_cities(country_code: str | None, query: str, limit: int) -> list[City
         if (not country or city.country_code == country)
         and (name.startswith(key) or ascii_name.startswith(key))
     ]
-    hits.sort(key=lambda c: (-c.population, c.name))
+    # No country picked: the home market first (India, as the PIN and GSTIN fill assume),
+    # then the rest. Within one country the order stays largest first.
+    home = "" if country else INDIA
+    hits.sort(key=lambda c: (c.country_code != home, -c.population, c.name))
     return hits[:limit]
 
 

@@ -1,11 +1,13 @@
 """Place the connector installer on a box (CONN-11b, task 6373).
 
 The command reads a pin file and checks it against the brand of the box.
-It then writes the installer into the dest folder as tally-bridge-setup.exe.
+It then writes the installer into the dest folder as tally-bridge-setup.exe,
+or as the name that --name gives.
 
   --pin <file>         the pin file of the box (deploy/<box>/connector_dist.json)
   --box-brand <brand>  the brand of the box. Default: env BRAND, else metorite
   --dest <dir>         the folder that must already exist
+  --name <file name>   tally-bridge-setup.exe (default) or tally-bridge-setup.pkg
   --source <file>      a local file. Without it, the command downloads asset_url
 
 The command refuses with exit 1, and writes nothing, when:
@@ -31,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import connector_dist
 
 FINAL_NAME = "tally-bridge-setup.exe"
+ALLOWED_NAMES = (FINAL_NAME, "tally-bridge-setup.pkg")
 
 
 class Refused(Exception):
@@ -67,7 +70,10 @@ def _read_bytes(pin: dict, source: str | None) -> bytes:
     return data
 
 
-def place(pin_path: str, box_brand: str, dest: str, source: str | None = None) -> Path:
+def place(pin_path: str, box_brand: str, dest: str, source: str | None = None,
+          name: str = FINAL_NAME) -> Path:
+    if name not in ALLOWED_NAMES:
+        raise Refused(f"The file name {name} is not allowed")
     pin = json.loads(Path(pin_path).read_text(encoding="utf-8"))
     if pin.get("brand") != box_brand:
         raise Refused(f"The pin brand {pin.get('brand')} is not the box brand {box_brand}")
@@ -87,7 +93,7 @@ def place(pin_path: str, box_brand: str, dest: str, source: str | None = None) -
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
-        final = dest_dir / FINAL_NAME
+        final = dest_dir / name
         os.replace(tmp, final)
     except BaseException:
         if os.path.exists(tmp):
@@ -101,10 +107,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pin", required=True)
     ap.add_argument("--box-brand", default=os.environ.get("BRAND") or "metorite")
     ap.add_argument("--dest", required=True)
+    ap.add_argument("--name", default=FINAL_NAME)
     ap.add_argument("--source")
     a = ap.parse_args(argv)
     try:
-        final = place(a.pin, a.box_brand or "metorite", a.dest, a.source)
+        final = place(a.pin, a.box_brand or "metorite", a.dest, a.source, a.name)
     except (Refused, SystemExit, OSError, KeyError, ValueError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 1
