@@ -176,6 +176,7 @@ def create_app() -> FastAPI:
     app.add_api_route(connector_download.MANIFEST_PATH, connector_download.manifest, methods=["GET"])
     app.add_api_route(connector_download.SIGNATURE_PATH, connector_download.signature, methods=["GET"])
     app.add_api_route(connector_download.INSTALLER_PATH, connector_download.installer, methods=["GET"])
+    app.add_api_route(connector_download.INSTALLER_MACOS_PATH, connector_download.installer_macos, methods=["GET"])
     # FORGE-W6: the file of an attach_task_file link. The bearer is the link.
     # Fences: tests/unit/test_mcp_edge_file_upload.py and its R8 half.
     app.add_api_route(file_upload.PATH, file_upload.upload, methods=["POST"])

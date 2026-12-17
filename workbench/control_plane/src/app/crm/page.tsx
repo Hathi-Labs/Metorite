@@ -776,6 +776,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   /** The Map layout reads its points again when this changes (`reload`). */
   const [mapReload, setMapReload] = useState(0);
+  // CRX 11e: "Customers nearby" moves the camera from outside the map, and
+  // `MapLayout` reads the address once. So the press draws the map again, under
+  // a new key. The key changes in the render that closes the record: a later one
+  // lets the old map write its own camera back to the address.
+  const [mapJump, setMapJump] = useState({ key: 0, pending: false });
+  if (mapJump.pending && !view.record) setMapJump({ key: mapJump.key + 1, pending: false });
   /** What the Refresh button re-reads — one branch per kind of tab. */
   function reload(): void {
     // CRM-UI-3: a Refresh reads each count again, a failed one too.
@@ -2012,6 +2018,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   <SkeletonRows className="p-4" />
                 ) : (
                   <MapLayout
+                    key={mapJump.key}
                     entity={listEntity}
                     filters={bulkQuery}
                     filtered={isFiltered(view)}
@@ -2026,6 +2033,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                       openInCard(openRecord(view, PARAM_FOR[listEntity], id));
                     }}
                     onSelect={bulkFlag ? (ids) => setPicked({ all: false, ids }) : undefined}
+                    selectedIds={bulkFlag && !picked.all ? picked.ids : undefined}
+                    onLogCall={(id) => {
+                      // The call-log job of the record page: its Timeline opens on Call (CRX 11d-b).
+                      setCameFrom({ param: PARAM_FOR[listEntity], lane: null });
+                      // A push, as "Open record" does, so Back returns to the map.
+                      openInCard(selectRecordTab(openRecord(view, PARAM_FOR[listEntity], id), "timeline"));
+                      setCallAsk((ask) => ({ n: (ask?.n ?? 0) + 1, id }));
+                    }}
                     mobile={isMobile}
                   />
                 )
@@ -2106,6 +2121,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               ) : null
             }
             tasks={taskLinksFlag}
+            // CRX 11e: `null` (the mode read runs) draws no map yet.
+            map={mapFlag === true}
+            onNearby={() => setMapJump((was) => ({ ...was, pending: true }))}
             timeline={store.timeline}
             dealContacts={store.dealContacts}
             saving={store.saving}

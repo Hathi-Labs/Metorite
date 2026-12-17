@@ -219,6 +219,7 @@ async def call_agent(agent_name: str, message: str) -> str:
                     f"{int(_SUB_AGENT_TIMEOUT)}s and was stopped."
                 )
             except Exception as exc:  # noqa: BLE001
+                _note_budget(exc)
                 return f"Sub-task to {agent_name!r} failed: {exc}"
 
         # No active queue — try Redis relay (Tier 1 / Tier 1.5 / Copilot SDK).
@@ -269,6 +270,7 @@ async def call_agent(agent_name: str, message: str) -> str:
                 f"{int(_SUB_AGENT_TIMEOUT)}s and was stopped."
             )
         except Exception as exc:  # noqa: BLE001
+            _note_budget(exc)
             return f"Sub-task to {agent_name!r} failed: {exc}"
     finally:
         _held.close()
@@ -387,6 +389,15 @@ def _stream_wire() -> _Wire:
     return _Wire(event_queue, run_sub)
 
 
+def _note_budget(exc: BaseException) -> None:
+    """Stop the turn when *exc* is a budget refusal (task 6368). Never raises."""
+    with contextlib.suppress(Exception):
+        from acb_llm import budget_stop
+        from acb_llm.run_errors import budget_code
+
+        budget_stop.note(budget_code(exc))
+
+
 async def _run_branch(
     agent_name: str, message: str, *, wire: _Wire, model: str | None, timeout: float,
 ) -> tuple[str, str]:
@@ -427,6 +438,7 @@ async def _run_branch(
                     f"Sub-task timed out after {int(timeout)}s "
                     "and was stopped.")
             except Exception as exc:  # noqa: BLE001
+                _note_budget(exc)
                 return agent_name, f"Sub-task failed: {exc}"
         # Fallback: no parent stream
         try:
@@ -449,6 +461,7 @@ async def _run_branch(
                 f"Sub-task timed out after {int(timeout)}s "
                 "and was stopped.")
         except Exception as exc:  # noqa: BLE001
+            _note_budget(exc)
             return agent_name, f"Sub-task failed: {exc}"
     finally:
         _held.close()
@@ -467,6 +480,13 @@ async def _cancel_all(tasks: list["asyncio.Task[Any]"]) -> None:
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def _budget_stopped() -> str | None:
+    """The budget code that stopped this turn, or None (task 6368)."""
+    from acb_llm.budget_stop import stopped
+
+    return stopped()
+
+
 async def _fan_out(branches: list[Any], *, timeout: float | None = None) -> list[Any]:
     """Run *branches* at once, each in its own task, and return their results in order.
 
@@ -477,10 +497,27 @@ async def _fan_out(branches: list[Any], *, timeout: float | None = None) -> list
     With *timeout*, a branch that has not ended by then is cancelled too, and
     its slot holds :data:`_UNFINISHED`. A branch that raises raises here, after
     the others ended.
+
+    **Budget stop** (task 6368): when a branch ends and the budget stopped the
+    turn (``acb_llm.budget_stop``), every branch that still runs is cancelled
+    at once. Its slot holds :data:`_UNFINISHED`.
     """
+    loop = asyncio.get_running_loop()
+    deadline = None if timeout is None else loop.time() + timeout
     tasks = [asyncio.create_task(branch) for branch in branches]
+    done: set[asyncio.Task[Any]] = set()
+    pending: set[asyncio.Task[Any]] = set(tasks)
     try:
-        done, pending = await asyncio.wait(tasks, timeout=timeout)
+        while pending and _budget_stopped() is None:
+            left = None if deadline is None else deadline - loop.time()
+            if left is not None and left <= 0:
+                break
+            ended, pending = await asyncio.wait(
+                pending, timeout=left, return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not ended:
+                break
+            done |= ended
     except BaseException:
         await _cancel_all(tasks)
         raise
@@ -594,7 +631,14 @@ async def call_agents_parallel(tasks: str) -> str:
     results = await _fan_out(coros)
 
     parts = []
-    for agent_name, response in results:
+    for task, result in zip(runnable, results, strict=True):
+        if result is _UNFINISHED:
+            # Task 6368: the budget stopped the turn before this agent ended.
+            from acb_llm.budget_stop import SIBLING_STOPPED
+
+            parts.append(f"[{task['agent']}]\n{SIBLING_STOPPED}")
+            continue
+        agent_name, response = result
         # WS-67 OA-7c: a pack refusal is not an answer of the agent, so it is
         # not framed and it marks nothing.
         if _pack_refusal(agent_name) is not None:
@@ -946,6 +990,12 @@ async def _spawn_run(
     blocks: list[str] = []
     for job, result in zip(plan.jobs, results, strict=True):
         label = f'"{_clip(job.job)}"'
+        if result is _UNFINISHED and _budget_stopped() is not None:
+            # Task 6368: the budget stopped the turn, not the clock.
+            from acb_llm.budget_stop import SIBLING_STOPPED
+
+            blocks.append(f"Job {job.number} ({label}): Error: {SIBLING_STOPPED}")
+            continue
         if result is _UNFINISHED:
             blocks.append(f"Job {job.number} ({label}): Error: no answer in "
                           f"{sc.FANOUT_TIMEOUT_S:g}s, so the job was stopped.")
@@ -1016,6 +1066,11 @@ async def call_agent_background(agent_name: str, message: str) -> str:
         _held.enter_context(_delegate_held(await _session_marked()))
         # H-444 gap 5: the task copies the child's own name, so it keeps it.
         _held.enter_context(_child_run_agent(agent_name))
+        # Task 6368: the task copies no budget turn, so it opens its own. It
+        # has its own run and its own cap, so no stop crosses between them.
+        from acb_llm import budget_stop as _budget_stop
+
+        _held.enter_context(_budget_stop.detached())
         try:
             _task = asyncio.create_task(
                 run_agent(

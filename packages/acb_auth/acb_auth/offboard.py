@@ -75,6 +75,12 @@ be reported verbatim to the operator, never swallowed into a green tick.
 R11: the org is looked up by slug server-side; nothing about tenancy is taken
 from request headers. The caller contract (the operator BFF) is: call only for
 an organization the Console already holds at ``status = 'deleted'``.
+
+A second caller, task 6336 (Fault 2): the sign-up route
+(``gateway/routes/signup.py``, ``_undo_tenant_org``) purges the org that its
+own step 1 made, after the Console refused step 2. That org is seconds old and
+the Console holds no org for it. The route calls only when the slug was free
+before step 1 and still names the id that step 1 returned.
 """
 from __future__ import annotations
 

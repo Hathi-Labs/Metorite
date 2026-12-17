@@ -1049,6 +1049,86 @@ async def mirror_membership_status(
 # per-request access path (the same farmable-surface argument that keeps the
 # resolve itself off `_with_resolved_access`).
 
+#: The status of this email's ``app_user`` row in ONE org, when it is
+#: ``active`` or ``invited``. Run inside ``tenant_session(org)``: ``app_user``
+#: is RLS-FORCED, and the org is also a predicate, so the bind never widens it.
+_APP_USER_STATUS_IN_ORG_SQL = """
+    SELECT status
+      FROM app_user
+     WHERE lower(email) = lower(:email)
+       AND organization_id = CAST(:org AS uuid)
+       AND status IN ('active', 'invited')
+     LIMIT 1
+"""
+
+
+async def repair_shadow_membership(
+    *, email: str, org_id: str, display_name: str = "",
+) -> bool:
+    """Mirror a missing shadow membership for a real ``app_user`` of *org_id*.
+
+    Task 6336, the verifier's P1. Every ``app_user`` writer makes the shadow row
+    only through :func:`mirror_identity_membership`, which is best-effort. When
+    it failed, the sign-in resolve used to repair the row with its own INSERT.
+    That INSERT also made a membership for a person who is NOT a member
+    (Fault 2), so the resolve now asks here first. This function mirrors ONLY
+    when the org holds an ``active`` or ``invited`` ``app_user`` row for the
+    email, with that row's status, through the one mirror seam. A person of
+    another tenant has no such row, so nothing is written for them.
+
+    True when it called the mirror. Never raises: a failed read answers False,
+    and the caller then writes nothing.
+    """
+    email = (email or "").strip()
+    if not email or not org_id:
+        return False
+    try:
+        from sqlalchemy import text  # noqa: PLC0415
+
+        async with tenant_session(org_id) as session:
+            status = (
+                await session.execute(
+                    text(_APP_USER_STATUS_IN_ORG_SQL),
+                    {"email": email, "org": org_id},
+                )
+            ).scalar_one_or_none()
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("shadow_repair_read_failed", error=str(exc)[:200])
+        return False
+    if status is None:
+        return False
+    await mirror_identity_membership(
+        email=email, display_name=display_name, org_id=org_id, status=str(status),
+    )
+    return True
+
+
+#: Is this person an ``active`` or ``invited`` member of this tenant org?
+#: Task 6336 (Fault 2). ``console_resolve._record_answer`` writes its
+#: projection only for a "yes", and touches the row with the UPDATE below.
+OWN_MEMBERSHIP_SQL = """
+    SELECT ui.id::text AS uid
+      FROM user_identity ui
+      JOIN org_membership m ON m.user_id = ui.id
+     WHERE lower(ui.email) = :email
+       AND m.organization_id = CAST(:org AS UUID)
+       AND m.status IN ('active', 'invited')
+     LIMIT 1
+"""
+
+#: `resolved_at` moves and NOTHING else is rewritten — clause 8. An UPDATE of
+#: the row that exists, never an INSERT (task 6336, Fault 2). The column
+#: default of `org_membership.status` is `'active'` (159_control_plane.sql),
+#: and with IDENTITY_CUTOVER on, an active row IS tenant access. So an INSERT
+#: in the resolve made a Console answer into a tenant grant.
+TOUCH_OWN_MEMBERSHIP_SQL = """
+    UPDATE org_membership
+       SET resolved_at = now()
+     WHERE organization_id = CAST(:org AS UUID)
+       AND user_id = CAST(:uid AS UUID)
+       AND status IN ('active', 'invited')
+"""
+
 #: The orgs this address is INVITED to, read UNBOUND from the RLS-EXEMPT shadow
 #: (`user_identity ⋈ org_membership` — the identity-plane tables, readable
 #: pre-bind by design). `status = 'invited'` is load-bearing: suspended, removed

@@ -43,13 +43,15 @@ the gate is platform-staff identity.
 | `CUSTOMER_CONSOLE_URL` | The Customer Console operator API base URL |
 | `CUSTOMER_CONSOLE_OPERATOR_TOKEN` | The staff operator token (server-side only) |
 | `OPERATOR_CONSOLE_STAFF_SECRET` | Interim staff gate; replaced by staff Entra |
-| `GATEWAY_INTERNAL_URL` | CP-2g purge only: the gateway's loopback base URL (e.g. `http://127.0.0.1:8080`) |
-| `GATEWAY_INTERNAL_TOKEN` | CP-2g purge only: the gateway's ordinary machine bearer (clears its app-level gate) |
-| `GATEWAY_OPERATOR_TOKEN` | CP-2g purge only: the operator door's own credential (`X-Operator-Token`) |
+| `GATEWAY_INTERNAL_URL` | The gateway operator door: the gateway's loopback base URL (e.g. `http://127.0.0.1:8080`) |
+| `GATEWAY_INTERNAL_TOKEN` | The gateway operator door: the gateway's ordinary machine bearer (clears its app-level gate) |
+| `GATEWAY_OPERATOR_TOKEN` | The gateway operator door: its own credential (`X-Operator-Token`) |
 
-The three `GATEWAY_*` variables arm exactly one action — destroying an
-organization's tenant plane from the DangerPanel. All server-side only
-(fenced by `console.test.ts`); unset, the purge fails CLOSED with a 503.
+The three `GATEWAY_*` variables arm the acts of the gateway operator door
+(`src/lib/tenantDoor.ts`): the tenant purge from the DangerPanel, member
+removal, rename, the form takedown, and, on the Aroh brand, the membership
+that "Assign seat" makes (task 6348). All server-side only (fenced by
+`console.test.ts`). Unset, each act fails CLOSED with a 503.
 
 ## Verify
 

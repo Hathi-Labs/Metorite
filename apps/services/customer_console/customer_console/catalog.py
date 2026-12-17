@@ -44,6 +44,12 @@ KNOWN_INVOCATIONS = frozenset({
     # VOX-6 (2026-11-08): AssemblyAI Sync speech to text. litellm 1.103.0
     # cannot call it (`projects_ai_chat.md` §31 VOX-6).
     "native_assemblyai",
+    # Task 6347 (2026-12-15): Gemini on `decide`, the second decide vendor.
+    # litellm has no decide verb. Dark until an operator binds it.
+    "native_gemini",
+    # Task 6360 (2026-12-16): the Gemini Decisions API on `decide`. Dark
+    # until an operator binds it.
+    "native_gemini_decisions",
 })
 
 #: Only these tasks stream (§6A.9 rule 4). A `transcribe` capability claiming

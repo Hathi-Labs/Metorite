@@ -20,6 +20,9 @@ test reaches a network.
 | MR11 | ``test_mr11_a_count_is_exact_with_the_largest_groups_and_the_rest``, ``test_mr11_a_timeout_gives_the_narrow_text`` |
 | CAPS-4 sum | ``test_caps4_a_sum_is_exact_and_server_side`` |
 | CAPS-4 currency | ``test_caps4_a_sum_of_two_currencies_groups_by_currency`` |
+| DATA-3c average | ``test_data3c_an_average_is_exact_and_server_side`` |
+| DATA-3c currency | ``test_data3c_an_average_of_two_currencies_groups_by_currency`` |
+| DATA-3c grant | ``test_data3c_no_grant_and_org_b_get_no_average`` |
 | MR13 | ``test_mr13_org_b_sees_no_row_field_or_count_of_org_a`` |
 | MR18 | ``test_mr18_the_seed_answers_the_demo_question`` (the data half; the dev_up run is manual) |
 
@@ -31,6 +34,9 @@ The mutation that breaks each security row:
   ``f.source = 'salesforce'`` from ``_DEFS_SQL``.
 - MR11: drop ``TIMEOUT_SQL`` from ``_open``.
 - MR13: let ``mirror_tools._caller`` take an org that is not the run's.
+- DATA-3c: let ``check_average_field`` skip the currency check, take a text
+  field, or let ``count_records`` skip ``_open`` for the average. Drop the
+  ``SUM_SHAPE`` test of ``_SUM_PART``.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
@@ -639,6 +645,193 @@ async def test_caps4_a_sum_of_two_currencies_groups_by_currency(mr, app_engine) 
     assert await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, source="salesforce",
                        object="Opportunity",
                        sum_field="Probability") == mirror_tools.SUM_PERCENT_TEXT
+
+
+# ── DATA-3c: the average of one number field ────────────────────────────────
+
+
+def _mean_text(values: list[Any]) -> str:
+    """The fixture mean, at the 6 places of the reader, as exact text."""
+    from decimal import Context, Decimal
+
+    exact = Context(prec=1000)
+    mean = exact.divide(sum((Decimal(str(v)) for v in values), Decimal(0)),
+                        Decimal(len(values))).quantize(Decimal("0.000001"), context=exact)
+    return format(mean.normalize(exact), "f")
+
+
+def _opportunities() -> list[dict[str, Any]]:
+    return SEED.records()["Opportunity"]
+
+
+class _Statements:
+    """The text of each statement that an engine sends while it is open."""
+
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    def __enter__(self) -> list[str]:
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+
+        event.listen(Engine, "before_cursor_execute", self._add)
+        return self.seen
+
+    def __exit__(self, *exc: Any) -> None:
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+
+        event.remove(Engine, "before_cursor_execute", self._add)
+
+    def _add(self, _conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        self.seen.append(statement)
+
+
+async def test_data3c_an_average_is_exact_and_server_side(mr, app_engine, monkeypatch) -> None:
+    """DATA-3c (task 5417): ``average_field`` gives the mean of one number
+    field, over all matching records and in each group. Postgres gives the
+    sum and the count of the plain numbers. A value that is not a plain
+    number is left out, and ``averaged`` says how many values the mean used.
+
+    Mutations: drop the ``SUM_SHAPE`` test of ``_SUM_PART``, and the value
+    ``1e999999`` overflows ``numeric``. Let ``check_average_field`` take a
+    text field, and ``Name`` gives no refusal."""
+    from orchestrator import mirror_tools
+
+    _assert_non_priv(app_engine)
+    await _seed(mr, mr.org_a)
+    rows = _opportunities()
+    args = {"source": "salesforce", "object": "Opportunity", "average_field": "Amount"}
+    body = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, **args))
+    assert (body["count"], body["average_field"], body["averaged"]) == (12, "Amount", 12)
+    assert body["average"] == _mean_text([r["Amount"] for r in rows])
+    assert body["average_note"] == mirror_tools.NO_CURRENCY_AVERAGE_NOTE
+    assert "sum" not in body and "summed" not in body
+    # Each stage gives the fixture mean of that stage.
+    grouped = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL,
+                                group_by="StageName", **args))
+    stages: dict[str, list[Any]] = {}
+    for r in rows:
+        stages.setdefault(r["StageName"], []).append(r["Amount"])
+    assert {g["value"]: (g["count"], g["average"], g["averaged"]) for g in grouped["groups"]} == {
+        stage: (len(v), _mean_text(v), len(v)) for stage, v in stages.items()}
+    assert grouped["rest"] == 0 and "rest_average" not in grouped
+    # A filter narrows the mean, as it narrows the count.
+    closed = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, filters=[
+        {"field": "StageName", "op": "eq", "value": "Closed Won"}], **args))
+    assert closed["average"] == _mean_text(stages["Closed Won"])
+    # A value that is not a plain number is left out of the mean.
+    _q(mr, "UPDATE crm_module_records SET fields = jsonb_set(fields, '{Amount}', "
+           "to_jsonb('1e999999'::text)) WHERE organization_id = CAST(:o AS uuid) "
+           "AND ext_source = 'salesforce' AND fields ->> 'Amount' = '150000'", o=mr.org_a)
+    body = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, **args))
+    kept = [r["Amount"] for r in rows if r["Amount"] != 150000]
+    assert (body["count"], body["averaged"], body["average"]) == (12, 11, _mean_text(kept))
+    # A text field, a key that is no field, and two measures in one call are
+    # refused with the fixed text.
+    for bad in ("Name", "StageName", "Amount') OR 1=1 --"):
+        assert await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, source="salesforce",
+                           object="Opportunity",
+                           average_field=bad) == mirror_tools.BAD_ARGUMENT_TEXT
+    assert await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, sum_field="Amount",
+                       **args) == mirror_tools.BAD_ARGUMENT_TEXT
+    # The SQL text does not change: a hostile key never reaches it, and a
+    # hostile filter value sends the same statements as a plain one.
+    hostile = "Amount') OR 1=1 --"
+    with _Statements() as seen:
+        await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, source="salesforce",
+                    object="Opportunity", average_field=hostile)
+    assert seen and not any(hostile in s for s in seen)
+
+    async def _statements(value: str) -> list[str]:
+        with _Statements() as seen:
+            await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, group_by="StageName", filters=[
+                {"field": "StageName", "op": "eq", "value": value}], **args)
+        return seen
+
+    plain = await _statements("Proposal")
+    assert any("avg" in s or "count(CASE" in s for s in plain)
+    assert await _statements("x' OR 1=1 --") == plain
+
+
+async def test_data3c_an_average_of_two_currencies_groups_by_currency(mr, app_engine) -> None:
+    """DATA-3c: the currency rule of the sum holds for the average. On an
+    object with ``CurrencyIsoCode``, a plain average of a currency field is
+    refused, and an average grouped by that field gives a mean for each
+    currency, with no whole mean. A percent field takes an average.
+
+    Mutation: let ``check_average_field`` skip the currency check, and the
+    plain average mixes INR and USD."""
+    from orchestrator import mirror_tools
+
+    _assert_non_priv(app_engine)
+    await _seed(mr, mr.org_a)
+    _q(mr, "INSERT INTO crm_field_defs (organization_id, entity, key, label, type, source) "
+           "VALUES (CAST(:o AS uuid), 'module:SF_Opportunity', 'CurrencyIsoCode', "
+           "'Currency', 'picklist', 'salesforce'), (CAST(:o AS uuid), "
+           "'module:SF_Opportunity', 'Probability', 'Probability', 'percent', 'salesforce')",
+       o=mr.org_a)
+    # The first 4 records are in USD, the other 8 in INR. Probability is 10 * i.
+    _q(mr, "UPDATE crm_module_records SET fields = fields || jsonb_build_object("
+           "'CurrencyIsoCode', CASE WHEN (fields ->> 'Amount')::numeric < 250000 THEN 'USD' "
+           "ELSE 'INR' END, 'Probability', "
+           "(((fields ->> 'Amount')::int - 150000) / 2500)::text) "
+           "WHERE organization_id = CAST(:o AS uuid) AND module = 'SF_Opportunity'",
+       o=mr.org_a)
+    args = {"source": "salesforce", "object": "Opportunity", "average_field": "Amount"}
+    assert await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL,
+                       **args) == mirror_tools.MIXED_CURRENCY_TEXT
+    assert await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, group_by="StageName",
+                       **args) == mirror_tools.MIXED_CURRENCY_TEXT
+    answer = await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, group_by="CurrencyIsoCode",
+                         **args)
+    body = _body(answer)
+    amounts = [150000 + 25000 * i for i in range(12)]
+    means = {g["value"]: (g["count"], g["average"], g["averaged"]) for g in body["groups"]}
+    assert means == {"USD": (4, _mean_text(amounts[:4]), 4),
+                     "INR": (8, _mean_text(amounts[4:]), 8)}
+    assert body["average_note"] == mirror_tools.BY_CURRENCY_AVERAGE_NOTE
+    assert "average" not in body and body["averaged"] == 12
+    assert _mean_text(amounts) not in answer
+    # A percent field takes an average, though it takes no sum.
+    rate = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, source="salesforce",
+                             object="Opportunity", average_field="Probability"))
+    assert (rate["average"], rate["averaged"]) == (_mean_text([10 * i for i in range(12)]), 12)
+    assert "average_note" not in rate
+
+
+async def test_data3c_no_grant_and_org_b_get_no_average(mr, app_engine) -> None:
+    """DATA-3c: the average reads under the grant of the count (MIR-Q6). A
+    member without ``integrations:manage`` and a caller of org B get the one
+    not-found text and no figure. Org B never gets the mean of org A.
+
+    Mutation: let ``count_records`` skip ``_open`` (and so ``_granted_row``)
+    for an average."""
+    from orchestrator import mirror_tools
+
+    _assert_non_priv(app_engine)
+    await _seed(mr, mr.org_a)
+    args = {"source": "salesforce", "object": "Opportunity", "average_field": "Amount"}
+    mean_a = _mean_text([r["Amount"] for r in _opportunities()])
+    for answer in (
+        await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, perms=["integrations:use:*"], **args),
+        await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, perms=["integrations:use:*"],
+                    group_by="StageName", **args),
+        await _tool(mr, mr.org_b, mirror_tools.COUNT_TOOL, **args),
+        await _tool(mr, mr.org_b, mirror_tools.COUNT_TOOL, group_by="StageName", **args),
+    ):
+        assert answer == mirror_tools.NOT_FOUND_TEXT
+        assert mean_a not in answer
+    # Org B with its own copy gets its own mean. Org B changes one value, so
+    # the two means differ.
+    await _seed(mr, mr.org_b)
+    _q(mr, "UPDATE crm_module_records SET fields = jsonb_set(fields, '{Amount}', "
+           "to_jsonb('7'::text)) WHERE organization_id = CAST(:o AS uuid) "
+           "AND ext_source = 'salesforce' AND fields ->> 'Amount' = '150000'", o=mr.org_b)
+    b = _body(await _tool(mr, mr.org_b, mirror_tools.COUNT_TOOL, **args))
+    amounts_b = [7 if r["Amount"] == 150000 else r["Amount"] for r in _opportunities()]
+    assert (b["count"], b["averaged"], b["average"]) == (12, 12, _mean_text(amounts_b))
+    assert b["average"] != mean_a
 
 
 # ── MR13 ────────────────────────────────────────────────────────────────────

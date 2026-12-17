@@ -27,6 +27,7 @@ import {
 } from "@/lib/memberRemove";
 import { renameBlocked } from "@/lib/orgRename";
 import { productName } from "@/lib/brand";
+import { firstPlan, planLabel, seatAnswer, seatPlans, type SeatAnswer } from "@/lib/seatAssign";
 
 // The management ACTIONS for one customer. Every action POSTs to a server-side
 // `/api/operator/*` BFF route that holds the operator token; NOTHING here holds
@@ -34,7 +35,7 @@ import { productName } from "@/lib/brand";
 // 409, the double-grant 409, an illegal lifecycle transition 409) — this UI
 // relays whatever it answers rather than pre-judging it.
 
-export type Result = { ok: boolean; text: string } | null;
+export type Result = { ok: boolean; text: string; status?: number } | null;
 
 export async function post(path: string, body: unknown): Promise<Result> {
   // ⚠️ This helper must not THROW. Every caller sets a busy flag before the
@@ -48,7 +49,7 @@ export async function post(path: string, body: unknown): Promise<Result> {
       body: JSON.stringify(body),
     });
     const text = await res.text();
-    return { ok: res.ok, text };
+    return { ok: res.ok, text, status: res.status };
   } catch {
     return {
       ok: false,
@@ -132,7 +133,7 @@ export function PeopleActions({
       <MembersPanel slug={slug} plans={plans} members={members} membersError={membersError} />
       <div className="row">
         <SeatCountPanel slug={slug} plans={plans} seats={seats} />
-        <SeatsPanel slug={slug} plans={plans} />
+        <SeatsPanel slug={slug} plans={plans} seats={seats} />
       </div>
     </>
   );
@@ -177,10 +178,12 @@ export function AccessActions({
  * of store reads the customer's own Organisation surface uses, so the two
  * cannot disagree.
  *
- * ⚠️ **Inviting a member stays customer-side, deliberately.** Seating somebody
- * who is not already a member is refused Console-side (no identity, no
- * membership), and we are not adding a door that creates people inside a
- * customer's directory with no customer in the loop.
+ * ⚠️ **Inviting a member stays customer-side on Metorite, deliberately.** We
+ * are not adding a door that creates people inside a Metorite customer's
+ * directory with no customer in the loop. **Aroh is the exception (task
+ * 6348, Ishaan, 2026-12-15):** there "Assign seat" on the Core plan also
+ * makes the person an active member of the app, because an Aroh company is
+ * set up by the operator and a seat with no membership let nobody in.
  *
  * **Removing a member is an operator act (owner request, 2026-10-15).** Each
  * row offers "Remove" ("Revoke invite" for an invited person) and "Delete
@@ -547,10 +550,14 @@ function PlanPicker({
   value,
   onChange,
   showPrice = false,
+  label = (p: CatalogPlan) => p.name,
 }: {
   plans: CatalogPlan[];
   value: string;
   onChange: (v: string) => void;
+  /** The name of each option. The seat form names the Core plan after the
+   *  product (task 6348). */
+  label?: (p: CatalogPlan) => string;
   // Only the ACTIVATE form prices the ladder. Assigning a seat spends capacity
   // that is already bought, so quoting a monthly price there would read as a
   // charge this action does not make.
@@ -567,7 +574,7 @@ function PlanPicker({
     <select value={value} onChange={(e) => onChange(e.target.value)}>
       {plans.map((p) => (
         <option key={p.slug} value={p.slug}>
-          {p.name}
+          {label(p)}
           {showPrice ? ` (${formatPaise(p.price_paise)}/seat/month)` : ""}
         </option>
       ))}
@@ -744,6 +751,7 @@ function SeatCountPanel({
       <PlanPicker
         plans={plans}
         value={plan}
+        label={(p) => planLabel(p, productName())}
         onChange={(p) => {
           setPlan(p);
           const l = seats.find((s) => s.plan_slug === p);
@@ -789,18 +797,47 @@ function SeatCountPanel({
   );
 }
 
-function SeatsPanel({ slug, plans }: { slug: string; plans: CatalogPlan[] }) {
-  const [plan, setPlan] = useState(plans[0]?.slug ?? "core");
+/**
+ * "Seat a person by email" (task 6348). The Plan list holds only the plans
+ * this org holds seats on, and the Core plan reads as the product. With one
+ * plan, the form names it and shows no select. On the Aroh brand the route
+ * also makes the person a member of the app (`api/operator/seats/route.ts`).
+ * Every answer becomes one sentence (`seatAnswer`), so a refusal is never
+ * silent and a success says what changed.
+ */
+function SeatsPanel({
+  slug,
+  plans,
+  seats,
+}: {
+  slug: string;
+  plans: CatalogPlan[];
+  seats: SeatRow[];
+}) {
+  const offered = seatPlans(plans, seats);
+  const [plan, setPlan] = useState(firstPlan(offered));
   const [email, setEmail] = useState("");
-  const [result, setResult] = useState<Result>(null);
+  const [answer, setAnswer] = useState<SeatAnswer | null>(null);
   const [busy, setBusy] = useState(false);
+  const product = productName();
 
   async function act(path: string) {
     setBusy(true);
-    const r = await post(path, { org_slug: slug, plan_slug: plan, email });
-    setResult(r);
+    setAnswer(null);
+    const typed = email.trim();
+    const r = await post(path, { org_slug: slug, plan_slug: plan, email: typed });
     setBusy(false);
-    if (r?.ok) reload();
+    if (r === null) return;
+    if (r.status === undefined) {
+      // `post` answered for a dropped network, with its own sentence.
+      setAnswer({ ok: false, text: r.text });
+      return;
+    }
+    if (path.endsWith("/release")) {
+      setAnswer(r.ok ? { ok: true, text: `${typed}'s seat is free again.` } : seatAnswer(typed, r.status, r.text));
+    } else {
+      setAnswer(seatAnswer(typed, r.status, r.text));
+    }
   }
 
   return (
@@ -811,8 +848,21 @@ function SeatsPanel({ slug, plans }: { slug: string; plans: CatalogPlan[] }) {
         sign in, or release it to free the seat. The customer&apos;s own admin
         can also do this in the app.
       </p>
-      <label>Plan</label>
-      <PlanPicker plans={plans} value={plan} onChange={setPlan} />
+      {offered.length === 1 ? (
+        <p className="muted" data-testid="seat-plan">
+          Plan: <strong>{planLabel(offered[0], product)}</strong>
+        </p>
+      ) : (
+        <>
+          <label>Plan</label>
+          <PlanPicker
+            plans={offered}
+            value={plan}
+            onChange={setPlan}
+            label={(p) => planLabel(p, product)}
+          />
+        </>
+      )}
       <label>Person&apos;s email</label>
       <input
         type="email"
@@ -831,7 +881,7 @@ function SeatsPanel({ slug, plans }: { slug: string; plans: CatalogPlan[] }) {
           disabled={busy || !email}
           onClick={() => act("/api/operator/seats")}
         >
-          Assign seat
+          {busy ? "Working…" : "Assign seat"}
         </button>
         <button
           type="button"
@@ -847,7 +897,22 @@ function SeatsPanel({ slug, plans }: { slug: string; plans: CatalogPlan[] }) {
           Release seat
         </button>
       </div>
-      <ResultLine result={result} />
+      {answer && (
+        <div className={answer.ok ? "result ok" : "result err"} role={answer.ok ? "status" : "alert"}>
+          {answer.ok ? "✓ " : ""}
+          {answer.text}
+          {answer.ok && (
+            <>
+              {" "}
+              {/* No reload on its own: the sentence may carry a warning, and
+                  a reload would erase it before the operator reads it. */}
+              <button type="button" className="linklike" onClick={reload}>
+                Reload the counts
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </form>
   );
 }
