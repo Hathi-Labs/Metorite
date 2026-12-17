@@ -121,7 +121,8 @@ def peak_gate(now: datetime, allow_peak: bool) -> tuple[bool, str]:
 #: or whose earlier spend, is above the ceiling does not start.
 # 2026-12-17: raised from 10 to 60 by Ishaan (Aroh decider, D270) for the task 6364 full comparative run; see task 6364.
 # 2026-12-17: raised from 60 to 200 by Ishaan (Aroh decider, D270): "Complete all the tests"; see task 6364 comment dfd25b65.
-OWNER_SPEND_CEILING_USD = 200.0
+# 2026-12-17: raised from 200 to 500 for task 6393 (continuous eval, task 6388): Ishaan approved unlimited spend (task 6364 comments 4c7c104c and dfd25b65).
+OWNER_SPEND_CEILING_USD = 500.0
 
 
 def ceiling_gate(budget: float, spent_before: float) -> tuple[bool, str]:
