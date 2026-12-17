@@ -152,18 +152,19 @@ def stopped() -> str | None:
     return cur.code
 
 
-def turn_slot[T](key: str, make: Callable[[], T]) -> T | None:
+def turn_slot[T](key: str, make: Callable[[], T] | None = None) -> T | None:
     """The object at *key* of the live turn of this context, or None.
 
-    The first call of a turn makes the object with *make*. Each later call
-    of the same turn, in the top run or in a nested run, gets the SAME
-    object. With no live turn it gives None and makes nothing. Task 6367.
+    With *make*, the first call of a turn makes the object. With no *make*,
+    the call only looks it up and makes nothing. Each later call of the same
+    turn, in the top run or in a nested run, gets the SAME object. With no
+    live turn it gives None and makes nothing. Task 6367.
     """
     cur = _TURN.get()
     if cur is None or not cur.live:
         return None
     slot = cur.slots.get(key)
-    if slot is None:
+    if slot is None and make is not None:
         slot = cur.slots[key] = make()
     return slot
 

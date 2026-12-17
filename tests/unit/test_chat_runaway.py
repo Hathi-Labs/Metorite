@@ -296,7 +296,9 @@ def steps_on(monkeypatch, settings):
 
 @pytest.fixture
 def turn():
+    """A chat answer: the turn, and the count that the chat entry opens."""
     tok = budget_stop.open_turn()
+    budget_stop.turn_slot("answer_limits", answer_limits.AnswerCount)
     try:
         yield tok
     finally:
@@ -327,6 +329,7 @@ def test_requests_1_to_20_go_as_before_and_21_closes_the_tools(steps_on, turn):
 
 def test_two_sub_runs_add_to_one_count_and_a_new_turn_starts_at_zero(steps_on):
     tok = budget_stop.open_turn()
+    assert answer_limits.open_answer_count() is not None
     try:
         a = _view(Agent(client=ScriptedClient([("calls", [("lookup", {"q": "a"})]), ("text", "A")]),
                         name="a", tools=[_lookup([])]), "a")
@@ -342,7 +345,7 @@ def test_two_sub_runs_add_to_one_count_and_a_new_turn_starts_at_zero(steps_on):
     assert answer_limits.answer_count() is None, "no turn, no count"
     tok = budget_stop.open_turn()
     try:
-        assert answer_limits.answer_count().steps == 0
+        assert answer_limits.open_answer_count().steps == 0
     finally:
         budget_stop.close_turn(tok)
 
@@ -435,3 +438,92 @@ def test_the_stream_hook_adds_the_final_usage(turn):
     response = ChatResponse(messages=[], usage_details={"cost": 0.2})
     assert hook(response) is response
     assert count.usd == pytest.approx(0.2)
+
+
+# ── 4. Only a chat answer has a count (review P2-1) ──────────────────────────
+
+
+def test_a_top_level_batch_run_with_many_requests_is_not_limited(steps_on):
+    """A workflow node or /agents/<name>/run opens a turn but no count."""
+    tok = budget_stop.open_turn()
+    try:
+        ran: list[str] = []
+        script = [("calls", [("lookup", {"q": f"q{i}"})]) for i in range(1, 25)]
+        client = ScriptedClient([*script, ("text", "Done.")])
+        view = _view(Agent(client=client, name="probe", tools=[_lookup(ran)]))
+        asyncio.run(view.run("go"))
+        assert len(client.options) == 25
+        assert all(o.get("tool_choice") != "none" for o in client.options)
+        assert ran == [f"q{i}" for i in range(1, 25)]
+        assert answer_limits.answer_count() is None
+    finally:
+        budget_stop.close_turn(tok)
+
+
+def test_the_count_opens_only_with_a_limit_flag(monkeypatch, settings):
+    monkeypatch.setattr(settings, "chat_step_limit_orgs", "")
+    monkeypatch.setattr(settings, "chat_spend_limit_orgs", "")
+    tok = budget_stop.open_turn()
+    try:
+        assert answer_limits.open_answer_count(ORG) is None
+        assert answer_limits.answer_count() is None
+        monkeypatch.setattr(settings, "chat_spend_limit_orgs", ORG)
+        assert answer_limits.open_answer_count("org-other") is None
+        assert answer_limits.open_answer_count(ORG) is answer_limits.answer_count()
+    finally:
+        budget_stop.close_turn(tok)
+
+
+async def _inner_count(*_a: Any, **_k: Any) -> dict[str, Any]:
+    return {"count": answer_limits.answer_count()}
+
+
+@pytest.mark.parametrize(("mode", "counted"), [("chat", True), ("sub_task", False), (None, False)])
+async def test_run_agent_opens_the_count_only_for_a_top_level_chat(
+    steps_on, monkeypatch, mode, counted,
+):
+    monkeypatch.setattr(executor, "_run_agent_inner", _inner_count)
+    payload = {"message": "hi"} if mode is None else {"message": "hi", "mode": mode}
+    out = await executor.run_agent("probe", payload, run_id="r-6367", organization_id=ORG)
+    assert (out["count"] is not None) is counted
+    assert answer_limits.answer_count() is None, "the count ends with the turn"
+
+
+async def test_a_sub_run_in_a_chat_turn_joins_the_chat_count(steps_on, monkeypatch):
+    monkeypatch.setattr(executor, "_run_agent_inner", _inner_count)
+    tok = budget_stop.open_turn()
+    try:
+        chat = answer_limits.open_answer_count(ORG)
+        for mode in ("sub_task", "chat"):  # call_agent, and delegate_to_agent's batch path
+            out = await executor.run_agent("probe", {"message": "x", "mode": mode},
+                                           run_id="r-sub", organization_id=ORG)
+            assert out["count"] is chat
+    finally:
+        budget_stop.close_turn(tok)
+
+
+def test_both_chat_entries_open_the_count():
+    stream = inspect.getsource(executor.run_agent_stream)
+    assert "if _budget_turn.opened:\n        _open_answer_count(organization_id)" in stream
+    batch = inspect.getsource(executor.run_agent)
+    assert 'event_payload.get("mode") == "chat"' in batch
+    assert "_open_answer_count(organization_id)" in batch
+
+
+# ── 5. Cached tokens (review P2-2) ───────────────────────────────────────────
+
+
+def test_cached_input_tokens_are_priced_at_the_cache_read_rate():
+    def usd(**usage: int) -> float:
+        out = answer_limits.usd_of(ChatResponse(messages=[], model="gpt-4o", usage_details=usage))
+        assert out is not None
+        return out
+
+    full = usd(input_token_count=1000, output_token_count=0)
+    cached = usd(input_token_count=1000, output_token_count=0, cache_read_input_token_count=800)
+    assert cached < full
+    # gpt-4o: 200 tokens at the input rate and 800 at the cache-read rate (half).
+    assert cached == pytest.approx(full * (200 + 800 * 0.5) / 1000)
+    # A cache count above the input count is never priced twice.
+    capped = usd(input_token_count=100, output_token_count=0, cache_read_input_token_count=500)
+    assert capped == pytest.approx(full * 100 * 0.5 / 1000)

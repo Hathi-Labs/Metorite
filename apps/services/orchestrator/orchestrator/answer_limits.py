@@ -7,16 +7,21 @@ limits. ``_tool_injection._apply_answer_limits`` attaches them.
 
 Rules that bind:
 
-1. **One count for each answer.** :class:`AnswerCount` lives in the turn of
-   the budget stop (``acb_llm.budget_stop.turn_slot``, task 6368). The top
-   run opens the turn (``run_agent_stream`` or ``run_agent``), and each
-   nested run joins it. So the root run, each specialist tool, each
-   ``delegate_to_agent``, ``call_agent``, ``call_agents_parallel`` and spawn
-   child of one answer add to ONE count. A background run
-   (``call_agent_background``) is detached, so it has its own count. The
-   count dies with the turn, so it never crosses turns, members or orgs.
-   With no live turn, :func:`answer_count` gives None, and the middleware
-   counts nothing and changes nothing (fail open, as before).
+1. **One count for each CHAT answer, and none for any other run.**
+   :class:`AnswerCount` lives in the turn of the budget stop
+   (``acb_llm.budget_stop.turn_slot``, task 6368). Only the entry of a
+   top-level chat answer makes it (:func:`open_answer_count`), and only
+   when a limit flag is on for its org: ``run_agent_stream`` (the web chat)
+   and a top-level ``run_agent`` with mode "chat" (the WhatsApp chat of
+   ``whatsapp_channel.bot_run``, a member's own answer too). Each nested
+   run joins the turn of its parent, so the root run, each specialist tool,
+   each ``delegate_to_agent`` (its batch path too), ``call_agent``,
+   ``call_agents_parallel`` and spawn child of one answer add to ONE count.
+   :func:`answer_count` only looks the count up. So a workflow node, a
+   batch run of ``/agents/<name>/run`` and a background run
+   (``call_agent_background`` is detached) count nothing, and their
+   requests go out as before. The count dies with the turn, so it never
+   crosses turns, members or orgs.
 2. **The step limit.** :class:`AnswerLimitChat` counts each model request.
    When the count has reached ``CHAT_STEP_LIMIT`` (default 20), the next
    request goes out with ``tool_choice`` "none", in a COPY of the options.
@@ -27,7 +32,11 @@ Rules that bind:
    USD. It reads a ``cost`` that the response gives. Else it prices the
    usage tokens with litellm (``cost_per_token``), by the served model of the
    response, else by the model of the run (a tier alias goes through
-   ``acb_llm.context.resolve_underlying_model``). With no price, or no usage,
+   ``acb_llm.context.resolve_underlying_model``). The cached input tokens
+   (``cache_read_input_token_count``) are priced at the cache-read rate, and
+   the cache writes at the cache-write rate. ``input_token_count`` holds
+   them too, as the OpenAI usage gives it, so no token is priced twice. With
+   no price, or no usage,
    it adds 0 and logs ``chat.spend_unpriced`` once a turn (fail open). For a
    streamed response it reads the usage of the final response, through a
    result hook of the stream. A stream that the client never finishes, and a
@@ -36,7 +45,11 @@ Rules that bind:
 4. **The backup.** :class:`AnswerLimitTools` answers a tool call that still
    comes after a limit (a request past the step limit was sent, or the spend
    reached its limit). The tool does not run, and the model reads
-   :data:`STEP_STOP_TEXT` or :data:`SPEND_STOP_TEXT`.
+   :data:`STEP_STOP_TEXT` or :data:`SPEND_STOP_TEXT`. **The edge:** on the
+   step limit, the tool calls of request 20 still run, and request 21 goes
+   out with no tools. On the spend limit, the USD is added when the response
+   arrives, so the tool calls of the response that crosses the limit are
+   refused.
 5. **Logs.** ``chat.step_limit_reached`` and ``chat.spend_limit_reached``,
    once a turn each, with the agent, the count or the USD and the limit. No
    text and no argument goes into a log.
@@ -153,12 +166,31 @@ class AnswerCount:
         _log.info(event, **fields)
 
 
-def answer_count() -> AnswerCount | None:
-    """The count of the live turn of this context, or None with no turn."""
+def open_answer_count(org: object = None) -> AnswerCount | None:
+    """Open the count of ONE chat answer in the live turn, and give it back.
+
+    Only the entry of a top-level chat answer calls it
+    (``executor._open_answer_count``). With both limit flags off for *org*
+    it opens nothing and gives None. It fails open."""
+    if not (step_limit_on(org) or spend_limit_on(org)):
+        return None
     try:
         from acb_llm.budget_stop import turn_slot
 
         return turn_slot(_SLOT, AnswerCount)
+    except Exception:
+        return None
+
+
+def answer_count() -> AnswerCount | None:
+    """The count of the chat answer of this context, or None.
+
+    It only looks the count up and never makes one. So a run outside a chat
+    answer (a workflow, a batch run, a background run) gets None."""
+    try:
+        from acb_llm.budget_stop import turn_slot
+
+        return turn_slot(_SLOT)
     except Exception:
         return None
 
@@ -173,8 +205,15 @@ def _number(value: Any) -> float | None:
     return out if math.isfinite(out) and out >= 0 else None
 
 
-def _price(model: str, prompt: int, completion: int) -> float | None:
-    """The USD of the tokens on *model* by litellm's price map, or None."""
+def _price(
+    model: str, prompt: int, completion: int, cached: int = 0, written: int = 0,
+) -> float | None:
+    """The USD of the tokens on *model* by litellm's price map, or None.
+
+    *prompt* holds all the input tokens, the cached ones too, as the OpenAI
+    usage gives them. litellm prices the *cached* part at the cache-read
+    rate and the *written* part at the cache-write rate, and the rest at the
+    input rate. So no token is priced twice."""
     if not model:
         return None
     try:
@@ -186,7 +225,13 @@ def _price(model: str, prompt: int, completion: int) -> float | None:
             return None
         from litellm import cost_per_token
 
-        p, c = cost_per_token(model=resolved, prompt_tokens=prompt, completion_tokens=completion)
+        kwargs: dict[str, int] = {}
+        if cached:
+            kwargs["cache_read_input_tokens"] = cached
+        if written:
+            kwargs["cache_creation_input_tokens"] = written
+        p, c = cost_per_token(model=resolved, prompt_tokens=prompt,
+                              completion_tokens=completion, **kwargs)
         return _number(float(p or 0.0) + float(c or 0.0))
     except Exception:
         return None
@@ -218,8 +263,12 @@ def usd_of(response: Any, run_model: str = "") -> float | None:
         return None
     prompt = prompt if isinstance(prompt, int) else 0
     completion = completion if isinstance(completion, int) else 0
+    cached = usage.get("cache_read_input_token_count")
+    cached = min(cached, prompt) if isinstance(cached, int) and cached > 0 else 0
+    written = usage.get("cache_creation_input_token_count")
+    written = written if isinstance(written, int) and written > 0 else 0
     for model in (str(getattr(response, "model", "") or ""), run_model):
-        cost = _price(model, prompt, completion)
+        cost = _price(model, prompt, completion, cached, written)
         if cost is not None:
             return cost
     return None
@@ -347,6 +396,7 @@ __all__ = [
     "AnswerLimitProvider",
     "AnswerLimitTools",
     "answer_count",
+    "open_answer_count",
     "spend_limit_on",
     "spend_limit_usd",
     "step_limit",

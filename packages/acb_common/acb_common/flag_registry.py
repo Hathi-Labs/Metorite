@@ -1008,7 +1008,8 @@ class FlagRegistry(BaseSettings):
     #
     # CHAT_SPEND_LIMIT_ORGS: a comma list of organization ids, or `*`. Empty:
     # off, the default, and each run is as before. On, the root run and each
-    # sub-run of one answer add the USD of each model response to one sum.
+    # sub-run of one chat answer add the USD of each model response to one
+    # sum. A workflow, a batch run and a background run count nothing.
     # At `CHAT_SPEND_LIMIT_USD` (settings.py) or above, each next model
     # request of the answer goes out with `tool_choice` "none", so each run
     # writes its closing answer. The one reader is
@@ -1020,7 +1021,8 @@ class FlagRegistry(BaseSettings):
     #
     # CHAT_STEP_LIMIT_ORGS: a comma list of organization ids, or `*`. Empty:
     # off, the default, and each run is as before. On, the root run and each
-    # sub-run of one answer count their model requests in one count. After
+    # sub-run of one chat answer count their model requests in one count. A
+    # workflow, a batch run and a background run count nothing. After
     # `CHAT_STEP_LIMIT` (settings.py) requests, each next request goes out
     # with `tool_choice` "none", and a tool call that still comes does not
     # run. The one reader is `orchestrator.answer_limits.step_limit_on`. A

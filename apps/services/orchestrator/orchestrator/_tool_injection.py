@@ -4251,8 +4251,10 @@ def _apply_answer_limits(agents: list[Any], agent_name: str | None) -> None:
 
     It replaces each native MAF ``Agent`` in *agents* with a per-run view that
     carries ``orchestrator.answer_limits.AnswerLimitProvider``, as
-    :func:`_apply_tool_turn_budget` does. Each run of one answer, the root and
-    each sub-run, adds to the one count of the turn. With
+    :func:`_apply_tool_turn_budget` does. Each run of one chat answer, the
+    root and each sub-run, adds to the one count of the turn. Only a chat
+    entry opens that count (``answer_limits.open_answer_count``), so a
+    workflow, a batch run and a background run count nothing. With
     ``CHAT_STEP_LIMIT_ORGS`` and ``CHAT_SPEND_LIMIT_ORGS`` both off for the
     run's org it changes nothing. The org is the run binding's
     (:func:`_run_org`), never request input. A Copilot SDK agent and a plain

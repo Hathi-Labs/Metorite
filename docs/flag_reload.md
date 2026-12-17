@@ -713,7 +713,8 @@ OWNER-GATE (`enforcement-flip`).
 
 `CHAT_SPEND_LIMIT_ORGS` turns on the spend limit of one chat answer
 (task 6367). For each listed org, the root run and each sub-run of one
-answer add the USD of each model response to one sum. At
+chat answer add the USD of each model response to one sum. A workflow, a
+batch run and a background run count nothing. At
 `CHAT_SPEND_LIMIT_USD` (default 0.50) or above, each next request goes out
 with `tool_choice` "none", so each run writes its closing answer.
 
@@ -723,8 +724,9 @@ applies to the next run. A reload does not apply `CHAT_SPEND_LIMIT_USD`. A
 restart does.
 
 `CHAT_STEP_LIMIT_ORGS` turns on the step limit of one chat answer (task 6367).
-For each listed org, the root run and each sub-run of one answer count their
-model requests in one count. After `CHAT_STEP_LIMIT` (default 20) requests,
+For each listed org, the root run and each sub-run of one chat answer count
+their model requests in one count. A workflow, a batch run and a background
+run count nothing. After `CHAT_STEP_LIMIT` (default 20) requests,
 each next request goes out with `tool_choice` "none". A tool call that still
 comes does not run.
 
