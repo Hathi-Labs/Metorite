@@ -479,6 +479,26 @@ def test_usage_tokens_are_priced_and_an_unknown_model_adds_nothing():
     assert answer_limits.usd_of(ChatResponse(messages=[])) is None
 
 
+def test_a_bare_vertex_gemini_name_gets_the_vertex_price():
+    """Review P1: Vertex names the served model with no prefix."""
+    from acb_llm.client import token_cost_usd
+
+    usage = {"input_token_count": 100_000, "output_token_count": 10_000}
+    for name in ("gemini-4-hydrogen", "gemini-4-argon"):
+        out = answer_limits.usd_of(ChatResponse(messages=[], model=name, usage_details=usage),
+                                   "tier-balanced")
+        assert out == pytest.approx(token_cost_usd(f"vertex_ai/{name}", 100_000, 10_000))
+
+
+def test_an_unpriced_served_name_does_not_take_the_run_model_price():
+    """Review P1: the tier alias resolves to another vendor's price."""
+    usage = {"input_token_count": 1000, "output_token_count": 100}
+    named = ChatResponse(messages=[], model="no-such-model-6367", usage_details=usage)
+    assert answer_limits.usd_of(named, "gpt-4o") is None
+    nameless = ChatResponse(messages=[], usage_details=usage)
+    assert answer_limits.usd_of(nameless, "gpt-4o") is not None
+
+
 def test_an_unpriced_answer_adds_zero(spend_on, turn):
     client = ScriptedClient([("text", "one")])
     view = _view(Agent(client=client, name="probe"))

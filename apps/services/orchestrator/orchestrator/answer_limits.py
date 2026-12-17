@@ -262,7 +262,16 @@ def usd_of(response: Any, run_model: str = "") -> float | None:
     cached = min(cached, prompt) if isinstance(cached, int) and cached > 0 else 0
     written = usage.get("cache_creation_input_token_count")
     written = written if isinstance(written, int) and written > 0 else 0
-    for model in (str(getattr(response, "model", "") or ""), run_model):
+    served = str(getattr(response, "model", "") or "")
+    # Task 6367 review: a Vertex reply names the model with no provider
+    # prefix ("gemini-4-hydrogen"), and litellm prices only the prefixed
+    # name. The run model is a tier alias of another vendor, so it prices
+    # the answer only when the reply names no model at all. An unpriced
+    # served name gives None, and the caller logs chat.spend_unpriced.
+    names = [served] if served else [run_model]
+    if served and "/" not in served and served.startswith("gemini-"):
+        names.append(f"vertex_ai/{served}")
+    for model in names:
         cost = _price(model, prompt, completion, cached, written)
         if cost is not None:
             return cost
