@@ -332,8 +332,8 @@ AROH_UNPUBLISHED = {
 
 
 @needs_bash
-def test_the_real_unpublished_pin_is_a_logged_skip(tmp_path):
-    r = _run_place(tmp_path, json.loads(_read(PIN)))
+def test_an_unpublished_pin_is_a_logged_skip(tmp_path):
+    r = _run_place(tmp_path, dict(AROH_UNPUBLISHED))
     assert r.returncode == 0, r.stderr
     assert "AROH-CONNECTOR-DIST state=skipped reason=unpublished" in r.stdout
     assert not (tmp_path / "shared" / "connector-dist" / "tally-bridge-setup.exe").exists()
