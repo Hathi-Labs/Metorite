@@ -8,7 +8,10 @@ command in it do not end the string. Each result has the same line count as
 its input, so a line number of the result is a line number of the file.
 
 ADVISORY: this is a small scanner, not a shell parser. It does not read a
-``<<\\X`` heredoc or a ``$'...'`` string with an escaped quote.
+``<<\\X`` heredoc or a ``$'...'`` string with an escaped quote. It does not
+read a quoted tag that is not an identifier, such as ``<<'END-OF'``. It does
+not read a quoted ``}`` in ``${x:-"}"}``. It can read ``$(( 1 <<y ))`` as the
+start of a heredoc.
 """
 
 from __future__ import annotations

@@ -143,11 +143,22 @@ def test_the_readme_names_the_key_and_the_evidence_line():
 
 
 def test_deploy_runs_the_service_after_the_gateway_and_never_fails_on_it():
+    """``deploy.sh`` calls ``wa_link.sh apply`` once, at the top level, after
+    the gateway, the edge and step 7b, and before the seed.
+
+    The fence catches a block around the call on one line (the exact line
+    check). It catches an open block around the call on more lines: an if,
+    a loop, a case, a function or a ``{ }`` group. Bash itself finds that
+    block, so the test parses no shell grammar. The fence also catches a line
+    before the call that carries on into it (``&&``, ``||``, ``|`` or ``\\``).
+
+    ADVISORY: a ``: <<'X'`` heredoc around the call is caught only when the
+    heredoc is still open at the call. A ``f() (`` subshell body and an
+    ``exit`` before the call are not caught. Review catches those."""
     deploy = _code(_read(GCP / "deploy.sh"))
     call = 'bash "$GCP_DIR/wa_link.sh" apply || printf \'AROH-WA state=failed reason=script rc=%s\\n\' "$?"'
     # The exact line, not a count of a substring: `false && <call>` or
-    # `if false; then <call>` on one line must fail. The depth check below
-    # catches a block on more lines.
+    # `if false; then <call>` on one line must fail.
     lines = [ln.strip() for ln in deploy.splitlines()]
     assert lines.count(call) == 1, "deploy.sh lost the install step of the WhatsApp link service"
     assert sum(call in ln for ln in lines) == 1
@@ -156,122 +167,35 @@ def test_deploy_runs_the_service_after_the_gateway_and_never_fails_on_it():
     assert deploy.index("wait_ready acb-gateway http://127.0.0.1:8080/health") < at
     assert deploy.index("printf 'AROH-EDGE state=") < at
     assert deploy.index('bash "$GCP_DIR/cc_key.sh" retire') < at < deploy.index("seeded_count() {")
-    # Not inside the block of the phases all and build only, and not inside
-    # the block of the phase all only: the phase after runs it too.
-    for opener, closer in (
-        ('if [ "$phase" != after ]; then', "fi  # phase != after"),
-        (
-            'if [ "$phase" = all ]; then\nsystemctl restart acb-workbench',
-            "fi  # phase all: the two",
-        ),
-    ):
-        a, b = deploy.index(opener), deploy.index(closer)
-        assert not (a < at < b), opener
-    # The call is at the top level of the file: no block holds it. A block
-    # that is never true (`if false; then`, `while false; do`, `case`, a
-    # function or a `{ }` group) on its own lines must fail. The walk reads
-    # the file itself from its first line to the call, so the message names
-    # the line of the file.
+    # No block holds the call. Bash reads the file from line 1 to the line
+    # of the call. A block that is still open there gives "unexpected end
+    # of file". A heredoc that is still open gives a warning.
+    if shutil.which("bash") is None:
+        pytest.skip("needs bash for bash -n (the Windows dev box). pr-check runs on Linux")
     raw = _read(GCP / "deploy.sh")
-    head = raw[: raw.index("\n" + call + "\n") + 1]
-    problem = _block_problem(head)
-    assert problem is None, f"deploy/gcp/deploy.sh:{problem}"
+    cut = raw.index("\n" + call + "\n") + 1
+    line = raw.count("\n", 0, cut) + 1
+    head = raw[: cut + len(call) + 1]
+    where = f"deploy/gcp/deploy.sh:{line}"
+    # The whole file must parse first. Else a broken file would look like a
+    # block around the call.
+    whole = subprocess.run(
+        ["bash", "-n"], input=raw, capture_output=True, text=True, timeout=30, check=False
+    )
+    assert whole.returncode == 0, f"deploy/gcp/deploy.sh does not parse: {whole.stderr.strip()}"
+    cut_run = subprocess.run(
+        ["bash", "-n"], input=head, capture_output=True, text=True, timeout=30, check=False
+    )
+    assert cut_run.returncode == 0 and "warning" not in cut_run.stderr, (
+        f"{where}: a block or a heredoc that is still open holds the install step. "
+        f"bash -n on lines 1 to {line}: {cut_run.stderr.strip()}"
+    )
     # No line before it carries on into it (`false &&`, `||`, `|` or `\`).
     # A comment at the end of that line does not hide the operator.
-    before = [ln for ln in shell_code(head, strings=False).splitlines() if ln.strip()]
-    assert not re.search(r"(?:&&|\|\||\||\\)\s*$", before[-1]), before[-1]
-
-
-#: The shell words that open or close a block. Quoted text, comments and
-#: heredoc bodies are out first.
-_BLOCK_WORD = re.compile(
-    r"(?:^|(?<=[\s;&|(]))(if|case|while|until|for|select|\{|fi|esac|done|\})(?=$|[\s;&|)])",
-    re.M,
-)
-_OPENS = {"if", "case", "while", "until", "for", "select", "{"}
-#: The pattern of a case arm (`done|ok)`), after `in` or after `;;`, `;&` or
-#: `;;&`. It is data, so its words open and close nothing.
-_CASE_ARM = re.compile(
-    r"((?:(?<![\w-])in\s+|;;&?|;&)\s*)(?!esac[\s;)])\(?[^\s();|&]+(?:\s*\|\s*[^\s();|&]+)*\s*\)"
-)
-
-
-def _block_words(text: str) -> list[tuple[int, str]]:
-    """Each block word of the shell ``text``, as (line, word)."""
-    bare = _CASE_ARM.sub(r"\1", shell_code(text, strings=False, heredocs=False))
-    return [(bare.count("\n", 0, m.start()) + 1, m.group(1)) for m in _BLOCK_WORD.finditer(bare)]
-
-
-def _block_depth(text: str) -> int:
-    """How many blocks are open at the end of ``text``: each if, case, loop
-    and brace group adds one, and each fi, esac, done and ``}`` takes one."""
-    return sum(1 if word in _OPENS else -1 for _, word in _block_words(text))
-
-
-def _block_problem(text: str) -> str | None:
-    """None when no block is open at the end of ``text``. Else ``line: why``,
-    with the line and the word where the count first went wrong. A close with
-    no open block is a parser miss: the message says so, so that a lane can
-    see a miss of this test and not a fault of the script.
-
-    ADVISORY: the walk does not see a ``: <<'X'`` heredoc or a ``f() (``
-    subshell body around the call, or an ``exit`` before it. Review catches
-    those."""
-    opened: list[tuple[int, str]] = []
-    for line, word in _block_words(text):
-        if word in _OPENS:
-            opened.append((line, word))
-        elif opened:
-            opened.pop()
-        else:
-            return (
-                f"{line}: '{word}' closes a block that the test did not see open (a parser miss?)"
-            )
-    if opened:
-        line, word = opened[-1]
-        return f"{line}: '{word}' opens a block that holds the install step"
-    return None
-
-
-@pytest.mark.parametrize(
-    ("text", "depth"),
-    [
-        # An apostrophe in a trailing comment opens no string.
-        ("if a; then\n  b\nfi  # phase != after: the box's steps 1 to 6\n", 0),
-        ("x  # the Console's gateway\nif a; then\n  b\nfi\n", 0),
-        # A block that is never true, on its own lines.
-        ("if false; then\n", 1),
-        ('note "step #2"; if false; then\n', 1),
-        ("while false; do\n", 1),
-        ("f() {\n", 1),
-        # A heredoc body is data, in each form of its start.
-        ("cat <<'SQL'\nselect 1;\ndone\nSQL\n", 0),
-        ('psql <<"SQL" | tail -1\nif done fi\nSQL\n', 0),
-        ("cat <<EOF\ndone\nEOF\n", 0),
-        ("cat <<-EOF\n\tdone\n\tEOF\n", 0),
-        ("x=\"$( { printf x; cat <<'SQL'; } | f\nselect 1;\ndone\nSQL\n)\"\n", 0),
-        # A case arm is data.
-        ('case "$x" in\n  done|ok) y ;;\n  fi) z ;;\n  *) w ;;\nesac\n', 0),
-        ('case "$v" in *,*) fail "a comma" ;; esac\n', 0),
-        # A } in ${...} closes no group.
-        ("for e in ${v//;/ }; do\n  x\ndone\n", 0),
-        # Quotes of a command inside a string do not end the string.
-        ('x="$( { grep -E \'^A=\' "$f" || true; } | tr -d "\\"\' \\r")"\nif a; then b; fi\n', 0),
-        ("{ a; }\n", 0),
-    ],
-)
-def test_the_block_walk_reads_quotes_comments_and_heredocs(text: str, depth: int):
-    """The walk that guards the install step reads a shell file in one pass.
-    A parser miss would block an unrelated change of deploy.sh."""
-    assert _block_depth(text) == depth
-
-
-def test_the_block_walk_names_the_line_and_the_word():
-    assert _block_problem("a\n\n}\n") == (
-        "3: '}' closes a block that the test did not see open (a parser miss?)"
+    before = [ln for ln in shell_code(raw[:cut], strings=False).splitlines() if ln.strip()]
+    assert not re.search(r"(?:&&|\|\||\||\\)\s*$", before[-1]), (
+        f"{where}: the line before the install step carries on into it: {before[-1].strip()}"
     )
-    assert _block_problem("a\nif x; then\n") == "2: 'if' opens a block that holds the install step"
-    assert _block_problem("if x; then\n  y\nfi  # the box's\n") is None
 
 
 def test_the_shell_strip_keeps_the_code_after_a_quoted_hash():
