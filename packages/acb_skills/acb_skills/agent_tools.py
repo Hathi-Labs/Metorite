@@ -193,7 +193,7 @@ def _log_handoff_refused(agent_name: str, chain: tuple[str, ...], reason: str) -
 
         get_logger("acb_skills.agent_tools").info(
             "chat.handoff_refused", target=str(agent_name)[:80],
-            chain=" → ".join(chain)[:300], depth=max(len(chain) - 1, 0),
+            chain=" → ".join(chain), depth=max(len(chain) - 1, 0),
             reason=reason,
         )
     except Exception:  # a log line never costs the turn
