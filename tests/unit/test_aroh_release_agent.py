@@ -653,6 +653,21 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         ('INFO:     10.0.0.4:5012 - "GET /admin/x HTTP/1.1" 403 Forbidden', None),
         ('INFO:     10.0.0.4:5012 - "GET /v1/users/alice HTTP/1.1" 403 Forbidden', None),
         ('INFO:     10.0.0.4:5012 - "POST /v1/decide?who=jo@x.com HTTP/1.1" 403 Forbidden', None),
+        # Task 6395: the member and seat admin doors, fixed paths only.
+        ('INFO:     127.0.0.1:5012 - "POST /registry/members HTTP/1.1" 403 Forbidden',
+         "- http.status method=POST path=/registry/members status=403"),
+        ('INFO:     127.0.0.1:5012 - "POST /registry/members/remove HTTP/1.1" 200 OK',
+         "- http.status method=POST path=/registry/members/remove status=200"),
+        ('INFO:     127.0.0.1:5012 - "POST /registry/seats HTTP/1.1" 409 Conflict',
+         "- http.status method=POST path=/registry/seats status=409"),
+        ('INFO:     127.0.0.1:5012 - "POST /registry/members/jo@x.com HTTP/1.1" 403 Forbidden', None),
+        ('INFO:     127.0.0.1:5012 - "GET /registry/members HTTP/1.1" 200 OK', None),
+        # Task 6395: the gateway's member mirror onto the Console keeps only the status.
+        ("2026-12-17T12:35:02Z [warning  ] member_invite_console_refused  email=jo@x.com status=403 "
+         "body=\"{'detail': 'the acting member is not an admin on this deployment'}\"",
+         "2026-12-17T12:35:02Z member_invite_console_refused status=403"),
+        ("2026-12-17T12:35:02Z [warning  ] member_invite_console_unavailable email=jo@x.com error='unwired'",
+         "2026-12-17T12:35:02Z member_invite_console_unavailable"),
     ],
 )
 def test_the_log_filter_keeps_only_listed_events_and_fields(line: str, kept: str | None) -> None:
