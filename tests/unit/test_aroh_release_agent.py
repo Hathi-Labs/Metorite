@@ -488,10 +488,15 @@ def test_each_sql_template_is_a_file_and_is_read_only() -> None:
         assert sql.lstrip().startswith("SELECT :org AS org,"), name
         assert sql.count(";") == 1 and sql.rstrip().endswith(";"), name
         upper = sql.upper()
+        # No psql meta-command at all (\\g, \\gexec, \\o |cmd, \\set...): a
+        # plain substring ban, never a word match.
+        assert "\\" not in sql, (name, "backslash")
+        # Statement words as whole words, so a column such as updated_at is not
+        # an UPDATE (task 6395). A bare END stays legal: CASE needs it, and a
+        # second statement needs a second ; or a \\g, which fail above.
         for bad in ("INSERT", "UPDATE", "DELETE", "ALTER", "DROP", "CREATE", "GRANT", "COPY", "TRUNCATE",
-                    "BEGIN", "COMMIT", "SET_CONFIG", "\\"):
-            # Whole words: a column such as updated_at is not an UPDATE (task 6395).
-            assert not re.search(rf"(?<![A-Z_]){re.escape(bad)}(?![A-Z_])", upper), (name, bad)
+                    "BEGIN", "COMMIT", "ROLLBACK", "ABORT", "SAVEPOINT", "SET", "RESET", "SET_CONFIG"):
+            assert not re.search(rf"(?<![A-Z_]){bad}(?![A-Z_])", upper), (name, bad)
         # No content and no person: these columns hold text or an id.
         for col in ("error_message", "error_traceback", "trace", "tool_summary", "user_id", "thread_id",
                     "run_id", "organization_id"):
@@ -503,8 +508,12 @@ def test_each_sql_template_is_a_file_and_is_read_only() -> None:
         # bound tenant by this one clause (app_user may carry no RLS).
         if "app_user" in sql:
             assert TENANT_WHERE in sql, name
-            for col in ("email", "display_name", "u.id", "user_identity"):
+            for col in ("email", "display_name", "user_identity"):
                 assert col not in sql, (name, col)
+            # No id column in any spelling, and nothing can widen the tenant
+            # WHERE (an OR would let every org's rows through).
+            assert not re.search(r"(?<![A-Za-z_])\"?id\"?(?![A-Za-z_])", sql.replace(TENANT_WHERE, "")), name
+            assert not re.search(r"(?<![A-Z_])OR(?![A-Z_])", upper), name
 
 
 def test_the_sql_script_binds_each_org_in_one_read_only_transaction() -> None:
