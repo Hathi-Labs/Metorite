@@ -225,11 +225,35 @@ def _price(
             return None
         # D90 clause 3: the price map is read through acb_llm, never by an
         # import of the vendor SDK here (test_no_direct_ai_vendor_calls.py).
-        return _number(token_cost_usd(
+        cost = _number(token_cost_usd(
             resolved, prompt, completion, cached=cached, written=written,
         ))
     except Exception:
         return None
+    return cost
+
+
+#: USD per token (input, output, cache read) of the Aroh served models that
+#: the price map BUNDLED with litellm does not hold (task 6367 reopen). litellm
+#: fetches its map online at import, and falls back to the bundled copy when
+#: the box cannot reach it. Then these models had no price, and the spend
+#: limit never bound. The rates are the online map's of 2026-12-17
+#: (`vertex_ai/` and `gemini/` alike). A price that the map gives always wins.
+#: Fence: tests/unit/test_chat_spend_stream.py.
+_FALLBACK_RATES: dict[str, tuple[float, float, float]] = {
+    "gemini-4-hydrogen": (1.5e-06, 7.5e-06, 7.5e-08),
+    "gemini-4-argon": (4e-06, 2e-05, 2e-07),
+}
+
+
+def _fallback_price(model: str, prompt: int, completion: int, cached: int = 0) -> float | None:
+    """The USD of the tokens by :data:`_FALLBACK_RATES`, or None."""
+    rates = _FALLBACK_RATES.get(str(model or "").rsplit("/", 1)[-1].strip().lower())
+    if rates is None:
+        return None
+    rate_in, rate_out, rate_cached = rates
+    cached = max(0, min(cached, prompt))
+    return (prompt - cached) * rate_in + cached * rate_cached + completion * rate_out
 
 
 def _run_model() -> str:
@@ -265,9 +289,12 @@ def usd_of(response: Any, run_model: str = "") -> float | None:
     usage = usage if isinstance(usage, Mapping) else {}
     extra = getattr(response, "additional_properties", None)
     extra = extra if isinstance(extra, Mapping) else {}
+    spent = any(isinstance(usage.get(k), int) and usage.get(k) > 0
+                for k in ("input_token_count", "output_token_count"))
     for raw in (usage.get("cost"), extra.get("cost")):
         cost = _number(raw)
-        if cost is not None:
+        # A proxy that reports cost 0.0 for spent tokens did not price them.
+        if cost is not None and (cost > 0 or not spent):
             return cost
     prompt = usage.get("input_token_count")
     completion = usage.get("output_token_count")
@@ -280,6 +307,18 @@ def usd_of(response: Any, run_model: str = "") -> float | None:
     written = usage.get("cache_creation_input_token_count")
     written = written if isinstance(written, int) and written > 0 else 0
     served = str(getattr(response, "model", "") or "")
+    # Task 6367 reopen: a LiteLLM proxy names only the tier alias in the
+    # body ("tier-balanced"), and the alias resolves through THIS box's tier
+    # map, which is not the router's binding. The proxy headers name the
+    # model that served it, and acb_llm.served_family keeps that name. It is
+    # the LAST name per alias in this process. That is exact while each proxy
+    # group holds one deployment (every eval router config today). A group of
+    # two vendors can misprice two overlapping streams. The Aroh Console
+    # sends no such header: its body names the served model, so this path
+    # stays idle there.
+    learned = _learned_model(served or run_model)
+    if learned:
+        served = learned
     # Task 6367 review: litellm gives the served name with no provider
     # prefix ("gemini-4-hydrogen", "deepseek-chat"), and its price map often
     # holds only the prefixed name. So a bare name also tries the prefix of
@@ -296,9 +335,29 @@ def usd_of(response: Any, run_model: str = "") -> float | None:
             names.append(run_model)
     for model in names:
         cost = _price(model, prompt, completion, cached, written)
+        # A zero price for tokens that were spent is no price (review P2):
+        # litellm gives 0.0 for an id it does not know under a known prefix.
+        if cost is not None and (cost > 0 or not (prompt or completion)):
+            return cost
+    # Only when the map priced no name: the fixed rates of the Aroh models
+    # (review: the map must win, so this comes after every name).
+    for model in (*names, _resolved(run_model) if run_model else ""):
+        cost = _fallback_price(model, prompt, completion, cached)
         if cost is not None:
             return cost
     return None
+
+
+def _learned_model(key: str) -> str | None:
+    """The model that served *key* by the proxy headers, or None."""
+    if not key:
+        return None
+    try:
+        from acb_llm.served_family import served_model
+
+        return served_model(key)
+    except Exception:
+        return None
 
 
 class _Limits:

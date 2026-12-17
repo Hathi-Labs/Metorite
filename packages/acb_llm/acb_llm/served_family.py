@@ -34,6 +34,7 @@ __all__ = [
     "learn_from_headers",
     "reset",
     "served_family",
+    "served_model",
 ]
 
 _log = get_logger(__name__)
@@ -51,6 +52,9 @@ NAME_HEADER = "x-litellm-model-name"
 #: the life of the process. A dict read is atomic. The lock keeps one log
 #: line for each change.
 _SERVED: dict[str, str] = {}
+#: The last model name that served each key (task 6367: the spend limit
+#: prices the served model, not the alias). Recorded only, like _SERVED.
+_NAMES: dict[str, str] = {}
 _lock = threading.Lock()
 
 
@@ -78,6 +82,13 @@ def served_family(key: Any) -> str | None:
     return _SERVED.get(name)
 
 
+def served_model(key: Any) -> str | None:
+    """The model name that served *key* last, or None before the first
+    answer with the LiteLLM headers. Task 6367: the spend limit of one chat
+    answer prices this name when the answer body names only the alias."""
+    return _NAMES.get(str(key or "").strip())
+
+
 def learn(key: Any, served: Any) -> None:
     """Keep the family of the model *served* for *key*. Never raises.
 
@@ -90,6 +101,7 @@ def learn(key: Any, served: Any) -> None:
         model = str(served or "").strip()
         if not name or not model or model == name:
             return
+        _NAMES[name] = model
         family = family_of(model)
         with _lock:
             before = _SERVED.get(name)
@@ -113,3 +125,4 @@ def reset() -> None:
     """Forget every family. For a test only."""
     with _lock:
         _SERVED.clear()
+        _NAMES.clear()
