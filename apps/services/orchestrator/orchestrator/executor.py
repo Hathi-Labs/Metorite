@@ -10175,8 +10175,10 @@ async def run_agent_stream(
 
                             _cl: dict[str, Any] = {}
                             try:
+                                # A loaded session gives the earlier turns.
                                 _cl_msgs = _cec.closing_messages(
                                     _native_input, _n_updates,
+                                    _cec.session_messages(_session_turn),
                                 )
                                 _cl_view = _with_tier_policy(
                                     _agent_for_run(agent, _native_ctx), _tier_run,

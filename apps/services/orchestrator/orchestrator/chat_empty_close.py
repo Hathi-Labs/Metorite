@@ -72,18 +72,75 @@ def chat_empty_close_on(org: object = None) -> bool:
     return str(org or "").strip().lower() in entries
 
 
-def closing_messages(run_input: Any, updates: Sequence[Any]) -> list[Any]:
-    """The messages of the closing call.
+def session_messages(turn: Any) -> list[Any]:
+    """The messages that the loaded session of *turn* holds now, or ``[]``.
 
-    They are the input of the run, then the messages of its updates (the tool
-    calls and their results), then :data:`NUDGE` as a user message.
+    The session saves the run when its stream ends. So after the stream, the
+    list holds the earlier turns, the input of this run and its tool work. A
+    turn with no usable session gives ``[]``. Never raises.
+    """
+    try:
+        if turn is None or not getattr(turn, "usable", False):
+            return []
+        from orchestrator.native_session_store import HISTORY_SOURCE_ID
+
+        bucket = turn.session.state.get(HISTORY_SOURCE_ID)
+        messages = bucket.get("messages") if isinstance(bucket, dict) else None
+        return list(messages) if isinstance(messages, list) else []
+    except Exception:
+        return []
+
+
+def closing_messages(
+    run_input: Any, updates: Sequence[Any], stored: Sequence[Any] = (),
+) -> list[Any]:
+    """The messages of the closing call, then :data:`NUDGE` as a user message.
+
+    With *stored* (the messages of a loaded session, :func:`session_messages`)
+    they are the stored messages, so the call keeps the earlier turns. With
+    none they are the input of the run, then the messages of its updates (the
+    tool calls and their results). The call runs with no session, so it saves
+    nothing, and the nudge never enters the stored session.
     """
     from agent_framework import AgentResponse, Message, normalize_messages
 
-    messages = list(normalize_messages(run_input))
-    messages.extend(AgentResponse.from_updates(list(updates)).messages)
+    if stored:
+        messages = list(stored)
+    else:
+        messages = list(normalize_messages(run_input))
+        messages.extend(AgentResponse.from_updates(list(updates)).messages)
     messages.append(Message("user", [NUDGE]))
     return messages
+
+
+def _text_events(
+    events: list[dict[str, Any]], parts: list[str], held: list[dict[str, Any]],
+    shown: bool,
+) -> tuple[list[dict[str, Any]], bool, bool]:
+    """The text events of one update that may go out now.
+
+    Returns ``(out, shown, stop)``. The text goes into *parts*. The events
+    wait in *held* until the text holds a character that is not a space, and
+    then *shown* is True. *stop* is True at a tool call.
+    """
+    out: list[dict[str, Any]] = []
+    for ev in events:
+        et = str(ev.get("type") or "")
+        if et.startswith("TOOL_CALL"):
+            return out, shown, True
+        if not et.startswith("TEXT_MESSAGE"):
+            continue
+        if et == "TEXT_MESSAGE_CONTENT":
+            parts.append(str(ev.get("delta") or ""))
+        if not shown and not "".join(parts).strip():
+            held.append(ev)
+            continue
+        if not shown:
+            shown = True
+            out.extend(held)
+            held.clear()
+        out.append(ev)
+    return out, shown, False
 
 
 async def closing_answer_events(
@@ -107,6 +164,10 @@ async def closing_answer_events(
     result.update(ok=False, chars=0, text="", reason="")
     state = TranslationState(run_id)
     parts: list[str] = []
+    # The events wait here until the text holds a character that is not a
+    # space. So an answer of spaces only sends no bubble.
+    held: list[dict[str, Any]] = []
+    shown = False
     agen: Any = None
     deadline = time.monotonic() + timeout_s
     try:
@@ -119,16 +180,10 @@ async def closing_answer_events(
                 update = await asyncio.wait_for(agen.__anext__(), timeout=left)
             except StopAsyncIteration:
                 break
-            stop = False
-            for ev in translate_update(update, state):
-                et = str(ev.get("type") or "")
-                if et.startswith("TOOL_CALL"):
-                    stop = True
-                    break
-                if not et.startswith("TEXT_MESSAGE"):
-                    continue
-                if et == "TEXT_MESSAGE_CONTENT":
-                    parts.append(str(ev.get("delta") or ""))
+            out, shown, stop = _text_events(
+                translate_update(update, state), parts, held, shown,
+            )
+            for ev in out:
                 yield ev
             if stop:
                 result["reason"] = "tool_call"
@@ -141,10 +196,13 @@ async def closing_answer_events(
         if agen is not None:
             with contextlib.suppress(Exception):
                 await agen.aclose()
-    for ev in close_text_message(state):
+    closing = close_text_message(state)
+    for ev in closing:
         if ev.get("type") == "TEXT_MESSAGE_CONTENT":
             parts.append(str(ev.get("delta") or ""))
-        yield ev
+    if shown or "".join(parts).strip():
+        for ev in [*held, *closing]:
+            yield ev
     text = "".join(parts)
     result["text"] = text
     result["chars"] = len(text)
@@ -160,4 +218,5 @@ __all__ = [
     "chat_empty_close_on",
     "closing_answer_events",
     "closing_messages",
+    "session_messages",
 ]

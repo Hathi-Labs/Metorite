@@ -41,6 +41,7 @@ from tests.unit.test_native_session_persistence import (  # noqa: F401 — fixtu
     _no_date_line,
     _no_fit_stats_leak,
     fake_db,
+    store_log,
 )
 
 executor = pytest.importorskip("orchestrator.executor", reason="orchestrator not installed")
@@ -100,11 +101,14 @@ def _set_flag(monkeypatch, value: str) -> None:
     monkeypatch.setattr(get_settings(), "chat_empty_close_orgs", value)
 
 
-def _run(monkeypatch, model: ScriptedModel) -> list[dict[str, Any]]:
+def _run(
+    monkeypatch, model: ScriptedModel, *, message: str = "Which tasks are tagged urgent?",
+    messages: list[dict[str, str]] | None = None, run_id: str = "run-empty-1",
+) -> list[dict[str, Any]]:
     events, _built = _drive_probe(
         monkeypatch, model,
-        {"mode": "chat", "message": "Which tasks are tagged urgent?", "messages": []},
-        thread_id=_TID, organization_id=_ORG, run_id="run-empty-1",
+        {"mode": "chat", "message": message, "messages": messages or []},
+        thread_id=_TID, organization_id=_ORG, run_id=run_id,
         session_user=_OWNER, tools=[tags_read],
     )
     return events
@@ -226,6 +230,45 @@ def test_a_run_that_wrote_text_makes_no_closing_call(monkeypatch, spy) -> None:
     assert executor._NO_TEXT_TRUNCATED_MSG not in _texts(events)
 
 
+@pytest.mark.usefixtures("_a_tenant", "_flag_on")
+def test_a_loaded_session_gives_the_closing_call_the_earlier_turns(
+    monkeypatch, fake_db, store_log,  # noqa: F811
+) -> None:
+    """Turn 1 answers. Turn 2 loads the session, reads, and writes no text.
+    The closing call of turn 2 holds turn 1, its own tool work and the nudge,
+    each once. The stored session keeps no nudge."""
+    _set_flag(monkeypatch, "*")
+    first_q, first_a = "Who owns the gate task?", "TURN-ONE-ANSWER: Asha owns it."
+    second_q = "Which tasks are tagged urgent?"
+    fake_db.chat(_TID)
+    model = ScriptedModel([text_turn(first_a)])
+    _run(monkeypatch, model, message=first_q, run_id="run-empty-a")
+    assert len(model.bodies) == 1
+
+    fake_db.chats[_TID]["rows"] = [
+        ("user", first_q), ("assistant", first_a), ("user", second_q),
+    ]
+    model.turns = [*model.turns, tool_turn("tags_read"), _empty_turn(), text_turn(_ANSWER)]
+    events = _run(
+        monkeypatch, model, message=second_q, run_id="run-empty-b",
+        messages=[{"role": "user", "content": first_q},
+                  {"role": "assistant", "content": first_a}],
+    )
+
+    assert store_log.outcomes() == ["no_row", "hit"]
+    assert len(model.bodies) == 4, "one closing call in turn 2"
+    sent = model.bodies[3]["messages"]
+    wire = json.dumps(sent)
+    assert wire.count("TURN-ONE-ANSWER") == 1, "turn 1 is in the closing call, once"
+    assert wire.count(first_q) == 1 and wire.count(second_q) == 1
+    assert len([m for m in sent if m.get("role") == "tool"]) == 1
+    assert sent[-1] == {"role": "user", "content": cec.NUDGE}
+    assert model.bodies[3]["tool_choice"] == "none"
+    assert _ANSWER in "".join(_texts(events))
+    saved = fake_db.writes[-1]["body"]
+    assert _ANSWER in saved and cec.NUDGE not in saved
+
+
 # ── The reader and the helper ───────────────────────────────────────────────
 
 
@@ -265,6 +308,29 @@ class _HangingView:
             yield None
 
         return _gen()
+
+
+class _SpacesView:
+    """A view that answers with spaces and new lines only."""
+
+    def run(self, _messages: Any, *, stream: bool, options: dict[str, Any]) -> Any:
+        from agent_framework import AgentResponseUpdate, Content
+
+        async def _gen() -> Any:
+            for chunk in ("  ", "\n", " "):
+                yield AgentResponseUpdate(role="assistant", contents=[Content.from_text(chunk)])
+
+        return _gen()
+
+
+def test_an_answer_of_spaces_sends_no_bubble() -> None:
+    result: dict[str, Any] = {}
+
+    async def _drain() -> list[dict[str, Any]]:
+        return [ev async for ev in cec.closing_answer_events(_SpacesView(), [], "r1", result)]
+
+    assert asyncio.run(_drain()) == []
+    assert result["ok"] is False and result["reason"] == "empty"
 
 
 def test_the_closing_call_is_bounded() -> None:
