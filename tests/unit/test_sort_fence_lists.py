@@ -88,3 +88,11 @@ def test_lane_rules_name_the_script():
 def test_a_crowded_line_is_reported_not_skipped():
     text = '{"python": {"safety": [\n  "tests/unit/test_b.py", "tests/unit/test_a.py"\n]}}'
     assert sfl.crowded_lines(text)
+
+
+def test_main_refuses_a_crowded_fences_file(monkeypatch, tmp_path, capsys):
+    f = tmp_path / "fences.json"
+    f.write_text('{"python": {"safety": [\n  "tests/unit/test_b.py", "workbench/x.test.ts"\n]}}', encoding="utf-8")
+    monkeypatch.setattr(sfl, "FENCES", f)
+    assert sfl.main(["--check"]) == 1
+    assert "more than one entry" in capsys.readouterr().out

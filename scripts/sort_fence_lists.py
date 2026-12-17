@@ -60,7 +60,7 @@ def sort_flag_doc_text(text: str) -> str:
 
 def crowded_lines(text: str) -> list[str]:
     """Lines of tests/fences.json that hold two test paths. The sorter cannot read them."""
-    return [ln.strip()[:60] for ln in text.splitlines() if ln.count('"tests/') > 1 or ln.count('"workbench/') > 1]
+    return [ln.strip()[:60] for ln in text.splitlines() if len(re.findall(r'"(?:tests|workbench)/', ln)) > 1]
 
 
 def main(argv: list[str]) -> int:

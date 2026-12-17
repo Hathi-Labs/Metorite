@@ -62,9 +62,11 @@ remaining() { echo $(( BUDGET - (SECONDS - started) )); }
 stage_t=$SECONDS
 # `timeout -k` ends with 137 when the child needed the KILL: that is a timeout too.
 timed_out() { [ "$1" = 124 ] || [ "$1" = 137 ]; }
-# What must stay for the stages after the type check: the picker (at least 60 s), the tests
-# (at least 60 s) and a little more for the checkouts and the fetch.
-RESERVE="${PREMERGE_RESERVE:-200}"
+# What must stay for the stages after the type check: the picker (at least 70 s), the tests
+# (at least 60 s) and the two re-runs (60 s each). A stage that has less than MIN_STAGE
+# seconds left is skipped and says UNPROVEN, and the gate of a whole stage is three times that.
+MIN_STAGE="${PREMERGE_MIN_STAGE:-20}"
+RESERVE="${PREMERGE_RESERVE:-250}"
 stage() { say "stage $1: $(( SECONDS - stage_t )) s (total $(( SECONDS - started )) s of $BUDGET)"; stage_t=$SECONDS; }
 
 FENCES=(
@@ -200,7 +202,7 @@ tsc_errors() { { grep -E 'error TS' "$1" || true; } | tr -d '\r' | sed -E 's/\([
 run_tsc() {
   local cap=$(( $(remaining) - RESERVE ))
   [ "$cap" -gt "$TSC_TIMEOUT" ] && cap=$TSC_TIMEOUT
-  if [ "$cap" -lt 20 ]; then echo "no time left for the type check" > "$1"; return 124; fi
+  if [ "$cap" -lt "$MIN_STAGE" ]; then echo "no time left for the type check" > "$1"; return 124; fi
   ( cd workbench/control_plane && NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" \
       timeout -k 10 "$cap" bash -c "$TSC_CMD" ) > "$1" 2>&1
 }
@@ -209,14 +211,14 @@ if [ "$merge_test" = 1 ] && [ "${PREMERGE_TSC:-1}" != 0 ] \
   tsc_started=$SECONDS
   # The type check needs time for the baseline run too: keep 120 s for the tests, at least.
   tsc_cap=$(( $(remaining) - RESERVE ))
-  if [ "$tsc_cap" -lt 60 ]; then
+  if [ "$tsc_cap" -lt $(( 3 * MIN_STAGE )) ]; then
     say "UNPROVEN. The type check did not run: only $(( $(remaining) > 0 ? $(remaining) : 0 )) s of the budget are left. pr-check is the evidence."
     tsc_cap=0
   fi
   # A lockfile change on either side makes an old node_modules wrong (a new dependency would
   # fail with TS2307 here and pass in pr-check), so it gets the same npm ci.
   npm_cap="${PREMERGE_NPM_TIMEOUT:-240}"
-  [ "$npm_cap" -gt $(( tsc_cap / 2 )) ] && npm_cap=$(( tsc_cap / 2 ))
+  [ "$npm_cap" -gt $(( tsc_cap / 3 )) ] && npm_cap=$(( tsc_cap / 3 ))
   if [ "$tsc_cap" != 0 ] && { [ ! -d workbench/control_plane/node_modules ] || grep -q '^workbench/control_plane/package-lock\.json$' "$logs/union.txt"; }; then
     say "type check: no node_modules here, or a lockfile changed: running npm ci (at most ${npm_cap}s)"
     ( cd workbench/control_plane && timeout -k 10 "$npm_cap" npm ci --no-audit --no-fund ) > "$logs/npm.log" 2>&1 || true
@@ -269,10 +271,10 @@ fi
 # can block. Both commands can be replaced, for tests and for other stacks.
 # Budget: the callers allow 900 s in all (merge_bot.sh, lane-merge.md). PREMERGE_TOTAL_BUDGET
 # (760 s) covers every stage. Each stage gets what is left, minus what the later stages need
-# (RESERVE for the type check, 70 s for the tests when the picker runs, two re-runs for the
+# (RESERVE for the type check; for the picker, 60 s for the tests and two re-runs; for the tests, two re-runs; for the
 # tests), and never more than its own cap. The rest (fetch, merge, checkouts) is about 40 s.
 TEST_TIMEOUT="${PREMERGE_TEST_TIMEOUT:-420}"
-RERUN_TIMEOUT="${PREMERGE_RERUN_TIMEOUT:-120}"
+RERUN_TIMEOUT="${PREMERGE_RERUN_TIMEOUT:-60}"
 # The test cap is set after the picker ran: it is what is left of PREMERGE_TOTAL_BUDGET,
 # minus one re-run, and never more than PREMERGE_TEST_TIMEOUT.
 both_full=0
@@ -294,10 +296,10 @@ if [ -z "${PREMERGE_AFFECTED_CMD:-}" ]; then
   if [ "$merge_test" = 1 ]; then
     if [ -f scripts/premerge_select.py ]; then
       # The picker gets what is left minus 70 s for the tests, and at most its own cap.
-      picker_cap=$(( $(remaining) - 70 ))
+      picker_cap=$(( $(remaining) - 60 - 2 * RERUN_TIMEOUT ))
       [ "$picker_cap" -gt "${PREMERGE_PICKER_TIMEOUT:-150}" ] && picker_cap="${PREMERGE_PICKER_TIMEOUT:-150}"
       sel_rc=0
-      if [ "$picker_cap" -lt 20 ]; then sel_rc=124; else sel || sel_rc=$?; fi
+      if [ "$picker_cap" -lt "$MIN_STAGE" ]; then sel_rc=124; else sel || sel_rc=$?; fi
       if timed_out "$sel_rc"; then
         say "UNPROVEN. The picker had no verdict within ${picker_cap}s, so no test was picked and none ran. This machine is slow: raise PREMERGE_PICKER_TIMEOUT or PREMERGE_TOTAL_BUDGET, or read pr-check."
         picker_timeout=1; merge_test=0
@@ -324,10 +326,10 @@ fi
 stage "picker"
 if [ "$merge_test" = 1 ]; then
   cap=$(( $(remaining) - 2 * RERUN_TIMEOUT ))
-  if [ "$cap" -lt 60 ]; then
+  if [ "$cap" -lt $(( 3 * MIN_STAGE )) ] && [ -z "${PREMERGE_AFFECTED_CMD:-}" ]; then
     no_time=1; merge_test=0
   elif [ "$cap" -lt "$TEST_TIMEOUT" ]; then
-    TEST_TIMEOUT=$cap
+    TEST_TIMEOUT=$(( cap < 1 ? 1 : cap ))
   fi
 fi
 RERUN_CMD="${PREMERGE_RERUN_CMD:-$PYT}"
@@ -348,15 +350,16 @@ rerun_fail() {
     else [ -f "$file" ] && grep -qE "def[[:space:]]+${name}\b" "$file" && here="$here $id"; fi
   done
   [ -n "$here" ] || { : > "$log"; return 0; }
-  local rc=0 rcap=$RERUN_TIMEOUT
-  [ "$rcap" -gt $(( $(remaining) - 20 )) ] && rcap=$(( $(remaining) - 20 ))
-  if [ "$rcap" -lt 15 ]; then
-    say "UNPROVEN in part. No time is left for a re-run on $BASE, so these tests count as passing there and the merge is blamed."
+  local rc=0 rcap=$RERUN_TIMEOUT left_now=$(( $(remaining) - 20 ))
+  [ "$rcap" -gt "$left_now" ] && rcap=$left_now
+  if [ "$left_now" -lt "$MIN_STAGE" ]; then
+    # stderr: this function runs inside $(...), and stdout is the list of ids.
+    say "UNPROVEN in part. No time is left to re-run these tests on $BASE, so they count as passing there and the merge is blamed. Re-run them by hand on $BASE." >&2
     : > "$log"; return 0
   fi
   # shellcheck disable=SC2086
   timeout -k 10 "$rcap" bash -c "$RERUN_CMD \"\$@\"" _ $here > "$log" 2>&1 || rc=$?
-  timed_out "$rc" && say "UNPROVEN in part. A re-run hit its cap (${rcap}s), so the tests it did not reach count as passing there and the merge is blamed."
+  timed_out "$rc" && say "UNPROVEN in part. A re-run hit its cap (${rcap}s), so the tests it did not reach count as passing there and the merge is blamed." >&2
   failed_ids "$log"
 }
 

@@ -239,7 +239,7 @@ def test_a_picker_that_does_not_finish_is_unproven_not_a_hang(repo):
     _advance_main(repo, "other.py")
     fake = _fake_pytest(repo)
     res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_PICKER_TIMEOUT="1",
-               PREMERGE_PYTEST_CMD=f"bash {fake.as_posix()}")
+               PREMERGE_MIN_STAGE="0", PREMERGE_PYTEST_CMD=f"bash {fake.as_posix()}")
     assert res.returncode == 0, res.stderr
     assert "UNPROVEN. The picker had no verdict within 1s" in res.stdout
     assert not (repo.parent / "pytest-args").exists(), "no test may run after a picker timeout"
@@ -252,7 +252,7 @@ def test_no_tests_start_when_the_budget_is_spent(repo):
     res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_TOTAL_BUDGET="100",
                PREMERGE_PYTEST_CMD=f"bash {fake.as_posix()}")
     assert res.returncode == 0, res.stderr
-    assert "UNPROVEN. No test ran: only" in res.stdout
+    assert "UNPROVEN" in res.stdout and "no test" in res.stdout.lower()
     assert not (repo.parent / "pytest-args").exists()
 
 
@@ -261,21 +261,73 @@ def test_a_picker_that_needs_the_kill_is_unproven_too(repo):
     _stub_picker(repo, "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)\n")
     _advance_main(repo, "other.py")
     res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_PICKER_TIMEOUT="1",
-               PREMERGE_PYTEST_CMD="false")
+               PREMERGE_MIN_STAGE="0", PREMERGE_PYTEST_CMD="false")
     assert res.returncode == 0, res.stderr
     assert "UNPROVEN. The picker had no verdict" in res.stdout
 
 
-def test_a_spent_budget_runs_no_picker_and_no_tsc(repo):
-    """Finding 1 and 2 of the review of PR 2407: the picker and the baseline run took their full cap."""
+_PICKER_MARKS = "open('../picker-ran', 'w').write('x')\n" + _PICKER_CRLF
+
+
+def test_a_spent_budget_skips_the_picker(repo):
+    """Finding 2 of the review of PR 2407: the picker took its full cap with no time left."""
+    _stub_picker(repo, _PICKER_MARKS)
+    _advance_main(repo, "other.py")
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_TOTAL_BUDGET="190",
+               PREMERGE_PYTEST_CMD="false")
+    assert res.returncode == 0, res.stderr
+    assert not (repo.parent / "picker-ran").exists()
+    assert "UNPROVEN. The picker had no verdict" in res.stdout
+
+
+def test_the_picker_runs_when_there_is_time(repo):
+    _stub_picker(repo, _PICKER_MARKS)
+    _advance_main(repo, "other.py")
+    fake = _fake_pytest(repo)
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_PYTEST_CMD=f"bash {fake.as_posix()}")
+    assert res.returncode == 0, res.stderr
+    assert (repo.parent / "picker-ran").exists()
+
+
+def test_a_spent_budget_skips_the_type_check(repo):
     _frontend_pair(repo)
-    _stub_picker(repo, _PICKER_CRLF)
     marker = repo.parent / "tsc-ran"
-    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_TOTAL_BUDGET="150",
-               PREMERGE_TSC_CMD=f"touch {marker.as_posix()}", PREMERGE_PYTEST_CMD="false")
+    res = _run(repo, PREMERGE_TOTAL_BUDGET="250", PREMERGE_TSC_CMD=f"touch {marker.as_posix()}")
     assert res.returncode == 0, res.stderr
     assert not marker.exists()
-    assert "UNPROVEN" in res.stdout
+    assert "UNPROVEN. The type check did not run" in res.stdout
+
+
+def test_the_baseline_type_check_respects_the_budget(repo):
+    """Finding 1 of the first review of PR 2407: the baseline run reused the full cap."""
+    _frontend_pair(repo)
+    calls = repo.parent / "tsc-calls"
+    cmd = (f'echo x >> {calls.as_posix()}; if [ -f src/a.ts ] && [ -f src/b.ts ]; then '
+           'echo "src/a.ts(1,1): error TS2322: boom"; sleep 28; exit 1; fi')
+    res = _run(repo, PREMERGE_TOTAL_BUDGET="135", PREMERGE_RESERVE="100", PREMERGE_MIN_STAGE="10",
+               PREMERGE_TSC_CMD=cmd)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert calls.read_text(encoding="utf-8").count("x") == 1, "the baseline run must not start"
+    assert "UNPROVEN. The type check of" in res.stdout
+
+
+def test_the_test_cap_keeps_two_re_runs_back(repo):
+    import re as _re
+    _stub_picker(repo, _PICKER_CRLF)
+    _advance_main(repo, "other.py")
+    fake = _fake_pytest(repo)
+    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_TOTAL_BUDGET="400",
+               PREMERGE_PICKER_TIMEOUT="30", PREMERGE_PYTEST_CMD=f"bash {fake.as_posix()}")
+    assert res.returncode == 0, res.stderr
+    m = _re.search(r"timeout (\d+)s", res.stdout)
+    assert m and 250 <= int(m.group(1)) <= 280, res.stdout
+
+
+def test_a_re_run_with_no_time_says_so_on_stderr_and_blames_the_merge(repo):
+    _both_sides_change_shared(repo)
+    res = _run(repo, PREMERGE_MIN_STAGE="1000", PREMERGE_AFFECTED_CMD=_FAILS, PREMERGE_RERUN_CMD="true")
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "No time is left to re-run" in res.stderr
 
 
 def test_each_stage_says_how_long_it_took(repo):
