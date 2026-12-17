@@ -28,6 +28,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import contextvars
+import copy
 import dataclasses
 import functools
 import json
@@ -2722,6 +2723,9 @@ def _log_request_tools_view(agents: list[Any], agent_name: str) -> list[Any]:
     only a tool of its own request and never loads a pack."""
     if not agents:
         return agents
+    # Task 6391: the Gemini adapter, for each agent, before the two views
+    # below. The HRD-1 view stays last.
+    agents = _gemini_view(agents, agent_name)
     if agent_name == _PACK_AGENT:
         try:
             from agent_framework import Agent
@@ -2765,6 +2769,34 @@ def _unknown_tool_view(agents: list[Any], *, step: bool) -> list[Any]:
         agents[0] = agent_with_providers(agents[0], [UnknownToolProvider(step=step)])
     except Exception as exc:  # the better text never costs the turn
         _log.warning("executor.unknown_tool_view_off", error_type=type(exc).__name__)
+    return agents
+
+
+def _gemini_view(agents: list[Any], agent_name: str) -> list[Any]:
+    """*agents*, with the first one on a per-run view that carries
+    ``acb_skills.gemini_adapter.GeminiAdapterProvider`` (task 6391).
+
+    The ONE hook of the Gemini request shape. The stream run of each agent
+    (:func:`_log_request_tools_view`) and each batch run
+    (:func:`_assemble_batch_agents`) call it. The adapter changes a model
+    step only when a Gemini model serves it, so a Claude run sends the same
+    bytes as before (fence: ``tests/unit/test_gemini_adapter.py``). A
+    Copilot SDK agent is not a MAF ``Agent``, so it gets no view. Never
+    raises: a fault leaves the run as before."""
+    if not agents:
+        return agents
+    try:
+        from agent_framework import Agent
+
+        if not isinstance(agents[0], Agent):
+            return agents
+        from acb_skills.gemini_adapter import GeminiAdapterProvider
+
+        from orchestrator._native_run_context import agent_with_providers
+
+        agents[0] = agent_with_providers(agents[0], [GeminiAdapterProvider(agent_name)])
+    except Exception as exc:  # the request shape never costs the turn
+        _log.warning("executor.gemini_view_off", error_type=type(exc).__name__)
     return agents
 
 
@@ -6959,6 +6991,9 @@ async def _assemble_batch_agents(
     # CRM-Q32-5: the CRM facts block, read as the member.
     run_tools = await _add_crm_facts_block(agents, run_tools, no_egress=no_egress)
     _log_agent_tools_resolved(agent_name, agents, own_tools)
+    # Task 6391: the Gemini adapter. It changes a request only when Gemini
+    # serves it. It goes before the HRD-1 view, which stays last.
+    agents = _gemini_view(agents, agent_name)
     # HRD-1b: the model never reads MAF's "not found" text in a batch run.
     agents = _unknown_tool_view(agents, step=step)
     # WS-47 WAC-P3: the org's MCP servers, exactly as the stream path adds
@@ -13481,13 +13516,30 @@ def _retry_policy(policy: Any) -> Any:
 
 
 def _with_tier_policy(view: Any, policy: Any) -> Any:
-    """*view*, or a per-run copy that carries the tier policy's provider."""
+    """*view*, or a per-run copy that carries the tier policy's provider.
+
+    Task 6391 (review P1): the Gemini adapter of :func:`_gemini_view` moves
+    AFTER the tier policy, so its middleware runs inside the policy's. The
+    policy then sets its turn-wide ``reasoning_effort`` first (thinking off,
+    ``AI_REASONING_OFF_AGENTS``), and the adapter keeps it. A view with no
+    adapter gets the policy at the end, as before."""
     if policy is None:
         return view
+    from acb_skills.gemini_adapter import GeminiAdapterProvider
     from acb_skills.tier_policy import TierPolicyProvider
     from orchestrator._native_run_context import agent_with_providers
 
-    return agent_with_providers(view, [TierPolicyProvider(policy)])
+    providers = list(getattr(view, "context_providers", None) or [])
+    adapters = [p for p in providers if isinstance(p, GeminiAdapterProvider)]
+    if not adapters:
+        return agent_with_providers(view, [TierPolicyProvider(policy)])
+    moved = copy.copy(view)
+    moved.context_providers = [
+        *(p for p in providers if not isinstance(p, GeminiAdapterProvider)),
+        TierPolicyProvider(policy),
+        *adapters,
+    ]
+    return moved
 
 
 def _cap_structured_history(
