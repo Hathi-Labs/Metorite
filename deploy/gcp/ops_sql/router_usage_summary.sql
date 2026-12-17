@@ -3,6 +3,8 @@
 -- served model and rank in the fallback chain. Counts, sums and averages only:
 -- calls, runs, refusals, and the tokens in, out and cached. No id, no member,
 -- no refusal text. A name that is not one plain word reads (other).
+-- org and run are ordinals of the Console database only. They do not match
+-- the org ordinal or the rows of the app templates (agent_run_*).
 SELECT :org AS org,
        CASE WHEN u.agent ~ '^[A-Za-z0-9_.-]{1,40}$' THEN u.agent ELSE '(other)' END AS agent,
        CASE WHEN u.tier ~ '^[A-Za-z0-9_.:/-]{1,60}$' THEN u.tier ELSE '(other)' END AS tier,

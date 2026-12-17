@@ -7,6 +7,8 @@
 -- (0 for a call outside a run), and `step` is the number of the call in its
 -- run. No run, request, member or org id leaves, and no refusal text: a
 -- refusal reason that is not one plain word reads (other).
+-- org and run are ordinals of the Console database only. They do not match
+-- the org ordinal or the rows of the app templates (agent_run_*).
 SELECT :org AS org,
        to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS at,
        s.run, s.step,
