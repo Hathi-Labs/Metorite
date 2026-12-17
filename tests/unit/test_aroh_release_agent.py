@@ -598,6 +598,11 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         # A quote that does not close ends the line.
         ("2026-12-17T14:57:31Z [info     ] agent.run_timing total_ms=12 note='a b model=jo where=x",
          "2026-12-17T14:57:31Z agent.run_timing total_ms=12"),
+        # Task 6395: a bare Console warning name leaves only from the fixed list.
+        ("deployment_key.app_unseated", "- console.warning name=deployment_key.app_unseated"),
+        ("router.run_ceiling_tripped", "- console.warning name=router.run_ceiling_tripped"),
+        ("jo.smith", None),
+        ("deployment_key.app_unseated jo@x.com", None),
         # Task 6395: the status of a Router door call. No address, no id.
         ('INFO:     127.0.0.1:5012 - "POST /v1/chat/completions HTTP/1.1" 403 Forbidden',
          "- http.status method=POST path=/v1/chat/completions status=403"),
