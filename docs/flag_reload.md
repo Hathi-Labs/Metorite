@@ -441,6 +441,14 @@ each trash, before each new-mail card, in each `draft_reply` and in each `edit_d
 reload applies at once. A flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`CHAT_EMPTY_CLOSE_ORGS` turns on the closing call of an empty native turn
+(task 6369). For each listed org, a native run that did tool work and wrote
+no text calls the model once more, with tools off. The member gets that answer,
+and the "Say continue" line goes out only when the call fails. `*` lists every
+org, and the default is empty. Its one reader is
+`orchestrator.chat_empty_close.chat_empty_close_on`. The executor asks it at
+the end of each such run, so a reload applies to the next run.
+
 `CHAT_FOCUS_ORGS` turns on the item in focus of a chat
 (`chat_failure_modes.md` §6 row HRD-11a). For each listed org, the chat keeps
 the email or the Projects task that a tool call read or acted on last. The

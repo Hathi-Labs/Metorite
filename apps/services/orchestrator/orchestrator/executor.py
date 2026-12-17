@@ -10167,6 +10167,40 @@ async def run_agent_stream(
                                 closing_line=bool(_nt_events),
                                 last_updates=[f"{s}x{n}" for s, n in _n_shapes],
                             )
+                        # Task 6369: with CHAT_EMPTY_CLOSE_ORGS on, ONE more
+                        # call with tools off writes the answer from the tool
+                        # results. The closing line goes only if it fails.
+                        if _nt_events and _chat_empty_close_on():
+                            from orchestrator import chat_empty_close as _cec
+
+                            _cl: dict[str, Any] = {}
+                            try:
+                                _cl_msgs = _cec.closing_messages(
+                                    _native_input, _n_updates,
+                                )
+                                _cl_view = _with_tier_policy(
+                                    _agent_for_run(agent, _native_ctx), _tier_run,
+                                )
+                            except Exception as _cl_exc:
+                                _cl = {"ok": False, "chars": 0,
+                                       "reason": type(_cl_exc).__name__}
+                            else:
+                                async for _ev in _cec.closing_answer_events(
+                                    _cl_view, _cl_msgs, run_id, _cl,
+                                ):
+                                    yield _sse(_ev)
+                            _log.warning(
+                                "executor.native_no_text_closed",
+                                agent=agent_name, run_id=run_id,
+                                ok=bool(_cl.get("ok")),
+                                chars=int(_cl.get("chars") or 0),
+                                reason=_cl.get("reason") or None,
+                            )
+                            if _cl.get("ok"):
+                                _nt_events = []
+                                _close_native_session(
+                                    _session_turn, str(_cl.get("text") or ""),
+                                )
                         for _ev in _nt_events:
                             yield _sse(_ev)
                         # WS-43t2: only a run that finished saves its
@@ -14246,6 +14280,20 @@ def _native_no_text_end(
         return events, True
     except Exception:  # a closing line never costs the turn
         return [], False
+
+
+def _chat_empty_close_on() -> bool:
+    """True when the run's bound org takes the closing call (task 6369).
+
+    It asks ``chat_empty_close.chat_empty_close_on``, the one reader of
+    ``CHAT_EMPTY_CLOSE_ORGS``. A fault reads as off.
+    """
+    try:
+        from orchestrator.chat_empty_close import chat_empty_close_on
+
+        return chat_empty_close_on()
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------------------
