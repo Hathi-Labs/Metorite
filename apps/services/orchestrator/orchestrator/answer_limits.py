@@ -265,9 +265,12 @@ def usd_of(response: Any, run_model: str = "") -> float | None:
     usage = usage if isinstance(usage, Mapping) else {}
     extra = getattr(response, "additional_properties", None)
     extra = extra if isinstance(extra, Mapping) else {}
+    spent = any(isinstance(usage.get(k), int) and usage.get(k) > 0
+                for k in ("input_token_count", "output_token_count"))
     for raw in (usage.get("cost"), extra.get("cost")):
         cost = _number(raw)
-        if cost is not None:
+        # A proxy that reports cost 0.0 for spent tokens did not price them.
+        if cost is not None and (cost > 0 or not spent):
             return cost
     prompt = usage.get("input_token_count")
     completion = usage.get("output_token_count")
@@ -280,6 +283,13 @@ def usd_of(response: Any, run_model: str = "") -> float | None:
     written = usage.get("cache_creation_input_token_count")
     written = written if isinstance(written, int) and written > 0 else 0
     served = str(getattr(response, "model", "") or "")
+    # Task 6367 reopen: a LiteLLM proxy names only the tier alias in the
+    # body ("tier-balanced"), and the alias resolves through THIS box's tier
+    # map, which is not the router's binding. The proxy headers name the
+    # model that served it, and acb_llm.served_family keeps that name.
+    learned = _learned_model(served or run_model)
+    if learned:
+        served = learned
     # Task 6367 review: litellm gives the served name with no provider
     # prefix ("gemini-4-hydrogen", "deepseek-chat"), and its price map often
     # holds only the prefixed name. So a bare name also tries the prefix of
@@ -296,9 +306,23 @@ def usd_of(response: Any, run_model: str = "") -> float | None:
             names.append(run_model)
     for model in names:
         cost = _price(model, prompt, completion, cached, written)
-        if cost is not None:
+        # A zero price for tokens that were spent is no price (review P2):
+        # litellm gives 0.0 for an id it does not know under a known prefix.
+        if cost is not None and (cost > 0 or not (prompt or completion)):
             return cost
     return None
+
+
+def _learned_model(key: str) -> str | None:
+    """The model that served *key* by the proxy headers, or None."""
+    if not key:
+        return None
+    try:
+        from acb_llm.served_family import served_model
+
+        return served_model(key)
+    except Exception:
+        return None
 
 
 class _Limits:
