@@ -23,6 +23,7 @@ Nothing reaches Google, systemd or a VM.
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import signal
@@ -469,6 +470,9 @@ def test_ops_request_check(raw: str, answer: list[str]) -> None:
     assert release_request.check(raw, 900, 1000) == answer
 
 
+TENANT_WHERE = "u.organization_id = nullif(current_setting('app.tenant_id', true), '')::uuid"
+
+
 def test_each_sql_template_is_a_file_and_is_read_only() -> None:
     files = {p.stem for p in (GCP / "ops_sql").glob("*.sql")}
     assert files == release_request.SQL_TEMPLATES
@@ -486,13 +490,21 @@ def test_each_sql_template_is_a_file_and_is_read_only() -> None:
         upper = sql.upper()
         for bad in ("INSERT", "UPDATE", "DELETE", "ALTER", "DROP", "CREATE", "GRANT", "COPY", "TRUNCATE",
                     "BEGIN", "COMMIT", "SET_CONFIG", "\\"):
-            assert bad not in upper, (name, bad)
+            # Whole words: a column such as updated_at is not an UPDATE (task 6395).
+            assert not re.search(rf"(?<![A-Z_]){re.escape(bad)}(?![A-Z_])", upper), (name, bad)
         # No content and no person: these columns hold text or an id.
         for col in ("error_message", "error_traceback", "trace", "tool_summary", "user_id", "thread_id",
                     "run_id", "organization_id"):
-            assert col not in sql, (name, col)
+            assert col not in sql.replace(TENANT_WHERE, ""), (name, col)
         # A tenant's own name shows only when it is one plain word.
-        assert "THEN agent_name ELSE '(other)'" in sql, name
+        if "agent_name" in sql:
+            assert "THEN agent_name ELSE '(other)'" in sql, name
+        # Task 6395: a member read prints counts only, and binds its rows to the
+        # bound tenant by this one clause (app_user may carry no RLS).
+        if "app_user" in sql:
+            assert TENANT_WHERE in sql, name
+            for col in ("email", "display_name", "u.id", "user_identity"):
+                assert col not in sql, (name, col)
 
 
 def test_the_sql_script_binds_each_org_in_one_read_only_transaction() -> None:
