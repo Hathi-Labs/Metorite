@@ -593,6 +593,8 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         ("2026-12-17T14:57:31Z [warning  ] v1.router_unavailable          elapsed_ms=3 "
          "error=\"bad input code=['jo_smith'] tools=[1,2,3] n={'jo': 7}\"",
          "2026-12-17T14:57:31Z v1.router_unavailable elapsed_ms=3"),
+        ("2026-12-17T01:00:01Z [info     ] mcp.attached n=1 servers=[\"a] code=['jo'] b\"]",
+         "2026-12-17T01:00:01Z mcp.attached n=1"),
         # A quote that does not close ends the line.
         ("2026-12-17T14:57:31Z [info     ] agent.run_timing total_ms=12 note='a b model=jo where=x",
          "2026-12-17T14:57:31Z agent.run_timing total_ms=12"),

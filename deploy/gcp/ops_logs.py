@@ -210,11 +210,13 @@ def parse(line: str) -> str | None:
         cut = OPEN_QUOTE.search(rest)
         if cut:
             rest = rest[:cut.start()]
-        for k, v in BRACKET.findall(rest):
+        for bm in BRACKET.finditer(rest):
             try:
-                fields.append((k, ast.literal_eval(v)))
+                fields.append((bm.group(1), ast.literal_eval(bm.group(2))))
             except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-                pass
+                # A value that does not parse may be split text: the rest goes.
+                rest = rest[:bm.start()]
+                break
         rest = BRACKET.sub(" ", rest)
         fields += [(k, v) for k, v in PAIR.findall(rest)]
     if not isinstance(event, str) or event not in EVENTS:
