@@ -891,7 +891,7 @@ ops() {
       [[ "${3:-acb-gateway}" =~ ^(acb|acb-[a-z-]+|caddy)$ ]] || fail "logs: UNIT is acb, acb-* or caddy"
       fields=",\"since\":\"$2\",\"unit\":\"${3:-acb-gateway}\"" ;;
     sql)
-      [[ "${2:-}" =~ ^[a-z_]{1,64}$ ]] || fail "sql TEMPLATE: agent_run_timings or agent_run_summary"
+      [[ "${2:-}" =~ ^[a-z_]{1,64}$ ]] || fail "sql TEMPLATE: agent_run_timings, agent_run_summary, member_changes, router_steps or router_usage_summary"
       fields=",\"template\":\"$2\"" ;;
     restart)
       [[ "${2:-}" =~ ^(acb|acb-[a-z-]+)$ ]] || fail "restart UNIT: acb or an acb-* unit, such as acb-gateway"
