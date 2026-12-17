@@ -490,6 +490,28 @@ def test_a_bare_vertex_gemini_name_gets_the_vertex_price():
         assert out == pytest.approx(token_cost_usd(f"vertex_ai/{name}", 100_000, 10_000))
 
 
+def test_a_bare_deepseek_name_gets_a_price(monkeypatch):
+    """Review P1 round 2: litellm names a DeepSeek reply "deepseek-chat"."""
+    from acb_llm import context as llm_context
+    from acb_llm.client import token_cost_usd
+
+    usage = {"input_token_count": 100_000, "output_token_count": 10_000}
+    want = token_cost_usd("deepseek/deepseek-chat", 100_000, 10_000)
+    out = answer_limits.usd_of(ChatResponse(messages=[], model="deepseek-chat", usage_details=usage), "")
+    assert out == pytest.approx(want)
+
+    # A tier alias that resolves to the same model prices it too.
+    real = llm_context.resolve_underlying_model
+    monkeypatch.setattr(llm_context, "resolve_underlying_model",
+                        lambda m: "deepseek/deepseek-chat" if m == "tier-x" else real(m))
+    monkeypatch.setattr(answer_limits, "_BARE_FAMILIES", ())
+    out = answer_limits.usd_of(ChatResponse(messages=[], model="deepseek-chat", usage_details=usage), "tier-x")
+    assert out == pytest.approx(want)
+    # A tier alias of another model does not.
+    assert answer_limits.usd_of(
+        ChatResponse(messages=[], model="deepseek-chat", usage_details=usage), "gpt-4o") is None
+
+
 def test_an_unpriced_served_name_does_not_take_the_run_model_price():
     """Review P1: the tier alias resolves to another vendor's price."""
     usage = {"input_token_count": 1000, "output_token_count": 100}

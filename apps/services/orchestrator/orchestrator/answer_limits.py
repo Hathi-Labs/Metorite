@@ -242,6 +242,23 @@ def _run_model() -> str:
         return ""
 
 
+# A bare served name, its family, and the litellm prefix of its price.
+_BARE_FAMILIES: tuple[tuple[str, str], ...] = (
+    ("gemini-", "vertex_ai"),
+    ("deepseek-", "deepseek"),
+)
+
+
+def _resolved(model: str) -> str:
+    """The underlying model of a tier alias, or *model*. Never raises."""
+    try:
+        from acb_llm.context import resolve_underlying_model
+
+        return str(resolve_underlying_model(model) or model)
+    except Exception:
+        return model
+
+
 def usd_of(response: Any, run_model: str = "") -> float | None:
     """The USD of one model response, or None when it has no price."""
     usage = getattr(response, "usage_details", None)
@@ -263,14 +280,20 @@ def usd_of(response: Any, run_model: str = "") -> float | None:
     written = usage.get("cache_creation_input_token_count")
     written = written if isinstance(written, int) and written > 0 else 0
     served = str(getattr(response, "model", "") or "")
-    # Task 6367 review: a Vertex reply names the model with no provider
-    # prefix ("gemini-4-hydrogen"), and litellm prices only the prefixed
-    # name. The run model is a tier alias of another vendor, so it prices
-    # the answer only when the reply names no model at all. An unpriced
-    # served name gives None, and the caller logs chat.spend_unpriced.
+    # Task 6367 review: litellm gives the served name with no provider
+    # prefix ("gemini-4-hydrogen", "deepseek-chat"), and its price map often
+    # holds only the prefixed name. So a bare name also tries the prefix of
+    # its family. The run model is a tier alias. It prices the answer only
+    # when the reply names no model, or when the alias resolves to the same
+    # model as the reply. A tier of another vendor never prices the reply.
+    # An unpriced reply gives None, and the caller logs chat.spend_unpriced.
     names = [served] if served else [run_model]
-    if served and "/" not in served and served.startswith("gemini-"):
-        names.append(f"vertex_ai/{served}")
+    if served and "/" not in served:
+        for family, prefix in _BARE_FAMILIES:
+            if served.startswith(family):
+                names.append(f"{prefix}/{served}")
+        if run_model and _resolved(run_model).endswith(f"/{served}"):
+            names.append(run_model)
     for model in names:
         cost = _price(model, prompt, completion, cached, written)
         if cost is not None:
