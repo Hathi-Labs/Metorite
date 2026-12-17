@@ -2841,6 +2841,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_specialists_retired.py.
     specialists_retired_orgs: str = ""
 
+    # ── A nested "filters" object in a spreadsheet source (task 6390) ──────
+    #
+    # `spreadsheet_nested_filters_orgs` lists the organization ids, or `*` for
+    # each one, whose `make_document` format "spreadsheet" lifts a "filters"
+    # object of a "crm" or "tasks" source into the source. Gemini sends
+    # {"type": "crm", "module": "deals", "filters": {"owner": "me"}}, and the
+    # export refuses the key "filters". A key that the source already names
+    # wins. Empty means off, the default, and the spec is then byte for byte
+    # as before. Aroh turns it on in deploy/gcp/env/app.env.template. The one
+    # reader is `acb_skills.spreadsheets.nested_filters_on`, and it fails
+    # closed. A SIGHUP reload applies a change (docs/flag_reload.md). It calls
+    # no model and spends nothing.
+    # Fence: tests/unit/test_spreadsheet_nested_filters.py.
+    spreadsheet_nested_filters_orgs: str = ""
+
     # ── The status-set guard in chat (WS-42 PST-4, projects_settings.md §7.1) ──
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,

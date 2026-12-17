@@ -247,6 +247,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # owner writes it (work_plan.md §6 D4). The name has no `TOOL_` prefix, so
     # no prefix covers it.
     "SPECIALISTS_RETIRED_ORGS",
+    # Task 6390 (AROH-GEMINI 3): the orgs whose spreadsheet export lifts a
+    # nested "filters" object of a query source. It changes what a tool
+    # sends, so only the operator writes it.
+    "SPREADSHEET_NESTED_FILTERS_ORGS",
     # PAR-8b (chat_parity.md section 6.4): the orgs whose main assistant holds the
     # five Home tools. They join each request, so only the owner writes it.
     "HOME_TOOLS_ORGS",
