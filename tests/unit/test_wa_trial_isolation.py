@@ -240,26 +240,61 @@ def test_the_release_starts_the_unit_only_when_it_is_enabled() -> None:
     assert not re.search(r"systemctl (?:restart|start|enable)\b", release)
 
     # Aroh: the one starter, behind its switch.
+    _aroh_has_one_starter_behind_its_switch()
+
+
+#: The files of deploy/gcp that may name the service. Any other file, of any
+#: type, must not name it in its code: no unit, no Wants=, no Python and no
+#: other script.
+AROH_NAMERS = {"wa_link.sh", "aroh-ops-agent.sh"}
+#: Starts of the unit. `disable` and `stop` are not starts.
+STARTS = re.compile(
+    r"\bsystemctl\s+(?:-{1,2}\S+\s+)*(?:enable|start|restart|try-restart|reload-or-restart)\b"
+)
+
+
+def _aroh_has_one_starter_behind_its_switch() -> None:
+    """TR10 on Aroh (task 6398, Ishaan 2026-12-17): ``deploy/gcp/wa_link.sh``
+    is the ONE Aroh file that enables or starts the unit, and only in the
+    ``on`` part of ``cmd_apply``, after the switch reads ``on``. It calls
+    the shared script only with ``files`` and ``install``, which start
+    nothing. ADVISORY: a text fence cannot see a name that a script builds
+    from parts (``"wa-group-""trial"``) or a verb in a variable
+    (``systemctl "$verb"``). Review catches those."""
     gcp = ROOT / "deploy/gcp"
-    for script in sorted(gcp.glob("*.sh")):
-        if script.name in ("wa_link.sh", "aroh-ops-agent.sh"):
+    dropins = gcp / "units" / "acb-wa-group-trial.service.d"
+    for path in sorted(p for p in gcp.rglob("*") if p.is_file()):
+        rel = path.relative_to(gcp)
+        if path.suffix == ".md" or dropins in path.parents or path.name in AROH_NAMERS:
             continue
-        text = _read(script)
-        assert "wa-group-trial" not in text and "wa_group_trial" not in text, script.name
+        text = _code(_read(path), "#")
+        assert "wa-group-trial" not in text and "wa_group_trial" not in text, str(rel)
+    # The ops agent names the unit only on its UNITS= line, for `status`.
     agent = _code(_read(gcp / "aroh-ops-agent.sh"), "#")
     named = [ln for ln in agent.splitlines() if "wa-group-trial" in ln or "wa_group_trial" in ln]
     assert len(named) == 1 and named[0].startswith("UNITS="), named
+    assert not STARTS.search(named[0])
+    # The drop-ins add no [Install] section: they never pull the unit in.
+    for conf in dropins.glob("*.conf"):
+        assert "[Install]" not in _read(conf), conf.name
+
     link = _code(_read(gcp / "wa_link.sh"), "#")
-    apply_ = link[link.index("cmd_apply() {") :]
-    on = apply_.index('if [ "$sw" = off ]; then')
-    off_end = apply_.index("return 0", on)
-    for act in (
-        'systemctl enable "$WA_UNIT"',
-        'systemctl start "$WA_UNIT"',
-        'systemctl restart "$WA_UNIT"',
-    ):
-        assert apply_.count(act) == 1, act
-        assert apply_.index('sw="$(switch)"') < off_end < apply_.index(act), act
+    apply_ = link.index("cmd_apply() {")
+    apply_end = link.index("\n}\n", apply_)
+    read_at = link.index('sw="$(switch)"', apply_)
+    off_at = link.index('if [ "$sw" = off ]; then', read_at)
+    on_from = link.index("return 0", off_at)
+    starts = [m.start() for m in STARTS.finditer(link)]
+    assert starts, "the fence finds no start in wa_link.sh"
+    for at in starts:
+        assert on_from < at < apply_end, link[at : link.index("\n", at)]
+    for act in ("enable", "start", "restart"):
+        assert len(re.findall(rf'\bsystemctl {act} "\$WA_UNIT"', link)) == 1, act
+    # The shared script: `files` and `install` only, and only through shared().
+    calls = re.findall(r"\bshared\s+(\S+)", link)
+    assert sorted(set(calls)) == ["files", "install"], calls
+    assert link.count('"$WA_SHARED"') == 1 and link.count("$HOSTINGER_DIR") == 1
+    assert link.index("shared install", apply_) > on_from
     assert "aroh-wa-link" in link[link.index("switch() {") :]
 
 

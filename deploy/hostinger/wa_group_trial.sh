@@ -60,15 +60,18 @@ die() { echo "wa_group_trial: $*" >&2; exit 1; }
 
 # build_binary builds the service from the checkout in the Go image, and puts
 # the binary where root owns it, outside the checkout that acb can write.
+# The binary goes to a .new file first, and a rename puts it in place, so a
+# crash never leaves half a binary.
 build_binary() {
   [ -f "$APP_DIR/apps/services/wa_group_trial/go.mod" ] || die "no service in $APP_DIR"
-  local build tree=""
-  # if-changed: the git tree of the service names its source. The same tree
-  # and a binary in place mean nothing to build.
+  local build tree stamp=""
+  # if-changed: the stamp is the git tree of the service and the Go image. The
+  # same stamp and a binary in place mean nothing to build.
   if [ "$build_mode" = if-changed ]; then
     tree="$(git -C "$APP_DIR" rev-parse "HEAD:apps/services/wa_group_trial")" || die "no git tree of the service in $APP_DIR"
-    if [ -x "$bin" ] && [ "$(cat "$bin_dir/source.tree" 2>/dev/null || true)" = "$tree" ]; then
-      echo "the binary is built from this source already: no build"
+    stamp="$tree $go_image"
+    if [ -x "$bin" ] && [ "$(cat "$bin_dir/source.tree" 2>/dev/null || true)" = "$stamp" ]; then
+      echo "the binary is built from this source and image already: no build"
       return 0
     fi
   fi
@@ -78,43 +81,55 @@ build_binary() {
     -e CGO_ENABLED=0 "$go_image" go build -trimpath -o /out/wa_group_trial . \
     || { rm -rf "$build"; die "the build failed"; }
   install -d -o root -g root -m 0755 "$bin_dir"
-  install -o root -g root -m 0755 "$build/wa_group_trial" "$bin"
+  # The old stamp goes before the binary changes, and the new stamp comes
+  # last. So a run that stops between the two builds again the next time.
+  [ -z "$stamp" ] || rm -f -- "$bin_dir/source.tree"
+  install -o root -g root -m 0755 "$build/wa_group_trial" "$bin.new" \
+    || { rm -rf "$build"; rm -f -- "$bin.new"; die "the binary did not copy"; }
+  mv -f "$bin.new" "$bin"
   rm -rf "$build"
-  if [ -n "$tree" ]; then
-    printf '%s\n' "$tree" > "$bin_dir/source.tree"
-    chmod 0644 "$bin_dir/source.tree"
+  if [ -n "$stamp" ]; then
+    printf '%s\n' "$stamp" > "$bin_dir/source.tree.new"
+    chmod 0644 "$bin_dir/source.tree.new"
+    mv -f "$bin_dir/source.tree.new" "$bin_dir/source.tree"
   fi
 }
 
 # install_unit puts the unit file of this checkout in place, and the drop-ins
 # of WA_UNIT_DROPINS when it names a folder.
-# The new drop-ins go to a folder of their own first. The old folder goes
-# only after each copy worked, so a failed copy never leaves the unit with no
-# drop-in.
+# The drop-in folder never goes away, not even for a moment. Each new drop-in
+# goes to a hidden name in the folder first (systemd reads only *.conf), and
+# a rename puts it on its own name. A drop-in that did not change stays as it
+# is. A drop-in that is not in WA_UNIT_DROPINS goes last.
 install_unit() {
   if ! cmp -s "$APP_DIR/deploy/hostinger/$unit.service" "$systemd_dir/$unit.service"; then
     install -m 0644 "$APP_DIR/deploy/hostinger/$unit.service" "$systemd_dir/$unit.service"
   fi
   if [ -n "$dropins" ]; then
     [ -d "$dropins" ] || die "no drop-in folder $dropins"
-    local d="$systemd_dir/$unit.service.d" c
-    # A run that stopped between the two moves left the only copy in .old.
-    # Put it back before anything is removed.
+    local d="$systemd_dir/$unit.service.d" c n
+    # An earlier layout moved the folder away. A run that stopped between its
+    # two moves left the only copy in .old. Put it back first.
     [ -d "$d" ] || [ ! -d "$d.old" ] || mv -f "$d.old" "$d"
     rm -rf -- "$d.new" "$d.old"
-    install -d -m 0755 "$d.new"
+    install -d -m 0755 "$d"
+    rm -f -- "$d"/.*.conf.new
+    # Copy each one first. A failed copy changes no drop-in.
     for c in "$dropins"/*.conf; do
       [ -f "$c" ] || continue
-      install -m 0644 "$c" "$d.new/" || { rm -rf -- "$d.new"; die "a drop-in did not copy. The old drop-ins stay"; }
+      n="${c##*/}"
+      cmp -s "$c" "$d/$n" && continue
+      install -m 0644 "$c" "$d/.$n.new" || { rm -f -- "$d"/.*.conf.new; die "a drop-in did not copy. The old drop-ins stay"; }
     done
-    if [ -d "$d" ]; then
-      mv -f "$d" "$d.old" || { rm -rf -- "$d.new"; die "the old drop-ins did not move. They stay"; }
-    fi
-    if ! mv -f "$d.new" "$d"; then
-      [ ! -d "$d.old" ] || mv -f "$d.old" "$d"
-      die "the new drop-ins did not move. The old drop-ins stay"
-    fi
-    rm -rf -- "$d.old"
+    for c in "$d"/.*.conf.new; do
+      [ -f "$c" ] || continue
+      n="${c##*/.}"
+      mv -f "$c" "$d/${n%.new}"
+    done
+    for c in "$d"/*.conf; do
+      [ -f "$c" ] || continue
+      [ -f "$dropins/${c##*/}" ] || rm -f -- "$c"
+    done
   fi
   systemctl daemon-reload
 }

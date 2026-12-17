@@ -134,6 +134,7 @@ def test_the_readme_names_the_key_and_the_evidence_line():
     assert "A rebuilt VM" in readme
     assert "door=open" in readme and "gateway_secret" not in readme
     assert "test_the_test_stack_is_off_and_production_is_on" in readme
+    assert "AROH-WA state=failed reason=script rc=" in readme
 
 
 # ── 2. The install step ──────────────────────────────────────────────────────
@@ -142,8 +143,12 @@ def test_the_readme_names_the_key_and_the_evidence_line():
 def test_deploy_runs_the_service_after_the_gateway_and_never_fails_on_it():
     deploy = _code(_read(GCP / "deploy.sh"))
     call = 'bash "$GCP_DIR/wa_link.sh" apply || printf \'AROH-WA state=failed reason=script rc=%s\\n\' "$?"'
-    assert deploy.count(call) == 1, "deploy.sh lost the install step of the WhatsApp link service"
-    at = deploy.index(call)
+    # The exact line, not a count of a substring: `false && <call>` or
+    # `if false; then <call>` on one line must fail.
+    lines = [ln.strip() for ln in deploy.splitlines()]
+    assert lines.count(call) == 1, "deploy.sh lost the install step of the WhatsApp link service"
+    assert sum(call in ln for ln in lines) == 1
+    at = deploy.index("\n" + call + "\n") + 1
     # After the gateway (step 7), the edge and step 7b. Before the seed.
     assert deploy.index("wait_ready acb-gateway http://127.0.0.1:8080/health") < at
     assert deploy.index("printf 'AROH-EDGE state=") < at
@@ -216,7 +221,7 @@ def test_the_dropin_denies_the_metadata_server_and_hides_the_aroh_paths():
         "169.254.169.254/32 fd20:ce::254/128"
     ]
     hidden = " ".join(re.findall(r"^InaccessiblePaths=(.*)$", text, re.M)).split()
-    for p in ("-/opt/aroh", "-/etc/aroh", "-/run/aroh", "-/usr/local/lib/aroh"):
+    for p in ("-/opt/aroh", "-/etc/aroh", "-/run/aroh", "-/usr/local/lib/aroh", "-/var/lib/aroh"):
         assert p in hidden, p
     # It adds. It resets no sandbox line of the Hostinger unit.
     assert not re.search(r"^[A-Za-z]+=$", text, re.M)
@@ -267,6 +272,8 @@ def test_each_form_of_the_line_keeps_each_field_through_redact():
         f"AROH-WA state=failed reason=install rc=1 sha={sha}",
         f"AROH-WA state=failed reason=start exit=78 sha={sha}",
         f"AROH-WA state=failed reason=metadata-deny sha={sha}",
+        # deploy.sh step 7c, when wa_link.sh itself fails.
+        "AROH-WA state=failed reason=script rc=1",
     ]
     out = _redact(lines)
     assert out == lines
@@ -307,13 +314,20 @@ case "$1" in
     case "$*" in
       *IPAddressDeny*) printf '%s\n' "${FAKE_DENY-169.254.169.254/32 fd20:ce::254/128}" ;;
       *ExecMainStatus*) echo "${FAKE_EXIT:-0}" ;;
+      *ActiveEnterTimestamp*)
+        [ -f "$st" ] && printf '@%s\n' "${FAKE_STARTED:-$(cat "$WA_TMP/started" 2>/dev/null)}" ;;
     esac ;;
   enable) touch "$WA_TMP/enabled" ;;
   disable) rm -f "$WA_TMP/enabled"; [ "$2" = --now ] && rm -f "$st"; exit 0 ;;
-  restart|start) [ -n "${FAKE_START_FAIL:-}" ] && { rm -f "$st"; exit 0; }; touch "$st" ;;
+  restart|start) [ -n "${FAKE_START_FAIL:-}" ] && { rm -f "$st"; exit 0; }; touch "$st"; date +%s > "$WA_TMP/started" ;;
   stop) rm -f "$st" ;;
 esac
 exit 0
+"""
+
+# stat -c %Z FILE on Linux. The fake gives the ctime on any host.
+_STAT = r"""#!/bin/bash
+exec python3 -c 'import os, sys; print(int(os.stat(sys.argv[1]).st_ctime))' "${@: -1}"
 """
 
 _SYSTEMD_RUN = r"""#!/bin/bash
@@ -348,10 +362,12 @@ case "$1" in
   install)
     [ "${FAKE_INSTALL_RC:-0}" = 0 ] || exit "$FAKE_INSTALL_RC"
     mkdir -p "$(dirname "$AROH_WA_BIN")" "$AROH_WA_SYSTEMD/acb-wa-group-trial.service.d"
-    printf '%s\n' "${FAKE_BIN:-v1}" > "$AROH_WA_BIN"
-    printf '[Service]\n' > "$AROH_WA_SYSTEMD/acb-wa-group-trial.service"
-    printf '[Service]\n# %s\n' "${FAKE_DROPIN:-v1}" \
-      > "$AROH_WA_SYSTEMD/acb-wa-group-trial.service.d/60-aroh-wa-link.conf"
+    # As the real script: a file that did not change stays as it is.
+    put() { [ "$(cat "$1" 2>/dev/null)" = "$2" ] || printf '%s\n' "$2" > "$1"; }
+    put "$AROH_WA_BIN" "${FAKE_BIN:-v1}"
+    put "$AROH_WA_SYSTEMD/acb-wa-group-trial.service" "[Service]"
+    put "$AROH_WA_SYSTEMD/acb-wa-group-trial.service.d/60-aroh-wa-link.conf" \
+      "[Service] # ${FAKE_DROPIN:-v1}"
     echo "installed. Nothing runs yet." ;;
 esac
 """
@@ -376,6 +392,7 @@ def _wa_box(tmp: Path) -> dict[str, Path]:
         ("systemd-run", _SYSTEMD_RUN),
         ("timeout", _TIMEOUT),
         ("sleep", "#!/bin/bash\nexit 0\n"),
+        ("stat", _STAT),
     ):
         _exe(bindir / name, text)
     (gcp / "lib.sh").write_text(
@@ -426,10 +443,15 @@ def _wa_lines(r: subprocess.CompletedProcess[str]) -> list[str]:
     return [ln for ln in r.stdout.splitlines() if ln.startswith("AROH-WA ")]
 
 
-def _open_door(box: dict[str, Path], gateway_secret: str = SECRET, flags: bool = True) -> None:
+def _open_door(
+    box: dict[str, Path], gateway_secret: str = SECRET, flags: bool | str = True
+) -> None:
     box["etc"].mkdir(exist_ok=True)
     (box["etc"] / "env").write_text(f"WA_GROUP_TRIAL_SECRET={SECRET}\n", encoding="utf-8")
-    f = "TEAM_CHATS_CONNECT_ORGS=*\nTEAM_CHATS_ORGS=*\n" if flags else "TEAM_CHATS_ORGS=\n"
+    if isinstance(flags, str):
+        f = flags
+    else:
+        f = "TEAM_CHATS_CONNECT_ORGS=*\nTEAM_CHATS_ORGS=*\n" if flags else "TEAM_CHATS_ORGS=\n"
     (box["app"] / ".env").write_text(
         f"X=1\n{f}WA_GROUP_TRIAL_SECRET={gateway_secret}\n", encoding="utf-8"
     )
@@ -545,6 +567,22 @@ def test_a_new_secret_means_one_restart(tmp_path: Path):
 
 
 @needs_bash4
+def test_a_unit_that_started_before_its_dropin_restarts(tmp_path: Path):
+    """R4: a boot can start the unit while a drop-in is away. Then the next
+    install puts the same drop-in back, and the fingerprint is the same. The
+    start time of the unit is older than the ctime of the drop-in."""
+    box = _wa_box(tmp_path)
+    _open_door(box)
+    _run_wa(box, "apply", WA_SWITCH="on")
+    r, calls = _run_wa(box, "apply", WA_SWITCH="on", FAKE_STARTED="1000")
+    assert _starts(calls) == [f"systemctl restart {UNIT_NAME}"]
+    assert " action=restarted " in _wa_lines(r)[0]
+    # A unit with no start time that systemd can give is kept.
+    r, calls = _run_wa(box, "apply", WA_SWITCH="on", FAKE_STARTED="n/a")
+    assert _starts(calls) == [] and " action=kept " in _wa_lines(r)[0]
+
+
+@needs_bash4
 def test_a_stopped_unit_means_one_start(tmp_path: Path):
     box = _wa_box(tmp_path)
     _open_door(box)
@@ -558,10 +596,15 @@ def test_a_stopped_unit_means_one_start(tmp_path: Path):
 @needs_bash4
 @pytest.mark.parametrize(
     ("gateway_secret", "flags", "door"),
-    [("", False, "closed"), ("", True, "missing"), ("cd" * 32, True, "differs")],
+    [
+        ("", False, "closed"),
+        ("", "TEAM_CHATS_CONNECT_ORGS=,\nTEAM_CHATS_ORGS=*\n", "closed"),
+        ("", True, "missing"),
+        ("cd" * 32, True, "differs"),
+    ],
 )
 def test_a_door_that_is_not_open_is_degraded(
-    tmp_path: Path, gateway_secret: str, flags: bool, door: str
+    tmp_path: Path, gateway_secret: str, flags: bool | str, door: str
 ):
     """S4 (b): the service runs, and it holds each message. It is not active."""
     box = _wa_box(tmp_path)
@@ -808,6 +851,51 @@ def test_a_closed_connect_flag_renders_no_secret(tmp_path: Path, parity: str, ar
     assert SECRET not in _read(out / ".env")
 
 
+ORG_A = "11111111-2222-3333-4444-555555555555"
+
+
+@needs_bash4
+@pytest.mark.parametrize(
+    ("connect", "orgs", "kept"),
+    [
+        ("*", "*", True),
+        (ORG_A, f"{ORG_A},", True),
+        ("*,", ORG_A.upper(), True),
+        # Only one of the two flags opens no org: half of the condition each.
+        ("*", "", False),
+        ("", "*", False),
+        # Not empty, and still no org: the gateway reads each as closed.
+        (",", "*", False),
+        ("*", ",,", False),
+        ("not-an-org", "*", False),
+    ],
+)
+def test_the_gate_asks_for_an_org_in_both_flags(
+    tmp_path: Path, connect: str, orgs: str, kept: bool
+):
+    """R5: the gate of the render opens only for `*` or an org id in BOTH
+    flags, as ``team_channels/flags.py`` reads them."""
+    render = _read(GCP / "render_env.sh")
+    start = render.index("wa_door_gate() {")
+    fn = render[start : render.index("\n}\n", start) + 3]
+    env = tmp_path / "env"
+    env.write_text(
+        f"X=1\nTEAM_CHATS_CONNECT_ORGS={connect}\nTEAM_CHATS_ORGS={orgs}\nWA_GROUP_TRIAL_SECRET={SECRET}\n",
+        encoding="utf-8",
+    )
+    script = (
+        "set -euo pipefail\n"
+        f". '{(GCP / 'lib.sh').as_posix()}'\n"
+        "note() { printf 'NOTE %s\\n' \"$*\" >&2; }\n" + fn + '\nwa_door_gate "$1"\n'
+    )
+    r = subprocess.run([BASH or "bash", "-c", script, "gate", str(env)], capture_output=True,
+                       text=True, encoding="utf-8", timeout=30)  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    want = f"WA_GROUP_TRIAL_SECRET={SECRET}" if kept else "WA_GROUP_TRIAL_SECRET="
+    assert _read(env).splitlines()[-1] == want
+    assert SECRET not in r.stdout + r.stderr
+
+
 @needs_bash4
 @pytest.mark.parametrize(
     "script",
@@ -860,6 +948,11 @@ printf 'docker %s\n' "$*" >> "$WA_LOG"
 out=""
 for a in "$@"; do case "$a" in *:/out) out="${a%:/out}" ;; esac; done
 printf 'binary-%s\n' "${FAKE_BUILD:-1}" > "$out/wa_group_trial"
+"""
+# mv that fails on the stamp of the build only, as a run that dies there.
+_MV_DIES_ON_THE_STAMP = r"""#!/bin/bash
+case "${@: -1}" in */source.tree) exit 1 ;; esac
+exec /bin/mv "$@"
 """
 _SYSTEMCTL_LOG = '#!/bin/bash\nprintf "systemctl %s\\n" "$*" >> "$WA_LOG"\n'
 
@@ -919,7 +1012,10 @@ def test_the_real_install_writes_the_files_the_unit_and_the_dropin(tmp_path: Pat
     assert _read(binary) == "binary-1\n" and _mode(binary) == 0o755
     tree = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD:apps/services/wa_group_trial"],
                           capture_output=True, text=True, check=True).stdout  # fmt: skip
-    assert _read(binary.parent / "source.tree") == tree
+    image = re.search(r'^go_image="([^"]+)"$', _read(SHARED), re.M)
+    assert image and _read(binary.parent / "source.tree") == f"{tree.strip()} {image.group(1)}\n"
+    assert not (binary.parent / "wa_group_trial.new").exists()
+    assert not (binary.parent / "source.tree.new").exists()
     systemd = root / "etc/systemd/system"
     assert _read(systemd / f"{UNIT_NAME}.service") == _read(HOSTINGER / f"{UNIT_NAME}.service")
     d = systemd / f"{UNIT_NAME}.service.d"
@@ -1020,6 +1116,80 @@ def test_a_stranded_old_dropin_folder_comes_back_before_a_failed_copy(tmp_path: 
         unreadable.chmod(0o644)
     assert r.returncode != 0
     assert sorted(p.name for p in d.iterdir()) == [DROPIN.name] and _read(d / DROPIN.name) == before
+
+
+@pytest.mark.skipif(
+    not (shutil.which("openssl") and shutil.which("git")), reason="needs openssl and git"
+)
+def test_a_new_go_image_builds_again(tmp_path: Path):
+    """R3 (a): the stamp holds the image too, so a bump of go_image builds."""
+    root, env = _shared_box(tmp_path)
+    assert _shared(env, "install").returncode == 0
+    bumped = tmp_path / "wa_group_trial.sh"
+    text = _read(SHARED)
+    assert text.count('go_image="golang:') == 1
+    bumped.write_text(
+        re.sub(r'go_image="[^"]+"', 'go_image="golang:9.9.9"', text), encoding="utf-8"
+    )
+    r = subprocess.run(["bash", str(bumped), "install"], capture_output=True, text=True,
+                       encoding="utf-8", env={**env, "FAKE_BUILD": "2"}, timeout=60)  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    binary = root / "usr/local/lib/acb-wa-group-trial/wa_group_trial"
+    assert _read(binary) == "binary-2\n"
+    assert _read(binary.parent / "source.tree").endswith(" golang:9.9.9\n")
+
+
+@pytest.mark.skipif(
+    not (shutil.which("openssl") and shutil.which("git")), reason="needs openssl and git"
+)
+def test_a_run_that_dies_before_the_stamp_builds_again(tmp_path: Path):
+    """R3 (b): the old stamp goes before the binary changes, and the new one
+    comes last. A run that stops between them leaves no stamp."""
+    root, env = _shared_box(tmp_path)
+    assert _shared(env, "install").returncode == 0
+    binary = root / "usr/local/lib/acb-wa-group-trial/wa_group_trial"
+    stamp = binary.parent / "source.tree"
+    good = _read(stamp)
+    # The same stamp, and a binary that cannot run: this run builds.
+    binary.chmod(0o644)
+    _exe(tmp_path / "bin" / "mv", _MV_DIES_ON_THE_STAMP)
+    r = _shared(env, "install", FAKE_BUILD="2")
+    assert r.returncode != 0
+    assert _read(binary) == "binary-2\n" and not stamp.exists(), (
+        "a stale stamp would skip the next build"
+    )
+    (tmp_path / "bin" / "mv").unlink()
+    r = _shared(env, "install", FAKE_BUILD="3")
+    assert r.returncode == 0, r.stderr
+    assert _read(binary) == "binary-3\n" and _read(stamp) == good
+
+
+@pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
+def test_the_dropin_folder_never_goes_away(tmp_path: Path):
+    """R4: a power loss at any point leaves the folder with the deny. The
+    install writes each changed drop-in under a hidden name and renames it.
+    It keeps the folder, it leaves a drop-in that did not change, and it
+    takes out a drop-in that is not in the source folder."""
+    root, env = _shared_box(tmp_path)
+    assert _shared(env, "install").returncode == 0
+    d = root / "etc/systemd/system" / f"{UNIT_NAME}.service.d"
+    folder = d.stat().st_ino
+    deny = (d / DROPIN.name).stat().st_ino
+    (d / "99-old.conf").write_text("[Service]\n", encoding="utf-8")
+    src = tmp_path / "dropins"
+    src.mkdir()
+    shutil.copy(DROPIN, src / DROPIN.name)
+    (src / "70-more.conf").write_text("[Service]\n", encoding="utf-8")
+    r = _shared(env, "install", WA_UNIT_DROPINS=str(src))
+    assert r.returncode == 0, r.stderr
+    assert d.stat().st_ino == folder
+    assert (d / DROPIN.name).stat().st_ino == deny, "an unchanged drop-in stays as it is"
+    assert sorted(p.name for p in d.iterdir()) == sorted([DROPIN.name, "70-more.conf"])
+    code = _code(_read(SHARED))
+    body = code[
+        code.index("install_unit() {") : code.index("\n}\n", code.index("install_unit() {"))
+    ]
+    assert not re.search(r'mv -f "\$d"|rm -rf -- "\$d"(?:\s|$)', body)
 
 
 @pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")

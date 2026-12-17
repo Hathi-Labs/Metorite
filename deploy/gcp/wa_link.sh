@@ -21,17 +21,19 @@
 #   wa_link.sh apply    deploy.sh, after the gateway is up. With `on`: build
 #                       when the source changed, install, check the metadata
 #                       deny, enable, and restart only when the binary, a
-#                       unit file or the env file changed. With `off`: stop and disable a
-#                       unit. It never stops the deploy. It prints one line:
+#                       unit file or the env file changed, or when the unit
+#                       started before a unit file. With `off`: stop and
+#                       disable a unit. It never stops the deploy. It prints
+#                       one line:
 #     AROH-WA state=active sha=<sha> action=<kept|restarted|started> devices=<n> connected=<n> door=open egress=<ok|fail> metadata=denied
 #     AROH-WA state=degraded reason=door-<closed|missing|differs> sha=<sha> action=... door=<...> ...
 #     AROH-WA state=off
 #     AROH-WA state=failed reason=<step> [rc=<code>|exit=<code>] sha=<sha>
 #
 # `door` names the door of the gateway: open (the gateway holds the secret of
-# the service), closed (the env opens no connect flag, so the render wrote no
-# secret), missing (the flags are open and the secret is not there) or
-# differs. While the door is not open, the gateway answers a plain 404, and
+# the service), closed (a connect flag of the env opens no org, so the
+# render wrote no secret), missing (the flags open an org and the secret is
+# not there) or differs. While the door is not open, the gateway answers a plain 404, and
 # the service holds each message. No field name holds the word "secret": the
 # redact filter of aroh-ops-agent.sh would blank its value.
 #
@@ -97,7 +99,7 @@ door() {
   theirs="$(val WA_GROUP_TRIAL_SECRET "$APP/.env")"
   if [ -n "$theirs" ]; then
     if [ "$theirs" = "$mine" ]; then printf open; else printf differs; fi
-  elif [ -z "$(val TEAM_CHATS_CONNECT_ORGS "$APP/.env")" ] || [ -z "$(val TEAM_CHATS_ORGS "$APP/.env")" ]; then
+  elif ! opens_an_org "$(val TEAM_CHATS_CONNECT_ORGS "$APP/.env")" || ! opens_an_org "$(val TEAM_CHATS_ORGS "$APP/.env")"; then
     printf closed
   else
     printf missing
@@ -114,6 +116,26 @@ fingerprint() {
     printf '%s\n' "${f##*/}"
     cat "$f"
   done | sha256sum | cut -c1-64
+}
+
+# started_before_files: 0 when the running unit started before one of its
+# unit files took its place. A write and a rename each set the ctime of a
+# file, and the shared script leaves a file that did not change as it is. So
+# a unit that a boot started while a drop-in was away restarts here, even
+# when its fingerprint is the same. 1 when systemd gives no start time.
+started_before_files() {
+  local started f c
+  started="$(systemctl show -p ActiveEnterTimestamp --timestamp=unix --value "$WA_UNIT" 2>/dev/null || true)"
+  started="${started#@}"
+  started="${started%%.*}"
+  [[ "$started" =~ ^[0-9]+$ ]] || return 1
+  for f in "$WA_SYSTEMD/$WA_UNIT.service" "$WA_SYSTEMD/$WA_UNIT.service.d"/*.conf; do
+    [ -f "$f" ] || continue
+    c="$(stat -c %Z "$f" 2>/dev/null)" || continue
+    [[ "$c" =~ ^[0-9]+$ ]] || continue
+    [ "$c" -le "$started" ] || return 0
+  done
+  return 1
 }
 
 # probe ARGS: curl as a fresh DynamicUser with the deny of the unit. It
@@ -187,10 +209,11 @@ cmd_apply() {
 
   # Each restart makes every paired device connect to WhatsApp again (TR8),
   # and the unit allows five starts in one hour. So a deploy restarts the unit
-  # only when the binary, a unit file or the env file changed.
+  # only when the binary, a unit file or the env file changed, or when the
+  # running unit is older than a unit file.
   fp="$(fingerprint)"
   if systemctl is-active --quiet "$WA_UNIT"; then
-    if [ "$fp" = "$(cat "$WA_APPLIED" 2>/dev/null || true)" ]; then
+    if [ "$fp" = "$(cat "$WA_APPLIED" 2>/dev/null || true)" ] && ! started_before_files; then
       action=kept
     else
       action=restarted

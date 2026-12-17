@@ -336,18 +336,22 @@ and `TEAM_CHATS_ORGS=*`).
    file in `/etc/acb-wa-group-trial` (root, 0600) when they do not exist.
    Then the render writes the same secret into the gateway env as
    `WA_GROUP_TRIAL_SECRET`.
-2. The render writes the secret only when the final env opens the door. That
-   env must hold a value in `TEAM_CHATS_CONNECT_ORGS` and in `TEAM_CHATS_ORGS`
-   after each overlay. If not, the render writes the line empty, and the
+2. The render writes the secret only when the final env opens the door. After
+   each overlay, `TEAM_CHATS_CONNECT_ORGS` and `TEAM_CHATS_ORGS` must each
+   hold `*` or an org id. A list of commas opens no org. If not, the render
+   writes the line empty, and the
    gateway answers a plain 404. So a held-back overlay or `parity=off` never
    gives a secret to a gateway that turns each message away.
 3. Each deploy runs `wa_link.sh apply` after the gateway is up, as step 7c.
    It builds the binary from the root clone in the image `golang:1.26.12`.
-   It builds only when the git tree of the service changed. It installs the
+   It builds only when the git tree of the service or the image changed. It
+   installs the
    Hostinger unit with the drop-in `60-aroh-wa-link.conf`, then enables the
    unit.
 4. The step restarts the unit only when the binary, a unit file or the env
-   file of the service changed. Each restart makes each device connect to
+   file of the service changed. It also restarts a unit that started before
+   a unit file took its place, by the ctime of the file. Each restart makes
+   each device connect to
    WhatsApp again, and the unit allows five starts in one hour. A unit that
    is enabled and stopped gets one start.
 5. The unit runs as its own user, `acb-wa-trial`. The drop-in denies the
@@ -371,10 +375,12 @@ switch, the start, the stop and the evidence.
 - `AROH-WA state=failed reason=install rc=<code> sha=<sha>`
 - `AROH-WA state=failed reason=start exit=<code> sha=<sha>`
 - `AROH-WA state=failed reason=<switch|metadata-deny|metadata-open|enable|stop> ...`
+- `AROH-WA state=failed reason=script rc=<code>`: `deploy.sh` prints it when
+  `wa_link.sh` itself fails.
 
 `door=open` means that the gateway holds the secret of the service.
-`door=closed` means that the env opens no connect flag, so the render wrote no
-secret. `door=missing` and `door=differs` mean that the gateway env holds no
+`door=closed` means that a connect flag of the env opens no org, so the render
+wrote no secret. `door=missing` and `door=differs` mean that the gateway env holds no
 secret or another one. A door that is not open gives `state=degraded`. The
 service runs and holds each message.
 
@@ -394,7 +400,9 @@ again in a minute."
 The step checks the deny on each `on` path, a failed install too. A unit
 with no deny is stopped and disabled, so it does not start at the next boot.
 When the metadata probe gets an answer, the step stops and disables the unit.
-A failed install of the drop-ins keeps the old drop-ins in place.
+A failed install of the drop-ins keeps the old drop-ins in place. The folder
+of the drop-ins never goes away, not even for a moment, so a boot always
+finds the deny.
 
 **To turn it on.**
 
