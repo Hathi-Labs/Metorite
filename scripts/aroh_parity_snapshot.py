@@ -82,6 +82,14 @@ BOX_SWITCHES: dict[str, str] = {
     # It is read-only toward Zoho. CRM_ZOHO_SYNC and CRM_AUTO_LEAD, which
     # write to a live Zoho, stay off (test_aroh_metorite_parity.py).
     "CRM_MIRROR": "true",
+    # The held card of the email chat (email_app_master_plan.md §21). A chat
+    # that read outside mail then saves a draft and sends through one card,
+    # where the member ticks each person. Without it, a held chat refuses a
+    # new draft with "Nothing changed" and shows no card (task 6389, Aroh,
+    # 2026-12-17). Metorite production turned it on by H-388 (2026-10-23).
+    # #1263 deleted H-388 when its check passed. prod_flags.env does not hold
+    # it, because the staging export refuses every EMAIL and SEND key.
+    "EMAIL_HELD_CARD_SEND": "true",
     "JOB_QUEUE": "true",
     "KNOWLEDGE_ENABLED": "true",
     "MY_DAY_LOOP_ENABLED": "true",
