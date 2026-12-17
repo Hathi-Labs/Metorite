@@ -186,14 +186,79 @@ def _source_types(spec: Any) -> list[str]:
     return kinds
 
 
+#: Task 6390: the key of a nested filter object that Gemini sends in a query
+#: source, and the source types that read it (:func:`_lift_filters`).
+NESTED_FILTERS = "filters"
+_QUERY_KINDS = frozenset(_ROUTES)
+
+
+def nested_filters_on(org: object) -> bool:
+    """True when ``SPREADSHEET_NESTED_FILTERS_ORGS`` holds *org*, or ``*``.
+
+    THE one reader of the flag (task 6390). It reads the setting on each call,
+    so a SIGHUP reload applies a change. It fails closed: an empty org, an
+    empty list, an org that the list does not name and a fault in the settings
+    read each give False. The caller passes the bound tenant of the run, never
+    a value of the spec (R5). Fence:
+    ``tests/unit/test_spreadsheet_nested_filters.py``."""
+    org_id = str(org or "").strip().lower()
+    if not org_id:
+        return False
+    try:
+        from acb_common import get_settings
+
+        raw = getattr(get_settings(), "spreadsheet_nested_filters_orgs", "")
+    except Exception:  # never change a spec after a fault
+        return False
+    orgs = {p.strip().lower() for p in str(raw or "").split(",") if p.strip()}
+    return "*" in orgs or org_id in orgs
+
+
+def _lift_filters(source: dict[str, Any]) -> dict[str, Any]:
+    """*source* with the keys of its ``"filters"`` object put in the source.
+
+    Only a ``crm`` or ``tasks`` source whose ``"filters"`` is an object
+    changes. A key that the source already names wins, so the lift never
+    widens or narrows what the caller wrote at the top. Any other source
+    stays as it is, and the export then refuses a wrong key by name."""
+    nested = source.get(NESTED_FILTERS)
+    if source.get("type") not in _QUERY_KINDS or not isinstance(nested, dict):
+        return source
+    lifted = {k: v for k, v in source.items() if k != NESTED_FILTERS}
+    for key, value in nested.items():
+        # A blank top-level value is no filter (``xlsx_export.source_args``
+        # drops it), so the nested value fills it. Else the file would hold
+        # every record and not the ones asked for.
+        if lifted.get(str(key)) in (None, ""):
+            lifted[str(key)] = value
+    return lifted
+
+
+def _run_org() -> str | None:
+    """The tenant of this run, from the run boundary, never from the spec."""
+    from acb_skills.crm_tools import _run_org as run_org
+
+    return run_org()
+
+
 def _normalised(spec: dict[str, Any]) -> dict[str, Any]:
-    """The sheets of *spec*, with the common names of a CRM entity resolved."""
+    """The sheets of *spec*, with the common names of a CRM entity resolved.
+
+    Task 6390: with ``SPREADSHEET_NESTED_FILTERS_ORGS`` on for the run's org,
+    a ``"filters"`` object of a query source joins the source first
+    (:func:`_lift_filters`). Off, nothing else changes."""
     from acb_skills.crm_tools import _ENTITY_ALIASES, ENTITY_LABELS
 
+    lift = None
     sheets = []
     for sheet in spec["sheets"]:
         source = dict(sheet["source"])
         source["type"] = str(source["type"]).strip().lower()
+        if NESTED_FILTERS in source:
+            if lift is None:
+                lift = nested_filters_on(_run_org())
+            if lift:
+                source = _lift_filters(source)
         if source["type"] == "crm":
             name = str(source.get("module") or "").strip()
             low = name.lower()
