@@ -34,6 +34,8 @@ Mutation table. Each mutation was made by hand, and the named test failed.
 | M20 | ``KEY_CHARS`` cuts nothing | ``test_mr9_keys_and_types_are_cut_at_key_chars`` |
 | M21 | a count with no ``group_by`` has no ``more`` | ``test_mr9_a_count_with_no_group_by_says_more_false`` |
 | M22 | ``copy_problem`` gives ``source_changed`` for a copy on the same host with no org id | ``test_mr5_a_copy_with_no_org_id_has_the_cause_of_its_host`` |
+| M23 | ``check_average_field`` takes a text field (DATA-3c) | ``test_data3c_an_average_takes_a_number_field_only`` |
+| M24 | ``check_average_field`` skips the currency check (DATA-3c) | ``test_data3c_the_currency_rule_of_the_sum_binds_the_average`` |
 """
 from __future__ import annotations
 
@@ -961,7 +963,7 @@ async def test_mr15_the_schemas_cost_a_pinned_number(world) -> None:
         schema = json.loads(json.dumps(tool_json_schema(tool)))
         props = set((schema.get("function") or schema)["parameters"]["properties"])
         assert props <= {"source", "words", "object", "filters", "fields", "limit", "after",
-                         "group_by", "sum_field"}, props
+                         "group_by", "sum_field", "average_field"}, props
         assert getattr(tool.func, "__tool_risk__", None) == {
             "read_only": True, "destructive": False, "idempotent": True, "open_world": False}
         assert not (getattr(tool, "additional_properties", None) or {}).get("_mcp_is_tool")
@@ -969,8 +971,9 @@ async def test_mr15_the_schemas_cost_a_pinned_number(world) -> None:
 
 #: The measured cost of the three schemas (MR15). A change to a schema moves
 #: this number in the same PR. CAPS-4 (task 5431) added ``sum_field`` and a
-#: limit of 1,000: 582 to 602.
-PINNED_SCHEMA_TOKENS = 602
+#: limit of 1,000: 582 to 602. DATA-3c (task 5417) added ``average_field``
+#: and its words in the description: 602 to 620.
+PINNED_SCHEMA_TOKENS = 620
 
 
 # ── MR16: no session mark ───────────────────────────────────────────────────
@@ -1044,3 +1047,96 @@ def test_the_tools_take_no_org_member_host_or_credential_argument() -> None:
 def _tools_static() -> list[Any]:
     binding = mirror_tools.Binding(org="o", member="m", has=lambda _p: False)
     return list(mirror_tools.build_tools(binding))
+
+
+# ── DATA-3c (task 5417): the average ────────────────────────────────────────
+
+
+def test_data3c_an_average_takes_a_number_field_only() -> None:
+    """DATA-3c: ``double``, ``int``, ``long``, ``percent`` and ``currency``
+    take an average. Each other type and each other shape of key is the
+    bad-argument code."""
+    defs = [reader.Field(k, k, t) for k, t in (
+        ("D", "double"), ("I", "int"), ("L", "long"), ("P", "percent"), ("C", "currency"),
+        ("Name", "string"), ("Stage", "picklist"), ("Closed", "boolean"), ("When", "date"))]
+    for key in ("D", "I", "L", "P"):
+        assert reader.check_average_field(key, defs) == (key, "")
+    assert reader.check_average_field("C", defs) == ("C", reader.NO_CURRENCY_FIELD)
+    assert reader.check_average_field(None, defs) == (None, "")
+    assert reader.check_average_field("", defs) == (None, "")
+    for bad in ("Name", "Stage", "Closed", "When", "Nope", "C') OR 1=1 --", 5, ["D"]):
+        with pytest.raises(reader.Refused) as refused:
+            reader.check_average_field(bad, defs)
+        assert refused.value.code == reader.BAD_ARGUMENT
+    assert frozenset({"double", "int", "long", "percent", "currency"}) == reader.AVERAGE_TYPES
+
+
+def test_data3c_the_currency_rule_of_the_sum_binds_the_average() -> None:
+    plain = [reader.Field("Amount", "Amount", "currency"),
+             reader.Field("Quantity", "Quantity", "double")]
+    multi = [*plain, reader.Field(reader.CURRENCY_FIELD, "Currency", "picklist")]
+    for group_by in (None, "", "StageName"):
+        with pytest.raises(reader.Refused) as mixed:
+            reader.check_average_field("Amount", multi, group_by)
+        assert mixed.value.code == reader.MIXED_CURRENCY
+    assert reader.check_average_field("Amount", multi, reader.CURRENCY_FIELD) == (
+        "Amount", reader.BY_CURRENCY)
+    assert reader.check_average_field("Quantity", multi) == ("Quantity", "")
+    assert "sum or average" in mirror_tools.refusal_text(reader.MIXED_CURRENCY)
+
+
+def test_data3c_the_mean_is_exact_to_6_places() -> None:
+    from decimal import Decimal
+
+    assert reader._mean(Decimal("3450000"), 12) == "287500"
+    assert reader._mean(Decimal("1"), 3) == "0.333333"
+    assert reader._mean(Decimal("2"), 3) == "0.666667"
+    assert reader._mean(Decimal("-5"), 2) == "-2.5"
+    assert reader._mean(None, 0) is None and reader._mean(Decimal("0"), 0) is None
+    big = "9" * 38
+    assert reader._mean(Decimal(big), 1) == big
+
+
+def test_data3c_a_count_answer_holds_the_averages() -> None:
+    counted = reader.Counted(object="Opportunity", as_of=None, total=12,
+                             group_by="StageName", groups=(("Won", 3), ("Lost", 3)), rest=6,
+                             average_field="Amount", average="287500", averaged=11,
+                             group_averages=("350000", None), group_averaged=(3, 0),
+                             average_note=reader.NO_CURRENCY_FIELD)
+    body = _body(mirror_tools.count_answer(counted))
+    assert (body["average_field"], body["average"], body["averaged"]) == ("Amount", "287500", 11)
+    assert body["average_note"] == mirror_tools.NO_CURRENCY_AVERAGE_NOTE
+    assert [(g["average"], g["averaged"]) for g in body["groups"]] == [("350000", 3), (None, 0)]
+    assert not {"sum", "summed", "sum_field", "rest_sum", "rest_average"} & set(body)
+    # Grouped by currency: no whole average, and each group keeps its mean.
+    by = reader.Counted(object="Opportunity", as_of=None, total=12,
+                        group_by=reader.CURRENCY_FIELD, groups=(("INR", 8), ("USD", 4)),
+                        average_field="Amount", average="999", averaged=12,
+                        group_averages=("100", "50"), group_averaged=(8, 4),
+                        average_note=reader.BY_CURRENCY)
+    out = mirror_tools.count_answer(by)
+    body = _body(out)
+    assert "average" not in body and "999" not in out
+    assert body["average_note"] == mirror_tools.BY_CURRENCY_AVERAGE_NOTE
+    assert [(g["value"], g["average"]) for g in body["groups"]] == [("INR", "100"), ("USD", "50")]
+
+
+def test_data3c_the_count_tool_passes_average_field(monkeypatch) -> None:
+    import asyncio
+
+    seen: list[Any] = []
+
+    async def _count(_caller: Any, _obj: Any, _filters: Any, _group_by: Any, sum_field: Any,
+                     average_field: Any) -> Any:
+        seen.append((sum_field, average_field))
+        return reader.Counted(object="Opportunity", as_of=None, total=1,
+                              average_field=average_field, average="5", averaged=1)
+
+    monkeypatch.setattr(reader, "count_records", _count)
+    monkeypatch.setattr(mirror_tools, "_caller", lambda _b: object())
+    count = {t.name: t for t in _tools_static()}[mirror_tools.COUNT_TOOL]
+    out = asyncio.run(count.func(source="salesforce", object="Opportunity",
+                                 average_field="Amount"))
+    assert seen == [(None, "Amount")] and _body(out)["average"] == "5"
+    schema = count.input_model if isinstance(count.input_model, dict) else count.parameters()
+    assert schema["properties"]["average_field"] == {"type": "string"}
