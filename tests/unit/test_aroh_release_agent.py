@@ -216,10 +216,18 @@ echo "2026-12-17T01:01:00Z|2026-12-17T01:01:02Z|2010|{FAKE_MAIL}|gpt-5|10|20|30|
 # active; acb-agent-edge never comes up.
 FAKE_AGENT_SYSTEMCTL = """#!/usr/bin/env bash
 echo "systemctl $*" >> "$AROH_TEST_CALLS"
+if [ "$1" = list-units ]; then
+  [ -f "$AROH_TEST_BUSY" ] && echo "aroh-cand-gw.service loaded active running x"
+  exit 0
+fi
 if [ "$1" = is-active ]; then
   [ "$2" = acb-agent-edge.service ] && { echo failed; exit 3; }
   echo active
 fi
+"""
+# The health URLs answer 200; the edge never answers.
+FAKE_CURL = """#!/usr/bin/env bash
+case "$*" in *8091*) printf 000 ;; *) printf 200 ;; esac
 """
 # flags (task 6366): an app .env with secrets, org ids and flags.
 FAKE_ORG = "0" * 8 + "-1111-2222-3333-" + "4" * 12
@@ -251,6 +259,8 @@ def agent(tmp_path: Path):
     shutil.copy(GCP / "ops_flags.py", lib / "ops_flags.py")
     (tmp_path / "systemctl").write_text(FAKE_AGENT_SYSTEMCTL, encoding="utf-8")
     (tmp_path / "systemctl").chmod(0o755)
+    (tmp_path / "curl").write_text(FAKE_CURL, encoding="utf-8")
+    (tmp_path / "curl").chmod(0o755)
     (tmp_path / "app.env").write_text(FAKE_APP_ENV, encoding="utf-8")
     (lib / "ops_sql.sh").write_text(FAKE_SQL, encoding="utf-8")
     (tmp_path / "journalctl").write_text(FAKE_JOURNAL, encoding="utf-8")
@@ -270,6 +280,8 @@ def agent(tmp_path: Path):
         "AROH_AGENT_SYSTEMCTL": str(tmp_path / "systemctl"),
         "AROH_AGENT_APP_ENV": str(tmp_path / "app.env"),
         "AROH_AGENT_RESTART_TRIES": "3",
+        "AROH_AGENT_CURL": str(tmp_path / "curl"),
+        "AROH_TEST_BUSY": str(tmp_path / "busy"),
         "AROH_TEST_CALLS": str(tmp_path / "calls"),
     }
     procs: list[subprocess.Popen[bytes]] = []
@@ -444,7 +456,7 @@ def _ops(**kw: object) -> str:
         (_req(cmd="sql", template="agent_run_timings"), ["bad", "sql takes sha - and backup -", "r1"]),
         # Task 6366: restart takes a live acb-* unit only; flags takes nothing.
         (_ops(cmd="restart", unit="acb-gateway"), ["ok", "r1", "restart", "acb-gateway", "-", "dev.box"]),
-        (_ops(cmd="restart", unit="acb"), ["ok", "r1", "restart", "acb", "-", "dev.box"]),
+        (_ops(cmd="restart", unit="acb"), ["bad", "unit is not on the restart list", "r1"]),
         (_ops(cmd="restart", unit="caddy"), ["bad", "unit is not on the restart list", "r1"]),
         (_ops(cmd="restart", unit="aroh-ops-agent"), ["bad", "unit is not on the restart list", "r1"]),
         (_ops(cmd="restart", unit="acb-gateway;reboot"), ["bad", "unit is not on the restart list", "r1"]),
@@ -631,13 +643,13 @@ def test_agent_restart_waits_for_the_unit_and_reports_it(agent) -> None:
     """Task 6366: restart one live unit; the end line holds its state."""
     md, tmp, start = agent
     start()
-    md.set_request(_ops(id="rs-1", cmd="restart", unit="acb", at=int(time.time())))
+    md.set_request(_ops(id="rs-1", cmd="restart", unit="acb-customer-console", at=int(time.time())))
     md.wait_guest("aroh-release/state", "rs-1 done 0")
     port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
-    assert "aroh-ops[rs-1]: AROH-RESTART unit=acb state=active http=- " in port2
+    assert "aroh-ops[rs-1]: AROH-RESTART unit=acb-customer-console state=active http=200 http2=200 " in port2
     assert "aroh-ops[rs-1]: AROH-OPS-END rc=0" in port2
     calls = _calls(tmp)
-    assert "systemctl restart acb.service" in calls
+    assert "systemctl restart acb-customer-console.service" in calls
     assert "AROH-OPS id=rs-1 cmd=restart by=dev.box phase=done rc=0" in (tmp / "serial.log").read_text(encoding="utf-8")
 
 
@@ -649,6 +661,33 @@ def test_agent_restart_names_a_unit_that_does_not_come_back(agent) -> None:
     port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
     assert "AROH-RESTART unit=acb-agent-edge state=failed http=- " in port2
     assert "aroh-ops[rs-2]: AROH-OPS-END rc=1" in port2
+
+
+def test_agent_restart_refuses_while_candidates_or_a_release_run(agent) -> None:
+    """Review of PR 4646: a restart in the middle of a switch serves old code."""
+    import fcntl
+    md, tmp, start = agent
+    start()
+    (tmp / "busy").write_text("1", encoding="utf-8")
+    md.set_request(_ops(id="rs-3", cmd="restart", unit="acb-gateway", at=int(time.time())))
+    md.wait_guest("aroh-release/state", "rs-3 done 2")
+    (tmp / "busy").unlink()
+    with open(tmp / "run" / "release.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        md.set_request(_ops(id="rs-4", cmd="restart", unit="acb-gateway", at=int(time.time())))
+        md.wait_guest("aroh-release/state", "rs-4 done 2")
+    port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
+    assert "AROH-RESTART unit=acb-gateway state=refused reason=a-release-or-candidate-runs rc=2" in port2
+    assert "AROH-RESTART unit=acb-gateway state=refused reason=a-release-holds-the-lock rc=2" in port2
+    assert not [c for c in _calls(tmp) if c.startswith("systemctl restart")]
+
+
+def test_agent_restart_waits_for_the_gateway_health() -> None:
+    text = (GCP / "aroh-ops-agent.sh").read_text(encoding="utf-8")
+    body = text.split("do_restart() {", 1)[1].split("\n}", 1)[0]
+    assert "acb-gateway)           url=http://127.0.0.1:8080/health; want='^200$'" in body
+    assert 'timeout 150 "$SYSTEMCTL" restart' in body
+    assert 'exec 8>"$RUN/release.lock"' in body
 
 
 def test_agent_flags_prints_names_and_states_only(agent) -> None:

@@ -54,6 +54,7 @@ APP_ENV="${AROH_AGENT_APP_ENV:-}"
 OPS_TIMEOUT="${AROH_AGENT_OPS_TIMEOUT:-300}"
 # restart waits up to TRIES x 2 s for the unit and its health URL.
 RESTART_TRIES="${AROH_AGENT_RESTART_TRIES:-60}"
+CURL="${AROH_AGENT_CURL:-curl}"
 LIVE_LINK="${AROH_AGENT_LIVE_LINK:-/opt/acb/app}"
 MAX_AGE=900
 UNITS="acb-gateway acb-workbench acb-operator-console acb-customer-console acb acb-agent-edge caddy aroh-ops-agent"
@@ -103,31 +104,48 @@ publish_live() {
 }
 
 # do_restart UNIT: restart one live acb-* unit (release_request.py checked
-# the name), then wait for it as release.sh zdr_live_start does: the health
-# URL where the unit has one, else systemctl is-active. Prints 2 lines.
+# the name), then wait for its health URL, as release.sh zdr_live_start and
+# deploy.sh step 9 do. It refuses while a release runs: it takes the same
+# lock as release.sh, and it refuses while an aroh-release-* or aroh-cand-*
+# unit runs. A restart of acb-customer-console restarts acb-operator-console
+# too (Requires=), so it waits for both. Prints one AROH-RESTART line.
 do_restart() {
-  local u="$1" url want='^[23][0-9][0-9]$' code="" s t0 rc=0
+  local u="$1" url url2="" want='^[23][0-9][0-9]$' code="-" code2="-" s="" t0 rc=0 busy
   case "$u" in
     acb-gateway)           url=http://127.0.0.1:8080/health; want='^200$' ;;
-    acb-customer-console)  url=http://127.0.0.1:8090/health; want='^200$' ;;
+    acb-customer-console)  url=http://127.0.0.1:8090/health; want='^200$'; url2=http://127.0.0.1:3002/ ;;
     acb-workbench)         url=http://127.0.0.1:3001/; want='^([234][0-9][0-9]|503)$' ;;
     acb-operator-console)  url=http://127.0.0.1:3002/ ;;
-    *)                     url="" ;;
+    acb-agent-edge)        url=http://127.0.0.1:8091/.well-known/oauth-authorization-server; want='^[234][0-9][0-9]$' ;;
+    *) printf 'AROH-RESTART unit=%s state=refused reason=not-on-the-list rc=2\n' "$u"; return 2 ;;
   esac
+  exec 8>"$RUN/release.lock"
+  if ! flock -n 8; then
+    exec 8>&-
+    printf 'AROH-RESTART unit=%s state=refused reason=a-release-holds-the-lock rc=2\n' "$u"; return 2
+  fi
+  busy="$("$SYSTEMCTL" list-units --plain --no-legend --state=active,activating 'aroh-release-[0-9]*' 'aroh-cand-*' 2>/dev/null)"
+  if [ -n "$busy" ]; then
+    exec 8>&-
+    printf 'AROH-RESTART unit=%s state=refused reason=a-release-or-candidate-runs rc=2\n' "$u"; return 2
+  fi
   t0="$(date +%s)"
-  "$SYSTEMCTL" restart "$u.service" 2>&1 | tail -n 3 || true
+  timeout 150 "$SYSTEMCTL" restart "$u.service" >/dev/null 2>&1 || rc=1
   for _ in $(seq 1 "$RESTART_TRIES"); do
     s="$("$SYSTEMCTL" is-active "$u.service" 2>/dev/null)"
     if [ "$s" = active ]; then
-      [ -z "$url" ] && break
-      code="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "$url" 2>/dev/null)"
-      [[ "$code" =~ $want ]] && break
+      code="$("$CURL" -s -o /dev/null -m 3 -w '%{http_code}' "$url" 2>/dev/null)"
+      [ -z "$url2" ] || code2="$("$CURL" -s -o /dev/null -m 3 -w '%{http_code}' "$url2" 2>/dev/null)"
+      [[ "$code" =~ $want ]] && { [ -z "$url2" ] || [[ "$code2" =~ ^[23][0-9][0-9]$ ]]; } && break
     fi
     sleep 2
   done
+  exec 8>&-
   [ "$s" = active ] || rc=1
-  [ -z "$url" ] || [[ "$code" =~ $want ]] || rc=1
-  printf 'AROH-RESTART unit=%s state=%s http=%s seconds=%s rc=%s\n' "$u" "${s:-unknown}" "${code:--}" "$(( $(date +%s) - t0 ))" "$rc"
+  [[ "$code" =~ $want ]] || rc=1
+  [ -z "$url2" ] || [[ "$code2" =~ ^[23][0-9][0-9]$ ]] || rc=1
+  printf 'AROH-RESTART unit=%s state=%s http=%s http2=%s seconds=%s rc=%s\n' \
+    "$u" "${s:-unknown}" "${code:--}" "${code2:--}" "$(( $(date +%s) - t0 ))" "$rc"
   return "$rc"
 }
 
