@@ -488,6 +488,7 @@ SECRETS=(
   "gateway-operator-token:gen"
   "litellm-master-key:gen"
   "gateway-session-secret:gen"
+  "agent-edge-signing-key:gen"
   "auth-secret:gen"
   "cc-operator-token:gen"
   "cc-internal-token:gen"

@@ -50,6 +50,10 @@
 > 🔨 **CONN-10c is BUILT** (2026-12-14, task 6331) and dark behind `CONNECT_GUIDE_ORGS`, with two
 > shapes: a Tally tile in Browse, and an On-prem rail entry. Ishaan kept both on 2026-12-14 (§3.8.17).
 > 📋 **CONN-11 is SPECIFIED** (2026-12-17, task 6371). The download answers 404 on both products. §3.8.16.10 holds the six slices.
+> 🔨 **CONN-11d and CONN-11e are BUILT** (2026-12-17, tasks 6375 and 6376), in files only. The Aroh edge
+> template turns agent access on and opens the door for every org. The deploy starts the edge after the
+> gateway and stops on an edge failure. It places the installer, and it skips an unpublished pin. The
+> release to `aroh.si` and the `curl -sI` check are still open.
 > 🔨 **LCJ-1 is BUILT** (2026-12-09, task 5677) and dark behind `CONNECT_GUIDE_ORGS`.
 > The Add menu shows "Connect Tally" and "Connect Business Central
 > (on-premises)". Each dialog shows the steps and opens the approval of LNK-4.
@@ -2211,6 +2215,14 @@ The edge reads only its own env file, so `CONNECTOR_DIST_DIR` goes in the edge f
 - the link URL of each pin equals `https://` plus the `mcp_host` of the brand,
 - the placement script refuses a pin of the wrong brand and a wrong SHA-256,
 - the workflow derives `LINK_URL` from the brand.
+
+**CONN-11d and CONN-11e as built (2026-12-17).** `tests/unit/test_aroh_edge_connector.py` is the fence.
+- The edge file holds `AGENT_ACCESS_ENABLED=true`, `AGENT_EDGE_SIGNING_KEY`, `REDIS_URL`, `LINK_CONNECTOR_ORGS=*`, `CONNECTOR_DIST_DIR` and `LINK_DOWNLOAD_ON`. It holds no `GATEWAY_INTERNAL_TOKEN` (EA3-1).
+- The gateway file holds the same signing key, `LINK_CONNECTOR_ORGS=*` and `LINK_DOWNLOAD_ON`. The pairing hashes the user code with that key on both sides.
+- The render writes `LINK_DOWNLOAD_ON=true` only when the pin says `published`. So the button stays hidden while no file exists.
+- Deploy step 4c places the file in `/opt/aroh/shared/connector-dist`. An unpublished pin is a skip. Each other refusal stops the deploy.
+- The edge restarts right after the gateway, and its failure stops the deploy. The metadata key `aroh-edge-required=off` turns the stop off.
+- A person runs `infra.sh secrets` once, to make the secret `agent-edge-signing-key`. Until then, each pairing refuses.
 
 **Owner steps that stay with a person.**
 - The code-signing certificate and the Apple identity (LNK-Q3). Until then the installer has no signature. Windows shows "Unknown publisher" and macOS asks for Open Anyway.
