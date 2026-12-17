@@ -144,7 +144,8 @@ def test_deploy_runs_the_service_after_the_gateway_and_never_fails_on_it():
     deploy = _code(_read(GCP / "deploy.sh"))
     call = 'bash "$GCP_DIR/wa_link.sh" apply || printf \'AROH-WA state=failed reason=script rc=%s\\n\' "$?"'
     # The exact line, not a count of a substring: `false && <call>` or
-    # `if false; then <call>` on one line must fail.
+    # `if false; then <call>` on one line must fail. The depth check below
+    # catches a block on more lines.
     lines = [ln.strip() for ln in deploy.splitlines()]
     assert lines.count(call) == 1, "deploy.sh lost the install step of the WhatsApp link service"
     assert sum(call in ln for ln in lines) == 1
@@ -164,6 +165,34 @@ def test_deploy_runs_the_service_after_the_gateway_and_never_fails_on_it():
     ):
         a, b = deploy.index(opener), deploy.index(closer)
         assert not (a < at < b), opener
+    # The call is at the top level of the file: no block holds it. A block
+    # that is never true (`if false; then`, `while false; do`, `case`, a
+    # function or a `{ }` group) on its own lines must fail. The count runs
+    # from the first line of the file to the call.
+    assert _block_depth(deploy[:at]) == 0, "a block holds the install step"
+    # No line before it carries on into it (`false &&`, `||`, `|` or `\`).
+    before = [ln for ln in deploy[:at].splitlines() if ln.strip()]
+    assert not re.search(r"(?:&&|\|\||\||\\)\s*$", before[-1]), before[-1]
+
+
+#: The shell words that open or close a block. Quoted text and comments are
+#: out first.
+_BLOCK_WORD = re.compile(
+    r"(?:^|(?<=[\s;&|(]))(if|case|while|until|for|select|\{|fi|esac|done|\})(?=$|[\s;&|)])",
+    re.M,
+)
+_OPENS = {"if", "case", "while", "until", "for", "select", "{"}
+
+
+def _block_depth(text: str) -> int:
+    """How many blocks are open at the end of ``text``: each if, case, loop
+    and brace group adds one, and each fi, esac, done and ``}`` takes one."""
+    bare = re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "''", text)
+    bare = re.sub(r"(?m)(?:^|(?<=\s))#.*$", "", bare)
+    depth = 0
+    for m in _BLOCK_WORD.finditer(bare):
+        depth += 1 if m.group(1) in _OPENS else -1
+    return depth
 
 
 def test_wa_link_uses_the_root_clone_and_the_aroh_dropin():
@@ -955,6 +984,18 @@ case "${@: -1}" in */source.tree) exit 1 ;; esac
 exec /bin/mv "$@"
 """
 _SYSTEMCTL_LOG = '#!/bin/bash\nprintf "systemctl %s\\n" "$*" >> "$WA_LOG"\n'
+# install that dies half way through the copy of the binary, as a full disk
+# or a power loss does. It writes half a file and fails.
+_INSTALL_DIES_ON_THE_BINARY = r"""#!/bin/bash
+case "${@: -1}" in
+  */wa_group_trial|*/wa_group_trial.new) printf 'half' > "${@: -1}"; exit 1 ;;
+esac
+a=()
+while [ $# -gt 0 ]; do
+  case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac
+done
+exec /usr/bin/install "${a[@]}"
+"""
 
 
 def _shared_box(tmp: Path) -> tuple[Path, dict[str, str]]:
@@ -1162,6 +1203,34 @@ def test_a_run_that_dies_before_the_stamp_builds_again(tmp_path: Path):
     r = _shared(env, "install", FAKE_BUILD="3")
     assert r.returncode == 0, r.stderr
     assert _read(binary) == "binary-3\n" and _read(stamp) == good
+
+
+@pytest.mark.skipif(
+    not (shutil.which("openssl") and shutil.which("git")), reason="needs openssl and git"
+)
+def test_a_failed_binary_copy_keeps_the_old_binary(tmp_path: Path):
+    """The binary goes to ``$bin.new`` first, and only a rename puts it on
+    ``$bin``. So a copy that dies half way leaves the old binary whole, and
+    leaves no ``.new``. An install straight onto ``$bin`` fails here."""
+    root, env = _shared_box(tmp_path)
+    assert _shared(env, "install").returncode == 0
+    binary = root / "usr/local/lib/acb-wa-group-trial/wa_group_trial"
+    assert _read(binary) == "binary-1\n"
+    # A binary that cannot run: this run builds again.
+    binary.chmod(0o644)
+    _exe(tmp_path / "bin" / "install", _INSTALL_DIES_ON_THE_BINARY)
+    r = _shared(env, "install", FAKE_BUILD="2")
+    assert r.returncode != 0 and "the binary did not copy" in r.stderr, r.stderr
+    assert _read(binary) == "binary-1\n", "a failed copy left half a binary in place"
+    assert not (binary.parent / "wa_group_trial.new").exists()
+    # The text says the same: one install onto .new, then one rename onto $bin.
+    code = _code(_read(SHARED))
+    body = code[
+        code.index("build_binary() {") : code.index("\n}\n", code.index("build_binary() {"))
+    ]
+    copy = body.index('"$build/wa_group_trial" "$bin.new"')
+    move = body.index('mv -f "$bin.new" "$bin"')
+    assert copy < move and body.count('"$bin"') == 2, "only the rename may write $bin"
 
 
 @pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")

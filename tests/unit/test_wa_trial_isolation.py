@@ -231,6 +231,7 @@ def test_the_release_starts_the_unit_only_when_it_is_enabled() -> None:
     gate = block.index('if systemctl is-enabled --quiet "$wa_unit"')
     assert gate < block.index("wa_group_trial.sh\" release")
     assert not re.search(r"systemctl (?:enable|start|restart)", block)
+    assert not _starts(block), _starts(block)
     # `release` checks the same gate again before it builds or restarts.
     owner = _code(_read(OWNER_SCRIPT), "#")
     release = owner[owner.index("  release)"):]
@@ -238,6 +239,7 @@ def test_the_release_starts_the_unit_only_when_it_is_enabled() -> None:
     # try-restart: a unit that the owner stopped stays stopped.
     assert 'systemctl try-restart "$unit"' in release
     assert not re.search(r"systemctl (?:restart|start|enable)\b", release)
+    assert [verb for _, verb in _starts(release)] == ["try-restart"]
 
     # Aroh: the one starter, behind its switch.
     _aroh_has_one_starter_behind_its_switch()
@@ -247,10 +249,32 @@ def test_the_release_starts_the_unit_only_when_it_is_enabled() -> None:
 #: type, must not name it in its code: no unit, no Wants=, no Python and no
 #: other script.
 AROH_NAMERS = {"wa_link.sh", "aroh-ops-agent.sh"}
-#: Starts of the unit. `disable` and `stop` are not starts.
-STARTS = re.compile(
-    r"\bsystemctl\s+(?:-{1,2}\S+\s+)*(?:enable|start|restart|try-restart|reload-or-restart)\b"
-)
+#: The systemctl verbs that never start, enable or pull in a unit. Every
+#: other verb is a start: reenable, preset, link, try-reload-or-restart, a
+#: verb in a variable, and a verb that no one wrote yet. A new safe verb
+#: fails the fence until a review adds it here.
+NOT_STARTS = frozenset(
+    {"cat", "daemon-reload", "disable", "is-active", "is-enabled", "is-failed", "show",
+     "status", "stop"}
+)  # fmt: skip
+#: One call of systemctl: its options, its verb, and the rest of the command.
+#: The verb is the first word that is not an option. So an option with a
+#: value (`-p X start`) or a line break (`systemctl \`) gives a verb that is
+#: not in NOT_STARTS, and the fence fails closed.
+SYSTEMCTL_CALL = re.compile(r"(?<![\w-])systemctl(?![\w-])((?:[ \t]+-\S*)*)[ \t]*(\S*)([^\n;&|]*)")
+
+
+def _starts(text: str) -> list[tuple[int, str]]:
+    """Each systemctl call in ``text`` that can start or enable a unit, as
+    (offset, verb). A call is a start when its verb is not in NOT_STARTS, or
+    when it has ``--now`` in any place and its verb is not ``disable``."""
+    found = []
+    for m in SYSTEMCTL_CALL.finditer(text):
+        opts, verb, rest = m.groups()
+        now = "--now" in (opts + " " + rest).split()
+        if verb not in NOT_STARTS or (now and verb != "disable"):
+            found.append((m.start(), verb))
+    return found
 
 
 def _aroh_has_one_starter_behind_its_switch() -> None:
@@ -258,9 +282,11 @@ def _aroh_has_one_starter_behind_its_switch() -> None:
     is the ONE Aroh file that enables or starts the unit, and only in the
     ``on`` part of ``cmd_apply``, after the switch reads ``on``. It calls
     the shared script only with ``files`` and ``install``, which start
-    nothing. ADVISORY: a text fence cannot see a name that a script builds
-    from parts (``"wa-group-""trial"``) or a verb in a variable
-    (``systemctl "$verb"``). Review catches those."""
+    nothing. A systemctl call counts as a start unless its verb is in
+    NOT_STARTS, so a verb in a variable (``systemctl "$verb"``) is a start
+    too. ADVISORY: a text fence cannot see a name that a script builds from
+    parts (``"wa-group-""trial"``), or systemctl through a variable
+    (``"$SYSTEMCTL"``). Review catches those."""
     gcp = ROOT / "deploy/gcp"
     dropins = gcp / "units" / "acb-wa-group-trial.service.d"
     for path in sorted(p for p in gcp.rglob("*") if p.is_file()):
@@ -273,7 +299,7 @@ def _aroh_has_one_starter_behind_its_switch() -> None:
     agent = _code(_read(gcp / "aroh-ops-agent.sh"), "#")
     named = [ln for ln in agent.splitlines() if "wa-group-trial" in ln or "wa_group_trial" in ln]
     assert len(named) == 1 and named[0].startswith("UNITS="), named
-    assert not STARTS.search(named[0])
+    assert not _starts(named[0])
     # The drop-ins add no [Install] section: they never pull the unit in.
     for conf in dropins.glob("*.conf"):
         assert "[Install]" not in _read(conf), conf.name
@@ -284,9 +310,12 @@ def _aroh_has_one_starter_behind_its_switch() -> None:
     read_at = link.index('sw="$(switch)"', apply_)
     off_at = link.index('if [ "$sw" = off ]; then', read_at)
     on_from = link.index("return 0", off_at)
-    starts = [m.start() for m in STARTS.finditer(link)]
-    assert starts, "the fence finds no start in wa_link.sh"
-    for at in starts:
+    # Every systemctl call in the file, in any function (cmd_secret runs at
+    # each render, with the switch off too). Only three calls may start the
+    # unit: enable, start and restart, in the `on` part of cmd_apply.
+    starts = _starts(link)
+    assert sorted(verb for _, verb in starts) == ["enable", "restart", "start"], starts
+    for at, _ in starts:
         assert on_from < at < apply_end, link[at : link.index("\n", at)]
     for act in ("enable", "start", "restart"):
         assert len(re.findall(rf'\bsystemctl {act} "\$WA_UNIT"', link)) == 1, act
