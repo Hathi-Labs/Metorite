@@ -631,6 +631,16 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         # A quote that does not close ends the line.
         ("2026-12-17T14:57:31Z [info     ] agent.run_timing total_ms=12 note='a b model=jo where=x",
          "2026-12-17T14:57:31Z agent.run_timing total_ms=12"),
+        # Task 6367: the limits of one chat answer. The chain and target go.
+        ("2026-12-17T19:00:00Z [info     ] chat.handoff_refused target=orchestrator "
+         "chain='orchestrator → email-assistant' depth=1 reason=cycle",
+         "2026-12-17T19:00:00Z chat.handoff_refused depth=1"),
+        ("2026-12-17T19:00:00Z [info     ] chat.step_limit_reached agent=email-assistant count=20 limit=20",
+         "2026-12-17T19:00:00Z chat.step_limit_reached agent=email-assistant count=20 limit=20"),
+        ("2026-12-17T19:00:00Z [info     ] chat.spend_limit_reached agent=orchestrator usd=0.5123 limit=0.5",
+         "2026-12-17T19:00:00Z chat.spend_limit_reached agent=orchestrator usd=0.5123 limit=0.5"),
+        ("2026-12-17T19:00:00Z [info     ] chat.spend_unpriced agent=orchestrator",
+         "2026-12-17T19:00:00Z chat.spend_unpriced agent=orchestrator"),
         # Task 6395: a bare Console warning name leaves only from the fixed list.
         ("deployment_key.app_unseated", "- console.warning name=deployment_key.app_unseated"),
         ("router.run_ceiling_tripped", "- console.warning name=router.run_ceiling_tripped"),

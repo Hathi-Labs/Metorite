@@ -38,6 +38,10 @@ EVENTS = frozenset({
     # The gateway's /v1 relay to the Router: the status of each call, timed.
     "v1.router_stream_refused", "v1.router_stream_served", "v1.router_served",
     "v1.router_unavailable",
+    # Task 6367: the limits of one chat answer. Only the counts, the depth,
+    # the USD and the agent word leave. The chain and the target go.
+    "chat.handoff_refused", "chat.step_limit_reached", "chat.spend_limit_reached",
+    "chat.spend_unpriced",
 })
 # Text fields that the order names (task 6362 comment f8414acd), plus the
 # route words. The value must be a short plain word, or the field goes.

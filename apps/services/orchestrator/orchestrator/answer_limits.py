@@ -286,7 +286,12 @@ def usd_of(response: Any, run_model: str = "") -> float | None:
     # Task 6367 reopen: a LiteLLM proxy names only the tier alias in the
     # body ("tier-balanced"), and the alias resolves through THIS box's tier
     # map, which is not the router's binding. The proxy headers name the
-    # model that served it, and acb_llm.served_family keeps that name.
+    # model that served it, and acb_llm.served_family keeps that name. It is
+    # the LAST name per alias in this process. That is exact while each proxy
+    # group holds one deployment (every eval router config today). A group of
+    # two vendors can misprice two overlapping streams. The Aroh Console
+    # sends no such header: its body names the served model, so this path
+    # stays idle there.
     learned = _learned_model(served or run_model)
     if learned:
         served = learned
