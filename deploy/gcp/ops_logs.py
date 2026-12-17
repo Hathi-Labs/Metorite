@@ -64,7 +64,14 @@ REFUSALS = (
     ("no organization for this member", "no_org"),
     ("deployment key lacks", "key_capability"),
     ("Forbidden", "forbidden"),
+    # Task 6395: the Console's member and seat admin doors, as the gateway's
+    # member_*_console_refused warning carries them in `body`.
+    ("the acting member is not an admin on this deployment", "actor_not_on_deployment"),
+    ("the acting member is not an active admin", "actor_not_active"),
+    ("the acting member belongs to more than one organization", "actor_many_orgs"),
 )
+# The body of a Console refusal is a dict text: {'detail': '<text>'}.
+DETAIL = re.compile(r"""^\{\s*['"]detail['"]\s*:\s*['"]([^'"]{1,200})""")
 ORG_STATE = re.compile(r"organization is ([a-z_]{1,20})(?:$|;)")
 REASON = re.compile(r"""['"]reason['"]\s*:\s*['"]([a-z_]{1,40})['"]""")
 # Task 6395: a uvicorn access line of the Console Router door, such as
@@ -117,6 +124,9 @@ def refusal_slug(detail: object) -> str:
     text = detail.strip().strip("'\"")
     if not text:
         return "none"
+    m = DETAIL.match(text)
+    if m:
+        text = m.group(1)
     for prefix, slug in REFUSALS:
         if text.startswith(prefix):
             return slug
@@ -157,7 +167,9 @@ def _count(key: str, value: object) -> list[str]:
 def _pairs(key: str, value: object) -> list[str]:
     if key == "refusal":
         return []  # only REFUSALS makes this field
-    if key == "router_detail":
+    if key in ("router_detail", "body"):
+        # Task 6395: `body` is the Console's answer in the gateway's member
+        # mirror warnings. Only its fixed slug leaves, never the text.
         return [f"refusal={refusal_slug(value)}"]
     if DROP.search(key):
         return []

@@ -655,9 +655,22 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         # Task 6395: the gateway's member mirror onto the Console keeps only the status.
         ("2026-12-17T12:35:02Z [warning  ] member_invite_console_refused  email=jo@x.com status=403 "
          "body=\"{'detail': 'the acting member is not an admin on this deployment'}\"",
-         "2026-12-17T12:35:02Z member_invite_console_refused status=403"),
+         "2026-12-17T12:35:02Z member_invite_console_refused refusal=actor_not_on_deployment status=403"),
         ("2026-12-17T12:35:02Z [warning  ] member_invite_console_unavailable email=jo@x.com error='unwired'",
          "2026-12-17T12:35:02Z member_invite_console_unavailable"),
+        # Task 6395: the Console's refusal leaves as a fixed slug, never as text.
+        ("2026-12-17T12:37:51Z [warning  ] member_invite_console_refused  email=jo@x.com status=403 "
+         "body=\"{'detail': 'the acting member is not an active admin of this organization'}\"",
+         "2026-12-17T12:37:51Z member_invite_console_refused refusal=actor_not_active status=403"),
+        ("2026-12-17T12:37:51Z [warning  ] member_invite_console_refused  email=jo@x.com status=403 "
+         "body=\"{'detail': 'the acting member is not an admin on this deployment'}\"",
+         "2026-12-17T12:37:51Z member_invite_console_refused refusal=actor_not_on_deployment status=403"),
+        ("2026-12-17T12:37:51Z [warning  ] member_remove_console_refused  email=jo@x.com status=403 "
+         "body=\"{'detail': 'jo@x.com may not leave'}\"",
+         "2026-12-17T12:37:51Z member_remove_console_refused refusal=other status=403"),
+        ('{"event":"member_invite_console_refused","timestamp":"2026-12-17T12:37:51Z","status":403,'
+         '"email":"jo@x.com","body":"{\'detail\': \'organization is suspended; membership is locked\'}"}',
+         "2026-12-17T12:37:51Z member_invite_console_refused status=403 refusal=org_suspended"),
     ],
 )
 def test_the_log_filter_keeps_only_listed_events_and_fields(line: str, kept: str | None) -> None:
