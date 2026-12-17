@@ -922,9 +922,7 @@ async def test_task_6389_a_held_chat_with_the_switch_on_shows_the_save_card(
     does not end at "Nothing changed": ONE card asks to save it in Drafts, and
     nothing is written before the member's press. Aroh lacked the switch, so a
     member there met the dead end. deploy/gcp/parity/metorite_flags.env now
-    sets it. Mutation: drop ``_held_card_mode()`` from the guard of
-    ``edit_draft`` → this stays green and P2-1 goes red. Keep the switch off
-    here → red."""
+    sets it. Mutation: keep the switch off here → red."""
     from acb_skills.write_artifact import bind_artifact_context
 
     monkeypatch.setattr("acb_skills.held_card.held_card_send_enabled", lambda: True)
@@ -941,7 +939,7 @@ async def test_task_6389_a_held_chat_with_the_switch_on_shows_the_save_card(
     assert gw.writes == []
 
 
-DRAFT_ROW ={"id": "d1", "account_id": BOX, "folder": "drafts", "subject": "Re: Hi",
+DRAFT_ROW = {"id": "d1", "account_id": BOX, "folder": "drafts", "subject": "Re: Hi",
              "to_addresses": [{"email": "kim@contoso.test"}], "cc_addresses": [],
              "bcc_addresses": [], "body_text": "ok thx"}
 
