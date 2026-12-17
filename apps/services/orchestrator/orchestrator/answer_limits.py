@@ -217,22 +217,17 @@ def _price(
     if not model:
         return None
     try:
-        from acb_llm.client import _DYNAMIC_STUB_PRICED_MODELS
+        from acb_llm.client import _DYNAMIC_STUB_PRICED_MODELS, token_cost_usd
         from acb_llm.context import resolve_underlying_model
 
         resolved = resolve_underlying_model(model)
         if resolved in _DYNAMIC_STUB_PRICED_MODELS:
             return None
-        from litellm import cost_per_token
-
-        kwargs: dict[str, int] = {}
-        if cached:
-            kwargs["cache_read_input_tokens"] = cached
-        if written:
-            kwargs["cache_creation_input_tokens"] = written
-        p, c = cost_per_token(model=resolved, prompt_tokens=prompt,
-                              completion_tokens=completion, **kwargs)
-        return _number(float(p or 0.0) + float(c or 0.0))
+        # D90 clause 3: the price map is read through acb_llm, never by an
+        # import of the vendor SDK here (test_no_direct_ai_vendor_calls.py).
+        return _number(token_cost_usd(
+            resolved, prompt, completion, cached=cached, written=written,
+        ))
     except Exception:
         return None
 
@@ -310,9 +305,16 @@ class AnswerLimitChat(ChatMiddleware):
 
     async def process(self, context: Any, call_next: Any) -> None:
         count = answer_count()
-        if count is None:
-            await call_next()
-            return
+        if count is not None:
+            self._before(count, context)
+        # The one call_next of this class: it never sends a second request
+        # (test_skill_dry_run.py, the bound of F4.md).
+        await call_next()
+        if count is not None and self.limits.spend and not getattr(context, "stream", False):
+            self._add(count, getattr(context, "result", None))
+
+    def _before(self, count: AnswerCount, context: Any) -> None:
+        """Count this request, and close the tools of it at a limit."""
         reason = self.limits.reached(count)
         if reason is not None:
             options = context.options
@@ -322,9 +324,6 @@ class AnswerLimitChat(ChatMiddleware):
         count.steps += 1
         if self.limits.spend and getattr(context, "stream", False):
             context.stream_result_hooks.append(self._stream_hook(count))
-        await call_next()
-        if self.limits.spend and not getattr(context, "stream", False):
-            self._add(count, getattr(context, "result", None))
 
     def _add(self, count: AnswerCount, response: Any) -> None:
         try:
