@@ -69,6 +69,15 @@ ACCESS = re.compile(
     r'"(POST) (/v1/(?:chat/completions|audio/transcriptions|images/generations|audio/speech|embeddings|decide))'
     r' HTTP/[0-9.]+" ([1-5][0-9]{2})(?:\s|$)'
 )
+# Task 6395: the Console Router logs a refusal through stdlib logging with no
+# handler, so journald holds only the bare name, with no time and no field.
+# Only these fixed names leave, as `- console.warning name=<name>`.
+CONSOLE_WARNINGS = frozenset({
+    "deployment_key.app_unseated", "deployment_key.member_unproven",
+    "deployment_key.capability_refused", "router.run_ceiling_tripped",
+    "router.build_cap_tripped", "router.refusal_slug_unknown",
+    "console.refusal_audit_failed",
+})
 # The console form quotes a value with a space: error='a b; model=x'. Each
 # quoted value is cut out whole, escapes included, BEFORE PAIR runs, so no
 # k=v inside free text becomes a field (task 6395 review). A quote that does
@@ -183,6 +192,8 @@ def parse(line: str) -> str | None:
     line = ANSI.sub("", line).strip()
     if not line:
         return None
+    if line in CONSOLE_WARNINGS:
+        return f"- console.warning name={line}"
     m = ACCESS.search(line)
     if m and not line.startswith("{") and not CONSOLE.match(line):
         return f"- http.status method={m.group(1)} path={m.group(2)} status={m.group(3)}"
