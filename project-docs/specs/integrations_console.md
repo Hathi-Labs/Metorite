@@ -2204,7 +2204,7 @@ The edge reads only its own env file, so `CONNECTOR_DIST_DIR` goes in the edge f
 | CONN-11c | 6374 | HIGH | PRODUCTION ACT (deploy, env-write) | The Metorite box places the file and turns the download on. `curl -sI` answers 200 with the pinned size | CONN-11b, LNK-Q4 |
 | CONN-11d | 6375 | HIGH | PRODUCTION ACT (deploy, secrets) | The Aroh edge starts with the deploy and its template holds the keys of the door. A fence test reads the template | Answers of Ishaan |
 | CONN-11e | 6376 | STANDARD | PRODUCTION ACT (deploy) | The Aroh box places the file. `curl -sI` on `mcp.aroh.si` answers 200 | CONN-11b, CONN-11d |
-| CONN-11f | 6377 | STANDARD | AGENT-SAFE (owner preview) | The door serves the pkg on `/connectors/download/installer-macos`. The button "Download for macOS" shows. **BUILT 2026-12-17, branch `conn11f-macos`, awaits owner preview** | CONN-11b |
+| CONN-11f | 6377 | STANDARD | AGENT-SAFE (owner preview) | The door serves the pkg on `/connectors/download/installer-macos`. The button "Download for macOS" shows. A second flag, `LINK_DOWNLOAD_MACOS_ON`, gates the door route and the button, so the button never shows before the pkg is placed. **BUILT 2026-12-17, branch `conn11f-macos`, awaits owner preview** | CONN-11b |
 
 **Fence (R7).** `tests/unit/test_connector_dist_brand.py`. It checks four things:
 - the pin file of each box names the brand of that box,
