@@ -133,6 +133,16 @@ esac
 # and each AI call fails as it does with the hop off.
 router_serving="$(md_key instance/attributes/aroh-router-serving)" || exit 1
 case "${router_serving:-off}" in on) router_serving=true ;; off) router_serving=false ;; *) fail "aroh-router-serving must be on or off" ;; esac
+# The download of the connector installer (CONN-11e, task 6376). Ishaan turned
+# it on for every Aroh org on 2026-12-17. The gateway draws the Download button
+# from LINK_DOWNLOAD_ON, so the render writes true only when the pin of this
+# commit says `published`. While the pin says `unpublished`, deploy.sh step 4c
+# places no file, and the button stays hidden. Any other state is off too.
+link_download=false
+dist_state="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("state") or "")' \
+  "$GCP_DIR/connector_dist.json")" || fail "could not read the pin $GCP_DIR/connector_dist.json"
+if [ "$dist_state" = published ]; then link_download=true; fi
+note "the connector pin says '${dist_state:-none}': LINK_DOWNLOAD_ON=$link_download"
 # Metorite parity (task 6346, Ishaan 2026-12-15). Two metadata keys, each
 # `on` or `off`, and a missing key is OFF. `on` merges an overlay of
 # deploy/gcp/parity/ into the env file of the gateway (README.md §5c):
@@ -449,6 +459,7 @@ declare -A var=(
   [DEMO_AI_ORGS]="$demo_ai_orgs"
   [VERTEX_PROJECT]="$vertex_project"
   [VERTEX_LOCATION]="$vertex_location"
+  [LINK_DOWNLOAD_ON]="${link_download:-false}"
 )
 
 # render TEMPLATE TARGET [OVERLAY...]: fill each placeholder, merge each
