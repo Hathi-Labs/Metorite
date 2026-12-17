@@ -23,6 +23,7 @@ Nothing reaches Google, systemd or a VM.
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import signal
@@ -469,6 +470,9 @@ def test_ops_request_check(raw: str, answer: list[str]) -> None:
     assert release_request.check(raw, 900, 1000) == answer
 
 
+TENANT_WHERE = "u.organization_id = nullif(current_setting('app.tenant_id', true), '')::uuid"
+
+
 def test_each_sql_template_is_a_file_and_is_read_only() -> None:
     files = {p.stem for p in (GCP / "ops_sql").glob("*.sql")}
     assert files == release_request.SQL_TEMPLATES
@@ -484,15 +488,44 @@ def test_each_sql_template_is_a_file_and_is_read_only() -> None:
         assert sql.lstrip().startswith("SELECT :org AS org,"), name
         assert sql.count(";") == 1 and sql.rstrip().endswith(";"), name
         upper = sql.upper()
+        # No psql meta-command at all (\\g, \\gexec, \\o |cmd, \\set...): a
+        # plain substring ban, never a word match.
+        assert "\\" not in sql, (name, "backslash")
+        # Statement words as whole words, so a column such as updated_at is not
+        # an UPDATE (task 6395). A bare END stays legal: CASE needs it, and a
+        # second statement needs a second ; or a \\g, which fail above.
         for bad in ("INSERT", "UPDATE", "DELETE", "ALTER", "DROP", "CREATE", "GRANT", "COPY", "TRUNCATE",
-                    "BEGIN", "COMMIT", "SET_CONFIG", "\\"):
-            assert bad not in upper, (name, bad)
+                    "BEGIN", "COMMIT", "ROLLBACK", "ABORT", "SAVEPOINT", "SET", "RESET", "SET_CONFIG"):
+            assert not re.search(rf"(?<![A-Z_]){bad}(?![A-Z_])", upper), (name, bad)
+        # Postgres folds an unquoted name to lower case, so every name check
+        # reads the lower-case text, and a U& escaped name is refused (task 6395).
+        low = sql.lower()
+        assert "u&" not in low.replace(" ", ""), (name, "U&")
+        # No person and no SQL from a string, in every template (task 6395).
+        # ADVISORY (R7): a deny-list cannot name every table or function that
+        # holds a person. The control for that is review of each new template.
+        # The read-only part above (one statement, no backslash, no
+        # transaction word) is the fence.
+        for word in ("email", "display_name", "name", "phone", "avatar"):
+            assert not re.search(rf"(?<![a-z_]){word}(?![a-z_])", low), (name, word)
+        for fn in ("xml", "ts_stat", "dblink", "lo_", "pg_read", "||"):
+            assert fn not in low, (name, fn)
         # No content and no person: these columns hold text or an id.
         for col in ("error_message", "error_traceback", "trace", "tool_summary", "user_id", "thread_id",
                     "run_id", "organization_id"):
-            assert col not in sql, (name, col)
+            assert col not in low.replace(TENANT_WHERE, ""), (name, col)
         # A tenant's own name shows only when it is one plain word.
-        assert "THEN agent_name ELSE '(other)'" in sql, name
+        if "agent_name" in sql:
+            assert "THEN agent_name ELSE '(other)'" in sql, name
+        # Task 6395: a member read prints counts only, and binds its rows to the
+        # bound tenant by this one clause (app_user may carry no RLS).
+        if "app_user" in low:
+            assert TENANT_WHERE in sql, name
+            assert "user_identity" not in low, name
+            # No id column in any spelling, and nothing can widen the tenant
+            # WHERE (an OR would let every org's rows through).
+            assert not re.search(r"(?<![A-Za-z_])\"?id\"?(?![A-Za-z_])", low.replace(TENANT_WHERE, "")), name
+            assert not re.search(r"(?<![A-Z_])OR(?![A-Z_])", upper), name
 
 
 def test_the_sql_script_binds_each_org_in_one_read_only_transaction() -> None:
