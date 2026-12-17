@@ -226,7 +226,11 @@ def _lift_filters(source: dict[str, Any]) -> dict[str, Any]:
         return source
     lifted = {k: v for k, v in source.items() if k != NESTED_FILTERS}
     for key, value in nested.items():
-        lifted.setdefault(str(key), value)
+        # A blank top-level value is no filter (``xlsx_export.source_args``
+        # drops it), so the nested value fills it. Else the file would hold
+        # every record and not the ones asked for.
+        if lifted.get(str(key)) in (None, ""):
+            lifted[str(key)] = value
     return lifted
 
 

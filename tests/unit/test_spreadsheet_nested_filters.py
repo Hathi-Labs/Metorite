@@ -136,6 +136,14 @@ def test_the_lift_keeps_a_key_the_source_names() -> None:
         "type": "crm", "module": "deals", "q": "orbit", "owner": "me"}
 
 
+@pytest.mark.parametrize("blank", [None, ""])
+def test_a_blank_top_level_key_takes_the_nested_value(blank: Any) -> None:
+    """The export drops a blank filter, so a blank must not hide "owner": "me"."""
+    source = {"type": "crm", "module": "deals", "owner": blank,
+              "filters": {"owner": "me"}}
+    assert spreadsheets._lift_filters(source)["owner"] == "me"
+
+
 @pytest.mark.parametrize("source", [
     {"type": "rows", "rows": [{"a": 1}], "filters": {"owner": "me"}},
     {"type": "dataset", "dataset": "dset_1", "filters": {"q": "x"}},
