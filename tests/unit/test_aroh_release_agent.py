@@ -501,6 +501,15 @@ def test_each_sql_template_is_a_file_and_is_read_only() -> None:
         # reads the lower-case text, and a U& escaped name is refused (task 6395).
         low = sql.lower()
         assert "u&" not in low.replace(" ", ""), (name, "U&")
+        # No person and no SQL from a string, in every template (task 6395).
+        # ADVISORY (R7): a deny-list cannot name every table or function that
+        # holds a person. The control for that is review of each new template.
+        # The read-only part above (one statement, no backslash, no
+        # transaction word) is the fence.
+        for word in ("email", "display_name", "name", "phone", "avatar"):
+            assert not re.search(rf"(?<![a-z_]){word}(?![a-z_])", low), (name, word)
+        for fn in ("xml", "ts_stat", "dblink", "lo_", "pg_read", "||"):
+            assert fn not in low, (name, fn)
         # No content and no person: these columns hold text or an id.
         for col in ("error_message", "error_traceback", "trace", "tool_summary", "user_id", "thread_id",
                     "run_id", "organization_id"):
@@ -512,8 +521,7 @@ def test_each_sql_template_is_a_file_and_is_read_only() -> None:
         # bound tenant by this one clause (app_user may carry no RLS).
         if "app_user" in low:
             assert TENANT_WHERE in sql, name
-            for col in ("email", "display_name", "user_identity"):
-                assert col not in low, (name, col)
+            assert "user_identity" not in low, name
             # No id column in any spelling, and nothing can widen the tenant
             # WHERE (an OR would let every org's rows through).
             assert not re.search(r"(?<![A-Za-z_])\"?id\"?(?![A-Za-z_])", low.replace(TENANT_WHERE, "")), name
