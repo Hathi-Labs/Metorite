@@ -114,7 +114,10 @@ async def lookup(q: str) -> str:
 def _per_request_usd() -> float:
     from acb_llm.client import token_cost_usd
 
-    return token_cost_usd(f"vertex_ai/{MODEL}", 100_000, 10_000)
+    try:
+        return token_cost_usd(f"vertex_ai/{MODEL}", 100_000, 10_000)
+    except Exception:  # a box with the bundled map only
+        return answer_limits._fallback_price(MODEL, 100_000, 10_000)
 
 
 async def _drain(view: Any, text: str) -> None:
@@ -212,3 +215,44 @@ def test_a_zero_cost_for_spent_tokens_is_not_a_price():
     empty = ChatResponse(messages=[], model=MODEL,
                          usage_details={"input_token_count": 0, "output_token_count": 0})
     assert answer_limits.usd_of(empty, "") == 0.0
+
+
+# ── A box that cannot fetch the online price map (the bundled copy only) ─────
+
+
+def _offline(monkeypatch) -> None:
+    """litellm's bundled map has no gemini-4 model: each lookup raises."""
+    from acb_llm import client as llm_client
+
+    def _no_price(model: str, *a: Any, **k: Any) -> float:
+        if "gemini-4" in model:
+            raise ValueError(f"no price for {model}")
+        raise AssertionError("only gemini-4 names reach the map in these tests")
+
+    monkeypatch.setattr(llm_client, "token_cost_usd", _no_price)
+
+
+@pytest.mark.parametrize("name", ["gemini-4-hydrogen", "vertex_ai/gemini-4-hydrogen",
+                                  "gemini/gemini-4-argon", "gemini-4-argon"])
+def test_an_offline_box_prices_the_aroh_models_by_the_fallback(monkeypatch, name):
+    from acb_llm.client import token_cost_usd
+
+    online = token_cost_usd(f"vertex_ai/{name.rsplit('/', 1)[-1]}", 100_000, 10_000, cached=40_000)
+    _offline(monkeypatch)
+    reply = ChatResponse(messages=[], model=name,
+                         usage_details={**USAGE, "cache_read_input_token_count": 40_000})
+    assert answer_limits.usd_of(reply, "") == pytest.approx(online, rel=1e-9)
+
+
+def test_an_offline_streamed_answer_still_reaches_the_limit(monkeypatch, spend_on, turn):
+    _offline(monkeypatch)
+    client = StreamClient([("calls", "lookup")] * 5 + [("text", "done")])
+    view = _view(Agent(client=client, name="probe", tools=[lookup]))
+    asyncio.run(_iterate_only(view, "go"))
+    assert answer_limits.answer_count().usd >= 0.5
+    assert [o.get("tool_choice") == "none" for o in client.options][3] is True
+
+
+def test_the_fallback_prices_no_other_model():
+    assert answer_limits._fallback_price("deepseek-chat", 1000, 100) is None
+    assert answer_limits._fallback_price("tier-balanced", 1000, 100) is None

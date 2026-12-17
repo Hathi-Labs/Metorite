@@ -225,11 +225,37 @@ def _price(
             return None
         # D90 clause 3: the price map is read through acb_llm, never by an
         # import of the vendor SDK here (test_no_direct_ai_vendor_calls.py).
-        return _number(token_cost_usd(
+        cost = _number(token_cost_usd(
             resolved, prompt, completion, cached=cached, written=written,
         ))
     except Exception:
+        cost = None
+    if cost is None or (cost == 0 and (prompt or completion)):
+        return _fallback_price(model, prompt, completion, cached)
+    return cost
+
+
+#: USD per token (input, output, cache read) of the Aroh served models that
+#: the price map BUNDLED with litellm does not hold (task 6367 reopen). litellm
+#: fetches its map online at import, and falls back to the bundled copy when
+#: the box cannot reach it. Then these models had no price, and the spend
+#: limit never bound. The rates are the online map's of 2026-12-17
+#: (`vertex_ai/` and `gemini/` alike). A price that the map gives always wins.
+#: Fence: tests/unit/test_chat_spend_stream.py.
+_FALLBACK_RATES: dict[str, tuple[float, float, float]] = {
+    "gemini-4-hydrogen": (1.5e-06, 7.5e-06, 7.5e-08),
+    "gemini-4-argon": (4e-06, 2e-05, 2e-07),
+}
+
+
+def _fallback_price(model: str, prompt: int, completion: int, cached: int = 0) -> float | None:
+    """The USD of the tokens by :data:`_FALLBACK_RATES`, or None."""
+    rates = _FALLBACK_RATES.get(str(model or "").rsplit("/", 1)[-1].strip().lower())
+    if rates is None:
         return None
+    rate_in, rate_out, rate_cached = rates
+    cached = max(0, min(cached, prompt))
+    return (prompt - cached) * rate_in + cached * rate_cached + completion * rate_out
 
 
 def _run_model() -> str:
