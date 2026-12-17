@@ -430,10 +430,8 @@ the key, on purpose: the key opens every session store, and it must stay on
 the box.
 
 **The secret does not rotate.** No step of the deploy makes a new secret while
-the env file exists. A rebuilt VM gives a new secret. Root can also remove
-`/etc/acb-wa-group-trial/env` on the VM and then release. That gives a new
-secret to both sides, and the step restarts the unit. The store key is a
-different file, so each pairing stays.
+the env file exists. Only a rebuilt VM gives a new secret, and then each org
+admin scans again.
 
 **A rollback keeps the newer binary.** `infra.sh rollback` runs no deploy step,
 so the service keeps the binary of the newer release. The next release or boot

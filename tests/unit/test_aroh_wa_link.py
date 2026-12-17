@@ -533,8 +533,8 @@ def test_a_changed_unit_file_means_one_restart(tmp_path: Path):
 
 @needs_bash4
 def test_a_new_secret_means_one_restart(tmp_path: Path):
-    """Root removes the env file of the service to rotate the secret. The
-    files step makes a new one, and the unit must read it."""
+    """The env file of the service is in the fingerprint: a unit that runs
+    with an old env file restarts once, and reads the new one."""
     box = _wa_box(tmp_path)
     _open_door(box)
     _run_wa(box, "apply", WA_SWITCH="on")
@@ -996,6 +996,30 @@ def test_a_failed_dropin_copy_keeps_the_old_dropins(tmp_path: Path):
     assert "The old drop-ins stay" in r.stderr
     assert sorted(p.name for p in d.iterdir()) == [DROPIN.name] and _read(d / DROPIN.name) == before
     assert not (d.parent / f"{UNIT_NAME}.service.d.new").exists()
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0 or not shutil.which("openssl"), reason="needs openssl, and not root"
+)
+def test_a_stranded_old_dropin_folder_comes_back_before_a_failed_copy(tmp_path: Path):
+    """S2: a run that stopped between its two moves left the only copy in
+    ``.old``. The next run puts it back, and a failed copy keeps it."""
+    root, env = _shared_box(tmp_path)
+    assert _shared(env, "install").returncode == 0
+    d = root / "etc/systemd/system" / f"{UNIT_NAME}.service.d"
+    before = _read(d / DROPIN.name)
+    d.rename(d.parent / f"{UNIT_NAME}.service.d.old")
+    bad = tmp_path / "bad-dropins"
+    bad.mkdir()
+    unreadable = bad / "60-aroh-b.conf"
+    unreadable.write_text("[Service]\n", encoding="utf-8")
+    unreadable.chmod(0)
+    try:
+        r = _shared(env, "install", WA_UNIT_DROPINS=str(bad))
+    finally:
+        unreadable.chmod(0o644)
+    assert r.returncode != 0
+    assert sorted(p.name for p in d.iterdir()) == [DROPIN.name] and _read(d / DROPIN.name) == before
 
 
 @pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")

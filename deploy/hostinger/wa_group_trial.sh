@@ -98,6 +98,9 @@ install_unit() {
   if [ -n "$dropins" ]; then
     [ -d "$dropins" ] || die "no drop-in folder $dropins"
     local d="$systemd_dir/$unit.service.d" c
+    # A run that stopped between the two moves left the only copy in .old.
+    # Put it back before anything is removed.
+    [ -d "$d" ] || [ ! -d "$d.old" ] || mv -f "$d.old" "$d"
     rm -rf -- "$d.new" "$d.old"
     install -d -m 0755 "$d.new"
     for c in "$dropins"/*.conf; do
