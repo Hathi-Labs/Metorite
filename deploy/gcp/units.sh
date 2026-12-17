@@ -52,7 +52,7 @@ units_stage() {
     done
   done
   chmod 0755 "$tmp" || { rm -rf -- "$tmp"; return 1; }
-  rm -rf -- "${AROH_UNITS_STORE:?}/$sha" || return 1
+  rm -rf -- "${AROH_UNITS_STORE:?}/$sha" || { rm -rf -- "$tmp"; return 1; }
   mv -T "$tmp" "$AROH_UNITS_STORE/$sha" || { rm -rf -- "$tmp"; return 1; }
 }
 

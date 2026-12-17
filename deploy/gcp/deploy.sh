@@ -166,7 +166,7 @@ esac
 if [ "$phase" = build ]; then
   # shellcheck source=deploy/gcp/units.sh
   . "$GCP_DIR/units.sh"
-  edge_deny="$(cat "$AROH_UNITS_STORE/$sha/acb-agent-edge.service.d/"*.conf 2>/dev/null | sed -n 's/^IPAddressDeny=//p' | tr '\n' ' ')"
+  edge_deny="$(cat "$AROH_UNITS_STORE/$sha/acb-agent-edge.service.d/"*.conf 2>/dev/null | sed -n 's/^IPAddressDeny=//p' | tr '\n' ' ' || true)"
 else
   edge_deny="$(systemctl show -p IPAddressDeny --value acb-agent-edge.service)"
 fi
