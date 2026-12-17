@@ -117,6 +117,12 @@ async def run_mailbox(org: str, aid: str, *, apply: bool, max_mails: int,
     return out
 
 
+class BackupWriteError(OSError):
+    """The copy of the deleted side rows could not be written. The join of
+    that mailbox rolls back, and the whole run stops: every other mailbox
+    would write to the same file (task 5648, merge with main 2026-12-17)."""
+
+
 def _keeper(fh: Any) -> Any:
     """A writer of the deleted side rows to the open file *fh*, one JSON
     object a line. The join calls it BEFORE its commit, and it syncs the
@@ -124,10 +130,13 @@ def _keeper(fh: Any) -> Any:
     def keep(rows: list[str]) -> None:
         if fh is None or not rows:
             return
-        for row in rows:
-            fh.write(row + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
+        try:
+            for row in rows:
+                fh.write(row + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        except OSError as exc:
+            raise BackupWriteError(f"the backup copy was not written: {exc}") from exc
     return keep
 
 
@@ -153,6 +162,8 @@ async def run_org(org: str, *, apply: bool, max_mails: int,
         try:
             got = await run_mailbox(org, aid, apply=apply, max_mails=left,
                                     fetch=fetch, keep=_keeper(backup))
+        except BackupWriteError:
+            raise  # the file is shared by every mailbox, so the run stops
         except Exception as exc:  # noqa: BLE001 - one mailbox, never the run
             # The cause goes on the line, and the run ends with code 3, so a
             # skip is never read as a clean run (re-review P2, 2026-12-10).

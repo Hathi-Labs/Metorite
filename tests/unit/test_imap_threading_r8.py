@@ -301,6 +301,27 @@ async def test_the_job_joins_once_and_stays_in_its_tenant(
         _drop(m, other)
 
 
+async def test_a_reused_uid_never_keeps_the_thread_of_its_old_mail(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """Merge with task 6029: a UID that names ANOTHER mail after the server
+    built the folder again empties the row first. The new mail then takes
+    its own thread, never the joined thread of the old mail."""
+    _assert_non_priv(app_engine)
+    _flag(monkeypatch, promoted.org_b)
+    m = _box(promoted, promoted.org_b)
+    try:
+        await _put(m, _msg("7", "<R@x>", ["<Q@x>"], 1))
+        assert _threads(m) == {"7": "q@x"}
+        await _put(m, _msg("7", "<R@x>", ["<Q@x>"], 1))  # a plain re-sync
+        assert _threads(m) == {"7": "q@x"}
+        other = _msg("7", "<N@x>", [], 2)
+        other.provider_id_reusable = True
+        await _put(m, other)
+        assert _threads(m) == {"7": "n@x"}, "the old mail's thread stayed"
+    finally:
+        _drop(m)
+
+
 async def test_two_side_rows_on_one_target_keep_the_newest(
         promoted, app_engine, monkeypatch, tmp_path):  # noqa: F811
     """Review P1: two old threads with a status row each join one thread.
