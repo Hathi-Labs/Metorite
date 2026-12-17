@@ -253,6 +253,27 @@ async def test_with_the_flag_off_a_reply_reads_no_header_and_keeps_task_4965(
     assert await p._reply_headers("17", "<A@x>") == ("<A@x>", "<A@x>")
 
 
+async def test_a_reused_uid_that_answers_another_mail_keeps_task_4965(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review P2 (2026-12-17): after a folder rebuild the UID names another
+    mail. Its headers are not of the conversation, so they never go out.
+    Mutation: drop the ``known`` check -> red."""
+    monkeypatch.setattr(get_settings(), "email_imap_threading_orgs", "*")
+    p = _provider({"17": ("<Other@y>", ["<Elsewhere@y>"])})
+    assert await p._reply_headers("17", "<A@x>") == ("<A@x>", "<A@x>")
+    assert await p._reply_headers("17", None) == (None, None)
+
+
+def test_the_thread_key_of_a_mail_never_holds_a_nul() -> None:
+    """Review P2 (2026-12-17): persist takes ``own`` from the cleaned
+    params, never from the raw Message-ID."""
+    src = (ROOT / "apps/services/email_ingestion/email_ingestion/persist.py"
+           ).read_text(encoding="utf-8")
+    assert 'own = imap_threads.own_ref(params["internet_message_id"])' in src
+    assert "own = imap_threads.own_ref(imid)" not in src
+
+
 class _RefusingImap(_FakeImap):
     def __init__(self, said: bytes) -> None:
         super().__init__()

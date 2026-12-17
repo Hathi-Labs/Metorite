@@ -70,7 +70,13 @@ from ..addresses import (
     raw_header_values,
     reply_addresses,
 )
-from ..imap_threads import MAX_REFS, imap_threading_on, own_ref, reference_ids
+from ..imap_threads import (
+    MAX_REFS,
+    imap_threading_on,
+    own_ref,
+    reference_ids,
+    thread_key,
+)
 from ..mail_policy import parse_mail
 from .base import (
     Attachment,
@@ -1139,7 +1145,12 @@ class IMAPProvider(BaseEmailProvider):
             except Exception:
                 _log.warning("imap.reply_headers_unread", exc_info=True)
                 own, refs = None, []
-            if own:
+            # Review P2 (2026-12-17): after a folder rebuild the UID can name
+            # ANOTHER mail (task 6029). Its headers count only when they
+            # belong to the conversation of the reply: the thread key is
+            # one of its ids. Else the rule of task 4965 applies.
+            known = {thread_key(r) for r in (*refs, own) if r}
+            if own and thread_id and thread_key(thread_id) in known:
                 chain = [r for r in refs if r != own] + [own]
                 if len(chain) > MAX_REFS:
                     chain = chain[:1] + chain[-(MAX_REFS - 1):]

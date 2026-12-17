@@ -610,7 +610,9 @@ async def upsert_message(
     own = None
     threaded = params["thread_refs"] is not None and imap_threads.imap_threading_on()
     if threaded:
-        own = imap_threads.own_ref(imid)
+        # Review P2 (2026-12-17): the cleaned id, so a NUL never reaches
+        # a thread key (tasks 5395 and 5528).
+        own = imap_threads.own_ref(params["internet_message_id"])
         params["thread_id"] = await imap_threads.key_for(
             db, account_id, own, params["thread_refs"], params["thread_id"])
         params["keep_thread"] = True
