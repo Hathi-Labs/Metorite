@@ -6,6 +6,9 @@ Spec: ``project-docs/specs/team_chats.md`` §4 and §7.2.
 * ``POST /team-chats/search``: the messages that hold some words.
 * ``GET /team-chats/{id}/messages``: one page of one group.
 * ``GET /team-chats/{id}/insights``: what happened in one group (TC-5a).
+* ``GET /team-chats/day``: the window of a day in each group that the caller
+  reads (TC-9b). The chat tool ``team_chats_day`` asks it with ``messages``,
+  and the Daily brief of the page without (§7.13.2).
 
 The search is a POST, and it changes nothing. A URL stands in the access log
 and in the history of the browser, and the words and the name must not. So it
@@ -17,6 +20,7 @@ admin who is not named for a group gets the 404 of an unknown id.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
@@ -32,7 +36,7 @@ from gateway.routes.team_chats.core import (
     router,
 )
 from gateway.routes.team_chats.upload import read_json
-from gateway.team_channels import chat_messages, insights
+from gateway.team_channels import chat_messages, insights, wa_link
 from gateway.team_channels.chat_messages import ChatMessage
 from gateway.team_channels.chat_read import readable_channels
 from gateway.team_channels.store import clean_text
@@ -40,6 +44,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 #: The longest id, and the longest time, of a query.
 _MAX_ID = 64
+#: The longest window of ``GET /team-chats/day``. A day of the member is 23 to
+#: 25 hours, and the caller may ask for two (§7.13.2 item 2).
+DAY_WINDOW = timedelta(hours=48)
 #: The largest body of a search: two texts of 200 characters, two ids and two times.
 MAX_SEARCH_BYTES = 8 * 1024
 
@@ -167,5 +174,57 @@ async def read_team_chat_insights(
                 "body": i.message.body,
             } for i in found],
         }
+
+    return await answered(work())
+
+
+def _item(i: insights.Insight, *, words: bool) -> dict[str, Any]:
+    """One insight of a day. Only the chat tool (*words*) gets the person and
+    the text of its message. The page shows the label, and no text."""
+    row: dict[str, Any] = {
+        "id": i.id, "kind": i.kind, "label": i.label, "sure": i.sure, "state": i.state,
+        "due_on": i.due_on, "message_id": i.message.id, "sent_at": i.message.sent_at,
+    }
+    if words:
+        row.update(sender=i.message.sender, body=i.message.body)
+    return row
+
+
+@router.get("/day", summary="The day of the team chats that you read")
+async def read_team_chats_day(
+    start: str | None = Query(None, max_length=_MAX_ID),
+    end: str | None = Query(None, max_length=_MAX_ID),
+    messages: bool = Query(False),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Each group that the caller reads, with its count, its people and its
+    insights of the window, most messages first. With ``messages`` each one
+    also holds its newest 100 messages, oldest first, and the count that it
+    left out. An admin who is not named gets no group (D271)."""
+
+    async def work() -> dict[str, Any]:
+        since, until = moment(start), moment(end)
+        if since is None or until is None or not since < until <= since + DAY_WINDOW:
+            raise refuse(422, "bad_window", "Give start and end with their time zone, with "
+                                            "48 hours between them at most.")
+        async with tenant_session() as db:
+            channels = await readable_channels(db, user.email or "")
+            days = await chat_messages.read_day(db, channels, since, until, messages=messages)
+            found = await insights.read_day(db, channels, since, until)
+            live = set(await wa_link.linked_channels(db)) if channels else set()
+        chats: list[dict[str, Any]] = []
+        for c in channels:
+            day = days[c.id]
+            row: dict[str, Any] = {
+                "id": c.id, "title": c.title, "kind": c.kind, "live": c.id in live,
+                "message_count": day.count, "people": day.people, "newest_at": day.newest,
+                "items": [_item(i, words=messages) for i in found.get(c.id, ())],
+            }
+            if messages:
+                row["messages"] = [_row(m) for m in day.messages]
+                row["left_out"] = max(day.count - len(day.messages), 0)
+            chats.append(row)
+        chats.sort(key=lambda r: (-r["message_count"], r["title"].casefold(), r["id"]))
+        return {"start": since, "end": until, "chats": chats}
 
     return await answered(work())

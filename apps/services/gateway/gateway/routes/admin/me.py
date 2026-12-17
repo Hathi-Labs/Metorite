@@ -533,6 +533,10 @@ class ShellPrefs(BaseModel):
     chat_first_message_at: str | None = Field(default=None, max_length=MAX_STAMP)
     tour_seen_at: str | None = Field(default=None, max_length=MAX_STAMP)
     buddy_hello_at: str | None = Field(default=None, max_length=MAX_STAMP)
+    #: CRM-SET SET-2 (task 6265): when the member chose "I'll set it up myself"
+    #: on the empty CRM. A first mark: the server's time, first write wins, and
+    #: a layout save never writes it.
+    crm_start_closed_at: str | None = Field(default=None, max_length=MAX_STAMP)
     open_on: dict[str, Literal["home", "last"]] | None = Field(
         default=None, alias="openOn", max_length=MAX_PINS)
 
@@ -543,7 +547,7 @@ class ShellPrefs(BaseModel):
             raise ValueError(f"unknown preset: {v[:40]}")
         return v
 
-    @field_validator("chat_first_message_at", "tour_seen_at", "buddy_hello_at")
+    @field_validator("chat_first_message_at", "tour_seen_at", "buddy_hello_at", "crm_start_closed_at")
     @classmethod
     def _a_mark(cls, v: str | None, info: ValidationInfo) -> str | None:
         if v is not None and _stamp(v) is None:
@@ -595,11 +599,13 @@ class ShellPrefs(BaseModel):
 EMPTY_SHELL: dict[str, Any] = {
     "preset": None, "answered": None, "pins": None, "known": None,
     "cardOrder": None, "newOrder": None, "chat_first_message_at": None,
-    "tour_seen_at": None, "buddy_hello_at": None, "openOn": None,
+    "tour_seen_at": None, "buddy_hello_at": None, "crm_start_closed_at": None,
+    "openOn": None,
 }
 
 #: The marks of the layout. A save keeps each one that the body omits.
-KEPT_KEYS: tuple[str, ...] = ("chat_first_message_at", "tour_seen_at", "buddy_hello_at")
+KEPT_KEYS: tuple[str, ...] = (
+    "chat_first_message_at", "tour_seen_at", "buddy_hello_at", "crm_start_closed_at")
 
 #: Choices of the layout that a save keeps when the body omits them, as it
 #: keeps a mark (AH-1). An older bundle does not know them, so its layout
@@ -646,7 +652,7 @@ _SET_STAMP = (
 #: the new one. ``NULLIF`` turns a stored JSON null into "none", so the new
 #: time lands then. A body that does not name a mark leaves it alone: the
 #: merge keeps the stored value, and ``EXCLUDED`` holds no such key.
-_FIRST_MARKS = ("tour_seen_at", "buddy_hello_at")
+_FIRST_MARKS = ("tour_seen_at", "buddy_hello_at", "crm_start_closed_at")
 _SET_STAMP_FIRST = _SET_STAMP
 for _k in _FIRST_MARKS:
     # The last COALESCE arm keeps a body that omits the mark from writing a
@@ -737,6 +743,7 @@ def stored_shell(raw: Any, installs: bool = False) -> dict[str, Any]:
         "chat_first_message_at": _stamp(raw.get("chat_first_message_at")),
         "tour_seen_at": _stamp(raw.get("tour_seen_at")),
         "buddy_hello_at": _stamp(raw.get("buddy_hello_at")),
+        "crm_start_closed_at": _stamp(raw.get("crm_start_closed_at")),
         "openOn": _open_on(),
     }
 

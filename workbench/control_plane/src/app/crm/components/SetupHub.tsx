@@ -43,8 +43,9 @@ import {
   type HubState,
   type RecordCounts,
 } from "../lib/setup";
-import { invalidateCrmMode, useRecordCounts } from "../lib/useCrmMode";
+import { invalidateCrmMode, useRecordCounts, useSourceLabels } from "../lib/useCrmMode";
 import CutoverCard, { PREVIEW_KEY } from "./CutoverCard";
+import { SetupImproveRow } from "./SetupStart";
 import StartOverDialog from "./StartOverDialog";
 
 const STATUS_TONE: Record<string, BadgeTone> = {
@@ -266,6 +267,8 @@ export default function SetupHubSection({
     }
   }
 
+  const labels = useSourceLabels(mode === "native");
+
   return (
     <>
       <SetupHubView
@@ -278,6 +281,7 @@ export default function SetupHubSection({
         onAction={act}
         switchInCard={switchInCard}
       />
+      <SetupImproveRow mode={mode} labels={labels} />
       {/* CRM-Z10b: in Native mode too, for "Finish closing Zoho". */}
       {(mode === "mirror" || mode === "native") && (
         <CutoverCard

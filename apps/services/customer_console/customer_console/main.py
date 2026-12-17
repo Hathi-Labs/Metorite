@@ -7359,6 +7359,9 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 status_code=403, detail=f"organization is {state}; seats are locked"
             )
 
+        # Task 6348: BEFORE the count, as every other seat writer does. Two
+        # operator presses at once could otherwise both pass the cap.
+        store.lock_seat_capacity(conn, org_id=org_id, plan_slug=req.plan_slug)
         identity_id = store.ensure_identity(conn, email=req.email)
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=identity_id
@@ -7374,22 +7377,30 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 status_code=decision.status,
                 detail={"reason": decision.reason, "buy_more": decision.buy_more},
             )
-        store.try_assign_seat(
-            conn,
-            org_id=org_id,
-            plan_slug=req.plan_slug,
-            identity_id=identity_id,
-            source=req.source,
-        )
-        _audit(
-            conn,
-            org_id,
-            "seat.assign",
-            {"email": req.email, "plan": req.plan_slug},
-            actor=staff.actor,
-        )
+        if not held:
+            store.try_assign_seat(
+                conn,
+                org_id=org_id,
+                plan_slug=req.plan_slug,
+                identity_id=identity_id,
+                source=req.source,
+            )
+            _audit(
+                conn,
+                org_id,
+                "seat.assign",
+                {"email": req.email, "plan": req.plan_slug},
+                actor=staff.actor,
+            )
 
-    return {"assigned": True, "plan_slug": req.plan_slug}
+    # ⚠️ This writes a SEAT, never a membership. The operator console adds the
+    # membership itself (task 6348). `seat` says whether this call took the
+    # seat, so the console gives back only a seat that it took.
+    return {
+        "assigned": True,
+        "plan_slug": req.plan_slug,
+        "seat": _SEAT_ALREADY_HELD if held else _SEAT_ALLOCATED,
+    }
 
 
 def _write_seat_count(
@@ -8227,8 +8238,8 @@ def assign_seat_admin(
     the door: org and actor are DERIVED from the credential
     (``_admin_scheme_context`` with ``_SEAT_ADMIN_ROLES``), the target is
     validated against membership rather than minted,
-    and this writer takes ``lock_seat_capacity`` BEFORE the count — closing the
-    race the operator twin still carries.
+    and this writer takes ``lock_seat_capacity`` BEFORE the count, as the
+    operator twin does since task 6348.
 
     **Refuses at the cap (no self-serve oversubscription):** ``available == 0``
     and not already-assigned → 409 with the ``buy_more`` payload, byte-compatible
@@ -8283,8 +8294,8 @@ def assign_seat_admin(
                 detail=f"organization is {state}; seats are locked",
             )
 
-        # BEFORE the count — this new writer takes the advisory lock the operator
-        # `assign_seat` twin still does not (store.lock_seat_capacity's note).
+        # BEFORE the count — the advisory lock that the operator `assign_seat`
+        # twin takes too since task 6348 (store.lock_seat_capacity's note).
         store.lock_seat_capacity(conn, org_id=org_id, plan_slug=req.plan_slug)
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=target_id
@@ -9042,6 +9053,23 @@ class UsageReadRequest(AdminSchemeRequest):
     """
 
     scope: Literal["self", "org"] = "self"
+
+    model_config = {"extra": "forbid"}
+
+
+class UsageActivityRequest(UsageReadRequest):
+    """The body of the activity read: the scope, and an optional window.
+
+    ORG-USAGE-3 (``launch_surface.md`` §12.8). ``start`` and ``end`` are
+    inclusive calendar days in India, parsed by ``_usage_window``, as in
+    ``UsageMembersRequest``. The member's own usage page sends the 7 days of
+    the report with ``scope = self``. With no window, the door answers as
+    before. Only the activity door takes a window. The by-app door keeps
+    ``UsageReadRequest``, so a window there is 422.
+    """
+
+    start: date | None = None
+    end: date | None = None
 
     model_config = {"extra": "forbid"}
 
@@ -12212,6 +12240,49 @@ def embeddings(req: EmbeddingRequest, caller: ServingCaller) -> dict[str, Any]:
 DECIDE_INVALID_REQUEST = "invalid_request"
 
 
+def _record_paid_failure(
+    failed: router_mod.UpstreamFailed,
+    attempts: list[ResolvedTier],
+    *,
+    org_id: str,
+    caller: Any,
+    client_ref: str | None,
+    byok: Callable[[ResolvedTier], bool],
+    started_at: datetime,
+    request_id: str,
+) -> None:
+    """Meter the paid part of a failed decide call. It never raises.
+
+    🔴 **Task 6347 review P1.** ``native_gemini`` sends one request for each
+    question. When one fails after others were paid, the error is terminal
+    and carries ``paid_usage``. This writes ONE row for those tokens through
+    :func:`_record_completion`, the one meter. No second writer exists.
+
+    Nothing happens when the cause carries no paid usage, which is every
+    other failure. The step is the one whose model the error names.
+    """
+    cause = failed.__cause__
+    usage = getattr(cause, "paid_usage", None)
+    model = getattr(cause, "paid_model", None)
+    if not isinstance(usage, router_mod.ExtractedUsage) or not isinstance(model, str):
+        return
+    step = next((s for s in attempts if s.model == model), None)
+    if step is None:
+        _log.error("router.decide_paid_unmetered", extra={"router_model": model,
+                                                          "router_org": org_id})
+        return
+    _record_completion(
+        usage,
+        org_id=org_id,
+        caller=caller,
+        resolved=step,
+        client_ref=client_ref,
+        byok=byok(step),
+        started_at=started_at,
+        request_id=request_id,
+    )
+
+
 @app.post("/v1/decide")
 def decide(req: DecideRequest, caller: ServingCaller) -> dict[str, Any]:
     """Answer typed questions about a state, gate the call, and meter tokens.
@@ -12319,6 +12390,19 @@ def decide(req: DecideRequest, caller: ServingCaller) -> dict[str, Any]:
     except HTTPException:
         raise
     except router_mod.UpstreamFailed as failed:
+        # Task 6347: a handler that failed after paid answers carries the paid
+        # usage. It is metered through the ONE writer, so the spend cap sees
+        # it. The caller still reads the same refusal.
+        _record_paid_failure(
+            failed,
+            attempts,
+            org_id=org_id,
+            caller=caller,
+            client_ref=req.client_ref,
+            byok=_byok_served,
+            started_at=started_at,
+            request_id=request_id,
+        )
         # ONE mapping, shared with every serving route (clause 12).
         raise _upstream_refusal(failed) from failed
 
@@ -13655,12 +13739,27 @@ def my_usage_by_activity(
     return _activity_spend_view(caller.organization_id, member)
 
 
-def _activity_spend_view(org_id: str, member: str | None) -> ActivitySpendView:
-    """The activity read's body, shared by the org-key and deployment-key doors."""
+def _activity_spend_view(
+    org_id: str,
+    member: str | None,
+    *,
+    start: date | None = None,
+    end: date | None = None,
+) -> ActivitySpendView:
+    """The activity read's body, shared by the org-key and deployment-key doors.
+
+    With no ``start``, the last 30 days, as before. With a window (ORG-USAGE-3,
+    ``launch_surface.md`` §12.8), the India days of ``_usage_window``. So the
+    member's own usage page reads the same days as the usage report.
+    """
+    days, lo, hi = _usage_window(store.SPEND_WINDOW_DAYS, start, end)
     with get_engine().begin() as conn:
         rows = store.usage_by_activity(
             conn,
             org_id=org_id,
+            days=days,
+            start=lo,
+            end=hi,
             member=member,
         )
     return ActivitySpendView(
@@ -13672,7 +13771,7 @@ def _activity_spend_view(org_id: str, member: str | None) -> ActivitySpendView:
             )
             for r in rows
         ],
-        windowDays=store.SPEND_WINDOW_DAYS,
+        windowDays=days,
         member=member,
     )
 
@@ -13766,14 +13865,21 @@ def _usage_member(req: UsageReadRequest, actor: str) -> str | None:
 
 @app.post("/registry/usage/activity")
 def usage_activity_for_member(
-    req: UsageReadRequest, caller: BillingReadCaller
+    req: UsageActivityRequest, caller: BillingReadCaller
 ) -> ActivitySpendView:
-    """``GET /my/usage/activity`` under the deployment key (H-152). D66 (a)."""
+    """``GET /my/usage/activity`` under the deployment key (H-152). D66 (a).
+
+    ORG-USAGE-3: an optional ``start`` and ``end`` (India days). With none,
+    the answer is as before, over 30 days. The member's own usage page sends
+    the 7 days of the report, with ``scope = self``.
+    """
     with get_engine().begin() as conn:
         org_id, actor = _billing_member_context(
             conn, req, caller, permits=_can_use_ai
         )
-    return _activity_spend_view(org_id, _usage_member(req, actor))
+    return _activity_spend_view(
+        org_id, _usage_member(req, actor), start=req.start, end=req.end
+    )
 
 
 @app.post("/registry/usage/apps")

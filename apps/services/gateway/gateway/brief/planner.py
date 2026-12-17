@@ -218,9 +218,10 @@ def _found(tz: ZoneInfo, m: Member, now: datetime,
     return out
 
 
-async def _org_zone(db: Any) -> ZoneInfo:
+async def org_zone(db: Any) -> ZoneInfo:
     """The org's default zone: ``default_timezone`` of the work-schedule
-    policy of the bound org, UTC when it has none."""
+    policy of the bound org, UTC when it has none. The insight job of team
+    chats calls it too (TC-9a). Call it, and do not write a second copy."""
     from gateway.routes.shell.state import zone_of
     from gateway.work_schedule import load_policy
 
@@ -235,7 +236,7 @@ async def _candidates(db: Any, org: str, now: datetime) -> tuple[list[Member], Z
     from gateway.routes.shell.state import zone_of
 
     people = await members(db, org)
-    org_zone = await _org_zone(db)
+    org_tz = await org_zone(db)
     stored: dict[str, set[str | None]] = {}
     for email, zone in (await db.execute(text(_ZONES_SQL))).all():
         stored.setdefault(str(email), set()).add(zone)
@@ -243,16 +244,16 @@ async def _candidates(db: Any, org: str, now: datetime) -> tuple[list[Member], Z
     for m in people:
         if not m.enabled:
             continue
-        zones = {member_zone(zone_of(z), org_zone) for z in stored.get(m.email, set())}
+        zones = {member_zone(zone_of(z), org_tz) for z in stored.get(m.email, set())}
         due = False
         for kind in kinds_of(org):
-            dates = {d for tz in zones | {org_zone} for d, _at, _m in _found(tz, m, now, kind)}
+            dates = {d for tz in zones | {org_tz} for d, _at, _m in _found(tz, m, now, kind)}
             for d in sorted(dates):
                 if await store.read_run(db, m.email, kind=kind, local_date=d) is None:
                     due = True
         if due:
             out.append(m)
-    return out, org_zone
+    return out, org_tz
 
 
 async def _member_slots(org: str, m: Member, org_zone: ZoneInfo,

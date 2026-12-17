@@ -339,6 +339,7 @@ test.describe("the foot's one menu", () => {
       "Add another account",
       "My Profile",
       "My access",
+      "Your usage",
       "Appearance",
       "Agents",
       expect.stringMatching(/^(Light|Dark) mode$/),
@@ -346,7 +347,7 @@ test.describe("the foot's one menu", () => {
       "Sign out",
       "Sign out of all accounts",
     ]);
-    await expect(menu(page).getByRole("group", { name: "You" }).getByRole("link")).toHaveText(["My Profile", "My access"]);
+    await expect(menu(page).getByRole("group", { name: "You" }).getByRole("link")).toHaveText(["My Profile", "My access", "Your usage"]);
     await expect(menu(page).getByRole("link", { name: "My access" })).toHaveAttribute("href", "/people/access");
     const settings = menu(page).getByRole("group", { name: "Settings" });
     await expect(settings.getByRole("link", { name: "Appearance" })).toBeVisible();

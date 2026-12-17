@@ -112,10 +112,16 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "TENANT_SESSION_ABORT_MODE",
     # What a service does at start with an empty or public secret (task 574).
     "SECRET_STARTUP_CHECK",
+    # The sign-up rules of a deployment (task 6341): the seats of a signup with
+    # no team size, the max team size, and whether the state is optional.
+    "SIGNUP_DEFAULT_CORE_SEATS",
+    "SIGNUP_MAX_TEAM_SIZE",
+    "SIGNUP_STATE_OPTIONAL",
     # What the agent import gate does with a spawn off the env allowlist (task 691).
     "AGENT_ENV_GATE",
     # Sign-in and access. EXECUTIVE_EMAILS grants the EXECUTIVE role, and
-    # ALLOWED_EMAIL_DOMAIN decides who may sign in at all.
+    # ALLOWED_EMAIL_DOMAIN says which addresses are the company's. It labels
+    # an address and never refuses a sign-in (acb_auth deps.py, task 6315).
     "ALLOWED_EMAIL_DOMAIN", "EXECUTIVE_EMAILS", "ACCESS_LEGACY_FALLBACK",
     "IDENTITY_CUTOVER", "SELF_MUTATION_DISABLED", "WORKSPACE_BASE_DOMAIN",
     "SHARED_TOKEN",
@@ -337,6 +343,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # files. A wrong folder serves files to the public, so only the owner
     # writes them.
     "LINK_DOWNLOAD_ON", "CONNECTOR_DIST_DIR",
+    # CONN-11f: LINK_DOWNLOAD_MACOS_ON adds the macOS package to that public
+    # download. The owner writes it, as for LINK_DOWNLOAD_ON.
+    "LINK_DOWNLOAD_MACOS_ON",
     # WS-LNK LCJ-1: CONNECT_GUIDE_ORGS shows the guided connect dialogs of a
     # local connector in the Add menu of an org. The owner previews them
     # first, so only the owner writes it.
@@ -646,6 +655,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # agent on a machine. A tenant must not open it for another org, so only
     # the owner writes it.
     "FORGE_ORGS",
+    # FORGE-12: FORGE_FIX_ORGS opens the fix of a bug for an org, and binds
+    # the claim of a fix to a pinned box connection. A tenant must not change
+    # it for another org, so only the owner writes it.
+    "FORGE_FIX_ORGS",
     # FORGE-W8: AGENT_READY_ORGS shows Ready on the board cards of an org and
     # opens the write of a seen mark. A tenant must not open it for another
     # org, so only the owner writes it.
@@ -868,6 +881,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # LIMIT-1b (task 4703): the same reporter finds machine.env on Windows
     # from the profile folder.
     "USERPROFILE",
+    # HARNESS-SWEEP (task 6299): scripts/sweep.py finds Git Bash on Windows
+    # under the Program Files folder. It runs on a developer's machine.
+    "PROGRAMFILES",
     # STU-C10c (task 3094): the settings of scripts/measure_studio_hot.py, a
     # measure for a scratch database. No tenant or tool may write them.
     "MEASURE_HOTS", "MEASURE_MODE", "MEASURE_ORGS", "MEASURE_OUT", "MEASURE_SAMPLES",

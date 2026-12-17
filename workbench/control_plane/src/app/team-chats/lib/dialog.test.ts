@@ -10,7 +10,7 @@ const ME = { email: "vijay@x.test", name: "Vijay" };
 const ARUN = { email: "arun@x.test", name: "Arun" };
 const COUNTS = { added: 12, too_old: 0, first_at: null, last_at: null };
 const CHAT: TeamChat = {
-  id: "c1", title: "Dispatch", kind: "whatsapp_group", message_count: 12, first_at: null, last_at: null, can_read: true,
+  id: "c1", title: "Dispatch", kind: "whatsapp_group", message_count: 12, first_at: null, last_at: null, can_read: true, live: false,
   readers: [{ ...ME, active: true }],
 };
 

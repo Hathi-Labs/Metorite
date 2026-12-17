@@ -543,6 +543,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                           "what did Arun say about the boxes in the group chat?"),
     "read_team_chat": ("what happened in the Dispatch WhatsApp group this week?",
                        "is any question still open in the team chat Site visits?"),
+    # TC-9b (task 6321): the day of every group of the member.
+    "team_chats_day": ("what happened in my WhatsApp groups today?",
+                       "give me the daily brief of my group chats for yesterday"),
     # -- maps: the map card of the chat (STU-MAPS MAPS-1b-i, task 6256) --
     "show_map": ("show our customers on a map", "sales by state for this quarter",
                  "where are our customer sites?"),

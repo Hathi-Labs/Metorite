@@ -102,3 +102,33 @@ describe("getIntegrationAccessState (LNK-4)", () => {
     await expect(api.getIntegrationAccessState()).rejects.toMatchObject({ status: 502 });
   });
 });
+
+// CONN-10c (task 6331): a failed read of the computer signal is not "off".
+describe("getLinkConnectorsFlag", () => {
+  it("reads the signal of the connections read", async () => {
+    stub(200, { connections: [], link_connectors: true });
+    expect(await api.getLinkConnectorsFlag()).toBe(true);
+  });
+  it("reads a 404 as off: the route is dark", async () => {
+    stub(404, { detail: "Not Found" });
+    expect(await api.getLinkConnectorsFlag()).toBe(false);
+  });
+  it("throws on a server error, so the Add menu can say that the entry did not load", async () => {
+    stub(503, { detail: "busy" });
+    await expect(api.getLinkConnectorsFlag()).rejects.toThrow(api.LINK_FLAG_FAILED);
+  });
+  it("throws when the network fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+    await expect(api.getLinkConnectorsFlag()).rejects.toThrow(api.LINK_FLAG_FAILED);
+  });
+});
+
+describe("the download button of the app bar (CONN-10b, task 6330)", () => {
+  it("takes the same signal and the same address as the dialog", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const page = readFileSync(join(__dirname, "../page.tsx"), "utf-8");
+    expect(page).toMatch(/const downloadHref = linkOn && downloadFlag\.data === true \? downloadUrl\(\) : null;/);
+    expect(page).toMatch(/<ConnectorDownloadButton href=\{downloadHref\} macos=\{macosOn\} \/>/);
+  });
+});

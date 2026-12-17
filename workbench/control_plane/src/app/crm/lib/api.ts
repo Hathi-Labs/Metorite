@@ -1029,6 +1029,11 @@ export type CrmModeBody = {
    * four lists. It needs `places` too. Each other CRM leaves it out.
    */
   map?: boolean;
+  /**
+   * CRM-SET SET-2 (task 6265): `true` when `CRM_SETUP_CHAT_ORGS` lets this Native
+   * CRM be set up in a chat with Mira. Each other CRM leaves it out.
+   */
+  setup_chat?: boolean;
 };
 
 /**

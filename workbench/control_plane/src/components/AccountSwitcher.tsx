@@ -71,6 +71,7 @@ import { TOUR_HREF, useGuideAllowed } from "@/lib/shell/guide";
 import { TAKE_TOUR_ITEM, accountMenu, type AccountLink, type AccountMenuItem } from "@/lib/shell/shellNav";
 import { CHANGE_LAYOUT } from "@/lib/shell/shellPrefs";
 import { useAgentGuidanceEnabled } from "@/lib/useAgentGuidanceEnabled";
+import { useMyUsageEnabled } from "@/lib/useMyUsage";
 import { useAssistantProfileEnabled } from "@/lib/useAssistantProfileEnabled";
 
 /**
@@ -682,6 +683,8 @@ export function AccountFoot({
   const assistant = useAssistantProfileEnabled();
   // WS-MCP SW-31b: the "Agents" row, only while AGENT_GUIDANCE_ORGS holds the org.
   const agents = useAgentGuidanceEnabled();
+  // ORG-USAGE-3a: the "Your usage" row, only on a 200 of the own read.
+  const usage = useMyUsageEnabled();
   // WS-OB GD-5a: "Take the tour", only while GUIDE_ORGS holds the org.
   const tour = useGuideAllowed();
   const router = useRouter();
@@ -754,6 +757,7 @@ export function AccountFoot({
       layout={layout}
       assistant={assistant}
       agents={agents}
+      usage={usage}
       tour={tour}
       go={router.push}
       onChanged={() => void reload(true)}
@@ -865,6 +869,7 @@ export function AccountFootMenu({
   pages = true,
   assistant = false,
   agents = false,
+  usage = false,
   tour = false,
   go,
   push,
@@ -881,6 +886,8 @@ export function AccountFootMenu({
   assistant?: boolean;
   /** True adds the "Agents" row to Settings (SW-31b). `AccountFoot` reads it. */
   agents?: boolean;
+  /** True adds the "Your usage" row to You (ORG-USAGE-3a). `AccountFoot` reads the own read. */
+  usage?: boolean;
   /** True adds "Take the tour" to Settings (WS-OB GD-5a). `AccountFoot` reads the guide's switch. */
   tour?: boolean;
   /**
@@ -925,7 +932,7 @@ export function AccountFootMenu({
     }
   };
 
-  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, tour });
+  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, usage, tour });
 
   const row = (item: AccountMenuItem) => {
     switch (item.kind) {

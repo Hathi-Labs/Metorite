@@ -4,6 +4,10 @@
  * This test RENDERS the page. Aroh is Metorite with a skin (task 6217): an
  * Aroh build draws the page of Metorite, with the same words and acts. Only
  * the brand name differs. The refresh flag alone picks the frame or the card.
+ *
+ * Task 6341: an Aroh build adds two acts, "Back to start", a link to `/`,
+ * and "Sign out". The default brand keeps the page with no act (Ishaan,
+ * 2026-12-16: the new onboarding is Aroh only).
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -35,6 +39,10 @@ async function signupOffPage(brand: "" | "aroh"): Promise<string> {
   return renderToStaticMarkup(await SignUp());
 }
 
+/** The text of each link and button, in order. */
+const acts = (html: string) =>
+  [...html.matchAll(/<(a|button)\b[^>]*>([\s\S]*?)<\/\1>/g)].map((m) => m[2].replace(/<[^>]*>/g, "").trim());
+
 const headingOf = (html: string) => html.split(/<h1\b[^>]*>/)[1]?.split("</h1>")[0] ?? "";
 
 afterEach(() => {
@@ -53,13 +61,15 @@ describe("the signup-off page", () => {
     const metorite = await signupOffPage("");
     const aroh = await signupOffPage("aroh");
     expect(aroh).toContain("If your company already uses Aroh");
-    expect(aroh.replaceAll("Aroh", "Metorite")).toBe(metorite);
-    // No act leads back to the start page: the page has no act, as in Metorite.
-    expect(aroh).not.toContain("Back to start");
-    expect(aroh).not.toMatch(/<(a|button)\b/);
+    // Metorite keeps the page with no act. Aroh adds two, and nothing else.
+    expect(metorite).not.toMatch(/<(a|button)\b/);
+    expect(acts(aroh)).toEqual(["Back to start", "Sign out"]);
+    const withoutActs = aroh.replace(/<div class="mt-6"><div data-signup-off-acts[\s\S]*$/, "");
+    expect(withoutActs.replaceAll("Aroh", "Metorite")).toBe(metorite.replace(/<\/div><\/div>$/, ""));
+    expect(aroh).toMatch(/<a [^>]*href="\/"[^>]*>[\s\S]*?Back to start/);
   });
 
-  it("with the refresh flag on: the same frame page in both brands, with no act", async () => {
+  it("with the refresh flag on: the same frame page in both brands, and the acts in Aroh only", async () => {
     // The Aroh test stack and app.aroh.si build with the flag on
     // (`deploy/gcp/env/workbench.env.local.template`), so this is the page that Aroh ships.
     vi.resetModules();
@@ -80,7 +90,11 @@ describe("the signup-off page", () => {
     expect(headingOf(metorite)).toBe("Signup is off here");
     expect(aroh).toContain('class="rf-frame');
     expect(aroh).not.toContain("data-onboarding-notice");
-    expect(aroh).not.toMatch(/<(a|button)\b/);
+    expect(acts(aroh)).toEqual(["Back to start", "Sign out"]);
+    expect(aroh).toMatch(/<a [^>]*href="\/"[^>]*>[\s\S]*?Back to start/);
+    // In the frame, "Back to start" is the one main act.
+    expect(aroh.match(/data-variant="primary"/g)?.length ?? 0).toBe(1);
+    // Metorite keeps the frame page with no act, as on main.
     expect(metorite).not.toMatch(/<(a|button)\b/);
     vi.doUnmock("@/lib/designRefresh");
   });

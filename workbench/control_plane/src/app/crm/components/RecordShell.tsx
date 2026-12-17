@@ -38,6 +38,7 @@ export type ShellTab = keyof typeof TAB_LABEL;
 
 export function RecordCard({
   title,
+  line,
   noun,
   zoho,
   actions,
@@ -45,6 +46,8 @@ export function RecordCard({
   children,
 }: {
   title: string;
+  /** A muted line under the title: the place of the record (CRX rung 11e). */
+  line?: string;
   /** What the record is, said over its title ("Deal", "Product"). */
   noun: string;
   /** The checked "Open in Zoho" address (`zohoLink`), or null. */
@@ -85,6 +88,11 @@ export function RecordCard({
         />
         {/* Wraps and never cuts: the name is what the member opened this for. */}
         <h2 className="break-words text-base font-semibold leading-snug text-foreground">{title}</h2>
+        {line ? (
+          <p data-record-place-line="" className="mt-0.5 break-words text-xs text-muted-foreground">
+            {line}
+          </p>
+        ) : null}
       </header>
       {children}
     </CardPanel>

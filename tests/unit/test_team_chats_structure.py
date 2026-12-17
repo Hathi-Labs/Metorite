@@ -59,6 +59,21 @@ def _imports(path: Path) -> set[str]:
     return out
 
 
+def test_each_join_of_the_payer_names_the_org_of_the_group() -> None:
+    """TC-9a (§7.13.1 item 4, R5). ``linked_by`` names a member by id, and its
+    foreign key holds no org. So each join of the payer names the org of the
+    group, beside RLS. The R8 test cannot see a missing predicate, because RLS
+    on ``app_user`` hides the member of another org there."""
+    from gateway.team_channels import insight_batch
+    from gateway.team_channels.store import _BOUND_ORG
+
+    sql = " ".join(insight_batch._GROUP.split())
+    for alias in ("i", "iu", "l", "lu", "r"):
+        assert f"{alias}.organization_id = c.organization_id" in sql, alias
+    assert "a.organization_id = r.organization_id" in sql
+    assert f"c.organization_id = {_BOUND_ORG}" in sql
+
+
 #: The modules that read an insight. A second reader is a second place where a
 #: person whom no admin named can see one.
 _READS = ("insights", "insight_batch", "my_day")
