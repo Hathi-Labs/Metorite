@@ -24,7 +24,7 @@ import ConnectionList from "./ConnectionList";
 
 /** The words of the view. `onPrem.test.tsx` holds them. */
 export const ON_PREM_INTRO = (program: string) =>
-  `A ${program} on an office computer connects Tally or Business Central. Install it on that computer, then type the code that it shows.`;
+  `${/^[aeiou]/i.test(program) ? "An" : "A"} ${program} on an office computer connects Tally or Business Central. Install it on that computer, then type the code that it shows.`;
 export const ON_PREM_EMPTY = "No office computer is connected yet.";
 export const ON_PREM_EMPTY_HINT = "Connect Tally or Business Central to add the first one.";
 
