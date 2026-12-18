@@ -162,6 +162,46 @@ describe("/api/chat/sessions/[id]/compact with CHAT_HELPER_VIA_GATEWAY", () => {
     expect(data.messages).toEqual(MESSAGES);
   });
 
+  // Review P2: the door refuses one message over 500,000 characters, so the
+  // ON path keeps the NEWEST 480,000. The OFF path is not clipped.
+  const LONG = Array.from({ length: 76 }, (_, i) => ({
+    id: `l${i}`,
+    role: i % 2 ? "assistant" : "user",
+    content: `${i}:` + "x".repeat(8_000),
+    timestamp: i,
+  }));
+  const compactLong = async () => {
+    vi.resetModules();
+    const { POST } = await import("./route");
+    const req = new NextRequest("http://app.test/api/chat/sessions/s1/compact", {
+      method: "POST",
+      body: JSON.stringify({ messages: LONG, keepLast: 6 }),
+    });
+    return POST(req, { params: Promise.resolve({ sessionId: "s1" }) });
+  };
+  it.each([["1", true], ["0", false]])(
+    "a long chat (flag %j): the door gets the newest 480,000 characters",
+    async (flag, clipped) => {
+      vi.stubEnv("CHAT_HELPER_VIA_GATEWAY", flag);
+      seam.reply = () =>
+        new Response(JSON.stringify({ content: "- s", choices: [{ message: { content: "- s" } }] }));
+      const res = await compactLong();
+      expect(res.status).toBe(200);
+      const body = JSON.parse(String(seam.calls[0].init.body));
+      const sent: string = body.messages[1].content;
+      const full = LONG.slice(0, 70)
+        .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content.slice(0, 8_000)}`)
+        .join("\n\n");
+      expect(full.length).toBeGreaterThan(500_000);
+      if (clipped) {
+        expect(sent.length).toBe(480_000);
+        expect(full.endsWith(sent)).toBe(true);
+      } else {
+        expect(sent).toBe(full);
+      }
+    },
+  );
+
   it("on: a blank door answer keeps every message", async () => {
     vi.stubEnv("CHAT_HELPER_VIA_GATEWAY", "1");
     seam.reply = () => new Response(JSON.stringify({ content: "  " }));
