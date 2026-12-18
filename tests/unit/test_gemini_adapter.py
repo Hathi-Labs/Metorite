@@ -308,6 +308,14 @@ def test_shape_of_the_answer_step_keeps_the_default_thinking() -> None:
     assert "reasoning_effort" not in ga.shape({"instructions": "x"})
 
 
+def test_the_draft_rule_comes_only_with_compose_reply() -> None:
+    with_tool = ga.shape({"tools": [{"function": {"name": "compose_reply"}}], "instructions": "x"})
+    assert with_tool["instructions"] == "x" + ga.RULES + ga.DRAFT_RULE
+    without = ga.shape({"tools": [{"function": {"name": "web_search"}}], "instructions": "x"})
+    assert without["instructions"] == "x" + ga.RULES
+    assert ga.shape(with_tool) == with_tool
+
+
 def test_shape_never_overrides_an_effort() -> None:
     assert ga.shape({"tools": [1], "reasoning_effort": "none"})["reasoning_effort"] == "none"
     assert ga.shape({"tools": [1], "reasoning_effort": "high"})["reasoning_effort"] == "high"
