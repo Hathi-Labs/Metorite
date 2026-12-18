@@ -75,8 +75,9 @@ REFUSALS = (
     ("the acting member belongs to more than one organization", "actor_many_orgs"),
 )
 # Task 6408: why the gateway's /v1 door could not reach the Router. The
-# `error` text of `v1.router_unavailable` leaves only as one of these fixed
-# slugs (error_kind=...). Any other text leaves nothing.
+# `error` text of ANY kept event (v1.router_unavailable and the
+# member_*_console_unavailable/_failed warnings) leaves only as one of these
+# fixed slugs (error_kind=...). Any other text leaves nothing.
 ROUTER_ERRORS = (
     ("unwired", "unwired"),
     ("this box presents a deployment key, which needs the acting member", "member_missing"),
