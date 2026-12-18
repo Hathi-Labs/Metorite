@@ -288,6 +288,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # §18.10: the orgs whose chat shows a new mail on the card that the member
     # edits. It changes the card of a send, so only the operator writes it.
     "EMAIL_EDIT_CARD_ORGS",
+    # Task 5648: the orgs whose IMAP mail takes the thread of its
+    # conversation. It changes the thread of stored mail, so only the
+    # operator writes it.
+    "EMAIL_IMAP_THREADING_ORGS",
     # §18.9.2 (task 6226): the orgs where a late Approve of the plain send
     # card sends its recorded mail. It sends mail, so only the operator writes
     # it. The `CHAT_` prefix covers it too.
