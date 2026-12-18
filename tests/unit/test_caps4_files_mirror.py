@@ -40,6 +40,7 @@ import pytest
 pytest.importorskip("agent_framework", reason="agent_framework not installed")
 pytest.importorskip("gateway.crm_sync.salesforce_mirror_read", reason="gateway not installed")
 
+from acb_common import jsonb_casts
 from acb_skills import tool_result_spill
 from gateway.crm_sync import salesforce_mirror_read as reader
 from orchestrator import mirror_tools
@@ -105,7 +106,10 @@ def test_a_sum_of_a_text_field_is_refused() -> None:
     for bad in ("Name", "Nope", 5):
         with pytest.raises(reader.Refused):
             reader.check_sum_field(bad, defs)
-    assert re.fullmatch(reader.SUM_SHAPE, "1234.50") and not re.fullmatch(reader.SUM_SHAPE, "1e9")
+    # DATA-3e: the sum reads a number by the one rule of jsonb_casts.
+    shape = jsonb_casts.NUMBER_TEXT.strip("'")
+    assert jsonb_casts.NUMBER_TEXT in reader._MEASURE
+    assert re.fullmatch(shape, "1234.50") and not re.fullmatch(shape, "1e9")
 
 
 def test_the_count_tool_takes_sum_field() -> None:
