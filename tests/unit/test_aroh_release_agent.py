@@ -680,7 +680,7 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
          "body=\"{'detail': 'the acting member is not an admin on this deployment'}\"",
          "2026-12-17T12:35:02Z member_invite_console_refused refusal=actor_not_on_deployment status=403"),
         ("2026-12-17T12:35:02Z [warning  ] member_invite_console_unavailable email=jo@x.com error='unwired'",
-         "2026-12-17T12:35:02Z member_invite_console_unavailable"),
+         "2026-12-17T12:35:02Z member_invite_console_unavailable error_kind=unwired"),
         # Task 6395: the Console's refusal leaves as a fixed slug, never as text.
         ("2026-12-17T12:37:51Z [warning  ] member_invite_console_refused  email=jo@x.com status=403 "
          "body=\"{'detail': 'the acting member is not an active admin of this organization'}\"",
@@ -699,6 +699,20 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         ("2026-12-17T12:37:51Z [warning  ] member_invite_console_refused  body='{\\'detail\\': "
          "\"deployment key lacks the \\'member_admin\\' capability\"}' email=jo@x.com status=403",
          "2026-12-17T12:37:51Z member_invite_console_refused refusal=key_capability status=403"),
+        # Task 6408: a gateway Router error leaves as a fixed slug, or not at all.
+        ("2026-12-18T04:22:38Z [error    ] v1.router_unavailable          "
+         "error='this box presents a deployment key, and the acting member is not proven; "
+         "an unsigned member cannot choose the organization' elapsed_ms=0",
+         "2026-12-18T04:22:38Z v1.router_unavailable error_kind=member_unproven elapsed_ms=0"),
+        ("2026-12-18T04:22:38Z [error    ] v1.router_unavailable          "
+         "error='this box presents a deployment key, which needs the acting member to resolve "
+         "a tenant, and none was supplied' elapsed_ms=0",
+         "2026-12-18T04:22:38Z v1.router_unavailable error_kind=member_missing elapsed_ms=0"),
+        ("2026-12-18T04:22:38Z [error    ] v1.router_unavailable          error='HTTP 503' elapsed_ms=4",
+         "2026-12-18T04:22:38Z v1.router_unavailable error_kind=http_503 elapsed_ms=4"),
+        ("2026-12-18T04:22:38Z [error    ] v1.router_unavailable          "
+         "error='connect to jo@x.com failed' error_kind=jo elapsed_ms=0",
+         "2026-12-18T04:22:38Z v1.router_unavailable elapsed_ms=0"),
         # A free `reason` key in a Console body never leaves as a slug.
         ("2026-12-17T12:37:51Z [warning  ] member_invite_console_refused  email=jo@x.com status=403 "
          "body=\"{'detail': [{'reason': 'annlee'}]}\"",
