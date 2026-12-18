@@ -74,6 +74,34 @@ REFUSALS = (
     ("the acting member is not an active admin", "actor_not_active"),
     ("the acting member belongs to more than one organization", "actor_many_orgs"),
 )
+# Task 6408: why the gateway's /v1 door could not reach the Router. The
+# `error` text of ANY kept event (v1.router_unavailable and the
+# member_*_console_unavailable/_failed warnings) leaves only as one of these
+# fixed slugs (error_kind=...). Any other text leaves nothing.
+ROUTER_ERRORS = (
+    ("unwired", "unwired"),
+    ("this box presents a deployment key, which needs the acting member", "member_missing"),
+    ("this box presents a deployment key, and the acting member is not proven", "member_unproven"),
+    ("stream_empty", "stream_empty"),
+    ("stream_never_opened", "stream_never_opened"),
+)
+HTTP_ERROR = re.compile(r"HTTP ([1-5][0-9]{2})$")
+
+
+def error_kind(value: object) -> str | None:
+    """The fixed slug of a gateway Router error text, or None. Never the text."""
+    if not isinstance(value, str):
+        return None
+    text = value.replace("\\'", "'").replace('\\"', '"').strip().strip("'\"")
+    for prefix, slug in ROUTER_ERRORS:
+        if text.startswith(prefix):
+            return slug
+    m = HTTP_ERROR.match(text)
+    if m:
+        return "http_" + m.group(1)
+    return None
+
+
 # The body of a Console refusal is a dict text: {'detail': '<text>'}.
 DETAIL = re.compile(r"""^\{\s*['"]detail['"]\s*:\s*['"]([^'"]{1,200})""")
 ORG_STATE = re.compile(r"organization is ([a-z_]{1,20})(?:$|;)")
@@ -178,6 +206,12 @@ def _pairs(key: str, value: object) -> list[str]:
         return []  # only REFUSALS makes this field
     if key == "router_detail":
         return [f"refusal={refusal_slug(value)}"]
+    if key == "error_kind":
+        return []  # only ROUTER_ERRORS makes this field
+    if key == "error":
+        # Task 6408: a gateway Router error leaves as a fixed slug, or not at all.
+        kind = error_kind(value)
+        return [] if kind is None else [f"error_kind={kind}"]
     if key == "body":
         # Task 6395: `body` is the Console's answer in the gateway's member
         # mirror warnings. Only a listed slug leaves, never the text.
