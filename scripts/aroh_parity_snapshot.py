@@ -93,6 +93,26 @@ BOX_SWITCHES: dict[str, str] = {
     "JOB_QUEUE": "true",
     "KNOWLEDGE_ENABLED": "true",
     "MY_DAY_LOOP_ENABLED": "true",
+    # The chat switches of Metorite production (task 6410). The values are
+    # those of evals/one_assistant_measure/prod_flags.json, which the nightly
+    # eval mirrors. Without TOOL_PACKS, the orchestrator gives each mail and
+    # Projects job to a slow sub-agent. TOOL_PACKS_ORGS=* and STUDIO_ORGS=*
+    # come from the snapshot of the org lists. The routing switches of the
+    # model map (AI_TIER_ROUTING, AI_TURN_KIND_PARALLEL,
+    # AI_REASONING_OFF_AGENTS) stay off Aroh: they need their own decision.
+    # Fence: tests/unit/test_aroh_chat_switches.py.
+    "TOOL_PACKS": (
+        "email,email-setup,crm-records,projects,projects-plan,projects-structure,"
+        "projects-bulk,projects-reminders,studio"
+    ),
+    "CHAT_TOOL_AUTOLOAD": "true",
+    "ORCHESTRATOR_FLOOR_TRIM": "true",
+    "MAF_NATIVE_SESSIONS": "true",
+    "CHAT_FIRST_TOOLS": "true",
+    "TOOL_ARG_SHAPES": "true",
+    "NARROWING_AGENTS": "email-assistant",
+    "CONTEXT_RECENCY": "true",
+    "CHAT_DURABLE_ASKS": "true",
 }
 
 #: The one box switch of decide.env.
