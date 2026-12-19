@@ -364,6 +364,16 @@ class Settings(FlagRegistry):
     tool_result_spill_chars: int = 60000
     # The preview keeps about this many characters of the head of a result.
     tool_result_preview_chars: int = 16000
+    # Task 6399 (AROH-GEMINI 12): for an org of SMALL_MESSAGES_ORGS, an MCP
+    # tool result longer than this many characters reaches the model as its
+    # head, one note line and its last line, with no handle. A first-party
+    # result stays whole. 16000 is the head that the spill preview keeps
+    # (TOOL_RESULT_PREVIEW_CHARS), about 4000 tokens, so the model reads the
+    # same head of a long result on both paths. It acts only
+    # where the flag names the org. The one reader is
+    # `small_messages_result_chars` below. Fence:
+    # tests/unit/test_aroh_small_messages.py.
+    small_messages_result_chars: int = 16000
 
     # ── The My Day loop (WS-58 MD-5b, 2026-10-14) ───────────────────────────
     #
@@ -2722,3 +2732,9 @@ def tool_result_spill_chars() -> int:
 def tool_result_preview_chars() -> int:
     """``TOOL_RESULT_PREVIEW_CHARS``: the head of a result that stays in the prompt."""
     return _positive_int("tool_result_preview_chars", 16000)
+
+
+def small_messages_result_chars() -> int:
+    """``SMALL_MESSAGES_RESULT_CHARS``: the head of an MCP tool result that
+    the cut keeps, for an org of ``SMALL_MESSAGES_ORGS`` (task 6399)."""
+    return _positive_int("small_messages_result_chars", 16000)

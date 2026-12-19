@@ -8,6 +8,12 @@ TS-5a is BUILT (2026-11-14, task 3288): the Studio chats and the checks of the `
 
 **CAPS-2 is BUILT (2026-12-06, task 5429, owner order).** It raises the spawn caps of §6.2 and the store caps of §7.1. The new values are in §6.2 and §7.1. The older "As built" notes keep the values of their date.
 
+**Task 6399 is BUILT, dark behind `SMALL_MESSAGES_ORGS` and `SMALL_MESSAGES_CUT_ORGS` (2026-12-17, AROH-GEMINI 12).** Aroh turns `SMALL_MESSAGES_ORGS` on in its app env. The cut stays off on Aroh (`SMALL_MESSAGES_CUT_ORGS=`) until a live MCP eval exists. Metorite leaves both empty. Two things change for a named org:
+- Only for an org on BOTH lists, the spill middleware of §7.1 cuts the result of an outside MCP tool (its callable is from MAF's MCP client) that did not spill and is longer than `SMALL_MESSAGES_RESULT_CHARS` (16000). The model reads the head, one note line and the last line, and no ref. Rules 3, 4 and 5 of §7.1 hold. A first-party tool is never cut, because CTX-2 (task 5890) bounds each one. This includes `api_read` and `data_fetch`, which carry the MCP key for egress. A cut that would not save the cost of its note and last line does not happen.
+- A pack of a tool that `find_tools` found becomes sticky when that tool runs. This is a pack-level part of TS-4 (§4.2.9). TS-4 itself, with one field for each found tool, is not built.
+
+Fence: `tests/unit/test_aroh_small_messages.py`.
+
 **RSA (owner, 2026-11-30).** The owner retires the specialist assistants of CRM, Email and Projects. §10 holds the audit RSA-1 (task 4549) and the slices RSA-2 to RSA-4. It proposes a new gate in place of the gate of OA-10 (§4.3.4).
 
 RSA-2 is BUILT, dark behind `SPECIALISTS_RETIRED_ORGS` (2026-11-30, task 4550, "As built, RSA-2" in §10.7). It retires Email and Projects only. The flag flip is OWNER-GATE.

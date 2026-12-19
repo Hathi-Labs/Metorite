@@ -2866,6 +2866,31 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_similar_tasks_r8.py.
     similar_tasks_orgs: str = ""
 
+    # ── Small chat messages (task 6399, AROH-GEMINI 12) ─────────────────────
+    #
+    # `small_messages_cut_orgs` lists the organization ids, or `*` for each
+    # one, whose chat cuts an outside MCP tool result longer than
+    # SMALL_MESSAGES_RESULT_CHARS to its head, one note line and its last
+    # line. It acts only for an org that `small_messages_orgs` lists too. A
+    # first-party result stays whole. Empty means off, the default, and Aroh
+    # keeps it empty until a live MCP eval exists. The one reader is
+    # `acb_common.small_messages_flag.small_messages_cut_on`, and it fails
+    # closed. A SIGHUP reload applies a change (docs/flag_reload.md).
+    # Fence: tests/unit/test_aroh_small_messages.py.
+    small_messages_cut_orgs: str = ""
+
+    # `small_messages_orgs` lists the organization ids, or `*` for each one,
+    # whose chat sends fewer tokens in each model step: a pack whose
+    # `find_tools` tool ran becomes sticky, so the next turn loads it before
+    # the first step. Empty means off, the default, and the chat path is then
+    # byte for byte as before. Aroh turns it on in
+    # deploy/gcp/env/app.env.template. The one reader is
+    # `acb_common.small_messages_flag.small_messages_on`, and it fails closed.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). It calls no
+    # model, and it only sends fewer tokens.
+    # Fence: tests/unit/test_aroh_small_messages.py.
+    small_messages_orgs: str = ""
+
     # ── Dynamic sub-agents of the one assistant (WS-67 OA-9b, D117) ─────────
     #
     # `spawn_subagents_orgs` lists the organization ids whose main assistant

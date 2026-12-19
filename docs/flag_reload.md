@@ -2114,6 +2114,21 @@ Its one reader is
 `gateway.routes.projects.flags.similar_tasks_allowed`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`SMALL_MESSAGES_CUT_ORGS` makes the chat of each listed org cut the result
+of an outside MCP tool that is longer than `SMALL_MESSAGES_RESULT_CHARS`
+(task 6399). The model reads the head, one note line and the last line. It
+acts only for an org that `SMALL_MESSAGES_ORGS` lists too. A first-party
+result stays whole. `*` lists every org, and the default is empty. Its one
+reader is `acb_common.small_messages_flag.small_messages_cut_on`. The seam
+asks it at the start of each run, so a reload applies to the next run.
+
+`SMALL_MESSAGES_ORGS` makes a pack sticky in the chat of each listed org when
+a tool that `find_tools` found in it runs (task 6399). The next turn then
+loads the pack before the first model step. `*` lists every org, and the
+default is empty. Its one reader is
+`acb_common.small_messages_flag.small_messages_on`. `note_used` asks it at
+each call, so a reload applies at once.
+
 `SPECIALISTS_RETIRED_ORGS` makes the chat of each listed org run with no
 Email or Projects specialist in a pack-turn run (`one_assistant_context.md`
 §10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
