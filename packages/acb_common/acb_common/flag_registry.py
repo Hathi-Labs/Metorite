@@ -2395,6 +2395,18 @@ class FlagRegistry(BaseSettings):
     # the one reader. 🔴 A change on a box is gate `enforcement-flip`.
     mcp_image_upload_orgs: str = ""
 
+    # `MCP_LIST_CACHE_ORGS` (task 6410, Aroh chat speed) lists the organization
+    # ids whose chat keeps the `tools/list` answer of each MCP server in the
+    # memory of the process for 300 s. The first load of a later run of the
+    # same org and the same server config takes it, so the connect waits for
+    # `initialize` only, and sends no ping and no list. A server with a skill pin and a `link` row always read
+    # the live list. The cache key holds the org. Comma list, `*` for all,
+    # empty (default) for none. Empty keeps the path of main. The reader is
+    # `orchestrator._maf_mcp.list_cache_org_allowed`, on the run's org. A
+    # reload of the gateway applies a change. A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_mcp_attach_fast.py.
+    mcp_list_cache_orgs: str = ""
+
     # `MCP_MAIL_PRECEDENCE_ORGS` (CSY-4, chat_connected_systems.md §3.4) lists
     # the organization ids where a turn whose words name a connected server
     # evicts a sticky mail pack, so the server attaches. It acts only when the
