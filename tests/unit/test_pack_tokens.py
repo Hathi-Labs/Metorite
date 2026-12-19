@@ -49,7 +49,7 @@ TABLE_SOURCES = (
     "apps/agents/agent-studio-builder/agents.py",
 )
 HELD = ("email", "email-setup", "studio-more", "crm-records", "studio", "studio-apps")
-#: The pack that takes :data:`HELD` past the budget, with 9 tools only.
+#: The pack that takes :data:`HELD` past the budget, with 10 tools only.
 OVER = "studio-workflows"
 
 
