@@ -680,6 +680,18 @@ class Member:
             if isinstance(form, dict) and self.on_discard is not None:
                 self.on_discard(str(form.get("draft_id") or ""))
             return "REJECT"
+        if isinstance(form, dict) and form.get("kind") == "new":
+            # Task 6364. A new-mail card (``reply_card.NEW_MAIL_KIND``): each person starts
+            # ticked, and the answer holds ``NEW_MAIL_ANSWER_KEYS`` exactly
+            # (``reply_card.parse_new_mail_answer``). The old answer had no To, so the
+            # gateway would refuse it.
+            start = (form.get("ticked") or {}).get("reply_all") \
+                or (form.get("recipients") or {}).get("reply_all") or {}
+            return "APPROVE " + json.dumps({"reply": {
+                "kind": "new", "action": "send" if self.mode == "send" else "save",
+                "subject": form.get("subject") or "", "body": form.get("body") or "Thanks",
+                **{k: list(start.get(k) or []) for k in ("to", "cc", "bcc")},
+            }})
         if isinstance(form, dict):
             mode = "reply_all" if form.get("reply_all") else "reply"
             ticked = (form.get("ticked") or {}).get(mode) or {}
@@ -1141,6 +1153,11 @@ def run_chat(sc: Scenario, arm: str, *, router: tuple[str, str] | None = None,
                 "words": turn.words, "checks": result, "passed": ck.passed(result),
                 "answer": record.answer, "error": record.error,
                 "email_tools": [name for name, _, _ in obs.email_calls],
+                # Task 6364: the arguments of each call, so a failed check can be read from
+                # the results file. The orchestrator's own calls in order, then each email
+                # call (a hand-off's too). A held-out row goes whole to the sealed file.
+                "tool_calls": _args_rows(obs.ordered),
+                "email_call_args": _args_rows(obs.email_calls),
                 "tasks": obs.tasks, "refused": len(obs.refused), "cards": len(obs.cards),
                 "first_text_s": _r(record.first_text_s), "total_s": _r(record.total_s),
                 "model_calls": calls,
@@ -1170,7 +1187,7 @@ def run_chat(sc: Scenario, arm: str, *, router: tuple[str, str] | None = None,
                 "web_fetches": len(web.fetches), "web_searches": len(web.searches),
                 "web_unknown": web.unknown[:],
                 "work_writes": [f"{m} {p}" for m, p, _ in obs.work_writes],
-                "unknown_routes": work.unknown[:],
+                "unknown_routes": [*work.unknown, *gateway.unknown],
                 "max_tools": max((c["tools"] for c in calls if c["agent"] == ORCHESTRATOR),
                                  default=0),
                 "pack_events": events,
@@ -1289,6 +1306,12 @@ def scripted_problems(rows: list[dict[str, Any]]) -> list[str]:
         if r.get("web_unknown"):
             out.append(f"{where}: a web page has no fixture {r['web_unknown']}")
     return out
+
+
+def _args_rows(calls: Any) -> list[dict[str, Any]]:
+    """``[{"tool", "args"}]`` of *calls* (name, arguments, result), JSON-safe."""
+    return [{"tool": str(name), "args": json.loads(json.dumps(args or {}, default=str))}
+            for name, args, _ in calls]
 
 
 def runnable(scenarios: tuple[Scenario, ...]) -> tuple[Scenario, ...]:
