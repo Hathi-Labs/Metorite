@@ -1769,6 +1769,20 @@ start. So set the same value in the env file of both units, reload
 `acb-gateway`, and restart `acb-agent-edge`. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`MCP_LIST_CACHE_ORGS` keeps the `tools/list` answer of each MCP server of a
+chat in the memory of the process for 300 s (task 6410). The first load of a
+later run of the same org and the same server config takes it, so the connect
+waits for `initialize` only, and sends no ping and no list. A server with a skill pin
+and a `link` row always read the live list. The cache key holds the org, so
+one org never reads the list of another. One `mcp.list_cache` line names the
+server, the hit and the ms of the connect.
+
+`*` lists every org, and the default is empty. Empty keeps the old path, and
+nothing reads or writes the cache. Its one reader is
+`orchestrator._maf_mcp.list_cache_org_allowed`, which `attach_mcp_tools` asks
+on each turn, on the run's org. A reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `MCP_MAIL_PRECEDENCE_ORGS` turns on the precedence rule of a connected server
 over a sticky mail pack (`chat_connected_systems.md` §3.4, CSY-4). For each
 listed org, a turn whose words name an attachable MCP server evicts each sticky
