@@ -97,9 +97,7 @@ BOX_SWITCHES: dict[str, str] = {
     # those of evals/one_assistant_measure/prod_flags.json, which the nightly
     # eval mirrors. Without TOOL_PACKS, the orchestrator gives each mail and
     # Projects job to a slow sub-agent. TOOL_PACKS_ORGS=* and STUDIO_ORGS=*
-    # come from the snapshot of the org lists. The routing switches of the
-    # model map (AI_TIER_ROUTING, AI_TURN_KIND_PARALLEL,
-    # AI_REASONING_OFF_AGENTS) stay off Aroh: they need their own decision.
+    # come from the snapshot of the org lists.
     # Fence: tests/unit/test_aroh_chat_switches.py.
     "TOOL_PACKS": (
         "email,email-setup,crm-records,projects,projects-plan,projects-structure,"
@@ -113,6 +111,16 @@ BOX_SWITCHES: dict[str, str] = {
     "NARROWING_AGENTS": "email-assistant",
     "CONTEXT_RECENCY": "true",
     "CHAT_DURABLE_ASKS": "true",
+    # The routing switches of Metorite production (task 6410, change 3). The
+    # values are those of prod_flags.json. Ishaan decided it (D270). The eval
+    # A/B of 2026-12-20 gave a median of 12.3 s against 13.4 s, and a p90 of
+    # 31.1 s against 45.2 s, with the same accuracy. SYSTEM_ONE_ON_DECIDE
+    # needs DECIDE_ENABLED of decide.env. Without it, each item falls back
+    # to tier-fast. Fence: tests/unit/test_aroh_chat_switches.py.
+    "AI_TIER_ROUTING": "*",
+    "AI_REASONING_OFF_AGENTS": "orchestrator",
+    "AI_TURN_KIND_PARALLEL": "orchestrator",
+    "SYSTEM_ONE_ON_DECIDE": "true",
 }
 
 #: The one box switch of decide.env.
