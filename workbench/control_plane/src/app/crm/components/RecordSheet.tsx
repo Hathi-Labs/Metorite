@@ -123,9 +123,12 @@ export default function RecordSheet({
   tags = null,
   tasks = false,
   map = false,
+  pipelineName = null,
   onDelete,
   ...actions
 }: {
+  /** Task 6102: the lead pipeline of a lead. Null draws no line. */
+  pipelineName?: string | null;
   entity: EntitySlug;
   /** The id in the URL. It is known while the record loads, so the steps stay. */
   id: string;
@@ -265,6 +268,7 @@ export default function RecordSheet({
           tab={tab}
           onTab={onTab}
           companyName={companyName}
+          pipelineName={pipelineName}
           labels={labels}
           onAttach={
             entity === "deals" && typeof record.id === "string"
@@ -368,6 +372,7 @@ export function RecordPage({
   tab,
   onTab,
   companyName,
+  pipelineName = null,
   labels = null,
   onAttach,
   now,
@@ -407,6 +412,8 @@ export function RecordPage({
   onTab: (tab: RecordTab) => void;
   /** The name of a contact's company, which the contact row does not carry. */
   companyName: string | null;
+  /** Task 6102: the lead pipeline of a lead. Null draws no line. */
+  pipelineName?: string | null;
   /** The CRM's names of the entities, for the picker labels (CRM-U16). */
   labels?: SourceLabels | null;
   /** "+ Add contact" on a deal (CRM-U16). Absent on any other record. */
@@ -428,6 +435,9 @@ export function RecordPage({
   const shown = shownRecordTab(entity, tab);
   const status = statuses.find((s) => s.id === record.status_id) ?? null;
   const facts = summaryFacts(entity, record, companyName);
+  if (pipelineName) {
+    facts.push({ key: "pipeline_id", label: "Pipeline", value: { kind: "text", text: pipelineName } });
+  }
   const upcoming = shown === "overview" ? nextOpenActivities(timeline, now) : [];
 
   // A tap on a phone number (CRM-X10a). The offer is a button: the member taps

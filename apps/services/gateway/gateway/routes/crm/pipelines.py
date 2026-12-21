@@ -160,6 +160,7 @@ from gateway.routes.crm.core import (
     pipelines_holding,
     provider_link_context,
     require_deal_pipeline,
+    require_row,
     restored_values_sql,
     router,
     update_row,
@@ -504,8 +505,8 @@ async def _native_pipeline(db: Any, pipeline_id: str) -> Any:
     """The row of a DEAL pipeline. 404 for an unknown pipeline and for a lead
     pipeline (CRM-M4a), 409 ``mirror_mode_settings`` in Mirror mode.
 
-    The rename and the stage routes act on deal pipelines only, so a lead
-    pipeline never takes a deal stage.
+    The stage routes act on deal pipelines only, so a lead pipeline never
+    takes a deal stage. The rename takes both kinds (task 6102).
 
     CRM-Z10c: the lock follows the mode and not ``ext_source``. An org that went
     from Mirror back to Native keeps its imported pipelines, and it may edit
@@ -1223,8 +1224,8 @@ async def rename_pipeline(
             detail=f"A pipeline needs a name of 1 to {MAX_NAME} characters.",
         )
     async with _tenant_session() as db:
-        await rename_pipeline_in(db, user, wanted, name)
-        return await _one(db, wanted)
+        kind = await rename_pipeline_in(db, user, wanted, name)
+        return await _one(db, wanted, PIPELINE_KINDS[kind])
 
 
 async def set_feed_in(
@@ -1285,19 +1286,27 @@ async def _feed_of(db: Any, row: Any) -> dict[str, str] | None:
 
 async def rename_pipeline_in(
     db: Any, user: Any, pipeline_id: str, name: str, *, undoes: str | None = None,
-) -> None:
+) -> str:
     """The write of ``PATCH /crm/pipelines/{id}``, in the caller's
     transaction. The route and the Undo of a rename both call it. It logs
-    one row when the name changes (CRM-M1)."""
-    row = await _native_pipeline(db, pipeline_id)
+    one row when the name changes (CRM-M1). It answers the kind of the
+    pipeline: a lead pipeline renames too (task 6102), behind
+    ``CRM_PIPELINES_ORGS``."""
+    row = await require_row(db, "crm_pipelines", pipeline_id, "Pipeline")
+    kind = str(getattr(row, "kind", "deal") or "deal")
+    if kind == "lead" and not pipelines_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    await assert_writable(db, current_tenant(), "crm_pipelines")
     await update_row(db, "crm_pipelines", pipeline_id, {"name": name}, touch=False)
     if row.name != name:
         await log_change(db, user, Change(
             area="pipeline", action=change_log.CHANGE,
-            summary=f"Renamed the pipeline {quoted(row.name)} to {quoted(name)}",
+            summary=f"Renamed the {'lead ' if kind == 'lead' else ''}pipeline "
+            f"{quoted(row.name)} to {quoted(name)}",
             ladder=change_log.COMPANY, entity_id=str(pipeline_id),
             before={"name": row.name}, after={"name": name},
         ), undoes=undoes)
+    return kind
 
 
 @router.post(
