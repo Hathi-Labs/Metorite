@@ -203,7 +203,8 @@ printf '%s\\n' \\
   $'\\e[2m2026-12-17T01:00:00Z\\e[0m [info     ] agent.stream_run_start agent=assistant actor={FAKE_MAIL} run_id=r1' \\
   "2026-12-17T01:00:01Z [info     ] agent.run_timing agent=assistant ms=4120 first_token_ms=900 model={FAKE_TOKEN}" \\
   "2026-12-17T01:00:02Z [info     ] chat.message text=hello {FAKE_MAIL} ms=7" \\
-  '{{"event":"tool_result.size","timestamp":"2026-12-17T01:00:03Z","chars":2048,"tool":"gmail","user_id":42}}'
+  '{{"event":"tool_result.size","timestamp":"2026-12-17T01:00:03Z","chars":2048,"tool":"gmail","user_id":42}}' \\
+  "shell.feed provider answered provider=email_followups outcome=ok elapsed_ms=812"
 """
 # The SQL helper (task 6365): one row with an address in a name.
 FAKE_SQL = f"""#!/usr/bin/env bash
@@ -717,6 +718,42 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         ("2026-12-17T12:37:51Z [warning  ] member_invite_console_refused  email=jo@x.com status=403 "
          "body=\"{'detail': [{'reason': 'annlee'}]}\"",
          "2026-12-17T12:37:51Z member_invite_console_refused refusal=other status=403"),
+        # Task 6420: the run line of a My Day feed provider. The journal holds
+        # the stdlib message alone. The id, the outcome and the time leave.
+        ("shell.feed provider answered provider=email_followups outcome=ok elapsed_ms=812",
+         "- shell.feed run=answered provider=email_followups outcome=ok elapsed_ms=812"),
+        ("shell.feed provider answered provider=email_followups outcome=absent elapsed_ms=4",
+         "- shell.feed run=answered provider=email_followups outcome=absent elapsed_ms=4"),
+        ("shell.feed provider timed out provider=email_followups elapsed_ms=760",
+         "- shell.feed run=timed_out provider=email_followups elapsed_ms=760"),
+        ("shell.feed provider passed the ceiling provider=email_followups started=yes elapsed_ms=2300",
+         "- shell.feed run=passed_ceiling provider=email_followups started=yes elapsed_ms=2300"),
+        # The class name of the error leaves as error_type. Other text goes.
+        ("shell.feed provider failed provider=email_followups error=OperationalError elapsed_ms=40",
+         "- shell.feed run=failed provider=email_followups error_type=OperationalError elapsed_ms=40"),
+        ("shell.feed provider failed provider=email_followups error=boom elapsed_ms=40",
+         "- shell.feed run=failed provider=email_followups elapsed_ms=40"),
+        ("shell.feed provider failed provider=email_followups error=org_7f3a elapsed_ms=40",
+         "- shell.feed run=failed provider=email_followups elapsed_ms=40"),
+        ("shell.feed provider failed provider=email_followups error=jo@x.com elapsed_ms=40", None),
+        ("shell.feed provider failed provider=email_followups "
+         "error=6f1c2b9e-4d1a-4c55-9f0e-1a2b3c4d5e6f elapsed_ms=40", None),
+        # A field that is not listed goes, and a value of another form goes.
+        ("shell.feed provider answered provider=email_followups user_id=7 model=gemini elapsed_ms=3",
+         "- shell.feed run=answered provider=email_followups elapsed_ms=3"),
+        ("shell.feed provider answered provider=email_followups outcome=jo elapsed_ms=x3",
+         "- shell.feed run=answered provider=email_followups"),
+        # A provider that is not a gated source makes the whole line go: a
+        # made-up id, and the ungated calendar line of each poll.
+        ("shell.feed provider answered provider=jo_smith outcome=ok elapsed_ms=3", None),
+        ("shell.feed provider answered provider=calendar outcome=ok elapsed_ms=3", None),
+        ("shell.feed provider answered outcome=ok elapsed_ms=3", None),
+        # Free text, an address or another event: the whole line goes.
+        ("shell.feed provider answered provider=jo@x.com elapsed_ms=3", None),
+        ("shell.feed provider answered provider=email_followups note='a b' elapsed_ms=3", None),
+        ("shell.feed provider said hello to jo@x.com elapsed_ms=3", None),
+        ("shell.feed mailbox failed provider=email_followups error=OperationalError", None),
+        ("shell.needs provider answered provider=email outcome=ok elapsed_ms=3", None),
     ],
 )
 def test_the_log_filter_keeps_only_listed_events_and_fields(line: str, kept: str | None) -> None:
@@ -735,12 +772,15 @@ def test_agent_logs_sends_only_listed_numbers_to_port_2(agent) -> None:
     port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
     assert "aroh-ops[lg-1]: 2026-12-17T01:00:01Z agent.run_timing agent=assistant ms=4120 first_token_ms=900" in port2
     assert "aroh-ops[lg-1]: 2026-12-17T01:00:03Z tool_result.size chars=2048" in port2
-    assert "aroh-ops[lg-1]: AROH-LOGS-SUMMARY read=4 kept=3 printed=3" in port2
+    # Task 6420: the stdlib run line of a My Day feed provider leaves too.
+    assert ("aroh-ops[lg-1]: - shell.feed run=answered provider=email_followups "
+            "outcome=ok elapsed_ms=812") in port2
+    assert "aroh-ops[lg-1]: AROH-LOGS-SUMMARY read=5 kept=4 printed=4" in port2
     assert "aroh-ops[lg-1]: AROH-OPS-END rc=0" in port2
     assert "chat.message" not in port2 and "hello" not in port2
     calls = _calls(tmp)
     assert calls and calls[0].startswith("-u acb-gateway.service --since @")
-    assert md.guest["aroh-ops/result"] == "lg-1 lines=4 rc=0"
+    assert md.guest["aroh-ops/result"] == "lg-1 lines=5 rc=0"
     serial = (tmp / "serial.log").read_text(encoding="utf-8")
     assert "AROH-OPS id=lg-1 cmd=logs by=dev.box phase=done rc=0" in serial
     assert "agent.run_timing" not in serial  # the rows go to port 2 only
