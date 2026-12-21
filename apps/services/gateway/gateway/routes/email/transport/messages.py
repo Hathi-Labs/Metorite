@@ -1170,18 +1170,23 @@ async def _hydrate_opened_body(
             same = await still_the_mail(db, message_id, stored)
             if store_body and same and live_draft:
                 # The body alone: the files and the flag stay as they are.
+                # Only over the body that the open read (review round 1): a
+                # save of the draft meanwhile wrote a newer body, and this
+                # read of the provider is older than that save.
                 await db.execute(
                     text(
                         f"""UPDATE email_messages
                            SET body_text = :bt, {html_tier.COLD_SAFE_HTML_SET},
                                updated_at = now()
-                           WHERE id = :id"""
+                           WHERE id = :id
+                             AND COALESCE(body_text, '') = :seen"""
                     ),
                     {
                         "id": message_id,
                         "bt": strip_nul(body_text),
                         "bh": strip_nul(body_html),
                         "html_cold_before": html_tier.cold_before(),
+                        "seen": getattr(row, "body_text", None) or "",
                     },
                 )
             elif store_body and same:
@@ -1318,7 +1323,11 @@ async def get_message(
                 built = found
                 live_draft = draft_read
             except HTTPException:
-                raise
+                # A draft with a stored body opens as before (review round 1):
+                # the lookup checks the `manage` level, and a member with a
+                # `read` grant on a shared mailbox must still open the draft.
+                if empty:
+                    raise
             except _SkipDraftRead:
                 pass
             except Exception as exc:  # noqa: BLE001

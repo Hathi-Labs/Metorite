@@ -27,7 +27,9 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
+from fastapi import HTTPException
 from acb_common import tenant_redis as tr
 from acb_common.settings import get_settings
 from acb_common.tenant_redis import TenantRedis
@@ -160,6 +162,10 @@ def world(promoted, app_engine, monkeypatch):  # noqa: F811
         async def get_message_body(self, _pmid: str) -> Any:
             # Graph `$select=id,body`: no files, so the flag reads false.
             state["body"] += 1
+            if state.get("error") is not None:
+                raise state["error"]
+            if state.get("before_answer") is not None:
+                state["before_answer"]()
             return SimpleNamespace(body_text=state["text"], body_html=state["html"],
                                    has_attachments=False, attachments=[])
 
@@ -250,3 +256,62 @@ class TestTheOpenOnARealDatabase:
         assert world.state["full"] == 1, "off: the full read of before"
         assert _bodies(world.admin, empty) == ("", HTML), (
             "off: a hot HTML-only open stores no text, as before")
+
+    # Review round 1.
+
+    async def test_a_save_during_the_read_is_not_overwritten(self, world) -> None:
+        mid = _seed(world.admin, org=world.org, account=world.account,
+                    folder="drafts", received_at=HOT, body_text="v0")
+
+        def _save_v2() -> None:
+            with world.admin.begin() as c:
+                c.execute(text("UPDATE email_messages SET body_text = 'v2 saved' "
+                               "WHERE id = CAST(:m AS uuid)"), {"m": mid})
+
+        world.state["before_answer"] = _save_v2
+        await _open(world, mid)
+        assert _bodies(world.admin, mid)[0] == "v2 saved", (
+            "the open wrote an older provider body over a newer save")
+
+    async def test_a_provider_404_shows_the_stored_body(self, world) -> None:
+        mid = _seed(world.admin, org=world.org, account=world.account,
+                    folder="drafts", received_at=HOT, body_text="stored draft")
+        req = httpx.Request("GET", "https://graph.test/me/messages/x")
+        world.state["error"] = httpx.HTTPStatusError(
+            "gone", request=req, response=httpx.Response(404, request=req))
+        msg = await _open(world, mid)
+        assert msg.body_text == "stored draft"
+        assert _bodies(world.admin, mid)[0] == "stored draft"
+
+    async def test_a_lookup_refusal_still_opens_a_draft_with_a_body(
+        self, world, monkeypatch,
+    ) -> None:
+        """A `read` grant on a shared mailbox passes the open and fails the
+        `manage` lookup of the provider. The draft still opens."""
+        async def _refuse(*_a: Any, **_k: Any) -> Any:
+            raise HTTPException(status_code=404, detail="Message not found")
+
+        monkeypatch.setattr(m, "_provider_for_message", _refuse)
+        mid = _seed(world.admin, org=world.org, account=world.account,
+                    folder="drafts", received_at=HOT, body_text="stored draft")
+        msg = await _open(world, mid)
+        assert msg.body_text == "stored draft"
+        empty = _seed(world.admin, org=world.org, account=world.account,
+                      folder="drafts", received_at=HOT)
+        with pytest.raises(HTTPException):
+            await _open(world, empty)
+
+    async def test_a_checked_mailbox_keeps_its_stored_draft(self, world, monkeypatch) -> None:
+        real = m._provider_for_message
+
+        async def _checked(*a: Any, **k: Any) -> Any:
+            found = await real(*a, **k)
+            found[0].READS_CHECK_STORED_MAIL = True
+            return found
+
+        monkeypatch.setattr(m, "_provider_for_message", _checked)
+        mid = _seed(world.admin, org=world.org, account=world.account,
+                    folder="drafts", received_at=HOT, body_text="stored draft")
+        msg = await _open(world, mid)
+        assert msg.body_text == "stored draft"
+        assert world.state["body"] == 0 and world.state["full"] == 0
