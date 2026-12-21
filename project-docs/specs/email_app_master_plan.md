@@ -1,6 +1,6 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** APR-2 (task 6425) built dark on branch `aroh-apr2-mt-40ce9434`, not merged, with migration 789. APR-3 to APR-5 are not built. Dark behind `EMAIL_APPROVAL_ASK_ORGS` (empty). One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
+> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. APR-3 (task 6426) is built dark on branch `aroh-apr3-mt-8da37fa8`, not merged. APR-4 and APR-5 are not built, and `EMAIL_APPROVAL_ASK_ORGS` (empty) keeps all of it dark. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
 
 > **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Built on branch `chatfix-6226-parked-approve`, not merged. It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
 
@@ -25864,7 +25864,9 @@ A skip in the R8 file is a fail.
 
 ## 26. Approval asks in Needs Reply (AROH-APR, task 6421, 2026-12-21)
 
-**Status.** Specified 2026-12-21, and verified against code at `origin/main` `30047d763f`. APR-2 (task 6425) built dark on 2026-12-21 on branch `aroh-apr2-mt-40ce9434`, not merged. It adds migration 789 (`email_thread_status.approval_ask`), the flag, the reader `approval_ask.approval_ask_on`, the question, the writer and 12 eval cases. APR-3 to APR-5 are not built. Dark behind `EMAIL_APPROVAL_ASK_ORGS`, which is empty by default.
+**Status.** Specified 2026-12-21, and verified against code at `origin/main` `30047d763f`. PR 4722 (`d05ad6b0a1`) merged APR-2 (task 6425) dark, with migration 789 (`email_thread_status.approval_ask`). It adds the flag, the reader `approval_ask.approval_ask_on`, the question and the writer. It also adds 14 eval cases and the 8 rule-match twins `ap01rm` to `ap08rm`.
+
+APR-3 (task 6426) is built dark on branch `aroh-apr3-mt-8da37fa8` on 2026-12-21, not merged. It builds §26.4 items 1 to 4: the read order, the cut, the fact, the why line and the weight. APR-4 and APR-5 are not built. `EMAIL_APPROVAL_ASK_ORGS` keeps all of it dark, and it is empty by default.
 
 **Why.** Ishaan, 2026-12-21: "Bring approval category ... so that we don't create multiple copies." A senior executive on Aroh gets 200 to 300 mails a day, and most of them name the executive on Cc only. An approval request then sinks among the other Needs Reply threads.
 
@@ -25917,7 +25919,7 @@ So one column is the smallest option.
 3. The mark goes with the verdict to the writer. One path is `write_thread_status`. The other is `_determined_matches`, `_projection_of` and `_write_projection`.
 4. The other writers do not write the column. They are Mark done, Dismiss, Reopen, Fix, the filed FYI write, the follow-up job and the task link.
 5. Each reader shows the mark only with the status `NEEDS_REPLY`, so an old mark on a closed thread shows nowhere.
-6. With the flag on, each projection write names the column, and only a decided status with a mark writes TRUE. APR-2 fix round 3 added this item on 2026-12-21. `approval_ask.write_mark` gives the mark to `_projection_of` and to `write_thread_status`. A plain rule match, the fallback of `_resolve_on`, a self-only thread and a verdict with no mark write NULL. With the flag off, the statement stays the same.
+6. With the flag on, each projection write names the column, and only a decided status with a mark writes TRUE. APR-2 fix round 3 added this item on 2026-12-21. `approval_ask.write_mark` gives the mark to `_projection_of` and to `write_thread_status`. A plain rule match, the fallback of `_resolve_on`, a self-only thread and a verdict with no mark write NULL. With the flag off, the statement stays the same. With Mark done on, a held row keeps its mark (`mark_done.keep_held_expression`), and other rows take the new mark.
 
 ### 26.4 My Day and Email
 
@@ -25928,6 +25930,8 @@ So one column is the smallest option.
 5. `GET /email/messages/facets` gives the count `approval` for a listed org. `GET /email/messages` takes `approval=true` and keeps the mail of marked Needs Reply threads.
 6. `searchFilters.ts` gets the flag kind `approval` and the term `is:approval`. `QuickFilters.tsx` shows "Approval" after "Needs reply". The row shows a chip only with a count, so the chip stays hidden with the flag off.
 7. The chip uses the chip control and the colour tokens of `DESIGN_SYSTEM.md`. It adds no colour and no palette, bell, assistant rail or ⌘K listener (R9).
+
+**APR-3 as built (2026-12-21).** `needs_reply_threads` is the one place that reads the flag. With the flag on, each of its rows holds `approval_ask`, so each `needs_reply` signal holds the fact as True or False. With the flag off, no row holds it, and no later step changes. The needs rows keep their shape, and the mark changes no fingerprint. The time of the why line uses the 24-hour clock of My Day (`feed._clock`).
 
 ### 26.5 The flag
 
