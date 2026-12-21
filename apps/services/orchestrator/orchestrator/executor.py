@@ -28,6 +28,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import contextvars
+import copy
 import dataclasses
 import functools
 import json
@@ -2722,6 +2723,9 @@ def _log_request_tools_view(agents: list[Any], agent_name: str) -> list[Any]:
     only a tool of its own request and never loads a pack."""
     if not agents:
         return agents
+    # Task 6391: the Gemini adapter, for each agent, before the two views
+    # below. The HRD-1 view stays last.
+    agents = _gemini_view(agents, agent_name)
     if agent_name == _PACK_AGENT:
         try:
             from agent_framework import Agent
@@ -2765,6 +2769,34 @@ def _unknown_tool_view(agents: list[Any], *, step: bool) -> list[Any]:
         agents[0] = agent_with_providers(agents[0], [UnknownToolProvider(step=step)])
     except Exception as exc:  # the better text never costs the turn
         _log.warning("executor.unknown_tool_view_off", error_type=type(exc).__name__)
+    return agents
+
+
+def _gemini_view(agents: list[Any], agent_name: str) -> list[Any]:
+    """*agents*, with the first one on a per-run view that carries
+    ``acb_skills.gemini_adapter.GeminiAdapterProvider`` (task 6391).
+
+    The ONE hook of the Gemini request shape. The stream run of each agent
+    (:func:`_log_request_tools_view`) and each batch run
+    (:func:`_assemble_batch_agents`) call it. The adapter changes a model
+    step only when a Gemini model serves it, so a Claude run sends the same
+    bytes as before (fence: ``tests/unit/test_gemini_adapter.py``). A
+    Copilot SDK agent is not a MAF ``Agent``, so it gets no view. Never
+    raises: a fault leaves the run as before."""
+    if not agents:
+        return agents
+    try:
+        from agent_framework import Agent
+
+        if not isinstance(agents[0], Agent):
+            return agents
+        from acb_skills.gemini_adapter import GeminiAdapterProvider
+
+        from orchestrator._native_run_context import agent_with_providers
+
+        agents[0] = agent_with_providers(agents[0], [GeminiAdapterProvider(agent_name)])
+    except Exception as exc:  # the request shape never costs the turn
+        _log.warning("executor.gemini_view_off", error_type=type(exc).__name__)
     return agents
 
 
@@ -4311,6 +4343,59 @@ async def _load_agent_off_loop(agent_name: str, **kwargs: Any) -> Any:
         )
 
 
+def _open_answer_count(organization_id: str | None) -> None:
+    """Open the count of the answer limits for this chat turn (task 6367).
+
+    Only a top-level chat answer calls it. With both limit flags off for the
+    org it opens nothing. *organization_id* is the server's value of the run,
+    never request input. It never raises.
+    """
+    with contextlib.suppress(Exception):
+        from orchestrator.answer_limits import open_answer_count
+
+        open_answer_count(organization_id)
+
+
+def _handoff_guarded(fn: Any) -> Any:
+    """The hand-off guard of the streaming seam (task 6367, Aroh).
+
+    The specialist tools and ``delegate_to_agent`` come straight to
+    :func:`_run_sub_agent_streaming`, and until now no cycle or depth rule
+    covered them. With ``CHAT_HANDOFF_GUARD_ORGS`` on for the run's org,
+    ``acb_skills.agent_tools.handoff_enter`` asks ``_delegation_refusal``
+    before any work, and grows ``_delegation_chain`` for the length of the
+    sub-run. The token is reset in the ``finally``.
+
+    ``call_agent`` and each branch of a fan-out ask the rule and grow the
+    chain first, so they pass ``chain_recorded=True`` and the seam does not
+    ask a second time. With the flag off ``handoff_enter`` gives None, and
+    the seam runs as before. Fence: ``tests/unit/test_chat_runaway.py``.
+    """
+
+    @functools.wraps(fn)
+    async def _guarded(*args: Any, chain_recorded: bool = False, **kwargs: Any) -> str:
+        token = None
+        if not chain_recorded:
+            from acb_skills.agent_tools import handoff_enter
+
+            agent_name = args[0] if args else kwargs.get("agent_name", "")
+            entered = handoff_enter(str(agent_name))
+            if isinstance(entered, str):
+                return entered
+            token = entered
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            if token is not None:
+                from acb_skills.agent_tools import _delegation_chain
+
+                with contextlib.suppress(Exception):
+                    _delegation_chain.reset(token)
+
+    return _guarded
+
+
+@_handoff_guarded
 async def _run_sub_agent_streaming(
     agent_name: str,
     message_str: str,
@@ -6959,6 +7044,9 @@ async def _assemble_batch_agents(
     # CRM-Q32-5: the CRM facts block, read as the member.
     run_tools = await _add_crm_facts_block(agents, run_tools, no_egress=no_egress)
     _log_agent_tools_resolved(agent_name, agents, own_tools)
+    # Task 6391: the Gemini adapter. It changes a request only when Gemini
+    # serves it. It goes before the HRD-1 view, which stays last.
+    agents = _gemini_view(agents, agent_name)
     # HRD-1b: the model never reads MAF's "not found" text in a batch run.
     agents = _unknown_tool_view(agents, step=step)
     # WS-47 WAC-P3: the org's MCP servers, exactly as the stream path adds
@@ -7055,6 +7143,11 @@ async def run_agent(
     # Task 6368: a top run opens the turn, and a nested run joins its
     # parent's. A budget refusal in any run of the turn stops them all.
     _turn = _budget_stop.open_turn()
+    # Task 6367: a top-level chat answer of the batch path (the WhatsApp
+    # chat sends mode "chat") opens the count of the answer limits. A nested
+    # run joins its parent's count, and any other top-level run has none.
+    if _turn.opened and isinstance(event_payload, dict) and event_payload.get("mode") == "chat":
+        _open_answer_count(organization_id)
     # WS-63 PZ-2: closed in the same finally as the identity.
     _solo_token = _bind_solo_room(solo_room)
     # WS-63 PZ-6a: True only for a solo run. ``_run_agent_inner`` closes it
@@ -8601,6 +8694,10 @@ async def run_agent_stream(
     # Task 6368: the turn of the budget stop. A top run opens it, and a
     # nested run joins it. Closed in this generator's finally.
     _budget_turn = _budget_stop.open_turn()
+    # Task 6367: the member's chat answer opens the count of the answer
+    # limits. A nested run joins the count of its parent's turn.
+    if _budget_turn.opened:
+        _open_answer_count(organization_id)
 
     # ── Run correlation (E2 observability) ─────────────────────────────────
     # Bind run_id/thread_id/agent/user into structlog contextvars so EVERY log
@@ -10167,6 +10264,42 @@ async def run_agent_stream(
                                 closing_line=bool(_nt_events),
                                 last_updates=[f"{s}x{n}" for s, n in _n_shapes],
                             )
+                        # Task 6369: with CHAT_EMPTY_CLOSE_ORGS on, ONE more
+                        # call with tools off writes the answer from the tool
+                        # results. The closing line goes only if it fails.
+                        if _nt_events and _chat_empty_close_on():
+                            from orchestrator import chat_empty_close as _cec
+
+                            _cl: dict[str, Any] = {}
+                            try:
+                                # A loaded session gives the earlier turns.
+                                _cl_msgs = _cec.closing_messages(
+                                    _native_input, _n_updates,
+                                    _cec.session_messages(_session_turn),
+                                )
+                                _cl_view = _with_tier_policy(
+                                    _agent_for_run(agent, _native_ctx), _tier_run,
+                                )
+                            except Exception as _cl_exc:
+                                _cl = {"ok": False, "chars": 0,
+                                       "reason": type(_cl_exc).__name__}
+                            else:
+                                async for _ev in _cec.closing_answer_events(
+                                    _cl_view, _cl_msgs, run_id, _cl,
+                                ):
+                                    yield _sse(_ev)
+                            _log.warning(
+                                "executor.native_no_text_closed",
+                                agent=agent_name, run_id=run_id,
+                                ok=bool(_cl.get("ok")),
+                                chars=int(_cl.get("chars") or 0),
+                                reason=_cl.get("reason") or None,
+                            )
+                            if _cl.get("ok"):
+                                _nt_events = []
+                                _close_native_session(
+                                    _session_turn, str(_cl.get("text") or ""),
+                                )
                         for _ev in _nt_events:
                             yield _sse(_ev)
                         # WS-43t2: only a run that finished saves its
@@ -13445,13 +13578,30 @@ def _retry_policy(policy: Any) -> Any:
 
 
 def _with_tier_policy(view: Any, policy: Any) -> Any:
-    """*view*, or a per-run copy that carries the tier policy's provider."""
+    """*view*, or a per-run copy that carries the tier policy's provider.
+
+    Task 6391 (review P1): the Gemini adapter of :func:`_gemini_view` moves
+    AFTER the tier policy, so its middleware runs inside the policy's. The
+    policy then sets its turn-wide ``reasoning_effort`` first (thinking off,
+    ``AI_REASONING_OFF_AGENTS``), and the adapter keeps it. A view with no
+    adapter gets the policy at the end, as before."""
     if policy is None:
         return view
+    from acb_skills.gemini_adapter import GeminiAdapterProvider
     from acb_skills.tier_policy import TierPolicyProvider
     from orchestrator._native_run_context import agent_with_providers
 
-    return agent_with_providers(view, [TierPolicyProvider(policy)])
+    providers = list(getattr(view, "context_providers", None) or [])
+    adapters = [p for p in providers if isinstance(p, GeminiAdapterProvider)]
+    if not adapters:
+        return agent_with_providers(view, [TierPolicyProvider(policy)])
+    moved = copy.copy(view)
+    moved.context_providers = [
+        *(p for p in providers if not isinstance(p, GeminiAdapterProvider)),
+        TierPolicyProvider(policy),
+        *adapters,
+    ]
+    return moved
 
 
 def _cap_structured_history(
@@ -14246,6 +14396,20 @@ def _native_no_text_end(
         return events, True
     except Exception:  # a closing line never costs the turn
         return [], False
+
+
+def _chat_empty_close_on() -> bool:
+    """True when the run's bound org takes the closing call (task 6369).
+
+    It asks ``chat_empty_close.chat_empty_close_on``, the one reader of
+    ``CHAT_EMPTY_CLOSE_ORGS``. A fault reads as off.
+    """
+    try:
+        from orchestrator.chat_empty_close import chat_empty_close_on
+
+        return chat_empty_close_on()
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------------------
