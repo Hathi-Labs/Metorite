@@ -438,10 +438,13 @@ async def _projection_of(
     ``(status, reason, label, mark)`` that the projection writes, or None for
     a row with no thread. It writes nothing.
 
-    ``mark`` (APR-2) is the keyword of the approval mark that the chosen
-    match holds (``approval_ask.match_carry``), or ``{}``. Only the
-    determined match of the resolver holds one, and only when its verdict
-    asked the mark. A self-only thread is FYI with no ask, so it gets ``{}``."""
+    ``mark`` (APR-2) is the keyword of the approval mark for the writer
+    (``approval_ask.write_mark``). With the flag off it is ``{}``. With the
+    flag on it is the mark of the chosen match when the decided status
+    holds one (only the determined match of the resolver can). Every other
+    projection gets the mark None, so the writer writes NULL: a plain rule
+    match, the fallback of ``_resolve_on`` and a self-only thread (APR-2
+    fix round 3)."""
     thread_id = getattr(message_row, "thread_id", None)
     if not thread_id:
         return None
@@ -462,7 +465,8 @@ async def _projection_of(
             db, account_id, thread_id):
         chosen, status, reason, mark = "FYI", "FYI", SELF_ONLY_REASON, {}
     return (status, reason or "Auto-classified",
-            _THREAD_STATUS_MAP[chosen][1] if chosen else None, mark)
+            _THREAD_STATUS_MAP[chosen][1] if chosen else None,
+            approval_ask.write_mark(mark))
 
 
 async def _write_projection(
@@ -2226,8 +2230,10 @@ async def write_thread_status(
     next cycle decides the thread again.
 
     APR-2: a verdict that asked the approval mark (an
-    :class:`approval_ask.Verdict`) takes its mark to the writer. A plain
-    verdict and a self-only thread write no mark."""
+    :class:`approval_ask.Verdict`) takes its mark to the writer. With the
+    flag on, a plain verdict and a self-only thread write the mark None, so
+    the column is NULL (``approval_ask.write_mark``). With the flag off they
+    write no mark, as before."""
     ctx = read.ctx
     if read.self_only:
         # D-EM-27: mail between the member's own mailboxes is never open. It
@@ -2261,7 +2267,8 @@ async def write_thread_status(
         ctx.last_message_at, reason,
         preserve_done=(read.trigger in ("inbound", "backfill")),
         guard=True, seen_at=read.seen_at,
-        **({} if read.self_only else approval_ask.carry(verdict)))
+        **approval_ask.write_mark(
+            {} if read.self_only else approval_ask.carry(verdict)))
     if not written:
         _log.info("email.thread_status_write_voided",
                   account_id=read.account_id, thread_id=read.thread_id)

@@ -25882,7 +25882,7 @@ Not in scope:
 - No row in `/approvals` or `/waiting`. Task 1615 (`waiting_on_me.md`) owns those lists. A later amendment of that spec may add a mail kind.
 - No backfill job. A thread gets the mark at its next status ask. A Reclassify by the member asks each thread of the Reply Zero backfill again. The new-mail floor of §10.4.8 item 7 limits that backfill. So a Reclassify fills the mark on those threads only.
 - No change to `email_insights`, and no change to the Reach class of `needs_reply`.
-- An approval ask from a sender of the owner's own organisation gets no mark in APR-2. The approval guidance reads only an ask from the other party. `build_thread_context` reads such a thread as `our_side_last`, and `write_thread_status` then forces AWAITING. The job path writes NEEDS_REPLY only when the model answers REPLY, and it then clears the mark (§26.2 item 8). Task 6430 (APR-6) owns the change.
+- An approval ask from a sender of the owner's own organisation gets no mark in APR-2. The approval guidance reads only an ask from the other party. `build_thread_context` reads such a thread as `our_side_last`, and `write_thread_status` then forces AWAITING. The job path can still write NEEDS_REPLY, from a REPLY answer or from a REPLY rule match. With the flag on, each such write clears the mark (§26.3 item 6). Task 6430 (APR-6) owns the change.
 
 **What the audit checked and did not reuse (2026-12-21).** No mark of an ask type exists on a mail. An "Approval" AI rule cannot fire on a thread with a status (`replyzero._determined_matches`), and it writes a provider label. `email_insights` is a separate model call per message, with its own opt-in. The capture "Task" category needs a member act. A local category can lose to a provider sync.
 
@@ -25910,6 +25910,7 @@ So one column is the smallest option.
 3. The mark goes with the verdict to the writer. One path is `write_thread_status`. The other is `_determined_matches`, `_projection_of` and `_write_projection`.
 4. The other writers do not write the column. They are Mark done, Dismiss, Reopen, Fix, the filed FYI write, the follow-up job and the task link.
 5. Each reader shows the mark only with the status `NEEDS_REPLY`, so an old mark on a closed thread shows nowhere.
+6. With the flag on, each projection write names the column, and only a decided status with a mark writes TRUE. APR-2 fix round 3 added this item on 2026-12-21. `approval_ask.write_mark` gives the mark to `_projection_of` and to `write_thread_status`. A plain rule match, the fallback of `_resolve_on`, a self-only thread and a verdict with no mark write NULL. With the flag off, the statement stays the same.
 
 ### 26.4 My Day and Email
 

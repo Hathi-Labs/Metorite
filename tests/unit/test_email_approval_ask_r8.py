@@ -21,7 +21,10 @@ Mutations this file catches (R7):
   ``test_a_missing_or_unreadable_mark_writes_nothing``;
 * ``_projection_of`` or ``_write_projection`` drops the mark ->
   ``test_the_resolver_projection_stores_the_mark``;
-* another writer clears the column -> ``test_a_writer_with_no_mark_keeps_the_column``;
+* another writer clears the column, or a plain rule match keeps an old TRUE
+  -> ``test_a_writer_with_no_mark_keeps_the_column``;
+* the fallback of ``_resolve_on`` keeps an old TRUE (§26.3 item 6) ->
+  ``test_the_fallback_of_the_resolver_clears_an_old_mark``;
 * an old TRUE stays when the owner's side sent last (§26.2 item 8) ->
   ``test_the_job_path_clears_an_old_mark_when_the_owners_side_sent_last``.
 
@@ -101,22 +104,23 @@ class _Console:
     """A fake ``console_resolve.decide_on_console``: the wire of the Console
     door. It answers 200 with the status choice, and with the approval
     boolean at ``p`` when the request asks it. ``p`` may be ``MISSING`` (no
-    answer) or ``NO_PROBABILITY`` (a boolean with no probability)."""
+    answer) or ``NO_PROBABILITY`` (a boolean with no probability). A
+    ``status`` of None sends no status answer."""
 
-    def __init__(self, status: str = "REPLY", p: Any = 0.9) -> None:
+    def __init__(self, status: str | None = "REPLY", p: Any = 0.9) -> None:
         self.status, self.p = status, p
         self.calls: list[dict[str, Any]] = []
 
     async def __call__(self, payload, **kwargs):
         self.calls.append(payload)
-        answers: dict[str, Any] = {
-            "status": {
+        answers: dict[str, Any] = {}
+        if self.status is not None:
+            answers["status"] = {
                 "type": "choice",
                 "choice": self.status,
                 "probabilities": {self.status: 0.9},
                 "confidence": 0.9,
             }
-        }
         if "approval" in payload["questions"] and self.p != MISSING:
             answers["approval"] = {"type": "boolean"}
             if self.p != NO_PROBABILITY:
@@ -217,6 +221,33 @@ def _message(db, mid: str) -> Any:
         return c.execute(
             text("SELECT * FROM email_messages WHERE id = CAST(:m AS uuid)"), {"m": mid}
         ).one()
+
+
+def _reply_rule(db, box: str) -> dict[str, Any]:
+    """The ONE enabled conversation rule of the mailbox: Needs Reply. Returns
+    its plain rule match, as the per-message pick gives it."""
+    with db.admin_engine.begin() as c:
+        rid = str(
+            c.execute(
+                text(
+                    "INSERT INTO email_rules (account_id, name, instructions, enabled, "
+                    "system_type, organization_id) VALUES (CAST(:a AS uuid), 'Needs Reply', "
+                    "'Mail that needs my answer', true, 'REPLY', CAST(:o AS uuid)) RETURNING id"
+                ),
+                {"a": box, "o": db.org_b},
+            ).scalar_one()
+        )
+        c.execute(
+            text(
+                "INSERT INTO email_actions (rule_id, type, label, organization_id) "
+                "VALUES (CAST(:r AS uuid), 'LABEL', 'Needs Reply', CAST(:o AS uuid))"
+            ),
+            {"r": rid, "o": db.org_b},
+        )
+    return {
+        "rule": {"id": rid, "name": "Needs Reply", "system_type": "REPLY"},
+        "reason": "rule match",
+    }
 
 
 def _status_row(db, box: str, thread: str, mid: str) -> None:
@@ -377,8 +408,10 @@ async def test_a_later_decided_write_replaces_the_mark(db, monkeypatch) -> None:
 
 
 async def test_a_writer_with_no_mark_keeps_the_column(db, monkeypatch) -> None:
-    """§26.3 item 4: a writer with no mark (here a projection of a plain
-    rule match) does not name the column, so the stored mark stays."""
+    """§26.3 item 4: a writer with no mark (Mark done, Fix and the others
+    call the writer so) does not name the column, so the stored mark stays.
+    §26.3 item 6: a projection of a plain rule match names it, and writes
+    NULL."""
     from gateway.routes.email.automation import replyzero
 
     _flag(monkeypatch, db.org_b)
@@ -390,11 +423,18 @@ async def test_a_writer_with_no_mark_keeps_the_column(db, monkeypatch) -> None:
         message = c.execute(
             text("SELECT * FROM email_messages WHERE id = CAST(:m AS uuid)"), {"m": mid}
         ).one()
+    async with _session(db) as s:
+        assert await replyzero._upsert_thread_status(
+            s, box, thread, "AWAITING", message.id, message.received_at, "Fix correction"
+        )
+    row = _row(db, box, thread)
+    assert (row.status, row.approval_ask) == ("AWAITING", True)
+
     match = {"rule": {"system_type": "AWAITING_REPLY", "name": "Awaiting Reply"}, "reason": "ai"}
     async with _session(db) as s:
         await replyzero.project_reply_status_from_matches(s, box, message, [match])
     row = _row(db, box, thread)
-    assert (row.status, row.approval_ask) == ("AWAITING", True)
+    assert (row.status, row.approval_ask) == ("AWAITING", None)
 
 
 async def test_the_resolver_projection_stores_the_mark(db, monkeypatch) -> None:
@@ -475,3 +515,65 @@ async def test_the_job_path_clears_an_old_mark_when_the_owners_side_sent_last(
     assert set(call["questions"]) == {"status"}
     row = _row(db, box, thread)
     assert (row.status, row.approval_ask) == ("NEEDS_REPLY", None)
+
+
+@pytest.mark.parametrize("ask", ["no_rule_for_the_status", "ask_error", "undecided"])
+async def test_the_fallback_of_the_resolver_clears_an_old_mark(db, monkeypatch, ask) -> None:
+    """APR-2 fix round 3 (§26.3 item 6), the verifier's case. A row holds
+    NEEDS_REPLY with ``approval_ask = true``, and the owner answers. The only
+    rule is REPLY. The decided status has no enabled rule (AWAITING_REPLY),
+    the ask fails, or the ask is undecided. Then the plain rule match
+    writes NEEDS_REPLY, and the column must be NULL."""
+    from gateway.routes.email.automation import approval_ask as apr
+    from gateway.routes.email.automation import replyzero
+    from gateway.routes.email.automation.engine import DecisionUnavailable
+
+    _flag(monkeypatch, db.org_b)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    rule_match = _reply_rule(db, box)
+    thread, mid = _thread(db, box)
+    target = {"id": None, "name": "Needs Reply", "system_type": "REPLY"}
+    async with _session(db) as s:
+        matches = await replyzero._determined_matches(
+            s, None, box, thread, "REPLY", target, [], approval=True
+        )
+        await replyzero.project_reply_status_from_matches(s, box, _message(db, mid), matches)
+    assert _row(db, box, thread).approval_ask is True
+
+    message = _message(db, _reply(db, box, thread))
+    fake = _fake(monkeypatch, status=None if ask == "undecided" else "AWAITING_REPLY")
+    if ask == "ask_error":
+
+        async def _fail(*_a, **_kw):
+            raise RuntimeError("the ask failed")
+
+        monkeypatch.setattr(replyzero, "_llm_determine_thread_status", _fail)
+    async with _session(db) as s:
+        first = await replyzero.read_status_first(s, box, message)
+    assert first is not None and first.conversation and set(first.rules) == {"REPLY"}
+    assert first.seen.approval is apr.CLEAR
+    async with _as_member(db, db.org_b):
+        if ask == "undecided":
+            # The Console answers no `status`, so the real parse voids it.
+            with pytest.raises(DecisionUnavailable):
+                await replyzero.ask_status_first(first)
+            status = None
+        else:
+            status = await replyzero.ask_status_first(first)
+    async with _session(db) as s:
+        if status is None:
+            # The runner skips the row (D-EM-8). A re-run, such as Process
+            # past, projects the raw per-message match.
+            resolved = [rule_match]
+        else:
+            resolved = await replyzero._resolve_on(
+                s, box, message, [rule_match], provider=None, first=first, status=status
+            )
+            assert resolved == [rule_match]
+        await replyzero.project_reply_status_from_matches(s, box, message, resolved)
+
+    if ask != "ask_error":
+        (call,) = fake.calls
+        assert set(call["questions"]) == {"status"}
+    row = _row(db, box, thread)
+    assert (row.status, row.reason, row.approval_ask) == ("NEEDS_REPLY", "rule match", None)

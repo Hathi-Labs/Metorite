@@ -20,6 +20,9 @@ This module holds the parts that the status path shares:
   values reads it as before.
 - :func:`carry` gives the keyword of the mark for the next step, or ``{}``.
   With the flag off each call keeps the arguments of before, byte for byte.
+- :func:`write_mark` gives the keyword of the mark for a status WRITE. With
+  the flag on, each write of a status names the column, and only a decided
+  status with a mark writes TRUE (§26.3 item 6).
 
 The one writer of the column is ``replyzero._upsert_thread_status`` (§26.3).
 """
@@ -183,3 +186,19 @@ def match_carry(match: dict[str, Any] | None) -> dict[str, Any]:
     if match and MATCH_KEY in match:
         return {KEYWORD: match[MATCH_KEY]}
     return {}
+
+
+def write_mark(mark: dict[str, Any]) -> dict[str, Any]:
+    """The keyword of the mark for a status write (APR-2 fix round 3).
+
+    *mark* is :func:`carry` of a decided verdict, or :func:`match_carry` of
+    the chosen match, or ``{}`` when no decided status holds a mark. With the
+    flag off it gives ``{}``, so the write is the old one, byte for byte.
+    With the flag on it gives *mark*, or the mark None. The writer then
+    writes NULL, so no older TRUE stays on a row that a rule match, a
+    fallback or a self-only thread wrote. It reads the flag once, and it
+    reads no row.
+    """
+    if not approval_ask_on():
+        return {}
+    return mark or {KEYWORD: None}

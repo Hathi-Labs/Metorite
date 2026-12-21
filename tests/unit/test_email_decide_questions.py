@@ -1664,7 +1664,8 @@ async def test_the_determined_match_carries_the_mark_to_the_projection(
     monkeypatch, tenant,
 ) -> None:
     """§26.3 item 3: `_determined_matches`, `_projection_of` and
-    `_write_projection` take the mark to the writer. With no mark, no key."""
+    `_write_projection` take the mark to the writer (flag on)."""
+    _approval_flag(monkeypatch, ORG)
     monkeypatch.setattr(rz, "_restore_conversation_messages", AsyncMock())
     monkeypatch.setattr(rz, "_thread_is_self_only", AsyncMock(return_value=False))
     plain = await rz._determined_matches(AsyncMock(), None, ACC, "t1", "REPLY", _TARGET, [])
@@ -1674,7 +1675,6 @@ async def test_the_determined_match_carries_the_mark_to_the_projection(
     row = SimpleNamespace(thread_id="t1", id="m1", received_at=None)
     plan = await rz._projection_of(AsyncMock(), ACC, row, marked)
     assert plan == ("NEEDS_REPLY", "Thread status: REPLY", "Needs Reply", {"approval": True})
-    assert (await rz._projection_of(AsyncMock(), ACC, row, plain))[3] == {}
     upsert = AsyncMock()
     monkeypatch.setattr(rz, "_upsert_thread_status", upsert)
     await rz._write_projection(AsyncMock(), ACC, row, plan)
@@ -1683,19 +1683,47 @@ async def test_the_determined_match_carries_the_mark_to_the_projection(
     assert "approval" not in upsert.await_args.kwargs
 
 
-async def test_a_self_only_thread_drops_the_mark_of_its_match(monkeypatch, tenant) -> None:
+#: A plain rule match of the per-message pick: no decided status, no mark.
+_RULE_MATCH = {"rule": {"system_type": "REPLY", "name": "Needs Reply"}, "reason": "rule match"}
+
+
+@pytest.mark.parametrize(("flag", "mark"), [(ORG, {"approval": None}), ("", {})])
+async def test_a_plain_rule_match_projects_the_mark_none(monkeypatch, tenant, flag, mark) -> None:
+    """APR-2 fix round 3 (§26.3 item 6): with the flag on, a projection of
+    a plain rule match (the fallback of `_resolve_on` too) writes the mark
+    None, so an old TRUE does not stay on NEEDS_REPLY. Off, no mark."""
+    _approval_flag(monkeypatch, flag)
+    monkeypatch.setattr(rz, "_thread_is_self_only", AsyncMock(return_value=False))
+    row = SimpleNamespace(thread_id="t1", id="m1", received_at=None)
+    plan = await rz._projection_of(AsyncMock(), ACC, row, [_RULE_MATCH])
+    assert plan == ("NEEDS_REPLY", "rule match", "Needs Reply", mark)
+    # A determined match with no mark (a plain verdict) projects the same.
+    monkeypatch.setattr(rz, "_restore_conversation_messages", AsyncMock())
+    plain = await rz._determined_matches(AsyncMock(), None, ACC, "t1", "REPLY", _TARGET, [])
+    assert (await rz._projection_of(AsyncMock(), ACC, row, plain))[3] == mark
+
+
+@pytest.mark.parametrize(("flag", "mark"), [(ORG, {"approval": None}), ("", {})])
+async def test_a_self_only_thread_drops_the_mark_of_its_match(
+    monkeypatch, tenant, flag, mark,
+) -> None:
     """D-EM-27 with APR-2: a self-only thread projects FYI, and the mark of
     the determined match does not reach the writer."""
+    _approval_flag(monkeypatch, flag)
     monkeypatch.setattr(rz, "_restore_conversation_messages", AsyncMock())
     monkeypatch.setattr(rz, "_thread_is_self_only", AsyncMock(return_value=True))
     marked = await rz._determined_matches(
         AsyncMock(), None, ACC, "t1", "REPLY", _TARGET, [], approval=True)
     row = SimpleNamespace(thread_id="t1", id="m1", received_at=None)
     plan = await rz._projection_of(AsyncMock(), ACC, row, marked)
-    assert plan == ("FYI", rz.SELF_ONLY_REASON, "FYI", {})
+    assert plan == ("FYI", rz.SELF_ONLY_REASON, "FYI", mark)
 
 
-async def test_write_thread_status_takes_the_mark_of_a_verdict(monkeypatch, tenant) -> None:
+@pytest.mark.parametrize("flag", [ORG, ""])
+async def test_write_thread_status_takes_the_mark_of_a_verdict(monkeypatch, tenant, flag) -> None:
+    """With the flag on, a plain verdict writes the mark None and a Verdict
+    writes its mark. With the flag off, the call is the old one."""
+    _approval_flag(monkeypatch, flag)
     upsert = AsyncMock(return_value=True)
     monkeypatch.setattr(rz, "_upsert_thread_status", upsert)
     ctx = rz.ThreadContext(
@@ -1705,6 +1733,14 @@ async def test_write_thread_status_takes_the_mark_of_a_verdict(monkeypatch, tena
                          acc_email=SECRET_OWNER, about="", model="m", self_only=False)
     assert await rz.write_thread_status(AsyncMock(), read, ("REPLY", True)) == (
         "NEEDS_REPLY", "Needs Reply")
-    assert "approval" not in upsert.await_args.kwargs
-    await rz.write_thread_status(AsyncMock(), read, apr.Verdict("REPLY", True, False))
-    assert upsert.await_args.kwargs["approval"] is False
+    if flag:
+        assert upsert.await_args.kwargs["approval"] is None
+        await rz.write_thread_status(AsyncMock(), read, apr.Verdict("REPLY", True, False))
+        assert upsert.await_args.kwargs["approval"] is False
+    else:
+        assert "approval" not in upsert.await_args.kwargs
+    self_only = rz.StatusRead(account_id=ACC, thread_id="t1", trigger="inbound", ctx=ctx,
+                              acc_email=SECRET_OWNER, about="", model="m", self_only=True)
+    await rz.write_thread_status(AsyncMock(), self_only, None)
+    assert upsert.await_args.args[3] == "FYI"
+    assert upsert.await_args.kwargs.get("approval", "absent") == (None if flag else "absent")
