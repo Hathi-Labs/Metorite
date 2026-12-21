@@ -24,10 +24,10 @@ module holds the store of that step:
   ``routes/admin/team_channel_posts.py`` calls :func:`set_pause`.
 * :func:`recent_posts`, :func:`approved_streak`, :func:`offered_since_edit`
   and :func:`mark_offered` hold the ledger half of Mira's offer
-  (CH-TEAM-2d-2, migration 788). ``routes/workflows/channel_post_offer.py``
+  (CH-TEAM-2d-2, migration 791). ``routes/workflows/channel_post_offer.py``
   calls them.
 * :func:`claim_report` and :func:`open_reports` hold the ledger half of the
-  report of a post at Act and report (CH-TEAM-2f, migration 789). The run
+  report of a post at Act and report (CH-TEAM-2f, migration 792). The run
   (``channel_post._report_sent``) and the sweep
   (``scheduler.scan_channel_reports``) take the same conditional UPDATE of
   ``reported_at``, so exactly one of them files the report.
@@ -191,7 +191,7 @@ UPDATE team_channel_posts
 RETURNING id
 """
 
-# ── CH-TEAM-2f: the report of a post at Act and report (migration 789) ──
+# ── CH-TEAM-2f: the report of a post at Act and report (migration 792) ──
 
 #: The open rows of Act and report: the report is not filed yet.
 _REPORT_OPEN_SQL = (

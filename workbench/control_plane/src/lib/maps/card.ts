@@ -35,11 +35,14 @@
  *    each one to 200 characters and draws it as text. A line past 16,000 characters, or a route with no whole
  *    distance, draws no route and only the points.
  *
+ * 10. **The districts** (MAPS-1b-ii). A map of districts says that they are those of the Census of 2011,
+ *    because India split or renamed many of them later.
+ *
  * Fence: `card.test.ts`.
  */
 import { stageHue } from "@/app/crm/lib/board";
 
-import { validPoint } from "./geo";
+import { hasDistricts, validPoint } from "./geo";
 import { ROUTE_LINE_MAX, SAMPLE_ATTRIBUTION } from "./route";
 import { colorOf, isRecordEntity, type RecordEntity } from "./records";
 import type { MapBasemap, MapColorBy, MapFit, MapMarker } from "./types";
@@ -69,7 +72,11 @@ export const MAP_CARD_HEIGHT = 320;
  */
 export const MAP_CARD_SLOT_PX = MAP_CARD_HEIGHT + 36;
 
-const REGION_KEY = /^(?:IN-[A-Z]{2}|[A-Z]{2})$/;
+/** A state (`IN-KA`), a district (`IN-KL-595`, MAPS-1b-ii) or a country (`FR`). */
+const REGION_KEY = /^(?:IN-[A-Z]{2}(?:-\d{3})?|[A-Z]{2})$/;
+
+/** The words under a map of districts: which districts they are (rule 10). */
+export const DISTRICT_NOTE = "The districts are those of the Census of 2011. A district that changed later shows its shape of 2011.";
 
 /** One turn of a road route. `text` and `road` are outside text (OpenStreetMap). */
 export interface CardStep {
@@ -126,7 +133,7 @@ function markerOf(raw: unknown, entity: RecordEntity | null): MapMarker | null {
   if (raw.approximate === true) out.approximate = true;
   if (isObject(raw.props)) {
     const props: Record<string, string> = {};
-    for (const key of ["kind", "owner"] as const) {
+    for (const key of ["kind", "owner", "ownerRank"] as const) {
       const value = text(raw.props[key], 200);
       if (value) props[key] = value;
     }
@@ -261,9 +268,9 @@ export function cardTitle(card: Pick<MapCard, "title" | "markers" | "regions">):
 
 /**
  * The line under the map, or null: the records that have no point, then the regions that the tool
- * left out (rule 7).
+ * left out (rule 7), then the year of the districts (rule 10).
  */
-export function cardNote(card: Pick<MapCard, "notOnMap"> & Partial<Pick<MapCard, "leftOut">>): string | null {
+export function cardNote(card: Pick<MapCard, "notOnMap"> & Partial<Pick<MapCard, "leftOut" | "regions">>): string | null {
   const parts: string[] = [];
   if (card.notOnMap) {
     parts.push(card.notOnMap === 1
@@ -272,9 +279,10 @@ export function cardNote(card: Pick<MapCard, "notOnMap"> & Partial<Pick<MapCard,
   }
   if (card.leftOut) {
     parts.push(card.leftOut === 1
-      ? "1 region is not on the map. Its name is not a state of India or a country, or its value is not a number."
-      : `${card.leftOut} regions are not on the map. Their names are not states of India or countries, or their values are not numbers.`);
+      ? "1 region is not on the map. Its name is not a state or a district of India or a country, or its value is not a number."
+      : `${card.leftOut} regions are not on the map. Their names are not states or districts of India or countries, or their values are not numbers.`);
   }
+  if (card.regions && hasDistricts(card.regions)) parts.push(DISTRICT_NOTE);
   return parts.length ? parts.join(" ") : null;
 }
 

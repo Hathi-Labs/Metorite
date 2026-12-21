@@ -12,8 +12,18 @@ The "would act" rules mirror the product. The source of each rule:
   email.thread_status  gateway/routes/email/automation/replyzero.py
                        _read_status: the status is always written, but a status
                        whose rule moves mail needs p >= 0.7 to act.
+  the approval mark    replyzero._read_approval (APR-2, email_app_master_plan.md
+                       §26.2): marked at p >= 0.7, not marked under it. When
+                       the request asked the mark, a missing answer or a boolean
+                       with no probability makes the WHOLE answer unreadable,
+                       as the parse of acb_llm.decide does (§26.2 item 7).
+                       Only a probability out of 0 to 1 gives no mark (None).
 
     python3 score.py [--jev PATH] [--gemini PATH] [--cases PATH]
+                     [--approval-off PATH] [--approval-on PATH]
+
+The approval report (§26.7 items 6 to 9) reads one model's answers to
+bodies.jsonl (--approval-off) and to bodies_approval.jsonl (--approval-on).
 """
 from __future__ import annotations
 
@@ -28,6 +38,14 @@ HERE = Path(__file__).resolve().parent
 
 MATCH_THRESHOLD = 0.5
 MOVE_THRESHOLD = 0.7
+APPROVAL_THRESHOLD = 0.7
+#: The kinds of the 12 cases of §26.7 items 6 to 8. ``internal_ask`` is a
+#: known gap (task 6430) and stays outside the count. A case with ``apr_twin``
+#: is the ``email.rule_match`` twin of an APR case. It is outside the count and
+#: outside the vendor scores, and its own report says whether the rule match
+#: picks a conversation rule.
+COUNTED_KINDS = {"direct", "cc_ask", "cc_no_ask", "past_approval"}
+GAP_KIND = "internal_ask"
 MOVE_ACTIONS = {"ARCHIVE", "MOVE_FOLDER", "TRASH", "MARK_SPAM"}
 CONVERSATION_KEYS = {"REPLY", "AWAITING_REPLY", "FYI", "DONE", "TO_REPLY", "ACTIONED", "NEEDS_REPLY"}
 CHOICE_OPTION_LIMIT = 255
@@ -121,7 +139,7 @@ def read_rule_match(case: dict, answers: dict) -> dict:  # noqa: C901 - an eval 
     }
 
 
-def read_thread_status(case: dict, answers: dict) -> dict:
+def read_thread_status(case: dict, answers: dict, asked: bool = False) -> dict:
     a = answers.get("status")
     if not isinstance(a, dict):
         raise Unreadable("no answer for status")
@@ -136,7 +154,23 @@ def read_thread_status(case: dict, answers: dict) -> dict:
         p = _num(a.get("confidence")) or 0.0
     moves = choice in case.get("move_statuses", [])
     return {"status": choice, "p": p, "probs": pm, "keys": keys,
-            "acts": (not moves) or p >= MOVE_THRESHOLD}
+            "acts": (not moves) or p >= MOVE_THRESHOLD,
+            "mark": read_approval(answers, asked), "asked_mark": asked or "approval" in answers}
+
+
+def read_approval(answers: dict, asked: bool = False):
+    """The approval mark: True, False, or None for a probability out of 0
+    to 1. When the request ``asked`` the mark, a missing answer or one with
+    no probability raises Unreadable, as the product voids the decision."""
+    a = answers.get("approval")
+    p = _num(a.get("probability")) if isinstance(a, dict) else None
+    if p is None:
+        if asked:
+            raise Unreadable("no readable answer for approval")
+        return None
+    if not 0.0 <= p <= 1.0:
+        return None
+    return p >= APPROVAL_THRESHOLD
 
 
 # ── Loading ─────────────────────────────────────────────────────────────────
@@ -156,8 +190,9 @@ def load_results(path: Path) -> dict[str, dict]:
     return out
 
 
-def judge(case: dict, row: dict | None) -> dict:
-    """One case, one vendor: its reading, or the error."""
+def judge(case: dict, row: dict | None, asked: bool = False) -> dict:
+    """One case, one vendor: its reading, or the error. ``asked`` is True
+    for an answer to bodies_approval.jsonl, which asked the mark."""
     if row is None:
         return {"error": "missing"}
     ok_status = str(row.get("status")).lower() in ("200", "ok")
@@ -172,7 +207,7 @@ def judge(case: dict, row: dict | None) -> dict:
         if case["feature"] == "email.rule_match":
             res["rm"] = read_rule_match(case, resp["answers"])
         else:
-            res["ts"] = read_thread_status(case, resp["answers"])
+            res["ts"] = read_thread_status(case, resp["answers"], asked)
     except Unreadable as e:
         res["error"] = f"unreadable: {e}"
     return res
@@ -277,6 +312,8 @@ def score_vendor(name, cases, judged):  # noqa: C901 - an eval report, one linea
         L.append("  calibration, thread_status (bin of p(chosen status), observed share that is right):")
         L += calib(c_ts)
 
+    L += mark_lines(ts)
+
     lat = sorted(float(j["latency_ms"]) for c, j in ans if _num(j.get("latency_ms")) is not None)
     if lat:
         p90 = lat[min(len(lat) - 1, round(0.9 * (len(lat) - 1) + 0.4999))]
@@ -286,13 +323,111 @@ def score_vendor(name, cases, judged):  # noqa: C901 - an eval report, one linea
     return "\n".join(L)
 
 
+def mark_lines(ts):
+    """The approval mark on the cases that have an approval label and an
+    answer that holds the mark."""
+    asked = [(c, j) for c, j in ts if "approval" in c["labels"] and j["ts"]["asked_mark"]]
+    sel = [(c, j) for c, j in asked if c.get("apr_kind") in COUNTED_KINDS]
+    gap = [(c, j) for c, j in asked if c.get("apr_kind") == GAP_KIND]
+    if not asked:
+        return []
+    right = sum(j["ts"]["mark"] is c["labels"]["approval"] for c, j in sel)
+    false_marks = [c["id"] for c, j in sel if j["ts"]["mark"] is True and not c["labels"]["approval"]]
+    unread = [c["id"] for c, j in sel if j["ts"]["mark"] is None]
+    return [
+        f"approval mark right   {pct(right, len(sel))}   (marked at p >= {APPROVAL_THRESHOLD})",
+        f"    a mark on a case with no ask: {', '.join(false_marks) or 'none'}",
+        f"    no readable mark: {', '.join(unread) or 'none'}",
+        gap_line(gap),
+    ]
+
+
+def owner_last(case: dict) -> bool:
+    """The owner's side sent last, so production asks no mark (CLEAR)."""
+    return case["thread"][-1]["side"] in ("owner", "owner_organisation")
+
+
+def gap_line(gap) -> str:
+    """The internal asks, on their own line. They are outside the 12. The
+    owner's side sent last, so production asks no mark there (CLEAR)."""
+    got = ", ".join(f"{c['id']}={j['ts']['status']}" for c, j in gap)
+    return (f"internal ask: known gap, task 6430. Production asks no mark here (CLEAR)"
+            f"   {got or 'no answer'}")
+
+
+def twin_lines(cases, off) -> list[str]:
+    """§26.7: the rule-match twins of ap01 to ap08. A new single mail is not
+    a conversation yet, so production asks its status only when the rule
+    match picks a conversation rule (Needs Reply, Awaiting Reply, FYI, Done)."""
+    twins = [c for c in cases if c.get("apr_twin")]
+    if not twins:
+        return []
+    L = ["rule-match twins: does the rule match pick a conversation rule?"]
+    picks = 0
+    for c in twins:
+        j = judge(c, off.get(c["id"]))
+        if "error" in j:
+            L.append(f"    {c['id']}  {c['apr_kind']:8s} error: {j['error']}")
+            continue
+        conv = [r for r in j["rm"]["matched"] if _is_conv(next(x for x in c["rules"] if x["id"] == r))]
+        picks += bool(conv)
+        L.append(f"    {c['id']}  {c['apr_kind']:8s} conversation rule: {', '.join(conv) or 'NONE'}"
+                 f"   matched: {', '.join(j['rm']['matched']) or 'none'}")
+    L.insert(1, f"    picks one on {picks}/{len(twins)}   (record the result on task 6425 before APR-5)")
+    return L
+
+
+def approval_report(cases, off, on):
+    """§26.7 items 6 to 9, for ONE model: its answers with the flag off
+    (bodies.jsonl) and with the flag on (bodies_approval.jsonl)."""
+    ts = [c for c in cases if c["feature"] == "email.thread_status"]
+    j_on = {c["id"]: judge(c, on.get(c["id"]), asked=not owner_last(c)) for c in ts}
+    j_off = {c["id"]: judge(c, off.get(c["id"])) for c in ts}
+    L = ["=== approval mark (flag on) ==="]
+    errs = [(cid, j["error"]) for cid, j in j_on.items() if "error" in j]
+    for cid, e in errs:
+        L.append(f"    error {cid}: {e}")
+    new = [c for c in ts if c.get("apr_kind") in COUNTED_KINDS]
+    ok = [(c, j_on[c["id"]]) for c in new if "error" not in j_on[c["id"]]]
+    right = sum(j["ts"]["mark"] is c["labels"]["approval"] for c, j in ok)
+    L.append(f"mark right on the new cases   {right}/{len(new)}   (item 8 needs 10 or more of 12)")
+    no_ask = [c["id"] for c, j in ok if not c["labels"]["approval"] and j["ts"]["mark"] is True]
+    L.append(f"a mark on a case with no ask   {', '.join(no_ask) or 'none'}   (item 8 needs none)")
+    cc_ask = [(c, j) for c, j in ok if c.get("apr_kind") == "cc_ask"]
+    cc_no = [(c, j) for c, j in ok if c.get("apr_kind") == "cc_no_ask"]
+    L.append(f"Cc ask by name gets REPLY      {sum(j['ts']['status'] == 'REPLY' for c, j in cc_ask)}/{len(cc_ask)}   (item 7)")
+    L.append(f"Cc mail with no ask gets FYI   {sum(j['ts']['status'] == 'FYI' for c, j in cc_no)}/{len(cc_no)}   (item 7)")
+    for c, j in ok:
+        L.append(f"    {c['id']}  {c.get('apr_kind', ''):13s} label={c['labels']['status']}/{c['labels']['approval']}"
+                 f"  got={j['ts']['status']}/{j['ts']['mark']}")
+    gap = [(c, j_on[c["id"]]) for c in ts
+           if c.get("apr_kind") == GAP_KIND and "error" not in j_on[c["id"]]]
+    L.append(gap_line(gap))
+    L.extend(twin_lines(cases, off))
+    old = [c for c in ts if "approval" not in c["labels"]]
+
+    def acc(judged):
+        good = [(c, judged[c["id"]]) for c in old if "error" not in judged[c["id"]]]
+        return sum(j["ts"]["status"] == c["labels"]["status"] for c, j in good), len(good)
+
+    r_off, n_off = acc(j_off)
+    r_on, n_on = acc(j_on)
+    L.append(f"old status cases right: flag off {r_off}/{n_off}, flag on {r_on}/{n_on}"
+             f"   (item 9 needs on >= off: {'yes' if n_off and n_on and r_on >= r_off else 'NO'})")
+    return "\n".join(L)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cases", default=str(HERE / "cases.json"))
     ap.add_argument("--jev", default=str(HERE / "results_jev.jsonl"))
     ap.add_argument("--gemini", default=str(HERE / "results_gemini.jsonl"))
+    ap.add_argument("--approval-off", default=str(HERE / "results_approval_off.jsonl"))
+    ap.add_argument("--approval-on", default=str(HERE / "results_approval_on.jsonl"))
     a = ap.parse_args()
-    cases = json.loads(Path(a.cases).read_text(encoding="utf-8"))["cases"]
+    all_cases = json.loads(Path(a.cases).read_text(encoding="utf-8"))["cases"]
+    # The rule-match twins have their own report in the approval section.
+    cases = [c for c in all_cases if not c.get("apr_twin")]
     res = {"jev": load_results(Path(a.jev)), "gemini": load_results(Path(a.gemini))}
     judged = {v: {c["id"]: judge(c, res[v].get(c["id"])) for c in cases} for v in res}
     nf = Counter(c["feature"] for c in cases)
@@ -312,6 +447,9 @@ def main():
             right = "jev" if pj == lab else "gemini" if pg == lab else "neither"
             print(f"    {c['id']:5s} amb={'Y' if c['ambiguous'] else 'n'}  label={lab} | jev={pj} | gemini={pg} | right: {right}")
     print()
+    on = load_results(Path(a.approval_on))
+    if on:
+        print(approval_report(all_cases, load_results(Path(a.approval_off)), on), "\n")
 
 
 if __name__ == "__main__":

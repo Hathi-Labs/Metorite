@@ -483,6 +483,26 @@ SERVER_TASK_SOURCES: tuple[str, ...] = (AGENT_TASK_SOURCE,)
 CLIENT_TASK_SOURCES: tuple[str, ...] = tuple(
     s for s in TASK_SOURCES if s not in SERVER_TASK_SOURCES
 )
+#: Task 6270. The source of a task that a dispatched run (``run_agent``) or a
+#: sandbox call (``sandbox``) writes. The usage report counts only `manual`
+#: as an act by hand (``routes/admin/usage.py``), so these must not say it.
+RUN_TASK_SOURCE = "agent"
+
+
+def acting_task_source(user: UserContext, stated: str | None) -> str | None:
+    """The ``pm_tasks.source`` that a task write of *user* stamps.
+
+    A signed agent gets ``mcp``. A dispatched run or a sandbox call gets
+    ``agent`` when *stated* is missing or ``manual``. A run keeps a source
+    that names where the task came from, such as ``email``. A member's own
+    request keeps *stated*. Fence: ``tests/unit/test_task_source_writers.py``.
+    """
+    if user.agent is not None:
+        return AGENT_TASK_SOURCE
+    if (user.run_agent or user.sandbox is not None) and stated in (None, "manual"):
+        return RUN_TASK_SOURCE
+    return stated
+
 
 #: Node kinds in the projects tree (migration 193). Mirrors the CHECK the
 #: migration adds — test_projects_node_kind.py reads the SQL file, because a

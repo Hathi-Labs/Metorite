@@ -91,11 +91,13 @@ from acb_common.db import current_tenant
 from acb_skills import attachment_ocr, attachment_text, safe_open
 from acb_skills.agent_paths import state_root, upload_dir_rel
 from acb_skills.attachment_child import (
+    LARGE_DEADLINE_SECONDS,
     ReaderEnded,
     ReaderUnavailable,
     extract_slides,
     extract_table,
     extract_text,
+    extract_text_file,
     killed_with_caller,
 )
 from acb_skills.attachment_text import (
@@ -123,6 +125,7 @@ __all__ = [
     "analyze_image",
     "chat_file_tools",
     "parse_bounded",
+    "parse_large_bounded",
     "read_attachment",
     "read_attachment_bytes",
     "slides_bounded",
@@ -372,7 +375,7 @@ def _run_quietly(call: Callable[[], None]) -> None:
 
 
 def _parse_and_release(
-    data: bytes, suffix: str, slot: _Slot, fn: Callable[[bytes, str], Any] | None = None,
+    data: Any, suffix: str, slot: _Slot, fn: Callable[[Any, str], Any] | None = None,
 ) -> Any:
     try:
         return (fn or extract_text)(data, suffix)
@@ -414,6 +417,36 @@ async def parse_bounded(
     held: list[_Slot] = []
     try:
         return await _parse_bounded(data, suffix, ocr, deadline, held)
+    finally:
+        if on_worker_done is not None:
+            if held:
+                held[0].when_released(on_worker_done)
+            else:
+                _run_quietly(on_worker_done)
+
+
+async def parse_large_bounded(
+    path: Path, size: int, suffix: str, *,
+    on_worker_done: Callable[[], None] | None = None, seconds: float | None = None,
+) -> Extracted | str:
+    """The text of a large file on disk, or a sentence that says why there is none.
+
+    Task 6227. The same bounded pool and slots as :func:`parse_bounded`, and
+    the same child (:func:`acb_skills.attachment_child.extract_text_file`).
+    The child reads *path* in chunks, with larger caps. Its parse has
+    *seconds*, at most ``LARGE_DEADLINE_SECONDS``, and the answer comes at most
+    that plus ``_WAIT_MARGIN`` seconds after the call.
+    It never reads with OCR. *on_worker_done* runs as in :func:`parse_bounded`.
+    """
+    held: list[_Slot] = []
+
+    limit = LARGE_DEADLINE_SECONDS if seconds is None else min(seconds, LARGE_DEADLINE_SECONDS)
+
+    def _read(file: Path, kind: str) -> Extracted:
+        return extract_text_file(file, size, kind, limit)
+
+    try:
+        return await _parse_text(path, suffix, held, _read, wait=limit + _WAIT_MARGIN)
     finally:
         if on_worker_done is not None:
             if held:
@@ -465,8 +498,8 @@ async def slides_bounded(data: bytes, suffix: str) -> attachment_text.Slides | s
 
 
 async def _parse_text(
-    data: bytes, suffix: str, held: list[_Slot] | None = None,
-    fn: Callable[[bytes, str], Any] | None = None,
+    data: Any, suffix: str, held: list[_Slot] | None = None,
+    fn: Callable[[Any, str], Any] | None = None, wait: float | None = None,
 ) -> Any:
     """The text parse of :func:`parse_bounded`, in a child (task 6072). A thread
     of the bounded pool waits for the child, so the event loop stays free.
@@ -480,11 +513,12 @@ async def _parse_text(
     if held is not None:
         held.append(slot)
     with killed_with_caller():
-        return await _await_parse(data, suffix, slot, fn)
+        return await _await_parse(data, suffix, slot, fn, wait)
 
 
 async def _await_parse(
-    data: bytes, suffix: str, slot: _Slot, fn: Callable[[bytes, str], Any] | None,
+    data: Any, suffix: str, slot: _Slot, fn: Callable[[Any, str], Any] | None,
+    wait: float | None = None,
 ) -> Any:
     try:
         job: Future[Any] = _PARSE_POOL.submit(
@@ -498,7 +532,8 @@ async def _await_parse(
     # A result that the await gave up on is read here, so no "exception was
     # never retrieved" line reaches the log.
     future.add_done_callback(lambda done: None if done.cancelled() else done.exception())
-    wait = attachment_text.DEADLINE_SECONDS + _WAIT_MARGIN
+    if wait is None:
+        wait = attachment_text.DEADLINE_SECONDS + _WAIT_MARGIN
     try:
         return await asyncio.wait_for(asyncio.shield(future), wait)
     except AttachmentRefused as exc:

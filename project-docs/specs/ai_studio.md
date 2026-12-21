@@ -1511,7 +1511,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D31** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D31.md) |
 | **D32** | 🔨 BUILT, dark (2026-12-02, task 4848) | STD | AGENT-SAFE | [row](ai_studio_rows/D32.md) |
 | **D33** | 🔨 BUILT, dark (2026-12-03, task 4849). The keys of task 5174 are built (2026-12-04) | STD | AGENT-SAFE | [row](ai_studio_rows/D33.md) |
-| **STU-MAPS** | 🔨 MAPS-1a-i and 1a-ii BUILT, dark (2026-12-13, tasks 6249 and 6291). CRX 11c merged | HIGH | AGENT-SAFE, flips OWNER-GATE | [row](ai_studio_rows/STU-MAPS.md) |
+| **STU-MAPS** | 🔨 MAPS-1a, 1b-i and 1b-ii BUILT, dark (2026-12-21, tasks 6249, 6256, 6291 and 6298). CRX 11c merged | HIGH | AGENT-SAFE, flips OWNER-GATE | [row](ai_studio_rows/STU-MAPS.md) |
 | **MAPS-1** | split into MAPS-1a and MAPS-1b | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/MAPS-1.md) |
 | **MAPS-1a** | open (task 6249, rung 1) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/MAPS-1a.md) |
 | **MAPS-1b** | open (no task yet, rung 1) | STD | AGENT-SAFE | [row](ai_studio_rows/MAPS-1b.md) |

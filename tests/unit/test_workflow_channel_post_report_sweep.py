@@ -5,7 +5,7 @@ Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3
 (``claim_report``, ``open_reports``), ``routes/workflows/channel_post.py``
 (``_report_sent``, ``swept_post``, ``report_open_post``),
 ``routes/workflows/scheduler.py`` (``scan_channel_reports``) and migration
-789 (``team_channel_posts.reported_at``).
+792 (``team_channel_posts.reported_at``).
 
 This file needs no database. The R8 half, with a real run, the real claim
 under FORCE RLS and a second org, is
@@ -21,7 +21,7 @@ the named tests red. Then it was reverted.
 | F3 | ``scan_channel_reports`` drops the ``org_allowed`` gate | ``test_the_org_gate_comes_before_any_read`` (and two more of the sweep). R8 ``test_dw3_an_org_off_the_lists_reads_no_row`` |
 | F4 | ``_OPEN_REPORTS_SQL`` drops the lookback | ``test_the_read_takes_the_grace_and_the_lookback``. R8 ``test_dw4_a_row_older_than_the_lookback_gets_no_report`` |
 | F5 | ``REPORT_OPEN`` drops ``sending`` | ``test_the_open_states_are_sending_sent_and_unsure``. R8 ``test_dw6_a_cancel_whose_settle_failed_gets_one_unsure_report``, ``test_dw6_a_lost_cancel_report_of_a_sending_row_comes_from_the_sweep`` |
-| F6 | The backfill of 789 takes the unbound UPDATE for each role | R8 ``test_dw7_the_backfill_binds_each_org_for_a_role_that_rls_binds`` |
+| F6 | The backfill of 792 takes the unbound UPDATE for each role | R8 ``test_dw7_the_backfill_binds_each_org_for_a_role_that_rls_binds`` |
 | F7 | ``report_open_post`` drops the ``park._owner_in_org`` check | ``test_a_reader_who_left_the_org_gets_no_report_and_the_row_closes``. R8 ``test_a_reader_who_left_the_org_gets_no_report_from_the_sweep`` |
 | F8 | ``_report_sent`` keeps the claim after a fault of ``file_owner_report`` | R8 ``test_dw5_a_fault_of_the_run_report_rolls_back_its_claim`` |
 """
@@ -88,7 +88,7 @@ def test_the_r8_half_is_named_in_the_ci_skip_guard() -> None:
 
 
 def _migration() -> str:
-    """Migration 789, found by CONTENT, so a renumber at merge (R1) does not
+    """Migration 792, found by CONTENT, so a renumber at merge (R1) does not
     break this test."""
     found = [p for p in sorted(_MIGRATIONS.glob("*.sql"))
              if "ADD COLUMN IF NOT EXISTS reported_at" in p.read_text(encoding="utf-8")]

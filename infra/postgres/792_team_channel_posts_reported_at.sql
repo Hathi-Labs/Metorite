@@ -1,5 +1,5 @@
 -- ============================================================================
--- 789_team_channel_posts_reported_at.sql — the mark of the report of a post
+-- 792_team_channel_posts_reported_at.sql — the mark of the report of a post
 -- at Act and report on the post ledger (CH-TEAM-2f, task 6333).
 --
 -- What:
@@ -27,7 +27,7 @@
 -- ── Expand only (R6) ───────────────────────────────────────────────────────
 --
 --   * One new nullable column with no default, so the ADD is a change of
---     the catalog only. The code of 784 to 788 does not name it, so old
+--     the catalog only. The code of 784 to 791 does not name it, so old
 --     code that meets the new schema runs as before.
 --   * The backfill touches only the rows of Act and report, and the step is
 --     dark, so the set is small. A role that RLS binds fills the rows of

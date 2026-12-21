@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3
 ``CH-TEAM-2f`` and D131.3. Code: ``team_channels/posts.py``
 (``claim_report``, ``open_reports``), ``routes/workflows/channel_post.py``
 (``_report_sent``, ``report_open_post``), ``routes/workflows/scheduler.py``
-(``scan_channel_reports``) and migration 789
+(``scan_channel_reports``) and migration 792
 (``team_channel_posts.reported_at``). The hermetic half, with the mutation
 table, is ``tests/unit/test_workflow_channel_post_report_sweep.py``.
 
@@ -29,7 +29,7 @@ Done-when → test:
 | 4 | ``test_dw4_a_row_older_than_the_lookback_gets_no_report``, ``test_dw4_a_row_inside_the_grace_gets_no_report_yet`` |
 | 5 | ``test_dw5_a_fault_rolls_back_the_claim_and_the_next_sweep_files``, ``test_dw5_a_fault_of_one_row_does_not_stop_the_other_rows``, ``test_dw5_a_fault_of_the_run_report_rolls_back_its_claim`` |
 | 6 | ``test_dw6_a_cancel_whose_settle_failed_gets_one_unsure_report``, ``test_dw6_a_lost_cancel_report_of_a_sending_row_comes_from_the_sweep`` |
-| 7 | ``test_dw7_a_row_from_before_789_gets_no_report`` |
+| 7 | ``test_dw7_a_row_from_before_792_gets_no_report`` |
 | Reader gone | ``test_a_reader_who_left_the_org_gets_no_report_from_the_sweep`` |
 
 Run (real Postgres)::
@@ -173,14 +173,14 @@ def clean_b(rw):
     _admin_sql(rw.p, rw.b, "DELETE FROM team_channel_posts")
 
 
-# ── The shape of migration 789 ─────────────────────────────────────────────
+# ── The shape of migration 792 ─────────────────────────────────────────────
 
 def test_reported_at_is_a_nullable_time_on_the_ledger(rw) -> None:
     row = _admin_sql(rw.p, rw.a,
                      "SELECT data_type, is_nullable, column_default FROM "
                      "information_schema.columns WHERE table_name = 'team_channel_posts' "
                      "AND column_name = 'reported_at'")
-    assert row is not None, "migration 789 did not run"
+    assert row is not None, "migration 792 did not run"
     assert (row.data_type, row.is_nullable, row.column_default) == (
         "timestamp with time zone", "YES", None)
 
@@ -480,15 +480,15 @@ async def test_dw6_a_lost_cancel_report_of_a_sending_row_comes_from_the_sweep(
     assert await _sweep(rw) == 0
 
 
-# ── Done-when 7: a row from before migration 789 ───────────────────────────
+# ── Done-when 7: a row from before migration 792 ───────────────────────────
 
-def _migration_789() -> str:
+def _migration_792() -> str:
     [path] = [p for p in sorted(_MIGRATIONS.glob("*.sql"))
               if "ADD COLUMN IF NOT EXISTS reported_at" in p.read_text(encoding="utf-8")]
     return str(path)
 
 
-async def test_dw7_a_row_from_before_789_gets_no_report(clean_b) -> None:
+async def test_dw7_a_row_from_before_792_gets_no_report(clean_b) -> None:
     """An open row of each org, then the migration runs (again, as it is
     idempotent). The backfill binds each org, so both rows get
     ``reported_at = updated_at`` and the sweep files nothing. A row at Ask
@@ -511,7 +511,7 @@ async def test_dw7_a_row_from_before_789_gets_no_report(clean_b) -> None:
                c=rw.ch, rd=OWNER, d="0" * 64)
     _age(rw, 11)
     _age(rw, 11, org=rw.b)
-    _exec_file_alone(rw.p.admin_engine, _migration_789())
+    _exec_file_alone(rw.p.admin_engine, _migration_792())
     rows = _rows_of(rw, rw.a) + _rows_of(rw, rw.b)
     marked = sorted((r.state, r.level) for r in rows if r.reported_at is not None)
     assert marked == [("sending", "act_and_report"), ("sent", "act_and_report"),
@@ -520,14 +520,14 @@ async def test_dw7_a_row_from_before_789_gets_no_report(clean_b) -> None:
     assert await _sweep(rw) == 0
     assert _reports(rw, SENT_TITLE) == [] and _reports(rw, UNSURE_TITLE) == []
     before = {(r.id, r.reported_at) for r in _rows_of(rw, rw.a)}
-    _exec_file_alone(rw.p.admin_engine, _migration_789())
+    _exec_file_alone(rw.p.admin_engine, _migration_792())
     assert {(r.id, r.reported_at) for r in _rows_of(rw, rw.a)} == before
 
 
 def test_dw7_the_backfill_binds_each_org_for_a_role_that_rls_binds(
     clean_b, app_engine,  # noqa: F811
 ) -> None:
-    """The backfill block of 789, run as the NOSUPERUSER NOBYPASSRLS role.
+    """The backfill block of 792, run as the NOSUPERUSER NOBYPASSRLS role.
     FORCE RLS binds it, so the block must bind each org in turn, or it
     changes no row and says nothing. A scratch owner is often a superuser,
     so the test above takes the other path of the block."""
@@ -536,7 +536,7 @@ def test_dw7_the_backfill_binds_each_org_for_a_role_that_rls_binds(
     rw = clean_b
     _seed_open(rw)
     _seed_open(rw, org=rw.b, channel=rw.ch_b, reader=BOB, state=posts.UNSURE)
-    sql = Path(_migration_789()).read_text(encoding="utf-8")
+    sql = Path(_migration_792()).read_text(encoding="utf-8")
     block = re.search(r"DO \$backfill_reported_at\$.*?\$backfill_reported_at\$;", sql, re.S)
     assert block is not None
     with app_engine.begin() as c:

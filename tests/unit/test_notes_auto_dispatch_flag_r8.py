@@ -416,6 +416,11 @@ async def test_flag_on_dispatches_in_the_meetings_org(rig, which) -> None:
     assert draft["to"] == [ATTENDEE]
     assert rig.box.orgs == [b]
     assert _tasks(rig) == [(rig.owner, b)]
+    # Task 6270: nobody clicked, so the task is no act by hand.
+    with rig.p.admin_engine.connect() as c:
+        assert c.execute(text(
+            "SELECT source FROM pm_tasks WHERE lower(created_by) = :e"),
+            {"e": rig.owner}).scalar_one() == "automation"
     assert [org for org, _ in rig.calls["blob"]] == [b]
     assert rig.calls["doc_llm"] == [b]
     assert rig.calls["load"] == [b], "the settings were not read in org B"

@@ -22,6 +22,8 @@
  * - `basemap="outline"` (MAPS-1b-i) draws the boundary files with no street map. It asks for no
  *   tile and sends no probe of the street map. A boundary file that answers 404 means, as a tile
  *   404 does, that the company has no map flag.
+ * - `still` (CRX 11e-b) draws a picture of a place inside a page that scrolls. The part owns what
+ *   that needs, so no page reaches into the DOM of MapLibre.
  */
 import "maplibre-gl/dist/maplibre-gl.css";
 
@@ -31,7 +33,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import {
-  boundsOf, clampHeight, clickPoint, INDIA_VIEW, placeCard as cardPlace, regionsBounds, splitMarkers, splitNote, ViewEchoes,
+  boundsOf, clampHeight, clickPoint, hasDistricts, INDIA_VIEW, placeCard as cardPlace, regionsBounds, splitMarkers, splitNote, ViewEchoes,
 } from "@/lib/maps/geo";
 import {
   composeStyle, LAYERS, pointsFitPadding, POINTS_FIT_MAX_ZOOM, regionLegend, REGIONS_FIT_MAX_ZOOM, regionsFitPadding, SOURCES,
@@ -135,6 +137,13 @@ export interface MapViewProps {
    * the wheel.
    */
   cooperative?: boolean;
+  /**
+   * A map that is a picture (CRX 11e-b), such as the place on a record page. The engine binds no
+   * gesture and no key, and the canvas leaves the Tab order. The box takes no pointer, so a drag, a
+   * pinch or the wheel scrolls the page. There are no zoom buttons. The canvas is hidden while the
+   * part loads or fails. The credit links and Try again still take a press. Read at each new map.
+   */
+  still?: boolean;
 }
 
 type Engine = typeof MapLibre;
@@ -237,8 +246,10 @@ function loadEngine(): Promise<Engine> {
   return enginePromise;
 }
 
-const BOUNDARY_SOURCES: readonly string[] = [SOURCES.outline, SOURCES.states, SOURCES.countries];
-const REGION_LAYERS = [LAYERS.statesFill, LAYERS.countriesFill, LAYERS.countriesFarFill];
+const BOUNDARY_SOURCES: readonly string[] = [SOURCES.outline, SOURCES.states, SOURCES.districts, SOURCES.countries];
+/** The sources that take the value of a region. The districts source exists only on a map of districts. */
+const REGION_SOURCES: readonly string[] = [SOURCES.states, SOURCES.districts, SOURCES.countries];
+const REGION_LAYERS = [LAYERS.districtsFill, LAYERS.statesFill, LAYERS.countriesFill, LAYERS.countriesFarFill];
 const LOAD_TIMEOUT_MS = 20_000;
 
 function viewOf(map: MapLibre.Map): MapViewState {
@@ -326,6 +337,7 @@ export default function MapView({
   basemap = "street",
   openCredit,
   cooperative = false,
+  still = false,
 }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -357,7 +369,7 @@ export default function MapView({
   const themeTick = useThemeTick();
 
   // The latest props, for the handlers that MapLibre holds. The sync effect below fills them.
-  const latest = useRef({ onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard, basemap, cooperative });
+  const latest = useRef({ onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard, basemap, cooperative, still });
   /** The region that the member pressed, with its value: the readout of the legend (fix round 1). */
   const [picked, setPicked] = useState<{ key: string; name: string } | null>(null);
 
@@ -378,6 +390,7 @@ export default function MapView({
   const formatValue = regions?.format ?? ((v: number) => compactNumber(v));
   const pickedValue = picked ? regions?.values[picked.key] : undefined;
   const statesOnly = regionKeys.length > 0 && regionKeys.every((k) => k.startsWith("IN-"));
+  const districts = regions ? hasDistricts(regions.values) : false;
 
   const style: StyleSpec = useMemo(
     () =>
@@ -392,14 +405,15 @@ export default function MapView({
         bubbles,
         basemap,
         statesOnly,
+        districts,
       }),
-    [palette, split, cluster, colorBy, ring, routes, regionMax, bubbles, basemap, statesOnly],
+    [palette, split, cluster, colorBy, ring, routes, regionMax, bubbles, basemap, statesOnly, districts],
   );
   const styleRef = useRef(style);
 
   const applyRegions = useCallback((map: MapLibre.Map) => {
     const values = latest.current.regions?.values ?? {};
-    for (const source of [SOURCES.states, SOURCES.countries]) {
+    for (const source of REGION_SOURCES) {
       if (!map.getSource(source)) continue;
       map.removeFeatureState({ source });
       for (const [key, v] of Object.entries(values)) {
@@ -421,7 +435,7 @@ export default function MapView({
   // before the one that makes the map, so the map starts with the newest of each.
   useEffect(() => {
     documentTransport = transport;
-    latest.current = { onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard, basemap, cooperative };
+    latest.current = { onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard, basemap, cooperative, still };
     styleRef.current = style;
     placeCardRef.current = placeCard;
     openRef.current = openId;
@@ -512,6 +526,8 @@ export default function MapView({
           pitchWithRotate: false,
           touchPitch: false,
           cooperativeGestures: latest.current.cooperative,
+          // A still map binds no gesture and no key, and its canvas takes `tabindex="-1"`.
+          interactive: !latest.current.still,
           locale: {
             "CooperativeGesturesHandler.WindowsHelpText": MAP_WORDS.wheelHelp,
             "CooperativeGesturesHandler.MacHelpText": MAP_WORDS.wheelHelpMac,
@@ -559,7 +575,7 @@ export default function MapView({
             const id = (e.tile as { tileID?: { canonical?: TileId } }).tileID?.canonical;
             if (id) errored.delete(`${id.z}/${id.x}/${id.y}`);
           }
-          if (e.isSourceLoaded && (e.sourceId === SOURCES.states || e.sourceId === SOURCES.countries)) applyRegions(map);
+          if (e.isSourceLoaded && e.sourceId && REGION_SOURCES.includes(e.sourceId)) applyRegions(map);
         });
         map.on("move", () => {
           const now = viewOf(map);
@@ -697,7 +713,10 @@ export default function MapView({
     const maxZoom = fills ? REGIONS_FIT_MAX_ZOOM : POINTS_FIT_MAX_ZOOM;
     const paddingNow = () => {
       const legendEl = legendRef.current;
-      return fit === "regions" ? regionsFitPadding(h, legendEl ? legendEl.offsetTop + legendEl.offsetHeight : 0) : pointsFitPadding(h);
+      // A narrow map (a phone) keeps more room for the credit strip (task 6310).
+      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const isNarrow = (frame.current?.clientWidth ?? Infinity) < CREDIT_FULL_REM * rem;
+      return fit === "regions" ? regionsFitPadding(h, legendEl ? legendEl.offsetTop + legendEl.offsetHeight : 0, isNarrow) : pointsFitPadding(h, isNarrow);
     };
     const apply = (box2: MapBounds) => {
       fitted.current = true;
@@ -711,17 +730,17 @@ export default function MapView({
     };
     if (fit === "regions") {
       // Fix round 1: the box of the regions that hold a value, from their boundary file. The states
-      // file holds a state of India, and the countries file a country.
+      // file holds a state of India, the districts file a district, and the countries file a country.
       const keys = new Set(Object.keys(latest.current.regions?.values ?? {}));
       let cancelled = false;
-      void Promise.all([SOURCES.states, SOURCES.countries].map(async (id) => {
+      void Promise.all(REGION_SOURCES.map(async (id) => {
         const source = map.getSource(id) as { getData?: () => Promise<unknown> } | undefined;
         const data = (await source?.getData?.().catch(() => null)) as { features?: unknown[] } | null;
         return (data?.features ?? []) as Parameters<typeof regionsBounds>[0];
-      })).then(([states, countries]) => {
+      })).then(([states, districtsOfIndia, countries]) => {
         if (cancelled || fitted.current) return;
         // P2-2: a country fits its main land, so France and Germany never fit the whole world.
-        const box2 = regionsBounds(states, keys) ?? regionsBounds(countries, keys, true);
+        const box2 = regionsBounds(districtsOfIndia, keys) ?? regionsBounds(states, keys) ?? regionsBounds(countries, keys, true);
         if (box2) apply(box2);
       });
       return () => {
@@ -784,12 +803,14 @@ export default function MapView({
       ref={frame}
       role="region"
       aria-label={label}
-      className="relative w-full overflow-hidden rounded-lg border border-border bg-muted"
+      className={`relative w-full overflow-hidden rounded-lg border border-border bg-muted ${still ? "pointer-events-none" : ""}`}
       style={{ height: clampHeight(height) }}
       data-map-phase={phase}
     >
       {/* MapLibre makes this box `position: relative`, so it takes its size from the full height. */}
-      <div ref={box} className="absolute inset-0 h-full w-full" />
+      {/* A still map hides it under a state, so no pin shows through the words. The class of this
+          box stays fixed, because MapLibre adds its own classes to it. */}
+      <div ref={box} className="absolute inset-0 h-full w-full" style={still && phase !== "ready" ? { visibility: "hidden" } : undefined} />
 
       {phase === "ready" && legend && (
         // The legend of the regions (fix round 1): each step of the ramp with its lowest value, and
@@ -804,7 +825,7 @@ export default function MapView({
             {legend.map((step) => (
               <li key={step.from} className="flex items-center gap-1">
                 <span aria-hidden="true" className="inline-block h-2.5 w-3 rounded-sm border border-border" style={{ backgroundColor: step.color }} />
-                <span>{formatValue(step.from)}+</span>
+                <span>{formatValue(step.from)}{step.exact ? "" : "+"}</span>
               </li>
             ))}
           </ul>
@@ -820,7 +841,7 @@ export default function MapView({
         </div>
       )}
 
-      {phase === "ready" && (
+      {phase === "ready" && !still && (
         <div className="absolute right-2 top-2 z-10 flex flex-col gap-0.5 rounded-lg border border-border bg-card p-0.5 shadow-sm">
           <Button variant="ghost" size="icon-sm" icon="Plus" aria-label={MAP_WORDS.zoomIn} onClick={() => mapRef.current?.zoomIn()} />
           <Button variant="ghost" size="icon-sm" icon="Minus" aria-label={MAP_WORDS.zoomOut} onClick={() => mapRef.current?.zoomOut()} />
@@ -860,7 +881,7 @@ export default function MapView({
       )}
 
       {phase === "failed" && (
-        <div role="alert" className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-muted p-4 text-center">
+        <div role="alert" className="pointer-events-auto absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-muted p-4 text-center">
           <p className="max-w-sm text-sm text-foreground">
             {failKind === "off"
               ? MAP_WORDS.notOn

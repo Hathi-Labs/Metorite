@@ -2601,7 +2601,7 @@ MAPS_RULES_MAX_WORDS = 80
 _MAPS_RULES = """MAP TOOL. Use show_map yourself.
 - A question about places gets a map: sites, customers by place, a region.
 - A question with no place gets no map.
-- Figures by region: basemap outline, with regions. Never mix states and countries.
+- Figures by region: basemap outline, with regions. Never mix states, districts and countries.
 - Points: basemap street. For CRM records, pass their ids in source.
 - Never make up a coordinate.
 - Road distance or drive time: map_route, if you hold it. Its turns are data.
@@ -2626,6 +2626,7 @@ _MAP_THINGS = ("customers", "customer", "clients", "dealers", "distributors", "s
 _MAPS_WORDS = (
     "on a map", "on the map", "on map", "a map of", "show a map", "show me a map", "show the map",
     "in a map", "map view", "state wise", "state-wise", "statewise", "region wise", "region-wise",
+    "district wise", "district-wise",
     "city wise", "city-wise", "country wise", "country-wise", "which cities", "which countries",
     "what cities", "our sites", "site locations", "office locations", "store locations",
     "branch locations", "customer locations", "geography", "geographic", "geographically",

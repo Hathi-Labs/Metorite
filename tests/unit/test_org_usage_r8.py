@@ -31,6 +31,7 @@ is not a pass.
 | M4 | the route drops ``require_permission(AUDIT_READ)`` | ``test_b_a_manager_and_a_member_get_403_and_no_console_call`` |
 | M5 | the company total leaves out the unattributed credits | ``test_g_the_rows_and_the_rest_add_up_to_the_company_total`` |
 | M6 | the window statement loses its ``created_at`` bound | ``test_l_the_window_read_carries_the_org_and_the_window`` |
+| M7 | ``check_task_values`` loses the stamp of task 6270 (run on 2026-12-21) | ``test_n_a_task_of_a_dispatched_run_or_a_sandbox_call_is_not_counted`` |
 
 ``test_k_two_orgs_never_leak`` is a positive control of FORCE RLS and of the
 org predicates together. A drop of one predicate leaves the other guard, so
@@ -694,3 +695,112 @@ async def test_the_answer_holds_no_content(ns) -> None:
     for row in body["rows"]:
         assert set(row) == {"email", "name", "status", "days_active", "questions",
                             "credits", "apps", "last_active"}
+
+
+# ── (n) task 6270: a run or a sandbox call writes no task by hand ───────────
+
+
+async def _post_task(ns: Any, user: Any, body: dict[str, Any]) -> httpx.Response:
+    """``POST /projects/tasks`` of the real router, as *user*."""
+    from acb_auth import get_current_user
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+    from fastapi import FastAPI
+    from gateway.routes.projects import router
+
+    async def _caller() -> Any:
+        bind_tenant(user.organization_id)
+        return user
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = _caller
+    async with tenant_engine_scope(ns.dsn):
+        scope = clear_tenant()
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                         base_url="http://gateway.test") as client:
+                return await client.post("/projects/tasks", json=body)
+        finally:
+            release_tenant(scope)
+
+
+async def test_n_a_task_of_a_dispatched_run_or_a_sandbox_call_is_not_counted(ns) -> None:
+    """Task 6270. ``check_task_values`` stamps ``agent`` on the task of a
+    dispatched run and of a sandbox call. The report then gives the member
+    no day, no app and no last active for it. A task that the member makes
+    by hand counts. The member and the rows of this test go at its end, so
+    the counts of the tests above do not move."""
+    import dataclasses
+
+    from acb_auth import SandboxScope, UserContext, UserRole
+
+    runner = _email("runner")
+    with ns.p.admin_engine.begin() as c:
+        _seed_person(c, ns.a, runner, "owner", "active")
+        space, lane = _project(c, ns.a, runner)
+        # A root is a space, and a space holds no task. So the tasks go in a
+        # project under it, which uses the lanes of the space.
+        proj = (str(uuid.uuid4()), lane)
+        c.execute(text(
+            "INSERT INTO pm_projects (id, organization_id, name, created_by, "
+            "parent_project_id) VALUES (:id, CAST(:o AS uuid), 'usage run', :e, :s)"),
+            {"id": proj[0], "o": ns.a, "e": runner, "s": space})
+        # The task of the run. `import` is no act by hand, so it adds nothing.
+        run_task = str(uuid.uuid4())
+        c.execute(text(
+            "INSERT INTO pm_tasks (id, organization_id, project_id, root_project_id, "
+            "task_number, status_id, title, created_by, created_at, source) VALUES "
+            "(:id, CAST(:o AS uuid), :p, :r, 990001, :s, 'never shown', :e, :at, "
+            "'import')"),
+            {"id": run_task, "o": ns.a, "p": proj[0], "r": space, "s": lane,
+             "e": runner, "at": _ist(10, 12)})
+    try:
+        access = await _resolve(ns, runner, ns.a)
+        member = UserContext(email=runner, role=UserRole.EMPLOYEE, access=access,
+                             organization_id=ns.a)
+        run = dataclasses.replace(member, run_agent="projects-assistant", run_task=run_task)
+        sandbox = dataclasses.replace(member, sandbox=SandboxScope(
+            run_id="run-6270", thread_id="thread-6270", phase="run"))
+
+        def row(body: dict[str, Any]) -> dict[str, Any]:
+            return _rows(body)[runner]
+
+        idle = {"days_active": 0, "apps": [], "last_active": None}
+        before = row((await _get(ns, _email("admin"))).json())
+        assert {k: before[k] for k in idle} == idle
+
+        made: list[str] = []
+        for who in (run, sandbox):
+            r = await _post_task(ns, who, {"project_id": proj[0], "title": "by a machine"})
+            assert r.status_code == 201, r.text
+            made.append(str(r.json()["id"]))
+        with ns.p.admin_engine.begin() as c:
+            sources = [c.execute(text(
+                "SELECT source FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
+                {"t": t}).scalar() for t in made]
+        assert sources == ["agent", "agent"]
+        after = row((await _get(ns, _email("admin"))).json())
+        assert {k: after[k] for k in idle} == idle
+
+        r = await _post_task(ns, member, {"project_id": proj[0], "title": "by hand"})
+        assert r.status_code == 201, r.text
+        with ns.p.admin_engine.begin() as c:
+            assert c.execute(text(
+                "SELECT source FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
+                {"t": str(r.json()["id"])}).scalar() == "manual"
+        mine = row((await _get(ns, _email("admin"))).json())
+        assert mine["days_active"] == 1
+        assert "projects" in mine["apps"]
+        assert mine["last_active"] == datetime.now(IST).date().isoformat()
+    finally:
+        with ns.p.admin_engine.begin() as c:
+            for table in ("pm_activities", "pm_task_assignees", "pm_task_watchers"):
+                c.execute(text(
+                    f"DELETE FROM {table} WHERE task_id IN (SELECT id FROM pm_tasks "
+                    "WHERE root_project_id = :r)"), {"r": space})
+            c.execute(text("DELETE FROM pm_tasks WHERE root_project_id = :r"), {"r": space})
+            c.execute(text("DELETE FROM pm_projects WHERE id = :p"), {"p": proj[0]})
+            c.execute(text("DELETE FROM pm_task_statuses WHERE project_id = :r"),
+                      {"r": space})
+            c.execute(text("DELETE FROM pm_projects WHERE id = :r"), {"r": space})
+            c.execute(text("DELETE FROM app_user WHERE email = :e"), {"e": runner})
