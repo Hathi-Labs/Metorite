@@ -6,9 +6,11 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
+**Status (2026-12-21): MAPS-1b-ii, the districts of India, is built on the branch `maps-districts` (task 6298), dark behind `MAPS_ORGS`. City outlines are not built, because no clean source exists ("Built (1b-ii)").**
+
 **Status (2026-12-14): MAPS-2 slice B (D9, task 6297) is built on the branch `maps-2b`, dark. D10 waits for MAPS-1b-iii, which makes `_STUDIO_MAP_RULES`. `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). It holds MAPS-1a-i (PR 4561), MAPS-1a-ii (PR 4570), MAPS-CAP (PR 4579) and MAPS-2 slice A (PR 4586). All are dark, with no live call. MAPS-1b-i (PR 4587) merges with this text.**
 
-The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-1b-ii, MAPS-1b-iii, D10 of MAPS-2 and MAPS-3 to MAPS-6 are not built.
+The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-1b-iii, D10 of MAPS-2 and MAPS-3 to MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has task 6256. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -576,7 +578,7 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
 
 ---
 
-## MAPS-1b — the map in the chat, and Mira's rule (HIGH), task 6256 — 1b-i BUILT, 1b-ii and 1b-iii not built
+## MAPS-1b — the map in the chat, and Mira's rule (HIGH), task 6256 — 1b-i and 1b-ii BUILT, 1b-iii not built
 
 **Depends on 11c and MAPS-1a.** 11c brings `MapView.tsx`. MAPS-1a brings `MAPS_ORGS`, the routes and the kit that Mira's rule names.
 
@@ -601,7 +603,7 @@ The spec-auditor gave GO-NARROWED on 2026-12-13. The owner's words give three as
 | Slice | Rung | Task | What |
 |---|---|---|---|
 | 1b-i | 1 | 6256 | `show_map`, the coordinate source, the outline basemap, the card, the chat rule of the `maps` pack and the registries (D1 to D3, D5) |
-| 1b-ii | 2 | 6298 | The districts and the cities as regions, with their outlines (the owner's "city outline") |
+| 1b-ii | 2 | 6298 | BUILT, dark. The districts of India as regions, with their outlines. The city outlines are not built, because no clean source exists |
 | 1b-iii | 1 | none yet | Mira's rule for a screen (D4). It waits on 1a-ii (task 6291), because `@cc/ui/maps` comes from that slice |
 
 ### Decisions
@@ -698,7 +700,7 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
 
 ### Built (1b-i), 2026-12-13
 
-1b-i is BUILT on the branch `maps-1b-mt-914cca11` (task 6256), dark behind `MAPS_ORGS`. 1b-ii (task 6298) and 1b-iii (D4) are not built.
+1b-i is BUILT on the branch `maps-1b-mt-914cca11` (task 6256), dark behind `MAPS_ORGS`. 1b-iii (D4) is not built.
 
 - **What is built.** D1, D1a to D1c, D2, D3 and D5. Done-when 1 to 4 and 6 to 12. Done-when 5 waits on 1a-ii (task 6291).
 - **The pack.** `maps` is the last pack of `PACKS`, so the cap of a turn drops it first. It is a web chat pack, so a WhatsApp turn or a batch run holds no map.
@@ -735,6 +737,36 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
   - `show_map` is in the table of the tools that a sub-agent cannot call. The eval reads no internal token.
   - The tools of the Integrations pack stay last in the tools of `org-admin`.
 - **Known limits.** The number check of CRM-Q29 does not read the regions of a card yet.
+
+### Built (1b-ii), 2026-12-21
+
+1b-ii is BUILT on the branch `maps-districts` (task 6298), dark behind `MAPS_ORGS`. It adds no flag, no table and no route.
+
+**The interaction.** The member asks for sales by district in Kerala. The card fits Kerala, fills its districts by value, and lists each district with its value. A press on a district reads its name and its value.
+
+- **The file.** `scripts/maps/build_boundaries.py` writes `india-districts.geojson`, the fourth boundary file. It holds the 640 districts of the Census of 2011, in 623,053 bytes. The lane takes 1 MiB for a boundary file, and `test_maps_boundaries.py` holds this file under 700 KB.
+- **The source and the licence.** The source is DataMeet `Districts/Census_2011`, at the pinned commit of the other DataMeet files. `Districts/README.md` gives CC BY 2.5 India, and the file and the credit of the map say so. The state and country files did not change by one byte.
+- **The key.** A district is the key of its state and its census code: `IN-KL-595` is Ernakulam. The 10 districts of Telangana and the 2 of Ladakh take the state that holds them now.
+- **The record that stays out.** The source has one record with the code 0, "Data Not Available". It covers the land that the census did not count. It is no district, so it has no key and no fill. The official outline of India still draws round it.
+- **The tolerance.** A district is simplified at 0.02 degrees, with the tool of the states. A district whose area moves more than 5 % takes 0.004, so 23 small districts such as Chennai and Mahe keep their shape.
+- **The names.** `acb_skills/map_districts.py` holds the names and the other names, such as Gurugram for Gurgaon. `map_regions.py` stays the one map from a name to a key.
+  - A name can carry its state: `Bijapur, Karnataka` or `Bijapur (KA)`.
+  - 10 names are in two states. `show_map` refuses such a name alone, and its words give the two choices. It never picks one.
+  - Four districts of Delhi have a bare name of a part of India: `Central`, `North East`, `North West` and `South West`. "Region wise" figures would fill a part of Delhi, so `show_map` refuses the bare name too. `Central, Delhi` names the district. `North`, `South`, `East` and `West` are in Delhi and in Sikkim, so the rule of the 10 names holds them.
+  - `Balrampur` is in Uttar Pradesh in the file, and Chhattisgarh made its own in 2012. So the name needs its state. The list is `NAMES_THAT_NEED_A_STATE`.
+  - One map shows one kind: states, districts or countries. A mix is refused, and the refusal names the regions that do not fit. Delhi alone is a state.
+  - A map holds 640 regions at most. Past that, the refusal gives the cap and the count.
+  - `Puducherry` is a state and a district. The other names of the map decide, and alone it is the state.
+- **The year.** India made many districts after 2011. A new district, such as Palghar, is unknown, and the tool names it as left out. A new district that has the name of an old one in another state needs its state. A check from memory of the new districts of each state found one such name, `Balrampur`. An old district that lost land shows its shape of 2011. The card and the answer of the tool say that the districts are those of the Census of 2011.
+- **The borders.** The fill and the lines of the districts stop at zoom 8, as each border does (CRX rule 7). The lines start at zoom 4. They are fainter than the state lines, and they draw under the state lines and the official outline.
+- **The load.** The map loads the districts file only when a value has a district key. So a map of states, the CRM map and a map of points never load it.
+- **The closed set.** `BOUNDARY_FILES` of the gateway and `BOUNDARY_NAMES` of the page hold the same 4 names. `test_maps_routes.py` holds them equal. The BFF and the lane read `BOUNDARY_NAMES`.
+- **Why there are no city outlines.** The one open set is DataMeet `Municipal_Spatial_Data`, read at commit `9b4d1c2ece` on 2026-12-21. It is not clean, for these reasons:
+  - The licence is CC BY-SA 2.5 India in 12 of the 17 city folders that the build read, and that asks for the same licence on each changed copy. The README of the repository gives CC BY 4.0, and there is no licence file. Most of the shapes were scraped from city sites, which give no open licence for them.
+  - It holds 27 places. The Mumbai, Bengaluru, Pune and Kolkata folders have wards or zones, and no file of one city boundary.
+  - It has no stable code for a city, and the years of the files differ.
+  - The shapes of OpenStreetMap are ODbL. A cut of them in this file set needs an owner decision on the share-alike terms. The district of a city is the nearest region today.
+- **Known limits.** Each district is simplified alone, as each state is. So at zoom 7 a thin double line can show between two districts. A census name such as `North` (Delhi) shows with no state in the readout of the map, and the list of the card says `North, Delhi`.
 
 ---
 

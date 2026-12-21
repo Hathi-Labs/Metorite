@@ -138,7 +138,7 @@ def task_ref(action) -> str | None:
     return str(ref) if kind == "task" and ref else None
 
 
-async def _create_task_from_action(db, user_email: str, action) -> str:
+async def _create_task_from_action(db, user_email: str, action, *, source: str | None) -> str:
     """Capture a task from an action_item row through the one seam; return its id.
 
     The task lands in the member's personal root as a stated INBOX capture
@@ -148,6 +148,10 @@ async def _create_task_from_action(db, user_email: str, action) -> str:
     ⚠️ Idempotent by ORIGIN, not only by the action row. ``_dispatch`` commits
     the task in one session and marks the row in a second, so a failure between
     the two used to leave a draft whose next dispatch wrote a second task.
+
+    *source* is the ``pm_tasks.source`` of the task (task 6270). A member's
+    click passes ``core.acting_task_source`` of the user. ``auto_dispatch``
+    passes ``automation``, because nobody clicked.
     """
     from gateway.routes.tasks.item_source import item_source
 
@@ -169,6 +173,7 @@ async def _create_task_from_action(db, user_email: str, action) -> str:
         "title": action.description[:500],
         "description": notes,
         "disposition": "INBOX",
+        "task_source": source,
     }, origin)
 
 
@@ -230,7 +235,12 @@ async def approve_action(
         # on nothing. The chat tool ``notes_approve_action`` calls this route.
         if is_held(action.dispatch_error):
             raise HTTPException(status_code=409, detail=DUPLICATE_ITEM)
-        task_id = await _create_task_from_action(db, user.email or "anonymous", action)
+        # Task 6270: a dispatched run or a sandbox call stamps `agent`.
+        from gateway.routes.projects.core import acting_task_source
+
+        task_id = await _create_task_from_action(
+            db, user.email or "anonymous", action,
+            source=acting_task_source(user, "manual"))
         # `dispatch_ref`, never `resulting_task_id`: that column's foreign key
         # names the legacy `task` table and refuses a `pm_tasks` id.
         # Task 4778: the write is conditional. A dispatch that claimed the
@@ -353,10 +363,14 @@ async def approve_all(
                  **HELD_PARAMS},
             )
         ).fetchall()
+    # Task 6270: a dispatched run or a sandbox call stamps `agent`.
+    from gateway.routes.projects.core import acting_task_source
+
     created: list[str] = []
     for action in rows:
         ref, error = await notes_dispatch._dispatch(
-            action, meeting, user.email or "anonymous", bound=True
+            action, meeting, user.email or "anonymous", bound=True,
+            task_source=acting_task_source(user, "manual"),
         )
         if error is None and ref is not None:
             created.append(str(action.id))

@@ -6,6 +6,9 @@ and Q1 to Q7 (all A) on 2026-12-09, and Q8 A, Q9 A and Q10 on 2026-12-10.
 Q10: the Fracktal Works team works in Metorite. Zoho is a past record.
 Rung 5 is ACTIVE by the owner's words of 2026-12-10: "make CRM fully featured".
 
+Rung 11 (places and the map, §18) is ACTIVE by the owner's words of 2026-12-12
+(task 6236). Slice 11f-1 is built, dark, on 2026-12-21.
+
 This spec is the **single owner** of the rungs of the full CRM. Metorite holds
 the state of each slice (D118). This spec holds the scope, the order and the
 acceptance. The plan page `project-docs/research/crm_full_plan_2026-12/index.html`
@@ -1300,7 +1303,7 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 | 11c. The map part and our street map (task 6242) | HIGH (new dependency, deploy path) | none: its callers carry `CRM_MAP_ORGS` or `MAPS_ORGS` | No |
 | 11d. The Map layout (task 6243) | STANDARD, BUILT 2026-12-13 (draft PR, dark, stacked on 11a) | `CRM_MAP_ORGS` | The flip, after a preview. `*` is safe only with MAPS-CAP live (`STU-MAPS.md` D6, task 6292) |
 | 11e. The place on a record page (task 6244) | STANDARD | `CRM_MAP_ORGS` | No |
-| 11f. States and countries (task 6245) | STANDARD | `CRM_MAP_ORGS` | No |
+| 11f. States and countries (task 6245) | STANDARD. 11f-1 BUILT 2026-12-21 (dark) | `CRM_MAP_ORGS` | No |
 | 11g. Places that need you (task 6246) | STANDARD | `CRM_MAP_ORGS` | Territories: who covers what |
 | 11h. Places from Zoho, Books, Tally and mail (task 6247) | HIGH | not named yet | **Yes.** Each source |
 
@@ -1425,6 +1428,23 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   - **Fences.** `crmMap.test.ts`, `test_crm_map_points_r8.py` (R8), and `e2e/crm-map-layout.spec.ts` (the `maps.test` harness).
   - **Round 2 (2026-12-13).** A deal card takes the phone and the email of its primary contact, else of its company (`cardActs`), because a deal has neither. A contact takes its own point, else the point of its company (`from` says which, and the card says it). The box in view is worked out from the view of the address, so "N in view" and "Select in view" hold the view after a reload. A `reload` token reads the points again after a Refresh or a bulk edit, and a newer read stops an older one. A filter that matches no record says so, with Clear filters. The no-place list pages (`offset`). Pins, dots and card pills use the one stage colour of the list (`stageHue`). One money formatter (`mapMoney`). On a phone the sheet sits under the map, so the credit stays in view.
   - **Deferred.** The in-view list in bubble mode, the legend of the pin colours, WhatsApp on the card, "Fill them" on the no-place list, the Call and Email of the card as links (no call log), and the colour of a pin by owner or lead source on Leads and Deals.
+- **Built, 11d-d (task 6316, dark behind `CRM_MAP_ORGS`, no migration).** A colour follows a
+  person. It no longer comes from a hash of the email.
+  - Each map point gives `owner_rank`, and a lead or a deal gives `source_rank`. The map read ranks
+    the whole organization, so a filter or a move changes no colour.
+  - Members rank by `app_user.created_at`. A disabled member keeps its place. A record owner who is
+    not a member ranks after the members, by their oldest record. A source ranks by its oldest
+    lead or deal.
+  - Six ranks have a colour: the ramp slots cat-1, cat-2, cat-4, cat-6, cat-7 and cat-8 (`categorical.ts`, `PERSON_SLOTS`).
+    The slots cat-3 and cat-5 are out, because they read as the green of "Won" and the red of "Lost".
+  - Each rank past six is grey, and the legend folds them into "Other".
+  - The dot of a row follows the chosen mode, so the list and the map agree. The chat map card
+    uses the same rank for contacts and companies.
+  - The ranks are on only with `CRM_MAP_ORGS`. Off it, `GET /crm/map/points` gives no rank and runs
+    no rank query, and a card with no rank paints by the hash of the owner, as before.
+  - **Limit:** the ranks count each member, not each member who sells. In a company with more than
+    six members, a late member shows as "Other".
+  - **Fences:** `crmMap.test.ts`, `test_crm_map_points_r8.py` and `e2e/crm-map-layout.spec.ts`.
 
 ### 11e. The place on a record page. STANDARD
 - **A member can then:** read "Whitefield, Bengaluru, Karnataka 560066" under the name, with a
@@ -1449,6 +1469,33 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   region opens its list.
 - **Fence:** `charts.test.ts` and `crmExplore.test.ts`, with the same records for a region and its
   list.
+- **Decisions (spec audit, 2026-12-21):**
+  1. A region groups by the same predicate as the list filter (`places._part_clause`): a state by
+     `lower(state_name)`, a country by `country_code`. The ISO key of the boundary is for the fill
+     only. So a state with a name and no code still counts. A state is a group only when
+     `lower(state_name)` is exactly the lower-case DataMeet name of a state or union territory of
+     India (`places_data.INDIA_STATES`, constants). Its label is that name. Every other value goes
+     to the null group, "Other or no state": a code ("GA"), an alias ("Orissa") and a state of
+     another country. So each state region equals its list by construction. Fix round, 2026-12-21.
+  2. The place of a deal is the place of its company, the rule of the list filter. The map points
+     take the company, else the contact. A region does not.
+- **Acceptance:** the count of a region equals the count of the list with `place.state=<value>` or
+  `place.country=<value>`, under the same filters. Off the flag, and for a Mirror CRM, every answer
+  equals main's.
+- **Built, 11f-1 (task 6245, 2026-12-21, dark behind `CRM_MAP_ORGS`, no migration).**
+  - `GET /crm/aggregate` takes `group_by=state` and `group_by=country` for leads, contacts,
+    companies and deals (`aggregate.PLACE_GROUPS`). Only on `flags.map_allowed`, and not for a
+    Mirror CRM or an overlay. There, each is the unknown-group 422 of main, word for word.
+  - A state group reads its DataMeet name ("Karnataka"). Any other stored state is in the null
+    group, "Other or no state" (Decision 1). The list names no region past the first groups of an
+    answer, so a line says how many records are in them.
+  - The Map layout gets "States and countries" (`MapRegions.tsx`, `lib/mapRegions.ts`). Each region
+    fills by its count on the one map part. The list beside the map names each region with its
+    count, and it is the keyboard version. A press on a region opens its list, with the filters of
+    the map and `place.state` or `place.country`.
+  - **Fences.** `test_crm_aggregate_places_r8.py` (R8) and `crmMapRegions.test.ts`.
+  - **Not built (11f-2):** the `regionmap` kind in `kinds.mjs`, the ECharts map, Explore, Reports and
+    the chat.
 
 ### 11g. Places that need you. STANDARD
 - **A member can then:**

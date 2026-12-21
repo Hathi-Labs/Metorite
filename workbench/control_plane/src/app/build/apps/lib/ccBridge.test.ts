@@ -2082,11 +2082,11 @@ describe("the map lane of the screen dispatcher (MAPS-1a D4)", () => {
     expect(calls).toEqual([]);
     // Each kind of the closed set goes through, with only its own keys.
     for (const ok of [
-      { kind: "tile", z: 15, x: 32767, y: 0 }, { kind: "boundary", name: "india-outline" },
+      { kind: "tile", z: 15, x: 32767, y: 0 }, { kind: "boundary", name: "india-outline" }, { kind: "boundary", name: "india-districts" },
       { kind: "glyph", stack: "Noto Sans Regular", start: 65280 }, { kind: "sprite", name: "dark", ratio: 2, ext: "png", z: 9 },
     ]) await expect(d({ method: "maps.tile", args: [ok] })).resolves.toBeInstanceOf(TransferAnswer);
     expect(calls).toEqual([
-      { kind: "tile", z: 15, x: 32767, y: 0 }, { kind: "boundary", name: "india-outline" },
+      { kind: "tile", z: 15, x: 32767, y: 0 }, { kind: "boundary", name: "india-outline" }, { kind: "boundary", name: "india-districts" },
       { kind: "glyph", stack: "Noto Sans Regular", start: 65280 }, { kind: "sprite", name: "dark", ratio: 2, ext: "png" },
     ]);
   });
@@ -2132,7 +2132,7 @@ describe("the map lane of the screen dispatcher (MAPS-1a D4)", () => {
   // range and sprite of the repo fits its cap.
   it("each boundary file, glyph range and sprite of the repo fits the cap of its kind", () => {
     const data = path.join(MAP_REPO, "apps/services/gateway/gateway/maps/data");
-    const sizes = Object.fromEntries(["india-outline", "india-states", "countries"].map((n) => [n, statSync(path.join(data, `${n}.geojson`)).size]));
+    const sizes = Object.fromEntries(["india-outline", "india-states", "india-districts", "countries"].map((n) => [n, statSync(path.join(data, `${n}.geojson`)).size]));
     for (const [n, b] of Object.entries(sizes)) expect(b, n).toBeLessThanOrEqual(SCREEN_CALL_LIMITS.map_boundary_bytes);
     expect(sizes.countries).toBeGreaterThan(SCREEN_CALL_LIMITS.map_tile_bytes);
     const pub = path.join(MAP_REPO, "workbench/control_plane/public/maps");

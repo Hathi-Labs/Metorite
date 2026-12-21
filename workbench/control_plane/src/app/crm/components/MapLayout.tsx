@@ -39,6 +39,7 @@ import {
   cardPlaceLine,
   colorByMode,
   colorModes,
+  dotOf,
   fromWords,
   legendOf,
   mapMoney,
@@ -55,10 +56,12 @@ import {
   type MapPointWire,
 } from "../lib/map";
 import type { MapIo } from "../lib/mapIo";
+import { REGION_WORDS, regionFilter, type RegionFilter } from "../lib/mapRegions";
 import { placeOf, type Place } from "../lib/places";
 import { popStep } from "../lib/recordMap";
 import type { EntitySlug } from "../lib/types";
 import { formatMapView, parseView, type MapViewValue } from "../lib/urlState";
+import { RegionList, useRegions } from "./MapRegions";
 
 export type { MapIo } from "../lib/mapIo";
 
@@ -97,6 +100,8 @@ export interface MapLayoutProps {
   reload?: number;
   /** True on a phone (390 px): the list becomes a sheet under the map. */
   mobile?: boolean;
+  /** CRX 11f: open the list of one region. Absent, the map offers no "States and countries". */
+  onRegion?: (filter: RegionFilter) => void;
   /** Provided by a test page. A page uses the defaults. */
   transport?: MapTransport;
   tokens?: MapTokens;
@@ -208,6 +213,7 @@ export default function MapLayout({
   onClearFilters,
   reload = 0,
   mobile = false,
+  onRegion,
   transport = fetchTransport,
   tokens = shellTokens,
   height,
@@ -232,6 +238,11 @@ export default function MapLayout({
   const [goText, setGoText] = useState("");
   const [goNote, setGoNote] = useState<string | null>(null);
   const [goBusy, setGoBusy] = useState(false);
+  // CRX 11f: the regions take the place of the pins and of the list of the view.
+  const [byRegion, setByRegion] = useState(false);
+  const regionOn = byRegion && Boolean(onRegion && io.regions);
+  const regions = useRegions(io, regionOn, filters, reload);
+  const regionView = regions.load.state === "ready" ? regions.load.view : null;
   const box = useRef<HTMLDivElement>(null);
   const [boxSize, setBoxSize] = useState({ width: 0, height: height ?? 520 });
   const boundsRef = useRef<MapBounds | null>(null);
@@ -490,7 +501,9 @@ export default function MapLayout({
     }
   };
 
-  const heading = unplaced
+  const heading = regionOn
+    ? REGION_WORDS.heading
+    : unplaced
     ? unplaced.length < noPlace
       ? MAP_WORDS.showing(unplaced.length, noPlace)
       : MAP_WORDS.noPlace(noPlace)
@@ -553,6 +566,8 @@ export default function MapLayout({
         ) : (
           listPoints.map((p) => {
             const look = stage(p.status_id);
+            // CRX 11d-d: the dot of the row has the colour of the pin, in each mode.
+            const dot = dotOf(shownMode, p, stage);
             return (
               <li key={p.id} className="flex items-center gap-2 px-3 py-2" onPointerEnter={(e) => e.pointerType === "mouse" && !unplaced && setRingId(p.id)} onPointerLeave={() => setRingId(null)}>
                 <button
@@ -565,7 +580,7 @@ export default function MapLayout({
                     {picked.has(p.id) && !unplaced ? (
                       <Icon name="Check" size={12} className="shrink-0 text-foreground" aria-label="Selected" role="img" />
                     ) : null}
-                    {look ? <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${look.dot}`} /> : null}
+                    {dot ? <span aria-hidden="true" data-testid="map-row-dot" className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} /> : null}
                     {p.precision && isApproximate(p.precision) && !unplaced ? (
                       <Icon name="CircleDashed" size={12} className="shrink-0 text-muted-foreground" aria-label="Approximate place" role="img" />
                     ) : null}
@@ -618,6 +633,8 @@ export default function MapLayout({
     </aside>
   );
 
+  const regionList = regionOn && onRegion ? <RegionList load={regions.load} onPick={onRegion} onRetry={regions.retry} mobile={mobile} /> : null;
+
   // The failed and the empty states draw INSIDE the box. The box stays mounted, so its size is
   // always measured, and the map reads again when the member clears a filter or presses Try again.
   const failed = load.state === "failed";
@@ -626,7 +643,8 @@ export default function MapLayout({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col md:flex-row" data-testid="map-layout">
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" ref={box}>
-        <div className={`absolute left-2 right-14 top-2 z-10 flex-wrap items-center gap-2 ${failed || none ? "hidden" : "flex"}`}>
+        {/* CRX 11f: the legend of the regions sits top left, so the bar moves to the foot. */}
+        <div className={`absolute left-2 right-14 z-10 flex-wrap items-center gap-2 ${regionOn ? "bottom-8" : "top-2"} ${failed || none ? "hidden" : "flex"}`}>
           <form
             className="flex items-center gap-1 rounded-lg border border-border bg-card p-1 shadow-sm"
             onSubmit={(e) => {
@@ -647,7 +665,14 @@ export default function MapLayout({
               {mobile ? "Go" : MAP_WORDS.goTo}
             </Button>
           </form>
-          {noPlace > 0 ? (
+          {onRegion && io.regions ? (
+            <div className="rounded-lg border border-border bg-card p-1 shadow-sm">
+              <Button size="sm" variant="secondary" icon="Map" selected={byRegion} onClick={() => setByRegion((on) => !on)} data-testid="map-regions-toggle">
+                {REGION_WORDS.toggle}
+              </Button>
+            </div>
+          ) : null}
+          {noPlace > 0 && !regionOn ? (
             <div className="rounded-lg border border-border bg-card p-1 shadow-sm">
               <Button size="sm" variant="secondary" icon="MapPin" selected={unplaced !== null} onClick={() => void showUnplaced()} data-testid="map-noplace">
                 {MAP_WORDS.noPlace(noPlace)}
@@ -660,7 +685,7 @@ export default function MapLayout({
             </p>
           ) : null}
         </div>
-        {load.state === "ready" && !none && !bubbleMode && markers.length > 0 ? (
+        {load.state === "ready" && !none && !bubbleMode && !regionOn && markers.length > 0 ? (
           <div className="absolute bottom-8 left-2 z-10 flex max-w-[14rem] flex-col-reverse gap-1" data-testid="map-legend">
             <div className="self-start rounded-lg border border-border bg-card p-1 shadow-sm">
               <Button size="sm" variant="secondary" aria-expanded={legendOpen} onClick={() => setLegendOpen((o) => !o)}>
@@ -715,8 +740,13 @@ export default function MapLayout({
           <MapView
             transport={transport}
             tokens={tokens}
-            markers={markers}
-            bubbles={bubbles}
+            markers={regionOn ? [] : markers}
+            bubbles={regionOn ? [] : bubbles}
+            regions={
+              regionOn
+                ? { values: regionView?.values ?? {}, onRegionClick: (key) => { const f = regionFilter(regionView, key); if (f && onRegion) onRegion(f); } }
+                : undefined
+            }
             onBubbleClick={onBubble}
             cluster={!bubbleMode}
             colorBy={color}
@@ -750,10 +780,10 @@ export default function MapLayout({
             <span>{heading}</span>
             <Icon name={sheetOpen ? "ChevronDown" : "ChevronUp"} size={16} />
           </button>
-          {sheetOpen ? <div className="flex min-h-0 flex-1 flex-col">{list}</div> : null}
+          {sheetOpen ? <div className="flex min-h-0 flex-1 flex-col">{regionOn ? regionList : list}</div> : null}
         </div>
       ) : failed || none ? null : (
-        <div className="hidden w-80 shrink-0 flex-col border-l border-border md:flex">{list}</div>
+        <div className="hidden w-80 shrink-0 flex-col border-l border-border md:flex">{regionOn ? regionList : list}</div>
       )}
     </div>
   );

@@ -236,7 +236,7 @@ async def main() -> None:
             _Task("Draft issue one", ["Outline", "Write"], due=3),
             _Task("Pick the tool", assignee={"name": "Ravi", "email": "ravi@x"}),
         ])
-        created = await PM_ITEMS.plan_apply(db, ALICE, plan, plan.phases)
+        created = await PM_ITEMS.plan_apply(db, ALICE, plan, plan.phases, source="manual")
         child = (await db.execute(text(
             "SELECT personal_owner, parent_project_id, kind, "
             "       (SELECT count(*) FROM pm_tasks t WHERE t.project_id = p.id "

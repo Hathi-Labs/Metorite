@@ -107,7 +107,7 @@ def task_rig(monkeypatch):
     async def _get_db():
         return _Cm()
 
-    async def _create(_db, _owner, _action):
+    async def _create(_db, _owner, _action, **_kw):
         return "task-2189"
 
     async def _mark(*_a, **_k):

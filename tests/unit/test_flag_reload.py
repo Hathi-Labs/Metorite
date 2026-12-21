@@ -345,6 +345,9 @@ _READERS = {
     "EMAIL_APPROVAL_ASK_ORGS": (
         "gateway.routes.email.automation.approval_ask", "approval_ask_on",
     ),
+    "EMAIL_LARGE_ATTACHMENT_READ_ORGS": (
+        "gateway.routes.email.transport.attachments", "large_read_on",
+    ),
     "FORGE_FIX_ORGS": ("gateway.routes.projects.forge_checks", "forge_fix_allowed"),
     "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
