@@ -296,6 +296,15 @@ describe("the road route of the card (rule 9, MAPS-2 slice B, task 6297)", () =>
     expect(card.route!.steps[0].text).toHaveLength(200);
   });
 
+  it("the tool sends the full count of steps, so the card knows that turns were cut", () => {
+    expect(TOOL).toContain('"step_count": total_steps');
+    const twenty = Array.from({ length: 20 }, (_, n) => step(n));
+    expect(mapCardOf(withRoute(route({ steps: twenty, step_count: 30 })))!.route!.moreSteps).toBe(true);
+    expect(mapCardOf(withRoute(route({ steps: twenty, step_count: 30 })))!.route!.stepCount).toBe(30);
+    expect(mapCardOf(withRoute(route({ steps: twenty, step_count: 20 })))!.route!.moreSteps).toBe(false);
+    expect(mapCardOf(withRoute(route({ steps: twenty })))!.route!.moreSteps).toBe(false);
+  });
+
   it("a line past 16,000 characters, or a route with no whole number, draws no route", () => {
     expect(mapCardOf(withRoute(route({ line: "a".repeat(16_001) })))!.route).toBeNull();
     expect(mapCardOf(withRoute(route({ line: "" })))!.route).toBeNull();

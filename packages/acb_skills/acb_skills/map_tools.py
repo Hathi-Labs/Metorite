@@ -496,8 +496,6 @@ async def show_map(markers: str = "", title: str = "", basemap: str = "", region
     return "\n".join(lines)
 
 
-
-
 # ── map_route: a road route (STU-MAPS MAPS-2 slice B, task 6297, D9) ────────────────────────────
 
 
@@ -623,6 +621,7 @@ async def map_route(from_point: str = "", to_point: str = "", stops: str = "", m
     line = got.get("line") if isinstance(got.get("line"), str) else ""
     distance, seconds = _whole(got.get("distance_m")), _whole(got.get("duration_s"))
     steps = _route_steps(got.get("steps"))
+    total_steps = len(got.get("steps") or ()) if isinstance(got.get("steps"), list) else 0
     legs = [{"distance_m": _whole(leg.get("distance_m")), "duration_s": _whole(leg.get("duration_s"))}
             for leg in got.get("legs") or () if isinstance(leg, dict)]
     provider = got.get("provider") if got.get("provider") in ("openrouteservice", "own", "sample") else ""
@@ -634,7 +633,7 @@ async def map_route(from_point: str = "", to_point: str = "", stops: str = "", m
         "id": uuid.uuid4().hex, "title": "Road route", "basemap": "street", "markers": markers,
         "regions": {}, "region_names": {}, "entity": "", "not_on_map": 0, "left_out": 0,
         "route": {"line": line, "distance_m": distance, "duration_s": seconds, "profile": profile,
-                  "legs": legs, "steps": steps, "provider": provider, "credit": ROUTE_CREDIT},
+                  "legs": legs, "steps": steps, "step_count": total_steps, "provider": provider, "credit": ROUTE_CREDIT},
     }
     shown = _emit(card)
     _log.info("map_tools.route_shown", points=len(points), profile=profile, steps=len(steps),
@@ -659,8 +658,8 @@ async def map_route(from_point: str = "", to_point: str = "", stops: str = "", m
             for n, s in enumerate(steps, start=1))
         lines.append(frame.note("The turns below come from OpenStreetMap, a source that anyone can edit."))
         lines.append(frame.wrap(GENERIC_LABEL, listing))
-        if len(got.get("steps") or ()) > len(steps):
-            lines.append(f"- The list shows the first {len(steps)} turns. The card shows the same.")
+        if total_steps > len(steps):
+            lines.append(f"- The route has {total_steps} turns. The list shows the first {len(steps)}, and the card lists the same {len(steps)}.")
     if line and len(line) <= ROUTE_LINE_MODEL:
         lines.append(f"- Line (an encoded polyline): {line}")
     lines.append(f"Credit: {ROUTE_CREDIT}. Say the distance and the time in one line. Never list coordinates.")

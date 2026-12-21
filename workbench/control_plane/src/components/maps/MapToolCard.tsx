@@ -99,7 +99,7 @@ export function MapToolCard({ card }: { card: MapCard }) {
                   </ShowMore>
                 ) : null}
                 {route.moreSteps ? (
-                  <p className="text-xs text-muted-foreground">The first {route.steps.length} steps show here.</p>
+                  <p className="text-xs text-muted-foreground">The route has {route.stepCount} steps. The first {route.steps.length} show here.</p>
                 ) : null}
                 <p className="text-xs text-muted-foreground" data-route-credit="">{route.credit}</p>
               </div>

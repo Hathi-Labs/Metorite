@@ -87,6 +87,8 @@ export interface CardRoute {
   steps: CardStep[];
   /** More steps than the card shows. */
   moreSteps: boolean;
+  /** The whole count of steps of the route, as the tool counted them. */
+  stepCount: number;
   /** The words under the route: the credit, or the words of a sample line. */
   credit: string;
 }
@@ -165,7 +167,8 @@ function routeOf(raw: unknown): CardRoute | null {
     distanceM,
     durationS,
     steps,
-    moreSteps: given.length > steps.length,
+    moreSteps: Math.max(whole(raw.step_count) ?? 0, given.length) > steps.length,
+    stepCount: Math.max(whole(raw.step_count) ?? 0, given.length),
     credit: raw.provider === "sample" ? SAMPLE_ATTRIBUTION : ROUTE_CREDIT,
   };
 }
