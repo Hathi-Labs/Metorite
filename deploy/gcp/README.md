@@ -170,6 +170,19 @@ writes it as `BRAND` into each env file, and `deploy.sh` gives it to each
 Next.js build, which inlines it as `NEXT_PUBLIC_BRAND`. A change of brand
 builds both apps again. Metorite's own deploy sets no `BRAND`.
 
+**The follow-up cards of My Day (task 6420).** `env/app.env.template` sets
+`MY_DAY_PROVIDERS=email_followups` on each Aroh box. My Day then shows the
+cards `no_answer`, `promise_due` and `followup_offer`. The cards read only the
+rows of the member's own mailboxes, and they call no model. The wait is the
+mailbox setting `follow_up_awaiting_days`. When it is not set, the wait is 3
+business days. To turn the cards off, set the value empty, then release. The
+gateway reads the value when the release restarts it. A parity overlay line
+for this name wins over the template, so no overlay may hold it. Measure each
+provider with `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh logs 1h
+acb-gateway`. Each `shell.feed` line gives `elapsed_ms`, and the p95 must be
+0.5 s or less (`my_day_feed.md` §5.9 item 7). Fence:
+`tests/unit/test_aroh_my_day_followups.py`.
+
 ## 5c. Metorite parity (task 6346)
 
 Ishaan, 2026-12-15: "let's give Aroh the same setup as Metorite". Aroh runs
