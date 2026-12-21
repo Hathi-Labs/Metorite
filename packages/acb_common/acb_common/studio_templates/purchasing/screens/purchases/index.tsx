@@ -216,7 +216,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setOpen(now ? { mode: "view", form: now, before: now } : null);
       if (now) setChoice(firstChoice(now, today));
       setNotice({ tone: "error", title: "This request changed. Check it, then try again.",
-        text: "Another member changed or decided it after you opened it. Nothing is saved." });
+        text: open.mode === "edit"
+          ? "Another member changed or decided it after you opened it. Nothing is saved, and your edits are not kept. Edit it again if it still needs your change."
+          : "Another member changed or decided it after you opened it. Nothing is saved." });
       return null;
     }
     return rows;

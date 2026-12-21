@@ -100,6 +100,20 @@ export default function dataTests({ test, expect }: TestKit): void {
     expect(changedSince(read, null)).toBe(true);
   });
 
+  test("a change to any field that a save writes makes the read stale: the header, each item field, each quote field", () => {
+    const read = request({ id: "r1", status: "submitted", items: [item("i1", "Shoes", "25", "1450", { id: "l1", unit: "pair", detail: "Steel toe" })],
+      quotes: [quote("q1", "Karam", "38350", { id: "v1", terms: "30 days credit", contact: "Ravi", note: "Free socks" })] });
+    const head: Partial<RequestForm>[] = [{ title: "Boots" }, { team: "Stores" }, { reason: "Audit" }, { neededBy: "2027-01-05" },
+      { number: "PR-2026-0099" }, { requestedBy: "Asha" }, { requesterEmail: "asha@example.in" }, { rejectionReason: "Too dear" }];
+    for (const patch of head) expect(changedSince(read, { ...read, ...patch })).toBe(true);
+    for (const patch of [{ unit: "box" }, { detail: "Size 9" }, { item: "Boots" }, { price: "1500" }]) {
+      expect(changedSince(read, { ...read, items: [{ ...read.items[0], ...patch }] })).toBe(true);
+    }
+    for (const patch of [{ terms: "Advance" }, { contact: "Meena" }, { note: "" }, { vendor: "Karam Ltd" }, { deliveryDays: "3" }, { validUntil: "2027-01-01" }]) {
+      expect(changedSince(read, { ...read, quotes: [{ ...read.quotes[0], ...patch }] })).toBe(true);
+    }
+  });
+
   test("a save stops on a missing title, a bad item and a bad or repeated quote, and a send needs an item and a quote", () => {
     const bad = request({ title: " ", items: [item("a", "", "1", "10"), item("b", "Pump", "two", "10"), item("c", "Hose", "1", "1,2x")],
       quotes: [quote("x", "Karam", ""), quote("y", " karam ", "500"), quote("z", "", "500"), quote("w", "Udyog", "500", { deliveryDays: "soon" })] });

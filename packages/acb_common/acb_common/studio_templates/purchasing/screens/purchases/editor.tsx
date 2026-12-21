@@ -57,7 +57,7 @@ export function RequestEditor({ form, sample, problems, today, onChange }: Edito
         <Alert icon="Info">
           <div className="flex flex-col gap-0.5">
             <AlertTitle>This is a sample request</AlertTitle>
-            <AlertDescription>Change anything to see how it works. Nothing here is saved until you save it as a new request.</AlertDescription>
+            <AlertDescription>Change anything to see how it works. Nothing here is saved until you save it as a new request. The new request keeps the title, the reason and the items, but not the sample quotes.</AlertDescription>
           </div>
         </Alert>
       ) : null}

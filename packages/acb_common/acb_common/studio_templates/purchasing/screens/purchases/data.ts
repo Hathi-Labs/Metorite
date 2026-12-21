@@ -462,20 +462,22 @@ export function comparisonOf(form: RequestForm, today: string) {
 }
 
 /**
- * What a decision and a save rest on: the status, the decision, and each item and quote by record id, with the
- * values that make the sums. The React keys of the editor are not part of it, so two reads of one record match.
+ * What a decision and a save rest on: every field of the request, and each item and quote with every field, by
+ * record id. A save writes each of them, so a change to any of them makes the read stale. The React keys of the
+ * editor are not part of it, so two reads of one record match.
  */
 function basis(form: RequestForm): string {
+  const { items, quotes, ...head } = form;
   return JSON.stringify({
-    status: form.status, po: form.poNumber, vendor: form.vendor, amount: form.amount, decidedOn: form.decidedOn,
-    items: form.items.map((i) => [i.id ?? "", i.item, i.quantity, i.price]),
-    quotes: form.quotes.map((q) => [q.id ?? "", q.vendor, q.total, q.deliveryDays, q.validUntil, q.chosen]),
+    head,
+    items: items.map(({ key: _key, ...rest }) => rest),
+    quotes: quotes.map(({ key: _key, ...rest }) => rest),
   });
 }
 
 /**
- * True when the request changed in the store after the page read it: another member decided it, or changed its
- * items, its quotes or its sums. `fresh` is null when the request is gone. The screen reads the request again just
+ * True when the request changed in the store after the page read it: another member decided it, or changed any
+ * field of it, of an item or of a quote. `fresh` is null when the request is gone. The screen reads the request again just
  * before each save and each decision, and writes nothing when this is true. The approval card of the write still
  * leaves a short window: the platform has no stale check for a screen write.
  */
