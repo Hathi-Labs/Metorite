@@ -1361,6 +1361,17 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   - A web form question "PIN code" fills the place of the new lead.
 - **Files:** `home.py`, `settingsSections.ts`, `value_groups.py` and the form builder.
   **Fence:** `test_crm_places_fill_r8.py` (new).
+- **Built, 11b-1 (task 6241, 2026-12-21, dark behind `CRM_PLACES_ORGS`, no migration).**
+  - `GET /crm/home` adds `places_filled` for leads, contacts and companies, as `with_place`
+    and `total`. It counts with the rule of `places.has_place`, so it agrees with `place=none`.
+    The CRM Home draws "N of M companies have a place" under the places. Mirror mode and
+    an org off the flag get no key. An overlaid slot is null.
+  - The lead target of a web form offers `pin` ("PIN code"). `places.form_place` fills the
+    place, with `place_source` = `form`. A PIN that the lookup does not take is kept and
+    fills nothing. Off the flag, and for a Mirror CRM, the key is not offered. A live form
+    that maps `pin` then treats it as a field that is gone.
+  - **Not built:** 11b-2, the fill by GSTIN and by PIN in CRM settings, with preview and
+    Undo. 11b-3, one spelling for each city through value groups.
 
 ### 11c. The map part and our street map. HIGH. BUILT 2026-12-13 (branch `stu-maps-11c`, awaiting review), dark
 - **Built:** `ai_studio_rows/STU-MAPS.md`, section "Built (11c)", holds what the build added. The street
