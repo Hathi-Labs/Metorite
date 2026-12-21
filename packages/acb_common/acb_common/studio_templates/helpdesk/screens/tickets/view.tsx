@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, FileView,
@@ -41,6 +41,8 @@ interface ViewProps {
   onPriority: (p: Priority) => void;
   onStatus: (s: TicketStatus) => void;
   onReply: (kind: ReplyKind, body: string, added: FileItem[]) => void;
+  /** Says whether the reply box holds typed text or an attached file, so the page asks before it drops them. */
+  onDraft: (drafting: boolean) => void;
 }
 
 /** The page of one ticket: what was asked, who works it, the replies and notes, and the files. */
@@ -222,6 +224,13 @@ function Composer(props: ViewProps) {
   const canPick = typeof door.pickFile === "function" && !sample;
   const off = busy || !canWrite || !!block;
   const verb = kindOf(kind).verb;
+  const drafting = !!body.trim() || added.length > 0;
+  const { onDraft } = props;
+  useEffect(() => {
+    onDraft(drafting);
+  }, [drafting, onDraft]);
+  // A new box (after a write or a fresh read) starts empty, so the old one holds nothing to ask about.
+  useEffect(() => () => onDraft(false), [onDraft]);
 
   const pick = () => {
     if (!door.pickFile || picking || full) return;
@@ -290,7 +299,7 @@ function Composer(props: ViewProps) {
         ) : (
           <span className="text-xs text-muted-foreground">{sample ? "A sample takes no file." : NO_FILES_HERE}</span>
         )}
-        <Button variant="primary" size="sm" icon="Send" loading={busy} disabled={off}
+        <Button variant="primary" size="sm" icon="Plus" loading={busy} disabled={off}
           onClick={() => { setTried(true); if (!replyProblem(body)) props.onReply(kind, body, added); }}>
           {verb}
         </Button>

@@ -18,15 +18,27 @@ import {
 import { copyOfSample, isSampleId, sampleForms, sampleRows } from "./samples";
 import { TicketView } from "./view";
 
-/** The rows of a list action, page by page: the door serves at most 100 rows a call. */
-async function readAll(door: StudioDataDoor, action: string, args: Record<string, unknown> = {}): Promise<Row[]> {
+/** The most pages that one read takes: 20 pages of 100 rows. */
+const MAX_PAGES = 20;
+/** The most rows that one read shows. */
+export const MAX_ROWS = MAX_PAGES * 100;
+
+/**
+ * The rows of a list action, page by page: the door serves at most 100 rows a call. `more` is true when the last
+ * page was full, so the store may hold more rows than the page shows.
+ */
+async function readPages(door: StudioDataDoor, action: string, args: Record<string, unknown> = {}): Promise<{ rows: Row[]; more: boolean }> {
   const out: Row[] = [];
-  for (let page = 0; page < 20; page += 1) {
+  for (let page = 0; page < MAX_PAGES; page += 1) {
     const rows = await door.read({ action, args: { ...args, limit: 100, offset: page * 100 } });
     out.push(...rows);
-    if (rows.length < 100) break;
+    if (rows.length < 100) return { rows: out, more: false };
   }
-  return out;
+  return { rows: out, more: true };
+}
+
+async function readAll(door: StudioDataDoor, action: string, args: Record<string, unknown> = {}): Promise<Row[]> {
+  return (await readPages(door, action, args)).rows;
 }
 
 /** The replies of one saved ticket, in their order. */
@@ -87,6 +99,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [samplesHidden, setSamplesHidden] = useState(false);
   const [samples, setSamples] = useState<TicketForm[] | null>(null);
   const [leaving, setLeaving] = useState<null | (() => void)>(null);
+  // True while the reply box holds typed text or an attached file that is not added yet.
+  const [drafting, setDrafting] = useState(false);
+  // True when the store holds more tickets than one read takes.
+  const [capped, setCapped] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [slow, setSlow] = useState(false);
   const [changes, setChanges] = useState(0);
@@ -110,7 +126,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const load = useCallback(async () => {
     try {
-      const tickets = await readAll(door, "object:ticket.list");
+      const { rows: tickets, more } = await readPages(door, "object:ticket.list");
+      setCapped(more);
       setRecords(tickets);
       setFailed(null);
       return tickets;
@@ -144,7 +161,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const showSamples = records !== null && !failed && real.length === 0 && !samplesHidden;
   const sampleSet = useMemo(() => samples ?? sampleForms(now, me), [samples, now, me]);
   const rows = useMemo(() => (showSamples ? sampleRows(sampleSet) : real), [showSamples, sampleSet, real]);
-  const choices = useMemo(() => ownerChoices(rows, me), [rows, me]);
+  // The owner box offers real members only: the viewer and the owners of real tickets, never a made-up sample person.
+  const choices = useMemo(() => ownerChoices(real, me), [real, me]);
 
   // "Mine" fails closed: with no email, the page cannot tell which ticket is the viewer's, so it shows none.
   const mine = useMemo(() => rows.filter((r) => isOpenWork(r.status) && isMine(r, me)), [rows, me]);
@@ -224,7 +242,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const problems = open && tried ? formProblems(open.form) : {};
 
   /** Leave the open ticket. A change that is not saved asks first. */
-  const leave = (then: () => void) => (dirty && !sample ? setLeaving(() => then) : then());
+  const leave = (then: () => void) => ((dirty && !sample) || (drafting && open?.mode === "view") ? setLeaving(() => then) : then());
 
   /** Read the list and the ticket `id` again after a write, and show the ticket. `reset` empties the reply box. */
   const reopen = async (id: string | null, reset: boolean) => {
@@ -252,7 +270,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       return false;
     }
     const record = fresh.find((r) => String(r.id) === open.form.id) as Record<string, unknown> | undefined;
-    const current = record ? await readTicket(door, record) : null;
+    let current: TicketForm | null = null;
+    try {
+      current = record ? await readTicket(door, record) : null;
+    } catch {
+      setNotice({ tone: "error", title: "The ticket could not be checked", text: "Nothing was written. Check the connection, then try again." });
+      return false;
+    }
     if (changedSince(open.before, current)) {
       if (current) show(current, true);
       else setOpen(null);
@@ -378,7 +402,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   ) : sample ? (
     <Button variant="secondary" size="sm" icon="Plus" onClick={() => copySample(open.form)}>Copy to a new ticket</Button>
   ) : myEmail ? (
-    <Button variant="secondary" size="sm" icon="Pencil" onClick={() => { setTried(false); setOpen({ ...open, mode: "edit" }); }}>Edit</Button>
+    <Button variant="secondary" size="sm" icon="Pencil" onClick={() => leave(() => { setTried(false); setOpen({ ...open, mode: "edit" }); })}>Edit</Button>
   ) : null;
 
   // ── the pieces of each page ────────────────────────────────────────────────
@@ -403,6 +427,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           {notice.text ? <AlertDescription>{notice.text}</AlertDescription> : null}
         </div>
         <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the message" onClick={() => setNotice(null)} />
+      </div>
+    </Alert>
+  ) : null;
+
+  const cappedView = capped ? (
+    <Alert icon="Info">
+      <div className="min-w-0">
+        <AlertTitle>Only the first 2,000 tickets show</AlertTitle>
+        <AlertDescription>The app holds more tickets than one page reads. The counts, the tiles and the search cover these 2,000 only.</AlertDescription>
       </div>
     </Alert>
   ) : null;
@@ -520,6 +553,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {budgetView}
       {noticeView}
       {failedView}
+      {cappedView}
       {sampleBanner}
     </>
   );
@@ -604,11 +638,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         <Alert icon="TriangleAlert">
           <div className="flex min-w-0 flex-1 flex-col gap-2 @[48rem]:flex-row @[48rem]:items-center @[48rem]:justify-between">
             <div className="min-w-0">
-              <AlertTitle>Leave without saving?</AlertTitle>
-              <AlertDescription>The changes to ticket {open.form.number} are not saved, and they are lost when you leave.</AlertDescription>
+              <AlertTitle>{open.mode === "edit" ? "Leave without saving?" : "Leave without adding your text?"}</AlertTitle>
+              <AlertDescription>
+                {open.mode === "edit"
+                  ? ["The changes to ticket", open.form.number, "are not saved, and they are lost when you leave."].join(" ")
+                  : "The text in the reply box is not added to the ticket, and it is lost when you leave. So are the files that you attached."}
+              </AlertDescription>
             </div>
             <div className="flex shrink-0 gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setLeaving(null)}>Keep editing</Button>
+              <Button variant="ghost" size="sm" onClick={() => setLeaving(null)}>{open.mode === "edit" ? "Keep editing" : "Keep writing"}</Button>
               <Button variant="destructive" size="sm" onClick={() => { const then = leaving; setLeaving(null); then?.(); }}>Leave and lose the changes</Button>
             </div>
           </div>
@@ -622,7 +660,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       ) : (
         <TicketView form={open.form} sample={sample} now={now} door={door} me={{ name: me?.name ?? "", email: myEmail }} choices={choices}
           busy={busy} canWrite={sample || left > 0} block={block} version={open.r}
-          onOwner={onOwner} onPriority={onPriority} onStatus={onStatus} onReply={onReply} />
+          onOwner={onOwner} onPriority={onPriority} onStatus={onStatus} onReply={onReply} onDraft={setDrafting} />
       )}
     </div>
   ) : null;

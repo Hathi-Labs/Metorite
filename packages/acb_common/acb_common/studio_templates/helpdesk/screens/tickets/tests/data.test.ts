@@ -143,6 +143,15 @@ export default function dataTests({ test, expect }: TestKit): void {
     expect(ownerChoices([], null)).toEqual([]);
   });
 
+  test("the owner box never offers a made-up person of a sample, so a new ticket or a copy cannot save one", () => {
+    const rows = sampleRows(sampleForms(NOW, ASHA));
+    expect(rows.some((r) => r.owner && r.owner !== ASHA.email)).toBe(true);
+    expect(ownerChoices(rows, ASHA)).toEqual([{ email: "asha@example.in", name: "Asha Kulkarni" }]);
+    expect(ownerChoices(rows, null)).toEqual([]);
+    // A real row beside the samples is still offered.
+    expect(ownerChoices([...rows, { owner: "ben@example.in", ownerName: "Ben" }], ASHA).map((p) => p.email)).toEqual(["asha@example.in", "ben@example.in"]);
+  });
+
   test("a ticket that changed after the read is stale: each written field, a reply, a file", () => {
     const read = saved({ replies: [reply(1)], due: "2026-12-22T10:00:00Z", description: "Help", contactEmail: "a@kaveri.example.in" });
     // A second read gives new React keys. The same record is not stale.

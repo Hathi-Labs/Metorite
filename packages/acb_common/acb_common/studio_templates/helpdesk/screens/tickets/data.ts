@@ -339,14 +339,15 @@ export function replyPlan(form: TicketForm, kind: ReplyKind, body: string, by: A
 }
 
 /**
- * The members that the owner box offers: the viewer first, then each member who owns a ticket of the list, by
- * name. A viewer with no email is not offered, because the store takes only an email of a member.
+ * The members that the owner box offers: the viewer first, then each member who owns a real ticket of the list, by
+ * name. A sample row is left out. A viewer with no email is not offered, because the store takes only an email of a member.
  */
-export function ownerChoices(rows: readonly { owner: string; ownerName: string }[], me: Viewer | null): Person[] {
+export function ownerChoices(rows: readonly { owner: string; ownerName: string; sample?: boolean }[], me: Viewer | null): Person[] {
   const out = new Map<string, Person>();
   const mine = viewerEmail(me);
   if (mine) out.set(mine, { email: mine, name: me?.name || mine });
-  const rest = rows.filter((r) => r.owner && !out.has(r.owner)).map((r) => ({ email: r.owner, name: r.ownerName || r.owner }));
+  // A sample names a made-up person, so its owner is never offered: a save would write that person as a real owner.
+  const rest = rows.filter((r) => r.owner && !r.sample && !out.has(r.owner)).map((r) => ({ email: r.owner, name: r.ownerName || r.owner }));
   rest.sort((a, b) => a.name.localeCompare(b.name));
   for (const p of rest) if (!out.has(p.email)) out.set(p.email, p);
   return [...out.values()];
