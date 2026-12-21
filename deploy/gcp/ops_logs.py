@@ -52,10 +52,6 @@ EVENTS = frozenset({
     "member_invite_console_unavailable", "member_invite_console_failed",
     "member_remove_console_refused", "member_remove_console_unavailable",
     "member_remove_console_failed", "member_remove_console_owner_transferred",
-    # Task 6420: the run of each My Day feed provider (needs.py `_log_run`).
-    # The p95 rule of a MY_DAY_PROVIDERS flip (my_day_feed.md §5.9 item 7)
-    # reads `elapsed_ms` from it. FEED_RUN reads the line.
-    "shell.feed",
 })
 # Text fields that the order names (task 6362 comment f8414acd), plus the
 # route words. The value must be a short plain word, or the field goes.
@@ -106,11 +102,19 @@ FEED_RUN_SLUGS = {
     "answered": "answered", "timed out": "timed_out", "failed": "failed",
     "passed the ceiling": "passed_ceiling",
 }
-# The fields of a feed run line that leave, each with the only form its value
-# may have. `provider` is a registered source id. A field that is not here, or
-# a value of another form, goes. No form can hold an address or an org id.
+# The gated sources of MY_DAY_PROVIDERS (needs.py, `gated=True`). Only a run
+# line of one of these leaves, so the ungated calendar line, which runs on
+# each poll, does not fill the line cap. A line whose provider is not here
+# goes whole. Fence: tests/unit/test_aroh_my_day_followups.py keeps this set
+# equal to the gated sources of needs.REGISTRY.
+FEED_SOURCES = frozenset({
+    "agent_questions", "chat", "crm", "decisions", "email_followups",
+    "idle_work", "knowledge", "people", "tasks_followups",
+})
+# The other fields of a feed run line that leave, each with the only form its
+# value may have. A field that is not here, or a value of another form, goes.
+# No form can hold an address or an org id.
 FEED_RUN_FIELDS = {
-    "provider": re.compile(r"[a-z][a-z_]{0,39}"),
     "outcome": re.compile(r"ok|absent"),
     "started": re.compile(r"yes|no"),
     "elapsed_ms": re.compile(r"[0-9]{1,9}"),
@@ -294,7 +298,7 @@ def parse(line: str) -> str | None:
     if line in CONSOLE_WARNINGS:
         return f"- console.warning name={line}"
     m = FEED_RUN.match(line)
-    if m and m.group(1) in EVENTS:
+    if m:
         return _feed_run(m)
     m = ACCESS.search(line)
     if m and not line.startswith("{") and not CONSOLE.match(line):
@@ -340,12 +344,19 @@ def parse(line: str) -> str | None:
     return " ".join([ts, event, *kept])
 
 
-def _feed_run(m: re.Match[str]) -> str:
-    """The kept form of one feed provider run line (task 6420). Only the
+def _feed_run(m: re.Match[str]) -> str | None:
+    """The kept form of one feed provider run line (task 6420), or None. The
+    line leaves only when its provider is one of FEED_SOURCES. Then only the
     fields of FEED_RUN_FIELDS leave, each in its own form, plus the class
     name of an error. Every other field goes."""
-    kept = [f"run={FEED_RUN_SLUGS[m.group(2)]}"]
-    for k, v in PAIR.findall(m.group(3)):
+    pairs = PAIR.findall(m.group(3))
+    providers = [v for k, v in pairs if k == "provider"]
+    if len(providers) != 1 or providers[0] not in FEED_SOURCES:
+        return None
+    kept = [f"run={FEED_RUN_SLUGS[m.group(2)]}", f"provider={providers[0]}"]
+    for k, v in pairs:
+        if k == "provider":
+            continue
         if k == "error":
             if FEED_RUN_ERROR.fullmatch(v):
                 kept.append(f"error_type={v}")

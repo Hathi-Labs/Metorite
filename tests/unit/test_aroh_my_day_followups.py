@@ -5,7 +5,7 @@ Ishaan decided it on 2026-12-21. The Aroh gateway env lists the gated source
 The source shows the cards ``no_answer``, ``promise_due`` and
 ``followup_offer`` (``my_day_feed.md`` §5.9 item 12). The run line of each
 provider (``needs._log_run``) leaves the VM through the ops log filter
-(``deploy/gcp/ops_logs.py``), so the p95 rule of §5.8 item 7 can read it.
+(``deploy/gcp/ops_logs.py``), so the p95 rule of §5.9 item 7 can read it.
 
 The fences:
 
@@ -186,16 +186,19 @@ def test_a_real_error_class_name_leaves(ops_logs, caplog):
         "- shell.feed run=failed provider=email_followups error_type=TimeoutError elapsed_ms=40")
 
 
-def test_the_event_word_is_listed(ops_logs):
+def test_the_event_word_opens_no_structlog_path(ops_logs):
+    """FEED_RUN alone reads the run line. The event word on EVENTS would also
+    let a structlog `shell.feed` event send its text fields off the VM."""
     from gateway.routes.shell import needs
 
-    assert needs.FEED_EVENT in ops_logs.EVENTS
+    assert needs.FEED_EVENT not in ops_logs.EVENTS
 
 
-def test_each_registered_source_id_can_leave(registry, ops_logs):
-    """A source id of another form would make its run lines lose the id."""
-    form = ops_logs.FEED_RUN_FIELDS["provider"]
-    assert [s for s in registry if not form.fullmatch(s)] == []
+def test_the_filter_lists_each_gated_source(registry, ops_logs):
+    """A gated source missing from FEED_SOURCES would lose its run lines. An
+    ungated one there would fill the line cap on each poll."""
+    gated = {p.source for p in registry.values() if p.gated}
+    assert gated == ops_logs.FEED_SOURCES
 
 
 @pytest.mark.parametrize("error", (

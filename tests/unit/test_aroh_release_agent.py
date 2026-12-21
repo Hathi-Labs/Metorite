@@ -741,10 +741,13 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         # A field that is not listed goes, and a value of another form goes.
         ("shell.feed provider answered provider=email_followups user_id=7 model=gemini elapsed_ms=3",
          "- shell.feed run=answered provider=email_followups elapsed_ms=3"),
-        ("shell.feed provider answered provider=Jo_Smith outcome=jo elapsed_ms=3",
-         "- shell.feed run=answered elapsed_ms=3"),
-        ("shell.feed provider answered provider=org_7f3a outcome=ok elapsed_ms=x3",
-         "- shell.feed run=answered outcome=ok"),
+        ("shell.feed provider answered provider=email_followups outcome=jo elapsed_ms=x3",
+         "- shell.feed run=answered provider=email_followups"),
+        # A provider that is not a gated source makes the whole line go: a
+        # made-up id, and the ungated calendar line of each poll.
+        ("shell.feed provider answered provider=jo_smith outcome=ok elapsed_ms=3", None),
+        ("shell.feed provider answered provider=calendar outcome=ok elapsed_ms=3", None),
+        ("shell.feed provider answered outcome=ok elapsed_ms=3", None),
         # Free text, an address or another event: the whole line goes.
         ("shell.feed provider answered provider=jo@x.com elapsed_ms=3", None),
         ("shell.feed provider answered provider=email_followups note='a b' elapsed_ms=3", None),

@@ -54,9 +54,12 @@ shared rows of all eleven MD-3 kinds, so MD-3d to MD-3f add only their
 providers and reads.
 
 **MD-3d is BUILT, 2026-10-15** (the mail kinds, no migration). The source
-`email_followups` is gated, and `MY_DAY_PROVIDERS` is empty in production.
-So the answer is the same as before, byte for byte, and so is the email
-digest.
+`email_followups` is gated, and `MY_DAY_PROVIDERS` is empty on Metorite
+production. So the answer there is the same as before, byte for byte, and so
+is the email digest. **Aroh** lists `email_followups` from 2026-12-21 (task
+6420, Ishaan), in `deploy/gcp/env/app.env.template`. Its p95 comes from the
+run lines after that release, because a gated provider runs only when the
+list names it.
 
 **MD-3e is BUILT, 2026-10-15** (the CRM kinds, no migration).
 `MY_DAY_PROVIDERS` gates the source `crm`, and that list is empty in
