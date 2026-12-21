@@ -11,7 +11,7 @@
  * each removed record. The claim keeps its total and its count of expenses, so the list of claims reads no line.
  */
 import {
-  MAX_LINES, MAX_RECEIPTS, MAX_WRITES, categoryOf, nextNumber, paiseOf, rupeesText, totalOf, type Category, type ClaimStatus,
+  MAX_LINES, MAX_RECEIPTS, MAX_WRITES, categoryOf, isEditable, nextNumber, paiseOf, rupeesText, totalOf, type Category, type ClaimStatus,
 } from "./expense";
 
 /** A money value as the store keeps it: whole paise and a currency code. */
@@ -63,6 +63,10 @@ export interface ClaimForm {
   paidOn: string;
   paymentRef: string;
   paidBy: string;
+  /** The total of the claim as the store keeps it, in paise. A save writes it, so the stale check compares it. */
+  storedTotal: number;
+  /** The count of expenses as the store keeps it. A save writes it, so the stale check compares it. */
+  storedLineCount: number;
   lines: LineForm[];
   receipts: Receipt[];
 }
@@ -91,6 +95,7 @@ const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "n
 const day = (v: unknown): string => str(v).slice(0, 10);
 const minorOf = (v: unknown): number =>
   v && typeof v === "object" && typeof (v as Money).minor === "number" ? Math.round((v as Money).minor) : 0;
+const countOf = (v: unknown): number => (typeof v === "number" ? v : 0);
 const statusText = (v: unknown): ClaimStatus =>
   v === "submitted" || v === "approved" || v === "rejected" || v === "paid" ? v : "draft";
 
@@ -111,7 +116,7 @@ export function claimRowOf(row: Record<string, unknown>): ClaimRow {
     status: statusText(row.status),
     submittedOn: day(row.submitted_on),
     total: minorOf(row.total),
-    lineCount: typeof row.line_count === "number" ? row.line_count : 0,
+    lineCount: countOf(row.line_count),
     receiptCount: receiptIds(row.receipts).length,
     decidedOn: day(row.decided_on),
     paidOn: day(row.paid_on),
@@ -164,6 +169,8 @@ export function claimFormOf(row: Record<string, unknown>, lines: LineForm[]): Cl
     paidOn: day(row.paid_on),
     paymentRef: str(row.payment_ref),
     paidBy: str(row.paid_by),
+    storedTotal: minorOf(row.total),
+    storedLineCount: countOf(row.line_count),
     lines,
     receipts: receiptsOf(row.receipts),
   };
@@ -185,7 +192,7 @@ export function newClaim(existing: readonly string[], today: string, me: Viewer 
     number: nextNumber(existing, Number(today.slice(0, 4))),
     title: "", claimant: me?.name || me?.email || "", claimantEmail: me?.email || "", team: "", note: "", status: "draft",
     submittedOn: "", decidedBy: "", decidedByEmail: "", decidedOn: "", rejectionReason: "", paidOn: "", paymentRef: "", paidBy: "",
-    lines: [emptyLine(today)], receipts: [],
+    storedTotal: 0, storedLineCount: 0, lines: [emptyLine(today)], receipts: [],
   };
 }
 
@@ -280,7 +287,8 @@ export interface Plan {
 
 /**
  * The one write of a save: the claim, its total, its expenses and its receipts. With `send` the claim goes for
- * approval. A rejected claim that is saved goes back to a draft, and a send clears the old decision and its reason.
+ * approval. A rejected claim that is saved goes back to a draft, and keeps the reason so that the member can act on it.
+ * A send clears each old decision and its reason, also when an earlier save made the claim a draft.
  * An update writes `status` only when it changes, so a save never writes over a decision with an old status.
  *
  * An update always names `receipts`, also with no change. The platform then keeps the time of the claim that the
@@ -300,12 +308,12 @@ export function savePlan(form: ClaimForm, send: boolean, today: string, before?:
   };
   if (!form.id || status !== form.status) data.status = status;
   if (send && form.status !== "submitted") data.submitted_on = today;
-  if (form.status === "rejected") {
+  if (send || form.status === "rejected") {
     data.decided_by = null;
     data.decided_by_email = null;
     data.decided_on = null;
-    if (send) data.rejection_reason = null;
   }
+  if (send) data.rejection_reason = null;
   const lines = lineWrites(form, before);
   const receipts = receiptsValue(form);
   if (!form.id) {
@@ -325,12 +333,34 @@ export interface Decider {
   today: string;
 }
 
-/** Why the viewer may not approve, reject or pay this claim in the screen, or null when the viewer may. */
+/** The words when the session gives the screen no email. */
+export const NO_VIEWER = "The app cannot tell who you are, so it cannot take your decision. Open the app again from Metorite.";
+/** The words for a claim that names no person who filed it. */
+export const NO_CLAIMANT =
+  "This claim does not name the person who filed it, so the app cannot check that you did not file it. Ask an admin to correct the claim.";
+/** The words when a viewer with no email tries to file or change a claim. */
+export const NO_VIEWER_EDIT = "The app cannot tell who you are, so it cannot file a claim in your name. Open the app again from Metorite.";
+
+/**
+ * Why the viewer may not approve, reject or pay this claim in the screen, or null when the viewer may. It fails closed:
+ * with no viewer email, or with no claimant email, it refuses, because it cannot prove that the two are different.
+ */
 export function decisionBlock(form: Pick<ClaimForm, "claimantEmail">, viewerEmail: string): string | null {
   const me = viewerEmail.trim().toLowerCase();
-  if (!me) return "The app cannot tell who you are, so it cannot take your decision. Open the app again from Metorite.";
-  if (form.claimantEmail.trim().toLowerCase() === me) return "You filed this claim, so another person decides it.";
+  if (!me) return NO_VIEWER;
+  const claimant = form.claimantEmail.trim().toLowerCase();
+  if (!claimant) return NO_CLAIMANT;
+  if (claimant === me) return "You filed this claim, so another person decides it.";
   return null;
+}
+
+/**
+ * True when the viewer may change the claim: it is still open, and the viewer filed it. A viewer with no email
+ * changes no claim, and nobody changes a claim that names no person.
+ */
+export function mayEdit(form: Pick<ClaimForm, "claimantEmail" | "status">, viewerEmail: string): boolean {
+  const me = viewerEmail.trim().toLowerCase();
+  return isEditable(form.status) && !!me && form.claimantEmail.trim().toLowerCase() === me;
 }
 
 /** The one write of an approval: the status, who approved and when. It names `receipts`, as each update does. */
@@ -399,8 +429,8 @@ export function rowOf(form: ClaimForm, sample = false): ClaimRow {
 }
 
 /**
- * What a decision and a save rest on: every field of the claim, each expense with every field, by record id, and
- * the id of each receipt. A save writes each of them, so a change to any of them makes the read stale. The React keys
+ * What a decision and a save rest on: every field of the claim, with its stored total and count of expenses, each
+ * expense with every field, by record id, and the id of each receipt. A save writes each of them, so a change to any of them makes the read stale. The React keys
  * of the editor and the name of a receipt are not part of it, so two reads of one record match.
  */
 function basis(form: ClaimForm): string {

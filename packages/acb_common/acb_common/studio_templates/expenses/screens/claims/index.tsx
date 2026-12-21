@@ -7,11 +7,11 @@ import {
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  approvePlan, changedSince, claimFormOf, claimRowOf, createdId, decisionBlock, formProblems, formTotal, linesOf, newClaim, paidPlan, rejectPlan,
-  savePlan, type ClaimForm, type ClaimRow, type Plan, type Receipt,
+  approvePlan, changedSince, claimFormOf, claimRowOf, createdId, decisionBlock, formProblems, formTotal, linesOf, mayEdit, newClaim, NO_VIEWER_EDIT,
+  paidPlan, rejectPlan, savePlan, type ClaimForm, type ClaimRow, type Plan, type Receipt,
 } from "./data";
 import { ClaimEditor, plural, rupees } from "./editor";
-import { STATUSES, dayText, isEditable, isoDay, statusOf, summaryOf } from "./expense";
+import { STATUSES, dayText, isoDay, statusOf, summaryOf } from "./expense";
 import { copyOfSample, isSampleId, sampleForms, sampleRows } from "./samples";
 import { ClaimView } from "./view";
 
@@ -168,6 +168,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const startNew = () => {
     setTried(null);
+    // A claim takes the email of the session. With none, the claim would name nobody, so the screen files none.
+    if (!myEmail) {
+      setNotice({ tone: "error", title: "You cannot file a claim here", text: NO_VIEWER_EDIT });
+      return;
+    }
     setNotice(null);
     setOpen({ mode: "edit", form: newClaim(real.map((r) => r.number), today, me) });
   };
@@ -223,6 +228,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const save = async (send: boolean) => {
     if (!open || busy || left <= 0) return;
+    if (!myEmail) {
+      setNotice({ tone: "error", title: "The claim is not saved", text: NO_VIEWER_EDIT });
+      return;
+    }
     setTried(send ? "send" : "save");
     const found = formProblems(open.form, send, today, sample ? undefined : open.before);
     if (Object.keys(found).length) {
@@ -284,11 +293,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   };
 
   const by = { name: me?.name || me?.email || "", email: myEmail, today };
-  // The screen refuses a decision of the person who filed the claim. A sample in the name of a colleague can be decided,
-  // and a sample in the name of the viewer cannot, as a real claim.
-  const block = !open ? null
-    : sample ? (isMine(open.form) || !open.form.claimantEmail ? "You filed this claim, so another person decides it." : null)
-      : decisionBlock(open.form, myEmail);
+  // The screen refuses a decision of the person who filed the claim, and fails closed when it cannot tell who that is.
+  // A sample in the name of a colleague can be decided, and a sample in the name of the viewer cannot, as a real claim.
+  const block = !open ? null : decisionBlock(open.form, myEmail);
   const approve = () => {
     if (!open || block) return;
     const next: ClaimForm = { ...open.form, status: "approved", decidedBy: by.name, decidedByEmail: by.email, decidedOn: today, rejectionReason: "" };
@@ -308,9 +315,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   };
 
   // ── the header of the app: the page, or the open claim and its actions ──────
-  // Only the person who filed a claim changes it. A sample of a made-up colleague is not the viewer's either.
-  const canEdit = !!open && isEditable(open.form.status)
-    && (sample ? isMine(open.form) || !open.form.claimantEmail : !myEmail || isMine(open.form));
+  // Only the person who filed a claim changes it. A sample of a made-up colleague is not the viewer's either. A viewer
+  // with no email changes no claim.
+  const canEdit = !!open && mayEdit(open.form, myEmail);
   const actions = !open ? (
     <Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New claim</Button>
   ) : open.mode === "edit" ? (

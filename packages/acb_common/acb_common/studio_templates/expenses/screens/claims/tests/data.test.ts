@@ -4,8 +4,8 @@
  * the `TestKit`.
  */
 import {
-  approvePlan, changedSince, claimFormOf, claimRowOf, createdId, decisionBlock, formProblems, linesOf, newClaim, paidPlan, paidProblems,
-  receiptsOf, rejectPlan, savePlan, type ClaimForm, type LineForm, type Receipt,
+  approvePlan, changedSince, claimFormOf, claimRowOf, createdId, decisionBlock, formProblems, linesOf, mayEdit, newClaim, NO_CLAIMANT, NO_VIEWER,
+  paidPlan, paidProblems, receiptsOf, rejectPlan, savePlan, type ClaimForm, type LineForm, type Receipt,
 } from "../data";
 import { copyOfSample, sampleForms, sampleRows } from "../samples";
 
@@ -77,6 +77,19 @@ export default function dataTests({ test, expect }: TestKit): void {
     expect([sent.status, sent.submitted_on, sent.rejection_reason]).toEqual(["submitted", TODAY, null]);
   });
 
+  test("a later send of a claim that an earlier save made a draft clears the old reason and the old decision", () => {
+    // The first save after the rejection made it a draft, and kept the reason so that the member can act on it.
+    const draft = claim({ id: "c1", status: "draft", rejectionReason: "No receipt", decidedBy: "", lines: [line("a", "1840", { id: "l1" })] });
+    const saved = dataOf(savePlan(draft, false, TODAY, draft).args);
+    expect("rejection_reason" in saved).toBe(false);
+    const sent = dataOf(savePlan(draft, true, TODAY, draft).args);
+    expect([sent.status, sent.submitted_on, sent.rejection_reason, sent.decided_by, sent.decided_by_email, sent.decided_on])
+      .toEqual(["submitted", TODAY, null, null, null, null]);
+    // A first send of a new claim writes no empty value.
+    const created = dataOf(savePlan(claim(), true, TODAY).args);
+    expect(["rejection_reason", "decided_by", "decided_by_email", "decided_on"].some((k) => k in created)).toBe(false);
+  });
+
   test("a save that does not change the status writes no status, so it never writes over a decision", () => {
     const waiting = claim({ id: "c1", status: "submitted", submittedOn: "2026-12-20", lines: [line("a", "1840", { id: "l1" })] });
     for (const send of [false, true]) {
@@ -125,6 +138,32 @@ export default function dataTests({ test, expect }: TestKit): void {
     expect([approvePlan(form, own), rejectPlan(form, "Missing bill", own), paidPlan({ ...form, status: "approved" }, TODAY, "UTR 123", own)]).toEqual([null, null, null]);
   });
 
+  test("a claim that names no person who filed it cannot be decided, by anybody", () => {
+    for (const email of ["", "   "]) {
+      const form = claim({ id: "c1", status: "submitted", claimant: "", claimantEmail: email });
+      expect(decisionBlock(form, "priya@example.in")).toBe(NO_CLAIMANT);
+      expect(decisionBlock(form, "")).toBe(NO_VIEWER);
+      expect([approvePlan(form, PRIYA), rejectPlan(form, "Missing bill", PRIYA), paidPlan({ ...form, status: "approved" }, TODAY, "UTR 123", PRIYA)])
+        .toEqual([null, null, null]);
+    }
+  });
+
+  test("only the person who filed an open claim may change it, and a viewer with no email changes no claim", () => {
+    const form = claim({ id: "c1", status: "draft" });
+    expect(mayEdit(form, " Anjali@Example.in ")).toBe(true);
+    expect(mayEdit({ ...form, status: "rejected" }, "anjali@example.in")).toBe(true);
+    expect(mayEdit({ ...form, status: "approved" }, "anjali@example.in")).toBe(false);
+    expect(mayEdit(form, "priya@example.in")).toBe(false);
+    expect(mayEdit(form, "")).toBe(false);
+    expect(mayEdit(form, "  ")).toBe(false);
+    // A claim that names no person: nobody changes it, also a viewer with no email.
+    expect(mayEdit({ ...form, claimantEmail: "" }, "")).toBe(false);
+    expect(mayEdit({ ...form, claimantEmail: "" }, "priya@example.in")).toBe(false);
+    // A new claim of a viewer with no email names nobody, so it is not the viewer's to change either.
+    expect(mayEdit(newClaim([], TODAY, null), "")).toBe(false);
+    expect(mayEdit(newClaim([], TODAY, { name: "Asha" }), "")).toBe(false);
+  });
+
   test("an approval and a rejection are one write each, and each names the receipts", () => {
     const form = claim({ id: "c1", status: "submitted", receipts: [receipt(R1)] });
     expect(approvePlan(form, PRIYA)?.args).toEqual({
@@ -169,6 +208,9 @@ export default function dataTests({ test, expect }: TestKit): void {
       { claimant: "Asha" }, { claimantEmail: "asha@example.in" }, { rejectionReason: "No bill" }, { submittedOn: "2026-12-19" },
       { decidedByEmail: "x@example.in" }, { paidBy: "Kiran" }];
     for (const patch of head) expect(changedSince(read, { ...read, ...patch })).toBe(true);
+    // A save writes the stored total and the count of expenses too, so a change to either one is stale.
+    expect(changedSince(read, { ...read, storedTotal: read.storedTotal + 1 })).toBe(true);
+    expect(changedSince(read, { ...read, storedLineCount: read.storedLineCount + 1 })).toBe(true);
     for (const patch of [{ spentOn: "2026-12-14" }, { category: "meals" as const }, { amount: "1841" }, { reason: "Bus" }]) {
       expect(changedSince(read, { ...read, lines: [{ ...read.lines[0], ...patch }] })).toBe(true);
     }
@@ -185,8 +227,11 @@ export default function dataTests({ test, expect }: TestKit): void {
       ["l1", "2026-12-15", "travel", "1840.5", "Train"], ["l2", "2026-12-16", "meals", "780", "Lunch"], ["l4", "", "", "", "Odd"],
     ]);
     expect(receiptsOf([{ id: R1 }, { name: "x" }, null]).map((r) => r.id)).toEqual([R1]);
-    const form = claimFormOf({ id: "c1", number: "CLM-1", status: "paid", paid_on: "2026-12-20", payment_ref: "UTR 1", receipts: [{ id: R1 }, { id: R2 }] }, lines);
+    const form = claimFormOf({ id: "c1", number: "CLM-1", status: "paid", paid_on: "2026-12-20", payment_ref: "UTR 1", receipts: [{ id: R1 }, { id: R2 }],
+      total: { minor: 2_620_50, currency: "INR" }, line_count: 2 }, lines);
     expect([form.status, form.paidOn, form.paymentRef, form.receipts.length, form.lines.length]).toEqual(["paid", "2026-12-20", "UTR 1", 2, 3]);
+    expect([form.storedTotal, form.storedLineCount]).toEqual([2_620_50, 2]);
+    expect([claimFormOf({}, []).storedTotal, claimFormOf({}, []).storedLineCount]).toEqual([0, 0]);
     expect(claimRowOf({ id: "c2", status: "lost", line_count: 3, total: { minor: 700, currency: "INR" }, receipts: [{ id: R1 }] })).toEqual({
       id: "c2", number: "", title: "", claimant: "", claimantEmail: "", team: "", status: "draft", submittedOn: "", total: 700,
       lineCount: 3, receiptCount: 1, decidedOn: "", paidOn: "", paymentRef: "",
@@ -209,6 +254,7 @@ export default function dataTests({ test, expect }: TestKit): void {
     expect(rows.filter((r) => r.claimantEmail === meera.email).map((r) => r.claimant)).toEqual(["Meera Shah", "Meera Shah", "Meera Shah"]);
     // The Pune visit: 1,840 + 620 + 4,200 + 780 + 450.
     expect(rows[0].total).toBe(7_890_00);
+    expect([forms[0].storedTotal, forms[0].storedLineCount]).toEqual([7_890_00, 5]);
     // No sample expense is after today.
     expect(forms.every((f) => f.lines.every((l) => l.spentOn <= TODAY))).toBe(true);
   });

@@ -120,6 +120,7 @@ export function sampleForms(today: string, me: Viewer | null): ClaimForm[] {
     decidedOn: s.decided ? addDays(today, -s.decided.ago) : "",
     rejectionReason: s.decided?.reason ?? "",
     paidOn: s.paid ? addDays(today, -s.paid.ago) : "", paymentRef: s.paid?.ref ?? "", paidBy: s.paid?.by ?? "",
+    storedTotal: s.lines.reduce((sum, l) => sum + Math.round(l.amount * 100), 0), storedLineCount: s.lines.length,
     lines: s.lines.map((l) => ({ key: newKey(), spentOn: addDays(today, -l.ago), category: l.category, amount: String(l.amount), reason: l.reason })),
     receipts: [],
   }));

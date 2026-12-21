@@ -55,8 +55,8 @@
     {"id": "main", "block": "code", "screen": "claims"}
   ],
   "skill": {
-    "description": "Use for expense claims: find a claim, see its status and payment, start a new claim.",
-    "instructions": "Ask for the day, the category, the amount in rupees and the reason of each expense. Never approve, reject or mark a claim paid for the member.",
-    "actions": ["object:claim.create"]
+    "description": "Use for expense claims: find a claim, and see its status and payment.",
+    "instructions": "To file a new claim, tell the member to open the Expense claims app, because a claim takes the name and email of the session there. Never approve, reject or mark a claim paid for the member.",
+    "actions": ["find_claims", "claim_get"]
   }
 }
