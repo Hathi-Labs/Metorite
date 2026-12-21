@@ -176,8 +176,8 @@ cards `no_answer`, `promise_due` and `followup_offer`. The cards read only the
 rows of the mailboxes that the member owns or may read, and they call no model.
 ⚠️ A tap on `followup_offer` turns on AI follow-up drafts for that mailbox, and
 each draft spends AI credits. An empty value hides the cards, and it does not
-turn those drafts off. The member turns them off in the email settings, or
-with Undo on the card. The wait is the
+turn those drafts off. After the 10 s Undo toast of the tap, only the email
+settings of the mailbox turn them off. The wait is the
 mailbox setting `follow_up_awaiting_days`. When it is not set, the wait is 3
 business days. To turn the cards off, set the value empty, then release. The
 gateway reads the value when the release restarts it. A parity overlay line
