@@ -3017,7 +3017,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 
 **Gate.** AGENT-SAFE. **HIGH tier**: a migration, and the report of a send that went with no ask. The first live send of each adapter stays the owner gate of CH-TEAM-2 (CLAUDE.md §3a rule 3).
 
-**Depends on.** CH-TEAM-2e (task 6332), which follows 2d-2 (PR 4713). Merge this slice after both. Main took 786, 787 and 789, and an open branch holds 790. So 2d-2 moved to 791 and 2f to 792 (2026-12-21). Re-check 792 at merge (R1).
+**Depends on.** CH-TEAM-2e (task 6332, PR 4729), which follows 2d-2 (PR 4713, merged as `10744128cd`). Merge this slice after 2e. Main took 786, 787, 789 and 790, and 2d-2 landed as 791. So 2f moved to 792 (2026-12-21). Re-check 792 at merge (R1).
 
 **Build.**
 
