@@ -6,6 +6,9 @@ and Q1 to Q7 (all A) on 2026-12-09, and Q8 A, Q9 A and Q10 on 2026-12-10.
 Q10: the Fracktal Works team works in Metorite. Zoho is a past record.
 Rung 5 is ACTIVE by the owner's words of 2026-12-10: "make CRM fully featured".
 
+Rung 11 (places and the map, §18) is ACTIVE by the owner's words of 2026-12-12
+(task 6236). Slice 11f-1 is built, dark, on 2026-12-21.
+
 This spec is the **single owner** of the rungs of the full CRM. Metorite holds
 the state of each slice (D118). This spec holds the scope, the order and the
 acceptance. The plan page `project-docs/research/crm_full_plan_2026-12/index.html`
@@ -1300,7 +1303,7 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 | 11c. The map part and our street map (task 6242) | HIGH (new dependency, deploy path) | none: its callers carry `CRM_MAP_ORGS` or `MAPS_ORGS` | No |
 | 11d. The Map layout (task 6243) | STANDARD, BUILT 2026-12-13 (draft PR, dark, stacked on 11a) | `CRM_MAP_ORGS` | The flip, after a preview. `*` is safe only with MAPS-CAP live (`STU-MAPS.md` D6, task 6292) |
 | 11e. The place on a record page (task 6244) | STANDARD | `CRM_MAP_ORGS` | No |
-| 11f. States and countries (task 6245) | STANDARD | `CRM_MAP_ORGS` | No |
+| 11f. States and countries (task 6245) | STANDARD. 11f-1 BUILT 2026-12-21 (dark) | `CRM_MAP_ORGS` | No |
 | 11g. Places that need you (task 6246) | STANDARD | `CRM_MAP_ORGS` | Territories: who covers what |
 | 11h. Places from Zoho, Books, Tally and mail (task 6247) | HIGH | not named yet | **Yes.** Each source |
 
@@ -1361,6 +1364,17 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   - A web form question "PIN code" fills the place of the new lead.
 - **Files:** `home.py`, `settingsSections.ts`, `value_groups.py` and the form builder.
   **Fence:** `test_crm_places_fill_r8.py` (new).
+- **Built, 11b-1 (task 6241, 2026-12-21, dark behind `CRM_PLACES_ORGS`, no migration).**
+  - `GET /crm/home` adds `places_filled` for leads, contacts and companies, as `with_place`
+    and `total`. It counts with the rule of `places.has_place`, so it agrees with `place=none`.
+    The CRM Home draws "N of M companies have a place" under the places. Mirror mode and
+    an org off the flag get no key. An overlaid slot is null.
+  - The lead target of a web form offers `pin` ("PIN code"). `places.form_place` fills the
+    place, with `place_source` = `form`. A PIN that the lookup does not take is kept and
+    fills nothing. Off the flag, and for a Mirror CRM, the key is not offered. A live form
+    that maps `pin` then treats it as a field that is gone.
+  - **Not built:** 11b-2, the fill by GSTIN and by PIN in CRM settings, with preview and
+    Undo. 11b-3, one spelling for each city through value groups.
 
 ### 11c. The map part and our street map. HIGH. BUILT 2026-12-13 (branch `stu-maps-11c`, awaiting review), dark
 - **Built:** `ai_studio_rows/STU-MAPS.md`, section "Built (11c)", holds what the build added. The street
@@ -1419,6 +1433,13 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 - **A member can then:** read "Whitefield, Bengaluru, Karnataka 560066" under the name, with a
   small map, and press "Customers nearby".
 - **Files:** `RecordSheet.tsx` and `RecordShell.tsx`. **Fence:** a case in `crmMap.test.ts`.
+- **Follow-ups (CRX 11e-b, task 6317).**
+  - Back and Forward now move the map to the view of the entry (`popStep`). The map waits until
+    the page holds that entry, so it writes nothing over it.
+  - `MapView` has a `still` prop for a map that is a picture. The record page has no CSS rule
+    for the DOM of MapLibre.
+  - **Fences:** `recordPlaceMap.test.tsx` (the `onNearby` chain of the sheet, `popStep`, the
+    contact sheet), `e2e/crm-map-page.spec.ts` (Back) and `e2e/map-view.spec.ts` (`still`).
 
 ### 11f. States and countries. STANDARD
 - **A member can then:**
@@ -1431,6 +1452,33 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   region opens its list.
 - **Fence:** `charts.test.ts` and `crmExplore.test.ts`, with the same records for a region and its
   list.
+- **Decisions (spec audit, 2026-12-21):**
+  1. A region groups by the same predicate as the list filter (`places._part_clause`): a state by
+     `lower(state_name)`, a country by `country_code`. The ISO key of the boundary is for the fill
+     only. So a state with a name and no code still counts. A state is a group only when
+     `lower(state_name)` is exactly the lower-case DataMeet name of a state or union territory of
+     India (`places_data.INDIA_STATES`, constants). Its label is that name. Every other value goes
+     to the null group, "Other or no state": a code ("GA"), an alias ("Orissa") and a state of
+     another country. So each state region equals its list by construction. Fix round, 2026-12-21.
+  2. The place of a deal is the place of its company, the rule of the list filter. The map points
+     take the company, else the contact. A region does not.
+- **Acceptance:** the count of a region equals the count of the list with `place.state=<value>` or
+  `place.country=<value>`, under the same filters. Off the flag, and for a Mirror CRM, every answer
+  equals main's.
+- **Built, 11f-1 (task 6245, 2026-12-21, dark behind `CRM_MAP_ORGS`, no migration).**
+  - `GET /crm/aggregate` takes `group_by=state` and `group_by=country` for leads, contacts,
+    companies and deals (`aggregate.PLACE_GROUPS`). Only on `flags.map_allowed`, and not for a
+    Mirror CRM or an overlay. There, each is the unknown-group 422 of main, word for word.
+  - A state group reads its DataMeet name ("Karnataka"). Any other stored state is in the null
+    group, "Other or no state" (Decision 1). The list names no region past the first groups of an
+    answer, so a line says how many records are in them.
+  - The Map layout gets "States and countries" (`MapRegions.tsx`, `lib/mapRegions.ts`). Each region
+    fills by its count on the one map part. The list beside the map names each region with its
+    count, and it is the keyboard version. A press on a region opens its list, with the filters of
+    the map and `place.state` or `place.country`.
+  - **Fences.** `test_crm_aggregate_places_r8.py` (R8) and `crmMapRegions.test.ts`.
+  - **Not built (11f-2):** the `regionmap` kind in `kinds.mjs`, the ECharts map, Explore, Reports and
+    the chat.
 
 ### 11g. Places that need you. STANDARD
 - **A member can then:**

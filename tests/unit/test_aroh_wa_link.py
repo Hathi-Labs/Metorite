@@ -853,6 +853,7 @@ def _render(
         "instance/attributes/aroh-metorite-parity) printf '%s' \"$PARITY\" ;; "
         "*) printf '' ;; esac; }\n"
         "org_ids() { printf ''; }\n"
+        "org_aliases() { printf ''; }\n"  # task 6417
         "deployment_label() { printf 'aroh-prod'; }\n"
         "acb_env() { printf 'prod'; }\n"
         "declare -A cache=()\n"

@@ -65,6 +65,7 @@
     "list_org_groups",
     "list_roles_and_rights",
     "list_team_chats",
+    "map_route",
     "my_tasks_calendar_connection",
     "notes_add_glossary_term",
     "notes_approve_action",

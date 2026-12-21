@@ -105,6 +105,10 @@ matrix, and on the Studio surface they never do (``Pack.quiet_on``). Each row wh
 loader offer has room for 13 tools gained ``crm-forms`` in ``offered``, in BOTH
 columns. No other field of a row changed.
 
+CH-TEAM-2d-1 (task 6314) added one tool, ``studio_workflow_post_level``, to the
+dark pack ``studio-workflows``. Each row of BOTH columns that holds that pack
+gained the name and one tool (89 to 90). No other field of a row changed.
+
 The sticky state of a chat from before the split has its own tests at the end.
 
 The test is pure: no database, no Redis and no model. Run this file as a

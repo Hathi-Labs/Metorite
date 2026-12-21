@@ -214,6 +214,7 @@ function Harness() {
         if (ECHO === "moveend") setView(e.view);
       }}
       fit="none"
+      still={params.get("still") === "1"}
       height={Number(params.get("height") ?? 560)}
       emptyText="No record has a place yet."
       label="Deals on the map"
@@ -443,6 +444,26 @@ const CARD_VALUES: Record<string, unknown> = {
     id: "card-europe", title: "Sales by country", basemap: "outline", entity: "", not_on_map: 0, markers: [],
     regions: { FR: 90, DE: 140 }, region_names: { FR: "France", DE: "Germany" },
   },
+  // An atoll country (task 6310): the card shows all of its atolls, not one.
+  atolls: {
+    id: "card-atolls", title: "Sales in the Maldives", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { MV: 40 }, region_names: { MV: "Maldives" },
+  },
+  // One value of 1 (task 6310): one legend step that reads 1.
+  one: {
+    id: "card-one", title: "Sales in Kerala", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { "IN-KL": 1 }, region_names: { "IN-KL": "Kerala" },
+  },
+  // Four towns of Corsica (task 6310): the pins and their names stay clear of the credit strip at 390 px.
+  corsica: {
+    id: "card-corsica", title: "Our depots in Corsica", basemap: "street", entity: "", not_on_map: 0, regions: {},
+    markers: [
+      { id: "c1", lat: 41.92, lng: 8.74, label: "Ajaccio depot" },
+      { id: "c2", lat: 42.7, lng: 9.45, label: "Bastia depot" },
+      { id: "c3", lat: 41.39, lng: 9.16, label: "Bonifacio depot" },
+      { id: "c4", lat: 42.57, lng: 8.76, label: "Calvi depot" },
+    ],
+  },
   // A win rate: each value is under 1 (P2-3).
   rates: {
     id: "card-rates", title: "Win rate by state", basemap: "outline", entity: "", not_on_map: 0, markers: [],
@@ -453,6 +474,27 @@ const CARD_VALUES: Record<string, unknown> = {
   leftout: {
     id: "card-leftout", title: "Sales by state", basemap: "outline", entity: "", not_on_map: 0, left_out: 2, markers: [],
     regions: { "IN-KA": 120, "IN-KL": 12 }, region_names: { "IN-KA": "Karnataka", "IN-KL": "Kerala" },
+  },
+};
+
+/** A winding road from Bengaluru to Chennai with 3,000 points, for the route card (MAPS-2 slice B). */
+const ROUTE_POINTS: [number, number][] = Array.from({ length: 3000 }, (_, i) => {
+  const t = i / 2999;
+  return [77.59 + t * 2.68 + Math.sin(t * 40) * 0.02, 12.97 + t * 0.11 + Math.sin(t * 25) * 0.05] as [number, number];
+});
+/** The route card: the value of a `map_card` event of `map_route`, with 30 steps cut to 20. */
+CARD_VALUES.route = {
+  id: "card-route", title: "Road route", basemap: "street", entity: "", not_on_map: 0, regions: {},
+  markers: [
+    { id: "from", lat: 12.97, lng: 77.59, label: "Bengaluru depot" },
+    { id: "to", lat: 13.08, lng: 80.27, label: "Chennai plant" },
+  ],
+  route: {
+    line: encodeLine(ROUTE_POINTS), distance_m: 346_000, duration_s: 22_320, provider: "openrouteservice", step_count: 30,
+    steps: Array.from({ length: 20 }, (_, n) => ({
+      text: n % 5 === 0 ? "Turn left onto a road with a very long name that goes on and on past the end of the card width" : `Keep right at the fork ${n + 1}`,
+      road: n % 2 ? `NH ${44 + n}` : "", distance_m: 400 + n * 37, duration_s: 30,
+    })),
   },
 };
 

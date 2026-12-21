@@ -61,6 +61,7 @@ from acb_playbook.kit_zip import (
     STUDIO_EXAMPLES_DIR,
     STUDIO_KIT_DIR,
     STUDIO_SCHEMAS,
+    STUDIO_TEST_SCRIPT,
     build_studio_files,
     libraries_section,
     order_schema,
@@ -300,8 +301,9 @@ def test_the_kit_package_pins_each_library():
     tools = {"react", "react-dom", "typescript", "esbuild"}
     assert set(dev) == set(vendors) | types | tools
     assert dev["esbuild"] == imports["compiler"].split("@")[-1]
-    assert package["scripts"] == {"check": STUDIO_CHECK_SCRIPT}
+    assert package["scripts"] == {"check": STUDIO_CHECK_SCRIPT, "test": STUDIO_TEST_SCRIPT}
     assert "check/screen-compile.mjs" in files
+    assert STUDIO_TEST_SCRIPT.split()[-1] in files
 
 
 def test_the_tsconfig_checks_each_screen_of_pages():

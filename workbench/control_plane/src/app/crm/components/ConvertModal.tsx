@@ -221,7 +221,7 @@ export default function ConvertModal({
               className="w-full min-w-0"
             />
           </div>
-          <p className="text-[10px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {dealPipeline
               ? `The deal opens in the pipeline ${dealPipeline}.`
               : "The deal starts in the default stage."}{" "}

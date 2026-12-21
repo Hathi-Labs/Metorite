@@ -99,6 +99,8 @@ export const LABEL_SIZE_PX = 11;
 export const LABEL_MAX_WIDTH_EM = 10;
 /** The height of the credit strip at the foot of the map, with its gap, in px (`data-map-credit`). */
 export const CREDIT_STRIP_PX = 24;
+/** The room that a narrow map (a phone) adds under a fit, because its credit strip sits higher and wider (task 6310). */
+export const NARROW_CREDIT_EXTRA_PX = 12;
 
 /**
  * The padding of a fit of points, in px (MAPS-1b-i fix round 2). In a short map (a chat card) the
@@ -106,13 +108,14 @@ export const CREDIT_STRIP_PX = 24;
  * centred under its pin, so each side keeps half of the widest name. A tall map (the CRM page)
  * keeps `fitPadding`.
  */
-export function pointsFitPadding(height: number): { top: number; right: number; bottom: number; left: number } {
+export function pointsFitPadding(height: number, narrow = false): { top: number; right: number; bottom: number; left: number } {
   const base = fitPadding(height);
+  const extra = narrow ? NARROW_CREDIT_EXTRA_PX : 0;
   if (height > 400) return { top: base, right: base, bottom: base, left: base };
   // The name starts LABEL_OFFSET_EM under the pin, and one line is about 1.2 em high.
   const name = Math.ceil(LABEL_SIZE_PX * (LABEL_OFFSET_EM + 1.2));
   const side = Math.ceil((LABEL_SIZE_PX * LABEL_MAX_WIDTH_EM) / 2);
-  return { top: base, right: side, bottom: name + CREDIT_STRIP_PX + base / 2, left: side };
+  return { top: base, right: side, bottom: name + CREDIT_STRIP_PX + base / 2 + extra, left: side };
 }
 
 /**
@@ -120,9 +123,9 @@ export function pointsFitPadding(height: number): { top: number; right: number; 
  * legend at the top and the credit strip at the foot. `legendBottom` is the foot of the legend in
  * the map box, or 0 with no legend. On a phone the legend takes most of the width of the map.
  */
-export function regionsFitPadding(height: number, legendBottom: number): { top: number; right: number; bottom: number; left: number } {
+export function regionsFitPadding(height: number, legendBottom: number, narrow = false): { top: number; right: number; bottom: number; left: number } {
   const base = fitPadding(height);
-  return { top: Math.max(base, legendBottom + base / 2), right: base, bottom: base + CREDIT_STRIP_PX, left: base };
+  return { top: Math.max(base, legendBottom + base / 2), right: base, bottom: base + CREDIT_STRIP_PX + (narrow ? NARROW_CREDIT_EXTRA_PX : 0), left: base };
 }
 
 const VALUE: Expression = ["coalesce", ["feature-state", "v"], 0];
@@ -422,10 +425,12 @@ export function regionStops(max: number): number[] {
  * colour and the lowest value that takes it, from low to high. The fill and the legend read one
  * ramp, so a step never shows a colour that the map does not draw.
  */
-export function regionLegend(p: MapPalette, max: number): { color: string; from: number }[] {
+export function regionLegend(p: MapPalette, max: number): { color: string; from: number; exact: boolean }[] {
   const stops = regionStops(max);
   const ramp = p.regionRamp.slice(p.regionRamp.length - stops.length);
-  return stops.map((from, i) => ({ color: ramp[i], from }));
+  // One step only (the largest value is 1, so each value is 1): it reads "1", not "1+", and it
+  // keeps the strongest colour of the ramp.
+  return stops.map((from, i) => ({ color: ramp[i], from, exact: stops.length === 1 }));
 }
 
 export function regionFill(p: MapPalette, max: number): Expression {

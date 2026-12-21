@@ -45,15 +45,20 @@ require_aroh_vm
 . "$GCP_DIR/envfile.sh"
 umask 077
 
-#: The capabilities of the key: resolve, serve for the Router, and
+#: The capabilities of the key: resolve, serve for the Router,
 #: member_admin so that an invite mirrors the new member onto the Console
-#: (acb_auth.console_resolve.invite_member_on_console).
+#: (acb_auth.console_resolve.invite_member_on_console), and seat_admin so
+#: that an admin's Seats tab in the app reads and moves seats (the
+#: seat_*_on_console calls). Without seat_admin the Console answers 403, and
+#: the tab shows "Seats are managed by this organization's founder" to every
+#: owner (task 6417). check-key counts the old key as absent, so the next
+#: release mints a key with this set.
 #: `provision` (task 6336) is added below ONLY while the key aroh-self-signup
 #: is on: the self-serve signup mirrors the new org onto the Console with this
 #: key, as on Metorite. With sign-up off the key holds no provision. check-key
 #: counts a key with an unasked provision as absent, so a flip either way
 #: makes step 5b mint a key with exactly the asked set.
-CC_KEY_BASE_CAPS="resolve,serve,member_admin"
+CC_KEY_BASE_CAPS="resolve,serve,member_admin,seat_admin"
 key_file="$AROH_ETC/cc-deployment-key"
 state_file="$AROH_RUN/cc-ai-arm"
 org_key_file="$AROH_RUN/cc-org-key"
