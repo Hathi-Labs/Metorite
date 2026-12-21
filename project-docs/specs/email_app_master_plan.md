@@ -1,6 +1,6 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** Specified, not built. Dark behind `EMAIL_APPROVAL_ASK_ORGS` (empty). One boolean mark on a Needs Reply thread, from the same `decide` request as the thread status. No fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
+> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** APR-2 (task 6425) built dark on branch `aroh-apr2-mt-40ce9434`, not merged, with migration 789. APR-3 to APR-5 are not built. Dark behind `EMAIL_APPROVAL_ASK_ORGS` (empty). One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
 
 > **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Built on branch `chatfix-6226-parked-approve`, not merged. It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
 
@@ -25864,7 +25864,7 @@ A skip in the R8 file is a fail.
 
 ## 26. Approval asks in Needs Reply (AROH-APR, task 6421, 2026-12-21)
 
-**Status.** Specified 2026-12-21, not built. Verified against code on 2026-12-21 at `origin/main` `30047d763f`. Dark behind `EMAIL_APPROVAL_ASK_ORGS`, which is empty by default.
+**Status.** Specified 2026-12-21, and verified against code at `origin/main` `30047d763f`. APR-2 (task 6425) built dark on 2026-12-21 on branch `aroh-apr2-mt-40ce9434`, not merged. It adds migration 789 (`email_thread_status.approval_ask`), the flag, the reader `approval_ask.approval_ask_on`, the question, the writer and 12 eval cases. APR-3 to APR-5 are not built. Dark behind `EMAIL_APPROVAL_ASK_ORGS`, which is empty by default.
 
 **Why.** Ishaan, 2026-12-21: "Bring approval category ... so that we don't create multiple copies." A senior executive on Aroh gets 200 to 300 mails a day, and most of them name the executive on Cc only. An approval request then sinks among the other Needs Reply threads.
 
@@ -25889,6 +25889,7 @@ Not in scope:
 - No row in `/approvals` or `/waiting`. Task 1615 (`waiting_on_me.md`) owns those lists. A later amendment of that spec may add a mail kind.
 - No backfill job. A thread gets the mark at its next status ask. A Reclassify by the member asks each thread of the Reply Zero backfill again. The new-mail floor of §10.4.8 item 7 limits that backfill. So a Reclassify fills the mark on those threads only.
 - No change to `email_insights`, and no change to the Reach class of `needs_reply`.
+- An approval ask from a sender of the owner's own organisation gets no mark in APR-2. The approval guidance reads only an ask from the other party. `build_thread_context` reads such a thread as `our_side_last`, and `write_thread_status` then forces AWAITING. The job path can still write NEEDS_REPLY, from a REPLY answer or from a REPLY rule match. With the flag on, each such write clears the mark (§26.3 item 6). Task 6430 (APR-6) owns the change.
 
 **What the audit checked and did not reuse (2026-12-21).** No mark of an ask type exists on a mail. An "Approval" AI rule cannot fire on a thread with a status (`replyzero._determined_matches`), and it writes a provider label. `email_insights` is a separate model call per message, with its own opt-in. The capture "Task" category needs a member act. A local category can lose to a provider sync.
 
@@ -25902,9 +25903,12 @@ So one column is the smallest option.
 4. With the flag on, the guidance holds one more clause. The clause is: "A Cc message that names the owner and asks for an approval is a direct ask."
 5. With the flag on, the state gets `mailbox_owner.name`, the display name of the member who owns the mailbox.
 6. `_read_status` reads the probability of `approval`. At 0.7 or more the mark is true. Under 0.7 it is false.
-7. A missing or unreadable `approval` answer gives NULL. It never voids the status.
+7. A missing or unreadable `approval` answer voids the whole decision, as for each other question (amended 2026-12-21, APR-2 review). The parse of `acb_llm.decide` refuses a missing answer and a boolean answer with no probability. The ask then gives no decision, nothing is written, and a later cycle asks again (D-EM-8). Only a parsed probability out of 0 to 1 gives NULL.
+8. With the flag on, when the owner's side sent last, the request asks no mark and reads no name. It is the request of before, byte for byte. The verdict holds the mark NULL, so the writer clears an old mark (amended 2026-12-21, APR-2 fix round 2). `read_thread_status` and `_determine_status_of` both apply this rule.
 
 ⚠️ Jev and `native_gemini_decisions` answer the whole request in one vendor call. `native_gemini` makes one vendor call for each question. On that handler the mark adds one vendor call to each status ask.
+
+⚠️ On `native_gemini` the approval question is its own vendor call. A failure of that call voids the status too (item 7). So check the handler of `tier-decide` before the flip (APR-5).
 
 ### 26.3 The column and the writer
 
@@ -25913,6 +25917,7 @@ So one column is the smallest option.
 3. The mark goes with the verdict to the writer. One path is `write_thread_status`. The other is `_determined_matches`, `_projection_of` and `_write_projection`.
 4. The other writers do not write the column. They are Mark done, Dismiss, Reopen, Fix, the filed FYI write, the follow-up job and the task link.
 5. Each reader shows the mark only with the status `NEEDS_REPLY`, so an old mark on a closed thread shows nowhere.
+6. With the flag on, each projection write names the column, and only a decided status with a mark writes TRUE. APR-2 fix round 3 added this item on 2026-12-21. `approval_ask.write_mark` gives the mark to `_projection_of` and to `write_thread_status`. A plain rule match, the fallback of `_resolve_on`, a self-only thread and a verdict with no mark write NULL. With the flag off, the statement stays the same.
 
 ### 26.4 My Day and Email
 
@@ -25927,6 +25932,8 @@ So one column is the smallest option.
 ### 26.5 The flag
 
 `email_approval_ask_orgs` goes in `flag_registry.py` at its sorted place, before `email_default_rules_orgs`. It holds a comma list of organization ids, or `*`. Empty means off, the default. The one reader is `gateway.routes.email.automation.approval_ask.approval_ask_on`, and it fails closed. A SIGHUP reload applies a change. A value on a box is an `enforcement-flip`.
+
+A switch-off does not clear the column, so an old mark stays on the row. Before the flag goes on again for an org, run `UPDATE email_thread_status SET approval_ask = NULL WHERE organization_id = '<org>'` (APR-5).
 
 The mark needs `email.thread_status` in `on`. On Aroh production the metadata key `aroh-decide` read `on` on 2026-12-21, and `deploy/gcp/parity/decide.env` then sets `email.thread_status=on`. Read the key again before the flip (APR-5).
 
@@ -25949,12 +25956,13 @@ APR-2 is done when:
 1. With the flag on and `email.thread_status` in `on`, one request holds `status` and `approval`.
 2. With the flag off, the request, the state and the guidance are the same as today, byte for byte.
 3. On a real database, a decided `NEEDS_REPLY` with the mark stores `true`. A write with the flag off stores NULL.
-4. A missing `approval` answer stores NULL, and the status still writes.
+4. A missing `approval` answer, or a boolean answer with no probability, voids the decision. The stored row does not change (amended 2026-12-21).
 5. `evals/decide_vendor_compare` holds at least 12 new cases, and `score.py` reports the mark.
 6. The new cases are 4 direct approval asks and 4 approval asks on Cc by name. Also 2 Cc mails with no ask, and 2 notices of a past approval.
 7. On the `tier-decide` model of Aroh, each Cc ask by name gets `REPLY`. Each Cc mail with no ask gets `FYI`.
 8. On that model, the mark is right on 10 or more of the 12 new cases. No case with no ask gets a mark.
 9. The 15 old status cases score no lower with the flag on than with it off, in one run.
+10. The live eval also reports the `email.rule_match` twins `ap01rm` to `ap08rm`. For each one, it says whether the rule match picks a conversation rule. The lane records the result on task 6425 before APR-5.
 
 APR-3 is done when:
 
