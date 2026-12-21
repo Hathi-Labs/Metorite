@@ -35,7 +35,7 @@ KEYWORD = "approval"
 
 class _NoMark:
     """The default of the mark: the request did not ask it. It differs from
-    None, which is an asked mark with an answer that is missing."""
+    None, which is an asked mark with a probability out of 0 to 1."""
 
     def __repr__(self) -> str:
         return "NO_MARK"
@@ -99,8 +99,9 @@ class ApprovalAsk:
 class Verdict(tuple):
     """A decided ``(status, reaches_bar)``, and the mark of the same answer.
 
-    ``approval`` is True, False, or None for an answer that is missing or
-    that we cannot read. A Verdict exists only when the request asked the
+    ``approval`` is True, False, or None for a probability out of 0 to 1.
+    A missing or unreadable answer never makes a Verdict: the parse voids
+    the whole decision (§26.2 item 7). A Verdict exists only when the request asked the
     mark. It equals the plain tuple and unpacks to two values.
     """
 

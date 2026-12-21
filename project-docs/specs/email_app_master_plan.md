@@ -25882,6 +25882,7 @@ Not in scope:
 - No row in `/approvals` or `/waiting`. Task 1615 (`waiting_on_me.md`) owns those lists. A later amendment of that spec may add a mail kind.
 - No backfill job. A thread gets the mark at its next status ask. A Reclassify by the member asks each thread of the Reply Zero backfill again. The new-mail floor of §10.4.8 item 7 limits that backfill. So a Reclassify fills the mark on those threads only.
 - No change to `email_insights`, and no change to the Reach class of `needs_reply`.
+- An approval ask from a sender of the owner's own organisation gets no mark in APR-2. The reasons are `build_thread_context` (`our_side_last`), the forced AWAITING of `write_thread_status` and the approval guidance. Task 6430 (APR-6) owns the change.
 
 **What the audit checked and did not reuse (2026-12-21).** No mark of an ask type exists on a mail. An "Approval" AI rule cannot fire on a thread with a status (`replyzero._determined_matches`), and it writes a provider label. `email_insights` is a separate model call per message, with its own opt-in. The capture "Task" category needs a member act. A local category can lose to a provider sync.
 
@@ -25895,9 +25896,11 @@ So one column is the smallest option.
 4. With the flag on, the guidance holds one more clause. The clause is: "A Cc message that names the owner and asks for an approval is a direct ask."
 5. With the flag on, the state gets `mailbox_owner.name`, the display name of the member who owns the mailbox.
 6. `_read_status` reads the probability of `approval`. At 0.7 or more the mark is true. Under 0.7 it is false.
-7. A missing or unreadable `approval` answer gives NULL. It never voids the status.
+7. A missing or unreadable `approval` answer voids the whole decision, as for each other question (amended 2026-12-21, APR-2 review). The parse of `acb_llm.decide` refuses a missing answer and a boolean answer with no probability. The ask then gives no decision, nothing is written, and a later cycle asks again (D-EM-8). Only a parsed probability out of 0 to 1 gives NULL.
 
 ⚠️ Jev and `native_gemini_decisions` answer the whole request in one vendor call. `native_gemini` makes one vendor call for each question. On that handler the mark adds one vendor call to each status ask.
+
+⚠️ On `native_gemini` the approval question is its own vendor call. A failure of that call voids the status too (item 7). So check the handler of `tier-decide` before the flip (APR-5).
 
 ### 26.3 The column and the writer
 
@@ -25942,7 +25945,7 @@ APR-2 is done when:
 1. With the flag on and `email.thread_status` in `on`, one request holds `status` and `approval`.
 2. With the flag off, the request, the state and the guidance are the same as today, byte for byte.
 3. On a real database, a decided `NEEDS_REPLY` with the mark stores `true`. A write with the flag off stores NULL.
-4. A missing `approval` answer stores NULL, and the status still writes.
+4. A missing `approval` answer, or a boolean answer with no probability, voids the decision. The stored row does not change (amended 2026-12-21).
 5. `evals/decide_vendor_compare` holds at least 12 new cases, and `score.py` reports the mark.
 6. The new cases are 4 direct approval asks and 4 approval asks on Cc by name. Also 2 Cc mails with no ask, and 2 notices of a past approval.
 7. On the `tier-decide` model of Aroh, each Cc ask by name gets `REPLY`. Each Cc mail with no ask gets `FYI`.

@@ -14,7 +14,8 @@ It writes two files. ``bodies.jsonl`` holds each case as production asks it
 today, with ``EMAIL_APPROVAL_ASK_ORGS`` off. ``bodies_approval.jsonl`` holds
 each ``email.thread_status`` case as production asks it with the flag on
 (APR-2, ``email_app_master_plan.md`` §26.2): the same request also asks the
-boolean ``approval``, and the state names the owner (``email.name``).
+boolean ``approval``, and the state holds ``mailbox_owner.name``. Its value
+comes from ``email.name`` of each case.
 """
 from __future__ import annotations
 

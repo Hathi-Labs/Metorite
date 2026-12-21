@@ -15,8 +15,9 @@ It does not call a model. It does not use the network. The cases are synthetic. 
 
 ## Files
 
-- `cases.json`: 52 cases. 25 are `email.rule_match` and 27 are `email.thread_status`. Six are marked `"ambiguous": true`. Each case holds the email, the rules or the thread, and the correct label.
+- `cases.json`: 54 cases. 25 are `email.rule_match` and 29 are `email.thread_status`. Six are marked `"ambiguous": true`. Each case holds the email, the rules or the thread, and the correct label.
 - The 12 cases `ap01` to `ap12` test the approval mark (APR-2, `email_app_master_plan.md` §26.7 items 5 to 9). Each one has the label `approval` and a value of `apr_kind`. Four are direct asks (`direct`), and four are asks on Cc that name the owner (`cc_ask`). Two are Cc mails with no ask (`cc_no_ask`). Two are notices of a past approval (`past_approval`).
+- The 2 cases `ap13` and `ap14` are approval asks from the owner's own staff (`internal_ask`). APR-2 gives them no mark, and task 6430 (APR-6) owns the change. The score shows them on their own line, "internal ask: known gap, task 6430". They are not part of the 12.
 - `build_bodies.py`: builds one request body for each case. It calls the real builders `engine._rule_match_requests` and `replyzero._status_question`. So the state and the questions are the ones that production sends.
 - `bodies.jsonl`: the output of `build_bodies.py`, with the flag `EMAIL_APPROVAL_ASK_ORGS` off. One line holds `{"case_id", "body"}`. The body is the JSON for `POST /api/operator/catalog/decide/try`.
 - `bodies_approval.jsonl`: each `email.thread_status` case, with the flag on. The request also asks the boolean `approval`, and the state holds `mailbox_owner.name`.
@@ -53,7 +54,7 @@ The score copies the reading of the product. The source is `engine._read_rule_ma
 - The product acts on a case when at least one rule matches, or when the status reaches its bar.
 - The product acts wrongly when it matches a rule that the label says is false. For a thread, it acts wrongly when it acts on a wrong status.
 - A case with an error is not counted in the accuracy. The report lists each error.
-- The approval mark is true at probability 0.7 or more, and false under it. A missing answer gives no mark, and the status still counts.
+- The approval mark is true at probability 0.7 or more, and false under it. In a run with the mark asked, a missing answer or a boolean with no probability makes the whole answer unreadable. The product does the same (§26.2 item 7).
 
 ## Limits
 

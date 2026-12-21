@@ -7,8 +7,9 @@ and a decided status write stores it in ``email_thread_status.approval_ask``.
 
 Against a REAL Postgres, under FORCE RLS, as the non-privileged app role. With
 no ``TENANT_LADDER_DATABASE_URL`` the suite skips, and a skip is not a pass.
-Only ``acb_llm.decide`` is a fake. The thread read, the owner's name, the
-guard and the upsert are the real statements.
+Only the transport is a fake (``console_resolve.decide_on_console``), so the
+real ``acb_llm.decide`` and its parse run. The thread read, the owner's name,
+the guard and the upsert are the real statements.
 
 Mutations this file catches (R7):
 
@@ -16,8 +17,8 @@ Mutations this file catches (R7):
 * ``_upsert_thread_status`` drops the mark -> ``test_a_decided_needs_reply_with_the_mark_stores_true``;
 * the writer names the column with the flag off ->
   ``test_a_write_with_the_flag_off_stores_null``;
-* ``_read_status`` raises on a missing mark ->
-  ``test_a_missing_answer_stores_null_and_the_status_still_writes``;
+* a partial answer writes a status (§26.2 item 7, amended) ->
+  ``test_a_missing_or_unreadable_mark_writes_nothing``;
 * ``_projection_of`` or ``_write_projection`` drops the mark ->
   ``test_the_resolver_projection_stores_the_mark``;
 * another writer clears the column -> ``test_a_writer_with_no_mark_keeps_the_column``.
@@ -27,6 +28,7 @@ Run::
     eval "$(bash scripts/dev_db.sh --export)"
     uv run pytest tests/unit/test_email_approval_ask_r8.py -v -rs
 """
+
 # ruff: noqa: F811 -- `db` is a fixture that an import brings in.
 from __future__ import annotations
 
@@ -34,14 +36,12 @@ import json
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any
 
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
-import acb_llm as decide_mod
 from sqlalchemy import text
 
 from tests.unit.test_email_keep_separate import _account, _address, _as_member
@@ -61,6 +61,7 @@ OWNER_NAME = "Meera Iyer"
 
 # ── the switches ─────────────────────────────────────────────────────────────
 
+
 def _clear() -> None:
     from acb_common import get_settings
     from gateway import decide_features as df
@@ -77,6 +78,7 @@ def _switches(monkeypatch):
     approval flag itself."""
     monkeypatch.setenv("DECIDE_FEATURE_MODES", "email.thread_status=on")
     monkeypatch.setenv("DECIDE_FEATURE_ORGS", "*")
+    monkeypatch.setenv("DECIDE_ENABLED", "true")
     monkeypatch.setenv("EMAIL_APPROVAL_ASK_ORGS", "")
     _clear()
     yield
@@ -89,40 +91,59 @@ def _flag(monkeypatch, value: str) -> None:
     _clear()
 
 
-class _Decide:
-    """A fake ``acb_llm.decide``. It answers the status choice, and the
-    approval boolean with ``p`` (or no answer when ``p`` is None)."""
+#: The ``approval`` answer that :class:`_Console` sends with no number.
+MISSING, NO_PROBABILITY = "missing", "no probability"
 
-    def __init__(self, status: str = "REPLY", p: float | None = 0.9) -> None:
+
+class _Console:
+    """A fake ``console_resolve.decide_on_console``: the wire of the Console
+    door. It answers 200 with the status choice, and with the approval
+    boolean at ``p`` when the request asks it. ``p`` may be ``MISSING`` (no
+    answer) or ``NO_PROBABILITY`` (a boolean with no probability)."""
+
+    def __init__(self, status: str = "REPLY", p: Any = 0.9) -> None:
         self.status, self.p = status, p
         self.calls: list[dict[str, Any]] = []
 
-    async def __call__(self, state, questions, **kwargs):
-        self.calls.append({"state": state, "questions": questions})
-        answers: dict[str, Any] = {"status": decide_mod.ChoiceAnswer(
-            choice=self.status, probabilities=MappingProxyType({self.status: 0.9}),
-            confidence=0.9)}
-        if "approval" in questions and self.p is not None:
-            answers["approval"] = decide_mod.BooleanAnswer(probability=self.p)
-        return decide_mod.Decision(answers=MappingProxyType(answers), request_id="r1")
+    async def __call__(self, payload, **kwargs):
+        self.calls.append(payload)
+        answers: dict[str, Any] = {
+            "status": {
+                "type": "choice",
+                "choice": self.status,
+                "probabilities": {self.status: 0.9},
+                "confidence": 0.9,
+            }
+        }
+        if "approval" in payload["questions"] and self.p != MISSING:
+            answers["approval"] = {"type": "boolean"}
+            if self.p != NO_PROBABILITY:
+                answers["approval"]["probability"] = self.p
+        return 200, {"answers": answers, "request_id": "r1"}
 
 
-def _fake(monkeypatch, **kw) -> _Decide:
-    fake = _Decide(**kw)
-    monkeypatch.setattr(decide_mod, "decide", fake)
+def _fake(monkeypatch, **kw) -> _Console:
+    from acb_auth import console_resolve
+
+    fake = _Console(**kw)
+    monkeypatch.setattr(console_resolve, "decide_on_console", fake)
     return fake
 
 
 # ── seeding and reading ──────────────────────────────────────────────────────
 
+
 def _owner(db) -> None:
     """The member who owns the mailbox, with a display name."""
     with db.admin_engine.begin() as c:
-        c.execute(text(
-            "INSERT INTO app_user (email, display_name, role, status, organization_id) "
-            "VALUES (:e, :n, 'employee', 'active', CAST(:o AS uuid)) "
-            "ON CONFLICT DO NOTHING"),
-            {"e": ME, "n": OWNER_NAME, "o": db.org_b})
+        c.execute(
+            text(
+                "INSERT INTO app_user (email, display_name, role, status, organization_id) "
+                "VALUES (:e, :n, 'employee', 'active', CAST(:o AS uuid)) "
+                "ON CONFLICT DO NOTHING"
+            ),
+            {"e": ME, "n": OWNER_NAME, "o": db.org_b},
+        )
 
 
 def _thread(db, box: str, *, cc_only: bool = False) -> tuple[str, str]:
@@ -133,29 +154,56 @@ def _thread(db, box: str, *, cc_only: bool = False) -> tuple[str, str]:
     to = [{"email": "accounts@sunrise-steel.example"}] if cc_only else [{"email": me}]
     cc = [{"email": me}] if cc_only else []
     with db.admin_engine.begin() as c:
-        mid = str(c.execute(text(
-            "INSERT INTO email_messages (account_id, provider_message_id, "
-            "thread_id, folder, from_address, to_addresses, cc_addresses, "
-            "subject, body_text, received_at, organization_id) VALUES "
-            "(CAST(:a AS uuid), :p, :t, 'inbox', CAST(:frm AS jsonb), "
-            "CAST(:to AS jsonb), CAST(:cc AS jsonb), :s, :b, now() - interval '1 hour', "
-            "CAST(:o AS uuid)) RETURNING id"),
-            {"a": box, "p": f"apr-{uuid.uuid4().hex[:10]}", "t": thread,
-             "frm": json.dumps({"email": THEM, "name": "Sunrise Steel Accounts"}),
-             "to": json.dumps(to), "cc": json.dumps(cc),
-             "s": "Payment approval for invoice 4471",
-             "b": f"{OWNER_NAME}, please approve the payment of Rs 4.2 lakh "
-                  "for invoice 4471 so we can release the order.",
-             "o": db.org_b}).scalar_one())
+        mid = str(
+            c.execute(
+                text(
+                    "INSERT INTO email_messages (account_id, provider_message_id, "
+                    "thread_id, folder, from_address, to_addresses, cc_addresses, "
+                    "subject, body_text, received_at, organization_id) VALUES "
+                    "(CAST(:a AS uuid), :p, :t, 'inbox', CAST(:frm AS jsonb), "
+                    "CAST(:to AS jsonb), CAST(:cc AS jsonb), :s, :b, now() - interval '1 hour', "
+                    "CAST(:o AS uuid)) RETURNING id"
+                ),
+                {
+                    "a": box,
+                    "p": f"apr-{uuid.uuid4().hex[:10]}",
+                    "t": thread,
+                    "frm": json.dumps({"email": THEM, "name": "Sunrise Steel Accounts"}),
+                    "to": json.dumps(to),
+                    "cc": json.dumps(cc),
+                    "s": "Payment approval for invoice 4471",
+                    "b": f"{OWNER_NAME}, please approve the payment of Rs 4.2 lakh "
+                    "for invoice 4471 so we can release the order.",
+                    "o": db.org_b,
+                },
+            ).scalar_one()
+        )
     return thread, mid
+
+
+def _status_row(db, box: str, thread: str, mid: str) -> None:
+    """A stored status from an earlier ask, with no mark."""
+    with db.admin_engine.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO email_thread_status (account_id, thread_id, status, "
+                "last_message_id, last_message_at, reason, organization_id) VALUES "
+                "(CAST(:a AS uuid), :t, 'AWAITING', CAST(:m AS uuid), now() - interval '2 hours', "
+                "'Earlier — AWAITING_REPLY', CAST(:o AS uuid))"
+            ),
+            {"a": box, "t": thread, "m": mid, "o": db.org_b},
+        )
 
 
 def _row(db, box: str, thread: str) -> Any:
     with db.admin_engine.connect() as c:
-        return c.execute(text(
-            "SELECT status, reason, approval_ask FROM email_thread_status "
-            "WHERE account_id = CAST(:a AS uuid) AND thread_id = :t"),
-            {"a": box, "t": thread}).one_or_none()
+        return c.execute(
+            text(
+                "SELECT status, reason, approval_ask FROM email_thread_status "
+                "WHERE account_id = CAST(:a AS uuid) AND thread_id = :t"
+            ),
+            {"a": box, "t": thread},
+        ).one_or_none()
 
 
 @asynccontextmanager
@@ -172,24 +220,35 @@ async def _recompute(db, box: str, thread: str) -> Any:
 
     async with _session(db) as s:
         return await replyzero.recompute_thread_status(
-            s, box, thread, trigger="inbound", acc_email=_address(db.admin_engine, box))
+            s, box, thread, trigger="inbound", acc_email=_address(db.admin_engine, box)
+        )
 
 
 # ── R8 ───────────────────────────────────────────────────────────────────────
 
+
 def test_the_column_is_a_nullable_boolean(db) -> None:
     """§26.3 item 1: nullable, no default, no index. The migration is found by
     its content, never by its number (R1)."""
-    found = [p for p in (ROOT / "infra" / "postgres").glob("*.sql")
-             if "ADD COLUMN IF NOT EXISTS approval_ask BOOLEAN" in p.read_text(encoding="utf-8")]
+    found = [
+        p
+        for p in (ROOT / "infra" / "postgres").glob("*.sql")
+        if "ADD COLUMN IF NOT EXISTS approval_ask BOOLEAN" in p.read_text(encoding="utf-8")
+    ]
     assert len(found) == 1, found
     with db.admin_engine.connect() as c:
-        col = c.execute(text(
-            "SELECT data_type, is_nullable, column_default FROM information_schema.columns "
-            "WHERE table_name = 'email_thread_status' AND column_name = 'approval_ask'")).one()
-        indexed = c.execute(text(
-            "SELECT count(*) FROM pg_indexes WHERE tablename = 'email_thread_status' "
-            "AND indexdef ILIKE '%approval_ask%'")).scalar_one()
+        col = c.execute(
+            text(
+                "SELECT data_type, is_nullable, column_default FROM information_schema.columns "
+                "WHERE table_name = 'email_thread_status' AND column_name = 'approval_ask'"
+            )
+        ).one()
+        indexed = c.execute(
+            text(
+                "SELECT count(*) FROM pg_indexes WHERE tablename = 'email_thread_status' "
+                "AND indexdef ILIKE '%approval_ask%'"
+            )
+        ).scalar_one()
     assert (col.data_type, col.is_nullable, col.column_default) == ("boolean", "YES", None)
     assert indexed == 0
 
@@ -248,21 +307,23 @@ async def test_a_flag_for_another_org_stores_null(db, monkeypatch) -> None:
     assert _row(db, box, thread).approval_ask is None
 
 
-async def test_a_missing_answer_stores_null_and_the_status_still_writes(
-    db, monkeypatch,
-) -> None:
-    """§26.7 item 4: the mark is NULL, and the status row still writes."""
+@pytest.mark.parametrize("answer", [MISSING, NO_PROBABILITY])
+async def test_a_missing_or_unreadable_mark_writes_nothing(db, monkeypatch, answer) -> None:
+    """§26.2 item 7 and §26.7 item 4 (amended 2026-12-21): the real parse
+    refuses the whole answer, so the ask is no decision (D-EM-8). The stored
+    row does not change, and a later cycle asks again."""
     _flag(monkeypatch, db.org_b)
-    fake = _fake(monkeypatch, status="REPLY", p=None)
+    fake = _fake(monkeypatch, status="REPLY", p=answer)
     box = _account(db.admin_engine, org=db.org_b, owner=ME)
-    thread, _mid = _thread(db, box)
+    thread, mid = _thread(db, box)
+    _status_row(db, box, thread, mid)
+    before = _row(db, box, thread)
 
-    assert await _recompute(db, box, thread) == ("NEEDS_REPLY", "Needs Reply")
+    assert await _recompute(db, box, thread) is None
 
     assert set(fake.calls[0]["questions"]) == {"status", "approval"}
-    row = _row(db, box, thread)
-    assert (row.status, row.reason, row.approval_ask) == (
-        "NEEDS_REPLY", "Inbound — REPLY", None)
+    assert _row(db, box, thread) == before
+    assert (before.status, before.approval_ask) == ("AWAITING", None)
 
 
 async def test_a_later_decided_write_replaces_the_mark(db, monkeypatch) -> None:
@@ -271,9 +332,10 @@ async def test_a_later_decided_write_replaces_the_mark(db, monkeypatch) -> None:
     thread, _mid = _thread(db, box)
     _fake(monkeypatch, status="REPLY", p=0.9)
     await _recompute(db, box, thread)
-    _fake(monkeypatch, status="REPLY", p=None)
+    assert _row(db, box, thread).approval_ask is True
+    _fake(monkeypatch, status="REPLY", p=0.2)
     await _recompute(db, box, thread)
-    assert _row(db, box, thread).approval_ask is None
+    assert _row(db, box, thread).approval_ask is False
 
 
 async def test_a_writer_with_no_mark_keeps_the_column(db, monkeypatch) -> None:
@@ -287,10 +349,10 @@ async def test_a_writer_with_no_mark_keeps_the_column(db, monkeypatch) -> None:
     thread, mid = _thread(db, box)
     await _recompute(db, box, thread)
     with db.admin_engine.connect() as c:
-        message = c.execute(text(
-            "SELECT * FROM email_messages WHERE id = CAST(:m AS uuid)"), {"m": mid}).one()
-    match = {"rule": {"system_type": "AWAITING_REPLY", "name": "Awaiting Reply"},
-             "reason": "ai"}
+        message = c.execute(
+            text("SELECT * FROM email_messages WHERE id = CAST(:m AS uuid)"), {"m": mid}
+        ).one()
+    match = {"rule": {"system_type": "AWAITING_REPLY", "name": "Awaiting Reply"}, "reason": "ai"}
     async with _session(db) as s:
         await replyzero.project_reply_status_from_matches(s, box, message, [match])
     row = _row(db, box, thread)
@@ -307,12 +369,14 @@ async def test_the_resolver_projection_stores_the_mark(db, monkeypatch) -> None:
     box = _account(db.admin_engine, org=db.org_b, owner=ME)
     thread, mid = _thread(db, box)
     with db.admin_engine.connect() as c:
-        message = c.execute(text(
-            "SELECT * FROM email_messages WHERE id = CAST(:m AS uuid)"), {"m": mid}).one()
+        message = c.execute(
+            text("SELECT * FROM email_messages WHERE id = CAST(:m AS uuid)"), {"m": mid}
+        ).one()
     target = {"id": None, "name": "Needs Reply", "system_type": "REPLY"}
     async with _session(db) as s:
         matches = await replyzero._determined_matches(
-            s, None, box, thread, "REPLY", target, [], approval=True)
+            s, None, box, thread, "REPLY", target, [], approval=True
+        )
         await replyzero.project_reply_status_from_matches(s, box, message, matches)
     row = _row(db, box, thread)
     assert (row.status, row.approval_ask) == ("NEEDS_REPLY", True)
@@ -321,11 +385,13 @@ async def test_the_resolver_projection_stores_the_mark(db, monkeypatch) -> None:
     thread2, mid2 = _thread(db, box)
     _flag(monkeypatch, "")
     with db.admin_engine.connect() as c:
-        message2 = c.execute(text(
-            "SELECT * FROM email_messages WHERE id = CAST(:m AS uuid)"), {"m": mid2}).one()
+        message2 = c.execute(
+            text("SELECT * FROM email_messages WHERE id = CAST(:m AS uuid)"), {"m": mid2}
+        ).one()
     async with _session(db) as s:
         matches = await replyzero._determined_matches(
-            s, None, box, thread2, "REPLY", target, [], approval=True)
+            s, None, box, thread2, "REPLY", target, [], approval=True
+        )
         await replyzero.project_reply_status_from_matches(s, box, message2, matches)
     row = _row(db, box, thread2)
     assert (row.status, row.approval_ask) == ("NEEDS_REPLY", None)

@@ -834,13 +834,14 @@ def _read_approval(decision: Any) -> tuple[bool | None, float | None]:
     """The approval mark of a ``decide`` answer (APR-2, §26.2 items 6 and 7).
 
     True at :data:`_STATUS_MOVE_THRESHOLD` (0.7) or more, False under it.
-    A missing answer, or a probability that is not a number from 0 to 1,
-    gives ``(None, None)``. It never raises, so a bad mark never voids the
-    status."""
-    try:
-        probability = float(decision["approval"].probability)
-    except Exception:  # missing or not a boolean answer
-        return None, None
+
+    A missing ``approval`` answer, or a boolean answer with no probability,
+    never reaches this function: the parse of ``acb_llm.decide._decision``
+    refuses it, and the WHOLE decision is void, as for each question
+    (§26.2 item 7). A ``decision`` with no ``approval`` raises here too, so
+    ``decide_features.ask`` reads it as no decision. The None path catches
+    only a parsed probability that is out of 0 to 1, or NaN."""
+    probability = float(decision["approval"].probability)
     if not 0.0 <= probability <= 1.0:  # NaN fails this test too
         return None, None
     return probability >= _STATUS_MOVE_THRESHOLD, probability
@@ -2098,7 +2099,8 @@ class StatusRead:
 
     APR-2: ``approval`` is ``approval_ask.read_ask`` of the read step. It is
     None while the flag is off or the mode is not ``on``, and then the ask
-    is the old one.
+    is the old one. :func:`read_thread_status` also leaves it None when the
+    owner's side sent last, because the writer then forces AWAITING.
     """
 
     account_id: str
@@ -2161,7 +2163,10 @@ async def read_thread_status(
         **facts, self_only=False,
         corrections=await _status_corrections_block(db, account_id),
         member=await _decide_member(db, account_id, "email.thread_status"),
-        approval=await approval_ask.read_ask(db, account_id))
+        # APR-2 review: when the owner's side sent last, the writer forces
+        # AWAITING, so the mark can never show. Ask no mark, read no name.
+        approval=(None if ctx.our_side_last
+                  else await approval_ask.read_ask(db, account_id)))
 
 
 async def ask_thread_status(read: StatusRead) -> tuple[str, bool] | None:
