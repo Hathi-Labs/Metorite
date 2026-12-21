@@ -342,6 +342,9 @@ _READERS = {
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "CRM_TOUCH_ORGS": ("gateway.routes.crm.flags", "touch_allowed"),
     "CRM_VALUE_GROUPS_ORGS": ("gateway.routes.crm.flags", "value_groups_allowed"),
+    "EMAIL_APPROVAL_ASK_ORGS": (
+        "gateway.routes.email.automation.approval_ask", "approval_ask_on",
+    ),
     "EMAIL_LARGE_ATTACHMENT_READ_ORGS": (
         "gateway.routes.email.transport.attachments", "large_read_on",
     ),
