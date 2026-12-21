@@ -1864,7 +1864,7 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The stored sums.** A save writes `total` and `line_count`, so the stale check compares the stored values too.
 - **The own claim.** The screen refuses a decision and a payment of the person who filed the claim. It compares the email of `useMe()` with `claimant_email`, and it shows no button then. A viewer with no email can decide nothing. Approvals lists no claim of the viewer.
 - **It fails closed.** A claim with no `claimant_email` cannot be decided, and the screen says so. Only the person who filed an open claim can change it. A viewer with no email cannot file or change a claim.
-- **The skill.** The chat skill finds and reads claims (`find_claims` and `claim_get`). It files no claim, because a claim from the chat could name no person.
+- **The skill.** The chat skill finds claims (`find_claims`). No skill pack serves a `get`. It files no claim, because a claim from the chat could name no person.
 - **A new send.** A send clears the old decision and its reason, also when an earlier save made the claim a draft.
 - **The limits.** The store does not enforce the own-claim rule, so another app or the API can still write the decision. A role cannot hold the approval or the payment. A receipt belongs to the claim, not to one expense. A staged receipt of a save that did not go stays in the store until the sweep (48 hours). The local stack has no object store (STU-FILE slice 10), so the upload was not run end to end on it. Two members who make a claim at once can get one claim number.
 

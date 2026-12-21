@@ -57,6 +57,6 @@
   "skill": {
     "description": "Use for expense claims: find a claim, and see its status and payment.",
     "instructions": "To file a new claim, tell the member to open the Expense claims app, because a claim takes the name and email of the session there. Never approve, reject or mark a claim paid for the member.",
-    "actions": ["find_claims", "claim_get"]
+    "actions": ["find_claims"]
   }
 }

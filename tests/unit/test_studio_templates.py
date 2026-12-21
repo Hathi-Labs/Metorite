@@ -147,6 +147,23 @@ def test_no_colour_px_or_credential(tid: str) -> None:
     assert not re.search(r"\b(color|colour|font|password|secret|token|api_?key)\b", text, re.I)
 
 
+@pytest.mark.parametrize("tid", list(reg.TEMPLATE_IDS))
+def test_the_chat_skill_of_each_template_builds_its_pack(tid: str) -> None:
+    """An action that no pack tool serves drops the whole skill (task 6419)."""
+    from acb_skills import skill_packs as sp
+
+    doc = reg.get_template(tid)
+    if not doc.get("skill"):
+        return
+    objects = [[o["name"], [f["key"] for f in o["fields"]]] for o in doc.get("objects", [])]
+    declared = [[a["id"], a["uses"], bool(a.get("set"))] for a in doc.get("actions", [])]
+    built = sp.build_app(
+        "00000000-0000-0000-0000-000000000001", doc["name"], 1, "e" * 64,
+        doc["skill"], objects, max_tools=20, declared_actions=declared,
+    )
+    assert not isinstance(built, str), f"{tid}: {built}"
+
+
 def test_an_unknown_template_answers_none_and_a_copy_is_fresh() -> None:
     assert reg.get_template("nope") is None
     assert reg.get_template(None) is None
