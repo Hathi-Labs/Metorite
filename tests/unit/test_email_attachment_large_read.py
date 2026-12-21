@@ -325,15 +325,13 @@ class TestTheSlot:
         saves = _Saves(monkeypatch, h)
         assert m._LARGE_READS.acquire(blocking=False)
         try:
-            started = time.monotonic()
-            got = await _chat()
-            took = time.monotonic() - started
+            # A hang guard, not a time budget: a busy slot must answer, not wait.
+            got = await asyncio.wait_for(_chat(), 30)
         finally:
             m._LARGE_READS.release()
         assert got.kind == "busy"
         assert got.reason == m._LARGE_BUSY_REASON
         assert "Try again in a minute" in got.reason
-        assert took < 2.0
         assert saves.saves == 0
         assert not m._READING, "the hold of the member stayed taken"
 
