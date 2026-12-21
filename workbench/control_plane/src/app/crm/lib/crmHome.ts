@@ -147,6 +147,17 @@ export interface CrmHomeBody {
    * and in Mirror mode. Then the Home draws no target tile.
    */
   targets?: HomeTargets;
+  /**
+   * CRX 11b-1 (task 6241): the records of each list that name a place. Absent
+   * while `CRM_PLACES_ORGS` leaves the org out, and in Mirror mode. An
+   * overlaid slot is null.
+   */
+  places_filled?: Record<"leads" | "contacts" | "companies", HomePlaceFill | null>;
+}
+
+export interface HomePlaceFill {
+  with_place: number;
+  total: number;
 }
 
 /** The answer of a read when `APP_HOME_ORGS` leaves the org out (404 `app_home_off`). */
@@ -502,6 +513,28 @@ export function placeTiles(body: CrmHomeBody, words: HomeWords): CrmPlace[] {
     });
   }
   return out;
+}
+
+/**
+ * The "Places filled" lines (CRX 11b-1), as "312 of 763 companies have a
+ * place": companies, then leads, then contacts. A hidden list, and a list with
+ * no record, draw no line. With no key in the read, there is no line.
+ */
+export function placesFilledLines(body: CrmHomeBody, words: Pick<HomeWords, "labels">): Array<{ key: string; text: string }> {
+  const filled = body.places_filled;
+  if (!filled) return [];
+  const lists = [
+    { key: "companies", tab: "organizations" },
+    { key: "leads", tab: "leads" },
+    { key: "contacts", tab: "contacts" },
+  ] as const;
+  return lists.flatMap(({ key, tab }) => {
+    const fill = filled[key];
+    if (!fill || fill.total === 0 || isHidden(body, `places.${key}`)) return [];
+    const one = fill.total === 1;
+    const noun = (one ? singularOf(tab, words.labels) : viewLabel(tab, words.labels)).toLowerCase();
+    return [{ key, text: `${fill.with_place} of ${fill.total} ${noun} ${one ? "has" : "have"} a place` }];
+  });
 }
 
 /** "All pipelines" opens the Deals board, where the picker lists each one. */

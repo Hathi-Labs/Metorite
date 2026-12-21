@@ -29,8 +29,9 @@ is ONE transaction in the tenant session of the run:
 **The caps (MR7, MR9).** A filter has at most :data:`MAX_TERMS` terms. Each
 key is a field key of the object, and each key and value is a bound
 parameter. A read gives at most :data:`MAX_LIMIT` records. A count can add
-the sum or the average of one number field (:data:`SUM_SHAPE`), never both
-in one call. Postgres cuts each
+the sum or the average of one number field, never both in one call. A value
+is a number by ``acb_common.jsonb_casts.number_of`` (DATA-3e), the rule of
+the dataset store too. Postgres cuts each
 value at :data:`CUT` characters, so a large value never leaves the database
 whole, and the answer names its full length. ``crm_field_defs`` keeps no
 field length, so the default fields leave out every ``textarea`` field, not
@@ -55,9 +56,10 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import Context, Decimal
+from decimal import Decimal
 from typing import Any
 
+from acb_common import exact_mean, jsonb_casts
 from acb_common.db import tenant_session
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -116,10 +118,6 @@ NUMBER_TYPES = frozenset({"double", "currency", "percent", "int", "long"})
 #: DATA-3c: the field types that take an average. A mean of rates has a
 #: meaning, so ``percent`` takes an average, though it takes no sum.
 AVERAGE_TYPES = NUMBER_TYPES
-#: DATA-3c: the places of a mean, as the dataset average
-#: (``gateway/datasets/query.py`` ``_average``).
-MEAN_PLACES = Decimal("0.000001")
-_EXACT = Context(prec=1000)
 #: The key of the currency code field of a multi-currency Salesforce org.
 CURRENCY_FIELD = "CurrencyIsoCode"
 #: The notes of a sum of a currency field (``Counted.sum_note``).
@@ -130,10 +128,6 @@ _OBJECT = re.compile(r"[A-Za-z0-9_]{1,80}")
 _KEY = re.compile(r"[A-Za-z0-9_]{1,80}")
 _NUMBER = r"^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$"
 _NUMBER_RE = re.compile(_NUMBER)
-#: CAPS-4: the shape of a value that a sum adds. No exponent and at most 38
-#: digits before the point, so no value overflows ``numeric``. Each other
-#: value is left out, and ``summed`` gives the count that the sum added.
-SUM_SHAPE = r"^-?[0-9]{1,38}(\.[0-9]{1,20})?$"
 _WORD = re.compile(r"[a-z0-9]{2,40}")
 _QUERY_CANCELED = "57014"
 _NO_TIME = "-infinity"
@@ -293,10 +287,16 @@ _COUNT_SQL = (
     "WHERE r.organization_id = CAST(:org AS uuid) AND r.ext_source = 'salesforce' "
     "AND r.module = :module{where}"
 )
-#: CAPS-4: the sum of one number field, over the same WHERE as the count.
-#: The key and the shape are bound parameters.
-_SUM_PART = ("CASE WHEN r.fields ->> :sum_key ~ :sum_shape "
-             "THEN CAST(r.fields ->> :sum_key AS numeric) END")
+#: CAPS-4: the number of one field, over the same WHERE as the count. The key
+#: is a bound parameter. DATA-3e (task 6340): the value is a number by the
+#: one rule of the dataset store, ``jsonb_casts.number_of`` with
+#: ``source=True``. A JSON number is a number. A JSON string is a number when
+#: it has the shape ``jsonb_casts.NUMBER_TEXT``. Each other value is NULL, so
+#: the sum leaves it out, and ``summed`` gives the count that the sum added.
+_MEASURE = jsonb_casts.number_of("r.fields", "CAST(:sum_key AS text)", source=True)
+#: :data:`_MEASURE` in a template of ``str.format``: each brace of the
+#: pattern doubled.
+_SUM_PART = _MEASURE.replace("{", "{{").replace("}", "}}")
 _SUM_SQL = (
     f"SELECT count(*) AS n, sum({_SUM_PART}) AS s, count({_SUM_PART}) AS summed "
     "FROM crm_module_records r "
@@ -656,13 +656,10 @@ def _exact(value: Any) -> str | None:
 
 
 def _mean(total: Any, used: Any) -> str | None:
-    """DATA-3c: *total* divided by *used*, at :data:`MEAN_PLACES`, as exact
-    text with no exponent. None when no value was a number."""
-    if total is None or not used:
-        return None
-    mean = _EXACT.divide(Decimal(str(total)), Decimal(int(used))).quantize(
-        MEAN_PLACES, context=_EXACT)
-    return format(mean.normalize(_EXACT), "f")
+    """DATA-3c: *total* divided by *used*, as exact text with no exponent.
+    None when no value was a number. DATA-3e: the one mean of
+    ``acb_common.exact_mean``, which the dataset answer calls too."""
+    return exact_mean.mean_text(total, used)
 
 
 def _currency_note(kind: str, types: Mapping[str, str], group_by: Any) -> str:
@@ -750,7 +747,7 @@ async def count_records(caller: Any, sobject: Any, filters: Any = None,
             summed = 0
             mean: str | None = None
             if measured:
-                params.update(sum_key=measured, sum_shape=SUM_SHAPE)
+                params.update(sum_key=measured)
                 row = (await db.execute(text(_SUM_SQL.format(where=where)), params)).one()
                 total, summed = int(row.n or 0), int(row.summed or 0)
                 if summing:
