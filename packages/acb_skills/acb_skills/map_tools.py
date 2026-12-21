@@ -650,14 +650,14 @@ async def map_route(from_point: str = "", to_point: str = "", stops: str = "", m
     if provider == "sample":
         lines.append("- This is a straight sample line, not a road route.")
     if steps:
-        from acb_skills.untrusted import GENERIC_LABEL, UntrustedFrame
+        from acb_skills.untrusted import UntrustedFrame
 
         frame = UntrustedFrame.new()
         listing = "\n".join(
             f"{n}. {s['text']}" + (f" ({s['road']})" if s["road"] else "") + f", {_metres(s['distance_m'])}"
             for n, s in enumerate(steps, start=1))
         lines.append(frame.note("The turns below come from OpenStreetMap, a source that anyone can edit."))
-        lines.append(frame.wrap(GENERIC_LABEL, listing))
+        lines.append(frame.wrap("TOOL DATA", listing))
         if total_steps > len(steps):
             lines.append(f"- The route has {total_steps} turns. The list shows the first {len(steps)}, and the card lists the same {len(steps)}.")
     if line and len(line) <= ROUTE_LINE_MODEL:
