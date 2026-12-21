@@ -20,8 +20,7 @@ import json
 import random
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta, timezone
-from typing import Any
+from datetime import UTC, datetime, timedelta
 
 SEED = 20261221
 MAILS, FILES, COUNTERPARTS = 400, 120, 20
@@ -30,9 +29,9 @@ TOP = 5
 CLASSES = {
     "meaning": 8, "file": 8, "count": 8, "followup": 6, "customer": 6, "zero": 4,
 }
-START = datetime(2024, 12, 1, 9, 0, tzinfo=timezone.utc)
+START = datetime(2024, 12, 1, 9, 0, tzinfo=UTC)
 #: The date of "today" for the questions ("since 1 March", "this year").
-TODAY = datetime(2026, 11, 30, 9, 0, tzinfo=timezone.utc)
+TODAY = datetime(2026, 11, 30, 9, 0, tzinfo=UTC)
 
 _NAMES = [
     "Alder", "Birch", "Cedar", "Dune", "Ember", "Fjord", "Garnet", "Harbor", "Iris",
@@ -267,7 +266,7 @@ def _finish(cps: tuple[Counterpart, ...], files: tuple[File, ...], mails: tuple[
                            f"{f.kind} {cp_name[m.counterpart].split()[0]} {m.amount}",
                            (m.key,), (f.key, 2)))
     # count and sum (8): orders of a counterpart since a date.
-    since = datetime(2025, 3, 1, tzinfo=timezone.utc)
+    since = datetime(2025, 3, 1, tzinfo=UTC)
     for c in cps[:8]:
         mine = [m for m in orders if m.counterpart == c.key
                 and datetime.fromisoformat(m.received_at) >= since]
@@ -309,6 +308,37 @@ def _file_scan(files: Sequence[File], m: Mail) -> bool:
     return any(f.scan for f in files if f.key in m.files)
 
 
+def _followup_faults(fx: Fixture) -> list[str]:
+    """The gold of the first follow-up question: sent mails that ask and get no reply."""
+    asking = {m.key for m in fx.mails if m.folder == "sent" and "?" in m.body
+              and not any(x.folder == "inbox" and x.counterpart == m.counterpart
+                          and x.received_at > m.received_at for x in fx.mails)}
+    gold1 = next((q for q in fx.questions if q.id == "q-followup-01"), None)
+    if gold1 is not None and asking != set(gold1.gold_mails):
+        return ["the follow-up gold is not the sent mails that ask and get no reply"]
+    return []
+
+
+def _question_faults(fx: Fixture, keys: set[str]) -> list[str]:
+    """The faults of single questions: gold, checklist and one-mail meaning."""
+    out: list[str] = []
+    names = {c.key: c.name for c in fx.counterparts}
+    for q in fx.questions:
+        if any(k not in keys for k in q.gold_mails):
+            out.append(f"{q.id}: gold is not a mail")
+        if q.cls in ("meaning", "file", "followup") and not q.gold_mails:
+            out.append(f"{q.id}: no gold")
+        if q.cls == "customer" and not q.checklist:
+            out.append(f"{q.id}: an empty checklist")
+        if q.cls == "meaning" and q.id != "q-meaning-01":
+            twins = [m for m in fx.mails if m.kind == "quote"
+                     and f"a {m.subject.removeprefix('Quote for ')} to "
+                     f"{names[m.counterpart]}" in q.text]
+            if len(twins) != 1:
+                out.append(f"{q.id}: the text matches {len(twins)} mails, not one")
+    return out
+
+
 def problems(fx: Fixture) -> list[str]:
     """The faults of the set. Empty when it is whole."""
     found: list[str] = []
@@ -322,7 +352,6 @@ def problems(fx: Fixture) -> list[str]:
     if len(keys) != len(fx.mails):
         found.append("a mail key repeats")
     fkeys = {f.key for f in fx.files}
-    names = {c.key: c.name for c in fx.counterparts}
     if not any(f.scan for f in fx.files):
         found.append("no scan")
     if not any(m.in_reply_to is None and m.subject.startswith("Re:") for m in fx.mails):
@@ -332,12 +361,7 @@ def problems(fx: Fixture) -> list[str]:
             found.append(f"{m.key}: an address is not made up")
         if any(f not in fkeys for f in m.files):
             found.append(f"{m.key}: an unknown file")
-    asking = {m.key for m in fx.mails if m.folder == "sent" and "?" in m.body
-              and not any(x.folder == "inbox" and x.counterpart == m.counterpart
-                          and x.received_at > m.received_at for x in fx.mails)}
-    gold1 = next((q for q in fx.questions if q.id == "q-followup-01"), None)
-    if gold1 is not None and asking != set(gold1.gold_mails):
-        found.append("the follow-up gold is not the sent mails that ask and get no reply")
+    found.extend(_followup_faults(fx))
     for cls, count in CLASSES.items():
         got = sum(1 for q in fx.questions if q.cls == cls)
         if got != count:
@@ -345,19 +369,7 @@ def problems(fx: Fixture) -> list[str]:
     ids = [q.id for q in fx.questions]
     if len(set(ids)) != len(ids):
         found.append("a question id repeats")
-    for q in fx.questions:
-        if any(k not in keys for k in q.gold_mails):
-            found.append(f"{q.id}: gold is not a mail")
-        if q.cls in ("meaning", "file", "followup") and not q.gold_mails:
-            found.append(f"{q.id}: no gold")
-        if q.cls == "customer" and not q.checklist:
-            found.append(f"{q.id}: an empty checklist")
-        if q.cls == "meaning" and q.id != "q-meaning-01":
-            twins = [m for m in fx.mails if m.kind == "quote"
-                     and f"a {m.subject.removeprefix('Quote for ')} to "
-                     f"{names[m.counterpart]}" in q.text]
-            if len(twins) != 1:
-                found.append(f"{q.id}: the text matches {len(twins)} mails, not one")
+    found.extend(_question_faults(fx, keys))
     return found
 
 
