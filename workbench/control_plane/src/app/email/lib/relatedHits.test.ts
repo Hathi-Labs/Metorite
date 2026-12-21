@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { keywordRowCount, moreToLoad } from "./relatedHits";
+import { keywordRowCount, moreToLoad, msgsLabel, totalShare } from "./relatedHits";
 
 /** `n` keyword rows, then `r` related rows, as one list. */
 function rows(n: number, r: number): { related?: boolean }[] {
@@ -32,5 +32,26 @@ describe("MIQ-5a: the related rows never stop the paging early", () => {
 
   it("a page of related rows only, with no keyword hit, loads nothing more", () => {
     expect(moreToLoad(rows(0, 4), 0)).toBe(false);
+  });
+});
+
+describe("MIQ-5a: the count line counts keyword rows against total", () => {
+  it("T = 205, 10 related rows, pages of 100", () => {
+    expect(msgsLabel(rows(100, 10), 205)).toBe("100 of 205 msgs +10 related");
+    // After page 2 the old line read "210 msgs", with no "of".
+    expect(msgsLabel(rows(200, 10), 205)).toBe("200 of 205 msgs +10 related");
+    expect(msgsLabel(rows(205, 10), 205)).toBe("205 msgs +10 related");
+  });
+
+  it("a list with no related row reads as before", () => {
+    expect(msgsLabel(rows(3, 0), 7)).toBe("3 of 7 msgs");
+    expect(msgsLabel(rows(3, 0), 3)).toBe("3 msgs");
+    expect(msgsLabel(rows(3, 0))).toBe("3 msgs");
+  });
+
+  it("a related row has no share in total", () => {
+    expect(totalShare({ related: true })).toBe(0);
+    expect(totalShare({})).toBe(1);
+    expect(totalShare(undefined)).toBe(1);
   });
 });

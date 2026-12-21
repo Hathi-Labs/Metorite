@@ -27,7 +27,7 @@ import {
   withPoolFlag,
   type PoolFlag,
 } from "./mailbox";
-import { moreToLoad } from "./relatedHits";
+import { moreToLoad, totalShare } from "./relatedHits";
 
 /**
  * Dev-only demo mode. With NEXT_PUBLIC_EMAIL_DEMO=1 (set in .env.local) the
@@ -340,10 +340,13 @@ function drawThread(
   const state = get();
   const rows = [...state.emails];
   const added = new Set<string>();
+  // MIQ-5a: a related row has no share in `emailsTotal` (relatedHits.ts).
+  let addedShare = 0;
   for (const back of [...readd].sort((a, b) => a.at - b.at)) {
     if (rows.some((e) => e.id === back.email.id)) continue;
     rows.splice(Math.min(back.at, rows.length), 0, back.email);
     added.add(back.email.id);
+    addedShare += totalShare(back.email);
   }
   // A mail opened from outside the list is a loaded row too.
   const openedBefore = state.selectedEmailOverride;
@@ -370,13 +373,14 @@ function drawThread(
     patches[id] = { ...patches[id], categories };
     mine.set(id, patches[id]);
   }
+  const removedShare = removed.reduce((n, r) => n + totalShare(r.email), 0);
   // The open mail left the list: open the one at its place.
   const selected = state.selectedEmailId;
   const gone = new Set(removed.map((r) => r.email.id));
   const moved = selected && gone.has(selected) ? nextSelection(rows, gone, selected) : undefined;
   setListRows(set, {
     emails,
-    emailsTotal: Math.max(0, state.emailsTotal + added.size - removed.length),
+    emailsTotal: Math.max(0, state.emailsTotal + addedShare - removedShare),
     messagePatches: patches,
     ...(moved !== undefined ? { selectedEmailId: moved, selectedEmailOverride: null } : {}),
     ...(moved === undefined && opened
@@ -405,7 +409,7 @@ function drawThread(
       for (const [id, prev] of prevPatches) restored = restorePatch(restored, id, prev);
       setListRows(set, {
         emails: back,
-        emailsTotal: Math.max(0, now.emailsTotal - added.size + removed.length),
+        emailsTotal: Math.max(0, now.emailsTotal - addedShare + removedShare),
         messagePatches: restored,
         // Back to the mail that was open, unless the member opened another.
         ...(moved !== undefined && now.selectedEmailId === moved
@@ -2036,6 +2040,8 @@ export const useEmailStore = create<EmailState>((set, get) => ({
     // A message of a thread is often not a row of the list. Its move does
     // not change the count of the list (review fix round 1).
     const inList = prevEmails.some((e) => e.id === id);
+    // MIQ-5a: a related row has no share in `emailsTotal` (relatedHits.ts).
+    const share = inList ? totalShare(prevEmails.find((e) => e.id === id)) : 0;
     const movedAway =
       updates.folder !== undefined &&
       updates.folder !== get().selectedFolder &&
@@ -2048,8 +2054,8 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       emails: movedAway
         ? prevEmails.filter((e) => e.id !== id)
         : prevEmails.map((e) => (e.id === id ? { ...e, ...updates } : e)),
-      emailsTotal: movedAway && inList
-        ? Math.max(0, get().emailsTotal - 1)
+      emailsTotal: movedAway
+        ? Math.max(0, get().emailsTotal - share)
         : get().emailsTotal,
       messagePatches: { ...get().messagePatches, [id]: patch },
     });
@@ -2070,7 +2076,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
       // Revert on failure
       set({
         emails: prevEmails,
-        emailsTotal: movedAway && inList ? get().emailsTotal + 1 : get().emailsTotal,
+        emailsTotal: movedAway ? get().emailsTotal + share : get().emailsTotal,
         messagePatches: restorePatch(get().messagePatches, id, prevPatch),
         error: err.message || "Failed to update email",
       });
@@ -2348,7 +2354,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
     // Optimistically remove the draft — it's leaving Drafts for Sent.
     set({
       emails: prev.filter((e) => e.id !== draftId),
-      emailsTotal: Math.max(0, get().emailsTotal - 1),
+      emailsTotal: Math.max(0, get().emailsTotal - totalShare(prev.find((e) => e.id === draftId))),
     });
     try {
       // With no `allowTextOnly`, `api.sendDraft` sends the body of main.

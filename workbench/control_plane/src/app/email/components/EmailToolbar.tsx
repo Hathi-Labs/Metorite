@@ -8,6 +8,7 @@ import { useEmailStore, isRealFolder, foldersInScope, checkedRows } from "../lib
 import { LabelMenu } from "./LabelMenu";
 import { useMarkDone } from "./useMarkDone";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
+import { msgsLabel } from "../lib/relatedHits";
 
 /**
  * EmailToolbar — the single action bar that spans the email-list + viewer
@@ -216,8 +217,8 @@ export function EmailToolbar() {
         <>
           <div className="flex-1" />
           <span className="text-[11px] text-muted-foreground pr-1 whitespace-nowrap flex-shrink-0">
-            {emails.length}
-            {emailsTotal > emails.length ? ` of ${emailsTotal}` : ""} msgs
+            {/* MIQ-5a: `emailsTotal` counts keyword hits only (relatedHits.ts). */}
+            {msgsLabel(emails, emailsTotal)}
           </span>
         </>
       )}

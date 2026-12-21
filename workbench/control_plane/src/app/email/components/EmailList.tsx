@@ -9,7 +9,7 @@ import type { Email, EmailAccount } from "../lib/types";
 import { timeLabel } from "../lib/utils";
 import { useEmailStore, isRealFolder, foldersInScope, scopeBusy, checkedRows } from "../lib/emailStore";
 import { MailboxChip } from "./MailboxChip";
-import { keywordRowCount, moreToLoad } from "../lib/relatedHits";
+import { keywordRowCount, moreToLoad, msgsLabel } from "../lib/relatedHits";
 import { useMarkDone } from "./useMarkDone";
 import { markDoneItemLabel } from "../lib/markDone";
 import { UnreadBar, UnreadLabel, ReadToggle, readTone, rowButtonClass } from "./UnreadMark";
@@ -438,8 +438,7 @@ export function EmailList({
             <>
               <div className="flex-1" />
               <span className="text-[10px] text-muted-foreground pr-1 whitespace-nowrap flex-shrink-0">
-                {emails.length}
-                {total !== undefined && total > emails.length ? ` of ${total}` : ""} msgs
+                {msgsLabel(emails, total)}
               </span>
             </>
           )}
