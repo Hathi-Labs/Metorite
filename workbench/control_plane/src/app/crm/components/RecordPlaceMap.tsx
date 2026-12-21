@@ -5,18 +5,12 @@
  * `CRM_MAP_ORGS`: one pin on the one map part (`components/ui/MapView.tsx`),
  * and "Customers nearby" under it.
  *
- * The map is still. It is a picture of where the record is, inside a sheet that
- * scrolls, so a drag, a pinch or the wheel over it must scroll the sheet:
- *
- * - The box takes no pointer. The credit links of the part take it back by
- *   themselves, and the failed state takes it back here, for Try again.
- * - The zoom buttons of the part are hidden.
- * - The canvas leaves the Tab order, so no key reaches the engine.
- * - While the part loads or fails, the canvas is hidden. Else the pin shows
- *   through the state, over its words.
+ * The map is still (`still` of the part). It is a picture of where the record
+ * is, inside a sheet that scrolls, so a drag, a pinch or the wheel over it
+ * scrolls the sheet.
  */
 
-import { useEffect, useMemo, useRef } from "react";
+import { useMemo } from "react";
 
 import Button from "@/components/ui/Button";
 import MapView from "@/components/ui/MapView";
@@ -47,25 +41,9 @@ export default function RecordPlaceMap({
   const markers = useMemo(() => [{ id: "record", lat, lng, approximate }], [lat, lng, approximate]);
   const href = nearbyHref(point);
 
-  // The engine makes its canvas after the first draw, and again on Try again.
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    const leaveTabOrder = () => el.querySelectorAll("canvas").forEach((c) => (c.tabIndex = -1));
-    leaveTabOrder();
-    const watch = new MutationObserver(leaveTabOrder);
-    watch.observe(el, { childList: true, subtree: true });
-    return () => watch.disconnect();
-  }, []);
-
   return (
     <div data-record-place-map="" className="mt-2 space-y-1">
-      <div
-        ref={box}
-        data-record-place-still=""
-        className="pointer-events-none [&_[role=alert]]:pointer-events-auto [&_div:has(>[aria-label='Zoom_in'])]:hidden [&_[data-map-phase=failed]_canvas]:invisible [&_[data-map-phase=loading]_canvas]:invisible"
-      >
+      <div data-record-place-still="">
         <MapView
           transport={fetchTransport}
           tokens={shellTokens}
@@ -73,6 +51,7 @@ export default function RecordPlaceMap({
           cluster={false}
           view={{ lat, lng, zoom: PLACE_ZOOM }}
           fit="none"
+          still
           height={HEIGHT}
           label={`Map of ${label}`}
         />

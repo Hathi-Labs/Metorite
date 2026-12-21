@@ -820,3 +820,30 @@ test("a card in a map of 160 px stays in the map, and its act is in reach", asyn
   expect(hit).toContain("Open the deal");
   onlyOurHost(served);
 });
+
+test("a still map takes no pointer and no key, and has no zoom buttons (CRX 11e-b)", async ({ page }) => {
+  const served = await open(page, "case=single&still=1");
+  await ready(page);
+  const zoom = await withMap<number>(page, "(map) => map.getZoom()");
+  await expect(page.getByRole("button", { name: "Zoom in" })).toHaveCount(0);
+  await expect(page.locator("canvas")).toHaveAttribute("tabindex", "-1");
+  expect(await page.locator("[data-map-phase]").evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("none");
+  const box = (await page.locator("[data-map-phase]").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -600);
+  await page.waitForTimeout(600);
+  expect(await withMap<number>(page, "(map) => map.getZoom()")).toBe(zoom);
+  // The credit links still take a press.
+  const link = page.locator("[data-map-credit] a").first();
+  expect(await link.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("auto");
+  onlyOurHost(served);
+});
+
+test("a still map that failed hides the canvas, and Try again takes a press (CRX 11e-b)", async ({ page }) => {
+  await open(page, "case=single&still=1", { failOnce: true });
+  await expect(page.locator("[data-map-phase]")).toHaveAttribute("data-map-phase", "failed", { timeout: 30_000 });
+  await expect(page.locator("canvas")).toBeHidden();
+  await page.getByRole("button", { name: "Try again" }).click();
+  await ready(page);
+  await expect(page.locator("canvas")).toBeVisible();
+});
