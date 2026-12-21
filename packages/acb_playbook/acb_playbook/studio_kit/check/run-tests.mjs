@@ -65,7 +65,7 @@ for (const file of files) {
   try {
     const run = (await load(file)).default;
     if (typeof run !== "function") throw new Error("The test file has no default export of a function.");
-    run({ test: (name, body) => cases.push([name, body]), expect });
+    await run({ test: (name, body) => cases.push([name, body]), expect });
   } catch (err) {
     fail(file, err);
     continue;

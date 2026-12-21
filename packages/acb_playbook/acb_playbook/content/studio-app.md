@@ -25,7 +25,7 @@ The kit is where you start. It is not a limit. When the app needs a part that th
 
 ## The folder
 
-Each part of the app has its own path. `studio_check` names in `other_paths` each path that is not a part of the app. Studio keeps such a file, and its validator does not read it. A helper or a test, such as `pages/quotes/quote.ts`, is in `other_paths`. The screen compile still reads a helper that the screen imports.
+Each part of the app has its own path. `studio_check` names in `other_paths` each path that is not a part of the app. Studio takes only `.ts` and `.tsx` files, and its validator does not read an other path. A helper or a test, such as `pages/quotes/quote.ts`, is in `other_paths`. The screen compile still reads a helper that the screen imports.
 
 | Path | What it holds | Schema |
 |---|---|---|
@@ -61,7 +61,7 @@ Studio stores a screen at `screens/<name>/index.tsx`, and its IDE and its assist
 ## A screen
 
 1. A screen is the default export of `pages/<name>/index.tsx`: `export default function Screen({ door }: { door: StudioDataDoor })`.
-2. A screen compiles with only the files of its own folder. A relative import resolves to a `.tsx`, `.ts`, `.jsx` or `.js` file in `pages/<name>/`. It also resolves to a subfolder that holds `index.tsx` or `index.ts`.
+2. A screen compiles with only the files of its own folder. A relative import resolves to a `.tsx` or `.ts` file in `pages/<name>/`. It also resolves to a subfolder that holds `index.tsx` or `index.ts`.
 3. An import of a `.json` or `.css` file, of `logic/*`, or of a file outside the folder fails the compile. Put only code files in a screen folder. Put a shared helper in each folder that needs it.
 4. Studio compiles the source in the browser of each viewer. Send source only, never a bundle.
 
@@ -111,7 +111,7 @@ Import each part from `@cc/ui/blocks`. Never write your own button, input, table
 3. A read names an action of the grammar `object:<name>.list` or `object:<name>.get`: `door.read({action: "object:visit.list"})`.
 4. A write waits for the viewer to approve it. Send the record in `data`: `door.run("object:visit.create", {data: {...}})`, `door.run("object:visit.update", {id, data: {...}})` and `door.run("object:visit.delete", {id})`. Read the rows again after a write.
 5. Put no token, key, password or database address in any file.
-6. For a local preview, use `mock/door.ts` with the rows in `samples/`. Pass it `kit.json`: `installMockDoor({visit: rows}, globalThis, kit)`. Then it takes the writes that the real door of your organization takes. The mock door answers in memory only. A test in `pages/` cannot import it, because the import leaves the screen folder. Test your logic without a door.
+6. For a local preview, use `mock/door.ts` with the rows in `samples/`. Pass it `kit.json`: `installMockDoor({visit: rows}, globalThis, kit)`. Then it takes the writes that the real door of your organization takes. The mock door answers in memory only. A test can import it. A screen cannot, because the import leaves the screen folder.
 7. A `file` field holds `{id}`, the id of a stored file. Never put a `File` in the args of `door.run`.
 
 ## The guardrails
