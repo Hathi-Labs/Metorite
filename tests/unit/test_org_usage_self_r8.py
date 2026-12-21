@@ -1,8 +1,9 @@
 """ORG-USAGE-3a on a real database (R8): ``GET /auth/me/usage``.
 
 Spec: ``project-docs/specs/launch_surface.md`` §12.8, slice ORG-USAGE-3,
-items (a) and (c). D273. Metorite task 6261. Items (b) and (e) belong to the
-visit writer (ORG-USAGE-3b, task 6313), and this slice writes nothing.
+items (a) and (c). D273. Metorite task 6261. Items (b) and (e) are the
+visit writer of ``GET /auth/me`` (ORG-USAGE-3b, task 6313), at the end of
+this file. ``GET /auth/me/usage`` itself writes nothing.
 
 The route runs on a phase-4 promoted scratch database, as the non-privileged
 app role, through asyncpg, with the org bound and ``IDENTITY_CUTOVER`` on, so
@@ -30,6 +31,7 @@ is not a pass.
 | M3 | ``_own_credits`` sends ``scope="org"`` | ``test_a_the_ai_number_is_the_self_scope_of_the_session_member`` |
 | M4 | ``_own_credits`` drops the check of the echoed member | ``test_the_console_out_shows_the_counts_and_no_credits[org]`` |
 | M5 | ``my_usage_status`` reads the counts (``_read_counts``) | ``test_the_status_check_answers_on_with_no_sql_and_no_console`` |
+| M6 | ``me.VISIT_SQL`` loses its India-day guard (``TRUE OR ...``), 2026-12-21 | ``test_b_two_loads_on_one_india_day_give_one_write``, ``test_b_a_stamp_from_earlier_today_is_kept`` |
 """
 
 from __future__ import annotations
@@ -561,3 +563,126 @@ async def test_the_answer_holds_no_content(ns) -> None:
     assert "never shown" not in json.dumps(body)
     assert set(body["row"]) == {"email", "name", "status", "days_active", "questions",
                                 "credits", "apps", "last_active"}
+
+
+# ── ORG-USAGE-3b (task 6313): the visit stamp of GET /auth/me ───────────────
+#
+# Items (b) and (e) of §12.8. ``GET /auth/me`` writes
+# ``app_user.last_active_at`` of the session member once each India day, in
+# the tenant session, as the app role, so FORCE RLS binds the write.
+
+ME_PATH = "/auth/me"
+
+
+def _stamp_of(ns: Any, email: str) -> Any:
+    return dict(_stamps(ns)).get(email)
+
+
+def _stamp_b(ns: Any) -> Any:
+    with ns.p.admin_engine.begin() as c:
+        return c.execute(text("SELECT last_active_at FROM app_user WHERE email = :e"),
+                         {"e": MEMBER_B}).scalar()
+
+
+def _set_stamp(ns: Any, email: str, at: datetime | None) -> None:
+    with ns.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE app_user SET last_active_at = :at WHERE email = :e"),
+                  {"at": at, "e": email})
+
+
+@pytest.fixture
+def clean_stamps(ns):
+    """Each visit test starts and ends with no stamp in either org."""
+    def _clear() -> None:
+        with ns.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE app_user SET last_active_at = NULL "
+                           "WHERE email LIKE :t"), {"t": f"%.{TAG}@%"})
+    _clear()
+    yield ns
+    _clear()
+
+
+async def test_b_two_loads_on_one_india_day_give_one_write(clean_stamps) -> None:
+    ns = clean_stamps
+    assert (await _get(ns, _email("member"), path=ME_PATH)).status_code == 200
+    first = _stamp_of(ns, _email("member"))
+    assert first is not None, "the first load of the day wrote no stamp"
+    assert first.astimezone(IST).date() == datetime.now(IST).date()
+    assert (await _get(ns, _email("member"), path=ME_PATH)).status_code == 200
+    # The second load matched no row: the stamp is the same instant.
+    assert _stamp_of(ns, _email("member")) == first
+
+
+async def test_b_a_load_on_the_next_day_gives_a_second_write(clean_stamps) -> None:
+    ns = clean_stamps
+    yesterday = _ist(1, 23)
+    _set_stamp(ns, _email("member"), yesterday)
+    assert (await _get(ns, _email("member"), path=ME_PATH)).status_code == 200
+    after = _stamp_of(ns, _email("member"))
+    assert after > yesterday
+    assert after.astimezone(IST).date() == datetime.now(IST).date()
+
+
+async def test_b_a_stamp_from_earlier_today_is_kept(clean_stamps) -> None:
+    """The guard is the India day: a stamp at 00:30 India time today stays."""
+    ns = clean_stamps
+    today = datetime.now(IST).replace(hour=0, minute=30, second=0, microsecond=0)
+    _set_stamp(ns, _email("member"), today)
+    assert (await _get(ns, _email("member"), path=ME_PATH)).status_code == 200
+    assert _stamp_of(ns, _email("member")) == today
+
+
+async def test_b_a_write_in_org_a_never_touches_org_b(clean_stamps) -> None:
+    ns = clean_stamps
+    assert (await _get(ns, _email("member"), path=ME_PATH)).status_code == 200
+    stamps = dict(_stamps(ns))
+    assert stamps[_email("member")] is not None
+    # Only the session member changed: no colleague, and no row of org B.
+    assert [e for e, at in stamps.items() if at is not None] == [_email("member")]
+    assert _stamp_b(ns) is None
+    # And the other way: a load in org B writes only the org B member.
+    assert (await _get(ns, MEMBER_B, org=ns.b, path=ME_PATH)).status_code == 200
+    after = dict(_stamps(ns))
+    assert after.pop(MEMBER_B) is not None
+    stamps.pop(MEMBER_B)
+    assert after == stamps
+
+
+async def test_c_the_visit_writes_nothing_off_the_flag(clean_stamps, monkeypatch) -> None:
+    from acb_common import get_settings
+
+    ns = clean_stamps
+    monkeypatch.setattr(get_settings(), "member_usage_orgs", ns.b, raising=False)
+    assert (await _get(ns, _email("member"), path=ME_PATH)).status_code == 200
+    assert all(at is None for _, at in _stamps(ns))
+
+
+async def test_b_a_suspended_member_gets_no_stamp(clean_stamps) -> None:
+    ns = clean_stamps
+    await _get(ns, _email("paused"), path=ME_PATH)
+    assert _stamp_of(ns, _email("paused")) is None
+
+
+async def test_e_the_report_shows_the_stamp_when_it_is_the_latest(clean_stamps) -> None:
+    """``idle`` last asked 30 days ago. A visit today makes today the last active."""
+    ns = clean_stamps
+    report = (await _get(ns, _email("admin"), path=REPORT)).json()
+    idle = next(r for r in report["rows"] if r["email"] == _email("idle"))
+    assert idle["last_active"] == _ist(30).date().isoformat()
+
+    assert (await _get(ns, _email("idle"), path=ME_PATH)).status_code == 200
+    report = (await _get(ns, _email("admin"), path=REPORT)).json()
+    idle = next(r for r in report["rows"] if r["email"] == _email("idle"))
+    assert idle["last_active"] == datetime.now(IST).date().isoformat()
+    # The stamp is not an act: days active stays 0 (§12.3).
+    assert idle["days_active"] == 0
+    own = (await _get(ns, _email("idle"))).json()["row"]
+    assert own["last_active"] == idle["last_active"]
+
+
+async def test_e_a_later_act_wins_over_an_older_stamp(clean_stamps) -> None:
+    ns = clean_stamps
+    _set_stamp(ns, _email("member"), _ist(5))
+    report = (await _get(ns, _email("admin"), path=REPORT)).json()
+    row = next(r for r in report["rows"] if r["email"] == _email("member"))
+    assert row["last_active"] == _ist(0, 10).date().isoformat()
