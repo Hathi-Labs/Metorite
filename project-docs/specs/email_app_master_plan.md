@@ -25880,7 +25880,7 @@ Not in scope:
 - No second `decide` request for a mail. In `off` and `shadow` the old status call gives no mark, and the column stays NULL.
 - No new needs kind, card kind or card component.
 - No row in `/approvals` or `/waiting`. Task 1615 (`waiting_on_me.md`) owns those lists. A later amendment of that spec may add a mail kind.
-- No backfill job. A thread gets the mark at its next status ask. A Reclassify by the member asks each thread again, so it fills the mark too.
+- No backfill job. A thread gets the mark at its next status ask. A Reclassify by the member asks again each thread that the Reply Zero backfill reaches (the new-mail floor, §10.4.8 item 7), so it fills the mark on those threads too.
 - No change to `email_insights`, and no change to the Reach class of `needs_reply`.
 
 **What the audit checked and did not reuse (2026-12-21).** No mark of an ask type exists on a mail. An "Approval" AI rule cannot fire on a thread with a status (`replyzero._determined_matches`), and it writes a provider label. `email_insights` is a separate model call per message, with its own opt-in. The capture "Task" category needs a member act. A local category can lose to a provider sync.
