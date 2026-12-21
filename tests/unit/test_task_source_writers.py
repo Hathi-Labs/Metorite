@@ -44,7 +44,7 @@ G = "services/gateway/gateway"
 #: ends in ``insert_row(db, "pm_tasks", ...)``.
 FUNNELS: frozenset[str] = frozenset({
     "create_task_in", "capture_task_in", "create_personal_task", "_new_task",
-    "insert_capture", "plan_apply",
+    "insert_capture", "plan_apply", "_create_task_from_action",
 })
 
 #: How each source is set.
@@ -123,30 +123,36 @@ WRITERS: dict[tuple[str, str, str], tuple[int, str, tuple[str, str, str]]] = {
     (f"{G}/team_channels/settle.py", "_make_task", "create_personal_task"):
         (1, HAND, (f"{G}/team_channels/settle.py", "_make_task", '"source": "manual"')),
     # ── item_lens: the capture seam of My Tasks ────────────────────────────
+    # Each caller states `task_source`. An email capture says `email`.
     (f"{G}/routes/projects/item_lens.py", "_PmLens.insert_capture", "_new_task"):
-        (2, FIXED, (f"{G}/routes/projects/item_lens.py", "_PmLens.insert_capture",
-                    '"meeting": "automation"')),
-    # A member applies a plan that they read: a hand act.
+        (2, PASS, (f"{G}/routes/projects/item_lens.py", "_PmLens.insert_capture",
+                   'fields.get("task_source")')),
     (f"{G}/routes/projects/item_lens.py", "_PmLens.plan_apply", "_new_task"):
-        (2, HAND, (f"{G}/routes/projects/item_lens.py", "_PmLens.plan_apply",
-                   '"source": "manual"')),
+        (2, PASS, (f"{G}/routes/projects/item_lens.py", "_PmLens.plan_apply",
+                   '"source": source')),
     (f"{G}/routes/tasks/planning.py", "apply_plan", "plan_apply"):
-        (1, HAND, (f"{G}/routes/tasks/planning.py", "apply_plan", "plan_apply(")),
+        (1, STAMP, (f"{G}/routes/tasks/planning.py", "apply_plan", "acting_task_source(")),
     # A member's click on an email: `email`, by the origin kind.
     (f"{G}/routes/tasks/capture_email.py", "capture_from_email", "insert_capture"):
         (1, FIXED, (f"{G}/routes/projects/item_lens.py", "_PmLens.insert_capture",
-                    '{"email": "email"')),
+                    '"email" if kind == "email"')),
     (f"{G}/routes/tasks/capture_email.py", "_route_and_persist", "insert_capture"):
         (1, FIXED, (f"{G}/routes/projects/item_lens.py", "_PmLens.insert_capture",
-                    '{"email": "email"')),
-    # A meeting's action item, by a click or by `auto_dispatch`: automation.
+                    '"email" if kind == "email"')),
+    # A meeting's action item: its callers state the source. See
+    # test_every_notes_dispatch_states_its_task_source.
     (f"{G}/routes/notes/actions.py", "_create_task_from_action", "insert_capture"):
-        (1, FIXED, (f"{G}/routes/notes/actions.py", "_create_task_from_action",
-                    '"kind": "meeting"')),
-    # A member's click on a WhatsApp message: a hand act.
+        (1, PASS, (f"{G}/routes/notes/actions.py", "_create_task_from_action",
+                   '"task_source": source')),
+    (f"{G}/routes/notes/actions.py", "approve_action", "_create_task_from_action"):
+        (1, STAMP, (f"{G}/routes/notes/actions.py", "approve_action",
+                    "acting_task_source(")),
+    (f"{G}/routes/notes/dispatch.py", "_dispatch", "_create_task_from_action"):
+        (1, PASS, (f"{G}/routes/notes/dispatch.py", "_dispatch",
+                   '"automation" if background else "manual"')),
     (f"{G}/routes/whatsapp/transport/capture.py", "capture_task", "insert_capture"):
-        (1, HAND, (f"{G}/routes/whatsapp/transport/capture.py", "capture_task",
-                   '"kind": "whatsapp"')),
+        (1, STAMP, (f"{G}/routes/whatsapp/transport/capture.py", "capture_task",
+                    "acting_task_source(")),
 }
 
 
@@ -308,3 +314,35 @@ def test_check_task_values_stamps_agent_for_a_sandbox_call() -> None:
 
 def test_check_task_values_keeps_a_named_source_of_a_dispatched_run() -> None:
     assert _checked(_user(run_agent="projects-assistant"), source="email")["source"] == "email"
+
+
+#: Each call of ``notes/dispatch._dispatch`` and the source it states.
+NOTES_DISPATCHES: dict[tuple[str, str], str] = {
+    (f"{G}/routes/notes/actions.py", "approve_all"): "acting_task_source(",
+    (f"{G}/routes/notes/dispatch.py", "dispatch_action"): "acting_task_source(",
+    (f"{G}/routes/notes/dispatch.py", "auto_dispatch"): "'automation'",
+}
+
+
+def test_every_notes_dispatch_states_its_task_source() -> None:
+    """``_dispatch`` falls back to ``manual`` for a run that is not in the
+    background. So each caller must state ``task_source``: a member route the
+    stamp of its user, and ``auto_dispatch`` ``automation``."""
+    found: dict[tuple[str, str], ast.Call] = {}
+    for rel in (f"{G}/routes/notes/actions.py", f"{G}/routes/notes/dispatch.py"):
+        tree = _tree(APPS / rel)
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for call in ast.walk(fn):
+                if not isinstance(call, ast.Call):
+                    continue
+                f = call.func
+                name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+                if name == "_dispatch":
+                    found[(rel, fn.name)] = call
+    assert set(found) == set(NOTES_DISPATCHES)
+    for key, needle in NOTES_DISPATCHES.items():
+        kw = {k.arg: k.value for k in found[key].keywords}
+        assert "task_source" in kw, key
+        assert needle in ast.unparse(kw["task_source"]), (key, ast.unparse(kw["task_source"]))

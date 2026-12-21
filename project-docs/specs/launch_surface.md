@@ -905,16 +905,20 @@ the slice adds no BFF file. The choices that the text below did not record:
   `recurrence_id`. A series that "Stop repeating" detached loses that link,
   so its old copies count again. The same holds when the first row of a
   series is deleted. This is a known limit, and task 6272 fixes it.
-- A task that no person made by hand is no hand act (task 6270).
-  `check_task_values` stamps `agent` on the task of a dispatched run
-  (`run_agent`) and of a sandbox call. So the report does not count them. An
+- A task that no person made by hand is no hand act (task 6270). A
+  dispatched run (`run_agent`) and a sandbox call stamp `agent`, through
+  `core.acting_task_source`. POST /tasks, the intake, the My Tasks capture,
+  the plan apply and the WhatsApp capture each call it. So the report does
+  not count these tasks.
+- A meeting action item that `auto_dispatch` files stamps `automation`. A
+  member who approves or dispatches an item makes a `manual` task. An
   automation, an import and a server capture stamp their own source. The
   fence `tests/unit/test_task_source_writers.py` lists each writer of
   `pm_tasks`. Old rows keep `manual`, because no backfill ran.
 - Not excluded, and why: a task that the chat makes in a member's own turn is
   the member's request, so it still counts.
-- A first read that fails with a fault other than 401, 403 or 404 keeps the
-  tab, with the words of the fault and Try again (fix round 2).
+- A first read can fail with a fault other than 401, 403 or 404. Then the
+  tab stays, with the words of the fault and Try again (fix round 2).
 - The chip "Members" counts the rows of the set (M). The invited and suspended
   rows sit apart under their own count.
 - A failed refresh over a report on screen keeps the report, with the error

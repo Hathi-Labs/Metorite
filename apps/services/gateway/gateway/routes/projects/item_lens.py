@@ -450,10 +450,10 @@ class _PmLens(ItemSource):
         root_id = str(root.id)
         status = await load_default_status(db, root_id)
         kind = str((origin or {}).get("kind") or "")
-        # Task 6270. A meeting's action item is drafted from a transcript,
-        # and `notes/dispatch.auto_dispatch` files it with no click. No
-        # person typed it, so it is not `manual` for the usage report.
-        source = {"email": "email", "meeting": "automation"}.get(kind, "manual")
+        # Task 6270. An email capture says `email`. Each other caller states
+        # the source in `task_source`: the stamp of its user, or `automation`
+        # for `notes/dispatch.auto_dispatch`. With none, the capture is manual.
+        source = "email" if kind == "email" else (fields.get("task_source") or "manual")
         disposition = pm_disposition(fields.get("disposition"))
         task_id = await self._new_task(db, who, root, root_id, str(status.id), {
             "title": fields["title"],
@@ -532,7 +532,8 @@ class _PmLens(ItemSource):
             closed.append(item.id)
         return closed
 
-    async def plan_apply(self, db, uid, plan, tasks):
+    async def plan_apply(self, db, uid, plan, tasks, *, source):
+        # Task 6270: *source* is the stamp of the request user.
         from gateway.routes.tasks.planning import _due_from_offset
 
         who = uid.lower()
@@ -585,7 +586,7 @@ class _PmLens(ItemSource):
                     "title": t.title,
                     "description": t.description,
                     "due_at": _due_from_offset(t.due_offset_days),
-                    "source": "manual",
+                    "source": source,
                 }, overlay)
             tasks_created += 1
             rank += 1000.0
@@ -594,7 +595,7 @@ class _PmLens(ItemSource):
                 await self._new_task(
                     db, who, project, root_id, str(status.id), {
                         "title": sub, "parent_task_id": task_id,
-                        "source": "manual",
+                        "source": source,
                     }, {
                         "disposition": "NEXT", "next_action": sub,
                         "sort_key": srank, "clarified_at": now(),
