@@ -15,7 +15,10 @@ id of a person or an organization. A line is printed as
 
 The gateway logs through structlog, as console text with colour codes
 (``2026-12-17T01:00:00Z [info     ] agent.run_timing  ms=812 tools=3``) or as
-JSON (``LOG_FORMAT=json``). The filter reads both.
+JSON (``LOG_FORMAT=json``). The filter reads both. The run line of a My Day
+feed provider comes through stdlib logging as the message alone, with no time
+and no level (``shell.feed provider answered provider=email_followups
+outcome=ok elapsed_ms=812``). FEED_RUN reads that form (task 6420).
 Fence: tests/unit/test_aroh_release_agent.py.
 """
 
@@ -49,6 +52,10 @@ EVENTS = frozenset({
     "member_invite_console_unavailable", "member_invite_console_failed",
     "member_remove_console_refused", "member_remove_console_unavailable",
     "member_remove_console_failed", "member_remove_console_owner_transferred",
+    # Task 6420: the run of each My Day feed provider (needs.py `_log_run`).
+    # The p95 rule of a MY_DAY_PROVIDERS flip (my_day_feed.md §5.9 item 7)
+    # reads `elapsed_ms` from it. FEED_RUN reads the line.
+    "shell.feed",
 })
 # Text fields that the order names (task 6362 comment f8414acd), plus the
 # route words. The value must be a short plain word, or the field goes.
@@ -86,6 +93,32 @@ ROUTER_ERRORS = (
     ("stream_never_opened", "stream_never_opened"),
 )
 HTTP_ERROR = re.compile(r"HTTP ([1-5][0-9]{2})$")
+# Task 6420: the run line of a My Day feed provider (needs.py `_log_run`).
+# The gateway writes it through stdlib logging, so the journal holds the
+# message alone. The line must be the fixed words, then only plain k=v pairs.
+# Any other text stops the match, and the line goes. It leaves as
+# `- shell.feed run=<slug> provider=<source id> ... elapsed_ms=N`.
+FEED_RUN = re.compile(
+    r"^(shell\.feed) provider (answered|timed out|failed|passed the ceiling)"
+    r"((?: [a-z_]{1,40}=[A-Za-z0-9_.]{1,80})*)$"
+)
+FEED_RUN_SLUGS = {
+    "answered": "answered", "timed out": "timed_out", "failed": "failed",
+    "passed the ceiling": "passed_ceiling",
+}
+# The fields of a feed run line that leave, each with the only form its value
+# may have. `provider` is a registered source id. A field that is not here, or
+# a value of another form, goes. No form can hold an address or an org id.
+FEED_RUN_FIELDS = {
+    "provider": re.compile(r"[a-z][a-z_]{0,39}"),
+    "outcome": re.compile(r"ok|absent"),
+    "started": re.compile(r"yes|no"),
+    "elapsed_ms": re.compile(r"[0-9]{1,9}"),
+}
+# The `error` of a failed run is the class name of the error (needs.py
+# `_attempt`). It leaves as `error_type`, as in `run_error`, only in the form
+# of a class name. Any other text goes.
+FEED_RUN_ERROR = re.compile(r"[A-Z][A-Za-z0-9]{0,63}")
 
 
 def error_kind(value: object) -> str | None:
@@ -260,6 +293,9 @@ def parse(line: str) -> str | None:
         return None
     if line in CONSOLE_WARNINGS:
         return f"- console.warning name={line}"
+    m = FEED_RUN.match(line)
+    if m and m.group(1) in EVENTS:
+        return _feed_run(m)
     m = ACCESS.search(line)
     if m and not line.startswith("{") and not CONSOLE.match(line):
         return f"- http.status method={m.group(1)} path={m.group(2)} status={m.group(3)}"
@@ -302,6 +338,22 @@ def parse(line: str) -> str | None:
     ts = ts if isinstance(ts, str) and re.fullmatch(r"[0-9T:.,+Z-]{8,40}", ts) else "-"
     kept = [p for k, v in fields for p in _pairs(k, v)]
     return " ".join([ts, event, *kept])
+
+
+def _feed_run(m: re.Match[str]) -> str:
+    """The kept form of one feed provider run line (task 6420). Only the
+    fields of FEED_RUN_FIELDS leave, each in its own form, plus the class
+    name of an error. Every other field goes."""
+    kept = [f"run={FEED_RUN_SLUGS[m.group(2)]}"]
+    for k, v in PAIR.findall(m.group(3)):
+        if k == "error":
+            if FEED_RUN_ERROR.fullmatch(v):
+                kept.append(f"error_type={v}")
+            continue
+        form = FEED_RUN_FIELDS.get(k)
+        if form is not None and form.fullmatch(v):
+            kept.append(f"{k}={v}")
+    return " ".join(["-", m.group(1), *kept])
 
 
 def main() -> int:
