@@ -27,7 +27,7 @@
 -- ── Expand only (R6) ───────────────────────────────────────────────────────
 --
 --   * One new nullable column with no default, so the ADD is a change of
---     the catalog only. The code of 784 to 786 does not name it, so old
+--     the catalog only. The code of 784 to 788 does not name it, so old
 --     code that meets the new schema runs as before.
 --   * The backfill touches only the rows of Act and report, and the step is
 --     dark, so the set is small. A role that RLS binds fills the rows of
