@@ -444,6 +444,26 @@ const CARD_VALUES: Record<string, unknown> = {
     id: "card-europe", title: "Sales by country", basemap: "outline", entity: "", not_on_map: 0, markers: [],
     regions: { FR: 90, DE: 140 }, region_names: { FR: "France", DE: "Germany" },
   },
+  // An atoll country (task 6310): the card shows all of its atolls, not one.
+  atolls: {
+    id: "card-atolls", title: "Sales in the Maldives", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { MV: 40 }, region_names: { MV: "Maldives" },
+  },
+  // One value of 1 (task 6310): one legend step that reads 1.
+  one: {
+    id: "card-one", title: "Sales in Kerala", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { "IN-KL": 1 }, region_names: { "IN-KL": "Kerala" },
+  },
+  // Four towns of Corsica (task 6310): the pins and their names stay clear of the credit strip at 390 px.
+  corsica: {
+    id: "card-corsica", title: "Our depots in Corsica", basemap: "street", entity: "", not_on_map: 0, regions: {},
+    markers: [
+      { id: "c1", lat: 41.92, lng: 8.74, label: "Ajaccio depot" },
+      { id: "c2", lat: 42.7, lng: 9.45, label: "Bastia depot" },
+      { id: "c3", lat: 41.39, lng: 9.16, label: "Bonifacio depot" },
+      { id: "c4", lat: 42.57, lng: 8.76, label: "Calvi depot" },
+    ],
+  },
   // A win rate: each value is under 1 (P2-3).
   rates: {
     id: "card-rates", title: "Win rate by state", basemap: "outline", entity: "", not_on_map: 0, markers: [],

@@ -709,7 +709,10 @@ export default function MapView({
     const maxZoom = fills ? REGIONS_FIT_MAX_ZOOM : POINTS_FIT_MAX_ZOOM;
     const paddingNow = () => {
       const legendEl = legendRef.current;
-      return fit === "regions" ? regionsFitPadding(h, legendEl ? legendEl.offsetTop + legendEl.offsetHeight : 0) : pointsFitPadding(h);
+      // A narrow map (a phone) keeps more room for the credit strip (task 6310).
+      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const isNarrow = (frame.current?.clientWidth ?? Infinity) < CREDIT_FULL_REM * rem;
+      return fit === "regions" ? regionsFitPadding(h, legendEl ? legendEl.offsetTop + legendEl.offsetHeight : 0, isNarrow) : pointsFitPadding(h, isNarrow);
     };
     const apply = (box2: MapBounds) => {
       fitted.current = true;
@@ -818,7 +821,7 @@ export default function MapView({
             {legend.map((step) => (
               <li key={step.from} className="flex items-center gap-1">
                 <span aria-hidden="true" className="inline-block h-2.5 w-3 rounded-sm border border-border" style={{ backgroundColor: step.color }} />
-                <span>{formatValue(step.from)}+</span>
+                <span>{formatValue(step.from)}{step.exact ? "" : "+"}</span>
               </li>
             ))}
           </ul>
