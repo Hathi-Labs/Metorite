@@ -52,6 +52,7 @@ from typing import Any
 
 from gateway import form_targets
 from gateway.form_targets import FormTarget, TargetField
+from gateway.routes.crm import places
 from gateway.routes.crm.field_studio import CustomField, option_choices
 from gateway.routes.crm.form_deal import create_deal_from_form
 from gateway.routes.crm.form_lead import create_lead
@@ -69,6 +70,8 @@ LEAD_COLUMNS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("mobile", "Mobile", ("phone",)),
     ("organization_name", "Company", _TEXT),
     ("website", "Website", ("text",)),
+    # CRX 11b-1: fills the place of the lead. On ``CRM_PLACES_ORGS`` only.
+    ("pin", "PIN code", _TEXT),
     ("industry", "Industry", _TEXT),
     ("no_of_employees", "Employees", ("number",)),
     ("annual_revenue", "Annual revenue", ("number",)),
@@ -170,8 +173,10 @@ def _fields(fixed: Sequence[tuple[str, str, tuple[str, ...], bool]],
 
 
 async def lead_fields(db: Any) -> list[TargetField]:
-    """The fields of the lead target, in the bound org."""
-    fixed = [(k, label, t, False) for k, label, t in LEAD_COLUMNS]
+    """The fields of the lead target, in the bound org. ``pin`` is one of them
+    for an org with places only (``places.on_for_form``)."""
+    pins = await places.on_for_form(db)
+    fixed = [(k, label, t, False) for k, label, t in LEAD_COLUMNS if pins or k != "pin"]
     return _fields(fixed, await _defs(db, "lead"), fixed_prefix="", custom_prefix="custom.")
 
 
