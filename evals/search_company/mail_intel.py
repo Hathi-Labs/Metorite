@@ -49,7 +49,7 @@ NEVER_SOLD = ("turbine", "TRB")
 _FILLER = [
     "Thanks for the update, we will look at it this week.",
     "Please find the schedule for the next visit below.",
-    "Can you confirm the delivery window for next month?",
+    "We will confirm the delivery window for next month.",
     "The meeting moved to Thursday, same room.",
     "We received the parcel and everything looked fine.",
     "Reminder: the holiday calendar is attached to the portal.",
@@ -332,6 +332,12 @@ def problems(fx: Fixture) -> list[str]:
             found.append(f"{m.key}: an address is not made up")
         if any(f not in fkeys for f in m.files):
             found.append(f"{m.key}: an unknown file")
+    asking = {m.key for m in fx.mails if m.folder == "sent" and "?" in m.body
+              and not any(x.folder == "inbox" and x.counterpart == m.counterpart
+                          and x.received_at > m.received_at for x in fx.mails)}
+    gold1 = next((q for q in fx.questions if q.id == "q-followup-01"), None)
+    if gold1 is not None and asking != set(gold1.gold_mails):
+        found.append("the follow-up gold is not the sent mails that ask and get no reply")
     for cls, count in CLASSES.items():
         got = sum(1 for q in fx.questions if q.cls == cls)
         if got != count:
