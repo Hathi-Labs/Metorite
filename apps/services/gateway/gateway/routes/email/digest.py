@@ -177,7 +177,7 @@ async def _digest_thread_list(
     db: Any, account_id: str, status: str, limit: int,
     *, prioritized: bool = False, with_time: bool = False,
     before: datetime | None = None, after: datetime | None = None,
-    this_tenant: bool = False, drafts: bool = False,
+    this_tenant: bool = False, drafts: bool = False, approval: bool = False,
 ) -> list[dict[str, Any]]:
     """Live threads in one status, with enough identity for the dashboard to
     open the thread: thread_id, the last message id, and the counterparty
@@ -208,7 +208,15 @@ async def _digest_thread_list(
     thread in the mailbox's Drafts folder. Each row then holds ``draft_id``
     and ``draft_text``, the new text of the draft with no quoted chain, or
     None for both. It reads the draft and writes nothing. Off, the statement
-    does not change."""
+    does not change.
+
+    ``approval`` reads a thread with the approval mark first, so the LIMIT
+    never cuts a marked thread for an older one with no mark (APR-3,
+    ``email_app_master_plan.md`` §26.4 item 1). The mark counts only on a
+    ``NEEDS_REPLY`` row with ``approval_ask IS TRUE`` (:data:`_APPROVAL_MARK`).
+    Each row then holds ``approval_ask``, True or False. Only
+    :func:`needs_reply_threads` sets it, and only with the flag on. Off, the
+    statement does not change."""
     order = (f"{_PRIORITY_SCORE} DESC, ts.last_message_at ASC"
              if prioritized else "ts.last_message_at ASC")
     params: dict[str, Any] = {"aid": account_id, "lim": limit}
@@ -230,6 +238,11 @@ async def _digest_thread_list(
                       "\n                   dm.snippet AS draft_snippet")
         draft_join = _THREAD_DRAFT_JOIN.format(
             tenant=f" AND d.organization_id = {_bound_org()}" if this_tenant else "")
+    mark_col = ""
+    if approval:
+        # APR-3: a marked thread reads first, then the order of before.
+        order = f"{_APPROVAL_MARK} DESC, {order}"
+        mark_col = f",\n                   {_APPROVAL_MARK} AS approval_ask"
     rows = (await db.execute(text(
         f"""SELECT ts.thread_id, ts.last_message_id, em.subject,
                    em.from_address->>'name'  AS from_name,
@@ -240,7 +253,7 @@ async def _digest_thread_list(
                    em.is_read AS is_read,
                    GREATEST(0, EXTRACT(DAY FROM now() - ts.last_message_at))::int
                      AS age_days,
-                   ts.last_message_at AS last_at{draft_cols}
+                   ts.last_message_at AS last_at{draft_cols}{mark_col}
             FROM email_thread_status ts
             LEFT JOIN email_messages em ON ts.last_message_id = em.id{draft_join}
             WHERE ts.account_id = :aid AND ts.status = '{status}'
@@ -273,6 +286,8 @@ async def _digest_thread_list(
                 r.last_at.isoformat() if r.last_at is not None else None)
         if drafts:
             item.update(_draft_of(r))
+        if approval:
+            item["approval_ask"] = r.approval_ask is True
         out.append(item)
     return out
 
@@ -297,6 +312,11 @@ _THREAD_DRAFT_JOIN = """
               ORDER BY d.updated_at DESC NULLS LAST, d.received_at DESC NULLS LAST
               LIMIT 1
             ) dm ON true"""
+
+#: The approval mark of a thread (APR-3, ``email_app_master_plan.md`` §26.4).
+#: It counts only on a ``NEEDS_REPLY`` row, so an old mark on a closed thread
+#: counts nowhere (§26.3 item 5). Fence: ``test_email_approval_ask_r8.py``.
+_APPROVAL_MARK = "(ts.status = 'NEEDS_REPLY' AND ts.approval_ask IS TRUE)"
 
 #: The most characters of a draft that the My Day card shows (PW-1). The card
 #: shows the start of the draft, read only, and the email app shows the rest.
@@ -333,11 +353,20 @@ async def needs_reply_threads(
     leaves out a thread whose last message is in trash, junk or the archive,
     or is snoozed. The owner check runs first, so a mailbox of another member is
     404 before any read. It writes nothing and starts no backfill. Not a
-    route: the shell calls it after its own ``feature:email`` check."""
+    route: the shell calls it after its own ``feature:email`` check.
+
+    APR-3 (``email_app_master_plan.md`` §26.4 item 1): while
+    ``EMAIL_APPROVAL_ASK_ORGS`` lists the bound org, a thread with the
+    approval mark reads first, and each row holds ``approval_ask``. Off, the
+    statement and the rows are the ones of before (fence:
+    ``test_email_digest.py::TestTheApprovalReadIsDark``)."""
+    from gateway.routes.email.automation.approval_ask import approval_ask_on
+
+    mark = {"approval": True} if approval_ask_on() else {}
     async with _tenant_session() as db:
         await _assert_account_owner(db, account_id, user.email or "anonymous", level="read")
         return await _digest_thread_list(
-            db, account_id, "NEEDS_REPLY", limit, with_time=True)
+            db, account_id, "NEEDS_REPLY", limit, with_time=True, **mark)
 
 
 async def needs_reply_count(user: UserContext, account_id: str) -> int:

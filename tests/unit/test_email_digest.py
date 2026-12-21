@@ -8,6 +8,7 @@ filter normalises the user's selections to canonical cleanup categories.
 from __future__ import annotations
 
 import contextlib
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -668,3 +669,94 @@ class TestTheDigestDidNotChange:
         src = _seam(monkeypatch, [])
         await m.digest._digest_commitments(_commitments_db(), "acc-1")
         assert src.calls == [("me@fracktal.in", "account_id", "acc-1", {})]
+
+
+# ── APR-3: the approval read is dark (email_app_master_plan.md §26.7) ────────
+#
+# APR-3 gave `needs_reply_threads` a read of the approval mark, behind
+# EMAIL_APPROVAL_ASK_ORGS. With the flag off it must send the statement of
+# before and give the rows of before, even when each row holds a mark. The
+# base code is kept word for word in `_feed_before_apr3.py`. The R8 half is
+# `test_email_approval_ask_r8.py`.
+
+
+#: The time of the last message of each thread row, the same in each run.
+_APR3_AT = datetime(2026, 12, 21, 9, 30, tzinfo=UTC)
+
+
+def _marked_db(captured: list[tuple[str, dict]]):
+    """The recording fake of the digest, and each thread row holds a mark,
+    as a stored row with ``approval_ask = true`` would."""
+    inner = _recording_db(captured)
+    read = inner.execute.side_effect
+
+    async def execute(stmt, params=None):
+        r = await read(stmt, params)
+        if "FROM email_thread_status ts" in str(stmt):
+            rows = r.fetchall.return_value
+            for row in rows:
+                row.approval_ask = True
+                if row.last_at is not None:
+                    row.last_at = _APR3_AT  # one instant for both runs
+        return r
+
+    inner.execute.side_effect = execute
+    return inner
+
+
+class TestTheApprovalReadIsDark:
+    """§26.7 APR-3 item 4, at the read: the flag off is main, byte for byte."""
+
+    @staticmethod
+    async def _run(monkeypatch, *, old: bool, flag: str) -> tuple[list, list]:
+        from acb_common import get_settings
+        from acb_common.db import bind_tenant, release_tenant
+
+        from tests.unit import _feed_before_apr3 as before
+
+        captured: list[tuple[str, dict]] = []
+        owner: list[tuple] = []
+
+        @contextlib.asynccontextmanager
+        async def session():
+            yield _marked_db(captured)
+
+        async def assert_owner(db, account_id, user_email, **kw):
+            owner.append((account_id, user_email, kw))
+
+        monkeypatch.setattr(m.digest, "_tenant_session", session)
+        monkeypatch.setattr(m.digest, "_assert_account_owner", assert_owner)
+        monkeypatch.setattr(get_settings(), "email_approval_ask_orgs", flag)
+        read = before.old_needs_reply_threads if old else m.digest.needs_reply_threads
+        user = SimpleNamespace(email="me@fracktal.in")
+        token = bind_tenant("00000000-0000-0000-0000-0000000000a3")
+        try:
+            out = await read(user, "acc-1", 15)
+        finally:
+            release_tenant(token)
+        monkeypatch.undo()
+        return [*captured, ("owner", {"calls": owner})], out
+
+    async def test_with_the_flag_off_the_read_is_mains(self, monkeypatch) -> None:
+        old_sql, old_out = await self._run(monkeypatch, old=True, flag="")
+        new_sql, new_out = await self._run(monkeypatch, old=False, flag="")
+        assert new_sql == old_sql
+        assert new_out == old_out
+        assert json.dumps(new_out, default=str) == json.dumps(old_out, default=str)
+        # Non-vacuity: the thread read ran, and its rows held a mark.
+        assert any("FROM email_thread_status ts" in s for s, _ in new_sql)
+        assert [t["thread_id"] for t in new_out] == ["t1", "t2"]
+        assert not any("approval_ask" in s for s, _ in new_sql)
+
+    async def test_the_control_the_flag_on_changes_the_read(self, monkeypatch) -> None:
+        """The compare above sees a change: the same run with the flag on
+        differs in its statement and in its rows."""
+        from gateway.routes.email.digest import _APPROVAL_MARK
+
+        old_sql, old_out = await self._run(monkeypatch, old=True, flag="")
+        new_sql, new_out = await self._run(monkeypatch, old=False, flag="*")
+        assert new_sql != old_sql
+        assert new_out != old_out
+        thread = next(s for s, _ in new_sql if "FROM email_thread_status ts" in s)
+        assert f"ORDER BY {_APPROVAL_MARK} DESC, ts.last_message_at ASC" in thread
+        assert [t["approval_ask"] for t in new_out] == [True, True]
