@@ -1964,6 +1964,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_signature_resolver.py.
     email_signature_templates_orgs: str = ""
 
+    # ── The body of an unsent draft (task 6224 PR 2) ───────────────────────
+    #
+    # `email_draft_live_body_orgs` lists the organization ids, or `*` for each
+    # one. Empty means off, the default, and the open of a mail behaves as
+    # before. On, the open reads the body of a draft from the provider at each
+    # open (a stored draft body goes stale), and an open that fetched HTML and
+    # no text makes the text from the HTML. The one reader is
+    # `gateway.routes.email.draft_body.draft_live_body_on`, and it fails
+    # closed. The name ends in `_orgs`, so a SIGHUP applies a change with no
+    # restart. A value on a box is an `enforcement-flip`.
+    # Fence: tests/unit/test_email_draft_body.py.
+    email_draft_live_body_orgs: str = ""
+
     # ── The contract of an epic (SP-8a, project_management_app.md §13.3) ────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
