@@ -68,7 +68,14 @@ from acb_common import get_logger
 
 from acb_skills.ask_tools import clip_words
 from acb_skills.hidden_text import strip_hidden
-from acb_skills.map_regions import is_district, region_name, resolve_regions
+from acb_skills.map_regions import (
+    COUNTRY,
+    DISTRICT,
+    STATE,
+    is_district,
+    region_name,
+    resolve_regions,
+)
 from acb_skills.tool_annotations import annotate
 
 __all__ = [
@@ -145,11 +152,15 @@ REFUSALS: dict[str, str] = {
                    "leads, deals, contacts or companies, and each id is the id of a CRM record."),
     "bad_regions": ('Refused: regions is a JSON object of a name and a number, such as '
                     '{{"Karnataka": 120, "Kerala": 40}}.'),
-    "mixed_regions": ("Refused: regions mix states of India and countries, or districts with one of "
-                      "them. A map shows one kind: states, districts or countries. Make one map for "
-                      "each kind."),
-    "shared_name": ("Refused: a district name of this map is in more than one state of India: "
-                    "{choices}. Write it with its state, as here. If you do not know the state, ask "
+    "too_many_regions": ("Refused: a map shows {cap} regions at most, and this call asks for {count}. "
+                         "Narrow the list, or use the states. Nothing was cut."),
+    "mixed_regions": ("Refused: a map shows one kind of region: states of India, districts of India or "
+                      "countries. This call holds more than one kind. These names do not fit the {most} "
+                      "of the call: {others}. Delhi counts as a state here. Its districts have names such "
+                      'as "South, Delhi". Make one map for each kind.'),
+    "shared_name": ("Refused: a district name of this map does not say which district it is. {choices}. "
+                    "Write a district with its state, as here. If the name means a part of India, it is "
+                    "no region of this map, so give the states of that part. If you do not know, ask "
                     "the member. Never pick one."),
     "bad_basemap": "Refused: basemap is street or outline.",
     "no_member": "Refused: it is not clear who asks here, so no CRM record was read.",
@@ -336,27 +347,40 @@ async def _read_source(slug: str, ids: list[str]) -> tuple[list[dict[str, Any]],
     return markers, len(ids) - len(markers)
 
 
+#: The words of each kind of region in a refusal.
+_KIND_WORDS = {STATE: ("state of India", "states of India"), DISTRICT: ("district", "districts"),
+               COUNTRY: ("country", "countries")}
+
+
+def _mixed_words(mixed: dict[str, list[str]]) -> dict[str, str]:
+    """The kind that most names of a mixed map have, and each name of the other kinds, with no
+    cut. ``MAX_REGIONS`` bounds the list."""
+    ranked = sorted(mixed, key=lambda kind: -len(mixed[kind]))
+    named = [f"«{_clean(name, 40)}» (a {_KIND_WORDS[kind][0]})" for kind in ranked[1:] for name in mixed[kind]]
+    return {"most": _KIND_WORDS[ranked[0]][1], "others": ", ".join(named)}
+
+
 def _regions(raw: Any) -> tuple[dict[str, float], list[str]] | str:
     """The regions by key, and the words of each name that was left out.
 
     A bare code that is both a state of India and a country (``MH``, ``TN``) takes the
     kind of the other names of the map (``map_regions.resolve_regions``). The CRM
     stores the bare code of a state. A map of two kinds together is refused. So is a
-    district name that two states share (``Bijapur``): the tool never picks one."""
+    district name that needs its state (``Bijapur``, ``Central``): the tool never picks one."""
     values = _parsed(raw, dict)
     if values is None:
         return {}, []
     if values is ...:
         return _refusal("bad_regions")
     if len(values) > MAX_REGIONS:
-        return _refusal("bad_regions")
+        return _refusal("too_many_regions", cap=MAX_REGIONS, count=len(values))
     keys, mixed, shared = resolve_regions([str(name) for name in values])
     if mixed:
-        return _refusal("mixed_regions")
+        return _refusal("mixed_regions", **_mixed_words(mixed))
     if shared:
         return _refusal(
             "shared_name",
-            choices="; ".join(f"«{_clean(name, 40)}» is " + " or ".join(f'"{region_name(key)}"' for key in found)
+            choices="; ".join(f"«{_clean(name, 40)}» can be " + " or ".join(found)
                               for name, found in shared.items()))
     out: dict[str, float] = {}
     left: list[str] = []
@@ -441,7 +465,7 @@ async def show_map(markers: str = "", title: str = "", basemap: str = "", region
       outline for regions with no point, else street.
     - title: a short title of the card.
 
-    At most 200 points. Past that, use regions or narrow the list.
+    At most 200 points and 640 regions. Past that, use regions or narrow the list.
     """
     picked = str(basemap or "").strip().lower()
     if picked and picked not in BASEMAPS:

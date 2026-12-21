@@ -7,12 +7,13 @@ came after the census hold their districts here: Telangana and Ladakh.
 
 ``DISTRICTS`` is a copy of the file, because ``acb_skills`` cannot import the gateway.
 ``tests/unit/test_map_tools.py`` holds the copy equal to the file. A district that
-India made after 2011 is not here, so its name is unknown and never a guess.
+India made after 2011 is not here, so its name is unknown. ``NAMES_THAT_NEED_A_STATE``
+holds the names that would else be a guess.
 """
 
 from __future__ import annotations
 
-__all__ = ["DISTRICTS", "DISTRICT_ALIASES"]
+__all__ = ["DISTRICTS", "DISTRICT_ALIASES", "NAMES_THAT_NEED_A_STATE"]
 
 #: The 640 districts of the Census of 2011. 10 names stand for a district in two states.
 DISTRICTS: dict[str, str] = {
@@ -662,6 +663,7 @@ DISTRICTS: dict[str, str] = {
 #: Each is in the form of ``map_regions.plain_name``. A district that a newer one took land
 #: from keeps its name and its shape of 2011.
 DISTRICT_ALIASES: dict[str, str] = {
+    "mumbai city": "IN-MH-519",
     "nellore": "IN-AP-550",
     "cuddapah": "IN-AP-551",
     "kadapa": "IN-AP-551",
@@ -816,4 +818,21 @@ DISTRICT_ALIASES: dict[str, str] = {
     "paschim medinipur": "IN-WB-344",
     "west midnapore": "IN-WB-344",
     "east midnapore": "IN-WB-345",
+}
+
+#: The names that one district of the table has, and that name no district without the
+#: state. Each is in the form of ``map_regions.plain_name``. The value is the other place
+#: that the name can mean. Names that two rows of ``DISTRICTS`` share are not here: the
+#: table shows them.
+#:
+#: * Four districts of Delhi have the name of a part of a country. "Region wise" figures
+#:   for the North East or for a sales zone would fill a part of Delhi.
+#: * Chhattisgarh made its own Balrampur in 2012. It is the one district made after 2011
+#:   that has the name of a district of another state in the table.
+NAMES_THAT_NEED_A_STATE: dict[str, str] = {
+    "central": "a part of India or a sales zone, which is no district",
+    "north east": "a part of India or a sales zone, which is no district",
+    "north west": "a part of India or a sales zone, which is no district",
+    "south west": "a part of India or a sales zone, which is no district",
+    "balrampur": "Balrampur, Chhattisgarh, which is not on the map because it is newer than 2011",
 }

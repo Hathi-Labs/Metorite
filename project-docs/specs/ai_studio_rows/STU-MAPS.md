@@ -752,9 +752,12 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
 - **The names.** `acb_skills/map_districts.py` holds the names and the other names, such as Gurugram for Gurgaon. `map_regions.py` stays the one map from a name to a key.
   - A name can carry its state: `Bijapur, Karnataka` or `Bijapur (KA)`.
   - 10 names are in two states. `show_map` refuses such a name alone, and its words give the two choices. It never picks one.
-  - One map shows one kind: states, districts or countries. A mix is refused.
+  - Four districts of Delhi have a bare name of a part of India: `Central`, `North East`, `North West` and `South West`. "Region wise" figures would fill a part of Delhi, so `show_map` refuses the bare name too. `Central, Delhi` names the district. `North`, `South`, `East` and `West` are in Delhi and in Sikkim, so the rule of the 10 names holds them.
+  - `Balrampur` is in Uttar Pradesh in the file, and Chhattisgarh made its own in 2012. So the name needs its state. The list is `NAMES_THAT_NEED_A_STATE`.
+  - One map shows one kind: states, districts or countries. A mix is refused, and the refusal names the regions that do not fit. Delhi alone is a state.
+  - A map holds 640 regions at most. Past that, the refusal gives the cap and the count.
   - `Puducherry` is a state and a district. The other names of the map decide, and alone it is the state.
-- **The year.** India made many districts after 2011. A new district, such as Palghar, is unknown, and the tool names it as left out. An old district that lost land shows its shape of 2011. The card and the answer of the tool say that the districts are those of the Census of 2011.
+- **The year.** India made many districts after 2011. A new district, such as Palghar, is unknown, and the tool names it as left out. A new district that has the name of an old one in another state needs its state. A check from memory of the new districts of each state found one such name, `Balrampur`. An old district that lost land shows its shape of 2011. The card and the answer of the tool say that the districts are those of the Census of 2011.
 - **The borders.** The fill and the lines of the districts stop at zoom 8, as each border does (CRX rule 7). The lines start at zoom 4. They are fainter than the state lines, and they draw under the state lines and the official outline.
 - **The load.** The map loads the districts file only when a value has a district key. So a map of states, the CRM map and a map of points never load it.
 - **The closed set.** `BOUNDARY_FILES` of the gateway and `BOUNDARY_NAMES` of the page hold the same 4 names. `test_maps_routes.py` holds them equal. The BFF and the lane read `BOUNDARY_NAMES`.
