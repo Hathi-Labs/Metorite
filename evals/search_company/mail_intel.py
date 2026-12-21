@@ -277,7 +277,7 @@ def _finish(cps: tuple[Counterpart, ...], files: tuple[File, ...], mails: tuple[
     # follow-up (6): our sent mails with no later mail of the counterpart.
     waiting = tuple(m.key for m in mails if m.kind == "waiting")
     qs.append(Question(n("followup"), "followup",
-                       "which of my sent mails still wait for a reply",
+                       "which of my sent mails that ask a question still wait for a reply",
                        "question delivery", waiting))
     for m in [x for x in mails if x.kind == "waiting"][:5]:
         qs.append(Question(n("followup"), "followup",
