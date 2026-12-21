@@ -197,6 +197,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "new answer": { label: "New answer" },
   // FORGE-W4: the task that the card of `start_agent` makes.
   "new task": { label: "New task" },
+  // Task 6102 (CRM-M2j): the card of a pipeline rename.
+  "new name": { label: "New name" },
   "next copy": { label: "Next copy" },
   "next_action": { label: "Next action" },
   "no longer the default": { label: "No longer the default" },
