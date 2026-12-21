@@ -5,7 +5,7 @@ D131.5 and the owner answer 4a90cff3 (``after_edit``). Code:
 ``routes/workflows/channel_post_offer.py`` (the offer),
 ``team_channels/posts.py`` (``approved_streak``, ``offered_since_edit``,
 ``mark_offered``), ``park.post_streak_broken``, the call in
-``channel_post.run_post``, and migration 788.
+``channel_post.run_post``, and migration 791.
 
 This file needs no database. The R8 half, with real runs, a second org, the
 reject, the expiry and the edit, is
