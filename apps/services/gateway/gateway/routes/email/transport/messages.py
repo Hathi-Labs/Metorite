@@ -1232,6 +1232,34 @@ class _SkipDraftRead(Exception):
     The open keeps the stored body (task 6224 PR 2)."""
 
 
+async def _open_provider(
+    db: Any, message_id: str, owner: str, *, empty: bool, draft_read: bool,
+) -> tuple[tuple[Any, str, str, Any] | None, StoredMail | None, bool]:
+    """The provider of an open that reads the body: ``(built, stored,
+    live_draft)``, or ``(None, None, False)`` when the open keeps the stored
+    body. The build makes no network call.
+
+    *empty* is a row with no body. *draft_read* is a draft that the open reads
+    live (task 6224 PR 2). A lookup refusal re-raises only for an empty row
+    (review round 1): the lookup checks the ``manage`` level, and a member with
+    a ``read`` grant on a shared mailbox must still open a draft with a body.
+    """
+    try:
+        found = await _provider_for_message(db, message_id, owner)
+        if not empty and reads_check_stored_mail(found[0]):
+            raise _SkipDraftRead
+        stored = await _stored_mail(db, found[0], message_id)
+        return found, stored, draft_read
+    except HTTPException:
+        if empty:
+            raise
+    except _SkipDraftRead:
+        pass
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("get_message.hydrate_failed", message_id=message_id, error=str(exc)[:200])
+    return None, None, False
+
+
 @router.get("/messages/{message_id}", response_model=EmailMessageModel)
 async def get_message(
     message_id: str,
@@ -1315,23 +1343,8 @@ async def get_message(
         # (draft_body.py). Not for IMAP, whose read of a UID is checked.
         draft_read = draft_fix and is_draft(row.folder)
         if empty or draft_read:
-            try:
-                found = await _provider_for_message(db, message_id, owner)
-                if not empty and reads_check_stored_mail(found[0]):
-                    raise _SkipDraftRead
-                stored = await _stored_mail(db, found[0], message_id)
-                built = found
-                live_draft = draft_read
-            except HTTPException:
-                # A draft with a stored body opens as before (review round 1):
-                # the lookup checks the `manage` level, and a member with a
-                # `read` grant on a shared mailbox must still open the draft.
-                if empty:
-                    raise
-            except _SkipDraftRead:
-                pass
-            except Exception as exc:  # noqa: BLE001
-                _log.warning("get_message.hydrate_failed", message_id=message_id, error=str(exc)[:200])
+            built, stored, live_draft = await _open_provider(
+                db, message_id, owner, empty=empty, draft_read=draft_read)
 
     if built is not None:
         await _hydrate_opened_body(msg, row, built, message_id, store_body,

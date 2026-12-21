@@ -29,10 +29,10 @@ from typing import Any
 
 import httpx
 import pytest
-from fastapi import HTTPException
 from acb_common import tenant_redis as tr
 from acb_common.settings import get_settings
 from acb_common.tenant_redis import TenantRedis
+from fastapi import HTTPException
 from gateway.routes.email import core, draft_body
 from gateway.routes.email.transport import messages as m
 from sqlalchemy import text
