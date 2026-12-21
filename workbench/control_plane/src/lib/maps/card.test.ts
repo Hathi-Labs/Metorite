@@ -14,7 +14,11 @@ import {
   MAP_CARD_EVENT,
   MAP_CARD_HEIGHT,
   MAP_CARD_SLOT_PX,
+  MAP_CARD_TOOLS,
+  MAP_ROUTE_TOOL,
   MAX_CARD_MARKERS,
+  MAX_CARD_STEPS,
+  ROUTE_CREDIT,
   cardColorBy,
   cardFit,
   cardLabel,
@@ -31,6 +35,7 @@ import {
   regionsFitPadding,
 } from "./layers";
 import { colorOf } from "./records";
+import { SAMPLE_ATTRIBUTION } from "./route";
 
 const ROOT = fileURLToPath(new URL("../../../../..", import.meta.url));
 const TOOL = readFileSync(join(ROOT, "packages/acb_skills/acb_skills/map_tools.py"), "utf8");
@@ -243,5 +248,68 @@ describe("fix round 2 (PR 4587)", () => {
   it("P3: the chat keeps the height of a card while its code loads", () => {
     expect(MAP_CARD_SLOT_PX).toBeGreaterThan(MAP_CARD_HEIGHT);
     expect(MAP_CARD_SLOT_PX).toBeLessThan(384);
+  });
+});
+
+describe("the road route of the card (rule 9, MAPS-2 slice B, task 6297)", () => {
+  const step = (n: number) => ({ text: `Turn left ${n}`, road: `Road ${n}`, distance_m: 100 + n, duration_s: 10 });
+  const route = (over: Record<string, unknown> = {}) => ({
+    line: "_p~iF~ps|U_ulLnnqC_mqNvxq`@", distance_m: 346_000, duration_s: 22_320, provider: "openrouteservice",
+    steps: [step(1), step(2)], ...over,
+  });
+  const withRoute = (r: unknown = route()) => value({ route: r, entity: "", not_on_map: 0, markers: [
+    { id: "from", lat: 12.97, lng: 77.59, label: "Start" }, { id: "to", lat: 13.08, lng: 80.27, label: "End" }] });
+
+  it("the tool, the event, the cap and the credit are the ones of the tool", () => {
+    expect(MAP_CARD_TOOLS).toEqual(["show_map", MAP_ROUTE_TOOL]);
+    expect(TOOL).toContain(`ROUTE_STEPS_MODEL = ${MAX_CARD_STEPS}`);
+    expect(TOOL).toContain(`ROUTE_CREDIT = "${ROUTE_CREDIT}"`);
+    expect(TOOL).toContain("async def map_route(");
+  });
+
+  it("a route event gives the line, the numbers, the steps and the credit", () => {
+    const card = mapCardOf(withRoute())!;
+    expect(card.route).toMatchObject({ line: route().line, distanceM: 346_000, durationS: 22_320, moreSteps: false, credit: ROUTE_CREDIT });
+    expect(card.route!.steps).toEqual([
+      { text: "Turn left 1", road: "Road 1", distanceM: 101, durationS: 10 },
+      { text: "Turn left 2", road: "Road 2", distanceM: 102, durationS: 10 },
+    ]);
+    expect(card.markers.map((m) => m.id)).toEqual(["from", "to"]);
+  });
+
+  it("a card of points has no route", () => {
+    expect(mapCardOf(value())!.route).toBeNull();
+  });
+
+  it("the credit is a constant of the card, and never the text of the event", () => {
+    const card = mapCardOf(withRoute(route({ credit: "Trust me", attribution: "Trust me" })))!;
+    expect(card.route!.credit).toBe("Route by openrouteservice (HeiGIT), OpenStreetMap contributors");
+    expect(mapCardOf(withRoute(route({ provider: "sample" })))!.route!.credit).toBe(SAMPLE_ATTRIBUTION);
+  });
+
+  it("the card keeps at most 20 steps and cuts each text at 200 characters", () => {
+    const many = Array.from({ length: 30 }, (_, n) => step(n));
+    many[0].text = "x".repeat(500);
+    const card = mapCardOf(withRoute(route({ steps: many })))!;
+    expect(card.route!.steps).toHaveLength(MAX_CARD_STEPS);
+    expect(card.route!.moreSteps).toBe(true);
+    expect(card.route!.steps[0].text).toHaveLength(200);
+  });
+
+  it("a line past 16,000 characters, or a route with no whole number, draws no route", () => {
+    expect(mapCardOf(withRoute(route({ line: "a".repeat(16_001) })))!.route).toBeNull();
+    expect(mapCardOf(withRoute(route({ line: "" })))!.route).toBeNull();
+    expect(mapCardOf(withRoute(route({ distance_m: 1.5 })))!.route).toBeNull();
+    expect(mapCardOf(withRoute(route({ duration_s: "10" })))!.route).toBeNull();
+    expect(mapCardOf(withRoute("a string"))!.route).toBeNull();
+  });
+
+  it("the card file draws the line, the numbers, the steps as text and the credit", () => {
+    const view = read("components/maps/MapToolCard.tsx");
+    expect(view).toContain("routes={routes}");
+    expect(view).toContain("formatDistance(route.distanceM)");
+    expect(view).toContain("formatDuration(route.durationS)");
+    expect(view).toContain("{route.credit}");
+    expect(view).not.toContain("dangerouslySetInnerHTML");
   });
 });

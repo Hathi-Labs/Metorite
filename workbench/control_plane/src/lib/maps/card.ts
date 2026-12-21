@@ -28,11 +28,19 @@
  * 8. **The height** (fix round 2). The chat keeps the space of the card while its code loads
  *    (`MAP_CARD_SLOT_PX`), so the thread does not jump.
  *
+ * 9. **The road route** (MAPS-2 slice B, task 6297, D9). The tool `map_route` puts the same event, with a `route`
+ *    key. The card draws the line with the one `MapView` (`routes`), the road distance and the drive time, at most
+ *    20 steps, and the words "Route by openrouteservice (HeiGIT), OpenStreetMap contributors". The words are a
+ *    constant here, never text of the event. A step text and a road name come from OpenStreetMap, so the card cuts
+ *    each one to 200 characters and draws it as text. A line past 16,000 characters, or a route with no whole
+ *    distance, draws no route and only the points.
+ *
  * Fence: `card.test.ts`.
  */
 import { stageHue } from "@/app/crm/lib/board";
 
 import { validPoint } from "./geo";
+import { ROUTE_LINE_MAX, SAMPLE_ATTRIBUTION } from "./route";
 import { colorOf, isRecordEntity, type RecordEntity } from "./records";
 import type { MapBasemap, MapColorBy, MapFit, MapMarker } from "./types";
 
@@ -40,7 +48,15 @@ import type { MapBasemap, MapColorBy, MapFit, MapMarker } from "./types";
 export const MAP_CARD_EVENT = "map_card";
 /** The tool whose call draws the card, for the placement fence (`chatPlacement.test.ts`). */
 export const MAP_CARD_TOOL = "show_map";
-export const MAP_CARD_TOOLS: readonly string[] = [MAP_CARD_TOOL];
+/** The tool whose call draws a road route on the same card (MAPS-2 slice B). */
+export const MAP_ROUTE_TOOL = "map_route";
+export const MAP_CARD_TOOLS: readonly string[] = [MAP_CARD_TOOL, MAP_ROUTE_TOOL];
+/** The most steps of a card. It equals `ROUTE_STEPS_MODEL` of the tool. */
+export const MAX_CARD_STEPS = 20;
+/** The longest step text and road name. */
+export const MAX_STEP_CHARS = 200;
+/** The credit under a road route. The tool and the gateway send the same words (`ROUTE_CREDIT`). */
+export const ROUTE_CREDIT = "Route by openrouteservice (HeiGIT), OpenStreetMap contributors";
 /** The most points of one card. It equals `MAX_MARKERS` of the tool. */
 export const MAX_CARD_MARKERS = 200;
 /** The longest label and title, as the tool cuts them. */
@@ -54,6 +70,26 @@ export const MAP_CARD_HEIGHT = 320;
 export const MAP_CARD_SLOT_PX = MAP_CARD_HEIGHT + 36;
 
 const REGION_KEY = /^(?:IN-[A-Z]{2}|[A-Z]{2})$/;
+
+/** One turn of a road route. `text` and `road` are outside text (OpenStreetMap). */
+export interface CardStep {
+  text: string;
+  road: string;
+  distanceM: number;
+  durationS: number;
+}
+
+/** The road route of a card (rule 9). */
+export interface CardRoute {
+  line: string;
+  distanceM: number;
+  durationS: number;
+  steps: CardStep[];
+  /** More steps than the card shows. */
+  moreSteps: boolean;
+  /** The words under the route: the credit, or the words of a sample line. */
+  credit: string;
+}
 
 export interface MapCard {
   id: string;
@@ -69,6 +105,8 @@ export interface MapCard {
   regionNames: Record<string, string>;
   /** The regions that the tool left out: an unknown name, or a value that is not a number (rule 7). */
   leftOut: number;
+  /** The road route, or null for a map of points and regions. */
+  route: CardRoute | null;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -100,6 +138,36 @@ function markerOf(raw: unknown, entity: RecordEntity | null): MapMarker | null {
     if (Object.keys(props).length) out.props = props;
   }
   return out;
+}
+
+const whole = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
+
+/** The route of one event value, or null when it has no line or no whole numbers (rule 9). */
+function routeOf(raw: unknown): CardRoute | null {
+  if (!isObject(raw)) return null;
+  const distanceM = whole(raw.distance_m);
+  const durationS = whole(raw.duration_s);
+  if (distanceM === null || durationS === null) return null;
+  if (typeof raw.line !== "string" || !raw.line || raw.line.length > ROUTE_LINE_MAX) return null;
+  const given = Array.isArray(raw.steps) ? raw.steps : [];
+  const steps: CardStep[] = [];
+  for (const s of given) {
+    if (!isObject(s) || steps.length >= MAX_CARD_STEPS) continue;
+    steps.push({
+      text: text(s.text, MAX_STEP_CHARS),
+      road: text(s.road, MAX_STEP_CHARS),
+      distanceM: whole(s.distance_m) ?? 0,
+      durationS: whole(s.duration_s) ?? 0,
+    });
+  }
+  return {
+    line: raw.line,
+    distanceM,
+    durationS,
+    steps,
+    moreSteps: given.length > steps.length,
+    credit: raw.provider === "sample" ? SAMPLE_ATTRIBUTION : ROUTE_CREDIT,
+  };
 }
 
 /** The card of one event value, or null when the value does not have the shape (rule 1). */
@@ -138,6 +206,7 @@ export function mapCardOf(value: unknown): MapCard | null {
     notOnMap: count(notOnMap),
     regionNames,
     leftOut: count(leftOut),
+    route: routeOf(value.route),
   };
 }
 
