@@ -236,6 +236,8 @@ const WIRE: MapPointWire[] = RECORDS.map((r, i) => ({
   kind: String(r.props?.stage),
   status_id: String(r.props?.stage),
   owner: `${r.props?.owner}@example.test`,
+  // CRX 11d-d: the fixed place of the owner in the member order, as the gateway gives it.
+  owner_rank: OWNERS.indexOf(String(r.props?.owner)),
   amount: Number(r.props?.value) * 100000,
   currency: i % 9 === 4 ? "USD" : "INR",
   from: "company",

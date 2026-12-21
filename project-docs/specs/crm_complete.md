@@ -1428,6 +1428,23 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   - **Fences.** `crmMap.test.ts`, `test_crm_map_points_r8.py` (R8), and `e2e/crm-map-layout.spec.ts` (the `maps.test` harness).
   - **Round 2 (2026-12-13).** A deal card takes the phone and the email of its primary contact, else of its company (`cardActs`), because a deal has neither. A contact takes its own point, else the point of its company (`from` says which, and the card says it). The box in view is worked out from the view of the address, so "N in view" and "Select in view" hold the view after a reload. A `reload` token reads the points again after a Refresh or a bulk edit, and a newer read stops an older one. A filter that matches no record says so, with Clear filters. The no-place list pages (`offset`). Pins, dots and card pills use the one stage colour of the list (`stageHue`). One money formatter (`mapMoney`). On a phone the sheet sits under the map, so the credit stays in view.
   - **Deferred.** The in-view list in bubble mode, the legend of the pin colours, WhatsApp on the card, "Fill them" on the no-place list, the Call and Email of the card as links (no call log), and the colour of a pin by owner or lead source on Leads and Deals.
+- **Built, 11d-d (task 6316, dark behind `CRM_MAP_ORGS`, no migration).** A colour follows a
+  person. It no longer comes from a hash of the email.
+  - Each map point gives `owner_rank`, and a lead or a deal gives `source_rank`. The map read ranks
+    the whole organization, so a filter or a move changes no colour.
+  - Members rank by `app_user.created_at`. A disabled member keeps its place. A record owner who is
+    not a member ranks after the members, by their oldest record. A source ranks by its oldest
+    lead or deal.
+  - Six ranks have a colour: the ramp slots cat-1, cat-2, cat-4, cat-6, cat-7 and cat-8 (`categorical.ts`, `PERSON_SLOTS`).
+    The slots cat-3 and cat-5 are out, because they read as the green of "Won" and the red of "Lost".
+  - Each rank past six is grey, and the legend folds them into "Other".
+  - The dot of a row follows the chosen mode, so the list and the map agree. The chat map card
+    uses the same rank for contacts and companies.
+  - The ranks are on only with `CRM_MAP_ORGS`. Off it, `GET /crm/map/points` gives no rank and runs
+    no rank query, and a card with no rank paints by the hash of the owner, as before.
+  - **Limit:** the ranks count each member, not each member who sells. In a company with more than
+    six members, a late member shows as "Other".
+  - **Fences:** `crmMap.test.ts`, `test_crm_map_points_r8.py` and `e2e/crm-map-layout.spec.ts`.
 
 ### 11e. The place on a record page. STANDARD
 - **A member can then:** read "Whitefield, Bengaluru, Karnataka 560066" under the name, with a

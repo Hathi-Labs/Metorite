@@ -39,6 +39,7 @@ import {
   cardPlaceLine,
   colorByMode,
   colorModes,
+  dotOf,
   fromWords,
   legendOf,
   mapMoney,
@@ -565,6 +566,8 @@ export default function MapLayout({
         ) : (
           listPoints.map((p) => {
             const look = stage(p.status_id);
+            // CRX 11d-d: the dot of the row has the colour of the pin, in each mode.
+            const dot = dotOf(shownMode, p, stage);
             return (
               <li key={p.id} className="flex items-center gap-2 px-3 py-2" onPointerEnter={(e) => e.pointerType === "mouse" && !unplaced && setRingId(p.id)} onPointerLeave={() => setRingId(null)}>
                 <button
@@ -577,7 +580,7 @@ export default function MapLayout({
                     {picked.has(p.id) && !unplaced ? (
                       <Icon name="Check" size={12} className="shrink-0 text-foreground" aria-label="Selected" role="img" />
                     ) : null}
-                    {look ? <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${look.dot}`} /> : null}
+                    {dot ? <span aria-hidden="true" data-testid="map-row-dot" className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} /> : null}
                     {p.precision && isApproximate(p.precision) && !unplaced ? (
                       <Icon name="CircleDashed" size={12} className="shrink-0 text-muted-foreground" aria-label="Approximate place" role="img" />
                     ) : null}

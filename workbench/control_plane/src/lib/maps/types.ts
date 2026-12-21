@@ -38,7 +38,9 @@ export interface MapBubble {
 /** The colour of a point: a key of `props`, read as a category or as a status. */
 export interface MapColorBy {
   key: string;
-  scale: "category" | "status";
+  scale: "category" | "status" | "rank";
+  /** Scale `rank` only: the key of `props` that colours a point that has no rank (a card saved before ranks, or an org off the flag). It takes the hash of that value, as before. */
+  fallback?: string;
 }
 
 /** A line, as an encoded polyline (precision 5) or as `[lng, lat]` pairs. */
