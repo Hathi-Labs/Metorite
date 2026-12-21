@@ -1166,8 +1166,12 @@ async def test_read_model_row_with_a_bad_id_or_version_sends_no_table_sql(monkey
 #: path calls a draft read (D-SEM-11). SEM-18b-1 (task 6384, §10.15 D-18b-5)
 #: adds ``connections/profiler_api.py``, the API branch of the profiler: its
 #: compare of the hash is the same ``read_shape``, and no chat path calls it.
+#: SEM-18b-2 (task 6385) adds ``profiler_api.py`` to ``read_model_row``: the
+#: admin's "Read it again" of an API row compares the body with the highest
+#: version (``_builds_again``). Only the job of the profile reaches it.
 _READ_CALLERS = {"read_shape": {"connections/profiler.py", "connections/profiler_api.py"},
-                 "read_model_row": {"connections/profiler.py", "routes/integrations.py"}}
+                 "read_model_row": {"connections/profiler.py", "connections/profiler_api.py",
+                                    "routes/integrations.py"}}
 
 
 def test_only_the_profiler_calls_read_shape() -> None:

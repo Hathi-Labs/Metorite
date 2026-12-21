@@ -35,7 +35,11 @@ with no projected class A op ends ``empty``.
 **The hash (D-18b-5).** ``profiler.shape_hash`` over the template id, the
 ``ops_hash`` and the entities with their field keys and types. A saved row
 of the hash, in any state, ends the run ``same`` (``read_shape``), and the
-run writes no row.
+run writes no row. SEM-18b-2: the admin's "Read it again" (``again``)
+builds a new draft over that row in two cases (:func:`_builds_again`): the
+row is not the highest version (a template that went from A to B and back
+to A), or the body holds a ``code`` item that the row lacks (a rejected
+item comes back).
 
 **The trust mark (D-18b-7).** The draft of a T1 template saves with
 ``untrusted_origin`` False. The draft of an org template saves with True
@@ -47,8 +51,12 @@ and not ``api_org_read``: the fence ``test_api_org_read.py::
 test_nothing_calls_org_read_yet`` counts any import of that module as a
 caller.
 
+**The panel (SEM-18b-2).** :func:`api_row_of` is the one rule of a served
+``api:`` org row. ``profile_api`` and the model panel routes of
+``routes/integrations.py`` both call it.
+
 Fence: ``tests/unit/test_connection_api_profile.py``. R8:
-``tests/unit/test_data_fetch_r8.py`` case 5.
+``tests/unit/test_data_fetch_r8.py`` cases 5 and 6.
 """
 
 from __future__ import annotations
@@ -67,7 +75,8 @@ from gateway.datasets.fetch import columns_of
 
 _log = get_logger("connections.profiler_api")
 
-__all__ = ["OWNING_APP", "PREFIX", "SERVED_STATUSES", "api_body", "api_shape_hash", "profile_api"]
+__all__ = ["OWNING_APP", "PREFIX", "SERVED_STATUSES", "api_body", "api_row_of", "api_shape_hash",
+           "profile_api"]
 
 #: The prefix of the provider of an API connection row (``Template.provider``).
 PREFIX = "api:"
@@ -98,27 +107,26 @@ def api_body(template: Template) -> tuple[dict[str, Any], int]:
     entities: list[dict[str, Any]] = []
     fields: list[dict[str, Any]] = []
     seen: dict[str, set[str]] = {}
-    refused: set[str] = set()
     left_out = 0
     for op in _projected(template):
         items = op.projection.items
-        columns = columns_of(op)
-        if connection_key_problem(items) is not None:
-            # The entity stays out, and so does each field of it.
-            if items not in refused:
-                refused.add(items)
-                left_out += 1
-            left_out += len(columns)
-            continue
+        # The entity stays out when its key fails, and so does each field of it.
+        refused = connection_key_problem(items) is not None
         if items not in seen:
             seen[items] = set()
-            entities.append({"key": items})
-        for column in columns:
+            if refused:
+                left_out += 1
+            else:
+                entities.append({"key": items})
+        for column in columns_of(op):
             name = column["name"]
+            # SEM-18b-2: a name counts once for each entity, also when the
+            # entity stays out, so two ops of one refused entity do not
+            # count a shared name twice.
             if name in seen[items]:
                 continue
             seen[items].add(name)
-            if connection_key_problem(name) is not None:
+            if refused or connection_key_problem(name) is not None:
                 left_out += 1
                 continue
             fields.append({"entity": items, "key": name, "type": column["type"]})
@@ -142,15 +150,28 @@ def api_shape_hash(template: Template, body: dict[str, Any]) -> str:
     })
 
 
-async def _template_of(db: Any, org: str, connection_id: Any) -> Template | None:
-    """The template of the API connection *connection_id* of *org*, or None
-    (D-18b-4 steps 2 to 4). It reads the row and the template in the session
-    *db*, and sends nothing."""
+async def api_row_of(db: Any, org: str, connection_id: Any) -> store.Connection | None:
+    """The served ``api:`` org row *connection_id* of *org*, or None
+    (D-18b-4 step 2). The ONE rule of an API row of the model: the provider
+    ``api:<template id>``, the owning app, the org scope and a status of
+    :data:`SERVED_STATUSES`. The model panel routes of SEM-18b-2 call it
+    too, so the panel and the profile take the same rows. It reads the row
+    in the session *db* of ``tenant_session(org)``, and sends nothing."""
     conn = await store.get_by_id(db, org, str(connection_id))
     if (conn is None or not conn.provider.startswith(PREFIX)
             or conn.owning_app != OWNING_APP
             or conn.scope_kind != store.SCOPE_ORG
             or conn.status not in SERVED_STATUSES):
+        return None
+    return conn
+
+
+async def _template_of(db: Any, org: str, connection_id: Any) -> Template | None:
+    """The template of the API connection *connection_id* of *org*, or None
+    (D-18b-4 steps 2 to 4). It reads the row and the template in the session
+    *db*, and sends nothing."""
+    conn = await api_row_of(db, org, connection_id)
+    if conn is None:
         return None
     template = await api_org_templates.load(db, org, conn.provider[len(PREFIX):])
     if template is None or template.provider != conn.provider:
@@ -160,9 +181,30 @@ async def _template_of(db: Any, org: str, connection_id: Any) -> Template | None
     return template
 
 
-async def profile_api(org: str, connection_id: Any) -> profiler.Profile:
+async def _builds_again(db: Any, connection_id: Any, same: Any, body: dict[str, Any]) -> bool:
+    """True when the admin's "Read it again" saves a new draft over a saved
+    row *same* of the hash (SEM-18b-2, the note of D-18b-5).
+
+    Two cases build again. (1) *same* is not the highest version: the
+    template went from A to B and back to A, so the newest version reads B.
+    (2) The body holds a ``code`` item that *same* lacks, such as an item
+    that the admin rejected. This is the restore of SEM-16a (§10.14 fix 1).
+    Else the run ends ``same``. A failed read builds nothing (fail closed)."""
+    top = await semantic_model.read_model_row(db, connection_id)
+    if top is None:
+        return False
+    if top.version != same.version:
+        return True
+    return bool(profiler._code_ids(body) - profiler._code_ids(top.body))
+
+
+async def profile_api(org: str, connection_id: Any, *, again: bool = False) -> profiler.Profile:
     """Profile the API connection *connection_id* of *org* from its template,
     and write a draft of its model (§10.15). The caller checked the flag.
+
+    *again* is true only for the admin's "Read it again" (SEM-18b-2). A
+    saved row of the hash then ends ``same`` only when
+    :func:`_builds_again` is false.
 
     One ``tenant_session(org)``: the entry of D-18b-4, the body, the compare
     of ``read_shape``, then ``semantic_model.save_draft``. No request leaves
@@ -183,7 +225,9 @@ async def profile_api(org: str, connection_id: Any) -> profiler.Profile:
             if not body["code"]["entities"]:
                 return profiler.Profile(profiler.EMPTY, **done)
             done["shape_hash"] = digest = api_shape_hash(template, body)
-            if await semantic_model.read_shape(db, connection_id, digest) is not None:
+            same = await semantic_model.read_shape(db, connection_id, digest)
+            if same is not None and not (
+                    again and await _builds_again(db, connection_id, same, body)):
                 return profiler.Profile(profiler.SAME, **done)
             version = await semantic_model.save_draft(
                 db, connection_id, body, digest,

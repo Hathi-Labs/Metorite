@@ -529,3 +529,186 @@ async def test_sem19_reject_of_an_item_that_a_join_names_drops_that_join(world, 
         assert left == []
     else:
         assert left == [("invoices", "customer_id", "customers", "id")]
+
+
+# ── 9. SEM-18b-2: the same panel on an API connection ───────────────────────
+#
+# Spec: ``semantic_model.md`` §10.15 and row SEM-18b-2. The four routes under
+# ``/integrations/api/{connection_id}/model`` call the same helpers as the MCP
+# routes. The row comes from ``profiler_api.api_row_of``, the one rule of a
+# served ``api:`` org row. Here ``store.get_by_id`` is a fake, so the REAL row
+# rule runs.
+
+OTHER_ORG = "22222222-2222-2222-2222-222222222222"
+API_PROVIDER = "api:zoho_books"
+
+
+def _api_row(**change: Any) -> SimpleNamespace:
+    row = SimpleNamespace(id=CID, provider=API_PROVIDER, owning_app="integrations",
+                          scope_kind="org", status="connected", provider_meta={})
+    for key, value in change.items():
+        setattr(row, key, value)
+    return row
+
+
+@pytest.fixture
+def api_world(world, monkeypatch) -> SimpleNamespace:
+    """The world of the MCP panel, and one API row of the org. The session
+    records its org and asserts none, so a request of org B reaches the row
+    rule. Each audit line and each call of the door is recorded."""
+    from gateway.connections import store
+
+    w = SimpleNamespace(rows=world, row=_api_row(), sessions=[], audits=[], door=[])
+
+    @asynccontextmanager
+    async def session(org: str):
+        w.sessions.append(org)
+        yield SimpleNamespace(org=org)
+
+    monkeypatch.setattr(integrations, "tenant_session", session)
+
+    async def get_by_id(db: Any, org: str, connection_id: str) -> Any:
+        return w.row if org == ORG and connection_id == CID else None
+
+    monkeypatch.setattr(store, "get_by_id", get_by_id)
+    monkeypatch.setattr(integrations, "audit_integration",
+                        lambda user, org, target, **kw: w.audits.append((org, target, kw)))
+
+    async def door(org: Any, cid: Any) -> str:
+        w.door.append((org, cid))
+        return profile_trigger.QUEUED
+
+    monkeypatch.setattr(profile_trigger, "request_profile", door)
+    return w
+
+
+async def _api(method: str, path: str, body: Any = None, *, who: Any = None,
+               cid: str = CID) -> Any:
+    content = json.dumps(body).encode() if body is not None else None
+    if content is None and method == "POST":
+        content = b"{}"
+    return await f.call(who or _who(), method, f"/integrations/api/{cid}/model{path}",
+                        routers=(integrations.router,), content=content)
+
+
+_API_ROUTES = [("GET", ""), ("POST", "/2/part"), ("POST", "/2/approve"),
+               ("POST", "/read-again")]
+
+
+def _api_body(world: Rows, path: str) -> Any:
+    return _verdict(world, "admin", "instructions", "reject") if path.endswith("part") else None
+
+
+async def test_api_with_the_flag_off_each_route_answers_off_or_404_and_writes_nothing(
+        api_world, monkeypatch) -> None:
+    """Mutation: drop the flag check of ``_model_api_row`` -> a POST writes -> red."""
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "", raising=False)
+    res = await _api("GET", "")
+    assert res.status_code == 200 and res.json() == {"connection_id": CID, "state": "off"}
+    for method, path in _API_ROUTES[1:]:
+        res = await _api(method, path, _api_body(api_world.rows, path))
+        assert res.status_code == 404 and res.json()["detail"] == "off", (path, res.text)
+    assert api_world.rows.writes == [] and api_world.door == [] and api_world.audits == []
+    assert api_world.sessions == []
+
+
+@pytest.mark.parametrize("method,path", _API_ROUTES)
+async def test_api_a_member_without_manage_gets_403(api_world, method, path) -> None:
+    """The same refusal as the MCP routes. Mutation: drop ``_REQUIRE_MANAGE``
+    from an API route -> its case is not 403 -> red."""
+    res = await _api(method, path, _api_body(api_world.rows, path),
+                     who=_who(["feature:integrations"]))
+    assert res.status_code == 403, res.text
+    mcp = await _call(method, path, _api_body(api_world.rows, path),
+                      who=_who(["feature:integrations"]))
+    assert mcp.status_code == 403 and mcp.json() == res.json()
+    assert api_world.rows.writes == [] and api_world.door == [] and api_world.sessions == []
+
+
+@pytest.mark.parametrize("method,path", _API_ROUTES)
+async def test_api_the_id_of_org_a_is_not_found_for_org_b(api_world, method, path) -> None:
+    """R5: the org comes from the session. Org B sends the id of the row of
+    org A and gets 404, and nothing reads or writes the model. Mutation: drop
+    the org of the row read -> org B reads the draft of org A -> red."""
+    b = f.user("admin@b.test", OTHER_ORG)
+    res = await _api(method, path, _api_body(api_world.rows, path), who=b)
+    assert res.status_code == 404, res.text
+    assert res.json()["detail"] == "API connection not found."
+    assert "Revenue" not in res.text
+    assert api_world.sessions == [OTHER_ORG]
+    assert api_world.rows.writes == [] and api_world.door == [] and api_world.audits == []
+
+
+@pytest.mark.parametrize("change", [
+    {"provider": "mcp:tally"}, {"provider": "zoho_crm"}, {"owning_app": "crm"},
+    {"scope_kind": "member"}, {"status": "disconnected"}])
+async def test_api_a_row_that_is_not_a_served_api_org_row_is_404(api_world, change) -> None:
+    """The row rule of ``profiler_api.api_row_of``, the same as the profile."""
+    api_world.row = _api_row(**change)
+    for method, path in _API_ROUTES:
+        res = await _api(method, path, _api_body(api_world.rows, path))
+        assert res.status_code == 404, (change, path, res.text)
+    assert api_world.rows.writes == [] and api_world.door == []
+
+
+async def test_api_a_bad_id_and_an_unknown_id_are_404(api_world) -> None:
+    for cid in ("not-a-uuid", "00000000-0000-0000-0000-0000000000bb"):
+        assert (await _api("GET", "", cid=cid)).status_code == 404
+
+
+async def test_api_a_row_that_needs_reconnect_is_served(api_world) -> None:
+    api_world.row = _api_row(status="needs_reconnect")
+    assert (await _api("GET", "")).status_code == 200
+
+
+async def test_api_the_read_has_the_answer_shape_of_the_mcp_read(api_world) -> None:
+    """One helper builds both answers. Only the key that names the target
+    differs."""
+    api = (await _api("GET", "")).json()
+    mcp = (await _call("GET", "")).json()
+    assert api.pop("connection_id") == CID and mcp.pop("server") == SERVER
+    assert api == mcp
+    assert api["state"] == "draft" and api["draft"]["version"] == 2
+
+
+async def test_api_a_reject_removes_one_item_and_audits_the_provider(api_world) -> None:
+    res = await _api("POST", "/2/part", _verdict(api_world.rows, "admin", "instructions",
+                                                 "reject"))
+    assert res.status_code == 200 and res.json() == {"ok": True, "version": 2}
+    assert api_world.rows.rows[2]["body"]["admin"]["instructions"] == [{"text": TWIN}]
+    [(org, target, kw)] = api_world.audits
+    assert (org, target, kw["action"]) == (ORG, API_PROVIDER, "integrations.api_model.part")
+
+
+async def test_api_approve_records_the_role_of_the_session(api_world) -> None:
+    res = await _api("POST", "/2/approve", {"role": "agent"}, who=_who(role="employee"))
+    assert res.status_code == 200, res.text
+    assert api_world.rows.roles == ["employee"]
+    assert api_world.rows.rows[2]["state"] == sm.STATE_APPROVED
+    assert api_world.rows.rows[1]["state"] == sm.STATE_ARCHIVED
+    [(_org, target, kw)] = api_world.audits
+    assert (target, kw["action"]) == (API_PROVIDER, "integrations.api_model.approve")
+    # A lower draft is stale, as on the MCP route.
+    assert (await _api("POST", "/1/approve")).status_code == 409
+
+
+@pytest.mark.parametrize("outcome,code", [
+    (profile_trigger.QUEUED, 200), (profile_trigger.LIVE, 200),
+    (profile_trigger.OFF, 409), (profile_trigger.FAILED, 503),
+])
+async def test_api_read_again_calls_the_door_with_the_org_and_the_row(
+        api_world, monkeypatch, outcome, code) -> None:
+    """The same door as the MCP route: the job runs with ``again`` true.
+    Mutation: answer ``queued`` with no call of the door -> red."""
+    seen: list[tuple[Any, Any]] = []
+
+    async def door(org: Any, cid: Any) -> str:
+        seen.append((org, cid))
+        return outcome
+
+    monkeypatch.setattr(profile_trigger, "request_profile", door)
+    res = await _api("POST", "/read-again", {"connection_id": "00000000-0000-0000-0000-0000000000bb"})
+    assert res.status_code == code, res.text
+    if code == 200:
+        assert res.json() == {"state": outcome}
+    assert seen == [(ORG, CID)]
