@@ -17,8 +17,10 @@ import { hashSlot } from "@/lib/categorical";
 import { resolveHue } from "@/lib/statusAccent";
 import { THEME } from "@/lib/theme/themes";
 
+import { hasDistricts } from "./geo";
 import {
   BORDER_MAX_ZOOM,
+  DISTRICT_LINES_MIN_ZOOM,
   CLUSTER_STEPS,
   bubbleCountLayer,
   bubbleLayer,
@@ -258,6 +260,35 @@ describe("item 5: regions by feature state", () => {
     const style = composeStyle(mapStyle("light"), { palette: palette(), markers: [], cluster: true, ring: null, routes: [], regionMax: null });
     expect(style.sources[SOURCES.countries]).toBeUndefined();
     expect(style.layers.some((l) => l.id === LAYERS.statesFill)).toBe(false);
+  });
+});
+
+describe("the districts of India (MAPS-1b-ii)", () => {
+  const compose = (over: Record<string, unknown> = {}) =>
+    composeStyle(mapStyle("light"), { palette: palette(), markers: [], cluster: true, ring: null, routes: [], regionMax: 9, ...over });
+
+  it("the file and its layers are in the style only when a value is of a district", () => {
+    expect(hasDistricts({ "IN-KL-595": 1 })).toBe(true);
+    expect(hasDistricts({ "IN-KL": 1, FR: 2, "IN-KL-59": 1 })).toBe(false);
+    for (const style of [compose(), compose({ districts: true, regionMax: null })]) {
+      expect(style.sources[SOURCES.districts]).toBeUndefined();
+      expect(style.layers.some((l) => l.source === SOURCES.districts)).toBe(false);
+    }
+    expect(compose({ districts: true }).sources[SOURCES.districts]).toMatchObject({ data: "cc-map://boundary/india-districts", promoteId: "key" });
+  });
+
+  it("each layer stops at BORDER_MAX_ZOOM, under the state line and the official outline", () => {
+    const { layers } = compose({ districts: true });
+    const ids = layers.map((l) => l.id);
+    for (const id of [LAYERS.districtsFill, LAYERS.districtsLine]) {
+      expect(layers.find((l) => l.id === id)!.maxzoom, id).toBe(BORDER_MAX_ZOOM);
+      expect(ids.indexOf(id)).toBeLessThan(ids.indexOf(LAYERS.statesLine));
+      expect(ids.indexOf(id)).toBeLessThan(ids.indexOf(LAYERS.outline));
+    }
+    const line = layers.find((l) => l.id === LAYERS.districtsLine)!;
+    expect(line.minzoom).toBe(DISTRICT_LINES_MIN_ZOOM);
+    expect(line.paint?.["line-opacity"]).toBeLessThan(layers.find((l) => l.id === LAYERS.statesLine)!.paint?.["line-opacity"] as number);
+    expect(JSON.stringify(layers.find((l) => l.id === LAYERS.districtsFill)!.paint)).toContain('["feature-state","v"]');
   });
 });
 

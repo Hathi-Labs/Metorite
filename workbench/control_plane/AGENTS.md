@@ -168,6 +168,9 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    the credit (`regionsFitPadding`). A new size fits the map again, until the
    member moves it. Fences:
    `card.test.ts`, `records.test.ts` and `e2e/chat-map-card.spec.ts`.
+   The districts of India (`india-districts`, MAPS-1b-ii) load only when a value
+   has a district key (`hasDistricts` of `src/lib/maps/geo.ts`). Do not add the
+   source to a map with no district, because the file is 623 KB.
    **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
    chat templates, the report card and the App Home draw it. Do not add a
    second tile. **`src/components/ui/CardTile.tsx` is the one place tile.**

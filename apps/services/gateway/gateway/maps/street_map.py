@@ -32,7 +32,7 @@ the lane of a screen frame get the same bytes. The unzip stops at
 **The grammar (D9).** :func:`tile_request` reads ``z``, ``x`` and ``y`` as plain
 decimal integers with no sign and no leading zero. ``z`` is at most
 :data:`TILE_MAX_ZOOM`, and ``x`` and ``y`` are less than ``2**z``.
-:data:`BOUNDARY_FILES` maps each of the 3 boundary names to its file, so a
+:data:`BOUNDARY_FILES` maps each of the 4 boundary names to its file, so a
 name never goes into a path.
 
 **The start (D6).** :func:`start` writes one log line with the path, the size
@@ -134,11 +134,12 @@ TOO_LARGE = "tile_too_large"
 
 _DATA = Path(__file__).resolve().parent / "data"
 
-#: The 3 boundary files of 11c, by name (D9). A name outside this map gets 400
+#: The 4 boundary files, by name (11c, and the districts of MAPS-1b-ii) (D9). A name outside this map gets 400
 #: ``bad_map_request``, so no name goes into a path.
 BOUNDARY_FILES: MappingProxyType[str, Path] = MappingProxyType({
     "india-outline": _DATA / "india-outline.geojson",
     "india-states": _DATA / "india-states.geojson",
+    "india-districts": _DATA / "india-districts.geojson",
     "countries": _DATA / "countries.geojson",
 })
 
@@ -470,7 +471,7 @@ def _read_boundary(name: str) -> Boundary:
 
 
 async def read_boundary(name: str) -> Boundary:
-    """One built boundary file of 11c, from ``data/``. A name outside
+    """One built boundary file, from ``data/``. A name outside
     :data:`BOUNDARY_FILES` raises ``KeyError``, so the caller checks it first."""
     if name not in BOUNDARY_FILES:
         raise KeyError(name)

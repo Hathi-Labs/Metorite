@@ -234,6 +234,35 @@ test("one small state fills, at a zoom under the zoom where each fill stops", as
   onlyOurHost(served);
 });
 
+test("the districts of Kerala fill, fit the card and name their year", async ({ page }) => {
+  // MAPS-1b-ii: the districts file loads only for a map of districts, and a press reads one district.
+  const served = await open(page, "kind=kerala");
+  await ready(page);
+  const asks = (name: string) => served.requests.filter((u) => u.endsWith(`/api/maps/boundary/${name}`)).length;
+  expect(asks("india-districts")).toBeGreaterThan(0);
+  expect(asks("india-districts"), "no more asks than the states file").toBeLessThanOrEqual(asks("india-states"));
+  expect(tileCalls(served), "an outline map asks for no tile").toEqual([]);
+  const fills = () => withMap<string[]>(page, `(map) => [...new Set(map.queryRenderedFeatures({ layers: ["cc-districts-fill"] }).filter((f) => f.state.v > 0).map((f) => f.properties.key))]`);
+  await expect.poll(async () => (await fills()).length, { timeout: 10_000 }).toBe(14);
+  // The fit is of the state of the districts, not of India.
+  const zoom = await withMap<number>(page, "(map) => map.getZoom()");
+  expect(zoom).toBeGreaterThan(4.5);
+  expect(zoom).toBeLessThan(8);
+  const at = await withMap<{ x: number; y: number }>(page, "(map) => map.project([76.6, 10.05])");
+  const box = (await page.locator("canvas.maplibregl-canvas").boundingBox())!;
+  await page.mouse.click(box.x + at.x, box.y + at.y);
+  await expect(page.locator("[data-map-readout]")).toHaveText("Ernakulam: 120");
+  await expect(page.getByText(/^The districts are those of the Census of 2011\./)).toBeVisible();
+  onlyOurHost(served);
+});
+
+test("a map of states never loads the districts file", async ({ page }) => {
+  const served = await open(page, "kind=states");
+  await ready(page);
+  expect(served.requests.some((u) => u.endsWith("/api/maps/boundary/india-districts"))).toBe(false);
+  onlyOurHost(served);
+});
+
 test("France and Germany fit Europe, not the whole world", async ({ page }) => {
   // P2-2: the box of France holds French Guiana, so the box of each polygon fits zoom 1.3. The main
   // land fits about zoom 2.9 in a card of 320 px, less the legend and the credit.
