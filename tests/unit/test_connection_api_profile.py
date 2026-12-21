@@ -25,6 +25,12 @@ ref of ``list_bills``) is case 5 of ``test_data_fetch_r8.py``.
 * Drop the trust mark check of ``datasets/fetch.with_refs``:
   ``test_data_fetch.py::test_9_an_untrusted_model_gives_no_ref`` and case 5
   of ``test_data_fetch_r8.py`` go red.
+
+SEM-18b-2 (task 6385), each ran on 2026-12-21 and was restored:
+
+* Ignore ``again`` in ``profile_api``: both "Read it again" cases go red.
+* Drop the version check of ``_builds_again``: the A to B to A case goes red.
+* Count the names of a refused entity for each op: the count case goes red.
 """
 
 from __future__ import annotations
@@ -482,12 +488,14 @@ def _org_row(aw: Any, template: Any) -> None:
 
 def _a_and_b() -> tuple[Any, Any]:
     """Two org templates with the same ops and another projection of
-    ``list_bills``. So ``ops_hash`` is the same, and the shape hash is not."""
+    ``list_bills``. So ``ops_hash`` is the same, and the shape hash is not.
+    B changes only the types, so A and B hold the same ``code`` keys. So
+    only the version check of ``_builds_again`` can build the draft again."""
     a = dataclasses.replace(ZOHO_BOOKS, id=ORG_TEMPLATE)
     op = a.op("list_bills")
-    b = _with_projection(a, "list_bills", dataclasses.replace(
-        op.projection, fields=op.projection.fields[:-1]))
+    b = _with_projection(a, "list_bills", dataclasses.replace(op.projection, types=()))
     assert connect.ops_hash(a) == connect.ops_hash(b)
+    assert profiler_api.api_body(a)[0] != profiler_api.api_body(b)[0]
     return a, b
 
 

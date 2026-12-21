@@ -20,6 +20,12 @@ writer does. The R8 suite proves the writer itself.
   ``code.fields:floor``, and the case answers 422.
 * Drop ``_hidden_keys`` from the read: the figure case fails.
 * Pass a role from the body, or a fixed role, to ``approve``: the role case fails.
+
+SEM-18b-2 (task 6385), each ran on 2026-12-21 and was restored: drop
+``_REQUIRE_MANAGE`` from the API read (the 403 case fails). Let a missing
+row go on in ``_model_api_row`` (the org B case fails). Drop its flag check
+(the flag-off case fails). Answer ``queued`` with no call of the door (the
+read-again case fails).
 """
 
 from __future__ import annotations
