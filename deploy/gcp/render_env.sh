@@ -376,6 +376,7 @@ if [ -n "$crm_orgs" ]; then crm_enabled=true; else crm_enabled=false; fi
 knowledge_orgs="$(org_ids aroh-knowledge-orgs)" || exit 1
 knowledge_orgs="$(with_org "$knowledge_orgs" "$demo_org")"
 if [ -n "$knowledge_orgs" ]; then knowledge_enabled=true; else knowledge_enabled=false; fi
+operator_org_aliases="$(org_aliases aroh-operator-org-aliases)" || exit 1
 label="$(deployment_label)"
 env_name="$(acb_env)"
 # The demo AI of the Kaveri playground (AROH-DEMO S10, task 6305). It works
@@ -477,6 +478,7 @@ declare -A var=(
   [CRM_ORGS]="$crm_orgs"
   [KNOWLEDGE_ENABLED]="$knowledge_enabled"
   [KNOWLEDGE_ORGS]="$knowledge_orgs"
+  [OPERATOR_ORG_ALIASES]="$operator_org_aliases"
   [DEMO_ORGS]="$demo_org"
   [DEMO_ON]="$demo_on"
   [DEMO_AI_ON]="$demo_ai_on"
