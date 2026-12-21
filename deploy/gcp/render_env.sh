@@ -7,7 +7,8 @@
 # (sa-aroh-app-test on the test VM, sa-aroh-prod on aroh-prod-1). Root reads them over the REST API
 # with the token of the metadata server. The user acb cannot reach that server
 # (units/aroh-metadata-guard.service). No value is printed, and no value
-# touches the disk outside the five env files and the CA file.
+# touches the disk outside the five env files and the CA file. One value comes
+# from the VM itself: the secret of the WhatsApp link service (wa_link.sh).
 #
 # Each env file keeps its inode. The gateway sandbox binds the inode of .env
 # at start (deploy/hostinger/AGENTS.md, tests/unit/test_env_inode.py). So the
@@ -89,6 +90,12 @@ demo_email="$(md_key instance/attributes/aroh-demo-email)"
 if [ "$seed" = demo ]; then demo_email="${demo_email:-dev@fracktal.in}"; fi
 [ -z "$demo_email" ] || [[ "$demo_email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || fail "aroh-demo-email is not an address"
 case "$AROH_BRAND" in aroh|metorite) ;; *) fail "AROH_BRAND in gcp.conf must be aroh or metorite" ;; esac
+# The company domain of the gateway (task 6315). infra.sh writes the metadata
+# key aroh-org-domain from AROH_ORG_DOMAIN (dewin.in on production). With no
+# key the value is fracktal.in, the default of allowed_email_domain() in
+# packages/acb_auth/acb_auth/deps.py, so the test stack keeps what it has.
+email_domain="$(org_domain)" || exit 1
+email_domain="${email_domain:-fracktal.in}"
 # Each checked value is read into a plain variable first: a `fail` inside a
 # command substitution of `declare -A var=(...)` does not stop the script.
 sql_ip="$(sql_host)"
@@ -97,13 +104,29 @@ sql_ip="$(sql_host)"
 # metadata blip never turns the switch on or off by accident.
 email_otp="$(md_key instance/attributes/aroh-email-otp)" || exit 1
 case "${email_otp:-off}" in on) email_otp=true ;; off) email_otp=false ;; *) fail "aroh-email-otp must be on or off" ;; esac
+# The Microsoft verified-domain check (task 6349): ON only when the metadata
+# says `on`. A missing key is OFF. On, auth.ts refuses an Entra sign-in with
+# no xms_edov claim of true, so the Entra app must emit that claim first.
+ms_verified="$(md_key instance/attributes/aroh-microsoft-verified-domain)" || exit 1
+case "${ms_verified:-off}" in on) ms_verified=true ;; off) ms_verified=false ;; *) fail "aroh-microsoft-verified-domain must be on or off" ;; esac
 # The Gmail connect (task 5935): ON only for the members that the metadata
-# names. No list is OFF. This path never turns Gmail on for every member,
-# because the gateway reads the flag with an empty list as "every member".
+# names. No list is OFF. The gateway reads the flag with an empty list as
+# "every member", so only the explicit mode `all` (task 6336, Ishaan
+# 2026-12-14) renders that. A missing key is `members`. md_key stops the
+# render on an unclear answer, so a metadata blip never opens Gmail to all.
 # The sync sweep at gateway start goes on with the list, so a connected
 # mailbox syncs again after a restart.
+gmail_mode="$(md_key instance/attributes/aroh-gmail-connect)" || exit 1
 gmail_members="$(gmail_connect_members)" || exit 1
-if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; fi
+case "${gmail_mode:-members}" in
+  members)
+    if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; fi ;;
+  all)
+    [ -z "$gmail_members" ] || note "aroh-gmail-connect is all, so the Gmail list is not used"
+    gmail_connect=true
+    gmail_members="" ;;
+  *) fail "aroh-gmail-connect must be members or all" ;;
+esac
 # The AI Router hop (task 5952): ON only when the metadata says `on`. A
 # missing key is OFF. On a box that is not ACB_ENV=dev the gateway refuses
 # the direct model arm, so the Router is the only way to a model. The hop
@@ -111,6 +134,96 @@ if [ -n "$gmail_members" ]; then gmail_connect=true; else gmail_connect=false; f
 # and each AI call fails as it does with the hop off.
 router_serving="$(md_key instance/attributes/aroh-router-serving)" || exit 1
 case "${router_serving:-off}" in on) router_serving=true ;; off) router_serving=false ;; *) fail "aroh-router-serving must be on or off" ;; esac
+# The download of the connector installer (CONN-11e, task 6376). Ishaan turned
+# it on for every Aroh org on 2026-12-17. The gateway draws the Download button
+# from LINK_DOWNLOAD_ON, so the render writes true only when the pin of this
+# commit says `published`. While the pin says `unpublished`, deploy.sh step 4c
+# places no file, and the button stays hidden. Any other state is off too.
+link_download=false
+dist_state="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("state") or "")' \
+  "$GCP_DIR/connector_dist.json")" || fail "could not read the pin $GCP_DIR/connector_dist.json"
+dist_link="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("link_url") or "")' \
+  "$GCP_DIR/connector_dist.json")" || fail "could not read the pin $GCP_DIR/connector_dist.json"
+# The installer of the pin pairs with the host in link_url. A box on another
+# base host (the test stack) would hand out an installer that pairs with
+# production, so its download stays off.
+if [ "$dist_state" = published ] && [ "$dist_link" = "https://mcp.$base" ]; then link_download=true; fi
+note "the connector pin says '${dist_state:-none}' for '${dist_link:-none}': LINK_DOWNLOAD_ON=$link_download"
+# Metorite parity (task 6346, Ishaan 2026-12-15). Two metadata keys, each
+# `on` or `off`, and a missing key is OFF. `on` merges an overlay of
+# deploy/gcp/parity/ into the env file of the gateway (README.md §5c):
+#   aroh-metorite-parity  parity/metorite_flags.env: the per-org flags that
+#                         Metorite production opens for every org, and its AI
+#                         box switches.
+#   aroh-decide           parity/decide.env: Jev decide. Turn it on only after
+#                         tier-decide has a binding on the operator console.
+#                         Before that, an email feature in `on` leaves each
+#                         email undecided (D-EM-8).
+# aroh-metorite-parity also merges parity/workbench.env into the workbench
+# env. A line of an overlay replaces the line of the same key in the template.
+parity_overlays=()
+parity_wb=()
+for pk in aroh-metorite-parity:metorite_flags.env aroh-decide:decide.env; do
+  pv="$(md_key "instance/attributes/${pk%%:*}")" || exit 1
+  case "${pv:-off}" in
+    on)
+      parity_overlays+=("$GCP_DIR/parity/${pk#*:}")
+      [ "${pk%%:*}" = aroh-metorite-parity ] && parity_wb+=("$GCP_DIR/parity/workbench.env")
+      note "${pk%%:*} is on: the gateway gets parity/${pk#*:}" ;;
+    off) ;;
+    *) fail "${pk%%:*} must be on or off" ;;
+  esac
+done
+# The WhatsApp link service (AROH-WA, task 6398). The metadata key
+# aroh-wa-link is `on` or `off`, and a missing key is OFF. `on` renders the
+# secret of the service as WA_GROUP_TRIAL_SECRET of the gateway, at each
+# render, so the two halves always hold the same secret. wa_link.sh makes the
+# key and the env file of the service when they are missing, and prints the
+# secret. A failure there never stops the render: the secret stays empty, and
+# an empty secret closes the door of the gateway. `off` renders it empty.
+wa_link="$(md_key instance/attributes/aroh-wa-link)" || exit 1
+case "${wa_link:-off}" in on|off) ;; *) fail "aroh-wa-link must be on or off" ;; esac
+wa_secret=""
+if [ "${wa_link:-off}" = on ]; then
+  if wa_secret="$(bash "$GCP_DIR/wa_link.sh" secret)" && [[ "$wa_secret" =~ ^[0-9a-f]{64}$ ]]; then
+    note "aroh-wa-link is on: the gateway gets the secret of the WhatsApp link service"
+  else
+    wa_secret=""
+    note "!! aroh-wa-link is on, but wa_link.sh gave no secret. The door of the gateway stays shut."
+  fi
+fi
+# The deployment-key arm of the Router (task 5999). The metadata key
+# aroh-cc-deployment-key turns it on. deploy/gcp/cc_key.sh mints the key into
+# /etc/aroh/cc-deployment-key (root, 0600), mirrors the members of Dewin and
+# Kaveri onto the Console, and writes /run/aroh/cc-ai-arm with `armed` only
+# when each member resolves. Only then does this render present the
+# deployment key, set CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY=true and
+# blank the org key (it wins a tie in router_credential()). In every other
+# case the org key stays as it was, so the flag is never armed with a blank
+# key. With the switch on, the org key also goes to /run/aroh/cc-org-key
+# (tmpfs, root 0600): cc_key.sh reads it to find the Console org of Dewin.
+cc_switch="$(md_key instance/attributes/aroh-cc-deployment-key)" || exit 1
+case "${cc_switch:-off}" in on|off) ;; *) fail "aroh-cc-deployment-key must be on or off" ;; esac
+cc_depl_key=""
+cc_router_depl=false
+rm -f "$AROH_RUN/cc-org-key"
+if [ "${cc_switch:-off}" = on ]; then
+  load cc-org-key 1
+  # Root only, on tmpfs, and never on stdout: cc_key.sh reads it, and
+  # deploy.sh deletes it after step 5b.
+  ( umask 077; cat > "$AROH_RUN/cc-org-key" <<< "${cache[cc-org-key]}" )
+  if [ "$(cat "$AROH_RUN/cc-ai-arm" 2>/dev/null || true)" = armed ] \
+     && [ -s "$AROH_ETC/cc-deployment-key" ] && [ ! -L "$AROH_ETC/cc-deployment-key" ]; then
+    # The tool strips the space around the token, so the render does too.
+    cc_depl_key="$(tr -d '[:space:]' < "$AROH_ETC/cc-deployment-key")"
+    [[ "$cc_depl_key" =~ ^cc_depl_[A-Za-z0-9_-]+$ ]] || fail "$AROH_ETC/cc-deployment-key does not hold a deployment key"
+    cc_router_depl=true
+    cache[cc-org-key]=""
+    note "the Router hop presents the deployment key of this box. The org key is not rendered."
+  else
+    note "aroh-cc-deployment-key is on, but this boot has not proven the deployment arm yet (deploy.sh step 5b). The org key stays."
+  fi
+fi
 # The Outlook connect (task 6209): ON only when the metadata says `on`. A
 # missing key is OFF. The code has no member list for Outlook, so with the
 # secrets every member of every org on the box may connect. OFF pins both
@@ -121,15 +234,218 @@ outlook_connect="$(md_key instance/attributes/aroh-outlook-connect)" || exit 1
 case "${outlook_connect:-off}" in on) outlook_connect=true ;; off) outlook_connect=false ;; *) fail "aroh-outlook-connect must be on or off" ;; esac
 if [ "$outlook_connect" != true ]; then cache[outlook-oauth-id]=""; cache[outlook-oauth-secret]=""; fi
 if [ "$gmail_connect" = true ] || [ "$outlook_connect" = true ]; then email_sync=true; else email_sync=false; fi
+
+# The server CA of Cloud SQL: a public certificate, so 0644. It is written
+# before the env files, because the sign-up check below asks the database.
+install -d -m 0755 "$AROH_ETC"
+if ca="$(fetch sql-server-ca)"; then
+  case "$ca" in -----BEGIN\ CERTIFICATE-----*) ;; *) fail "the secret $prefix-sql-server-ca is not a PEM certificate" ;; esac
+  printf '%s\n' "$ca" > "$AROH_ETC/sql-server-ca.pem.tmp"
+  chmod 0644 "$AROH_ETC/sql-server-ca.pem.tmp"
+  mv "$AROH_ETC/sql-server-ca.pem.tmp" "$AROH_ETC/sql-server-ca.pem"
+  note "wrote $AROH_ETC/sql-server-ca.pem"
+else
+  missing="$missing $prefix-sql-server-ca(HTTP $(cat "$err_file"))"
+fi
+
+# Public self-serve signup (task 6336). `on` renders SELF_SERVE_SIGNUP_ENABLED=true
+# in BOTH the workbench and the gateway env, so the two halves agree. A missing
+# key is off.
+self_signup="$(md_key instance/attributes/aroh-self-signup)" || exit 1
+case "${self_signup:-off}" in on) self_signup=true ;; off) self_signup=false ;; *) fail "aroh-self-signup must be on or off" ;; esac
+# What the metadata asks for, before the arm gate below. The fail-closed org
+# key reads it (below the demo AI).
+signup_key="$self_signup"
+# signup_db_fact: does the tenant database hold a sign-up org? It prints
+# `yes`, `no` or `unknown`, and it never stops the render. A sign-up org is a
+# row with signup_core_seats set (only the sign-up writes it, migration 198).
+# The fact lives in Cloud SQL, so it outlives a rebuilt VM and its marker.
+#   - no tenant database, or no organization table yet (a new stack): `no`,
+#   - a query that cannot run (no route, no CA, a bad password): `unknown`.
+# The caller reads `unknown` as "sign-up has been on" (fail closed).
+signup_db_fact() {
+  local ca="$AROH_ETC/sql-server-ca.pem" out
+  if [ ! -s "$ca" ] || [ -z "${cache[db-owner-password]:-}" ]; then printf unknown; return 0; fi
+  # q DB: the SQL on stdin, the one value on stdout. The password goes in the
+  # env of psql, never on its command line.
+  q() {
+    PGHOST="$sql_ip" PGPORT=5432 PGUSER="$AROH_SQL_OWNER" PGPASSWORD="${cache[db-owner-password]}" \
+      PGSSLMODE="$sslmode" PGSSLROOTCERT="$ca" PGCONNECT_TIMEOUT=10 \
+      timeout 30 psql -X -tA -q -v ON_ERROR_STOP=1 -v db="$AROH_SQL_TENANT_DB" -d "$1" 2>/dev/null | tr -d '\r' | tail -1
+  }
+  out="$(q postgres <<< "SELECT count(*) FROM pg_database WHERE datname = :'db';")" || { printf unknown; return 0; }
+  case "$out" in 0) printf no; return 0 ;; 1) ;; *) printf unknown; return 0 ;; esac
+  out="$(q "$AROH_SQL_TENANT_DB" <<< "SELECT to_regclass('public.organization') IS NOT NULL;")" || { printf unknown; return 0; }
+  case "$out" in f) printf no; return 0 ;; t) ;; *) printf unknown; return 0 ;; esac
+  out="$(q "$AROH_SQL_TENANT_DB" <<< "SELECT EXISTS (SELECT 1 FROM organization WHERE signup_core_seats IS NOT NULL);")" \
+    || { printf unknown; return 0; }
+  case "$out" in t) printf yes ;; f) printf no ;; *) printf unknown ;; esac
+}
+load db-owner-password 0
+signup_db="$(signup_db_fact)"
+case "$signup_db" in yes|no) ;; *) signup_db=unknown ;; esac
+[ "$signup_db" = no ] || note "the tenant database says sign-up orgs: $signup_db"
+# Each org pays for its own AI only while the Router presents the deployment
+# key: the Console then bills the Console org of each member, as on Metorite.
+# With the org key, every org's chat would bill Dewin. So signup stays off
+# until this boot proved the arm. (An Aroh difference that the infra forces:
+# Metorite has no org key in the Router hop.)
+if [ "$self_signup" = true ] && [ "$cc_router_depl" != true ]; then
+  self_signup=false
+  note "aroh-self-signup is on, but the deployment-key arm is not armed. Signup stays off, so no stranger bills the org key."
+fi
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
 # refuses it, so this path never turns either on for every org.
+# The Kaveri demo playground (AROH-DEMO S7, task 6286): ON only on a demo
+# stack (seed_mode allows `demo` in the test project only) whose metadata key
+# aroh-demo-playground is exactly `on`. Any other value, or no key, is OFF.
+# The key is read only on a demo stack, so production reads nothing new.
+# ON adds the Kaveri org id of gcp.conf to the CRM and Knowledge lists, and
+# writes it as the only org of Team chats, Studio and the company map. It
+# also turns on the artifact registry and the calendar events of the box.
+# It never touches ASSISTANT_CHAT_SUMMARY_ORGS: that list spends model credits.
+# Production has its own path (AROH-DEMO S11, task 6309). With seed mode
+# none, the render reads only the key aroh-demo-playground-prod, never the
+# test key. Exactly `on`, on the VM aroh-prod-1 in the project aroh-prod
+# with ACB_ENV=prod, turns on the same Kaveri lines. The demo AI is never
+# read there. The key aroh-demo-prod-boxwide (below) sets DEMO_ON, which no
+# template line reads now: the artifact registry and the calendar events are
+# on for every org (task 6359).
+demo_org=""
+demo_where=""
+if [ "$seed" = none ]; then
+  playground="$(md_key instance/attributes/aroh-demo-playground-prod && printf x)" || exit 1
+  playground="${playground%x}"
+  if [ "$playground" = on ]; then
+    vm_name="$(md_key instance/name)" || exit 1
+    vm_project="$(md_key project/project-id)" || exit 1
+    vm_env="$(acb_env)" || exit 1
+    if [ "$vm_name" = aroh-prod-1 ] && [ "$vm_project" = aroh-prod ] && [ "$vm_env" = prod ]; then
+      [[ "${AROH_DEMO_ORG_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+        || fail "AROH_DEMO_ORG_ID in gcp.conf is not an org id"
+      demo_org="$AROH_DEMO_ORG_ID"
+      demo_where='prod'
+    else
+      note "no playground flags: this VM is '${vm_name:-none}' in '${vm_project:-none}', not aroh-prod-1 in aroh-prod with ACB_ENV=prod"
+    fi
+  fi
+fi
+if [ "$seed" = demo ]; then
+  # The "x" keeps a trailing newline, so only the exact value `on` passes.
+  playground="$(md_key instance/attributes/aroh-demo-playground && printf x)" || exit 1
+  playground="${playground%x}"
+  if [ "$playground" = on ]; then
+    # The VM check of deploy.sh step 8e: the test VM of gcp.conf only. A
+    # second VM in the test project renders the playground OFF.
+    vm_name="$(md_key instance/name)" || exit 1
+    if [ "$vm_name" = "$AROH_VM" ] && [ "$vm_name" = aroh-app-test ]; then
+      [[ "${AROH_DEMO_ORG_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+        || fail "AROH_DEMO_ORG_ID in gcp.conf is not an org id"
+      demo_org="$AROH_DEMO_ORG_ID"
+      demo_where='test'
+    else
+      note "no playground flags: this VM is '${vm_name:-none}', not the test VM aroh-app-test"
+    fi
+  fi
+fi
+# DEMO_ON: true on the test path, and on the production path only when a
+# SECOND key, aroh-demo-prod-boxwide, is exactly `on`. The key is read only
+# inside the open production path. infra.sh never writes it. Since task 6359
+# no template line reads DEMO_ON: the artifact registry and the calendar
+# events are on for every org of every box.
+demo_on=false
+if [ "$demo_where" = test ]; then
+  demo_on=true
+elif [ "$demo_where" = prod ]; then
+  boxwide="$(md_key instance/attributes/aroh-demo-prod-boxwide && printf x)" || exit 1
+  boxwide="${boxwide%x}"
+  if [ "$boxwide" = on ]; then
+    demo_on=true
+    note "aroh-demo-prod-boxwide is on: DEMO_ON is true"
+  fi
+fi
+# with_org LIST ORG: the comma LIST with ORG added once. An empty ORG keeps LIST.
+with_org() {
+  [ -n "$2" ] || { printf '%s' "$1"; return 0; }
+  case ",$1," in *",$2,"*) printf '%s' "$1" ;; *) printf '%s' "${1:+$1,}$2" ;; esac
+}
 crm_orgs="$(org_ids aroh-crm-orgs)" || exit 1
+crm_orgs="$(with_org "$crm_orgs" "$demo_org")"
 if [ -n "$crm_orgs" ]; then crm_enabled=true; else crm_enabled=false; fi
 knowledge_orgs="$(org_ids aroh-knowledge-orgs)" || exit 1
+knowledge_orgs="$(with_org "$knowledge_orgs" "$demo_org")"
 if [ -n "$knowledge_orgs" ]; then knowledge_enabled=true; else knowledge_enabled=false; fi
 label="$(deployment_label)"
 env_name="$(acb_env)"
+# The demo AI of the Kaveri playground (AROH-DEMO S10, task 6305). It works
+# only inside the playground gate above: $demo_org is set only on the test VM
+# of a demo stack whose key aroh-demo-playground is `on`. There, AROH_DEMO_AI
+# of gcp.conf picks the model path of the Console:
+#   off     no change (the default),
+#   vendor  a vendor key that a person connects in the operator console,
+#   vertex  Gemini on Vertex, signed with the identity of the VM.
+# Both `vendor` and `vertex` turn on the AI lists for the Kaveri org only.
+# They also turn on ROUTER_SERVING_ENABLED and JOB_QUEUE, and these two reach
+# every org of the test box, as aroh-router-serving=on does (task 5952).
+# `vertex` also names the project in the env of the Console. Another value
+# stops the render. Outside the gate the setting is not read, so the
+# production VM (seed none) renders as before. The cap of the email model
+# calls is not touched: it binds every org of the box. DEMO_PLAYGROUND.md §5.
+# 🔴 OWNER ONLY: EMAIL_INSIGHTS and ASSISTANT_CHAT_SUMMARY_ORGS cost money.
+# A change from off needs a named approver on task 6305 first.
+demo_ai=off
+# The test path only: production never reads AROH_DEMO_AI (S11).
+if [ "$demo_where" = test ]; then
+  case "${AROH_DEMO_AI:-off}" in
+    off|vendor|vertex) demo_ai="${AROH_DEMO_AI:-off}" ;;
+    *) fail "AROH_DEMO_AI in gcp.conf must be off, vendor or vertex" ;;
+  esac
+fi
+demo_ai_on=false
+demo_ai_orgs=""
+vertex_project=""
+vertex_location=""
+if [ "$demo_ai" != off ]; then
+  demo_ai_on=true
+  demo_ai_orgs="$demo_org"
+  # The Router hop is a switch of the whole box, and so is JOB_QUEUE.
+  router_serving=true
+  if [ "$demo_ai" = vertex ]; then
+    vertex_project="$AROH_DEMO_PROJECT"
+    vertex_location=global
+  fi
+  # The hop needs the org key of the Console. With no key, every AI call
+  # fails as it does with the hop off, so say it here.
+  load cc-org-key 1
+  [ -n "${cache[cc-org-key]}" ] \
+    || note "the demo AI is $demo_ai, but the secret $prefix-cc-org-key is missing. Every AI call fails until a person adds it (DEMO_PLAYGROUND.md §5)."
+  note "the demo AI is $demo_ai: the AI lists name Kaveri only, and the Router hop and the job worker serve every org of the box"
+fi
+# Sign-up is or was on (task 6336). Three sources say so: the key, the marker
+# and the tenant database (signup_db above). The database outlives a rebuilt
+# VM, and a `yes` there writes the marker again. The marker stays when sign-up
+# goes off, because the sign-up orgs stay. Only a person removes it, after
+# removing those orgs. A new VM has no $AROH_ETC yet (the render makes it).
+signup_marker="$AROH_ETC/signup-was-on"
+if { [ "$signup_key" = true ] || [ "$signup_db" = yes ]; } && [ ! -e "$signup_marker" ]; then
+  install -d -m 0755 "$AROH_ETC"
+  ( umask 022; : > "$signup_marker" )
+fi
+signup_seen=false
+if [ "$signup_key" = true ] || [ -e "$signup_marker" ] || [ "$signup_db" != no ]; then signup_seen=true; fi
+# The org key fails CLOSED once sign-up has been on (task 6336, review P0 of
+# PR #4614). The Router bills every org of the box to the Console org of the
+# org key (Dewin). So on a boot where the deployment arm is not proven, the
+# render blanks the org key and turns the Router hop off. A database that
+# cannot answer counts as "has been on". Every org, Dewin too, then gets no AI
+# until a good step 5b renders again. The file $AROH_RUN/cc-org-key for
+# cc_key.sh is written above, so step 5b still runs.
+if [ "$signup_seen" = true ] && [ "${cc_router_depl:-false}" != true ]; then
+  cache[cc-org-key]=""
+  router_serving=false
+  note "sign-up is or was on, and the deployment arm is not proven on this boot: the org key is not rendered and the Router hop is off, so no org gets AI"
+fi
 declare -A var=(
   [APP_URL]="https://app.$base"
   [API_URL]="https://api.$base"
@@ -143,24 +459,39 @@ declare -A var=(
   [TENANT_DB]="$AROH_SQL_TENANT_DB"
   [CONSOLE_DB]="$AROH_SQL_CONSOLE_DB"
   [DEMO_EMAIL]="$demo_email"
+  [ALLOWED_EMAIL_DOMAIN]="${email_domain:-fracktal.in}"
   [BRAND]="$AROH_BRAND"
   [DEPLOYMENT_LABEL]="$label"
   [EMAIL_OTP_ENABLED]="$email_otp"
+  [MICROSOFT_VERIFIED_DOMAIN]="$ms_verified"
   [EMAIL_OTP_FROM]="no-reply@$base"
   [ACB_ENV]="$env_name"
   [EMAIL_GMAIL_CONNECT]="$gmail_connect"
   [EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"
   [EMAIL_SYNC_ENABLED]="$email_sync"
+  [SELF_SERVE_SIGNUP]="$self_signup"
   [ROUTER_SERVING_ENABLED]="$router_serving"
+  [CC_DEPLOYMENT_KEY]="${cc_depl_key:-}"
+  [CC_ROUTER_USES_DEPLOYMENT_KEY]="${cc_router_depl:-false}"
   [CRM_ENABLED]="$crm_enabled"
   [CRM_ORGS]="$crm_orgs"
   [KNOWLEDGE_ENABLED]="$knowledge_enabled"
   [KNOWLEDGE_ORGS]="$knowledge_orgs"
+  [DEMO_ORGS]="$demo_org"
+  [DEMO_ON]="$demo_on"
+  [DEMO_AI_ON]="$demo_ai_on"
+  [DEMO_AI_ORGS]="$demo_ai_orgs"
+  [VERTEX_PROJECT]="$vertex_project"
+  [VERTEX_LOCATION]="$vertex_location"
+  [LINK_DOWNLOAD_ON]="${link_download:-false}"
+  [WA_GROUP_TRIAL_SECRET]="${wa_secret:-}"
 )
 
-# render TEMPLATE TARGET: fill each placeholder, then write TARGET in place.
+# render TEMPLATE TARGET [OVERLAY...]: fill each placeholder, merge each
+# OVERLAY (overlay above), then write TARGET in place.
 render() {
-  local tpl="$1" target="$2" out line pre kind arg rest val
+  local tpl="$1" target="$2" out line pre kind arg rest val ov
+  shift 2
   out="$(mktemp -p "$AROH_RUN")"
   while IFS= read -r line || [ -n "$line" ]; do
     # A comment passes as it is. The header of each template names the
@@ -182,6 +513,8 @@ render() {
     printf '%s\n' "$rest$line" >> "$out"
   done < "$tpl"
   if [ -n "$missing" ]; then rm -f "$out"; return 0; fi
+  for ov in "$@"; do overlay "$out" "$ov"; done
+  wa_door_gate "$out"
   # acb writes the file, not root. The target is in a tree that acb owns, so
   # a symlink there could point root at any file. As acb, it can reach only
   # what acb can write already. `cat >` writes in place: the inode stays (see
@@ -193,25 +526,66 @@ render() {
   note "wrote $target"
 }
 
-render "$GCP_DIR/env/app.env.template" "$APP/.env"
+# overlay OUT FILE: each KEY=VALUE line of FILE replaces the line of KEY in
+# OUT, or goes at the end when OUT has no such line. A comment and a blank
+# line of FILE pass over. A line that is not KEY=VALUE, or a value with a
+# character outside the closed set, stops the render: an overlay never
+# carries a placeholder, a quote or a space.
+overlay() {
+  local out="$1" file="$2" line key merged
+  [ -f "$file" ] || { rm -f "$out"; fail "the overlay $file is missing"; }
+  merged="$(mktemp -p "$AROH_RUN")"
+  cp "$out" "$merged"
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
+    # The files hold the secrets of the render, so none stays behind a fail.
+    [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_.,=*:-]*)$ ]] \
+      || { rm -f "$merged" "$merged.n" "$out"; fail "$file: not KEY=VALUE: ${line:0:60}"; }
+    key="${BASH_REMATCH[1]}"
+    if grep -q "^$key=" "$merged"; then
+      awk -v k="$key" -v l="$line" 'index($0, k "=") == 1 { print l; next } { print }' "$merged" > "$merged.n"
+      mv "$merged.n" "$merged"
+    else
+      printf '%s\n' "$line" >> "$merged"
+    fi
+  done < "$file"
+  mv "$merged" "$out"
+}
+
+# wa_door_gate OUT: the secret of the WhatsApp link service (AROH-WA, task
+# 6398) stays in OUT only when OUT, with each overlay merged, opens an org in
+# both TEAM_CHATS_CONNECT_ORGS and TEAM_CHATS_ORGS (`*` or an org id, lib.sh
+# opens_an_org). Else the line goes empty. A
+# gateway that holds the secret with a closed flag answers a SIGNED 404, and
+# the service then lets WhatsApp forget the message for good. With no secret,
+# the gateway answers a plain 404, and the service holds each message. The
+# parity guard below can hold back the overlay that opens the flags.
+wa_door_gate() {
+  local out="$1"
+  grep -q '^WA_GROUP_TRIAL_SECRET=.' "$out" || return 0
+  if opens_an_org "$(val TEAM_CHATS_CONNECT_ORGS "$out")" && opens_an_org "$(val TEAM_CHATS_ORGS "$out")"; then return 0; fi
+  awk 'index($0, "WA_GROUP_TRIAL_SECRET=") == 1 { print "WA_GROUP_TRIAL_SECRET="; next } { print }' "$out" > "$out.n"
+  mv "$out.n" "$out"
+  note "!! the env opens no connect flag of Team chats: the secret of the WhatsApp link service is not rendered, and the service holds each message"
+}
+
+# The parity guard (task 6346, review P1). The overlays open paid AI paths for
+# every org of the box. While the Router hop presents the org key of Dewin,
+# the Console bills Dewin for each org (router_credential() returns the org
+# key first). So no overlay is merged until this render presents the
+# deployment key. deploy.sh step 5b renders again after it proves the arm.
+if [ "${cc_router_depl:-false}" != true ] && [ -n "${parity_overlays[*]+x}${parity_wb[*]+x}" ]; then
+  parity_overlays=()
+  parity_wb=()
+  note "the parity overlays wait for the deployment arm: no overlay this render (deploy.sh step 5b)"
+fi
+render "$GCP_DIR/env/app.env.template" "$APP/.env" ${parity_overlays[@]+"${parity_overlays[@]}"}
 render "$GCP_DIR/env/customer_console.env.template" "$APP/apps/services/customer_console/.env"
-render "$GCP_DIR/env/workbench.env.local.template" "$APP/workbench/control_plane/.env.local"
+render "$GCP_DIR/env/workbench.env.local.template" "$APP/workbench/control_plane/.env.local" ${parity_wb[@]+"${parity_wb[@]}"}
 render "$GCP_DIR/env/operator_console.env.local.template" "$APP/workbench/operator_console/.env.local"
 # The MCP edge (AROH-7b, task 4927). systemd reads this file as root, and the
 # edge, a DynamicUser, cannot open it.
 render "$GCP_DIR/env/agent_edge.env.template" "$APP/apps/services/agent_edge/.env"
-
-# The server CA of Cloud SQL: a public certificate, so 0644.
-install -d -m 0755 "$AROH_ETC"
-if ca="$(fetch sql-server-ca)"; then
-  case "$ca" in -----BEGIN\ CERTIFICATE-----*) ;; *) fail "the secret $prefix-sql-server-ca is not a PEM certificate" ;; esac
-  printf '%s\n' "$ca" > "$AROH_ETC/sql-server-ca.pem.tmp"
-  chmod 0644 "$AROH_ETC/sql-server-ca.pem.tmp"
-  mv "$AROH_ETC/sql-server-ca.pem.tmp" "$AROH_ETC/sql-server-ca.pem"
-  note "wrote $AROH_ETC/sql-server-ca.pem"
-else
-  missing="$missing $prefix-sql-server-ca(HTTP $(cat "$err_file"))"
-fi
 
 # The public facts that deploy.sh prints. No secret.
 {

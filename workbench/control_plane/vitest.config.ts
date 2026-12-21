@@ -12,6 +12,8 @@ export default defineConfig({
     alias: {
       // The kit entry of a custom screen, as tsconfig.json maps it (L4a).
       "@cc/ui/blocks": fileURLToPath(new URL("./src/lib/artifactUiBlocks.ts", import.meta.url)),
+      // The map part of a screen (STU-MAPS MAPS-1a D3), as tsconfig.json maps it.
+      "@cc/ui/maps": fileURLToPath(new URL("./src/lib/studio/kit/maps.tsx", import.meta.url)),
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -76,7 +76,8 @@ class Insight:
 
 
 #: FOR KEY SHARE waits for a delete of the message that runs, and then finds no
-#: message. Without it, the foreign key check fails and the batch is lost.
+#: message. Without it, the foreign key check fails and the batch is lost. A
+#: message that a live delete marked ``deleted`` gets no insight (TC-WA-3).
 _ADD_SQL = f"""
 INSERT INTO team_channel_insights
        (organization_id, channel_id, message_id, kind, label, due_on, sure)
@@ -88,6 +89,7 @@ SELECT m.organization_id, m.channel_id, m.id, n.kind, n.label, n.due_on, n.sure
     ON m.organization_id = {_BOUND_ORG}
    AND m.channel_id = CAST(:cid AS uuid)
    AND m.id = n.message_id
+   AND m.kind <> 'deleted'
    FOR KEY SHARE OF m
 ON CONFLICT (organization_id, channel_id, message_id, kind) DO NOTHING
 """
@@ -118,6 +120,31 @@ SELECT i.id AS insight_id, i.kind AS insight_kind, i.label, i.due_on, i.sure, i.
 """
 
 
+#: The insights of the messages of a window, in each group that the member
+#: reads (TC-9b, §7.13.2). An item belongs to the day of its message.
+_DAY_SQL = f"""
+SELECT *
+  FROM (SELECT i.id AS insight_id, i.kind AS insight_kind, i.label, i.due_on, i.sure,
+               i.state, m.id, m.seq, m.channel_id, m.sent_at, m.kind, m.sender_label,
+               m.sender_address, left(m.body, {EXCERPT}) AS body, m.media_name, m.edited,
+               row_number() OVER (PARTITION BY i.channel_id
+                                  ORDER BY m.sent_at DESC NULLS LAST, m.seq DESC, i.kind) AS place
+          FROM team_channel_insights i
+          JOIN team_channel_messages m
+            ON m.organization_id = i.organization_id
+           AND m.channel_id = i.channel_id
+           AND m.id = i.message_id
+         WHERE i.organization_id = {_BOUND_ORG}
+           AND i.channel_id = ANY (CAST(:ids AS uuid[]))
+           AND m.sent_at >= :start
+           AND m.sent_at < :end
+           AND m.kind <> 'deleted'
+           AND {RECENT}) r
+ WHERE r.place <= {ROWS}
+ ORDER BY r.channel_id, r.sent_at, r.seq, r.insight_kind
+"""
+
+
 async def add(db: Any, channel_id: str, found: Sequence[NewInsight]) -> int:
     """Store what the job found in one batch, and give the count. A message
     that is gone, and an insight that is there already, add no row."""
@@ -136,6 +163,29 @@ async def close(db: Any, channel_id: str, ids: Sequence[str]) -> int:
         return 0
     return int((await _execute(
         db, _CLOSE_SQL, {"cid": channel_id, "ids": list(ids)})).rowcount or 0)
+
+
+def _insight(row: Any) -> Insight:
+    m = row._mapping
+    return Insight(id=str(m["insight_id"]), kind=m["insight_kind"], label=m["label"],
+                   due_on=m["due_on"], sure=bool(m["sure"]), state=m["state"],
+                   message=chat_messages._message(row))
+
+
+async def read_day(db: Any, channels: Sequence[ReadableChannel], start: datetime,
+                   end: datetime) -> dict[str, tuple[Insight, ...]]:
+    """The insights whose message came from *start* up to *end*, in each group
+    of *channels*, oldest message first. At most :data:`ROWS` of each group,
+    the newest ones."""
+    if not channels:
+        return {}
+    rows = (await db.execute(text(_DAY_SQL), {
+        "ids": [c.id for c in channels], "start": start, "end": end})).all()
+    out: dict[str, list[Insight]] = {}
+    for row in rows:
+        found = _insight(row)
+        out.setdefault(found.message.channel_id, []).append(found)
+    return {k: tuple(v) for k, v in out.items()}
 
 
 async def read(db: Any, channel: ReadableChannel) -> tuple[Insight, ...]:

@@ -11,6 +11,7 @@ import { productName } from "@/lib/brand";
 
 import ConnectionList from "../components/ConnectionList";
 import { GuideSteps, GuideTrouble } from "../components/ConnectGuideModal";
+import { DOWNLOAD_LABEL } from "../components/ConnectorDownloadButton";
 import {
   LIVE_POLL_DEADLINE_MS,
   LIVE_POLL_MS,
@@ -136,9 +137,9 @@ describe("the Download button", () => {
       createElement(GuideSteps, { kind: "tally", downloadHref: "https://x.test/installer", onCopy: noop }),
     );
     const off = renderToStaticMarkup(createElement(GuideSteps, { kind: "tally", downloadHref: null, onCopy: noop }));
-    expect(on).toContain(">Download<");
+    expect(on).toContain(`>${DOWNLOAD_LABEL}<`);
     expect(on).toContain('href="https://x.test/installer"');
-    expect(off).not.toContain(">Download<");
+    expect(off).not.toContain(DOWNLOAD_LABEL);
     expect(off).toContain("Copy these steps");
   });
   it("is passed only with the download signal of the connections read", () => {
@@ -183,7 +184,8 @@ describe("the Add-menu entries", () => {
     const guides = PAGE_TSX.indexOf("...guides.map(");
     expect(pair).toBeGreaterThan(-1);
     expect(guides).toBeGreaterThan(pair);
-    expect(PAGE_TSX).toMatch(/const guides = guideEntries\(linkOn, api\.connectGuideOn\(list\.data\)\)/);
+    expect(PAGE_TSX).toMatch(/const guideFlag = api\.connectGuideOn\(list\.data\);/);
+    expect(PAGE_TSX).toMatch(/const guides = useMemo\(\(\) => guideEntries\(linkOn, guideFlag\), \[linkOn, guideFlag\]\);/);
     expect(PAGE_TSX).not.toMatch(/getConnectGuideFlag/);
   });
 });

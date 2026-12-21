@@ -36,9 +36,9 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 
 ## The download door of the program (WS-LNK LNK-5)
 
-- `connector_download.py` holds three public routes, all `GET`: `/connectors/download/manifest` (the update file), `/connectors/download/manifest.sig` (its detached Ed25519 signature, 64 raw bytes) and `/connectors/download/installer`. `EdgeGate` answers first, so they also need `agent_access_enabled`.
+- `connector_download.py` holds four public routes, all `GET`: `/connectors/download/manifest` (the update file), `/connectors/download/manifest.sig` (its detached Ed25519 signature, 64 raw bytes) and `/connectors/download/installer` and `/connectors/download/installer-macos` (the file `tally-bridge-setup.pkg`). `EdgeGate` answers first, so they also need `agent_access_enabled`.
 - Each route serves ONE fixed file name of the folder that `CONNECTOR_DIST_DIR` names. No route has a path parameter, and the code reads no query. A link, a directory or a file over its cap is not served.
-- Each route answers 404 while `LINK_DOWNLOAD_ON` is off, while the folder is unset, or when the file is missing. `acb_auth.connector_download` is the one reader of the flag and the folder. The module names no organization, because the files are the same for everyone.
+- Each route answers 404 while `LINK_DOWNLOAD_ON` is off (the macOS route also needs `LINK_DOWNLOAD_MACOS_ON`), while the folder is unset, or when the file is missing. `acb_auth.connector_download` is the one reader of the flag and the folder. The module names no organization, because the files are the same for everyone.
 - The gateway and the edge read the flag from their own env. The runbook step before the flip is a `curl -I` on the installer path of the edge. Advice for the Windows job: hash the installer again from the handle that it executes. Or write it to a folder that only SYSTEM can write.
 - The edge is not a trust boundary here. The program checks the signature with its pinned key. The paths equal `update/check.py` of the program. Fence: `tests/unit/test_connector_download.py`.
 
@@ -67,6 +67,11 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - The edge does not read `FORGE_ORGS`. A 404 here would also drop the stop orders.
 - The door tries the gateway once, and it adds no limiter (rule 8). A log line holds no value and no key of the body.
 - Fences: `tests/unit/test_foreman_door.py` and `tests/unit/test_foreman_door_r8.py`.
+- FORGE-W12a: `foreman_map_door.py` holds `GET /foreman/map`, the one read of the Foreman screen. It takes the token check of `foreman_door._caller`. Then the dark flag, the scope `box:runner`, no query, the signing key and one signed GET.
+- The gateway calls the map read and the machines read. The door shapes them with `tools.agent_map` and `tools.agent_machines`, and the answer holds only `map` and `machines`.
+- ⚠️ The door masks each address in each string of the answer (`foreman_map_door.masked`, as `a...@example.com`). The two MCP tools stay as they are.
+- A value that is the address of the member of the box alone becomes the word `you`. The gateway sends that address as `me`, and the door never sends it on. An address inside a longer text stays masked, the own one too.
+- Fences: `tests/unit/test_foreman_map_door.py` and `tests/unit/test_foreman_map_door_r8.py`.
 
 ## The MCP endpoint (EA-3b-1 and EA-3b-2)
 

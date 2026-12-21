@@ -35,6 +35,7 @@ import {
 } from "@/lib/accountSwitch";
 import {
   FORGET_TIMEOUT_MS,
+  BRAVE_PUSH_SETTINGS,
   base64UrlToBytes,
   currentSubscription,
   disablePush,
@@ -864,5 +865,81 @@ describe("fetchPublicKey carries interrupts (PUSH-ASK)", () => {
   it.each([[true, true], [false, false], [undefined, false], ["yes", false]])("interrupts %s reads %s", async (sent, want) => {
     fakeBrowser({ fetchImpl: async () => Response.json({ public_key: KEY, interrupts: sent }) });
     expect(await fetchPublicKey()).toEqual({ kind: "key", key: KEY, prompt: false, interrupts: want });
+  });
+});
+
+// ── Each failure names its cause (task 6379) ────────────────────────────────
+
+describe("a failed enable names the step that failed", () => {
+  const pushServiceError = () => new DOMException("Registration failed - push service error", "AbortError");
+  const failed = async () => {
+    const res = await enablePush(async () => false);
+    if (res.ok) throw new Error("expected a failure");
+    return res;
+  };
+  const asBrave = () => Object.assign(navigator, { brave: { isBrave: async () => true } });
+
+  it("Brave, subscribe rejects: the cause, the setting, and the address to copy", async () => {
+    const b = fakeBrowser();
+    asBrave();
+    b.subscribe.mockRejectedValueOnce(pushServiceError());
+    const res = await failed();
+    expect(res.message).toContain("Brave has push messaging turned off");
+    expect(res.message).toContain('"Use Google services for push messaging"');
+    expect(res.message).toContain("restart Brave");
+    expect(res.message).not.toContain("Try again");
+    expect(res.copy).toBe(BRAVE_PUSH_SETTINGS);
+    expect(res.copy).toBe("brave://settings/privacy");
+  });
+
+  it("another browser, subscribe rejects: the push service, and no address", async () => {
+    const b = fakeBrowser();
+    b.subscribe.mockRejectedValueOnce(pushServiceError());
+    const res = await failed();
+    expect(res.message).toContain("push service");
+    expect(res.message).not.toContain("Brave");
+    expect(res.message).not.toContain("Try again");
+    expect(res.copy).toBeUndefined();
+  });
+
+  it("the worker does not register: it says so, and subscribes nothing", async () => {
+    const b = fakeBrowser();
+    asBrave();
+    b.register.mockRejectedValueOnce(new DOMException("denied", "SecurityError"));
+    const res = await failed();
+    expect(res.message).toContain("background service");
+    expect(res.message).toContain("reload the page");
+    expect(res.copy).toBeUndefined();
+    expect(b.subscribe).not.toHaveBeenCalled();
+  });
+
+  it("the save throws: it says the server was not reached, and keeps the subscription", async () => {
+    const b = fakeBrowser({
+      fetchImpl: async (url) => {
+        if (url.endsWith("/public-key")) return Response.json({ public_key: KEY });
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    asBrave();
+    const res = await failed();
+    expect(res.message).toContain("could not reach the server");
+    expect(res.message).toContain("Check your connection");
+    expect(res.copy).toBeUndefined();
+    expect(b.unsubscribe).not.toHaveBeenCalled();
+  });
+
+  it("the key read throws: it says the server was not reached, not that push is not set up", async () => {
+    const b = fakeBrowser({
+      fetchImpl: async () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    const res = await failed();
+    expect(res.message).toContain("could not reach the server");
+    expect(b.register).not.toHaveBeenCalled();
+  });
+
+  it("a test push that cannot reach the server says so", () => {
+    expect(testMessage(0, null).message).toContain("could not reach the server");
   });
 });

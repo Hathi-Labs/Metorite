@@ -22,8 +22,12 @@ Rules that must stay true:
   because the same batch fails each time. A refused payment, the cap of the
   day and a call with no answer move nothing. Each one
   ends the job ``done``, and a later seed tries again.
-* **The member of the newest import pays** (``insight_batch``). With none, or
-  with no reader, no call runs.
+* **The member of the newest import pays** (``insight_batch``), when that
+  member is active. Else the active member who linked the group from Connect
+  WhatsApp pays (D-TCH-11a). With neither, or with no reader, no call runs.
+* **The cap of the day bounds a live group.** A live group never ends, so the
+  job calls the model each day for each busy group. At the cap the job ends
+  with ``daily_cap``, before the call, and the cursor does not move.
 * **No value in a log.** A line holds the count of the messages that it read,
   and it never says that an insight exists. A failure raises
   :class:`InsightsFailed` with a constant text and no link to the first error,
@@ -134,7 +138,8 @@ async def _store(org: str, claim: queue.Claim, channel_id: str, batch: Batch,
             return False
         # The row lock first. A remove of a person that ran after the read
         # makes the batch stale: the model may name that person (§5.1).
-        if not await chat_admin.batch_still_good(db, channel_id, batch.read_at):
+        if not await chat_admin.batch_still_good(db, channel_id, batch.read_at,
+                                                 batch.stamps):
             return False
         if not await store.move_insight_cursor(db, channel_id, was=batch.was, to=batch.to):
             return False

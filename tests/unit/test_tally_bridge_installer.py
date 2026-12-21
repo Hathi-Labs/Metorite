@@ -78,8 +78,15 @@ def test_a_runner_that_never_started_waits_for_nothing():
 
 def test_the_recovery_rule_word_for_word():
     assert service.recovery_commands() == [
-        ["sc", "failure", "TallyBridge", "reset=", "86400", "actions=",
-         "restart/5000/restart/15000/restart/60000"],
+        [
+            "sc",
+            "failure",
+            "TallyBridge",
+            "reset=",
+            "86400",
+            "actions=",
+            "restart/5000/restart/15000/restart/60000",
+        ],
         ["sc", "failureflag", "TallyBridge", "1"],
     ]
 
@@ -140,9 +147,13 @@ def test_a_stop_waits_for_open_requests_ten_seconds_at_most():
 def test_setup_link_writes_the_address_to_a_private_file(tmp_path, capsys):
     url_file = tmp_path / "setup-url.txt"
     args = cli.argparse.Namespace(
-        windows=False, settings_file=str(tmp_path / "s.json"),
-        dev_secret_file=str(tmp_path / "sec.json"), dev_copy_key_file=None,
-        wait=False, url_file=str(url_file))
+        windows=False,
+        settings_file=str(tmp_path / "s.json"),
+        dev_secret_file=str(tmp_path / "sec.json"),
+        dev_copy_key_file=None,
+        wait=False,
+        url_file=str(url_file),
+    )
     assert cli._setup_link(args) == 0
     text = url_file.read_text(encoding="utf-8")
     assert text.startswith("http://127.0.0.1:8765/setup?k=")
@@ -174,9 +185,15 @@ def _step(line: str) -> str:
 
 def test_the_install_steps_run_in_an_order_that_works():
     steps = [_step(ln) for ln in _section("Run")]
-    order = ["--startup auto install", "failure TallyBridge", "failureflag TallyBridge 1",
-             "apply-windows --windows", "start", "setup-link --windows --wait --url-file",
-             "--open-url"]
+    order = [
+        "--startup auto install",
+        "failure TallyBridge",
+        "failureflag TallyBridge 1",
+        "apply-windows --windows",
+        "start",
+        "setup-link --windows --wait --url-file",
+        "--open-url",
+    ]
     found = [next(i for i, s in enumerate(steps) if s.startswith(o)) for o in order]
     assert found == sorted(found), steps
 
@@ -205,7 +222,12 @@ def test_the_page_opens_as_the_person_who_signed_in():
 def test_the_uninstall_undoes_every_change():
     steps = [re.search(r'Parameters: "([^"]*)"', ln).group(1) for ln in _section("UninstallRun")]
     # TLY-3: the icon ends first, so its files are free.
-    assert steps == ["/F /IM tally_bridge_tray.exe", "stop", "remove", "uninstall-windows --windows"]
+    assert steps == [
+        "/F /IM tally_bridge_tray.exe",
+        "stop",
+        "remove",
+        "uninstall-windows --windows",
+    ]
     assert all("RunOnceId" in ln for ln in _section("UninstallRun"))
     assert _section("UninstallDelete") == [
         r'Type: filesandordirs; Name: "{commonappdata}\TallyBridge"',
@@ -265,8 +287,9 @@ def test_the_data_folder_is_for_admins_and_system_only():
     write, and inheritance from %ProgramData% stops. TLY-2: a user may not
     even read, because machine-scope DPAPI lets any reader unprotect the link
     credential in link.bin."""
-    assert ("GrantOnly = ' /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F"
-            " *S-1-5-32-544:(OI)(CI)F';") in ISS
+    assert (
+        "GrantOnly = ' /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F';"
+    ) in ISS
     # No right for Users anywhere. An upgrade removes the read right that an
     # earlier build gave, by name, before it resets the files.
     code = ISS.split("[Code]", 1)[1]
@@ -285,8 +308,13 @@ def test_a_fresh_install_never_follows_what_a_user_left_at_the_path():
     only, makes a new folder, closes it with no /T, then deletes children."""
     body = _pascal("function ProtectDataDir(Fresh: Boolean): String;")
     fresh = body.split("if Fresh or not DirExists(Dir) then", 1)[1].split("\n  end\n", 1)[0]
-    steps = ["DeleteFile(Dir)", "DelTree(Dir, True, True, True)", "CreateDir(Dir)",
-             "Icacls('\"' + Dir + '\"' + GrantOnly)", "DelTree(Dir + '\\*', False, True, True)"]
+    steps = [
+        "DeleteFile(Dir)",
+        "DelTree(Dir, True, True, True)",
+        "CreateDir(Dir)",
+        "Icacls('\"' + Dir + '\"' + GrantOnly)",
+        "DelTree(Dir + '\\*', False, True, True)",
+    ]
     at = [fresh.index(x) for x in steps]
     assert at == sorted(at), fresh
     assert "ForceDirectories" not in ISS and "/T" not in fresh
@@ -299,8 +327,12 @@ def test_a_fresh_install_never_follows_what_a_user_left_at_the_path():
 def test_an_upgrade_refuses_a_link_and_closes_the_folder_before_its_items():
     body = _pascal("function ProtectDataDir(Fresh: Boolean): String;")
     upgrade = body.split("\n  end\n", 1)[1]
-    steps = ["IsReparsePoint(Dir)", "Icacls('\"' + Dir + '\"' + GrantOnly)",
-             "/setowner *S-1-5-32-544 /T /C", "\\*\" /reset /T /C"]
+    steps = [
+        "IsReparsePoint(Dir)",
+        "Icacls('\"' + Dir + '\"' + GrantOnly)",
+        "/setowner *S-1-5-32-544 /T /C",
+        '\\*" /reset /T /C',
+    ]
     at = [upgrade.index(x) for x in steps]
     assert at == sorted(at), upgrade
     assert "BRIDGE_REPARSE_POINT = $400;" in ISS
@@ -382,9 +414,7 @@ def _scripts(job: dict) -> str:
 
 
 def _artifact(job: dict) -> dict:
-    (step,) = [
-        s for s in job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")
-    ]
+    (step,) = [s for s in job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
     return step["with"]
 
 
@@ -392,12 +422,13 @@ def test_one_hand_started_workflow_builds_for_both_systems():
     flow = _workflow()
     # YAML reads the key `on` as True.
     assert list(flow[True]) == ["workflow_dispatch"]
-    assert set(flow[True]["workflow_dispatch"]["inputs"]) == {"brand", "link_url", "version"}
+    assert set(flow[True]["workflow_dispatch"]["inputs"]) == {"brand", "version", "publish"}
     jobs = flow["jobs"]
     assert {name: job["runs-on"] for name, job in jobs.items()} == {
         "windows": "windows-latest",
         "macos": "macos-15",
         "checksums": "ubuntu-latest",
+        "publish": "ubuntu-latest",
     }
     assert "installer/build.ps1" in _scripts(jobs["windows"])
     assert "installer/macos/build_macos.sh" in _scripts(jobs["macos"])
@@ -427,8 +458,10 @@ def test_the_installer_file_names_take_the_product_name():
     assert "OutputBaseFilename={#SetupBase}-{#AppVersion}\n" in iss
     assert '#ifndef SetupBase\n  #define SetupBase "MetoriteConnectorSetup"\n#endif' in iss
     # CONN-9b (task 5856): the build also gives the shown name to the setup.
-    assert ('& $iscc "/DSetupBase=${product}ConnectorSetup" "/DProductName=$product"'
-            ' installer\\tally_bridge.iss') in build
+    assert (
+        '& $iscc "/DSetupBase=${product}ConnectorSetup" "/DProductName=$product"'
+        " installer\\tally_bridge.iss"
+    ) in build
     assert '#ifndef ProductName\n  #define ProductName "Metorite"\n#endif' in iss
     table = "; ".join(f'{key} = "{PRODUCT_NAMES[key]}"' for key in sorted(PRODUCT_NAMES))
     for text in (build, _scripts(_workflow()["jobs"]["windows"])):
@@ -451,6 +484,7 @@ def test_the_macos_job_names_the_package_of_the_brand():
         "apps/connectors/tally_bridge/dist/*Connector-${{",
         "steps.ver.outputs.version",
         "}}-arm64.pkg.sha256",
+        "apps/connectors/tally_bridge/dist/dist-macos.json",
     ]
 
 
@@ -471,11 +505,12 @@ def test_each_smoke_run_installs_a_file_that_the_build_makes():
     assert "dist/ArohConnectorSetup-0.0.1.exe" in pr
 
 
-def test_both_builds_take_the_link_default_of_the_dispatch():
+def test_both_builds_take_the_link_url_of_the_brand():
     text = (REPO / WORKFLOW).read_text(encoding="utf-8")
     assert "-LinkUrl $env:BRIDGE_LINK_URL" in text
     assert '-b "$BRIDGE_BRAND" -l "$BRIDGE_LINK_URL"' in text
-    assert text.count("BRIDGE_LINK_URL: ${{ inputs.link_url }}") == 3
+    assert text.count("BRIDGE_LINK_URL: ${{ steps.link.outputs.link_url }}") == 4
+    assert "inputs.link_url" not in text
 
 
 def test_bj2_a_server_2022_job_installs_the_build_and_runs_the_bc_reader():
@@ -492,3 +527,31 @@ def test_bj2_a_server_2022_job_installs_the_build_and_runs_the_bc_reader():
     assert "smoke.ps1 -Setup apps/connectors/tally_bridge/dist/ArohConnectorSetup-0.0.1.exe" in run
     assert "tests/unit/test_bc_*.py" in run
     assert "test_real_dpapi_round_trip_of_bc_bin" in run
+
+
+def test_a_metorite_build_says_metorite_in_each_name():
+    """CONN-10a (task 6329): with ``brand: metorite`` no shown name says Aroh,
+    and an Aroh build keeps "Aroh Connector"."""
+    from tally_bridge import brand as brand_mod
+
+    assert brand_mod.build_connector_name("metorite") == "Metorite Connector"
+    assert brand_mod.build_connector_name("aroh") == "Aroh Connector"
+    # The window title, the tray and the menu bar read connector_name().
+    saved = brand_mod._build_default
+    try:
+        brand_mod._build_default = lambda: "metorite"
+        brand_mod.use_setting(None)
+        assert brand_mod.connector_name() == "Metorite Connector"
+        assert "Aroh" not in brand_mod.connector_name()
+        brand_mod._build_default = lambda: "aroh"
+        assert brand_mod.connector_name() == "Aroh Connector"
+    finally:
+        brand_mod._build_default = saved
+    # The workflow dispatch offers metorite first and takes it by default.
+    inputs = _workflow().get("on", _workflow().get(True))["workflow_dispatch"]["inputs"]
+    assert inputs["brand"]["default"] == "metorite"
+    assert set(inputs["brand"]["options"]) == {"metorite", "aroh"}
+    # The smoke script holds no brand word: the title comes from the setup name.
+    smoke = (INSTALLER / "smoke.ps1").read_text(encoding="utf-8")
+    assert '$WindowTitle = ""' in smoke
+    assert "if (-not $WindowTitle) { $WindowTitle = $Shown }" in smoke

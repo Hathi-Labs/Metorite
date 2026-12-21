@@ -63,6 +63,7 @@ import {
   mapDetail,
 } from "./lib/api";
 import { type WaitRequest, nextWaitRequest, takenWait } from "./lib/askPerson";
+import { clearReady, markReadyOnOpen } from "./lib/agentReady";
 import {
   appliedMessage,
   newApplyKey,
@@ -1628,6 +1629,27 @@ function ProjectsWorkspace() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setWaitFor((cur) => (cur && cur.taskId !== (openTask?.id ?? null) ? null : cur));
   }, [openTask?.id]);
+
+  // FORGE-W8 (task 6065). To open a task is to see the result of its ended
+  // run, so the card stops saying Ready. ONE mark goes out for each end
+  // (`markReadyOnOpen`). A row with no `agent_ready` key sends nothing, so
+  // with the flag off no request goes out. A hover or a render sends nothing.
+  // A task that a link opens comes from the single read, which has no key.
+  // Then the loaded row of the same task gives it.
+  const openReadyRow = !openTask
+    ? null
+    : openTask.agent_ready
+      ? openTask
+      : (tasks.find((t) => t.id === openTask.id) ?? null);
+  const openReady = openReadyRow?.agent_ready ?? null;
+  useEffect(() => {
+    if (!openReadyRow || !openReady) return;
+    void markReadyOnOpen(openReadyRow, agentRunsApi.markSeen, (taskId, facts) => {
+      setTasks((current) => clearReady(current, taskId, facts));
+    });
+    // The end, not the object, decides a new mark.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openReadyRow?.id, openReady?.run_id, openReady?.ended_at]);
   const probeTaskId = tasks[0]?.id ?? null;
   useEffect(() => {
     if (waitProbed || !probeTaskId) return;

@@ -31,6 +31,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
+import PushCopyAddress from "@/components/PushCopyAddress";
 import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 import { otherAccountsStay } from "@/lib/accountSwitch";
@@ -77,6 +78,8 @@ export interface PushPromptPanelProps {
   phase: SheetPhase;
   /** A line under the body: why Turn on did not finish. */
   note?: string | null;
+  /** An address in the note that the member copies. */
+  copy?: string | null;
   onTurnOn: () => void;
   onLater: () => void;
   onNever: () => void;
@@ -90,7 +93,7 @@ export const DENIED_STEPS: readonly string[] = [
   "Allow notifications, then come back here.",
 ];
 
-export function PushPromptPanel({ kind, phase, note, onTurnOn, onLater, onNever, onClose }: PushPromptPanelProps) {
+export function PushPromptPanel({ kind, phase, note, copy, onTurnOn, onLater, onNever, onClose }: PushPromptPanelProps) {
   const desk = kind === "desk";
   const title = desk ? DESK_TITLE : PROMPT_TITLE;
   return (
@@ -148,6 +151,11 @@ export function PushPromptPanel({ kind, phase, note, onTurnOn, onLater, onNever,
             <p role="alert" className="mt-2 pl-6 text-destructive">
               {note}
             </p>
+          )}
+          {note && copy && (
+            <div className="mt-2 pl-6">
+              <PushCopyAddress value={copy} />
+            </div>
           )}
 
           <div className="mt-3 flex flex-wrap items-center gap-2 pl-6">
@@ -292,6 +300,7 @@ export default function PushPromptSheet({ ownChat, messageCount, streaming, visi
   const email = useAccess().access.email || null;
   const [phase, setPhase] = useState<SheetPhase>("ask");
   const [note, setNote] = useState<string | null>(null);
+  const [copy, setCopy] = useState<string | null>(null);
   // The check ran to its end. Without it, a re-render would check again.
   const decided = useRef(false);
   const stored = useRef<PromptState>({});
@@ -395,6 +404,7 @@ export default function PushPromptSheet({ ownChat, messageCount, streaming, visi
     const run = enablePush(otherAccountsStay);
     setPhase("working");
     setNote(null);
+    setCopy(null);
     void run.then(
       (res) => {
         if (res.ok) {
@@ -411,17 +421,19 @@ export default function PushPromptSheet({ ownChat, messageCount, streaming, visi
           void write({ denied_seen_at: new Date().toISOString() });
         } else if (res.reason !== "dismissed") {
           setNote(res.message);
+          setCopy(res.copy ?? null);
         }
       },
       () => {
         setPhase("ask");
-        setNote(`${productName()} could not turn on notifications. Try again.`);
+        setNote(`${productName()} could not turn on notifications. Reload the page, then turn them on again.`);
       },
     );
   }
 
   async function onLater() {
     setNote(null);
+    setCopy(null);
     await saveChoice(write, { snoozed_until: snoozeUntil(new Date()) }, {
       onSaved: close,
       onFailed: () => setNote(SAVE_FAILED),
@@ -430,6 +442,7 @@ export default function PushPromptSheet({ ownChat, messageCount, streaming, visi
 
   async function onNever() {
     setNote(null);
+    setCopy(null);
     await saveChoice(write, { never: true }, {
       onFailed: () => setNote(SAVE_FAILED),
       onSaved: () => {
@@ -459,6 +472,7 @@ export default function PushPromptSheet({ ownChat, messageCount, streaming, visi
       kind={kind}
       phase={phase}
       note={note}
+      copy={copy}
       onTurnOn={onTurnOn}
       onLater={onLater}
       onNever={onNever}

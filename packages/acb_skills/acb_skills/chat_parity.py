@@ -134,6 +134,12 @@ APP_OF: tuple[tuple[str, str], ...] = (
     ("/api/me/reach", "people"),
     # ACC-3b (task 4093): the integrations of the My access tab of People.
     ("/api/me/integrations", "people"),
+    # ORG-USAGE-3a (task 6261): the member's own usage page, Your usage, and its
+    # check. It is the usage report of Organisation (launch_surface.md section
+    # 12), so its debt sits with the admin read of the same counts. It is not
+    # in `settings`, because three fences pin the settings ceiling at 0
+    # (test_chat_parity.py and test_guidance_chat_tools.py).
+    ("/api/me/usage", "admin"),
     ("/api/knowledge", "knowledge"),
     ("/api/memory", "memory"),
     ("/api/chat/memories", "memory"),
@@ -176,6 +182,9 @@ APP_OF: tuple[tuple[str, str], ...] = (
     ("/api/studio", "studio"),
     # TC-4 (task 6038): the page Team chats. The gateway serves `/team-chats`.
     ("/api/team-chats", "team_chats"),
+    # STU-MAPS 11c (task 6242): the one map part of the shell. MAPS-1a (task 6249)
+    # serves `/maps` through `src/app/api/maps/[[...path]]/route.ts`.
+    ("/api/maps", "shell"),
 )
 
 
@@ -234,7 +243,8 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     # PAR-11 part a (task 4012): the chat list of the member, in the pack chat-threads.
     # PAR-11 part b (task 4013): who is in a chat, in the same pack.
     # PAR-11 part c (task 4014): the files of this chat, in the pack chat-files.
-    "P-7": ("Chat threads and the shell", ("chat", "shell"), (3115, 3903, 4012, 4013, 4014)),
+    # STU-MAPS MAPS-2 (task 6250): task 6297 builds the chat tool `map_route`, which pays the route of a screen.
+    "P-7": ("Chat threads and the shell", ("chat", "shell"), (3115, 3903, 4012, 4013, 4014, 6297)),
     # Task 4662: the read of the member's own access and of the AI tiers, in the
     # pack settings. PAR-14 (task 5117): the five deletes of the assistant profile.
     "P-8": ("Settings, Admin and Integrations", ("settings", "admin", "integrations"),
@@ -243,10 +253,12 @@ WAVES: dict[str, tuple[str, tuple[str, ...], tuple[int, ...]]] = {
     # PAR-9b (task 4816): the install POST of the consent screen.
     # STU-G16c-2 (task 5162): the files read and save of G8c, paid by the tools of G16a.
     "P-9": ("AI Studio", ("studio",), (3115, 4129, 4816, 4787, 5162)),
-    # TC-3b (task 6037, team_chats.md section 6): the pack team-chats. Its three tools read,
+    # TC-3b (task 6037, team_chats.md section 6): the pack team-chats. Its first three tools read,
     # so they cover three of the six rows. No task pays the change and the remove of a group, and
-    # no task pays the read of What happened (TC-5b).
-    "P-10": ("Team chats", ("team_chats",), (6037,)),
+    # no task pays the read of What happened (TC-5b). TC-WA-3b (task 6231) pays the groups, the
+    # link and the unlink of Connect WhatsApp (TC-WA-3, task 6218). TC-9b (task 6321) adds
+    # the day of the groups, a fourth read.
+    "P-10": ("Team chats", ("team_chats",), (6037, 6231, 6321)),
 }
 
 #: The kinds of a request that is not a member's act. An exemption names one.
@@ -332,18 +344,22 @@ TOOL_SOURCES: tuple[str, ...] = (
     # SW-31c (task 1531): the read and the save of the agent guidance, in the settings pack.
     "packages/acb_skills/acb_skills/guidance_tools.py",
     "packages/acb_skills/acb_skills/studio_tools.py",
-    # TC-3b (task 6037): the team-chats pack sends the three reads of the page Team chats.
+    # TC-3b (task 6037) and TC-9b (task 6321): the team-chats pack sends the four reads of the page Team chats.
     "packages/acb_skills/acb_skills/team_chat_tools.py",
+    # STU-MAPS MAPS-1b-i (task 6256): the maps pack reads the points of named CRM records.
+    "packages/acb_skills/acb_skills/map_tools.py",
 )
 
 #: An action -> the tool that sends its request to the gateway. A tuple
 #: gives the gateway route too, as ``"VERB /path"``, where the BFF route does
 #: not name it in a form the fence can read.
 COVERED: dict[str, str | tuple[str, str]] = {
-    # ── Team chats ── TC-3b (task 6037): the three reads of the page (TC-4, task 6038).
+    # ── Team chats ── TC-3b (task 6037): the reads of the page (TC-4, task 6038, and TC-9b, task 6321).
     "GET /api/team-chats": ("list_team_chats", "GET /team-chats"),
     "GET /api/team-chats/{}/messages": ("read_team_chat", "GET /team-chats/{}/messages"),
     "POST /api/team-chats/search": ("search_team_chats", "POST /team-chats/search"),
+    # TC-9b (task 6321): the day of each group, for the Daily brief of the page (TC-9c).
+    "GET /api/team-chats/day": ("team_chats_day", "GET /team-chats/day"),
     # ── Projects ──
     "GET /api/projects/nodes": "my_tasks_list_projects",
     # ── Tasks ──
@@ -997,6 +1013,17 @@ ALSO: dict[str, tuple[str, ...]] = {
 
 #: An action -> (kind, reason). The kind is a key of :data:`EXEMPT_KINDS`.
 EXEMPT: dict[str, tuple[str, str]] = {
+    # ── The map part (STU-MAPS 11c, task 6242) ──
+    "GET /api/maps/tiles/{}/{}/{}": (
+        "download",
+        "The bytes of one tile of our own street map, which the map part draws. It is no act of a member. "
+        "The chat draws a map through its own tool (STU-MAPS MAPS-1b).",
+    ),
+    "GET /api/maps/boundary/{}": (
+        "download",
+        "A boundary file that the map part draws: the official outline of India, its states or the "
+        "countries (CRX rule 7). It is no act of a member.",
+    ),
     # ── Integrations: local connector pairing (LNK-4, task 3661) ──
     "POST /api/integrations/connectors/pair/lookup": (
         "secret",
@@ -1181,6 +1208,31 @@ EXEMPT: dict[str, tuple[str, str]] = {
     "POST /api/team-chats/{}/import": (
         "file-upload",
         "The admin picks a newer file of the same group on the device. A model cannot hold the bytes.",
+    ),
+    # TC-WA-3 (task 6218, team_chats.md section 7.12.6): the pairing of the company number.
+    "GET /api/team-chats/whatsapp": (
+        "member-only",
+        "Pairing makes and ends a linked-device credential of the company number. The QR is "
+        "that credential, and it goes only to the browser of the admin who scans it. No agent "
+        "pairs a number (team_chats.md section 7.12.6).",
+    ),
+    "POST /api/team-chats/whatsapp/connect": (
+        "member-only",
+        "Pairing makes and ends a linked-device credential of the company number. The QR is "
+        "that credential, and it goes only to the browser of the admin who scans it. No agent "
+        "pairs a number (team_chats.md section 7.12.6).",
+    ),
+    "POST /api/team-chats/whatsapp/cancel": (
+        "member-only",
+        "Pairing makes and ends a linked-device credential of the company number. The QR is "
+        "that credential, and it goes only to the browser of the admin who scans it. No agent "
+        "pairs a number (team_chats.md section 7.12.6).",
+    ),
+    "POST /api/team-chats/whatsapp/disconnect": (
+        "member-only",
+        "Pairing makes and ends a linked-device credential of the company number. The QR is "
+        "that credential, and it goes only to the browser of the admin who scans it. No agent "
+        "pairs a number (team_chats.md section 7.12.6).",
     ),
     # ── Notes ──
     "GET /api/notes/meetings/{}/audio": (
@@ -1493,6 +1545,17 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "health",
         "The probe that confirms a sign-out. It reads the browser's own session.",
     ),
+    # ORG-USAGE-1 fix round 1 (task 6259): the check that draws the Usage tab.
+    "GET /api/admin/usage/status": (
+        "health",
+        "A probe with no data: it says only whether the usage report is on for this org and this "
+        "admin, so the page draws the Usage tab. The report read itself is a DEBT row of P-8.",
+    ),
+    "GET /api/me/usage/status": (
+        "health",
+        "A probe with no data: it says only whether the own usage page is on for this org and "
+        "this member, so the account menu draws Your usage. The own read is a DEBT row of P-8.",
+    ),
     "POST /api/accounts/{}": (
         "session",
         "Switches or signs out an account of this browser. The browser owns its session.",
@@ -1522,6 +1585,11 @@ EXEMPT: dict[str, tuple[str, str]] = {
     "POST /api/signup": (
         "session",
         "Creates an account and an organization. A person who signs up has no chat yet.",
+    ),
+    # Task 6206: the no-company screen asks whether signup is open.
+    "GET /api/signup/status": (
+        "session",
+        "Tells the no-company screen whether signup is open. The person has no company, so no chat.",
     ),
     # ── Integrations ──
     "GET /api/agent-access/requests/{}": (
@@ -1652,6 +1720,9 @@ DEBT: dict[str, str] = {
     # restores one. No chat tool sends either. A later chat tool pays both.
     "GET /api/studio/packages/{}/revisions": "P-9",
     "POST /api/studio/packages/{}/revisions/{}/revert": "P-9",
+    # STU-MAPS MAPS-2 slice A (task 6250): a screen asks one road route (`fetchRoute`). The chat tool
+    # `map_route` of slice B (task 6297) pays it, as a COVERED row.
+    "POST /api/maps/route": "P-7",
     # ── Tasks ──
     # The owner decides: retire the /tasks button, or build a tool with a card.
     "POST /api/tasks/ai/backfill-context": "P-1",
@@ -1825,6 +1896,15 @@ DEBT: dict[str, str] = {
     # decision of PAR-6b (task 3932).
     "GET /api/admin/integration-access": "P-8",
     "PUT /api/admin/integration-access/{}": "P-8",
+    # ORG-USAGE-1 (task 6259, launch_surface.md section 12): the usage report of
+    # Organisation, dark behind MEMBER_USAGE_ORGS. No chat tool reads it yet. A
+    # read of the counts in the org-admin pack pays it in P-8.
+    "GET /api/admin/usage/members": "P-8",
+    # ORG-USAGE-3a (task 6261, launch_surface.md section 12): the member's own
+    # usage counts, behind MEMBER_USAGE_ORGS, which is `*` since 2026-12-13. No
+    # chat tool reads them yet. A read of the member's own counts in the
+    # org-admin pack, beside the read of the report, pays it in P-8.
+    "GET /api/me/usage": "P-8",
     # ── Integrations ──
     # PAR-6a (task 3109) paid 17 rows. The four left wait for an owner decision
     # (PAR-6b, task 3932).
@@ -1876,6 +1956,12 @@ DEBT: dict[str, str] = {
     "POST /api/team-chats/insights/{}/task": "P-10",
     "PATCH /api/team-chats/{}": "P-10",
     "DELETE /api/team-chats/{}": "P-10",
+    # TC-WA-3 (task 6218, team_chats.md section 7.12.6): the groups of the linked number, and
+    # the link and the unlink of one group. Paid by task 6231 (TC-WA-3b). The pairing rows
+    # are EXEMPT member-only.
+    "GET /api/team-chats/whatsapp/groups": "P-10",
+    "POST /api/team-chats/whatsapp/link": "P-10",
+    "POST /api/team-chats/whatsapp/unlink": "P-10",
 }
 
 #: The DEBT rows whose ONE action of the UI holds two acts, where a chat tool does
@@ -1935,12 +2021,12 @@ DEBT_CEILING: dict[str, int] = {
     "apps": 3,  # Task 5280 added the delete of an app on its library card (2 to 3), paid by task 5291. PAR-9: 26 rows paid by task 3950 with the six tools of studio-apps (28 to 2). The model call and the tool call of the cc bridge wait for an owner ruling on their kind.
     "agents": 1,  # Task 3970 (PAR-10 part a) paid 9 reads of the Agent Registry and its office view and the avatar write with the seven tools of agent-registry (20 to 10). Paid by task 3970. The 9 writes of the registry and of the mutation queue, and the diff read of a pending commit, wait for task 4018. The chat shows no code diff: no pattern can prove that a diff holds no secret. MCAP-3 (task 4490) added the machine list read, GET /api/agent-machines (10 to 11). MCAP-4 (task 4491) builds its chat read. PAR-10b-1 (task 4018) paid the skills write and the rename with agent_registry_set_skills and agent_registry_rename (11 to 9). PAR-10b-2a (task 4834) paid register, pull and remove with agent_registry_register, agent_registry_pull and agent_registry_remove (9 to 6). PAR-10b-2b (task 4835, owner answer e9ef8df1 on task 4818) paid the re-mutate, the delete and the dismiss of the self-mutation queue with agent_registry_remutate, agent_registry_delete_mutation and agent_registry_dismiss_mutation, and made the diff read an operator-ui exemption (6 to 2). The approve and reject row stays debt for good, because the approve stays on the page. DEBT_HALF_PAID names agent_registry_reject_mutation on it. MCAP-4 (task 4491) paid the machine list read with agent_registry_machines (2 to 1). The one row left is the approve and reject row.
     "chat": 1,  # CO-11 (task 3510) added Pin and Unpin of a chat (25 to 27). CO-2b (task 3588) added the topic read, the topic create and the move of a chat (27 to 30). CO-11b (task 3563) paid both pin routes with pin_chat (30 to 28). PAR-11 part a, paid by task 4012: list_chats, edit_chat and delete_chat pay the list, the rename and archive, the delete and the three topic rows, and the pending asks, the suggestions and the model list are chat exemptions (28 to 19). PAR-11 part b, paid by task 4013: chat_room, share_directory, share_chat, change_chat_role, remove_from_chat, set_chat_history, add_chat_agent and remove_chat_agent pay the room read and write, the participant add, change and remove, the agent add and remove, and the directory (19 to 11). The vote of POST /api/feedback waits for an owner ruling. PAR-11 part c (task 4014) decided the ten rows of the chat files: five paid with the four tools of chat-files, and three exemptions. The two file uploads stay debt (11 to 3). PAR-13c (task 5006, owner answer 5072291e) exempted the two file uploads as `file-upload` (3 to 1).
-    "shell": 5,  # PKG-17c-1 (task 2969) added the PUT of the org shell layout. PAR-8b (task 3903) paid 9 rows with the Home tools (16 to 7). The two rows of the approval queue wait for the owner (chat_parity.md section 7, item 6). The intent row waits for an owner ruling on its kind (section 2). WS-AP AP-2a added GET /api/shell/waiting and its /count (7 to 9). The chat tool my_waits of AP-10 (task 1860) pays both. Paid by task 1860. PAR-13a (task 4928, owner answer cb7b2e30) exempted the four push rows as `device` (9 to 5).
+    "shell": 6,  # STU-MAPS MAPS-2 slice A (task 6250) added the road route of a screen, POST /api/maps/route (5 to 6), paid by task 6297. PKG-17c-1 (task 2969) added the PUT of the org shell layout. PAR-8b (task 3903) paid 9 rows with the Home tools (16 to 7). The two rows of the approval queue wait for the owner (chat_parity.md section 7, item 6). The intent row waits for an owner ruling on its kind (section 2). WS-AP AP-2a added GET /api/shell/waiting and its /count (7 to 9). The chat tool my_waits of AP-10 (task 1860) pays both. Paid by task 1860. PAR-13a (task 4928, owner answer cb7b2e30) exempted the four push rows as `device` (9 to 5).
     "settings": 0,  # PZ-35 added the three chat summary actions, and RX-7 the zone read and write. SW-31b added the guidance read and save, paid by SW-31c (task 1531). PKG-20 added the appearance read and write. PAR-5 paid 20 rows with the settings pack (30 to 10). Paid by task 3108. Task 4662 paid GET /api/auth/me and GET /api/settings/llm with two parts of settings_read (10 to 8). SW-31c (task 1531) then paid the guidance read and save (8 to 6). PAR-13b (task 4948, owner answer 144a6c64) exempted the agent-access switch (PUT /api/auth/me/agent-access) as `member-only` (6 to 5). PAR-14 (task 5117, owner answer cda8cbf1) paid Forget everything, the two interview resets and the two summary deletes with profile_delete, each after one card, counted from the rows (5 to 0).
-    "admin": 12,  # ACC-2 (task 3988) added the read and the write of who can use an integration (10 to 12). The chat tool is ACC-4 (task 3990), which waits for the owner decision of PAR-6b (task 3932). Paid by task 3990. PAR-2a (task 3102) paid the member list, the requests, the role list, the status, the roles and the answer of a request (36 to 30). PAR-4a (task 3107) paid the six group rows, the features read, the role create and delete, the access read, the overrides write, the removal preview and the org rename (30 to 17). PAR-4c (task 3935) paid the remove and the purge, and PAR-4d (task 3936) paid the five seat rows with read_seats and set_seat (17 to 10).
+    "admin": 14,  # ORG-USAGE-3a (task 6261) added the read of the member's own usage counts (13 to 14). No task of P-8 pays it yet. ORG-USAGE-1 (task 6259) added the read of the usage report (12 to 13). No task of P-8 pays it yet. ACC-2 (task 3988) added the read and the write of who can use an integration (10 to 12). The chat tool is ACC-4 (task 3990), which waits for the owner decision of PAR-6b (task 3932). Paid by task 3990. PAR-2a (task 3102) paid the member list, the requests, the role list, the status, the roles and the answer of a request (36 to 30). PAR-4a (task 3107) paid the six group rows, the features read, the role create and delete, the access read, the overrides write, the removal preview and the org rename (30 to 17). PAR-4c (task 3935) paid the remove and the purge, and PAR-4d (task 3936) paid the five seat rows with read_seats and set_seat (17 to 10).
     "integrations": 14,  # SEM-16a (task 3746) added the read, the verdict, Approve and Read it again of the model panel (10 to 14), below the P-0 baseline of 19. No task of P-8 pays them yet. CSY-9 (task 3409) added the brief read and the use read of the MCP side panel (8 to 10). No task of P-8 pays them yet. MCP-P1b-1 added the app-request list and decision (task 1703). EA-17c-2 (task 1814) added the PATCH of Change access. PAR-6a (task 3109) paid 17 rows with the org-admin pack and made the MCP add a secret exemption (22 to 4). The grant change, the decision, the plugin install and the custom API wait for the owner (task 3932). MIR-2a (task 4710) added the read, Sync and Delete of the Salesforce copy (4 to 7), paid by task 3932. MIR-2c (task 4908) added the PUT of the include list (7 to 8), paid by task 3932.
     "studio": 13,  # STU-ONE-1c (task 5294) added the revisions read and the restore of the History list (11 to 13), paid by P-9. LOOK-4c-2 (task 5183) added the layout report PUT of the preview page (10 to 11). SBX-6d (task 4802) added the read of one pending tool version (9 to 10), paid by task 3115. STU-G16c-2 (task 5162) added the check PUT of the screen preview (10 to 11), and paid the files read and save with studio_files and studio_file_save (11 to 9). STU-B6c-3 (task 5025) added the run-as consent read and write (8 to 10), paid by P-9. J7-UI (task 4868) added the read, the save, the pause and the resume of the code right (4 to 8). A chat write waits for the owner. B1b-4 (task 3374) added the refresh and the approve of /studio/mcp-tools, paid by P-9 (2 to 4). G8c (task 4859) added the draft files read and save of the Files branch (0 to 2). The chat tools are G16a (task 4787), which pays both rows. J6b-2 (task 1426) added the install POST of the consent screen (0 to 1). Paid by task 3115. J2b-4b (task 3377) added the pending list, the approve and the reject of /studio/approvals (4 to 7). J2b-3 (task 3090) paid all three (7 to 4). PKG-10e-2 added Keep and Restore of the end-date bar (task 2971), paid by P-9 (1 to 3). G5 adds the version read. A5c-2 paid the two delete requests of BETA-1. B2c-2b adds no debt: its writes are ALSO rows of the door route. STU-K1a-ui (task 1203) added the template list and the one-step install, which STU-K1d (task 2967) paid with studio_template_list and studio_create_from_template (5 to 3). SBX-1b (task 3984) added the tool-gaps read (3 to 4). PAR-12 (task 4129) paid Keep, Restore, the version read and the tool gaps (4 to 0). PAR-9b (task 4816) paid the install POST with studio_install_package, counted from the rows (1 to 0).
-    "team_chats": 6,  # TC-6 (task 6078) added the three calls of My Day (3 to 6). No task pays them yet. TC-5b (task 6077) added the read of What happened (2 to 3). No task pays it yet: no chat tool reads an insight (team_chats.md section 6.2). TC-4 (task 6038) added the page: the list, the messages, the search, the change and the remove of a group (0 to 5). Paid by task 6037 (TC-3b): the three reads (5 to 2). The change and the remove stay: one is an access write, and the other erases.
+    "team_chats": 9,  # TC-WA-3 (task 6218) added the groups, the link and the unlink of Connect WhatsApp (6 to 9), paid by task 6231 (TC-WA-3b). The four pairing routes are EXEMPT member-only. TC-6 (task 6078) added the three calls of My Day (3 to 6). No task pays them yet. TC-5b (task 6077) added the read of What happened (2 to 3). No task pays it yet: no chat tool reads an insight (team_chats.md section 6.2). TC-4 (task 6038) added the page: the list, the messages, the search, the change and the remove of a group (0 to 5). Paid by task 6037 (TC-3b): the three reads (5 to 2). The change and the remove stay: one is an access write, and the other erases.
 }
 
 #: A UI file -> the most requests in it that the fence cannot read. A new

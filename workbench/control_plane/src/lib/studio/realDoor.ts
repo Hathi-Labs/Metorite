@@ -46,14 +46,21 @@
  * `fileRef.ts` checks each part against its grammar and builds each path. This file builds none.
  * The door still has no Gallery address. `writeBody` refuses a write that holds bytes.
  *
+ * STU-MAPS MAPS-2 D6 (task 6250): `route(request)` posts one road route to `/api/maps/route` (`fetchRoute`). It is
+ * the one door that asks the route service. The live preview door passes the sample route of its base door.
+ *
  * ⚠️ A refusal never shows the raw text of an error. The member reads one of
  * the sentences below.
  *
  * Pure of React, so a test drives it in the node environment.
  */
+import { fetchRoute } from "@/lib/maps/host";
+import type { RouteDoor } from "@/lib/maps/route";
+import type { RouteRequest, RouteResult } from "@/lib/maps/types";
 import { WAITING_SENTENCE } from "./doorWords";
 import {
   type ActionResult, type AskAnswer, type DoorAnswer, type Row, type RunOptions, type StudioDataDoor, type StudioSource,
+  isClickAction,
   withMeta, withRecordMeta,
 } from "./dataDoor";
 import { capReport, MAX_REPORT_BODY_BYTES, type LayoutReport } from "./layoutReport";
@@ -460,7 +467,7 @@ export class DoorReadError extends Error {
   }
 }
 
-export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
+export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoor {
   if (!PACKAGE_ID.test(opts.packageId)) throw new Error("A package id is a uuid.");
   const verbs = verbMap(opts.actions);
   const declared = new Set((opts.actions ?? []).map((a) => a?.id).filter((x): x is string => typeof x === "string"));
@@ -481,6 +488,21 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     });
     const parsed: unknown = await res.json().catch(() => ({}));
     return { status: res.status, body: parsed, wait: res.headers?.get?.("Retry-After") ?? null };
+  }
+
+  // STU-L1e (task 6191). One click write: the query `click=<key>`, no `ask` and no `request_id`, so the BFF
+  // signs the direct proof (L1c D1). The gateway writes one row for a key (`click_write.py`).
+  async function clickRun(action: string, args: Record<string, unknown> | undefined, key: string): Promise<ActionResult> {
+    if (!isClickAction(action) || typeof key !== "string" || !REQUEST_ID.test(key)) return { ok: false, message: NOT_OPEN_SENTENCE };
+    const id = verbs[action];
+    if (!id) return { ok: false, message: NOT_DECLARED_SENTENCE };
+    try {
+      const out = await post(id, opts.codeFirst ? writeBody(action, args) : args ?? {}, undefined, `click=${key}`);
+      return mapAnswer(out.status, out.body, out.wait);
+    } catch (err) {
+      if (err instanceof BytesInWriteError) return { ok: false, message: err.message };
+      return { ok: false, message: ACTION_FAILED };
+    }
   }
 
   return {
@@ -547,6 +569,9 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     },
 
     async run(action: string, args?: Record<string, unknown>, runOpts?: RunOptions): Promise<ActionResult> {
+      // STU-L1e: a click write is a create or an update of an object, with one key and no view. Each
+      // other action with a key sends nothing, so a click never deletes, renders or runs a declared id.
+      if (runOpts?.click !== undefined) return clickRun(action, args, runOpts.click);
       // A write is a verb of an object, or an action that the package declares.
       let id: string | undefined;
       if (WRITE_ACTION.test(action)) id = verbs[action];
@@ -658,6 +683,8 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor {
     },
 
     fileUrl: (ref: FileRef): string => servePath(opts.packageId, ref),
+    // STU-MAPS MAPS-2 D6: the one door that asks the route service. The gateway holds the flag and the caps.
+    route: (request: RouteRequest): Promise<RouteResult> => fetchRoute(request, fetchImpl),
   };
 }
 
@@ -672,8 +699,8 @@ export interface LivePreviewDoorOptions {
   packageId: string;
   /** The `actions` of the draft. Only a plain action whose `uses` is the MCP read opens the read. */
   actions: readonly DeclaredAction[] | undefined;
-  /** The refusing door of the app pane. It takes every other read and every run. */
-  base: StudioDataDoor;
+  /** The refusing door of the app pane. It takes every other read and every run, and gives its sample route. */
+  base: StudioDataDoor & RouteDoor;
   /** Called once for each read that the gateway answers with `live_from`, with the server key. */
   onLive: (server: string) => void;
   /**
@@ -700,7 +727,7 @@ export interface LivePreviewDoorOptions {
  * no `live_from` (a simulated answer) and a 403 `source_not_open` (the flag off) give no row. Each
  * other status throws a `DoorReadError` with the plain sentence of `mapAnswer`.
  */
-export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataDoor {
+export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataDoor & RouteDoor {
   const { base } = opts;
   const fetchImpl: typeof fetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   const ids = new Map<string, string>();
@@ -721,6 +748,8 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
     me: base.me,
     // Task 6001: a test door stays a test door under the live read, so a screen write still runs on memory.
     ...((base as { test?: unknown }).test === true ? { test: true as const } : {}),
+    // STU-MAPS MAPS-2 D6: the route of the base door, a straight sample line. The app pane asks no route service.
+    ...(base.route ? { route: base.route } : {}),
 
     async read(source: StudioSource): Promise<Row[]> {
       const action = source?.action;

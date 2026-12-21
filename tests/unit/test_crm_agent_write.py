@@ -66,11 +66,11 @@ from tests.unit._crm_form_fakes import DRAFT_FORM_ID as _DRAFT_FORM_ID
 from tests.unit._crm_form_fakes import FORM_ID as _FORM_ID
 from tests.unit._crm_form_fakes import NOT_MINE as NOT_FORM
 from tests.unit._crm_form_fakes import form_answer
+from tests.unit._crm_module_fakes import NOT_MINE as NOT_MODULE
+from tests.unit._crm_module_fakes import module_answer
 from tests.unit._crm_price_fakes import LATER_ID as _LATER_PRICE
 from tests.unit._crm_price_fakes import NOT_MINE as NOT_PRICE
 from tests.unit._crm_price_fakes import price_answer
-from tests.unit._crm_module_fakes import NOT_MINE as NOT_MODULE
-from tests.unit._crm_module_fakes import module_answer
 from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
 from tests.unit._crm_record_fakes import record_answer
 from tests.unit._crm_rules_views_fakes import NOT_MINE, rules_views_answer, said
@@ -131,7 +131,9 @@ _WRITE_TOOLS = ["create_lead", "update_deal_status", "log_activity",
                 "convert_lead", "crm_create_pipeline", "crm_update_record",
                 "crm_update_task", "crm_edit_status", "crm_edit_lost_reason",
                 "crm_edit_field_rule", "crm_draft_mapping_plan",
-                "crm_approve_mapping_plan", "crm_restore_mapping_plan"]
+                "crm_approve_mapping_plan", "crm_restore_mapping_plan",
+                # CRM-SET SET-1a (task 6263): a whole setup on one card.
+                "crm_apply_setup"]
 
 #: WS-CRM CRM-M3a: the pipelines and the plan that the gateway answers.
 _PIPELINE_ID = str(uuid4())
@@ -289,11 +291,35 @@ def _by_prefix(call: dict) -> Any:
     the suggestions and the analysis (P-3, task 3954)."""
     if call["path"].startswith("/crm/pipelines"):
         return _pipelines(call)
+    if call["path"].startswith("/crm/setup/"):
+        return _setup_routes(call)  # CRM-SET SET-1a (task 6263), defined below
     if call["path"].startswith(("/crm/field-rules", "/crm/mapping/plans")):
         return _field_map(call)
     if call["path"].startswith(("/crm/questions", "/crm/catalogue")):
         return _questions(call)  # CRM-M2h and P-3e (task 3955), defined below
     return _mapping(call)
+
+
+def _setup_routes(call: dict) -> Any:
+    """The two routes of a whole CRM setup (CRM-SET SET-1a, task 6263)."""
+    path, method, body = call["path"], call["method"], call["json"] or {}
+    if path == "/crm/setup/preview" and method == "GET":
+        # CRM-SET SET-1a review round 1: the dry run that feeds the card.
+        plan = json.loads(call["params"]["plan"])
+        return {"pipelines": [
+            {"name": p["name"], "kind": p.get("kind", "deal"), "planned": [],
+             "stages": [{"name": st["name"], "type": st.get("type") or "open",
+                         "source": "new", "probability": st.get("probability")}
+                        for st in p["stages"]]}
+            for p in plan["pipelines"]]}
+    if path == "/crm/setup/apply" and method == "POST":
+        # CRM-SET SET-1a (task 6263): the one apply of a whole setup.
+        made = [{"id": str(uuid4()), "name": p["name"], "kind": p.get("kind", "deal"),
+                 "stages": len(p["stages"])} for p in body.get("pipelines") or []]
+        return {"change_set_id": str(uuid4()), "pipelines": made,
+                "stages": sum(p["stages"] for p in made), "new_stages": 0,
+                "changes": len(made), "undo_until": "2026-12-20T00:00:00+00:00"}
+    raise AssertionError(f"a tool reached an unexpected route: {method} {path}")
 
 
 def _responder(call: dict) -> Any:
@@ -308,7 +334,7 @@ def _responder(call: dict) -> Any:
     if path == "/crm/lost-reasons" and method == "GET":
         return _REASONS
     if path.startswith(("/crm/mapping/", "/crm/analysis/", "/crm/pipelines", "/crm/field-rules",
-                        "/crm/questions", "/crm/catalogue")):
+                        "/crm/questions", "/crm/catalogue", "/crm/setup/")):
         return _by_prefix(call)
     if path == f"/crm/deals/{_DEAL_ID}":
         return {**_DEAL, **body}
@@ -367,6 +393,11 @@ _CALLS: dict[str, Any] = {
     "crm_create_pipeline": lambda: _M.crm_create_pipeline(
         "AMC contracts", stages=["Site visit", "Negotiation"],
     ),
+    # CRM-SET SET-1a (task 6263): a whole setup on one card.
+    "crm_apply_setup": lambda: _M.crm_apply_setup([
+        {"name": "AMC sales", "stages": ["Site visit", {"name": "Quote sent", "win_chance": 40}]},
+        {"name": "Inbound", "kind": "lead", "stages": ["New enquiry"]},
+    ]),
     "crm_update_record": lambda: _M.crm_update_record(
         "deals", _DEAL_ID,
         {"amount": 300000, "expected_close_date": "2026-12-31"},
@@ -411,6 +442,7 @@ _CARD_MUST_NAME: dict[str, str] = {
     "log_activity": "Acme AMC",        # the record being written to
     "convert_lead": "Ravi Menon",      # the lead being converted
     "crm_create_pipeline": "AMC contracts",  # the pipeline being made
+    "crm_apply_setup": "AMC sales",    # each pipeline of the setup
     "crm_update_record": "Acme AMC",   # the deal being edited
     "crm_update_task": "Send quote",   # the task being changed (its subject)
     "crm_edit_status": "Negotiation",  # the stage being changed

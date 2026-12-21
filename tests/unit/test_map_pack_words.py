@@ -1,0 +1,134 @@
+"""The map reaches the chat when a question needs it (STU-MAPS MAPS-1b-i, task 6256).
+
+Spec: ``project-docs/specs/ai_studio_rows/STU-MAPS.md``, MAPS-1b D5, done-when 7 and 8.
+The owner asked on 2026-12-13 that the AI reaches for the map when a question needs
+it, and picks the map that fits the question.
+
+What this holds, with no model (deterministic, blocking):
+
+1. The words of a place question load the pack ``maps``
+   (``tool_packs.matched_layer``). The words of a question with no place do not,
+   and neither do the near misses of the CRM: "map the columns", "company map",
+   "roadmap", "the state of the deal" and "route this ticket".
+2. The rules of the pack hold at most 80 words, and they pin the four cases: a
+   place question gets the map, a question with no place gets none, figures by
+   region get the outline map, and points get the street map. Each tool that the
+   rules name is a tool of the pack.
+
+Mutations this file catches (R7): a bare "map" or "state" in the words (the near
+misses turn red), a word list with no "by state" (the region case turns red), a
+rule over 80 words, and a rule that drops a case.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from acb_skills import skill_families as sf
+from acb_skills import tool_packs as tp
+
+#: Questions about places. Each one must load the pack.
+PLACE = (
+    "show our customers on a map",
+    "sales by state",
+    "where are our customer sites?",
+    "plot the leads in Karnataka on the map",
+    "which cities do our deals come from",
+    "revenue by country for this year",
+    "a map of our dealers in Maharashtra",
+    "map our customers",
+    "plot our dealers in the south",
+    "leads state-wise please",
+    "what is at 12.9716, 77.5946?",
+    "where are our warehouses?",
+    "show the branch locations of Kaveri Foods",
+)
+
+#: Questions with no place. None may load the pack.
+NO_PLACE = (
+    "summarise my unread email",
+    "what is the state of the Acme deal?",
+    "map the CSV columns to the CRM fields",
+    "open the company map",
+    "route this ticket to Arun",
+    "what is on our roadmap for January",
+    "create a task to call Kaveri Foods tomorrow",
+    "how many leads did we get this week",
+    "draft a reply to Priya about the invoice",
+    "show me the funnel by stage",
+    "the totals were 12.50, 30.00 and 45.00",
+    "where is the file located",
+    "tasks by state",
+    "plot the sales trend for this quarter",
+    "draw a heat map of the funnel",
+    "where are our invoices for March?",
+    "show the field map of the import",
+    "pin them to the top of the chat",
+    # MAPS-1b-i fix round 1: no route in the chat yet (task 6297), so route words load no map.
+    "show the route from Pune to Mumbai",
+    "how far is our Chennai warehouse from the Bengaluru plant",
+)
+
+
+@pytest.mark.parametrize("words", PLACE)
+def test_a_place_question_loads_the_pack(words: str) -> None:
+    assert tp.matched_layer(tp.MAPS_PACK, words) is not None, words
+
+
+@pytest.mark.parametrize("words", NO_PLACE)
+def test_a_question_with_no_place_does_not_load_it(words: str) -> None:
+    assert tp.matched_layer(tp.MAPS_PACK, words) is None, words
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[A-Za-z0-9_']+", text)
+
+
+def test_the_rules_hold_at_most_80_words() -> None:
+    rules = tp.PACKS[tp.MAPS_PACK].rules
+    assert tp.MAPS_RULES_MAX_WORDS == 80
+    assert 0 < len(_words(rules)) <= tp.MAPS_RULES_MAX_WORDS, len(_words(rules))
+
+
+def test_the_rules_pin_the_four_cases() -> None:
+    lines = [line.strip("- ").strip() for line in tp.PACKS[tp.MAPS_PACK].rules.splitlines()]
+    plain = [line.lower() for line in lines]
+
+    def has(*parts: str) -> bool:
+        return any(all(p in line for p in parts) for line in plain)
+
+    assert has("question about places", "gets a map"), "a place question gets the map"
+    assert has("no place", "no map"), "a question with no place gets no map"
+    assert has("figures by region", "outline", "regions"), "figures by region: the outline map"
+    assert has("points", "street"), "points: the street map"
+    assert has("never make up a coordinate")
+
+
+def test_the_rules_name_only_the_tool_of_the_pack() -> None:
+    rules = tp.PACKS[tp.MAPS_PACK].rules
+    named = {w for w in _words(rules) if "_" in w}
+    assert named == {"show_map"} <= set(sf.SKILL_FAMILIES[tp.MAPS_PACK]["tools"])
+
+
+def test_the_when_line_names_a_map() -> None:
+    when = tp.PACKS[tp.MAPS_PACK].when
+    assert "map" in when and "region" in when
+
+
+#: The words of a route. No route is in the chat yet (task 6297).
+ROUTE_WORDS = ("route", "directions", "distance", "how far")
+
+
+@pytest.mark.parametrize("part", ["when", "rules"])
+def test_no_line_of_the_pack_offers_a_route(part: str) -> None:
+    """MAPS-1b-i fix round 2: ``_catalog_line`` puts the ``when`` line in every call.
+    Mutation: "a route" back in the ``when`` line, or in a rule → red."""
+    text = getattr(tp.PACKS[tp.MAPS_PACK], part).lower()
+    assert not [w for w in ROUTE_WORDS if w in text], text
+
+
+def test_the_studio_words_load_no_chat_map() -> None:
+    """In the Studio a map word asks for a map of a screen (1b-iii)."""
+    turn = tp.PackTurn("org-1", "chat-1", "m", 1, (), "add a map of customers", True, surface="studio")
+    assert tp._asked_now(turn, tp.MAPS_PACK) is None

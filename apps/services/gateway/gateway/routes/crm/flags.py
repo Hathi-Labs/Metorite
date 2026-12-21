@@ -38,6 +38,16 @@ gateway reads them.
   :func:`pipelines_allowed` too. :func:`require_crm_stage_edit` is the
   dependency. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_stage_edit.py``.
+* ``CRM_SETUP_CHAT_ORGS`` — the organization ids whose admins set up the CRM
+  in a chat with Mira (CRM-SET SET-1a, task 6263, ``crm_conversational.md``
+  §15). The grammar is the one of ``CRM_ORGS``. An empty list allows no
+  organization: ``POST /crm/setup/apply`` and
+  ``POST /crm/change-history/sets/{id}/undo`` answer 404, the read of a
+  change set answers 404, and the chat run drops ``crm_apply_setup``.
+  :func:`setup_chat_allowed` is the one check, and it needs
+  :func:`stage_edit_allowed` too. :func:`require_crm_setup_chat` is the
+  dependency. A name in the list spends nothing, so its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_setup_change_set.py``.
 * ``CRM_PRODUCTS_ORGS`` — the organization ids that get the catalog product
   (WS-OPS OPM-1b, task 4609, ``operations_apps.md`` §5.1). The grammar is
   the one of ``CRM_ORGS``. An empty list allows no organization:
@@ -153,6 +163,14 @@ gateway reads them.
   ``GET /crm/mode`` leaves out ``lead_points``. :func:`lead_points_allowed` is the
   one check. A name in the list spends nothing, so its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_lead_points.py``.
+* ``CRM_MAP_ORGS`` — the organization ids that get the Map layout of the four
+  lists (CRX rung 11d, task 6243, ``crm_complete.md`` §18). The grammar is the one
+  of ``CRM_ORGS``. It acts only where ``CRM_PLACES_ORGS`` names the org too,
+  because a map needs places. An empty list allows no organization:
+  ``GET /crm/map/{entity}`` answers 404, and ``GET /crm/mode`` leaves out
+  ``map``. :func:`map_allowed` is the one check. A name in the list spends
+  nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_map_points_r8.py``.
 * ``CRM_PRICES_ORGS`` — the organization ids whose members read and change the
   prices of the catalog products (CRX rung 10f-1, task 6199, ``crm_complete.md``
   10f). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -167,6 +185,14 @@ gateway reads them.
   The daily clean-up still runs. :func:`recycle_bin_allowed` is the one check. A
   name in the list spends nothing, so its flip is gate ``enforcement-flip``.
   Fence: ``tests/unit/test_crm_recycle_r8.py``.
+* ``CRM_TARGETS_ORGS`` — the organization ids whose CRM admins set a won amount
+  for a month or a quarter (CRX rung 9c, task 6151, ``crm_complete.md`` §15). The
+  grammar is the one of ``CRM_ORGS``. An empty list allows no organization: each
+  ``/crm/targets`` path answers 404, ``GET /crm/mode`` leaves out ``targets``, and
+  ``GET /crm/home`` leaves out ``targets`` and reads no target. The stored rows
+  stay. :func:`targets_allowed` is the one check. A name in the list spends
+  nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_targets_r8.py``.
 * ``CRM_MERGE_ORGS`` — the organization ids whose admins find and merge duplicate
   records (CRX rung 6b, task 6131, ``crm_complete.md`` §12). The grammar is the one of
   ``CRM_ORGS``. An org needs a place on ``CRM_RECYCLE_BIN_ORGS`` too, because the
@@ -541,6 +567,27 @@ def stage_edit_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_stage_edit_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_setup_chat_orgs() -> frozenset[str]:
+    """The organization ids that set up the CRM in a chat (CRM-SET). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_setup_chat_orgs or ""))
+
+
+def setup_chat_allowed(organization_id: str | None) -> bool:
+    """True when an admin of this org may apply a whole CRM setup and undo it as
+    one change set (CRM-SET SET-1a, task 6263).
+
+    It needs :func:`stage_edit_allowed` (and so :func:`pipelines_allowed`) AND a
+    place on ``CRM_SETUP_CHAT_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, so the orchestrator may ask it for the org of a run, and a
+    reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not stage_edit_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_setup_chat_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -1014,6 +1061,51 @@ def lead_points_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def crm_places_orgs() -> frozenset[str]:
+    """The organization ids that get a place on each record (CRX 11a). Empty
+    means none."""
+    return _parse_orgs(str(get_settings().crm_places_orgs or ""))
+
+
+def places_allowed(organization_id: str | None) -> bool:
+    """True when this org gets a place on each lead, contact and company (CRX
+    11a, ``crm_complete.md`` §18).
+
+    On the list, a write takes the place fields and fills them from a PIN, a
+    city or a GSTIN, a read of a record holds ``place``, the lists take the
+    place filters, and ``GET /crm/places/lookup`` answers. Off the list, each
+    answer is the answer of before: a place field of a body and a place filter
+    of a query are left out, as an unknown name was before.
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_PLACES_ORGS``, or ``*`` there. It reads the settings on
+    each call, so a SIGHUP reload applies a flip (``docs/flag_reload.md``).
+    """
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_places_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def map_allowed(organization_id: str | None) -> bool:
+    """True when this org gets the Map layout of the four lists (CRX 11d,
+    ``crm_complete.md`` §18).
+
+    It needs the places (:func:`places_allowed`, so the CRM switch with the CRM
+    list too) AND a place on ``CRM_MAP_ORGS``, or ``*`` there. A map has nothing
+    to draw with no place. ``acb_common.maps_flag.crm_map_on`` is the one
+    reader of ``CRM_MAP_ORGS``, which the tile routes share (STU-MAPS MAPS-1a).
+    It reads the settings on each call, so a SIGHUP reload applies a flip
+    (``docs/flag_reload.md``).
+    """
+    from acb_common.maps_flag import crm_map_on
+
+    if not places_allowed(organization_id):
+        return False
+    return crm_map_on(organization_id)
+
+
 def crm_prices_orgs() -> frozenset[str]:
     """The organization ids with the prices of the products (CRX 10f-1). Empty means none."""
     return _parse_orgs(str(get_settings().crm_prices_orgs or ""))
@@ -1048,6 +1140,24 @@ def recycle_bin_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_recycle_bin_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_targets_orgs() -> frozenset[str]:
+    """The organization ids with the targets (CRX 9c). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_targets_orgs or ""))
+
+
+def targets_allowed(organization_id: str | None) -> bool:
+    """True when this org has the targets of the CRM (CRX 9c, task 6151).
+
+    It needs the CRM switch with the CRM list (:func:`crm_org_allowed`) AND a
+    place on ``CRM_TARGETS_ORGS``, or ``*`` there. It reads the settings and
+    nothing else, so a SIGHUP reload applies a flip (``docs/flag_reload.md``)."""
+    if not crm_org_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_targets_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -1557,6 +1667,15 @@ async def require_crm_stage_edit(
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+async def require_crm_setup_chat(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization sets up the CRM in a chat (CRM-SET).
+    It runs before the admin floor, so a dark org gets 404 and never 403."""
+    if not setup_chat_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 async def require_crm_forms(
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:
@@ -1787,12 +1906,41 @@ async def require_crm_recycle_bin(
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+async def require_crm_targets(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization has the targets (CRX 9c). It runs
+    before the admin check and before the handler reads the body. It reads
+    ``user.organization_id`` and nothing else from the request."""
+    if not targets_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
 async def require_crm_merge(
     user: Annotated[UserContext, Depends(get_current_user)],
 ) -> None:
     """404 unless the caller's organization merges records (CRX 6b). It runs before
     the admin check. It reads ``user.organization_id`` and nothing else."""
     if not merge_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_places(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization has a place on each record (CRX
+    11a). It runs before FastAPI checks a query value. It reads
+    ``user.organization_id`` and nothing else."""
+    if not places_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+async def require_crm_map(
+    user: Annotated[UserContext, Depends(get_current_user)],
+) -> None:
+    """404 unless the caller's organization gets the Map layout (CRX 11d). It
+    reads ``user.organization_id`` and nothing else."""
+    if not map_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail="Not Found")
 
 

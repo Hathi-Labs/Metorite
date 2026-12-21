@@ -30,7 +30,7 @@ density, and under a changed accent. That is where somebody who did not write
 it finds it, weeks later.
 
 It then asks a person to check those contexts by eye. **Nothing in the tree
-can.** The conformance suite tests eight regular expressions. The theme-switch
+can.** The conformance suite tests nine regular expressions. The theme-switch
 check was the real gate, and it was deleted with the theming engine on
 2026-08-31. So the contract names a gate that no longer exists.
 

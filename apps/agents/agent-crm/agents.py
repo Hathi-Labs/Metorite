@@ -742,11 +742,87 @@ def _row_line(slug: str, row: dict[str, Any]) -> str:
     return "".join(bits)
 
 
+# ── Places (CRX 11a-c, dark behind CRM_PLACES_ORGS) ──────────────────────────
+
+#: What the chat says when a place is asked and the CRM has no places. Nothing
+#: was searched or written, so an org off the flag sees the answers of before.
+_PLACES_OFF = (
+    "Places are not open for this CRM yet, so nothing was searched or changed. "
+    "An admin can turn them on."
+)
+
+#: The names that a place takes in a tool, and the key of each on the wire.
+_PLACE_KEYS: dict[str, str] = {
+    "country": "country_code", "country_code": "country_code",
+    "state": "state_name", "state_name": "state_name",
+    "city": "city", "pin": "pin", "pin_code": "pin", "postal_code": "pin",
+}
+
+
+async def _places_on() -> bool:
+    """True when this CRM has places: ``places`` in ``GET /crm/mode``, which
+    ``flags.places_allowed`` sets. The chat never reads the flag itself."""
+    try:
+        mode = await _get("/crm/mode")
+    except GatewayRefusal:
+        return False
+    return isinstance(mode, dict) and mode.get("places") is True
+
+
+def _place_body(raw: Any) -> tuple[dict[str, str | None], str]:
+    """The ``place`` of a write from what the model passed, and a refusal in
+    words. An empty value is a typed clear (null), as the record form sends it."""
+    if not isinstance(raw, dict) or not raw:
+        return {}, "Give the place as country, state, city or pin."
+    body: dict[str, str | None] = {}
+    for name, value in raw.items():
+        key = _PLACE_KEYS.get(str(name).strip().lower())
+        if key is None:
+            return {}, (f"'{name}' is not a part of a place. Use country, state, city "
+                        "or pin.")
+        words = " ".join(str(value).split()) if value is not None else ""
+        # The gateway reads a country code in capitals, so the card does too.
+        body[key] = (words.upper() if key == "country_code" else words) or None
+    return body, ""
+
+
+def _place_words(place: Any) -> str:
+    """One place as the card and the answer say it: "Bengaluru, Karnataka 560066".
+    India is named only when nothing finer is known, and another country by its
+    code. The twin of ``lib/places.ts::placeCell``, with the PIN after it."""
+    if not isinstance(place, dict):
+        return "(none)"
+    parts = [str(place[k]) for k in ("city", "state_name") if place.get(k)]
+    country = place.get("country_code")
+    if country and (country != "IN" or not parts):
+        parts.append("India" if country == "IN" else str(country))
+    line = ", ".join(parts)
+    if place.get("pin"):
+        line = f"{line} {place['pin']}".strip()
+    return line or "(none)"
+
+
+#: Said on the card when a PIN is in the new place: the gateway fills what the
+#: member did not type from the PIN (``places.plan_place``).
+_PIN_FILLS = " (the PIN fills the city and the state that are not given)"
+
+
+def _place_filters(state: str, city: str, country: str, no_place: bool) -> dict[str, str]:
+    """The place pairs of a list read: the same names as the list of the screen."""
+    pairs = {"place.state": state, "place.city": city, "place.country": country}
+    found = {k: " ".join(str(v).split()) for k, v in pairs.items() if str(v or "").strip()}
+    if no_place:
+        found["place"] = "none"
+    return found
+
+
 # ── Read tools ───────────────────────────────────────────────────────────────
 
 @_annotate_risk(read_only=True, idempotent=True, open_world=False)
 async def search_crm(
-    query: str, entity: str | None = None, limit: int = 10,
+    query: str = "", entity: str | None = None, limit: int = 10,
+    place_state: str = "", place_city: str = "", place_country: str = "",
+    no_place: bool = False,
 ) -> str:
     """Search the CRM for leads, deals, contacts or organizations by name, email
     or company. Pass entity='leads'|'deals'|'contacts'|'organizations' to search
@@ -760,7 +836,15 @@ async def search_crm(
     in one query ("Sharath 3D printer"). It is not semantic search. The
     answer also lists NEAR SPELLINGS ("Sharat" for "Sharath") after the
     matches, and says so: they are not matches. Converted leads are
-    excluded, matching the app's own lead list."""
+    excluded, matching the app's own lead list.
+
+    To count by place, pass place_state, place_city, place_country (IN) or
+    no_place, with no query. The count is the count of the list."""
+    pairs = _place_filters(place_state, place_city, place_country, no_place)
+    if pairs and not await _places_on():
+        return _PLACES_OFF
+    if not str(query or "").strip() and not pairs:
+        return "What should I search for? Give a name, an email, or a place."
     slugs = [_entity_slug(entity)] if entity else list(ENTITY_LABELS)
     # D1 (CRM-C7): a tool answer holds at most 50 rows.
     capped = max(1, min(int(limit or 10), 50))
@@ -772,9 +856,10 @@ async def search_crm(
         # HRD-18a: `also` adds the near spellings after the exact rows, and
         # answers them alone when nothing matches. A wrong exact hit
         # ("Sharath .") must not hide the record the member meant ("Sharat").
-        data = await _get(
-            f"/crm/{slug}", {"q": query, "page_size": capped, "near": "also"},
-        )
+        asked: dict[str, Any] = {"page_size": capped, **pairs}
+        if str(query or "").strip():
+            asked.update({"q": query, "near": "also"})
+        data = await _get(f"/crm/{slug}", asked)
         rows = (data or {}).get("rows") or []
         exact = [r for r in rows if r.get("near") is not True]
         near = [r for r in rows if r.get("near") is True]
@@ -807,10 +892,13 @@ async def search_crm(
         # raises before this line, so it never gets the pointer.
         from acb_skills.company_search_tools import with_zero_pointer
 
+        if not str(query or "").strip():
+            return f"Nothing in {scope} matches that place."
         return with_zero_pointer(f"Nothing in {scope} matches '{query}'.")
     if not sections:
         return _near_answer(query) + "\n\n" + "\n\n".join(near_sections)
-    out = f"Matches for '{query}' ({total}):\n\n" + "\n\n".join(sections)
+    what = f"'{query}'" if str(query or "").strip() else "that place"
+    out = f"Matches for {what} ({total}):\n\n" + "\n\n".join(sections)
     if near_lines:
         out += "\n\n" + NEAR_ALSO + "\n" + "\n".join(near_lines) + "\n" + NEAR_NOTE
     return out
@@ -1381,11 +1469,12 @@ async def create_lead(
     phone: str | None = None,
     organization_name: str | None = None,
     description: str | None = None,
+    place: dict[str, Any] | None = None,
 ) -> str:
     """Create a new lead in the CRM — a person or company somebody has just
     heard from and wants tracked. Pass their name, and whatever else is known:
     email, phone, the company they are from, and a description of what they
-    want.
+    want. place is {city, state, pin} when the CRM has places.
 
     The person you are acting for is asked to approve before anything is
     created, and nothing is created if they decline. The new lead is OWNED by
@@ -1413,6 +1502,13 @@ async def create_lead(
         cleaned = str(value or "").strip()
         if cleaned:
             payload[key] = cleaned
+    if place is not None:
+        if not await _places_on():
+            return _PLACES_OFF
+        body, why_not = _place_body(place)
+        if why_not:
+            return f"{why_not} No lead was created."
+        payload["place"] = body
 
     from acb_skills.ask_tools import request_confirmation
     _where = f" at {payload['organization_name']}" if organization_name else ""
@@ -1422,7 +1518,11 @@ async def create_lead(
         close_on_steer=True,
         title="Create this CRM lead?",
         detail=f"{name}{_where}" + (f" · {payload['email']}" if email else ""),
-        context=await _held_fields_block(payload),
+        context=await _held_fields_block({
+            **payload,
+            **({"place": _place_words({k: v for k, v in payload["place"].items() if v})}
+               if "place" in payload else {}),
+        }),
     )
     if not answer:
         return _not_written(
@@ -1829,6 +1929,487 @@ def _pipeline_made(row: dict[str, Any], which: str, title: str, planned: dict[st
         f"Created the pipeline {row.get('name') or title} (id={row.get('id')}) "
         f"with {len(names)} stages: {', '.join(names)}. The Deals board shows it "
         "in the Pipeline switcher. Change history keeps the change, with Undo."
+    )
+
+
+# ── CRM-SET SET-1a (task 6263): a whole setup on one card, and its one Undo ──
+
+#: The first line of the card of a setup. One Undo reverses all of it.
+_SETUP_NOTE = (
+    "This makes every pipeline and stage below in one step. Change history keeps "
+    "them as one setup, and one Undo removes what it made for 7 days. A stage "
+    "marked 'stays after Undo' was in the CRM before."
+)
+
+#: The card note of the fields of a setup (SET-1c).
+_SETUP_FIELDS_NOTE = (
+    "This makes every field below in one step, as one setup. One Undo removes "
+    "each field for 7 days, but only while no record holds a value in it."
+)
+
+#: The card note of a setup with pipelines and fields.
+_SETUP_BOTH_NOTE = (
+    "This makes every pipeline, stage and field below in one step. Change history "
+    "keeps them as one setup, and one Undo removes what it made for 7 days. A stage "
+    "marked 'stays after Undo' was in the CRM before. The Undo removes a field "
+    "only while no record holds a value in it."
+)
+
+#: The first line of the card of the Undo of a setup.
+_SETUP_UNDO_NOTE = (
+    "This removes every pipeline and stage that the setup made. A stage that the "
+    "CRM had before stays."
+)
+
+#: The refusal of an org off ``CRM_SETUP_CHAT_ORGS``: the routes answer 404.
+_SETUP_OFF = (
+    "Nothing was changed. Setting up the CRM in one step is not open for this "
+    "organization yet. Make each pipeline with crm_create_pipeline instead."
+)
+
+
+def _setup_stage(raw: Any, kind: str) -> tuple[dict[str, Any] | None, str]:
+    """One stage of a plan as the route takes it, or the words of a refusal.
+
+    A stage is a name ("Proposal", "Contract signed (won)") or an object
+    ``{name, type, win_chance}``. A win chance is for a deal stage only."""
+    if isinstance(raw, str):
+        items = _stage_items([raw])
+        return (items[0], "") if items else (None, "Each stage needs a name. Nothing was changed.")
+    if not isinstance(raw, dict):
+        return None, "Each stage is a name, or {name, type, win_chance}. Nothing was changed."
+    name = " ".join(str(raw.get("name") or "").split())
+    if not name:
+        return None, "Each stage needs a name. Nothing was changed."
+    stage: dict[str, Any] = {"name": name}
+    if raw.get("type"):
+        stage["type"] = str(raw["type"]).strip().lower()
+    chance = raw.get("win_chance", raw.get("probability"))
+    if chance is not None:
+        if kind != "deal":
+            return None, (f"A lead status has no win chance. Leave it out for {data(name)}. "
+                          "Nothing was changed.")
+        if isinstance(chance, bool) or not isinstance(chance, int) or not 0 <= chance <= 100:
+            return None, (f"The win chance of {data(name)} is a whole number from 0 to 100. "
+                          "Nothing was changed.")
+        stage["probability"] = chance
+    return stage, ""
+
+
+def _setup_plan(pipelines: Any) -> tuple[list[dict[str, Any]], str]:
+    """The ``pipelines`` of the body of ``POST /crm/setup/apply``, or the words
+    of a refusal before any card."""
+    if not isinstance(pipelines, list) or not pipelines:
+        return [], ("A setup needs a list of pipelines, each with a name and its stages. "
+                    "Nothing was changed.")
+    out: list[dict[str, Any]] = []
+    for item in pipelines:
+        if not isinstance(item, dict):
+            return [], "Each pipeline is {name, kind, stages}. Nothing was changed."
+        name = " ".join(str(item.get("name") or "").split())
+        kind = str(item.get("kind") or "deal").strip().lower()
+        if not name:
+            return [], "Each pipeline needs a name. Nothing was changed."
+        if kind not in _PIPELINE_WORDS:
+            return [], f"'{data(kind)}' is not a kind of pipeline. Use deal or lead. Nothing was changed."
+        stages: list[dict[str, Any]] = []
+        for raw in item.get("stages") or []:
+            stage, refusal = _setup_stage(raw, kind)
+            if stage is None:
+                return [], refusal
+            stages.append(stage)
+        if not stages:
+            return [], f"The pipeline {data(name)} needs its stages, in order. Nothing was changed."
+        out.append({"name": name, "kind": kind, "stages": stages})
+    return out, ""
+
+
+#: The record type words of a field in a setup (SET-1c) -> the API slug.
+_SETUP_FIELD_ENTITIES = {
+    "lead": "leads", "leads": "leads",
+    "contact": "contacts", "contacts": "contacts", "person": "contacts", "people": "contacts",
+    "company": "organizations", "companies": "organizations",
+    "organization": "organizations", "organizations": "organizations",
+    "account": "organizations", "accounts": "organizations",
+    "deal": "deals", "deals": "deals",
+}
+
+#: The record type of a field, as a person reads it on the card.
+_SETUP_FIELD_NOUNS = {
+    "leads": "leads", "contacts": "contacts", "organizations": "companies", "deals": "deals",
+}
+
+#: The field types of the field studio (``field_studio.FIELD_TYPES``).
+_SETUP_FIELD_TYPES = (
+    "text", "textarea", "number", "decimal", "percent", "currency", "date",
+    "datetime", "boolean", "email", "phone", "url", "select", "multiselect", "lookup",
+)
+
+#: The most fields of one setup (``setup.MAX_FIELDS``).
+_SETUP_MAX_FIELDS = 30
+
+#: The limits of one field (``field_studio.LABEL_MAX``, ``OPTION_LABEL_MAX`` and
+#: ``setup.MAX_FIELD_OPTIONS``).
+_SETUP_LABEL_MAX = 80
+_SETUP_OPTION_MAX = 120
+_SETUP_MAX_OPTIONS = 50
+
+
+def _setup_count(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _setup_field_extras(item: dict[str, Any], field: dict[str, Any]) -> str:
+    """The options, ``required`` and the lookup target of one field, into
+    *field*. Returns the words of a refusal, or ""."""
+    label, kind = field["label"], field["type"]
+    options = item.get("options")
+    if kind in ("select", "multiselect"):
+        if not isinstance(options, list) or not options:
+            return f"The picklist {data(label)} needs its options. Nothing was changed."
+        labels = [" ".join(str(o).split()) for o in options]
+        if len(labels) > _SETUP_MAX_OPTIONS or any(
+                not o or len(o) > _SETUP_OPTION_MAX for o in labels):
+            return (f"The picklist {data(label)} has at most {_SETUP_MAX_OPTIONS} "
+                    f"options, each of 1 to {_SETUP_OPTION_MAX} characters. "
+                    "Nothing was changed.")
+        field["options"] = labels
+    elif options:
+        return (f"Only a picklist has options. Leave them out of {data(label)}. "
+                "Nothing was changed.")
+    if item.get("required") is True:
+        field["required"] = True
+    if kind == "lookup":
+        target = _SETUP_FIELD_ENTITIES.get(str(item.get("lookup_target") or "").strip().lower())
+        if target is None:
+            return (f"The lookup {data(label)} needs the record type that it points at. "
+                    "Nothing was changed.")
+        field["lookup_target"] = target
+    return ""
+
+
+def _setup_fields(fields: Any) -> tuple[list[dict[str, Any]], str]:
+    """The ``fields`` of the body of ``POST /crm/setup/apply`` (SET-1c), or the
+    words of a refusal before any card."""
+    if fields is None:
+        return [], ""
+    if not isinstance(fields, list):
+        return [], "Fields are a list of {record_type, label, type}. Nothing was changed."
+    if len(fields) > _SETUP_MAX_FIELDS:
+        return [], (f"One setup makes at most {_SETUP_MAX_FIELDS} fields. "
+                    "Nothing was changed.")
+    out: list[dict[str, Any]] = []
+    for item in fields:
+        if not isinstance(item, dict):
+            return [], "Each field is {record_type, label, type}. Nothing was changed."
+        label = " ".join(str(item.get("label") or "").split())
+        if not label:
+            return [], "Each field needs a label. Nothing was changed."
+        if len(label) > _SETUP_LABEL_MAX:
+            return [], (f"A field label has at most {_SETUP_LABEL_MAX} characters. "
+                        f"Shorten {data(label)}. Nothing was changed.")
+        word = str(item.get("record_type") or item.get("entity") or "").strip().lower()
+        entity = _SETUP_FIELD_ENTITIES.get(word)
+        if entity is None:
+            return [], (f"The record type of the field {data(label)} is lead, contact, "
+                        "company or deal. Nothing was changed.")
+        kind = str(item.get("type") or "text").strip().lower()
+        if kind not in _SETUP_FIELD_TYPES:
+            return [], (f"'{data(kind)}' is not a field type. Use one of: "
+                        f"{', '.join(_SETUP_FIELD_TYPES)}. Nothing was changed.")
+        field: dict[str, Any] = {"entity": entity, "label": label, "type": kind}
+        refusal = _setup_field_extras(item, field)
+        if refusal:
+            return [], refusal
+        out.append(field)
+    return out, ""
+
+
+def _setup_field_card(planned: list[dict[str, Any]]) -> dict[str, Any]:
+    """One card line for each field of the preview (SET-1c)."""
+    card: dict[str, Any] = {}
+    for n, field in enumerate(planned, start=1):
+        noun = _SETUP_FIELD_NOUNS.get(str(field.get("entity")), data(field.get("entity")))
+        card[f"field {n}"] = (
+            f"{data(field.get('label'))} · {data(field.get('type'))} · on {noun}")
+    return card
+
+
+#: The words of a stage that the setup does not make (review round 1). The
+#: Undo of the setup keeps such a stage, so the card says so.
+_SETUP_SOURCE_WORDS = {
+    "existing": "already in the CRM, stays after Undo",
+    "added": "the CRM's own closing stage, added so a deal can close, stays after Undo",
+}
+
+
+def _setup_card(planned: list[dict[str, Any]]) -> dict[str, Any]:
+    """One card line for each pipeline of the preview: its name, its kind, and
+    each stage as Apply makes it, in order. A closing stage shows its type, a
+    win chance its percent, and a stage that the setup does not make says so."""
+    card: dict[str, Any] = {}
+    for n, pipeline in enumerate(planned, start=1):
+        words = _PIPELINE_WORDS.get(str(pipeline.get("kind")), _PIPELINE_WORDS["deal"])
+        stages: list[str] = []
+        for stage in pipeline.get("stages") or []:
+            if not isinstance(stage, dict):
+                continue
+            text = data(stage.get("name"))
+            kind = str(stage.get("type") or "")
+            if kind in ("won", "lost"):
+                text += f" ({_STAGE_TYPE_WORDS.get(kind, data(kind))})"
+            if stage.get("probability") is not None:
+                text += f" {stage['probability']}%"
+            source = _SETUP_SOURCE_WORDS.get(str(stage.get("source")))
+            if source:
+                text += f" [{source}]"
+            stages.append(text)
+        card[f"pipeline {n}"] = (
+            f"{data(pipeline.get('name'))} · {words['pipeline']} · {' → '.join(stages)}")
+    return card
+
+
+#: The page that the Undo card reads of a set. ``GET /crm/change-history``
+#: takes at most 100 (``core.MAX_PAGE_SIZE``), and a test sends this value to
+#: the real route (review round 2).
+_SETUP_READ_PAGE = 100
+
+#: The changes that the Undo card names one by one. It counts the rest.
+_SETUP_CARD_LINES = 40
+
+#: The most pages of one set that the card reads: 10 pipelines of 30 stages
+#: give about 320 rows.
+_SETUP_READ_PAGES = 10
+
+
+async def _setup_rows(record: str) -> list[Any]:
+    """Each row of one change set, newest first, page by page."""
+    rows: list[Any] = []
+    for page in range(1, _SETUP_READ_PAGES + 1):
+        found = await _get("/crm/change-history", {
+            "change_set": record, "page": page, "page_size": _SETUP_READ_PAGE})
+        found = found if isinstance(found, dict) else {}
+        batch = [r for r in found.get("rows") or [] if isinstance(r, dict)]
+        rows.extend(batch)
+        if len(batch) < _SETUP_READ_PAGE or len(rows) >= int(found.get("total") or 0):
+            break
+    return rows
+
+
+def _setup_summary(rows: list[Any]) -> dict[str, Any]:
+    """The card lines of the Undo of a setup: what each change of the set made,
+    newest first, as Change history words it (review round 1)."""
+    card: dict[str, Any] = {}
+    shown = [r for r in rows if isinstance(r, dict) and not r.get("undone_by")]
+    for n, row in enumerate(shown, start=1):
+        if n > _SETUP_CARD_LINES:
+            # The card names the count of the rest, so no change goes unsaid.
+            card["what changes"] = (
+                f"{len(shown) - _SETUP_CARD_LINES} more changes of the same setup go back too")
+            break
+        card[f"setup change {n}"] = data(row.get("summary"))
+    return card
+
+
+def _setup_refusal(refused: GatewayRefusal) -> str:
+    """The words of a refused apply or Undo. Nothing was changed in each case."""
+    said = f" The CRM said: {data(refused.detail)}." if refused.detail else ""
+    if refused.status == 404 and "no_change_set" not in str(refused):
+        return _SETUP_OFF
+    if refused.status == 403:
+        return "Only a CRM admin can set up the CRM. Nothing was changed."
+    if refused.status in (404, 409, 410, 422):
+        return f"Nothing was changed. The CRM refused it ({refused.status}).{said}"
+    raise refused
+
+
+async def _undo_setup(set_id: str) -> str:
+    """``crm_apply_setup`` with ``undo_change_set``: one card, then the Undo of
+    the whole change set."""
+    try:
+        record = _record_uuid(set_id)
+    except GatewayRefusal:
+        return ("That is not the id of a setup. Use the setup id that the apply gave. "
+                "Nothing was changed.")
+    # Read before asking: the card names each change that the Undo reverses,
+    # so a wrong id shows on the card (review round 1).
+    try:
+        rows = await _setup_rows(record)
+    except _MirrorBlocked as blocked:
+        return f"Nothing was changed. {blocked} {_PIPELINE_MIRROR}"
+    except GatewayRefusal as refused:
+        return _setup_refusal(refused)
+    lines = _setup_summary(rows)
+    if not lines:
+        return "That setup is undone already. Nothing was changed."
+    first = min((str(r.get("at") or "") for r in rows or [] if isinstance(r, dict)), default="")
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        close_on_steer=True,
+        title="Undo this CRM setup?",
+        detail=(f"Setup of {first.split('T')[0] or 'unknown date'} · "
+                f"{sum(1 for r in rows if isinstance(r, dict) and not r.get('undone_by'))} "
+                "changes go back"),
+        context=await _held_fields_block(lines, note=_SETUP_UNDO_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged="The setup stays as it is.")
+    try:
+        out = await _post(f"/crm/change-history/sets/{record}/undo")
+    except _MirrorBlocked as blocked:
+        return f"Nothing was changed. {blocked} {_PIPELINE_MIRROR}"
+    except GatewayRefusal as refused:
+        return _setup_refusal(refused)
+    out = out if isinstance(out, dict) else {}
+    return (f"Undid the setup {record}: {out.get('undone', 0)} changes went back. "
+            "Change history keeps each Undo.")
+
+
+def _setup_result_card(made: dict[str, Any], stages: int) -> dict[str, Any]:
+    """The data of the ``reportCard`` that closes a setup (SET-1b): the counts,
+    the end date of the Undo, and the pills that send the next line. The Undo
+    pill sends "Undo this setup", and ``crm_apply_setup`` then shows its own
+    card first."""
+    until = str(made.get("undo_until") or "")[:10]
+    try:
+        day = datetime.strptime(until, "%Y-%m-%d").strftime("%d %b %Y").lstrip("0")
+    except ValueError:
+        day = until
+    pipelines = [p for p in made.get("pipelines") or [] if isinstance(p, dict)]
+    fields = [f for f in made.get("fields") or [] if isinstance(f, dict)]
+    stats: list[dict[str, Any]] = []
+    if pipelines:
+        stats += [{"label": "Pipelines", "value": len(pipelines)}, {"label": "Stages", "value": stages}]
+    if fields:
+        stats.append({"label": "Fields", "value": len(fields)})
+    return {
+        "title": "Your CRM is set up",
+        "stats": stats,
+        "pills": ["Undo this setup", "Add my first lead", "Bring in my old customers",
+                  "Add my products"],
+        "note": f"You can undo this setup until {day}." if day else "",
+    }
+
+
+async def _show_setup_result(made: dict[str, Any], stages: int) -> None:
+    """Draw the result card of a setup in the chat. It never fails the write."""
+    try:
+        from acb_skills.write_artifact import emit_generative_ui
+
+        await emit_generative_ui(json.dumps({"type": "template", "props": {
+            "name": "reportCard", "data": _setup_result_card(made, stages)}}))
+    except Exception:  # the setup is made, so a card that did not draw is no error
+        return
+
+
+@_annotate_risk(destructive=True, idempotent=False, open_world=True)
+async def crm_apply_setup(
+    pipelines: list[dict[str, Any]] | None = None,
+    undo_change_set: str | None = None,
+    fields: list[dict[str, Any]] | None = None,
+) -> str:
+    """Set up the CRM in one step: make several pipelines, each with its stages
+    and the win chance of each stage. Only a CRM admin can, and the person you
+    act for approves the whole plan on ONE card first. A held chat does not
+    offer this tool.
+
+    ``pipelines`` is a list of ``{"name", "kind", "stages"}``. ``kind`` is
+    "deal" (the default) or "lead". ``stages`` is in order. Each stage is a
+    name, such as "Proposal" or "Contract signed (won)", or an object
+    ``{"name", "type", "win_chance"}``. ``type`` is open, ongoing, on_hold, won
+    or lost. ``win_chance`` is 0 to 100, for a deal stage only. A won stage is
+    100 and a lost stage is 0. A name that the CRM has already is that same
+    stage. When a list has no won stage or no lost stage, the CRM adds its own.
+
+    ``fields`` is a list of custom fields to make in the same setup, each
+    ``{"record_type", "label", "type", "options"}``. ``record_type`` is lead,
+    contact, company or deal. ``type`` is text, textarea, number, decimal,
+    percent, currency, date, datetime, boolean, email, phone, url, select,
+    multiselect or lookup. A select or a multiselect needs ``options``, a list
+    of labels. A lookup needs ``lookup_target``, a record type. A setup may have
+    only fields. The Undo removes a field only while no record holds a value in
+    it.
+
+    The answer gives the id of the setup. Change history keeps the setup as one
+    change, and ``undo_change_set`` with that id undoes all of it, on one card,
+    for 7 days. With ``undo_change_set``, leave out ``pipelines``. For one
+    pipeline, use crm_create_pipeline."""
+    if undo_change_set:
+        return await _undo_setup(str(undo_change_set).strip())
+    wanted, refusal = _setup_fields(fields)
+    if refusal:
+        return refusal
+    plan, refusal = _setup_plan(pipelines) if pipelines or not wanted else ([], "")
+    if refusal:
+        return refusal
+    body: dict[str, Any] = {"pipelines": plan}
+    if wanted:
+        body["fields"] = wanted
+    # Read before asking: the gateway runs the whole apply and rolls it back,
+    # so the card shows each stage that Apply makes, adds or reuses, and the
+    # pins make Apply refuse (409 `plan_changed`) when that plan moved.
+    try:
+        preview = await _get("/crm/setup/preview", {"plan": json.dumps(body)})
+    except _MirrorBlocked as blocked:
+        return f"Nothing was changed. {blocked} {_PIPELINE_MIRROR}"
+    except GatewayRefusal as refused:
+        return _setup_refusal(refused)
+    planned = [p for p in ((preview or {}).get("pipelines") or [])
+               if isinstance(p, dict)] if isinstance(preview, dict) else []
+    planned_fields = [f for f in ((preview or {}).get("fields") or [])
+                      if isinstance(f, dict)] if isinstance(preview, dict) else []
+    if len(planned) != len(plan) or len(planned_fields) != len(wanted):
+        return "The CRM could not plan this setup. Nothing was changed."
+    for asked, seen in zip(plan, planned, strict=True):
+        asked["planned"] = [str(pin) for pin in seen.get("planned") or []]
+    count = sum(len(p.get("stages") or []) for p in planned)
+    parts = [_setup_count(len(plan), "pipeline", "pipelines")] if plan else []
+    if wanted:
+        parts.append(_setup_count(len(wanted), "field", "fields"))
+    note = _SETUP_NOTE if not wanted else (_SETUP_BOTH_NOTE if plan else _SETUP_FIELDS_NOTE)
+    from acb_skills.ask_tools import request_confirmation
+
+    answer = await request_confirmation(
+        close_on_steer=True,
+        title=f"Set up the CRM with {' and '.join(parts)}?",
+        detail=" · ".join([
+            *([parts[0], _setup_count(count, "stage", "stages")] if plan else []),
+            *([parts[-1]] if wanted else []),
+            "one Undo for 7 days",
+        ]),
+        context=await _held_fields_block(
+            {**_setup_card(planned), **_setup_field_card(planned_fields)}, note=note),
+    )
+    if not answer:
+        return _not_written(answer, unchanged="Nothing was made. The CRM stays as it is.")
+    try:
+        made = await _post("/crm/setup/apply", body)
+    except _MirrorBlocked as blocked:
+        return f"Nothing was changed. {blocked} {_PIPELINE_MIRROR}"
+    except GatewayRefusal as refused:
+        return _setup_refusal(refused)
+    made = made if isinstance(made, dict) else {}
+    names = ", ".join(data(p.get("name")) for p in made.get("pipelines") or []
+                      if isinstance(p, dict))
+    made_fields = [f for f in made.get("fields") or [] if isinstance(f, dict)]
+    labels = ", ".join(data(f.get("label")) for f in made_fields)
+    made_pipelines = [p for p in made.get("pipelines") or [] if isinstance(p, dict)]
+    lines = []
+    if made_pipelines:
+        lines.append(
+            f"{_setup_count(len(made_pipelines), 'pipeline', 'pipelines')} ({names}) with "
+            f"{_setup_count(int(made.get('stages', count) or 0), 'stage', 'stages')}")
+    if made_fields:
+        lines.append(f"{_setup_count(len(made_fields), 'field', 'fields')} ({labels})")
+    field_undo = (" A field stays after the Undo when a record holds a value in it."
+                  if made_fields else "")
+    await _show_setup_result(made, int(made.get("stages") or count))
+    return (
+        f"Set up the CRM: {' and '.join(lines) or 'nothing new'}. "
+        f"The setup id is {made.get('change_set_id')}.{field_undo} "
+        f"One Undo removes all of it until {made.get('undo_until')}: call "
+        "crm_apply_setup with undo_change_set and that id."
     )
 
 
@@ -2742,6 +3323,44 @@ def _record_diff(
     return changed, changed_custom, shown
 
 
+async def _place_asked(slug: str, value: Any) -> tuple[dict[str, str | None], str]:
+    """The place of an edit, or the refusal in words (CRX 11a-c)."""
+    if slug == "deals":
+        return {}, ("A deal has no place of its own. It shows the place of its company, "
+                    "so change the place of the company. Nothing was changed.")
+    if not await _places_on():
+        return {}, _PLACES_OFF
+    body, why_not = _place_body(value)
+    return body, (f"{why_not} Nothing was changed." if why_not else "")
+
+
+def _place_changed(
+    asked: dict[str, str | None], current: dict[str, Any], shown: dict[str, tuple[str, str]],
+) -> dict[str, str | None]:
+    """What the edit sends of a place, or nothing when no part differs from the
+    stored place. Adds the old and new words of the place to *shown*.
+
+    With a PIN in the change, every asked part goes, so a typed city or state
+    beats the fill of the PIN, as on the record form. Without one, only the
+    parts that differ go."""
+    held = current.get("place") if isinstance(current.get("place"), dict) else {}
+    changed = {k: v for k, v in asked.items() if _shown(held.get(k)) != _shown(v)}
+    if not changed:
+        return {}
+    if "pin" in changed:
+        changed = dict(asked)
+    country = changed["country_code"] if "country_code" in changed else held.get("country_code")
+    if "pin" in changed and country in (None, "", "IN"):
+        # The PIN of India fills each part that the change does not name, so the
+        # parts that the place held before are not the parts it holds after. A
+        # postal code of another country fills nothing.
+        new = _place_words({k: v for k, v in changed.items() if v}) + _PIN_FILLS
+    else:
+        new = _place_words({**held, **changed})
+    shown["place"] = (_place_words(held), new)
+    return changed
+
+
 @_annotate_risk(destructive=True, idempotent=False, open_world=True, card_write=True)
 async def crm_update_record(
     entity: str, record_id: str, fields: dict[str, Any],
@@ -2749,8 +3368,9 @@ async def crm_update_record(
     """Change fields on a CRM lead, deal, contact or company. entity is
     'leads', 'deals', 'contacts' or 'organizations'. fields maps a field name
     to its new value, for example {"amount": 50000, "expected_close_date":
-    "2026-12-31"}. A custom field goes in by its key. get_record shows the
-    current values.
+    "2026-12-31"}. A custom field goes in by its key. A place of a lead,
+    contact or company goes in as place {city, state, pin}. get_record shows
+    the current values.
 
     The person you are acting for sees ONE card with the old and the new value
     of each field, and nothing changes if they decline. Only the fields that
@@ -2768,9 +3388,15 @@ async def crm_update_record(
     columns = _EDITABLE_COLUMNS[slug]
     asked: dict[str, Any] = {}
     asked_custom: dict[str, Any] = {}
+    place_asked: dict[str, str | None] = {}
     for key, value in fields.items():
         name = str(key).strip()
-        if name:
+        if name == "place":
+            # CRX 11a-c: the place of a lead, a contact or a company.
+            place_asked, refusal = await _place_asked(slug, value)
+            if refusal:
+                return refusal
+        elif name:
             (asked if name in columns else asked_custom)[name] = value
 
     # Read first: the card shows the old value beside the new one.
@@ -2780,6 +3406,7 @@ async def crm_update_record(
     # card, from the same read, so a change while the card waits is a 412.
     version = _card_version(slug, current)
     changed, changed_custom, shown = _record_diff(asked, asked_custom, current)
+    place_changed = _place_changed(place_asked, current, shown)
     if not shown:
         return "Those fields already hold those values, so nothing was changed."
     if "company_id" in shown:
@@ -2790,6 +3417,8 @@ async def crm_update_record(
     payload: dict[str, Any] = dict(changed)
     if changed_custom:
         payload["custom"] = changed_custom
+    if place_changed:
+        payload["place"] = place_changed
 
     target = _row_title(slug, current)
     label = ENTITY_LABELS[slug].lower()
@@ -2823,7 +3452,8 @@ async def crm_update_record(
     except _PreconditionFailed as stale:
         # HRD-10c: a 412 wrote nothing. Each other refusal keeps its own path.
         return await _changed_since_card(
-            slug, record, target, current, list(changed), list(changed_custom),
+            slug, record, target, current,
+            list(changed), list(changed_custom),
             stale.current,
         )
     return f"Changed {target}: " + "; ".join(
@@ -13080,6 +13710,9 @@ _TOOLS = [
     convert_lead,
     # WS-CRM CRM-M3a: a new deal pipeline, on one card.
     crm_create_pipeline,
+    # CRM-SET SET-1a (task 6263): a whole setup on one card, and its one Undo.
+    # An org off CRM_SETUP_CHAT_ORGS never gets it (`_tool_injection.py`).
+    crm_apply_setup,
     crm_update_record,
     crm_update_task,
     # CRM-M2e (task 3951): add and change a stage, a lead status and a lost

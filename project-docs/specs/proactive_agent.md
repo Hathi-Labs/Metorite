@@ -7,7 +7,7 @@
 > **Metorite:** project "Automations", epic 807, this spec task 1396. The slices are AUTO-1 (816), AUTO-4 (817), AUTO-5 to AUTO-10 (1389 to 1394). AUTO-8a is task 1392, AUTO-8b-1 is task 2194 and AUTO-8b-2 is task 2230. Its four slices are tasks 3080 to 3083. AUTO-2 is task 814, AUTO-3 is task 815 and AUTO-Q1 is task 1395.
 
 > **Prepared work (D262, 2026-12-09):** §13. Mira prepares the work that arrives, and a person approves each act that leaves the company. Epic "PW · Prepared work" (task 5786) in the project Proactive Intelligence. PW-0 is task 5709. The Company map is §13.10.
-> **Company map (2026-12-12): MAP-2 and MAP-3 BUILT, dark, waiting for the preview.** The sales stretch (enquiries, quotes, orders won) is on branch `company-map`, behind `COMPANY_MAP_ORGS`, with the pane `/company-map` as `preview` (§13.10 "Built: the sales stretch"). MAP-1 (the books) and MAP-4 are not built.
+> **Company map (2026-12-12): MAP-2 and MAP-3 BUILT. The pane is LIVE in the menu** since 2026-12-12 (owner, task 5811, answer 03d0981d). The sales stretch (enquiries, quotes, orders won) is on `main`, behind `COMPANY_MAP_ORGS` (`*` on production), with the pane `/company-map` as `live` under "Across teams", gated on the feature `crm` (§13.10 "Built: the sales stretch"). MAP-1 (the books) and MAP-4 are not built.
 
 > **Research first:** the comments "Research notes, 2026-11-02 (Open Instinct)" on epic 807, copied into §8, and the Hermes research of 2026-10-27.
 > **Gate summary:** every slice is AGENT-SAFE. A flag that spends credits stays the owner's flip. A slice that changes what a member sees follows the D145 loop.

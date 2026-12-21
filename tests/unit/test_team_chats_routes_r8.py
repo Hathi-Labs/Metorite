@@ -145,6 +145,8 @@ PAIRS = {
     ("PATCH", "/team-chats/{chat_id}"), ("DELETE", "/team-chats/{chat_id}"),
     # TC-L3 (task 6163): an admin who reads a group removes one person.
     ("POST", "/team-chats/{chat_id}/senders"), ("POST", "/team-chats/{chat_id}/forget-sender"),
+    # TC-9b (task 6321): the day of each group that the caller reads.
+    ("GET", "/team-chats/day"),
 }
 #: Each route with a body. The search is one of them, and it is a read.
 BODIES = [p for p in sorted(PAIRS) if p[0] != "GET"]
@@ -161,7 +163,7 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_team_chats_routes_r8.py" in r8_lists.must_run()
 
 
-def test_the_gateway_serves_the_thirteen_routes() -> None:
+def test_the_gateway_serves_each_route_of_the_list() -> None:
     """``main.py`` swallows a failed import, and a lost mount answers 404 as a
     dark flag does. So this is the check that tells the two apart."""
     from fastapi.routing import APIRoute, iter_route_contexts
@@ -171,6 +173,9 @@ def test_the_gateway_serves_the_thirteen_routes() -> None:
         (method, ctx.path) for ctx in iter_route_contexts(app.routes)
         if isinstance(getattr(ctx, "original_route", None), APIRoute)
         for method in ctx.methods if ctx.path.startswith("/team-chats")
+        # TC-WA-3: Connect WhatsApp has its own router and its own fence,
+        # `test_wa_connect_routes_r8.py`.
+        and not ctx.path.startswith("/team-chats/whatsapp")
     }
     assert served == PAIRS
 
@@ -198,6 +203,8 @@ def test_no_route_takes_a_word_or_a_name_in_its_url() -> None:
              for route in team_chats_router.routes for method in route.methods}
     page = ("GET", "/team-chats/{chat_id}/messages")
     assert takes.pop(page) == {"around", "before", "after", "at", "limit"}
+    # TC-9b: two times and a switch, and no word.
+    assert takes.pop(("GET", "/team-chats/day")) == {"start", "end", "messages"}
     assert set().union(*takes.values()) == set()
 
 
@@ -1276,7 +1283,8 @@ async def test_the_list_shows_a_member_what_they_read_and_an_admin_all(ns) -> No
     assert r.json() == {"can_manage": False, "chats": [{
         "id": mine, "title": "Pune sales", "kind": "whatsapp_group", "message_count": 3,
         "first_at": f"{_noon():%Y-%m-%dT%H:%M:%S}Z",
-        "last_at": f"{_noon() + timedelta(minutes=2):%Y-%m-%dT%H:%M:%S}Z", "can_read": True}]}
+        "last_at": f"{_noon() + timedelta(minutes=2):%Y-%m-%dT%H:%M:%S}Z", "can_read": True,
+        "live": False}]}
 
     for who in ("admin", "owner"):
         body = (await _http(ns, who, "GET", "/team-chats")).json()

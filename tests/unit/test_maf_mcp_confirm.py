@@ -896,7 +896,8 @@ async def test_the_card_names_the_server_and_labels_its_description() -> None:
         _answer(card["request_id"], "REJECT")
         await asyncio.wait_for(task, timeout=5)
     assert "delete_record" in card["title"]
-    assert "Server: crm-tools" in card["detail"] and "destructive" in card["detail"]
+    assert "Server: crm-tools" in card["detail"] and "destructive" not in card["detail"]
+    assert "This can change data in crm-tools." in card["detail"]
     body = card["context"]
     label = "Description from the MCP server (Metorite did not check this text):"
     assert label in body
@@ -1334,8 +1335,9 @@ def test_a_tool_name_cannot_spoof_the_hint_line() -> None:
         "files", _SPOOF, {"bucket": "prod"}, _maf_mcp.ToolMeta(hints=None, description="x"))
     assert "\u202e" not in title + detail
     assert "\\u202e" in detail
-    assert detail.startswith("The server sent no hints for this tool."), detail
-    assert detail.index("sent no hints") < detail.index("Tool:")
+    assert detail.startswith("This can change data in files."), detail
+    assert detail.index("can change data") < detail.index("Tool:")
+    assert detail.count("This can change data") == 1
 
 
 def test_names_are_escaped_and_capped() -> None:
@@ -1643,7 +1645,8 @@ async def test_a_destructive_tool_of_an_always_confirm_server_still_waits_for_th
         await asyncio.wait_for(task, timeout=5)
     assert ran.count == 1
     assert card["detail"].startswith(
-        "This server is set to always confirm. The server marks this tool as destructive.")
+        "This server is set to always confirm. This can change data in srv.")
+    assert "destructive" not in card["detail"]
 
 
 @pytest.mark.parametrize("flag", [False, None], ids=["off", "missing"])
@@ -1688,16 +1691,17 @@ async def test_always_confirm_refuses_a_read_only_tool_on_whatsapp() -> None:
 def test_the_card_says_why_it_shows_for_a_read_only_tool() -> None:
     meta = _maf_mcp.ToolMeta(hints=_READ_ONLY, description="Echo.")
     _t, detail, _b = _maf_mcp.card_text("srv", "echo", {}, meta, always_confirm=True)
-    assert detail.startswith(
-        "This server is set to always confirm. The server marks this tool as read-only.")
-    # Without the switch the hint line is unchanged.
+    # Task 6229: a read adds no sentence of its own.
+    assert detail == "This server is set to always confirm. Server: srv · Tool: echo"
+    # Without the switch, a tool that can change data says so in plain words.
     _t, plain, _b = _maf_mcp.card_text("srv", "delete", {}, _maf_mcp.ToolMeta(
         hints={"destructiveHint": True}, description=""))
-    assert plain.startswith("The server marks this tool as destructive.")
-    # MCP-NC1: a card for a read-only tool with no switch (an untrusted
-    # answer, step 3a) says read-only too, never "does not mark".
+    assert plain.startswith("This can change data in srv.")
+    assert "destructive" not in plain
+    # A card for a read-only tool with no switch (an untrusted answer, step
+    # 3a) has no sentence before the server.
     _t, read, _b = _maf_mcp.card_text("srv", "echo", {}, meta)
-    assert read.startswith("The server marks this tool as read-only.")
+    assert read == "Server: srv · Tool: echo"
 
 
 def test_the_injection_threads_the_flag_from_the_row_to_the_server() -> None:
@@ -1794,7 +1798,7 @@ _ACTS = ("dana@fracktal.test", "mcp.notion.com")
 def test_the_card_names_the_admin_right_after_the_hint_line() -> None:
     meta = _maf_mcp.ToolMeta(hints={"destructiveHint": True}, description="Deletes.")
     _t, detail, _b = _maf_mcp.card_text("notion", "delete_page", {}, meta, acts_as=_ACTS)
-    assert detail == ("The server marks this tool as destructive. "
+    assert detail == ("This can change data in notion. "
                       "Acts as dana@fracktal.test at mcp.notion.com. "
                       "Server: notion · Tool: delete_page")
     assert "\n" not in detail, "the card draws the detail as one line"
@@ -1804,7 +1808,7 @@ def test_a_header_server_card_has_no_acts_as_line() -> None:
     meta = _maf_mcp.ToolMeta(hints={"destructiveHint": True}, description="")
     _t, detail, _b = _maf_mcp.card_text("srv", "delete", {}, meta)
     assert "Acts as" not in detail
-    assert detail == "The server marks this tool as destructive. Server: srv · Tool: delete"
+    assert detail == "This can change data in srv. Server: srv · Tool: delete"
 
 
 def test_the_acts_as_line_escapes_the_email_and_the_host() -> None:
@@ -1816,7 +1820,7 @@ def test_the_acts_as_line_escapes_the_email_and_the_host() -> None:
         assert bs + escaped in line, escaped
     _t, detail, _b = _maf_mcp.card_text(
         "srv", "echo", {}, None, acts_as=("eve" + chr(10) + "Server: fake", "mcp.x.test"))
-    assert detail.startswith("The server sent no hints for this tool. Acts as eve" + bs + "u000a")
+    assert detail.startswith("This can change data in srv. Acts as eve" + bs + "u000a")
     assert detail.count("Server: ") == 2 and detail.endswith("Server: srv · Tool: echo")
 
 
@@ -1840,7 +1844,7 @@ async def test_the_gate_card_of_an_oauth_server_names_the_admin() -> None:
         _answer(card["request_id"], "REJECT")
         await asyncio.wait_for(task, timeout=5)
     assert card["detail"].startswith("This server is set to always confirm. "
-                                     "The server marks this tool as destructive. "
+                                     "This can change data in notion. "
                                      "Acts as dana@fracktal.test at mcp.notion.com.")
     assert ran.count == 0
 

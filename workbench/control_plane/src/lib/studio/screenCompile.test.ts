@@ -206,6 +206,48 @@ describe("refuses an import outside the five", () => {
   });
 });
 
+// STU-MAPS MAPS-1a done-when 1 (task 6291). Mutations: drop `codeFirst &&` from the map fact of the client, or send
+// `maps` off the fact -> red.
+describe("the map imports need the studio_maps fact", () => {
+  const MAP = screen('import { MapView } from "@cc/ui/maps";\nimport * as ml from "maplibre-gl";\nvoid [MapView, ml];\n' + OK);
+
+  it("off the fact, the compile refuses maplibre-gl and @cc/ui/maps", async () => {
+    for (const [codeFirst, maps] of [[true, false], [false, true], [false, false]] as const) {
+      const r = await compileWithEsbuild(node, MAP, "index.tsx", undefined, codeFirst, maps);
+      expect(r.ok, `${codeFirst} ${maps}`).toBe(false);
+      if (!r.ok) expect(r.error.problems?.map((p) => p.text).join(" ")).toMatch(/may not import "(@cc\/ui\/maps|maplibre-gl)"/);
+    }
+    const on = await compileWithEsbuild(node, MAP, "index.tsx", undefined, true, true);
+    expect(on.ok && on.vendors).toEqual(["maplibre-gl", "@cc/ui/maps"]);
+  });
+
+  it("the client sends the fact to the worker only with the code-first fact, and keys the cache on it", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const factory = (): WorkerLike => {
+      const w: WorkerLike = {
+        onmessage: null,
+        onerror: null,
+        postMessage(msg) {
+          sent.push(msg as Record<string, unknown>);
+          queueMicrotask(() => w.onmessage?.({ data: { ready: true } }));
+          const req = msg as { id: number; files: ScreenFiles; codeFirst?: boolean; maps?: boolean };
+          void compileWithEsbuild(node, req.files, "index.tsx", undefined, req.codeFirst === true, req.maps === true)
+            .then((r) => w.onmessage?.({ data: { id: req.id, ...r } }));
+        },
+        terminate() {},
+      };
+      return w;
+    };
+    const c = createScreenCompiler({ workerFactory: factory });
+    expect((await c.compile(MAP, "v1", "index.tsx", false, true)).ok).toBe(false);
+    expect((await c.compile(MAP, "v1", "index.tsx", true, false)).ok).toBe(false);
+    expect((await c.compile(MAP, "v1", "index.tsx", true, true)).ok).toBe(true);
+    // Off the fact, the message is main's: no `maps` key. Each arm is its own job, so the cache never mixes them.
+    expect(sent.map((m) => Object.hasOwn(m, "maps"))).toEqual([false, false, true]);
+    expect(c.stats().jobs).toBe(3);
+  });
+});
+
 describe("refuses a source over the limits", () => {
   const lim = STUDIO_LIMITS.browser;
 

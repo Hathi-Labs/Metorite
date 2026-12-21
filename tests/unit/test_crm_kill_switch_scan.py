@@ -34,6 +34,8 @@ _SWITCHES = frozenset({
     "crm_import_orgs",
     # CRX rung 6d: the list of the Recycle bin.
     "crm_recycle_bin_orgs",
+    # CRX rung 9c: the list of the targets.
+    "crm_targets_orgs",
     # CRX rung 6b: the list of the merge of two records.
     "crm_merge_orgs",
     # CRX rung 10c: the list of the points of a lead.
@@ -52,6 +54,8 @@ _SWITCHES = frozenset({
     "crm_journey_log_orgs",
     # CRM-M3c: the list of the stage editor of each pipeline.
     "crm_stage_edit_orgs",
+    # CRM-SET SET-1a: the list of the setup in a chat.
+    "crm_setup_chat_orgs",
     # CRX rung 4c: the list of the funnel of drop-offs.
     "crm_funnel_orgs",
     # CRX rung 5c: the list of the flow charts.
@@ -73,6 +77,10 @@ _SWITCHES = frozenset({
     # CRX rung 2b: the list of the value groups.
     "crm_value_groups_orgs",
     "crm_tags_orgs",
+    # CRX rung 11a: the list of the places on the records.
+    "crm_places_orgs",
+    # CRX rung 11d: the list of the Map layout.
+    "crm_map_orgs",
     # CRX rung 2a: the list of the touch.
     "crm_touch_orgs",
     # CRM-FORMS WF-3c: the list of the draft of a live form.

@@ -93,6 +93,9 @@ LOGGED: dict[str, str] = {
     "POST /crm/imports/{import_id}/start": "an import of a file (company); Undo takes it back",
     "POST /crm/{entity}/{record_id}/merge": "a merge of two records (company); Undo",
     "POST /crm/imports/{import_id}/stop": "an import that an admin ended (company)",
+    # CRX 9c (task 6151): one target (company). Undo reverses each write, and
+    # `test_crm_targets_r8.py` proves the rows.
+    "PUT /crm/targets": "a target set, changed or cleared (company); Undo reverses it",
     "POST /crm/pipelines/{pipeline_id}/stages": "a stage into a pipeline (team)",
     "PUT /crm/pipelines/{pipeline_id}/stages/order":
         "the stage order of one pipeline (team)",
@@ -104,6 +107,9 @@ LOGGED: dict[str, str] = {
         "a stage value in one pipeline (team); Undo puts it back",
     "PATCH /crm/tags/{tag_id}": "a tag rename or colour (team); Undo puts it back",
     "DELETE /crm/tags/{tag_id}": "a tag delete (team); the screen asks first",
+    # CRM-SET SET-1c (task 6267): a custom field (company). ``field_studio.create_field_in``
+    # logs it, and its Undo deletes the field while no record holds a value.
+    "POST /crm/fields/{entity}": "a custom field (company); Undo deletes it while it holds no value",
     "POST /crm/views": "a saved view (own)",
     "PATCH /crm/views/{view_id}": "a saved view edit (own)",
     "DELETE /crm/views/{view_id}": "a saved view delete (own); Undo brings it back",
@@ -134,6 +140,9 @@ LOGGED: dict[str, str] = {
     "POST /crm/forms/{form_id}/versions/{number}/restore":
         "an old version put in those changes (company)",
     "POST /crm/forms/{form_id}/confirmation-mail/approve": "the approval of the thank-you mail (always_ask)",
+    # CRM-M10-UX-7b (task 5017): the delete of one submission (always_ask). The
+    # row holds no visitor value. test_crm_forms_erasure_r8.py proves it.
+    "DELETE /crm/forms/{form_id}/submissions/{submission_id}": "a submission delete (always_ask)",
 }
 
 #: The Undo route. Each Undo function logs through the helper of its area,
@@ -141,6 +150,8 @@ LOGGED: dict[str, str] = {
 HISTORY: dict[str, str] = {
     "POST /crm/change-history/{change_id}/undo": "the Undo of one change",
     "POST /crm/merges/{change_id}/undo": "the Undo of one merge, through the Undo of one change",
+    # CRX 9c (task 6151): the Undo of the targets screen, through the Undo of one change.
+    "POST /crm/targets/{change_id}/undo": "the Undo of one target write, through the one above",
     "POST /crm/imports/{import_id}/undo": "the Undo of one import, through the one above",
     # CRX 6c (task 6130): the job of the import ends a bulk edit, and ``imports._finish``
     # logs the one row. `test_crm_bulk_edit_r8.py` proves it.
@@ -150,6 +161,11 @@ HISTORY: dict[str, str] = {
     # CRX 2b (task 6056): it runs that same Undo for the delete of one group.
     # `test_crm_value_groups_r8.py` proves the history row.
     "POST /crm/value-groups/{group_id}/restore": "the Undo of a value group delete (company)",
+    # CRM-SET SET-1a (task 6263): one change set. The apply logs through the
+    # helpers of `pipelines.py` and `admin.py`, and the Undo through the Undo of
+    # each area. `test_crm_setup_change_set.py` (R8) proves the rows.
+    "POST /crm/setup/apply": "the pipelines and stages of one plan, as one change set",
+    "POST /crm/change-history/sets/{set_id}/undo": "the Undo of one change set, row by row",
 }
 
 #: Config writes that CRM-M1 PR 2 logs. Each one is a defect until then.
@@ -157,7 +173,6 @@ PENDING: dict[str, str] = {
     "POST /crm/field-rules": "field rules",
     "PATCH /crm/field-rules/{rule_id}": "field rules",
     "PUT /crm/conversion-mapping": "the conversion map",
-    "POST /crm/fields/{entity}": "the field studio",
     "PATCH /crm/fields/{entity}/{key}": "the field studio",
     "DELETE /crm/fields/{entity}/{key}": "the field studio: retire",
     "POST /crm/fields/{entity}/{key}/restore": "the field studio: restore",
@@ -1084,6 +1099,8 @@ _OTHER_VALUE: dict[str, str] = {
     "reversible": "NOT reversible",
     "private_to": "'other@crm-m1.test'",
     "undoes_id": "gen_random_uuid()",
+    # CRM-SET SET-1a (task 6263): a row never leaves its change set.
+    "change_set_id": "gen_random_uuid()",
 }
 
 

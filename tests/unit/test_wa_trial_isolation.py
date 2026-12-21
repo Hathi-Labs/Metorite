@@ -1,8 +1,10 @@
-"""FO-70a: the WhatsApp group trial shares nothing, and it sends nothing.
+"""The WhatsApp link service shares nothing, and it sends nothing.
 
 Spec: ``project-docs/specs/front_office_apps.md`` section 2.7, TR3, TR5 and
-TR6. The service is Go (``apps/services/wa_group_trial``), so these tests read
-its text. Its own ``go test`` proves the behaviour, and pr-check runs both.
+TR6, and ``project-docs/specs/team_chats.md`` section 7.12 (D272, TC-WA-2):
+one linked device for each org. The service is Go
+(``apps/services/wa_group_trial``), so these tests read its text. Its own
+``go test`` proves the behaviour, and pr-check runs both.
 
 ``sources.txt`` of the service names each of its Go files, and a Go test keeps
 that list whole. So this file lists no folder by itself.
@@ -19,6 +21,8 @@ import jsonschema
 import pytest
 import yaml
 
+from tests.unit._shell_text import shell_code
+
 ROOT = Path(__file__).resolve().parents[2]
 SERVICE = ROOT / "apps/services/wa_group_trial"
 UNIT = ROOT / "deploy/hostinger/acb-wa-group-trial.service"
@@ -29,8 +33,23 @@ def _read(path: Path) -> str:
 
 
 def _code(text: str, comment: str) -> str:
-    """The text with no comment, so that a comment may name a banned word."""
+    """The text with no comment, so that a comment may name a banned word.
+    For a shell script, use ``_sh``: this strip does not see quotes."""
     return re.sub(rf"(?m)(?:^|(?<=\s)){re.escape(comment)}.*$", "", text)
+
+
+def _sh(text: str) -> str:
+    """A shell script with no comment. One pass from left to right reads the
+    quotes and the comments together. So a ``#`` in a string is not a
+    comment, and ``note "step #2"; systemctl start x`` keeps the start."""
+    return shell_code(text)
+
+
+def _is_shell(path: Path) -> bool:
+    if path.suffix == ".sh":
+        return True
+    with path.open("rb") as f:
+        return re.match(rb"#![^\n]*\b(?:ba|da|z)?sh\b", f.read(64)) is not None
 
 
 SOURCES = {
@@ -48,9 +67,10 @@ def _unit(key: str) -> list[str]:
 
 def test_the_scan_reads_the_service() -> None:
     """The companion: a scan of nothing passes each test below."""
-    assert {"main.go", "config.go", "gateway.go", "relay.go", "whatsapp.go", "store.go"} <= set(
-        RUNS
-    )
+    assert {
+        "main.go", "config.go", "gateway.go", "relay.go", "whatsapp.go", "store.go",
+        "seal.go", "control.go", "devices.go", "adopt.go",
+    } <= set(RUNS)
     assert "whatsmeow.NewClient(" in RUNS["whatsapp.go"]
 
 
@@ -87,11 +107,15 @@ def test_it_writes_no_wa_table() -> None:
     for name, text in SOURCES.items():
         tables = re.findall(r"\bwa_(?!group_trial\b)[a-z_]+", text)
         assert not tables, f"{name} names {tables}"
-    # It has one table of its own, in its own file. whatsmeow makes the others.
+    # It has two tables of its own, in its own file: the stopped groups, and
+    # the org that the store records (TC-WA-2). whatsmeow makes the others.
     statement = re.compile(
         r"\b(?:INSERT INTO|UPDATE|DELETE FROM|FROM|TABLE IF NOT EXISTS|TABLE)\s+(\w+)"
     )
-    assert {t for text in RUNS.values() for t in statement.findall(text)} == {"stopped_groups"}
+    assert {t for text in RUNS.values() for t in statement.findall(text)} == {
+        "stopped_groups",
+        "device_org",
+    }
     assert not re.search(r"postgres|pgx|lib/pq", GO_MOD + "".join(RUNS.values()), re.IGNORECASE)
 
 
@@ -123,13 +147,27 @@ SENDS = re.compile(
     r"|LinkGroup|UnlinkGroup|RevokeMessage|Build\w+|SetForceActiveDeliveryReceipts|SetStatusMessage"
     r"|SetPrivacySetting|SetDefaultDisappearingTimer|SetDisappearingTimer|UpdateBlocklist|RejectCall"
     r"|Upload\w*|Download\w*|NewsletterMarkViewed|NewsletterSendReaction|NewsletterSubscribeLiveUpdates|NewsletterToggleMute|FollowNewsletter|CreateNewsletter|AcceptTOSNotice|PairPhone"
-    r"|Encrypt\w+|MarkNotDirty|Logout|DangerousInternals)\b"
+    r"|Encrypt\w+|MarkNotDirty|DangerousInternals)\b"
 )
 
 
 def test_the_source_sends_nothing() -> None:
     for name, text in RUNS.items():
         assert not SENDS.search(text), f"{name}: {SENDS.search(text)}"
+
+
+def test_the_logout_is_the_only_new_act() -> None:
+    """TC-WA-2 (D272): the pairing and the logout are the only acts of the
+    service at WhatsApp. One call of ``Logout`` stands in ``devices.go``, the
+    control path of ``/v2/logout``, and ``listen_test.go`` allows that one
+    name beside the pairing."""
+    calls = {name: len(re.findall(r"\.Logout\(", text)) for name, text in RUNS.items()}
+    assert {name: n for name, n in calls.items() if n} == {"devices.go": 1}
+    allowed = re.search(r"var allowed = \[\]string\{(.*?)\}", SOURCES["listen_test.go"], re.DOTALL)
+    assert allowed and set(re.findall(r'"(\w+)"', allowed.group(1))) == {
+        "AddEventHandlerWithSuccessStatus", "Connect", "DecryptSecretEncryptedMessage",
+        "Disconnect", "GetJoinedGroups", "GetQRChannel", "Logout",
+    }
 
 
 @pytest.mark.parametrize(
@@ -170,19 +208,31 @@ def test_the_keys_never_reach_swap_or_a_core_file() -> None:
     assert _unit("LimitCORE") == ["0"]
 
 
-def test_systemd_never_restarts_after_a_ban() -> None:
+def test_systemd_restarts_on_a_failure_only() -> None:
+    """TC-WA-2: a logout or a ban stops one device, never the process. So the
+    one code that stops a restart is a missing or unsafe setting."""
     codes = dict(re.findall(r"^\s*(exit\w+)\s*=\s*(\d+)", RUNS["main.go"], re.MULTILINE))
-    assert _unit("RestartPreventExitStatus") == [f"{codes['exitEnded']} {codes['exitRefused']}"]
-    assert codes["exitFailed"] not in (codes["exitEnded"], codes["exitRefused"])
+    assert "exitEnded" not in codes
+    assert _unit("RestartPreventExitStatus") == [codes["exitRefused"]]
+    assert codes["exitFailed"] != codes["exitRefused"]
     assert _unit("Restart") == ["on-failure"] and _unit("RestartSec") == ["60"]
     assert _unit("StartLimitIntervalSec") == ["3600"] and _unit("StartLimitBurst") == ["5"]
 
 
-def test_no_script_starts_the_trial() -> None:
-    """The pairing and the first start are owner acts (TR10). The apply copies
-    each unit file of the repo, and that is all it may do with this one."""
+OWNER_SCRIPT = ROOT / "deploy/hostinger/wa_group_trial.sh"
+APPLY = ROOT / "scripts/vps_apply.sh"
+
+
+def test_the_release_starts_the_unit_only_when_it_is_enabled() -> None:
+    """TC-WA-2 done-when 10 (it replaces ``test_no_script_starts_the_trial``).
+    On Metorite production, the owner's first ``enable --now`` is the last
+    TR10 act. After it, the apply builds and restarts the unit on each
+    release, and only when the unit is enabled. On Aroh (task 6398), the TR10
+    act is ``AROH_WA_LINK=on`` and ``infra.sh configure``, and
+    ``deploy/gcp/wa_link.sh`` is the ONE script that enables or starts the
+    unit, after the switch reads ``on``. No other deploy script names the
+    service (the ops agent of Aroh lists it for ``status`` only)."""
     for script in (
-        "scripts/vps_apply.sh",
         "deploy/hostinger/deploy.sh",
         "deploy/hostinger/bootstrap.sh",
         "deploy/gcp/bootstrap.sh",
@@ -190,32 +240,142 @@ def test_no_script_starts_the_trial() -> None:
     ):
         text = _read(ROOT / script)
         assert "wa-group-trial" not in text and "wa_group_trial" not in text, script
+    apply = _sh(_read(APPLY))
+    block = apply[apply.index('wa_unit="acb-wa-group-trial"'):]
+    block = block[: block.index("\nfi\n") + 4]
+    outside = apply.replace(block, "")
+    assert "wa-group-trial" not in outside and "wa_group_trial" not in outside
+    gate = block.index('if systemctl is-enabled --quiet "$wa_unit"')
+    assert gate < block.index("wa_group_trial.sh\" release")
+    assert not re.search(r"systemctl (?:enable|start|restart)", block)
+    assert not _starts(block), _starts(block)
+    # `release` checks the same gate again before it builds or restarts.
+    owner = _sh(_read(OWNER_SCRIPT))
+    release = owner[owner.index("  release)"):]
+    assert release.index('systemctl is-enabled --quiet "$unit"') < release.index("build_binary")
+    # try-restart: a unit that the owner stopped stays stopped.
+    assert 'systemctl try-restart "$unit"' in release
+    assert not re.search(r"systemctl (?:restart|start|enable)\b", release)
+    assert [verb for _, verb in _starts(release)] == ["try-restart"]
+
+    # Aroh: the one starter, behind its switch.
+    _aroh_has_one_starter_behind_its_switch()
 
 
-OWNER_SCRIPT = ROOT / "deploy/hostinger/wa_group_trial.sh"
+#: The files of deploy/gcp that may name the service. Any other file, of any
+#: type, must not name it in its code: no unit, no Wants=, no Python and no
+#: other script.
+AROH_NAMERS = {"wa_link.sh", "aroh-ops-agent.sh"}
+#: The systemctl verbs that never start, enable or pull in a unit. Every
+#: other verb is a start: reenable, preset, link, try-reload-or-restart, a
+#: verb in a variable, and a verb that no one wrote yet. A new safe verb
+#: fails the fence until a review adds it here.
+NOT_STARTS = frozenset(
+    {"cat", "daemon-reload", "disable", "is-active", "is-enabled", "is-failed", "show",
+     "status", "stop"}
+)  # fmt: skip
+#: One call of systemctl: its options, its verb, and the rest of the command.
+#: The verb is the first word that is not an option. So an option with a
+#: value (`-p X start`) or a line break (`systemctl \`) gives a verb that is
+#: not in NOT_STARTS, and the fence fails closed.
+SYSTEMCTL_CALL = re.compile(r"(?<![\w-])systemctl(?![\w-])((?:[ \t]+-\S*)*)[ \t]*(\S*)([^\n;&|]*)")
+
+
+def _starts(text: str) -> list[tuple[int, str]]:
+    """Each systemctl call in ``text`` that can start or enable a unit, as
+    (offset, verb). A call is a start when its verb is not in NOT_STARTS, or
+    when it has ``--now`` in any place and its verb is not ``disable``."""
+    found = []
+    for m in SYSTEMCTL_CALL.finditer(text):
+        opts, verb, rest = m.groups()
+        now = "--now" in (opts + " " + rest).split()
+        if verb not in NOT_STARTS or (now and verb != "disable"):
+            found.append((m.start(), verb))
+    return found
+
+
+def _aroh_has_one_starter_behind_its_switch() -> None:
+    """TR10 on Aroh (task 6398, Ishaan 2026-12-17): ``deploy/gcp/wa_link.sh``
+    is the ONE Aroh file that enables or starts the unit, and only in the
+    ``on`` part of ``cmd_apply``, after the switch reads ``on``. It calls
+    the shared script only with ``files`` and ``install``, which start
+    nothing. A systemctl call counts as a start unless its verb is in
+    NOT_STARTS, so a verb in a variable (``systemctl "$verb"``) is a start
+    too. ADVISORY: a text fence cannot see a name that a script builds from
+    parts (``"wa-group-""trial"``), or systemctl through a variable
+    (``"$SYSTEMCTL"``). It also does not see a start that does not use
+    systemctl: ``service``, ``systemd-run``, a ``StartUnit`` call through
+    ``busctl`` or ``dbus-send``, an ``ln`` into a ``.wants`` folder, a run
+    of ``"$WA_BIN"`` itself, or an ``eval`` of a built name. Review catches
+    those."""
+    gcp = ROOT / "deploy/gcp"
+    dropins = gcp / "units" / "acb-wa-group-trial.service.d"
+    for path in sorted(p for p in gcp.rglob("*") if p.is_file()):
+        rel = path.relative_to(gcp)
+        if path.suffix == ".md" or dropins in path.parents or path.name in AROH_NAMERS:
+            continue
+        text = _sh(_read(path)) if _is_shell(path) else _code(_read(path), "#")
+        assert "wa-group-trial" not in text and "wa_group_trial" not in text, str(rel)
+    # The ops agent names the unit only on its UNITS= line, for `status`.
+    agent = _sh(_read(gcp / "aroh-ops-agent.sh"))
+    named = [ln for ln in agent.splitlines() if "wa-group-trial" in ln or "wa_group_trial" in ln]
+    assert len(named) == 1 and named[0].startswith("UNITS="), named
+    assert not _starts(named[0])
+    # The drop-ins add no [Install] section: they never pull the unit in.
+    for conf in dropins.glob("*.conf"):
+        assert "[Install]" not in _read(conf), conf.name
+
+    link = _sh(_read(gcp / "wa_link.sh"))
+    apply_ = link.index("cmd_apply() {")
+    apply_end = link.index("\n}\n", apply_)
+    read_at = link.index('sw="$(switch)"', apply_)
+    off_at = link.index('if [ "$sw" = off ]; then', read_at)
+    on_from = link.index("return 0", off_at)
+    # Every systemctl call in the file, in any function (cmd_secret runs at
+    # each render, with the switch off too). Only three calls may start the
+    # unit: enable, start and restart, in the `on` part of cmd_apply.
+    starts = _starts(link)
+    assert sorted(verb for _, verb in starts) == ["enable", "restart", "start"], starts
+    for at, _ in starts:
+        assert on_from < at < apply_end, link[at : link.index("\n", at)]
+    for act in ("enable", "start", "restart"):
+        assert len(re.findall(rf'\bsystemctl {act} "\$WA_UNIT"', link)) == 1, act
+    # The shared script: `files` and `install` only, and only through shared().
+    calls = re.findall(r"\bshared\s+(\S+)", link)
+    assert sorted(set(calls)) == ["files", "install"], calls
+    assert link.count('"$WA_SHARED"') == 1 and link.count("$HOSTINGER_DIR") == 1
+    assert link.index("shared install", apply_) > on_from
+    assert "aroh-wa-link" in link[link.index("switch() {") :]
 
 
 def test_the_owner_script_starts_only_on_purpose() -> None:
-    """Step 4 of the slice: one command starts the service once the SIM is
-    paired. It refuses with no pairing or with the door closed, it never
-    enables the unit, and it prints no secret."""
-    text = _code(_read(OWNER_SCRIPT), "#")
-    start = text[text.index("  start)"):text.index("  stop)")]
-    assert start.index('session.db" ] || die') < start.index("systemctl start")
-    assert start.index("door_open || die") < start.index("systemctl start")
-    # The owner may enable it by hand. The script never does.
+    """The script never enables the unit, it backs up the state folder before
+    ``adopt``, and it prints no secret. The flag TEAM_CHATS_CONNECT_ORGS opens
+    the door of the gateway, so the script writes no org (D272)."""
+    text = _sh(_read(OWNER_SCRIPT))
+    # The owner enables it by hand, once. The script never does.
     assert not re.search(r"^\s*systemctl (?:enable|--now)|enable --now", text, re.MULTILINE)
     # A key or a secret is never written to the screen.
     assert not re.search(r"cat [^\n]*\$etc|echo [^\n]*\$secret|printf [^\n]*store\.key", text)
     assert "MemorySwapMax=0" in text and "LimitCORE=0" in text
-    # The install puts the org line in the app env EMPTY: the door stays closed.
-    assert "\\nWA_GROUP_TRIAL_ORG=\\nWA_GROUP_TRIAL_SECRET=%s\\n" in _read(OWNER_SCRIPT)
+    assert "WA_GROUP_TRIAL_ORG" not in _read(OWNER_SCRIPT) and "door_open" not in text
+    adopt = text[text.index("  adopt)"):text.index("  resume)")]
+    assert adopt.index("backup_state") < adopt.index("as_service adopt")
+    assert adopt.index("systemctl is-active --quiet") < adopt.index("backup_state")
+    backup = text[text.index("backup_state() {"):]
+    backup = backup[: backup.index("\n}\n")]
+    assert "umask 077" in backup and 'chmod 0600 "$to"' in backup
+    # It keeps the mode of /var/backups, and writes in a folder of its own.
+    assert 'install -d -o root -g root -m 0700 "$own"' in backup
+    assert not re.search(r'(?:install -d|chmod)[^\n]*"\$backups"', backup)
 
 
-# ── The wire contract with FO-71a ────────────────────────────────────────
+# ── The wire contract, version 2 (team_chats.md §7.12.2) ─────────────────
 
-EXAMPLE = json.loads(_read(SERVICE / "contract/example.json"))
-SCHEMA = json.loads(_read(SERVICE / "contract/ingest.schema.json"))
+VECTORS = json.loads(_read(SERVICE / "contract/v2/vectors.json"))
+SCHEMA = json.loads(_read(SERVICE / "contract/v2/ingest.schema.json"))
+INGEST = [json.loads(c["plaintext"]) for c in VECTORS["cases"] if c["request_schema"] == "ingest"]
+EXAMPLE = next(b for b in INGEST if "messages" in b)
 
 
 def _valid(body: dict) -> bool:
@@ -223,9 +383,12 @@ def _valid(body: dict) -> bool:
 
 
 def test_the_example_matches_the_schema() -> None:
+    """Version 1 is gone (TC-WA-2): ``contract/v2`` is the one contract."""
     jsonschema.Draft202012Validator.check_schema(SCHEMA)
-    jsonschema.Draft202012Validator(SCHEMA).validate(EXAMPLE)
-    assert [m["op"] for m in EXAMPLE["messages"]] == ["new", "edit", "delete"]
+    for body in INGEST:
+        jsonschema.Draft202012Validator(SCHEMA).validate(body)
+    assert not (SERVICE / "contract/example.json").exists()
+    assert not (SERVICE / "contract/ingest.schema.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -255,13 +418,22 @@ def test_the_schema_refuses_a_wrong_message(change: dict) -> None:
         {"organization_id": "7d0c"},
         {"messages": []},
         {"group_id": "919800000002@s.whatsapp.net"},
+        {"device": ""},
+        {"device": "777000111222333@lid"},
+        {"messages": [EXAMPLE["messages"][0]] * 101},
     ],
 )
 def test_the_schema_refuses_a_wrong_batch(change: dict) -> None:
     assert not _valid({**EXAMPLE, **change})
 
 
-GAPS = json.loads(_read(SERVICE / "contract/gap.example.json"))
+DEVICE = EXAMPLE["device"]
+GAPS = [
+    next(b for b in INGEST if "gap" in b),
+    {"device": DEVICE, "group_id": "120363000000000001@g.us", "gap": {
+        "reason": "undecryptable", "from": "2026-12-10T13:10:00Z", "to": "2026-12-10T13:10:00Z",
+        "message_id": "3EB0A1B2C3D4E5F60009"}},
+]
 
 
 def test_the_gap_examples_match_the_schema() -> None:
@@ -274,12 +446,15 @@ def test_the_gap_examples_match_the_schema() -> None:
 @pytest.mark.parametrize(
     "body",
     [
-        {"gap": {"reason": "offline", "from": "2026-12-10T13:00:00Z", "to": "2026-12-10T13:00:00Z", "message_id": "X"}},
-        {"group_id": "1@g.us", "gap": {"reason": "offline", "from": "2026-12-10T13:00:00Z",
-                                       "to": "2026-12-10T13:00:00Z", "message_id": ""}},
-        {"gap": {"reason": "undecryptable", "from": "2026-12-10T13:00:00Z", "to": "2026-12-10T13:00:00Z",
-                 "message_id": "X"}},
-        {"gap": {"reason": "lost", "from": "2026-12-10T13:00:00Z", "to": "2026-12-10T13:00:00Z", "message_id": ""}},
+        {"device": DEVICE, "gap": {"reason": "offline", "from": "2026-12-10T13:00:00Z",
+                                   "to": "2026-12-10T13:00:00Z", "message_id": "X"}},
+        {"device": DEVICE, "group_id": "1@g.us", "gap": {"reason": "offline", "from": "2026-12-10T13:00:00Z",
+                                                         "to": "2026-12-10T13:00:00Z", "message_id": ""}},
+        {"device": DEVICE, "gap": {"reason": "undecryptable", "from": "2026-12-10T13:00:00Z",
+                                   "to": "2026-12-10T13:00:00Z", "message_id": "X"}},
+        {"device": DEVICE, "gap": {"reason": "lost", "from": "2026-12-10T13:00:00Z",
+                                   "to": "2026-12-10T13:00:00Z", "message_id": ""}},
+        {"gap": GAPS[0]["gap"]},
         {**EXAMPLE, "gap": GAPS[0]["gap"]},
     ],
 )
@@ -289,7 +464,7 @@ def test_the_schema_refuses_a_wrong_gap(body: dict) -> None:
 
 def test_each_message_of_the_contract_fits_the_one_writer() -> None:
     """The service feeds ``ingest_messages`` on main (team_chats.md §5), and no
-    second store. FO-71a maps each field of the wire to one field of
+    second store. The door (FO-71a, TC-WA-1) maps each field of the wire to one field of
     ``SourceMessage``. This proves that the map exists and that the writer
     takes each value of the contract."""
     from datetime import datetime

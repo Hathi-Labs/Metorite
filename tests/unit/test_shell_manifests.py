@@ -546,8 +546,13 @@ def test_anchors_are_the_shell_parts_and_the_crm_parts():
     got = load_anchors()
     assert [a.full_id for a in got] == [
         "chat.panel", "chat.message-field", "crm.new", "crm.pipeline", "crm.stage-column",
-        "crm.timeline-tab", "crm.add-note", "crm.search", "home.app-list", "home.ask",
-        "home.my-day", "home.account-menu", "integrations.add",
+        "crm.timeline-tab", "crm.add-note", "crm.search",
+        "crm.form-name", "crm.form-amount", "crm.form-company", "crm.form-contact",
+        "crm.form-first-name", "crm.form-email", "crm.form-create", "crm.view-switch",
+        "crm.convert", "crm.new-pipeline", "crm.stage-list", "crm.add-stage",
+        "crm.win-chance", "crm.new-form", "crm.import", "crm.save-view", "crm.bulk-bar",
+        "home.app-list", "home.ask",
+        "home.my-day", "home.account-menu", "integrations.add", "integrations.onprem",
     ]
     assert all(a.route.startswith("/") and a.label and a.does for a in got)
 

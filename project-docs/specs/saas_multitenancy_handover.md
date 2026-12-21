@@ -1109,6 +1109,10 @@ two active orgs and denies, and flag OFF binds the `app_user` org. `_REVERSE_GAP
 rehearsal suite finds this shape. Its fence is `test_the_reverse_gap_finds_a_stale_active_membership`.
 Run that query on the live box before the flip (the pre-flip checklist below).
 
+Task 6336 (2026-12-15) closed the source. The projection write is now an UPDATE of an active or
+invited row (`access.TOUCH_OWN_MEMBERSHIP_SQL`), and it never inserts a membership. Rows from before
+the change can still exist, so the query stays on the checklist.
+
 ⚠️ **SLICE 1 SHIPPED 2026-08-22 (WS-29, DARK — no read moved).** The shadow tables were
 COMPLETE only for members present at 159 and STALE for every invite/bootstrap since. Slice
 1 closes that so H6's read cutover has current tables to move onto, WITHOUT moving any read:
@@ -1516,7 +1520,10 @@ at the flip, silently. The two background callers of `resolve_session_access`
 (`executor._integration_authorizer`, `chat_fold._run_authority`) are in this set:
 unbound, their fold drops to the actor alone, which opens the room and does not
 close it. (Update 2026-12-11, task 6061a: both bind the run's org now, when the run
-has one. Fence for `_run_authority`: `test_run_authority_tenant_r8.py`.) **H4 (explicit-
+has one. Fence for `_run_authority`: `test_run_authority_tenant_r8.py`.) (Update
+2026-12-12, task 6061b: migration 776 gives `org_group` the NULLIF tenant policy and
+FORCE row level security. The table left `EXEMPT`. Fences: `test_org_group_rls_r8.py`
+and `test_org_group_reads_name_the_org.py`.) **H4 (explicit-
 tenant threading for these jobs/consumers) MUST land before `IDENTITY_CUTOVER` is
 flipped alongside phase-4**, or those features are the ones that go dark. H4 owns
 retiring the whole set; this checklist is the flip's precondition list, not H4's

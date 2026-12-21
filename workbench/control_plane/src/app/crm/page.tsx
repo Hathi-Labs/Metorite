@@ -59,6 +59,7 @@ import { hasCapability } from "@/lib/access";
 import { railClass, useRailFold } from "@/lib/railFold";
 import { AccessSection } from "./components/AccessPanel";
 import SetupHubSection from "./components/SetupHub";
+import { SetupStartPanel } from "./components/SetupStart";
 import CrmBoundary from "./components/CrmBoundary";
 import CrmHome from "./components/CrmHome";
 import ConvertModal from "./components/ConvertModal";
@@ -94,6 +95,7 @@ import DeleteRecord, { type DeleteAsk } from "./components/DeleteRecord";
 import ImportCard from "./components/ImportCard";
 import DuplicatesCard from "./components/DuplicatesCard";
 import RecycleBinCard from "./components/RecycleBinCard";
+import TargetsCard from "./components/TargetsCard";
 import ValueGroupsCard from "./components/ValueGroupsCard";
 import { TAG, tagFilters, withTags } from "./lib/tags";
 import { useTags } from "./lib/useTags";
@@ -105,7 +107,11 @@ import NewModuleRecordDialog from "./components/NewModuleRecordDialog";
 import { useCachedResource } from "@/lib/useCachedResource";
 import type { FieldDef } from "./lib/fields";
 import { isOwn, makeModuleOffered } from "./lib/ownModules";
-import { moduleLabel, type ModuleLink } from "./lib/modules";
+import { moduleLabel, ownHelpOf, type ModuleLink } from "./lib/modules";
+import { helpNames, inSentence, moduleHelp, termText } from "./lib/moduleHelp";
+import { useKnownEmpty } from "./lib/useKnownEmpty";
+import ModuleHelpLine from "./components/ModuleHelpLine";
+import InfoTip from "@/components/ui/InfoTip";
 import { openModuleRecord, selectModule } from "./lib/urlState";
 import { NO_PICK, filterWords, isPicked, pickScreen, togglePick, type Picked } from "./lib/bulkEdit";
 import { useCoreStates, useModules, useOverlays, useSourceLabels } from "./lib/useCrmMode";
@@ -139,6 +145,8 @@ import {
   orderLanes,
   missingRequiredFields,
   needsLostReason,
+  stageAccent,
+  stageHue,
   type DealMove,
   type RequireableField,
 } from "./lib/board";
@@ -154,6 +162,10 @@ import { EXPLORE_START } from "./lib/exploreUrl";
 import { exploreHoldsReports, openExplore, reloadReportsTab } from "./lib/explore";
 import { pickable, readColumns } from "./lib/fields";
 import { customFilters, pruneFilters } from "./lib/filterBar";
+import { placeKey, withPlaces } from "./lib/places";
+import { makeMapIo } from "./lib/mapIo";
+import MapLayout from "./components/MapLayout";
+import { fetchTransport } from "@/lib/maps/host";
 import { filterFields } from "./lib/filterFields";
 import {
   clearFilters,
@@ -203,6 +215,7 @@ import {
   selectSection,
   selectTab,
   viewHref,
+  withMap,
   type CrmView,
   type SheetParam,
 } from "./lib/urlState";
@@ -226,8 +239,12 @@ import {
   useMergeFlag,
   useLeadAssignFlag,
   useRecycleFlag,
+  useMonthTargets,
   useStageTimeFlag,
   useStageRulesFlag,
+  useMapFlagKnown,
+  usePlacesFlagKnown,
+  useTargetsFlag,
   useTaskLinksFlag,
   useOwners,
   useLeadPipelines,
@@ -286,9 +303,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   // rail and the phone drawer of every other CRM view.
   const homeView = useAppHome("/crm");
   const showHome = homeView.onHome;
+  // CRX 11a: off the flag a place key of the address is no filter, so an org
+  // off `CRM_PLACES_ORGS` sees the list of before and no hidden filter.
+  const placesFlag = usePlacesFlagKnown(ctx.mode === "native");
+  // CRX 11d: off `CRM_MAP_ORGS` a `?layout=map` link opens the list.
+  const mapFlag = useMapFlagKnown(ctx.mode === "native");
   const view = useMemo(
-    () => parseView(searchParams.toString()),
-    [searchParams]
+    () => withMap(withPlaces(parseView(searchParams.toString()), placesFlag), mapFlag),
+    [searchParams, placesFlag, mapFlag]
   );
 
   const store = useCrmStore();
@@ -340,6 +362,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const leadAssignFlag = useLeadAssignFlag(ctx.isAdmin);
   // The bin is off and it still holds records: an admin can delete one for good.
   const binLeft = useBinLeft(ctx.isAdmin && !recycleFlag && view.tab === "settings");
+  // CRX 9c (task 6151): the targets of a Native CRM. The Reports tab reads the
+  // lines of this month for the column of "By owner", and an admin sets them.
+  const targetsFlag = useTargetsFlag(ctx.mode === "native");
+  const monthTargets = useMonthTargets(targetsFlag && view.tab === "reports");
   const [deleting, setDeleting] = useState<DeleteAsk | null>(null);
   // The list that the Import button was pressed on says what the file holds.
   const [importEntity, setImportEntity] = useState<ImportEntity>("leads");
@@ -476,6 +502,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const rangesKey = JSON.stringify(loadView.ranges);
   const closedKey = JSON.stringify(loadView.closed ?? {});
   const customKey = JSON.stringify(loadView.custom);
+  // CRX 11a: the place filter is an object too.
+  const placeFilterKey = placeKey(loadView);
   // Saved views (CRM-Q8, CRM-U8): chips in row 1 of each list. A link that
   // carries only `?view=<id>` needs the views of all four lists to find its tab.
   const allViews = useAllSavedViews();
@@ -669,6 +697,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     closedKey,
     rangesKey,
     customKey,
+    placeFilterKey,
     waitingForDefs,
     unchecked,
     cardSort,
@@ -690,6 +719,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     ? queryString({ ...exportQuery(listEntity, loadView), sort: undefined, dir: undefined })
     : "";
   const bulkOn = `${listEntity}${bulkQuery}`;
+  // CRX 11d: the reads of the Map layout. The points are read with the filters of the list
+  // (`bulkQuery`), so the map holds the records of the list (`crm_complete.md` §18.1 rule 4).
+  const mapIo = useMemo(
+    () =>
+      makeMapIo(listEntity ?? "leads", bulkQuery, {
+        getMapPoints: api.getMapPoints,
+        getRecord: api.getRecord,
+        lookupPlace: api.lookupPlace,
+        states: async () => new TextDecoder().decode((await fetchTransport({ kind: "boundary", name: "india-states" }, new AbortController().signal)) ?? new ArrayBuffer(0)),
+      }),
+    [listEntity, bulkQuery],
+  );
   const picked = bulkFlag && bulkPick.on === bulkOn ? bulkPick.picked : NO_PICK;
   const setPicked = (next: Picked) => setBulkPick({ on: bulkOn, picked: next });
   const anyPicked = picked.all || picked.ids.length > 0;
@@ -733,6 +774,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   /** The hint shows on the Deals list it was given for, and nowhere else. */
   const hintShown = jobHint && listEntity === "deals" && !view.record ? jobHint : null;
 
+  /** The Map layout reads its points again when this changes (`reload`). */
+  const [mapReload, setMapReload] = useState(0);
+  // CRX 11e: "Customers nearby" moves the camera from outside the map, and
+  // `MapLayout` reads the address once. So the press draws the map again, under
+  // a new key. The key changes in the render that closes the record: a later one
+  // lets the old map write its own camera back to the address.
+  const [mapJump, setMapJump] = useState({ key: 0, pending: false });
+  if (mapJump.pending && !view.record) setMapJump({ key: mapJump.key + 1, pending: false });
   /** What the Refresh button re-reads — one branch per kind of tab. */
   function reload(): void {
     // CRM-UI-3: a Refresh reads each count again, a failed one too.
@@ -754,7 +803,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     }
     else if (view.tab === "module") setModuleReload((n) => n + 1);
     else if (view.tab === "forms") setFormsReload((n) => n + 1);
-    else if (listEntity) void store.loadList(listEntity, loadView);
+    else if (listEntity) {
+      void store.loadList(listEntity, loadView);
+      // CRX 11d: the Map layout reads its points again, as the list does.
+      setMapReload((n) => n + 1);
+    }
   }
   // Task #124: the assistant wrote a lead, a deal or an activity. Drop the
   // cached CRM reads and re-read the tab the member looks at, with no click.
@@ -769,6 +822,20 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       : entity === "leads"
         ? store.leadStatuses
         : [];
+
+  // CRX 11d: how a stage draws on the map, by the one stage colour of the CRM (`stageAccent`). The
+  // pin, the dot of a row and the pill of a card read the same hue.
+  const mapListStatuses = listEntity ? statusesFor(listEntity) : [];
+  const mapStage = useMemo(() => {
+    const looks = new Map(
+      mapListStatuses.map((s) => {
+        const accent = stageAccent(s, ctx.mode);
+        return [s.id, { name: s.name, dot: accent.dot, chip: accent.chip, hue: stageHue(s, ctx.mode) }] as const;
+      }),
+    );
+    return (id: string | null) => (id ? (looks.get(id) ?? null) : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.dealStatuses, store.leadStatuses, listEntity, ctx.mode]);
 
   const barDefs = filterDefs;
 
@@ -882,6 +949,31 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       turnedOff: coreStates?.[entity]?.turned_off === true,
     });
 
+  // CRX-HELP (task 6300): what the module on screen is for, in the org's own
+  // record names. A list, a board and an empty state draw it.
+  const helpNameSet = useMemo(() => helpNames(labels), [labels]);
+  const pageHelp = useMemo(
+    () =>
+      filterEntity
+        ? moduleHelp(filterEntity, helpNameSet, null, { mirror: ctx.mode === "mirror" })
+        : view.tab === "module" && ownModule
+          ? moduleHelp("module", helpNameSet, ownHelpOf(modules, view.module))
+          : null,
+    [filterEntity, helpNameSet, view.tab, view.module, ownModule, modules, ctx.mode],
+  );
+  // The pages with no list: Reports, Forms and the dashboard say what they are for too.
+  const pageKindHelp = useMemo(
+    () =>
+      showHome
+        ? moduleHelp("dashboard", helpNameSet)
+        : view.tab === "reports"
+          ? moduleHelp("reports", helpNameSet)
+          : view.tab === "forms"
+            ? moduleHelp("forms", helpNameSet)
+            : null,
+    [showHome, view.tab, helpNameSet],
+  );
+
   // Empty stages on the Deals board (lib/emptyStages.ts). The member's choice
   // is kept in this browser per member and organization. With no choice, the
   // board hides them in Mirror mode and shows them in Native mode.
@@ -904,6 +996,18 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     // With "Won and Lost at the end", a board where a card moves keeps each
     // of them, to drop on (CRM tidy 3a). Off, the saved order rules (D137).
     groupsClosed(boardShape.shape) && ctx.mode !== "mirror",
+  );
+
+  // An empty list explains itself in its empty state, with the add button. The line under
+  // the view bar then waits, so one screen holds ONE explanation (and one link).
+  // A load keeps the last known answer, so the line does not flip on a reload (M1).
+  const listIsEmpty = useKnownEmpty(
+    `${view.tab}|${view.module ?? ""}`,
+    store.loading,
+    !isFiltered(view) &&
+      (boardOn
+        ? (view.tab === "leads" ? leadCount === 0 && leadLanes.length > 0 : dealCount === 0 && dealLanes.length > 0)
+        : store.total === 0),
   );
   // AH-6: the dashboard is no board, so its rail follows `rail`, as on a list.
   const dealBoard = !showHome && boardOn && view.tab === "deals";
@@ -1120,10 +1224,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
       imports: importFlag,
       tags: tags.on,
       recycle: recycleFlag || binLeft,
+      targets: targetsFlag,
       merge: mergeFlag,
       leadAssign: leadAssignFlag,
     }),
-    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft, mergeFlag, leadAssignFlag],
+    [ctx.isAdmin, ctx.mode, studioAdmin, questions.gate, questionsOpen, rules.gate, valueGroups.on, importFlag, tags.on, recycleFlag, binLeft, mergeFlag, targetsFlag, leadAssignFlag],
   );
   const settingsSection = shownSection(view.section, sectionCtx);
   // CRM-U17b-2a and U17b-3: the ONE undo scope of the CRM. It follows the tab
@@ -1161,7 +1266,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         // "₹4.2Cr in the pipeline" is what is on the table and "₹1.6Cr
         // weighted" is what the forecast believes, and a line that showed
         // only one of them would be answering a different question.
-        `${totals.count} open deals · ${compact(totals.amount, totals.currency)} in the pipeline · ${compact(totals.weighted, totals.currency)} weighted${
+        `${totals.count} open ${inSentence(helpNameSet.deals.plural)} · ${compact(totals.amount, totals.currency)} in the pipeline · ${compact(totals.weighted, totals.currency)} weighted${
           totals.others.length > 0 ? ` · ${plusLabel(totals.others, (o) => o.amount)}` : ""
         }`
       : boardOn
@@ -1182,13 +1287,33 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               viewLabel(view.tab, labels);
   const mode = modeLine({ mode: ctx.mode, connection: ctx.connection, sync: ctx.sync });
   // CRM-X0: the mode part links an admin to the setup hub.
+  // CRX-HELP: on the Deals board, "in the pipeline" and "weighted" carry a tip.
+  const lineNode: ReactNode =
+    boardOn && view.tab === "deals" && !isMobile ? (
+      <>
+        {`${totals.count} open ${inSentence(helpNameSet.deals.plural)} · ${compact(totals.amount, totals.currency)} in the pipeline`}
+        <InfoTip label="In the pipeline" title="In the pipeline">
+          <p>{termText("pipeline", helpNameSet)}</p>
+          <p>The money is the sum of the open amounts, before any win chance.</p>
+        </InfoTip>
+        {` · ${compact(totals.weighted, totals.currency)} weighted`}
+        <InfoTip label="Weighted" title="Weighted">
+          <p>{termText("weighted", helpNameSet)}</p>
+          <p>{termText("win-chance", helpNameSet)}</p>
+        </InfoTip>
+        {totals.others.length > 0 ? ` · ${plusLabel(totals.others, (o) => o.amount)}` : ""}
+      </>
+    ) : (
+      viewLine
+    );
   const subtitle = mode ? (
     <>
       <SetupLink isAdmin={ctx.isAdmin}>{mode}</SetupLink>
-      {` · ${viewLine}`}
+      {" · "}
+      {lineNode}
     </>
   ) : (
-    viewLine
+    lineNode
   );
 
   /** A rail row, from the desktop column or the phone's drawer. */
@@ -1452,6 +1577,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               onDismiss={ctx.onDismissConnectCard}
             />
           ) : null}
+          {!showHome && <SetupStartPanel mode={ctx.mode} isAdmin={ctx.isAdmin} />}
           {ctx.mode === "mirror" && <MirrorNote />}
           {ctx.mode === "mirror" && mirrorStalled(ctx.connection) && (
             // CRM-X0: the banner leads to the setup hub, which offers the fix.
@@ -1485,8 +1611,19 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                         mode: view.layout,
                         label: `${viewLabel(view.tab, labels)} layout`,
                         onPick: (next) => go(selectLayout(view, next)),
+                        // CRX 11d: Map beside List and Board, for an org on `CRM_MAP_ORGS`.
+                        map: mapFlag === true,
                       }
-                    : null
+                    : mapFlag === true && isEntity(view.tab)
+                      ? {
+                          // Contacts, Companies, and a list that a relation filter holds: List and Map.
+                          mode: view.layout,
+                          label: `${viewLabel(view.tab, labels)} layout`,
+                          onPick: (next) => go(selectLayout(view, next)),
+                          board: false,
+                          map: true,
+                        }
+                      : null
                 }
                 board={
                   dealBoard
@@ -1536,6 +1673,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     : null
                 }
               />
+              {pageHelp && !listIsEmpty ? <ModuleHelpLine help={pageHelp} /> : null}
               <FilterBar
                 entity={filterEntity}
                 labels={labels}
@@ -1594,6 +1732,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           {/* One boundary around the view. A throw ends on a sentence and a
               Reload button, and the rail stays. The key clears it when the
               member picks another view (CRM-Q3, spec section 18.6). */}
+          {pageKindHelp ? <ModuleHelpLine help={pageKindHelp} /> : null}
           <CrmBoundary key={boundaryKey(withShownSection(view, sectionCtx), listPipelineId)}>
           {showHome ? (
             // AH-6: the CRM dashboard, in the canvas, beside the rail.
@@ -1632,6 +1771,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   ? emptyLineOf(view.tab === "leads" ? "leads" : "deals")
                   : undefined
               }
+              help={pageHelp && !isFiltered(view) ? pageHelp : undefined}
+              onNew={mayCreate ? () => setCreating(view.tab === "leads" ? "leads" : "deals") : undefined}
+              names={helpNameSet}
               readOnly={ctx.mode === "mirror"}
               // CRM-C2: the lane colour reads the mode, and the card of the
               // open record wears the cursor ring.
@@ -1678,6 +1820,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               counts={viewCounts}
               own={ownModule}
               onNew={ownModule && mayCreate ? () => setMakingRecord(true) : undefined}
+              help={ownModule && pageHelp ? pageHelp : undefined}
             />
           ) : exploring && view.explore ? (
             <ExploreScreen
@@ -1706,6 +1849,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               stageTime={stageTimeFlag ? <StageTime pipelineId={reportPipeline} /> : null}
               funnelScreen={funnelFlag ? <FunnelScreen pipelines={pipelines} pipelineId={reportPipeline} reloadToken={funnelReload} flow={flowFlag} mirror={ctx.mode === "mirror"} saved={savedFunnelsFlag ? { id: view.funnelId ?? null, isAdmin: ctx.isAdmin, me: access.email || null, onOpen: (id) => go({ ...view, funnelId: id }) } : null} /> : null}
               leadReports={leadReportsFlag ? <LeadReports reloadToken={funnelReload} /> : null}
+              targets={targetsFlag ? monthTargets : null}
+              me={access.email || null}
               exploreEntry={
                 exploreFlag ? (
                   <Button variant="secondary" size="sm" icon="ChartColumn" onClick={() => go(openExplore(view, EXPLORE_START))}>
@@ -1749,6 +1894,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
           ) : view.tab === "settings" && settingsSection === "import" ? (
             // CRX 6a: an admin section of its own, as the value groups are.
             <ImportCard startWith={importEntity} />
+          ) : view.tab === "settings" && settingsSection === "targets" ? (
+            // CRX 9c: an admin section of its own, as the value groups are.
+            <TargetsCard />
           ) : view.tab === "settings" && settingsSection === "duplicates" ? (
             // CRX 6b: an admin section of its own, as the import is.
             <DuplicatesCard
@@ -1863,6 +2011,40 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   onChanged={reload}
                 />
               )}
+              {view.layout === "map" ? (
+                // CRX 11d: the map of the same filtered list. The ticks and the bulk bar above
+                // are the ones of the list, so "Select in view" uses the bulk edit of 6c.
+                mapFlag === null ? (
+                  <SkeletonRows className="p-4" />
+                ) : (
+                  <MapLayout
+                    key={mapJump.key}
+                    entity={listEntity}
+                    filters={bulkQuery}
+                    filtered={isFiltered(view)}
+                    view={view.mapView ?? null}
+                    onView={(next) => replaceView(viewHref({ ...view, mapView: next }))}
+                    io={mapIo}
+                    stage={mapStage}
+                    reload={mapReload}
+                    onClearFilters={() => go(clearFilters(view))}
+                    onOpen={(id) => {
+                      setCameFrom({ param: PARAM_FOR[listEntity], lane: null });
+                      openInCard(openRecord(view, PARAM_FOR[listEntity], id));
+                    }}
+                    onSelect={bulkFlag ? (ids) => setPicked({ all: false, ids }) : undefined}
+                    selectedIds={bulkFlag && !picked.all ? picked.ids : undefined}
+                    onLogCall={(id) => {
+                      // The call-log job of the record page: its Timeline opens on Call (CRX 11d-b).
+                      setCameFrom({ param: PARAM_FOR[listEntity], lane: null });
+                      // A push, as "Open record" does, so Back returns to the map.
+                      openInCard(selectRecordTab(openRecord(view, PARAM_FOR[listEntity], id), "timeline"));
+                      setCallAsk((ask) => ({ n: (ask?.n ?? 0) + 1, id }));
+                    }}
+                    mobile={isMobile}
+                  />
+                )
+              ) : (
               <RecordList
                 pick={
                   bulkFlag
@@ -1890,6 +2072,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 // CRM-Q17b item 4 (and CRM-Q20-2 item 5): an empty list says
                 // why. "Nothing matches this view." is for a filter only.
                 emptyNote={emptyLineOf(listEntity)}
+                help={pageHelp ?? undefined}
                 filtered={isFiltered(view)}
                 onClearFilters={() => go(clearFilters(view))}
                 onNew={mayCreate ? () => setCreating(listEntity) : undefined}
@@ -1904,6 +2087,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                   openInCard(openRecord(view, PARAM_FOR[listEntity], id));
                 }}
               />
+              )}
               </>
             )
           )}
@@ -1937,6 +2121,9 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               ) : null
             }
             tasks={taskLinksFlag}
+            // CRX 11e: `null` (the mode read runs) draws no map yet.
+            map={mapFlag === true}
+            onNearby={() => setMapJump((was) => ({ ...was, pending: true }))}
             timeline={store.timeline}
             dealContacts={store.dealContacts}
             saving={store.saving}

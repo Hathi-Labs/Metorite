@@ -23,23 +23,70 @@
  * The frame is light (`useForceLight`), and the member's own mode is kept for
  * every other screen.
  *
- * ⚠️ An Aroh build draws `ArohOnboardingFrame` in its place (AROH-10f, task
- * 6050, `aroh_look.md` §8.3): the photographs, the glass card and the pill
- * buttons of aroh.si. This file stays the one frame that a page imports.
- * `scene` picks the photograph there. The layout below does not read it.
+ * One frame for both brands (AROH-11d, task 6222). An Aroh build draws this
+ * same layout. Only the skin differs: the Aroh lockup in place of the tile and
+ * the name, the Aroh photographs of the scene (the sky, the meadow or the
+ * aura, and the night field in dark mode), the colour tokens, and the pill
+ * acts of `OnboardingAct`. An Aroh build keeps the member's colour mode
+ * (`useForceLight` is a no-op there).
+ *
+ * The glass (task 6341, a welcoming first run). A soft wash of the accent
+ * fills the page, and the content sits on a frosted panel (`GlassPanel`).
+ * Each colour is a shared token at an opacity (`onboarding.module.css`), so
+ * it holds in light and dark, in both brands, and under a member's accent.
+ * The content rises in once, only when the member did not ask for less motion.
  */
 import Image from "next/image";
 import type { ReactNode } from "react";
 
-import Icon from "@/components/Icon";
 import { ProductMark } from "@/components/ProductMark";
-import { ArohOnboardingFrame, type OnboardingScene } from "@/components/onboarding/ArohOnboardingFrame";
+import { ArohLockup } from "@/components/ArohLockup";
 import { useForceLight } from "@/components/onboarding/ForcedLight";
-import { arohLook, brand, productName } from "@/lib/brand";
+import { brand, legalPages, productName } from "@/lib/brand";
+
+import styles from "./onboarding.module.css";
+
+/** The three moments of onboarding. In an Aroh build each has its own photograph. */
+export type OnboardingScene = "signin" | "welcome" | "setup";
 
 /** The picture of each brand, under `public/onboarding/`. */
 export function onboardingPicture(key: string): string {
   return key === "aroh" ? "/onboarding/aroh.webp" : "/onboarding/metorite.webp";
+}
+
+/**
+ * The pictures of the onboarding frame, for the light and the dark mode.
+ * Aroh has a photograph for each scene (from aroh-web `brand/backgrounds/`):
+ * the sky for sign-in, the meadow for the welcome, the green aura for the
+ * set-up, and the night field for each scene in dark mode. Metorite has one
+ * picture for both modes and every scene, so the frame draws it once.
+ */
+export function onboardingPictures(key: string, scene: OnboardingScene): { light: string; dark: string } {
+  if (key !== "aroh") {
+    const one = onboardingPicture(key);
+    return { light: one, dark: one };
+  }
+  const light = scene === "signin" ? "sky" : scene === "welcome" ? "meadow" : "aura";
+  return { light: `/onboarding/aroh/${light}.webp`, dark: "/onboarding/aroh/night.webp" };
+}
+
+/**
+ * The picture of the frame. One picture is one image. A pair is two images,
+ * and the stylesheet shows the one of the colour mode (`rf-pic-light`,
+ * `rf-pic-dark`), so the server needs no mode. Light is the default mode of
+ * Aroh, so only its picture loads first. The dark picture loads lazily: a
+ * hidden lazy image does not load.
+ */
+function FramePicture({ pictures, sizes }: { pictures: { light: string; dark: string }; sizes: string }) {
+  if (pictures.light === pictures.dark) {
+    return <Image src={pictures.light} alt="" fill priority sizes={sizes} className="object-cover" />;
+  }
+  return (
+    <>
+      <Image src={pictures.light} alt="" fill priority sizes={sizes} className="rf-pic-light object-cover" />
+      <Image src={pictures.dark} alt="" fill sizes={sizes} className="rf-pic-dark object-cover" />
+    </>
+  );
 }
 
 /**
@@ -54,17 +101,17 @@ export function homePictures(key: string): { light: string; dark: string } {
 }
 
 /**
- * A fact that the person must read before the acts, such as "no company" or
- * "signup is off". It goes in the card, above the acts. The place of the
- * heading is for the title of the page, not for a message (owner, 2026-12-11,
- * task 6050).
+ * A glass panel of onboarding (task 6341): a frost layer, and the content
+ * above it. The frost is a sibling of the content, never its ancestor, so a
+ * `position: fixed` child of the content stays placed by the window (the
+ * containing-block rule, `onboarding.module.css`).
  */
-export function OnboardingNotice({ children }: { children: ReactNode }) {
+export function GlassPanel({ className = "", bodyClassName, children }: { className?: string; bodyClassName?: string; children?: ReactNode }) {
   return (
-    <p data-onboarding-notice="" className="flex items-start gap-2 text-left text-sm font-medium text-foreground">
-      <Icon name="Info" size={16} className="mt-0.5 shrink-0" />
-      <span>{children}</span>
-    </p>
+    <div className={`${styles.panel} ${className}`.trim()}>
+      <div className={styles.frost} aria-hidden="true" />
+      <div className={bodyClassName ?? styles.body}>{children}</div>
+    </div>
   );
 }
 
@@ -74,55 +121,100 @@ export function OnboardingFrame({
   children,
   full = false,
   scene = "signin",
+  wide = false,
+  legal = false,
 }: {
   heading: ReactNode;
   lead?: ReactNode;
   children?: ReactNode;
   /** Fill the viewport. False inside the app shell, which sizes the page. */
   full?: boolean;
-  /** The moment of onboarding. Only the Aroh look reads it, for its photograph. */
+  /** The moment of onboarding. It picks the Aroh photograph. Metorite has one picture. */
   scene?: OnboardingScene;
+  /**
+   * One wide column with no picture panel (the chooser of the no-company
+   * screen, task 6341). The heading stands on the wash, and the children
+   * bring their own glass cards. The phone band stays.
+   */
+  wide?: boolean;
+  /**
+   * The Terms and Privacy line at the foot of the card (task 6341), when the
+   * brand has the pages (`legalPages`). It is skin, as the lockup is, so the
+   * frame draws it and a view only asks for it.
+   */
+  legal?: boolean;
 }) {
   // A no-op in an Aroh build, so the hook order is the same for both brands.
   useForceLight();
-  // The one heading element of onboarding. Each frame gives its own class.
-  const title = (className: string) => <h1 className={className}>{heading}</h1>;
-  if (arohLook()) {
-    return (
-      <ArohOnboardingFrame title={title} lead={lead} full={full} scene={scene}>
-        {children}
-      </ArohOnboardingFrame>
-    );
-  }
   const name = productName();
-  const picture = onboardingPicture(brand().key);
+  const key = brand().key;
+  const pictures = onboardingPictures(key, scene);
+  const legalLinks = legalPages();
+  const mark =
+    key === "aroh" ? (
+      // The Aroh lockup of AROH-10c: the mark and the word, as the brand
+      // draws them (task 6142). It follows the colour mode.
+      <ArohLockup height={wide ? 32 : 28} label={name} />
+    ) : (
+      <>
+        <span className="rf-tile" aria-hidden="true">
+          <ProductMark size={18} mode="dark" />
+        </span>
+        <span className="rf-wordmark">{name}</span>
+      </>
+    );
   return (
     <div
       data-design-refresh=""
-      className={`rf-frame flex ${full ? "min-h-dvh" : "min-h-full"} lg:gap-4 lg:p-4`}
+      className={`rf-frame relative flex ${full ? "min-h-dvh" : "min-h-full"} lg:gap-4 lg:p-4`}
     >
-      <div className="flex w-full flex-col lg:w-1/2">
+      <div className={styles.wash} aria-hidden="true" />
+      <div className={`relative flex w-full flex-col${wide ? "" : " lg:w-1/2"}`}>
         <div className="relative h-36 overflow-hidden lg:hidden" aria-hidden="true">
-          <Image src={picture} alt="" fill priority sizes="100vw" className="object-cover" />
+          <FramePicture pictures={pictures} sizes="100vw" />
           <div className="rf-band-fade absolute inset-0" />
         </div>
-        <div className="flex items-center gap-2.5 px-6 pt-6 sm:px-10">
-          <span className="rf-tile" aria-hidden="true">
-            <ProductMark size={18} mode="dark" />
-          </span>
-          <span className="rf-wordmark">{name}</span>
-        </div>
-        <div className="flex flex-1 items-center px-6 pb-12 pt-10 sm:px-10">
-          <div className="mx-auto w-full max-w-[380px]">
-            {title("rf-display")}
-            {lead && <p className="rf-lead">{lead}</p>}
-            {children && <div className="mt-8">{children}</div>}
+        {/* The chooser stands on the wash, so its brand row is on the page,
+            centred on the one axis of its centred heading. A card scene
+            carries the brand at the top of its card, on the card's left edge
+            (task 6341). */}
+        {wide && (
+          <div data-brand-row="" className="flex items-center justify-center gap-2.5 px-6 pt-6 sm:px-10">
+            {mark}
           </div>
+        )}
+        <div className="flex flex-1 items-center px-4 pb-12 pt-4 sm:px-10 lg:pt-8">
+          {wide ? (
+            <div className="mx-auto w-full max-w-[760px] onboarding-enter">
+              <div className="px-2 text-center">
+                <h1 className="rf-display">{heading}</h1>
+                {lead && <p className="rf-lead">{lead}</p>}
+              </div>
+              {children && <div className={lead ? "mt-10" : undefined}>{children}</div>}
+            </div>
+          ) : (
+            <GlassPanel className="mx-auto w-full max-w-[420px] onboarding-enter">
+              <div data-brand-row="" className={styles.cardBrand}>
+                {mark}
+              </div>
+              <h1 className="rf-display">{heading}</h1>
+              {lead && <p className="rf-lead">{lead}</p>}
+              {children && <div className="mt-6">{children}</div>}
+              {legal && legalLinks && (
+                <p data-legal="" className="mt-3 flex gap-4 text-xs text-muted-foreground">
+                  <a href={legalLinks.terms} className="hover:text-foreground hover:underline">Terms</a>
+                  <a href={legalLinks.privacy} className="hover:text-foreground hover:underline">Privacy</a>
+                </p>
+              )}
+            </GlassPanel>
+          )}
         </div>
       </div>
-      <div className="rf-panel relative hidden overflow-hidden lg:block lg:w-1/2" aria-hidden="true">
-        <Image src={picture} alt="" fill priority sizes="50vw" className="object-cover" />
-      </div>
+      {!wide && (
+        <div className="rf-panel relative hidden overflow-hidden lg:block lg:w-1/2" aria-hidden="true">
+          <FramePicture pictures={pictures} sizes="50vw" />
+        </div>
+      )}
     </div>
   );
 }

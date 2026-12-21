@@ -1,0 +1,179 @@
+{
+  "about": "AROH-DEMO S6 (task 6285). Ten demo prompts for the Kaveri owner. A {slot} in a prompt and every expect entry is a world.py reference, which check_ai.py resolves at run time. A reference is {\"<kind>\": <key>} with an optional \"attr\" and an optional \"part\" (a substring of that attribute). Each prompt is read-only, or asks for a draft that stays in the chat.",
+  "prompts": [
+    {
+      "id": "hero-blocker",
+      "app": "projects",
+      "mode": "read",
+      "prompt": "What is blocking the {cust} order? Check the deal and its project tasks.",
+      "slots": {
+        "cust": {
+          "customer": "nilgiri"
+        }
+      },
+      "expect": [
+        {
+          "customer": "nilgiri"
+        },
+        {
+          "project": "pj-nilgiri-ppap",
+          "attr": "name",
+          "part": "PPAP"
+        }
+      ]
+    },
+    {
+      "id": "late-deliveries",
+      "app": "email",
+      "mode": "read",
+      "prompt": "Which supplier deliveries are late this week? Name each supplier and the order it holds up.",
+      "slots": {},
+      "expect": [
+        {
+          "supplier": "orbit-bearings"
+        }
+      ]
+    },
+    {
+      "id": "quality-complaints",
+      "app": "email",
+      "mode": "read",
+      "prompt": "Summarise the open quality complaints and sample issues from customers.",
+      "slots": {},
+      "expect": [
+        {
+          "customer": "nilgiri"
+        }
+      ]
+    },
+    {
+      "id": "draft-rfq-reply",
+      "app": "email",
+      "mode": "draft",
+      "prompt": "Draft a reply to the latest RFQ from {cust}. Show the draft text here in the chat only.",
+      "slots": {
+        "cust": {
+          "customer": "nilgiri"
+        }
+      },
+      "expect": [
+        {
+          "contact": "nilgiri-1",
+          "attr": "name",
+          "part": "Raghav"
+        }
+      ]
+    },
+    {
+      "id": "tungabhadra-deal",
+      "app": "crm",
+      "mode": "read",
+      "prompt": "Where does the {cust} deal stand? Give its stage, its value and what it waits for.",
+      "slots": {
+        "cust": {
+          "customer": "tungabhadra"
+        }
+      },
+      "expect": [
+        {
+          "deal": "DL-2044",
+          "attr": "stage"
+        }
+      ]
+    },
+    {
+      "id": "shutdown-kit",
+      "app": "projects",
+      "mode": "read",
+      "prompt": "Is the {cust} shutdown kit on track? Which of its tasks are still open, and who leads it?",
+      "slots": {
+        "cust": {
+          "customer": "deccan"
+        }
+      },
+      "expect": [
+        {
+          "customer": "deccan"
+        },
+        {
+          "person": "vikram",
+          "attr": "first"
+        }
+      ]
+    },
+    {
+      "id": "po-decisions",
+      "app": "approvals",
+      "mode": "read",
+      "prompt": "Which purchase orders wait for my decision, and for what amount? Only list them.",
+      "slots": {},
+      "expect": [
+        {
+          "approval": "PO-7731"
+        },
+        {
+          "approval": "PO-7735"
+        }
+      ]
+    },
+    {
+      "id": "price-list",
+      "app": "knowledge",
+      "mode": "read",
+      "prompt": "What is the list price of item {item} in our price list, and what is that item?",
+      "slots": {
+        "item": {
+          "product": "TRD-BR-302",
+          "attr": "sku"
+        }
+      },
+      "expect": [
+        {
+          "product": "TRD-BR-302",
+          "attr": "name",
+          "part": "22220"
+        }
+      ]
+    },
+    {
+      "id": "pilot-chat",
+      "app": "chat",
+      "mode": "read",
+      "prompt": "Summarise what the team said about the {cust} spindle pilot in team chat.",
+      "slots": {
+        "cust": {
+          "customer": "sahyadri"
+        }
+      },
+      "expect": [
+        {
+          "customer": "sahyadri"
+        },
+        {
+          "person": "arvind",
+          "attr": "first"
+        }
+      ]
+    },
+    {
+      "id": "credit-terms",
+      "app": "email",
+      "mode": "read",
+      "prompt": "What credit terms does {cust} ask for, and who in finance owns that?",
+      "slots": {
+        "cust": {
+          "customer": "tungabhadra"
+        }
+      },
+      "expect": [
+        {
+          "customer": "tungabhadra"
+        },
+        {
+          "person": "anita",
+          "attr": "first"
+        }
+      ]
+    }
+  ]
+}

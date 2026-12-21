@@ -42,11 +42,12 @@ gradients and the reference pictures.
    "Choose Files / No file chosen" is the browser's string in the browser's
    font, and the app cannot reach it.
 
-All three are enforced by `src/lib/theme/conformance.test.ts` (**eight** rules:
+All three are enforced by `src/lib/theme/conformance.test.ts` (**nine** rules:
 literals, `lucide-react`, bracket classes, solid-button chrome, raw palette
 classes, the `bg-accent text-accent-foreground` active pair rule 6 below forbids
-— since S4 — since S5, raw `<select>`s and visible file inputs, and since
-WS-27ak, an `@base-ui/react` import outside `src/components/ui/`), which
+— since S4 — since S5, raw `<select>`s and visible file inputs, since
+WS-27ak, an `@base-ui/react` import outside `src/components/ui/`, and since
+STU-MAPS 11c, a `maplibre-gl` import outside `src/components/ui/MapView.tsx`), which
 carries a frozen baseline for existing debt: a file with no
 budget must be clean, a baselined file may not get worse, and a baselined file
 that got *better* fails until you lower its number — so the debt figures never
@@ -117,6 +118,54 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    for a member who chose the international system. The charts and the CRM's
    `compactMoney` use it. Do not write a second "k/M" formatter. Fence:
    `src/lib/numberFormat.test.ts`.
+   **`src/components/ui/MapView.tsx` is the one map part** (STU-MAPS 11c,
+   CRX §18 rule 5). It is the only file that imports `maplibre-gl`, and it
+   loads MapLibre on first use. A CRM layout, the chat card and the screen kit
+   draw a map with it. The host passes `transport` and `tokens`
+   (`src/lib/maps/host.ts` for a page). Each URL of the style is `cc-map:`, so
+   each call goes to our own host. `src/lib/maps/` holds the pure code and
+   imports no engine. `scripts/maps-styles.mjs` writes the styles, copies the
+   worker to `public/maps/` and fetches the glyphs and sprites. Its `--check`
+   holds all three, and `styles.test.ts` runs the same check. Each tile goes through
+   `src/lib/maps/tileLoader.ts`, the one tile loader: one call for each z/x/y.
+   A controlled `view` keeps the contract on its prop doc (`ViewEchoes` in
+   `src/lib/maps/geo.ts`). A page may echo each report, rounded or not. A page
+   that does not echo sets a new `viewKey` with each command.
+   Each tile and boundary file of a page comes through the BFF
+   `src/app/api/maps/[[...path]]/route.ts` (MAPS-1a D5), the one transport.
+   It takes only the closed set of `requests.ts`, and a path outside it gets
+   400 `bad_map_request`, never 404. 404 means only that maps are off for the
+   company. It passes the bytes, 204, 304, 404, 429 and 503 as the gateway answers them.
+   `If-None-Match` is the one header of the browser that goes on.
+   Fences: conformance rule 9, `src/lib/maps/layers.test.ts`, `styles.test.ts`,
+   `tileLoader.test.ts`, `requests.test.ts`, `e2e/map-view.spec.ts` and
+   `src/app/api/maps/[[...path]]/route.test.ts`.
+   A screen frame draws the same part through `@cc/ui/maps`
+   (`src/lib/studio/kit/maps.tsx`, MAPS-1a D3). It is dark behind the fact
+   `studio_maps`. Its transport is the lane `cc.maps.tile` of `ccBridge.ts`,
+   and its colours are the `--cc-*` partners of `FRAME_COLOUR_ALIASES`. The
+   lane takes from its own bucket, never from the bucket of the door. It
+   answers `{status, bytes?, retryAfterMs?}`, so a frame reads 204, 404 and 429
+   as a page does. ⚠️ Only a screen with the fact gets `SCREEN_MAP_CSP`, which is
+   `FRAME_CSP` plus `worker-src blob:`. A credit link of a frame opens through
+   `cc.maps.openCredit`, by the name of the credit, never by a URL. Fences:
+   `ccBridge.test.ts`, `customScreenFrame.test.ts`, `kit/kitMaps.test.ts`,
+   `screenVendors.test.ts` and `e2e/studio-map-frame.spec.ts`.
+   `basemap="outline"` (STU-MAPS MAPS-1b-i) draws the boundary files with no
+   street map, and it asks for no tile. A boundary 404 means maps are off, as a
+   tile 404 does. The map card of the chat is `src/components/maps/MapToolCard.tsx`,
+   and `src/lib/maps/card.ts` holds its rules. It reads the `map_card` event of
+   `show_map`. `src/lib/maps/records.ts` is the one home of `colorOf` and
+   `isApproximate`, so a CRM pin and a card pin draw alike. A map inside a
+   scrolling page sets `cooperative`, so a wheel scrolls the page. A map of
+   regions draws its legend (`regionLegend`) and reads a pressed region, and
+   `fit="regions"` fits the filled regions. A fit that fills regions stops at
+   `REGIONS_FIT_MAX_ZOOM`, under the zoom where each fill stops. A country fits
+   its main land (`mainLandBounds`). A short map keeps room for each pin name
+   and the credit (`pointsFitPadding`). A fit of regions clears the legend and
+   the credit (`regionsFitPadding`). A new size fits the map again, until the
+   member moves it. Fences:
+   `card.test.ts`, `records.test.ts` and `e2e/chat-map-card.spec.ts`.
    **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
    chat templates, the report card and the App Home draw it. Do not add a
    second tile. **`src/components/ui/CardTile.tsx` is the one place tile.**
@@ -689,7 +738,7 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
 
 **What CI cannot catch, and you must.** There is no structural or layout test in
 this tree: nothing asserts panel counts, shell adoption, mobile branches, or that
-two apps draw a card the same way. The conformance suite checks eight regexes.
+two apps draw a card the same way. The conformance suite checks nine regexes.
 (`src/lib/sharedTaskUi.test.ts` is the nearest thing to a structural test and is
 narrower than it sounds: it pins that a shared module is declared **once** and
 that each app still imports it — never that a surface actually uses it.)

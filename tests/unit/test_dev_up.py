@@ -316,6 +316,32 @@ class TestStudioSwitch:
         assert "STUDIO_ORGS" not in FLAGS.read_text(encoding="utf-8")
 
 
+class TestCalendarEvents:
+    """AROH-DEMO S8b. The local stack turns on the calendar event store, both
+    halves, with no hand step. Calendar sync stays off."""
+
+    @needs_bash
+    def test_both_halves_are_on(self, tmp_path):
+        env = _print_env(tmp_path)
+        assert env["gateway"]["CALENDAR_EVENTS"] == "true"
+        assert env["web"]["NEXT_PUBLIC_CALENDAR_EVENTS"] == "1"
+
+    @needs_bash
+    def test_no_calendar_sync_name_is_set(self, tmp_path):
+        env = _print_env(tmp_path)
+        for scope, names in env.items():
+            assert not [n for n in names if n.startswith("CALENDAR_SYNC")], scope
+            assert not [n for n in names if "CALENDAR" in n and "SYNC" in n], scope
+        assert not re.search(r"CALENDAR_\w*SYNC\w*=", BODY)
+        assert "CALENDAR_SYNC" not in FLAGS.read_text(encoding="utf-8")
+
+    def test_the_lines_are_fixed_in_their_own_functions(self):
+        gateway = BODY.split("gateway_env() {", 1)[1].split("\n}\n", 1)[0]
+        web = BODY.split("web_env() {", 1)[1].split("\n}\n", 1)[0]
+        assert '"CALENDAR_EVENTS=true"' in gateway
+        assert '"NEXT_PUBLIC_CALENDAR_EVENTS=1"' in web
+
+
 class TestAppRequestsSwitch:
     """MCP-P1b-1 fix round 1. APP_REQUESTS_ORGS is the dark switch of the app
     requests. One fixed line in `gateway_env` lets the owner preview the list

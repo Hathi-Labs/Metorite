@@ -71,6 +71,8 @@ const CHAT_CARDS: Record<string, { seam: true } | { exempt: string }> = {
   "components/studio/StudioConnectCard.tsx": { seam: true },
   // STU-F6a: the skill offer of a finished turn. It draws RollupHeader.
   "components/studio/SkillOfferCard.tsx": { seam: true },
+  // STU-MAPS MAPS-1b-i: the map card of show_map. It draws RollupHeader over the one MapView.
+  "components/maps/MapToolCard.tsx": { seam: true },
   "components/ChatErrorCard.tsx": { seam: true },
   "components/ToolCardShell.tsx": { seam: true },
   "components/GenerativeUINode.tsx": { seam: true },
@@ -306,7 +308,7 @@ const CONTROL_DEBT: Record<string, { count: number; why: string }> = {
   },
   "components/projects/ProjectToolCards.tsx": { count: 1, why: "the task row's open button" },
   "components/tasks/TaskToolCards.tsx": { count: 3, why: "the row, Apply plan and Open in My work. The Tasks pass" },
-  "components/ArtifactCard.tsx": { count: 1, why: "the file card's open row" },
+  "components/ArtifactCard.tsx": { count: 1, why: "the picture that wraps the inline image and opens the viewer" },
   "components/TodoPanel.tsx": { count: 1, why: "the plan's fold" },
 };
 
@@ -356,7 +358,11 @@ describe("a template with its own head draws it as the card's one header", () =>
   const HEADLESS_TEMPLATES: ReadonlySet<string> = new Set(["buddyHello"]);
 
   // WF-6b: the form card lives in its own file, and the next test reads that file.
-  const OWN_FILE_TEMPLATES: Readonly<Record<string, string>> = { formPreview: "components/FormPreviewCard.tsx" };
+  const OWN_FILE_TEMPLATES: Readonly<Record<string, string>> = {
+    formPreview: "components/FormPreviewCard.tsx",
+    crmSetupUnderstood: "components/genui/CrmSetupCards.tsx",
+    crmSetupPath: "components/genui/CrmSetupCards.tsx",
+  };
 
   it("a template in its own file draws TemplateHead and TemplateBody there", () => {
     for (const [name, file] of Object.entries(OWN_FILE_TEMPLATES)) {

@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { gatewayFetch, requireIdentity } from "@/lib/gateway";
 import { helperModel } from "@/lib/helperModel";
+import {
+  chatHelperContent,
+  chatHelperViaGateway,
+  fetchChatHelper,
+  type ChatHelperMessage,
+} from "@/lib/chatHelper";
 
 // Resolves the signed-in member, so it is never statically evaluated.
 export const dynamic = "force-dynamic";
@@ -105,34 +111,55 @@ export async function POST(
     return NextResponse.json({ messages: toKeep, compacted: true, removedCount: toSummarize.length });
   }
 
+  // Task 6408: the most of one message that the gateway door takes, with room
+  // under its own limit of 500,000 characters.
+  const GATEWAY_TRANSCRIPT_MAX = 480_000;
+  // Task 6408: with CHAT_HELPER_VIA_GATEWAY on, the call goes to the
+  // gateway door as the signed-in member. Off, the request is as before.
+  const viaGateway = chatHelperViaGateway();
   try {
-    const res = await gatewayFetch(`${v1Base()}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${LITELLM_KEY}`,
+    const summaryMessages: ChatHelperMessage[] = [
+      {
+        role: "system",
+        content:
+          "You are a conversation summariser. Create a dense, structured summary of the " +
+          "conversation excerpt below. Preserve ALL important facts, decisions, context, " +
+          "entities (names, IDs, dollar values, dates), open action items, and key conclusions. " +
+          "Format as tightly grouped bullet points under short headings. " +
+          "This summary will be injected as context at the start of an ongoing AI-agent chat — " +
+          "it must be comprehensive enough that the agent can continue seamlessly without the " +
+          "original messages. Do NOT include filler or meta-commentary.",
       },
-      body: JSON.stringify({
-        model: COMPACT_MODEL,
-        thinking: { type: "disabled" },
-        max_tokens: 1_200,
-        temperature: 0.2,
-        messages: [
-          {
-            role: "system",
-            content:
-              "You are a conversation summariser. Create a dense, structured summary of the " +
-              "conversation excerpt below. Preserve ALL important facts, decisions, context, " +
-              "entities (names, IDs, dollar values, dates), open action items, and key conclusions. " +
-              "Format as tightly grouped bullet points under short headings. " +
-              "This summary will be injected as context at the start of an ongoing AI-agent chat — " +
-              "it must be comprehensive enough that the agent can continue seamlessly without the " +
-              "original messages. Do NOT include filler or meta-commentary.",
+      { role: "user", content: transcript },
+    ];
+    const res = viaGateway
+      ? await fetchChatHelper("compact", {
+          model: COMPACT_MODEL,
+          max_tokens: 1_200,
+          temperature: 0.2,
+          // The door refuses a message over 500,000 characters (422), so a
+          // long chat keeps its NEWEST part here (review P2 of task 6408).
+          messages: summaryMessages.map((m) => ({
+            ...m,
+            content: m.content.length > GATEWAY_TRANSCRIPT_MAX
+              ? m.content.slice(m.content.length - GATEWAY_TRANSCRIPT_MAX)
+              : m.content,
+          })),
+        })
+      : await gatewayFetch(`${v1Base()}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${LITELLM_KEY}`,
           },
-          { role: "user", content: transcript },
-        ],
-      }),
-    });
+          body: JSON.stringify({
+            model: COMPACT_MODEL,
+            thinking: { type: "disabled" },
+            max_tokens: 1_200,
+            temperature: 0.2,
+            messages: summaryMessages,
+          }),
+        });
 
     if (!res.ok) {
       throw new Error(`LLM responded with ${res.status}`);
@@ -141,7 +168,9 @@ export async function POST(
     const data = (await res.json()) as {
       choices?: { message?: { content?: string | null } }[];
     };
-    const summary = (data.choices?.[0]?.message?.content ?? "").trim();
+    const summary = (
+      viaGateway ? chatHelperContent(data) : data.choices?.[0]?.message?.content ?? ""
+    ).trim();
     if (!summary) {
       // A blank answer is no summary. Keep the old messages (task 1128).
       console.warn("[compact] summary_empty: kept every message");

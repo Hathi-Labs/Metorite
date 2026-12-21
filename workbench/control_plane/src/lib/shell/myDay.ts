@@ -132,6 +132,7 @@ export const KIND_LABELS: Readonly<Record<NeedsKind, string>> = {
   connection_ask: "Asked to connect",
   connection_broken: "Connection broken",
   connection_attention: "Connection needs you",
+  server_down: "Not answering",
   due_today: "Due today",
   notification: "From your projects",
   form_record: "New from a form",

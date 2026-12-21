@@ -81,6 +81,9 @@ const ANSWER: readonly string[] = [
   // the read like `render_tasks`. Its text result is for the model, and its
   // card (`components/studio/StudioRecordsCard.tsx`) never writes.
   "studio_record_list",
+  // STU-MAPS MAPS-1b-i: a map of places or of figures by region. Its text result is for the
+  // model, and its card (`components/maps/MapToolCard.tsx`) reads the `map_card` event.
+  "show_map",
 ];
 
 /** Reads. Projects names are manifest class A (held by the Python fence). */
@@ -453,6 +456,8 @@ const WRITE: readonly string[] = [
   "crm_update_task",
   // WS-CRM CRM-M3a: a new deal pipeline, on one card.
   "crm_create_pipeline",
+  // CRM-SET SET-1a (task 6263): a whole CRM setup on one card, and its Undo.
+  "crm_apply_setup",
   // WS-CRM CRM-M2e (task 3951): a stage, a lead status or a lost reason.
   "crm_edit_status",
   "crm_edit_lost_reason",
@@ -602,7 +607,9 @@ export function familyOf(name: string): CardFamily | undefined {
 // ── Generative UI: an ask or an answer ─────────────────────────────────────
 
 /** The templates the member fills in and submits. */
-export const ASK_TEMPLATES: ReadonlySet<string> = new Set(["formCard", "optionPicker", "planCard"]);
+export const ASK_TEMPLATES: ReadonlySet<string> = new Set([
+  "formCard", "optionPicker", "planCard", "crmSetupUnderstood", "crmSetupPath",
+]);
 
 const MAX_DEPTH = 20;
 

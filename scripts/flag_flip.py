@@ -24,6 +24,10 @@ same set of checked steps.
 3. The new value must be empty, ``*``, or org ids. A ``*_MODES`` value is
    ``<name>=<mode>`` pairs (see :func:`parse`). A flag in
    :data:`EMPTY_MEANS_ALL` is never set empty.
+   (Task 6239.) A flag in ``NO_WILDCARD_FLAGS`` refuses ``*``. A flag in
+   ``WILDCARD_OFF_UNDER_SIGNUP`` refuses ``*`` while the box env has
+   ``SELF_SERVE_SIGNUP_ENABLED=true``. Their readers drop ``*`` or read it as
+   empty, so the flip would open no org.
 4. The value must be the same in each env file that holds the key, so
    ``--add`` and ``--remove`` start from one known value.
 5. A key in an env file of a unit that the tool does not restart (the
@@ -84,7 +88,7 @@ EDGE_FLAGS = frozenset({
     "AGENT_ACCESS_ORGS", "AGENT_BOX_HEALTH_ORGS", "AGENT_DISPATCH_RECORD_ORGS",
     "AGENT_PROTOCOL_ORGS",
     "AGENT_RESOURCES_ORGS",
-    "FLEET_PLAYBOOK_ORGS", "FORGE_PLAYBOOK_ORGS",
+    "FLEET_PLAYBOOK_ORGS", "FOREMAN_MAP_ORGS", "FORGE_PLAYBOOK_ORGS",
     "LINK_CONNECTOR_ORGS",
     "MCP_FILE_UPLOAD_ORGS", "MCP_IMAGE_UPLOAD_ORGS", "PLAYBOOK_ORGS",
     "SEQUENCE_MARKS_ORGS",
@@ -126,6 +130,111 @@ class Refused(Exception):
 
 
 # ── The registry ────────────────────────────────────────────────────────────
+
+
+def star_lists() -> tuple[frozenset[str], frozenset[str]]:
+    """The no-wildcard flags and the off-under-signup flags, in upper case (task 6239)."""
+    from acb_common import flag_registry as fr
+
+    return (frozenset(n.upper() for n in fr.NO_WILDCARD_FLAGS),
+            frozenset(n.upper() for n in fr.WILDCARD_OFF_UNDER_SIGNUP))
+
+
+def check_star(app: Path, key: str, new: list[str]) -> None:
+    """Refuse ``*`` for a flag whose reader does not honour it (task 6239).
+
+    The value check of guard 3 only knows the grammar. A reader may drop ``*``
+    or read it as empty, and then the flip would report success and open
+    nothing. Raises Refused.
+    """
+    if "*" not in new or _is_modes(key):
+        return
+    no_star, off_under_signup = star_lists()
+    if key in no_star:
+        raise Refused(f"{key}: the reader does not take * and drops it, so * lists no org. List the org ids")
+    if key in off_under_signup and signup_on(app):
+        raise Refused(f"{key}: while SELF_SERVE_SIGNUP_ENABLED is true the reader reads * as empty, so * opens "
+                      "no org. List the org ids")
+
+
+def signup_on(app: Path) -> bool:
+    """True when the root .env or the process env says ``SELF_SERVE_SIGNUP_ENABLED=true``.
+
+    The reader lets the process env win over the file. So either source that says
+    true counts, and the guard errs on the side of refusing.
+    """
+    def _true(raw: str | None) -> bool:
+        return (raw or "").strip().strip('"').strip("'").strip().lower() == "true"
+
+    return _true(read_key(app / ROOT_ENV, "SELF_SERVE_SIGNUP_ENABLED")) or _true(
+        os.environ.get("SELF_SERVE_SIGNUP_ENABLED")
+    )
+
+
+#: Task 6239. The readers that the proof asks, by flag: (module, function).
+#: Each takes one org id and answers True or False. A flag not here has no
+#: probe, and the proof is the files and the reload line only.
+#: ``expects_listed`` is False where a second gate (the compute scope) can say
+#: no for a listed org, so that answer is shown and not judged.
+READER_PROBES = {
+    "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on", True),
+    "WORKFLOW_UNATTENDED_ORGS": ("gateway.routes.workflows.unattended", "org_allowed", True),
+    "SANDBOX_DOOR_ORGS": ("acb_auth.sandbox_capabilities", "door_orgs", True),
+    "COMPUTE_RUN_ORGS": ("orchestrator.sandbox_broker", "compute_enabled", False),
+}
+OTHER_ORG = "99999999-9999-4999-8999-999999999999"
+SAMPLE_ORG = "88888888-8888-4888-8888-888888888888"
+_PROBE_SRC = (
+    "import importlib, json, sys\n"
+    "mod, fn, org = sys.argv[1:4]\n"
+    "f = getattr(importlib.import_module(mod), fn)\n"
+    "r = f()\n"
+    "print(json.dumps(org in r if isinstance(r, (set, frozenset)) else bool(f(org))))\n"
+)
+
+
+def _ask(app: Path, mod: str, fn: str, org: str) -> bool | None:
+    """One answer of a reader for *org*, from a fresh process that reads the app .env. None: cannot call."""
+    src = _PROBE_SRC.replace("r = f()\n", "r = f(org) if fn != 'door_orgs' else f()\n")
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PYTHONPATH"}
+    env["PYTHONPATH"] = os.pathsep.join(str(app / p) for p in ("apps/services/gateway", "apps/services/orchestrator"))
+    try:
+        res = subprocess.run([sys.executable, "-c", src, mod, fn, org], cwd=app, env=env,
+                             capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    try:
+        return bool(json.loads(res.stdout.strip().splitlines()[-1]))
+    except (ValueError, IndexError):
+        return None
+
+
+def ask_reader(app: Path, key: str, new: list[str]) -> str:
+    """Ask the reader itself for one listed org and one other org. Returns the evidence line.
+
+    Raises RuntimeError when the reader answers against the value. A reader
+    that cannot be called here (no import, no settings) gives a line that
+    says so, and the proof stays the files and the reload line.
+    """
+    probe = READER_PROBES.get(key)
+    if probe is None or not new:
+        return ""
+    mod, fn, expects_listed = probe
+    star = "*" in new
+    listed = SAMPLE_ORG if star else new[0]
+    other = OTHER_ORG
+    a_listed = _ask(app, mod, fn, listed)
+    a_other = _ask(app, mod, fn, other)
+    if a_listed is None or a_other is None:
+        return f"reader {mod}.{fn}: not callable from this tool, the reader was not asked"
+    line = f"reader {fn}: listed org -> {a_listed}, other org -> {a_other}"
+    if expects_listed and not a_listed:
+        raise RuntimeError(f"the reader says the {'sample' if star else 'listed'} org is off ({line})")
+    if a_other and not star:
+        raise RuntimeError(f"the reader says an unlisted org is on ({line})")
+    return line
 
 
 def registry() -> tuple[frozenset[str], frozenset[str]]:
@@ -550,6 +659,7 @@ def _flip_locked(a: argparse.Namespace, key: str, app: Path, root: Path) -> int:
     operation = "off" if a.off else "set" if a.set is not None else "add" if a.add is not None else "remove"
     new = new_items(key, cur, operation, a.set if a.set is not None else a.add if a.add is not None else a.remove)
     new_raw = ",".join(new)
+    check_star(app, key, new)
     if key in EMPTY_MEANS_ALL and not new and any(read_key(f, key) for f in files):
         raise Refused(f"{key}: empty means EVERY org for this flag, so this would turn it on everywhere")
     # Only a file whose bytes change is backed up and written. When no file
@@ -593,6 +703,9 @@ def _flip_locked(a: argparse.Namespace, key: str, app: Path, root: Path) -> int:
         evidence.append("gateway: " + reload_gateway(key, cursor, expect_applied=root in changed))
         if edge_used:
             evidence.append(sync_edge(key, new_raw))
+        asked = ask_reader(app, key, new)
+        if asked:
+            evidence.append(asked)
     except RuntimeError as exc:
         result, code = f"not proved: {exc}", 3
 

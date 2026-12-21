@@ -93,6 +93,15 @@ const nextConfig: NextConfig = {
   // production build in the '.next' directory" — for the whole build. A build
   // that FAILED left it that way permanently.
   distDir: process.env.NEXT_DIST_DIR || ".next",
+  // Task 6303 (2026-12-13): the production box skips the type check of
+  // `next build`. With the check on, Next starts a second Node process for
+  // it, and that process gets the same heap cap as the build. Two such
+  // processes on the 8 GB box made the kernel kill the build (SIGKILL).
+  // `scripts/vps_apply.sh` sets NEXT_SKIP_TYPECHECK=1 for the box build only.
+  // The deploy workflow type-checks the same commit before the box gets it
+  // (`.github/workflows/deploy.yml`, job `workbench-types`). Every other build keeps
+  // the check. Fence: `tests/unit/test_deploy_next_build_swap.py`.
+  typescript: { ignoreBuildErrors: process.env.NEXT_SKIP_TYPECHECK === "1" },
   // esbuild (used by /api/artifacts/compile to bundle React artifacts) ships a
   // native binary. Tracing it into the server bundle fails the build outright —
   // Next tries to parse the executable as source and dies on its non-UTF8 bytes.

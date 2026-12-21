@@ -113,7 +113,7 @@ VENDOR_SETTING_KEYS: dict[str, str] = {
 NOT_A_RECORD_PATH: frozenset[str] = frozenset({
     "gateway_internal_token", "web_worker_token", "mutation_pr_token", "github_token",
     "github_read_token", "anymailfinder_api_key", "apollo_api_key", "instantly_api_key",
-    "apify_api_token", "google_maps_api_key",
+    "apify_api_token", "google_maps_api_key", "maps_ors_api_key",
 })
 
 _BY_KEY: dict[str, OutboundPath] = {p.key: p for p in HEALTH_OUTBOUND_PATHS}

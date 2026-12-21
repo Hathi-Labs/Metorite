@@ -182,6 +182,7 @@ from gateway.routes.projects.filters import (
     addressed_answer_sql,
     addressee_sql,
     agent_questions_allowed,
+    agent_ready_allowed,
     agent_run_lease_s,
     agent_run_waiting_cap_min,
     agent_runs_enabled,
@@ -3596,6 +3597,52 @@ async def _take_over(db: Any, holder: Any, *, me: str, via: str | None) -> bool:
     return True
 
 
+#: FORGE-6b (``metorite_forge.md`` §14.2 FORGE-6b item 6). The abandon of a
+#: run whose answer went to a new run. It is not :func:`_take_over`: the
+#: guard there tests ``last_activity_at``, and the answer changed it. It moves
+#: the run only while its status is open.
+_ANSWER_ABANDON_SQL = (
+    "UPDATE pm_agent_runs SET status = :to, ended_at = :ts, session_key = NULL"
+    " WHERE id = CAST(:rid AS uuid) AND task_id IS NOT NULL AND status = ANY(:open)"
+    " RETURNING id"
+)
+
+
+async def hand_run_to_seat(db: Any, run: Any, *, seat: str, via: str,
+                           body: str) -> str | None:
+    """FORGE-6b (``metorite_forge.md`` §4.9 item 2). On the LOCKED open
+    *run* of a task: move it to ``abandoned``, and open a new ``created``
+    run of the same task and member at *seat*, with the stamp *via*, no
+    session key and no act of an agent. The id of the new run, or ``None``
+    when the run was not open or the insert found another open run of the
+    task. The caller holds a savepoint and rolls it back on ``None``.
+
+    The abandon comes first, because the index
+    ``pm_agent_runs_one_open_per_task`` is not deferrable. As in
+    :func:`_take_over`, the open children end and the question bells close.
+    *body* is the fixed system line on the old run. Only
+    ``agent_run_starts.start_answer_run`` calls it."""
+    rid = str(run.id)
+    ts = await _clock(db)
+    to = transition(run.status, "abandon")
+    gone = (await db.execute(text(_ANSWER_ABANDON_SQL), {
+        "to": to, "ts": ts, "rid": rid, "open": list(AGENT_RUN_OPEN_STATUSES)})).fetchone()
+    if gone is None:
+        return None
+    await _end_children(db, rid, to, ts)
+    # The answer moved the run out of `awaiting`, so this marks no bell in the
+    # common case. A run that asked again keeps no bell that asks.
+    await _close_question_bells(db, run, to)
+    await _system_activity(db, run, actor_email=run.member_email, via=None, body=body)
+    made = (await db.execute(text(_INSERT_RUN_SQL), {
+        "tid": str(run.task_id), "me": run.member_email, "cid": seat, "via": via,
+        "status": "created", "by": run.member_email, "started": None, "link": None,
+        "ts": ts, "agent_ts": None, "key": None, "sk": None, "label": None, "own": None,
+        **_place_binds(None),
+    })).fetchone()
+    return str(made.id) if made is not None else None
+
+
 #: Task 4996. The caller's own connection as a row of the bound org, so
 #: ``filters.connection_gone_sql`` reads it as it reads the connection of a
 #: run. ONE text for the gate check (:data:`_OWN_CONNECTION_GONE_SQL`) and
@@ -3673,6 +3720,24 @@ def _agent_connection(user: UserContext) -> str | None:
     return str(agent.connection_id) if agent is not None else None
 
 
+async def check_fix_run(db: Any, run: Any, user: UserContext) -> None:
+    """FORGE-12 (``metorite_forge.md`` §9 rule B4). The ONE call of
+    ``agent_run_starts.check_fix_claim`` for a route that writes on a run it
+    has locked. It does nothing for a person, and for a run with no task.
+
+    Each agent write route on one run calls it after :func:`_lock_run`: the
+    activity, the plan, the outside decision, the dispatch, the finish, the
+    release, and the sub-agent and job reports (:func:`_parent_for_child`).
+    The gate :func:`_gate_task` calls ``check_fix_claim`` itself for a start,
+    an adoption and a takeover."""
+    if getattr(user, "agent", None) is None or getattr(run, "task_id", None) is None:
+        return
+    from gateway.routes.projects import agent_run_starts as forge
+
+    await forge.check_fix_claim(db, str(run.task_id), connection=_agent_connection(user),
+                                organization_id=getattr(user, "organization_id", None))
+
+
 async def _own_run(db: Any, args: dict[str, Any], session: str | None) -> Any | None:
     """The caller's own open run (:data:`_OPEN_RUN_SQL`), or None. SW-7: an
     agent session adopts an own run that has no session key.
@@ -3733,7 +3798,18 @@ async def _gate_task(db: Any, task_id: str, me: str, *, via: str,
     A takeover locks only the old run, with the guard on ``last_activity_at``.
     So the gate never takes the task row before a run, which keeps the lock
     order of ``open_run_for_claim`` (run, then task row).
+
+    FORGE-12 (``metorite_forge.md`` §9 rule B4). For an AGENT caller, the
+    gate first runs ``agent_run_starts.check_fix_claim``. So a start, an
+    adoption and a takeover of a task with an open fix order need the pinned
+    box connection too, as the claim does. A person passes ``None``, and
+    with ``FORGE_FIX_ORGS`` off the check does nothing.
     """
+    if connection is not None:
+        from gateway.routes.projects import agent_run_starts as forge
+
+        await forge.check_fix_claim(db, task_id, connection=connection,
+                                    organization_id=current_tenant())
     args = _open_run_args(task_id, me, via, connection, session)
     own = await _own_run(db, args, session)
     if own is not None:
@@ -4273,6 +4349,35 @@ def _refuse_stated_join(via: str | None, payload: StartIn) -> None:
         raise HTTPException(status_code=409, detail=STATED_START_JOINS)
 
 
+async def member_connection_stamp(db: Any, connection_id: str, me: str) -> tuple[Any, str]:
+    """``(row, client_via)`` of the live connection *connection_id* of the
+    member *me*, or ``(None, "")`` for a connection of another member, or
+    one that is revoked or expired. The ONE read of the stamp of a member's
+    connection: the member start, and the new run of an answer (FORGE-6b,
+    ``agent_run_starts.start_answer_run``). The caller tests the stamp with
+    ``ACTOR_VIA_PATTERN``.
+
+    EA-13a: the stamp of the connection's own client id, the one branch 0
+    gives the agent's calls on this connection."""
+    conn = (await db.execute(
+        text(
+            "SELECT id, client_origin, client_id, credential, client_name"
+            "  FROM agent_connection "
+            " WHERE id = CAST(:cid AS uuid) AND lower(member_email) = :me "
+            "   AND revoked_at IS NULL AND expires_at > now()"
+        ),
+        {"cid": connection_id, "me": str(me).strip().lower()},
+    )).fetchone()
+    if conn is None:
+        return None, ""
+    return conn, actor_via_for(
+        conn.client_origin, client_id=conn.client_id,
+        # EA-19b: the stamp of a box connection.
+        credential=conn.credential, connection_id=str(conn.id),
+        client_name=conn.client_name,
+    )
+
+
 @router.post("/tasks/{task_id}/agent-runs", status_code=201, dependencies=_ENABLED)
 async def start_agent_run(
     task_id: str, payload: StartIn, response: Response,
@@ -4336,28 +4441,7 @@ async def start_agent_run(
             place = await _box_place(db, user, place)
         else:
             cid = _parse_uuid(str(payload.connection_id), "Connection")
-            conn = (await db.execute(
-                text(
-                    "SELECT id, client_origin, client_id, credential, client_name"
-                    "  FROM agent_connection "
-                    " WHERE id = CAST(:cid AS uuid) AND lower(member_email) = :me "
-                    "   AND revoked_at IS NULL AND expires_at > now()"
-                ),
-                {"cid": cid, "me": me},
-            )).fetchone()
-            # EA-13a: the stamp of the connection's own client id, the one
-            # branch 0 gives the agent's calls on this connection.
-            origin = getattr(conn, "client_origin", None)
-            client_via = (
-                actor_via_for(
-                    origin, client_id=getattr(conn, "client_id", None),
-                    # EA-19b: the stamp of a box connection.
-                    credential=getattr(conn, "credential", None),
-                    connection_id=str(getattr(conn, "id", "")),
-                    client_name=getattr(conn, "client_name", None),
-                )
-                if conn else ""
-            )
+            conn, client_via = await member_connection_stamp(db, cid, me)
             if conn is None or not ACTOR_VIA_PATTERN.fullmatch(client_via):
                 raise HTTPException(
                     status_code=422, detail="Name one of your own live agent connections.",
@@ -4944,6 +5028,9 @@ async def _parent_for_child(db: Any, user: UserContext, parent_id: str, *,
         raise refused
     if str(parent.connection_id) != (_agent_connection(user) or ""):
         raise HTTPException(status_code=403, detail=CHILD_OTHER_CONNECTION)
+    # FORGE-12 (§9 rule B4): a sub-agent or a job of a fix run needs the
+    # pinned box connection too.
+    await check_fix_run(db, parent, user)
     if start:
         await _check_open_parent(db, user, parent)
     return parent
@@ -5815,6 +5902,7 @@ async def dispatch_task(
         if getattr(run, "kind", "run") != "run" or run.task_id is None:
             raise HTTPException(status_code=404, detail="Agent run not found")
         _own_open_run(run, user, own=await may_end_run(db, run, user))
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         task = await load_visible_task(db, await resolve_visibility(db, user), task_id)
         row = (await db.execute(text(_INSERT_DISPATCH_SQL), {
             "tid": str(task.id), "rid": run_id, "label": label, "by": _member(user),
@@ -6227,6 +6315,61 @@ async def get_agent_run(
     return {"run": run, "activities": activities, "cursor": cursor}
 
 
+#: FORGE-W8. The one write of ``pm_agent_run_seen`` (migration 763). ONE
+#: statement reads the run under the tenant session (FORCE RLS on both tables)
+#: and stores its ``ended_at`` as ``seen_at``. So the mark hides exactly the
+#: end that the caller's read saw, and never an end that commits later. An
+#: open run (``ended_at`` NULL) gets no row. A second mark updates only the
+#: caller's own row, through the key (org, run, member), to the end it read.
+#: The org of a new row comes from the DEFAULT, the bound tenant, and the run
+#: must be of the same org (the org arm, and the same-org guard of 491).
+_MARK_SEEN_SQL = (
+    "INSERT INTO pm_agent_run_seen (run_id, member_email, seen_at)"
+    " SELECT r.id, :me, r.ended_at FROM pm_agent_runs r"
+    " WHERE r.id = CAST(:rid AS uuid) AND r.task_id IS NOT NULL"
+    f"   AND r.organization_id = {BOUND_ORG_SQL}"
+    "   AND r.ended_at IS NOT NULL"
+    " ON CONFLICT ON CONSTRAINT pm_agent_run_seen_one"
+    " DO UPDATE SET seen_at = EXCLUDED.seen_at"
+    " RETURNING seen_at"
+)
+
+
+@router.post("/agent-runs/{run_id}/seen", dependencies=_ENABLED)
+async def mark_agent_run_seen(
+    run_id: str, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The caller saw the result of this run (FORGE-W8, ``metorite_forge.md``
+    §11.6a). The board card then stops saying Ready for this caller only.
+
+    * Dark: ``AGENT_READY_ORGS`` (:func:`agent_ready_allowed`) must hold the
+      org, or the route answers 404 before any read, as the other dark routes
+      of this module do.
+    * A person only. A signed agent gets 403, because the mark says that a
+      person looked.
+    * A run that does not exist and a run whose task the caller cannot see
+      get the same 404 (:func:`_load_visible_run`).
+    * The address is the signed session's, in lower case. No body, query or
+      header value names the member (R5).
+    * The mark stores the ``ended_at`` that it read, so it hides that end
+      only, and the run reads Ready again when it ends again. A second mark
+      updates the caller's own row only, and the table keeps one row.
+    * An open run gets no row. The answer is still 200, with ``seen: false``.
+      For an ended run the answer is ``{run_id, seen: true}``.
+    """
+    if not agent_ready_allowed(getattr(user, "organization_id", None)):
+        raise HTTPException(status_code=404, detail="Not Found")
+    run_id = _parse_uuid(run_id, "Agent run")
+    if _agent_via(user) is not None:
+        raise HTTPException(status_code=403, detail="Only a member marks a run seen.")
+    me = _member(user)
+    async with _tenant_session() as db:
+        await _load_visible_run(db, user, run_id)
+        stored = (await db.execute(
+            text(_MARK_SEEN_SQL), {"rid": run_id, "me": me})).fetchone()
+    return {"run_id": run_id, "seen": stored is not None}
+
+
 @router.post("/agent-runs/{run_id}/activities", status_code=201, dependencies=_ENABLED)
 async def post_agent_activity(
     run_id: str, payload: ActivityIn, response: Response,
@@ -6251,6 +6394,12 @@ async def post_agent_activity(
         run = await _lock_run(db, run_id)
         if not agent:
             await _refuse_an_outside_answer(db, run, user, payload)
+        else:
+            # FORGE-12 (§9 rule B4): an agent writes on the run of a task with
+            # an open fix order only from the pinned box connection. A run
+            # that the seat holds with no session reaches this route without
+            # the gate, so the route checks it too (:func:`check_fix_run`).
+            await check_fix_run(db, run, user)
         written = await _write_activity(
             db, run, user, kind=payload.type, key=payload.idempotency_key,
             body=_clean_body(payload.body), options=payload.options,
@@ -6387,6 +6536,7 @@ async def finish_agent_run(
         run = await _lock_run(db, run_id)
         # Task 5019: before the replay and before any write.
         await _refuse_dead_connection(db, _agent_connection(user))
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         replay = await _existing_activity(db, run_id, payload.idempotency_key)
         if replay is not None:
             out_run = (await _runs_out(db, [run]))[0]
@@ -7556,6 +7706,7 @@ async def release_agent_run(
             raise HTTPException(
                 status_code=403, detail="You may not release this agent run.",
             )
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         # SW-118: the taker rides into the one release body, which checks
         # it after the replay check and before any write.
         to = payload.handoff.to if payload.handoff is not None else None
@@ -9253,6 +9404,7 @@ async def record_outside_decision(
         if not await may_end_run(db, run, user):
             raise _refusal(403, OUTSIDE_NOT_YOURS,
                            "This agent run belongs to another member or another agent client.")
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         replay = await _existing_activity(db, run_id, key)
         if replay is not None:
             if not _marked_outside(replay):
@@ -9354,6 +9506,7 @@ async def set_run_plan(
             raise HTTPException(
                 status_code=403,
                 detail="This agent run belongs to another member or another agent client.")
+        await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
         written = await _write_activity(
             db, run, user, kind="action", key=None, body=None,
             action=PLAN_ACTION, parameters=counts,

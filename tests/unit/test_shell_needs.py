@@ -353,7 +353,8 @@ class TestTheFeatureGate:
                                       "approvals": "absent", "projects": "absent",
                                       "email": "absent", "providers": "absent",
                                       "integrations": "absent", "studio_timers": "absent",
-                                      "studio_connections": "absent", "crm_forms": "absent"}}
+                                      "studio_connections": "absent", "mcp_health": "absent",
+                                      "crm_forms": "absent"}}
         assert fakes.calls == []
 
     def test_a_member_without_approvals_gets_no_pending_action(self, fakes):
@@ -575,7 +576,8 @@ class TestTheAnswer:
                                      "approvals": "absent", "projects": "ok",
                                      "email": "ok", "providers": "absent",
                                      "integrations": "absent", "studio_timers": "absent",
-                                     "studio_connections": "absent", "crm_forms": "absent"}
+                                     "studio_connections": "absent", "mcp_health": "absent",
+                                     "crm_forms": "absent"}
 
 
 class TestTheClock:
@@ -849,6 +851,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("studio_timers") == "absent"
         # I10a-2b: `studio_connections` is absent for a member without `feature:studio`.
         assert answer["sources"].pop("studio_connections") == "absent"
+        # CSY-12: `mcp_health` is absent without `integrations:manage`.
+        assert answer["sources"].pop("mcp_health") == "absent"
         # CRM-FORMS S8: `crm_forms` is absent for a member without `feature:crm`.
         assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
@@ -861,6 +865,7 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("integrations") == "absent"
         assert answer["sources"].pop("studio_timers") == "absent"
         assert answer["sources"].pop("studio_connections") == "absent"
+        assert answer["sources"].pop("mcp_health") == "absent"
         assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
         assert fakes.calls == []
@@ -1600,7 +1605,9 @@ class TestTheConnectionAskSource:
         assert order.index("integrations") == order.index("email") + 1
         # WS-STU I10a-2b: `studio_connections` sits between the asks and `studio`.
         assert order.index("integrations") == order.index("studio_connections") - 1
-        assert order.index("studio_connections") == order.index("studio") - 1
+        # CSY-12: `mcp_health` sits between `studio_connections` and `studio`.
+        assert order.index("studio_connections") == order.index("mcp_health") - 1
+        assert order.index("mcp_health") == order.index("studio") - 1
         assert order[-1] == "approvals"
 
 
@@ -2525,3 +2532,42 @@ class TestTheClientKindsOfEachSource:
         kinds = _ts_source_kinds(_CONTROL_PLANE / "lib" / "shell" / "needs.ts")
         assert "studio_connections" not in kinds
         assert all("connection_broken" not in v for v in kinds.values())
+
+
+class TestApprovalRecordTitle:
+    """An ``approval.record`` card shows its payload summary (task 6288)."""
+
+    @staticmethod
+    def _title(action: str, payload: object = None) -> str:
+        row: dict = {"action": action}
+        if payload is not None:
+            row["payload"] = payload
+        return shell._action_title(row)
+
+    @pytest.mark.parametrize("summary", [
+        "PO 4471 to Kaveri Precision Industries for 1,200 bearings",
+        "Leave for Meera Nair, 3 days from 14 Jan",
+        "10 percent discount for ops@kaveri-precision.example",
+    ])
+    def test_the_summary_is_the_title(self, summary):
+        payload = {"kind": "purchase_order", "summary": f"  {summary}  ", "args": {}}
+        assert self._title("approval.record", payload) == summary
+
+    def test_a_blank_summary_falls_back_to_the_kind_in_words(self):
+        payload = {"kind": "leave_request", "summary": "   ", "args": {}}
+        assert self._title("approval.record", payload) == "Leave request"
+
+    def test_no_payload_falls_back_to_the_old_title(self):
+        assert self._title("approval.record") == "Approval record"
+        assert self._title("approval.record", {"summary": 7, "kind": 3}) == "Approval record"
+
+    def test_other_actions_keep_their_titles(self):
+        payload = {"summary": "Not a title", "targets": [{"chat_id": "c1"}]}
+        assert self._title("whatsapp.broadcast", payload) == \
+            "Send a WhatsApp broadcast to 1 chat"
+        assert self._title("app.send_quote", payload) == "Run send quote for an app"
+
+    def test_a_long_summary_is_capped(self):
+        title = self._title("approval.record", {"summary": "x" * 500})
+        assert len(title) == 120
+        assert title.endswith("…")

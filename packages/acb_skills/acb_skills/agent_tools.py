@@ -82,6 +82,124 @@ def _child_run_agent(agent_name: str) -> contextlib.AbstractContextManager[None]
     return run_agent_scope(str(agent_name or "").strip().lower())
 
 
+# ── The hand-off guard of one chat turn (task 6367, Aroh) ───────────────────
+# Live eval, task 6364: one chat turn made about 13 sub-runs. The specialist
+# tools and ``delegate_to_agent`` went through the streaming seam
+# (``executor._run_sub_agent_streaming``), which asked no cycle or depth rule
+# and did not grow the chain. The root agent was never in the chain, so a
+# specialist could call ``orchestrator`` again.
+#
+# ``CHAT_HANDOFF_GUARD_ORGS`` (``handoff_guard_on``) turns on three changes:
+#
+# 1. The chain of a turn starts at the root agent. ``_effective_chain`` gives
+#    ``(root,)`` for an empty chain, and ``_chain_with`` seeds the first hop.
+#    The root run itself keeps an empty chain, because ``bool(chain)`` means
+#    "this run is nested" to ``show_in_app``, ``show_guide`` and the spawn.
+# 2. ``_delegation_refusal`` refuses the root, each ancestor and the literal
+#    ``orchestrator``, and the depth counts the hops after the root.
+# 3. The streaming seam asks ``_delegation_refusal`` and grows the chain
+#    (``handoff_enter``), unless its caller did both (``chain_recorded``).
+#
+# Off, each function here gives what it gave before. Fence:
+# ``tests/unit/test_chat_runaway.py``.
+
+#: The main assistant. No sub-run hands off to it when the guard is on.
+_ROOT_AGENT = "orchestrator"
+
+
+def handoff_guard_on(org: object = None) -> bool:
+    """True when ``CHAT_HANDOFF_GUARD_ORGS`` names *org*. THE reader.
+
+    *org* defaults to the bound tenant of the run (``_caller_org``), never
+    request input. A comma list of org ids, or ``*`` for each one. Empty
+    means off. It reads the settings on each call, so a flag reload applies
+    a change. It fails closed.
+    """
+    try:
+        from acb_common import get_settings
+
+        raw = str(getattr(get_settings(), "chat_handoff_guard_orgs", "") or "")
+    except Exception:
+        return False
+    entries = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    if not entries:
+        return False
+    if "*" in entries:
+        return True
+    if org is None:
+        org = _caller_org()
+    return str(org or "").strip().lower() in entries
+
+
+def _root_agent() -> str:
+    """The agent of the run on this frame, from the run binding only."""
+    try:
+        from acb_common import get_run_context
+
+        name = str((get_run_context() or {}).get("agent") or "").strip()
+    except Exception:
+        name = ""
+    return name or _ROOT_AGENT
+
+
+def _effective_chain(guard: bool | None = None) -> tuple[str, ...]:
+    """The ancestry of this run. With the guard on, an empty chain is the root.
+
+    Off, it is ``_delegation_chain.get()``, as before."""
+    chain = _delegation_chain.get()
+    if chain:
+        return chain
+    if guard is None:
+        guard = handoff_guard_on()
+    return (_root_agent(),) if guard else chain
+
+
+def _chain_with(agent_name: str) -> tuple[str, ...]:
+    """The chain that a sub-run of *agent_name* sees. Off: as before."""
+    return (*_effective_chain(), agent_name)
+
+
+def _recorded_kw() -> dict[str, bool]:
+    """``{"chain_recorded": True}`` when the guard is on, else nothing.
+
+    A caller that asked ``_delegation_refusal`` and grew the chain passes it
+    to the streaming seam, so the seam does not ask a second time. Off, the
+    call keeps the arguments of before."""
+    return {"chain_recorded": True} if handoff_guard_on() else {}
+
+
+def handoff_enter(agent_name: str) -> str | contextvars.Token[tuple[str, ...]] | None:
+    """The guard of the streaming seam for ONE hand-off to *agent_name*.
+
+    Off: None, and it asks nothing and sets nothing. On: the refusal text,
+    or the token of the grown chain. The caller resets the token when the
+    sub-run ends."""
+    if not handoff_guard_on():
+        return None
+    refusal = _delegation_refusal(agent_name)
+    if refusal:
+        return refusal
+    return _delegation_chain.set(_chain_with(agent_name))
+
+
+def _log_handoff_refused(agent_name: str, chain: tuple[str, ...], reason: str) -> None:
+    """Log ``chat.handoff_refused`` for a refusal of the guard (task 6367).
+
+    Only the guard path calls it, so a run with the guard off logs nothing
+    new. It names the agents and the reason, never the task text. It never
+    raises."""
+    try:
+        from acb_common import get_logger
+
+        get_logger("acb_skills.agent_tools").info(
+            "chat.handoff_refused", target=str(agent_name)[:80],
+            chain=" → ".join(chain), depth=max(len(chain) - 1, 0),
+            reason=reason,
+        )
+    except Exception:  # a log line never costs the turn
+        pass
+
+
 def _delegation_refusal(agent_name: str) -> str | None:
     """Reason this delegation must be refused, or None if allowed."""
     # H-444 gap 4: inside a dispatched run, a child whose name fails the rule
@@ -93,15 +211,22 @@ def _delegation_refusal(agent_name: str) -> str | None:
             f"Delegation refused: {str(agent_name)[:80]!r} is not a valid agent "
             "name for a dispatched run. Use the name of a registered agent."
         )
-    chain = _delegation_chain.get()
-    if agent_name in chain:
+    # Task 6367: with the guard on, the chain starts at the root agent, and
+    # the depth counts the hops after the root.
+    guard = handoff_guard_on()
+    chain = _effective_chain(guard)
+    if agent_name in chain or (guard and agent_name == _ROOT_AGENT):
+        if guard:
+            _log_handoff_refused(agent_name, chain, "cycle")
         loop = " → ".join((*chain, agent_name))
         return (
             f"Delegation refused: cycle detected ({loop}). "
             f"{agent_name!r} is already an ancestor of this run — answer "
             "with the information you already have instead of delegating."
         )
-    if len(chain) >= _MAX_DELEGATION_DEPTH:
+    if len(chain) - (1 if guard else 0) >= _MAX_DELEGATION_DEPTH:
+        if guard:
+            _log_handoff_refused(agent_name, chain, "depth")
         return (
             f"Delegation refused: max delegation depth "
             f"{_MAX_DELEGATION_DEPTH} reached "
@@ -183,9 +308,7 @@ async def call_agent(agent_name: str, message: str) -> str:
 
     # Extend the ancestry chain for everything the sub-agent does (its own
     # delegations see this chain via context inheritance); reset on exit.
-    _chain_token = _delegation_chain.set(
-        (*_delegation_chain.get(), agent_name)
-    )
+    _chain_token = _delegation_chain.set(_chain_with(agent_name))
     # EM-G11d round 3: a session that read an untrusted agent's answer, on
     # this turn or an earlier one, delegates with no_egress.
     _held = contextlib.ExitStack()
@@ -209,7 +332,7 @@ async def call_agent(agent_name: str, message: str) -> str:
                 return await _answer_of(agent_name, await asyncio.wait_for(
                     _run_sub_agent_streaming(
                         agent_name, message, run_id, event_queue,
-                        model=_parent_model,
+                        model=_parent_model, **_recorded_kw(),
                     ),
                     timeout=_SUB_AGENT_TIMEOUT,
                 ))
@@ -219,6 +342,7 @@ async def call_agent(agent_name: str, message: str) -> str:
                     f"{int(_SUB_AGENT_TIMEOUT)}s and was stopped."
                 )
             except Exception as exc:  # noqa: BLE001
+                _note_budget(exc)
                 return f"Sub-task to {agent_name!r} failed: {exc}"
 
         # No active queue — try Redis relay (Tier 1 / Tier 1.5 / Copilot SDK).
@@ -233,7 +357,7 @@ async def call_agent(agent_name: str, message: str) -> str:
                     return await _answer_of(agent_name, await asyncio.wait_for(
                         _run_sub_agent_streaming(
                             agent_name, message, run_id, None,
-                            model=_parent_model,
+                            model=_parent_model, **_recorded_kw(),
                         ),
                         timeout=_SUB_AGENT_TIMEOUT,
                     ))
@@ -269,6 +393,7 @@ async def call_agent(agent_name: str, message: str) -> str:
                 f"{int(_SUB_AGENT_TIMEOUT)}s and was stopped."
             )
         except Exception as exc:  # noqa: BLE001
+            _note_budget(exc)
             return f"Sub-task to {agent_name!r} failed: {exc}"
     finally:
         _held.close()
@@ -387,6 +512,15 @@ def _stream_wire() -> _Wire:
     return _Wire(event_queue, run_sub)
 
 
+def _note_budget(exc: BaseException) -> None:
+    """Stop the turn when *exc* is a budget refusal (task 6368). Never raises."""
+    with contextlib.suppress(Exception):
+        from acb_llm import budget_stop
+        from acb_llm.run_errors import budget_code
+
+        budget_stop.note(budget_code(exc))
+
+
 async def _run_branch(
     agent_name: str, message: str, *, wire: _Wire, model: str | None, timeout: float,
 ) -> tuple[str, str]:
@@ -404,7 +538,7 @@ async def _run_branch(
                or _worker_refusal(agent_name))
     if refusal:
         return agent_name, refusal
-    _tok = _delegation_chain.set((*_delegation_chain.get(), agent_name))
+    _tok = _delegation_chain.set(_chain_with(agent_name))
     _held = contextlib.ExitStack()
     _held.enter_context(_delegate_held(await _session_marked()))
     _held.enter_context(_child_run_agent(agent_name))
@@ -418,7 +552,7 @@ async def _run_branch(
                 result = await asyncio.wait_for(
                     wire.run_sub(
                         agent_name, message, run_id, wire.event_queue,
-                        model=model),
+                        model=model, **_recorded_kw()),
                     timeout=timeout,
                 )
                 return agent_name, result
@@ -427,6 +561,7 @@ async def _run_branch(
                     f"Sub-task timed out after {int(timeout)}s "
                     "and was stopped.")
             except Exception as exc:  # noqa: BLE001
+                _note_budget(exc)
                 return agent_name, f"Sub-task failed: {exc}"
         # Fallback: no parent stream
         try:
@@ -449,6 +584,7 @@ async def _run_branch(
                 f"Sub-task timed out after {int(timeout)}s "
                 "and was stopped.")
         except Exception as exc:  # noqa: BLE001
+            _note_budget(exc)
             return agent_name, f"Sub-task failed: {exc}"
     finally:
         _held.close()
@@ -467,6 +603,13 @@ async def _cancel_all(tasks: list["asyncio.Task[Any]"]) -> None:
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def _budget_stopped() -> str | None:
+    """The budget code that stopped this turn, or None (task 6368)."""
+    from acb_llm.budget_stop import stopped
+
+    return stopped()
+
+
 async def _fan_out(branches: list[Any], *, timeout: float | None = None) -> list[Any]:
     """Run *branches* at once, each in its own task, and return their results in order.
 
@@ -477,10 +620,27 @@ async def _fan_out(branches: list[Any], *, timeout: float | None = None) -> list
     With *timeout*, a branch that has not ended by then is cancelled too, and
     its slot holds :data:`_UNFINISHED`. A branch that raises raises here, after
     the others ended.
+
+    **Budget stop** (task 6368): when a branch ends and the budget stopped the
+    turn (``acb_llm.budget_stop``), every branch that still runs is cancelled
+    at once. Its slot holds :data:`_UNFINISHED`.
     """
+    loop = asyncio.get_running_loop()
+    deadline = None if timeout is None else loop.time() + timeout
     tasks = [asyncio.create_task(branch) for branch in branches]
+    done: set[asyncio.Task[Any]] = set()
+    pending: set[asyncio.Task[Any]] = set(tasks)
     try:
-        done, pending = await asyncio.wait(tasks, timeout=timeout)
+        while pending and _budget_stopped() is None:
+            left = None if deadline is None else deadline - loop.time()
+            if left is not None and left <= 0:
+                break
+            ended, pending = await asyncio.wait(
+                pending, timeout=left, return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not ended:
+                break
+            done |= ended
     except BaseException:
         await _cancel_all(tasks)
         raise
@@ -594,7 +754,14 @@ async def call_agents_parallel(tasks: str) -> str:
     results = await _fan_out(coros)
 
     parts = []
-    for agent_name, response in results:
+    for task, result in zip(runnable, results, strict=True):
+        if result is _UNFINISHED:
+            # Task 6368: the budget stopped the turn before this agent ended.
+            from acb_llm.budget_stop import SIBLING_STOPPED
+
+            parts.append(f"[{task['agent']}]\n{SIBLING_STOPPED}")
+            continue
+        agent_name, response = result
         # WS-67 OA-7c: a pack refusal is not an answer of the agent, so it is
         # not framed and it marks nothing.
         if _pack_refusal(agent_name) is not None:
@@ -946,6 +1113,12 @@ async def _spawn_run(
     blocks: list[str] = []
     for job, result in zip(plan.jobs, results, strict=True):
         label = f'"{_clip(job.job)}"'
+        if result is _UNFINISHED and _budget_stopped() is not None:
+            # Task 6368: the budget stopped the turn, not the clock.
+            from acb_llm.budget_stop import SIBLING_STOPPED
+
+            blocks.append(f"Job {job.number} ({label}): Error: {SIBLING_STOPPED}")
+            continue
         if result is _UNFINISHED:
             blocks.append(f"Job {job.number} ({label}): Error: no answer in "
                           f"{sc.FANOUT_TIMEOUT_S:g}s, so the job was stopped.")
@@ -1009,13 +1182,18 @@ async def call_agent_background(agent_name: str, message: str) -> str:
         from orchestrator.executor import run_agent  # noqa: PLC0415
         # Extend the chain BEFORE create_task (the task copies this context),
         # then reset — the parent's own context is unchanged.
-        _tok = _delegation_chain.set((*_delegation_chain.get(), agent_name))
+        _tok = _delegation_chain.set(_chain_with(agent_name))
         # EM-G11d round 3: the task copies this context, so a marked session
         # starts it with no_egress bound.
         _held = contextlib.ExitStack()
         _held.enter_context(_delegate_held(await _session_marked()))
         # H-444 gap 5: the task copies the child's own name, so it keeps it.
         _held.enter_context(_child_run_agent(agent_name))
+        # Task 6368: the task copies no budget turn, so it opens its own. It
+        # has its own run and its own cap, so no stop crosses between them.
+        from acb_llm import budget_stop as _budget_stop
+
+        _held.enter_context(_budget_stop.detached())
         try:
             _task = asyncio.create_task(
                 run_agent(

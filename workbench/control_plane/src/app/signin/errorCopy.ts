@@ -89,6 +89,11 @@ export function signInErrorMessage(code: string | null): string | null {
       // AROH-5 (task 4242). `auth.ts` refuses a Google account whose address
       // Google did not verify, when `AUTH_GOOGLE_REQUIRE_EMAIL_VERIFIED` is on.
       return "Google has not verified the email address of this account. Verify the address in your Google account, then sign in again.";
+    case "EntraDomainUnverified":
+      // Task 6349. `auth.ts` refuses a Microsoft account whose email domain
+      // its owner did not verify (the `xms_edov` claim), when
+      // `AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN` is on.
+      return "Microsoft did not confirm that your organization owns the domain of this email address. Ask your Microsoft admin to verify the domain, or sign in another way.";
     case "ConsoleUnavailable":
       return "Sign-in is temporarily unavailable. This is a problem on our side, not with your account — please try again in a few minutes.";
     case "WorkspaceChooserRequired":

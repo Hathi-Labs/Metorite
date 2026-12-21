@@ -31,6 +31,7 @@ import {
   MCP_BESIDE_API_BUTTON,
   MCP_BESIDE_API_LINE,
   MCP_BUTTON,
+  ON_PREM_BUTTON,
   WAY_OFF_LINE,
   WAY_UNKNOWN_LINE,
   apiProviders,
@@ -56,6 +57,7 @@ import {
   type KindFilter,
   type PluginRow,
 } from "../lib/catalog";
+import type { GuideEntry, GuideKind } from "../lib/connectGuide";
 import { actsAsLine, mcpName, rowLabel, type Connection } from "../lib/connections";
 import { viewHref } from "../lib/views";
 import { ConnectApiModal } from "./ApiConnect";
@@ -102,6 +104,8 @@ export interface CardActions {
   onMcp: (entry: McpCatalogEntry) => void;
   onApi: (provider: "salesforce" | "zoho_books") => void;
   onGo: (href: string) => void;
+  /** CONN-10c: Connect on an on-prem card opens the guide of its kind. */
+  onGuide?: (kind: GuideKind) => void;
 }
 
 function McpWay({
@@ -238,6 +242,13 @@ export function ProviderCard({
               </div>
             ) : null,
           )}
+          {card.guide && actions.onGuide ? (
+            <div data-way="onprem">
+              <Button variant="secondary" size="sm" icon="Plug" onClick={() => actions.onGuide?.(card.guide!)}>
+                {ON_PREM_BUTTON}
+              </Button>
+            </div>
+          ) : null}
           {card.plugin ? (
             <div>
               <Button variant="secondary" size="sm" icon="ArrowRight" onClick={() => actions.onGo(viewHref("plugins", {}, true))}>
@@ -321,12 +332,17 @@ export default function CatalogView({
   canRead,
   canManage,
   onAddCustom,
+  guides = [],
+  onGuide,
 }: {
   mode: CatalogMode;
   canRead: boolean;
   canManage: boolean;
   /** Open the "Custom MCP server" form. */
   onAddCustom: () => void;
+  /** CONN-10c: the guide entries that the page offers. Each gives an on-prem card in Browse. */
+  guides?: readonly GuideEntry[];
+  onGuide?: (kind: GuideKind) => void;
 }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
@@ -350,10 +366,10 @@ export default function CatalogView({
   }, [mode]);
 
   const cards = useMemo(() => {
-    const all = buildCards(plugins.data ?? []);
+    const all = buildCards(plugins.data ?? [], undefined, undefined, mode === "browse" ? guides : []);
     const held = mode === "browse" ? all : all.filter((c) => (mode === "mcp" ? c.mcp : c.api) !== null);
     return held.map((c) => narrowCard(c, mode));
-  }, [plugins.data, mode]);
+  }, [plugins.data, mode, guides]);
   const found = useMemo(() => searchCards(cards, query), [cards, query]);
   const shown = mode === "browse" ? filterKind(found, kind) : found;
 
@@ -365,6 +381,7 @@ export default function CatalogView({
     onMcp: setMcpEntry,
     onApi: setApiOpen,
     onGo: go,
+    onGuide,
   };
   const names = list.data
     ? list.data.flatMap((row) => (row.kind === "mcp" ? (mcpName(row) ?? []) : []))

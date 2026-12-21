@@ -275,6 +275,12 @@ export const PHONE_BARS: RegisteredBar[] = [
     entry: { none: "One page. The list of groups and the group beside it hold their own moves." },
   },
   {
+    app: "Company map",
+    path: "/company-map",
+    exact: true,
+    entry: { none: "One page. The split and the stage lists hold their own moves." },
+  },
+  {
     app: "Tasks",
     path: "/tasks",
     entry: {

@@ -37,6 +37,7 @@ import { coreStatesOf, type CoreStates, type SourceLabels } from "./views";
 import { overlaysBySlug } from "./suggestions";
 import type { CrmModeBody } from "./api";
 import { listBin, type BinPage } from "./recycle";
+import { readTargets, targetsKey, type MonthTargets, type TargetsBody } from "./targets";
 
 const KEY_CONNECTION = "crm:connection";
 const KEY_SETTINGS = "crm:settings";
@@ -332,6 +333,34 @@ export function useRecycleFlag(): boolean {
 }
 
 /**
+ * CRX 9c (task 6151): true when this Native CRM has the targets (`targets` of
+ * `GET /crm/mode`, behind `CRM_TARGETS_ORGS`). The same one read as the labels.
+ * Each route checks the flag again, so a stale true gets a 404.
+ */
+export function useTargetsFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.targets === true;
+}
+
+/**
+ * CRX 9c: the target lines of this month that the caller reads, for the column
+ * of "By owner". The column shows while it loads, and a failed read keeps its
+ * words in `error`, with `retry`. The page passes it only with the flag on, so
+ * the four columns of before stay while the flag is off.
+ */
+export function useMonthTargets(enabled: boolean): MonthTargets {
+  const res = useCachedResource<TargetsBody>(
+    enabled ? targetsKey("month", null) : null,
+    () => readTargets("month", null),
+  );
+  return {
+    body: res.data ?? null,
+    loading: enabled && res.loading,
+    error: res.error,
+    retry: res.refresh,
+  };
+}
+
+/**
  * CRX 6b (task 6131): true when an admin of this Native CRM may merge two records
  * (`merge` of `GET /crm/mode`, behind `CRM_MERGE_ORGS`). Each route checks it again.
  */
@@ -419,6 +448,47 @@ export function useStageTimeFlag(enabled: boolean): boolean {
  */
 export function useStageRulesFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.stage_rules === true;
+}
+
+/**
+ * CRX 11a (task 6240): true when this Native CRM gives each lead, contact and
+ * company a place (`places` of `GET /crm/mode`, behind `CRM_PLACES_ORGS`). The
+ * same one read as the labels. Each write, read and filter of the gateway reads
+ * the flag again.
+ */
+export function usePlacesFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.places === true;
+}
+
+/**
+ * The same flag for the address of the page: `null` while the mode read runs,
+ * so a place filter of a link waits for the answer and is not dropped first.
+ */
+export function usePlacesFlagKnown(enabled: boolean): boolean | null {
+  const { body, loading } = useModeRead(enabled);
+  if (enabled && loading && body === null) return null;
+  return body?.places === true;
+}
+
+/**
+ * CRX 11d (task 6243): `null` while the mode read runs, then true when this Native CRM has the
+ * Map layout (`map` of `GET /crm/mode`, behind `CRM_MAP_ORGS` and `CRM_PLACES_ORGS`). The address
+ * waits for the answer, so a `?layout=map` link is not dropped first. The points read checks the
+ * flag again, so the gateway stays the boundary.
+ */
+export function useMapFlagKnown(enabled: boolean): boolean | null {
+  const { body, loading } = useModeRead(enabled);
+  if (enabled && loading && body === null) return null;
+  return body?.map === true;
+}
+
+/**
+ * CRM-SET SET-2 (task 6265): true when this Native CRM may be set up in a chat
+ * with Mira (`setup_chat` of `GET /crm/mode`, behind `CRM_SETUP_CHAT_ORGS`). The
+ * same one read as the labels. The apply route checks the flag again.
+ */
+export function useSetupChatFlag(enabled: boolean): boolean {
+  return useModeBody(enabled)?.setup_chat === true;
 }
 
 export type CoreStatesState = {

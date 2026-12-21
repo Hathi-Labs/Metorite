@@ -28,6 +28,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import contextvars
+import copy
 import dataclasses
 import functools
 import json
@@ -45,7 +46,8 @@ from acb_common.child_env import child_env, copilot_env
 from acb_common.no_person import no_person_present
 from acb_common.settings import internal_auth_headers, internal_service_token
 from acb_llm.context import MAX_HISTORY_TURNS as _MAX_HISTORY_TURNS
-from acb_llm.run_errors import classify_run_error, run_error_event
+from acb_llm import budget_stop as _budget_stop
+from acb_llm.run_errors import budget_code, classify_run_error, run_error_event
 from acb_skills import run_phase as _run_phase
 from acb_skills import step_narration as _step_narration
 from acb_skills.ask_tools import QUESTION_HEADER_MAX as _QUESTION_HEADER_MAX
@@ -2721,6 +2723,9 @@ def _log_request_tools_view(agents: list[Any], agent_name: str) -> list[Any]:
     only a tool of its own request and never loads a pack."""
     if not agents:
         return agents
+    # Task 6391: the Gemini adapter, for each agent, before the two views
+    # below. The HRD-1 view stays last.
+    agents = _gemini_view(agents, agent_name)
     if agent_name == _PACK_AGENT:
         try:
             from agent_framework import Agent
@@ -2764,6 +2769,34 @@ def _unknown_tool_view(agents: list[Any], *, step: bool) -> list[Any]:
         agents[0] = agent_with_providers(agents[0], [UnknownToolProvider(step=step)])
     except Exception as exc:  # the better text never costs the turn
         _log.warning("executor.unknown_tool_view_off", error_type=type(exc).__name__)
+    return agents
+
+
+def _gemini_view(agents: list[Any], agent_name: str) -> list[Any]:
+    """*agents*, with the first one on a per-run view that carries
+    ``acb_skills.gemini_adapter.GeminiAdapterProvider`` (task 6391).
+
+    The ONE hook of the Gemini request shape. The stream run of each agent
+    (:func:`_log_request_tools_view`) and each batch run
+    (:func:`_assemble_batch_agents`) call it. The adapter changes a model
+    step only when a Gemini model serves it, so a Claude run sends the same
+    bytes as before (fence: ``tests/unit/test_gemini_adapter.py``). A
+    Copilot SDK agent is not a MAF ``Agent``, so it gets no view. Never
+    raises: a fault leaves the run as before."""
+    if not agents:
+        return agents
+    try:
+        from agent_framework import Agent
+
+        if not isinstance(agents[0], Agent):
+            return agents
+        from acb_skills.gemini_adapter import GeminiAdapterProvider
+
+        from orchestrator._native_run_context import agent_with_providers
+
+        agents[0] = agent_with_providers(agents[0], [GeminiAdapterProvider(agent_name)])
+    except Exception as exc:  # the request shape never costs the turn
+        _log.warning("executor.gemini_view_off", error_type=type(exc).__name__)
     return agents
 
 
@@ -4310,6 +4343,59 @@ async def _load_agent_off_loop(agent_name: str, **kwargs: Any) -> Any:
         )
 
 
+def _open_answer_count(organization_id: str | None) -> None:
+    """Open the count of the answer limits for this chat turn (task 6367).
+
+    Only a top-level chat answer calls it. With both limit flags off for the
+    org it opens nothing. *organization_id* is the server's value of the run,
+    never request input. It never raises.
+    """
+    with contextlib.suppress(Exception):
+        from orchestrator.answer_limits import open_answer_count
+
+        open_answer_count(organization_id)
+
+
+def _handoff_guarded(fn: Any) -> Any:
+    """The hand-off guard of the streaming seam (task 6367, Aroh).
+
+    The specialist tools and ``delegate_to_agent`` come straight to
+    :func:`_run_sub_agent_streaming`, and until now no cycle or depth rule
+    covered them. With ``CHAT_HANDOFF_GUARD_ORGS`` on for the run's org,
+    ``acb_skills.agent_tools.handoff_enter`` asks ``_delegation_refusal``
+    before any work, and grows ``_delegation_chain`` for the length of the
+    sub-run. The token is reset in the ``finally``.
+
+    ``call_agent`` and each branch of a fan-out ask the rule and grow the
+    chain first, so they pass ``chain_recorded=True`` and the seam does not
+    ask a second time. With the flag off ``handoff_enter`` gives None, and
+    the seam runs as before. Fence: ``tests/unit/test_chat_runaway.py``.
+    """
+
+    @functools.wraps(fn)
+    async def _guarded(*args: Any, chain_recorded: bool = False, **kwargs: Any) -> str:
+        token = None
+        if not chain_recorded:
+            from acb_skills.agent_tools import handoff_enter
+
+            agent_name = args[0] if args else kwargs.get("agent_name", "")
+            entered = handoff_enter(str(agent_name))
+            if isinstance(entered, str):
+                return entered
+            token = entered
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            if token is not None:
+                from acb_skills.agent_tools import _delegation_chain
+
+                with contextlib.suppress(Exception):
+                    _delegation_chain.reset(token)
+
+    return _guarded
+
+
+@_handoff_guarded
 async def _run_sub_agent_streaming(
     agent_name: str,
     message_str: str,
@@ -4858,6 +4944,8 @@ async def _run_sub_agent_streaming(
             )
 
     except Exception as exc:
+        # Task 6368: a budget refusal in a sub-run stops the whole turn.
+        _budget_stop.note(budget_code(exc))
         await _emit_sub_event({
             "type": "SUB_AGENT_ERROR",
             "agentName": agent_name,
@@ -6956,6 +7044,9 @@ async def _assemble_batch_agents(
     # CRM-Q32-5: the CRM facts block, read as the member.
     run_tools = await _add_crm_facts_block(agents, run_tools, no_egress=no_egress)
     _log_agent_tools_resolved(agent_name, agents, own_tools)
+    # Task 6391: the Gemini adapter. It changes a request only when Gemini
+    # serves it. It goes before the HRD-1 view, which stays last.
+    agents = _gemini_view(agents, agent_name)
     # HRD-1b: the model never reads MAF's "not found" text in a batch run.
     agents = _unknown_tool_view(agents, step=step)
     # WS-47 WAC-P3: the org's MCP servers, exactly as the stream path adds
@@ -7049,6 +7140,14 @@ async def run_agent(
             original=ValueError(_worker_refused),
         )
     _identity = _bind_run_identity(event_payload, agent_name)
+    # Task 6368: a top run opens the turn, and a nested run joins its
+    # parent's. A budget refusal in any run of the turn stops them all.
+    _turn = _budget_stop.open_turn()
+    # Task 6367: a top-level chat answer of the batch path (the WhatsApp
+    # chat sends mode "chat") opens the count of the answer limits. A nested
+    # run joins its parent's count, and any other top-level run has none.
+    if _turn.opened and isinstance(event_payload, dict) and event_payload.get("mode") == "chat":
+        _open_answer_count(organization_id)
     # WS-63 PZ-2: closed in the same finally as the identity.
     _solo_token = _bind_solo_room(solo_room)
     # WS-63 PZ-6a: True only for a solo run. ``_run_agent_inner`` closes it
@@ -7085,6 +7184,7 @@ async def run_agent(
             _close_profile_writes()
         _release_solo_room(_solo_token)
         _unbind_run_identity(_identity)
+        _budget_stop.close_turn(_turn)
 
 
 async def _run_agent_inner(
@@ -7790,7 +7890,10 @@ async def _run_agent_inner(
             )
         )
         # WS-67 OA-9b hardening item 5: a worker never mutates a repo.
-        if _is_internal_agent(agent_name):
+        # Task 6368: a budget refusal never starts a repair either.
+        _load_budget = budget_code(exc) or _budget_stop.stopped()
+        if _is_internal_agent(agent_name) or _load_budget is not None:
+            _budget_stop.note(_load_budget)
             raise AgentRunError(
                 str(exc), agent_name=agent_name, run_id=run_id, original=exc,
             ) from exc
@@ -7832,6 +7935,13 @@ async def _run_agent_inner(
             _tb.format_exception(type(exc), exc, exc.__traceback__)
         )[:8000]
 
+        # Task 6368: a budget refusal ends the turn. It is noted first, so the
+        # sibling sub-runs and the parent send nothing more. Then no retry, no
+        # recovery call and no repair. The member reads one line that the
+        # server writes, with no model call.
+        _budget = budget_code(exc) or _budget_stop.stopped()
+        _budget_stop.note(_budget)
+
         # WS-67 OA-9b hardening item 5: a worker (spawn child) has a fixed
         # number of model calls. It never self-anneals and never mutates a
         # repo. The error is the answer of the child.
@@ -7840,7 +7950,38 @@ async def _run_agent_inner(
                 str(exc), agent_name=agent_name, run_id=run_id, original=exc,
             ) from exc
 
+        if _budget is not None:
+            _log.warning(
+                "executor.budget_stop", agent=agent_name, run_id=run_id,
+                code=_budget, error_type=type(exc).__name__,
+            )
+            record(
+                AuditEvent(
+                    actor=f"agent:{agent_name}",
+                    action="agent_run_error",
+                    target=f"agent:{agent_name}",
+                    payload={
+                        "run_id": run_id,
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                        "error_class": "budget",
+                        "budget_code": _budget,
+                        "traceback": _run_tb,
+                        "mutation_pr": None,
+                    },
+                    organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
+                )
+            )
+            from orchestrator.answer_cap import budget_line
+
+            raise AgentRunError(
+                budget_line(_budget), agent_name=agent_name, run_id=run_id,
+                original=exc,
+            ) from exc
+
         # ── Self-annealing: detect → fix in-process → retry → LLM recovery ──
+        # Task 6368: the budget code that a retry met, if one did.
+        _anneal_budget: list[str] = []
         recovery = await _self_anneal(
             agent_name=agent_name,
             run_id=run_id,
@@ -7854,9 +7995,44 @@ async def _run_agent_inner(
             inputs=_anneal_inputs,
             # WS-45 S4: a retry of a covered native run keeps its policy.
             tier_policy=None if _is_copilot_agent else _batch_tier,
+            budget_seen=_anneal_budget,
         )
         if recovery is not None:
             return recovery
+
+        # Task 6368: a retry met a budget refusal, or a sibling stopped the
+        # turn. No repair, and the member reads the budget line.
+        _late_budget = (budget_code(exc) or (_anneal_budget[0] if _anneal_budget else None)
+                        or _budget_stop.stopped())
+        if _late_budget is not None:
+            _budget_stop.note(_late_budget)
+            _log.warning(
+                "executor.budget_stop", agent=agent_name, run_id=run_id,
+                code=_late_budget, error_type=type(exc).__name__, after_retry=True,
+            )
+            record(
+                AuditEvent(
+                    actor=f"agent:{agent_name}",
+                    action="agent_run_error",
+                    target=f"agent:{agent_name}",
+                    payload={
+                        "run_id": run_id,
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                        "error_class": "budget",
+                        "budget_code": _late_budget,
+                        "traceback": _run_tb,
+                        "mutation_pr": None,
+                    },
+                    organization_id=(_RUN_ORG.get(thread_id) if thread_id else None),
+                )
+            )
+            from orchestrator.answer_cap import budget_line
+
+            raise AgentRunError(
+                budget_line(_late_budget), agent_name=agent_name, run_id=run_id,
+                original=exc,
+            ) from exc
 
         # All anneal attempts exhausted — attempt self-mutation (ADR-021)
         from orchestrator.mutation import \
@@ -8515,6 +8691,13 @@ async def run_agent_stream(
     # its run is the next run's identity, which is the bug this shape exists to
     # prevent (see _bind_memory_user_id).
     _identity_binding = _bind_run_identity(event_payload, agent_name)
+    # Task 6368: the turn of the budget stop. A top run opens it, and a
+    # nested run joins it. Closed in this generator's finally.
+    _budget_turn = _budget_stop.open_turn()
+    # Task 6367: the member's chat answer opens the count of the answer
+    # limits. A nested run joins the count of its parent's turn.
+    if _budget_turn.opened:
+        _open_answer_count(organization_id)
 
     # ── Run correlation (E2 observability) ─────────────────────────────────
     # Bind run_id/thread_id/agent/user into structlog contextvars so EVERY log
@@ -8568,6 +8751,7 @@ async def run_agent_stream(
             # Before the generator's try, so undo what is bound so far: the
             # acting user and the run correlation.
             _unbind_run_identity(_identity_binding)
+            _budget_stop.close_turn(_budget_turn)
             with contextlib.suppress(Exception):
                 from acb_common import clear_run_context
                 clear_run_context()
@@ -10080,6 +10264,42 @@ async def run_agent_stream(
                                 closing_line=bool(_nt_events),
                                 last_updates=[f"{s}x{n}" for s, n in _n_shapes],
                             )
+                        # Task 6369: with CHAT_EMPTY_CLOSE_ORGS on, ONE more
+                        # call with tools off writes the answer from the tool
+                        # results. The closing line goes only if it fails.
+                        if _nt_events and _chat_empty_close_on():
+                            from orchestrator import chat_empty_close as _cec
+
+                            _cl: dict[str, Any] = {}
+                            try:
+                                # A loaded session gives the earlier turns.
+                                _cl_msgs = _cec.closing_messages(
+                                    _native_input, _n_updates,
+                                    _cec.session_messages(_session_turn),
+                                )
+                                _cl_view = _with_tier_policy(
+                                    _agent_for_run(agent, _native_ctx), _tier_run,
+                                )
+                            except Exception as _cl_exc:
+                                _cl = {"ok": False, "chars": 0,
+                                       "reason": type(_cl_exc).__name__}
+                            else:
+                                async for _ev in _cec.closing_answer_events(
+                                    _cl_view, _cl_msgs, run_id, _cl,
+                                ):
+                                    yield _sse(_ev)
+                            _log.warning(
+                                "executor.native_no_text_closed",
+                                agent=agent_name, run_id=run_id,
+                                ok=bool(_cl.get("ok")),
+                                chars=int(_cl.get("chars") or 0),
+                                reason=_cl.get("reason") or None,
+                            )
+                            if _cl.get("ok"):
+                                _nt_events = []
+                                _close_native_session(
+                                    _session_turn, str(_cl.get("text") or ""),
+                                )
                         for _ev in _nt_events:
                             yield _sse(_ev)
                         # WS-43t2: only a run that finished saves its
@@ -10131,6 +10351,31 @@ async def run_agent_stream(
                             yield _sse(_ev)
                         yield _sse(run_error_event(
                             _nexc, run_id=run_id, where="native_maf_stream",
+                        ))
+                        return
+                    _n_budget = budget_code(_nexc)
+                    if _n_budget is not None:
+                        # Task 6368: the budget refused the first send. Tier 2
+                        # would send the same turn again, so the turn ends
+                        # here. The RUN_ERROR carries the budget code, and the
+                        # chat shows its one line. An answer cap ends with the
+                        # server's own stop line first (RUN-CEIL-1).
+                        _held_routes.clear()
+                        _budget_stop.note(_n_budget)
+                        _log.warning(
+                            "executor.native_maf_budget_stop",
+                            agent=agent_name, run_id=run_id, code=_n_budget,
+                            error_type=type(_nexc).__name__,
+                        )
+                        for _ev in _close_text_message(_t_state):
+                            yield _sse(_ev)
+                        for _ev in await _answer_cap_end(
+                            _nexc, _n_steps, _session_turn, _n_updates,
+                        ):
+                            yield _sse(_ev)
+                        yield _sse(run_error_event(
+                            _nexc, run_id=run_id, code=_n_budget,
+                            where="native_maf_stream",
                         ))
                         return
                     if classify_run_error(_nexc) == "ai_unavailable":
@@ -11461,6 +11706,7 @@ async def run_agent_stream(
             # Same reason, for the thing that says WHO this run was: an acting user
             # left bound is inherited by whatever runs next on this task (S1-4).
             _unbind_run_identity(_identity_binding)
+            _budget_stop.close_turn(_budget_turn)
             # Same rule for the tenant (WS-29 MT-1d / H4): drop this run's
             # worker-thread org record and release the async tenant binding, so a
             # tenant left bound is never inherited by whatever runs next on this task.
@@ -11519,7 +11765,15 @@ async def run_agent_stream(
 # ---------------------------------------------------------------------------
 
 def _classify_error(exc: Exception) -> str:
-    """Return a short error class label used to pick the right fix strategy."""
+    """Return a short error class label used to pick the right fix strategy.
+
+    ``budget`` (task 6368) comes first: a 402, a 403 ``run_ceiling_exceeded``
+    or a 403 ``build_cap_exceeded`` anywhere in the chain
+    (``acb_llm.run_errors.budget_code``). It is terminal. Nothing retries it,
+    nothing asks a model to explain it, and nothing repairs the agent.
+    """
+    if budget_code(exc) is not None:
+        return "budget"
     msg = str(exc).lower()
     etype = type(exc).__name__
     if isinstance(exc, UnicodeDecodeError):
@@ -11584,8 +11838,13 @@ async def _self_anneal(
     no_egress: bool,
     inputs: _BatchRunInputs | None = None,
     tier_policy: Any = None,
+    budget_seen: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Self-annealing loop.
+
+    *budget_seen* (task 6368): when a retry meets a budget refusal, its code
+    goes in this list, and the loop stops at once. The caller then starts no
+    repair, also with no open turn.
 
     *no_egress* is the H-236 answer of the run that failed. Every retry
     injects with it, so a retry can never hold more tools than the run did.
@@ -11605,6 +11864,11 @@ async def _self_anneal(
     5. Return None only when even the LLM call fails — caller then raises.
     """
     error_class = _classify_error(error)
+    if _anneal_budget_stop(error, budget_seen):
+        # Task 6368: a budget refusal is terminal. No retry, and no recovery
+        # call to a second model. The caller raises the budget line.
+        _log.info("self_anneal.budget_stop", agent=agent_name, run_id=run_id)
+        return None
     _log.info(
         "self_anneal.start",
         agent=agent_name, run_id=run_id,
@@ -11686,6 +11950,8 @@ async def _self_anneal(
                                  agent=agent_name, attempt=attempt + 1,
                                  error=str(retry_exc)[:200])
                     error = retry_exc  # update for LLM recovery below
+                    if _anneal_budget_stop(retry_exc, budget_seen):
+                        break
 
     elif error_class in ("transient", "rate_limit", "empty_choices"):
         for attempt in range(_MAX_ANNEAL_ATTEMPTS):
@@ -11703,9 +11969,31 @@ async def _self_anneal(
                              agent=agent_name, attempt=attempt + 1,
                              error=str(retry_exc)[:200])
                 error = retry_exc
+                # Task 6368: a budget refusal on a retry ends the loop.
+                if _anneal_budget_stop(retry_exc, budget_seen):
+                    break
 
     # ── LLM recovery: explain the error in plain language ─────────────────
+    # Task 6368: a retry that met a budget refusal ends here too, with no
+    # recovery call.
+    if _anneal_budget_stop(error, budget_seen):
+        _log.info("self_anneal.budget_stop", agent=agent_name, run_id=run_id)
+        return None
     return await _llm_recovery(agent_name, event_payload, error, error_class)
+
+
+def _anneal_budget_stop(exc: BaseException, seen: list[str] | None) -> bool:
+    """True when *exc* is a budget refusal or the turn is stopped (task 6368).
+
+    It notes the stop for the turn, and it puts the code in *seen* for the
+    caller of :func:`_self_anneal`."""
+    code = budget_code(exc) or _budget_stop.stopped()
+    if code is None:
+        return False
+    _budget_stop.note(code)
+    if seen is not None and not seen:
+        seen.append(code)
+    return True
 
 
 async def _llm_recovery(
@@ -13290,13 +13578,30 @@ def _retry_policy(policy: Any) -> Any:
 
 
 def _with_tier_policy(view: Any, policy: Any) -> Any:
-    """*view*, or a per-run copy that carries the tier policy's provider."""
+    """*view*, or a per-run copy that carries the tier policy's provider.
+
+    Task 6391 (review P1): the Gemini adapter of :func:`_gemini_view` moves
+    AFTER the tier policy, so its middleware runs inside the policy's. The
+    policy then sets its turn-wide ``reasoning_effort`` first (thinking off,
+    ``AI_REASONING_OFF_AGENTS``), and the adapter keeps it. A view with no
+    adapter gets the policy at the end, as before."""
     if policy is None:
         return view
+    from acb_skills.gemini_adapter import GeminiAdapterProvider
     from acb_skills.tier_policy import TierPolicyProvider
     from orchestrator._native_run_context import agent_with_providers
 
-    return agent_with_providers(view, [TierPolicyProvider(policy)])
+    providers = list(getattr(view, "context_providers", None) or [])
+    adapters = [p for p in providers if isinstance(p, GeminiAdapterProvider)]
+    if not adapters:
+        return agent_with_providers(view, [TierPolicyProvider(policy)])
+    moved = copy.copy(view)
+    moved.context_providers = [
+        *(p for p in providers if not isinstance(p, GeminiAdapterProvider)),
+        TierPolicyProvider(policy),
+        *adapters,
+    ]
+    return moved
 
 
 def _cap_structured_history(
@@ -14091,6 +14396,20 @@ def _native_no_text_end(
         return events, True
     except Exception:  # a closing line never costs the turn
         return [], False
+
+
+def _chat_empty_close_on() -> bool:
+    """True when the run's bound org takes the closing call (task 6369).
+
+    It asks ``chat_empty_close.chat_empty_close_on``, the one reader of
+    ``CHAT_EMPTY_CLOSE_ORGS``. A fault reads as off.
+    """
+    try:
+        from orchestrator.chat_empty_close import chat_empty_close_on
+
+        return chat_empty_close_on()
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------------------

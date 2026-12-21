@@ -8,6 +8,12 @@
  * report the same hub id as live in their last list. It cannot prove that
  * both lanes run now, and it cannot see a machine that sends no list.
  * Every value is untrusted display data of the box. The page draws it as text.
+ *
+ * FORGE-W10b (task 6154): `accountSummary` draws the masked name of the live
+ * account ("Account v…@…, 47% of the week, resets 18 Dec") from its one-letter
+ * `initial`. The server gives the accounts only to the person of the machine
+ * while `AGENT_ACCOUNT_PRIVACY_ORGS` holds the org. Another reader gets `null`,
+ * and the panel then draws what it drew before.
  */
 import {
   type AgentMachine,
@@ -71,6 +77,8 @@ export interface AccountRowView {
   state: "live" | "no_live" | "none" | "not_reported";
   /** "Claude, Max 5x, 0123456789ab", or a state word. */
   title: string;
+  /** FORGE-W10b: "Account v…@…, 47% of the week, resets 18 Dec", or `null` with no initial. */
+  summary: string | null;
   session: AccountFigure | null;
   weekly: AccountFigure | null;
   error: string | null;
@@ -83,6 +91,27 @@ function figure(label: string, pct: number | null, iso: string | null, nowMs: nu
   return { label, pct, reset };
 }
 
+/** The day of a reset time ("18 Dec"), in the zone of the viewer, or `null`. */
+function resetDay(iso: string | null, timeZone?: string): string | null {
+  const at = Date.parse(iso ?? "");
+  if (Number.isNaN(at)) return null;
+  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone }).format(at);
+}
+
+/**
+ * FORGE-W10b. The masked name of the live account and its week:
+ * "Account v…@…, 47% of the week, resets 18 Dec". A figure that the box did not
+ * send drops out of the line. No initial gives `null`, so nothing new is drawn.
+ */
+export function accountSummary(live: MachineAccount, timeZone?: string): string | null {
+  if (live.initial === null) return null;
+  const parts = [`Account ${live.initial}…@…`];
+  if (live.weekly_pct !== null) parts.push(`${Math.round(live.weekly_pct)}% of the week`);
+  const day = resetDay(live.weekly_resets_at, timeZone);
+  if (day !== null) parts.push(`resets ${day}`);
+  return parts.join(", ");
+}
+
 /** The account part of one row. *shared* is `doubleUseIds` of the whole list. */
 export function accountRowView(
   m: AgentMachine,
@@ -90,7 +119,7 @@ export function accountRowView(
   shared: ReadonlySet<string>,
   timeZone?: string,
 ): AccountRowView {
-  const base = { session: null, weekly: null, error: null, doubleUse: false };
+  const base = { summary: null, session: null, weekly: null, error: null, doubleUse: false };
   if (m.accounts === null || m.accounts === undefined) {
     return { ...base, state: "not_reported", title: MACHINE_NOT_REPORTED };
   }
@@ -101,6 +130,7 @@ export function accountRowView(
   return {
     state: "live",
     title: parts.join(", "),
+    summary: accountSummary(live, timeZone),
     session: figure("5-hour", live.session_pct, live.session_resets_at, nowMs, timeZone),
     weekly: figure("Weekly", live.weekly_pct, live.weekly_resets_at, nowMs, timeZone),
     error: live.usage_error === null ? null : ERROR_WORDS[live.usage_error],

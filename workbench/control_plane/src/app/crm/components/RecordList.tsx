@@ -68,7 +68,8 @@ import {
   type FieldDef,
   type FieldGroup,
 } from "../lib/fields";
-import { useFieldLayout, useLeadPointsFlag } from "../lib/useCrmMode";
+import { useFieldLayout, useLeadPointsFlag, usePlacesFlag } from "../lib/useCrmMode";
+import { PLACES_CREDIT, placeCell, placeOf } from "../lib/places";
 import FieldValue from "./FieldValue";
 import { stageAccent } from "../lib/board";
 import type { CrmMode } from "../lib/connect";
@@ -86,6 +87,8 @@ import {
   moveCursor,
 } from "../lib/recordNav";
 import type { EntitySlug, Status } from "../lib/types";
+import type { ModuleHelp } from "../lib/moduleHelp";
+import { HelpLink } from "./ModuleHelpLine";
 
 type Row = Record<string, unknown>;
 
@@ -185,6 +188,8 @@ const RENDERERS: Record<string, (row: Row, ctx: CellContext) => React.ReactNode>
   last_activity_at: (r) => relativeTime(r.last_activity_at as string | null) || "—",
   // CRX 10c: the reason of the points. A lead with no fact has no points, and
   // no number is drawn for it (a dash, not 0).
+  // CRX 11a: "Bengaluru, Karnataka", or a dash for no place.
+  place: (r) => placeCell(placeOf(r)) || "—",
   lead_points: (r) => {
     const points = r.lead_points as { total: number; reason: string } | null | undefined;
     return points ? `${points.reason} · ${points.total}` : "—";
@@ -238,6 +243,19 @@ function CursorBar() {
   return <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 w-0.5 bg-ring" />;
 }
 
+/** The Place column (CRX 11a). It reads `place`, which the gateway adds on the flag only. */
+const PLACE_COLUMN: CrmColumn = { key: "place", label: "Place" };
+
+/** The entities whose list draws the Place column. A deal shows its company's place. */
+const PLACE_ENTITIES: ReadonlySet<string> = new Set(["leads", "contacts", "organizations", "deals"]);
+
+/** The columns with the Place column before the owner, or last when there is no owner. */
+export function withPlaceColumn(columns: CrmColumn[]): CrmColumn[] {
+  const at = columns.findIndex((column) => column.key === "owner_email");
+  const place = at < 0 ? columns.length : at;
+  return [...columns.slice(0, place), PLACE_COLUMN, ...columns.slice(place)];
+}
+
 /** The column of the points of a lead (CRX 10c). Its header sorts by `best_first`. */
 const POINTS_COLUMN: CrmColumn = { key: "lead_points", label: "Best first", sort: POINTS_SORT };
 
@@ -275,6 +293,7 @@ export default function RecordList({
   loadingMore = false,
   hasMore = true,
   emptyNote,
+  help,
   filtered = false,
   onClearFilters,
   onNew,
@@ -334,6 +353,8 @@ export default function RecordList({
    * reads it in place of "Nothing matches this view.", which is for a filter.
    */
   emptyNote?: string;
+  /** CRX-HELP: what this list is for. An empty list says it, and offers the link. */
+  help?: ModuleHelp;
   /** A filter is in force, so an empty list is the filter's doing. */
   filtered?: boolean;
   /** Clears every filter. Offered on a filtered empty list. */
@@ -365,7 +386,10 @@ export default function RecordList({
   // CRX 10c: with the points on, the Leads list gets a "Best first" column, and its header sorts.
   const pointsOn = useLeadPointsFlag() && entity === "leads";
   const shown = shownColumns(columnsProp ?? COLUMNS[entity as EntitySlug], layout?.empty_columns);
-  const columns = pointsOn ? withPointsColumn(shown) : shown;
+  const pointed = pointsOn ? withPointsColumn(shown) : shown;
+  // CRX 11a: with the places on, the four lists get a Place column. A module list does not.
+  const placesOn = usePlacesFlag(!columnsProp) && PLACE_ENTITIES.has(String(entity));
+  const columns = placesOn ? withPlaceColumn(pointed) : pointed;
   // CRM-Q17a-2 item 2: with no saved choice, the fields with the highest fill.
   const chosen = effectiveColumns(saved, defs);
   const available = pickable(defs);
@@ -645,14 +669,17 @@ export default function RecordList({
           <EmptyState
             icon="Search"
             message={emptyNote ?? "Nothing matches this view."}
+            hint={!filtered && help ? help.empty : undefined}
             action={
               filtered && onClearFilters
                 ? { label: "Clear filters", onClick: onClearFilters }
                 : !filtered && onNew
-                  ? { label: "New", icon: "Plus", onClick: onNew }
+                  ? { label: help ? `New ${help.noun}` : "New", icon: "Plus", onClick: onNew }
                   : undefined
             }
-          />
+          >
+            {!filtered && help ? <HelpLink help={help} /> : null}
+          </EmptyState>
         )}
         {!loading && onLoadMore && hasMore && rows.length > 0 && rows.length < total && (
           <div className="flex justify-center p-3">
@@ -667,6 +694,8 @@ export default function RecordList({
         {!loading && rankedCap && sort === POINTS_SORT
           ? ` · Best first ranks the newest ${rankedCap.toLocaleString("en-US")} leads`
           : ""}
+        {/* CRX 11a: the Place column shows GeoNames data, so the list gives the credit. */}
+        {placesOn ? ` · ${PLACES_CREDIT}` : ""}
       </footer>
     </div>
   );

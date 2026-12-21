@@ -291,9 +291,9 @@ def lock_seat_capacity(conn: Connection, *, org_id: str, plan_slug: str) -> None
     failure mode of this design is slowness, never an over-assignment.
 
     **Who takes it, stated honestly:** both arms of ``POST /registry/resolve``,
-    via the single ``_allocate_core_seat`` path. ``POST /billing/seats``
-    (``main.py``) still does not, and its race is pre-existing — a finding
-    recorded in ``customer_console.md`` §6 CP-2b, not closed here.
+    via the single ``_allocate_core_seat`` path, and ``POST /billing/seats``
+    (``main.py``) since task 6348, which closed the race that
+    ``customer_console.md`` §6 CP-2b recorded.
     """
     conn.execute(
         text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
@@ -1537,6 +1537,7 @@ def usage_by_member(
     days: int = SPEND_WINDOW_DAYS,
     start: datetime | None = None,
     end: datetime | None = None,
+    every_member: bool = False,
 ) -> list[dict[str, Any]]:
     """Per-member cost for one organization — D66 (b), the admin's read.
 
@@ -1548,6 +1549,12 @@ def usage_by_member(
     :data:`UNATTRIBUTED_ACTIVITY` rather than dropped. Dropping it would make
     the per-member figures silently fail to add up to the organization total,
     and the admin would have no way to see that they did not.
+
+    ``every_member`` (ORG-USAGE-1, ``launch_surface.md`` §12) drops the
+    :data:`SPEND_PAGE_SIZE` cut, so the usage report gets one row for each
+    person who spent. ``LIMIT NULL`` is ``LIMIT ALL`` in Postgres. One org and
+    the window bound the rows, and the one caller always sends a window. The
+    Billing page keeps its page of 100.
     """
     rows = conn.execute(
         text(
@@ -1575,14 +1582,14 @@ def usage_by_member(
               AND refusal_reason IS NULL
             GROUP BY user_email
             ORDER BY credits DESC, calls DESC, member ASC
-            LIMIT :lim
+            LIMIT CAST(:lim AS bigint)
             """
         ),
         {
             "org": org_id,
             "days": days, "start": start, "end": end,
             "unattributed": UNATTRIBUTED_ACTIVITY,
-            "lim": SPEND_PAGE_SIZE,
+            "lim": None if every_member else SPEND_PAGE_SIZE,
         },
     )
     return [
@@ -3152,7 +3159,9 @@ def activate_invited_member(conn: Connection, *, org_id: str, identity_id: str) 
     """Promote an ``invited`` membership to ``active``. Returns whether it moved.
 
     D50.3 — *"first sign-in auto-activates an invited member"*, driven from the
-    DEPLOYMENT arm of ``POST /registry/resolve`` and from nowhere else.
+    DEPLOYMENT arm of ``POST /registry/resolve``, and from the APP arm
+    (``_resolve_for_app``) only when ``CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED``
+    is on (Aroh, task 6395). Nothing else calls it.
 
     ⚠️ **The guard is the ``AND status = 'invited'`` in this statement's own
     ``WHERE``**, not an ``if`` beside the call. That is deliberate and it is the

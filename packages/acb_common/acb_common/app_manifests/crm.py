@@ -244,6 +244,26 @@ _LEAD_ASSIGN = (
     "The chat reads why a lead has its owner on the lead itself, and writes no rule. No "
     "door reaches this route."
 )
+#: CRX 11a (task 6240): the place lookup of the record form, behind CRM_PLACES_ORGS.
+_PLACES = (
+    "CRX 11a: the record form asks for the place of one PIN code, or for the cities that "
+    "start with some letters, while a person types. The record write fills the same place "
+    "from the same files, so a chat turn needs no lookup: create_lead and crm_update_record "
+    "take a place (CRX 11a-c). No door reaches this route."
+)
+#: CRX 11d (task 6243): the points of the Map layout, behind CRM_MAP_ORGS.
+_MAP = (
+    "CRX 11d: the Map layout draws the places of the filtered list as pins and bubbles, and "
+    "the screen needs the points of the view. These are the same records as the list with the "
+    "same filters, and the chat reads the list. The chat counts by place with the place "
+    "filters of search_crm (CRX 11a-c). No door reaches this route."
+)
+#: STU-MAPS MAPS-1b-i (task 6256): the points of the records that the chat names,
+#: behind MAPS_ORGS and CRM_PLACES_ORGS. The chat tool ``show_map`` reads it.
+_MAP_CHAT = (
+    "STU-MAPS MAPS-1b-i: the chat card of a map needs the points of the records that the "
+    "chat names. A screen reads the Map layout. No door reaches this route yet."
+)
 #: CRX 6e (task 6132): the tags of the records, behind CRM_TAGS_ORGS.
 _TAGS = (
     "CRX 6e: a member tags a record on its page, and an admin renames a tag on the Settings "
@@ -262,6 +282,12 @@ _RECYCLE = (
     "CRX 6d: a CRM admin lists the deleted records, puts one back, or removes it for good in "
     "CRM settings. Each act is of one person on the screen, so the chat has no tool for it, "
     "and no door reaches this route."
+)
+#: CRX 9c (task 6151): the targets, behind CRM_TARGETS_ORGS. A CRM admin sets one in CRM
+#: settings, and a member reads the line on the CRM Home and in the Owners report.
+_TARGETS = (
+    "CRX 9c: a CRM admin sets a target in CRM settings, and a member reads it on the CRM Home "
+    "and in the Owners report. The slice builds no chat tool, so no door reaches this route."
 )
 #: CRX 6b (task 6131): duplicates and merge, behind CRM_MERGE_ORGS. An admin reads the
 #: two records side by side first, so it is an act on the screen.
@@ -404,6 +430,10 @@ CRM = App(
               sandbox=True),
         Route("POST", "/crm/change-history/{change_id}/undo", "", "B",
               planned="CRM-M2c", off_door=_DOOR_WRITE),
+        # CRM-SET SET-1a (task 6263): the Undo of a whole setup, dark behind
+        # CRM_SETUP_CHAT_ORGS. `crm_apply_setup` sends it with `undo_change_set`.
+        Route("POST", "/crm/change-history/sets/{set_id}/undo", "crm_apply_setup", "B",
+              off_door=_SETUP),
         # ── statuses ──
         Route("GET", "/crm/statuses/{kind}", "crm_aggregate", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True),
@@ -528,6 +558,15 @@ CRM = App(
         # ── assign.py (CRX 10b, dark behind CRM_LEAD_ASSIGN_ORGS) ──
         Route("GET", "/crm/lead-assign", "", "X", reason=_LEAD_ASSIGN),
         Route("PUT", "/crm/lead-assign", "", "X", reason=_LEAD_ASSIGN),
+        # ── places.py (CRX 11a, dark behind CRM_PLACES_ORGS) ──
+        Route("GET", "/crm/places/lookup", "", "X", reason=_PLACES),
+        # ── map_points.py (CRX 11d, dark behind CRM_MAP_ORGS) ──
+        Route("GET", "/crm/map/leads", "", "X", reason=_MAP),
+        Route("GET", "/crm/map/deals", "", "X", reason=_MAP),
+        Route("GET", "/crm/map/contacts", "", "X", reason=_MAP),
+        Route("GET", "/crm/map/organizations", "", "X", reason=_MAP),
+        # STU-MAPS MAPS-1b-i (task 6256): the points of named records, for show_map.
+        Route("GET", "/crm/map/points", "show_map", "A", off_door=_MAP_CHAT),
         # ── tags.py (CRX 6e, dark behind CRM_TAGS_ORGS) ──
         Route("GET", "/crm/tags", "", "X", reason=_TAGS),
         Route("POST", "/crm/tags", "", "X", reason=_TAGS),
@@ -553,6 +592,10 @@ CRM = App(
         Route("GET", "/crm/recycle", "", "X", reason=_RECYCLE),
         Route("POST", "/crm/recycle/{entry_id}/restore", "", "X", reason=_RECYCLE),
         Route("DELETE", "/crm/recycle/{entry_id}", "", "X", reason=_RECYCLE),
+        # ── targets.py (CRX 9c, dark behind CRM_TARGETS_ORGS) ──
+        Route("GET", "/crm/targets", "", "X", reason=_TARGETS),
+        Route("PUT", "/crm/targets", "", "X", reason=_TARGETS),
+        Route("POST", "/crm/targets/{change_id}/undo", "", "X", reason=_TARGETS),
         # ── merge.py (CRX 6b, dark behind CRM_MERGE_ORGS) ──
         Route("GET", "/crm/duplicates/{entity}", "", "X", reason=_MERGE),
         Route("GET", "/crm/duplicates/{entity}/compare", "", "X", reason=_MERGE),
@@ -649,6 +692,11 @@ CRM = App(
               "crm_delete_status", "C", off_door=_SETUP),
         Route("PATCH", "/crm/pipelines/{pipeline_id}/stages/{status_id}", "crm_edit_status", "B",
               off_door=_SETUP),
+        # ── setup (CRM-SET SET-1a, task 6263, dark behind CRM_SETUP_CHAT_ORGS) ──
+        # The pipelines and stages of one plan, as one change set, on one card.
+        # The dry run that feeds the card: it runs the apply and rolls it back.
+        Route("GET", "/crm/setup/preview", "crm_apply_setup", "A", off_door=_SETUP),
+        Route("POST", "/crm/setup/apply", "crm_apply_setup", "B", off_door=_SETUP),
         # ── forms ──
         # CRM-FORMS S2 (task 4936, crm_conversational.md CRM-M10): the web forms
         # ship dark behind CRM_FORMS_ORGS. S10 (task 4943) gives each route its
@@ -673,6 +721,11 @@ CRM = App(
         Route("DELETE", "/crm/forms/{form_id}", "crm_delete_form", "C", off_door=_DOOR_WRITE),
         Route("GET", "/crm/forms/{form_id}/submissions", "crm_form_submissions", "A",
               off_door=_DOOR_READ),
+        # CRM-M10-UX-7b (task 5017): a CRM admin deletes one submission. The
+        # owner answer D5 gives the chat a tool with a card, in a later slice of
+        # the chat tools. The UX-7 build notes record the raise of the ceiling.
+        Route("DELETE", "/crm/forms/{form_id}/submissions/{submission_id}", "", "C",
+              planned="CRM-M10 S10", off_door=_DOOR_WRITE),
         # CRM-FORMS S3 (task 4937): the preview page of a form, from the renderer
         # of the hosted page. S10b (task 5352) makes it class X: crm_get_form
         # gives its link.

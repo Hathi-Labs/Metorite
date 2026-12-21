@@ -7,12 +7,19 @@
 #   connector-macos      <Brand>Connector-<version>-arm64.pkg and its .sha256
 #   connector-checksums  SHA256SUMS.txt, the two sums in one file
 #
+# The LINK_URL is not an input. Each job derives it from the brand:
+# https:// plus the mcp_host of the brand in acb_common/brand.py (CONN-11a).
+# Each build also writes a dist record (dist-windows.json, dist-macos.json).
+#
 # Each is a private run artifact for 7 days. Download one with:
 #
 #   gh run download <run id> -n connector-windows
 #
 # ⚠️ The builds are UNSIGNED. Signing waits for the certificates
-# (spec §3.8.16.7). Do not copy a build to a public place.
+# (spec §3.8.16.7). The owner allows one public copy (Ishaan, 2026-12-17,
+# CONN-11b task 6373): the publish job below, with publish=true. It makes the
+# release connector-<version>-<brand> and never overwrites an asset. Both
+# brands share one version number.
 #
 # It runs on GitHub-hosted runners only. It never runs on the box
 # (test_box_runner_routing.py). Fence: tests/unit/test_tally_bridge_installer.py.
@@ -25,16 +32,16 @@ on:
       brand:
         description: "The default brand of the bridge words"
         type: choice
-        options: [aroh, metorite]
-        default: aroh
-      link_url:
-        description: "The LINK_URL default of the build (https and a host only). Empty packs none"
-        type: string
-        default: "https://mcp.metorite.com"
+        options: [metorite, aroh]
+        default: metorite
       version:
         description: "The installer version. Empty reads apps/connectors/tally_bridge/pyproject.toml"
         type: string
         default: ""
+      publish:
+        description: "Also put the Windows installer on a public GitHub Release (unsigned, one release for each brand and version)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -80,12 +87,22 @@ jobs:
           if ($v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "The version '$v' is not X.Y.Z" }
           "version=$v" >> $env:GITHUB_OUTPUT
 
+      - name: Find the link URL of the brand
+        id: link
+        shell: pwsh
+        env:
+          BRIDGE_BRAND: ${{ inputs.brand }}
+        run: |
+          $u = (uv run --no-project python scripts/connector_dist.py link-url $env:BRIDGE_BRAND).Trim()
+          if (-not $? -or $u -notmatch '^https://[a-z0-9.-]+$') { throw "No link URL for brand $env:BRIDGE_BRAND" }
+          "link_url=$u" >> $env:GITHUB_OUTPUT
+
       - name: Build the installer
         shell: pwsh
         env:
           BRIDGE_VERSION: ${{ steps.ver.outputs.version }}
           BRIDGE_BRAND: ${{ inputs.brand }}
-          BRIDGE_LINK_URL: ${{ inputs.link_url }}
+          BRIDGE_LINK_URL: ${{ steps.link.outputs.link_url }}
         run: |
           & apps/connectors/tally_bridge/installer/build.ps1 -Version $env:BRIDGE_VERSION -Brand $env:BRIDGE_BRAND -LinkUrl $env:BRIDGE_LINK_URL
           if (-not $?) { throw "build.ps1 failed" }
@@ -107,7 +124,7 @@ jobs:
         env:
           BRIDGE_VERSION: ${{ steps.ver.outputs.version }}
           BRIDGE_BRAND: ${{ inputs.brand }}
-          BRIDGE_LINK_URL: ${{ inputs.link_url }}
+          BRIDGE_LINK_URL: ${{ steps.link.outputs.link_url }}
         run: |
           $product = @{ aroh = "Aroh"; metorite = "Metorite" }[$env:BRIDGE_BRAND]
           $exe = "apps/connectors/tally_bridge/dist/${product}ConnectorSetup-$env:BRIDGE_VERSION.exe"
@@ -116,6 +133,8 @@ jobs:
           $sha = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
           # LF, not CRLF: the checksums job reads this file with sha256sum -c.
           [IO.File]::WriteAllText("$($item.FullName).sha256", "$sha  $($item.Name)`n")
+          uv run --no-project python scripts/connector_dist.py dist-json --brand $env:BRIDGE_BRAND --link-url $env:BRIDGE_LINK_URL --version $env:BRIDGE_VERSION --sha256 $sha --size $item.Length --commit $env:GITHUB_SHA --run-id $env:GITHUB_RUN_ID --out "$($item.DirectoryName)/dist-windows.json"
+          if (-not $?) { throw "dist-windows.json failed" }
           @(
             "### Connector installer, Windows (unsigned)",
             "",
@@ -131,6 +150,7 @@ jobs:
           path: |
             apps/connectors/tally_bridge/dist/*ConnectorSetup-${{ steps.ver.outputs.version }}.exe
             apps/connectors/tally_bridge/dist/*ConnectorSetup-${{ steps.ver.outputs.version }}.exe.sha256
+            apps/connectors/tally_bridge/dist/dist-windows.json
           retention-days: 7
           if-no-files-found: error
 
@@ -160,12 +180,23 @@ jobs:
           [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "The version '$v' is not X.Y.Z"; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
+      - name: Find the link URL of the brand
+        id: link
+        shell: bash
+        env:
+          BRIDGE_BRAND: ${{ inputs.brand }}
+        run: |
+          set -euo pipefail
+          u="$(uv run --no-project python scripts/connector_dist.py link-url "$BRIDGE_BRAND")"
+          [[ "$u" =~ ^https://[a-z0-9.-]+$ ]] || { echo "No link URL for brand $BRIDGE_BRAND"; exit 1; }
+          echo "link_url=$u" >> "$GITHUB_OUTPUT"
+
       - name: Build the package
         shell: bash
         env:
           BRIDGE_VERSION: ${{ steps.ver.outputs.version }}
           BRIDGE_BRAND: ${{ inputs.brand }}
-          BRIDGE_LINK_URL: ${{ inputs.link_url }}
+          BRIDGE_LINK_URL: ${{ steps.link.outputs.link_url }}
         run: bash apps/connectors/tally_bridge/installer/macos/build_macos.sh -v "$BRIDGE_VERSION" -b "$BRIDGE_BRAND" -l "$BRIDGE_LINK_URL"
 
       - name: Check the app and the package, then record the SHA-256
@@ -173,6 +204,7 @@ jobs:
         env:
           BRIDGE_VERSION: ${{ steps.ver.outputs.version }}
           BRIDGE_BRAND: ${{ inputs.brand }}
+          BRIDGE_LINK_URL: ${{ steps.link.outputs.link_url }}
         run: |
           set -euo pipefail
           case "$BRIDGE_BRAND" in aroh) product=Aroh ;; *) product=Metorite ;; esac
@@ -185,6 +217,10 @@ jobs:
           pkgutil --payload-files "$pkg" > payload.txt
           grep -q "Contents/MacOS/tally_bridge_tray" payload.txt
           shasum -a 256 "$pkg" > "$pkg.sha256"
+          uv run --no-project python ../../../../scripts/connector_dist.py dist-json \
+            --brand "$BRIDGE_BRAND" --link-url "$BRIDGE_LINK_URL" --version "$BRIDGE_VERSION" \
+            --sha256 "$(cut -d ' ' -f 1 "$pkg.sha256")" --size "$(stat -f %z "$pkg")" \
+            --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --out dist-macos.json
           {
             echo "### Connector package, macOS arm64 (unsigned)"
             echo
@@ -200,6 +236,7 @@ jobs:
           path: |
             apps/connectors/tally_bridge/dist/*Connector-${{ steps.ver.outputs.version }}-arm64.pkg
             apps/connectors/tally_bridge/dist/*Connector-${{ steps.ver.outputs.version }}-arm64.pkg.sha256
+            apps/connectors/tally_bridge/dist/dist-macos.json
           retention-days: 7
           if-no-files-found: error
 
@@ -231,5 +268,71 @@ jobs:
         with:
           name: connector-checksums
           path: builds/SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: "Publish the Windows installer (unsigned, public release)"
+    if: ${{ inputs.publish }}
+    needs: [windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download the Windows build
+        uses: actions/download-artifact@v4
+        with:
+          name: connector-windows
+          path: build
+
+      - name: Make the release and write the pin
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRIDGE_BRAND: ${{ inputs.brand }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version build/dist-windows.json)"
+          [ "$(jq -r .brand build/dist-windows.json)" = "$BRIDGE_BRAND" ]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          case "$BRIDGE_BRAND" in
+            aroh) product=Aroh; box=gcp ;;
+            *) product=Metorite; box=hostinger ;;
+          esac
+          tag="connector-${version}-${BRIDGE_BRAND}"
+          file="build/${product}ConnectorSetup-${version}.exe"
+          [ -f "$file" ]
+          # The file must match the record.
+          [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$(jq -r .sha256 build/dist-windows.json)" ]
+          # Never overwrite a published asset: a tag or a release that exists stops the run.
+          # Any answer other than "not found" also stops the run.
+          if out="$(gh release view "$tag" --repo "$REPO" 2>&1)"; then echo "The release $tag exists"; exit 1; fi
+          case "$out" in *"release not found"*) ;; *) echo "Cannot tell if the release exists: $out"; exit 1 ;; esac
+          if out="$(gh api "repos/$REPO/git/ref/tags/$tag" 2>&1)"; then echo "The tag $tag exists"; exit 1; fi
+          case "$out" in *"HTTP 404"*) ;; *) echo "Cannot tell if the tag exists: $out"; exit 1 ;; esac
+          gh release create "$tag" "$file" --repo "$REPO" --target "$GITHUB_SHA" \
+            --title "${product} Connector ${version}" \
+            --notes "The ${product} Connector ${version} installer for Windows. The installer is UNSIGNED, so Windows SmartScreen may warn. Check the SHA-256 in the pin file before you run it."
+          asset_url="https://github.com/${REPO}/releases/download/${tag}/${product}ConnectorSetup-${version}.exe"
+          mkdir -p pin
+          cp "deploy/${box}/connector_dist.json" "pin/connector_dist.json"
+          python3 scripts/connector_dist.py pin --record build/dist-windows.json --asset-url "$asset_url" --pin-file pin/connector_dist.json
+          {
+            echo "### Pin for deploy/${box}/connector_dist.json"
+            echo
+            echo '```json'
+            cat pin/connector_dist.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the pin for 7 days
+        uses: actions/upload-artifact@v4
+        with:
+          name: connector-pin-${{ inputs.brand }}
+          path: pin/connector_dist.json
           retention-days: 7
           if-no-files-found: error

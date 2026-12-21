@@ -1934,6 +1934,32 @@ else
 fi
 # <<< ea10 edge restart
 
+echo "==> The WhatsApp link service (systemd, TC-WA-2)"
+# One linked device for each org (team_chats.md section 7.12, D272). The
+# owner's first `systemctl enable --now` is the last TR10 act. After it, each
+# release builds the binary of this commit, and `systemctl try-restart` loads
+# it. A unit that the owner stopped stays stopped.
+#
+# 🔴 **ONLY WHEN THE UNIT IS ENABLED.** On a box where the owner has not
+# enabled it, this step builds nothing and starts nothing, and the BO-23 loop
+# below copies the unit file only. `release` checks the same thing again.
+#
+# A failure here does not fail the deploy: the service is a side door of
+# Team chats, and its devices hold each message until it is back. The line
+# below says it loudly. Fence: tests/unit/test_wa_trial_isolation.py.
+# >>> tc-wa release
+wa_unit="acb-wa-group-trial"
+if systemctl is-enabled --quiet "$wa_unit" 2>/dev/null; then
+  if sudo env APP_DIR="$APP_DIR" bash "$APP_DIR/deploy/hostinger/wa_group_trial.sh" release; then
+    echo "    $wa_unit released with this commit (try-restart: a stopped unit stays stopped)"
+  else
+    echo "!! $wa_unit FAILED to build or start: sudo journalctl -u $wa_unit -n 40"
+  fi
+else
+  echo "    $wa_unit is not enabled here — skipping (the owner enables it once)"
+fi
+# <<< tc-wa release
+
 echo "==> Restarting the Customer Console (systemd)"
 # The unit FILE arrives via the BO-23 sync loop below, which deliberately does
 # not restart services. That is correct for the loop and wrong for the Console:
@@ -2046,8 +2072,26 @@ fi
 # of the 13:30 release died with the same "Ineffective mark-compacts" and
 # SIGABRT, and round 2 only passed by luck at the same cap. 4096 MB still leaves
 # 4 GB of the 8 GB box for the running servers (under 1.5 GB) and the kernel.
+# 2026-12-13 (task 6303): a new failure. In 2 of 5 releases, round 1 died in
+# "Running TypeScript" with SIGKILL, not SIGABRT. Round 2 passed. SIGKILL with
+# no V8 message points at the kernel OOM killer, not at this cap. Next 16 runs
+# the type check in a SECOND Node process, and that process gets this same
+# cap. The build process keeps its own memory while the check runs. So two
+# processes could each grow to 4096 MB on an 8 GB box with no swap.
+# The fix: the box build skips the type check (NEXT_SKIP_TYPECHECK=1 below).
+# The `workbench-types` job of deploy.yml type-checks the same commit before `release`
+# or `staging` can move to it. Then only one Node process builds. The cap
+# stays at 4096 MB, because the one build process needed more than 3072 MB.
+# `build_next_staged` logs MemAvailable before the build and after a failure.
 # Fence: test_deploy_next_build_swap.py::test_the_build_heap_cap_fits_the_app.
 NEXT_BUILD_HEAP_MB="${NEXT_BUILD_HEAP_MB:-4096}"
+# One log line with the free memory of the box, for the build log. It reads
+# only /proc/meminfo, so it holds no secret. It never fails the apply.
+log_mem_available() {
+  lma_kb="$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo 2>/dev/null || true)"
+  echo "    $1: MemAvailable ${lma_kb:-unknown} kB ($2)"
+  return 0
+}
 # Remove a build-tree directory without ever aborting the deploy.
 #
 # 🔴 **A HOUSEKEEPING `rm` KILLED TWO PRODUCTION DEPLOYS ON 2026-09-20.**
@@ -2210,11 +2254,18 @@ build_next_staged() {
   #
   # `run_tethered_build` adds the `timeout`, and it is the ONLY step that an
   # ended CI session may kill. See `tether_to_session`.
+  #
+  # Task 6303: NEXT_SKIP_TYPECHECK=1 skips the type check, and with it the
+  # second Node process that the kernel killed. See NEXT_BUILD_HEAP_MB above.
+  # Only the workbench config reads it. The operator console still checks.
+  log_mem_available "$name" "before the build"
   build_rc=0
   run_tethered_build env NEXT_DIST_DIR=".next.staging" \
+    NEXT_SKIP_TYPECHECK=1 \
     NODE_OPTIONS="--max-old-space-size=$NEXT_BUILD_HEAP_MB" \
     npm run build || build_rc=$?
   if [ "$build_rc" != "0" ]; then
+    log_mem_available "$name" "after the failed build"
     if [ "$build_rc" = "124" ] || [ "$build_rc" = "137" ]; then
       echo "    !! $name: build TIMED OUT after ${NEXT_BUILD_TIMEOUT_S}s and was killed"
     fi
