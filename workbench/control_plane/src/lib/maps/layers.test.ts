@@ -17,8 +17,10 @@ import { hashSlot } from "@/lib/categorical";
 import { resolveHue } from "@/lib/statusAccent";
 import { THEME } from "@/lib/theme/themes";
 
+import { hasDistricts } from "./geo";
 import {
   BORDER_MAX_ZOOM,
+  DISTRICT_LINES_MIN_ZOOM,
   CLUSTER_STEPS,
   bubbleCountLayer,
   bubbleLayer,
@@ -261,6 +263,35 @@ describe("item 5: regions by feature state", () => {
   });
 });
 
+describe("the districts of India (MAPS-1b-ii)", () => {
+  const compose = (over: Record<string, unknown> = {}) =>
+    composeStyle(mapStyle("light"), { palette: palette(), markers: [], cluster: true, ring: null, routes: [], regionMax: 9, ...over });
+
+  it("the file and its layers are in the style only when a value is of a district", () => {
+    expect(hasDistricts({ "IN-KL-595": 1 })).toBe(true);
+    expect(hasDistricts({ "IN-KL": 1, FR: 2, "IN-KL-59": 1 })).toBe(false);
+    for (const style of [compose(), compose({ districts: true, regionMax: null })]) {
+      expect(style.sources[SOURCES.districts]).toBeUndefined();
+      expect(style.layers.some((l) => l.source === SOURCES.districts)).toBe(false);
+    }
+    expect(compose({ districts: true }).sources[SOURCES.districts]).toMatchObject({ data: "cc-map://boundary/india-districts", promoteId: "key" });
+  });
+
+  it("each layer stops at BORDER_MAX_ZOOM, under the state line and the official outline", () => {
+    const { layers } = compose({ districts: true });
+    const ids = layers.map((l) => l.id);
+    for (const id of [LAYERS.districtsFill, LAYERS.districtsLine]) {
+      expect(layers.find((l) => l.id === id)!.maxzoom, id).toBe(BORDER_MAX_ZOOM);
+      expect(ids.indexOf(id)).toBeLessThan(ids.indexOf(LAYERS.statesLine));
+      expect(ids.indexOf(id)).toBeLessThan(ids.indexOf(LAYERS.outline));
+    }
+    const line = layers.find((l) => l.id === LAYERS.districtsLine)!;
+    expect(line.minzoom).toBe(DISTRICT_LINES_MIN_ZOOM);
+    expect(line.paint?.["line-opacity"]).toBeLessThan(layers.find((l) => l.id === LAYERS.statesLine)!.paint?.["line-opacity"] as number);
+    expect(JSON.stringify(layers.find((l) => l.id === LAYERS.districtsFill)!.paint)).toContain('["feature-state","v"]');
+  });
+});
+
 describe("borders draw only to a regional zoom (CRX rule 7)", () => {
   it("the outline, the state lines and the region fills stop at BORDER_MAX_ZOOM", () => {
     const style = composeStyle(mapStyle("light"), { palette: palette(), markers: [], cluster: true, ring: null, routes: [], regionMax: 9 });
@@ -385,6 +416,19 @@ describe("the legend of the regions reads the ramp of the fill (MAPS-1b-i fix ro
       expect(legend.map((s) => [s.from, s.color])).toEqual(
         Array.from({ length: pairs.length / 2 }, (_, i) => [pairs[2 * i], pairs[2 * i + 1]]));
     }
+  });
+});
+
+describe("one value draws one clear step (MAPS-1b-polish, task 6310)", () => {
+  it("a largest value of 1 gives one step that reads 1 and keeps the strongest colour", () => {
+    const p = palette();
+    expect(regionStops(1)).toEqual([1]);
+    const legend = regionLegend(p, 1);
+    expect(legend).toEqual([{ color: p.regionRamp[p.regionRamp.length - 1], from: 1, exact: true }]);
+    expect(regionFill(p, 1)).toEqual(["step", ["coalesce", ["feature-state", "v"], 0], legend[0].color, 1, legend[0].color]);
+  });
+  it("a ramp of many steps keeps the plus sign", () => {
+    expect(regionLegend(palette(), 120).every((s) => !s.exact)).toBe(true);
   });
 });
 

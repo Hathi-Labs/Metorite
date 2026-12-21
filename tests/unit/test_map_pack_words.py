@@ -40,9 +40,15 @@ PLACE = (
     "map our customers",
     "plot our dealers in the south",
     "leads state-wise please",
+    "sales by district in Kerala",
+    "show the leads district wise",
     "what is at 12.9716, 77.5946?",
     "where are our warehouses?",
     "show the branch locations of Kaveri Foods",
+    # MAPS-2 slice B (task 6297): the road words of a route.
+    "how far is it by road to our Pune office",
+    "what is the road distance to the plant?",
+    "what is the drive time from the depot to the site",
 )
 
 #: Questions with no place. None may load the pack.
@@ -65,8 +71,10 @@ NO_PLACE = (
     "where are our invoices for March?",
     "show the field map of the import",
     "pin them to the top of the chat",
-    # MAPS-1b-i fix round 1: no route in the chat yet (task 6297), so route words load no map.
+    # A bare route word loads no map: "route this ticket" and the route of a bus are no road question.
     "show the route from Pune to Mumbai",
+    "which route does the bus take",
+    "the rate by weight and road class in the price list",
     "how far is our Chennai warehouse from the Bengaluru plant",
 )
 
@@ -108,7 +116,7 @@ def test_the_rules_pin_the_four_cases() -> None:
 def test_the_rules_name_only_the_tool_of_the_pack() -> None:
     rules = tp.PACKS[tp.MAPS_PACK].rules
     named = {w for w in _words(rules) if "_" in w}
-    assert named == {"show_map"} <= set(sf.SKILL_FAMILIES[tp.MAPS_PACK]["tools"])
+    assert named == {"show_map", "map_route"} <= set(sf.SKILL_FAMILIES[tp.MAPS_PACK]["tools"])
 
 
 def test_the_when_line_names_a_map() -> None:
@@ -116,16 +124,23 @@ def test_the_when_line_names_a_map() -> None:
     assert "map" in when and "region" in when
 
 
-#: The words of a route. No route is in the chat yet (task 6297).
+#: The words of a route. The ``when`` line goes into every catalog call of an org on ``MAPS_ORGS``, also
+#: where ``MAPS_ROUTE_ORGS`` is off, so it offers no route (MAPS-1b-i fix round 2).
 ROUTE_WORDS = ("route", "directions", "distance", "how far")
 
 
-@pytest.mark.parametrize("part", ["when", "rules"])
-def test_no_line_of_the_pack_offers_a_route(part: str) -> None:
-    """MAPS-1b-i fix round 2: ``_catalog_line`` puts the ``when`` line in every call.
-    Mutation: "a route" back in the ``when`` line, or in a rule → red."""
-    text = getattr(tp.PACKS[tp.MAPS_PACK], part).lower()
+def test_the_when_line_of_the_pack_offers_no_route() -> None:
+    """Mutation: "a route" in the ``when`` line → red."""
+    text = tp.PACKS[tp.MAPS_PACK].when.lower()
     assert not [w for w in ROUTE_WORDS if w in text], text
+
+
+def test_the_rules_name_the_route_tool_as_one_the_model_may_not_hold() -> None:
+    """MAPS-2 slice B (task 6297, D9). The rules say "if you hold it", because the tool is dropped for an
+    org off ``MAPS_ROUTE_ORGS``. Mutation: drop the line, or its "if you hold it" → red."""
+    rules = tp.PACKS[tp.MAPS_PACK].rules
+    line = next(x for x in rules.splitlines() if "map_route" in x)
+    assert "if you hold it" in line and "road distance" in line.lower() and "data" in line
 
 
 def test_the_studio_words_load_no_chat_map() -> None:

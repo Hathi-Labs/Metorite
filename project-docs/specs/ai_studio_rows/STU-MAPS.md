@@ -6,9 +6,11 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-13): `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558), MAPS-1a-i (PR 4561, task 6249), MAPS-1a-ii (PR 4570, task 6291), MAPS-CAP (PR 4579, task 6292) and MAPS-2 slice A (PR 4586, task 6250), dark, with no live call. MAPS-1b-i (PR 4587, task 6256) merges with this text, dark.**
+**Status (2026-12-21): MAPS-1b-ii, the districts of India, is built on the branch `maps-districts` (task 6298), dark behind `MAPS_ORGS`. City outlines are not built, because no clean source exists ("Built (1b-ii)").**
 
-The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-1b-ii, MAPS-2 slice B and MAPS-3 to MAPS-6 are not built.
+**Status (2026-12-14): MAPS-2 slice B (D9, task 6297) is built on the branch `maps-2b`, dark. D10 waits for MAPS-1b-iii, which makes `_STUDIO_MAP_RULES`. `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). It holds MAPS-1a-i (PR 4561), MAPS-1a-ii (PR 4570), MAPS-CAP (PR 4579) and MAPS-2 slice A (PR 4586). All are dark, with no live call. MAPS-1b-i (PR 4587) merges with this text.**
+
+The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-1b-iii, D10 of MAPS-2 and MAPS-3 to MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has task 6256. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -576,7 +578,7 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
 
 ---
 
-## MAPS-1b — the map in the chat, and Mira's rule (HIGH), task 6256 — 1b-i BUILT, 1b-ii and 1b-iii not built
+## MAPS-1b — the map in the chat, and Mira's rule (HIGH), task 6256 — 1b-i and 1b-ii BUILT, 1b-iii not built
 
 **Depends on 11c and MAPS-1a.** 11c brings `MapView.tsx`. MAPS-1a brings `MAPS_ORGS`, the routes and the kit that Mira's rule names.
 
@@ -601,7 +603,7 @@ The spec-auditor gave GO-NARROWED on 2026-12-13. The owner's words give three as
 | Slice | Rung | Task | What |
 |---|---|---|---|
 | 1b-i | 1 | 6256 | `show_map`, the coordinate source, the outline basemap, the card, the chat rule of the `maps` pack and the registries (D1 to D3, D5) |
-| 1b-ii | 2 | 6298 | The districts and the cities as regions, with their outlines (the owner's "city outline") |
+| 1b-ii | 2 | 6298 | BUILT, dark. The districts of India as regions, with their outlines. The city outlines are not built, because no clean source exists |
 | 1b-iii | 1 | none yet | Mira's rule for a screen (D4). It waits on 1a-ii (task 6291), because `@cc/ui/maps` comes from that slice |
 
 ### Decisions
@@ -698,7 +700,7 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
 
 ### Built (1b-i), 2026-12-13
 
-1b-i is BUILT on the branch `maps-1b-mt-914cca11` (task 6256), dark behind `MAPS_ORGS`. 1b-ii (task 6298) and 1b-iii (D4) are not built.
+1b-i is BUILT on the branch `maps-1b-mt-914cca11` (task 6256), dark behind `MAPS_ORGS`. 1b-iii (D4) is not built.
 
 - **What is built.** D1, D1a to D1c, D2, D3 and D5. Done-when 1 to 4 and 6 to 12. Done-when 5 waits on 1a-ii (task 6291).
 - **The pack.** `maps` is the last pack of `PACKS`, so the cap of a turn drops it first. It is a web chat pack, so a WhatsApp turn or a batch run holds no map.
@@ -736,6 +738,36 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
   - The tools of the Integrations pack stay last in the tools of `org-admin`.
 - **Known limits.** The number check of CRM-Q29 does not read the regions of a card yet.
 
+### Built (1b-ii), 2026-12-21
+
+1b-ii is BUILT on the branch `maps-districts` (task 6298), dark behind `MAPS_ORGS`. It adds no flag, no table and no route.
+
+**The interaction.** The member asks for sales by district in Kerala. The card fits Kerala, fills its districts by value, and lists each district with its value. A press on a district reads its name and its value.
+
+- **The file.** `scripts/maps/build_boundaries.py` writes `india-districts.geojson`, the fourth boundary file. It holds the 640 districts of the Census of 2011, in 623,053 bytes. The lane takes 1 MiB for a boundary file, and `test_maps_boundaries.py` holds this file under 700 KB.
+- **The source and the licence.** The source is DataMeet `Districts/Census_2011`, at the pinned commit of the other DataMeet files. `Districts/README.md` gives CC BY 2.5 India, and the file and the credit of the map say so. The state and country files did not change by one byte.
+- **The key.** A district is the key of its state and its census code: `IN-KL-595` is Ernakulam. The 10 districts of Telangana and the 2 of Ladakh take the state that holds them now.
+- **The record that stays out.** The source has one record with the code 0, "Data Not Available". It covers the land that the census did not count. It is no district, so it has no key and no fill. The official outline of India still draws round it.
+- **The tolerance.** A district is simplified at 0.02 degrees, with the tool of the states. A district whose area moves more than 5 % takes 0.004, so 23 small districts such as Chennai and Mahe keep their shape.
+- **The names.** `acb_skills/map_districts.py` holds the names and the other names, such as Gurugram for Gurgaon. `map_regions.py` stays the one map from a name to a key.
+  - A name can carry its state: `Bijapur, Karnataka` or `Bijapur (KA)`.
+  - 10 names are in two states. `show_map` refuses such a name alone, and its words give the two choices. It never picks one.
+  - Four districts of Delhi have a bare name of a part of India: `Central`, `North East`, `North West` and `South West`. "Region wise" figures would fill a part of Delhi, so `show_map` refuses the bare name too. `Central, Delhi` names the district. `North`, `South`, `East` and `West` are in Delhi and in Sikkim, so the rule of the 10 names holds them.
+  - `Balrampur` is in Uttar Pradesh in the file, and Chhattisgarh made its own in 2012. So the name needs its state. The list is `NAMES_THAT_NEED_A_STATE`.
+  - One map shows one kind: states, districts or countries. A mix is refused, and the refusal names the regions that do not fit. Delhi alone is a state.
+  - A map holds 640 regions at most. Past that, the refusal gives the cap and the count.
+  - `Puducherry` is a state and a district. The other names of the map decide, and alone it is the state.
+- **The year.** India made many districts after 2011. A new district, such as Palghar, is unknown, and the tool names it as left out. A new district that has the name of an old one in another state needs its state. A check from memory of the new districts of each state found one such name, `Balrampur`. An old district that lost land shows its shape of 2011. The card and the answer of the tool say that the districts are those of the Census of 2011.
+- **The borders.** The fill and the lines of the districts stop at zoom 8, as each border does (CRX rule 7). The lines start at zoom 4. They are fainter than the state lines, and they draw under the state lines and the official outline.
+- **The load.** The map loads the districts file only when a value has a district key. So a map of states, the CRM map and a map of points never load it.
+- **The closed set.** `BOUNDARY_FILES` of the gateway and `BOUNDARY_NAMES` of the page hold the same 4 names. `test_maps_routes.py` holds them equal. The BFF and the lane read `BOUNDARY_NAMES`.
+- **Why there are no city outlines.** The one open set is DataMeet `Municipal_Spatial_Data`, read at commit `9b4d1c2ece` on 2026-12-21. It is not clean, for these reasons:
+  - The licence is CC BY-SA 2.5 India in 12 of the 17 city folders that the build read, and that asks for the same licence on each changed copy. The README of the repository gives CC BY 4.0, and there is no licence file. Most of the shapes were scraped from city sites, which give no open licence for them.
+  - It holds 27 places. The Mumbai, Bengaluru, Pune and Kolkata folders have wards or zones, and no file of one city boundary.
+  - It has no stable code for a city, and the years of the files differ.
+  - The shapes of OpenStreetMap are ODbL. A cut of them in this file set needs an owner decision on the share-alike terms. The district of a city is the nearest region today.
+- **Known limits.** Each district is simplified alone, as each state is. So at zoom 7 a thin double line can show between two districts. A census name such as `North` (Delhi) shows with no state in the readout of the map, and the list of the card says `North, Delhi`.
+
 ---
 
 ## MAPS-2 — a road route with distance, time and turns, saved on a record (HIGH), task 6250
@@ -750,7 +782,7 @@ Gate: AGENT-SAFE for the build, dark behind `MAPS_ROUTE_ORGS`. The build runs ag
 **Two slices (the audit of 2026-12-13).**
 
 - **Slice A, the route of a screen (task 6250).** D1 to D8. Done-when 1 to 8 and 12 to 14. Done-when 11 is the live call, and the owner runs it after the key.
-- **Slice B, the chat (task 6297).** D9 and D10. Done-when 9 and 10, and the chat half of done-when 1. It needs MAPS-1b (task 6256) first, because MAPS-1b makes the `maps` pack and `_STUDIO_MAP_RULES`.
+- **Slice B, the chat (task 6297). [x] D9 built, [ ] D10 waits for MAPS-1b-iii.** D9 and D10. Done-when 9 and 10, and the chat half of done-when 1. It needs MAPS-1b (task 6256) first, because MAPS-1b makes the `maps` pack and `_STUDIO_MAP_RULES`.
 
 **The read.** A route is a value of a record: a road distance, a drive time and a line. The map draws it, and the record keeps it.
 
@@ -966,7 +998,7 @@ cd workbench/control_plane && node scripts/build-studio-kit.mjs --check && npx p
 
 Slice A is BUILT on the branch `maps-2a-mt-0b2e1ef4` (task 6250), dark behind `MAPS_ROUTE_ORGS`. The branch starts from 1a-ii (PR 4570). No test and no run called the service.
 
-- **What is built.** D1 to D8. Done-when 1 (the screen half), 2 to 8 and 12 to 14. Done-when 11 waits for the key. Done-when 9 and 10 are slice B (task 6297), after MAPS-1b (task 6256).
+- **What is built.** D1 to D8. Done-when 1 (the screen half), 2 to 8 and 12 to 14. Done-when 11 waits for the key. Done-when 9 and 10 are slice B (task 6297), after MAPS-1b (task 6256). Slice B built D9 (see "Built (slice B)").
 - **The gateway.** `POST /maps/route` in `routes/maps.py`, the adapter `gateway/maps/openrouteservice.py` and the line `gateway/maps/line.py`. The answers and the caps are the table of D5.
 - **The line codec.** The page codec was there already (`decodeLine` and `encodeLine` of `lib/maps/geo.ts`, 11c). So the build added no second one on the page. The gateway twin reads the same test vector.
 - **The door of a route.** The route is the part `RouteDoor` of `lib/maps/route.ts`, not a member of `StudioDataDoor`. A member there would change the door type of the outside kit, which MAPS-4 owns. Only `createRealDoor` gives `fetchRoute`. The sample door, the test door of the IDE pane, the door of the author check and the live preview door give `sampleRoute`.
@@ -976,7 +1008,7 @@ Slice A is BUILT on the branch `maps-2a-mt-0b2e1ef4` (task 6250), dark behind `M
   - A step text loses each control character and each format character, such as a bidi override.
   - The cache write is best effort: the lookup is spent, so the member still gets the route.
   - The parent drops each key of a point but `lat` and `lng`, so a screen may pass its markers.
-  - `chat_parity.py` records `POST /api/maps/route` as debt of the wave P-7, paid by task 6297. The `shell` ceiling goes from 5 to 6.
+  - `chat_parity.py` records `POST /api/maps/route` as debt of the wave P-7, paid by task 6297. The `shell` ceiling goes from 5 to 6. Slice B paid it (6 to 5).
 - **The measure of the line (2026-12-13).** The road is dense and winding, and the tolerance is 50 m.
   - 1,000 km: 2,218 of 50,001 points stay, in 9,246 characters. One pass took 0.2 s.
   - 1,500 km: 3,361 of 75,001 points stay, in 13,963 characters. One pass took 0.3 s.
@@ -991,6 +1023,21 @@ Slice A is BUILT on the branch `maps-2a-mt-0b2e1ef4` (task 6250), dark behind `M
   - The owner puts `MAPS_ORS_API_KEY` in the drop folder and pushes `app-env`. Then the owner, or the verifier with the key, runs done-when 11: `tests/live/live_maps_route.py`. With no key, the script exits 2 and sends nothing.
   - The privacy notice names openrouteservice (HeiGIT) before the flip (done-when 13, OWNER-GATE).
   - Fix round 1 added the guard of the key in the process, the breaker and the org cap of 400. It also added the waiting slot of the bridge and the wait of a map click.
+
+
+### Built (slice B), 2026-12-14
+
+Slice B builds D9 on the branch `maps-2b` (task 6297), dark behind `MAPS_ROUTE_ORGS`. A fake of the gateway stands in for the route service. No test and no run called the service.
+
+- **The tool.** `map_route(from_point, to_point, stops, mode)` is the second tool of the `maps` pack (`acb_skills/map_tools.py`). The names `from_point` and `to_point` replace `from` and `to`, because `from` is a Python keyword. A point is `{label, lat, lng}`, and its numbers must be in the member's words of the turn, as for `show_map`. The mode is `car`, `bike` or `walk`. A place name with no typed coordinates gives the refusal `route_invented` until MAPS-3 adds the place lookup.
+- **The same action.** The tool posts `{points, profile}` to `POST /maps/route` as the member. It sends only the two numbers of each point, in the body. The label stays in Metorite. The gateway keeps the flag, the caps, the cache and the one outside call.
+- **The answer to the model.** The numbers, at most 20 steps and the credit. The steps sit in one block of `UntrustedFrame` with the label `TOOL DATA`, with its data note. The line goes to the model only when it holds 2,000 characters or fewer. The card keeps the line of the gateway, up to 16,000 characters.
+- **The risk marks.** `read_only`, `idempotent` and `open_world=True`. A held chat drops the tool in most cases. With `PERM_READ_GRANT_ORGS` on, a held chat for mail keeps `map_route`, because `egress.is_platform_read` does not test `open_world`.
+- **Dark.** `_tool_injection._drop_pack_route_unless_on` drops the tool for an org off `MAPS_ROUTE_ORGS` (`route_on`, which needs `MAPS_ORGS` too). It fails closed. The `when` line of the pack names no route, so an org on `MAPS_ORGS` only sees no route offer. The words "by road", "road distance", "driving distance", "drive time" and "driving time" load the pack. The rule holds one line for `map_route`, "if you hold it", and the rule stays at 78 words.
+- **The card.** The event is `map_card` with a `route` key. `MapToolCard` draws the line with `routes` of `MapView`, the road distance, the drive time, the steps as text and "Route by openrouteservice (HeiGIT), OpenStreetMap contributors". The words are a constant of the card (`ROUTE_CREDIT`), never text of the event.
+- **The registries.** `DISPLAY_TOOLS`, `WITHHELD_TOOLS` and `WHATSAPP_FORMS`, the family `maps`, `config.json` of `agent-org-admin`, `chatPlacement.ts` and the org-admin scope fence. `chat_parity.py` holds `POST /api/maps/route` as a COVERED row (`map_route`, `POST /maps/route`), and the `shell` ceiling goes from 6 to 5.
+- **Not built: D10.** `_STUDIO_MAP_RULES` does not exist, because MAPS-1b-iii (the rule of Mira for a screen) is not built. Done-when 10 stays open. The slice of MAPS-1b-iii adds the route and the save shape of D7 to the rule. The rule keeps its cap of 80 words, and a case in `test_studio_code_tools.py` holds it.
+- **Open.** The golden trajectory of the route question (done-when 9, advisory) is not written. The e2e capture of the route card is not taken. Both need a stack with the route flag on and a fake service.
 
 ### Rung 1 demo (11c, MAPS-1a, MAPS-1b and MAPS-2)
 

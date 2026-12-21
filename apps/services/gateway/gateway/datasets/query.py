@@ -67,7 +67,7 @@ from dataclasses import dataclass, field
 from decimal import Context, Decimal
 from typing import Any
 
-from acb_common import get_logger, jsonb_casts, studio_query
+from acb_common import exact_mean, get_logger, jsonb_casts, studio_query
 from acb_common.studio_fields import NAME_PATTERN, FieldSpec
 from acb_common.studio_query import (
     AGE_BUCKET,
@@ -434,7 +434,8 @@ def compile_query(columns: Sequence[Any], query: Any, *,
 # ── The answer ──────────────────────────────────────────────────────────────
 
 
-#: The context of every sum, mean and difference of an answer. The default
+#: The context of every difference of an answer (the rest of the groups).
+#: ``acb_common.exact_mean`` holds the same context for a mean. The default
 #: context has 28 digits, so a mean of 1e22 or more raises on ``quantize``.
 #: A Postgres numeric is exact, and so is this. A number past 1,000 digits
 #: raises, and :func:`run_query` turns that into the failed text.
@@ -450,12 +451,9 @@ def _figure(value: Any) -> str | None:
 
 
 def _average(total: Any, count: Any) -> str | None:
-    if not count:
-        return None
-    mean = _EXACT.divide(Decimal(total), Decimal(count)).quantize(
-        Decimal("0.000001"), context=_EXACT)
-    text = format(mean.normalize(_EXACT), "f")
-    return text
+    """The mean of a measure. DATA-3e: the one mean of
+    ``acb_common.exact_mean``, which the Salesforce mirror reader calls too."""
+    return exact_mean.mean_text(total, count)
 
 
 def _key(value: Any) -> Any:

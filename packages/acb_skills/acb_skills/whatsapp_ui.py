@@ -94,6 +94,8 @@ WITHHELD_TOOLS: frozenset[str] = frozenset({
     "show_guide",
     # STU-MAPS MAPS-1b-i: the map card draws on the web page only.
     "show_map",
+    # STU-MAPS MAPS-2 slice B (task 6297): the route card draws on the web page only.
+    "map_route",
 })
 
 #: The WhatsApp form of each web delivery tool (WS-47 parity, 2026-10-19).
@@ -125,6 +127,8 @@ WHATSAPP_FORMS: dict[str, str] = {
                   "from find_guide in words",
     "show_map": "none: WhatsApp has no map card. The assistant gives the places as a text "
                 "list of their labels",
+    "map_route": "none: WhatsApp has no map card. The assistant says the road distance and the "
+                 "drive time in words",
 }
 
 #: The most elements one reply sends. More reads as spam on a phone.

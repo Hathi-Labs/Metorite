@@ -10,7 +10,11 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const maps = vi.hoisted(() => ({ props: [] as Array<Record<string, unknown>> }));
+const maps = vi.hoisted(() => ({
+  props: [] as Array<Record<string, unknown>>,
+  /** The props of each small map that drew. */
+  small: [] as Array<Record<string, unknown>>,
+}));
 
 vi.mock("@/components/ui/MapView", () => ({
   default: (props: Record<string, unknown>) => {
@@ -19,8 +23,19 @@ vi.mock("@/components/ui/MapView", () => ({
   },
 }));
 
+// The real small map, with its props written down.
+vi.mock("./RecordPlaceMap", async (original) => {
+  const { default: Real } = await original<typeof import("./RecordPlaceMap")>();
+  return {
+    default: (props: Parameters<typeof Real>[0]) => {
+      maps.small.push(props);
+      return createElement(Real, props);
+    },
+  };
+});
+
 import { PLACE_ZOOM } from "../lib/map";
-import { followNearby, nearbyHref, placePoint } from "../lib/recordMap";
+import { followNearby, nearbyHref, placePoint, popStep } from "../lib/recordMap";
 import { placeOf } from "../lib/places";
 import { parseView } from "../lib/urlState";
 import RecordPlace from "./RecordPlace";
@@ -47,7 +62,12 @@ function group(record: Row, map: boolean, entity: "leads" | "deals" = "leads"): 
   return renderToStaticMarkup(createElement(RecordPlace, { entity, record, saving: false, map, onPatch: vi.fn() }));
 }
 
-function sheet(entity: "leads" | "contacts" | "organizations" | "deals", record: Row, map = false): string {
+function sheet(
+  entity: "leads" | "contacts" | "organizations" | "deals",
+  record: Row,
+  map = false,
+  onNearby?: () => void,
+): string {
   const nothing = vi.fn();
   return renderToStaticMarkup(
     createElement(RecordSheet, {
@@ -60,6 +80,7 @@ function sheet(entity: "leads" | "contacts" | "organizations" | "deals", record:
       saving: false,
       tab: "overview",
       map,
+      onNearby,
       order: null,
       onStep: nothing,
       onClose: nothing,
@@ -83,6 +104,7 @@ function headerLine(html: string): string | null {
 
 beforeEach(() => {
   maps.props = [];
+  maps.small = [];
 });
 
 describe("the place line under the record name", () => {
@@ -111,12 +133,26 @@ describe("the small map of the Place group", () => {
   it("draws one still pin at the point, at PLACE_ZOOM, on the flag", () => {
     const html = group({ id: "1", place: WHITEFIELD }, true);
     expect(html).toContain("data-record-place-map");
-    expect(html).toContain("pointer-events-none");
+    // The part owns the stillness (CRX 11e-b).
+    expect(maps.props[0].still).toBe(true);
     expect(maps.props).toHaveLength(1);
     expect(maps.props[0].markers).toEqual([{ id: "record", lat: 12.9698, lng: 77.75, approximate: false }]);
     expect(maps.props[0].view).toEqual({ lat: 12.9698, lng: 77.75, zoom: PLACE_ZOOM });
     expect(maps.props[0].cluster).toBe(false);
     expect(maps.props[0].label).toBe(`Map of ${LINE}`);
+  });
+
+  it.each(["leads", "contacts", "organizations"] as const)("draws on the sheet of %s with a point", (entity) => {
+    expect(sheet(entity, { place: WHITEFIELD }, true)).toContain("Customers nearby");
+    expect(maps.props).toHaveLength(1);
+  });
+
+  it("leaves the stillness to the part, with no rule for the DOM of MapLibre", () => {
+    const small = readFileSync(join(__dirname, "RecordPlaceMap.tsx"), "utf-8");
+    expect(small).not.toMatch(/\[&|canvas|maplibregl|MutationObserver/);
+    const part = readFileSync(join(__dirname, "../../../components/ui/MapView.tsx"), "utf-8");
+    expect(part).toContain("interactive: !latest.current.still");
+    expect(part).toContain('phase === "ready" && !still');
   });
 
   it("draws a hollow pin and the approximate words for a point that is not the PIN's", () => {
@@ -194,6 +230,14 @@ describe("Customers nearby", () => {
     expect(order).toEqual([]);
   });
 
+  it("reaches the small map from the sheet, which moves the map", () => {
+    // Without it the press changes the address, and a map on screen stays.
+    const told = vi.fn();
+    sheet("organizations", { place: WHITEFIELD }, true, told);
+    expect(maps.small).toHaveLength(1);
+    expect(maps.small[0].onNearby).toBe(told);
+  });
+
   it("the page draws the map again on that press", () => {
     // `MapLayout` reads its camera from the address once. Without a new key, a
     // press from a record over the Companies map moves nothing.
@@ -203,6 +247,23 @@ describe("Customers nearby", () => {
     // lets the old map write its camera back.
     expect(page).toContain("if (mapJump.pending && !view.record) setMapJump(");
     expect(page).toMatch(/<MapLayout[\s\S]{0,200}key=\{mapJump\.key\}/);
+  });
+
+  it("Back moves the map once the page holds the popped entry", () => {
+    const popped = "19.07,72.87,10";
+    const old = { lat: 12.9698, lng: 77.75, zoom: 12 };
+    const back = { lat: 19.07, lng: 72.87, zoom: 10 };
+    // The view prop still holds the old entry: a move now would write it over the new one.
+    expect(popStep(popped, old, "12.9698,77.75,12")).toBe("wait");
+    expect(popStep(popped, null, null)).toBe("wait");
+    expect(popStep(popped, back, "12.9698,77.75,12")).toBe("move");
+    expect(popStep(popped, back, popped)).toBe("stay");
+  });
+
+  it("the layout listens for Back and Forward", () => {
+    const layout = readFileSync(join(__dirname, "MapLayout.tsx"), "utf-8");
+    expect(layout).toContain('window.addEventListener("popstate", onPop)');
+    expect(layout).toContain("popStep(popped, view, cameraRef.current)");
   });
 
   it("reads a place with half a point as no point", () => {

@@ -12,7 +12,7 @@
  * - A point with `colorBy` takes a status token (`statusAccent.ts`) or a categorical slot
  *   (`categorical.ts`, `hashSlot`). A caller names a key, never a colour.
  */
-import { hashSlot } from "@/lib/categorical";
+import { hashSlot, rankSlot } from "@/lib/categorical";
 import { resolveHue, type AccentHue } from "@/lib/statusAccent";
 
 import type { MapColorBy, MapMarker, MapMode, MapToken, MapTokens } from "./types";
@@ -207,9 +207,20 @@ export function mapPalette(read: MapTokens, resolve?: ColorResolver): MapPalette
 /** The colour of one point, from `colorBy`. A value that is missing takes the plain point colour. */
 export function pointColor(marker: MapMarker, colorBy: MapColorBy | undefined, palette: MapPalette): string {
   if (!colorBy) return palette.point;
-  const raw = marker.props?.[colorBy.key];
+  let raw = marker.props?.[colorBy.key];
+  // A point with no rank paints as before ranks: the hash of its value.
+  if (colorBy.scale === "rank" && colorBy.fallback && (raw === undefined || raw === null || String(raw).trim() === "")) {
+    const value = marker.props?.[colorBy.fallback];
+    if (value !== undefined && value !== null && String(value).trim() !== "") {
+      return palette.token(`cat-${hashSlot(String(value)) + 1}` as MapToken);
+    }
+  }
   if (raw === undefined || raw === null || String(raw).trim() === "") return palette.token("muted-foreground");
   const value = String(raw);
   if (colorBy.scale === "status") return palette.token(HUE_TOKENS[resolveHue({ color: value, stageType: value, name: value })]);
+  if (colorBy.scale === "rank") {
+    const slot = rankSlot(Number(value));
+    return palette.token(slot === null ? "muted-foreground" : (`cat-${slot + 1}` as MapToken));
+  }
   return palette.token(`cat-${hashSlot(value) + 1}` as MapToken);
 }

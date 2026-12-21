@@ -39,7 +39,7 @@ import { useSession } from "next-auth/react";
 
 import { useAccess } from "@/components/AccessProvider";
 import { hasCapability } from "@/lib/access";
-import { AppHomeFrame, type AppHomeFrameProps } from "@/components/appHome/AppHomeFrame";
+import { AppHomeFrame, HomeOwn, type AppHomeFrameProps } from "@/components/appHome/AppHomeFrame";
 import { OpenOnControl } from "@/components/appHome/OpenOnControl";
 import { homeGate, regionError, type HomePlace, type RegionRead } from "@/components/appHome/model";
 import { SkeletonRows } from "@/components/ui/Skeleton";
@@ -70,6 +70,7 @@ import {
   needsRows,
   newDealLabel,
   placeTiles,
+  placesFilledLines,
   recentEmpty,
   recentRows,
   type CrmHomeBody,
@@ -94,6 +95,21 @@ function fromHome<T>(
     hasMore: read.body && hasMore ? hasMore(read.body) : false,
     refresh: read.refresh,
   };
+}
+
+/** CRX 11b-1: how many records of each list name a place. */
+function PlacesFilled({ lines }: { lines: ReadonlyArray<{ key: string; text: string }> }) {
+  return (
+    <HomeOwn title="Places filled">
+      <ul data-home-places-filled="" className="flex min-w-0 flex-wrap gap-x-6 gap-y-1 rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground glass:border-transparent glass:bg-secondary">
+        {lines.map((line) => (
+          <li key={line.key} className="min-w-0 break-words">
+            {line.text}
+          </li>
+        ))}
+      </ul>
+    </HomeOwn>
+  );
 }
 
 export default function CrmHome() {
@@ -157,6 +173,9 @@ export default function CrmHome() {
   const newDeal = newDealLabel(labels);
   const goNewDeal = () => pushView(NEW_DEAL_HREF);
   const empty = body ? isEmptyCrm(body) : false;
+  // CRX 11b-1: no line without `places_filled` of the read (flag off, Mirror).
+  const filled = body && !empty ? placesFilledLines(body, words) : [];
+  const placesLine = filled.length ? <PlacesFilled lines={filled} /> : null;
 
   const props: AppHomeFrameProps = {
     header: {
@@ -203,8 +222,18 @@ export default function CrmHome() {
       },
     },
     own: savedFunnels && body && memberScope
-      ? { what: "the saved funnels", node: <HomeFunnels zone={body.crm_zone} memberScope={memberScope} /> }
-      : null,
+      ? {
+          what: "the saved funnels",
+          node: (
+            <>
+              {placesLine}
+              <HomeFunnels zone={body.crm_zone} memberScope={memberScope} />
+            </>
+          ),
+        }
+      : placesLine
+        ? { what: "the places", node: placesLine }
+        : null,
     needs: {
       read: fromHome(read, (b) => needsRows(b, words, now), "what needs you", needsHasMore),
       all: MY_DAY_HREF,

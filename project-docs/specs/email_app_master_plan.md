@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** Specified, not built. Dark behind `EMAIL_APPROVAL_ASK_ORGS` (empty). One boolean mark on a Needs Reply thread, from the same `decide` request as the thread status. No fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
+
 > **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Built on branch `chatfix-6226-parked-approve`, not merged. It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
 
 > **Dated 2026-12-11, no read shows or stores the text of another IMAP mail (task 6066, Rung 0, §10.4.12).** Built on branch `imap-uid-6066`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_checked_read.py`.
@@ -23,6 +25,10 @@
 > Each other text keeps the preview and the text box of PR 1. Examples are `__init__`, `<`, `&`, a star in prose, a table and a heading. An edit writes back only the blocks that changed, so the other blocks keep their bytes. A link click while reading opens the link. The state stays `body_markdown`, and the held card sends plain text. Fences: `src/lib/mailRich.test.ts`, `tests/unit/test_email_rich_parity.py` and `e2e/email-redraft.spec.ts`.
 
 > **Dated 2026-12-07, the health check covers the Zoho Books dataset store (DIG-6c, task 5480, §24.2d).** Built on branch `dig6c-books-5480`, not merged. Dark behind `ZOHO_BOOKS_HEALTH_ORGS` (off). The `zoho_books` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Its rows are the fetched rows of DATA-2a (task 5408). Books has five classes, each `log`, and no migration. The five reads live in `gateway/datasets/store.py`, the one module that names the dataset tables. Fence: `tests/unit/test_zoho_books_health_r8.py` (R8). `PENDING` of the coverage fence is now empty.
+
+> **Dated 2026-12-06, the database refuses an empty mail row (DIG-7a, task 5258, §24.4).** Built on branch `devx-5258`, not merged, with no flag. Migration 787 adds the CHECK `email_messages_not_empty_shell` `NOT VALID`, with exemption E for an id of the EWS form.
+>
+> Before the CHECK, the file deletes each row that the CHECK refuses and that no other row points at (§24.9c item 12). It runs no VALIDATE, and DIG-7b (task 5393) validates later. The merge waits for a production read that finds no linked row outside E (§24.9c). Fence: `tests/unit/test_email_messages_shell_check_r8.py` (R8).
 
 > **Dated 2026-12-06, the health check covers the Salesforce store (DIG-6d, task 5257, §24.2c).** Built on branch `dig6c-books`, not merged. Dark behind `SALESFORCE_HEALTH_ORGS` (off). The `salesforce` entry joins `gateway/mail_health.STORES`, and the one DIG-2 job reads it. Salesforce has five classes, each `log`, and no migration. Fence: `tests/unit/test_salesforce_health_r8.py` (R8). Zoho Books keeps no rows today, so it stays in the `PENDING` list of the coverage fence until DATA-2a (task 5398).
 
@@ -5076,6 +5082,13 @@ content. So each chat answers that it cannot read a file.
    - **15 MB in.** The route checks `size_bytes` of the row before the provider fetch, and answers
      413 above 15 MB. It checks the length of the bytes again after the fetch and after a cache
      hit. Outlook sends the file as base64 JSON (`outlook.py` ~:2209-2217).
+   - **100 MB in, behind a flag (task 6227, built, dark).** With
+     `EMAIL_LARGE_ATTACHMENT_READ_ORGS` on, a file of more than 15 MB and at most 100 MB reads.
+     The provider writes it to a temp file in chunks. The confined child of task 6072 reads it,
+     with larger caps in its spec. One large read runs at a time, with no bytes cache and no OCR.
+     Only a request of the route (the chat) reads a large file. The reply drafter keeps the 413.
+     The read ends within 50 s of the start of the route.
+     Fence: `tests/unit/test_email_attachment_large_read.py`.
    - **48,000 characters out (20,000 until 2026-12-10, task 5890).** `truncated` says when the route cut the text.
 6. **No guess for an unknown type.** The résumé fallback decodes an unknown type as UTF-8. The new
    route never does that. The bytes of a zip or an image would reach the model as noise.
@@ -19118,6 +19131,7 @@ owner's, except where a row says "agent decision".
 | **D-EM-73** | **Background work that changes a mailbox shows in the sync banner.** It extends D-EM-58 from a sync to a run of the rules over older mail (EM-S11), and then to the cleaner sweep (EM-S11b). One row for each mailbox. The end is honest: done, failed or stopped, and never "done" for a run that a restart ended. A test run shows no row. (Owner, 2026-11-14, task 3165.) |
 | **D-EM-74** | **A member can extend the window of a mailbox after the connect.** This holds for Gmail, Outlook and IMAP. The extension only moves the start earlier. The bound of 24 months of D-EM-56 stays. The imported history gets no rules and no Insights unless the member starts them, which amends D-EM-50 for that mail. *Amended by D-EM-76 (owner, 2026-12-08): Insights reads the history. The rules still do not.* It adds a preset of 24 months to the choices of D-EM-54. The dialog shows no estimate until HIST-1, which amends D-EM-57 for that time. (Owner, 2026-12-05, epic 5260. The history predicate and the amendments of D-EM-54 and D-EM-57 are agent decisions.) §14.4.5b holds the design. |
 | **D-EM-75** | **The default rules run by default.** A mailbox gets the preset rules once, after its first sync, with no member act. Auto-run reads ON for a mailbox with no settings row for every provider, Gmail too. A stored choice still wins, so a member's OFF stays OFF. A member who deletes the rules never gets them again. The seeded rules act only on mail that arrives after the seed, and never on history (D-EM-74). Reply drafting stays OFF until the member turns it on (D-EM-6). This reverses point 3 of the decision of 2026-11-08 (task 2267) and amends D-EM-15. (Owner, 2026-12-08, task 5636. The one-time mark and the flag are agent decisions.) §12.3.13.7 holds the design. |
+| **D-EM-76** | **The thread of an IMAP mail is the root of its conversation (task 5648, 2026-12-08).** The IMAP parse reads `References` and `In-Reply-To`. The insert takes the thread of a stored reference, and a late parent pulls its replies in. Outlook and Gmail keep the provider thread. Dark behind `EMAIL_IMAP_THREADING_ORGS`. §25 |
 
 ### 14.4 The design
 
@@ -25274,6 +25288,8 @@ decision.
 
 **Status.** Specified on 2026-12-05 under task 5251 (DIG-0). DIG-1 (task 5252) built the refusal at the upsert seam on 2026-12-05, PR 3878: `persist.refusal_class`, fenced by `tests/unit/test_email_persist_refuse.py` (R8). DIG-2 (task 5253) built the health check dark on 2026-12-05: `gateway/mail_health.py`, fenced by `tests/unit/test_mail_health_r8.py`. `MAIL_HEALTH_ORGS` stays off until DIG-Q1. An Opus spec-auditor gave GO-NARROWED for DIG-2, and this text holds its narrowings N1 to N12. DIG-1 to DIG-7 build from this section. DIG-4 (task 5255) built the documented provider shapes and their parser tests on 2026-12-05, fenced by `tests/unit/test_mail_provider_fixtures.py`. Recorded shapes wait for DIG-5. DIG-6a (task 5257) built the CRM store of the health check dark on 2026-12-06 (§24.2a), behind `CRM_HEALTH_ORGS`. DIG-6b (task 5257) built the Calendar store dark on 2026-12-06 (§24.2b), behind `CALENDAR_HEALTH_ORGS`. DIG-6d (task 5257) built the Salesforce store dark on 2026-12-06 (§24.2c), behind `SALESFORCE_HEALTH_ORGS`. DIG-6c (task 5480) built the Zoho Books store dark on 2026-12-07 (§24.2d), behind `ZOHO_BOOKS_HEALTH_ORGS`.
 
+DIG-3 (task 5254) merged as PR 3825: each mail list orders `NULLS LAST`, with migration 635. DIG-3b (task 5268) merged as PR 3881, with migration 639. DIG-4a (task 5378) merged as PR 3893: an Outlook draft with no `receivedDateTime` gets a date. DIG-7a (task 5258) built migration 787 on 2026-12-06: the CHECK `email_messages_not_empty_shell`, `NOT VALID`, fenced by `tests/unit/test_email_messages_shell_check_r8.py` (R8). Its merge waits for the production read of §24.9c.
+
 ### 24.0 The answer, in six rules
 
 1. **A stored mail row obeys six invariants** (§24.2). Each invariant has one class key, one predicate and one severity for each provider.
@@ -25489,7 +25505,14 @@ One field with a value keeps the message, so each real draft passes. The predica
 
 **DIG-3 (the list).** Each query of a mail list orders `received_at DESC NULLS LAST`. A source fence fails a new list query that orders `received_at DESC` without `NULLS LAST`. A row with no date shows "No date", never "now". The indexes `(account_id, folder, received_at DESC)` and `(account_id, received_at DESC)` put NULLs first. So DIG-3 runs `EXPLAIN` on the largest seeded mailbox, and it changes an index when a sort replaces the index scan.
 
-**DIG-7 (the database).** A CHECK constraint refuses an empty shell row. The CHECK must not be stricter than the DIG-1 predicate above, or the database refuses a row that the seam keeps, such as a real draft. DIG-7 adds it `NOT VALID` first. `VALIDATE CONSTRAINT` runs in a later release, after the clean-up of the 23 rows (R6).
+**DIG-7 (the database).** The CHECK constraint `email_messages_not_empty_shell` refuses an empty shell row. DIG-7 has two slices (§24.7). DIG-7a (task 5258) adds the CHECK `NOT VALID`. DIG-7b (task 5393) runs `VALIDATE CONSTRAINT` in a later release (R6).
+
+- **Never stricter than the seam.** The CHECK must not be stricter than `persist.refusal_class`, or the database refuses a row that the seam keeps, such as a real draft. Each term of the CHECK reads one term of the DIG-1 predicate. Each term has a `COALESCE`, because a CHECK passes on a NULL result. A recipient whose address is not a string passes the CHECK. So the CHECK is weaker there, and the rule permits that.
+- **The attachment bind.** `persist._message_params` binds `has_attachments` as `bool(msg.has_attachments or msg.attachments)`. The seam keeps a mail that has only an attachment list. Without this bind, the row would get `has_attachments` false, and the CHECK would refuse it.
+- **Exemption E.** Postgres checks a `NOT VALID` CHECK on each later INSERT and UPDATE of a row. A CHECK cannot tell an INSERT from an UPDATE. Postgres checks the whole new row, even when the UPDATE changed only an unrelated column. On production, 8 Microsoft stub rows with no twin stay after migration 634 (task 5289, read on 2026-12-06 at 06:36 UTC). Each has no date, and its id holds `/` or `+`. `persist._update_known_state` writes `is_read` and `is_flagged` on such a row. Without an exemption, the sync of that mailbox would fail on each cycle.
+- **The term of E.** So the CHECK passes a row whose id has the EWS form: `strpos(provider_message_id, ':') = 0 AND provider_message_id ~ '[/+]'`. E makes the CHECK weaker than the seam, and the rule permits that. An IMAP id `<mailbox>:<uid>` holds a `:`, so the CHECK still holds for each IMAP row. E opens no insert path. The Outlook parse marks an item with such an id `update_only` (task 5248), and `upsert_message` never inserts it.
+- **ON CONFLICT.** `INSERT ... ON CONFLICT` checks the proposed row before the conflict test. So an insert of a shell with `DO NOTHING` also raises. That is safe, because DIG-1 refuses a shell before any SQL.
+- **What DIG-7a does not do.** It runs no VALIDATE, and its one row write is the repair of §24.9c item 12. That repair deletes only a row that the CHECK refuses and that no other row points at. It adds no trigger. It does not change the predicates of `mail_health`. DIG-7b validates only after a production read shows 0 rows outside E.
 
 ### 24.5 The done rule for every synced store
 
@@ -25527,7 +25550,8 @@ One field with a value keeps the message, so each real draft passes. The predica
 | DIG-NUL-2 | 5528 | BUILT 2026-12-07. A batch writes in one savepoint, not one for each mail. The strip removes each lone surrogate too. A slot timeout logs `db.background_slot_timeout` and has text | HIGH | AGENT-SAFE | DIG-NUL | 0 |
 | DIG-5 | 5256 | A live canary mailbox for each provider, checked each day | owner step, then STANDARD | OWNER-GATE (the owner makes the mailboxes) | DIG-2 | 1 |
 | DIG-6 | 5257 | `STORES` covers CRM, Calendar, Zoho Books and Salesforce, and the coverage fence. DIG-6a built the registry, the CRM store (§24.2a) and the fence on 2026-12-06, dark behind `CRM_HEALTH_ORGS`. DIG-6b built the Calendar store (§24.2b) on 2026-12-06, dark behind `CALENDAR_HEALTH_ORGS`. DIG-6d built the Salesforce store (§24.2c) on 2026-12-06, dark behind `SALESFORCE_HEALTH_ORGS`. DIG-6c (task 5480) built the Zoho Books store (§24.2d) on 2026-12-07, dark behind `ZOHO_BOOKS_HEALTH_ORGS`, over the dataset rows of DATA-2a | STANDARD | AGENT-SAFE | DIG-2 | 2 |
-| DIG-7 | 5258 | The CHECK constraint, `NOT VALID`, then validated | HIGH, migration | AGENT-SAFE to build. The VALIDATE waits for the clean-up | DIG-1, the clean-up | 2 |
+| DIG-7a | 5258 | Migration A: the CHECK constraint `email_messages_not_empty_shell`, `NOT VALID`, with exemption E, the repair of unlinked shells and the attachment bind (§24.4, §24.9c) | HIGH, migration | AGENT-SAFE to build. The merge waits for the production read of §24.9c | DIG-1 | 2 |
+| DIG-7b | 5393 | Migration B: `VALIDATE CONSTRAINT email_messages_not_empty_shell` | HIGH, migration | AGENT-SAFE to build | A production read that shows 0 rows outside E | 2 |
 | Demo | 5259 | The owner sees a broken row refused, sorted last and filed on the board within an hour | — | owner | DIG-1, DIG-2, DIG-3 | 1 |
 
 The demo of rung 0 is the empty Inbox top: the owner's Inbox shows no row with no date first (DIG-3) and the hourly check reads zero (DIG-2). The demo of rung 1 is task 5259. The demo of rung 2 is the coverage fence red on a store with no check (DIG-6). DIG-4, DIG-5 and DIG-6 get their own done-when in this section before dispatch.
@@ -25655,3 +25679,316 @@ timeout 300 uv run python scripts/affected_tests.py --gate --base origin/main
 ```
 
 A skip in `test_mail_provider_fixtures.py` is a fail. The last command must list that file in `files`. Read it only for that, and do not run the set.
+
+### 24.9c Acceptance of DIG-7 (Migration A)
+
+DIG-7a is task 5258. The R8 file is `tests/unit/test_email_messages_shell_check_r8.py`. It finds the migration by its content, never by its number (R1).
+
+1. After the ladder applies the file, `pg_constraint` holds `email_messages_not_empty_shell` with `convalidated` false. A second run of the file changes nothing.
+2. A raw INSERT of an empty shell raises `CheckViolation`. The test tries three ids: a Gmail hex id, the IMAP id `INBOX/Sub:12` and the Graph REST id `AAMk...-a_b=`.
+3. Parity. The test inserts each case of §24.9a item 4 with `persist._INSERT` and `persist._message_params`. It skips the seam on purpose. It adds the Gmail `[DELETED]` marker. It also adds a mail with only one of these: Cc, Bcc, a snippet, `body_html` or an attachment. The INSERT passes each time that `refusal_class(msg)` gives None.
+4. A stub with an EWS id (`AAMk.../a+b=`) inserts. Then the test sends a task 5248 stub with `isRead` to `upsert_message`. It updates that row and returns True.
+5. The test drops the CHECK in its private copy. It inserts a shell that is not in E, and it runs the file again. Then `UPDATE ... SET is_read = true` on that row raises `CheckViolation`. This proves the hazard of §24.4.
+6. `VALIDATE CONSTRAINT` passes when each shell is in E. It fails when the shell of item 5 is there. The test runs it inside a transaction that it rolls back.
+7. The drafting upsert (`drafting._upsert_local_draft`) of an empty draft passes, because it writes `received_at = now()` on insert and on update.
+8. Each case gives the same result under a bound tenant, with FORCE RLS.
+9. A unit test pins the attachment bind of `persist._message_params`.
+10. The fixtures that the CHECK refuses get a valid shape. In `test_mail_health_r8.py`, the shell of `_seed_file_classes` gets an id in E, and its expected refs gain `("shell", "bad_id_form")`. DIG-2 acceptance item 2 still holds. In `test_email_outlook_stub_rows.py`, the draft of `TestRepairMigration` gets one To recipient. Migration 634 does not read recipients, so the draft still tests condition 7 of 634. Both files pass with no skip.
+11. `tests/fences.json` lists the R8 file in `r8.must_run`. A skip in it is a fail.
+12. The repair. The file first deletes each row that the CHECK refuses and that no other row points at. The links are each single-column foreign key to `email_messages(id)`, the soft links of migration 634 and `pm_tasks.origin->>'email_id'`. The test drops the CHECK and inserts four rows. Row 1 is a Microsoft shell with a Graph id and no link. Row 2 is the same shell with a link in `email_thread_status`. Row 3 is a shell in E, and row 4 is a real mail. After the file runs, only row 1 is gone, and a second run deletes nothing. The gate read of §24.14 shows the same counts before and after.
+
+In item 5, the planted shell gets a link, so it stays.
+
+A static test reads the repair predicate and the CHECK body from the file, and it compares them term for term. A drift would delete a row that the CHECK keeps. An R8 test also runs the file as the role with no BYPASSRLS. With no tenant bound, that role sees no row, so the loop over organizations does the delete.
+
+**The merge gate.** Before the pull request merges, a person allowed on production runs the read of §24.14. It counts the rows that break the whole CHECK, term E included, by provider. A row in E passes the CHECK, so the read does not count it.
+
+The read splits each counted row by its links. The repair deletes a row with no link at deploy, so that row does not stop the merge. One row with a link stops the merge, because the repair keeps it. Any UPDATE of that row would fail after the deploy.
+
+The read also shows the count of E rows for each provider. That count is information only. A lane may not run this read.
+
+**The gate of 2026-12-06.** The first read, at 09:20 UTC, found 1 Microsoft row outside E. It is in the inbox, with no date, "(no subject)" and no attachment. Its Graph id has no `/` or `+`. The repair of item 12 was added for that row.
+
+**Non-goals of DIG-7a.** It runs no VALIDATE. It adds no trigger. It does not change the predicates of `mail_health`. Its one row write is the repair of item 12.
+
+### 24.14 Verify commands of DIG-7
+
+Run one pytest process at a time, under `timeout`. Never use `-n`, and never name a directory. A hermetic run may use `unshare -rn uv run --frozen --no-sync pytest`.
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest tests/unit/test_email_messages_shell_check_r8.py -q -rs
+timeout 1800 uv run pytest tests/unit/test_email_persist_refuse.py tests/unit/test_email_outlook_stub_rows.py tests/unit/test_mail_health_r8.py tests/unit/test_email_upsert_guard.py tests/unit/test_email_list_nulls_last_r8.py -q -rs
+timeout 600 uv run pytest tests/unit/test_migration_prefixes.py tests/unit/test_migration_reservation.py tests/unit/test_tenant_coverage.py tests/unit/test_fence_lists.py tests/unit/test_r8_owner_parity_static.py tests/unit/test_triggers_off_r8.py -q
+timeout 120 uv run ruff check apps/services/email_ingestion/email_ingestion/persist.py tests/unit/test_email_messages_shell_check_r8.py tests/unit/test_mail_health_r8.py tests/unit/test_email_outlook_stub_rows.py
+```
+
+A skip in an R8 file is a fail. pr-check also runs the migration ladder.
+
+**The read of the merge gate.** Only a person allowed on production runs it. `email_messages` has FORCE RLS, so a role with no tenant bound sees no row, and the read then gives a false zero. Run it as a role with BYPASSRLS, or once for each organization after `set_config('app.tenant_id', <org>, true)`, as migration 634 does.
+
+```sql
+SELECT a.provider,
+       count(*) FILTER (WHERE e_row IS FALSE AND linked)     AS rows_failing_check,
+       count(*) FILTER (WHERE e_row IS FALSE AND NOT linked) AS rows_the_repair_deletes,
+       count(*) FILTER (WHERE e_row)                         AS rows_in_e
+  FROM (SELECT m.*,
+               (strpos(m.provider_message_id, ':') = 0 AND m.provider_message_id ~ '[/+]') AS e_row,
+               (   EXISTS (SELECT 1 FROM email_attachments     l WHERE l.message_id = m.id)
+                OR EXISTS (SELECT 1 FROM email_embeddings      l WHERE l.message_id = m.id)
+                OR EXISTS (SELECT 1 FROM email_executed_rules  l WHERE l.message_id = m.id)
+                OR EXISTS (SELECT 1 FROM email_insights        l WHERE l.message_id = m.id)
+                OR EXISTS (SELECT 1 FROM email_rule_guidance   l WHERE l.message_id = m.id)
+                OR EXISTS (SELECT 1 FROM email_scheduled_sends l WHERE l.draft_id = m.id)
+                OR EXISTS (SELECT 1 FROM email_contacts        l WHERE l.source_message_id::text = m.id::text)
+                OR EXISTS (SELECT 1 FROM email_thread_status   l WHERE l.last_message_id::text = m.id::text)
+                OR EXISTS (SELECT 1 FROM email_rule_patterns   l WHERE l.message_id::text = m.id::text)
+                OR EXISTS (SELECT 1 FROM calendar_entries      l WHERE l.mail_message_id::text = m.id::text)
+                OR EXISTS (SELECT 1 FROM email_send_log        l WHERE l.draft_id::text = m.id::text)
+                OR EXISTS (SELECT 1 FROM pm_tasks l WHERE l.origin->>'email_id' = m.id::text)) AS linked
+          FROM email_messages m) m
+  JOIN email_accounts a ON a.id = m.account_id
+ WHERE (    m.received_at IS NOT NULL
+         OR COALESCE(m.internet_message_id, '') <> ''
+         OR COALESCE(m.from_address->>'email', '') <> ''
+         OR COALESCE(m.subject, '') NOT IN ('', '(no subject)')
+         OR COALESCE(m.body_text, '') <> ''
+         OR COALESCE(m.body_html, '') <> ''
+         OR COALESCE(m.snippet, '') <> ''
+         OR COALESCE(m.to_addresses,  '[]'::jsonb) @? '$[*].email ? (@.type() != "string" || @ != "")'
+         OR COALESCE(m.cc_addresses,  '[]'::jsonb) @? '$[*].email ? (@.type() != "string" || @ != "")'
+         OR COALESCE(m.bcc_addresses, '[]'::jsonb) @? '$[*].email ? (@.type() != "string" || @ != "")'
+         OR COALESCE(m.has_attachments, false)) IS NOT TRUE
+ GROUP BY a.provider;
+```
+
+The link list is the one of the repair in the migration, read from the R8 database on 2026-12-06. A table that is missing makes the read fail, and that is never a false zero. The merge goes on only when `rows_failing_check` is 0 for each provider. `rows_the_repair_deletes` is information: the file deletes those rows at deploy, and its NOTICE names the count. `rows_in_e` is the count of old EWS stub rows (8 on production at 2026-12-06 06:36 UTC). DIG-7b runs the same read before its VALIDATE.
+
+Known, not blocking: two hydrate writers can raise a CheckViolation on an old row that holds only `body_html`, or only `has_attachments`. They are `core.py` `_store_hydrated_body` and `transport/messages.py` near line 1040. Each runs in a savepoint or logs `get_message.hydrate_failed`, so the sync is safe. The open loses the attachment metadata of that one row.
+
+## 25. IMAP threading: a reply joins its conversation (task 5648, Rung 0, 2026-12-08)
+
+**Status:** specified 2026-12-08. The spec-auditor gave GO-NARROWED, and its five edits are in this text. Built on the branch `imapthread-5648`, not merged, dark behind `EMAIL_IMAP_THREADING_ORGS`. Tier HIGH: the ingest path, migration 786, and a data repair on production.
+
+| Slice | Gate | Rung | What |
+|---|---|---|---|
+| IMT-1 (task 5648) | AGENT-SAFE | Rung 0 | D-EM-76 rules 1 to 4, migration 786, the job script (a dry run by default), the fences. The flag stays empty |
+| IMT-2 | OWNER-GATE (`enforcement-flip`, §6 D4) | Rung 0 demo | The flag flip and the production run of §25.6, by metorite-78 |
+
+**Non-goals.** Outlook and Gmail threads. A merge of threads by subject. A re-thread of mail with no Message-ID.
+
+### 25.1 The defect
+
+On production at 12:10 UTC on 2026-12-08, IMAP mail had 1.00 mails per thread (56,300 mails, 56,210 threads). Outlook had 1.62 and Gmail had 1.30. `providers/imap.py` gives a mail its OWN Message-ID as `thread_id`. So a reply never joins the thread of its parent. The read path ignores `References`, and it reads `In-Reply-To` only when the mail has no Message-ID.
+
+The effects for the member:
+
+- `read_thread` shows one mail, not the conversation.
+- Reply Zero cannot see that a customer answered. So "awaiting reply" and the follow-ups are wrong.
+- The Email app lists each reply as its own thread.
+- A thread summary and the facts of a thread see one mail.
+
+### 25.2 The decision (D-EM-76)
+
+**D-EM-76.** The thread of an IMAP mail is the root of its conversation. Outlook and Gmail keep the thread id of the provider. The rule has four parts.
+
+1. **The references.** The IMAP parse reads `References` and then `In-Reply-To`, in that order, with no duplicate. It keeps each id as `<id>`, with its case. The list goes on the mail as `thread_refs`. Only the IMAP parse sets it. For every other provider it is `None`, and nothing in this section applies.
+2. **The key at insert.** `persist.upsert_message` looks up the stored mails of the mailbox whose `internet_message_id` is in `thread_refs`. The first match in list order gives its `thread_id`. With no match, the key is the first reference. With no reference, it is the mail's own Message-ID. A key that the rule makes is normalised: no angle brackets, no white space, lower case. A mail with no Message-ID and no reference keeps the id of before.
+3. **A parent that arrives late.** After the insert, the stored mails whose thread is the normalised own id of the new mail move to the thread of the new mail. The status row, the AI draft, the assignment and the task origins of the old thread move with them (25.4). The pull reads the thread ids only, through `idx_email_messages_thread`. It does not scan `thread_refs`, so it does not see a stored reply that joined a thread of before (`<A>`). The job of 25.3 joins that case, and it can run again at any time.
+4. **A stored thread does not change at a re-sync.** Under the flag, the update of a stored IMAP row keeps its `thread_id`. Only the rule of point 3 and the re-thread job (25.3) change it. So a re-sync never splits a thread that the job joined.
+
+5. **A reply names the mail it answers (review P1).** A thread key is the root id in lower case, so it is no Message-ID of the answered mail. When a reply names a UID, `IMAPProvider._reply_headers` reads that mail's `Message-ID` and `References` at the server (`BODY.PEEK`). `In-Reply-To` is that id, with its case, and `References` is its references with that id at the end. When the read fails, the rule of task 4965 applies. The send of a saved IMAP draft, and the new draft that replaces an edited IMAP draft, name the last reference of the old draft, which is its parent (`drafting.py`).
+
+`thread_refs` is stored in the new column `email_messages.thread_refs TEXT[]` (migration 786, nullable, expand-only). An empty array means "read, and no reference". NULL means "not read yet". The column is stored for each IMAP mail, with the flag on or off.
+
+**The flag.** `EMAIL_IMAP_THREADING_ORGS` is a reloadable `*_ORGS` list, and `*` lists each org. Its default is empty. Empty means that points 2 to 4 do not run, and `thread_id` is the id of before. The one reader is `imap_threads.imap_threading_on`. A flip is an enforcement-flip (`work_plan.md` §6 D4).
+
+### 25.3 The re-thread of stored mail
+
+`scripts/rethread_imap_mail.py` repairs the mail that is already stored. It is a dry run by default, and `--apply` writes. It refuses an org that the flag does not list, because a re-sync with the flag off writes the old ids back. It reads no body, and it prints no address and no subject.
+
+1. **Read the headers.** For each IMAP mailbox of the org, it takes the rows with `thread_refs` NULL and a Message-ID, in batches. It asks the server for `BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)]` of each UID, so the mail stays unread. It writes `thread_refs` only when the Message-ID of the answer matches the stored `internet_message_id`. Otherwise (a UID that is gone, or a new UIDVALIDITY), it writes an empty array, and the mail keeps its own thread. The job prints that count as `no_answer`. Each id goes through `storable`, so a byte that Postgres refuses never stops a batch (task 5528). `--max-mails` bounds one run. A run that stops resumes at the next NULL row.
+2. **Join the threads.** The job joins a mailbox only when it has no NULL row left. In memory, for one mailbox at a time, the job joins each mail to each of its references (union-find). The key of a group is `own_key` of its oldest mail: the first reference of that mail, else its own id, normalised, with NO lookup. The oldest is the least `(received_at, id)`. Each row whose key changes moves, with the side rows of 25.4.
+
+   The job normalises the key of almost each thread of before (`<A>` becomes `a`). So on the largest tenant it rewrites about 56,000 rows and their side rows, one time.
+
+A second run with no new mail changes nothing. **Run the job a second time after the first `--apply`.** A mail that the sync stores during the run takes the thread of before, and the second run joins it.
+
+`--apply` needs `--backup <file>`. The file opens before the first write. The job appends each side row that it deletes (25.4) to that file, as one JSON line, and syncs it to disk BEFORE the commit of the join. So a copy that fails rolls the join back. The dry run writes the join in a savepoint and rolls it back, so it prints `side_rows_deleted` before anything is lost. History mail stays history, because `history_sql` reads the dates of each message and not its thread (HIST-2b).
+
+### 25.4 The rows that follow a thread
+
+When the last mail of a thread moves to another thread:
+
+- **`email_thread_status`.** If the target thread has no status row, the NEWEST row of the old threads (by `last_message_at`) takes the new key. Each other old row is deleted, and the job keeps a copy (25.3). The kept row names a `last_message_id` that is not the latest mail of the joined thread, so `_maybe_classify_threads` determines it again, under its own floor and its own Auto-run rule. The job sends no label and calls no model.
+- **`email_ai_drafts`.** The same rule, newest by `created_at`.
+- **`email_thread_assignments`.** The same rule, newest by `assigned_at`.
+- **`pm_tasks.origin`.** A task made from a mail holds `origin.email_id` (the row id) and `origin.thread_id`. Each moved mail sets `origin.thread_id` of its tasks to the new key, so the digest and the task card still find the thread.
+- **Not moved, on purpose.** `email_executed_rules`, `email_rule_patterns` and `email_rule_guidance` hold `thread_id` next to `message_id`, as the record of where a run or a pattern came from. Each reader joins on `message_id`. `snoozed_until` is a column of each message, so a joined thread can be snoozed in part. That is the same as for an Outlook thread.
+
+**The cost for Reply Zero.** Each moved status row names an old `last_message_id`. So `_maybe_classify_threads` (`replyzero.py`) determines the thread again, at most its cap in each cycle. A thread with its latest mail above the floor of the oldest enabled rule can cost one model call and one IMAP label write. A thread below the floor is not selected.
+
+### 25.5 Fences (R7)
+
+- `tests/unit/test_imap_threading.py`: the parse (the list order, the case, the duplicates) and the key rule. A conversation of an original, a reply, a reply to the reply, and a parent that arrives late gives ONE thread. The flag is empty by default, and it has one reader.
+- `tests/unit/test_imap_threading_r8.py` (R8, real Postgres, the non-privileged role): the insert rule, the late parent with its status row, a re-sync that keeps the thread, the flag off as before, Outlook untouched, the re-thread job twice with the same result, and the job bound to its tenant.
+- **Reply Zero (in place of a check on the local stack).** `dev_up.sh` has no IMAP server. So an R8 test sends the sent original and then the customer's reply through `upsert_message` with the flag on. It asserts ONE thread, and that the status row of the thread names a message that is not the latest, so `_backfill_candidates_sql` selects the thread again.
+
+**Verify with:**
+
+```bash
+export METORITE_SCRATCH_SLOT=<n>
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest -n 2 -q -rs tests/unit/test_imap_threading.py tests/unit/test_imap_threading_r8.py tests/unit/test_email_upsert_guard.py tests/unit/test_email_imap_folder_ids.py
+timeout 120 uv run ruff check apps/services/email_ingestion/email_ingestion/imap_threads.py scripts/rethread_imap_mail.py
+```
+
+A skip in the R8 file is a fail.
+
+### 25.6 After the merge (metorite-78)
+
+1. Put the org of the largest IMAP tenant in `EMAIL_IMAP_THREADING_ORGS` (an enforcement-flip, owner approval).
+2. On the box: `uv run python scripts/rethread_imap_mail.py --org <uuid>` (dry run). Read `side_rows_deleted` and `no_answer`. Then run it with `--apply --backup <file>` until the line reads `unread_after=0 ... join=done`, and then one more time. The one UPDATE of a mailbox holds row locks on its mail for a few seconds, and the sync of that mailbox waits.
+3. Check that the mails per thread of the IMAP mail rise above 1.0 (the query of 25.1).
+
+### 25.7 Known limits
+
+- A client that sends a broken `References` header (an id of another conversation) joins the two threads. Union-find cannot undo it.
+- A mail with no Message-ID and no reference keeps a thread of its own.
+- **`thread_refs` is not in the storage meter.** It is in `storage.MESSAGE_DERIVED_COLUMNS`, as `fts` is, because the job fills it with no choice by the member.
+- **A new IMAP reply draft before its next sync.** The app stores a local draft with no `thread_refs` (`_upsert_local_draft`). Until the sync reads the draft back, an edit-and-save or a send of it names the thread key, by the rule of task 4965. The first draft that the app makes names the parent by UID, so only that short window is open. Follow-up, with the savepoint around the read in `_update_provider_draft` (review P3).
+- **The flag is one-way after `--apply`.** With the flag empty again, a re-sync writes the id of before back into a stored row (a full re-sync after a new UIDVALIDITY), and the threads split again.
+- A mail with no Message-ID is not in the job. Its thread of before is the In-Reply-To of its parent, so it can stay apart when the parent moves.
+- Before the job runs, a reply that joined a thread of before (`<A>`) and a parent that arrives later can be in two threads. The job joins them.
+- The re-thread reads one mailbox at a time over one IMAP connection. On the largest tenant, 56,300 headers take about 300 batches of 200.
+
+## 26. Approval asks in Needs Reply (AROH-APR, task 6421, 2026-12-21)
+
+**Status.** Specified 2026-12-21, not built. Verified against code on 2026-12-21 at `origin/main` `30047d763f`. Dark behind `EMAIL_APPROVAL_ASK_ORGS`, which is empty by default.
+
+**Why.** Ishaan, 2026-12-21: "Bring approval category ... so that we don't create multiple copies." A senior executive on Aroh gets 200 to 300 mails a day, and most of them name the executive on Cc only. An approval request then sinks among the other Needs Reply threads.
+
+### 26.0 The answer, in six rules
+
+1. The thread status keeps its four values. An approval ask is a mark on a Needs Reply thread, not a fifth status.
+2. The `decide` request of the thread status also asks the mark. It is one more boolean question in that request.
+3. `email_thread_status` holds the mark in one new nullable column, `approval_ask`.
+4. A reader shows the mark only when the status is `NEEDS_REPLY` and the flag lists the org.
+5. My Day shows the mark on the `needs_reply` card. Email shows it as one quick filter.
+6. With the flag off, the request, the stored row and each route answer stay as they are today.
+
+### 26.1 Scope and non-goals
+
+In scope: the mark, its column, its question, the why line and the rank of My Day, one Email quick filter, and the eval cases.
+
+Not in scope:
+
+- No fifth thread status, provider label, conversation rule or list tab.
+- No second `decide` request for a mail. In `off` and `shadow` the old status call gives no mark, and the column stays NULL.
+- No new needs kind, card kind or card component.
+- No row in `/approvals` or `/waiting`. Task 1615 (`waiting_on_me.md`) owns those lists. A later amendment of that spec may add a mail kind.
+- No backfill job. A thread gets the mark at its next status ask. A Reclassify by the member asks each thread of the Reply Zero backfill again. The new-mail floor of §10.4.8 item 7 limits that backfill. So a Reclassify fills the mark on those threads only.
+- No change to `email_insights`, and no change to the Reach class of `needs_reply`.
+
+**What the audit checked and did not reuse (2026-12-21).** No mark of an ask type exists on a mail. An "Approval" AI rule cannot fire on a thread with a status (`replyzero._determined_matches`), and it writes a provider label. `email_insights` is a separate model call per message, with its own opt-in. The capture "Task" category needs a member act. A local category can lose to a provider sync.
+
+So one column is the smallest option.
+
+### 26.2 The question
+
+1. `replyzero._status_question` adds the question `approval`, a `BooleanQuestion`, when the flag lists the tenant.
+2. True means that the mail asks the owner to approve, sanction or sign off a thing. Examples are a payment, an order to buy, a quote, leave and a document.
+3. False means any other ask, a notice that an approval already happened, or no ask.
+4. With the flag on, the guidance holds one more clause. The clause is: "A Cc message that names the owner and asks for an approval is a direct ask."
+5. With the flag on, the state gets `mailbox_owner.name`, the display name of the member who owns the mailbox.
+6. `_read_status` reads the probability of `approval`. At 0.7 or more the mark is true. Under 0.7 it is false.
+7. A missing or unreadable `approval` answer gives NULL. It never voids the status.
+
+⚠️ Jev and `native_gemini_decisions` answer the whole request in one vendor call. `native_gemini` makes one vendor call for each question. On that handler the mark adds one vendor call to each status ask.
+
+### 26.3 The column and the writer
+
+1. The migration takes the next free number at build time (R1). It adds `approval_ask BOOLEAN` to `email_thread_status`, nullable, with no default and no index (R6, expand only).
+2. With the flag on, `_upsert_thread_status` writes `approval_ask` from the verdict of each decided write. With the flag off, the statement stays the same.
+3. The mark goes with the verdict to the writer. One path is `write_thread_status`. The other is `_determined_matches`, `_projection_of` and `_write_projection`.
+4. The other writers do not write the column. They are Mark done, Dismiss, Reopen, Fix, the filed FYI write, the follow-up job and the task link.
+5. Each reader shows the mark only with the status `NEEDS_REPLY`, so an old mark on a closed thread shows nowhere.
+
+### 26.4 My Day and Email
+
+1. With the flag on, `needs_reply_threads` reads a marked thread first. The digest statement stays the same.
+2. With the flag on, the cut of 15 rows in `needs._email` keeps a marked row first. Then it sorts the rows as today.
+3. With the flag on, the `needs_reply` signal holds the fact `approval_ask`. The why line is "Asks for your approval. Asked <day> at <time>." Its key is `approval_asked`.
+4. The score adds `APPROVAL_WEIGHT`, which is 6, beside the promise term. `feed_decide.old_level` does not hold it, so a judged weight keeps it. 47 plus 6 is 53: above a notification (51), below a task due today (55).
+5. `GET /email/messages/facets` gives the count `approval` for a listed org. `GET /email/messages` takes `approval=true` and keeps the mail of marked Needs Reply threads.
+6. `searchFilters.ts` gets the flag kind `approval` and the term `is:approval`. `QuickFilters.tsx` shows "Approval" after "Needs reply". The row shows a chip only with a count, so the chip stays hidden with the flag off.
+7. The chip uses the chip control and the colour tokens of `DESIGN_SYSTEM.md`. It adds no colour and no palette, bell, assistant rail or ⌘K listener (R9).
+
+### 26.5 The flag
+
+`email_approval_ask_orgs` goes in `flag_registry.py` at its sorted place, before `email_default_rules_orgs`. It holds a comma list of organization ids, or `*`. Empty means off, the default. The one reader is `gateway.routes.email.automation.approval_ask.approval_ask_on`, and it fails closed. A SIGHUP reload applies a change. A value on a box is an `enforcement-flip`.
+
+The mark needs `email.thread_status` in `on`. On Aroh production the metadata key `aroh-decide` read `on` on 2026-12-21, and `deploy/gcp/parity/decide.env` then sets `email.thread_status=on`. Read the key again before the flip (APR-5).
+
+### 26.6 Slices
+
+The rung is AROH-APR. In its demo, a new approval mail on app.aroh.si comes first among the Needs Reply cards of My Day. The Approval chip of Email finds it.
+
+| Slice | Task | Rung | What | Tier | Gate |
+|---|---|---|---|---|---|
+| APR-1 | 6424 | AROH-APR | This section, and the amendments of `my_day_feed.md` §4.4, §5.3 and §7 | LOW | AGENT-SAFE |
+| APR-2 | 6425 | AROH-APR | The question, the column, the writer, the flag, the reader and the eval cases | HIGH (migration) | AGENT-SAFE, dark |
+| APR-3 | 6426 | AROH-APR | The read order, the fact, the why line and the weight of My Day | STANDARD (shared seam) | AGENT-SAFE, dark |
+| APR-4 | 6427 | AROH-APR | The facet, the list filter and the chip of Email | STANDARD (UI) | AGENT-SAFE, dark, captures first |
+| APR-5 | 6428 | AROH-APR | The flag on Aroh production, and the walk | — | OWNER-GATE (Ishaan) |
+
+### 26.7 Acceptance
+
+APR-2 is done when:
+
+1. With the flag on and `email.thread_status` in `on`, one request holds `status` and `approval`.
+2. With the flag off, the request, the state and the guidance are the same as today, byte for byte.
+3. On a real database, a decided `NEEDS_REPLY` with the mark stores `true`. A write with the flag off stores NULL.
+4. A missing `approval` answer stores NULL, and the status still writes.
+5. `evals/decide_vendor_compare` holds at least 12 new cases, and `score.py` reports the mark.
+6. The new cases are 4 direct approval asks and 4 approval asks on Cc by name. Also 2 Cc mails with no ask, and 2 notices of a past approval.
+7. On the `tier-decide` model of Aroh, each Cc ask by name gets `REPLY`. Each Cc mail with no ask gets `FYI`.
+8. On that model, the mark is right on 10 or more of the 12 new cases. No case with no ask gets a mark.
+9. The 15 old status cases score no lower with the flag on than with it off, in one run.
+
+APR-3 is done when:
+
+1. With the flag on, a marked thread that is newer than 15 unmarked threads still reaches the feed.
+2. A marked card has the why line "Asks for your approval. Asked <day> at <time>."
+3. Of two new `needs_reply` cards of the same age, the marked card comes first.
+4. With the flag off, `GET /shell/feed` and `GET /shell/needs` give the same answer as today, byte for byte.
+
+APR-4 is done when:
+
+1. The facet `approval` shows only for a listed org.
+2. The filter `approval=true` gives only the mail of marked Needs Reply threads.
+3. `is:approval` parses, and the chip hides at a count of 0.
+4. The captures show the chip in light mode, in dark mode, at compact density and under a changed accent.
+
+### 26.8 Fences (R7)
+
+- `tests/unit/test_email_decide_questions.py`: the question set with the flag on and off.
+- `tests/unit/test_email_approval_ask_r8.py` (new, R8): the column, the writer and the read order.
+- `tests/unit/test_feed_rank.py`: the weight and the order.
+- `tests/unit/test_shell_feed.py` (`TestOneRegistry`) and `tests/unit/test_email_digest.py`: the answers with the flag off.
+- `tests/unit/test_flag_registry.py` and the `_READERS` line of `tests/unit/test_flag_reload.py`: the flag.
+- `src/app/email/lib/searchFilters.test.ts` (new): the term and the chip.
+
+### 26.9 Verify with
+
+    timeout 900 uv run pytest tests/unit/test_email_decide_questions.py tests/unit/test_email_decide_on.py tests/unit/test_email_decide_shadow.py tests/unit/test_email_reply_zero.py tests/unit/test_email_thread_status_parity.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py -n 2 -q
+    bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+    timeout 900 uv run pytest tests/unit/test_email_approval_ask_r8.py tests/unit/test_email_reply_zero_r8.py tests/unit/test_feed_mail_kinds_r8.py -n 2 -q
+    timeout 900 uv run pytest tests/unit/test_feed_rank.py tests/unit/test_shell_feed.py tests/unit/test_shell_needs.py tests/unit/test_email_digest.py tests/unit/test_feed_mail_kinds.py -n 2 -q
+    uv run ruff check <changed files>
+    cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/email/lib/searchFilters.test.ts
+
+### 26.10 Status drift that the audit found (2026-12-21)
+
+- §10.4.8 and the EM-T5b-2 note say that the thread status stays off in production until the owner's go. The parity snapshot of Metorite production of 2026-12-15 (`deploy/gcp/parity/decide.env`) holds `email.thread_status=on`. §10.2 holds no dated go for it. This section records the drift and makes no decision.
+- `my_day_feed.md` §4.4 said "five kinds" (`needs.py:159`). The code holds 15 kinds (`KIND_ORDER`, `needs.py:206`). APR-1 corrects it there.

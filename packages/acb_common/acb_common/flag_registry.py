@@ -1909,6 +1909,19 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_default_rules.py.
     email_default_rules_orgs: str = ""
 
+    # ── The body of an unsent draft (task 6224 PR 2) ───────────────────────
+    #
+    # `email_draft_live_body_orgs` lists the organization ids, or `*` for each
+    # one. Empty means off, the default, and the open of a mail behaves as
+    # before. On, the open reads the body of a draft from the provider at each
+    # open (a stored draft body goes stale), and an open that fetched HTML and
+    # no text makes the text from the HTML. The one reader is
+    # `gateway.routes.email.draft_body.draft_live_body_on`, and it fails
+    # closed. The name ends in `_orgs`, so a SIGHUP applies a change with no
+    # restart. A value on a box is an `enforcement-flip`.
+    # Fence: tests/unit/test_email_draft_body.py.
+    email_draft_live_body_orgs: str = ""
+
     # ── The one email card of a new mail (email_app_master_plan.md §18.10) ──
     #
     # `email_edit_card_orgs` lists the organization ids whose chat shows a new
@@ -1923,7 +1936,36 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_new_mail_card.py.
     email_edit_card_orgs: str = ""
 
+    # ── IMAP threading (email_app_master_plan.md §25, task 5648) ────────────
+    #
+    # `email_imap_threading_orgs` lists the organization ids whose IMAP mail
+    # takes the thread of its conversation, or `*` for each one. Empty means
+    # off, the default: a new IMAP mail keeps its own Message-ID as its
+    # thread, as before, and `scripts/rethread_imap_mail.py` refuses the org.
+    # The one reader is `email_ingestion.imap_threads.imap_threading_on`, and
+    # it fails closed. The name ends in `_orgs`, so a SIGHUP applies a change
+    # with no restart. A value on a box is an `enforcement-flip`: name the flag
+    # and the box in the same message.
+    # Fence: tests/unit/test_imap_threading.py.
+    email_imap_threading_orgs: str = ""
+
     email_insights_orgs: str = ""
+
+    # ── The text of a large mail attachment (task 6227) ─────────────────────
+    #
+    # `email_large_attachment_read_orgs` lists the organization ids whose
+    # email text route reads a file of more than 15 MB and at most 100 MB, or
+    # `*` for each one. Empty means off, the default: the route answers 413
+    # above 15 MB, as before. On, the file goes to a temp file, and the
+    # confined child of task 6072 reads it in chunks. One large read runs at a
+    # time, with no bytes cache and no OCR, within 50 s of the start of the
+    # route. Only a request of the route reads a large file. The reply drafter
+    # keeps the 413 above 15 MB. The one reader is
+    # `gateway.routes.email.transport.attachments.large_read_on`, and it fails
+    # closed. The name ends in `_orgs`, so a SIGHUP applies a change with no
+    # restart. A value on a box is an `enforcement-flip`.
+    # Fence: tests/unit/test_email_attachment_large_read.py.
+    email_large_attachment_read_orgs: str = ""
 
     # ── Mark done in Email (email_app_master_plan.md §6.6, task 3995) ───────
     #

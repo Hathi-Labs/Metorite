@@ -1385,6 +1385,32 @@ starts automatic writes in members' mailboxes. It stays OWNER-GATE
 (`enforcement-flip`). After the flip, run
 `scripts/seed_default_email_rules.py` once, first as a dry run.
 
+`EMAIL_IMAP_THREADING_ORGS` turns on the threading of IMAP mail
+(`email_app_master_plan.md` §25, task 5648). For each listed org, a new IMAP
+mail takes the thread of its conversation from `References` and
+`In-Reply-To`, and a parent that arrives late pulls its replies in. `*` lists
+every org, and the default is empty. Empty keeps the thread of before: the
+mail's own Message-ID. `scripts/rethread_imap_mail.py` refuses an org that the
+flag does not list.
+
+Its one reader is `email_ingestion.imap_threads.imap_threading_on`. Each
+write of a mail asks it, so a reload applies to the next one. A flip stays
+OWNER-GATE (`enforcement-flip`). The flag is one-way after the re-thread job:
+with the flag empty again, a re-sync of a stored mail writes the thread of
+before back, and the joined threads split.
+
+`EMAIL_LARGE_ATTACHMENT_READ_ORGS` lets the text route of Email read a mail
+attachment of more than 15 MB and at most 100 MB (task 6227). For each listed
+org, the gateway writes the file to a temp file, and the confined child of
+task 6072 reads it in chunks. One large read runs at a time, with no bytes
+cache and no OCR. `*` lists every org, and the default is empty. Empty keeps
+the 413 above 15 MB.
+
+Its one reader is
+`gateway.routes.email.transport.attachments.large_read_on`. Each request asks
+it, so a reload applies to the next one. A flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `EMAIL_MARK_DONE_ORGS` turns on "Mark done" in the Email app
 (`email_app_master_plan.md` §6.6, task 3995). For each listed org, a Done by
 hand writes a held status. No automated writer moves a held thread until a new

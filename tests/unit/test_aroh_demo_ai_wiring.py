@@ -105,6 +105,7 @@ def _render(tmp_path: Path, *, ai: str, seed: str = "demo", play: str = "on",
         'as_acb() { "$@"; }\n'
         "md_key() { case \"$1\" in instance/name) printf '%s' \"$VM\" ;; *) printf '%s' \"$PLAY\" ;; esac; }\n"
         "org_ids() { printf ''; }\n"
+        "org_aliases() { printf ''; }\n"  # task 6417
         "deployment_label() { printf 'aroh-test'; }\n"
         "acb_env() { printf 'staging'; }\n"
         "declare -A cache=()\n"
