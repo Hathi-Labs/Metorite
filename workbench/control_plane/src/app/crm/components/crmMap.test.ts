@@ -177,7 +177,7 @@ describe("the points of the view (items 4 and 5)", () => {
   it("colours leads and deals by the stage type, and the others by the owner", () => {
     expect(colorOf("deals")).toEqual({ key: "kind", scale: "status" });
     expect(colorOf("leads").key).toBe("kind");
-    expect(colorOf("contacts")).toEqual({ key: "ownerRank", scale: "rank" });
+    expect(colorOf("contacts")).toEqual({ key: "ownerRank", scale: "rank", fallback: "owner" });
   });
 });
 

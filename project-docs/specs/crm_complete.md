@@ -1435,11 +1435,13 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   - Members rank by `app_user.created_at`. A disabled member keeps its place. A record owner who is
     not a member ranks after the members, by their oldest record. A source ranks by its oldest
     lead or deal.
-  - Six ranks have a colour: the ramp slots 1, 2, 4, 6, 7 and 8 (`categorical.ts`, `PERSON_SLOTS`).
-    Slots 3 and 5 are out, because they read as the green of "Won" and the red of "Lost".
+  - Six ranks have a colour: the ramp slots cat-1, cat-2, cat-4, cat-6, cat-7 and cat-8 (`categorical.ts`, `PERSON_SLOTS`).
+    The slots cat-3 and cat-5 are out, because they read as the green of "Won" and the red of "Lost".
   - Each rank past six is grey, and the legend folds them into "Other".
   - The dot of a row follows the chosen mode, so the list and the map agree. The chat map card
     uses the same rank for contacts and companies.
+  - The ranks are on only with `CRM_MAP_ORGS`. Off it, `GET /crm/map/points` gives no rank and runs
+    no rank query, and a card with no rank paints by the hash of the owner, as before.
   - **Limit:** the ranks count each member, not each member who sells. In a company with more than
     six members, a late member shows as "Other".
   - **Fences:** `crmMap.test.ts`, `test_crm_map_points_r8.py` and `e2e/crm-map-layout.spec.ts`.

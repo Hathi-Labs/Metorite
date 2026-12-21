@@ -277,7 +277,12 @@ def _num(value: Any) -> float | None:
 
 
 async def _ranks(db: Any, entity: Entity) -> Ranks:
-    """The colour ranks of the bound tenant. Contacts and companies have no source."""
+    """The colour ranks of the bound tenant. Contacts and companies have no source.
+
+    Off ``CRM_MAP_ORGS`` (``flags.map_allowed``) it runs no query and gives no rank, so the
+    answer of ``GET /crm/map/points`` for the chat equals the answer before CRX 11d-d."""
+    if not flags.map_allowed(current_tenant()):
+        return {}, {}
     owners = {r.key: int(r.rank) for r in (await db.execute(text(_OWNER_RANKS_SQL))).fetchall()}
     sources: dict[str, int] = {}
     if entity in (LEADS, DEALS):

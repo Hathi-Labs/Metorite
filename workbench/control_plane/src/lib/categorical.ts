@@ -125,8 +125,9 @@ export function accentForSlot(slot: number): CategoricalAccent {
 }
 
 /**
- * The ramp slots for PEOPLE and for lead sources on a map (CRX 11d-d). The ramp
- * slots 3 (green) and 5 (red) are not here: a pin of an owner in those hues reads
+ * The ramp slots for PEOPLE and for lead sources on a map (CRX 11d-d), as 0-based
+ * indexes: cat-1, cat-2, cat-4, cat-6, cat-7 and cat-8. The slots cat-3 (green) and
+ * cat-5 (red) are not here: a pin of an owner in those hues reads
  * as "Won" or "Lost". So six values can show at once, each in its own hue.
  */
 export const PERSON_SLOTS = [0, 1, 3, 5, 6, 7] as const;

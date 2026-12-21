@@ -40,8 +40,8 @@ describe("one home for the look of a record", () => {
   it("the rules", () => {
     expect(colorOf("deals")).toEqual({ key: "kind", scale: "status" });
     expect(colorOf("leads")).toEqual({ key: "kind", scale: "status" });
-    expect(colorOf("contacts")).toEqual({ key: "ownerRank", scale: "rank" });
-    expect(colorOf("organizations")).toEqual({ key: "ownerRank", scale: "rank" });
+    expect(colorOf("contacts")).toEqual({ key: "ownerRank", scale: "rank", fallback: "owner" });
+    expect(colorOf("organizations")).toEqual({ key: "ownerRank", scale: "rank", fallback: "owner" });
     expect(isApproximate("pin")).toBe(false);
     expect(isApproximate("city")).toBe(true);
     expect(isApproximate(null)).toBe(true);
@@ -76,6 +76,30 @@ describe("one home for the look of a record", () => {
         expect(b, `${mode} ${entity}`).toEqual(a);
       }
     }
+  });
+});
+
+describe("a card with no rank paints as before ranks (CRX 11d-d)", () => {
+  it("takes the hash of the owner, never grey", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const p = palette(mode);
+      for (const entity of ["contacts", "organizations"] as const) {
+        const card = mapCardOf({
+          id: "c", entity, markers: [{ id: "a", lat: 12.97, lng: 77.59, props: { kind: "", owner: "ravi@x.test" } }],
+        })!;
+        const main = pointColor(card.markers[0], { key: "owner", scale: "category" }, p);
+        expect(pointColor(card.markers[0], cardColorBy(card), p), `${mode} ${entity}`).toBe(main);
+        expect(main).not.toBe(p.token("muted-foreground"));
+      }
+    }
+  });
+
+  it("an owner with a rank takes the slot of the rank, and a point with neither is grey", () => {
+    const p = palette("light");
+    const by = colorOf("contacts");
+    const ranked = { id: "a", lat: 1, lng: 1, props: { owner: "ravi@x.test", ownerRank: "0" } };
+    expect(pointColor(ranked, by, p)).toBe(p.token("cat-1"));
+    expect(pointColor({ id: "b", lat: 1, lng: 1, props: { owner: "" } }, by, p)).toBe(p.token("muted-foreground"));
   });
 });
 
