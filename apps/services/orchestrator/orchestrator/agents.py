@@ -1083,6 +1083,13 @@ async def delegate_to_agent(agent_name: str, message: str) -> str:
     if refused:
         return refused
 
+    # Task 6367: the batch path asks the hand-off guard as the stream seam
+    # does. Off (CHAT_HANDOFF_GUARD_ORGS), it gives None and sets nothing.
+    from acb_skills.agent_tools import _delegation_chain, handoff_enter
+
+    _handoff = handoff_enter(agent_name)
+    if isinstance(_handoff, str):
+        return _handoff
     try:
         from acb_skills.handoff import head_task
         from orchestrator.executor import run_agent  # noqa: PLC0415
@@ -1101,6 +1108,9 @@ async def delegate_to_agent(agent_name: str, message: str) -> str:
         return f"Agent {agent_name!r} failed: {exc.original}"
     except Exception as exc:  # noqa: BLE001
         return f"Could not reach agent {agent_name!r}: {exc}"
+    finally:
+        if _handoff is not None:
+            _delegation_chain.reset(_handoff)
 
 
 # H-236: the platform's own delegate_to_agent, trusted by identity. A tool of

@@ -297,6 +297,14 @@ export const purgeOrgRegistry = (body: unknown, d?: Deps) =>
 export const removeRegistryMember = (body: unknown, d?: Deps) =>
   callConsole("/registry/members/remove", { method: "POST", body }, d ?? {});
 
+// The registry half of adding one member (task 6348). Body {org_slug,
+// member_email}, the operator arm of the CP-2f door. The Console writes an
+// `invited` membership, so its roster shows the person. It writes no seat
+// and no role. A repeat answers {created: false}, so a retry is safe. The BFF
+// calls it only AFTER the seat and the tenant plane answered 200.
+export const addRegistryMember = (body: unknown, d?: Deps) =>
+  callConsole("/registry/members", { method: "POST", body }, d ?? {});
+
 // The registry half of renaming an organization (CP-8, 2026-10-27). Body
 // {org_slug, name}. The Console writes `organization.name`, the only name it
 // stores, and never the slug. A repeat with the same name writes the same

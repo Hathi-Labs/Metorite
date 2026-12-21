@@ -47,6 +47,12 @@ null, and names it in ``hidden``.
 No email timeline and no change log: Recent reads ``crm_status_changes`` and
 ``crm_leads`` only (rule 5).
 
+**Places filled** (CRX 11b-1, task 6241). With ``CRM_PLACES_ORGS`` on, in
+Native mode, ``places_filled`` holds, for leads, contacts and companies, the
+records with a place and all records of the list. It counts with the rule of
+``places.has_place``, so ``total - with_place`` is the list with ``place=none``.
+Off the flag, the key is left out. An overlaid slot is null.
+
 **Targets** (CRX 9c, task 6151). With ``CRM_TARGETS_ORGS`` on, in Native mode,
 ``targets`` holds the lines of this month and this quarter that the member reads,
 from ``targets.home_targets``. Its won side is the one of Win/loss. Off the flag,
@@ -86,9 +92,10 @@ from gateway.routes.crm.currency import (
     ordered_currencies,
 )
 from gateway.routes.crm.field_sql import crm_zone
-from gateway.routes.crm.flags import targets_allowed
+from gateway.routes.crm.flags import places_allowed, targets_allowed
 from gateway.routes.crm.mapping_plans import approved_overlays
 from gateway.routes.crm.pipeline import _LANE_SQL, _board_lanes
+from gateway.routes.crm.places import HAS_PLACE_SQL
 from gateway.routes.crm.records import list_query
 from gateway.routes.crm.reports import MoneyTotals, pipeline_totals
 from gateway.routes.crm.targets import HomeTargets, home_targets
@@ -221,6 +228,20 @@ class Places(BaseModel):
     companies: int | None
 
 
+class PlaceFill(BaseModel):
+    """The records of one list that name a place, and all of them."""
+
+    with_place: int
+    total: int
+
+
+class PlacesFilled(BaseModel):
+    #: Each is null when its slot is overlaid.
+    leads: PlaceFill | None
+    contacts: PlaceFill | None
+    companies: PlaceFill | None
+
+
 class NeedsItem(BaseModel):
     #: ``deal``, ``lead``, ``contact`` or ``organization``.
     kind: str
@@ -300,6 +321,10 @@ class CrmHome(BaseModel):
     #: not hold the org, and in Mirror mode. Then the body is as before, and no
     #: statement reads a target.
     targets: HomeTargets | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: CRX 11b-1: how many records of each list name a place. Left OUT while
+    #: ``CRM_PLACES_ORGS`` does not hold the org, and in Mirror mode.
+    places_filled: PlacesFilled | None = Field(
+        default=None, exclude_if=lambda value: value is None)
 
 
 # ── New statements: each names organization_id on each side of each join ────
@@ -349,6 +374,15 @@ _COUNT_SQL: dict[str, str] = {
                 "WHERE organization_id = CAST(:org AS uuid)",
     "companies": "SELECT count(*) AS total FROM crm_companies "
                  "WHERE organization_id = CAST(:org AS uuid)",
+}
+
+#: Each count of :data:`_COUNT_SQL` with the records that name a place, so the
+#: total is the total of the tile and of the list (CRX 11b-1).
+_FILLED_SQL: dict[str, str] = {
+    key: sql.replace(
+        "count(*) AS total",
+        f"count(*) AS total, count(*) FILTER (WHERE {HAS_PLACE_SQL}) AS with_place")
+    for key, sql in _COUNT_SQL.items()
 }
 
 #: My open leads, made in the window (rule 4). No column records the time of
@@ -511,6 +545,18 @@ async def _places(db: Any, org: str, overlays: dict[str, str]) -> Places:
                   pipelines_total=None if "deal" in overlays else len(pipelines), **counts)
 
 
+async def _places_filled(db: Any, org: str, overlays: dict[str, str]) -> PlacesFilled:
+    """The records with a place of each list (CRX 11b-1)."""
+    out: dict[str, PlaceFill | None] = {}
+    for key, sql in _FILLED_SQL.items():
+        if _COUNT_SLOT[key] in overlays:
+            out[key] = None
+            continue
+        row = (await db.execute(text(sql), {"org": org})).one()
+        out[key] = PlaceFill(with_place=int(row.with_place or 0), total=int(row.total or 0))
+    return PlacesFilled(**out)
+
+
 def _capped(items: list[NeedsItem]) -> tuple[list[NeedsItem], bool]:
     return items[:NEEDS_ME_ROWS], len(items) > NEEDS_ME_ROWS
 
@@ -643,6 +689,8 @@ async def crm_home(user: UserContext = Depends(get_current_user)) -> CrmHome:
         recent = await _recent(db, org, since=since, mirror=mirror, overlays=overlays)
         targets = (await home_targets(db, user)
                    if not mirror and targets_allowed(org) else None)
+        filled = (await _places_filled(db, org, overlays)
+                  if not mirror and places_allowed(org) else None)
     hidden = list(MIRROR_HIDDEN) if mirror else []
     for slot in overlays:
         hidden += [key for key in OVERLAY_HIDDEN[slot] if key not in hidden]
@@ -656,4 +704,5 @@ async def crm_home(user: UserContext = Depends(get_current_user)) -> CrmHome:
         numbers=Numbers(open=open_number, closing_this_month=closing,
                         won_this_month=won, my_overdue_followups=overdue_followups),
         places=places, needs_me=needs, recent=recent, targets=targets,
+        places_filled=filled,
     )

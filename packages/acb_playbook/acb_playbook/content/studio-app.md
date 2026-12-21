@@ -1,6 +1,6 @@
 ---
 slug: studio-app
-version: 4
+version: 5
 title: Build a Studio app outside Metorite
 summary: The rules for a coding agent that builds a Studio app in a folder, outside Metorite. It is the AGENTS.md of the Studio app kit.
 audience: agent
@@ -25,34 +25,51 @@ The kit is where you start. It is not a limit. When the app needs a part that th
 
 ## The folder
 
-Studio reads only these paths. `studio_check` names each other path in `other_paths`. Studio keeps such a file, and does not read it.
+Each part of the app has its own path. `studio_check` names in `other_paths` each path that is not a part of the app. Of the other paths, Studio takes only `.ts` and `.tsx` files, and its validator does not read them. A helper or a test, such as `pages/quotes/quote.ts`, is in `other_paths`. The screen compile still reads a helper that the screen imports.
 
 | Path | What it holds | Schema |
 |---|---|---|
 | `app.json` | The app: its id, name, purpose, team, roles, connections, nav, shell and `contributes`, and the version of the Studio contract (`studio`). Also each view and action that reads no single object, such as the code view | `schemas/app.schema.json` |
 | `data/<object>.json` | One object: its fields and its record, with the views and the actions that read only that object | `schemas/data.schema.json` |
-| `pages/<name>/index.tsx` | One screen. Its default export is the screen. More files of the same screen sit beside it, such as `pages/<name>/parts.tsx` | `types/ui-kit.d.ts`, `types/cc.d.ts` |
+| `pages/<name>/index.tsx` | One screen. Its default export is the screen. More code files of the same screen sit beside it, such as `pages/<name>/parts.tsx` | `types/ui-kit.d.ts`, `types/cc.d.ts` |
 | `pages/<name>.page.json` | One page of ready blocks: its header, tabs, sections and cells | `schemas/page.schema.json` |
 | `logic/*` | The logic modules. They run only in the sandbox of Metorite | None yet |
 | `workflows/<name>.json` | One workflow | `schemas/workflow.schema.json` |
-| `skill/SKILL.md` | The skill of the app, for the assistant | None |
+| `skill/SKILL.md` | The skill of the app, for the assistant | None. See below |
+| `skill/skill.json` | The other fields of the skill, when it has some | None. See below |
 | `AGENTS.md` | This file | None |
 
 The schemas come from the live manifest schema of Studio, the one that the tool `studio_describe` serves. When the two differ, the live schema wins. Do not add a key that a schema does not name. Do not put sample rows in the folder. Studio makes the sample rows.
+
+`skill/SKILL.md` starts with front matter between two `---` lines. The front matter holds `name` and `description`, each a JSON string. The join ignores `name`, and takes the name from `app.json`. The text after the front matter is the instructions of the skill.
+
+`skill/skill.json` is one JSON object, and each key is optional:
+
+```json
+{
+  "actions": ["object:visit.create", "close_visit"],
+  "cards": ["main"],
+  "knowledge": ["A short fact"],
+  "examples": [{"prompt": "Close the visit", "action": "close_visit", "args": {}}]
+}
+```
+
+An action is an action id, or `object:<name>.<op>` of a declared object. A card is a view id. Each example needs a `prompt`.
 
 Studio stores a screen at `screens/<name>/index.tsx`, and its IDE and its assistant use that path. The folder shows the same file under `pages/`. Do not make a `screens/` or a `modules/` folder here. `studio_check` and `studio_push` refuse them.
 
 ## A screen
 
 1. A screen is the default export of `pages/<name>/index.tsx`: `export default function Screen({ door }: { door: StudioDataDoor })`.
-2. A screen compiles with only the files of its own folder. A relative import that leaves the folder fails the compile. Put a shared helper in each folder that needs it.
-3. Studio compiles the source in the browser of each viewer. Send source only, never a bundle.
+2. A screen compiles with only the files of its own folder. A relative import resolves to a `.tsx` or `.ts` file in `pages/<name>/`. It also resolves to a subfolder that holds `index.tsx` or `index.ts`.
+3. An import of a `.json` or `.css` file, of `logic/*`, or of a file outside the folder fails the compile. Put only code files in a screen folder. Put a shared helper in each folder that needs it.
+4. Studio compiles the source in the browser of each viewer. Send source only, never a bundle.
 
 ## The libraries
 
 <!-- studio-kit:libraries -->
 
-`kit.json` holds the contract of your organization. When `codeFirst` is `false`, Studio does not take these libraries yet: `npm run check` and `studio_check` refuse each library import, with the words of Studio. Then a screen imports only React, the UI kit and its own files.
+`kit.json` holds the contract of your organization. When `codeFirst` is `false`, Studio does not take these libraries yet: `npm run check` and `studio_check` refuse each library import, with the words of Studio. Then a screen imports only React, the UI kit and its own files. It also gets CSS only for the classes that the UI kit uses.
 
 ## The UI kit
 
@@ -85,15 +102,16 @@ Import each part from `@cc/ui/blocks`. Never write your own button, input, table
 4. Take each icon through the kit `Icon`, with a Lucide name: `<Icon name="Plus" />`. Never import an icon package.
 5. Give each view one main action: a `Button` with the variant `primary`. Give each control a real label.
 6. Look at your screen in four contexts: light mode, compact density, a changed accent colour, and beside its neighbour screen.
+7. On SVG, token classes work, such as `fill-primary/20`, `stroke-primary` and `fill-current`. A palette class such as `fill-sky-500` makes no CSS. Write each class as whole text, because a class built from parts gets no CSS.
 
 ## The door
 
-1. Data comes only through the door: the prop `door`, or `window.cc.door`. The types are in `types/cc.d.ts`.
+1. Data comes only through the door. Use the prop `door`, whose type `StudioDataDoor` is in `types/ui-kit.d.ts`. Its `read` gives the rows, and throws when the read fails. Its `run` gives `{ok, message, data}`, so check `ok`. `window.cc.door` is the raw bridge under it, and `types/cc.d.ts` types its answers as `unknown`.
 2. Never call `fetch`, `XMLHttpRequest`, a WebSocket or any other network call. The frame has no network.
 3. A read names an action of the grammar `object:<name>.list` or `object:<name>.get`: `door.read({action: "object:visit.list"})`.
 4. A write waits for the viewer to approve it. Send the record in `data`: `door.run("object:visit.create", {data: {...}})`, `door.run("object:visit.update", {id, data: {...}})` and `door.run("object:visit.delete", {id})`. Read the rows again after a write.
 5. Put no token, key, password or database address in any file.
-6. For a local preview and for unit tests, use `mock/door.ts` with the rows in `samples/`. Pass it `kit.json`: `installMockDoor({visit: rows}, globalThis, kit)`. Then it takes the writes that the real door of your organization takes. The mock door answers in memory only.
+6. For a local preview, use `mock/door.ts` with the rows in `samples/`. Pass it `kit.json`: `installMockDoor({visit: rows}, globalThis, kit)`. Then it takes the writes that the real door of your organization takes. The mock door answers in memory only. A file in `pages/` must not import it. `studio_check` refuses the import, also in a test. Test your logic without a door.
 7. A `file` field holds `{id}`, the id of a stored file. Never put a `File` in the args of `door.run`.
 
 ## The guardrails
@@ -115,16 +133,16 @@ The other rules of the table bind too. Each version obeys the limits of the tabl
 `quote-builder` and `leave-planner` are reference apps: the same files that a member installs from the gallery of Studio. Copy their habits:
 
 1. Keep the logic in a plain file of the screen folder, such as `pages/quotes/quote.ts`, with no import. The screen only draws it.
-2. Put the tests of that logic in `pages/<name>/tests/*.test.ts`. A test file imports no test library. Its default export takes `{ test, expect }`, which the `it` and the `expect` of vitest fit.
+2. Put the tests of that logic in `pages/<name>/tests/*.test.ts`. A test file imports no test library. Its default export takes `{ test, expect }`. `npm test` gives `expect` two checks, `toBe` and `toEqual`.
 3. Save in one write. The member approves each screen write on its own card. So send a record and its lines in one `door.run`.
-4. Show each result, each question and each form in the page. The frame of a screen is as tall as its content. A dialog or a toast can then draw out of sight.
+4. `Dialog` and `useToast` work in a screen. The frame of a screen is as tall as its content, up to 2000 px. So on a long screen, a dialog or a toast can draw out of sight. There, show the form and the result in the page.
 5. With no records yet, show sample records marked "Sample". Keep them in a file of the screen, and never write one to the store.
 
 ## Check your work
 
 1. Run `npm install`, then `npm run check`. It compiles each screen as Studio does, with the same import list, then it checks the types of each screen. Each problem prints as `file:line:column message`. The compile runs first, so a refused import shows the words of Studio.
 2. Check each JSON file against its schema.
-3. Run the unit tests of each screen on the mock door.
+3. Run `npm test`. It runs each file `pages/<name>/tests/*.test.ts`. Studio keeps these files, and does not run them.
 
 ## Plug it in
 

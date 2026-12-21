@@ -210,6 +210,20 @@ def wire(monkeypatch: pytest.MonkeyPatch) -> _Wire:
 
 
 @pytest.fixture(autouse=True)
+def _fresh_process_cap() -> Any:
+    """Task 6411. A new process budget for each case. ``process_cap`` counts
+    the calls of an org in each real second (CEILING_SHARE, 100). This file
+    posts many calls for ORG, so on a fast runner one second held more than
+    100. ``take_call`` then refused before the route wrote its audit, and the
+    release of 2026-12-21 13:30 failed. ``test_maps_routes.py`` resets the same way."""
+    from gateway.maps import process_cap
+
+    process_cap.reset()
+    yield
+    process_cap.reset()
+
+
+@pytest.fixture(autouse=True)
 def clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
     """The clock of the guard of the key, at :data:`NOW`, and a fresh guard for each case. A case
     moves time with ``clock["t"] += seconds``."""

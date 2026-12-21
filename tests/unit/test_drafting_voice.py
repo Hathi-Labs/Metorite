@@ -118,6 +118,7 @@ MACHINE_SITES: dict[str, str] = {
     GW + "notes/speaker_id.py::_call_llm": "speaker names copied verbatim from the transcript",
     GW + "notes/speaker_id.py::infer_speaker_names": "speaker names copied verbatim from the transcript",
     GW + "v1_compat.py::_handle_chat_completions": "the agent /v1 proxy; the agent prompt already holds the voice",
+    GW + "chat_helper.py::helper_completion": "transport (task 6408); the web routes build the prompt, as on their /v1 path",
     GW + "v1_compat.py::_handle_chat_completions.event_generator": "the agent /v1 proxy",
     "apps/services/gateway/gateway/main.py::_prewarm_prompt_cache": "cache warm-up with the agent prompt",
     "packages/acb_llm/acb_llm/client.py::complete": "transport",

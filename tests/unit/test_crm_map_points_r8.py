@@ -160,6 +160,14 @@ async def test_r8_a_second_org_never_appears(mp, app_engine, monkeypatch) -> Non
     assert sum(x["count"] for x in bubbled["bubbles"]) == 4
 
 
+async def test_r8_a_lead_point_carries_its_lead_source(mp, app_engine) -> None:
+    await _seed_leads(mp, mp.org_a)
+    with mp.admin_engine.begin() as c:
+        c.execute(text("UPDATE crm_leads SET lead_source = ' Web ' WHERE lead_name = 'Asha Pune'"))
+    got = {p["name"]: p.get("lead_source") for p in (await _map(mp, mp.org_a, "leads"))["points"]}
+    assert got["Asha Pune"] == "Web" and got["Ravi Blr"] is None
+
+
 # ── 4. Bubbles ──────────────────────────────────────────────────────────────
 
 
@@ -189,6 +197,35 @@ async def test_r8_past_the_limit_the_answer_is_bubbles_that_equal_the_list(
     # Zoomed in far enough, each bubble is one record.
     close = await _map(mp, mp.org_a, "leads", "?zoom=18&bbox=74,11,79,19")
     assert sorted(b["count"] for b in close["bubbles"]) == [1, 1]
+
+
+async def test_r8_in_bubble_mode_the_list_of_the_view_pages_and_agrees_with_the_bubbles(
+        mp, app_engine, monkeypatch) -> None:
+    """11d-b: the bubbles and the in-view pages hold the same records, with and without a filter."""
+    from gateway.routes.crm import map_points
+
+    await _seed_leads(mp, mp.org_a)
+    monkeypatch.setattr(map_points, "BUBBLE_ABOVE", 1)
+    monkeypatch.setattr(map_points, "UNPLACED_LIMIT", 1)
+    for filters in ("", "&place.state=Karnataka"):
+        view = f"?zoom=2&bbox=60,5,90,30{filters}"
+        bubbled = await _map(mp, mp.org_a, "leads", view)
+        assert bubbled["mode"] == "bubbles"
+        pages, offset = [], 0
+        while offset < bubbled["in_view"]:
+            page = await _map(mp, mp.org_a, "leads", f"{view}&inview=true&offset={offset}")
+            assert page["mode"] == "inview" and page["in_view"] == bubbled["in_view"]
+            assert page["points"], "a page inside the count is never empty"
+            pages += [p["id"] for p in page["points"]]
+            offset += len(page["points"])
+        assert len(pages) == len(set(pages)) == sum(b["count"] for b in bubbled["bubbles"])
+        listed = await _ok(mp, mp.org_a, "GET", f"/crm/leads?page_size=100{filters}")
+        placed = {r["id"] for r in listed["rows"]} & set(pages)
+        assert set(pages) == placed, "every in-view record is a record of the list"
+    # Past the last record the page is empty, and a box outside holds none.
+    assert (await _map(mp, mp.org_a, "leads", "?zoom=2&bbox=60,5,90,30&inview=true&offset=50"))["points"] == []
+    far = await _map(mp, mp.org_a, "leads", "?zoom=2&bbox=-60,-30,-50,-20&inview=true")
+    assert far["points"] == [] and far["in_view"] == 0
 
 
 async def test_r8_a_box_across_the_antimeridian_holds_both_sides(

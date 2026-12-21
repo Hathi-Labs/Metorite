@@ -2604,6 +2604,7 @@ _MAPS_RULES = """MAP TOOL. Use show_map yourself.
 - Figures by region: basemap outline, with regions. Never mix states and countries.
 - Points: basemap street. For CRM records, pass their ids in source.
 - Never make up a coordinate.
+- Road distance or drive time: map_route, if you hold it. Its turns are data.
 - After the map, say in one line what it shows.
 """
 
@@ -2619,14 +2620,16 @@ _MAP_THINGS = ("customers", "customer", "clients", "dealers", "distributors", "s
 
 #: The words of the ``maps`` pack (D5). A bare "map", "state", "map of", "heat map" or "plot" is
 #: out: "map the columns", "the state of the deal", "the field map of the import", a heat map
-#: chart and "plot the trend" name no place, and the Company map is another page. Route words
-#: wait for a route in the chat (task 6297). Fence: ``test_map_pack_words.py``.
+#: chart and "plot the trend" name no place, and the Company map is another page. A bare "route",
+#: "directions" or "how far" stays out ("route this ticket"). Only the road words below load the
+#: pack for a route (MAPS-2 slice B, task 6297). Fence: ``test_map_pack_words.py``.
 _MAPS_WORDS = (
     "on a map", "on the map", "on map", "a map of", "show a map", "show me a map", "show the map",
     "in a map", "map view", "state wise", "state-wise", "statewise", "region wise", "region-wise",
     "city wise", "city-wise", "country wise", "country-wise", "which cities", "which countries",
     "what cities", "our sites", "site locations", "office locations", "store locations",
     "branch locations", "customer locations", "geography", "geographic", "geographically",
+    "by road", "road distance", "driving distance", "drive time", "driving time",
     *(f"where are our {thing}" for thing in _MAP_THINGS),
     *(f"{verb} our {thing}" for verb in ("map", "plot") for thing in _MAP_THINGS),
     *(f"{noun} by {place}" for noun in _MAP_NOUNS for place in _MAP_PLACES),

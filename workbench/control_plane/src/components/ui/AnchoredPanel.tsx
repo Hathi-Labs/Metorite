@@ -148,6 +148,12 @@ export interface AnchoredPanelProps {
    * the CRM's Board options.
    */
   containFocus?: boolean;
+  /**
+   * The lowest edge the panel may reach, in px from the window top, read at
+   * each measure. A panel inside a dialog sets it to the top of the dialog's
+   * footer, so the list opens upward or scrolls and never covers a button.
+   */
+  limit?: () => number | null;
 }
 
 /** Where the panel sits, measured from the anchor's box. Pure, so it is testable. */
@@ -296,6 +302,7 @@ export function AnchoredPanel({
   layer = "popover",
   variant = "panel",
   containFocus = false,
+  limit,
 }: AnchoredPanelProps) {
   const [box, setBox] = useState<PanelBox | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
@@ -311,14 +318,11 @@ export function AnchoredPanel({
 
   const place = useCallback(() => {
     if (!anchor) return;
-    setBox(
-      panelBox(
-        anchor.getBoundingClientRect(),
-        { width: window.innerWidth, height: window.innerHeight, floor: phoneBarTop() ?? undefined },
-        maxHeight,
-      ),
-    );
-  }, [anchor, maxHeight]);
+    const view = { width: window.innerWidth, height: window.innerHeight, floor: phoneBarTop() ?? undefined };
+    const lowest = limit?.() ?? null;
+    if (lowest !== null) view.floor = Math.min(view.floor ?? view.height, lowest);
+    setBox(panelBox(anchor.getBoundingClientRect(), view, maxHeight));
+  }, [anchor, maxHeight, limit]);
 
   useLayoutEffect(() => {
     if (!open) return;

@@ -113,3 +113,63 @@ def test_the_pack_stays_out_of_studio_and_of_the_studio_catalog() -> None:
 
     assert tp.PACKS[tp.MAPS_PACK].quiet_on == ("studio",)
     assert "org-admin" not in skp.CHAT_TOOL_OWNERS
+
+
+# ── map_route is dark behind MAPS_ROUTE_ORGS (STU-MAPS MAPS-2 slice B, task 6297, done-when 1) ──────
+
+
+def _tools() -> list:
+    from acb_skills.map_tools import MAP_TOOLS
+
+    return list(MAP_TOOLS)
+
+
+async def _filtered(monkeypatch, *, maps: str, route: str, org: str | None = ORG):
+    from orchestrator import _tool_injection as ti
+
+    s = get_settings()
+    monkeypatch.setattr(s, "maps_orgs", maps, raising=False)
+    monkeypatch.setattr(s, "maps_route_orgs", route, raising=False)
+    monkeypatch.setattr(ti, "_run_org_or_none", lambda: org)
+    tools = _tools()
+    kept, dropped = await ti._drop_pack_route_unless_on(tools, [])
+    return [ti._tool_name(t) for t in kept], dropped
+
+
+async def test_the_route_tool_is_dropped_off_the_route_flag(monkeypatch) -> None:
+    kept, dropped = await _filtered(monkeypatch, maps=ORG, route="")
+    assert kept == ["show_map"] and dropped == ["map_route"]
+    kept, dropped = await _filtered(monkeypatch, maps=ORG, route="someone-else")
+    assert "map_route" not in kept and dropped == ["map_route"]
+
+
+async def test_the_route_tool_needs_the_tiles_too(monkeypatch) -> None:
+    kept, dropped = await _filtered(monkeypatch, maps="", route=ORG)
+    assert "map_route" not in kept and dropped == ["map_route"]
+
+
+async def test_the_flag_turns_the_route_tool_on(monkeypatch) -> None:
+    kept, dropped = await _filtered(monkeypatch, maps=ORG, route=ORG)
+    assert kept == ["show_map", "map_route"] and dropped == []
+    kept, _ = await _filtered(monkeypatch, maps="*", route="*")
+    assert "map_route" in kept
+
+
+async def test_a_run_with_no_org_or_a_fault_drops_the_route_tool(monkeypatch) -> None:
+    from acb_common import maps_flag
+
+    kept, _ = await _filtered(monkeypatch, maps="*", route="*", org=None)
+    assert "map_route" not in kept
+
+    def broken(org: object) -> bool:
+        raise RuntimeError("settings")
+
+    monkeypatch.setattr(maps_flag, "route_on", broken)
+    kept, _ = await _filtered(monkeypatch, maps="*", route="*")
+    assert "map_route" not in kept
+
+
+def test_the_org_admin_owner_runs_the_filter() -> None:
+    from orchestrator import _tool_injection as ti
+
+    assert ti._PACK_OWNER_FILTERS["org-admin"] is ti._drop_pack_route_unless_on

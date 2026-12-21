@@ -73,8 +73,8 @@ class SeatCounts:
         transaction-scoped advisory lock on ``(organization_id, plan_slug)``
         taken **before** the count, and the claim is exactly as strong as the
         set of writers that take it: **both arms of ``POST /registry/resolve``
-        do, via one shared path; ``POST /billing/seats`` does not yet** — a
-        pre-existing race recorded in ``customer_console.md`` §6 CP-2b.
+        do, via one shared path, and ``POST /billing/seats`` does since task
+        6348** — the race that ``customer_console.md`` §6 CP-2b recorded.
         """
         return self.assigned > self.purchased
 

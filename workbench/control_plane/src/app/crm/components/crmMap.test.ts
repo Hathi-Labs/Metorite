@@ -18,6 +18,9 @@ import {
   cardActs,
   cardPlaceLine,
   mapMoney,
+  colorByMode,
+  colorModes,
+  legendOf,
   inBounds,
   mapPath,
   placeAsk,
@@ -403,5 +406,74 @@ describe("the words and the fences of the layout (rules 1, 5 and 9)", () => {
   it("renders the empty and the failed words to markup", () => {
     const html = renderToStaticMarkup(createElement("p", null, MAP_WORDS.failed));
     expect(html).toContain("did not load");
+  });
+});
+
+
+// ── CRX 11d-b: the in-view page, the legend, the selected mark ──────────────
+
+describe("CRX 11d-b", () => {
+  const stageOf = (id: string | null) => (id === "s1" ? { name: "New", dot: "bg-info" } : id === "s2" ? { name: "Won", dot: "bg-success" } : null);
+  const pts = [
+    point("a", 1, 1, { status_id: "s1", owner: "asha@x.test", lead_source: "Web" }),
+    point("b", 2, 2, { status_id: "s1", owner: "asha@x.test" }),
+    point("c", 3, 3, { status_id: "s2", owner: "ravi@x.test", lead_source: "web " }),
+  ];
+
+  it("asks the server for a page of the view with the filters of the bubbles", () => {
+    const path = mapPath("leads", "?owner=a&page=3", { bbox: [70, 8, 80, 20], zoom: 4, inview: true, offset: 200 });
+    expect(path).toBe("/map/leads?owner=a&bbox=70%2C8%2C80%2C20&zoom=4&inview=true&offset=200");
+  });
+
+  it("offers stage, owner and source on leads and deals, and owner only elsewhere", () => {
+    expect(colorModes("leads")).toEqual(["stage", "owner", "source"]);
+    expect(colorModes("deals")).toEqual(["stage", "owner", "source"]);
+    expect(colorModes("contacts")).toEqual(["owner"]);
+    expect(colorByMode("stage")).toEqual({ key: "kind", scale: "status" });
+    expect(colorByMode("source")).toEqual({ key: "source", scale: "category" });
+  });
+
+  it("counts a legend by stage, most common first, with the dot of the stage", () => {
+    const { items, other } = legendOf("stage", pts, stageOf);
+    expect(items.map((i) => [i.label, i.dot])).toEqual([["New", "bg-info"], ["Won", "bg-success"]]);
+    expect(other).toBe(0);
+  });
+
+  it("joins sources that differ in case and space, and names a blank one None", () => {
+    const { items } = legendOf("source", pts, stageOf);
+    expect(items.map((i) => i.label)).toEqual(["Web", "None"]);
+    expect(items[0].dot).toMatch(/^bg-cat-\d+$/);
+  });
+
+  it("gives an owner the categorical dot of its hash slot, never a status colour", () => {
+    const { items } = legendOf("owner", pts, stageOf);
+    expect(items).toHaveLength(2);
+    for (const i of items) expect(i.dot).toMatch(/^bg-cat-\d+$/);
+  });
+
+  it("caps the legend and counts the rest", () => {
+    const many = Array.from({ length: 11 }, (_, i) => point(`p${i}`, i, i, { owner: `o${i}@x.test` }));
+    const { items, other } = legendOf("owner", many, stageOf);
+    expect(items).toHaveLength(8);
+    expect(other).toBe(3);
+  });
+
+  it("marks the ticked points and no others", () => {
+    const [a, b] = toMarkers(pts, undefined, new Set(["a"]));
+    expect(a.selected).toBe(true);
+    expect(b.selected).toBeUndefined();
+    expect(toMarkers(pts)[0].selected).toBeUndefined();
+  });
+
+  it("draws a ticked point larger, with a ring of the ink colour", () => {
+    const palette = { point: "#111", halo: "#fff", ring: "#000", token: () => "#123", ramp: ["#1", "#2", "#3", "#4"], rampInk: ["#a", "#b", "#c", "#d"], mode: "light" } as never;
+    const data = markerData(toMarkers(pts, undefined, new Set(["a"])), undefined, palette);
+    expect(data.features.map((f) => f.properties.s)).toEqual([1, undefined, undefined]);
+    expect(JSON.stringify(pointLayer(palette).paint)).toContain('"s"');
+  });
+
+  it("carries the source on the marker, so the map part can colour by it", () => {
+    expect(toMarkers(pts)[0].props?.source).toBe("Web");
+    expect(toMarkers(pts)[1].props?.source).toBe("");
   });
 });

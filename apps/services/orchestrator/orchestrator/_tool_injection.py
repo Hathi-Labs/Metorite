@@ -4084,6 +4084,11 @@ def _inject_agent_tools(
     # next call gets a stop line. Dark behind TOOL_TURN_BUDGET_ORGS. It runs
     # before the notice, so a stopped call starts no timer.
     _apply_tool_turn_budget(agents)
+    # Task 6367: the step and spend limits of one answer, one count for the
+    # root run and each sub-run. Dark behind CHAT_STEP_LIMIT_ORGS and
+    # CHAT_SPEND_LIMIT_ORGS. Before the notice, so a stopped call starts no
+    # timer.
+    _apply_answer_limits(agents, agent_name)
     # HRD-6: a slow tool call gets one line for the member. Its middleware
     # wraps each tool call, and the number check's recorder sits inside it.
     _apply_progress_notice(agents)
@@ -4239,6 +4244,39 @@ def _apply_tool_turn_budget(agents: list[Any]) -> None:
     for i, agent in enumerate(agents):
         if isinstance(agent, Agent):
             agents[i] = agent_with_providers(agent, [ToolTurnBudgetProvider()])
+
+
+def _apply_answer_limits(agents: list[Any], agent_name: str | None) -> None:
+    """The step and spend limits of one answer on ONE run (task 6367, Aroh).
+
+    It replaces each native MAF ``Agent`` in *agents* with a per-run view that
+    carries ``orchestrator.answer_limits.AnswerLimitProvider``, as
+    :func:`_apply_tool_turn_budget` does. Each run of one chat answer, the
+    root and each sub-run, adds to the one count of the turn. Only a chat
+    entry opens that count (``answer_limits.open_answer_count``), so a
+    workflow, a batch run and a background run count nothing. With
+    ``CHAT_STEP_LIMIT_ORGS`` and ``CHAT_SPEND_LIMIT_ORGS`` both off for the
+    run's org it changes nothing. The org is the run binding's
+    (:func:`_run_org`), never request input. A Copilot SDK agent and a plain
+    object stay as they are. Fence: ``tests/unit/test_chat_runaway.py``.
+    """
+    from orchestrator.answer_limits import AnswerLimitProvider, spend_limit_on, step_limit_on
+
+    org = _run_org()
+    steps, spend = step_limit_on(org), spend_limit_on(org)
+    if not (steps or spend):
+        return
+    try:
+        from agent_framework import Agent
+    except ImportError as exc:  # pragma: no cover — ships with the platform
+        _log.warning("executor.answer_limits_unavailable", error=str(exc)[:200])
+        return
+    from orchestrator._native_run_context import agent_with_providers
+
+    for i, agent in enumerate(agents):
+        if isinstance(agent, Agent):
+            agents[i] = agent_with_providers(agent, [AnswerLimitProvider(
+                str(agent_name or getattr(agent, "name", "") or ""), steps=steps, spend=spend)])
 
 
 def _apply_steer_turns(agents: list[Any]) -> None:
@@ -4986,6 +5024,31 @@ async def _drop_pack_covered(
     return [], dropped
 
 
+async def _drop_pack_route_unless_on(
+    tools: list[Any], dropped: list[str], *, held: bool = False,
+) -> tuple[list[Any], list[str]]:
+    """Take the road route tool ``map_route`` out of a pack build while the org of the run is off
+    ``MAPS_ROUTE_ORGS`` (STU-MAPS MAPS-2 slice B, task 6297, D1 and D9).
+
+    The reader is ``acb_common.maps_flag.route_on``, the one that the gateway route reads. It needs
+    ``MAPS_ORGS`` too. The org is the run's own (:func:`_run_org_or_none`), never an argument (R5). It
+    fails closed: no org, or a fault, drops the tool. A build with no such tool reads no flag. The
+    owner ``org-admin`` has no other filter. Fence: ``tests/unit/test_maps_pack_dark.py``."""
+    from acb_skills.map_tools import map_route
+
+    name = map_route.__name__
+    if not any(_tool_name(t) == name for t in tools):
+        return tools, dropped
+    try:
+        from acb_common.maps_flag import route_on
+
+        if route_on(_run_org_or_none()):
+            return tools, dropped
+    except Exception:  # never show the tool after a fault
+        pass
+    return [t for t in tools if _tool_name(t) != name], [*dropped, name]
+
+
 def _studio_open() -> bool:
     """True when ``STUDIO_ORGS`` holds the org of this run (STU-G1).
 
@@ -5534,6 +5597,8 @@ _PACK_OWNER_FILTERS: dict[str, Callable[..., Awaitable[tuple[list[Any], list[str
     "crm-assistant": _drop_pack_mirror_writes,
     "studio-builder": _drop_pack_unless_studio,
     "projects-assistant": _drop_pack_covered,
+    # STU-MAPS MAPS-2 slice B (task 6297): map_route is off an org that MAPS_ROUTE_ORGS leaves out.
+    "org-admin": _drop_pack_route_unless_on,
 }
 
 #: The tools that an owner built, by owner: ``(module, its _agent_tools, {slug:

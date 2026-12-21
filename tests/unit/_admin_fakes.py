@@ -540,6 +540,11 @@ class _FakeDB:
         self.committed += 1
         self.audit_at_commit.append(len(self.audit))
 
+    def begin_nested(self) -> _FakeDB:
+        """A SAVEPOINT. ``provision_member`` holds its upsert in one (task
+        6348). The fake has no transaction, so the savepoint does nothing."""
+        return self
+
     async def execute(  # noqa: C901 — one branch per statement, by design
         self, sql: Any, params: dict | None = None
     ) -> _Rows:

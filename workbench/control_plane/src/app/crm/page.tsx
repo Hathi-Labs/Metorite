@@ -179,6 +179,7 @@ import { useViewActions } from "./lib/useViewActions";
 import { useCrmViewCounts } from "./lib/useCrmViewCounts";
 import {
   convertTarget,
+  leadPipelineName,
   leadPipelineOptions,
   orderedPipelines,
   ownOrder,
@@ -2033,6 +2034,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                       openInCard(openRecord(view, PARAM_FOR[listEntity], id));
                     }}
                     onSelect={bulkFlag ? (ids) => setPicked({ all: false, ids }) : undefined}
+                    selectedIds={bulkFlag && !picked.all ? picked.ids : undefined}
+                    onLogCall={(id) => {
+                      // The call-log job of the record page: its Timeline opens on Call (CRX 11d-b).
+                      setCameFrom({ param: PARAM_FOR[listEntity], lane: null });
+                      // A push, as "Open record" does, so Back returns to the map.
+                      openInCard(selectRecordTab(openRecord(view, PARAM_FOR[listEntity], id), "timeline"));
+                      setCallAsk((ask) => ({ n: (ask?.n ?? 0) + 1, id }));
+                    }}
                     mobile={isMobile}
                   />
                 )
@@ -2048,6 +2057,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     : undefined
                 }
                 entity={listEntity}
+                leadPipelines={listEntity === "leads" && !leadPipelineId ? leadPipelines : null}
                 fieldDefs={listFieldDefs}
                 columnKeys={activeSaved ? viewActions.columns : undefined}
                 onColumnsChange={onColumnsPicked}
@@ -2100,6 +2110,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             record={shownRecord}
             statuses={statusesFor(view.record.entity)}
             places={recordPlaces}
+            pipelineName={
+              view.record.entity === "leads" && shownRecord
+                ? leadPipelineName(shownRecord, leadPipelines)
+                : null
+            }
             journey={journeyFlag}
             tags={
               tags.on ? (

@@ -61,6 +61,7 @@ import CatalogView from "./components/CatalogView";
 import * as api from "./lib/api";
 import ConnectionsView, { CONNECTIONS_KEY, invalidateConnections, refreshConnectionsList } from "./components/ConnectionsView";
 import IntegrationsRail from "./components/IntegrationsRail";
+import OnPremView from "./components/OnPremView";
 import PluginsView from "./components/PluginsView";
 import SkillsView from "./components/SkillsView";
 import {
@@ -92,10 +93,6 @@ function IntegrationsPageInner() {
   const [cameBack, setCameBack] = useState(returning);
   if (returning && !cameBack) setCameBack(true);
   const asked = requested ?? (cameBack ? "connections" : null);
-  const view = parseView(asked, accessLoading || hasFeature, catalog);
-  // No rail rows until the access resolves, so a member never sees the org
-  // views flash and go.
-  const views = accessLoading ? [] : visibleViews(hasFeature, catalog);
   const consoleGate = consoleAccess(access);
   const canRead = hasFeature && consoleGate.canRead;
   const canManage = hasFeature && consoleGate.canManage;
@@ -126,10 +123,25 @@ function IntegrationsPageInner() {
   const linkFailed = mcpOpen && linkFlag.data === undefined && linkFlag.error !== null;
   // LNK-5: the Download button of the pairing dialog. Read here, so it is known before the dialog opens.
   const downloadFlag = useCachedResource(canRead && canManage ? "integrations:link-download-flag" : null, api.getLinkDownloadFlag);
+  // CONN-11f: the macOS button needs its own flag, so it never leads to a 404.
+  const downloadMacosFlag = useCachedResource(canRead && canManage ? "integrations:link-download-macos-flag" : null, api.getLinkDownloadMacosFlag);
+  const macosOn = linkOn && downloadFlag.data === true && downloadMacosFlag.data === true;
   // CONN-10b (task 6330): the same signal and the same address put the button in the app bar too.
   const downloadHref = linkOn && downloadFlag.data === true ? downloadUrl() : null;
   // LCJ-1: "Connect Tally" and "Connect Business Central", while CONNECT_GUIDE_ORGS holds the org.
-  const guides = guideEntries(linkOn, api.connectGuideOn(list.data));
+  const guideFlag = api.connectGuideOn(list.data);
+  const guides = useMemo(() => guideEntries(linkOn, guideFlag), [linkOn, guideFlag]);
+  // CONN-10c (task 6331): the On-prem rail entry and the on-prem cards of Browse ride the same gate.
+  const onprem = guides.length > 0;
+  // `?view=onprem` waits for the reads that decide the gate, so it does not flash the home view first.
+  // It waits only while those reads can run: without `canRead` their keys are null, they never
+  // settle, and the pane would stay blank. Such a member falls through to the lock state.
+  const onpremWaits =
+    asked === "onprem" && canRead && canManage && !onprem && ((list.data === undefined && !list.error) || (linkFlag.data === undefined && !linkFlag.error));
+  const view = parseView(asked, accessLoading || hasFeature, catalog, onprem);
+  // No rail rows until the access resolves, so a member never sees the org
+  // views flash and go.
+  const views = accessLoading ? [] : visibleViews(hasFeature, catalog, onprem);
   const [guide, setGuide] = useState<GuideKind | null>(null);
   // LCJ-5: the dialog opened from "Connect again" or from the bell: the name of the link row that
   // pairs again. Its code box takes the focus, and the approval keeps that name. Null: a new link.
@@ -223,7 +235,7 @@ function IntegrationsPageInner() {
   const actions =
     canManage && !isMobile ? (
       <div className="flex items-center gap-2">
-        <ConnectorDownloadButton href={downloadHref} />
+        <ConnectorDownloadButton href={downloadHref} macos={macosOn} />
         <div ref={addRef} data-guide="integrations.add">
           <Button variant="secondary" size="sm" icon="Plus" onClick={openMenu} aria-haspopup="menu">
             Add
@@ -232,7 +244,7 @@ function IntegrationsPageInner() {
       </div>
     ) : null;
 
-  const current = visibleViews(true, catalog).find((v) => v.id === view)!;
+  const current = visibleViews(true, catalog, onprem).find((v) => v.id === view)!;
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-background">
@@ -260,10 +272,36 @@ function IntegrationsPageInner() {
               API keys, Plugins and Skills keep the access they had: the
               `integrations` feature, which `parseView` checks here since
               the pane lost it (EA-4b). AI agents is every member's view. */}
-          {accessLoading ? null : view === "agents" ? (
+          {accessLoading || onpremWaits ? null : view === "agents" ? (
             <AgentsView canManageOrg={canManage} />
           ) : view === "browse" || view === "mcp" || view === "apis" ? (
-            <CatalogView mode={view} canRead={canRead} canManage={canManage} onAddCustom={() => setAddingMcp(true)} />
+            <CatalogView
+              mode={view}
+              canRead={canRead}
+              canManage={canManage}
+              onAddCustom={() => setAddingMcp(true)}
+              guides={guides}
+              onGuide={(kind) => {
+                setGuide(kind);
+                setGuideAgain(null);
+              }}
+            />
+          ) : view === "onprem" ? (
+            <OnPremView
+              rows={list.data}
+              loading={list.loading}
+              error={list.error}
+              guides={guides}
+              onGuide={(kind) => {
+                setGuide(kind);
+                setGuideAgain(null);
+              }}
+              onReconnect={(row) => {
+                setGuide(guideKindOf(row));
+                setGuideAgain(row.detail?.name ?? null);
+              }}
+              onOpenRow={(name) => router.push(viewHref("connections", { server: name }, catalog), { scroll: false })}
+            />
           ) : view === "connections" ? (
             canRead ? (
               <ConnectionsView
@@ -349,6 +387,7 @@ function IntegrationsPageInner() {
             ? { title: "Add another office", description: `Approve the ${programName()} on the other computer. It gets a new name.` }
             : {})}
           download={linkOn && downloadFlag.data === true}
+          downloadMacos={macosOn}
           onClose={() => {
             setPairing(false);
             setAnotherOf(null);
@@ -365,13 +404,15 @@ function IntegrationsPageInner() {
           kind={guide}
           rows={list.data ?? null}
           download={linkOn && downloadFlag.data === true}
+          downloadMacos={macosOn}
           codeFocus={guideAgain !== null}
           reconnectName={guideAgain}
           onClose={() => setGuide(null)}
           onPoll={refreshConnectionsList}
           onPaired={() => {
             invalidateConnections();
-            if (view !== "connections") router.push(viewHref("connections", {}, catalog));
+            // CONN-10c: On-prem lists the new computer too, so the page stays there.
+            if (view !== "connections" && view !== "onprem") router.push(viewHref("connections", {}, catalog));
           }}
         />
       )}

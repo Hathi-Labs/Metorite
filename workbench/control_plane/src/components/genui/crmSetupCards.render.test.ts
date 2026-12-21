@@ -38,6 +38,11 @@ describe("What I understood", () => {
     expect(html).toContain("That&#x27;s right");
     expect(html.match(/aria-label="Edit line/g)).toHaveLength(2);
   });
+  it("shows the file and page of a fact from an upload (SET-3)", () => {
+    const html = draw("crmSetupUnderstood",
+      { facts: [{ text: "Sells pumps to farms", source: "brochure.pdf, page 2" }] }, live);
+    expect(html).toContain("brochure.pdf, page 2");
+  });
   it("is an ask, and locks with no pencil once answered", () => {
     expect(ASK_TEMPLATES.has("crmSetupUnderstood")).toBe(true);
     const html = draw("crmSetupUnderstood", UNDERSTOOD,

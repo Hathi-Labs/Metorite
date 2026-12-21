@@ -197,6 +197,14 @@ drift job, invoice rendering. **OWNER-GATE go-live:** deploy the app, wire a
 hostname/Caddy route, set the operator token in its env, stand up the staff
 Entra app.
 
+◐ **Updated 2026-12-15, task 6336 (built on branch
+`aroh-signup-6336-mt-ef2fc8be`, not merged): two changes to CP-2c and
+§6(k).** A refused sign-up now leaves no tenant org, and a Console 409 answers
+`SlugTaken`. The sign-in resolve no longer inserts a membership. It writes only
+for an `active` or `invited` member, and it repairs a missing shadow row only
+for an `app_user` of that org. The dated notes at CP-2c done-when 5 and at
+§6(k) give the detail.
+
 **CP-2c (the self-serve signup flow — the form over CP-2a's API) MINTED
 2026-08-19 (D46, owner directive); CP-2d (passwordless email OTP via Resend)
 MINTED + FIRST SLICE BUILT 2026-08-22 (owner directive) — the provider + flag
@@ -2030,6 +2038,11 @@ cd workbench/operator_console && npx tsc --noEmit && npx vitest run src/lib/tena
 **Status: BUILT 2026-10-30 on branch `mt-7d3489fd-aroh-seats`, not merged.**
 Nobody applied migration 038 to a real database or minted a real key.
 
+**Dated 2026-12-19 (Aroh, task 6395, Ishaan).** BUILT on branch
+`aroh-fix-live-6395a`, dark. With `CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED`
+on, resolve on an app box promotes an invited member (D50.3). It acts for a
+single org only, and it takes no seat. The flag is off by default.
+
 **Owner call, 2026-10-30.** The operator gives an organization the Aroh app
 with N seats, for example 2 Aroh users beside its Metorite users. A member of
 that organization signs in to Aroh with Metorite and gets a seat at once. There
@@ -2053,7 +2066,8 @@ credits, so the operator gives no separate credits.
 **The doors on the Aroh box.** The box the key belongs to decides the path,
 never a header. `customer_console/apps.py` holds the rules.
 - `POST /registry/resolve` reads `org_app`, not `org_placement`. It writes
-  nothing: no Core seat, no app seat, no promotion of an invited member. A
+  nothing: no Core seat, no app seat, no promotion of an invited member. The
+  one exception is the flag of task 6395 above. A
   `removed` or `suspended` membership is invisible, because the Aroh box has no
   tenant plane to refuse that person.
 - `POST /registry/seats` with `plan_slug: "aroh"` takes the member's seat. A
@@ -3361,9 +3375,10 @@ recorded so the next reader does not discover them in a billing incident:
    arms of resolve** through the single `_allocate_core_seat` path that takes
    it, fenced by
    `test_two_concurrent_first_resolves_cannot_oversubscribe_the_cap`.
-   `POST /billing/seats` remains unserialised; closing it is one call and one
+   ~~`POST /billing/seats` remains unserialised; closing it is one call and one
    ticket, and `seats.py`'s `oversubscribed` docstring names the gap rather than
-   claiming a guarantee the tree does not have.
+   claiming a guarantee the tree does not have.~~ **Closed 2026-12-16 (task
+   6348).** `POST /billing/seats` takes `lock_seat_capacity` before the count.
 
 The 2026-08-18 audit found **three undecided questions** blocking dispatch, and
 the **second** audit that day — of the deployment half alone, after the Console
@@ -4331,6 +4346,18 @@ split the tenant in half.
   `test_a_move_to_an_unprovisioned_org_clears_the_OLD_admission`. Fence:
   `test_a_resolve_for_an_unprovisioned_org_signs_in_and_writes_nothing`, asserting
   the sign-in succeeds, the projection is untouched, and the warning fired once.
+- ⚠️ **Changed 2026-12-15 (task 6336, Fault 2): the slug is a join key, not a
+  grant.** The membership half is now an UPDATE of an `active` or `invited`
+  row. The resolve itself never inserts one. When the org holds an `active` or
+  `invited` `app_user` row for the email but no shadow row, it calls
+  `access.repair_shadow_membership`. That function mirrors the row through the
+  one seam, `mirror_identity_membership`. The column default of `org_membership.status` is
+  `'active'`, and with `IDENTITY_CUTOVER` on an active row is tenant access. So
+  the old INSERT made a Console answer into a tenant membership. For a person
+  who is not a member of the org, the write is SKIPPED, earlier admissions are
+  forgotten, and `console_resolve.not_a_member` is logged. Fence:
+  `test_deployment_resolve_cache.py::TestAResolveNeverMakesAMembership`, with
+  `test_a_real_app_user_with_no_shadow_row_is_repaired_and_binds`.
 - ⚠️ **Creating the local `organization` row is out of scope, by name.**
   It belongs to **provisioning** — CP-2a's lifecycle/`provisioning_run` path and
   **WS-29 `saas_multitenancy.md` §11 MT-1j slice 3** *(the referent this bullet
@@ -5206,6 +5233,15 @@ overrule any numbered item)*:
    planes; a permanent-refusal attempt (either cause) refuses with nothing
    written on EITHER plane.
 
+   ⚠️ **Changed 2026-12-15 (task 6336, Fault 2).** A fresh tenant slug CAN
+   meet a permanent Console refusal. A Console org of another tenant can hold
+   the same slug, and the Console then answers 409. The client raises
+   `ConsoleProvisionSlugTaken`, and the route answers `SlugTaken`. After
+   EVERY step-2 refusal, the route removes the tenant org that step 1 made
+   (`_undo_tenant_org`), and the founder resubmits. Fences:
+   `test_signup_provision_route.py::TestTheTenantPlaneConverges` and
+   `test_signup_reconciler.py::TestSignupConsoleFailureLeavesMarkerNull`.
+
    ⚠️ **Adjudicated 2026-08-19 (D46.6, after slice 4's NO-GO
    audit): the provision route has TWO arms, and each ticket owns exactly
    one.** MT-1j slice 4 ships the **operator arm** — the operator names the
@@ -5999,6 +6035,8 @@ forty signs up for ten, and an operator raises the count at activation. D19.3's
 hard cap is a different rule, and governs assignment beyond what the customer
 bought.
 
+**Task 6341 (2026-12-16): Aroh sets three gateway settings.** They are `SIGNUP_MAX_TEAM_SIZE=250`, `SIGNUP_DEFAULT_CORE_SEATS=25` and `SIGNUP_STATE_OPTIONAL=true`, with the one-field form `NEXT_PUBLIC_SIGNUP_ONE_FIELD=1`. Metorite keeps the defaults: ten, one, and a required state (D123.3, D33.4a).
+
 **Migration 198 — `organization.signup_core_seats`.** This is not cosmetic. CP-2c
 now asks the founder for a team size, and step 0a's `AlreadyMember` blocks every
 resubmit once step 1 has committed. So **the CP-2e reconciler is the only repair
@@ -6615,6 +6653,35 @@ The rule as built:
   acting admin inherits. It logs `member_remove_console_owner_transferred`.
 - Fence: `TestTheLastOwnerIsHandedOn` (R8). Its tests also prove that the
   heir can open `/registry/seats/overview`.
+
+**BUILT on branch `aroh-seat-6348` (2026-12-16, task 6348): "Assign seat" makes the person a member on
+Aroh, and the operator door has an act list.** Ishaan seated a person on an
+Aroh company on 2026-12-15. The Console wrote the seat, and the person still
+saw the no-company screen. A seat is not a membership.
+
+- The gateway door `POST /internal/operator/organizations/{slug}/members` is
+  the fifth act. It takes the two tokens of the purge. The org comes from
+  the path slug. The body holds only `email` and `display_name`, and other
+  fields get 422.
+- The door writes through `provision_member`, with the `member` role and the
+  `active` status. An `active` member gets `already_member` and no write. A
+  `removed` or `suspended` member gets 409 and no write.
+- The operator BFF `POST /api/operator/seats` does three steps on the Aroh
+  brand for the Core plan. First the Console seat, then the gateway door,
+  then `POST /registry/members`. On Metorite, and for another plan, it writes
+  the seat only.
+- The BFF gives a seat back only after a clear 4xx from the door, and only
+  when the Console said `allocated`. After a 5xx or no answer, it tries one
+  more time, and then the seat stays.
+- `GATEWAY_OPERATOR_ACTS` names the acts that one box allows. Unset allows
+  every act, so Metorite does not change. The Aroh template leaves out
+  `purge`, and the door then answers 403 for it.
+- `POST /billing/seats` now takes `lock_seat_capacity` before the count. It
+  answers `seat: "allocated"` or `seat: "already_held"`, and a repeat writes
+  no audit row.
+- Fences: `test_operator_member_add.py` (R8),
+  `test_customer_console_operator_seat_6348.py` (R8),
+  `seats/route.test.ts` and `lib/seatAssign.test.ts`.
 
 **CP-2d · Passwordless email OTP via Resend — MINTED + SLICE 1 BUILT 2026-08-22,
 SLICE 2 BUILT 2026-08-23, SLICE 2 REPAIRED (review rounds 1 and 2) 2026-08-23
@@ -10053,11 +10120,87 @@ nothing.
 **Verification:** `uv run pytest tests/unit/test_customer_console_credit_price.py`
 against a real Postgres (R8).
 
-### 6A.14 The `decide` task — System One decisions through the Router (CP-13, D75) — CP-13a BUILT 2026-09-23 · CP-13b BUILT 2026-09-23 · CP-13c BUILT 2026-09-24 · CP-13d BUILT 2026-09-24 · CP-13h BUILT 2026-09-24 · CP-13e to CP-13g SPEC ONLY
+### 6A.14 The `decide` task — System One decisions through the Router (CP-13, D75) — CP-13a BUILT 2026-09-23 · CP-13b BUILT 2026-09-23 · CP-13c BUILT 2026-09-24 · CP-13d BUILT 2026-09-24 · CP-13h BUILT 2026-09-24 · `native_gemini` BUILT dark 2026-12-15 (task 6347) · `native_gemini_decisions` BUILT dark 2026-12-16 (task 6360) · CP-13e to CP-13g SPEC ONLY
 
 ✅ **CP-13h is BUILT, on branch `cp13-aimlapi`.** TypeSafe paused signups, so
 `native_aimlapi` reaches the same Jev through the AI/ML API reseller. The
 subsection "CP-13h" below holds the facts, the design and the fences.
+
+✅ **`native_gemini` is BUILT and dark (task 6347, 2026-12-15).** It is the
+second `decide` vendor, beside Jev, and Aroh and Metorite share it. The
+handler sends one Gemini `generateContent` call for each question, with the
+key in `x-goog-api-key`. It asks for one `text/x.enum` label at temperature 0,
+with logprobs. It answers in the Jev shape. Its probability is the model's raw
+logprob of the first token, and it is not calibrated. With no logprobs, the
+label gets 1.0 and `handlers.gemini_uncalibrated` logs it. A failure after one
+paid answer is terminal, so a failover never pays twice. That error carries
+the paid usage, and the door writes one `usage_event` row for it through
+`_record_completion`. So the spend cap sees every paid token. Only a 2xx
+counts as paid. The handler refuses a label set that the enum cannot hold
+before any call: no label, a blank label, or two labels that are the same
+after the trim. Nothing binds it. An eval against Jev must pass before an
+operator binds `tier-decide` to a `gemini/` model. The fences are
+`tests/unit/test_customer_console_decide_gemini.py` and `TestGeminiEndToEnd`
+in `tests/unit/test_customer_console_decide.py`.
+
+Verification for `native_gemini`. Start the database first, as for CP-13a.
+
+```bash
+uv run pytest tests/unit/test_customer_console_decide.py \
+  tests/unit/test_customer_console_decide_gemini.py \
+  tests/unit/test_operator_console_vendor_slugs.py \
+  tests/unit/test_operator_console_invocations.py \
+  tests/unit/test_provider_registry.py -q -rs
+cd workbench/operator_console && npx tsc --noEmit \
+  && npx vitest run src/lib/invocation.test.ts src/lib/vocabulary.test.ts
+```
+
+✅ **`native_gemini_decisions` is BUILT and dark (task 6360, 2026-12-16).**
+It calls the Gemini Decisions API (`POST /v1beta/decisions`). On Aroh's
+`tier-decide` it is planned first, and Jev is the backup (Ishaan,
+2026-12-16). `native_gemini` refuses a `gemini-decision-*` id. The operator binds
+`gemini/gemini-decision-2` or `gemini/gemini-decision-1`. The handler sends
+ONE call for every question, with the key in `x-goog-api-key`. The meter
+reads `usage.total_input_tokens`, and the output is 0.
+
+The request sends the shared input once. Each question goes under a
+positional key (`q0`, `q1`), so a caller id never travels. A boolean goes as
+`noul`, with `true_description` and `false_description`. A choice sends the
+caller's own option keys. A score sends an ordered array of levels. The
+answers come back in the Jev shape through `_answer`, and a score keeps the
+Jev meaning.
+
+The handler refuses a request that the vendor cannot hold before any call,
+and the refusal is not terminal. These are the cases: no question or more
+than 1000, and fewer than 2 or more than 255 options. An option key that is
+empty or longer than 128 characters is refused too. So are a blank score
+level, an empty input, and a model id that is not `gemini-decision-*`.
+
+A 429 or a 5xx carries its status, so the walk can fail over. A 400 safety
+block is terminal, and its reason names the code from a closed list. The
+vendor message never travels. A paid 2xx that the handler cannot read is
+terminal, and the door meters its paid tokens through `_record_paid_failure`.
+
+The prefix `gemini` now names two `decide` verbs, so
+`handlers.native_verb_for("gemini", "decide")` ties to neither. The declared
+verb stands, and each handler's `model_refusal` judges the model id. Nothing
+binds it and nothing prices it. An eval against Jev must pass before an
+operator binds it. The fences are
+`tests/unit/test_customer_console_decide_gemini_decisions.py` and
+`TestGeminiDecisionsEndToEnd` in `tests/unit/test_customer_console_decide.py`.
+
+Verification for `native_gemini_decisions`. Start the database first, as
+for CP-13a.
+
+```bash
+uv run pytest tests/unit/test_customer_console_decide.py \
+  tests/unit/test_customer_console_decide_gemini.py \
+  tests/unit/test_customer_console_decide_gemini_decisions.py \
+  tests/unit/test_operator_console_invocations.py \
+  tests/unit/test_provider_registry.py -q -rs
+cd workbench/operator_console && npx tsc --noEmit \
+  && npx vitest run src/lib/invocation.test.ts src/lib/vocabulary.test.ts
+```
 
 ✅ **CP-13a is BUILT and on main.** Migration `033` seeds
 the task and the hidden tier. `handlers.py` holds the handler table, and

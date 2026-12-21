@@ -1931,7 +1931,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # test_map_pack_words.py.
     "maps": {
         "label": "Maps",
-        "summary": "Show places on a map in the chat: CRM records as pins, or figures by region.",
+        "summary": "Show places on a map in the chat: CRM records as pins, figures by region, or a road route.",
         "description": (
             "A tool pack: the map card of the chat, for the main assistant to load when a "
             "turn asks where things are, or for figures by state or by country. The one tool "
@@ -1939,7 +1939,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "a pack only where tool packs are on, and this one only for a company on the "
             "maps switch."
         ),
-        "tools": ("show_map",),
+        "tools": ("show_map", "map_route"),
         "owner": "org-admin",
         "core": False,
         "scope_governed": True,
