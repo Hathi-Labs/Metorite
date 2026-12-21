@@ -1,19 +1,22 @@
-"""The names of the regions of the map in the chat (STU-MAPS MAPS-1b-i, task 6256).
+"""The names of the regions of the map in the chat (STU-MAPS MAPS-1b-i, task 6256,
+and MAPS-1b-ii, task 6298).
 
 ``show_map`` (``map_tools.py``) takes ``regions`` as ``{name: value}``. A name is a
-state of India, a country, or the key of one (``IN-KA``, ``FR``). This module is the
+state of India, a district of India, a country, or the key of one (``IN-KA``,
+``IN-KL-595``, ``FR``). This module is the
 ONE map from such a name to the key of the boundary files of the map part.
 
 The keys are the keys of ``apps/services/gateway/gateway/maps/data/``: the ISO
 3166-2 code of a state of India in the DataMeet file, and the ISO alpha-2 code of a
 country in the Natural Earth file. DataMeet names Uttarakhand ``IN-UK``, Telangana
 ``IN-TS``, Odisha ``IN-OD``, Chhattisgarh ``IN-CG`` and the joined union territory of
-Dadra and Nagar Haveli and Daman and Diu ``IN-DH``. ``acb_skills`` cannot import the
+Dadra and Nagar Haveli and Daman and Diu ``IN-DH``. A district is the key of its state
+and its code of the Census of 2011. ``map_districts.py`` holds the districts. ``acb_skills`` cannot import the
 gateway, so this module holds a copy of the keys and the names.
 ``tests/unit/test_map_tools.py`` holds the copy equal to the files, so a new build of
 the boundary files that moves a key fails there.
 
-It is pure: no I/O and no import of another module of the product.
+It is pure: no I/O, and it imports only the table of the districts.
 """
 
 from __future__ import annotations
@@ -21,9 +24,11 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from acb_skills.map_districts import DISTRICT_ALIASES, DISTRICTS
+
 __all__ = [
-    "ALIASES", "BOTH", "COUNTRIES", "COUNTRY", "STATE", "STATES", "candidates", "kind_of",
-    "plain_name", "region_key", "region_name", "resolve_regions",
+    "ALIASES", "BOTH", "COUNTRIES", "COUNTRY", "DISTRICT", "DISTRICTS", "STATE", "STATES", "candidates",
+    "district_candidates", "is_district", "kind_of", "plain_name", "region_key", "region_name", "resolve_regions",
 ]
 
 #: The states and union territories of India, keyed as ``india-states.geojson``.
@@ -380,10 +385,18 @@ def _index(table: dict[str, str], prefix: str) -> dict[str, str]:
 _STATE_NAMES = _index(STATES, "IN-")
 _COUNTRY_NAMES = _index(COUNTRIES, "")
 
-#: The kinds of a name: a state of India, a country, or both (a bare code such as
-#: ``MH``, which the CRM stores for Maharashtra and which ISO gives to the Marshall
-#: Islands).
-STATE, COUNTRY, BOTH = "state", "country", "both"
+#: The names of the districts (MAPS-1b-ii). One name can stand for a district in two
+#: states (Bijapur), so each name holds each of its keys.
+_DISTRICT_NAMES: dict[str, tuple[str, ...]] = {}
+for _key, _name in DISTRICTS.items():
+    _DISTRICT_NAMES[plain_name(_name)] = (*_DISTRICT_NAMES.get(plain_name(_name), ()), _key)
+for _name, _key in DISTRICT_ALIASES.items():
+    _DISTRICT_NAMES.setdefault(_name, (_key,))
+
+#: The kinds of a name: a state of India, a country, both (a bare code such as ``MH``,
+#: which the CRM stores for Maharashtra and which ISO gives to the Marshall Islands),
+#: or a district of India.
+STATE, COUNTRY, BOTH, DISTRICT = "state", "country", "both", "district"
 
 
 def candidates(name: object) -> tuple[str | None, str | None]:
@@ -413,43 +426,107 @@ def candidates(name: object) -> tuple[str | None, str | None]:
     return state, country
 
 
+def district_candidates(name: object) -> tuple[str, ...]:
+    """The keys of the districts of India that *name* can name, or none (MAPS-1b-ii).
+
+    A district comes from its key (``IN-KL-595``), its name, or an other name
+    (``Gurugram``). The word "district" after a name goes. The name can carry its state,
+    so it names one district: ``Bijapur, Karnataka``, ``Bijapur (KA)`` or
+    ``Bijapur Karnataka``. A name with no state that two states share gives two keys."""
+    raw = str(name or "").strip()
+    if not raw or len(raw) > 80:
+        return ()
+    if raw.upper() in DISTRICTS:
+        return (raw.upper(),)
+    plain = plain_name(raw).removesuffix(" district")
+    if plain in _DISTRICT_NAMES:
+        return _DISTRICT_NAMES[plain]
+    words = plain.split()
+    # A bare code of a state counts only after a mark, so "Leh la" names nothing.
+    marked = re.search(r"[,(/-]\s*[A-Za-z]{2}\s*\)?$", raw) is not None
+    for cut in range(1, len(words)):
+        tail = " ".join(words[cut:])
+        state = _STATE_NAMES.get(tail)
+        if state is None and marked and f"IN-{tail.upper()}" in STATES:
+            state = f"IN-{tail.upper()}"
+        if state is None:
+            continue
+        head = " ".join(words[:cut]).removesuffix(" district")
+        found = tuple(k for k in _DISTRICT_NAMES.get(head, ()) if k.startswith(f"{state}-"))
+        if found:
+            return found
+    return ()
+
+
 def kind_of(name: object) -> str | None:
-    """:data:`STATE`, :data:`COUNTRY`, :data:`BOTH`, or None for an unknown name."""
+    """:data:`STATE`, :data:`COUNTRY`, :data:`BOTH`, :data:`DISTRICT`, or None for an
+    unknown name. A name that is a state and a district (``Puducherry``) reads as the state."""
     state, country = candidates(name)
     if state and country:
         return BOTH
-    return STATE if state else COUNTRY if country else None
+    if state or country:
+        return STATE if state else COUNTRY
+    return DISTRICT if district_candidates(name) else None
 
 
-def resolve_regions(names: list[str]) -> tuple[dict[str, str], bool]:
-    """The key of each name of one map, and True when the names mix states and countries.
+def _options(name: str) -> dict[str, tuple[str, ...]]:
+    """The keys that *name* can name, by kind."""
+    state, country = candidates(name)
+    districts = district_candidates(name)
+    out: dict[str, tuple[str, ...]] = {}
+    if state:
+        out[STATE] = (state,)
+    if country:
+        out[COUNTRY] = (country,)
+    if districts:
+        out[DISTRICT] = districts
+    return out
 
-    The other names of the map decide a bare code that is both. With a state of
-    India among them, it is a state. With a country among them, it is a country.
-    With neither, it is a state, because the CRM stores the bare code of a state.
-    An unknown name is not in the answer."""
-    kinds = {name: kind_of(name) for name in names}
-    has_state = STATE in kinds.values()
-    has_country = COUNTRY in kinds.values()
-    if has_state and has_country:
-        return {}, True
-    out: dict[str, str] = {}
-    for name, kind in kinds.items():
-        state, country = candidates(name)
-        if kind == STATE or (kind == BOTH and not has_country):
-            out[name] = state  # type: ignore[assignment]
-        elif kind in (COUNTRY, BOTH):
-            out[name] = country  # type: ignore[assignment]
-    return out, False
+
+def resolve_regions(names: list[str]) -> tuple[dict[str, str], bool, dict[str, tuple[str, ...]]]:
+    """``(keys, mixed, shared)`` for the names of one map.
+
+    One map shows one kind: states of India, districts of India, or countries. *mixed*
+    is True when the names do not fit one kind, and then the keys are empty. The names
+    that have one kind decide a name that has two: a bare code (``MH``), or a place that
+    is a state and a district (``Puducherry``). With no such name, the map shows states,
+    because the CRM stores the bare code of a state.
+
+    *shared* holds each name that two states give to a district (``Bijapur``), with the
+    keys that it can be. Such a name gets no key, so the caller asks for the state and
+    never picks one. An unknown name is in neither answer."""
+    options = {name: _options(name) for name in names}
+    known = {name: kinds for name, kinds in options.items() if kinds}
+    sure = {next(iter(kinds)) for kinds in known.values() if len(kinds) == 1}
+    if len(sure) > 1:
+        return {}, True, {}
+    kind = next(iter(sure), STATE)
+    if any(kind not in kinds for kinds in known.values()):
+        return {}, True, {}
+    keys = {name: kinds[kind][0] for name, kinds in known.items() if len(kinds[kind]) == 1}
+    shared = {name: kinds[kind] for name, kinds in known.items() if len(kinds[kind]) > 1}
+    return keys, False, shared
 
 
 def region_key(name: object) -> str | None:
     """The key of the region that *name* names alone, or None. A bare code that is
-    both a state of India and a country reads as the state (:func:`resolve_regions`)."""
-    found, _mixed = resolve_regions([str(name or "")])
+    both a state of India and a country reads as the state (:func:`resolve_regions`).
+    A name that two districts share gives None."""
+    found, _mixed, _shared = resolve_regions([str(name or "")])
     return next(iter(found.values()), None)
 
 
 def region_name(key: str) -> str:
-    """The name of the region of *key*, from the boundary files."""
-    return STATES.get(key) or COUNTRIES.get(key) or key
+    """The name of the region of *key*, from the boundary files. A district whose name
+    another state uses too carries its state: ``Bijapur, Karnataka``."""
+    district = DISTRICTS.get(key)
+    if district is None:
+        return STATES.get(key) or COUNTRIES.get(key) or key
+    if len(_DISTRICT_NAMES[plain_name(district)]) > 1:
+        return f"{district}, {STATES[key[:5]]}"
+    return district
+
+
+def is_district(key: str) -> bool:
+    """True for the key of a district of India."""
+    return key in DISTRICTS

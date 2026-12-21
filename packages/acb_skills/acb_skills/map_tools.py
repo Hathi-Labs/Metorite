@@ -68,7 +68,7 @@ from acb_common import get_logger
 
 from acb_skills.ask_tools import clip_words
 from acb_skills.hidden_text import strip_hidden
-from acb_skills.map_regions import region_name, resolve_regions
+from acb_skills.map_regions import is_district, region_name, resolve_regions
 from acb_skills.tool_annotations import annotate
 
 __all__ = [
@@ -112,8 +112,8 @@ MAX_MARKERS = 200
 #: The longest label of a point, and the longest title.
 LABEL_CHARS = 80
 TITLE_CHARS = 80
-#: The most regions of one map: each state of India and each country.
-MAX_REGIONS = 300
+#: The most regions of one map: each district of India (640), the largest boundary file.
+MAX_REGIONS = 640
 #: The two basemaps. ``outline`` draws no street and asks for no tile.
 BASEMAPS = ("street", "outline")
 
@@ -145,8 +145,12 @@ REFUSALS: dict[str, str] = {
                    "leads, deals, contacts or companies, and each id is the id of a CRM record."),
     "bad_regions": ('Refused: regions is a JSON object of a name and a number, such as '
                     '{{"Karnataka": 120, "Kerala": 40}}.'),
-    "mixed_regions": ("Refused: regions mix states of India and countries. Show the states on one "
-                      "map and the countries on another."),
+    "mixed_regions": ("Refused: regions mix states of India and countries, or districts with one of "
+                      "them. A map shows one kind: states, districts or countries. Make one map for "
+                      "each kind."),
+    "shared_name": ("Refused: a district name of this map is in more than one state of India: "
+                    "{choices}. Write it with its state, as here. If you do not know the state, ask "
+                    "the member. Never pick one."),
     "bad_basemap": "Refused: basemap is street or outline.",
     "no_member": "Refused: it is not clear who asks here, so no CRM record was read.",
     "points_off": ("Refused: the map of the chat or the places of the CRM are not on for this "
@@ -337,8 +341,8 @@ def _regions(raw: Any) -> tuple[dict[str, float], list[str]] | str:
 
     A bare code that is both a state of India and a country (``MH``, ``TN``) takes the
     kind of the other names of the map (``map_regions.resolve_regions``). The CRM
-    stores the bare code of a state. A map of states and countries together is
-    refused."""
+    stores the bare code of a state. A map of two kinds together is refused. So is a
+    district name that two states share (``Bijapur``): the tool never picks one."""
     values = _parsed(raw, dict)
     if values is None:
         return {}, []
@@ -346,9 +350,14 @@ def _regions(raw: Any) -> tuple[dict[str, float], list[str]] | str:
         return _refusal("bad_regions")
     if len(values) > MAX_REGIONS:
         return _refusal("bad_regions")
-    keys, mixed = resolve_regions([str(name) for name in values])
+    keys, mixed, shared = resolve_regions([str(name) for name in values])
     if mixed:
         return _refusal("mixed_regions")
+    if shared:
+        return _refusal(
+            "shared_name",
+            choices="; ".join(f"«{_clean(name, 40)}» is " + " or ".join(f'"{region_name(key)}"' for key in found)
+                              for name, found in shared.items()))
     out: dict[str, float] = {}
     left: list[str] = []
     for name, value in values.items():
@@ -360,7 +369,7 @@ def _regions(raw: Any) -> tuple[dict[str, float], list[str]] | str:
         except (TypeError, ValueError):
             number = None
         if key is None:
-            left.append(f"«{shown}» (not a state of India or a country)")
+            left.append(f"«{shown}» (not a state of India, a district of the Census of 2011, or a country)")
         elif number is None or number != number or number in (float("inf"), float("-inf")):
             left.append(f"«{shown}» (the value is not a number)")
         else:
@@ -372,7 +381,7 @@ def _named(label: str, keys: list[str]) -> str:
     """One line of the answer that names each of the regions *keys*.
 
     Fix round 3: the line names every region, with no cut (``test_read_tool_paging.py``).
-    ``MAX_REGIONS`` bounds it, so the longest line holds 300 names."""
+    ``MAX_REGIONS`` bounds it, so the longest line holds 640 names."""
     return f"- {label}: " + ", ".join(region_name(key) for key in keys) + "."
 
 
@@ -388,6 +397,9 @@ def _filled_lines(region_values: dict[str, float]) -> list[str]:
         lines.append(_named("Filled", filled))
     if empty:
         lines.append(_named("Not filled, the value is 0 or less", empty))
+    if any(is_district(key) for key in region_values):
+        lines.append("- The districts are those of the Census of 2011. A district that changed later "
+                     "shows its shape of 2011. Say so in the answer.")
     return lines
 
 
@@ -423,7 +435,8 @@ async def show_map(markers: str = "", title: str = "", basemap: str = "", region
       [{"label": "Pune office", "lat": 18.52, "lng": 73.86}]. Their numbers must
       be in the member's message.
     - regions: figures by region, as JSON {"Karnataka": 120, "Kerala": 40}. A name
-      is a state of India or a country. Do not mix states and countries.
+      is a state of India, a district of India or a country, one kind for each map.
+      Write a district with its state: "Bijapur, Karnataka".
     - basemap: "street" for points, "outline" for figures by region. Empty picks
       outline for regions with no point, else street.
     - title: a short title of the card.

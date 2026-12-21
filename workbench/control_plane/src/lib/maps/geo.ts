@@ -122,6 +122,14 @@ export function splitNote(split: MarkerSplit): string | null {
   return parts.length ? `MapView: ${parts.join(" and ")} did not draw` : null;
 }
 
+/** The key of a district of India: its state and its code of the Census of 2011 (`IN-KL-595`). */
+export const DISTRICT_KEY = /^IN-[A-Z]{2}-\d{3}$/;
+
+/** True when a value is of a district, so the map loads and draws the districts file. */
+export function hasDistricts(values: Readonly<Record<string, number>>): boolean {
+  return Object.keys(values).some((key) => DISTRICT_KEY.test(key));
+}
+
 type Ring = number[][];
 
 /**

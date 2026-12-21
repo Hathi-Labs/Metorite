@@ -393,7 +393,8 @@ function LayoutHarness() {
  * the street map. `kind=crm` draws three CRM companies, one of them approximate. `kind=states`
  * draws sales by state on the outline map. Fix round 2: `kind=delhi` fills one small state,
  * `kind=europe` fills France and Germany, `kind=rates` fills values under 1, and `kind=leftout`
- * carries two names that the tool left out.
+ * carries two names that the tool left out. MAPS-1b-ii: `kind=kerala` fills the 14 districts of Kerala,
+ * and `kind=goa` the two of Goa.
  */
 const CARD_KIND = params.get("kind") ?? "points";
 const CARD_VALUES: Record<string, unknown> = {
@@ -443,6 +444,24 @@ const CARD_VALUES: Record<string, unknown> = {
   europe: {
     id: "card-europe", title: "Sales by country", basemap: "outline", entity: "", not_on_map: 0, markers: [],
     regions: { FR: 90, DE: 140 }, region_names: { FR: "France", DE: "Germany" },
+  },
+  // The 14 districts of Kerala (MAPS-1b-ii).
+  kerala: {
+    id: "card-kerala", title: "Sales by district in Kerala", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: {
+      "IN-KL-595": 120, "IN-KL-601": 96, "IN-KL-591": 74, "IN-KL-594": 62, "IN-KL-592": 55, "IN-KL-600": 41, "IN-KL-593": 33,
+      "IN-KL-598": 28, "IN-KL-597": 24, "IN-KL-589": 19, "IN-KL-599": 12, "IN-KL-588": 8, "IN-KL-590": 5, "IN-KL-596": 3,
+    },
+    region_names: {
+      "IN-KL-595": "Ernakulam", "IN-KL-601": "Thiruvananthapuram", "IN-KL-591": "Kozhikode", "IN-KL-594": "Thrissur",
+      "IN-KL-592": "Malappuram", "IN-KL-600": "Kollam", "IN-KL-593": "Palakkad", "IN-KL-598": "Alappuzha", "IN-KL-597": "Kottayam",
+      "IN-KL-589": "Kannur", "IN-KL-599": "Pathanamthitta", "IN-KL-588": "Kasaragod", "IN-KL-590": "Wayanad", "IN-KL-596": "Idukki",
+    },
+  },
+  // The two districts of a small state (MAPS-1b-ii).
+  goa: {
+    id: "card-goa", title: "Sales by district in Goa", basemap: "outline", entity: "", not_on_map: 0, markers: [],
+    regions: { "IN-GA-585": 42, "IN-GA-586": 17 }, region_names: { "IN-GA-585": "North Goa", "IN-GA-586": "South Goa" },
   },
   // An atoll country (task 6310): the card shows all of its atolls, not one.
   atolls: {

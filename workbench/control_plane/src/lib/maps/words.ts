@@ -33,7 +33,7 @@ export const MAP_WORDS = {
  * an ODbL map. A narrow map shows the `short` credits on one line, and a button opens the rest.
  */
 export const MAP_CREDITS = [
-  { name: "DataMeet", href: "https://github.com/datameet/maps", licence: "DataMeet: the outline of India CC0 1.0, the states CC BY 4.0", short: false },
+  { name: "DataMeet", href: "https://github.com/datameet/maps", licence: "DataMeet: the outline of India CC0 1.0, the states CC BY 4.0, the districts CC BY 2.5 India", short: false },
   { name: "Natural Earth", href: "https://www.naturalearthdata.com/", licence: "Natural Earth: the countries, public domain", short: false },
   { name: "Protomaps", href: "https://protomaps.com/", licence: "Protomaps: the street map build and its style, BSD 3-Clause", short: false },
   {
