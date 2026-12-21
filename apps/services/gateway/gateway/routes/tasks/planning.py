@@ -304,7 +304,11 @@ async def apply_plan(
     async with _tenant_session() as db:
         # One transaction — the caller's `_tenant_session` block commits on
         # clean exit (H2), so the seam issues no commit of its own.
-        created = await item_source().plan_apply(db, uid, req.plan, tasks)
+        # Task 6270: a dispatched run or a sandbox call stamps `agent`.
+        from gateway.routes.projects.core import acting_task_source
+
+        created = await item_source().plan_apply(
+            db, uid, req.plan, tasks, source=acting_task_source(user, "manual"))
     return ApplyResult(
         project_id=str(created["project_id"]),
         tasks_created=int(created["tasks_created"]),

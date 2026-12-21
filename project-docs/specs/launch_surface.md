@@ -905,13 +905,26 @@ the slice adds no BFF file. The choices that the text below did not record:
   `recurrence_id`. A series that "Stop repeating" detached loses that link,
   so its old copies count again. The same holds when the first row of a
   series is deleted. This is a known limit, and task 6272 fixes it.
+- A task that no person made by hand is no hand act (task 6270). A
+  dispatched run (`run_agent`) and a sandbox call stamp `agent`, through
+  `core.acting_task_source`. So the report does not count these tasks.
+  These writers call it:
+  - POST /projects/tasks, the intake, and the My Tasks capture and steps.
+  - The reminder promote, the My Day task and the plan apply.
+  - The WhatsApp capture, and the notes approve, approve-all and dispatch.
+- Known limit: a workflow agent node, `POST /agent/run/async` and a Studio
+  run with no viewer send no run marker. The gateway reads their call as the
+  member's call, so their tasks still stamp `manual`. Task 6423 adds a
+  trusted run marker for them.
+- A meeting action item that `auto_dispatch` files stamps `automation`. A
+  member who approves or dispatches an item makes a `manual` task. An
+  automation, an import and a server capture stamp their own source. The
+  fence `tests/unit/test_task_source_writers.py` lists each writer of
+  `pm_tasks`. Old rows keep `manual`, because no backfill ran.
 - Not excluded, and why: a task that the chat makes in a member's own turn is
-  the member's request. A dispatched run (`run_agent`) and a sandbox call can
-  also make a task with `source = 'manual'`, because `check_task_values`
-  stamps only a signed agent (`mcp`). No column marks them, so the read
-  cannot tell them apart. Task 6270 stamps `agent` there.
-- A first read that fails with a fault other than 401, 403 or 404 keeps the
-  tab, with the words of the fault and Try again (fix round 2).
+  the member's request, so it still counts.
+- A first read can fail with a fault other than 401, 403 or 404. Then the
+  tab stays, with the words of the fault and Try again (fix round 2).
 - The chip "Members" counts the rows of the set (M). The invited and suspended
   rows sit apart under their own count.
 - A failed refresh over a report on screen keeps the report, with the error
