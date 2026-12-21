@@ -21,7 +21,9 @@ package, because the real ``__init__`` loads the whole tool set of the agents.
    of ``child_confine``. It fails closed on Linux.
 5. Load ``pypdf`` for a PDF, or the libraries of an old Office file, and then ``close_limits``: no fork, no thread and
    no file growth.
-6. Only then does the child read the file from stdin.
+6. Only then does the child read the file from stdin. It reads at most
+   ``max_file_bytes`` of the spec for a large read (task 6227), else the
+   ``MAX_FILE_BYTES`` of the readers.
 
 **The contract.** One JSON object on each line of stdout, in UTF-8:
 
@@ -147,6 +149,20 @@ def _answer(readers: Any, data: bytes, op: str, suffix: str, seconds: float) -> 
     _emit({"end": True})
 
 
+def _large(readers: Any, spec: dict[str, Any], size: int) -> None:
+    """Let the readers take a large file (task 6227), up to ``max_file_bytes``.
+
+    A spec with no ``max_file_bytes`` changes nothing. A longer file keeps the
+    refusal that the parent knows, because the parent refuses each other sentence.
+    """
+    if "max_file_bytes" not in spec:
+        return
+    limit = int(spec["max_file_bytes"])
+    if size > limit:
+        raise readers.AttachmentRefused(readers.too_large_sentence())
+    readers.MAX_FILE_BYTES = max(readers.MAX_FILE_BYTES, limit)
+
+
 def main(argv: list[str]) -> int:
     try:
         return _main(argv)
@@ -172,10 +188,12 @@ def _main(argv: list[str]) -> int:
 
         confine.close_limits()
         fault = "failed"
-        # The untrusted bytes arrive only now, after the confinement.
-        data = sys.stdin.buffer.read(readers.MAX_FILE_BYTES + 1)
-        seconds = spec["seconds"] - (time.monotonic() - started)
         try:
+            # The untrusted bytes arrive only now, after the confinement.
+            limit = int(spec.get("max_file_bytes") or readers.MAX_FILE_BYTES)
+            data = sys.stdin.buffer.read(limit + 1)
+            _large(readers, spec, len(data))
+            seconds = spec["seconds"] - (time.monotonic() - started)
             _answer(readers, data, spec["op"], spec["suffix"], seconds)
         except readers.AttachmentRefused as exc:
             _emit({"refused": str(exc), "fonts": isinstance(exc, readers.FontsRefused)})
