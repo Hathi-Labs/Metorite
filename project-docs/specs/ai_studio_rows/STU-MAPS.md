@@ -6,7 +6,7 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
-**Status (2026-12-14): MAPS-2 slice B (D9, task 6297) is built on the branch `maps-2b`, dark. D10 waits for MAPS-1b-iii, which makes `_STUDIO_MAP_RULES`. `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558), MAPS-1a-i (PR 4561), MAPS-1a-ii (PR 4570), MAPS-CAP (PR 4579) and MAPS-2 slice A (PR 4586), all dark with no live call. MAPS-1b-i (PR 4587) merges with this text.**
+**Status (2026-12-14): MAPS-2 slice B (D9, task 6297) is built on the branch `maps-2b`, dark. D10 waits for MAPS-1b-iii, which makes `_STUDIO_MAP_RULES`. `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). It holds MAPS-1a-i (PR 4561), MAPS-1a-ii (PR 4570), MAPS-CAP (PR 4579) and MAPS-2 slice A (PR 4586). All are dark, with no live call. MAPS-1b-i (PR 4587) merges with this text.**
 
 The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-1b-ii, MAPS-1b-iii, D10 of MAPS-2 and MAPS-3 to MAPS-6 are not built.
 
