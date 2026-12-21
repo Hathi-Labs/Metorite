@@ -837,6 +837,11 @@ class EmailMessage:
     # item with no ``receivedDateTime`` that is not a draft with a
     # ``lastModifiedDateTime``. The upsert then keeps a stored date.
     received_at_estimated: bool = False
+    # The ids of ``References`` and then ``In-Reply-To``, each as ``<id>``
+    # (task 5648, §25). Only the IMAP parse sets it, and an empty list means
+    # "read, and no reference". None means that the provider gives its own
+    # thread id (Outlook, Gmail), so the IMAP threading rule never applies.
+    thread_refs: list[str] | None = None
     # True when the server can give ``provider_message_id`` to ANOTHER mail
     # later (task 6029). Only the IMAP parse sets it: an IMAP UID names another
     # mail after the server builds the folder again. Gmail and Outlook never

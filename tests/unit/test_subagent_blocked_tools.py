@@ -84,6 +84,8 @@ DRAW_A_CARD = [
     "crm_create_form",
     # STU-MAPS MAPS-1b-i (task 6256): the map card of the chat
     "show_map",
+    # STU-MAPS MAPS-2 slice B (task 6297): the route card of the chat
+    "map_route",
 ]
 SPECIALISTS = [
     "apis_config", "app_builder", "crm_assistant", "email_assistant",
