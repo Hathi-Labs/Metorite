@@ -90,6 +90,23 @@ def _flag_on(monkeypatch):
     monkeypatch.setattr(get_settings(), "my_work_plan_order_orgs", "*")
 
 
+@pytest.fixture(autouse=True)
+def _no_plan_budget(monkeypatch):
+    """Task 6411. These tests prove the ORDER, so the plan read gets no 2 s cut.
+
+    The edge and the chat keep their input order when the plan read takes more
+    than ``PLAN_ORDER_BUDGET_S``. This file runs first in an R8 shard, so the
+    first plan read runs cold on a slow runner. It took over 2 s there, the
+    chat kept its input order, and the release gate went red (12-21 00:32 and
+    05:30). The budget has its own tests: ``test_my_work_plan_order_edge.py``
+    and ``test_my_work_plan_order_chat.py``."""
+    from agent_edge import tools as edge_tools
+    from skill_projects import reads
+
+    monkeypatch.setattr(edge_tools, "PLAN_ORDER_BUDGET_S", 120.0)
+    monkeypatch.setattr(reads, "PLAN_ORDER_BUDGET_S", 120.0)
+
+
 def _epic(live, label: str) -> str:
     """An Epic-typed root task in the team project. The type name takes a new
     suffix on each call: CI reruns a failed test once in one database, and the
@@ -249,11 +266,14 @@ class TestTheOrderOnARealDatabase:
         plan, ``u`` would be critical and lead. It is not, so ``x2`` leads. A
         slice blocked by a hidden task says so with no name."""
         seeder = live.seeder
-        epic = _epic(live, "sw68a hidden")
-        x2 = _slice(live, epic, "sw68a hidden x2", 300)
-        v = _slice(live, epic, "sw68a hidden v", 30)
-        u = _slice(live, epic, "sw68a hidden u", 30)
-        tail = _slice(live, epic, "sw68a hidden tail", 60, mine=False)
+        # A new label on each try. CI reruns a failed test once in one database,
+        # and the titles of the first try would stay in the chat text.
+        tag = f"sw68a hidden {uuid4().hex[:6]}"
+        epic = _epic(live, tag)
+        x2 = _slice(live, epic, f"{tag} x2", 300)
+        v = _slice(live, epic, f"{tag} v", 30)
+        u = _slice(live, epic, f"{tag} u", 30)
+        tail = _slice(live, epic, f"{tag} tail", 60, mine=False)
         _block(live, x2, tail)  # two visible slices are linked, so slack is known
         hidden_project = seeder.project("sw68a hidden project", in_space=True)
         for node in (hidden_project, seeder.root(hidden_project)):
@@ -272,8 +292,8 @@ class TestTheOrderOnARealDatabase:
         assert secret not in body and also not in body and "sw68a secret" not in body
 
         titles, text_ = await _chat(live, monkeypatch)
-        assert _where(titles, "hidden x2") < _where(titles, "hidden u")
-        assert _where(titles, "hidden v") > _where(titles, "hidden u")  # blocked: after
+        assert _where(titles, f"{tag} x2") < _where(titles, f"{tag} u")
+        assert _where(titles, f"{tag} v") > _where(titles, f"{tag} u")  # blocked: after
         assert "blocked by a task hidden from you" in text_
         assert secret not in text_ and also not in text_ and "sw68a secret" not in text_
         r = await t._send(live, "GET", ORDER, query=f"task_ids={v},{u},{x2}", signed=None)
