@@ -180,7 +180,8 @@ function LineRow(props: { line: LineForm; place: number; today: string; error?: 
             onChange={(e) => onChange({ spentOn: e.target.value })} {...errorProps(id("row"), error)} />
         </div>
         <div className="flex min-w-0 flex-col gap-1">
-          <span className={small}>Category</span>
+          {/* A label with no input of its own: the trigger names its category for a screen reader. */}
+          <Label className={small}>Category</Label>
           <Select value={line.category} onValueChange={(v) => onChange({ category: v as LineForm["category"] })}>
             <SelectTrigger aria-label={`Category of expense ${place}`}><SelectValue placeholder="Choose" /></SelectTrigger>
             <SelectContent>

@@ -308,7 +308,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   };
 
   // ── the header of the app: the page, or the open claim and its actions ──────
-  const canEdit = !!open && isEditable(open.form.status) && (sample || !myEmail || isMine(open.form));
+  // Only the person who filed a claim changes it. A sample of a made-up colleague is not the viewer's either.
+  const canEdit = !!open && isEditable(open.form.status)
+    && (sample ? isMine(open.form) || !open.form.claimantEmail : !myEmail || isMine(open.form));
   const actions = !open ? (
     <Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New claim</Button>
   ) : open.mode === "edit" ? (
@@ -468,9 +470,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const tiles = (
     <div className="grid grid-cols-2 gap-3 @[64rem]:grid-cols-4">
-      <StatTile label="Waiting for approval" icon="Hourglass" value={compact(summary.waitingAmount)}
+      <StatTile label="Waiting" icon="Hourglass" value={compact(summary.waitingAmount)}
         hint={summary.waitingCount ? plural(summary.waitingCount, "claim", "claims") : "Nothing waits"} />
-      <StatTile label="Approved, to pay" icon="BadgeCheck" value={compact(summary.toPayAmount)}
+      <StatTile label="To be paid" icon="BadgeCheck" value={compact(summary.toPayAmount)}
         hint={summary.toPayCount ? plural(summary.toPayCount, "claim", "claims") : "Nothing to pay"} />
       <StatTile label="Paid this month" icon="Wallet" value={compact(summary.paidAmount)}
         hint={plural(summary.paidCount, "claim", "claims")} />
