@@ -457,6 +457,27 @@ const CARD_VALUES: Record<string, unknown> = {
   },
 };
 
+/** A winding road from Bengaluru to Chennai with 3,000 points, for the route card (MAPS-2 slice B). */
+const ROUTE_POINTS: [number, number][] = Array.from({ length: 3000 }, (_, i) => {
+  const t = i / 2999;
+  return [77.59 + t * 2.68 + Math.sin(t * 40) * 0.02, 12.97 + t * 0.11 + Math.sin(t * 25) * 0.05] as [number, number];
+});
+/** The route card: the value of a `map_card` event of `map_route`, with 30 steps cut to 20. */
+CARD_VALUES.route = {
+  id: "card-route", title: "Road route", basemap: "street", entity: "", not_on_map: 0, regions: {},
+  markers: [
+    { id: "from", lat: 12.97, lng: 77.59, label: "Bengaluru depot" },
+    { id: "to", lat: 13.08, lng: 80.27, label: "Chennai plant" },
+  ],
+  route: {
+    line: encodeLine(ROUTE_POINTS), distance_m: 346_000, duration_s: 22_320, provider: "openrouteservice", step_count: 30,
+    steps: Array.from({ length: 20 }, (_, n) => ({
+      text: n % 5 === 0 ? "Turn left onto a road with a very long name that goes on and on past the end of the card width" : `Keep right at the fork ${n + 1}`,
+      road: n % 2 ? `NH ${44 + n}` : "", distance_m: 400 + n * 37, duration_s: 30,
+    })),
+  },
+};
+
 /** The regions of the card of the page, for the fit check of the spec. */
 (window as unknown as { __filled: Record<string, number> }).__filled = mapCardOf(CARD_VALUES[CARD_KIND])?.regions ?? {};
 /** The space that the chat keeps for a card while its code loads, for the height check of the spec. */

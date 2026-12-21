@@ -375,7 +375,6 @@ type CrmState = {
    */
   createPipeline: (body: Record<string, unknown>) => Promise<string | null>;
   /** CRM-M4b: the deal pipeline that a lead pipeline feeds. Null: the default one. */
-  setPipelineFeed: (id: string, feeds: string | null) => Promise<void>;
   saveLostReason: (
     reasonId: string | null,
     body: Record<string, unknown>
@@ -1179,17 +1178,6 @@ export const useCrmStore = create<CrmState>((set, get) => ({
     } finally {
       set({ saving: false });
       await get().loadVocabulary();
-    }
-  },
-
-  async setPipelineFeed(id, feeds) {
-    set({ saving: true, error: null });
-    try {
-      await api.setPipelineFeed(id, feeds);
-    } catch (err) {
-      set({ error: message(err) });
-    } finally {
-      set({ saving: false });
     }
   },
 

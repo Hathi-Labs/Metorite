@@ -114,6 +114,10 @@ AROH_GMAIL_CONNECT="${AROH_GMAIL_CONNECT:-}"
 # separated by ";". Never "*": one box can serve more than one customer.
 AROH_CRM_ORGS="${AROH_CRM_ORGS:-}"
 AROH_KNOWLEDGE_ORGS="${AROH_KNOWLEDGE_ORGS:-}"
+# The Console slug of an org whose tenant slug differs, as slug=orgid entries
+# separated by ";" (task 6417). The operator member doors find the tenant org
+# by it. Empty: each Console slug must equal its tenant slug, as on Metorite.
+AROH_OPERATOR_ORG_ALIASES="${AROH_OPERATOR_ORG_ALIASES:-}"
 [[ "$AROH_SQL_ADDRESS_PREFIX" =~ ^10\.[0-9]{1,3}\.$ ]] || fail "AROH_SQL_ADDRESS_PREFIX must look like 10.41."
 case "$AROH_SEED" in ""|demo|none) ;; *) fail "AROH_SEED must be demo or none" ;; esac
 case "$AROH_EMAIL_OTP" in ""|on|off) ;; *) fail "AROH_EMAIL_OTP must be on or off" ;; esac
@@ -146,7 +150,7 @@ case "$AROH_ACB_ENV" in ""|staging|prod) ;; *) fail "AROH_ACB_ENV must be stagin
 # A metadata value may hold no comma: gcloud --metadata splits on it. A list
 # of admins uses ";" (lib.sh org_admins).
 for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" "$AROH_DEMO_PROD_OWNER" \
-         "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS"; do
+         "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS" "$AROH_OPERATOR_ORG_ALIASES"; do
   case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
 done
 # Check each Gmail address here too, with the regex of lib.sh. Else a typo
@@ -159,6 +163,11 @@ done
 set -f
 for e in ${AROH_CRM_ORGS//;/ } ${AROH_KNOWLEDGE_ORGS//;/ }; do
   [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "AROH_CRM_ORGS or AROH_KNOWLEDGE_ORGS holds '$e', which is not an org id"
+done
+# Each alias is slug=orgid, with the regex of lib.sh org_aliases (task 6417).
+for e in ${AROH_OPERATOR_ORG_ALIASES//;/ }; do
+  [[ "$e" =~ ^[a-z0-9][a-z0-9-]{0,62}=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+    || fail "AROH_OPERATOR_ORG_ALIASES holds '$e', which is not slug=orgid"
 done
 set +f
 
@@ -284,6 +293,9 @@ vm_metadata() {  # SQL_IP [REF]
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
   m="$m,aroh-knowledge-orgs=${AROH_KNOWLEDGE_ORGS:-none}"
+  # The operator org aliases (task 6417). Always written: `none` clears an
+  # old list, and the render then writes an empty map.
+  m="$m,aroh-operator-org-aliases=${AROH_OPERATOR_ORG_ALIASES:-none}"
   [ -z "$AROH_ACB_ENV" ] || m="$m,aroh-acb-env=$AROH_ACB_ENV"
   [ -z "$AROH_ORG_NAME" ] || m="$m,aroh-org-name=$AROH_ORG_NAME"
   [ -z "$AROH_ORG_DOMAIN" ] || m="$m,aroh-org-domain=$AROH_ORG_DOMAIN"

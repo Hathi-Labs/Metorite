@@ -799,7 +799,9 @@ RECORD_WRITES = ("studio_record_create", "studio_record_update", "studio_record_
 #: then the seven other Workflows acts of PAR-8a (three reads, four writes).
 WORKFLOW_WRITES = ("studio_workflow_publish", "studio_workflow_live", "studio_workflow_runs",
                    "studio_workflow_check", "studio_workflow_catalog", "studio_workflow_run",
-                   "studio_workflow_save", "studio_workflow_build", "studio_workflow_module")
+                   "studio_workflow_save", "studio_workflow_build", "studio_workflow_module",
+                   # CH-TEAM-2d-1 (task 6314): the level of a channel post step.
+                   "studio_workflow_post_level")
 #: The one tool of the fifth pack of the owner, the share of a skill (WS-STU J2d).
 SHARE_TOOLS = ("studio_skill_share",)
 #: The two tools of the fourth pack of the owner, the repair of a skill (TOF-3a F12c).
@@ -1696,8 +1698,8 @@ def test_the_org_admin_family_equals_the_owners_own_tool_scope() -> None:
                                           # TC-3b: the three reads of the team-chats pack.
                                           | {"list_team_chats", "search_team_chats",
                                              "read_team_chat", "team_chats_day"}
-                                          # MAPS-1b-i: the one tool of the maps pack.
-                                          | {"show_map"}
+                                          # MAPS-1b-i and MAPS-2 slice B: the two tools of the maps pack.
+                                          | {"show_map", "map_route"}
                                           | set(sf.SKILL_FAMILIES["agent-registry"]["tools"]))
     # TC-3b: a pack that an org can have hidden (team-chats) moves no hand-off.
     assert tp.owner_packs(ORG_ADMIN) == ("org-admin", "people", "calendar-connections",

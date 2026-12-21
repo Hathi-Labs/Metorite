@@ -193,6 +193,8 @@ DISPLAY_TOOLS = frozenset({
     "crm_create_form",
     # STU-MAPS MAPS-1b-i (task 6256): the map card of the chat (one CUSTOM event)
     "show_map",
+    # STU-MAPS MAPS-2 slice B (task 6297): the route card of the chat (one CUSTOM event)
+    "map_route",
 })
 
 #: Tools that add model calls of their own, and so break the 4-round cap of a

@@ -295,6 +295,8 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   studio_connection_ask: { kind: "other", verb: V.ask, object: "you to connect an account" },
   studio_workflow_publish: { kind: "edit", verb: V.update, object: "the live version of a workflow" },
   studio_workflow_live: { kind: "edit", verb: V.change, object: "if a workflow runs" },
+  // CH-TEAM-2d-1 (task 6314): the level of one channel post step.
+  studio_workflow_post_level: { kind: "edit", verb: V.change, object: "the level of a post step" },
   studio_view_manage: { kind: "edit", verb: V.change, object: "a view of the app" },
   studio_check_look: { kind: "run", verb: V.check, object: "how the app looks" },
   studio_logo: { kind: "edit", verb: V.create, object: "the app logo" },
