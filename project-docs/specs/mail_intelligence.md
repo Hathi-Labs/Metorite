@@ -1,12 +1,12 @@
 # Mail intelligence: find anything in a large mailbox, and know each customer from mail
 
-> **Product:** Metorite · **Workstream:** WS-MIQ · **Updated:** 2026-12-08 · **Owner:** vjvarada
+> **Product:** Metorite · **Workstream:** WS-MIQ · **Updated:** 2026-12-21 · **Owner:** vjvarada
 
 > **Status: ACTIVE, 2026-12-08.** Each slice builds dark. The owner asked for this spec and its tasks in chat: "yes write the spec and tasks for steps 2-4". The steps come from the agent's answer to an owner question. The owner asked for the best way to query a large inbox for insights, and whether we have it.
 
 > **Owner questions.** §10 holds four. The flips of MIQ-2, MIQ-8 and MIQ-10 wait on them.
 
-> **Built:** this spec only. MIQ-0 (task 5651, PR 4068) wrote it. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08.
+> **Built:** MIQ-0 (task 5651, PR 4068) wrote this spec. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08. MIQ-5a (task 5690) is built dark on 2026-12-21, behind `EMAIL_SEARCH_MEANING_ORGS`. Its flip waits for the MIQ-1 gain (R-MIQ-1).
 
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
@@ -190,6 +190,8 @@ The blend reuses the fusion of `search_company`: `retrieval/company.py` (`by_fus
 
 **MIQ-5a comes first (rung 1).** It does the mail-vector half of this read now, with no parts. Today `hybrid` only re-orders the keyword hits, so a mail with no query word is never found. MIQ-5a adds the top vector hits of the member's mailbox to the keyword hits, fused by rank with the same fusion. `query_inbox` and the Email search bar send `hybrid`. A hit that only the meaning found says so.
 
+As built (task 5690): with `EMAIL_SEARCH_MEANING_ORGS` on, `hybrid` stops the 0.5 blend. So the keyword half keeps the windows of FS-2 and the index of FS-5b. Page 1 adds at most 10 hits of the same scope, and `total` counts them. A hit that holds no query word carries `related: true`. `query_inbox` sends `hybrid` only for an org of the flag. With the flag off, the answer is the one of before.
+
 MIQ-5 later adds the part vectors to the same read.
 
 ### 5.5 The re-rank (MIQ-6)
@@ -328,6 +330,7 @@ The source record of each signal is its `email_counterpart_rollups` row. The tim
 | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | empty | yes | MIQ-10 and MIQ-11 | owner, after Q-MIQ-2 |
 | `GRAPH_CONNECTION_ORGS` | empty | yes | KG-20, which MIQ-9 needs | owner (KG-20) |
 | `EMAIL_SEMANTIC_SEARCH_ENABLED` | false | no (restart) | the mail vectors of KG-2 | done 2026-12-08 (task 5643) |
+| `EMAIL_SEARCH_MEANING_ORGS` | empty | yes | MIQ-5a: the hits by meaning of email search and of `query_inbox` with `everywhere` | owner (D218.4, D247.3), after the MIQ-1 gain |
 
 Each new flag gets its line in `flag_registry.py` and `docs/flag_reload.md` at its sorted place (`test_flag_doc_sorted.py`, `test_flag_registry.py`, `test_sort_fence_lists.py`, `test_flag_reload.py`).
 
@@ -357,7 +360,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-3 | 2 | The one-time pass over the files of history mail, with the fetch budget, resume, Stop and `--estimate` | HIGH (provider load, sessions) | AGENT-SAFE dark. The production run waits on Q-MIQ-1 and the owner flip of `EMAIL_ATTACHMENT_TEXT_ORGS`. Run `--estimate` first and post the result on the task | `EMAIL_ATTACHMENT_TEXT_ORGS` | `test_email_attachment_backfill_r8.py` (new) | A stopped pass resumes with no file twice. The budget holds in a test. No session is open across a fetch | MIQ-2 | 5657 |
 | MIQ-4 | Later | `email_part_vectors`, the part writer in the embed sweep, `--parts` in the backfill script, and the HNSW indexes | HIGH (migration, index) | AGENT-SAFE dark | `EMAIL_PART_VECTORS_ORGS` | `test_email_part_vectors_r8.py` (new), `test_email_embeddings_backfill_r8.py` | A long mail and a file get parts with page numbers. A second run writes 0 rows. The MIQ-1 recall gains | MIQ-2 | 5658 |
 | MIQ-5 | Later | The one hybrid read of §5.4 in email search and in the email source. `query_inbox` returns the file, the page and the quote | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_PART_VECTORS_ORGS` | `test_company_search_sources.py`, `test_company_search_fusion_r8.py`, `test_mail_intel_privacy_r8.py` | A question that only a PDF part answers ("the quote where we offered part X") returns the file, the page and the quote on the local stack. A hit never shows a mail of another member | MIQ-4 | 5659 |
-| MIQ-5a | 1 | Email search finds by meaning (§5.4). With `hybrid`, the search adds the top vector hits of the member's mailbox, with the same folder and filters, to the keyword hits, fused by rank. `query_inbox` and the Email search bar send `hybrid`. A hit found only by meaning says so | HIGH (visibility) | AGENT-SAFE | `EMAIL_SEMANTIC_SEARCH_ENABLED` (on since 2026-12-08) | `test_company_search_fusion_r8.py`, `test_email_search_meaning_r8.py` (new) | A mail with no query word but near in meaning is returned. A second member's mail never is. The filters still bind. MIQ-1 records the recall gain | 5643 | 5690 |
+| MIQ-5a | 1 | Email search finds by meaning (§5.4). With `hybrid`, the search adds the top vector hits of the member's mailbox, with the same folder and filters, to the keyword hits, fused by rank. `query_inbox` and the Email search bar send `hybrid`. A hit found only by meaning says so | HIGH (visibility) | AGENT-SAFE dark. The flip is the owner's, after the MIQ-1 gain | `EMAIL_SEARCH_MEANING_ORGS`, and `EMAIL_SEMANTIC_SEARCH_ENABLED` (on since 2026-12-08) | `test_company_search_fusion_r8.py`, `test_email_search_meaning_r8.py`, `test_email_search_meaning.py` | A mail with no query word but near in meaning is returned. A second member's mail never is. The filters still bind. MIQ-1 records the recall gain | 5643 | 5690 |
 | MIQ-6 | Later | Mail hits pass through the SEM-V7 re-rank | STANDARD | AGENT-SAFE dark. The flip follows SEM-V7 | `COMPANY_RERANK_ORGS` | `test_company_rerank.py` (new in SEM-V7), and a case for mail hits in it | The MIQ-1 recall at 5 gains over MIQ-5 | MIQ-5, SEM-V7 (4987) | 5660 |
 | MIQ-7 | Later | The job `email.index_mailbox` after a first sync and after each history extend, and its progress in the Mail history banner | HIGH (job queue, sessions) | AGENT-SAFE dark | `EMAIL_INDEX_JOB_ORGS` | `test_email_index_job_r8.py` (new), `test_job_effects_fence.py` | A fixture import is indexed with no script. The banner counts it. The session budget of 5595 holds | MIQ-3, MIQ-4 | 5661 |
 | MIQ-8 | 3 | `email_thread_digests`, its job and the quote check | HIGH (mail text to a model, privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_THREAD_DIGESTS_ORGS` | `test_email_thread_digests_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, the purge fences | A changed thread gets one digest after 10 minutes. An ask with no quote is dropped. A purge removes the rows | 5648, 5644 (board only) | 5662 |
@@ -388,6 +391,7 @@ uv run pytest tests/unit/test_mail_intel_eval.py -q
 uv run pytest tests/unit/test_email_attachment_texts_r8.py tests/unit/test_mail_intel_privacy_r8.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_email_attachment_backfill_r8.py tests/unit/test_email_part_vectors_r8.py tests/unit/test_email_index_job_r8.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_company_search_sources.py tests/unit/test_company_search_fusion_r8.py -p no:xdist -rs -q
+uv run pytest tests/unit/test_email_search_meaning.py tests/unit/test_email_search_meaning_r8.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_email_thread_digests_r8.py tests/unit/test_mail_counterpart_link_r8.py tests/unit/test_email_counterpart_rollups_r8.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_admin_member_purge.py tests/unit/test_email_mailbox_purge_durable.py tests/unit/test_email_storage_limit.py tests/unit/test_tenant_coverage.py -q
 uv run pytest tests/unit/test_company_rerank.py -q

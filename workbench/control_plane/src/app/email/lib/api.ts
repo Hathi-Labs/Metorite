@@ -239,6 +239,8 @@ export function mapEmail(raw: Record<string, unknown>): Email {
     // Present only on /email/search results.
     rank: raw.rank != null ? Number(raw.rank) : undefined,
     highlight: raw.highlight != null ? String(raw.highlight) : undefined,
+    // MIQ-5a: only EMAIL_SEARCH_MEANING_ORGS sends it.
+    related: raw.related === true ? true : undefined,
     // EM-T8g-3. A gateway before EM-T8g-3 sends no field, and the row then
     // names no other mailbox.
     alsoIn: idList(raw.also_in),

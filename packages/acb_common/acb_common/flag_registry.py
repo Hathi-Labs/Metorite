@@ -1951,6 +1951,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_save_attachment.py.
     email_save_attachment_orgs: str = ""
 
+    # ── Email search finds by meaning (MIQ-5a, task 5690) ───────────────────
+    #
+    # `email_search_meaning_orgs` lists the organization ids whose
+    # `GET /email/search` with `hybrid` and words adds the nearest mail by
+    # meaning of the member's own mailboxes to the keyword hits, fused by
+    # rank. A hit that only the meaning found carries `related: true`. `*`
+    # lists each org. Empty means off, the default: the answer is the one of
+    # before, byte for byte. The one reader is
+    # `acb_common.email_search_meaning_flag.email_search_meaning_on`, and it
+    # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change
+    # with no restart. A value on a box is an `enforcement-flip`, and it
+    # waits for the MIQ-1 gain (R-MIQ-1). Fence:
+    # tests/unit/test_email_search_meaning_r8.py.
+    email_search_meaning_orgs: str = ""
+
     # ── Email signature layouts (WS-17 SG-2, email_app_master_plan.md §23.5) ─
     #
     # `email_signature_templates_orgs` lists the organization ids whose

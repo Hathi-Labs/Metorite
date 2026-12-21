@@ -584,6 +584,16 @@ export function EmailList({
                     })()}
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
+                    {/* MIQ-5a: a hit that holds no word of the query. */}
+                    {email.related && (
+                      <span
+                        className="inline-flex items-center gap-0.5 text-[9px] px-1 py-0.5 rounded-full bg-secondary text-muted-foreground"
+                        title="This mail holds no word of the search. Its meaning is near."
+                        data-email-related=""
+                      >
+                        Related
+                      </span>
+                    )}
                     {(email.threadCount ?? 1) > 1 && (
                       <span
                         className="inline-flex items-center gap-0.5 text-[9px] px-1 py-0.5 rounded-full bg-secondary text-muted-foreground"

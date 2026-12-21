@@ -24,7 +24,8 @@ type raises :class:`acb_skills.narrowing.FilterRefused`, because the route
 drops a date that it cannot parse in silence (``search._parse_dt``).
 
 **Recall is lexical** (§2.3, Q3). ``hybrid=true`` only re-orders the
-full-text matches. The route ANDs bare words, so the member's question as it
+full-text matches. With ``EMAIL_SEARCH_MEANING_ORGS`` on for the org, the
+route also adds the nearest mail by meaning to page 1 (MIQ-5a, task 5690). The route ANDs bare words, so the member's question as it
 stands finds almost nothing. With no ``words`` filter, the adapter searches
 for ANY word of the question (an ``OR`` of its words). With ``words``, the
 model names the search words itself, with their synonyms.
