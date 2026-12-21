@@ -1103,16 +1103,23 @@ migration. The choices that the text below did not record:
   `auth.me.visit_stamp_failed` and never changes the answer of `/auth/me`.
 - The write also needs active access and `status = 'active'` on the row. A
   suspended member reads `/auth/me` and gets no stamp.
-- A signed agent call (`user.agent` set, an MCP lane or a box token) gets no
-  stamp. The agent acts for the member, and the member did not visit (§12.3).
+- An agent path gets no stamp, because the member did not visit (§12.3). The
+  three paths are a signed agent call (`user.agent`), a sandbox call
+  (`user.sandbox`) and a dispatched Projects run (`user.run_agent`).
+- ⚠️ **A known limit.** A workflow agent node and a WhatsApp bot run carry no
+  marker at the gateway. Their read of `/auth/me` looks the same as a page
+  load of the member. So a scheduled workflow whose agent checks rights can
+  still stamp the member it runs for, once each day. A fix needs a visit
+  marker that only the browser path sends. That is a follow-up for the owner
+  to order.
 - The India day of the guard is `me.VISIT_TZ`, and a fence holds it equal to
   `usage.REPORT_TZ`.
 - `LAST_ACTIVE_SQL` gets a third half, the stamp, with the org bound, the
   member key and the 90-day bound. The stamp never counts as a day active.
 
 **Fences of 3b:** `test_org_usage_self_r8.py` (R8) pins (b), (e) and the
-flag and the agent skip. Mutations M6 (no day guard) and M7 (no agent skip)
-each turn a test red.
+flag and the agent skips. Mutations M6 (no day guard), M7 (no `agent` skip)
+and M8 (no `run_agent` skip) each turn a test red.
 `test_org_usage_sql.py` pins the shape of the write, the one call site and
 the flag check before the statement.
 

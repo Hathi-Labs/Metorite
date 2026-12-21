@@ -477,7 +477,8 @@ class TestTheWriterOffTheFlag:
         from types import SimpleNamespace
 
         return SimpleNamespace(email="a@x.test", organization_id=org,
-                               access=SimpleNamespace(is_active=active))
+                               access=SimpleNamespace(is_active=active),
+                               agent=None, sandbox=None, run_agent=None)
 
     class _Db:
         def __init__(self) -> None:
@@ -485,6 +486,19 @@ class TestTheWriterOffTheFlag:
 
         def begin_nested(self) -> Any:
             raise AssertionError("the writer opened a savepoint")
+
+    @pytest.mark.parametrize("field,value", [("agent", object()), ("sandbox", object()),
+                                             ("run_agent", "builder")])
+    def test_an_agent_path_runs_no_statement(self, monkeypatch, field, value) -> None:
+        """Round 2 of review: each agent path is skipped, with the flag on."""
+        pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
+        from acb_common import get_settings
+        from gateway.routes.admin import me
+
+        monkeypatch.setattr(get_settings(), "member_usage_orgs", "*", raising=False)
+        user = self._user("org-a")
+        setattr(user, field, value)
+        assert asyncio.run(me._stamp_visit(self._Db(), "org-a", user)) is False
 
     @pytest.mark.parametrize("flag,active", [("", True), ("other-org", True), ("*", False)])
     def test_no_statement_runs(self, monkeypatch, flag, active) -> None:

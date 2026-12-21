@@ -205,7 +205,10 @@ async def _stamp_visit(db: Any, org_id: str, user: UserContext) -> bool:
     * It writes only for access that is active. A suspended member reads
       ``/auth/me`` and gets no stamp.
     * It writes only for a human request. A signed agent call
-      (``user.agent`` set) gets no stamp.
+      (``user.agent``), a sandbox call (``user.sandbox``) and a dispatched
+      run (``user.run_agent``) get no stamp. A workflow agent node and a
+      WhatsApp bot run carry no marker here, so they can still stamp the
+      member they run for (§12.8, a known limit).
     * ``org_membership.last_active_at`` stays as it is: D120 owns that table.
 
     It fails to False: the write runs in a savepoint, and an error gives a log
@@ -215,10 +218,13 @@ async def _stamp_visit(db: Any, org_id: str, user: UserContext) -> bool:
     email = str(user.email or "").strip()
     if not org_id or "@" not in email or not user.access.is_active:
         return False
-    # A signed agent call (an MCP lane, a box token) acts FOR the member, and
-    # the member did not visit. §12.3 keeps a bot run out of the counts, and
-    # the stamp follows it, so a watch never keeps an idle member "active".
-    if getattr(user, "agent", None) is not None:
+    # An agent acts FOR the member, and the member did not visit. §12.3 keeps
+    # a bot run out of the counts, and the stamp follows it, so a watch never
+    # keeps an idle member "active". Three agent paths reach this route: a
+    # signed agent call (branch 0, ``agent``), a sandbox call (``sandbox``)
+    # and a dispatched Projects run (branch 1a, ``run_agent``). Plain reads,
+    # so a renamed field fails loudly in the tests.
+    if user.agent is not None or user.sandbox is not None or user.run_agent:
         return False
     if not member_usage_allowed(user.organization_id):
         return False

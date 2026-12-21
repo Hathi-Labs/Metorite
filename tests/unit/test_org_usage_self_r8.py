@@ -33,6 +33,7 @@ is not a pass.
 | M5 | ``my_usage_status`` reads the counts (``_read_counts``) | ``test_the_status_check_answers_on_with_no_sql_and_no_console`` |
 | M6 | ``me.VISIT_SQL`` loses its India-day guard (``TRUE OR ...``), 2026-12-21 | ``test_b_two_loads_on_one_india_day_give_one_write``, ``test_b_a_stamp_from_earlier_today_is_kept`` |
 | M7 | ``_stamp_visit`` drops the ``user.agent`` check, 2026-12-21 | ``test_b_a_signed_agent_call_gets_no_stamp`` |
+| M8 | ``_stamp_visit`` drops the ``user.run_agent`` check, 2026-12-21 | ``test_b_a_dispatched_run_gets_no_stamp`` |
 """
 
 from __future__ import annotations
@@ -289,7 +290,8 @@ async def _resolve(ns: Any, email: str, org: str) -> Any:
 
 
 async def _get(ns: Any, email: str, org: str | None = None, path: str = PATH,
-               agent: Any = None, **request: Any) -> httpx.Response:
+               agent: Any = None, run_agent: str | None = None,
+               **request: Any) -> httpx.Response:
     """The route as a request runs it. ``user.access`` is the resolver's answer."""
     from acb_auth import UserContext, UserRole, get_current_user
     from acb_common.db import bind_tenant, clear_tenant, release_tenant
@@ -299,7 +301,7 @@ async def _get(ns: Any, email: str, org: str | None = None, path: str = PATH,
     org = org or ns.a
     access = await _resolve(ns, email, org)
     user = UserContext(email=email, role=UserRole.EMPLOYEE, access=access,
-                       organization_id=org, agent=agent)
+                       organization_id=org, agent=agent, run_agent=run_agent)
 
     async def _caller() -> Any:
         bind_tenant(org)
@@ -669,6 +671,17 @@ async def test_b_a_signed_agent_call_gets_no_stamp(clean_stamps) -> None:
     assert r.status_code == 200
     assert _stamp_of(ns, _email("member")) is None
     # Positive control: the same member, as a human request, gets the stamp.
+    assert (await _get(ns, _email("member"), path=ME_PATH)).status_code == 200
+    assert _stamp_of(ns, _email("member")) is not None
+
+
+async def test_b_a_dispatched_run_gets_no_stamp(clean_stamps) -> None:
+    """Review round 2: a dispatched Projects run reads ``/auth/me`` as the
+    member (branch 1a, ``run_agent``). The member did not visit, so no stamp."""
+    ns = clean_stamps
+    r = await _get(ns, _email("member"), path=ME_PATH, run_agent="builder")
+    assert r.status_code == 200
+    assert _stamp_of(ns, _email("member")) is None
     assert (await _get(ns, _email("member"), path=ME_PATH)).status_code == 200
     assert _stamp_of(ns, _email("member")) is not None
 
