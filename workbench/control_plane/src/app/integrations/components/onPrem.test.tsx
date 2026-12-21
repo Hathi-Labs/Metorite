@@ -21,7 +21,7 @@ import { BC_KIND } from "../lib/connectorPairing";
 import { parseView, viewLine, visibleViews } from "../lib/views";
 import { ProviderCard, type CardActions } from "./CatalogView";
 import { DOWNLOAD_LABEL } from "./ConnectorDownloadButton";
-import OnPremView, { ON_PREM_EMPTY, onPremRows } from "./OnPremView";
+import OnPremView, { ON_PREM_EMPTY, ON_PREM_INTRO, onPremRows } from "./OnPremView";
 
 const noop = () => undefined;
 const ON = guideEntries(true, true);
@@ -170,5 +170,12 @@ describe("the page", () => {
     expect(PAGE).toMatch(/<CatalogView[\s\S]*?guides=\{guides\}[\s\S]*?onGuide=/);
     expect(PAGE.match(/<ConnectGuideModal/g)?.length).toBe(1);
     expect(PAGE).not.toMatch(/addEventListener\("keydown"/);
+  });
+});
+
+describe("the intro of the On-prem view follows the brand", () => {
+  it("says An before Aroh and A before Metorite", () => {
+    expect(ON_PREM_INTRO("Aroh Connector").startsWith("An Aroh Connector on")).toBe(true);
+    expect(ON_PREM_INTRO("Metorite Connector").startsWith("A Metorite Connector on")).toBe(true);
   });
 });

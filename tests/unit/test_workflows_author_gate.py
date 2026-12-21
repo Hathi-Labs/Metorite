@@ -105,6 +105,11 @@ READ, RUN, AUTHOR, LIVE, MODULE, HOOK = "read", "run", "author", "live", "module
 #: ``WORKFLOW_STOP_ORGS``. With the org off, the body check refuses as a live
 #: route does (``test_a_studio_deny_keeps_the_live_routes_of_a_publisher``).
 STOP = "stop"
+#: The level of a channel post step (CH-TEAM-2c). It answers 404 off
+#: ``channel_post.org_allowed``, and the PUT checks the owner, or
+#: ``admin:access:manage`` for a down-move, in the body. Its fences are
+#: ``test_workflow_channel_post_ladder.py`` and its R8 twin.
+LEVEL = "level"
 
 #: Every route of the Workflows router, as ``(method, path template)``, and its
 #: class. ⚠️ A route that you add fails
@@ -140,6 +145,8 @@ EXPECTED_ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/workflows/{workflow_id}/versions/{version}/rollback"): LIVE,
     ("POST", "/workflows/{workflow_id}/disable"): STOP,
     ("POST", "/workflows/{workflow_id}/enable"): STOP,
+    ("GET", "/workflows/{workflow_id}/channel-posts/{node_id}/level"): LEVEL,
+    ("PUT", "/workflows/{workflow_id}/channel-posts/{node_id}/level"): LEVEL,
     # STB-6c: arm or disarm one trigger. The owner decision of 2026-11-13 puts
     # it in the live class: `workflows:publish` and no Studio right.
     ("POST", "/workflows/{workflow_id}/triggers/{kind}/state"): LIVE,
@@ -165,6 +172,7 @@ GATES: dict[str, list[str]] = {
     AUTHOR: ["feature:workflows", "feature:studio"],
     LIVE: ["feature:workflows", "workflows:publish"],
     STOP: ["feature:workflows"],
+    LEVEL: ["feature:workflows"],
     MODULE: ["feature:workflows"],
     HOOK: [],
 }
@@ -176,6 +184,7 @@ _PARAMS = {
     "version": "1",
     "hook_token": "t" * 32,
     "kind": "schedule",
+    "node_id": "post",
 }
 
 GUEST = ["feature:chat", "apps:use:*"]

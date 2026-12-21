@@ -56,7 +56,28 @@ psql_as_acb() {
     exec psql -X -q -A -F "|" -P footer=off -v ON_ERROR_STOP=1 -d "${POSTGRES_DB:-$PGDATABASE}" "${@:3}" -f -' \
     sh "$app" "$lib/envfile.sh" "$@"
 }
-orgs="$(echo "SELECT id FROM organization ORDER BY created_at, id;" | psql_as_acb -t 2>&1)" \
+# Task 6400 (AROH-GEMINI 13): a router_* template reads the Console database,
+# where the Router writes one usage_event row for each model call. The same
+# read-only session and the same one transaction apply. ops_pgurl.py turns the
+# Console URL into PG* names in the env of psql only, so no password reaches a
+# command line or the output. The organizations are the Console's own rows,
+# and each template binds its rows to the bound tenant by its WHERE clause.
+psql_as_acb_console() {
+  # shellcheck disable=SC2016  # $1 to $3 expand in the acb shell
+  sudo -u acb -H bash -c '
+    . "$2" || exit 2
+    export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL PGSSLROOTCERT || exit 2
+    export PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=60000"
+    exec python3 -I "$3" -X -q -A -F "|" -P footer=off -v ON_ERROR_STOP=1 "${@:4}" -f -' \
+    sh "$app" "$lib/envfile.sh" "$lib/ops_pgurl.py" "$@"
+}
+run_psql() {
+  case "$1" in
+    router_*) shift; psql_as_acb_console "$@" ;;
+    *) shift; psql_as_acb "$@" ;;
+  esac
+}
+orgs="$(echo "SELECT id FROM organization ORDER BY created_at, id;" | run_psql "$1" -t 2>&1)" \
   || { echo "!! could not list the organizations"; echo "$orgs" | tail -3; exit 3; }
 script="$(mktemp)"; trap 'rm -f "$script"' EXIT
 gen_script "$tpl" <<< "$orgs" > "$script"
@@ -64,7 +85,7 @@ n="$(sed -n 's/^-- organizations=//p' "$script")"
 # At most 3000 lines leave, for ALL the organizations together, so the
 # output stays well under the serial buffer of about 1 MB (task 6366). awk
 # reads every line, so psql never meets a closed pipe.
-psql_as_acb < "$script" 2>&1 \
+run_psql "$1" < "$script" 2>&1 \
   | awk -v max=3000 'NR <= max { print } END { if (NR > max) printf "AROH-SQL-TRUNCATED lines=%d printed=%d\n", NR, max }'
 rc=${PIPESTATUS[0]}
 echo "AROH-SQL-SUMMARY template=$1 organizations=$n rc=$rc"

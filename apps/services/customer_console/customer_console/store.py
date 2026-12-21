@@ -3159,7 +3159,9 @@ def activate_invited_member(conn: Connection, *, org_id: str, identity_id: str) 
     """Promote an ``invited`` membership to ``active``. Returns whether it moved.
 
     D50.3 — *"first sign-in auto-activates an invited member"*, driven from the
-    DEPLOYMENT arm of ``POST /registry/resolve`` and from nowhere else.
+    DEPLOYMENT arm of ``POST /registry/resolve``, and from the APP arm
+    (``_resolve_for_app``) only when ``CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED``
+    is on (Aroh, task 6395). Nothing else calls it.
 
     ⚠️ **The guard is the ``AND status = 'invited'`` in this statement's own
     ``WHERE``**, not an ``if`` beside the call. That is deliberate and it is the
