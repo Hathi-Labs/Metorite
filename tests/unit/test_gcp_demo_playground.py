@@ -188,6 +188,7 @@ def _render(tmp_path: Path, seed: str, play: str, crm: str, kb: str,
         "  esac; }\n"
         "acb_env() { printf '%s' \"$ACBENV\"; }\n"
         "org_ids() { case \"$1\" in aroh-crm-orgs) printf '%s' \"$CRM\" ;; aroh-knowledge-orgs) printf '%s' \"$KB\" ;; esac; }\n"
+        "org_aliases() { printf ''; }\n"  # task 6417
         f"seed='{seed}'\n"
         + _render_block()
         + "printf 'crm=%s|%s\\nkb=%s|%s\\ndemo=%s|%s\\n' \"$crm_orgs\" \"$crm_enabled\" "
@@ -635,6 +636,7 @@ def _render_app(tmp_path: Path, *, prod_play: str, ai: str = "vertex", boxwide: 
         "  instance/attributes/aroh-demo-prod-boxwide) printf '%s' \"$BOXWIDE\" ;;\n"
         "  instance/attributes/aroh-demo-playground) printf on ;; esac; }\n"
         "org_ids() { printf ''; }\n"
+        "org_aliases() { printf ''; }\n"  # task 6417
         "deployment_label() { printf 'aroh-prod'; }\n"
         "acb_env() { printf 'prod'; }\n"
         "declare -A cache=()\n"

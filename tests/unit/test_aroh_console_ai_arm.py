@@ -242,6 +242,7 @@ def _render(tmp_path: Path, *, switch: str, state: str | None,
         "md_key() { case \"$1\" in instance/attributes/aroh-cc-deployment-key) printf '%s' \"$SWITCH\" ;; "
         "instance/name) printf 'aroh-prod-1' ;; *) printf '' ;; esac; }\n"
         "org_ids() { printf ''; }\n"
+        "org_aliases() { printf ''; }\n"  # task 6417
         "deployment_label() { printf 'aroh-prod'; }\n"
         "acb_env() { printf 'prod'; }\n"
         "declare -A cache=()\n"
