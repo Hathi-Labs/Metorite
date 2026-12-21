@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 
 import {
-  Alert, Button, Card, CardContent, CardHeader, CardTitle, DataTable, Input, Label, PageHeader, useToast,
+  Alert, AlertDescription, AlertTitle, Button, Card, CardContent, CardHeader, CardTitle, DataTable, Input, Label,
+  PageHeader, Skeleton, useToast,
 } from "@cc/ui/blocks";
 import type { StudioDataDoor } from "@cc/ui/blocks";
 import { MapView, RouteSummary, formatDistance, formatDuration, useRoute } from "@cc/ui/maps";
@@ -10,21 +11,28 @@ import { endsOf, nextPick, type Place, type Trip } from "./trip";
 
 export default function Screen({ door }: { door: StudioDataDoor }) {
   const toast = useToast();
-  const [trips, setTrips] = useState<Trip[]>([]);
+  const [trips, setTrips] = useState<Trip[] | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [picked, setPicked] = useState<Place[]>([]);
   const [title, setTitle] = useState("");
   const [saving, setSaving] = useState(false);
 
+  // A read throws when it fails. The screen says so, and keeps the trips that it holds.
   const load = useCallback(async () => {
-    setTrips((await door.read({ action: "object:trip.list" })) as unknown as Trip[]);
+    setFailed(null);
+    try {
+      setTrips((await door.read({ action: "object:trip.list" })) as unknown as Trip[]);
+    } catch (e) {
+      setFailed(e instanceof Error ? e.message : "The read failed.");
+    }
   }, [door]);
   useEffect(() => {
     void load();
   }, [load]);
 
   // A saved trip draws its saved line, so it asks for no new route. Only the two clicks of a new trip ask for one.
-  const open = trips.find((t) => t.id === openId) ?? null;
+  const open = trips?.find((t) => t.id === openId) ?? null;
   const ends = open ? endsOf(open) : picked;
   const route = useRoute(open ? [] : picked);
   const line = open ? open.line : route.result?.line;
@@ -96,18 +104,37 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           <CardTitle>Saved trips</CardTitle>
         </CardHeader>
         <CardContent>
-          <DataTable
-            pageSize={10}
-            filterable
-            searchPlaceholder="Search trips"
-            onRowClick={(row) => { setPicked([]); setOpenId(String(row.id)); }}
-            columns={[
-              { key: "title", header: "Trip" },
-              { key: "distance_m", header: "Road distance", cell: ({ value }) => (value ? formatDistance(value) : "Not saved") },
-              { key: "drive_time", header: "Drive time", cell: ({ value }) => (value ? formatDuration(value) : "Not saved") },
-            ]}
-            data={trips as unknown as Record<string, unknown>[]}
-          />
+          <div className="flex flex-col gap-3">
+            {failed ? (
+              <Alert variant="destructive" icon="TriangleAlert">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <AlertTitle>The trips did not load</AlertTitle>
+                    <AlertDescription>{failed} Check the connection, then try again.</AlertDescription>
+                  </div>
+                  <Button variant="secondary" size="sm" icon="RotateCw" onClick={() => void load()}>Try again</Button>
+                </div>
+              </Alert>
+            ) : null}
+            {trips ? (
+              <DataTable
+                pageSize={10}
+                filterable
+                searchPlaceholder="Search trips"
+                onRowClick={(row) => { setPicked([]); setOpenId(String(row.id)); }}
+                columns={[
+                  { key: "title", header: "Trip" },
+                  { key: "distance_m", header: "Road distance", cell: ({ value }) => (value ? formatDistance(value) : "Not saved") },
+                  { key: "drive_time", header: "Drive time", cell: ({ value }) => (value ? formatDuration(value) : "Not saved") },
+                ]}
+                data={trips as unknown as Record<string, unknown>[]}
+              />
+            ) : failed ? null : (
+              <div role="status" aria-label="Loading the trips">
+                <Skeleton className="h-24 w-full" />
+              </div>
+            )}
+          </div>
         </CardContent>
       </Card>
     </div>

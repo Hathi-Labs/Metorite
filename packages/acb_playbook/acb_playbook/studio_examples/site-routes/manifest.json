@@ -44,10 +44,6 @@
     {
       "id": "trip_create",
       "uses": "object:trip.create"
-    },
-    {
-      "id": "trip_update",
-      "uses": "object:trip.update"
     }
   ],
   "views": [

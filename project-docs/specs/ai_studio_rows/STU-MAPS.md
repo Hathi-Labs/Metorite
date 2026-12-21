@@ -1106,7 +1106,8 @@ MAPS-4 is built on the branch `maps-kit` (task 6252). It adds no flag and no mig
 - **How a dark entry is gated.** `build-studio-kit.mjs` writes the two map imports to the key `dark_vendors` of `screen_imports.json`, with `dark: "maps"`. The key `vendors` holds only the open libraries, so a reader that does not ask the fact opens no map.
   - The two check routes pass `maps_on` of the session org to `screen_import_problems`. Off the flag, or off code first, each map import is refused.
   - The kit route stamps `kit.json` with `maps` and `mapsRoute` of the session org. `npm run check` and the mock door read the stamp. A missing fact reads as off.
-  - Off the flag, `AGENTS.md`, `package.json` and the examples name no map. The made files (types, mock and check) are the same for each org.
+  - Off the flag, `AGENTS.md`, `package.json` and the examples name no map.
+  - Seven files are the same for each org, so they name maps with the flag off too. They are `types/maps.d.ts`, `types/cc.d.ts`, `mock/door.ts`, `mock/mapMock.ts`, `check/screen-compile.mjs`, `screen_imports.json` and `tsconfig.json`.
 - **The caps and the key.** An outside app runs in the same frame as each Studio screen. So it uses the lane of MAPS-1a and MAPS-2, with the same caps, and it receives no key.
 - **The door type.** The outside kit gets no `route` on `StudioDataDoor`. A screen calls `cc.maps.route`, and only the page around it asks `RouteDoor`. So the lane is the one path for a route.
 - **The one map rule.** `_STUDIO_MAP_RULES` of Mira does not exist yet (MAPS-1b-iii). The text lives in `acb_common/studio_map_rules.py` as `STUDIO_MAP_RULES`, and `AGENTS.md` reads it. MAPS-1b-iii must import that name.
