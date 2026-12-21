@@ -774,7 +774,7 @@ def _status_state(
 def _status_question(
     messages: list[dict[str, Any]] | None, user_email: str, about: str,
     *, user_sent_last: bool, corrections: str = "",
-    approval: approval_ask.ApprovalAsk | None = None,
+    approval: approval_ask.Ask | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """The ``decide`` request for the thread status (EM-T5b-1), for `shadow` and `on`.
 
@@ -786,7 +786,8 @@ def _status_question(
     lists the org and the mode is ``on``), the SAME request also asks the
     boolean ``approval``. The status guidance gets
     :data:`_APPROVAL_STATUS_CLAUSE`, and the state gets
-    ``mailbox_owner.name``. With None the request is the old one.
+    ``mailbox_owner.name``. With None, or :data:`approval_ask.CLEAR` (the
+    owner's side sent last), the request is the old one.
     """
     if not messages:
         return None
@@ -797,7 +798,8 @@ def _status_question(
     if state["last_message_side"] == "other_party":
         criteria["FYI"] = _STATUS_FYI
     guidance = _STATUS_GUIDANCE
-    if approval is not None:
+    asks = isinstance(approval, approval_ask.ApprovalAsk)
+    if asks:
         guidance = (*_STATUS_GUIDANCE, _APPROVAL_STATUS_CLAUSE)
         state["mailbox_owner"]["name"] = decide_features.clip_fact(
             approval.owner_name, approval_ask.NAME_CLIP)
@@ -808,7 +810,7 @@ def _status_question(
                 _status_correction_notes(corrections)),
             criteria={k: decide_features.clip(v) for k, v in criteria.items()},
         )}
-    if approval is not None:
+    if asks:
         questions["approval"] = BooleanQuestion(
             instructions=decide_features.instructions(
                 _APPROVAL_QUESTION, _APPROVAL_GUIDANCE),
@@ -849,7 +851,7 @@ def _read_approval(decision: Any) -> tuple[bool | None, float | None]:
 
 def _read_status(
     decision: Any, user_sent_last: bool, move_keys: frozenset[str] = frozenset(),
-    *, approval: approval_ask.ApprovalAsk | None = None,
+    *, approval: approval_ask.Ask | None = None,
 ) -> tuple[tuple[str, bool], dict[str, Any]]:
     """The thread status that a ``decide`` answer gives, in ``on``.
 
@@ -863,8 +865,9 @@ def _read_status(
 
     APR-2: with ``approval`` (the request asked the mark), the status is an
     :class:`approval_ask.Verdict` with the mark of :func:`_read_approval`,
-    and the log gets ``approval`` and ``p_approval``. Else it is the old
-    plain tuple.
+    and the log gets ``approval`` and ``p_approval``. With
+    :data:`approval_ask.CLEAR` it is a Verdict with the mark None, and no
+    answer of the mark is read. With None it is the old plain tuple.
     """
     answer = decision["status"]
     keys = _status_keys(user_sent_last)
@@ -887,6 +890,9 @@ def _read_status(
     }
     if approval is None:
         return (answer.choice, reaches_bar), fields
+    if approval is approval_ask.CLEAR:
+        fields["approval"] = None
+        return approval_ask.Verdict(answer.choice, reaches_bar, None), fields
     mark, p_mark = _read_approval(decision)
     fields["approval"] = mark
     fields["p_approval"] = None if p_mark is None else round(p_mark, 4)
@@ -898,7 +904,7 @@ async def _decide_thread_status(
     *, user_sent_last: bool, corrections: str,
     account_id: str | None, message_id: str | None, member: str | None,
     move_keys: frozenset[str] = frozenset(),
-    approval: approval_ask.ApprovalAsk | None = None,
+    approval: approval_ask.Ask | None = None,
 ) -> tuple[str, bool]:
     """The thread status in ``on``: the ``decide`` answer decides.
 
@@ -942,7 +948,7 @@ async def _llm_determine_thread_status(
     message_id: str | None = None,
     member: str | None = None,
     move_keys: frozenset[str] = frozenset(),
-    approval: approval_ask.ApprovalAsk | None = None,
+    approval: approval_ask.Ask | None = None,
 ) -> tuple[str, bool]:
     """Determine an email thread's status from the user's perspective — a faithful
     port of inbox-zero's aiDetermineThreadStatus.
@@ -1444,6 +1450,8 @@ async def _determine_status_of(
 
     APR-2: ``approval_ask.read_ask`` decides whether the ask also asks the
     approval mark. With the flag off it reads nothing and adds no argument.
+    When the owner's side sent last it gives ``CLEAR``, as in
+    :func:`read_thread_status`, so both paths agree.
     """
     # Lazy: the engine imports this module.
     from gateway.routes.email.automation.engine import _decide_member
@@ -1474,7 +1482,8 @@ async def _determine_status_of(
         message_id=str(row_id) if row_id is not None else None,
         member=await _decide_member(db, account_id, "email.thread_status"),
         move_keys=move_keys,
-        **approval_ask.carry(await approval_ask.read_ask(db, account_id)))
+        **approval_ask.carry(await approval_ask.read_ask(
+            db, account_id, our_side_last=ctx.our_side_last)))
 
 
 async def _determined_matches(
@@ -2099,8 +2108,10 @@ class StatusRead:
 
     APR-2: ``approval`` is ``approval_ask.read_ask`` of the read step. It is
     None while the flag is off or the mode is not ``on``, and then the ask
-    is the old one. :func:`read_thread_status` also leaves it None when the
-    owner's side sent last, because the writer then forces AWAITING.
+    is the old one. When the owner's side sent last it is
+    ``approval_ask.CLEAR``: the request asks no mark, and the writer clears
+    the column. ``write_thread_status`` forces AWAITING then, but the job path
+    (``_resolve_on``) can write NEEDS_REPLY, so an old mark must not stay.
     """
 
     account_id: str
@@ -2115,7 +2126,7 @@ class StatusRead:
     member: str | None = None
     message_id: str | None = None
     move_keys: frozenset[str] = frozenset()
-    approval: approval_ask.ApprovalAsk | None = None
+    approval: approval_ask.Ask | None = None
 
     @property
     def seen_at(self) -> Any:
@@ -2163,10 +2174,11 @@ async def read_thread_status(
         **facts, self_only=False,
         corrections=await _status_corrections_block(db, account_id),
         member=await _decide_member(db, account_id, "email.thread_status"),
-        # APR-2 review: when the owner's side sent last, the writer forces
-        # AWAITING, so the mark can never show. Ask no mark, read no name.
-        approval=(None if ctx.our_side_last
-                  else await approval_ask.read_ask(db, account_id)))
+        # APR-2 fix round 2: when the owner's side sent last, ask no mark and
+        # read no name, but CLEAR the column. The job path can still write
+        # NEEDS_REPLY on a REPLY answer, and an old TRUE must not stay.
+        approval=await approval_ask.read_ask(
+            db, account_id, our_side_last=ctx.our_side_last))
 
 
 async def ask_thread_status(read: StatusRead) -> tuple[str, bool] | None:

@@ -1443,31 +1443,132 @@ async def test_a_failed_name_read_still_asks_the_mark(monkeypatch, tenant) -> No
     assert await apr.read_ask(db, ACC) == apr.ApprovalAsk(owner_name="")
 
 
-@pytest.mark.parametrize("our_side_last", [True, False])
-async def test_no_mark_is_asked_when_the_owners_side_sent_last(
-    monkeypatch, tenant, our_side_last,
-) -> None:
-    """APR-2 review P3: the writer forces AWAITING when the owner's side sent
-    last, so the mark can never show. The read asks no mark and reads no
-    name, which saves a vendor call on `native_gemini`."""
-    _modes(monkeypatch, "email.thread_status=on", ORG)
-    _approval_flag(monkeypatch, ORG)
-    ctx = rz.ThreadContext(
+def _ctx(our_side_last: bool) -> Any:
+    return rz.ThreadContext(
         thread_id="t1", last_message_id="m9", last_message_at=None,
         our_side_last=our_side_last, has_external=True, thread_text="thread",
         messages=THREAD)
-    monkeypatch.setattr(rz, "build_thread_context", AsyncMock(return_value=ctx))
+
+
+def _mock_reads(monkeypatch, our_side_last: bool) -> None:
+    """Each read of the status path except the owner's name, which the
+    ``db`` of the test answers."""
+    monkeypatch.setattr(rz, "build_thread_context", AsyncMock(return_value=_ctx(our_side_last)))
     monkeypatch.setattr(rz, "_thread_is_self_only", AsyncMock(return_value=False))
     monkeypatch.setattr(rz, "_status_corrections_block", AsyncMock(return_value=""))
+    monkeypatch.setattr(rz, "_load_assistant_about", AsyncMock(return_value=(SECRET_ABOUT, "")))
+    monkeypatch.setattr(rz, "resolve_self", AsyncMock(return_value=SimpleNamespace(
+        address=SECRET_OWNER, self_addresses=frozenset({SECRET_OWNER}))))
     monkeypatch.setattr(eng, "_decide_member", AsyncMock(return_value=None))
-    read_ask = AsyncMock(return_value=apr.ApprovalAsk(OWNER_NAME))
-    monkeypatch.setattr(apr, "read_ask", read_ask)
-    read = await rz.read_thread_status(AsyncMock(), ACC, "t1", trigger="inbound")
+
+
+def _name_db() -> AsyncMock:
+    db = AsyncMock()
+    db.execute.return_value = MagicMock(scalar=MagicMock(return_value=OWNER_NAME))
+    return db
+
+
+@pytest.mark.parametrize("our_side_last", [True, False])
+async def test_the_read_clears_the_mark_when_the_owners_side_sent_last(
+    monkeypatch, tenant, our_side_last,
+) -> None:
+    """APR-2 fix round 2 (§26.2 item 8): with the flag on and the owner's
+    side last, the read gives CLEAR. It reads no name, so no statement runs."""
+    _modes(monkeypatch, "email.thread_status=on", ORG)
+    _approval_flag(monkeypatch, ORG)
+    _mock_reads(monkeypatch, our_side_last)
+    db = _name_db()
+    read = await rz.read_thread_status(db, ACC, "t1", trigger="inbound")
     if our_side_last:
-        assert read.approval is None
-        read_ask.assert_not_awaited()
+        assert read.approval is apr.CLEAR
+        db.execute.assert_not_awaited()
     else:
         assert read.approval == apr.ApprovalAsk(OWNER_NAME)
+
+
+@pytest.mark.parametrize("flag", [ORG, ""])
+async def test_the_job_path_clears_the_mark_when_the_owners_side_sent_last(
+    monkeypatch, tenant, flag,
+) -> None:
+    """APR-2 fix round 2: the job path (read, ask, `_determined_matches`,
+    `_projection_of`, `_write_projection`) can write NEEDS_REPLY when the
+    owner's side sent last. With the flag on, the request holds only
+    `status`, and the plan carries the mark None, so the writer writes NULL.
+    With the flag off, the plan carries no mark at all."""
+    _modes(monkeypatch, "email.thread_status=on", ORG)
+    _approval_flag(monkeypatch, flag)
+    _mock_reads(monkeypatch, True)
+    fake = _transport(monkeypatch, {"status": {
+        "type": "choice", "choice": "REPLY", "probabilities": {"REPLY": 0.9}, "confidence": 0.9}})
+    read = await rz.read_thread_status(_name_db(), ACC, "t1", trigger="inbound")
+    verdict = await rz.ask_thread_status(read)
+    (payload,) = fake.payloads
+    assert set(payload["questions"]) == {"status"}
+    assert "name" not in payload["state"]["mailbox_owner"]
+    monkeypatch.setattr(rz, "_restore_conversation_messages", AsyncMock())
+    matches = await rz._determined_matches(
+        AsyncMock(), None, ACC, "t1", verdict[0], _TARGET, [], **apr.carry(verdict))
+    row = SimpleNamespace(thread_id="t1", id="m1", received_at=None)
+    plan = await rz._projection_of(AsyncMock(), ACC, row, matches)
+    upsert = AsyncMock()
+    monkeypatch.setattr(rz, "_upsert_thread_status", upsert)
+    await rz._write_projection(AsyncMock(), ACC, row, plan)
+    assert plan[0] == "NEEDS_REPLY"
+    if flag:
+        assert verdict == ("REPLY", True) and verdict.approval is None
+        assert plan[3] == {"approval": None}
+        assert upsert.await_args.kwargs["approval"] is None
+    else:
+        assert type(verdict) is tuple and plan[3] == {}
+        assert "approval" not in upsert.await_args.kwargs
+
+
+async def test_the_resolver_ask_clears_the_mark_too(monkeypatch, tenant) -> None:
+    """`_determine_status_of` applies the same rule as `read_thread_status`,
+    so the two paths that ask the status agree (APR-2 fix round 2)."""
+    _modes(monkeypatch, "email.thread_status=on", ORG)
+    _approval_flag(monkeypatch, ORG)
+    _mock_reads(monkeypatch, True)
+    fake = _transport(monkeypatch, {"status": {
+        "type": "choice", "choice": "REPLY", "probabilities": {"REPLY": 0.9}, "confidence": 0.9}})
+    db = _name_db()
+    verdict = await rz._determine_status_of(
+        db, ACC, SimpleNamespace(thread_id="t1", id="m1"))
+    (payload,) = fake.payloads
+    assert set(payload["questions"]) == {"status"}
+    assert verdict == ("REPLY", True) and verdict.approval is None
+    db.execute.assert_not_awaited()
+
+
+GOLDEN = Path(__file__).parent / "golden" / "email_status_ask_flag_off.json"
+
+
+@pytest.mark.parametrize("case", sorted(json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"]))
+@pytest.mark.parametrize("flag", ["", ORG])
+async def test_the_request_with_no_mark_is_the_golden_of_main(
+    monkeypatch, tenant, case, flag,
+) -> None:
+    """§26.7 item 2: the golden holds the wire payload of origin/main before
+    APR-2. With the flag off, the request is those bytes. With the flag on
+    and CLEAR (the owner's side sent last), it is the same bytes. To write
+    the golden again, run the old ``_status_question`` of main over each
+    ``input``. Do that only when a change of the request is a decision."""
+    gold = json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"][case]
+    _modes(monkeypatch, "email.thread_status=on", ORG)
+    _approval_flag(monkeypatch, flag)
+    fake = _transport(monkeypatch, {"status": {
+        "type": "choice", "choice": "AWAITING_REPLY",
+        "probabilities": {"AWAITING_REPLY": 0.9}, "confidence": 0.9}})
+    given = gold["input"]
+    await rz._llm_determine_thread_status(
+        "thread", given["user_email"], given["about"],
+        user_sent_last=given["user_sent_last"], corrections=given["corrections"],
+        account_id=ACC, thread_messages=given["messages"], message_id=MID,
+        **apr.carry(apr.CLEAR if flag else None))
+    (payload,) = fake.payloads
+    for key in ("state", "questions"):
+        assert json.dumps(payload[key], ensure_ascii=False) == json.dumps(
+            gold[key], ensure_ascii=False), key
 
 
 @pytest.mark.parametrize(("p", "mark"), [

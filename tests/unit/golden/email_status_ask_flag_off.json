@@ -1,0 +1,210 @@
+{
+ "_about": "The decide request of the thread status with EMAIL_APPROVAL_ASK_ORGS off. Made from replyzero._status_question of origin/main before APR-2 (50a62d6ee6, the same file at 1169d354a3). Fence: tests/unit/test_email_decide_questions.py.",
+ "cases": {
+  "other_party_last": {
+   "input": {
+    "messages": [
+     {
+      "side": "owner",
+      "from": "Meera Iyer <owner@example.in>",
+      "to": "kavya@sunrise-steel.example",
+      "cc": "",
+      "owner_cc_only": false,
+      "date": "2026-12-20T12:00:00+05:30",
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "attachments": "",
+      "body": "Thanks Kavya, I will check the rate with finance and come back to you."
+     },
+     {
+      "side": "other_party",
+      "from": "Kavya Rao <kavya@sunrise-steel.example>",
+      "to": "owner@example.in",
+      "cc": "",
+      "owner_cc_only": false,
+      "date": "2026-12-20T10:00:00+05:30",
+      "subject": "Quote for 40 tonnes of TMT bars",
+      "attachments": "quote-4471.pdf",
+      "body": "Please approve the attached quote so that we can book the order."
+     }
+    ],
+    "user_email": "owner@example.in",
+    "about": "Head of procurement at a steel trader.",
+    "user_sent_last": false,
+    "corrections": ""
+   },
+   "state": {
+    "thread": [
+     {
+      "side": "owner",
+      "from": "Meera Iyer <owner@example.in>",
+      "to": "kavya@sunrise-steel.example",
+      "cc": "",
+      "owner_cc_only": false,
+      "date": "2026-12-20T12:00:00+05:30",
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "attachments": "",
+      "body": "Thanks Kavya, I will check the rate with finance and come back to you."
+     },
+     {
+      "side": "other_party",
+      "from": "Kavya Rao <kavya@sunrise-steel.example>",
+      "to": "owner@example.in",
+      "cc": "",
+      "owner_cc_only": false,
+      "date": "2026-12-20T10:00:00+05:30",
+      "subject": "Quote for 40 tonnes of TMT bars",
+      "attachments": "quote-4471.pdf",
+      "body": "Please approve the attached quote so that we can book the order."
+     }
+    ],
+    "earlier_messages_omitted": 0,
+    "last_message_side": "other_party",
+    "mailbox_owner": {
+     "address": "owner@example.in",
+     "about": "Head of procurement at a steel trader."
+    }
+   },
+   "questions": {
+    "status": {
+     "type": "choice",
+     "instructions": "What is the status of the thread in `thread`, from the side of the mailbox owner?\nGuidance:\n- Weigh the whole thread. The last message decides whose turn it is. An earlier open question counts only when the last message did not resolve it.\n- A message whose `side` is \"owner\" or \"owner_organisation\" is from the owner's side. A reply from the owner's organisation means that the owner's side acted.\n- When someone else promised something, the other party owes the next step.\n- When the owner promised a later reply or deliverable, the owner owes a reply.\n- When `last_message_side` is the owner's side, and that message asks nothing and promises nothing, the thread is complete.\n- A message where `owner_cc_only` is true, with no direct ask, needs no reply.",
+     "criteria": {
+      "REPLY": "The owner needs to reply. Someone asked the owner a direct question or requested info/action and the owner hasn't addressed it; OR the owner promised a follow-up/deliverable and hasn't sent it. A clarifying question that got answered while a commitment is still pending still needs a reply.",
+      "AWAITING_REPLY": "Waiting for the other party. The ball is in the OTHER person's court: the owner asked/requested and is still waiting, or someone else owes an action. If the owner's request was already fulfilled, the owner is NO longer awaiting.",
+      "DONE": "The thread is complete. All questions answered and requests fulfilled, the conversation concluded, or the owner sent info/recommendations and isn't waiting for anything. Taking ownership ('I'll handle it') fulfils a request unless it promises a later deliverable.",
+      "FYI": "No reply needed. There are absolutely no questions, requests, or pending actions anywhere in the thread, and the owner RECEIVED the last message. A message where the owner is only on Cc (not in To) and isn't directly asked anything needs no reply."
+     }
+    }
+   }
+  },
+  "owner_last": {
+   "input": {
+    "messages": [
+     {
+      "side": "other_party",
+      "from": "Kavya Rao <kavya@sunrise-steel.example>",
+      "to": "owner@example.in",
+      "cc": "",
+      "owner_cc_only": false,
+      "date": "2026-12-20T10:00:00+05:30",
+      "subject": "Quote for 40 tonnes of TMT bars",
+      "attachments": "quote-4471.pdf",
+      "body": "Please approve the attached quote so that we can book the order."
+     },
+     {
+      "side": "owner",
+      "from": "Meera Iyer <owner@example.in>",
+      "to": "kavya@sunrise-steel.example",
+      "cc": "",
+      "owner_cc_only": false,
+      "date": "2026-12-20T12:00:00+05:30",
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "attachments": "",
+      "body": "Thanks Kavya, I will check the rate with finance and come back to you."
+     }
+    ],
+    "user_email": "owner@example.in",
+    "about": "Head of procurement at a steel trader.",
+    "user_sent_last": true,
+    "corrections": ""
+   },
+   "state": {
+    "thread": [
+     {
+      "side": "other_party",
+      "from": "Kavya Rao <kavya@sunrise-steel.example>",
+      "to": "owner@example.in",
+      "cc": "",
+      "owner_cc_only": false,
+      "date": "2026-12-20T10:00:00+05:30",
+      "subject": "Quote for 40 tonnes of TMT bars",
+      "attachments": "quote-4471.pdf",
+      "body": "Please approve the attached quote so that we can book the order."
+     },
+     {
+      "side": "owner",
+      "from": "Meera Iyer <owner@example.in>",
+      "to": "kavya@sunrise-steel.example",
+      "cc": "",
+      "owner_cc_only": false,
+      "date": "2026-12-20T12:00:00+05:30",
+      "subject": "Re: Quote for 40 tonnes of TMT bars",
+      "attachments": "",
+      "body": "Thanks Kavya, I will check the rate with finance and come back to you."
+     }
+    ],
+    "earlier_messages_omitted": 0,
+    "last_message_side": "owner",
+    "mailbox_owner": {
+     "address": "owner@example.in",
+     "about": "Head of procurement at a steel trader."
+    }
+   },
+   "questions": {
+    "status": {
+     "type": "choice",
+     "instructions": "What is the status of the thread in `thread`, from the side of the mailbox owner?\nGuidance:\n- Weigh the whole thread. The last message decides whose turn it is. An earlier open question counts only when the last message did not resolve it.\n- A message whose `side` is \"owner\" or \"owner_organisation\" is from the owner's side. A reply from the owner's organisation means that the owner's side acted.\n- When someone else promised something, the other party owes the next step.\n- When the owner promised a later reply or deliverable, the owner owes a reply.\n- When `last_message_side` is the owner's side, and that message asks nothing and promises nothing, the thread is complete.\n- A message where `owner_cc_only` is true, with no direct ask, needs no reply.",
+     "criteria": {
+      "REPLY": "The owner needs to reply. Someone asked the owner a direct question or requested info/action and the owner hasn't addressed it; OR the owner promised a follow-up/deliverable and hasn't sent it. A clarifying question that got answered while a commitment is still pending still needs a reply.",
+      "AWAITING_REPLY": "Waiting for the other party. The ball is in the OTHER person's court: the owner asked/requested and is still waiting, or someone else owes an action. If the owner's request was already fulfilled, the owner is NO longer awaiting.",
+      "DONE": "The thread is complete. All questions answered and requests fulfilled, the conversation concluded, or the owner sent info/recommendations and isn't waiting for anything. Taking ownership ('I'll handle it') fulfils a request unless it promises a later deliverable."
+     }
+    }
+   }
+  },
+  "cc_with_corrections": {
+   "input": {
+    "messages": [
+     {
+      "side": "other_party",
+      "from": "Kavya Rao <kavya@sunrise-steel.example>",
+      "to": "buyer@example.in",
+      "cc": "owner@example.in",
+      "owner_cc_only": true,
+      "date": "2026-12-20T10:00:00+05:30",
+      "subject": "Quote for 40 tonnes of TMT bars",
+      "attachments": "quote-4471.pdf",
+      "body": "Please approve the attached quote so that we can book the order."
+     }
+    ],
+    "user_email": "owner@example.in",
+    "about": "",
+    "user_sent_last": false,
+    "corrections": "Corrections:\n- A quote on Cc is FYI\n- A rate notice is FYI"
+   },
+   "state": {
+    "thread": [
+     {
+      "side": "other_party",
+      "from": "Kavya Rao <kavya@sunrise-steel.example>",
+      "to": "buyer@example.in",
+      "cc": "owner@example.in",
+      "owner_cc_only": true,
+      "date": "2026-12-20T10:00:00+05:30",
+      "subject": "Quote for 40 tonnes of TMT bars",
+      "attachments": "quote-4471.pdf",
+      "body": "Please approve the attached quote so that we can book the order."
+     }
+    ],
+    "earlier_messages_omitted": 0,
+    "last_message_side": "other_party",
+    "mailbox_owner": {
+     "address": "owner@example.in",
+     "about": ""
+    }
+   },
+   "questions": {
+    "status": {
+     "type": "choice",
+     "instructions": "What is the status of the thread in `thread`, from the side of the mailbox owner?\nGuidance:\n- Weigh the whole thread. The last message decides whose turn it is. An earlier open question counts only when the last message did not resolve it.\n- A message whose `side` is \"owner\" or \"owner_organisation\" is from the owner's side. A reply from the owner's organisation means that the owner's side acted.\n- When someone else promised something, the other party owes the next step.\n- When the owner promised a later reply or deliverable, the owner owes a reply.\n- When `last_message_side` is the owner's side, and that message asks nothing and promises nothing, the thread is complete.\n- A message where `owner_cc_only` is true, with no direct ask, needs no reply.\nCorrections from the user. They override the guidance:\n- A rate notice is FYI\n- A quote on Cc is FYI",
+     "criteria": {
+      "REPLY": "The owner needs to reply. Someone asked the owner a direct question or requested info/action and the owner hasn't addressed it; OR the owner promised a follow-up/deliverable and hasn't sent it. A clarifying question that got answered while a commitment is still pending still needs a reply.",
+      "AWAITING_REPLY": "Waiting for the other party. The ball is in the OTHER person's court: the owner asked/requested and is still waiting, or someone else owes an action. If the owner's request was already fulfilled, the owner is NO longer awaiting.",
+      "DONE": "The thread is complete. All questions answered and requests fulfilled, the conversation concluded, or the owner sent info/recommendations and isn't waiting for anything. Taking ownership ('I'll handle it') fulfils a request unless it promises a later deliverable.",
+      "FYI": "No reply needed. There are absolutely no questions, requests, or pending actions anywhere in the thread, and the owner RECEIVED the last message. A message where the owner is only on Cc (not in To) and isn't directly asked anything needs no reply."
+     }
+    }
+   }
+  }
+ }
+}

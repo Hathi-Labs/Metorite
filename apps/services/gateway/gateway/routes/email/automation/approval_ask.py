@@ -13,6 +13,8 @@ This module holds the parts that the status path shares:
 - :func:`read_ask` is the read step. It gives an :class:`ApprovalAsk` only
   while the flag lists the org AND ``email.thread_status`` is ``on``. In
   ``off`` and ``shadow`` it gives None, reads nothing, and no mark exists.
+  When the owner's side sent last, it gives :data:`CLEAR`: the request asks
+  no mark, and the writer writes NULL (APR-2 fix round 2).
 - :class:`Verdict` is the decided ``(status, reaches_bar)`` with the mark
   beside it. It equals the plain tuple, so each caller that unpacks two
   values reads it as before.
@@ -43,6 +45,19 @@ class _NoMark:
 
 #: The default ``approval`` of the writer: no mark, so no column is written.
 NO_MARK: Any = _NoMark()
+
+
+class _Clear:
+    """The read step with the flag on, when the owner's side sent last. The
+    request is the old one and asks no mark. The verdict holds the mark None,
+    so the one writer writes NULL and no older TRUE stays on the row."""
+
+    def __repr__(self) -> str:
+        return "CLEAR"
+
+
+#: The answer of :func:`read_ask` when the owner's side sent last.
+CLEAR: Any = _Clear()
 
 #: The key of the mark on the determined match of the resolver.
 MATCH_KEY = "approval_ask"
@@ -101,8 +116,9 @@ class Verdict(tuple):
 
     ``approval`` is True, False, or None for a probability out of 0 to 1.
     A missing or unreadable answer never makes a Verdict: the parse voids
-    the whole decision (§26.2 item 7). A Verdict exists only when the request asked the
-    mark. It equals the plain tuple and unpacks to two values.
+    the whole decision (§26.2 item 7). A Verdict exists only while the flag
+    is on: the request asked the mark, or the read step gave :data:`CLEAR`
+    and the mark is None. It equals the plain tuple and unpacks to two values.
     """
 
     approval: bool | None
@@ -113,11 +129,17 @@ class Verdict(tuple):
         return made
 
 
-async def read_ask(db: Any, account_id: str) -> ApprovalAsk | None:
+#: What the read step gives the ask: an ask of the mark, or a clear of it.
+Ask = ApprovalAsk | _Clear
+
+
+async def read_ask(db: Any, account_id: str, *, our_side_last: bool = False) -> Ask | None:
     """The read step of the mark, in the session of the caller.
 
     Returns None, with no statement, while the flag does not list the bound
-    org or ``email.thread_status`` is not ``on``. Else it reads the owner's
+    org or ``email.thread_status`` is not ``on``. With the flag on and
+    ``our_side_last``, it returns :data:`CLEAR`, with no statement: no mark
+    is asked, and the old mark is cleared. Else it reads the owner's
     display name. A failed read gives an ask with no name, in a savepoint,
     so the status still asks and the caller's block stays usable.
     """
@@ -128,6 +150,8 @@ async def read_ask(db: Any, account_id: str) -> ApprovalAsk | None:
         return None
     if not approval_ask_on():
         return None
+    if our_side_last:
+        return CLEAR
     try:
         async with _savepoint(db):
             name = (await db.execute(text(_OWNER_NAME_SQL), {"aid": account_id})).scalar()
@@ -142,11 +166,11 @@ async def read_ask(db: Any, account_id: str) -> ApprovalAsk | None:
 def carry(value: Any) -> dict[str, Any]:
     """The keyword of the mark for the next step of the status path.
 
-    *value* is an :class:`ApprovalAsk` (the read step to the ask), or a
-    decided verdict (the ask to the writer). Each gives ``{}`` when the
-    request did not ask the mark, so the call keeps its old arguments.
+    *value* is an :class:`ApprovalAsk` or :data:`CLEAR` (the read step to
+    the ask), or a decided verdict (the ask to the writer). Each gives ``{}``
+    when the flag is off, so the call keeps its old arguments.
     """
-    if isinstance(value, ApprovalAsk):
+    if isinstance(value, ApprovalAsk) or value is CLEAR:
         return {KEYWORD: value}
     if isinstance(value, Verdict):
         return {KEYWORD: value.approval}

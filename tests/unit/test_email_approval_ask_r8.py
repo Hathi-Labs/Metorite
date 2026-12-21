@@ -21,7 +21,9 @@ Mutations this file catches (R7):
   ``test_a_missing_or_unreadable_mark_writes_nothing``;
 * ``_projection_of`` or ``_write_projection`` drops the mark ->
   ``test_the_resolver_projection_stores_the_mark``;
-* another writer clears the column -> ``test_a_writer_with_no_mark_keeps_the_column``.
+* another writer clears the column -> ``test_a_writer_with_no_mark_keeps_the_column``;
+* an old TRUE stays when the owner's side sent last (§26.2 item 8) ->
+  ``test_the_job_path_clears_an_old_mark_when_the_owners_side_sent_last``.
 
 Run::
 
@@ -179,6 +181,42 @@ def _thread(db, box: str, *, cc_only: bool = False) -> tuple[str, str]:
             ).scalar_one()
         )
     return thread, mid
+
+
+def _reply(db, box: str, thread: str) -> str:
+    """The owner's answer in ``thread``, newer than the ask, so the owner's
+    side sent last. Returns the message id."""
+    me = _address(db.admin_engine, box)
+    with db.admin_engine.begin() as c:
+        return str(
+            c.execute(
+                text(
+                    "INSERT INTO email_messages (account_id, provider_message_id, "
+                    "thread_id, folder, from_address, to_addresses, cc_addresses, "
+                    "subject, body_text, received_at, organization_id) VALUES "
+                    "(CAST(:a AS uuid), :p, :t, 'sent', CAST(:frm AS jsonb), "
+                    "CAST(:to AS jsonb), '[]'::jsonb, :s, :b, now() - interval '10 minutes', "
+                    "CAST(:o AS uuid)) RETURNING id"
+                ),
+                {
+                    "a": box,
+                    "p": f"apr-{uuid.uuid4().hex[:10]}",
+                    "t": thread,
+                    "frm": json.dumps({"email": me, "name": OWNER_NAME}),
+                    "to": json.dumps([{"email": THEM}]),
+                    "s": "Re: Payment approval for invoice 4471",
+                    "b": "I will check it with finance today and come back to you.",
+                    "o": db.org_b,
+                },
+            ).scalar_one()
+        )
+
+
+def _message(db, mid: str) -> Any:
+    with db.admin_engine.connect() as c:
+        return c.execute(
+            text("SELECT * FROM email_messages WHERE id = CAST(:m AS uuid)"), {"m": mid}
+        ).one()
 
 
 def _status_row(db, box: str, thread: str, mid: str) -> None:
@@ -394,4 +432,46 @@ async def test_the_resolver_projection_stores_the_mark(db, monkeypatch) -> None:
         )
         await replyzero.project_reply_status_from_matches(s, box, message2, matches)
     row = _row(db, box, thread2)
+    assert (row.status, row.approval_ask) == ("NEEDS_REPLY", None)
+
+
+async def test_the_job_path_clears_an_old_mark_when_the_owners_side_sent_last(
+    db,
+    monkeypatch,
+) -> None:
+    """APR-2 fix round 2 (§26.2 item 8). A row holds ``approval_ask = true``.
+    The owner answers, so the owner's side sent last. The job path (read,
+    ask, ``_determined_matches``, projection) gets REPLY and writes
+    NEEDS_REPLY. The request asks no mark, and the column is NULL after."""
+    from gateway.routes.email.automation import approval_ask as apr
+    from gateway.routes.email.automation import replyzero
+
+    _flag(monkeypatch, db.org_b)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    thread, mid = _thread(db, box)
+    target = {"id": None, "name": "Needs Reply", "system_type": "REPLY"}
+    async with _session(db) as s:
+        matches = await replyzero._determined_matches(
+            s, None, box, thread, "REPLY", target, [], approval=True
+        )
+        await replyzero.project_reply_status_from_matches(s, box, _message(db, mid), matches)
+    assert _row(db, box, thread).approval_ask is True
+
+    reply = _reply(db, box, thread)
+    fake = _fake(monkeypatch, status="REPLY", p=0.9)
+    async with _session(db) as s:
+        read = await replyzero.read_job_status(s, box, _message(db, reply))
+    assert read is not None and read.ctx.our_side_last is True
+    # The ask takes no session, but it runs for the member's org, as the job does.
+    async with _as_member(db, db.org_b):
+        verdict = await replyzero.ask_thread_status(read)
+    async with _session(db) as s:
+        matches = await replyzero._determined_matches(
+            s, None, box, thread, verdict[0], target, [], **apr.carry(verdict)
+        )
+        await replyzero.project_reply_status_from_matches(s, box, _message(db, reply), matches)
+
+    (call,) = fake.calls
+    assert set(call["questions"]) == {"status"}
+    row = _row(db, box, thread)
     assert (row.status, row.approval_ask) == ("NEEDS_REPLY", None)

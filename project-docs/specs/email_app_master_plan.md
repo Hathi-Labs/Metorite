@@ -25882,7 +25882,7 @@ Not in scope:
 - No row in `/approvals` or `/waiting`. Task 1615 (`waiting_on_me.md`) owns those lists. A later amendment of that spec may add a mail kind.
 - No backfill job. A thread gets the mark at its next status ask. A Reclassify by the member asks each thread of the Reply Zero backfill again. The new-mail floor of §10.4.8 item 7 limits that backfill. So a Reclassify fills the mark on those threads only.
 - No change to `email_insights`, and no change to the Reach class of `needs_reply`.
-- An approval ask from a sender of the owner's own organisation gets no mark in APR-2. The reasons are `build_thread_context` (`our_side_last`), the forced AWAITING of `write_thread_status` and the approval guidance. Task 6430 (APR-6) owns the change.
+- An approval ask from a sender of the owner's own organisation gets no mark in APR-2. The approval guidance reads only an ask from the other party. `build_thread_context` reads such a thread as `our_side_last`, and `write_thread_status` then forces AWAITING. The job path writes NEEDS_REPLY only when the model answers REPLY, and it then clears the mark (§26.2 item 8). Task 6430 (APR-6) owns the change.
 
 **What the audit checked and did not reuse (2026-12-21).** No mark of an ask type exists on a mail. An "Approval" AI rule cannot fire on a thread with a status (`replyzero._determined_matches`), and it writes a provider label. `email_insights` is a separate model call per message, with its own opt-in. The capture "Task" category needs a member act. A local category can lose to a provider sync.
 
@@ -25897,6 +25897,7 @@ So one column is the smallest option.
 5. With the flag on, the state gets `mailbox_owner.name`, the display name of the member who owns the mailbox.
 6. `_read_status` reads the probability of `approval`. At 0.7 or more the mark is true. Under 0.7 it is false.
 7. A missing or unreadable `approval` answer voids the whole decision, as for each other question (amended 2026-12-21, APR-2 review). The parse of `acb_llm.decide` refuses a missing answer and a boolean answer with no probability. The ask then gives no decision, nothing is written, and a later cycle asks again (D-EM-8). Only a parsed probability out of 0 to 1 gives NULL.
+8. With the flag on, when the owner's side sent last, the request asks no mark and reads no name. It is the request of before, byte for byte. The verdict holds the mark NULL, so the writer clears an old mark (amended 2026-12-21, APR-2 fix round 2). `read_thread_status` and `_determine_status_of` both apply this rule.
 
 ⚠️ Jev and `native_gemini_decisions` answer the whole request in one vendor call. `native_gemini` makes one vendor call for each question. On that handler the mark adds one vendor call to each status ask.
 
