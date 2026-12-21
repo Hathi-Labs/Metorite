@@ -44,6 +44,7 @@ import {
   needsRows,
   pipelineHref,
   placeTiles,
+  placesFilledLines,
   recentEmpty,
   recentRows,
   recordHref,
@@ -403,5 +404,29 @@ describe("AH-5 a list from a Home link is not a saved view", () => {
     expect(isFiltered(closedOnly())).toBe(true);
     expect(isFiltered(parseView("tab=deals&state=open"))).toBe(true);
     expect(isFiltered(clearFilters(won()))).toBe(false);
+  });
+});
+
+describe("the Places filled line (CRX 11b-1)", () => {
+  const filled = {
+    companies: { with_place: 312, total: 763 },
+    leads: { with_place: 0, total: 1 },
+    contacts: { with_place: 0, total: 0 },
+  };
+
+  it("draws no line without the key of the read", () => {
+    expect(placesFilledLines(body(), words)).toEqual([]);
+  });
+
+  it("says N of M, and skips a list with no record", () => {
+    expect(placesFilledLines(body({ places_filled: filled }), words).map((l) => l.text)).toEqual([
+      "312 of 763 companies have a place",
+      "0 of 1 lead has a place",
+    ]);
+  });
+
+  it("skips a null list and a hidden list", () => {
+    const b = body({ places_filled: { ...filled, leads: null }, hidden: ["places.companies"] });
+    expect(placesFilledLines(b, words)).toEqual([]);
   });
 });

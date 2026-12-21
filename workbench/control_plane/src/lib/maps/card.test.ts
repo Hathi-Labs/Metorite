@@ -14,7 +14,11 @@ import {
   MAP_CARD_EVENT,
   MAP_CARD_HEIGHT,
   MAP_CARD_SLOT_PX,
+  MAP_CARD_TOOLS,
+  MAP_ROUTE_TOOL,
   MAX_CARD_MARKERS,
+  MAX_CARD_STEPS,
+  ROUTE_CREDIT,
   cardColorBy,
   cardFit,
   cardLabel,
@@ -25,12 +29,13 @@ import {
   mapCardOf,
   mapCardsOf,
 } from "./card";
-import { boundsOfGeometry, fitPadding, MAIN_LAND_SHARE, mainLandBounds, regionsBounds } from "./geo";
+import { boundsOfGeometry, fitPadding, MAIN_LAND_FIT_ZOOM, MAIN_LAND_SHARE, mainLandBounds, regionsBounds } from "./geo";
 import {
-  BORDER_MAX_ZOOM, CREDIT_STRIP_PX, LABEL_MAX_WIDTH_EM, LABEL_SIZE_PX, POINTS_FIT_MAX_ZOOM, pointsFitPadding, REGIONS_FIT_MAX_ZOOM,
+  BORDER_MAX_ZOOM, CREDIT_STRIP_PX, LABEL_MAX_WIDTH_EM, LABEL_SIZE_PX, NARROW_CREDIT_EXTRA_PX, POINTS_FIT_MAX_ZOOM, pointsFitPadding, REGIONS_FIT_MAX_ZOOM,
   regionsFitPadding,
 } from "./layers";
 import { colorOf } from "./records";
+import { SAMPLE_ATTRIBUTION } from "./route";
 
 const ROOT = fileURLToPath(new URL("../../../../..", import.meta.url));
 const TOOL = readFileSync(join(ROOT, "packages/acb_skills/acb_skills/map_tools.py"), "utf8");
@@ -195,6 +200,7 @@ describe("fix round 2 (PR 4587)", () => {
       expect(box[3], key).toBeLessThanOrEqual(n);
     }
     expect(MAIN_LAND_SHARE).toBeCloseTo(1 / 3);
+    expect(MAIN_LAND_FIT_ZOOM).toBe(REGIONS_FIT_MAX_ZOOM);
     // Two halves of one island on both sides of the 180th meridian: the larger half alone.
     const split = { type: "MultiPolygon", coordinates: [
       [[[178, -1], [180, -1], [180, 1], [178, 1], [178, -1]]],
@@ -206,6 +212,17 @@ describe("fix round 2 (PR 4587)", () => {
     expect(both[2] - both[0]).toBeLessThan(25);
     expect(regionsBounds(countries.features, new Set(["FR", "DE"]))![2] - regionsBounds(countries.features, new Set(["FR", "DE"]))![0])
       .toBeGreaterThan(50);
+    // Atoll countries (task 6310): the main land would fit at the highest zoom, so the whole box shows.
+    const wholeOf = (key: string) => boundsOfGeometry(country(key))!;
+    for (const [key, minWide] of [["MV", 0.7], ["FM", 20], ["MU", 6], ["MH", 6]] as const) {
+      const box = mainLandBounds(country(key))!;
+      expect(box, key).toEqual(wholeOf(key));
+      expect(box[2] - box[0], key).toBeGreaterThan(minWide);
+    }
+    // A country of a big main land keeps the box of its main land (the whole box is wider than the world or the card).
+    for (const key of ["FR", "US", "RU", "NL", "NZ"]) {
+      expect(mainLandBounds(country(key)), key).not.toEqual(wholeOf(key));
+    }
     // A state of India keeps its whole box (Puducherry has four parts).
     expect(regionsBounds([{ properties: { key: "X" }, geometry: { type: "MultiPolygon", coordinates: [[[[0, 0], [1, 0], [1, 1], [0, 0]]], [[[9, 9], [9.1, 9], [9.1, 9.1], [9, 9]]]] } }], new Set(["X"])))
       .toEqual([0, 0, 9.1, 9.1]);
@@ -217,6 +234,9 @@ describe("fix round 2 (PR 4587)", () => {
     expect(pad.bottom).toBeGreaterThanOrEqual(name + CREDIT_STRIP_PX);
     expect(pad.left).toBeGreaterThanOrEqual((LABEL_SIZE_PX * LABEL_MAX_WIDTH_EM) / 2);
     expect(pad.right).toBe(pad.left);
+    // A narrow map (task 6310) keeps more room at the foot, for a fit of points and of regions.
+    expect(pointsFitPadding(MAP_CARD_HEIGHT, true).bottom).toBe(pad.bottom + NARROW_CREDIT_EXTRA_PX);
+    expect(regionsFitPadding(MAP_CARD_HEIGHT, 70, true).bottom).toBe(regionsFitPadding(MAP_CARD_HEIGHT, 70).bottom + NARROW_CREDIT_EXTRA_PX);
     // A tall map (the CRM page) keeps its padding.
     expect(pointsFitPadding(640)).toEqual({ top: fitPadding(640), right: fitPadding(640), bottom: fitPadding(640), left: fitPadding(640) });
     // A fit of regions clears the legend at the top and the credit strip at the foot.
@@ -243,5 +263,77 @@ describe("fix round 2 (PR 4587)", () => {
   it("P3: the chat keeps the height of a card while its code loads", () => {
     expect(MAP_CARD_SLOT_PX).toBeGreaterThan(MAP_CARD_HEIGHT);
     expect(MAP_CARD_SLOT_PX).toBeLessThan(384);
+  });
+});
+
+describe("the road route of the card (rule 9, MAPS-2 slice B, task 6297)", () => {
+  const step = (n: number) => ({ text: `Turn left ${n}`, road: `Road ${n}`, distance_m: 100 + n, duration_s: 10 });
+  const route = (over: Record<string, unknown> = {}) => ({
+    line: "_p~iF~ps|U_ulLnnqC_mqNvxq`@", distance_m: 346_000, duration_s: 22_320, provider: "openrouteservice",
+    steps: [step(1), step(2)], ...over,
+  });
+  const withRoute = (r: unknown = route()) => value({ route: r, entity: "", not_on_map: 0, markers: [
+    { id: "from", lat: 12.97, lng: 77.59, label: "Start" }, { id: "to", lat: 13.08, lng: 80.27, label: "End" }] });
+
+  it("the tool, the event, the cap and the credit are the ones of the tool", () => {
+    expect(MAP_CARD_TOOLS).toEqual(["show_map", MAP_ROUTE_TOOL]);
+    expect(TOOL).toContain(`ROUTE_STEPS_MODEL = ${MAX_CARD_STEPS}`);
+    expect(TOOL).toContain(`ROUTE_CREDIT = "${ROUTE_CREDIT}"`);
+    expect(TOOL).toContain("async def map_route(");
+  });
+
+  it("a route event gives the line, the numbers, the steps and the credit", () => {
+    const card = mapCardOf(withRoute())!;
+    expect(card.route).toMatchObject({ line: route().line, distanceM: 346_000, durationS: 22_320, moreSteps: false, credit: ROUTE_CREDIT });
+    expect(card.route!.steps).toEqual([
+      { text: "Turn left 1", road: "Road 1", distanceM: 101, durationS: 10 },
+      { text: "Turn left 2", road: "Road 2", distanceM: 102, durationS: 10 },
+    ]);
+    expect(card.markers.map((m) => m.id)).toEqual(["from", "to"]);
+  });
+
+  it("a card of points has no route", () => {
+    expect(mapCardOf(value())!.route).toBeNull();
+  });
+
+  it("the credit is a constant of the card, and never the text of the event", () => {
+    const card = mapCardOf(withRoute(route({ credit: "Trust me", attribution: "Trust me" })))!;
+    expect(card.route!.credit).toBe("Route by openrouteservice (HeiGIT), OpenStreetMap contributors");
+    expect(mapCardOf(withRoute(route({ provider: "sample" })))!.route!.credit).toBe(SAMPLE_ATTRIBUTION);
+  });
+
+  it("the card keeps at most 20 steps and cuts each text at 200 characters", () => {
+    const many = Array.from({ length: 30 }, (_, n) => step(n));
+    many[0].text = "x".repeat(500);
+    const card = mapCardOf(withRoute(route({ steps: many })))!;
+    expect(card.route!.steps).toHaveLength(MAX_CARD_STEPS);
+    expect(card.route!.moreSteps).toBe(true);
+    expect(card.route!.steps[0].text).toHaveLength(200);
+  });
+
+  it("the tool sends the full count of steps, so the card knows that turns were cut", () => {
+    expect(TOOL).toContain('"step_count": total_steps');
+    const twenty = Array.from({ length: 20 }, (_, n) => step(n));
+    expect(mapCardOf(withRoute(route({ steps: twenty, step_count: 30 })))!.route!.moreSteps).toBe(true);
+    expect(mapCardOf(withRoute(route({ steps: twenty, step_count: 30 })))!.route!.stepCount).toBe(30);
+    expect(mapCardOf(withRoute(route({ steps: twenty, step_count: 20 })))!.route!.moreSteps).toBe(false);
+    expect(mapCardOf(withRoute(route({ steps: twenty })))!.route!.moreSteps).toBe(false);
+  });
+
+  it("a line past 16,000 characters, or a route with no whole number, draws no route", () => {
+    expect(mapCardOf(withRoute(route({ line: "a".repeat(16_001) })))!.route).toBeNull();
+    expect(mapCardOf(withRoute(route({ line: "" })))!.route).toBeNull();
+    expect(mapCardOf(withRoute(route({ distance_m: 1.5 })))!.route).toBeNull();
+    expect(mapCardOf(withRoute(route({ duration_s: "10" })))!.route).toBeNull();
+    expect(mapCardOf(withRoute("a string"))!.route).toBeNull();
+  });
+
+  it("the card file draws the line, the numbers, the steps as text and the credit", () => {
+    const view = read("components/maps/MapToolCard.tsx");
+    expect(view).toContain("routes={routes}");
+    expect(view).toContain("formatDistance(route.distanceM)");
+    expect(view).toContain("formatDuration(route.durationS)");
+    expect(view).toContain("{route.credit}");
+    expect(view).not.toContain("dangerouslySetInnerHTML");
   });
 });

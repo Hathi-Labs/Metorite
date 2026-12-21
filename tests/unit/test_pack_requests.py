@@ -411,6 +411,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                              "delete the workflow that chases invoices"),
     "studio_workflow_build": ("change the workflow so it also sends a summary",),
     "studio_workflow_module": ("write a code module that splits a full name",),
+    # CH-TEAM-2d-1 (task 6314): the level of a channel post step.
+    "studio_workflow_post_level": ("move the post step of my workflow to act and report",
+                                   "set the post step back to ask each run"),
     # -- studio-apps: the Custom Apps of the App Workshop (PAR-9, task 3950) --
     "custom_app_read": ("list my custom apps", "show the files of the custom app expenses"),
     "custom_app_save": ("rename the custom app expenses to Team expenses",
@@ -549,6 +552,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # -- maps: the map card of the chat (STU-MAPS MAPS-1b-i, task 6256) --
     "show_map": ("show our customers on a map", "sales by state for this quarter",
                  "where are our customer sites?"),
+    # STU-MAPS MAPS-2 slice B (task 6297): the road route of the chat.
+    "map_route": ("how far is it by road from 12.9716, 77.5946 to 13.0827, 80.2707?",
+                  "road distance from 18.5204, 73.8567 to 19.0760, 72.8777 by car"),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.
