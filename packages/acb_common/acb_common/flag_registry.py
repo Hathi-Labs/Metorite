@@ -1895,6 +1895,21 @@ class FlagRegistry(BaseSettings):
     # calendar_events_reminders.md section 5.11.
     due_push_orgs: str = ""
 
+    # ── The approval mark of Needs Reply (email_app_master_plan.md §26.5) ───
+    #
+    # `email_approval_ask_orgs` lists the organization ids whose thread status
+    # ask also asks whether the mail asks the owner for an approval, or `*`
+    # for each one. Empty means off, the default: the `decide` request, the
+    # stored row and each route answer stay as before, and the column
+    # `email_thread_status.approval_ask` stays NULL. The mark needs
+    # `email.thread_status` in `on`. The one reader is
+    # `gateway.routes.email.automation.approval_ask.approval_ask_on`, and it
+    # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change
+    # with no restart. A value on a box is an `enforcement-flip`: name the flag
+    # and the box in the same message.
+    # Fence: tests/unit/test_email_approval_ask_r8.py.
+    email_approval_ask_orgs: str = ""
+
     # ── The default rules run by default (task 5636, §12.3.13.7) ────────────
     #
     # `email_default_rules_orgs` lists the organization ids whose mailboxes

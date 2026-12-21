@@ -1,6 +1,6 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** Specified, not built. Dark behind `EMAIL_APPROVAL_ASK_ORGS` (empty). One boolean mark on a Needs Reply thread, from the same `decide` request as the thread status. No fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
+> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** APR-2 (task 6425) built dark on branch `aroh-apr2-mt-40ce9434`, not merged, with migration 789. APR-3 to APR-5 are not built. Dark behind `EMAIL_APPROVAL_ASK_ORGS` (empty). One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
 
 > **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Built on branch `chatfix-6226-parked-approve`, not merged. It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
 
@@ -25857,7 +25857,7 @@ A skip in the R8 file is a fail.
 
 ## 26. Approval asks in Needs Reply (AROH-APR, task 6421, 2026-12-21)
 
-**Status.** Specified 2026-12-21, not built. Verified against code on 2026-12-21 at `origin/main` `30047d763f`. Dark behind `EMAIL_APPROVAL_ASK_ORGS`, which is empty by default.
+**Status.** Specified 2026-12-21, and verified against code at `origin/main` `30047d763f`. APR-2 (task 6425) built dark on 2026-12-21 on branch `aroh-apr2-mt-40ce9434`, not merged. It adds migration 789 (`email_thread_status.approval_ask`), the flag, the reader `approval_ask.approval_ask_on`, the question, the writer and 12 eval cases. APR-3 to APR-5 are not built. Dark behind `EMAIL_APPROVAL_ASK_ORGS`, which is empty by default.
 
 **Why.** Ishaan, 2026-12-21: "Bring approval category ... so that we don't create multiple copies." A senior executive on Aroh gets 200 to 300 mails a day, and most of them name the executive on Cc only. An approval request then sinks among the other Needs Reply threads.
 

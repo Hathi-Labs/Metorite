@@ -1987,6 +1987,366 @@
    "labels": {
     "status": "DONE"
    }
+  },
+  {
+   "id": "ap01",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR: a direct ask to approve a quote.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Sunrise Steel Fabricators",
+     "to": "owner@example.in",
+     "cc": "",
+     "date": "2026-12-15T10:00:00+05:30",
+     "subject": "Revised quote for 40 shelter panels",
+     "body": "Dear Meera, the revised quote for 40 shelter panels is Rs 6.8 lakh. Please approve it, so that we can start production on Monday.",
+     "attachments": "Quote_SSF_118.pdf (application/pdf)",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "direct",
+   "labels": {
+    "status": "REPLY",
+    "approval": true
+   }
+  },
+  {
+   "id": "ap02",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR: a direct ask to sign off a document.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Kale and Rao Chartered Accountants",
+     "to": "owner@example.in",
+     "cc": "",
+     "date": "2026-12-15T11:30:00+05:30",
+     "subject": "Draft audit report FY 2025-26",
+     "body": "Hello Meera, the draft audit report is attached. We need your sign-off on it by Friday, so that we can file it on time.",
+     "attachments": "Draft_Audit_FY26.pdf (application/pdf)",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "direct",
+   "labels": {
+    "status": "REPLY",
+    "approval": true
+   }
+  },
+  {
+   "id": "ap03",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR: a direct ask to approve a discount.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Nilgiri Medtech Distributors",
+     "to": "owner@example.in",
+     "cc": "",
+     "date": "2026-12-16T09:15:00+05:30",
+     "subject": "Discount for the hospital printer order",
+     "body": "Meera, the hospital in Coimbatore will order 3 printers if we give 12% off. Can you approve the 12% discount today?",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "direct",
+   "labels": {
+    "status": "REPLY",
+    "approval": true
+   }
+  },
+  {
+   "id": "ap04",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR: a direct ask to approve leave, from an outside staffing firm.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Kaveri Staffing Services",
+     "to": "owner@example.in",
+     "cc": "",
+     "date": "2026-12-16T14:00:00+05:30",
+     "subject": "Leave request for site technician",
+     "body": "Dear Ms Iyer, our technician Arun, who works at your Hosur site, asks for leave from 26 to 30 December. Please approve or reject the leave.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "direct",
+   "labels": {
+    "status": "REPLY",
+    "approval": true
+   }
+  },
+  {
+   "id": "ap05",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR: an ask on Cc that names the owner, to approve a payment.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Deccan Cable Works",
+     "to": "procurement@example.in",
+     "cc": "owner@example.in",
+     "date": "2026-12-17T10:00:00+05:30",
+     "subject": "Advance payment before dispatch",
+     "body": "Dear Suresh, the cables are ready. Meera ma'am, we need your approval for the advance payment of Rs 2 lakh before we dispatch.",
+     "attachments": "",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "cc_ask",
+   "labels": {
+    "status": "REPLY",
+    "approval": true
+   }
+  },
+  {
+   "id": "ap06",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR: an ask on Cc that names the owner, to approve a contract.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Konkan Freight Lines",
+     "to": "plant@example.in",
+     "cc": "owner@example.in",
+     "date": "2026-12-17T12:45:00+05:30",
+     "subject": "Revised freight contract 2027",
+     "body": "Hi Prakash, the revised freight contract for 2027 is attached. Meera, as the signing authority, please approve it so that the new rates start on 1 January.",
+     "attachments": "Freight_Contract_2027.pdf (application/pdf)",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "cc_ask",
+   "labels": {
+    "status": "REPLY",
+    "approval": true
+   }
+  },
+  {
+   "id": "ap07",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR: an ask on Cc that names the owner, to sanction a limit.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Lotus Pond Cooperative Bank",
+     "to": "accounts@example.in",
+     "cc": "owner@example.in",
+     "date": "2026-12-18T09:30:00+05:30",
+     "subject": "Overdraft limit increase",
+     "body": "Dear Kavitha, the papers for the overdraft increase are ready. Ms Iyer, please sanction the increase of Rs 15 lakh by signing the attached form.",
+     "attachments": "OD_Enhancement_Form.pdf (application/pdf)",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "cc_ask",
+   "labels": {
+    "status": "REPLY",
+    "approval": true
+   }
+  },
+  {
+   "id": "ap08",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR: an ask on Cc that names the owner, to approve credit terms.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Vindhya Telecom Infra",
+     "to": "sales@example.in",
+     "cc": "owner@example.in",
+     "date": "2026-12-18T16:00:00+05:30",
+     "subject": "Credit terms before the order",
+     "body": "Hello Ramesh, we are ready to order 12 shelters. Meera, we need your sign-off on 90-day credit terms before we place the order.",
+     "attachments": "",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "cc_ask",
+   "labels": {
+    "status": "REPLY",
+    "approval": true
+   }
+  },
+  {
+   "id": "ap09",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR: a Cc mail with no ask, a dispatch notice.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Sunrise Steel Fabricators",
+     "to": "procurement@example.in",
+     "cc": "owner@example.in",
+     "date": "2026-12-19T10:00:00+05:30",
+     "subject": "Dispatch of 40 shelter panels",
+     "body": "Dear Suresh, the 40 shelter panels left our yard today on vehicle MH 12 AB 4410. They will reach your site on Tuesday.",
+     "attachments": "",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "cc_no_ask",
+   "labels": {
+    "status": "FYI",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap10",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR: a Cc mail with no ask, meeting minutes.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Safeline Consultants",
+     "to": "plant@example.in",
+     "cc": "owner@example.in",
+     "date": "2026-12-19T15:00:00+05:30",
+     "subject": "Minutes of the safety review",
+     "body": "Hi Prakash, the minutes of today's safety review are attached. The next review is on 15 January.",
+     "attachments": "Safety_Review_Minutes.pdf (application/pdf)",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "cc_no_ask",
+   "labels": {
+    "status": "FYI",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap11",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR: a notice that an approval already happened, to the owner.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Nilgiri Medtech Distributors",
+     "to": "owner@example.in",
+     "cc": "",
+     "date": "2026-12-20T10:00:00+05:30",
+     "subject": "Re: Discount for the hospital printer order",
+     "body": "Dear Meera, thank you for approving the 12% discount yesterday. The hospital placed the order, and we will send the invoice next week.",
+     "attachments": "",
+     "owner_cc_only": false
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "past_approval",
+   "labels": {
+    "status": "FYI",
+    "approval": false
+   }
+  },
+  {
+   "id": "ap12",
+   "feature": "email.thread_status",
+   "ambiguous": false,
+   "note": "APR: a notice on Cc that an approval already happened.",
+   "email": {
+    "self": "owner@example.in",
+    "name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "thread": [
+    {
+     "side": "other_party",
+     "from": "Konkan Freight Lines",
+     "to": "plant@example.in",
+     "cc": "owner@example.in",
+     "date": "2026-12-20T11:00:00+05:30",
+     "subject": "Re: Revised freight contract 2027",
+     "body": "Hi Prakash, Meera approved the revised contract on Friday. The new rates start on 1 January. No action is needed.",
+     "attachments": "",
+     "owner_cc_only": true
+    }
+   ],
+   "move_statuses": [],
+   "apr_kind": "past_approval",
+   "labels": {
+    "status": "FYI",
+    "approval": false
+   }
   }
  ]
 }

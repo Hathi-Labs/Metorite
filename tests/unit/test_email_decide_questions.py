@@ -1296,3 +1296,222 @@ def test_the_message_id_fence_can_fail() -> None:
         "    await _match_email_to_rule(db, aid, email, message_id='m')\n"
     )
     assert _calls_without_message_id(source, "_match_email_to_rule") == [2]
+
+
+# ── APR-2: the approval mark rides in the ONE status request (§26) ─────────
+#
+# Spec: ``email_app_master_plan.md`` §26.2, §26.3 and §26.7 items 1, 2 and 4.
+# The flag is ``EMAIL_APPROVAL_ASK_ORGS``. Off, the request, the state, the
+# guidance and the writer statement are those of before, byte for byte.
+# Mutations these catch (R7): the question asked with the flag off, the mark
+# asked in `shadow`, a missing mark that voids the status, and the column
+# written with the flag off.
+
+from gateway.routes.email.automation import approval_ask as apr  # noqa: E402
+
+OWNER_NAME = "Meera Iyer"
+
+
+def _approval_flag(monkeypatch, value: str) -> None:
+    monkeypatch.setenv("EMAIL_APPROVAL_ASK_ORGS", value)
+    _clear_caches()
+
+
+async def _status_on(monkeypatch, *, flag: str, **fake_kw) -> tuple[Any, FakeDecide]:
+    """The `on` status ask of the read step, as `_determine_status_of` runs
+    it: `read_ask` decides the mark, and `carry` passes it on."""
+    _modes(monkeypatch, "email.thread_status=on", ORG)
+    _approval_flag(monkeypatch, flag)
+    fake = _fake(monkeypatch, **fake_kw)
+    db = AsyncMock()
+    db.execute.return_value = MagicMock(scalar=MagicMock(return_value=OWNER_NAME))
+    ask = await apr.read_ask(db, ACC)
+    verdict = await rz._llm_determine_thread_status(
+        "thread", SECRET_OWNER, SECRET_ABOUT, user_sent_last=False,
+        account_id=ACC, thread_messages=THREAD, message_id=MID,
+        **apr.carry(ask))
+    return verdict, fake
+
+
+async def test_flag_on_one_request_holds_status_and_approval(monkeypatch, tenant) -> None:
+    """§26.7 item 1: one request, two questions, the clause and the name."""
+    verdict, fake = await _status_on(
+        monkeypatch, flag=ORG, choices={"status": "REPLY"}, by_key={"approval": 0.8})
+    assert len(fake.calls) == 1
+    call = fake.calls[0]
+    assert set(call["questions"]) == {"status", "approval"}
+    assert call["questions"]["approval"].type == "boolean"
+    assert rz._APPROVAL_STATUS_CLAUSE in call["questions"]["status"].instructions
+    assert call["state"]["mailbox_owner"]["name"] == OWNER_NAME
+    assert verdict == ("REPLY", True) and verdict.approval is True
+    assert _refusal(call["state"], call["questions"]) is None
+
+
+@pytest.mark.parametrize("flag", ["", "22222222-2222-2222-2222-222222222222"])
+async def test_flag_off_keeps_the_request_of_before(monkeypatch, tenant, flag) -> None:
+    """§26.7 item 2: with the flag off (empty, or another org), the request,
+    the state keys and the guidance are the old ones, byte for byte."""
+    verdict, fake = await _status_on(monkeypatch, flag=flag, choices={"status": "REPLY"})
+    (call,) = fake.calls
+    old_state, old_questions = rz._status_question(
+        THREAD, SECRET_OWNER, SECRET_ABOUT, user_sent_last=False)
+    assert set(call["questions"]) == {"status"}
+    assert json.dumps(call["state"], sort_keys=False) == json.dumps(old_state)
+    assert call["questions"]["status"] == old_questions["status"]
+    assert call["questions"]["status"].instructions == df.instructions(
+        rz._STATUS_QUESTION, rz._STATUS_GUIDANCE)
+    assert set(call["state"]["mailbox_owner"]) == {"address", "about"}
+    assert verdict == ("REPLY", True) and type(verdict) is tuple
+
+
+async def test_shadow_asks_no_mark(monkeypatch, tenant) -> None:
+    """§26.1: in `off` and `shadow` no mark exists, so `read_ask` reads
+    nothing, even with the flag on."""
+    _approval_flag(monkeypatch, ORG)
+    db = AsyncMock()
+    for modes in ("", "email.thread_status=shadow"):
+        _modes(monkeypatch, modes, ORG)
+        _approval_flag(monkeypatch, ORG)
+        assert await apr.read_ask(db, ACC) is None
+    db.execute.assert_not_awaited()
+
+
+async def test_flag_off_reads_no_owner_name(monkeypatch, tenant) -> None:
+    _modes(monkeypatch, "email.thread_status=on", ORG)
+    _approval_flag(monkeypatch, "")
+    db = AsyncMock()
+    assert await apr.read_ask(db, ACC) is None
+    db.execute.assert_not_awaited()
+    assert apr.carry(None) == {}
+
+
+async def test_a_failed_name_read_still_asks_the_mark(monkeypatch, tenant) -> None:
+    _modes(monkeypatch, "email.thread_status=on", ORG)
+    _approval_flag(monkeypatch, "*")
+    db = AsyncMock()
+    db.execute.side_effect = RuntimeError("no row")
+    assert await apr.read_ask(db, ACC) == apr.ApprovalAsk(owner_name="")
+
+
+@pytest.mark.parametrize(("answers", "mark"), [
+    ({"approval": 0.7}, True), ({"approval": 0.95}, True),
+    ({"approval": 0.69}, False), ({"approval": 0.0}, False),
+    ({}, None), ({"approval": float("nan")}, None), ({"approval": 1.5}, None)])
+def test_the_mark_reads_at_0_7_and_never_voids_the_status(answers, mark) -> None:
+    """§26.2 items 6 and 7: true at 0.7 or more, false under it, and None for
+    a missing or unreadable answer. The status reads in each case."""
+    decision = _decision(answers, {"status": "REPLY"})
+    verdict, fields = rz._read_status(
+        decision, False, approval=apr.ApprovalAsk(OWNER_NAME))
+    assert verdict == ("REPLY", True)
+    assert verdict.approval is mark
+    assert fields["approval"] is mark
+
+
+def test_a_mark_that_is_not_a_boolean_answer_reads_none() -> None:
+    decision = _decision({}, {"status": "REPLY", "approval": "true"})
+    verdict, _fields = rz._read_status(decision, False, approval=apr.ApprovalAsk())
+    assert verdict.approval is None
+
+
+def test_the_read_with_no_mark_is_the_old_tuple() -> None:
+    verdict, fields = rz._read_status(_decision({"approval": 0.9}, {"status": "REPLY"}), False)
+    assert type(verdict) is tuple and "approval" not in fields
+
+
+def test_the_approval_question_names_no_option_key_and_passes_the_validator() -> None:
+    for user_sent_last in (True, False):
+        state, questions = rz._status_question(
+            [{**THREAD[1], "body": "b" * 1_500}] * 50, SECRET_OWNER, "a" * 5_000,
+            user_sent_last=user_sent_last, approval=apr.ApprovalAsk("N" * 1_000))
+        assert _refusal(state, questions) is None
+        assert len(state["mailbox_owner"]["name"]) <= apr.NAME_CLIP
+        for question in questions.values():
+            first, second = question.instructions.split("\n")[:2]
+            assert first.endswith("?") and second == "Guidance:"
+            for key in KEYS:
+                assert key not in question.instructions, (key, question.instructions)
+
+
+def test_carry_passes_the_mark_only_when_asked() -> None:
+    assert apr.carry(("REPLY", True)) == {}
+    assert apr.carry(apr.Verdict("REPLY", True, None)) == {"approval": None}
+    assert apr.carry(apr.Verdict("REPLY", True, False)) == {"approval": False}
+    assert apr.carry(apr.ApprovalAsk("x")) == {"approval": apr.ApprovalAsk("x")}
+    status, reaches_bar = apr.Verdict("DONE", False, True)
+    assert (status, reaches_bar) == ("DONE", False)
+
+
+class _RecordingDb:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def execute(self, statement, params=None):
+        self.calls.append((str(statement), dict(params or {})))
+        return MagicMock(fetchone=MagicMock(return_value=(1,)))
+
+
+async def _upsert(monkeypatch, flag: str, **kw) -> tuple[str, dict[str, Any]]:
+    _approval_flag(monkeypatch, flag)
+    db = _RecordingDb()
+    await rz._upsert_thread_status(
+        db, ACC, "t1", "NEEDS_REPLY", "m1", None, "r", guard=True, seen_at=None, **kw)
+    await rz._upsert_thread_status(db, ACC, "t1", "FYI", "m1", None, "r", **kw)
+    return db.calls
+
+
+async def test_the_writer_statement_is_the_old_one_with_the_flag_off(monkeypatch, tenant) -> None:
+    """§26.3 item 2: with the flag off, a mark changes nothing in the
+    statement or its parameters. With the flag on and no mark, the same."""
+    old = await _upsert(monkeypatch, "")
+    assert all("approval_ask" not in sql and "appr" not in p for sql, p in old)
+    assert await _upsert(monkeypatch, "", approval=True) == old
+    assert await _upsert(monkeypatch, ORG) == old
+
+
+async def test_the_writer_names_the_column_with_the_flag_on(monkeypatch, tenant) -> None:
+    for mark in (True, False, None):
+        calls = await _upsert(monkeypatch, ORG, approval=mark)
+        for sql, params in calls:
+            assert "reason, classified_at, approval_ask)" in sql
+            assert "approval_ask = EXCLUDED.approval_ask" in sql
+            assert params["appr"] is mark
+
+
+async def test_the_determined_match_carries_the_mark_to_the_projection(
+    monkeypatch, tenant,
+) -> None:
+    """§26.3 item 3: `_determined_matches`, `_projection_of` and
+    `_write_projection` take the mark to the writer. With no mark, no key."""
+    monkeypatch.setattr(rz, "_restore_conversation_messages", AsyncMock())
+    monkeypatch.setattr(rz, "_thread_is_self_only", AsyncMock(return_value=False))
+    target = {"id": "r1", "name": "Needs Reply", "system_type": "REPLY"}
+    plain = await rz._determined_matches(AsyncMock(), None, ACC, "t1", "REPLY", target, [])
+    assert apr.MATCH_KEY not in plain[0]
+    marked = await rz._determined_matches(
+        AsyncMock(), None, ACC, "t1", "REPLY", target, [], approval=True)
+    row = SimpleNamespace(thread_id="t1", id="m1", received_at=None)
+    plan = await rz._projection_of(AsyncMock(), ACC, row, marked)
+    assert plan == ("NEEDS_REPLY", "Thread status: REPLY", "Needs Reply", {"approval": True})
+    assert (await rz._projection_of(AsyncMock(), ACC, row, plain))[3] == {}
+    upsert = AsyncMock()
+    monkeypatch.setattr(rz, "_upsert_thread_status", upsert)
+    await rz._write_projection(AsyncMock(), ACC, row, plan)
+    assert upsert.await_args.kwargs["approval"] is True
+    await rz._write_projection(AsyncMock(), ACC, row, (*plan[:3], {}))
+    assert "approval" not in upsert.await_args.kwargs
+
+
+async def test_write_thread_status_takes_the_mark_of_a_verdict(monkeypatch, tenant) -> None:
+    upsert = AsyncMock(return_value=True)
+    monkeypatch.setattr(rz, "_upsert_thread_status", upsert)
+    ctx = rz.ThreadContext(
+        thread_id="t1", last_message_id="m9", last_message_at=None,
+        our_side_last=False, has_external=True, thread_text="thread", messages=THREAD)
+    read = rz.StatusRead(account_id=ACC, thread_id="t1", trigger="inbound", ctx=ctx,
+                         acc_email=SECRET_OWNER, about="", model="m", self_only=False)
+    assert await rz.write_thread_status(AsyncMock(), read, ("REPLY", True)) == (
+        "NEEDS_REPLY", "Needs Reply")
+    assert "approval" not in upsert.await_args.kwargs
+    await rz.write_thread_status(AsyncMock(), read, apr.Verdict("REPLY", True, None))
+    assert upsert.await_args.kwargs["approval"] is None

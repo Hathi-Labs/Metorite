@@ -1,0 +1,160 @@
+"""The approval mark of a Needs Reply thread (AROH-APR, APR-2, task 6425).
+
+Spec: ``email_app_master_plan.md`` §26. Dark behind ``EMAIL_APPROVAL_ASK_ORGS``.
+
+The thread status keeps its four values. An approval ask is a MARK on the
+thread, and the one ``decide`` request of the thread status asks it as one
+more boolean question (``replyzero._status_question``). There is no second
+request, no fifth status and no backfill.
+
+This module holds the parts that the status path shares:
+
+- :func:`approval_ask_on` is THE reader of the flag. It fails closed.
+- :func:`read_ask` is the read step. It gives an :class:`ApprovalAsk` only
+  while the flag lists the org AND ``email.thread_status`` is ``on``. In
+  ``off`` and ``shadow`` it gives None, reads nothing, and no mark exists.
+- :class:`Verdict` is the decided ``(status, reaches_bar)`` with the mark
+  beside it. It equals the plain tuple, so each caller that unpacks two
+  values reads it as before.
+- :func:`carry` gives the keyword of the mark for the next step, or ``{}``.
+  With the flag off each call keeps the arguments of before, byte for byte.
+
+The one writer of the column is ``replyzero._upsert_thread_status`` (§26.3).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import text
+
+#: The keyword of the mark on each step of the status path.
+KEYWORD = "approval"
+
+
+class _NoMark:
+    """The default of the mark: the request did not ask it. It differs from
+    None, which is an asked mark with an answer that is missing."""
+
+    def __repr__(self) -> str:
+        return "NO_MARK"
+
+
+#: The default ``approval`` of the writer: no mark, so no column is written.
+NO_MARK: Any = _NoMark()
+
+#: The key of the mark on the determined match of the resolver.
+MATCH_KEY = "approval_ask"
+
+#: The display name of the member who owns the mailbox, read by the account
+#: id that the server holds. ``email_accounts.user_id`` is the member's
+#: address, as ``engine._decide_member`` reads it.
+_OWNER_NAME_SQL = (
+    "SELECT au.display_name FROM email_accounts a "
+    "JOIN app_user au ON lower(au.email) = lower(a.user_id) "
+    "WHERE a.id = CAST(:aid AS uuid) LIMIT 1"
+)
+
+#: The clip of the owner's name in the ``decide`` state.
+NAME_CLIP = 200
+
+
+def approval_ask_on(org: object = None) -> bool:
+    """True when ``EMAIL_APPROVAL_ASK_ORGS`` names *org*. THE reader.
+
+    The value is a comma list of organization ids, or ``*`` for each one.
+    Empty means off, the default. It reads the settings at each call, so a
+    flag reload applies a change with no restart. *org* defaults to the bound
+    tenant of the request or the job. No request field reaches this function
+    (R5). It fails closed: a fault, or a frame with no tenant under a list of
+    ids, reads as off.
+    """
+    try:
+        from acb_common import get_settings
+        from acb_common.assistant_profile import _parse_orgs
+
+        orgs = _parse_orgs(
+            str(getattr(get_settings(), "email_approval_ask_orgs", "") or ""), star=True
+        )
+        if not orgs or "*" in orgs:
+            return bool(orgs)
+        if org is None:
+            from acb_common.db import current_tenant
+
+            org = current_tenant()
+        return str(org or "").strip().lower() in orgs
+    except Exception:
+        return False
+
+
+@dataclass(frozen=True)
+class ApprovalAsk:
+    """The status ask also asks the mark. ``owner_name`` is the display name
+    of the member who owns the mailbox, or "" when none is stored."""
+
+    owner_name: str = ""
+
+
+class Verdict(tuple):
+    """A decided ``(status, reaches_bar)``, and the mark of the same answer.
+
+    ``approval`` is True, False, or None for an answer that is missing or
+    that we cannot read. A Verdict exists only when the request asked the
+    mark. It equals the plain tuple and unpacks to two values.
+    """
+
+    approval: bool | None
+
+    def __new__(cls, status: str, reaches_bar: bool, approval: bool | None) -> Verdict:
+        made = super().__new__(cls, (status, reaches_bar))
+        made.approval = approval
+        return made
+
+
+async def read_ask(db: Any, account_id: str) -> ApprovalAsk | None:
+    """The read step of the mark, in the session of the caller.
+
+    Returns None, with no statement, while the flag does not list the bound
+    org or ``email.thread_status`` is not ``on``. Else it reads the owner's
+    display name. A failed read gives an ask with no name, in a savepoint,
+    so the status still asks and the caller's block stays usable.
+    """
+    from gateway import decide_features
+    from gateway.routes.email.core import _log, _savepoint
+
+    if decide_features.mode_for("email.thread_status") != "on":
+        return None
+    if not approval_ask_on():
+        return None
+    try:
+        async with _savepoint(db):
+            name = (await db.execute(text(_OWNER_NAME_SQL), {"aid": account_id})).scalar()
+    except Exception as exc:  # the mark is still asked, with no name
+        _log.warning(
+            "email.approval_owner_name_failed", account_id=account_id, error_type=type(exc).__name__
+        )
+        name = None
+    return ApprovalAsk(owner_name=name.strip() if isinstance(name, str) else "")
+
+
+def carry(value: Any) -> dict[str, Any]:
+    """The keyword of the mark for the next step of the status path.
+
+    *value* is an :class:`ApprovalAsk` (the read step to the ask), or a
+    decided verdict (the ask to the writer). Each gives ``{}`` when the
+    request did not ask the mark, so the call keeps its old arguments.
+    """
+    if isinstance(value, ApprovalAsk):
+        return {KEYWORD: value}
+    if isinstance(value, Verdict):
+        return {KEYWORD: value.approval}
+    return {}
+
+
+def match_carry(match: dict[str, Any] | None) -> dict[str, Any]:
+    """The keyword of the mark that the determined match of the resolver
+    holds (``replyzero._determined_matches``), or ``{}``."""
+    if match and MATCH_KEY in match:
+        return {KEYWORD: match[MATCH_KEY]}
+    return {}

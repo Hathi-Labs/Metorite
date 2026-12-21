@@ -12,8 +12,15 @@ The "would act" rules mirror the product. The source of each rule:
   email.thread_status  gateway/routes/email/automation/replyzero.py
                        _read_status: the status is always written, but a status
                        whose rule moves mail needs p >= 0.7 to act.
+  the approval mark    replyzero._read_approval (APR-2, email_app_master_plan.md
+                       §26.2): marked at p >= 0.7, not marked under it, and no
+                       mark (None) when the answer is missing or unreadable.
 
     python3 score.py [--jev PATH] [--gemini PATH] [--cases PATH]
+                     [--approval-off PATH] [--approval-on PATH]
+
+The approval report (§26.7 items 6 to 9) reads one model's answers to
+bodies.jsonl (--approval-off) and to bodies_approval.jsonl (--approval-on).
 """
 from __future__ import annotations
 
@@ -28,6 +35,7 @@ HERE = Path(__file__).resolve().parent
 
 MATCH_THRESHOLD = 0.5
 MOVE_THRESHOLD = 0.7
+APPROVAL_THRESHOLD = 0.7
 MOVE_ACTIONS = {"ARCHIVE", "MOVE_FOLDER", "TRASH", "MARK_SPAM"}
 CONVERSATION_KEYS = {"REPLY", "AWAITING_REPLY", "FYI", "DONE", "TO_REPLY", "ACTIONED", "NEEDS_REPLY"}
 CHOICE_OPTION_LIMIT = 255
@@ -136,7 +144,18 @@ def read_thread_status(case: dict, answers: dict) -> dict:
         p = _num(a.get("confidence")) or 0.0
     moves = choice in case.get("move_statuses", [])
     return {"status": choice, "p": p, "probs": pm, "keys": keys,
-            "acts": (not moves) or p >= MOVE_THRESHOLD}
+            "acts": (not moves) or p >= MOVE_THRESHOLD,
+            "mark": read_approval(answers), "asked_mark": "approval" in answers}
+
+
+def read_approval(answers: dict):
+    """The approval mark: True, False, or None with no readable answer. A
+    bad mark never makes the status unreadable, as in the product."""
+    a = answers.get("approval")
+    p = _num(a.get("probability")) if isinstance(a, dict) else None
+    if p is None or not 0.0 <= p <= 1.0:
+        return None
+    return p >= APPROVAL_THRESHOLD
 
 
 # ── Loading ─────────────────────────────────────────────────────────────────
@@ -277,6 +296,8 @@ def score_vendor(name, cases, judged):  # noqa: C901 - an eval report, one linea
         L.append("  calibration, thread_status (bin of p(chosen status), observed share that is right):")
         L += calib(c_ts)
 
+    L += mark_lines(ts)
+
     lat = sorted(float(j["latency_ms"]) for c, j in ans if _num(j.get("latency_ms")) is not None)
     if lat:
         p90 = lat[min(len(lat) - 1, round(0.9 * (len(lat) - 1) + 0.4999))]
@@ -286,11 +307,65 @@ def score_vendor(name, cases, judged):  # noqa: C901 - an eval report, one linea
     return "\n".join(L)
 
 
+def mark_lines(ts):
+    """The approval mark on the cases that have an approval label and an
+    answer that holds the mark."""
+    sel = [(c, j) for c, j in ts if "approval" in c["labels"] and j["ts"]["asked_mark"]]
+    if not sel:
+        return []
+    right = sum(j["ts"]["mark"] is c["labels"]["approval"] for c, j in sel)
+    false_marks = [c["id"] for c, j in sel if j["ts"]["mark"] is True and not c["labels"]["approval"]]
+    unread = [c["id"] for c, j in sel if j["ts"]["mark"] is None]
+    return [
+        f"approval mark right   {pct(right, len(sel))}   (marked at p >= {APPROVAL_THRESHOLD})",
+        f"    a mark on a case with no ask: {', '.join(false_marks) or 'none'}",
+        f"    no readable mark: {', '.join(unread) or 'none'}",
+    ]
+
+
+def approval_report(cases, off, on):
+    """§26.7 items 6 to 9, for ONE model: its answers with the flag off
+    (bodies.jsonl) and with the flag on (bodies_approval.jsonl)."""
+    ts = [c for c in cases if c["feature"] == "email.thread_status"]
+    j_on = {c["id"]: judge(c, on.get(c["id"])) for c in ts}
+    j_off = {c["id"]: judge(c, off.get(c["id"])) for c in ts}
+    L = ["=== approval mark (flag on) ==="]
+    errs = [(cid, j["error"]) for cid, j in j_on.items() if "error" in j]
+    for cid, e in errs:
+        L.append(f"    error {cid}: {e}")
+    new = [c for c in ts if "approval" in c["labels"]]
+    ok = [(c, j_on[c["id"]]) for c in new if "error" not in j_on[c["id"]]]
+    right = sum(j["ts"]["mark"] is c["labels"]["approval"] for c, j in ok)
+    L.append(f"mark right on the new cases   {right}/{len(new)}   (item 8 needs 10 or more of 12)")
+    no_ask = [c["id"] for c, j in ok if not c["labels"]["approval"] and j["ts"]["mark"] is True]
+    L.append(f"a mark on a case with no ask   {', '.join(no_ask) or 'none'}   (item 8 needs none)")
+    cc_ask = [(c, j) for c, j in ok if c.get("apr_kind") == "cc_ask"]
+    cc_no = [(c, j) for c, j in ok if c.get("apr_kind") == "cc_no_ask"]
+    L.append(f"Cc ask by name gets REPLY      {sum(j['ts']['status'] == 'REPLY' for c, j in cc_ask)}/{len(cc_ask)}   (item 7)")
+    L.append(f"Cc mail with no ask gets FYI   {sum(j['ts']['status'] == 'FYI' for c, j in cc_no)}/{len(cc_no)}   (item 7)")
+    for c, j in ok:
+        L.append(f"    {c['id']}  {c.get('apr_kind', ''):13s} label={c['labels']['status']}/{c['labels']['approval']}"
+                 f"  got={j['ts']['status']}/{j['ts']['mark']}")
+    old = [c for c in ts if "approval" not in c["labels"]]
+
+    def acc(judged):
+        good = [(c, judged[c["id"]]) for c in old if "error" not in judged[c["id"]]]
+        return sum(j["ts"]["status"] == c["labels"]["status"] for c, j in good), len(good)
+
+    r_off, n_off = acc(j_off)
+    r_on, n_on = acc(j_on)
+    L.append(f"old status cases right: flag off {r_off}/{n_off}, flag on {r_on}/{n_on}"
+             f"   (item 9 needs on >= off: {'yes' if n_off and n_on and r_on >= r_off else 'NO'})")
+    return "\n".join(L)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cases", default=str(HERE / "cases.json"))
     ap.add_argument("--jev", default=str(HERE / "results_jev.jsonl"))
     ap.add_argument("--gemini", default=str(HERE / "results_gemini.jsonl"))
+    ap.add_argument("--approval-off", default=str(HERE / "results_approval_off.jsonl"))
+    ap.add_argument("--approval-on", default=str(HERE / "results_approval_on.jsonl"))
     a = ap.parse_args()
     cases = json.loads(Path(a.cases).read_text(encoding="utf-8"))["cases"]
     res = {"jev": load_results(Path(a.jev)), "gemini": load_results(Path(a.gemini))}
@@ -312,6 +387,9 @@ def main():
             right = "jev" if pj == lab else "gemini" if pg == lab else "neither"
             print(f"    {c['id']:5s} amb={'Y' if c['ambiguous'] else 'n'}  label={lab} | jev={pj} | gemini={pg} | right: {right}")
     print()
+    on = load_results(Path(a.approval_on))
+    if on:
+        print(approval_report(cases, load_results(Path(a.approval_off)), on), "\n")
 
 
 if __name__ == "__main__":
