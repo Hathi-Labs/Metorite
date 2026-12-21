@@ -420,8 +420,10 @@ class TestResolveOnTheArohBox:
         assert o["app_seats"] == {"purchased": 2, "assigned": 0, "available": 2}
         assert o["capabilities"]["use_ai"] is True
 
-    def test_resolve_on_the_aroh_box_writes_nothing(self, client, db, aroh_key):
+    def test_resolve_on_the_aroh_box_writes_nothing(self, client, db, aroh_key, monkeypatch):
         """🔴 No Core seat. Signing in to Aroh is not signing in to Metorite."""
+        # The flag of task 6395 is off by default. Off, nothing is promoted.
+        monkeypatch.delenv("CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED", raising=False)
         org = _org(client)
         member = _member(client, org, "bea")
         _set_app(client, org, seats=2)
@@ -467,6 +469,131 @@ class TestResolveOnTheArohBox:
         assert "app" not in body
         (o,) = body["organizations"]
         assert o["seat"] in ("allocated", "already_held")
+
+
+# ── Task 6395: the app resolve promotes an invitee, behind a flag ────────────
+
+_ACTIVATES = "CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED"
+
+
+def _status(db, org: dict, email: str) -> str:
+    with db.begin() as c:
+        return c.execute(text(
+            "SELECT m.status FROM org_membership m JOIN user_identity u "
+            "ON u.id = m.user_identity_id WHERE m.organization_id = :o "
+            "AND u.email = :e"), {"o": org["id"], "e": email}).scalar_one()
+
+
+def _set_status(db, org: dict, email: str, status: str) -> None:
+    """Force a membership state: the PRECONDITION, never the subject."""
+    with db.begin() as c:
+        c.execute(text(
+            "UPDATE org_membership SET status = :s WHERE organization_id = :o "
+            "AND user_identity_id = (SELECT id FROM user_identity WHERE email = :e)"),
+            {"s": status, "o": org["id"], "e": email})
+
+
+class TestTheAppResolveActivatesAnInvitee:
+    """Task 6395 (Ishaan, 19 Dec 2026). The flag is off by default.
+
+    With the flag on, an Aroh sign-in promotes an ``invited`` member, the same
+    as a Metorite sign-in (D50.3). One admissible org only, and no seat.
+    """
+
+    def test_off_writes_nothing_and_the_answer_is_the_same(
+            self, client, db, aroh_key, monkeypatch):
+        org = _org(client)
+        member = _member(client, org, "dee")
+        _set_app(client, org, seats=2)
+        before = _live_seats(db, org)
+
+        monkeypatch.delenv(_ACTIVATES, raising=False)
+        off = _resolve(client, aroh_key, member)
+        assert off.status_code == 200
+        assert _status(db, org, member) == "invited"
+        assert _live_seats(db, org) == before
+
+        monkeypatch.setenv(_ACTIVATES, "0")
+        assert _resolve(client, aroh_key, member).json() == off.json()
+        assert _status(db, org, member) == "invited"
+
+        # The flag changes the membership, never the answer.
+        monkeypatch.setenv(_ACTIVATES, "1")
+        assert _resolve(client, aroh_key, member).json() == off.json()
+
+    def test_on_promotes_the_invitee_of_one_org(self, client, db, aroh_key, monkeypatch):
+        monkeypatch.setenv(_ACTIVATES, "1")
+        org = _org(client)
+        member = _member(client, org, "eve")
+        _set_app(client, org, seats=2)
+        assert _status(db, org, member) == "invited"
+
+        r = _resolve(client, aroh_key, member)
+        assert r.status_code == 200
+        (o,) = r.json()["organizations"]
+        assert o["organization_id"] == org["id"]
+        assert _status(db, org, member) == "active"
+        with db.begin() as c:
+            joined = c.execute(text(
+                "SELECT m.joined_at FROM org_membership m JOIN user_identity u "
+                "ON u.id = m.user_identity_id WHERE m.organization_id = :o "
+                "AND u.email = :e"), {"o": org["id"], "e": member}).scalar_one()
+        assert joined is not None
+
+    @pytest.mark.parametrize("status", ["suspended", "removed"])
+    def test_on_leaves_a_suspended_or_removed_member_alone(
+            self, client, db, aroh_key, monkeypatch, status):
+        monkeypatch.setenv(_ACTIVATES, "1")
+        org = _org(client)
+        member = _member(client, org, "fay")
+        _set_app(client, org, seats=2)
+        _set_status(db, org, member, status)
+
+        assert _resolve(client, aroh_key, member).json()["organizations"] == []
+        assert _status(db, org, member) == status
+
+    def test_on_leaves_an_active_member_active(self, client, db, aroh_key, monkeypatch):
+        monkeypatch.setenv(_ACTIVATES, "1")
+        org = _org(client)
+        _set_app(client, org, seats=2)
+        assert _status(db, org, org["owner"]) == "active"
+        assert _resolve(client, aroh_key, org["owner"]).status_code == 200
+        assert _status(db, org, org["owner"]) == "active"
+
+    def test_on_with_two_orgs_promotes_nobody(self, client, db, aroh_key, monkeypatch):
+        monkeypatch.setenv(_ACTIVATES, "1")
+        email = f"gil-{uuid.uuid4().hex[:8]}@two.example"
+        orgs = [_org(client), _org(client)]
+        for org in orgs:
+            r = client.post("/registry/members", headers=OP,
+                            json={"org_slug": org["slug"], "member_email": email})
+            assert r.status_code == 200, r.text
+            _set_app(client, org, seats=2)
+
+        body = _resolve(client, aroh_key, email).json()
+        assert len(body["organizations"]) == 2
+        assert [_status(db, org, email) for org in orgs] == ["invited", "invited"]
+
+    def test_on_takes_no_seat(self, client, db, aroh_key, monkeypatch):
+        monkeypatch.setenv(_ACTIVATES, "1")
+        org = _org(client)
+        member = _member(client, org, "hal")
+        _set_app(client, org, seats=2)
+        before = _live_seats(db, org)
+        with db.begin() as c:
+            rows_before = c.execute(text(
+                "SELECT count(*) FROM seat_assignment WHERE organization_id = :o"),
+                {"o": org["id"]}).scalar_one()
+
+        (o,) = _resolve(client, aroh_key, member).json()["organizations"]
+        assert o["seat"] == "not_allocated"
+        assert o["app_seats"] == {"purchased": 2, "assigned": 0, "available": 2}
+        assert _status(db, org, member) == "active"
+        assert _live_seats(db, org) == before
+        with db.begin() as c:
+            assert c.execute(text(
+                "SELECT count(*) FROM seat_assignment WHERE organization_id = :o"),
+                {"o": org["id"]}).scalar_one() == rows_before
 
 
 # ── The Aroh seat ────────────────────────────────────────────────────────────

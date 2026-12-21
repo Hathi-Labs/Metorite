@@ -588,7 +588,7 @@ export function openAssistant(opts: OpenOptions = {}): number | null {
     sessionId: opts.sessionId !== undefined ? opts.sessionId : base.sessionId,
     ask: text && askSeq !== null
       ? {
-        seq: askSeq, text, join: base.open, ...(opts.typed === true ? { typed: true } : {}),
+        seq: askSeq, text, join: base.open && opts.fresh !== true, ...(opts.typed === true ? { typed: true } : {}),
         ...(opts.joinOnly === true ? { joinOnly: true } : {}),
       }
       : base.ask,

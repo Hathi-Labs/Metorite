@@ -6696,8 +6696,9 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
         )
 
     with get_engine().begin() as conn:
-        # CP-APP: an app box (Aroh) has its own answer. It reads `org_app`,
-        # writes nothing, and never takes a Core seat.
+        # CP-APP: an app box (Aroh) has its own answer. It reads `org_app`
+        # and never takes a Core seat. It writes nothing, except the invitee
+        # promotion behind a flag (task 6395, `_resolve_for_app`).
         served = store.deployment_app(conn, deployment_id=caller.deployment_id)
         if served is not None:
             return _resolve_for_app(conn, req, caller, served)
@@ -6896,6 +6897,18 @@ def _app_seat_counts(conn, *, org_id: str, app: str) -> dict[str, int]:
     return {"purchased": c.purchased, "assigned": c.assigned, "available": c.available}
 
 
+#: Task 6395 (Ishaan, 19 Dec 2026): with this flag on, an app-box resolve
+#: promotes an INVITED member to `active` (D50.3), the same as a Metorite
+#: sign-in. It acts only when one organization is admissible, and it takes no
+#: seat. Off (the default) keeps the CP-APP rule: the app resolve writes
+#: nothing. Fence: `test_customer_console_aroh_app.py::TestTheAppResolveActivatesAnInvitee` (R8).
+_APP_RESOLVE_ACTIVATES_INVITED_ENV = "CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED"
+
+
+def _app_resolve_activates_invited() -> bool:
+    return os.environ.get(_APP_RESOLVE_ACTIVATES_INVITED_ENV, "").strip().lower() in _TRUTHY
+
+
 def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: str) -> dict[str, Any]:
     """An APP box (Aroh) asks about a person it has just authenticated (CP-APP).
 
@@ -6910,7 +6923,10 @@ def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: s
     * **It writes nothing.** No Core seat, no app seat, no promotion of an
       invited member. Signing in to Aroh is not signing in to Metorite, and
       the app seat is taken at ``POST /registry/seats``, where the cap and the
-      refusals live.
+      refusals live. One exception, behind a flag that is off by default
+      (task 6395): with ``CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED`` on
+      and ONE admissible organization, it promotes an ``invited`` member
+      (D50.3). It still takes no seat.
     * **``seat`` is the APP seat**, and ``app_seats`` carries its three counts,
       so the box can tell a person that every seat is in use before it asks.
 
@@ -6930,6 +6946,21 @@ def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: s
                 detail=f"organization is {refused[0]['status']}",
             )
         return {"organizations": [], "app": app}
+
+    if len(admissible) == 1 and _app_resolve_activates_invited():
+        # Task 6395: the D50.3 promotion of the deployment arm, on an app box.
+        # Without it, an Aroh invitee stays `invited`, and the member door
+        # refuses each colleague they invite. The guard is the WHERE of
+        # `store.activate_invited_member`: it moves `invited` only, so
+        # `suspended`, `removed` and `active` rows stay as they are. Only the
+        # single-org case acts, the same rule as the deployment arm. The
+        # caller's `get_engine().begin()` block commits the write. The answer
+        # does not carry the membership status, so its shape stays the same.
+        store.activate_invited_member(
+            conn,
+            org_id=admissible[0]["organization_id"],
+            identity_id=admissible[0]["identity_id"],
+        )
 
     return {
         # One identity for one email (`user_identity.email` is UNIQUE), so

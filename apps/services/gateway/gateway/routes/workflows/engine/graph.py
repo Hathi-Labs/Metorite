@@ -555,6 +555,35 @@ def runtime_gate_of(serialized: dict[str, Any], node_id: str) -> str | None:
     return gate if len(steps) == 1 else None
 
 
+#: The node types that end a branch and act on nothing. ``output`` only
+#: resolves a value (``handlers.execute_node``).
+END_TYPES = frozenset({"output"})
+
+
+def gate_clears_only(serialized: dict[str, Any], node_id: str) -> bool:
+    """True when the approval above the approved step *node_id* clears that
+    step and nothing else (CH-TEAM-2c, D131.3). Pure.
+
+    A level grant adds the approval to ``resolved_approvals``, and then each
+    node below the approval runs. So the grant is safe only when the approval
+    has ONE connection, to *node_id*, and *node_id* leads only to a node of
+    :data:`END_TYPES` with no connection out. Each other shape gives False
+    (fail closed). It reads the connections of the run's own snapshot.
+    """
+    gate = runtime_gate_of(serialized, node_id)
+    if gate is None:
+        return False
+    types = {str(b.get("id")): str(b.get("type") or "") for b in serialized.get("blocks") or []}
+    conns = serialized.get("connections") or []
+
+    def below(nid: str) -> list[str]:
+        return [str(c.get("target")) for c in conns if str(c.get("source")) == nid]
+
+    if below(gate) != [node_id]:
+        return False
+    return all(types.get(nid) in END_TYPES and not below(nid) for nid in below(node_id))
+
+
 def studio_write_prints(graph: Any) -> set[tuple[str, str, str]]:
     """Each node of the edit-model *graph* whose type reads as
     ``studio_write``, as ``(id, type, config)`` (WFC-4a-2s).

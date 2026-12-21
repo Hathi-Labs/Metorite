@@ -40,10 +40,12 @@ import {
   type TeamChat,
   type WaStatus,
 } from "../lib/api";
+import { showsBrief } from "../lib/brief";
 import { entryLabel, entryShows } from "../lib/connect";
 import { startListPoll } from "../lib/listPoll";
 import type { Person } from "../lib/words";
 import { useLate } from "../lib/useLate";
+import DailyBrief from "./DailyBrief";
 import FileDialog from "./FileDialog";
 import { KeepDialog, PeopleDialog, RemoveDialog, RenameDialog } from "./GroupDialogs";
 import GroupList from "./GroupList";
@@ -298,6 +300,7 @@ export default function TeamChats() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {ownBar ? null : <AppTopBar title="Team chats" actions={addButton} />}
+      {list.data?.on === true && routeId === null && showsBrief(chats) ? <DailyBrief /> : null}
       {body}
       {/* The shell jobs (`team_chats.md` §8). "Add a group" opens no form for a member who cannot manage. */}
       <ShellJob id="add-group" ready={!list.loading} onOpen={() => canManage && setDialog({ act: "add" })} />

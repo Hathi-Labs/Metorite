@@ -23,6 +23,9 @@
 #      deploy, unless the metadata key aroh-edge-required is `off`. Its
 #      checks run at step 4, before anything changes,
 #   7b. the retire of a replaced Console key (cc_key.sh retire, task 5999),
+#   7c. the WhatsApp link service (wa_link.sh, task 6398), after the gateway
+#       is up. aroh-wa-link=on builds and restarts it, and `off` stops it. A
+#       failure prints AROH-WA state=failed and never stops the deploy,
 #   8. the demo seed, once: two made-up organizations, as dev_up.sh seeds,
 #      and nothing at all when the metadata says aroh-seed=none (production),
 #      8e. the Kaveri demo playground (AROH-DEMO), on the test VM when the
@@ -368,6 +371,16 @@ fi  # phase all: the two surfaces that people use, after the edge.
 if [ "${cc_switch:-off}" = on ]; then
   bash "$GCP_DIR/cc_key.sh" retire || printf 'AROH-CC-KEY retire=failed\n'
 fi
+
+# ── 7c. The WhatsApp link service (AROH-WA, task 6398) ─────────────────────
+# It runs in the phases all and after, so the gateway is up: step 7 restarted
+# it, or the switch of release.sh did. wa_link.sh reads aroh-wa-link. `on`
+# builds the service from the root clone when its source changed, installs
+# it with its Aroh drop-in and enables it. It restarts the unit only when the
+# binary, a unit file or the env file changed. `off` stops and disables a
+# unit that runs. It prints the AROH-WA line, and a failure never stops the
+# deploy, as on Metorite production (scripts/vps_apply.sh).
+bash "$GCP_DIR/wa_link.sh" apply || printf 'AROH-WA state=failed reason=script rc=%s\n' "$?"
 
 # ── 8. The demo seed, once ──────────────────────────────────────────────────
 # scripts/demo_seed/seed_demo.py refuses a database that is not on 127.0.0.1,

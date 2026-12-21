@@ -92,7 +92,6 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_idle_work.py": "task 4495, new in the refresh of 2026-12-01, 42 s",
     "tests/unit/test_no_direct_ai_vendor_calls_web.py": "task 4495, new in the refresh of 2026-12-01, 39 s",
     "tests/unit/test_person_asks_r8.py": "task 4495, new in the refresh of 2026-12-01, 37 s",
-    "tests/unit/test_task_refs_text_links.py": "task 4495, new in the refresh of 2026-12-01, 31 s",
     # Over the budget in the refresh of 2026-12-03 (CIV-4e-1).
     # Over the budget in the refresh of 2026-12-04 (CIV-4e-1).
     "tests/unit/test_background_ai_member.py": "task 4495, new in the refresh of 2026-12-04, 64 s",
@@ -101,12 +100,16 @@ OVER_BUDGET: dict[str, str] = {
     # Over the budget in the refresh of 2026-12-13 (CIV-4e-1).
     "tests/unit/test_brand_backend.py": "task 4495, new in the refresh of 2026-12-13, 69 s",
     "tests/unit/test_crm_form_pictures.py": "task 4495, new in the refresh of 2026-12-13, 143 s",
-    "tests/unit/test_email_html_hot_only.py": "task 4495, new in the refresh of 2026-12-13, 62 s",
-    "tests/unit/test_email_signature_resolver.py": "task 4495, new in the refresh of 2026-12-13, 56 s",
     "tests/unit/test_mail_text_linear.py": "task 4495, new in the refresh of 2026-12-13, 83 s",
     "tests/unit/test_r8_shared_base_replay.py": "task 4495, new in the refresh of 2026-12-13, 75 s",
     "tests/unit/test_tenant_redis.py": "task 4495, new in the refresh of 2026-12-13, 68 s",
-    "tests/unit/test_web_reader_confine.py": "task 4495, new in the refresh of 2026-12-13, 80 s",
+    # Over the budget in the refresh of 2026-12-17 (CIV-4e-1).
+    "tests/unit/test_flag_flip.py": "task 4495, new in the refresh of 2026-12-17, 80 s",
+    "tests/unit/test_r8_owner_parity_static.py": "task 4495, new in the refresh of 2026-12-17, 62 s",
+    "tests/unit/test_sandbox_capability.py": "task 4495, new in the refresh of 2026-12-17, 67 s",
+    # Over the budget in the refresh of 2026-12-21 (CIV-4e-1).
+    "tests/unit/test_make_spreadsheet_r8.py": "task 4495, new in the refresh of 2026-12-21, 63 s",
+    "tests/unit/test_studio_package_routes.py": "task 4495, new in the refresh of 2026-12-21, 67 s",
 }
 
 

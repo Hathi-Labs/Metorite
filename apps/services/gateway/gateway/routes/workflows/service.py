@@ -710,6 +710,7 @@ def _channel_poster(
     serialized: dict[str, Any] | None,
     parked: ParkedApproval | None,
     test_run: bool,
+    levels: dict[str, Any] | None = None,
 ) -> Any:
     """The channel post node's seam, with the run's facts bound in
     (CH-TEAM-2b). ``channel_post.run_post`` holds the rules. The org is the
@@ -717,7 +718,10 @@ def _channel_poster(
     org (:func:`_workflow_owner`), and the config comes from the run's pinned
     graph. ONE decision clears ONE post: the seam spends the gate before the
     send. A replay never calls the seam, because the runner passes a stored
-    ``ok`` output through."""
+    ``ok`` output through.
+
+    *levels* holds the gates that the stored level cleared (CH-TEAM-2c,
+    ``channel_post.level_grants``). Only :func:`_execute_run` makes it."""
     from gateway.routes.workflows import channel_post
 
     spent: set[str] = set()
@@ -727,6 +731,7 @@ def _channel_poster(
             organization_id=str(organization_id or ""), run_id=run_id,
             workflow_id=workflow_id, node_id=node_id, serialized=serialized,
             parked=parked, test_run=test_run, owner_of=_workflow_owner, spent=spent,
+            levels=levels,
         )
 
     return _post
@@ -785,6 +790,7 @@ def build_node_services(
     serialized: dict[str, Any] | None = None,
     parked: ParkedApproval | None = None,
     test_run: bool = False,
+    levels: dict[str, Any] | None = None,
 ) -> NodeServices:
     """The node seams of one run, bound to the run's organization.
 
@@ -808,7 +814,8 @@ def build_node_services(
 
     The channel post node (CH-TEAM-2b) reads *run_id*, *serialized*,
     *parked* and *test_run* (:func:`_channel_poster`). Its defaults refuse
-    each post: no decision is parked.
+    each post: no decision is parked. *levels* (CH-TEAM-2c) holds the gates
+    that the stored level cleared, and its default clears none.
     """
     return NodeServices(
         run_agent=_agent_runner(workflow_id),
@@ -823,7 +830,7 @@ def build_node_services(
         ),
         channel_post=_channel_poster(
             run_id=run_id, workflow_id=workflow_id, organization_id=organization_id,
-            serialized=serialized, parked=parked, test_run=test_run,
+            serialized=serialized, parked=parked, test_run=test_run, levels=levels,
         ),
         organization_id=organization_id,
         is_stopped=_workflow_stop_reader(workflow_id, organization_id, test_run=test_run),
@@ -1316,21 +1323,31 @@ async def _execute_run(
             job_member_scope(billing_member, app="workflows", agent="workflows.automation")
         )
 
+    from gateway.routes.workflows import channel_post
+
     status = "failed"
     error: str | None = None
     try:
+        # CH-TEAM-2c: a channel post at Act and report clears its gate with
+        # no park. Each other gate parks as in CH-TEAM-2b (fail closed).
+        levels = await channel_post.level_grants(
+            organization_id=organization_id, workflow_id=workflow_id,
+            workflow_name=workflow_name, serialized=serialized, parked=parked,
+            test_run=test_run, owner_of=_workflow_owner,
+        )
+        approvals = set(resolved_approvals or ()) | {g.gate for g in levels.values()}
         outcome = await execute_workflow(
             serialized,
             trigger_payload,
             build_node_services(
                 actor, workflow_id, organization_id, run_id=run_id,
                 trigger_kind=trigger_kind, serialized=serialized, parked=parked,
-                test_run=test_run,
+                test_run=test_run, levels=levels,
             ),
             variables=variables,
             emit=emit,
             precomputed=precomputed,
-            resolved_approvals=resolved_approvals,
+            resolved_approvals=approvals,
             elapsed_waits=elapsed_waits,
             done_human_steps=done_human_steps,
         )
@@ -1396,6 +1413,13 @@ async def _execute_run(
             **({"reason": WORKFLOW_STOPPED} if error == WORKFLOW_STOPPED else {}),
         )
         try:
+            # CH-TEAM-2c (D131.6): a failed run sets each channel post of the
+            # workflow back to Ask each run. It never raises.
+            await channel_post.set_back_on_failure(
+                organization_id=organization_id, workflow_id=workflow_id,
+                workflow_name=workflow_name, serialized=serialized, status=status,
+                test_run=test_run, owner_of=_workflow_owner,
+            )
             await evaluate_automation_health(
                 workflow_id,
                 workflow_name,
