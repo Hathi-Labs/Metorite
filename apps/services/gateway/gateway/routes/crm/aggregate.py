@@ -331,23 +331,34 @@ GROUPS: dict[str, str] = {
     ),
 }
 
-#: CRX 11f (``crm_complete.md`` §18 11f): ``group_by`` of a place → its column.
-#: A state groups as the list filter ``place.state`` matches it
-#: (``places._part_clause``): by ``lower(state_name)``, never by the code. So a
-#: state with a name and no code counts, and a region holds the records of its
-#: list. Only on ``CRM_MAP_ORGS`` (``flags.map_allowed``) and a Native CRM.
-#: Elsewhere each is an unknown group, as before the slice.
+#: CRX 11f: the folded DataMeet name of each state and union territory of
+#: India → that name. Constants of ``places_data``, never request input.
+STATE_GROUP_NAMES: dict[str, str] = {name.lower(): name for name, _, _ in pd.INDIA_STATES}
+assert all("'" not in key for key in STATE_GROUP_NAMES)  # each is a SQL literal below
+
+#: The label of the null group of ``group_by=state``. It holds the records with
+#: no state, and the records whose state is not a DataMeet name.
+OTHER_STATES = "Other or no state"
+
+#: CRX 11f (``crm_complete.md`` §18 11f, Decision 1): ``group_by`` of a place →
+#: its column. A state is a group only when ``lower(state_name)`` is exactly a
+#: key of :data:`STATE_GROUP_NAMES`. The list filter ``place.state=<that name>``
+#: (``places._part_clause``) matches the same rows, so a region holds the
+#: records of its list. A code, an alias and a state of another country go to
+#: the null group. Only on ``CRM_MAP_ORGS`` (``flags.map_allowed``) and a
+#: Native CRM. Elsewhere each is an unknown group, as before the slice.
 PLACE_GROUPS: dict[str, str] = {
-    "state": "lower(state_name)",
+    "state": (
+        "CASE WHEN lower(state_name) IN ("
+        + ", ".join(f"'{key}'" for key in STATE_GROUP_NAMES)
+        + ") THEN lower(state_name) END"
+    ),
     "country": "country_code",
 }
 
 #: The place of a deal is the place of its company, the rule of the list
 #: filter (``places.list_filters``). ``{col}`` is a column of the company.
 _DEAL_PLACE = "(SELECT {col} FROM crm_companies pc WHERE pc.id = crm_deals.company_id)"
-
-#: The column that names a group of a state, for its label.
-_STATE_LABEL = "min({col})"
 
 
 #: ``group_by`` on a generic module (CRM-Q25). A module record keeps Zoho's
@@ -844,15 +855,12 @@ def _place_entity(found: Entity | None) -> bool:
 
 
 def _place_key(found: Entity, group_by: str) -> tuple[str, str]:
-    """The SQL key and label of a group by place. A deal reads its company."""
+    """The SQL key and label of a group by place. A deal reads its company.
+    A state takes its label from :func:`_state_labels`, so its SQL label is NULL."""
     column = PLACE_GROUPS[group_by]
-    label = _STATE_LABEL.format(col="state_name") if group_by == "state" else "NULL"
     if found is not DEALS:
-        return column, label
-    key = _DEAL_PLACE.format(col=column)
-    if group_by == "state":
-        label = _STATE_LABEL.format(col=_DEAL_PLACE.format(col="state_name"))
-    return key, label
+        return column, "NULL"
+    return _DEAL_PLACE.format(col=column), "NULL"
 
 
 def _fixed_group(found: Entity | None, module: str | None, group_by: str) -> tuple[str, str]:
@@ -874,13 +882,11 @@ async def _check_place_group(db: Any, found: Entity | None, group_by: str | None
 
 
 def _state_labels(values: dict[str | None, Any]) -> dict[str, str]:
-    """The DataMeet name of each group of a state of India, so "karnataka"
-    reads "Karnataka". A state that is not of India keeps its stored name."""
-    out: dict[str, str] = {}
-    for key in values:
-        code = pd.india_state(key) if key else None
-        if key and code:
-            out[key] = pd.STATE_NAME[code]
+    """The DataMeet name of each group of a state, so "karnataka" reads
+    "Karnataka". Each key is a folded DataMeet name (:data:`PLACE_GROUPS`).
+    The null group (key ``""`` here) reads :data:`OTHER_STATES`."""
+    out = {key: STATE_GROUP_NAMES[key] for key in values if key in STATE_GROUP_NAMES}
+    out[""] = OTHER_STATES
     return out
 
 

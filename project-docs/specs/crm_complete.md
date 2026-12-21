@@ -1448,7 +1448,11 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 - **Decisions (spec audit, 2026-12-21):**
   1. A region groups by the same predicate as the list filter (`places._part_clause`): a state by
      `lower(state_name)`, a country by `country_code`. The ISO key of the boundary is for the fill
-     only. So a state with a name and no code still counts.
+     only. So a state with a name and no code still counts. A state is a group only when
+     `lower(state_name)` is exactly the lower-case DataMeet name of a state or union territory of
+     India (`places_data.INDIA_STATES`, constants). Its label is that name. Every other value goes
+     to the null group, "Other or no state": a code ("GA"), an alias ("Orissa") and a state of
+     another country. So each state region equals its list by construction. Fix round, 2026-12-21.
   2. The place of a deal is the place of its company, the rule of the list filter. The map points
      take the company, else the contact. A region does not.
 - **Acceptance:** the count of a region equals the count of the list with `place.state=<value>` or
@@ -1458,7 +1462,9 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
   - `GET /crm/aggregate` takes `group_by=state` and `group_by=country` for leads, contacts,
     companies and deals (`aggregate.PLACE_GROUPS`). Only on `flags.map_allowed`, and not for a
     Mirror CRM or an overlay. There, each is the unknown-group 422 of main, word for word.
-  - A state group of India reads its DataMeet name ("Karnataka"). Another state keeps its name.
+  - A state group reads its DataMeet name ("Karnataka"). Any other stored state is in the null
+    group, "Other or no state" (Decision 1). The list names no region past the first groups of an
+    answer, so a line says how many records are in them.
   - The Map layout gets "States and countries" (`MapRegions.tsx`, `lib/mapRegions.ts`). Each region
     fills by its count on the one map part. The list beside the map names each region with its
     count, and it is the keyboard version. A press on a region opens its list, with the filters of

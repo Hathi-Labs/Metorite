@@ -133,12 +133,28 @@ describe("RegionList", () => {
     expect(html).toContain(REGION_WORDS.countries);
     expect(html).toContain(`aria-label="${REGION_WORDS.open("Karnataka", 2)}"`);
     expect(html).toContain("India");
+    expect(html).not.toContain("map-regions-unlisted");
+  });
+
+  it("says how many records are in the regions past the groups of the answer", () => {
+    const past = regionsOf(
+      {
+        states: { ...body([{ key: "karnataka", label: "Karnataka", value: 2 }]), other: 0 },
+        countries: { ...body([{ key: "IN", label: "IN", value: 2 }, { key: "US", label: "US", value: 1 }]), other: 7, omitted: 3 },
+      },
+      OUTLINES,
+    );
+    expect(past.unlisted).toBe(7);
+    const html = draw({ state: "ready", view: past });
+    expect(html).toContain('data-testid="map-regions-unlisted"');
+    expect(html).toContain(REGION_WORDS.unlisted(7));
+    expect(REGION_WORDS.unlisted(1)).toBe("1 more record is in a region that this list does not show.");
   });
 
   it("draws the loading, the failed and the empty states", () => {
     expect(draw({ state: "loading" })).toContain("animate-pulse");
     expect(draw({ state: "failed" })).toContain(REGION_WORDS.failed);
     expect(draw({ state: "failed" })).toContain("Try again");
-    expect(draw({ state: "ready", view: { values: {}, rows: [] } })).toContain(REGION_WORDS.none);
+    expect(draw({ state: "ready", view: { values: {}, rows: [], unlisted: 0 } })).toContain(REGION_WORDS.none);
   });
 });

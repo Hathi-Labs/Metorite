@@ -102,6 +102,11 @@ export function RegionList({
           <>
             <Rows rows={rows.filter((r) => r.kind === "state")} title={REGION_WORDS.states} onPick={onPick} />
             <Rows rows={rows.filter((r) => r.kind === "country")} title={REGION_WORDS.countries} onPick={onPick} />
+            {load.state === "ready" && load.view.unlisted > 0 ? (
+              <li className="px-3 pt-2 text-xs text-muted-foreground" data-testid="map-regions-unlisted">
+                {REGION_WORDS.unlisted(load.view.unlisted)}
+              </li>
+            ) : null}
           </>
         )}
       </ul>

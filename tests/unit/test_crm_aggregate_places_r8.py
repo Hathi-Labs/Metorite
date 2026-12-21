@@ -11,6 +11,8 @@ RLS, through the real ``/crm`` router, with two organizations:
    ``place.state=<label>`` or ``place.country=<key>``, under the same filters,
    for leads, contacts, companies and deals.
 2. A state groups by its name in any case, and a state with no code counts.
+   Only a DataMeet name is a state group. A code, an alias and a state of
+   another country go to the null group, "Other or no state".
 3. A deal takes the place of its company, never of its contact.
 4. Org B never counts a record of org A.
 5. Off ``CRM_MAP_ORGS``, off the places, and for a Mirror CRM, each group is the
@@ -152,6 +154,36 @@ async def test_r8_a_contact_and_a_company_region_counts_its_list(mp, app_engine,
     states = await _groups(mp, mp.org_a, entity, "state")
     assert states["karnataka"] == 2 and states["maharashtra"] == 1
     await _region_counts_match(mp, mp.org_a, entity)
+
+
+# ── 2b. Only a DataMeet name is a state group (§18 11f Decision 1) ──────────
+
+
+async def _stored_states(p: Any, org: str) -> None:
+    """Five leads with a state as an import stores it, past the place fill."""
+    for name, state, country in (("US GA", "GA", "US"), ("US TN", "TN", "US"),
+                                 ("Tamil", "Tamil Nadu", "IN"), ("Old name", "Orissa", "IN"),
+                                 ("New name", "Odisha", "IN")):
+        made = await _lead(p, org, name, None)
+        with p.admin_engine.begin() as c:
+            c.execute(text("UPDATE crm_leads SET state_name = :s, state_code = NULL, "
+                           "country_code = :c WHERE id = CAST(:i AS uuid)"),
+                      {"s": state, "c": country, "i": made["id"]})
+
+
+async def test_r8_a_code_an_alias_or_a_foreign_state_is_in_the_other_group(mp, app_engine) -> None:
+    await _stored_states(mp, mp.org_a)
+    states = await _groups(mp, mp.org_a, "leads", "state")
+    named = {k: v for k, v in states.items() if k is not None and not k.startswith("label:")}
+    # US "GA" never fills Goa, US "TN" never joins Tamil Nadu, "Orissa" never joins Odisha.
+    assert named == {"tamil nadu": 1, "odisha": 1}
+    assert states[None] == 3 and states["label:None"] == "Other or no state"
+    labels = [v for k, v in states.items() if k is not None and k.startswith("label:")]
+    assert len(labels) == len(set(labels)), labels
+    for key in named:
+        label = states[f"label:{key}"]
+        assert named[key] == await _count(mp, mp.org_a, "leads", f"&place.state={label}"), label
+    assert await _count(mp, mp.org_a, "leads", "&place.state=Goa") == 0
 
 
 # ── 3. A deal takes the place of its company ────────────────────────────────

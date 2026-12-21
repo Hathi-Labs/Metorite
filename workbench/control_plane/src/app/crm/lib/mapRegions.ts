@@ -24,6 +24,8 @@ export type RegionView = {
   values: Record<string, number>;
   /** The states, then the countries, each by count. */
   rows: RegionRow[];
+  /** The records of the regions past the groups of the answer (its `other`). The list names no such region. */
+  unlisted: number;
 };
 
 export const REGION_WORDS = {
@@ -35,6 +37,10 @@ export const REGION_WORDS = {
   none: "No record has a state or a country.",
   open: (name: string, n: number) => `Open the ${n.toLocaleString("en-IN")} records of ${name}`,
   noOutline: "No outline on the map",
+  unlisted: (n: number) =>
+    n === 1
+      ? "1 more record is in a region that this list does not show."
+      : `${n.toLocaleString("en-IN")} more records are in regions that this list does not show.`,
 } as const;
 
 /** The query of one read of the regions: the filters of the list, with no page and no order. */
@@ -67,7 +73,8 @@ const counted = (n: number | null | undefined) => (typeof n === "number" && Numb
 /**
  * The fills and the list of the regions. A state matches its outline by its name. A state with
  * no outline (one that is not of India) has no fill, and it stays in the list with its count.
- * The group with no state or no country is not a region.
+ * The group with no state or no country is not a region. The records past the groups of the
+ * answer are in `unlisted`, so the list can say that they exist.
  */
 export function regionsOf(answer: RegionAnswer, statesGeojson: string): RegionView {
   const outlines = statesByName(statesGeojson);
@@ -97,7 +104,9 @@ export function regionsOf(answer: RegionAnswer, statesGeojson: string): RegionVi
     countries.push({ key: code, name: countryName(code), count, kind: "country", filter: { country: code }, drawn: true });
   }
   const byCount = (a: RegionRow, b: RegionRow) => b.count - a.count || a.name.localeCompare(b.name);
-  return { values, rows: [...states.sort(byCount), ...countries.sort(byCount)] };
+  // The gateway keeps the first groups only, and `other` counts the records of the rest.
+  const unlisted = counted(answer.states.other) + counted(answer.countries.other);
+  return { values, rows: [...states.sort(byCount), ...countries.sort(byCount)], unlisted };
 }
 
 /** The list filter of the region with this boundary key, or null for a region with no records. */
