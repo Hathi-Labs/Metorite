@@ -131,6 +131,8 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    A controlled `view` keeps the contract on its prop doc (`ViewEchoes` in
    `src/lib/maps/geo.ts`). A page may echo each report, rounded or not. A page
    that does not echo sets a new `viewKey` with each command.
+   A map that is a picture inside a page that scrolls passes `still`. Do not
+   style the inner DOM of MapLibre from a host (CRX 11e-b).
    Each tile and boundary file of a page comes through the BFF
    `src/app/api/maps/[[...path]]/route.ts` (MAPS-1a D5), the one transport.
    It takes only the closed set of `requests.ts`, and a path outside it gets

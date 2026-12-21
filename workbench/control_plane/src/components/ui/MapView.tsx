@@ -22,6 +22,8 @@
  * - `basemap="outline"` (MAPS-1b-i) draws the boundary files with no street map. It asks for no
  *   tile and sends no probe of the street map. A boundary file that answers 404 means, as a tile
  *   404 does, that the company has no map flag.
+ * - `still` (CRX 11e-b) draws a picture of a place inside a page that scrolls. The part owns what
+ *   that needs, so no page reaches into the DOM of MapLibre.
  */
 import "maplibre-gl/dist/maplibre-gl.css";
 
@@ -135,6 +137,13 @@ export interface MapViewProps {
    * the wheel.
    */
   cooperative?: boolean;
+  /**
+   * A map that is a picture (CRX 11e-b), such as the place on a record page. The engine binds no
+   * gesture and no key, and the canvas leaves the Tab order. The box takes no pointer, so a drag, a
+   * pinch or the wheel scrolls the page. There are no zoom buttons. The canvas is hidden while the
+   * part loads or fails. The credit links and Try again still take a press. Read at each new map.
+   */
+  still?: boolean;
 }
 
 type Engine = typeof MapLibre;
@@ -326,6 +335,7 @@ export default function MapView({
   basemap = "street",
   openCredit,
   cooperative = false,
+  still = false,
 }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -357,7 +367,7 @@ export default function MapView({
   const themeTick = useThemeTick();
 
   // The latest props, for the handlers that MapLibre holds. The sync effect below fills them.
-  const latest = useRef({ onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard, basemap, cooperative });
+  const latest = useRef({ onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard, basemap, cooperative, still });
   /** The region that the member pressed, with its value: the readout of the legend (fix round 1). */
   const [picked, setPicked] = useState<{ key: string; name: string } | null>(null);
 
@@ -421,7 +431,7 @@ export default function MapView({
   // before the one that makes the map, so the map starts with the newest of each.
   useEffect(() => {
     documentTransport = transport;
-    latest.current = { onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard, basemap, cooperative };
+    latest.current = { onMarkerClick, onBubbleClick, onMapClick, onViewChange, onMoveEnd, regions, renderCard, basemap, cooperative, still };
     styleRef.current = style;
     placeCardRef.current = placeCard;
     openRef.current = openId;
@@ -512,6 +522,8 @@ export default function MapView({
           pitchWithRotate: false,
           touchPitch: false,
           cooperativeGestures: latest.current.cooperative,
+          // A still map binds no gesture and no key, and its canvas takes `tabindex="-1"`.
+          interactive: !latest.current.still,
           locale: {
             "CooperativeGesturesHandler.WindowsHelpText": MAP_WORDS.wheelHelp,
             "CooperativeGesturesHandler.MacHelpText": MAP_WORDS.wheelHelpMac,
@@ -784,12 +796,14 @@ export default function MapView({
       ref={frame}
       role="region"
       aria-label={label}
-      className="relative w-full overflow-hidden rounded-lg border border-border bg-muted"
+      className={`relative w-full overflow-hidden rounded-lg border border-border bg-muted ${still ? "pointer-events-none" : ""}`}
       style={{ height: clampHeight(height) }}
       data-map-phase={phase}
     >
       {/* MapLibre makes this box `position: relative`, so it takes its size from the full height. */}
-      <div ref={box} className="absolute inset-0 h-full w-full" />
+      {/* A still map hides it under a state, so no pin shows through the words. The class of this
+          box stays fixed, because MapLibre adds its own classes to it. */}
+      <div ref={box} className="absolute inset-0 h-full w-full" style={still && phase !== "ready" ? { visibility: "hidden" } : undefined} />
 
       {phase === "ready" && legend && (
         // The legend of the regions (fix round 1): each step of the ramp with its lowest value, and
@@ -820,7 +834,7 @@ export default function MapView({
         </div>
       )}
 
-      {phase === "ready" && (
+      {phase === "ready" && !still && (
         <div className="absolute right-2 top-2 z-10 flex flex-col gap-0.5 rounded-lg border border-border bg-card p-0.5 shadow-sm">
           <Button variant="ghost" size="icon-sm" icon="Plus" aria-label={MAP_WORDS.zoomIn} onClick={() => mapRef.current?.zoomIn()} />
           <Button variant="ghost" size="icon-sm" icon="Minus" aria-label={MAP_WORDS.zoomOut} onClick={() => mapRef.current?.zoomOut()} />
@@ -860,7 +874,7 @@ export default function MapView({
       )}
 
       {phase === "failed" && (
-        <div role="alert" className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-muted p-4 text-center">
+        <div role="alert" className="pointer-events-auto absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-muted p-4 text-center">
           <p className="max-w-sm text-sm text-foreground">
             {failKind === "off"
               ? MAP_WORDS.notOn

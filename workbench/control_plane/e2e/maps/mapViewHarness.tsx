@@ -214,6 +214,7 @@ function Harness() {
         if (ECHO === "moveend") setView(e.view);
       }}
       fit="none"
+      still={params.get("still") === "1"}
       height={Number(params.get("height") ?? 560)}
       emptyText="No record has a place yet."
       label="Deals on the map"
