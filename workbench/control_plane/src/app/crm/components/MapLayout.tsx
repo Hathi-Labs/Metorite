@@ -607,7 +607,7 @@ export default function MapLayout({
     </aside>
   );
 
-  const regionList = regionOn && onRegion ? <RegionList load={regions.load} onPick={onRegion} onRetry={regions.retry} /> : null;
+  const regionList = regionOn && onRegion ? <RegionList load={regions.load} onPick={onRegion} onRetry={regions.retry} mobile={mobile} /> : null;
 
   // The failed and the empty states draw INSIDE the box. The box stays mounted, so its size is
   // always measured, and the map reads again when the member clears a filter or presses Try again.
@@ -617,7 +617,8 @@ export default function MapLayout({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col md:flex-row" data-testid="map-layout">
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" ref={box}>
-        <div className={`absolute left-2 right-14 top-2 z-10 flex-wrap items-center gap-2 ${failed || none ? "hidden" : "flex"}`}>
+        {/* CRX 11f: the legend of the regions sits top left, so the bar moves to the foot. */}
+        <div className={`absolute left-2 right-14 z-10 flex-wrap items-center gap-2 ${regionOn ? "bottom-8" : "top-2"} ${failed || none ? "hidden" : "flex"}`}>
           <form
             className="flex items-center gap-1 rounded-lg border border-border bg-card p-1 shadow-sm"
             onSubmit={(e) => {

@@ -68,13 +68,22 @@ function Rows({ rows, title, onPick }: { rows: RegionRow[]; title: string; onPic
 }
 
 /** The list of the regions beside the map, in the place of the records in view. */
-export function RegionList({ load, onPick, onRetry }: { load: RegionLoad; onPick: (filter: RegionFilter) => void; onRetry: () => void }) {
+export function RegionList({
+  load,
+  onPick,
+  onRetry,
+  mobile = false,
+}: {
+  load: RegionLoad;
+  onPick: (filter: RegionFilter) => void;
+  onRetry: () => void;
+  /** On a phone the sheet names the list, so its own heading is for a screen reader only. */
+  mobile?: boolean;
+}) {
   const rows = load.state === "ready" ? load.view.rows : [];
   return (
     <aside aria-label={REGION_WORDS.heading} data-testid="map-regions" className="flex min-h-0 flex-1 flex-col border-border bg-card">
-      <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-        <h2 className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">{REGION_WORDS.heading}</h2>
-      </div>
+      <h2 className={mobile ? "sr-only" : "border-b border-border px-3 py-2 text-xs font-semibold text-foreground"}>{REGION_WORDS.heading}</h2>
       <ul className="min-h-0 flex-1 overflow-y-auto pb-2">
         {load.state === "loading" || load.state === "off" ? (
           <li className="px-3 py-4">
