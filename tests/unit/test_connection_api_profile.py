@@ -436,3 +436,12 @@ def test_the_owning_app_equals_the_one_of_the_egress_seam() -> None:
     assert ZOHO_BOOKS.provider.startswith(profiler_api.PREFIX)
     assert set(api_org_read.SERVED_STATUSES) == {store.STATUS_CONNECTED,
                                                  store.STATUS_NEEDS_RECONNECT}
+
+
+def test_the_served_statuses_equal_those_of_the_org_read() -> None:
+    """profiler_api may not import api_org_read (its one-caller fence), so it
+    keeps a copy of SERVED_STATUSES. The copy must not drift."""
+    from gateway.connections import api_org_read
+
+    assert profiler_api.SERVED_STATUSES == api_org_read.SERVED_STATUSES
+

@@ -26,7 +26,8 @@ the count of the items that stay out, and never a name.
 
 **The entry (D-18b-4).** In ONE ``tenant_session(org)``: the row of
 ``integrations`` by its id, with the provider ``api:<template id>``, the org
-scope and a status of ``api_org_read.SERVED_STATUSES``. Then the template,
+scope and a status of ``SERVED_STATUSES`` (equal to
+``api_org_read.SERVED_STATUSES``). Then the template,
 through ``api_org_templates.load``. Then ``connect.ops_approved``. Each
 other case is ``refused:connection``, and no row is written. A template
 with no projected class A op ends ``empty``.
@@ -42,8 +43,9 @@ run writes no row.
 
 **Tenancy (R5).** *org* comes from the job, never from request input. The
 module reads no credential and sends nothing. It imports no egress module
-at its top level. The one lazy import is ``api_org_read``, for the constant
-``SERVED_STATUSES`` only.
+and not ``api_org_read``: the fence ``test_api_org_read.py::
+test_nothing_calls_org_read_yet`` counts any import of that module as a
+caller.
 
 Fence: ``tests/unit/test_connection_api_profile.py``. R8:
 ``tests/unit/test_data_fetch_r8.py`` case 5.
@@ -65,7 +67,7 @@ from gateway.datasets.fetch import columns_of
 
 _log = get_logger("connections.profiler_api")
 
-__all__ = ["OWNING_APP", "PREFIX", "api_body", "api_shape_hash", "profile_api"]
+__all__ = ["OWNING_APP", "PREFIX", "SERVED_STATUSES", "api_body", "api_shape_hash", "profile_api"]
 
 #: The prefix of the provider of an API connection row (``Template.provider``).
 PREFIX = "api:"
@@ -73,6 +75,11 @@ PREFIX = "api:"
 #: ``api_egress.OWNING_APP``, and ``test_connection_api_profile.py`` checks
 #: it. This module imports no egress module, so it holds its own copy.
 OWNING_APP = "integrations"
+#: The statuses of a row that the profile serves. They equal
+#: ``api_org_read.SERVED_STATUSES``, and ``test_connection_api_profile.py``
+#: checks it. This module may not import ``api_org_read`` (its one-caller
+#: fence), so it holds its own copy.
+SERVED_STATUSES: tuple[str, ...] = (store.STATUS_CONNECTED, store.STATUS_NEEDS_RECONNECT)
 
 
 def _projected(template: Template) -> Iterable[Any]:
@@ -139,13 +146,11 @@ async def _template_of(db: Any, org: str, connection_id: Any) -> Template | None
     """The template of the API connection *connection_id* of *org*, or None
     (D-18b-4 steps 2 to 4). It reads the row and the template in the session
     *db*, and sends nothing."""
-    from gateway.connections import api_org_read
-
     conn = await store.get_by_id(db, org, str(connection_id))
     if (conn is None or not conn.provider.startswith(PREFIX)
             or conn.owning_app != OWNING_APP
             or conn.scope_kind != store.SCOPE_ORG
-            or conn.status not in api_org_read.SERVED_STATUSES):
+            or conn.status not in SERVED_STATUSES):
         return None
     template = await api_org_templates.load(db, org, conn.provider[len(PREFIX):])
     if template is None or template.provider != conn.provider:
