@@ -39,7 +39,10 @@
 -- The file sets lock_timeout first, and the runner tries the whole file again
 -- on a lock timeout.
 -- Idempotent: ADD COLUMN IF NOT EXISTS, and the backfill sets only a row
--- with no `reported_at`. A second run changes nothing.
+-- with no `reported_at`. A second run in the same deploy, before the new
+-- code runs, changes nothing. A replay after the new code runs marks each
+-- open row as reported, so the sweep never files the report of that row.
+-- That report is lost.
 -- Grants: none. The column takes the rights of its table.
 -- Depends on: 784 (`team_channel_posts`), 785 (`team_channel_posts.level`).
 -- The number was taken at build time (R1). Check it again at merge.

@@ -803,12 +803,21 @@ async def report_open_post(db: Any, row: Any) -> bool:
     ``sending`` row gets the words of a post that may have gone. The owner
     is the ``reader`` of the row, never an input. Nothing here commits, and
     a raise rolls back the claim with the report. The caller bumps My Day
-    after its commit."""
+    after its commit.
+
+    A reader who is no longer an active member of the org
+    (``park._owner_in_org``) gets no report. The claim stays, so the row
+    closes and the next sweep does not read it again. The log names the run
+    and never the email."""
     from gateway.team_channels import posts
     from gateway.team_channels.store import resolve_channel
 
     run_id, node_id = str(row.run_id), str(row.node_id)
     if not await posts.claim_report(db, run_id, node_id):
+        return False
+    org = str(row.organization_id).strip().lower()
+    if not await park._owner_in_org(db, str(row.reader), org):
+        _log.info("workflows.channel_post_report_reader_gone", run_id=run_id)
         return False
     channel = await resolve_channel(db, row.channel_id)
     title = channel.title if channel is not None else "a team channel"

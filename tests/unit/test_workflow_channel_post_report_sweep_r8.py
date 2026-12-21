@@ -27,9 +27,10 @@ Done-when → test:
 | 2 | ``test_dw2_a_post_that_the_run_reported_gets_no_report_from_the_sweep``, ``test_dw2_a_run_and_a_sweep_at_the_same_time_file_one_report`` |
 | 3 | ``test_dw3_an_org_off_the_lists_reads_no_row``, ``test_dw3_a_row_of_org_b_never_files_into_org_a`` |
 | 4 | ``test_dw4_a_row_older_than_the_lookback_gets_no_report``, ``test_dw4_a_row_inside_the_grace_gets_no_report_yet`` |
-| 5 | ``test_dw5_a_fault_rolls_back_the_claim_and_the_next_sweep_files``, ``test_dw5_a_fault_of_one_row_does_not_stop_the_other_rows`` |
+| 5 | ``test_dw5_a_fault_rolls_back_the_claim_and_the_next_sweep_files``, ``test_dw5_a_fault_of_one_row_does_not_stop_the_other_rows``, ``test_dw5_a_fault_of_the_run_report_rolls_back_its_claim`` |
 | 6 | ``test_dw6_a_cancel_whose_settle_failed_gets_one_unsure_report``, ``test_dw6_a_lost_cancel_report_of_a_sending_row_comes_from_the_sweep`` |
 | 7 | ``test_dw7_a_row_from_before_789_gets_no_report`` |
+| Reader gone | ``test_a_reader_who_left_the_org_gets_no_report_from_the_sweep`` |
 
 Run (real Postgres)::
 
@@ -363,6 +364,59 @@ async def test_dw5_a_fault_of_one_row_does_not_stop_the_other_rows(rw, monkeypat
     assert await _sweep(rw) == 1
     assert len(_reports(rw, SENT_TITLE)) == 2
     assert all(r.reported_at is not None for r in _posts(rw))
+
+
+async def test_dw5_a_fault_of_the_run_report_rolls_back_its_claim(rw, monkeypatch) -> None:
+    """The run's own report (``_report_sent``) fails in
+    ``park.file_owner_report``. The fault rolls back the claim of the run, so
+    ``reported_at`` stays NULL. The sweep after the grace files exactly ONE
+    report. Mutant F8 goes red here."""
+    await _climb(rw)
+    real = park.file_owner_report
+    calls = {"n": 0}
+
+    async def first_fails(db: Any, **kw: Any) -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("the task store is down")
+        return await real(db, **kw)
+
+    monkeypatch.setattr(park, "file_owner_report", first_fails)
+    run_id = await _start(rw)
+    assert _run(rw, run_id).status == "succeeded", _run(rw, run_id)
+    assert calls["n"] == 1, "the run did not try its report"
+    [row] = _posts(rw)
+    assert (row.state, row.reported_at) == ("sent", None), "the fault kept the run's claim"
+    assert _reports(rw, SENT_TITLE) == []
+    _age(rw, 11)
+    assert await _sweep(rw) == 1
+    assert len(_reports(rw, SENT_TITLE)) == 1
+    assert _posts(rw)[0].reported_at is not None
+
+
+# ── A reader who left the org ──────────────────────────────────────────────
+
+async def test_a_reader_who_left_the_org_gets_no_report_from_the_sweep(
+    rw, monkeypatch,
+) -> None:
+    """The reader leaves the org after the post went. The sweep files no
+    report, and it closes the row, so a second sweep does nothing. Mutant F7
+    goes red here."""
+    await _lost_run(rw, monkeypatch)
+    _admin_sql(rw.p, rw.a, "UPDATE app_user SET status = 'suspended' WHERE email = :e",
+               e=OWNER)
+    try:
+        _age(rw, 11)
+        assert await _sweep(rw) == 0
+        assert _reports(rw, SENT_TITLE) == []
+        assert _reports(rw, UNSURE_TITLE) == []
+        [row] = _posts(rw)
+        assert row.reported_at is not None, "the row of a gone reader stays open"
+        assert await _sweep(rw) == 0
+        assert _reports(rw, SENT_TITLE) == []
+    finally:
+        _admin_sql(rw.p, rw.a, "UPDATE app_user SET status = 'active' WHERE email = :e",
+                   e=OWNER)
 
 
 # ── Done-when 6: a cancel after the claim whose settle failed ──────────────

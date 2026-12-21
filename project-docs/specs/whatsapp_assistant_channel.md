@@ -3033,12 +3033,14 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 - **My Day.** `bump_owner_my_day` runs after the commit of each row. A crash before the bump only leaves My Day stale.
 - **Exactly once.** The run and the sweep take the same conditional UPDATE. A second UPDATE waits on the row lock, then reads `reported_at` again and changes no row. So the first one that commits files the report, and the other files nothing.
 - **An org that leaves the lists.** Its rows stay open. When the org comes back inside the lookback, the sweep reports them.
+- **A reader who left the org.** After the claim, the sweep checks the reader with `park._owner_in_org`. When the reader is not an active member, the sweep keeps the claim and files nothing. So the row closes, and the sweep logs `workflows.channel_post_report_reader_gone` with the run id.
 
 **Decisions.**
 
 - **The `unsure` and `sending` rows are in scope.** The task names only `sent`. CH-TEAM-2e reports `unsure` rows, and the cancel branch reports a row that stays at `sending`. A sweep that skips them loses a report that 2e gives now.
 - **The grace time is 10 minutes.** The detached task of 2e ends in seconds. The node budget is 90 s. So a row with no report after 10 minutes lost its report.
 - **No index.** `DAILY_CAP` holds each channel to 10 posts a day. The rows of an org grow with its channels, and the read takes only the open rows of 24 hours. Add a partial index on `reported_at IS NULL` when one org has many channels.
+- **A reader who left gets no report.** The owner may later route it to the current owner of the workflow.
 
 **Not in scope.** A `sending` row that is not at Act and report. A report of a row older than the lookback.
 

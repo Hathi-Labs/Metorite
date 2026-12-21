@@ -22,6 +22,8 @@ the named tests red. Then it was reverted.
 | F4 | ``_OPEN_REPORTS_SQL`` drops the lookback | ``test_the_read_takes_the_grace_and_the_lookback``. R8 ``test_dw4_a_row_older_than_the_lookback_gets_no_report`` |
 | F5 | ``REPORT_OPEN`` drops ``sending`` | ``test_the_open_states_are_sending_sent_and_unsure``. R8 ``test_dw6_a_cancel_whose_settle_failed_gets_one_unsure_report``, ``test_dw6_a_lost_cancel_report_of_a_sending_row_comes_from_the_sweep`` |
 | F6 | The backfill of 789 takes the unbound UPDATE for each role | R8 ``test_dw7_the_backfill_binds_each_org_for_a_role_that_rls_binds`` |
+| F7 | ``report_open_post`` drops the ``park._owner_in_org`` check | ``test_a_reader_who_left_the_org_gets_no_report_and_the_row_closes``. R8 ``test_a_reader_who_left_the_org_gets_no_report_from_the_sweep`` |
+| F8 | ``_report_sent`` keeps the claim after a fault of ``file_owner_report`` | R8 ``test_dw5_a_fault_of_the_run_report_rolls_back_its_claim`` |
 """
 
 from __future__ import annotations
@@ -309,13 +311,19 @@ def test_the_scheduler_loop_runs_the_sweep_with_its_own_guard() -> None:
 
 
 def _report_row(monkeypatch: pytest.MonkeyPatch, row: Any, *, claim: bool = True,
-                serialized: dict | None = None, run: Any = "run") -> dict[str, Any]:
-    """``channel_post.report_open_post`` on a fake session."""
+                serialized: dict | None = None, run: Any = "run",
+                member: bool = True) -> dict[str, Any]:
+    """``channel_post.report_open_post`` on a fake session. *member* is the
+    answer of ``park._owner_in_org`` for the reader of the row."""
     seen: dict[str, Any] = {"events": [], "filed": []}
 
     async def _claim(db: Any, run_id: str, node_id: str) -> bool:
         seen["events"].append(("claim", run_id, node_id))
         return claim
+
+    async def _member(db: Any, who: str, org: str) -> bool:
+        seen["events"].append(("member", who, org))
+        return member
 
     async def _channel(db: Any, channel_id: Any) -> Any:
         seen["events"].append(("channel", str(channel_id)))
@@ -333,6 +341,7 @@ def _report_row(monkeypatch: pytest.MonkeyPatch, row: Any, *, claim: bool = True
     from gateway.routes.workflows import runs
 
     monkeypatch.setattr(posts, "claim_report", _claim)
+    monkeypatch.setattr(park, "_owner_in_org", _member)
     monkeypatch.setattr(store, "resolve_channel", _channel)
     monkeypatch.setattr(runs, "_pinned_graph", _graph)
     monkeypatch.setattr(park, "file_owner_report", _file)
@@ -346,6 +355,29 @@ def test_a_refused_claim_of_the_sweep_files_nothing(monkeypatch) -> None:
     seen = _report_row(monkeypatch, _row(), claim=False)
     assert seen["done"] is False and seen["filed"] == []
     assert seen["events"] == [("claim", RUN, "post")]
+
+
+def test_a_reader_who_left_the_org_gets_no_report_and_the_row_closes(
+    monkeypatch,
+) -> None:
+    """Mutant F7 (the sweep with no member check) goes red here. The claim
+    comes first and stays, so the row closes. The member check reads the
+    reader of the row in the org of the row. Nothing is filed, and the log
+    names the run and never the email."""
+    import structlog
+
+    with structlog.testing.capture_logs() as logs:
+        seen = _report_row(monkeypatch, _row(org=ORG.upper()), member=False)
+    assert seen["done"] is False and seen["filed"] == []
+    assert seen["events"] == [("claim", RUN, "post"), ("member", OWNER, ORG)]
+    [gone] = [e for e in logs if e["event"] == "workflows.channel_post_report_reader_gone"]
+    assert gone["run_id"] == RUN and OWNER not in str(gone)
+
+
+def test_an_active_reader_is_checked_after_the_claim(monkeypatch) -> None:
+    seen = _report_row(monkeypatch, _row())
+    assert seen["events"][:2] == [("claim", RUN, "post"), ("member", OWNER, ORG)]
+    assert len(seen["filed"]) == 1
 
 
 @pytest.mark.parametrize(("state", "title", "words"), [
