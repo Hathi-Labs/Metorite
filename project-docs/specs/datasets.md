@@ -29,7 +29,7 @@ DATA-3a (task 5415) is built for the types half, dark behind the same flag.
 
 DATA-3a-ref (task 5560) is built, dark behind `DATASETS_ORGS` and
 `CONNECTION_MODEL_ORGS`. A column of a set keeps a ref to its field in the
-approved meaning model (§6.1). No API connection has a model before SEM-18b.
+approved meaning model (§6.1). No API connection has a model before SEM-18b-1 (task 6384).
 
 DATA-3c (task 5417) is built, dark behind `SALESFORCE_MIRROR_ORGS`. The tool
 `mirror_count_records` takes `average_field` and gives the mean of one number field (§17.2).
@@ -412,6 +412,13 @@ The grammar needs typed fields. A dataset gets them in this order:
    `entity` and that `key`. No match gives no ref. A draft or an archived
    model gives no ref.
 
+   **The trust mark.** A model with `untrusted_origin` true gives no ref.
+   A reader that turns a ref into model text also skips such a model, as
+   `connections/facts.py` does. So every reader of a model agrees
+   (`semantic_model.md` §3.4). Today `with_refs` ignores the mark.
+   Row SEM-18b-1 (task 6384) makes it read the mark. The fence is a new case
+   in `test_data_fetch.py`.
+
    **The read.** `fetch._open` calls `semantic_model.read_approved` once for
    each fetch, before the walk, in a short `tenant_session(org)`. The org
    comes from the caller. With `CONNECTION_MODEL_ORGS` off for the org, the
@@ -423,8 +430,10 @@ The grammar needs typed fields. A dataset gets them in this order:
 
    **The known gap.** The profiler makes a model only for an `mcp:` row
    (`profiler._server_of`). So no API connection has a model on production,
-   and no set of an API op gets a ref yet. SEM-18b of `semantic_model.md`
-   (the profile of an API connection) closes the gap. Its task is 6339.
+   and no set of an API op gets a ref yet. Row SEM-18b-1 of
+   `semantic_model.md` (task 6384) closes the gap. Its design is §10.15
+   there (task 6339). The draft of an API connection comes from the
+   template alone, with the keys verbatim and the types of `columns_of`.
 3. **Inference**, for an MCP tool or a file with no projection. The type rule
    of the DOC-6 writer (`xlsx_export.infer_type`) reads the first 1,000 rows.
    An inferred column says `inferred`, and the chat says so in its answer.
