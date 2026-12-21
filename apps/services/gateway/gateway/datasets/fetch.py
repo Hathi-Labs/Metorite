@@ -39,7 +39,8 @@ model SQL. :func:`with_refs` gives a matched column the key ``ref``:
 ``{"entity", "key", "version"}`` and nothing more. The entity key is
 ``Projection.items``, and the field key is the projected field name. The
 column copies no label, meaning, synonym or description of the model. The
-ref stays in ``data_sets.columns``, and the answer never holds it.
+ref stays in ``data_sets.columns``, and the answer never holds it. A model
+with ``untrusted_origin`` true gives no ref (SEM-18b-1, the trust mark).
 
 **The answer (§11.2).** The handle, the state, the row count, the columns and
 at most :data:`bounds.FETCH_PREVIEW_ROWS` preview rows, in at most
@@ -122,12 +123,18 @@ def with_refs(columns: Sequence[Mapping[str, Any]], op: Any,
     field key is the column name. A column matches when the ``fields`` part
     of the ``code`` section holds an item with that entity and that key. The
     ref is ``{"entity", "key", "version"}``. It copies no label, meaning,
-    synonym or description. No model, no entity or no match gives no ref."""
+    synonym or description. No model, no entity or no match gives no ref.
+
+    The trust mark (SEM-18b-1, §6.1): a model with ``untrusted_origin`` true
+    gives no ref, as each other reader of a model skips it. A model with no
+    mark is read as untrusted too (fail closed)."""
     out = [dict(c) for c in columns]
     projection = getattr(op, "projection", None)
     entity = getattr(projection, "items", None)
     body = getattr(model, "body", None)
     if not isinstance(entity, str) or not entity or not isinstance(body, Mapping):
+        return out
+    if getattr(model, "untrusted_origin", True) is not False:
         return out
     code = body.get("code")
     items = code.get("fields") if isinstance(code, Mapping) else None
