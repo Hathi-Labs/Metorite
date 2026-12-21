@@ -628,10 +628,10 @@ The commands of the usage report are in §12.10.
 ## 12. The usage report — ORG-USAGE (D273)
 
 **Status: 🟢 ORG-USAGE-1 is on `main`, and `MEMBER_USAGE_ORGS` is `*` since
-2026-12-13 16:12 UTC (owner answer 9de972db). 🟡 ORG-USAGE-3a is BUILT on
-branch `org-usage-3-mt-6df5e526` (task 6261): the own read, the page, the link
-and the notice line. ORG-USAGE-3b (task 6313), ORG-USAGE-2 and ORG-USAGE-4 are
-SPEC ONLY.**
+2026-12-13 16:12 UTC (owner answer 9de972db). 🟢 ORG-USAGE-3a is on `main`
+(PR 4598, task 6261): the own read, the page, the link and the notice line.
+🟡 ORG-USAGE-3b is BUILT on branch `usage-3b-last-active` (PR 4696, task
+6313): the visit stamp. ORG-USAGE-2 and ORG-USAGE-4 are SPEC ONLY.**
 
 Written on 2026-12-12 and verified against code on 2026-12-12, at `origin/main`
 `b29e18ae20`. Metorite task 6237. Owner decision **D273**. The slices are
@@ -1053,7 +1053,7 @@ What it builds:
   India edges on the Console door.
 - `bash scripts/premerge.sh`. It checks the migration number at merge (R1).
 
-#### ORG-USAGE-3 · Each member's own numbers, and the notice — **AGENT-SAFE** · 🟡 3a BUILT, 3b SPEC ONLY
+#### ORG-USAGE-3 · Each member's own numbers, and the notice — **AGENT-SAFE** · 🟢 3a LIVE, 🟡 3b BUILT
 
 **As built: ORG-USAGE-3a (2026-12-13, branch `org-usage-3-mt-6df5e526`, task
 6261).** It builds items 1 and 2 below, and done-when items (a), (c) and (d).
@@ -1106,6 +1106,35 @@ condition. `src/app/settings/usage/myUsage.test.tsx` pins (d).
 
 `test_org_usage_sql.py` and `test_org_usage_self_r8.py` pin that the check
 runs no SQL.
+
+**As built: ORG-USAGE-3b (2026-12-21, branch `usage-3b-last-active`, task
+6313).** It builds items 3 and 4 below, and done-when items (b) and (e). No
+migration. The choices that the text below did not record:
+
+- `me._stamp_visit` runs the write last in `get_me`, inside the one
+  `_tenant_session()` block, in a savepoint. A fault gives the log line
+  `auth.me.visit_stamp_failed` and never changes the answer of `/auth/me`.
+- The write also needs active access and `status = 'active'` on the row. A
+  suspended member reads `/auth/me` and gets no stamp.
+- An agent path gets no stamp, because the member did not visit (§12.3). The
+  three paths are a signed agent call (`user.agent`), a sandbox call
+  (`user.sandbox`) and a dispatched Projects run (`user.run_agent`).
+- ⚠️ **A known limit.** A workflow agent node and a WhatsApp bot run carry no
+  marker at the gateway. Their read of `/auth/me` looks the same as a page
+  load of the member. So a scheduled workflow whose agent checks rights can
+  still stamp the member it runs for, once each day. A fix needs a visit
+  marker that only the browser path sends. That is a follow-up for the owner
+  to order.
+- The India day of the guard is `me.VISIT_TZ`, and a fence holds it equal to
+  `usage.REPORT_TZ`.
+- `LAST_ACTIVE_SQL` gets a third half, the stamp, with the org bound, the
+  member key and the 90-day bound. The stamp never counts as a day active.
+
+**Fences of 3b:** `test_org_usage_self_r8.py` (R8) pins (b), (e) and the
+flag and the agent skips. Mutations M6 (no day guard), M7 (no `agent` skip)
+and M8 (no `run_agent` skip) each turn a test red.
+`test_org_usage_sql.py` pins the shape of the write, the one call site and
+the flag check before the statement.
 
 
 **The interaction.** A member opens the account menu and picks Your usage. They
