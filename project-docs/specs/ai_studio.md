@@ -1847,6 +1847,13 @@ The owner (2026-12-07): the ready apps of the gallery are not good enough. Ten r
 
 Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates_r8.py` (R8), `tests/unit/test_studio_outside_kit.py`, `tests/unit/test_ops_listings.py` and `src/lib/studio/referenceApps.test.ts`. The last one runs the tests of each app, compiles each screen as Studio does, and checks the types against the kit.
 
+**STU-CF-EX-3 (task 6415).** 🔨 **BUILT** (2026-12-21, branch `stu-ref-purchase`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app `purchasing`, "Purchase requests", replaces the block template `purchase-requests`.
+
+- **The app.** A request holds its items with an estimate, and the quote of each vendor, with GST, delivery days, payment terms and a valid date. The approver compares the quotes side by side. The page marks the lowest valid price, the fastest delivery and each expired price. Approve gives the next PO number of the year (`PO-2026-0001`) and records the vendor and the amount. Reject needs a reason. An approved request is marked received when the goods arrive. The pages are Requests, Approvals and Vendors, with four stat tiles, search, a Mine filter, status filters, real empty states and marked samples.
+- **The writes.** One save writes the request, its items and its quotes in one write (two lines fields). An approval, a rejection and a received mark are one write each. The app counts the 5 changes of a page, as the first two apps do.
+- **The replace.** `studio_templates.REPLACED_BY` maps `purchase-requests` to `purchasing`. `_template_listed` leaves the block template out of the list and the install for an org on `STUDIO_CODE_FIRST_ORGS`, and that org sees the reference app. Each other org keeps the block template, unchanged. The publish still asks `_template_served`, so a package made from the block template still publishes.
+- **The limits.** The screen gives the PO number from the requests that it read, so two approvals at the same moment can give one number twice. The store has no counter that a screen can call. The app holds no file, so a quote PDF is not attached. A role cannot hold the approval: each member who opens the app can approve, and the app only says when the approver raised the request.
+
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
 | Id | Status | Tier | Gate | Row |
