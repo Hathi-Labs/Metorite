@@ -23,7 +23,14 @@ another system, a dev box, it runs with no confinement, and the log says so.
 **The answer is not trusted.** The child read a hostile file, so :class:`_Answer`
 checks each line, and at most :data:`MAX_ANSWER_BYTES` of it.
 
-Fence: ``tests/unit/test_attachment_child.py``.
+**A large file** (task 6227) has its own door, :func:`extract_text_file`. The
+gateway's email text route calls it for a file of more than 15 MB, with
+``EMAIL_LARGE_ATTACHMENT_READ_ORGS`` on. The file lies on disk, and the feeder
+of ``_run_blocking`` copies it to the child in chunks, so the gateway never
+holds it whole. The same child reads it, with the caps of :data:`LARGE_LIMITS`.
+
+Fence: ``tests/unit/test_attachment_child.py`` and
+``tests/unit/test_email_attachment_large_read.py``.
 """
 from __future__ import annotations
 
@@ -64,6 +71,7 @@ __all__ = [
     "extract_slides",
     "extract_table",
     "extract_text",
+    "extract_text_file",
     "killed_with_caller",
 ]
 
@@ -88,6 +96,15 @@ MAX_ANSWER_ITEMS = attachment_text.TABLE_MAX_TOTAL_CELLS
 EXIT_MEMORY = 71
 #: Landlock for the file system. Seccomp closes the network with no Landlock rule.
 LANDLOCK_ABI = 1
+#: The caps of a large read (task 6227): the bytes of the file, the address
+#: space and the CPU seconds of its child, and the seconds of its parse. One
+#: large read runs at a time in the gateway, so one child can have this much.
+LARGE_MAX_FILE_BYTES = 100 * 1024 * 1024
+LARGE_MEMORY_BYTES = 1024 * 1024 * 1024
+LARGE_CPU_SECONDS = 60
+LARGE_DEADLINE_SECONDS = 30.0
+LARGE_LIMITS = {"memory_bytes": LARGE_MEMORY_BYTES, "cpu_seconds": LARGE_CPU_SECONDS,
+                "max_file_bytes": LARGE_MAX_FILE_BYTES}
 _UNITS = frozenset({"line", "paragraph", "cell", "slide", "page", "mail", "file name"})
 
 _WORKER = Path(__file__).resolve().with_name("attachment_text_worker.py")
@@ -312,11 +329,19 @@ def _unavailable(why: str) -> ReaderUnavailable:
     return ReaderUnavailable(_UNAVAILABLE)
 
 
-def _read(op: str, data: bytes, suffix: str) -> Any:
-    """The answer of one child, or a refusal as an exception."""
-    seconds = attachment_text.DEADLINE_SECONDS
+def _read(op: str, data: bytes | Path, suffix: str, size: int | None = None) -> Any:
+    """The answer of one child, or a refusal as an exception.
+
+    *data* is bytes, or the path of a large file of *size* bytes (task 6227).
+    A path gets the caps of :data:`LARGE_LIMITS` and :data:`LARGE_DEADLINE_SECONDS`.
+    Bytes get the spec of before, key for key.
+    """
+    large = not isinstance(data, bytes)
+    seconds = LARGE_DEADLINE_SECONDS if large else attachment_text.DEADLINE_SECONDS
     spec = {"op": op, "suffix": suffix, "seconds": seconds, "memory_bytes": MEMORY_BYTES,
             "cpu_seconds": CPU_SECONDS, "landlock_abi": LANDLOCK_ABI}
+    if large:
+        spec.update(LARGE_LIMITS)
     attachment_ocr._note_unconfined()
     answer: Any = _Answer()
     running = _CHILD.get() or attachment_ocr._Running()
@@ -341,7 +366,8 @@ def _read(op: str, data: bytes, suffix: str) -> Any:
            else "timeout" if answer.timed_out or code == -getattr(signal, "SIGXCPU", 0)
            else "memory" if code == EXIT_MEMORY
            else "crash" if answer.ended else "no_answer")
-    _log.warning("attachment.reader_ended", why=why, kind=suffix, size=len(data), code=code)
+    size = len(data) if isinstance(data, bytes) else size
+    _log.warning("attachment.reader_ended", why=why, kind=suffix, size=size, code=code)
     if why == "timeout":
         raise AttachmentRefused(attachment_text._TOO_SLOW)
     if why == "flooded":
@@ -368,6 +394,29 @@ def extract_text(data: bytes, suffix: str) -> Extracted:
     """:func:`acb_skills.attachment_text.extract_text`, in a child."""
     kind = _checked(data, suffix, READ_SUFFIXES)
     return _read("text", data, kind)
+
+
+def large_too_large_sentence() -> str:
+    """The refusal of a file over :data:`LARGE_MAX_FILE_BYTES`."""
+    return (
+        f"This file is too large. I read files of at most {LARGE_MAX_FILE_BYTES // 1_048_576} "
+        "MB. Attach a smaller file, or a part of it."
+    )
+
+
+def extract_text_file(path: Path, size: int, suffix: str) -> Extracted:
+    """The text of a large file on disk, in a child (task 6227).
+
+    The feeder copies *path* to the child in chunks. *size* is the count of
+    its bytes. The child gets :data:`LARGE_LIMITS`. A file over
+    :data:`LARGE_MAX_FILE_BYTES` starts no child. There is no OCR here.
+    """
+    kind = suffix.lower()
+    if kind not in READ_SUFFIXES:
+        raise AttachmentRefused(unsupported_sentence(kind))
+    if size > LARGE_MAX_FILE_BYTES:
+        raise AttachmentRefused(large_too_large_sentence())
+    return _read("text", Path(path), kind, size)
 
 
 def extract_table(data: bytes, suffix: str) -> Table:

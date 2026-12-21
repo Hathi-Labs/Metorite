@@ -13,9 +13,12 @@ import io
 import json
 import os
 import re
+import tempfile
+import threading
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urljoin, urlparse
 
@@ -30,6 +33,7 @@ from acb_common.tenant_redis import (
     organization_scope,
 )
 from acb_skills import attachment_ocr
+from acb_skills.attachment_child import LARGE_MAX_FILE_BYTES
 from acb_skills.attachment_text import (
     LEGACY_OFFICE,
     READ_SUFFIXES,
@@ -37,7 +41,8 @@ from acb_skills.attachment_text import (
     text_state,
     unsupported_sentence,
 )
-from acb_skills.attachment_tools import parse_bounded
+from acb_skills.attachment_tools import parse_bounded, parse_large_bounded
+from email_ingestion.providers.base import ProviderFileRefused
 from fastapi import Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from gateway.db import TenantUnbound
@@ -455,6 +460,9 @@ async def download_attachment(
 
 #: The bytes that the text route reads at most. Above it the route answers 413.
 MAX_TEXT_INPUT_BYTES = 15 * 1024 * 1024
+#: The bytes that the text route reads at most for an organization that
+#: ``EMAIL_LARGE_ATTACHMENT_READ_ORGS`` names (task 6227). Above it, 413.
+MAX_LARGE_TEXT_INPUT_BYTES = LARGE_MAX_FILE_BYTES
 #: The characters that the text route returns at most. ``truncated`` says when
 #: it cut. The shared reader's own caps bind first (``attachment_text``).
 MAX_TEXT_OUTPUT_CHARS = 48_000
@@ -527,6 +535,15 @@ _NO_PAGE_REASON = (
 _BUSY_REASON = (
     "I am reading another file for you now, and it took too long. "
     "Try again when that read is done."
+)
+_LARGE_BUSY_REASON = (
+    "Another large file is being read now, so I did not read this one. "
+    "Try again in a minute."
+)
+_LARGE_NO_TEXT_REASON = (
+    "This file has no text layer, and it is too large to OCR. A scanned page "
+    "is an image. Ask the member for a copy with text, or for the pages that "
+    "matter as a smaller file."
 )
 
 
@@ -1000,8 +1017,176 @@ def _route_reads_with_ocr() -> bool:
     return True
 
 
+# ── A large file (task 6227) ─────────────────────────────────────────────────
+
+
+def large_read_on(org: object) -> bool:
+    """True when ``EMAIL_LARGE_ATTACHMENT_READ_ORGS`` names *org*. THE reader.
+
+    A comma list of organization ids, or ``*`` for each one. Empty means off,
+    the default, and the text route reads as before: 413 above
+    :data:`MAX_TEXT_INPUT_BYTES`. The route passes the organization of the
+    session, never a request field (R5). It reads the settings at each call,
+    so a flag reload applies a change with no restart. It fails closed.
+    """
+    try:
+        from acb_common import get_settings
+        from acb_common.assistant_profile import _parse_orgs
+
+        orgs = _parse_orgs(
+            str(getattr(get_settings(), "email_large_attachment_read_orgs", "") or ""),
+            star=True)
+        if "*" in orgs:
+            return True
+        return bool(org) and str(org).strip().lower() in orgs
+    except Exception:
+        return False
+
+
+#: The large reads that run at one time in the gateway. Each one has a file of
+#: up to 100 MB on disk and a child of up to 1 GB.
+LARGE_READ_SLOTS = 1
+#: The seconds that a large read waits for a slot, before it answers busy.
+LARGE_READ_WAIT_S = 3.0
+#: The seconds that the download of a large file may take. With the parse of
+#: ``LARGE_DEADLINE_SECONDS`` it ends inside the 60 s of the agent tool.
+LARGE_FETCH_TIMEOUT_S = 25.0
+#: A thread semaphore and not one of asyncio: the parse worker thread gives
+#: the slot back when its child ends.
+_LARGE_READS = threading.BoundedSemaphore(LARGE_READ_SLOTS)
+_LARGE_POLL_S = 0.1
+
+
+@dataclass(frozen=True)
+class _LargeRow:
+    """The answer of ``stop`` for a row that the large path reads."""
+
+    row: Any
+
+
+def _is_large(row: Any) -> bool:
+    """True when the large path reads *row*. 413 above :data:`MAX_LARGE_TEXT_INPUT_BYTES`.
+
+    The stored size decides. A file of an IMAP mailbox keeps the cap of
+    before, because its read has a path of its own (task 6029).
+    """
+    size = row.size_bytes or 0
+    if size <= MAX_TEXT_INPUT_BYTES or str(row.provider or "").lower() == "imap":
+        return False
+    if size > MAX_LARGE_TEXT_INPUT_BYTES:
+        raise HTTPException(status_code=413, detail=_too_large(MAX_LARGE_TEXT_INPUT_BYTES))
+    return True
+
+
+async def _large_slot() -> bool:
+    """Take a slot of :data:`_LARGE_READS`, waiting :data:`LARGE_READ_WAIT_S` at most."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + LARGE_READ_WAIT_S
+    while not _LARGE_READS.acquire(blocking=False):
+        if loop.time() >= end:
+            return False
+        await asyncio.sleep(_LARGE_POLL_S)
+    return True
+
+
+async def _save_large(row: Any, user: UserContext, out: Any, aid: str) -> int:
+    """Write the bytes of *row* to *out*, a chunk at a time, and return their count.
+
+    No Redis cache: a large file never goes into the bytes cache. The session
+    opens outside the fault mapping, as in the route (review round 1).
+    """
+
+    async def _save(db: Any) -> int:
+        try:
+            async with provider_session(
+                db, user.email or "anonymous", account_id=str(row.account_id),
+            ) as sess:
+                return await sess.provider.save_attachment(
+                    row.provider_message_id, row.provider_attachment_id, out,
+                    max_bytes=MAX_LARGE_TEXT_INPUT_BYTES)
+        except ProviderFileRefused as exc:
+            detail = _too_large(MAX_LARGE_TEXT_INPUT_BYTES) if exc.status == 413 else exc.reason
+            raise HTTPException(status_code=exc.status, detail=detail) from None
+
+    async with _tenant_session() as db:
+        return await _fetch_for_text(_save(db), aid, LARGE_FETCH_TIMEOUT_S)
+
+
+def _remove(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:  # a child on Windows still holds it open
+        _log.warning("attachment_text.large_file_kept", error=type(exc).__name__)
+
+
+async def _read_large(
+    row: Any, user: UserContext, hold: _ReadHold, offset: int, namespace: str,
+    aid: str, content: bytes | None = None,
+) -> AttachmentTextModel:
+    """The text of a file of more than 15 MB (task 6227).
+
+    The file goes to a temp file, and the child reads it from there in
+    chunks. At most :data:`LARGE_READ_SLOTS` large reads run at once, and a
+    read that gets no slot in :data:`LARGE_READ_WAIT_S` answers busy. There is
+    no bytes cache and no OCR. The text goes into the text cache, so a read at
+    an ``offset`` parses nothing. The temp file goes when the read ends.
+    *content* is a file that the plain fetch already got, because its stored
+    size was wrong.
+    """
+    base = _base(row)
+    if not await _large_slot():
+        return AttachmentTextModel(**base, kind="busy", reason=_LARGE_BUSY_REASON)
+    try:
+        fd, name = tempfile.mkstemp(prefix="metorite-att-")
+    except OSError:
+        _LARGE_READS.release()
+        raise
+    path = Path(name)
+    lock = threading.Lock()
+    done: list[bool] = []
+
+    def _end() -> None:
+        """Once: the slot, the hold and the temp file. Safe from any thread."""
+        with lock:
+            if done:
+                return
+            done.append(True)
+        _LARGE_READS.release()
+        hold.release()
+        _remove(path)
+
+    handed = False
+    try:
+        with os.fdopen(fd, "wb") as out:
+            if content is None:
+                size = await _save_large(row, user, out, aid)
+            else:
+                await asyncio.to_thread(out.write, content)
+                size = len(content)
+        if not size:
+            return AttachmentTextModel(**base, kind="unsupported", reason=_EMPTY_REASON)
+        suffix = _text_suffix(row.filename, row.mime_type)
+        hold.hand_off()
+        handed = True
+        parsed = await parse_large_bounded(path, size, suffix, on_worker_done=_end)
+        if isinstance(parsed, str):
+            _log.info("attachment_text.refused", aid=aid, kind=suffix, size=size, large=True)
+            kind = "busy" if isinstance(parsed, ReaderBusy) else "unreadable"
+            return AttachmentTextModel(**base, kind=kind, reason=str(parsed))
+        answer = _parsed_answer(base, parsed, aid, size)
+        if answer.kind == "no_text":
+            answer = answer.model_copy(update={"reason": _LARGE_NO_TEXT_REASON})
+        await _remember_text(user.organization_id, row, answer, namespace)
+        return _text_part(answer, offset)
+    finally:
+        if not handed:
+            _end()
+        else:
+            _remove(path)  # Linux drops an open file when its child ends
+
+
 @router.get("/attachments/{attachment_id}/text", response_model=AttachmentTextModel)
-async def attachment_text(  # noqa: C901 - one branch over the limit: the hold wait (Task 3865)
+async def attachment_text(  # noqa: C901 - the hold wait (Task 3865) and the large read (task 6227)
     attachment_id: str,
     user: UserContext = Depends(get_current_user),
     offset: int = 0,
@@ -1035,6 +1220,10 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
     no OCR child, the flag-off cache namespace, the flag-off answers and no
     time bound on the fetch. The reply drafter (``draft_files.py``) passes
     it, because it reads up to six files in a budget of 8 to 20 s.
+
+    With ``EMAIL_LARGE_ATTACHMENT_READ_ORGS`` on for the organization of the
+    session (task 6227), a file of more than 15 MB and at most 100 MB reads
+    through :func:`_read_large`. With it off, the route answers 413 as before.
     """
     from gateway.routes.email.transport.imap_files import read_pending
 
@@ -1047,6 +1236,7 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
     deadline = loop.time() + TEXT_ROUTE_BUDGET_S if use_ocr else None
     namespace = _cache_namespace(ocr=ocr)
     org_id = user.organization_id
+    large_on = large_read_on(org_id)
     hold = _ReadHold(user)
     #: The fetch that this request started, if any (fix round 4).
     owned: list[_FetchJob] = []
@@ -1061,13 +1251,14 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
         cached = await _cached_text(org_id, row, namespace)
         if cached is not None:
             return cached
+        large = large_on and _is_large(row)
         if not hold.take():
             # Task 3865: busy only AFTER the refusal and the cache, so a cached
             # file never waits. The route waits for the hold below, with no
             # session open, and runs the fetch again.
             hold_busy.append(True)
             return AttachmentTextModel(**_base(row), kind="unreadable", reason=_BUSY_REASON)
-        return None
+        return _LargeRow(row) if large else None
 
     async def _fetch_alone() -> Any:
         """The owned fetch in a tenant session of its own (fix rounds 3 to 5).
@@ -1119,6 +1310,8 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
             owned.clear()
             if await hold.take_waiting():
                 got = await _fetch_once()
+        if isinstance(got.stopped, _LargeRow):
+            return await _read_large(got.row, user, hold, offset, namespace, aid)
         if got.stopped:
             return _text_part(got.stopped, offset)
         row = got.row
@@ -1126,7 +1319,11 @@ async def attachment_text(  # noqa: C901 - one branch over the limit: the hold w
         if not got.content:
             return AttachmentTextModel(**base, kind="unsupported", reason=_EMPTY_REASON)
         if len(got.content) > MAX_TEXT_INPUT_BYTES:
-            raise HTTPException(status_code=413, detail=_too_large(MAX_TEXT_INPUT_BYTES))
+            # The stored size was wrong. The large read takes the bytes once.
+            if not large_on or len(got.content) > MAX_LARGE_TEXT_INPUT_BYTES:
+                limit = MAX_LARGE_TEXT_INPUT_BYTES if large_on else MAX_TEXT_INPUT_BYTES
+                raise HTTPException(status_code=413, detail=_too_large(limit))
+            return await _read_large(row, user, hold, offset, namespace, aid, got.content)
 
         suffix = _text_suffix(row.filename, row.mime_type)
         options: dict[str, Any] = {}

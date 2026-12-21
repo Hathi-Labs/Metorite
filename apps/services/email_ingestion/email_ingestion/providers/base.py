@@ -264,6 +264,77 @@ class ProviderFileRefused(Exception):
         super().__init__(reason)
 
 
+#: The bytes of a saved attachment that go to the file at one time (task 6227).
+SAVE_CHUNK = 1024 * 1024
+#: The reason of a file over the limit of :meth:`BaseEmailProvider.save_attachment`.
+FILE_TOO_LARGE = "This file is larger than the limit of this read, so I did not read it."
+
+
+def file_too_large() -> ProviderFileRefused:
+    """The refusal of a file over the limit of a save (task 6227): a 413."""
+    return ProviderFileRefused("too_large", FILE_TOO_LARGE, 413)
+
+
+async def write_chunks(chunks: AsyncIterator[bytes], out: Any, max_bytes: int) -> int:
+    """Write *chunks* to the open file *out*, and return the count of bytes.
+
+    It raises :func:`file_too_large` as soon as the count passes *max_bytes*.
+    Each write runs in a thread, so a slow disk never stops the event loop.
+    """
+    count = 0
+    async for chunk in chunks:
+        count += len(chunk)
+        if count > max_bytes:
+            raise file_too_large()
+        await asyncio.to_thread(out.write, chunk)
+    return count
+
+
+#: The bytes of a JSON answer that may come before its base64 field.
+_FIELD_HEAD_MAX = 64 * 1024
+
+
+async def base64_field(
+    chunks: AsyncIterator[bytes], name: str,
+) -> AsyncIterator[bytes]:
+    """The decoded bytes of the base64url string field *name* of a JSON answer.
+
+    Task 6227. Gmail gives an attachment only as base64 in a JSON object. This
+    reads the answer a chunk at a time, and yields the bytes of the field a
+    part at a time, so the whole file is never in memory. A base64 text holds
+    no quote and no escape, so the first quote ends the field. The rest of
+    the answer is read and dropped. ``ValueError`` when the field is missing.
+    """
+    import base64
+
+    find = re.compile(rb'"' + re.escape(name.encode()) + rb'"\s*:\s*"')
+    head = bytearray()
+    rest = b""
+    state = "head"
+    async for chunk in chunks:
+        if state == "tail":
+            continue
+        if state == "head":
+            head += chunk
+            found = find.search(head)
+            if found is None:
+                if len(head) > _FIELD_HEAD_MAX:
+                    raise ValueError("the answer has no file field")
+                continue
+            chunk, state = bytes(head[found.end():]), "field"
+            head.clear()
+        end = chunk.find(b'"')
+        if end >= 0:
+            chunk, state = chunk[:end], "tail"
+        text = rest + chunk
+        cut = len(text) if state == "tail" else len(text) - len(text) % 4
+        rest = text[cut:]
+        if cut:
+            yield base64.urlsafe_b64decode(text[:cut] + b"=" * (-cut % 4))
+    if state != "tail":
+        raise ValueError("the answer ended inside the file field")
+
+
 class _RefreshableProvider(Protocol):
     """What :class:`RefreshingBearer` reads from an OAuth provider."""
 
@@ -1470,6 +1541,23 @@ class BaseEmailProvider(ABC):
     ) -> bytes:
         """Download an attachment's raw bytes."""
         ...
+
+    async def save_attachment(
+        self, provider_message_id: str, provider_attachment_id: str, out: Any,
+        *, max_bytes: int,
+    ) -> int:
+        """Write the raw bytes of an attachment to the open file *out* (task 6227).
+
+        It returns the count of bytes. Past *max_bytes* it raises
+        :func:`file_too_large`. This default reads the whole file with
+        :meth:`get_attachment`, and then writes it. A provider that can send
+        the file in parts overrides it, so a large file is never whole in memory.
+        """
+        data = await self.get_attachment(provider_message_id, provider_attachment_id)
+        if len(data) > max_bytes:
+            raise file_too_large()
+        await asyncio.to_thread(out.write, data)
+        return len(data)
 
     async def get_inline_images(
         self, provider_message_id: str, *, max_count: int, max_bytes: int,
