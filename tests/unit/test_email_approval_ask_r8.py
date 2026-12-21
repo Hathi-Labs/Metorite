@@ -36,7 +36,13 @@ Mutations this file catches (R7):
 * ``needs_reply_threads`` or the cut of ``needs._email`` drops a marked
   thread behind 15 older ones, or the card loses its why line (APR-3,
   §26.7 APR-3 items 1 and 2) ->
-  ``test_a_marked_thread_newer_than_15_threads_reaches_the_feed``.
+  ``test_a_marked_thread_newer_than_15_threads_reaches_the_feed``;
+* the facet ``approval``, the list filter or the search filter reads a
+  wrong row, or reads with the flag off (APR-4, §26.7 APR-4 items 1 and 2)
+  -> ``test_the_facet_and_the_filter_read_the_marked_threads``;
+* a mark on a thread with another status shows in My Day, the facet or a
+  filter (§26.3 item 5, the APR-3 review) ->
+  ``test_a_mark_on_a_closed_thread_shows_nowhere``.
 
 Run::
 
@@ -698,9 +704,11 @@ async def test_a_row_that_is_not_held_loses_its_mark(db, monkeypatch, held_befor
 # ── APR-3: the read order of My Day (§26.4 items 1 to 3) ─────────────────────
 
 
-def _waiting(db, box: str, subject: str, at: datetime, *, mark: bool | None) -> str:
-    """One inbound mail and its NEEDS_REPLY row with the mark *mark*. Returns
-    the thread id."""
+def _waiting(
+    db, box: str, subject: str, at: datetime, *, mark: bool | None, status: str = "NEEDS_REPLY"
+) -> str:
+    """One inbound mail and its *status* row (NEEDS_REPLY by default) with the
+    mark *mark*. Returns the thread id."""
     thread = f"apr3-{uuid.uuid4().hex[:10]}"
     me = _address(db.admin_engine, box)
     with db.admin_engine.begin() as c:
@@ -727,10 +735,10 @@ def _waiting(db, box: str, subject: str, at: datetime, *, mark: bool | None) -> 
             text(
                 "INSERT INTO email_thread_status (account_id, thread_id, status, "
                 "last_message_id, last_message_at, reason, approval_ask, organization_id) "
-                "VALUES (CAST(:a AS uuid), :t, 'NEEDS_REPLY', :m, :r, 'Auto-classified', "
+                "VALUES (CAST(:a AS uuid), :t, :st, :m, :r, 'Auto-classified', "
                 ":mark, CAST(:o AS uuid))"
             ),
-            {"a": box, "t": thread, "m": mid, "r": at, "mark": mark, "o": db.org_b},
+            {"a": box, "t": thread, "st": status, "m": mid, "r": at, "mark": mark, "o": db.org_b},
         )
     return thread
 
@@ -793,3 +801,114 @@ async def test_a_marked_thread_newer_than_15_threads_reaches_the_feed(db, monkey
     assert made["why_key"] == "approval_asked"
     assert made["why"] == f"Asks for your approval. Asked {when} at {at:%H:%M}."
     assert made["score"] == feed_rank.BASE["needs_reply"] + feed_rank.APPROVAL_WEIGHT == 53
+
+
+# ── APR-4: the facet and the filter of Email (§26.4 item 5) ─────────────────
+
+
+def _member(db) -> Any:
+    from acb_auth.permissions import EffectiveAccess
+    from acb_auth.roles import UserContext, UserRole
+
+    return UserContext(
+        email=ME,
+        role=UserRole.EMPLOYEE,
+        organization_id=db.org_b,
+        access=EffectiveAccess(role_granted=frozenset({"feature:email"})),
+    )
+
+
+async def _email_reads(db, user: Any, box: str) -> dict[str, Any]:
+    """The facets of the mailbox, its list and its search with and without
+    ``approval=true``, as the member, with the real statements."""
+    from gateway.routes.email.transport import messages, search
+
+    from tests.unit.test_email_approval_filter import _list_args, _search_args
+
+    list_args = _list_args(account_id=box, folder="INBOX", collapse=False, user=user)
+    search_args = _search_args(account_id=box, folder="inbox", user=user)
+    async with _as_member(db, db.org_b):
+        return {
+            "facets": await messages.message_facets(account_id=box, folder="INBOX", user=user),
+            "list": await messages.list_messages(**list_args),
+            "list_approval": await messages.list_messages(**list_args, approval=True),
+            "search": await search.search_messages(**search_args),
+            "search_approval": await search.search_messages(**search_args, approval=True),
+        }
+
+
+def _threads(page: dict[str, Any]) -> set[str]:
+    return {e["thread_id"] for e in page["emails"]}
+
+
+async def test_the_facet_and_the_filter_read_the_marked_threads(db, monkeypatch) -> None:
+    """§26.7 APR-4 items 1 and 2, on the real statements under FORCE RLS.
+    Two marked Needs Reply threads, one Needs Reply thread with the mark
+    FALSE and one with no mark. The flag off: no facet, and the filter is
+    empty. The flag on: the count is 2, and the filter keeps the two."""
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    now = datetime.now(UTC)
+    asks = {
+        _waiting(db, box, "Approve PO 7781", now - timedelta(hours=2), mark=True),
+        _waiting(db, box, "Sign off the leave plan", now - timedelta(hours=3), mark=True),
+    }
+    rest = {
+        _waiting(db, box, "Not an ask", now - timedelta(hours=4), mark=False),
+        _waiting(db, box, "Old status", now - timedelta(hours=5), mark=None),
+    }
+    user = _member(db)
+
+    off = await _email_reads(db, user, box)
+    assert "approval" not in off["facets"]
+    assert _threads(off["list"]) == _threads(off["search"]) == asks | rest
+    # The rule of an org that is not listed: empty, never wider.
+    assert off["list_approval"]["emails"] == [] and off["list_approval"]["total"] == 0
+    assert off["search_approval"]["emails"] == [] and off["search_approval"]["total"] == 0
+
+    _flag(monkeypatch, db.org_b)
+    on = await _email_reads(db, user, box)
+    assert on["facets"]["approval"] == 2
+    assert {k: v for k, v in on["facets"].items() if k != "approval"} == off["facets"]
+    assert _threads(on["list_approval"]) == asks and on["list_approval"]["total"] == 2
+    assert _threads(on["search_approval"]) == asks and on["search_approval"]["total"] == 2
+    # Without the parameter, the flag changes no row of the list.
+    assert on["list"] == off["list"]
+    assert _threads(on["search"]) == asks | rest
+
+
+async def test_a_mark_on_a_closed_thread_shows_nowhere(db, monkeypatch) -> None:
+    """§26.3 item 5 (APR-3 review, note b): a row with the mark TRUE and the
+    status AWAITING or DONE shows in no answer, with the flag on. Not in My
+    Day (``needs_reply_threads`` and ``needs._email``), not in the facet,
+    and not in the list or the search filter. One marked Needs Reply thread
+    is the control, so each read is not empty by chance."""
+    from gateway.routes.email import digest
+    from gateway.routes.shell import needs as shell
+
+    monkeypatch.setattr(shell, "MAILBOX_TIMEOUT_S", 30.0)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    now = datetime.now(UTC)
+    closed = {
+        _waiting(db, box, "Approved, thanks", now - timedelta(hours=1), mark=True, status="AWAITING"),
+        _waiting(db, box, "Paid", now - timedelta(minutes=30), mark=True, status="DONE"),
+    }
+    ask = _waiting(db, box, "Approve PO 7781", now - timedelta(hours=2), mark=True)
+    user = _member(db)
+    _flag(monkeypatch, db.org_b)
+
+    reads = await _email_reads(db, user, box)
+    async with _as_member(db, db.org_b):
+        threads = await digest.needs_reply_threads(user, box, shell.PER_APP)
+        found = await shell._email(user)
+
+    # The control: the marked Needs Reply thread is in each answer.
+    assert [t["thread_id"] for t in threads] == [ask]
+    assert threads[0]["approval_ask"] is True
+    rows = [r["id"] for r in found.rows]
+    assert f"email:{box}:{ask}" in rows
+    assert reads["facets"]["approval"] == 1
+    assert _threads(reads["list_approval"]) == {ask}
+    assert _threads(reads["search_approval"]) == {ask}
+    # The closed threads are in the plain list, and in no other answer.
+    assert closed <= _threads(reads["list"])
+    assert not [r for r in rows if r.rsplit(":", 1)[-1] in closed]

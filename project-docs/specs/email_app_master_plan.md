@@ -1,6 +1,6 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. APR-3 (task 6426) is built dark on branch `aroh-apr3-mt-8da37fa8`, not merged. APR-4 and APR-5 are not built, and `EMAIL_APPROVAL_ASK_ORGS` (empty) keeps all of it dark. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
+> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark, and APR-4 (task 6427) is built dark on branch `aroh-apr4-mt-9a90e20a`, not merged. APR-5 is not done, and `EMAIL_APPROVAL_ASK_ORGS` (empty) keeps all of it dark. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
 
 > **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Built on branch `chatfix-6226-parked-approve`, not merged. It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
 
@@ -25866,7 +25866,9 @@ A skip in the R8 file is a fail.
 
 **Status.** Specified 2026-12-21, and verified against code at `origin/main` `30047d763f`. PR 4722 (`d05ad6b0a1`) merged APR-2 (task 6425) dark, with migration 789 (`email_thread_status.approval_ask`). It adds the flag, the reader `approval_ask.approval_ask_on`, the question and the writer. It also adds 14 eval cases and the 8 rule-match twins `ap01rm` to `ap08rm`.
 
-APR-3 (task 6426) is built dark on branch `aroh-apr3-mt-8da37fa8` on 2026-12-21, not merged. It builds §26.4 items 1 to 4: the read order, the cut, the fact, the why line and the weight. APR-4 and APR-5 are not built. `EMAIL_APPROVAL_ASK_ORGS` keeps all of it dark, and it is empty by default.
+PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark on 2026-12-21. It builds §26.4 items 1 to 4: the read order, the cut, the fact, the why line and the weight.
+
+APR-4 (task 6427) is built dark on branch `aroh-apr4-mt-9a90e20a` on 2026-12-21, not merged. It builds §26.4 items 5 to 7: the facet, the list and search filter, the term `is:approval` and the chip. It also adds `approval=1` to the My Day cache key. APR-5 is not done. `EMAIL_APPROVAL_ASK_ORGS` keeps all of it dark, and it is empty by default.
 
 **Why.** Ishaan, 2026-12-21: "Bring approval category ... so that we don't create multiple copies." A senior executive on Aroh gets 200 to 300 mails a day, and most of them name the executive on Cc only. An approval request then sinks among the other Needs Reply threads.
 
@@ -25933,6 +25935,13 @@ So one column is the smallest option.
 
 **APR-3 as built (2026-12-21).** `needs_reply_threads` is the one place that reads the flag. With the flag on, each of its rows holds `approval_ask`, so each `needs_reply` signal holds the fact as True or False. With the flag off, no row holds it, and no later step changes. The needs rows keep their shape, and the mark changes no fingerprint. The time of the why line uses the 24-hour clock of My Day (`feed._clock`).
 
+**APR-4 as built (2026-12-21).** `approval_ask.py` holds the one clause of the mark for a mail list (`MARKED_MAIL_SQL`), and the count of the facet (`facet_sql`). The Email chip sends its pill to `GET /email/search`, not to `GET /email/messages`. So both routes take `approval=true`, with a plain default of False, and both add the one clause.
+
+- For an org that the flag does not list, `approval=true` gives no mail. The read adds `FALSE`, so it never widens, and a typed `is:approval` pill shows no mail that it does not filter. The facets of such an org run no new statement and hold no `approval` key.
+- A thread load (`thread_id`) ignores the parameter, so it keeps each message of the thread.
+- The facet counts the marked Needs Reply threads that have mail in the view of the other counts. The chip shows its count only above 0 (`searchFilters.quickChipShows`), and it stays while it is on.
+- `cache.features_hash` adds `approval=1` for a listed org, so a flip misses the My Day cache at once. Each other key keeps its bytes.
+
 ### 26.5 The flag
 
 `email_approval_ask_orgs` goes in `flag_registry.py` at its sorted place, before `email_default_rules_orgs`. It holds a comma list of organization ids, or `*`. Empty means off, the default. The one reader is `gateway.routes.email.automation.approval_ask.approval_ask_on`, and it fails closed. A SIGHUP reload applies a change. A value on a box is an `enforcement-flip`.
@@ -25990,6 +25999,8 @@ APR-4 is done when:
 - `tests/unit/test_shell_feed.py` (`TestOneRegistry`) and `tests/unit/test_email_digest.py`: the answers with the flag off.
 - `tests/unit/test_flag_registry.py` and the `_READERS` line of `tests/unit/test_flag_reload.py`: the flag.
 - `src/app/email/lib/searchFilters.test.ts` (new): the term and the chip.
+- `tests/unit/test_email_approval_filter.py` (new, APR-4): the facet, the list filter, the search filter and the cache key, with the flag on and off. The flag-off reads equal the record of main (`tests/unit/_email_before_apr4.py`), byte for byte.
+- `tests/unit/test_email_approval_ask_r8.py` (APR-4 cases, R8): the facet count and the filters on a real database, and a mark on a closed thread that shows nowhere.
 
 ### 26.9 Verify with
 
@@ -25997,6 +26008,7 @@ APR-4 is done when:
     bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
     timeout 900 uv run pytest tests/unit/test_email_approval_ask_r8.py tests/unit/test_email_reply_zero_r8.py tests/unit/test_feed_mail_kinds_r8.py -n 2 -q
     timeout 900 uv run pytest tests/unit/test_feed_rank.py tests/unit/test_shell_feed.py tests/unit/test_shell_needs.py tests/unit/test_email_digest.py tests/unit/test_feed_mail_kinds.py -n 2 -q
+    timeout 900 uv run pytest tests/unit/test_email_approval_filter.py tests/unit/test_email_facets.py tests/unit/test_shell_search.py -n 2 -q
     uv run ruff check <changed files>
     cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/email/lib/searchFilters.test.ts
 

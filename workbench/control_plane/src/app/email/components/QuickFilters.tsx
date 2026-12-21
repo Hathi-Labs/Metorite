@@ -7,7 +7,12 @@ import Button from "@/components/ui/Button";
 import { domClickWalk, shouldDismiss } from "@/lib/outsideClick";
 import { useEffect, useRef, useState } from "react";
 import { useEmailStore } from "../lib/emailStore";
-import { SearchFilter, addFilter, filterKey } from "../lib/searchFilters";
+import {
+  SearchFilter,
+  addFilter,
+  filterKey,
+  quickChipShows,
+} from "../lib/searchFilters";
 import { chipColors } from "../lib/labelColors";
 import { getMessageFacets, MessageFacets } from "../lib/api";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
@@ -44,6 +49,10 @@ const CHIPS: { label: string; facet: string; f: SearchFilter }[] = [
   // Conversation-status labels the reply pipeline writes to em.categories.
   { label: "Needs reply", facet: "needs reply",
     f: { kind: "tag", value: "Needs Reply" } },
+  // APR-4: the Needs Reply threads that ask the member to approve a thing.
+  // It shows only with a count, and the server counts only for an org of
+  // EMAIL_APPROVAL_ASK_ORGS (`quickChipShows`).
+  { label: "Approval", facet: "approval", f: { kind: "approval", value: "" } },
   { label: "Awaiting", facet: "awaiting reply",
     f: { kind: "tag", value: "Awaiting Reply" } },
   { label: "Follow-up", facet: "follow-up",
@@ -72,6 +81,7 @@ function facetCount(facets: MessageFacets | null, key: string): number {
   if (!facets) return 0;
   if (key === "unread") return facets.unread;
   if (key === "uncategorized") return facets.uncategorized;
+  if (key === "approval") return facets.approval ?? 0;
   return facets.labels?.[key] ?? 0;
 }
 
@@ -152,10 +162,10 @@ export function QuickFilters() {
   // Show a chip when it has mail behind it — or when it's already on, because
   // silently removing the control that produced the current view would strand
   // the user in a filtered list with no visible way back out. Custom rule
-  // labels follow the curated chips.
+  // labels follow the curated chips. `quickChipShows` holds the rule.
   const visible = [
-    ...CHIPS.filter(
-      ({ facet, f }) => !facets || facetCount(facets, facet) > 0 || isActive(f)
+    ...CHIPS.filter(({ facet, f }) =>
+      quickChipShows(f.kind, facets ? facetCount(facets, facet) : null, isActive(f))
     ),
     ...extraChips(facets),
   ];

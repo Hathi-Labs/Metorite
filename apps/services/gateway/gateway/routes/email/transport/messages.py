@@ -217,7 +217,7 @@ async def message_facets(
                  WHERE {where_sql}"""
         ), params)).fetchone()
 
-        return {
+        out: dict[str, Any] = {
             "folder": folder,
             "total": int(getattr(totals, "total", 0) or 0),
             "unread": int(getattr(totals, "unread", 0) or 0),
@@ -227,6 +227,16 @@ async def message_facets(
             # still lights up the Newsletter chip.
             "labels": {r.label: int(r.n or 0) for r in rows},
         }
+        # APR-4 (§26.4 item 5): the marked Needs Reply threads of the view,
+        # only while EMAIL_APPROVAL_ASK_ORGS lists the org. For any other org
+        # no statement runs and the key is absent, so the answer is main's,
+        # and the Approval chip stays hidden.
+        from gateway.routes.email.automation import approval_ask
+
+        if approval_ask.approval_ask_on():
+            out["approval"] = int((await db.execute(
+                text(approval_ask.facet_sql(where_sql)), params)).scalar() or 0)
+        return out
 
 
 #: EMR-1 (task 4678): the member sent a message in the thread of ``em`` after
@@ -299,6 +309,10 @@ async def list_messages(
     # Task 6176: leave out mail of bulk senders (newsletter, marketing, cold
     # email, notification), the same set as /priority. The urgent list sends it.
     exclude_bulk: bool = Query(False),
+    # APR-4 (task 6427): only the mail of marked Needs Reply threads. For an
+    # org that EMAIL_APPROVAL_ASK_ORGS does not list, the read is empty. A
+    # plain default, so a direct call that leaves it out gets False.
+    approval: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     user: UserContext = Depends(get_current_user),
@@ -462,6 +476,13 @@ async def list_messages(
             # FACT. The stored thread status is a classification, and it can
             # read AWAITING before any reply, so the filter does not use it.
             where_clauses.append(f"NOT {_ANSWERED_LATER_SQL}")
+        if approval and not thread_id:
+            # APR-4 (§26.4 item 5): the mail of marked Needs Reply threads,
+            # or no mail for an org that the flag does not list. A thread
+            # load keeps every message, as for the other thread filters.
+            from gateway.routes.email.automation.approval_ask import filter_clause
+
+            where_clauses.append(filter_clause())
         # FS-5b (task 5873, D264): with MAIL_SEARCH_INDEX_ORGS, a keyword read
         # takes its candidates from the GIN index of migration 671, through
         # the one SECURITY DEFINER function of 670. The page SQL below stays

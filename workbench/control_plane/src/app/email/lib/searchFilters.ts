@@ -33,7 +33,12 @@ export type SearchFilterKind =
    *  — distinct from a `tag` pill, which matches a label on the message. */
   | "sendercat"
   /** Provider importance (value: "high" | "normal" | "low"). */
-  | "importance";
+  | "importance"
+  /** The mail of a Needs Reply thread that asks the member to approve a
+   *  thing (APR-4, `email_app_master_plan.md` §26.4). The server reads the
+   *  mark only for an org of EMAIL_APPROVAL_ASK_ORGS, and gives no mail for
+   *  any other org. */
+  | "approval";
 
 export interface SearchFilter {
   kind: SearchFilterKind;
@@ -43,7 +48,7 @@ export interface SearchFilter {
 
 /** Flag pills carry no value — their presence IS the filter. */
 const FLAG_KINDS: SearchFilterKind[] = [
-  "unread", "read", "starred", "attachments", "uncategorized",
+  "unread", "read", "starred", "attachments", "uncategorized", "approval",
 ];
 
 export function isFlagKind(kind: SearchFilterKind): boolean {
@@ -89,6 +94,7 @@ const FLAG_TOKENS: Record<string, SearchFilterKind> = {
   "is:starred": "starred",
   "has:attachment": "attachments",
   "has:attachments": "attachments",
+  "is:approval": "approval",
 };
 
 const PILL_LABELS: Record<SearchFilterKind, string> = {
@@ -104,7 +110,33 @@ const PILL_LABELS: Record<SearchFilterKind, string> = {
   before: "Before",
   sendercat: "Category",
   importance: "Importance",
+  approval: "Approval",
 };
+
+/**
+ * Kinds whose quick chip shows only with a facet count above 0, even while
+ * the facets are not known. `approval` is one: the server sends its count
+ * only for an org of EMAIL_APPROVAL_ASK_ORGS, so no client flag is needed,
+ * and an org that is not listed never sees the chip (APR-4).
+ */
+const COUNT_ONLY_KINDS = new Set<SearchFilterKind>(["approval"]);
+
+/**
+ * Whether a quick chip shows. A chip shows when it has mail behind it, or
+ * when it is on, because a filter that is on must keep the control that
+ * turns it off. A chip of the old kinds also shows while the facets are not
+ * known (`count` is null), so a failed facet read leaves every tool there.
+ * A count-only kind never shows on a null count.
+ */
+export function quickChipShows(
+  kind: SearchFilterKind,
+  count: number | null,
+  active: boolean
+): boolean {
+  if (active) return true;
+  if (count === null) return !COUNT_ONLY_KINDS.has(kind);
+  return count > 0;
+}
 
 /** Human text for a chip: "From: Fracktal Finance", "Unread". */
 export function filterLabel(f: SearchFilter): string {
@@ -144,7 +176,7 @@ export function addFilter(filters: SearchFilter[], next: SearchFilter): SearchFi
  * Split raw input into pills + the leftover text query.
  *
  * Recognises `from:`, `to:`, `tag:`/`label:`/`category:`, `is:unread|read|
- * starred` and `has:attachment(s)`. A value may be quoted to keep its spaces:
+ * starred|uncategorized|approval` and `has:attachment(s)`. A value may be quoted to keep its spaces:
  * `from:"Fracktal Finance"`. Anything unrecognised stays as search text, so
  * typing a bare colon (or a URL) never silently eats part of the query.
  */
@@ -203,6 +235,7 @@ export function toSearchParams(
   | "uncategorized"
   | "senderCategory"
   | "importance"
+  | "approval"
   | "receivedAfter"
   | "receivedBefore"
 > {
@@ -225,6 +258,7 @@ export function toSearchParams(
     uncategorized: has("uncategorized") ? true : undefined,
     senderCategory: last("sendercat"),
     importance: last("importance"),
+    approval: has("approval") ? true : undefined,
     // A bare date means the whole day: "after 2026-07-01" starts at its
     // midnight, "before 2026-07-31" runs to the END of that day (not its
     // midnight, which would exclude everything that arrived on it).
