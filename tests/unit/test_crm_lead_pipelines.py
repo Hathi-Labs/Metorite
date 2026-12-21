@@ -529,9 +529,9 @@ async def test_a_lead_pipeline_never_reaches_a_deal_reader(pns) -> None:  # noqa
     moved = await _call(pns, admin, "PATCH", f"/crm/deals/{plain.json()['id']}",
                         {"pipeline_id": lead_id})
     assert moved.status_code == 404, moved.text
-    # The deal stage routes and the rename act on deal pipelines only.
+    # The deal stage routes act on deal pipelines only. The rename takes both
+    # kinds (task 6102), so its own test below covers it.
     for method, path, body in (
-        ("PATCH", f"/crm/pipelines/{lead_id}", {"name": "Renamed"}),
         ("POST", f"/crm/pipelines/{lead_id}/stages", {"status_id": deal["proposal"]}),
         ("DELETE", f"/crm/pipelines/{lead_id}/stages/{statuses['new']}", None),
     ):
