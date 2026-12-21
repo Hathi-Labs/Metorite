@@ -1,5 +1,5 @@
 -- ============================================================================
--- 786_team_channel_posts_offered_at.sql — the mark of Mira's offer on the
+-- 788_team_channel_posts_offered_at.sql — the mark of Mira's offer on the
 -- post ledger (CH-TEAM-2d-2, task 6327).
 --
 -- What:

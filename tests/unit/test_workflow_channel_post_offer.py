@@ -5,7 +5,7 @@ D131.5 and the owner answer 4a90cff3 (``after_edit``). Code:
 ``routes/workflows/channel_post_offer.py`` (the offer),
 ``team_channels/posts.py`` (``approved_streak``, ``offered_since_edit``,
 ``mark_offered``), ``park.post_streak_broken``, the call in
-``channel_post.run_post``, and migration 786.
+``channel_post.run_post``, and migration 788.
 
 This file needs no database. The R8 half, with real runs, a second org, the
 reject, the expiry and the edit, is
@@ -112,7 +112,7 @@ def test_the_r8_half_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_workflow_channel_post_offer_r8.py" in r8_lists.must_run()
 
 
-def test_migration_786_adds_one_nullable_column_and_nothing_else() -> None:
+def test_migration_788_adds_one_nullable_column_and_nothing_else() -> None:
     """R6: expand only. The file is found by CONTENT, so a renumber at merge
     keeps the fence."""
     found = [p for p in sorted(_MIGRATIONS.glob("*.sql"))
