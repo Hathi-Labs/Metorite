@@ -1679,6 +1679,56 @@ async def test_a_declined_feed_change_writes_nothing(monkeypatch) -> None:
     assert writes(calls) == []
 
 
+async def test_a_rename_patches_the_lead_pipeline_on_one_card(monkeypatch) -> None:
+    """CRM-M2j (task 6102): the chat renames a pipeline."""
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _feed_responder())
+    out = await _M.crm_create_pipeline("web", kind="lead", new_name="Website")
+    (write,) = writes(calls)
+    assert (write["method"], write["path"]) == ("PATCH", f"/crm/pipelines/{_WEB_ID}")
+    assert write["json"] == {"name": "Website"}
+    assert "new name: Website" in cards[0]["context"]
+    assert "The lead pipeline Web is called Website now" in out
+
+
+@pytest.mark.parametrize(("name", "extra", "words"), [
+    ("Events", {"new_name": "Shows"}, "no lead pipeline called 'Events'"),
+    ("Web", {"new_name": "Web"}, "called Web already"),
+    ("Web", {"new_name": "Shows", "change_feed": True}, "not both"),
+])
+async def test_a_bad_rename_writes_nothing(monkeypatch, name, extra, words) -> None:
+    cards = approve(monkeypatch)
+    calls = _gateway(monkeypatch, _feed_responder())
+    out = await _M.crm_create_pipeline(name, kind="lead", **extra)
+    assert words in out, out
+    assert cards == [] and writes(calls) == []
+
+
+async def test_a_rename_to_a_name_that_differs_only_in_spaces_is_refused(monkeypatch) -> None:
+    """The chat finds a pipeline by name with case and spaces folded, so a
+    rename must refuse the same way."""
+    cards = approve(monkeypatch)
+    base = _feed_responder()
+
+    def respond(call: dict) -> Any:
+        found = base(call)
+        if call["method"] == "GET" and (call["params"] or {}).get("kind") == "lead":
+            found = [*found, {"id": str(uuid4()), "name": "Trade show", "kind": "lead"}]
+        return found
+
+    calls = _gateway(monkeypatch, respond)
+    out = await _M.crm_create_pipeline("Web", kind="lead", new_name="Trade  SHOW")
+    assert "A lead pipeline named Trade show exists already" in out, out
+    assert cards == [] and writes(calls) == []
+
+
+async def test_a_declined_rename_writes_nothing(monkeypatch) -> None:
+    deny(monkeypatch)
+    calls = _gateway(monkeypatch, _feed_responder())
+    await _M.crm_create_pipeline("Web", kind="lead", new_name="Website")
+    assert writes(calls) == []
+
+
 async def test_the_convert_card_names_the_fed_pipeline(monkeypatch) -> None:
     """CRM-M4b: a lead of a lead pipeline says where its deal opens."""
     cards = approve(monkeypatch)
