@@ -905,11 +905,14 @@ the slice adds no BFF file. The choices that the text below did not record:
   `recurrence_id`. A series that "Stop repeating" detached loses that link,
   so its old copies count again. The same holds when the first row of a
   series is deleted. This is a known limit, and task 6272 fixes it.
+- A task that no person made by hand is no hand act (task 6270).
+  `check_task_values` stamps `agent` on the task of a dispatched run
+  (`run_agent`) and of a sandbox call. So the report does not count them. An
+  automation, an import and a server capture stamp their own source. The
+  fence `tests/unit/test_task_source_writers.py` lists each writer of
+  `pm_tasks`. Old rows keep `manual`, because no backfill ran.
 - Not excluded, and why: a task that the chat makes in a member's own turn is
-  the member's request. A dispatched run (`run_agent`) and a sandbox call can
-  also make a task with `source = 'manual'`, because `check_task_values`
-  stamps only a signed agent (`mcp`). No column marks them, so the read
-  cannot tell them apart. Task 6270 stamps `agent` there.
+  the member's request, so it still counts.
 - A first read that fails with a fault other than 401, 403 or 404 keeps the
   tab, with the words of the fault and Try again (fix round 2).
 - The chip "Members" counts the rows of the set (M). The invited and suspended

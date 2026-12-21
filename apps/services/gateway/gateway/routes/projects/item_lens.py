@@ -450,7 +450,10 @@ class _PmLens(ItemSource):
         root_id = str(root.id)
         status = await load_default_status(db, root_id)
         kind = str((origin or {}).get("kind") or "")
-        source = "email" if kind == "email" else "manual"
+        # Task 6270. A meeting's action item is drafted from a transcript,
+        # and `notes/dispatch.auto_dispatch` files it with no click. No
+        # person typed it, so it is not `manual` for the usage report.
+        source = {"email": "email", "meeting": "automation"}.get(kind, "manual")
         disposition = pm_disposition(fields.get("disposition"))
         task_id = await self._new_task(db, who, root, root_id, str(status.id), {
             "title": fields["title"],
