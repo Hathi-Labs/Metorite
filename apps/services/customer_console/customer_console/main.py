@@ -6696,8 +6696,9 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
         )
 
     with get_engine().begin() as conn:
-        # CP-APP: an app box (Aroh) has its own answer. It reads `org_app`,
-        # writes nothing, and never takes a Core seat.
+        # CP-APP: an app box (Aroh) has its own answer. It reads `org_app`
+        # and never takes a Core seat. It writes nothing, except the invitee
+        # promotion behind a flag (task 6395, `_resolve_for_app`).
         served = store.deployment_app(conn, deployment_id=caller.deployment_id)
         if served is not None:
             return _resolve_for_app(conn, req, caller, served)
@@ -6896,6 +6897,18 @@ def _app_seat_counts(conn, *, org_id: str, app: str) -> dict[str, int]:
     return {"purchased": c.purchased, "assigned": c.assigned, "available": c.available}
 
 
+#: Task 6395 (Ishaan, 19 Dec 2026): with this flag on, an app-box resolve
+#: promotes an INVITED member to `active` (D50.3), the same as a Metorite
+#: sign-in. It acts only when one organization is admissible, and it takes no
+#: seat. Off (the default) keeps the CP-APP rule: the app resolve writes
+#: nothing. Fence: `test_customer_console_aroh_app.py::TestTheAppResolveActivatesAnInvitee` (R8).
+_APP_RESOLVE_ACTIVATES_INVITED_ENV = "CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED"
+
+
+def _app_resolve_activates_invited() -> bool:
+    return os.environ.get(_APP_RESOLVE_ACTIVATES_INVITED_ENV, "").strip().lower() in _TRUTHY
+
+
 def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: str) -> dict[str, Any]:
     """An APP box (Aroh) asks about a person it has just authenticated (CP-APP).
 
@@ -6910,7 +6923,10 @@ def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: s
     * **It writes nothing.** No Core seat, no app seat, no promotion of an
       invited member. Signing in to Aroh is not signing in to Metorite, and
       the app seat is taken at ``POST /registry/seats``, where the cap and the
-      refusals live.
+      refusals live. One exception, behind a flag that is off by default
+      (task 6395): with ``CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED`` on
+      and ONE admissible organization, it promotes an ``invited`` member
+      (D50.3). It still takes no seat.
     * **``seat`` is the APP seat**, and ``app_seats`` carries its three counts,
       so the box can tell a person that every seat is in use before it asks.
 
@@ -6930,6 +6946,21 @@ def _resolve_for_app(conn, req: ResolveRequest, caller: DeploymentCaller, app: s
                 detail=f"organization is {refused[0]['status']}",
             )
         return {"organizations": [], "app": app}
+
+    if len(admissible) == 1 and _app_resolve_activates_invited():
+        # Task 6395: the D50.3 promotion of the deployment arm, on an app box.
+        # Without it, an Aroh invitee stays `invited`, and the member door
+        # refuses each colleague they invite. The guard is the WHERE of
+        # `store.activate_invited_member`: it moves `invited` only, so
+        # `suspended`, `removed` and `active` rows stay as they are. Only the
+        # single-org case acts, the same rule as the deployment arm. The
+        # caller's `get_engine().begin()` block commits the write. The answer
+        # does not carry the membership status, so its shape stays the same.
+        store.activate_invited_member(
+            conn,
+            org_id=admissible[0]["organization_id"],
+            identity_id=admissible[0]["identity_id"],
+        )
 
     return {
         # One identity for one email (`user_identity.email` is UNIQUE), so
@@ -7359,6 +7390,9 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 status_code=403, detail=f"organization is {state}; seats are locked"
             )
 
+        # Task 6348: BEFORE the count, as every other seat writer does. Two
+        # operator presses at once could otherwise both pass the cap.
+        store.lock_seat_capacity(conn, org_id=org_id, plan_slug=req.plan_slug)
         identity_id = store.ensure_identity(conn, email=req.email)
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=identity_id
@@ -7374,22 +7408,30 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 status_code=decision.status,
                 detail={"reason": decision.reason, "buy_more": decision.buy_more},
             )
-        store.try_assign_seat(
-            conn,
-            org_id=org_id,
-            plan_slug=req.plan_slug,
-            identity_id=identity_id,
-            source=req.source,
-        )
-        _audit(
-            conn,
-            org_id,
-            "seat.assign",
-            {"email": req.email, "plan": req.plan_slug},
-            actor=staff.actor,
-        )
+        if not held:
+            store.try_assign_seat(
+                conn,
+                org_id=org_id,
+                plan_slug=req.plan_slug,
+                identity_id=identity_id,
+                source=req.source,
+            )
+            _audit(
+                conn,
+                org_id,
+                "seat.assign",
+                {"email": req.email, "plan": req.plan_slug},
+                actor=staff.actor,
+            )
 
-    return {"assigned": True, "plan_slug": req.plan_slug}
+    # ⚠️ This writes a SEAT, never a membership. The operator console adds the
+    # membership itself (task 6348). `seat` says whether this call took the
+    # seat, so the console gives back only a seat that it took.
+    return {
+        "assigned": True,
+        "plan_slug": req.plan_slug,
+        "seat": _SEAT_ALREADY_HELD if held else _SEAT_ALLOCATED,
+    }
 
 
 def _write_seat_count(
@@ -8227,8 +8269,8 @@ def assign_seat_admin(
     the door: org and actor are DERIVED from the credential
     (``_admin_scheme_context`` with ``_SEAT_ADMIN_ROLES``), the target is
     validated against membership rather than minted,
-    and this writer takes ``lock_seat_capacity`` BEFORE the count — closing the
-    race the operator twin still carries.
+    and this writer takes ``lock_seat_capacity`` BEFORE the count, as the
+    operator twin does since task 6348.
 
     **Refuses at the cap (no self-serve oversubscription):** ``available == 0``
     and not already-assigned → 409 with the ``buy_more`` payload, byte-compatible
@@ -8283,8 +8325,8 @@ def assign_seat_admin(
                 detail=f"organization is {state}; seats are locked",
             )
 
-        # BEFORE the count — this new writer takes the advisory lock the operator
-        # `assign_seat` twin still does not (store.lock_seat_capacity's note).
+        # BEFORE the count — the advisory lock that the operator `assign_seat`
+        # twin takes too since task 6348 (store.lock_seat_capacity's note).
         store.lock_seat_capacity(conn, org_id=org_id, plan_slug=req.plan_slug)
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=target_id
@@ -12229,6 +12271,49 @@ def embeddings(req: EmbeddingRequest, caller: ServingCaller) -> dict[str, Any]:
 DECIDE_INVALID_REQUEST = "invalid_request"
 
 
+def _record_paid_failure(
+    failed: router_mod.UpstreamFailed,
+    attempts: list[ResolvedTier],
+    *,
+    org_id: str,
+    caller: Any,
+    client_ref: str | None,
+    byok: Callable[[ResolvedTier], bool],
+    started_at: datetime,
+    request_id: str,
+) -> None:
+    """Meter the paid part of a failed decide call. It never raises.
+
+    🔴 **Task 6347 review P1.** ``native_gemini`` sends one request for each
+    question. When one fails after others were paid, the error is terminal
+    and carries ``paid_usage``. This writes ONE row for those tokens through
+    :func:`_record_completion`, the one meter. No second writer exists.
+
+    Nothing happens when the cause carries no paid usage, which is every
+    other failure. The step is the one whose model the error names.
+    """
+    cause = failed.__cause__
+    usage = getattr(cause, "paid_usage", None)
+    model = getattr(cause, "paid_model", None)
+    if not isinstance(usage, router_mod.ExtractedUsage) or not isinstance(model, str):
+        return
+    step = next((s for s in attempts if s.model == model), None)
+    if step is None:
+        _log.error("router.decide_paid_unmetered", extra={"router_model": model,
+                                                          "router_org": org_id})
+        return
+    _record_completion(
+        usage,
+        org_id=org_id,
+        caller=caller,
+        resolved=step,
+        client_ref=client_ref,
+        byok=byok(step),
+        started_at=started_at,
+        request_id=request_id,
+    )
+
+
 @app.post("/v1/decide")
 def decide(req: DecideRequest, caller: ServingCaller) -> dict[str, Any]:
     """Answer typed questions about a state, gate the call, and meter tokens.
@@ -12336,6 +12421,19 @@ def decide(req: DecideRequest, caller: ServingCaller) -> dict[str, Any]:
     except HTTPException:
         raise
     except router_mod.UpstreamFailed as failed:
+        # Task 6347: a handler that failed after paid answers carries the paid
+        # usage. It is metered through the ONE writer, so the spend cap sees
+        # it. The caller still reads the same refusal.
+        _record_paid_failure(
+            failed,
+            attempts,
+            org_id=org_id,
+            caller=caller,
+            client_ref=req.client_ref,
+            byok=_byok_served,
+            started_at=started_at,
+            request_id=request_id,
+        )
         # ONE mapping, shared with every serving route (clause 12).
         raise _upstream_refusal(failed) from failed
 

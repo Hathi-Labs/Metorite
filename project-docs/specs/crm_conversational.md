@@ -409,7 +409,7 @@ MCP-P2a (`external_agent_access.md` §19.13, task 866) later sets the door op of
 | CRM-M2g | Saved views, record names, labels, access and the settings. The saved views are built (task 3956): `crm_list_views`, `crm_edit_view` and `crm_delete_view`. The delete is on the fixed list `_LISTED_WRITES` (`apps/AGENTS.md`). The rename of a record type is built (task 3959): `crm_rename_records`, on the fixed list `_LISTED_WRITES`. The change of the mode and the access rule (`PATCH /crm/settings`) is class X: an admin does it in CRM settings (question 61a5bd20, task 3959) |
 | CRM-M2h | Business rules and the open questions of the AI. The questions are built (task 3955): `crm_list_questions`, `crm_my_question_picks`, `crm_check_question_sum`, `crm_answer_setup_question`, `crm_dismiss_question` and `crm_accept_best_guesses`. P-3e (task 3955) builds the Undo of a dismissal, the clear of a member's own pick and the PUT of the catalogue: `crm_undo_dismissal`, `crm_clear_my_question_pick` and `crm_change_setup_answer`, on the fixed list `_LISTED_WRITES` (`apps/AGENTS.md`). The business rules are built (task 3956): `crm_list_rules`, `crm_edit_rule` and `crm_delete_rule`. The delete is on the fixed list `_LISTED_WRITES` |
 | CRM-M2i | Mapping plans, field suggestions and the conversion mapping. The suggestions and the preview are built (task 3954): `crm_mapping_suggestions`, `crm_preview_suggestion` and `crm_decide_suggestion`. The approve, dismiss and undo each log one `mapping_suggestion` row (task 3971). The mapping plans are built (task 3953): `crm_list_mapping_plans`, `crm_draft_mapping_plan`, `crm_approve_mapping_plan` and `crm_restore_mapping_plan`. A held chat drops the approve of a plan. The conversion mapping is built (task 3952): `crm_conversion_mapping` and `crm_map_conversion_field` |
-| CRM-M2j | Rename a pipeline. CRM-M3c built the rest (2026-12-11, in review): add a stage and remove a stage. Set the win chance and the warning days of a stage in one pipeline (CRM-M3b). ⚠️ `PLANNED_CEILING` no longer counts the rename: CRM-M4b gave that route a tool for the feed only |
+| CRM-M2j | Rename a pipeline: built (task 6102, 2026-12-21). `crm_create_pipeline` takes `new_name`, for a deal or a lead pipeline, with one card. `PATCH /crm/pipelines/{id}` renames a lead pipeline too, behind `CRM_PIPELINES_ORGS`. CRM-M3c built the rest (2026-12-11, in review): add a stage and remove a stage. Set the win chance and the warning days of a stage in one pipeline (CRM-M3b). |
 | CRM-M2k | Connect, sync, import, cut over, reset and run the analysis again. The re-run is built (task 3954): `crm_rerun_analysis`. A re-run that starts an analysis logs one `analysis` row (task 3971). A held chat drops the re-run, because it spends AI credits (task 4001). Sync now and the hold of a module are built (task 3958): `crm_sync_now` and `crm_set_module_sync`. The hold is on the fixed list `_LISTED_WRITES`. The disconnect is paid by the org-admin tool `disconnect_integration`, and the stage import is class X (owner answer e060acd8, task 3958). The cutover start, the switch and the reset are class X: an admin does them in CRM settings (question 61a5bd20, task 3959) |
 | CRM-M2l | The reads of the setup screens, the digests and the exports. The analysis read is built (task 3954): `crm_analysis_status`. It is a read, so it logs no Change history row. The digests read is built (task 3956): `crm_list_digests`. The timeline of a module record is built (task 3957): `crm_module_timeline`. The CSV export is class X (task 3957): the chat makes the file with `make_document` (DOC-6). The reads of the Zoho connection and the sync are built (task 3958): `crm_zoho_connection`, `crm_sync_status` and `crm_sync_health`. The reads of the cutover, the settings and the counts are built (task 3959): `crm_cutover_preview`, `crm_cutover_status`, `crm_settings` and `crm_record_counts` |
 
@@ -3747,7 +3747,7 @@ Later, the same chat does one thing at a time, such as "add a pipeline for AMC r
 | Cards in the chat | `emit_generative_ui`, `genUITemplates.tsx` and `write_artifact.py` | SET-1b adds two templates |
 | Undo | `crm_change_log` (migration 341), `log_change` and `@undoes` in `gateway/routes/crm/change_log.py` | No group Undo and no time limit. SET-1a adds a change set. The field studio writes no Change history row and has no Undo (`test_crm_change_history.py` lists its create route as PENDING). SET-1c adds a `field` area |
 | Open the dock with a first message | `openAssistant` in `src/lib/shell/assistant.ts` | SET-2 adds the entry points |
-| Files and Knowledge | Chat attachments (H-229) and `company_context.md` §16 | SET-3 cites and files them |
+| Files and Knowledge | Chat attachments (H-229, `read_attachment`) and `company_context.md` §16 | SET-3 cites a file and its page. Filing is not built (see the SET-3 build note) |
 | Presets by industry | `building_blocks.md` §4.2, spec only | None in v1. Mira gets the stages from the chat. A preset file is a later slice |
 
 CRM-SET adds no second assistant, no second Undo and no second card system.
@@ -3780,6 +3780,17 @@ timeout 900 uv run pytest tests/unit/test_crm_setup_change_set.py tests/unit/tes
 uv run ruff check apps/services/gateway/gateway/routes/crm apps/agents/agent-crm apps/services/orchestrator/orchestrator/_tool_injection.py
 uv run python scripts/affected_tests.py --run
 ```
+
+**SET-3 build, part 1 (task 6266, AGENT-SAFE build, OWNER-GATE flip).** Mira cites the file and the page of each fact. The change is in `apps/agents/agent-crm/instructions.md`. A Word file has no pages, so its source is the file name.
+
+**Not built: "Save it to Knowledge" (done-when 2 holds, because nothing files).** Only the orchestrator holds `propose_page`, so the CRM assistant cannot file a page. The offer needs one of two things. CON-1 builds the filing card (`company_context.md` §16.3). Or a slice gives the CRM assistant `propose_page`, after KB-5b ships the Review view and `KNOWLEDGE_PROPOSALS` is on.
+
+```
+timeout 900 uv run pytest tests/unit/test_crm_setup_chat_cards.py tests/unit/test_read_attachment.py tests/unit/test_h227_thread_scope.py -q
+cd workbench/control_plane && npx vitest run src/lib/crmSetupCards.test.ts src/components/genui/crmSetupCards.render.test.ts
+```
+
+**Status (2026-12-21).** SET-1a, SET-1b, SET-1c and SET-2 are merged (PRs 4572, 4588, 4589, 4594). `CRM_SETUP_CHAT_ORGS` is off.
 
 **Rung.** CRM-SET is one rung. Its demo is SET-1b on production for one org: a member describes a business, and gets a CRM with Undo.
 

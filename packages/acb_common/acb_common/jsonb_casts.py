@@ -30,6 +30,13 @@ So a field key and a value never reach the SQL text. The caller binds them.
 
 Postgres may evaluate the arms of an AND in any order. So each cast of a
 source value sits in the THEN of a CASE, and a nested CASE keeps the order.
+
+**One number rule and one mean (DATA-3e, task 6340).** The Salesforce mirror
+reader (``gateway/crm_sync/salesforce_mirror_read.py``) reads a number with
+:func:`number_of` and ``source=True`` too, so a value is a number in each
+store or in none. ``acb_common/exact_mean.py`` holds the one mean of both
+stores, because this module imports nothing. Fence:
+``tests/unit/test_data3e_one_number_rule.py``.
 """
 
 from __future__ import annotations

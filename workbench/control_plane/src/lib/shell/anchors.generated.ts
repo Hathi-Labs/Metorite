@@ -39,7 +39,8 @@ export type GuideAnchorId =
   | "home.ask"
   | "home.my-day"
   | "home.account-menu"
-  | "integrations.add";
+  | "integrations.add"
+  | "integrations.onprem";
 
 export const GENERATED_ANCHORS: readonly GuideAnchor[] = [
   {
@@ -221,5 +222,11 @@ export const GENERATED_ANCHORS: readonly GuideAnchor[] = [
     label: "Add button",
     route: "/integrations",
     does: "Opens the Add menu. The menu holds Connect Tally and Connect Business Central.",
+  },
+  {
+    id: "integrations.onprem",
+    label: "On-prem rail entry",
+    route: "/integrations",
+    does: "Opens the office computers of the company, with Connect for Tally and Business Central.",
   },
 ];

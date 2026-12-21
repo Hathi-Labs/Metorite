@@ -61,6 +61,7 @@ import Modal from "@/components/ui/Modal";
 import SelectButton, { type SelectOption } from "@/components/ui/SelectButton";
 import Tabs, { type TabDef } from "@/components/Tabs";
 import { useAction } from "@/lib/useAction";
+import SaveMark from "@/components/ui/SaveMark";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   orderLanes,
@@ -86,6 +87,7 @@ import {
   type MovedOrder,
   type WrittenReason,
 } from "../lib/pipelineSaves";
+import { feedSpec } from "../lib/saveUndo";
 import {
   CLAMPED_PROBABILITY,
   draftOf,
@@ -316,7 +318,6 @@ export default function PipelineSettings({
   const newPipelineKind: PipelineKind = useCrmStore((state) => state.newPipeline.kind) ?? "deal";
   const setNewPipeline = useCrmStore((state) => state.setNewPipeline);
   const createPipeline = useCrmStore((state) => state.createPipeline);
-  const setFeed = useCrmStore((state) => state.setPipelineFeed);
   // One dialog makes both kinds (CRM-M4a). A button of the other kind starts
   // a fresh draft, so a deal draft never becomes a lead pipeline.
   const openNew = (kind: PipelineKind) =>
@@ -498,7 +499,7 @@ export default function PipelineSettings({
                   lineOf={(p) => feedsLine(p, pipelines)}
                   controlOf={(p) =>
                     newPipeline && pipelines && p.id !== DEFAULT_LEAD_LIST_ID ? (
-                      <FeedPicker pipeline={p} dealPipelines={pipelines} saving={saving} onPick={setFeed} />
+                      <FeedPicker pipeline={p} dealPipelines={pipelines} saving={saving} onPick={api.setPipelineFeed} />
                     ) : null
                   }
                   emptyLine={vocabularyState === "loading" ? "Loading statuses…" : "No statuses yet."}
@@ -643,8 +644,9 @@ export function FeedPicker({
   pipeline: DealPipeline;
   dealPipelines: readonly DealPipeline[];
   saving: boolean;
-  onPick: (id: string, feeds: string | null) => void;
+  onPick: (id: string, feeds: string | null) => unknown;
 }) {
+  const action = useAction();
   const known = dealPipelines.some((p) => p.id === pipeline.feeds_pipeline_id);
   const value = known ? (pipeline.feeds_pipeline_id ?? "") : "";
   return (
@@ -658,12 +660,22 @@ export function FeedPicker({
           ...orderedPipelines(dealPipelines).map((p) => ({ value: p.id, label: p.name })),
         ]}
         defaultValue=""
-        disabled={saving}
+        disabled={writeBusy(saving, action.phase)}
         onChange={(next) => {
-          if (next !== value) onPick(pipeline.id, next || null);
+          if (next === value) return;
+          void action.run(
+            feedSpec({
+              put: onPick,
+              id: pipeline.id,
+              name: pipeline.name,
+              before: value || null,
+              after: next || null,
+            }),
+          );
         }}
         widthClass="w-full sm:w-96"
       />
+      <SaveMark action={action} />
     </div>
   );
 }

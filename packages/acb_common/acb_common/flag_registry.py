@@ -734,6 +734,19 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fence: tests/unit/test_email_draft_choice.py.
     chat_draft_choice_orgs: str = ""
 
+    # ── The closing call of an empty native turn (task 6369) ────────────────
+    #
+    # CHAT_EMPTY_CLOSE_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default, and each run is as before. On, a native run that did
+    # tool work and wrote no text calls the model ONE more time, with tools
+    # off, to write the answer from the tool results. The "Say continue" line
+    # goes out only when that call fails, times out or is empty. It calls the
+    # model once in each such turn. The one reader is
+    # `orchestrator.chat_empty_close.chat_empty_close_on`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). Aroh turns it on (Ishaan,
+    # 2026-12-17). Fence: tests/unit/test_native_no_text_close.py.
+    chat_empty_close_orgs: str = ""
+
     # ── The item in focus of a chat (HRD-11a, chat_failure_modes.md §6) ─────
     #
     # CHAT_FOCUS_ORGS: a comma list of organization ids, or `*`. Empty: off,
@@ -775,6 +788,19 @@ class FlagRegistry(BaseSettings):
     # applies a change (`gateway/flag_reload.py`). It calls no model.
     # Fence: tests/unit/test_chat_reads_guidance.py.
     chat_guidance_orgs: str = ""
+
+    # ── The hand-off guard of one chat turn (task 6367, Aroh) ───────────────
+    #
+    # CHAT_HANDOFF_GUARD_ORGS: a comma list of organization ids, or `*`.
+    # Empty: off, the default, and each hand-off is as before. On, the
+    # specialist tools and `delegate_to_agent` ask the cycle and depth rule of
+    # `call_agent` too, and the chain of each turn starts at the root agent.
+    # So no sub-run calls `orchestrator` or an ancestor, and the depth counts
+    # the first hop. The one reader is
+    # `acb_skills.agent_tools.handoff_guard_on`. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). It calls no model.
+    # Fence: tests/unit/test_chat_runaway.py.
+    chat_handoff_guard_orgs: str = ""
 
     # ── The shadow join log (chat_organization.md §7, WS-CO CO-4) ──────────
     #
@@ -990,6 +1016,32 @@ class FlagRegistry(BaseSettings):
     # applies a change (`gateway/flag_reload.py`). It calls no model.
     # Fence: tests/unit/test_send_once.py.
     chat_send_once_orgs: str = ""
+
+    # ── The spend limit of one chat answer (task 6367, Aroh) ────────────────
+    #
+    # CHAT_SPEND_LIMIT_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default, and each run is as before. On, the root run and each
+    # sub-run of one chat answer add the USD of each model response to one
+    # sum. A workflow, a batch run and a background run count nothing.
+    # At `CHAT_SPEND_LIMIT_USD` (settings.py) or above, each next model
+    # request of the answer goes out with `tool_choice` "none", so each run
+    # writes its closing answer. The one reader is
+    # `orchestrator.answer_limits.spend_limit_on`. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). Fence: tests/unit/test_chat_runaway.py.
+    chat_spend_limit_orgs: str = ""
+
+    # ── The step limit of one chat answer (task 6367, Aroh) ─────────────────
+    #
+    # CHAT_STEP_LIMIT_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default, and each run is as before. On, the root run and each
+    # sub-run of one chat answer count their model requests in one count. A
+    # workflow, a batch run and a background run count nothing. After
+    # `CHAT_STEP_LIMIT` (settings.py) requests, each next request goes out
+    # with `tool_choice` "none", and a tool call that still comes does not
+    # run. The one reader is `orchestrator.answer_limits.step_limit_on`. A
+    # SIGHUP reload applies a change (`gateway/flag_reload.py`).
+    # Fence: tests/unit/test_chat_runaway.py.
+    chat_step_limit_orgs: str = ""
 
     # ── The step lines of a long chat turn (task 5843, projects_ai_chat.md §24.13)
     #
@@ -1964,6 +2016,20 @@ class FlagRegistry(BaseSettings):
     # (`enforcement-flip`). Fence: tests/unit/test_foreman_map_door.py.
     foreman_map_orgs: str = ""
 
+    # ── Metorite Forge: the fix of a bug (FORGE-12, task 5965,
+    #    metorite_forge.md §9 rule B4 and §14.3) ─────────────────────────────
+    #
+    # The flag of rung 3. A comma list of organization ids, or `*`. Empty, the
+    # default, keeps the claim as before. On, an agent claim of a task with an
+    # open start order of the kind `fix` must come from a box connection with
+    # `projects:read` and `projects:write` only. Its one pin is the project of
+    # the task, and it has no personal tasks. Else the claim is 403
+    # `fix_needs_pinned_connection`. The one reader is
+    # `gateway.routes.projects.forge_checks.forge_fix_allowed`. A SIGHUP
+    # reload applies a change. The flip is owner-only (`enforcement-flip`).
+    # Fence: tests/unit/test_forge_fix_r8.py.
+    forge_fix_orgs: str = ""
+
     # ── Metorite Forge: the start order (FORGE-3, task 5956,
     #    metorite_forge.md §4 and §14.2) ─────────────────────────────────────
     #
@@ -2328,6 +2394,18 @@ class FlagRegistry(BaseSettings):
     # (`docs/flag_reload.md`). `acb_auth.agent_oauth.image_upload_allowed` is
     # the one reader. 🔴 A change on a box is gate `enforcement-flip`.
     mcp_image_upload_orgs: str = ""
+
+    # `MCP_LIST_CACHE_ORGS` (task 6410, Aroh chat speed) lists the organization
+    # ids whose chat keeps the `tools/list` answer of each MCP server in the
+    # memory of the process for 300 s. The first load of a later run of the
+    # same org and the same server config takes it, so the connect waits for
+    # `initialize` only, and sends no ping and no list. A server with a skill pin and a `link` row always read
+    # the live list. The cache key holds the org. Comma list, `*` for all,
+    # empty (default) for none. Empty keeps the path of main. The reader is
+    # `orchestrator._maf_mcp.list_cache_org_allowed`, on the run's org. A
+    # reload of the gateway applies a change. A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_mcp_attach_fast.py.
+    mcp_list_cache_orgs: str = ""
 
     # `MCP_MAIL_PRECEDENCE_ORGS` (CSY-4, chat_connected_systems.md §3.4) lists
     # the organization ids where a turn whose words name a connected server
@@ -2826,6 +2904,21 @@ class FlagRegistry(BaseSettings):
     # D4). The owner reads the evals of §10.6 for each org before a flip.
     # Fence: tests/unit/test_specialists_retired.py.
     specialists_retired_orgs: str = ""
+
+    # ── A nested "filters" object in a spreadsheet source (task 6390) ──────
+    #
+    # `spreadsheet_nested_filters_orgs` lists the organization ids, or `*` for
+    # each one, whose `make_document` format "spreadsheet" lifts a "filters"
+    # object of a "crm" or "tasks" source into the source. Gemini sends
+    # {"type": "crm", "module": "deals", "filters": {"owner": "me"}}, and the
+    # export refuses the key "filters". A key that the source already names
+    # wins. Empty means off, the default, and the spec is then byte for byte
+    # as before. Aroh turns it on in deploy/gcp/env/app.env.template. The one
+    # reader is `acb_skills.spreadsheets.nested_filters_on`, and it fails
+    # closed. A SIGHUP reload applies a change (docs/flag_reload.md). It calls
+    # no model and spends nothing.
+    # Fence: tests/unit/test_spreadsheet_nested_filters.py.
+    spreadsheet_nested_filters_orgs: str = ""
 
     # ── The status-set guard in chat (WS-42 PST-4, projects_settings.md §7.1) ──
     #
@@ -3558,6 +3651,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     due_push_orgs
     fleet_playbook_orgs
     foreman_map_orgs
+    forge_fix_orgs
     forge_orgs
     forge_playbook_orgs
     github_app_orgs

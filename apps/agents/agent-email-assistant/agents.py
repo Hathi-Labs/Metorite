@@ -1979,6 +1979,35 @@ def _fmt_recipients(lst: Any) -> str:
     return ", ".join(out)
 
 
+#: Words for a row that the member never sent, and for a row that holds only
+#: the 200-character preview (task 6224). Our words, so the model never reports
+#: a draft as a reply, and never reads a preview as a cut mail.
+_DRAFT_MARK = " (your draft, NOT sent)"
+_PREVIEW_ONLY_NOTE = (
+    "[Only a 200-character preview is stored. Call read_email with "
+    "full=true to fetch the body.]"
+)
+
+
+def _row_mark(e: dict[str, Any]) -> str:
+    """The mark after the sender of a row: sent by me, an unsent draft, or none."""
+    folder = (e.get("folder") or "").lower()
+    if folder == "sent":
+        return " (you sent)"
+    if folder in ("draft", "drafts"):
+        return _DRAFT_MARK
+    return ""
+
+
+def _preview_only(e: dict[str, Any]) -> bool:
+    """True when the row has a snippet and no stored text body.
+
+    Both readers show ``body_text`` and never the HTML, so a row with HTML
+    only also shows the snippet, and it gets the note too."""
+    return bool((e.get("snippet") or "").strip()
+                and not (e.get("body_text") or "").strip())
+
+
 @_annotate_risk(open_world=False)
 async def read_email(
     email_id: str, full: bool = False, offset: int = 0, timeline: bool = False,
@@ -2020,7 +2049,7 @@ async def read_email(
     # gateway (`quoting.strip_for_reading`, the one seam). WS-17, 2026-10-09.
     e = await _get(f"/email/messages/{email_id}", params={"trim": "true"})
     frm = e.get("from_address", {}) or {}
-    you_sent = " (you sent)" if (e.get("folder") or "").lower() == "sent" else ""
+    you_sent = _row_mark(e)
     lines = [f"From: {frm.get('name')} <{frm.get('email')}>{you_sent}"]
     to = _fmt_recipients(e.get("to_addresses"))
     cc = _fmt_recipients(e.get("cc_addresses"))
@@ -2048,9 +2077,13 @@ async def read_email(
         lines.append(f"Attachments: {names}")
     body = _text_window(e.get("body_text") or "", 0, _READ_BODY_CHARS,
                         "Call read_email with full=true for more.")
+    if not (e.get("body_text") or "").strip() and (e.get("snippet") or "").strip():
+        body = (e.get("snippet") or "").strip()
     framed = _frame_email("\n".join(lines) + "\n---\n" + body)
     if e.get("body_notice"):  # our words, so outside the frame (task 6066)
         framed += f"\n{e['body_notice']}"
+    if _preview_only(e):  # our words, outside the frame (task 6224)
+        framed += f"\n{_PREVIEW_ONLY_NOTE}"
     if e.get("body_trimmed"):
         framed += _TRIMMED_NOTE
     return framed
@@ -2393,9 +2426,38 @@ async def read_email_attachment(email_id: str, attachment: str, offset: int = 0)
     except (TypeError, ValueError):
         start = 0
     extra: dict[str, Any] = {"params": {"offset": str(start)}} if start else {}
-    data = (await _request(
-        "GET", f"/email/attachments/{aid}/text", timeout=60.0, **extra)).json()
+    try:
+        data = (await _request(
+            "GET", f"/email/attachments/{aid}/text", timeout=60.0, **extra)).json()
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 413:
+            return _too_large_to_read(picked)
+        raise
     return _frame_attachment_text(data if isinstance(data, dict) else {}, UntrustedFrame.new())
+
+
+#: The file size that ``GET /email/attachments/{id}/text`` reads at most. A copy
+#: of the gateway's ``MAX_TEXT_INPUT_BYTES``. Fence:
+#: ``tests/unit/test_email_attachment_size_refusal.py``.
+_TEXT_ROUTE_MAX_BYTES = 15 * 1024 * 1024
+
+
+def _too_large_to_read(picked: dict[str, Any]) -> str:
+    """The answer for a file over the size that the text route reads (task 6227).
+
+    Our words, never the generic refusal: that one says "call the tool once
+    more", and the model then asked for the same file five times. The member
+    did not attach this file, so the words never ask them to attach one."""
+    size = picked.get("size_bytes")
+    # The stored size can be NULL or wrong (the route refuses the real bytes
+    # too), so it shows only when it is over the cap (review round 1).
+    over = isinstance(size, int) and size > _TEXT_ROUTE_MAX_BYTES
+    mb = f" ({size / (1024 * 1024):.1f} MB)" if over else ""
+    return (
+        f"{_attachment_line(picked)} is too large for me to read{mb}. Ask the "
+        "member for the pages that matter, or a smaller copy. Do not call "
+        "read_email_attachment again for this file."
+    )
 
 
 async def _save_email_attachment(email_id: str, attachment: str) -> str:
@@ -2525,13 +2587,14 @@ async def read_thread(email_id: str = "", thread_id: str = "",
     blocks: list[str] = []
     for i, e in enumerate(msgs, start + 1):
         frm = e.get("from_address", {}) or {}
-        you = " (you sent)" if (e.get("folder") or "").lower() == "sent" else ""
+        you = _row_mark(e)
         body = (e.get("body_text") or e.get("snippet") or "").strip()
         more = f"Call read_email on {_one_line(e.get('id'), 64)} with full=true for more."
         blocks.append(
             f"[{i}] From: {frm.get('name')} <{frm.get('email')}>{you}  "
             f"Date: {e.get('received_at', '')}\n"
             f"    {_text_window(body, 0, _THREAD_BODY_CHARS, more)}"
+            + (f"\n    {_PREVIEW_ONLY_NOTE}" if _preview_only(e) else "")
         )
     # Keep the NEWEST mails whole. Drop the oldest of the page first.
     kept: list[str] = []

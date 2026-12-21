@@ -76,6 +76,8 @@ export interface OptionListProps {
   /** A line above the rows, such as "Loading pages…". */
   status?: string | null;
   maxHeight?: number;
+  /** The lowest edge the list may reach. See `AnchoredPanel`. */
+  limit?: () => number | null;
 }
 
 /** The list's width, `w-72`, in rem. */
@@ -112,6 +114,7 @@ export function OptionList({
   emptyText,
   status,
   maxHeight = 320,
+  limit,
 }: OptionListProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -132,7 +135,7 @@ export function OptionList({
   }, [active, rows]);
 
   return (
-    <AnchoredPanel anchor={keepInWindow(anchor)} open={open} maxHeight={maxHeight} className="w-72 max-w-[calc(100vw-1rem)] p-1">
+    <AnchoredPanel anchor={keepInWindow(anchor)} open={open} maxHeight={maxHeight} limit={limit} className="w-72 max-w-[calc(100vw-1rem)] p-1">
       <div ref={listRef} role="listbox" id={id} aria-label={label} className="max-h-[inherit] overflow-y-auto">
         {status ? <p className="px-2 py-1 text-[11px] text-muted-foreground">{status}</p> : null}
         {rows.length === 0 && !status ? (

@@ -86,7 +86,8 @@ import {
   listShortcuts,
   moveCursor,
 } from "../lib/recordNav";
-import type { EntitySlug, Status } from "../lib/types";
+import { leadPipelineName } from "../lib/pipelines";
+import type { DealPipeline, EntitySlug, Status } from "../lib/types";
 import type { ModuleHelp } from "../lib/moduleHelp";
 import { HelpLink } from "./ModuleHelpLine";
 
@@ -116,7 +117,12 @@ function PickBox({ label, className = "", ...box }: { label: string; className?:
 }
 
 /** What a renderer may read beside its row. */
-type CellContext = { statuses: ReadonlyArray<Status>; mode: CrmMode };
+type CellContext = {
+  statuses: ReadonlyArray<Status>;
+  mode: CrmMode;
+  /** Task 6102: the lead pipelines, on the Leads list of all pipelines. */
+  leadPipelines?: readonly DealPipeline[] | null;
+};
 
 function text(row: Row, key: string): string {
   const value = row[key];
@@ -153,6 +159,7 @@ function contactLink(kind: "email" | "phone", raw: unknown): React.ReactNode {
 }
 
 const RENDERERS: Record<string, (row: Row, ctx: CellContext) => React.ReactNode> = {
+  pipeline_id: (r, ctx) => leadPipelineName(r, ctx.leadPipelines) ?? "—",
   amount: (r) => money(r.amount as number | null, (r.currency as string) || "INR"),
   expected_close_date: (r) => shortDate(r.expected_close_date as string | null),
   // CRM-Q17a-2 item 4: an owner who is not a member, by the Zoho name.
@@ -269,6 +276,16 @@ export function withPointsColumn(columns: CrmColumn[]): CrmColumn[] {
   return [...columns.slice(0, place), POINTS_COLUMN, ...columns.slice(place)];
 }
 
+/** The pipeline of a lead (task 6102). It has no sort key of its own. */
+const PIPELINE_COLUMN: CrmColumn = { key: "pipeline_id", label: "Pipeline" };
+
+/** The columns with the pipeline column after the stage. */
+export function withPipelineColumn(columns: CrmColumn[]): CrmColumn[] {
+  const at = columns.findIndex((column) => column.key === "status_name");
+  const place = at < 0 ? Math.min(1, columns.length) : at + 1;
+  return [...columns.slice(0, place), PIPELINE_COLUMN, ...columns.slice(place)];
+}
+
 export default function RecordList({
   entity,
   columns: columnsProp,
@@ -299,7 +316,10 @@ export default function RecordList({
   onNew,
   pick,
   rankedCap = null,
+  leadPipelines = null,
 }: {
+  /** Task 6102: set on the Leads list of all pipelines, and each row then names its own. */
+  leadPipelines?: readonly DealPipeline[] | null;
   /** CRX 10c: "Best first" ranked the newest this many leads. Absent: it ranked all. */
   rankedCap?: number | null;
   /** The ticks of the rows, for the bulk edit (CRX 6c). Absent: no checkbox. */
@@ -389,7 +409,9 @@ export default function RecordList({
   const pointed = pointsOn ? withPointsColumn(shown) : shown;
   // CRX 11a: with the places on, the four lists get a Place column. A module list does not.
   const placesOn = usePlacesFlag(!columnsProp) && PLACE_ENTITIES.has(String(entity));
-  const columns = placesOn ? withPlaceColumn(pointed) : pointed;
+  const placed = placesOn ? withPlaceColumn(pointed) : pointed;
+  const columns =
+    entity === "leads" && leadPipelines?.length ? withPipelineColumn(placed) : placed;
   // CRM-Q17a-2 item 2: with no saved choice, the fields with the highest fill.
   const chosen = effectiveColumns(saved, defs);
   const available = pickable(defs);
@@ -527,7 +549,7 @@ export default function RecordList({
               rows={rows}
               columns={columns}
               extra={extra}
-              ctx={{ statuses, mode }}
+              ctx={{ statuses, mode, leadPipelines }}
               onOpen={onOpen}
               cursorId={cursor}
               pick={pick}
@@ -610,7 +632,7 @@ export default function RecordList({
                     </td>
                   )}
                   {columns.map((column, index) => {
-                    const content = cell(column.key, row, { statuses, mode });
+                    const content = cell(column.key, row, { statuses, mode, leadPipelines });
                     const title = cellTitle(column.key, row, content);
                     return (
                       <td

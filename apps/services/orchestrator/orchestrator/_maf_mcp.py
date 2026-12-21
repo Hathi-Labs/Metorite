@@ -233,6 +233,7 @@ import contextvars
 import copy
 import dataclasses
 import functools
+import hashlib
 import itertools
 import json
 import re
@@ -268,9 +269,45 @@ CONNECT_BUDGET_S = 10.0
 #: ``MCP_CONNECT_RETRY_ORGS`` holds the org. The servers connect at the same
 #: time, and a retry gets only the time that is left of this budget.
 MCP_STEP_BUDGET_S = 15.0
+#: Task 6337: seconds to connect to ONE ``link`` server (a program on a
+#: customer's PC, §3.8.3) and list its tools. Each MCP message of the connect
+#: goes down the link and back, and the connect sends about four in a row. On
+#: production one round trip took 2 to 3 s (Shaurrya, 14 Dec 2026), so the
+#: connect took 9 to 12 s and :data:`CONNECT_BUDGET_S` cut it. A run never
+#: contacts a link row whose program did not poll in the last 60 s
+#: (``connector_link.HEALTH_FRESH_S``), so an offline PC costs no wait here.
+LINK_CONNECT_BUDGET_S = 25.0
+#: Task 6337: :data:`MCP_STEP_BUDGET_S` for a turn that holds a ``link``
+#: server, so the step wall does not cut the longer link connect.
+LINK_STEP_BUDGET_S = 30.0
 #: CSY-11: the shortest time left for which a retry starts. The p50 of a
 #: handshake on production was 2.5 s, so a shorter retry only costs time.
 RETRY_MIN_S = 1.0
+
+
+def _is_link_row(server: Any) -> bool:
+    """True when *server* (a registry row or a run tool) is a ``link`` row.
+
+    A run tool carries the flag that the attach wrote (:func:`server_is_link`).
+    A row carries its ``transport`` (``outbound_guard.is_link_server``)."""
+    if getattr(server, "__dict__", {}).get(_LINK_KEY) is True:
+        return True
+    return str(getattr(server, "transport", "") or "").strip().lower() == "link"
+
+
+def connect_budget(server: Any) -> float:
+    """The connect budget of ONE server (task 6337): :data:`LINK_CONNECT_BUDGET_S`
+    for a ``link`` row, else :data:`CONNECT_BUDGET_S`. It reads the module
+    values at each call, so a test that patches one sees its value."""
+    return LINK_CONNECT_BUDGET_S if _is_link_row(server) else CONNECT_BUDGET_S
+
+
+def step_budget(servers: list[Any]) -> float:
+    """The wall of the MCP step of a turn (CSY-11, task 6337): at least
+    :data:`LINK_STEP_BUDGET_S` when any server is a ``link`` row."""
+    if any(_is_link_row(s) for s in servers):
+        return max(MCP_STEP_BUDGET_S, LINK_STEP_BUDGET_S)
+    return MCP_STEP_BUDGET_S
 #: Seconds for one MCP request after the connect.
 REQUEST_TIMEOUT_S = 30
 #: Seconds to close ONE tool. A close that runs past it is abandoned, and its
@@ -407,6 +444,20 @@ def connect_retry_org_allowed(organization_id: str | None) -> bool:
     if not org:
         return False
     orgs = connect_retry_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def list_cache_orgs() -> frozenset[str]:
+    """The organization ids in ``MCP_LIST_CACHE_ORGS`` (task 6410). Empty means none."""
+    return _parse_orgs(str(getattr(get_settings(), "mcp_list_cache_orgs", "") or ""))
+
+
+def list_cache_org_allowed(organization_id: str | None) -> bool:
+    """True when ``MCP_LIST_CACHE_ORGS`` allows *organization_id*. No org is false."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    orgs = list_cache_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -1202,6 +1253,126 @@ def _cap_tool_session(tool: Any, session: Any, meta: dict[str, ToolMeta],
         count=tool.__dict__.setdefault(_LIST_COUNT_KEY, {"pages": 0, "tools": 0}))
 
 
+# ── Task 6410: the tools/list cache of one process ──────────────────────────
+#: Seconds that a cached ``tools/list`` answer stays fresh. A reload for
+#: ``tools/list_changed`` always reads the live list.
+LIST_CACHE_TTL_S = 300.0
+#: The most entries that the cache of one process holds. The oldest goes first.
+LIST_CACHE_MAX = 256
+#: The cache key of a tool. Only :func:`_connect_server` sets it, with the flag on.
+_LIST_CACHE_KEY = "_t6410_list_cache_key"
+#: The cached answer that the first load of the tool takes. It holds until that load.
+_LIST_CACHE_HIT_KEY = "_t6410_list_cache_hit"
+#: The first session of the tool looked in the cache. A later session never does.
+_LIST_CACHE_TRIED_KEY = "_t6410_list_cache_tried"
+#: The first load of the tool took the cached answer.
+_LIST_CACHE_USED_KEY = "_t6410_list_cache_used"
+#: (org, connection id, server name, config digest) -> (monotonic second, answer).
+#: The key always holds the org, so one org never reads the list of another.
+_LIST_CACHE: dict[tuple[str, str, str, str], tuple[float, Any]] = {}
+
+
+def _list_cache_key(org: str | None, server: McpServer) -> tuple[str, str, str, str] | None:
+    """The cache key of *server* in *org*, or None with no org (task 6410).
+
+    The digest covers the URL, the transport, the admin that an OAuth row acts
+    as and every header. So a new token, a new key or a new URL is a new entry.
+    The digest is a hash: the cache keeps no header value."""
+    org_id = str(org or "").strip().lower()
+    if not org_id:
+        return None
+    digest = hashlib.sha256()
+    for part in (server.url, server.transport, server.acts_as,
+                 json.dumps(sorted((str(k), str(v)) for k, v in dict(server.headers).items()))):
+        digest.update(str(part or "").encode("utf-8"))
+        digest.update(b"\0")
+    return (org_id, str(server.connection_id or ""), str(server.name), digest.hexdigest())
+
+
+def _list_cache_get(key: tuple[str, str, str, str]) -> Any:
+    """A copy of the fresh cached answer of *key*, or None. A stale entry leaves."""
+    found = _LIST_CACHE.get(key)
+    if found is None:
+        return None
+    stored, result = found
+    if time.monotonic() - stored >= LIST_CACHE_TTL_S:
+        _LIST_CACHE.pop(key, None)
+        return None
+    try:
+        return result.model_copy(deep=True)
+    except Exception:  # an answer that does not copy is not used
+        return None
+
+
+def _list_cache_put(key: tuple[str, str, str, str], result: Any) -> None:
+    """Keep a copy of *result*, a live one-page answer, under *key*."""
+    tools = getattr(result, "tools", None)
+    if not isinstance(tools, list) or len(tools) > MAX_TOOLS:
+        return
+    try:
+        kept = result.model_copy(deep=True)
+    except Exception:  # an answer that does not copy is not kept
+        return
+    _LIST_CACHE.pop(key, None)
+    while len(_LIST_CACHE) >= LIST_CACHE_MAX:
+        _LIST_CACHE.pop(next(iter(_LIST_CACHE)))
+    _LIST_CACHE[key] = (time.monotonic(), kept)
+
+
+def _cache_tool_list(tool: Any, session: Any) -> None:
+    """Task 6410. Let the FIRST load of *tool* take a fresh cached list.
+
+    It acts only when :func:`_connect_server` set the cache key on *tool*, so
+    with ``MCP_LIST_CACHE_ORGS`` off it reads and changes nothing. The wrap sits
+    under the caps of :func:`_cap_list_tools`. So the caps, the hints, the
+    pins and the argument shapes read a cached answer as they read a live one.
+
+    With a fresh entry, the ping of MAF before that load and its ``tools/list``
+    send nothing. ``initialize`` always goes to the server. Each other list
+    goes to the server, and a live first page with no cursor goes into the cache."""
+    key = getattr(tool, "__dict__", {}).get(_LIST_CACHE_KEY)
+    if key is None:
+        return
+    real_list = getattr(session, "list_tools", None)
+    real_ping = getattr(session, "send_ping", None)
+    if real_list is None or getattr(real_list, "__t6410_cached__", False):
+        return
+    if not tool.__dict__.get(_LIST_CACHE_TRIED_KEY):
+        tool.__dict__[_LIST_CACHE_TRIED_KEY] = True
+        hit = _list_cache_get(key)
+        if hit is not None:
+            tool.__dict__[_LIST_CACHE_HIT_KEY] = hit
+
+    async def _list(*args: Any, **kwargs: Any) -> Any:
+        first = not args and getattr(kwargs.get("params"), "cursor", None) is None
+        hit = tool.__dict__.pop(_LIST_CACHE_HIT_KEY, None)
+        if hit is not None and first:
+            # As the SDK does on a live list, so a call checks its output schema.
+            with contextlib.suppress(Exception):
+                for item in hit.tools:
+                    session._tool_output_schemas[item.name] = item.outputSchema
+            tool.__dict__[_LIST_CACHE_USED_KEY] = True
+            return hit
+        result = await real_list(*args, **kwargs)
+        if first and getattr(result, "nextCursor", None) is None:
+            _list_cache_put(key, result)
+        return result
+
+    async def _ping(*args: Any, **kwargs: Any) -> Any:
+        if tool.__dict__.get(_LIST_CACHE_HIT_KEY) is not None:
+            # The session answered ``initialize`` just now.
+            from mcp import types
+
+            return types.EmptyResult()
+        return await real_ping(*args, **kwargs)  # type: ignore[misc]
+
+    _list.__t6410_cached__ = True  # type: ignore[attr-defined]
+    with contextlib.suppress(AttributeError, TypeError):
+        session.list_tools = _list
+        if real_ping is not None:
+            session.send_ping = _ping
+
+
 def _arm_skill_pins(tool: Any, pins: Mapping[str, SkillPin] | None) -> None:
     """B1b-6 S4. Keep *pins* on *tool* for :func:`_hold_skill_pins`. No pin
     keeps nothing, so the tool of a server that no skill names is as before."""
@@ -1510,6 +1681,8 @@ def _run_scoped_tool_class() -> type:
             if value is not None:
                 meta = self.__dict__.setdefault("_ws8c_tool_meta", {})
                 pins_of = functools.partial(self.__dict__.get, _SKILL_PINS_KEY)
+                # Task 6410: under the caps. No cache key: no change.
+                _cache_tool_list(self, value)
                 _cap_tool_session(self, value, meta, pins_of)
                 _keep_instructions(self, value)
             self.__dict__["_ws8c_session"] = value
@@ -1533,7 +1706,7 @@ def _run_scoped_tool_class() -> type:
                 return self
             before = _cancel_count()
             try:
-                async with asyncio.timeout(CONNECT_BUDGET_S):
+                async with asyncio.timeout(connect_budget(self)):
                     await self.connect()
             except (Exception, asyncio.CancelledError) as exc:
                 if _is_stop(exc, before):
@@ -1546,7 +1719,7 @@ def _run_scoped_tool_class() -> type:
                 _log.warning("mcp.unreachable", name=self.name, host=_host(self.url),
                              reason=_reason(exc), pages=listed.get("pages", 0),
                              tools_listed=listed.get("tools", 0),
-                             budget_s=CONNECT_BUDGET_S)
+                             budget_s=connect_budget(self))
                 _record_mcp_failure(exc, str(self.name))  # TOF-2d, C6
                 await _close_one(self, self._httpx_client, client_first=True)
             return self
@@ -1702,7 +1875,9 @@ def _note_unreachable(name: str, host: str, exc: BaseException, codes: list[int]
     listed = listed or {}
     _log.warning("mcp.unreachable", name=name, host=host, reason=reason,
                  pages=listed.get("pages", 0), tools_listed=listed.get("tools", 0),
-                 budget_s=CONNECT_BUDGET_S)
+                 # Task 6337: a link row (host ``link.invalid``) had the link budget.
+                 budget_s=(LINK_CONNECT_BUDGET_S if host == "link.invalid"
+                           else CONNECT_BUDGET_S))
     if failures is not None:
         failures[name] = "reconnect" if status in (401, 403) else "unreachable"
 
@@ -1747,7 +1922,7 @@ class _Connect:
 async def _connect_server(
     server: McpServer, budget: float, *, tool_cls: type, guard: Any,
     quiet: type[Warning], skill_pins: Mapping[str, Mapping[str, SkillPin]] | None,
-    watch_faults: bool = False,
+    watch_faults: bool = False, list_cache_org: str | None = None,
 ) -> _Connect:
     """Open the client of *server*, build its tool, and connect it within *budget*.
 
@@ -1758,8 +1933,18 @@ async def _connect_server(
     cancel that MAF gives from the task group of the server is a fault, and
     goes into ``error`` (CSY-14). *watch_faults* (CSY-11) keeps each request
     fault of the connect in ``faults``, for the retry check. The watch ends
-    with the connect."""
+    with the connect.
+
+    *list_cache_org* (task 6410) is the run's org when ``MCP_LIST_CACHE_ORGS``
+    holds it. Then the first load of the tool may take a fresh cached list of
+    this org and this server (:func:`_cache_tool_list`). A server with a skill
+    pin and a ``link`` row always read the live list. None keeps the path of main."""
     before = _cancel_count()
+    cache_key, started = None, 0.0
+    if (list_cache_org and not (skill_pins or {}).get(server.name)
+            and not guard.is_link_server(server)):
+        cache_key = _list_cache_key(list_cache_org, server)
+        started = time.monotonic()
     # LNK-3b: the one branch. A URL row gets the pinned URL client, and a
     # ``link`` row the link transport with the fixed link URL (§3.8.3).
     url = guard.url_for(server)
@@ -1811,6 +1996,8 @@ async def _connect_server(
             tool.__dict__[_ACTS_AS_KEY] = (str(server.acts_as), out.host)
         # B1b-6 S4: the pins of this server, before the first load.
         _arm_skill_pins(tool, (skill_pins or {}).get(server.name))
+        if cache_key is not None:  # task 6410: before the session exists
+            tool.__dict__[_LIST_CACHE_KEY] = cache_key
         async with asyncio.timeout(budget):
             await tool.connect()
         # B1b-6 S4: again after the connect, also when no load ran.
@@ -1827,6 +2014,13 @@ async def _connect_server(
         if watch_faults:  # the class method again: no call of the run is watched
             with contextlib.suppress(Exception):
                 vars(out.client).pop("send", None)
+        if cache_key is not None and out.tool is not None:
+            # Task 6410: a hit that no load took never serves a later load.
+            out.tool.__dict__.pop(_LIST_CACHE_HIT_KEY, None)
+            _log.info("mcp.list_cache", name=server.name,
+                      hit=out.tool.__dict__.get(_LIST_CACHE_USED_KEY) is True,
+                      connected=out.error is None,
+                      connect_ms=round((time.monotonic() - started) * 1000))
     return out
 
 
@@ -2054,7 +2248,8 @@ async def _connect_with_retry(
     rest = deadline - _now()
     if rest < RETRY_MIN_S:
         return _Connect(server=server, host=_left_out_host(server), skipped=True)
-    first = await _try_within(server, rest, CONNECT_BUDGET_S, connect)
+    budget = connect_budget(server)
+    first = await _try_within(server, rest, budget, connect)
     if (first.error is None or first.refused
             or not _connect_retryable(first.error, first.codes, first.faults)):
         return first
@@ -2067,7 +2262,7 @@ async def _connect_with_retry(
         # The tool and the client are closed, so the caller closes nothing.
         return _Connect(server=server, host=first.host, codes=first.codes,
                         faults=first.faults, error=first.error)
-    second = await _try_within(server, rest, min(CONNECT_BUDGET_S, rest), connect)
+    second = await _try_within(server, rest, min(budget, rest), connect)
     if second.error is None:
         _log.info("mcp.connect_retry", name=server.name, reason=reason, outcome="connected")
     else:
@@ -2096,7 +2291,7 @@ async def _connect_window(
     A Stop of the run cancels each connect, and each one closes what it
     opened. Then this call closes each connect that ended and was not taken,
     and raises."""
-    deadline = _now() + MCP_STEP_BUDGET_S
+    deadline = _now() + step_budget(servers)
     count = len(servers)
     done: list[_Connect | None] = [None] * count
     ended = [False] * count
@@ -2396,6 +2591,13 @@ async def attach_mcp_tools(
     ``acb_common.mcp_health`` (:func:`_health_outcome`). A Stop writes
     nothing. With the flag off, nothing reads or writes the health.
 
+    Task 6410: when ``MCP_LIST_CACHE_ORGS`` holds *organization_id*, the
+    first load of each server may take a fresh ``tools/list`` answer that an
+    earlier run of the same org got from the same server config
+    (:func:`_cache_tool_list`). The connect then waits for ``initialize`` only,
+    and sends no ping and no list. One ``mcp.list_cache`` line names the server, the hit
+    and the ms of the connect. Off, nothing reads or writes the cache.
+
     *session_ctx* (LNK-OPEN-k, task 5800) names the chat session of the run:
     ``session_id`` and ``batch_thread``, as the executor binds them later. The
     attach of a ``link`` row marks that session (:func:`_mark_link_attach`).
@@ -2425,9 +2627,13 @@ async def attach_mcp_tools(
     # off, each server connects in turn, as before.
     retry = connect_retry_org_allowed(organization_id)
     # CSY-12: the health reads the kept faults too, to name a transport fault.
+    # Task 6410: with MCP_LIST_CACHE_ORGS on, the run's org keys the list cache.
+    # Off, the partial is the one of main.
+    cache = ({"list_cache_org": str(organization_id)}
+             if list_cache_org_allowed(organization_id) else {})
     connect = functools.partial(_connect_server, tool_cls=tool_cls, guard=outbound_guard,
                                 quiet=ExperimentalWarning, skill_pins=skill_pins,
-                                watch_faults=retry or health)
+                                watch_faults=retry or health, **cache)
     take = functools.partial(_take_connect, held=held, tools=tools, opened=opened,
                              guard=outbound_guard, failures=failures,
                              on_unauthorized=on_unauthorized, on_needs_signin=on_needs_signin,
@@ -2456,7 +2662,7 @@ async def attach_mcp_tools(
                 _log.warning("mcp.server_cap", cap=MAX_SERVERS,
                              left_out=[s.name for s in servers[index:]])
                 break
-            await take(await connect(server, CONNECT_BUDGET_S))
+            await take(await connect(server, connect_budget(server)))
 
     if outcomes:  # CSY-12: only with the flag on
         await _record_health(str(organization_id), outcomes)

@@ -21,6 +21,7 @@
 #   8. The systemd units: the Hostinger files, then the GCP drop-ins. The
 #      MCP edge is one of them, and it runs dark (AROH-7b, task 4927).
 #   9. Caddy, from deploy/gcp/caddy/Caddyfile.template.
+#  10. The release agent (task 6362): `infra.sh release` with no SSH.
 #
 # Fence: tests/unit/test_gcp_deploy.py.
 # ════════════════════════════════════════════════════════════════════════════
@@ -145,7 +146,17 @@ note "acb gets no answer from 169.254.169.254. OK."
 # acb-agent-edge gets its Hostinger sandbox (50-hardening.conf) and a GCP
 # drop-in that closes the metadata server to it. Its env file sets no
 # AGENT_ACCESS_ENABLED, so every route answers 404 (render_env.sh).
+# units.sh keeps the files as the unit set of the sha of this clone. A
+# release (release.sh) sets AROH_UNITS_STAGE_ONLY=1: the set waits, and the
+# switch installs it when the live units start on the new folder (task 6378).
 say "8. The systemd units"
+# shellcheck source=deploy/gcp/units.sh
+. "$GCP_DIR/units.sh"
+units_stage "$(src_sha)" "$SRC" || fail "the unit set of $(src_sha | cut -c1-12) could not be stored"
+if [ "${AROH_UNITS_STAGE_ONLY:-}" = 1 ]; then
+  note "stored the unit set of $(src_sha | cut -c1-12). The switch installs it."
+else
+# The boot path: the files of this clone, which are the set stored above.
 UNITS=(acb.service acb-customer-console.service acb-gateway.service acb-workbench.service acb-operator-console.service
        acb-agent-edge.service)
 for u in "${UNITS[@]}"; do
@@ -158,6 +169,7 @@ done
 systemctl daemon-reload
 for u in "${UNITS[@]}"; do systemctl enable "$u" >/dev/null 2>&1; done
 note "installed and enabled: ${UNITS[*]}"
+fi
 
 # ── 9. Caddy ────────────────────────────────────────────────────────────────
 say "9. Caddy"
@@ -180,4 +192,36 @@ else
   note "Caddyfile unchanged"
 fi
 rm -f "$tmp"
+
+# ── 10. The release agent ───────────────────────────────────────────────────
+# AROH_RELEASE_VIA=metadata (task 6362): the agent runs the release requests
+# of the instance metadata, so a release needs no SSH. Each file goes in by a
+# rename, so a running agent never reads a half-written file. `start`, never
+# `restart`: a release that the agent runs comes here (release.sh runs
+# bootstrap.sh), and a restart would stop the agent under its own run. The
+# agent restarts itself between two runs when its file changed.
+say "10. The release agent"
+install -d -m 0755 -o root -g root /usr/local/lib/aroh
+install -d -m 0755 -o root -g root /usr/local/lib/aroh/ops_sql
+for f in aroh-ops-agent.sh:ops-agent.sh remote_release.sh:remote_release.sh release_request.py:release_request.py \
+         ops_logs.py:ops_logs.py ops_flags.py:ops_flags.py ops_sql.sh:ops_sql.sh envfile.sh:envfile.sh \
+         ops_sql/agent_run_timings.sql:ops_sql/agent_run_timings.sql ops_sql/agent_run_summary.sql:ops_sql/agent_run_summary.sql \
+         ops_sql/member_changes.sql:ops_sql/member_changes.sql ops_pgurl.py:ops_pgurl.py \
+         ops_sql/router_steps.sql:ops_sql/router_steps.sql \
+         ops_sql/router_usage_summary.sql:ops_sql/router_usage_summary.sql; do
+  dst="/usr/local/lib/aroh/${f#*:}"; tmp="$(dirname "$dst")/.$(basename "$dst").new"
+  install -m 0755 -o root -g root "$GCP_DIR/${f%%:*}" "$tmp"
+  mv -f "$tmp" "$dst"
+done
+# The first test install (2026-12-17) named the unit aroh-release-agent. That
+# name matched the busy glob of remote_release.sh, so it goes.
+if [ -f /etc/systemd/system/aroh-release-agent.service ]; then
+  systemctl disable --now aroh-release-agent.service >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/aroh-release-agent.service /usr/local/lib/aroh/release-agent.sh
+fi
+install -m 0644 "$GCP_DIR/units/aroh-ops-agent.service" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable aroh-ops-agent.service >/dev/null 2>&1
+systemctl start aroh-ops-agent.service
+note "aroh-ops-agent: $(systemctl is-active aroh-ops-agent.service)"
 say "Bootstrap done"

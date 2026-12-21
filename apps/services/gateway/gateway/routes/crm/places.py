@@ -9,7 +9,8 @@ behind ``CRM_PLACES_ORGS`` (one reader, ``flags.places_allowed``).
 This module is the ONE writer of the ten place columns of migration 782 on
 ``crm_leads``, ``crm_contacts`` and ``crm_companies``. ``records.create_record``
 and ``records.patch_record`` call :func:`resolve`, so a place goes through the
-write path of a record and nothing else. It is also the one reader of the
+write path of a record. The one other write is a new lead of a web form, which
+takes :func:`form_place` (``form_lead._insert_lead``, CRX 11b-1). It is also the one reader of the
 place filters (:func:`list_filters`, through ``core.extra_filters``) and the one
 builder of ``place`` on a read (:func:`attach`).
 
@@ -427,6 +428,33 @@ async def resolve(
     return plan_place(typed, stored_place(row), gstin)
 
 
+# ── A web form (CRX 11b-1) ──────────────────────────────────────────────────
+
+
+async def on_for_form(db: Any) -> bool:
+    """True when a web form of this org may ask for a PIN code: on the flag, and
+    not for a Mirror CRM. Off the flag no SQL runs."""
+    return _on() and not await is_mirror_mode(db, current_tenant())
+
+
+async def form_place(db: Any, pin: Any) -> dict[str, Any]:
+    """The place columns of a new lead whose web form gave the PIN code *pin*.
+
+    A PIN of India that the lookup knows fills the place (rule 2). A visitor
+    cannot repair a bad PIN, so a PIN that the lookup does not take is kept as
+    typed and fills nothing. ``place_source`` is ``form`` in both cases.
+    Returns ``{}`` off the flag, for a Mirror CRM and for an empty PIN."""
+    raw = "".join(ch for ch in str(pin or "") if unicodedata.category(ch) != "Cc")
+    kept = raw.replace(" ", "")[:TEXT_MAX]
+    if not kept or not await on_for_form(db):
+        return {}
+    try:
+        place = plan_place(clean_typed({"pin": kept}), stored_place(None))
+    except HTTPException:
+        return {"pin": kept, "place_source": "form"}
+    return {**place, "place_source": "form"}
+
+
 # ── A convert and a merge ───────────────────────────────────────────────────
 
 
@@ -516,6 +544,35 @@ async def _read(db: Any, table: str, ids: list[str]) -> dict[str, Any]:
     return {str(r.id): r for r in result.fetchall()}
 
 
+def export_cell(place: dict[str, Any] | None) -> str:
+    """The text of the Place column of a file: "Bengaluru, Karnataka". The twin of
+    ``lib/places.ts::placeCell``. The server holds no country names, so a
+    country outside India reads as its two-letter code."""
+    if not place:
+        return ""
+    parts = [p for p in (place.get("city"), place.get("state_name")) if p]
+    country = place.get("country_code")
+    if country and (country != "IN" or not parts):
+        parts.append("India" if country == "IN" else country)
+    return ", ".join(parts) if parts else (place.get("pin") or "")
+
+
+async def read_for_export(db: Any, entity: Entity, rows: list[dict[str, Any]]) -> bool:
+    """Put ``place`` on the rows of a file, and say whether the file gets the
+    Place column (CRX 11a-c). Off the flag, and for a Mirror CRM, no SQL runs and
+    the file is the file of before."""
+    if not _on() or await is_mirror_mode(db, current_tenant()):
+        return False
+    await attach(db, entity, rows)
+    return True
+
+
+def export_columns(columns: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+    """*columns* with Place before the owner, or last when there is no owner."""
+    at = next((i for i, (key, _) in enumerate(columns) if key == "owner_email"), len(columns))
+    return (*columns[:at], ("place", "Place"), *columns[at:])
+
+
 def hidden_columns(org: str | None, table: str) -> frozenset[str]:
     """The place columns of *table* that the full export leaves out: each of
     them for an org off the flag, so its file is the file of before."""
@@ -542,6 +599,8 @@ async def attach_written(db: Any, entity: Entity, row: Any, out: dict[str, Any])
 #: The parts of ``place.<part>``, and the column of each.
 _PARTS = {"place.country": "country_code", "place.state": "state_name", "place.city": "city"}
 _NONE_SQL = "({p}country_code IS NULL AND {p}state_name IS NULL AND {p}city IS NULL AND {p}pin IS NULL)"
+#: The SQL twin of :func:`has_place`: the rows that ``place=none`` leaves out.
+HAS_PLACE_SQL = f"NOT {_NONE_SQL.format(p='')}"
 
 
 def _parse_filters(pairs: Iterable[tuple[str, str]]) -> tuple[bool, dict[str, list[str]]]:
@@ -715,17 +774,20 @@ async def lookup_place(
 
 
 __all__ = [
+    "HAS_PLACE_SQL",
     "PLACE_COLUMNS",
     "attach",
     "attach_written",
     "carry",
     "clean_typed",
+    "form_place",
     "gstin_state_of",
     "has_place",
     "hidden_columns",
     "list_filters",
     "lookup_place",
     "merge_values",
+    "on_for_form",
     "plan_place",
     "resolve",
     "stored_place",

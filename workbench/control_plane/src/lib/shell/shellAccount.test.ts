@@ -345,9 +345,11 @@ describe("a member with no organization keeps the account acts", () => {
   it("the org-less screen draws OrglessAccounts", () => {
     const gate = code(read("components/AccessGate.tsx"));
     const arm = gate.slice(gate.indexOf("if (isOrgless(access))"), gate.indexOf("if (canSeePath(access, pathname))"));
-    expect(arm).toMatch(/<NoMembership /);
+    expect(arm).toMatch(/<NoMembership\b/);
     // Behind a press, because it names the other accounts of this browser (task 6025).
     expect(code(read("components/onboarding/NoMembership.tsx"))).toMatch(/\{showHeld && <OrglessAccounts \/>\}/);
+    // Task 6341: the Aroh chooser wraps the list in a centred box, so the press guards a block.
+    expect(code(read("components/onboarding/NoMembership.tsx"))).toMatch(/\{showHeld && \(\s*<div[^}]*<OrglessAccounts \/>/);
   });
 
   it("draws the account and Sign out, and no page that needs an org", () => {
@@ -456,6 +458,13 @@ describe("the push column of the foot menu (PUSH-ASK, task 4960)", () => {
   it("a failed Turn on says so", () => {
     const html = menu(view({ "asha@example.com": "off" }, { error: "This browser blocks notifications." }));
     expect(html).toMatch(/role="alert"[^>]*>This browser blocks notifications\.</);
+  });
+
+  it("a failed Turn on that names an address offers a Copy button (task 6379)", () => {
+    const rows = { "asha@example.com": "off" } as const;
+    const html = menu(view(rows, { error: "Open brave://settings/privacy.", errorCopy: "brave://settings/privacy" }));
+    expect(html).toContain("Copy address");
+    expect(menu(view(rows, { error: "No address here." }))).not.toContain("Copy address");
   });
 
   it("a tap calls turnOn with the account and its slot, and the busy row shows loading", () => {

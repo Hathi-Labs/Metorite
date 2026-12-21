@@ -217,7 +217,43 @@ export async function fetchPublicKey(): Promise<KeyAnswer> {
 
 export type EnableResult =
   | { ok: true }
-  | { ok: false; reason: "unsupported" | "denied" | "dismissed" | "unavailable" | "refused"; message: string };
+  | {
+      ok: false;
+      reason: "unsupported" | "denied" | "dismissed" | "unavailable" | "refused";
+      message: string;
+      /** An address that the member copies, because a page cannot link to it. */
+      copy?: string;
+    };
+
+/** Where Brave holds "Use Google services for push messaging". */
+export const BRAVE_PUSH_SETTINGS = "brave://settings/privacy";
+
+/** Brave adds `navigator.brave`. It ships with push messaging off. */
+function isBrave(): boolean {
+  return Boolean((navigator as Navigator & { brave?: { isBrave?: unknown } }).brave?.isBrave);
+}
+
+/** The browser made no subscription. A retry alone fails the same way, so the
+ * text names what the member changes first. */
+function subscribeFailed(): EnableResult {
+  if (isBrave()) {
+    return {
+      ok: false,
+      reason: "unavailable",
+      message:
+        `Brave has push messaging turned off. Open ${BRAVE_PUSH_SETTINGS}, turn on ` +
+        '"Use Google services for push messaging", restart Brave, then turn notifications on again.',
+      copy: BRAVE_PUSH_SETTINGS,
+    };
+  }
+  return {
+    ok: false,
+    reason: "unavailable",
+    message:
+      "This browser's push service did not accept the request. Allow push messaging in the browser " +
+      "settings, or use another browser. Then turn notifications on again.",
+  };
+}
 
 /**
  * True when another account of the switcher stays on this browser. Only then
@@ -272,21 +308,40 @@ export async function enablePush(
     return { ok: false, reason: "dismissed", message: "Notifications stay off. Tap again to allow them." };
   }
   const answer = await fetchPublicKey();
+  if (answer.kind === "error") return { ok: false, reason: "unavailable", message: unreachable() };
   if (answer.kind !== "key") {
     return { ok: false, reason: "unavailable", message: "Notifications are not set up on this server yet." };
   }
+  // Each step fails for its own cause, so each one has its own text.
+  let reg: ServiceWorkerRegistration;
   try {
     await navigator.serviceWorker.register(SERVICE_WORKER_URL, { scope: "/" });
-    const reg = await navigator.serviceWorker.ready;
+    reg = await navigator.serviceWorker.ready;
+  } catch {
+    return {
+      ok: false,
+      reason: "unavailable",
+      message:
+        `${productName()} could not start its background service in this browser. Allow site data, ` +
+        "and leave private mode if it is on. Then reload the page and turn notifications on again.",
+    };
+  }
+  let sub: PushSubscription;
+  let reuse: boolean;
+  try {
     const key = base64UrlToBytes(answer.key);
     const held = await reg.pushManager.getSubscription();
     // A subscription made with an older key cannot receive a push signed
     // with the new one, for ANY account. Replace it.
     if (held && !sameKey(held, key)) await held.unsubscribe();
-    const reuse = held !== null && sameKey(held, key);
-    const sub = reuse
-      ? held
+    reuse = held !== null && sameKey(held, key);
+    sub = reuse
+      ? held!
       : await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  } catch {
+    return subscribeFailed();
+  }
+  try {
     const res = await save({ ...sub.toJSON(), user_agent: navigator.userAgent });
     if (!res.ok) {
       // The server did not keep it. Unsubscribe only a subscription this tap
@@ -298,13 +353,18 @@ export async function enablePush(
       return {
         ok: false,
         reason: "refused",
-        message: typeof detail === "string" ? detail : `${productName()} could not save this device. Try again.`,
+        message: typeof detail === "string" ? detail : `${productName()} could not save this device. Reload the page, then turn notifications on again.`,
       };
     }
     return { ok: true };
   } catch {
-    return { ok: false, reason: "unavailable", message: "This browser could not turn notifications on. Try again." };
+    return { ok: false, reason: "unavailable", message: unreachable() };
   }
+}
+
+/** The request did not reach the server. */
+function unreachable(): string {
+  return `${productName()} could not reach the server. Check your connection, then turn notifications on again.`;
 }
 
 export const BLOCKED_MESSAGE =
@@ -417,6 +477,9 @@ export interface TestCounts {
 
 /** What the section says after "Send a test". */
 export function testMessage(status: number, counts: Partial<TestCounts> | null): { ok: boolean; message: string } {
+  if (status === 0) {
+    return { ok: false, message: `${productName()} could not reach the server. Check your connection, then send the test again.` };
+  }
   if (status === 429) return { ok: false, message: "A test notification is already on its way." };
   if (status === 503) return { ok: false, message: "Notifications are not set up on this server yet." };
   if (status < 200 || status >= 300 || !counts) {

@@ -38,7 +38,7 @@ import {
   type RuleBody,
 } from "./whoCanUse";
 import { connectGuideOf } from "./connectGuide";
-import { accessStateOf, linkDownloadOf, linkFlagOf, type AccessState } from "./connectorPairing";
+import { accessStateOf, linkDownloadMacosOf, linkDownloadOf, linkFlagOf, type AccessState } from "./connectorPairing";
 import {
   MODEL_FAILED,
   actMessage,
@@ -108,19 +108,31 @@ export function connectGuideOn(list: readonly Connection[] | null | undefined): 
   return (list as { connectGuide?: boolean } | null | undefined)?.connectGuide === true;
 }
 
+/** CONN-10c (task 6331): the words of the Add menu when the read of the computer signal failed. */
+export const LINK_FLAG_FAILED = "Connect a computer did not load. Reload the page to try again.";
+
 /**
  * LNK-4: true when `LINK_CONNECTOR_ORGS` holds the org of the session. The
- * connections read carries it. Any failure reads as false, so the Add menu
- * never shows an entry that the server did not offer.
+ * connections read carries it. A 404 (the route is dark) reads as false.
+ *
+ * CONN-10c (task 6331): any other failure THROWS. Before, a failed read gave
+ * false, and the Add menu hid "Connect a computer" with no word, also for an
+ * org on the flag. Now the cache holds the error, and the menu says that the
+ * entry did not load (`LINK_FLAG_FAILED`). The menu still never shows an entry
+ * that the server did not offer.
  */
 export async function getLinkConnectorsFlag(): Promise<boolean> {
+  let res: Response;
   try {
-    const res = await fetch("/api/integrations/connections", { cache: "no-store" });
-    if (!res.ok) return false;
-    return linkFlagOf(await res.json().catch(() => null));
+    res = await fetch("/api/integrations/connections", { cache: "no-store" });
   } catch {
-    return false;
+    throw new Error(LINK_FLAG_FAILED);
   }
+  if (res.status === 404) return false;
+  if (!res.ok) throw new Error(LINK_FLAG_FAILED);
+  const body: unknown = await res.json().catch(() => undefined);
+  if (body === undefined) throw new Error(LINK_FLAG_FAILED);
+  return linkFlagOf(body);
 }
 
 /**
@@ -133,6 +145,20 @@ export async function getLinkDownloadFlag(): Promise<boolean> {
     const res = await fetch("/api/integrations/connections", { cache: "no-store" });
     if (!res.ok) return false;
     return linkDownloadOf(await res.json().catch(() => null));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * CONN-11f: true when `LINK_DOWNLOAD_MACOS_ON` and `LINK_DOWNLOAD_ON` are on.
+ * Any failure reads as false, so no macOS button leads to a 404.
+ */
+export async function getLinkDownloadMacosFlag(): Promise<boolean> {
+  try {
+    const res = await fetch("/api/integrations/connections", { cache: "no-store" });
+    if (!res.ok) return false;
+    return linkDownloadMacosOf(await res.json().catch(() => null));
   } catch {
     return false;
   }

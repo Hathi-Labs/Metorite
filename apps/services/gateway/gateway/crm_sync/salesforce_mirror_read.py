@@ -29,7 +29,9 @@ is ONE transaction in the tenant session of the run:
 **The caps (MR7, MR9).** A filter has at most :data:`MAX_TERMS` terms. Each
 key is a field key of the object, and each key and value is a bound
 parameter. A read gives at most :data:`MAX_LIMIT` records. A count can add
-the sum of one number field (:data:`SUM_SHAPE`). Postgres cuts each
+the sum or the average of one number field, never both in one call. A value
+is a number by ``acb_common.jsonb_casts.number_of`` (DATA-3e), the rule of
+the dataset store too. Postgres cuts each
 value at :data:`CUT` characters, so a large value never leaves the database
 whole, and the answer names its full length. ``crm_field_defs`` keeps no
 field length, so the default fields leave out every ``textarea`` field, not
@@ -54,8 +56,10 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
+from acb_common import exact_mean, jsonb_casts
 from acb_common.db import tenant_session
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -111,6 +115,9 @@ TIMEOUT_SQL = "SET LOCAL statement_timeout = '5s'"
 LEFT_OUT_TYPES = frozenset({"textarea", "html", "base64", "encryptedstring"})
 #: The field types whose ``gte`` and ``lte`` compare as numbers.
 NUMBER_TYPES = frozenset({"double", "currency", "percent", "int", "long"})
+#: DATA-3c: the field types that take an average. A mean of rates has a
+#: meaning, so ``percent`` takes an average, though it takes no sum.
+AVERAGE_TYPES = NUMBER_TYPES
 #: The key of the currency code field of a multi-currency Salesforce org.
 CURRENCY_FIELD = "CurrencyIsoCode"
 #: The notes of a sum of a currency field (``Counted.sum_note``).
@@ -121,10 +128,6 @@ _OBJECT = re.compile(r"[A-Za-z0-9_]{1,80}")
 _KEY = re.compile(r"[A-Za-z0-9_]{1,80}")
 _NUMBER = r"^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$"
 _NUMBER_RE = re.compile(_NUMBER)
-#: CAPS-4: the shape of a value that a sum adds. No exponent and at most 38
-#: digits before the point, so no value overflows ``numeric``. Each other
-#: value is left out, and ``summed`` gives the count that the sum added.
-SUM_SHAPE = r"^-?[0-9]{1,38}(\.[0-9]{1,20})?$"
 _WORD = re.compile(r"[a-z0-9]{2,40}")
 _QUERY_CANCELED = "57014"
 _NO_TIME = "-infinity"
@@ -199,6 +202,21 @@ class Counted:
     #: For a sum of a currency field: :data:`NO_CURRENCY_FIELD` or
     #: :data:`BY_CURRENCY`. Empty for each other sum.
     sum_note: str = ""
+    #: DATA-3c: the number field of the average, or None for no average.
+    average_field: str | None = None
+    #: The mean of the plain numbers of all matching records, as exact text
+    #: with at most 6 places, or None when no value was a number. None for
+    #: :data:`BY_CURRENCY` too: that mean would mix currencies.
+    average: str | None = None
+    #: The values that the mean used.
+    averaged: int = 0
+    #: The mean and the count of used values of each group, in the order of
+    #: ``groups``.
+    group_averages: tuple[str | None, ...] = ()
+    group_averaged: tuple[int, ...] = ()
+    #: For an average of a currency field: :data:`NO_CURRENCY_FIELD` or
+    #: :data:`BY_CURRENCY`. Empty for each other average.
+    average_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -269,10 +287,16 @@ _COUNT_SQL = (
     "WHERE r.organization_id = CAST(:org AS uuid) AND r.ext_source = 'salesforce' "
     "AND r.module = :module{where}"
 )
-#: CAPS-4: the sum of one number field, over the same WHERE as the count.
-#: The key and the shape are bound parameters.
-_SUM_PART = ("CASE WHEN r.fields ->> :sum_key ~ :sum_shape "
-             "THEN CAST(r.fields ->> :sum_key AS numeric) END")
+#: CAPS-4: the number of one field, over the same WHERE as the count. The key
+#: is a bound parameter. DATA-3e (task 6340): the value is a number by the
+#: one rule of the dataset store, ``jsonb_casts.number_of`` with
+#: ``source=True``. A JSON number is a number. A JSON string is a number when
+#: it has the shape ``jsonb_casts.NUMBER_TEXT``. Each other value is NULL, so
+#: the sum leaves it out, and ``summed`` gives the count that the sum added.
+_MEASURE = jsonb_casts.number_of("r.fields", "CAST(:sum_key AS text)", source=True)
+#: :data:`_MEASURE` in a template of ``str.format``: each brace of the
+#: pattern doubled.
+_SUM_PART = _MEASURE.replace("{", "{{").replace("}", "}}")
 _SUM_SQL = (
     f"SELECT count(*) AS n, sum({_SUM_PART}) AS s, count({_SUM_PART}) AS summed "
     "FROM crm_module_records r "
@@ -293,6 +317,16 @@ _GROUPS_SUM_SQL = (
     "SELECT left(g.value, :cut) AS value, length(g.value) AS value_length, g.n, g.s FROM "
     "(SELECT r.fields ->> :group_key AS value, count(*) AS n, "
     f"sum({_SUM_PART}) AS s FROM crm_module_records r "
+    "WHERE r.organization_id = CAST(:org AS uuid) AND r.ext_source = 'salesforce' "
+    "AND r.module = :module{where} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT :most) g "
+    "ORDER BY g.n DESC, g.value"
+)
+#: DATA-3c: the groups of :data:`_GROUPS_SQL`, each with the sum and the
+#: count of its plain numbers. The mean is the one divided by the other.
+_GROUPS_AVERAGE_SQL = (
+    "SELECT left(g.value, :cut) AS value, length(g.value) AS value_length, g.n, g.s, "
+    "g.used FROM (SELECT r.fields ->> :group_key AS value, count(*) AS n, "
+    f"sum({_SUM_PART}) AS s, count({_SUM_PART}) AS used FROM crm_module_records r "
     "WHERE r.organization_id = CAST(:org AS uuid) AND r.ext_source = 'salesforce' "
     "AND r.module = :module{where} GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT :most) g "
     "ORDER BY g.n DESC, g.value"
@@ -618,9 +652,27 @@ async def read_records(caller: Any, sobject: Any, filters: Any = None, fields: A
 
 def _exact(value: Any) -> str | None:
     """A sum of Postgres as exact text with no exponent, or None for no sum."""
-    from decimal import Decimal
-
     return None if value is None else format(Decimal(str(value)), "f")
+
+
+def _mean(total: Any, used: Any) -> str | None:
+    """DATA-3c: *total* divided by *used*, as exact text with no exponent.
+    None when no value was a number. DATA-3e: the one mean of
+    ``acb_common.exact_mean``, which the dataset answer calls too."""
+    return exact_mean.mean_text(total, used)
+
+
+def _currency_note(kind: str, types: Mapping[str, str], group_by: Any) -> str:
+    """The note of a measure of a field of type *kind*. A ``currency`` field
+    on an object with :data:`CURRENCY_FIELD` gives :data:`MIXED_CURRENCY`,
+    unless *group_by* is that field."""
+    if kind != "currency":
+        return ""
+    if CURRENCY_FIELD not in types:
+        return NO_CURRENCY_FIELD
+    if group_by != CURRENCY_FIELD:
+        raise Refused(MIXED_CURRENCY)
+    return BY_CURRENCY
 
 
 def check_sum_field(sum_field: Any, defs: Sequence[Field],
@@ -640,22 +692,38 @@ def check_sum_field(sum_field: Any, defs: Sequence[Field],
         raise Refused(BAD_ARGUMENT)
     if kind == "percent":
         raise Refused(SUM_PERCENT)
-    if kind != "currency":
-        return sum_field, ""
-    if CURRENCY_FIELD not in types:
-        return sum_field, NO_CURRENCY_FIELD
-    if group_by != CURRENCY_FIELD:
-        raise Refused(MIXED_CURRENCY)
-    return sum_field, BY_CURRENCY
+    return sum_field, _currency_note(kind, types, group_by)
+
+
+def check_average_field(average_field: Any, defs: Sequence[Field],
+                        group_by: Any = None) -> tuple[str | None, str]:
+    """DATA-3c: the key of the average and its note, or ``(None, "")`` for
+    no average. The key must name a field of a type of
+    :data:`AVERAGE_TYPES`, else :data:`BAD_ARGUMENT`. The currency rule is
+    the rule of :func:`check_sum_field`."""
+    if average_field is None or average_field == "":
+        return None, ""
+    types = {d.key: d.type for d in defs}
+    kind = types.get(average_field) if isinstance(average_field, str) else None
+    if kind not in AVERAGE_TYPES:
+        raise Refused(BAD_ARGUMENT)
+    return average_field, _currency_note(kind, types, group_by)
 
 
 async def count_records(caller: Any, sobject: Any, filters: Any = None,
-                        group_by: Any = None, sum_field: Any = None) -> Counted:
+                        group_by: Any = None, sum_field: Any = None,
+                        average_field: Any = None) -> Counted:
     """The exact count of the records of *sobject* that match *filters*, and
     with *group_by* the :data:`MAX_GROUPS` largest groups and the rest
     (MR11). With *sum_field* (CAPS-4), the sum of that number field too, over
     all matching records and in each group. Postgres adds the values, so no
-    record leaves the database for the sum."""
+    record leaves the database for the sum.
+
+    DATA-3c: with *average_field*, the mean of that number field, over all
+    matching records and in each group. Postgres gives the sum and the count
+    of the plain numbers, and Python divides them. One call takes one
+    measure: *sum_field* and *average_field* together give
+    :data:`BAD_ARGUMENT`."""
     org = str(caller.organization_id or "")
     name = check_object(sobject)
     try:
@@ -669,21 +737,33 @@ async def count_records(caller: Any, sobject: Any, filters: Any = None,
                     not isinstance(group_by, str) or group_by not in {d.key for d in defs}):
                 raise Refused(BAD_ARGUMENT)
             summing, note = check_sum_field(sum_field, defs, group_by)
+            averaging, average_note = check_average_field(average_field, defs, group_by)
+            if summing and averaging:
+                raise Refused(BAD_ARGUMENT)
+            measured = summing or averaging
             where, params = _terms(terms, {d.key: d.type for d in defs})
             params.update(org=org, module=salesforce_mirror.module_of(name))
             whole: str | None = None
             summed = 0
-            if summing:
-                params.update(sum_key=summing, sum_shape=SUM_SHAPE)
+            mean: str | None = None
+            if measured:
+                params.update(sum_key=measured)
                 row = (await db.execute(text(_SUM_SQL.format(where=where)), params)).one()
-                total, whole, summed = int(row.n or 0), _exact(row.s), int(row.summed or 0)
+                total, summed = int(row.n or 0), int(row.summed or 0)
+                if summing:
+                    whole = _exact(row.s)
+                else:
+                    mean = _mean(row.s, summed)
             else:
                 total = int((await db.execute(
                     text(_COUNT_SQL.format(where=where)), params)).scalar() or 0)
             groups: list[tuple[Any, int]] = []
             sums: list[str | None] = []
+            means: list[str | None] = []
+            used: list[int] = []
             if group_by:
-                sql = _GROUPS_SUM_SQL if summing else _GROUPS_SQL
+                sql = (_GROUPS_SUM_SQL if summing else _GROUPS_AVERAGE_SQL if averaging
+                       else _GROUPS_SQL)
                 grouped = await db.execute(text(sql.format(where=where)), {
                     **params, "group_key": group_by, "cut": CUT, "most": MAX_GROUPS})
                 for r in grouped.fetchall():
@@ -691,6 +771,9 @@ async def count_records(caller: Any, sobject: Any, filters: Any = None,
                     groups.append((value, int(r.n)))
                     if summing:
                         sums.append(_exact(r.s))
+                    elif averaging:
+                        used.append(int(r.used or 0))
+                        means.append(_mean(r.s, r.used))
     except DBAPIError as exc:
         if _timeout(exc):
             raise Refused(TOO_SLOW) from None
@@ -699,8 +782,11 @@ async def count_records(caller: Any, sobject: Any, filters: Any = None,
                    group_by=group_by or None, groups=tuple(groups),
                    rest=total - sum(n for _v, n in groups) if group_by else 0,
                    sum_field=summing, sum=None if note == BY_CURRENCY else whole,
-                   summed=summed, group_sums=tuple(sums),
-                   sum_note=note)
+                   summed=summed if summing else 0, group_sums=tuple(sums),
+                   sum_note=note, average_field=averaging,
+                   average=None if average_note == BY_CURRENCY else mean,
+                   averaged=summed if averaging else 0, group_averages=tuple(means),
+                   group_averaged=tuple(used), average_note=average_note)
 
 
 __all__ = [

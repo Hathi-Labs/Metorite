@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { approveFailure, companiesNote, connectTitle, defaultForm, lookupFailure, programName, replaceWarning, successLine, type Lookup } from "../lib/connectorPairing";
 import { CONNECTOR_NOTICE_PARAGRAPHS } from "../lib/connectorNotice";
 import { ApproveStep, CodeStep, DoneStep } from "./ConnectorPairModal";
+import { DOWNLOAD_LABEL, DOWNLOAD_MACOS_LABEL } from "./ConnectorDownloadButton";
 
 const noop = () => undefined;
 const LOOKUP: Lookup = {
@@ -74,8 +75,26 @@ describe("the Download button (LNK-5)", () => {
   });
   it("shows a link to the address when the signal gives one", () => {
     const html = code({ downloadHref: "https://link.example.test/connectors/download/installer" });
-    expect(html).toContain(`Download the ${programName()}`);
+    // CONN-10b: one action has one label, the same in the app bar and in the guide.
+    expect(html).toContain(DOWNLOAD_LABEL);
     expect(html).toContain('href="https://link.example.test/connectors/download/installer"');
+  });
+  it("shows a second button for macOS beside the Windows one (CONN-11f)", () => {
+    const html = code({ downloadHref: "https://link.example.test/connectors/download/installer", downloadMacos: true });
+    expect(html).toContain(DOWNLOAD_MACOS_LABEL);
+    expect(DOWNLOAD_MACOS_LABEL).toBe("Download for macOS");
+    expect(html).toContain('href="https://link.example.test/connectors/download/installer-macos"');
+    expect(html.indexOf(DOWNLOAD_LABEL)).toBeLessThan(html.indexOf(DOWNLOAD_MACOS_LABEL));
+  });
+  it("shows no macOS button while the second signal is off", () => {
+    const html = code({ downloadHref: "https://link.example.test/connectors/download/installer", downloadMacos: false });
+    expect(html).toContain(DOWNLOAD_LABEL);
+    expect(html).not.toContain("macOS");
+    expect(code({ downloadHref: "https://link.example.test/connectors/download/installer" })).not.toContain("macOS");
+  });
+  it("shows no macOS button while the signal is off", () => {
+    expect(code({})).not.toContain("macOS");
+    expect(code({ downloadMacos: true })).not.toContain("macOS");
   });
   it("takes the signal from the page, so the box never appears after the dialog opens", () => {
     const src = readFileSync(join(__dirname, "ConnectorPairModal.tsx"), "utf-8");

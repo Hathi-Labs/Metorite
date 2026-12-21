@@ -2740,7 +2740,7 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # and who sees the project of the item, as capture_intake does.
     "check_known_bug": _pin("task_id"),
     # The CRM record writes.
-    "create_lead": _pin("lead_name email phone organization_name description"),
+    "create_lead": _pin("lead_name email phone organization_name description place"),
     "update_deal_status": _pin("deal_id stage lost_reason"),
     "log_activity": _pin("entity record_id activity_type subject body due_at"),
     "convert_lead": _pin("lead_id deal_name amount expected_close_date"),
@@ -2754,7 +2754,7 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     # open_world=True as each CRM write does, so a covered run holds it off.
     # CRM-M4a adds `kind` and `feeds`: a lead pipeline, and the deal pipeline
     # that it feeds. The card names both, so the pin takes them.
-    "crm_create_pipeline": _pin("name stages copy_from kind feeds change_feed"),
+    "crm_create_pipeline": _pin("name stages copy_from kind feeds change_feed new_name"),
     "crm_update_record": _pin("entity record_id fields"),
     "crm_update_task": _pin("activity_id completed due_at"),
     # CRM-M2e (task 3951): a stage, a lead status or a lost reason. Each card

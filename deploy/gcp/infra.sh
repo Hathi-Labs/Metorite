@@ -12,8 +12,17 @@
 #   bash deploy/gcp/infra.sh secrets       make each missing secret (no value printed)
 #   bash deploy/gcp/infra.sh dbuser        make the Cloud SQL user acb with its secret password
 #   bash deploy/gcp/infra.sh vm            make the VM. It deploys at its first boot
-#   bash deploy/gcp/infra.sh redeploy REF  point the VM at REF, then reset it
+#   bash deploy/gcp/infra.sh redeploy REF  point the VM at REF, then reset it (downtime)
+#   bash deploy/gcp/infra.sh release REF   build REF beside the live release, then
+#                                          switch, with NO VM restart (AROH-REL, RELEASE.md)
+#   bash deploy/gcp/infra.sh rollback      switch back to the previous release
 #   bash deploy/gcp/infra.sh status        read the VM, the rules and the secrets
+#   bash deploy/gcp/infra.sh logs SINCE [UNIT]  the allow-listed events of a unit
+#                                          (default acb-gateway), SINCE like 6h
+#   bash deploy/gcp/infra.sh sql TEMPLATE  one fixed read-only query
+#                                          (agent_run_timings, agent_run_summary)
+#   bash deploy/gcp/infra.sh restart UNIT  restart one live acb-* unit, then wait for its health
+#   bash deploy/gcp/infra.sh flags         the flag NAMES of the app .env, on or off (never a value)
 #   bash deploy/gcp/infra.sh psc           make the PSC endpoint of the Cloud SQL instance
 #   bash deploy/gcp/infra.sh configure [REF]  write the metadata of a VM that exists, attach
 #                                          its static IP. It never starts the VM. On
@@ -55,11 +64,18 @@ case "$conf" in gcp.conf|gcp.prod.conf) ;; *) fail "AROH_CONF must be gcp.conf o
 # Every setting comes from the file, never from the operator's shell: an
 # exported AROH_DEMO_EMAIL, for one, must not reach production's metadata
 # and then EXECUTIVE_EMAILS. So each inherited AROH_* name goes, except AROH_CONF.
-for v in $(compgen -v AROH_); do [ "$v" = AROH_CONF ] || unset "$v"; done
+# AROH_RELEASE_VIA stays too: it picks the channel, and it holds no value of
+# the stack (task 6362). The check below allows only ssh or metadata.
+for v in $(compgen -v AROH_); do case "$v" in AROH_CONF|AROH_RELEASE_VIA) ;; *) unset "$v" ;; esac; done
 # shellcheck source=deploy/gcp/gcp.conf
 . "$here/$conf"
 # Optional settings. gcp.prod.conf sets them, and gcp.conf leaves them out.
 AROH_SQL_ADDRESS_PREFIX="${AROH_SQL_ADDRESS_PREFIX:-10.41.}"
+# How `release` and `rollback` reach the VM (task 6362): ssh (IAP SSH, needs
+# the OS Login role on an OS Login VM) or metadata (aroh-ops-agent.sh,
+# needs only project rights). gcp.prod.conf sets metadata.
+AROH_RELEASE_VIA="${AROH_RELEASE_VIA:-ssh}"
+case "$AROH_RELEASE_VIA" in ssh|metadata) ;; *) fail "AROH_RELEASE_VIA must be ssh or metadata" ;; esac
 AROH_SQL_PSC_ADDRESS="${AROH_SQL_PSC_ADDRESS:-}"
 AROH_STATIC_IP_NAME="${AROH_STATIC_IP_NAME:-}"
 AROH_BASE_HOST="${AROH_BASE_HOST:-}"
@@ -67,12 +83,33 @@ AROH_DEMO_EMAIL="${AROH_DEMO_EMAIL:-}"
 AROH_SEED="${AROH_SEED:-}"
 AROH_DEPLOYMENT_LABEL="${AROH_DEPLOYMENT_LABEL:-}"
 AROH_EMAIL_OTP="${AROH_EMAIL_OTP:-}"
+# The Microsoft verified-domain check (task 6349): `on` renders
+# AUTH_MICROSOFT_REQUIRE_VERIFIED_DOMAIN=true. Arm it only after the Entra
+# app emits the optional claim xms_edov (README.md §5d).
+AROH_MICROSOFT_VERIFIED_DOMAIN="${AROH_MICROSOFT_VERIFIED_DOMAIN:-}"
 # The AI Router hop (task 5952): `on` renders ROUTER_SERVING_ENABLED=true.
 AROH_ROUTER_SERVING="${AROH_ROUTER_SERVING:-}"
+# Metorite parity (task 6346): `on` merges deploy/gcp/parity/metorite_flags.env
+# into the gateway env. AROH_DECIDE `on` merges parity/decide.env (Jev).
+AROH_METORITE_PARITY="${AROH_METORITE_PARITY:-}"
+AROH_DECIDE="${AROH_DECIDE:-}"
+# The WhatsApp link service (task 6398): `on` builds and runs it on the VM,
+# and renders its secret into the gateway env (deploy/gcp/wa_link.sh).
+AROH_WA_LINK="${AROH_WA_LINK:-}"
 # The Outlook connect (task 6209): `on` renders the two outlook-oauth-* secrets.
 AROH_OUTLOOK_CONNECT="${AROH_OUTLOOK_CONNECT:-}"
+# Public self-serve signup (task 6336): `on` renders SELF_SERVE_SIGNUP_ENABLED=true
+# for the workbench and the gateway.
+AROH_SELF_SIGNUP="${AROH_SELF_SIGNUP:-}"
+# The deployment-key arm (task 5999): `on` lets deploy.sh step 5b mint the box
+# key and arm it. AROH_CC_ARM_ORG is the tenant org of the org key (Dewin).
+AROH_CC_DEPLOYMENT_KEY="${AROH_CC_DEPLOYMENT_KEY:-}"
+AROH_CC_ARM_ORG="${AROH_CC_ARM_ORG:-}"
 # The members who may connect Gmail (task 5935), separated by ";".
 AROH_GMAIL_CONNECT_MEMBERS="${AROH_GMAIL_CONNECT_MEMBERS:-}"
+# Who may connect Gmail (task 6336): `members` (the default) means only the
+# list above. `all` means every member of every org, with no list.
+AROH_GMAIL_CONNECT="${AROH_GMAIL_CONNECT:-}"
 # The organizations that may reach CRM and Knowledge (task 5936), as org ids
 # separated by ";". Never "*": one box can serve more than one customer.
 AROH_CRM_ORGS="${AROH_CRM_ORGS:-}"
@@ -80,8 +117,22 @@ AROH_KNOWLEDGE_ORGS="${AROH_KNOWLEDGE_ORGS:-}"
 [[ "$AROH_SQL_ADDRESS_PREFIX" =~ ^10\.[0-9]{1,3}\.$ ]] || fail "AROH_SQL_ADDRESS_PREFIX must look like 10.41."
 case "$AROH_SEED" in ""|demo|none) ;; *) fail "AROH_SEED must be demo or none" ;; esac
 case "$AROH_EMAIL_OTP" in ""|on|off) ;; *) fail "AROH_EMAIL_OTP must be on or off" ;; esac
+case "$AROH_MICROSOFT_VERIFIED_DOMAIN" in ""|on|off) ;; *) fail "AROH_MICROSOFT_VERIFIED_DOMAIN must be on or off" ;; esac
 case "$AROH_ROUTER_SERVING" in ""|on|off) ;; *) fail "AROH_ROUTER_SERVING must be on or off" ;; esac
+case "$AROH_METORITE_PARITY" in ""|on|off) ;; *) fail "AROH_METORITE_PARITY must be on or off" ;; esac
+case "$AROH_DECIDE" in ""|on|off) ;; *) fail "AROH_DECIDE must be on or off" ;; esac
+case "$AROH_WA_LINK" in ""|on|off) ;; *) fail "AROH_WA_LINK must be on or off" ;; esac
+# Only the parity overlay opens TEAM_CHATS_CONNECT_ORGS on Aroh. With the
+# link on and the flag closed, the render writes no secret, and the service
+# holds each message (render_env.sh wa_door_gate). So refuse that pair here.
+[ "$AROH_WA_LINK" != on ] || [ "$AROH_METORITE_PARITY" = on ] \
+  || fail "AROH_WA_LINK=on needs AROH_METORITE_PARITY=on: only the parity overlay opens TEAM_CHATS_CONNECT_ORGS"
 case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must be on or off" ;; esac
+case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on or off" ;; esac
+case "$AROH_CC_DEPLOYMENT_KEY" in ""|on|off) ;; *) fail "AROH_CC_DEPLOYMENT_KEY must be on or off" ;; esac
+case "$AROH_GMAIL_CONNECT" in ""|members|all) ;; *) fail "AROH_GMAIL_CONNECT must be members or all" ;; esac
+[ -z "$AROH_CC_ARM_ORG" ] || [[ "$AROH_CC_ARM_ORG" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+  || fail "AROH_CC_ARM_ORG is not an org id"
 AROH_ACB_ENV="${AROH_ACB_ENV:-}"
 AROH_ORG_NAME="${AROH_ORG_NAME:-}"
 AROH_ORG_DOMAIN="${AROH_ORG_DOMAIN:-}"
@@ -191,6 +242,8 @@ sql_private_ip() {
 # go in only when the settings name them, so the test stack keeps its defaults.
 vm_metadata() {  # SQL_IP [REF]
   local m="block-project-ssh-keys=TRUE,aroh-repo=$AROH_REPO,aroh-ref=${2:-$AROH_REF},aroh-sql-host=$1"
+  # The release agent writes its state as guest attributes (task 6362).
+  m="$m,enable-guest-attributes=TRUE"
   m="$m,aroh-project=$AROH_PROJECT,aroh-secret-prefix=$AROH_SECRET_PREFIX"
   [ -z "$AROH_BASE_HOST" ] || m="$m,aroh-base-host=$AROH_BASE_HOST"
   [ -z "$AROH_DEMO_EMAIL" ] || m="$m,aroh-demo-email=$AROH_DEMO_EMAIL"
@@ -199,15 +252,34 @@ vm_metadata() {  # SQL_IP [REF]
   # Always written: `configure` merges keys (add-metadata) and never removes
   # one, so a key left out would keep an old `on` (AROH-8, task 5001).
   m="$m,aroh-email-otp=${AROH_EMAIL_OTP:-off}"
+  # The Microsoft verified-domain check (task 6349). Always written, for the
+  # same reason: `off` clears an old `on`.
+  m="$m,aroh-microsoft-verified-domain=${AROH_MICROSOFT_VERIFIED_DOMAIN:-off}"
   # The Gmail connect list (task 5935). Always written, for the same reason:
   # `none` clears an old list, and the render then turns Gmail off.
   m="$m,aroh-gmail-connect-members=${AROH_GMAIL_CONNECT_MEMBERS:-none}"
+  # Who may connect Gmail (task 6336). Always written: `members` clears an
+  # old `all`, and the render then goes back to the list.
+  m="$m,aroh-gmail-connect=${AROH_GMAIL_CONNECT:-members}"
   # The AI Router hop (task 5952). Always written, for the same reason:
   # `off` clears an old `on`, and the render then turns the hop off.
   m="$m,aroh-router-serving=${AROH_ROUTER_SERVING:-off}"
+  # Metorite parity and Jev decide (task 6346). Always written, for the same
+  # reason: `off` clears an old `on`, and the render then merges no overlay.
+  m="$m,aroh-metorite-parity=${AROH_METORITE_PARITY:-off}"
+  m="$m,aroh-decide=${AROH_DECIDE:-off}"
+  # The WhatsApp link service (task 6398). Always written, for the same
+  # reason: `off` clears an old `on`, and the deploy then stops the unit.
+  m="$m,aroh-wa-link=${AROH_WA_LINK:-off}"
+  # The deployment-key arm (task 5999). Always written, for the same reason:
+  # `off` clears an old `on`, and `none` clears an old org.
+  m="$m,aroh-cc-deployment-key=${AROH_CC_DEPLOYMENT_KEY:-off}"
+  m="$m,aroh-cc-key-org=${AROH_CC_ARM_ORG:-none}"
   # The Outlook connect (task 6209). Always written, for the same reason:
   # `off` clears an old `on`, and the render then blanks the two secrets.
   m="$m,aroh-outlook-connect=${AROH_OUTLOOK_CONNECT:-off}"
+  # Public signup (task 6336). Always written: `off` clears an old `on`.
+  m="$m,aroh-self-signup=${AROH_SELF_SIGNUP:-off}"
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
@@ -425,8 +497,10 @@ SECRETS=(
   "db-app-password:gen"
   "acb-master-key:gen"
   "gateway-internal-token:gen"
+  "gateway-operator-token:gen"
   "litellm-master-key:gen"
   "gateway-session-secret:gen"
+  "agent-edge-signing-key:gen"
   "auth-secret:gen"
   "cc-operator-token:gen"
   "cc-internal-token:gen"
@@ -445,6 +519,8 @@ SECRETS=(
   "gmail-oauth-secret:operator"
   "outlook-oauth-id:operator"
   "outlook-oauth-secret:operator"
+  "zoho-client-id:operator"
+  "zoho-client-secret:operator"
   "cc-org-key:operator"
 )
 
@@ -548,6 +624,18 @@ status() {
   gcloud compute firewall-rules list "${P[@]}" --filter="network~/$AROH_NETWORK\$ AND name~^aroh-" \
     --format='table(name,sourceRanges.list(),allowed[].map().firewall_rule().list(),targetTags.list())' || true
   gcloud secrets list "${P[@]}" --filter="name~$AROH_SECRET_PREFIX-" --format='value(name)' || true
+  # The VM itself, from its ops agent (task 6362): no SSH. Only when an agent
+  # answers, so the status of a stack without one stays as it was.
+  if [[ "$(ga_get agent | head -1)" == ready* ]]; then
+    say "The VM, from its ops agent (live sha, units, disk, memory, last AROH-* lines)"
+    local rc=0
+    RELEASE_OUT="$(mktemp)"; trap 'rm -f "${RELEASE_OUT:-}" "${REQ_FILE:-}"; rm -rf "${RUN_DIR:-}"' EXIT
+    vm_release_md status - - || rc=$?
+    [ -s "$RELEASE_OUT" ] || ga_get status aroh-ops
+    [ "$rc" = 0 ] || note "!! the status request ended with rc $rc"
+  else
+    note "no ops agent answers on $AROH_VM (the guest attribute aroh-release/agent is empty)"
+  fi
 }
 
 redeploy() {
@@ -556,12 +644,276 @@ redeploy() {
   ref="$(ref_for_conf "$ref")"
   mode=apply; check
   gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
-    --metadata="aroh-ref=$ref" --metadata-from-file=startup-script="$here/startup.sh"
+    --metadata="aroh-ref=$ref,enable-guest-attributes=TRUE" --metadata-from-file=startup-script="$here/startup.sh"
   # A reset is a hard restart. The VM holds no data (the database is Cloud
   # SQL), so nothing is lost. The startup script deploys $ref at boot.
   gcloud compute instances reset "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}"
   note "The VM restarts and deploys $ref. Follow it in the serial port:"
   note "gcloud compute instances tail-serial-port-output $AROH_VM --zone=$AROH_ZONE --project=$AROH_PROJECT"
+}
+
+# ── release / rollback: no VM restart (AROH-REL, task 6345) ─────────────────
+# The VM runs deploy/gcp/release.sh as a transient unit, over IAP SSH. This
+# side takes the Cloud SQL backup first (CLAUDE.md §3a rule 1), writes aroh-ref
+# so that a later boot deploys the same commit, and copies each AROH-* line
+# of the VM to Cloud Logging (log aroh-release). It never calls
+# `instances reset`, `stop` or `start`. RELEASE.md is the runbook.
+
+# The script that runs as root on the VM is deploy/gcp/remote_release.sh.
+# Over SSH this side sends it on stdin. Over metadata the agent on the VM runs
+# its own copy of it (aroh-ops-agent.sh).
+
+# vm_release CMD SHA BACKUP: run remote_release.sh on the VM over the channel
+# of AROH_RELEASE_VIA, keep its output in the file $RELEASE_OUT, and copy each
+# AROH-* line to Cloud Logging. Over SSH the file holds member addresses
+# (AROH-ORG), so it goes at the exit.
+vm_release() {
+  local rc=0 line
+  RELEASE_OUT="$(mktemp)"
+  trap 'rm -f "${RELEASE_OUT:-}" "${REQ_FILE:-}"; rm -rf "${RUN_DIR:-}"' EXIT
+  if [ "$AROH_RELEASE_VIA" = metadata ]; then
+    vm_release_md "$1" "$2" "$3" || rc=$?
+  else
+    gcloud compute ssh "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --tunnel-through-iap \
+      --command="sudo bash -s -- $1 $2 $3" < "$here/remote_release.sh" 2>&1 | tee "$RELEASE_OUT" || rc=$?
+  fi
+  grep -aE '^AROH-[A-Z-]+ ' "$RELEASE_OUT" | while IFS= read -r line; do
+    gcloud logging write aroh-release "$AROH_VM: $line" "${P[@]}" --severity=NOTICE >/dev/null 2>&1 \
+      || note "!! could not write to Cloud Logging: ${line:0:80}"
+  done
+  return "$rc"
+}
+
+# ga_get KEY [NS]: one guest attribute of the agent (NS/KEY, NS aroh-release
+# by default), or nothing. The whole value: a multi-line value is a list.
+ga_get() {
+  gcloud compute instances get-guest-attributes "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+    --query-path="${2:-aroh-release}/$1" --format='value(value)' 2>/dev/null || true
+}
+
+# serial_follow ID [PORT PREFIX]: print the new lines "aroh-release[ID]: ..."
+# of serial port 1 (or "PREFIX[ID]: ..." of PORT), without the prefix, from the
+# byte offset in $SERIAL_OFF (port 1) or $SERIAL2_OFF (another port). Only
+# whole lines count, so a line that the port still writes waits for the next call.
+serial_follow() {
+  local out port="${2:-1}" pre="${3:-aroh-release}" off
+  if [ "$port" = 1 ]; then off="$SERIAL_OFF"; else off="$SERIAL2_OFF"; fi
+  out="$(gcloud compute instances get-serial-port-output "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+    --port="$port" --start="$off" --format=json 2>/dev/null)" || return 0
+  python3 -I -c '
+import json, sys
+rid, off, prefix = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    print(off); sys.exit(0)
+data = (d.get("contents") or "").encode("utf-8", "replace")
+start = int(d.get("start") or off)
+if start > off:
+    sys.stderr.write("!! the serial port dropped %d bytes before this read (its buffer is about 1 MB)\n" % (start - off))
+cut = data.rfind(b"\n") + 1
+pre = "%s[%s]: " % (prefix, rid)
+for raw in data[:cut].decode("utf-8", "replace").splitlines():
+    line = raw.strip("\r")
+    i = line.find(pre)
+    if i >= 0:
+        sys.stderr.write(line[i + len(pre):] + "\n")
+print(start + cut)
+' "$1" "$off" "$pre" <<<"$out" 2> "$RUN_DIR/new" > "$RUN_DIR/off" || true
+  tee -a "$RELEASE_OUT" < "$RUN_DIR/new"
+  local next; next="$(cat "$RUN_DIR/off" 2>/dev/null)"
+  if [[ "$next" =~ ^[0-9]+$ ]]; then
+    if [ "$port" = 1 ]; then SERIAL_OFF="$next"; else SERIAL2_OFF="$next"; fi
+  fi
+  return 0
+}
+
+# vm_release_md CMD SHA BACKUP [FIELDS]: the metadata channel (task 6362). Write
+# the request, then follow serial port 1 and the guest attributes until the
+# agent says done. FIELDS is more JSON for logs and sql (task 6365), checked by
+# the caller, such as ,"since":"6h","unit":"acb-gateway". Their rows come on
+# serial port 2, read once the agent says done. It needs no SSH: setMetadata, getGuestAttributes and
+# getSerialPortOutput on the project.
+vm_release_md() {
+  local cmd="$1" sha="$2" backup="$3" fields="${4:-}" id agent st t0 rc="" taken=0
+  agent="$(ga_get agent | head -1)"
+  if [[ "$agent" == boot-wait* ]]; then
+    note "!! the boot deploy of $AROH_VM still runs. The agent takes requests after it. Wait, then run again. Nothing changed."
+    return 4
+  fi
+  if [[ "$agent" != ready* ]]; then
+    note "!! no release agent answers on $AROH_VM (the guest attribute aroh-release/agent is empty)."
+    note "   The agent comes with the boot of a commit that has it: run ONE redeploy (RELEASE.md §9.4). Nothing changed on the VM."
+    return 4
+  fi
+  st="$(ga_get state | head -1)"
+  case "$st" in *" running "*) note "!! a request runs on $AROH_VM ($st). Wait for it. Nothing changed."; return 3 ;; esac
+  RUN_DIR="$(mktemp -d)"
+  SERIAL_OFF="$(gcloud compute instances get-serial-port-output "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+    --port=1 --start=0 --format='value(next)' 2>/dev/null || echo 0)"
+  [[ "$SERIAL_OFF" =~ ^[0-9]+$ ]] || SERIAL_OFF=0
+  SERIAL2_OFF=0
+  if [ -n "$fields" ]; then
+    SERIAL2_OFF="$(gcloud compute instances get-serial-port-output "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+      --port=2 --start=0 --format='value(next)' 2>/dev/null || echo 0)"
+    [[ "$SERIAL2_OFF" =~ ^[0-9]+$ ]] || SERIAL2_OFF=0
+  fi
+  id="$(date -u +%Y%m%dT%H%M%SZ)-$cmd-${sha:0:12}"
+  REQ_FILE="$RUN_DIR/request.json"
+  # "by" names the operator with no e-mail address: project viewers read the
+  # console. The audit log of setMetadata holds the Google identity.
+  local by; by="$(printf '%s.%s' "$(id -un)" "$(hostname -s)" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-64)"
+  printf '{"id":"%s","cmd":"%s","sha":"%s","backup":"%s","at":%s,"by":"%s"%s}\n' \
+    "$id" "$cmd" "$sha" "$backup" "$(date +%s)" "$by" "$fields" > "$REQ_FILE"
+  note "request $id (agent: $agent)"
+  gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+    --metadata-from-file=aroh-release-request="$REQ_FILE" >/dev/null \
+    || { note "!! could not write the request. Nothing changed."; return 5; }
+  t0="$(date +%s)"
+  while :; do
+    sleep 5
+    serial_follow "$id"
+    st="$(ga_get state | head -1)"
+    case "$st" in
+      "$id done "*) rc="${st##* }"; sleep 3; serial_follow "$id"; break ;;
+      "$id "*) taken=1 ;;
+    esac
+    if [ "$taken" = 0 ] && [ $(( $(date +%s) - t0 )) -gt 180 ]; then
+      # Remove the key only while it still holds this id: a second operator
+      # may have written a newer request. Then read the state once more: the
+      # agent may have taken it just before the removal.
+      if gcloud compute instances describe "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+           --format='value(metadata.items.aroh-release-request)' 2>/dev/null | grep -qF "\"$id\""; then
+        gcloud compute instances remove-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --keys=aroh-release-request >/dev/null 2>&1 || true
+      fi
+      case "$(ga_get state | head -1)" in
+        "$id "*) taken=1; continue ;;
+      esac
+      note "!! the agent did not take request $id in 180 s. The request is removed, or the key holds another request now. The agent refuses $id after 15 min."
+      return 5
+    fi
+    if [ $(( $(date +%s) - t0 )) -gt 3600 ]; then
+      note "!! request $id runs for more than 60 min. It may still run: read the guest attribute aroh-release/state."
+      return 6
+    fi
+  done
+  # logs and sql: the rows on serial port 2, up to the end line of this id.
+  if [ -n "$fields" ]; then
+    local _
+    for _ in $(seq 1 60); do
+      serial_follow "$id" 2 aroh-ops
+      grep -q '^AROH-OPS-END ' "$RELEASE_OUT" && break
+      sleep 3
+    done
+    grep -q '^AROH-OPS-END ' "$RELEASE_OUT" \
+      || note "!! serial port 2 gave no end line. The agent says: $(ga_get result aroh-ops | head -1)"
+  fi
+  # The serial port can lose a line. The guest attribute holds the AROH-* lines.
+  if [ "$cmd" = release ] || [ "$cmd" = rollback ] && ! grep -q '^AROH-REMOTE ' "$RELEASE_OUT"; then
+    note "the serial port gave no AROH-REMOTE line. The AROH-* lines of the guest attribute:"
+    ga_get lines | tee -a "$RELEASE_OUT"
+  fi
+  rm -rf "$RUN_DIR"
+  [[ "$rc" =~ ^[0-9]+$ ]] || rc=99
+  return "$rc"
+}
+
+release() {
+  local ref="${1:?release needs a git ref, such as a commit SHA}" sha bid bstatus
+  [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "the ref '$ref' holds a character that is not allowed"
+  # A release always pins a sha, on test and on production (pin_ref).
+  sha="$(pin_ref "$ref")"
+  mode=apply; check
+  say "1. The Cloud SQL backup of $AROH_SQL_INSTANCE, before any migration"
+  gcloud sql backups create --instance="$AROH_SQL_INSTANCE" "${P[@]}" \
+    --description="aroh release ${sha:0:12}" >/dev/null \
+    || fail "the backup failed. Nothing changed on the VM."
+  read -r bid bstatus < <(gcloud sql backups list --instance="$AROH_SQL_INSTANCE" "${P[@]}" \
+    --filter="description='aroh release ${sha:0:12}'" --sort-by=~windowStartTime --limit=1 \
+    --format='value(id,status)' 2>/dev/null || true) || true
+  { [ "${bstatus:-}" = SUCCESSFUL ] && [[ "${bid:-}" =~ ^[0-9]+$ ]]; } \
+    || fail "the backup is not SUCCESSFUL (id '${bid:-none}', status '${bstatus:-none}'). Nothing changed on the VM."
+  printf 'AROH-BACKUP instance=%s id=%s status=%s sha=%s\n' "$AROH_SQL_INSTANCE" "$bid" "$bstatus" "$sha"
+  gcloud logging write aroh-release "$AROH_VM: AROH-BACKUP instance=$AROH_SQL_INSTANCE id=$bid status=$bstatus sha=$sha" \
+    "${P[@]}" --severity=NOTICE >/dev/null 2>&1 || note "!! could not write AROH-BACKUP to Cloud Logging"
+  say "2. The startup script of this checkout (aroh-ref stays until the switch)"
+  gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" \
+    --metadata-from-file=startup-script="$here/startup.sh" >/dev/null
+  say "3. release.sh on $AROH_VM, over $AROH_RELEASE_VIA"
+  local rc=0
+  vm_release release "$sha" "$bid" || rc=$?
+  ref_follows_live
+  [ "$rc" = 0 ] || fail "the release did not switch, or its after phase failed. Read the output above. The AROH-SWITCH line says which."
+}
+
+# ref_follows_live: aroh-ref names the commit that serves, so a boot deploys
+# what serves and never a refused commit. It reads the live folder from the
+# VM (AROH-LIVE), or over a new SSH call when the first one dropped.
+ref_follows_live() {
+  local live
+  live="$(tr -d '\r' < "$RELEASE_OUT" | sed -nE 's/^AROH-LIVE sha=([0-9a-f]{40})$/\1/p' | tail -1)"
+  if ! [[ "$live" =~ ^[0-9a-f]{40}$ ]] && [ "$AROH_RELEASE_VIA" = metadata ]; then
+    # The agent writes the live sha after each run, so it is safe to read
+    # only when no request runs.
+    case "$(ga_get state | head -1)" in
+      *" running "*) note "a request still runs on $AROH_VM. aroh-release/live is not read." ;;
+      *) live="$(ga_get live | head -1)" ;;
+    esac
+  elif ! [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
+    # The SSH session dropped. The release unit may still run, and the live
+    # folder changes at its switch. So read it only when no release runs:
+    # the VM prints "busy" while one does, and then nothing is written.
+    note "the SSH session gave no AROH-LIVE line. Reading the live folder once no release runs (up to 60 min)"
+    # shellcheck disable=SC2016  # the text runs on the VM
+    live="$(gcloud compute ssh "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --tunnel-through-iap \
+      --command='for i in $(seq 1 720); do [ -z "$(systemctl list-units --plain --no-legend --state=active,activating "aroh-release-[0-9]*")" ] && { basename "$(readlink /opt/acb/app)"; exit 0; }; sleep 5; done; echo busy' \
+      2>/dev/null | tr -d '\r' | tail -1 || true)"
+  fi
+  if [[ "$live" =~ ^[0-9a-f]{40}$ ]]; then
+    gcloud compute instances add-metadata "$AROH_VM" --zone="$AROH_ZONE" "${P[@]}" --metadata="aroh-ref=$live" >/dev/null \
+      || { note "!! could not write aroh-ref=$live. Set it by hand before any restart."; return 0; }
+    note "aroh-ref=$live: the commit that serves, so a later boot deploys it"
+  else
+    note "!! could not read the live commit of $AROH_VM. aroh-ref is NOT changed. Set it by hand to the live sha before any restart:"
+    note "   ssh, then readlink /opt/acb/app"
+  fi
+}
+
+# ops CMD ARG [UNIT]: logs and sql over the metadata channel (task 6365). The
+# rows print on stdout. They come from serial port 2, which project viewers
+# read, so the agent sends only allow-listed fields, through its redact filter.
+ops() {
+  local cmd="$1" fields rc=0
+  mode=apply; check
+  case "$cmd" in
+    logs)
+      [[ "${2:-}" =~ ^[1-9][0-9]{0,3}[mhd]$ ]] || fail "logs SINCE [UNIT]: SINCE like 30m, 6h or 2d (at most 7d)"
+      [[ "${3:-acb-gateway}" =~ ^(acb|acb-[a-z-]+|caddy)$ ]] || fail "logs: UNIT is acb, acb-* or caddy"
+      fields=",\"since\":\"$2\",\"unit\":\"${3:-acb-gateway}\"" ;;
+    sql)
+      [[ "${2:-}" =~ ^[a-z_]{1,64}$ ]] || fail "sql TEMPLATE: agent_run_timings, agent_run_summary, member_changes, router_steps or router_usage_summary"
+      fields=",\"template\":\"$2\"" ;;
+    restart)
+      [[ "${2:-}" =~ ^(acb|acb-[a-z-]+)$ ]] || fail "restart UNIT: acb or an acb-* unit, such as acb-gateway"
+      fields=",\"unit\":\"$2\"" ;;
+    flags)
+      fields=",\"what\":\"names\"" ;;
+  esac
+  [ "$AROH_RELEASE_VIA" = metadata ] || [[ "$(ga_get agent | head -1)" == ready* ]] \
+    || fail "$cmd needs the ops agent of $AROH_VM (RELEASE.md §11)"
+  say "$cmd on $AROH_VM, over metadata (rows from serial port 2)"
+  RELEASE_OUT="$(mktemp)"; trap 'rm -f "${RELEASE_OUT:-}" "${REQ_FILE:-}"; rm -rf "${RUN_DIR:-}"' EXIT
+  vm_release_md "$cmd" - - "$fields" || rc=$?
+  [ "$rc" = 0 ] || fail "$cmd ended with rc $rc. Read the output above."
+}
+
+rollback() {
+  local rc=0
+  mode=apply; check
+  say "Rollback on $AROH_VM, over $AROH_RELEASE_VIA"
+  vm_release rollback - - || rc=$?
+  ref_follows_live
+  [ "$rc" = 0 ] || fail "the rollback did not switch. Read the output above."
 }
 
 case "$cmd" in
@@ -575,5 +927,11 @@ case "$cmd" in
   psc)      mode=apply; check; psc ;;
   configure) mode=apply; check; configure "${1:-}" ;;
   redeploy) redeploy "${1:-}" ;;
-  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status or redeploy." ;;
+  release)  release "${1:-}" ;;
+  rollback) rollback ;;
+  logs)     ops logs "${1:-}" "${2:-}" ;;
+  sql)      ops sql "${1:-}" ;;
+  restart)  ops restart "${1:-}" ;;
+  flags)    ops flags ;;
+  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, dbuser, psc, vm, configure, status, redeploy, release, rollback, logs, sql, restart or flags." ;;
 esac

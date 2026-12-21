@@ -287,6 +287,14 @@ const stubIo: MapIo = {
       return { ...countAnswer(0), mode: "unplaced", points: rows, bubbles: [] };
     }
     const seen = ask.bbox ? WIRE.filter((p) => inBounds(p.lat!, p.lng!, ask.bbox!)) : WIRE;
+    if (ask.inview) {
+      // `failview=1`: each list read fails until the page sets `__viewOk` (the answer is read again on each move).
+      if (params.get("failview") === "1" && !(window as unknown as { __viewOk?: boolean }).__viewOk) throw new Error("the list read fails");
+      // The records of the box, a page of 40 at a time, in the order of the gateway (name, id).
+      const ordered = [...seen].sort((x, y) => x.name.localeCompare(y.name) || x.id.localeCompare(y.id));
+      const at = ask.offset ?? 0;
+      return { ...countAnswer(seen.length), mode: "inview", points: ordered.slice(at, at + 40), bubbles: [] };
+    }
     if (seen.length <= LIMIT) return { ...countAnswer(seen.length), mode: "points", points: seen, bubbles: [] };
     const cell = cellDegreesFor(ask.zoom ?? 3);
     const cells = new Map<string, MapBubbleWire & { sl: number; sg: number }>();
@@ -370,6 +378,8 @@ function LayoutHarness() {
           log("select", ids.length);
           setPicked(ids);
         }}
+        selectedIds={picked}
+        onLogCall={(id) => log("logcall", id)}
         mobile={params.get("mobile") === "1"}
       />
     </div>
@@ -443,6 +453,27 @@ const CARD_VALUES: Record<string, unknown> = {
   leftout: {
     id: "card-leftout", title: "Sales by state", basemap: "outline", entity: "", not_on_map: 0, left_out: 2, markers: [],
     regions: { "IN-KA": 120, "IN-KL": 12 }, region_names: { "IN-KA": "Karnataka", "IN-KL": "Kerala" },
+  },
+};
+
+/** A winding road from Bengaluru to Chennai with 3,000 points, for the route card (MAPS-2 slice B). */
+const ROUTE_POINTS: [number, number][] = Array.from({ length: 3000 }, (_, i) => {
+  const t = i / 2999;
+  return [77.59 + t * 2.68 + Math.sin(t * 40) * 0.02, 12.97 + t * 0.11 + Math.sin(t * 25) * 0.05] as [number, number];
+});
+/** The route card: the value of a `map_card` event of `map_route`, with 30 steps cut to 20. */
+CARD_VALUES.route = {
+  id: "card-route", title: "Road route", basemap: "street", entity: "", not_on_map: 0, regions: {},
+  markers: [
+    { id: "from", lat: 12.97, lng: 77.59, label: "Bengaluru depot" },
+    { id: "to", lat: 13.08, lng: 80.27, label: "Chennai plant" },
+  ],
+  route: {
+    line: encodeLine(ROUTE_POINTS), distance_m: 346_000, duration_s: 22_320, provider: "openrouteservice", step_count: 30,
+    steps: Array.from({ length: 20 }, (_, n) => ({
+      text: n % 5 === 0 ? "Turn left onto a road with a very long name that goes on and on past the end of the card width" : `Keep right at the fork ${n + 1}`,
+      road: n % 2 ? `NH ${44 + n}` : "", distance_m: 400 + n * 37, duration_s: 30,
+    })),
   },
 };
 

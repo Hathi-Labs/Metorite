@@ -1,0 +1,323 @@
+"""The log filter of the Aroh ops agent, command `logs` (AROH-OPS, task 6365).
+
+aroh-ops-agent.sh pipes ``journalctl -u UNIT --since @T -o cat`` into
+``python3 -I ops_logs.py MAX_LINES`` and sends the output, through redact(),
+to serial port 2. Project VIEWERS read that port, so this filter keeps only:
+
+- a line whose event is on EVENTS (the events that the Metorite eval parsed,
+  so the two products compare line for line), and of that line
+- each field with a number as its value, and
+- the fields of TEXT_FIELDS, when the value is a short plain word.
+
+Every other line and field goes: no message text, no prompt, no address, no
+id of a person or an organization. A line is printed as
+``<time> <event> k=v k=v``. The last line is ``AROH-LOGS-SUMMARY read=N kept=N``.
+
+The gateway logs through structlog, as console text with colour codes
+(``2026-12-17T01:00:00Z [info     ] agent.run_timing  ms=812 tools=3``) or as
+JSON (``LOG_FORMAT=json``). The filter reads both.
+Fence: tests/unit/test_aroh_release_agent.py.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+import sys
+
+EVENTS = frozenset({
+    "agent.stream_run_start", "executor.setup_steps_ms", "mcp.schema_budget", "mcp.attached",
+    "ai_route.chosen", "ai_route.turn_kind", "tool_result.size", "agent.run_timing",
+    "native_session.saved", "decide.decided", "decide.unavailable", "db.background_slot_timeout",
+    # Task 6395: why a chat run failed. `run_error` names the code that the
+    # member saw (`permission` is "Not allowed") and the class that failed.
+    # `acb_llm.router_refused` names the status of a Router refusal, and its
+    # free text becomes one fixed slug, `refusal` (see REFUSALS).
+    "run_error", "acb_llm.router_refused",
+    # The gateway's /v1 relay to the Router: the status of each call, timed.
+    "v1.router_stream_refused", "v1.router_stream_served", "v1.router_served",
+    "v1.router_unavailable",
+    # Task 6367: the limits of one chat answer. Only the counts, the depth,
+    # the USD and the agent word leave. The chain and the target go.
+    "chat.handoff_refused", "chat.step_limit_reached", "chat.spend_limit_reached",
+    "chat.spend_unpriced",
+    # Task 6395: the gateway's best-effort member mirror onto the Console. A
+    # refusal there leaves the person with no Console membership, and then
+    # every Router call for them answers 403. Only the status number stays.
+    "member_invite_console_refused", "member_invite_console_status_mismatch",
+    "member_invite_console_unavailable", "member_invite_console_failed",
+    "member_remove_console_refused", "member_remove_console_unavailable",
+    "member_remove_console_failed", "member_remove_console_owner_transferred",
+})
+# Text fields that the order names (task 6362 comment f8414acd), plus the
+# route words. The value must be a short plain word, or the field goes.
+TEXT_FIELDS = frozenset({
+    "agent", "tier", "request", "model", "turn_kind", "route", "kind",
+    # Task 6395: the run error code, the class name, the step, the Router tier,
+    # and the slug that REFUSALS makes. Each must still be one plain word.
+    "code", "error_type", "where", "router_tier", "refusal",
+})
+# Task 6395: the free text of a Router refusal (`router_detail`) never leaves
+# the VM. Only the slug of the first prefix that matches leaves, else `other`.
+# The prefixes are the fixed refusals of customer_console/auth.py and main.py.
+REFUSALS = (
+    ("this member holds no ", "app_unseated"),
+    ("a deployment key must send a PROVEN member", "member_unproven"),
+    ("a deployment key must send X-CC-Member", "member_missing"),
+    ("no organization for this member", "no_org"),
+    ("deployment key lacks", "key_capability"),
+    ("Forbidden", "forbidden"),
+    # Task 6395: the Console's member and seat admin doors, as the gateway's
+    # member_*_console_refused warning carries them in `body`.
+    ("the acting member is not an admin on this deployment", "actor_not_on_deployment"),
+    ("the acting member is not an active admin", "actor_not_active"),
+    ("the acting member belongs to more than one organization", "actor_many_orgs"),
+)
+# Task 6408: why the gateway's /v1 door could not reach the Router. The
+# `error` text of ANY kept event (v1.router_unavailable and the
+# member_*_console_unavailable/_failed warnings) leaves only as one of these
+# fixed slugs (error_kind=...). Any other text leaves nothing.
+ROUTER_ERRORS = (
+    ("unwired", "unwired"),
+    ("this box presents a deployment key, which needs the acting member", "member_missing"),
+    ("this box presents a deployment key, and the acting member is not proven", "member_unproven"),
+    ("stream_empty", "stream_empty"),
+    ("stream_never_opened", "stream_never_opened"),
+)
+HTTP_ERROR = re.compile(r"HTTP ([1-5][0-9]{2})$")
+
+
+def error_kind(value: object) -> str | None:
+    """The fixed slug of a gateway Router error text, or None. Never the text."""
+    if not isinstance(value, str):
+        return None
+    text = value.replace("\\'", "'").replace('\\"', '"').strip().strip("'\"")
+    for prefix, slug in ROUTER_ERRORS:
+        if text.startswith(prefix):
+            return slug
+    m = HTTP_ERROR.match(text)
+    if m:
+        return "http_" + m.group(1)
+    return None
+
+
+# The body of a Console refusal is a dict text: {'detail': '<text>'}.
+DETAIL = re.compile(r"""^\{\s*['"]detail['"]\s*:\s*['"]([^'"]{1,200})""")
+ORG_STATE = re.compile(r"organization is ([a-z_]{1,20})(?:$|;)")
+REASON = re.compile(r"""['"]reason['"]\s*:\s*['"]([a-z_]{1,40})['"]""")
+# Task 6395: a uvicorn access line of the Console Router door, such as
+# `INFO:     127.0.0.1:5012 - "POST /v1/chat/completions HTTP/1.1" 403 Forbidden`.
+# It becomes `- http.status method=POST path=/v1/chat/completions status=403`.
+# The address goes. Only the fixed Router doors of customer_console/main.py,
+# and the fixed member and seat admin doors (task 6395), leave, so no name or
+# id in a path can leave.
+ACCESS = re.compile(
+    r'"(POST) (/v1/(?:chat/completions|audio/transcriptions|images/generations|audio/speech|embeddings|decide)'
+    r'|/registry/(?:members|members/remove|seats))'
+    r' HTTP/[0-9.]+" ([1-5][0-9]{2})(?:\s|$)'
+)
+# Task 6395: the Console Router logs a refusal through stdlib logging with no
+# handler, so journald holds only the bare name, with no time and no field.
+# Only these fixed names leave, as `- console.warning name=<name>`.
+CONSOLE_WARNINGS = frozenset({
+    "deployment_key.app_unseated", "deployment_key.member_unproven",
+    "deployment_key.capability_refused", "router.run_ceiling_tripped",
+    "router.build_cap_tripped", "router.refusal_slug_unknown",
+    "console.refusal_audit_failed",
+})
+# The console form quotes a value with a space: error='a b; model=x'. Each
+# quoted value is cut out whole, escapes included, BEFORE PAIR runs, so no
+# k=v inside free text becomes a field (task 6395 review). A quote that does
+# not close ends the line: the rest goes.
+QUOTED = re.compile(
+    r"""([A-Za-z_][A-Za-z0-9_]{0,63})=('(?:[^'\\\n]|\\.){0,4000}'|"(?:[^"\\\n]|\\.){0,4000}")"""
+)
+OPEN_QUOTE = re.compile(r"""=['"]""")
+# Fields that list names a tenant may choose (an MCP server, a tool). Only
+# their count leaves the VM, plus the sum of a name -> number dict (task 6366).
+COUNT_FIELDS = frozenset({"servers", "tools", "always_confirm", "read_only_key"})
+WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,79}")
+NUMBER = re.compile(r"-?[0-9]{1,15}(\.[0-9]{1,6})?")
+# A field that names a person, an organization or a session goes, even with a
+# number as its value.
+DROP = re.compile(r"(^|_)(id|ids|user|users|email|org|organization|tenant|member|session|thread|name)$")
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+CONSOLE = re.compile(r"^(\S+(?: [0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]+)?)?)\s+\[\s*[a-z]+\s*\]\s+(\S+)\s*(.*)$")
+PAIR = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63})=(\S+)")
+# A dict or a list value of the console form, such as servers={'gmail': 812}.
+BRACKET = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63})=(\{[^{}]{0,2000}\}|\[[^\[\]]{0,2000}\])")
+
+
+def refusal_slug(detail: object, *, reason: bool = True) -> str:
+    """The fixed slug of a Router refusal text. Never the text itself.
+
+    *reason* False skips the free `reason` key (task 6395): a Console body
+    leaves only as a listed prefix, an org state or `other`.
+    """
+    if not isinstance(detail, str):
+        return "other"
+    # The console renderer escapes a quote inside a quoted value (\' or \").
+    text = detail.replace("\\'", "'").replace('\\"', '"').strip().strip("'\"")
+    if not text:
+        return "none"
+    m = DETAIL.match(text)
+    if m:
+        text = m.group(1).strip()
+    for prefix, slug in REFUSALS:
+        if text.startswith(prefix):
+            return slug
+    m = ORG_STATE.match(text)
+    if m:
+        return "org_" + m.group(1)
+    m = REASON.search(text) if reason else None
+    if m:
+        return m.group(1)
+    return "other"
+
+
+def _num(v: object) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _count(key: str, value: object) -> list[str]:
+    """A name list or a name -> number dict becomes KEY_n (and KEY_sum).
+    A plain number stays: it is already a count."""
+    if _num(value):
+        return [f"{key}={value}"]
+    if isinstance(value, str) and NUMBER.fullmatch(value.strip("'\"")):
+        return [f"{key}={value.strip(chr(39) + chr(34))}"]
+    if isinstance(value, dict):
+        out = [f"{key}_n={len(value)}"]
+        nums = [v for v in value.values() if _num(v)]
+        if nums and len(nums) == len(value):
+            out.append(f"{key}_sum={sum(nums):g}")
+        return out
+    if isinstance(value, list):
+        return [f"{key}_n={len(value)}"]
+    if isinstance(value, str):
+        value = value.strip("'\"")
+        return [f"{key}_n={len([p for p in value.split(',') if p])}"]
+    return []
+
+
+def _pairs(key: str, value: object) -> list[str]:
+    if key == "refusal":
+        return []  # only REFUSALS makes this field
+    if key == "router_detail":
+        return [f"refusal={refusal_slug(value)}"]
+    if key == "error_kind":
+        return []  # only ROUTER_ERRORS makes this field
+    if key == "error":
+        # Task 6408: a gateway Router error leaves as a fixed slug, or not at all.
+        kind = error_kind(value)
+        return [] if kind is None else [f"error_kind={kind}"]
+    if key == "body":
+        # Task 6395: `body` is the Console's answer in the gateway's member
+        # mirror warnings. Only a listed slug leaves, never the text.
+        return [f"refusal={refusal_slug(value, reason=False)}"]
+    if DROP.search(key):
+        return []
+    if key in COUNT_FIELDS:
+        return _count(key, value)
+    kept = _keep(key, value)
+    return [] if kept is None else [f"{key}={kept}"]
+
+
+def _keep(key: str, value: object) -> str | None:
+    if DROP.search(key):
+        return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        value = str(value)
+    if isinstance(value, dict):
+        # A dict keeps no names: its count and, when all numbers, its sum.
+        nums = [v for v in value.values() if _num(v)]
+        if value and len(nums) == len(value):
+            return f"n:{len(value)},sum:{sum(nums):g}"
+        return None
+    if isinstance(value, list):
+        if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
+            return ",".join(str(v) for v in value) if value else None
+        if key in TEXT_FIELDS and all(isinstance(v, str) and WORD.fullmatch(v) for v in value):
+            return ",".join(value) if value else None
+        return None
+    if not isinstance(value, str):
+        return None
+    value = value.strip("'\"")
+    if NUMBER.fullmatch(value):
+        return value
+    if key in TEXT_FIELDS and WORD.fullmatch(value):
+        return value
+    return None
+
+
+def parse(line: str) -> str | None:
+    """One journal line in, one kept line out (or None)."""
+    line = ANSI.sub("", line).strip()
+    if not line:
+        return None
+    if line in CONSOLE_WARNINGS:
+        return f"- console.warning name={line}"
+    m = ACCESS.search(line)
+    if m and not line.startswith("{") and not CONSOLE.match(line):
+        return f"- http.status method={m.group(1)} path={m.group(2)} status={m.group(3)}"
+    fields: list[tuple[str, object]]
+    if line.startswith("{"):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(d, dict):
+            return None
+        event, ts = d.get("event"), d.get("timestamp", "-")
+        fields = [(k, v) for k, v in d.items() if k not in ("event", "timestamp", "level")]
+    else:
+        m = CONSOLE.match(line)
+        if not m:
+            return None
+        ts, event, rest = m.group(1), m.group(2), m.group(3)
+        fields = []
+        # Quoted free text goes first, so no list, dict or k=v inside it is
+        # read as a field (task 6395 review).
+        for k, v in QUOTED.findall(rest):
+            fields.append((k, v[1:-1]))
+        rest = QUOTED.sub(" ", rest)
+        cut = OPEN_QUOTE.search(rest)
+        if cut:
+            rest = rest[:cut.start()]
+        for bm in BRACKET.finditer(rest):
+            try:
+                fields.append((bm.group(1), ast.literal_eval(bm.group(2))))
+            except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+                # A value that does not parse may be split text: the rest goes.
+                rest = rest[:bm.start()]
+                break
+        rest = BRACKET.sub(" ", rest)
+        fields += [(k, v) for k, v in PAIR.findall(rest)]
+    if not isinstance(event, str) or event not in EVENTS:
+        return None
+    ts = ts.replace(" ", "T", 1) if isinstance(ts, str) else ts
+    ts = ts if isinstance(ts, str) and re.fullmatch(r"[0-9T:.,+Z-]{8,40}", ts) else "-"
+    kept = [p for k, v in fields for p in _pairs(k, v)]
+    return " ".join([ts, event, *kept])
+
+
+def main() -> int:
+    limit = int(sys.argv[1]) if len(sys.argv) > 1 else 4000
+    read = kept = 0
+    for raw in sys.stdin:
+        read += 1
+        out = parse(raw)
+        if out is None:
+            continue
+        kept += 1
+        if kept <= limit:
+            sys.stdout.write(out + "\n")
+    print(f"AROH-LOGS-SUMMARY read={read} kept={kept} printed={min(kept, limit)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

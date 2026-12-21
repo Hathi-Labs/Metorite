@@ -8,3 +8,6 @@ ab94c71d3a1e37daa3a780c387c8f06ecde8ed79:apps/services/wa_group_trial/contract/v
 # that merge scans it, because its base is older. The same test values, so the same reason.
 f3dd4e3324e3a70c3d03010bafded7f3a1173803:apps/services/wa_group_trial/contract/v2/vectors.json:generic-api-key:4
 f3dd4e3324e3a70c3d03010bafded7f3a1173803:apps/services/wa_group_trial/contract/v2/vectors.json:generic-api-key:5
+# Task 5999: AROH_CC_KEY_ORG held the tenant org id of Dewin, a uuid and not a key. The
+# name tripped generic-api-key. A later commit renamed it AROH_CC_ARM_ORG. The PR scan reads each commit.
+efc4a3f54f555cbe27cfce42b48a91a6caedef74:deploy/gcp/gcp.prod.conf:generic-api-key:133

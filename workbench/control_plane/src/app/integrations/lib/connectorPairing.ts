@@ -335,6 +335,17 @@ export function downloadUrl(b: Brand = brand()): string | null {
   return b.mcp_host ? `https://${b.mcp_host}/connectors/download/installer` : null;
 }
 
+/** CONN-11f: `LINK_DOWNLOAD_MACOS_ON` is on: the second boolean of the connections read. */
+export function linkDownloadMacosOf(body: unknown): boolean {
+  return (body as { link_download_macos?: unknown } | null)?.link_download_macos === true;
+}
+
+/** CONN-11f: the macOS package address, next to the Windows one. A query or a hash drops. */
+export function macosDownloadUrl(windowsUrl: string): string {
+  const cut = windowsUrl.search(/[?#]/);
+  return `${cut === -1 ? windowsUrl : windowsUrl.slice(0, cut)}-macos`;
+}
+
 /**
  * "Only these people" comes first (§3.8.8). `chosen` needs
  * `admin:access:manage`, so an admin without it gets Admins only and Everyone.
