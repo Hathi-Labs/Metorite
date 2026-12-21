@@ -1,5 +1,5 @@
 -- ============================================================================
--- 786_chat_message_org_created_idx.sql — the index of the usage report on
+-- 790_chat_message_org_created_idx.sql — the index of the usage report on
 -- `chat_message` (ORG-USAGE-2a, task 6260).
 --
 -- What: one partial btree index on `chat_message`.
@@ -50,7 +50,7 @@
 --
 -- Depends on: 02 (`chat_message`, with `role` and `created_at`).
 --
--- The number is taken at build time (R1): 786 on 2026-12-21. Check it again at
+-- The number is taken at build time (R1): 786 on 2026-12-21, and 790 at merge (main took 786 and 787). Check it again at
 -- merge (scripts/premerge.sh). The tests find this file by CONTENT
 -- (`idx_chat_message_org_created_user`), never by number.
 -- ============================================================================
