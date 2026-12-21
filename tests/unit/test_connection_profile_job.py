@@ -28,6 +28,8 @@ index of the ``jobs`` table does. The R8 suite proves that index.
   ``decide_features.ON_BOUND_S`` to 20.
 * B14: add ``organization_id`` to the payload of ``_enqueue``.
 * B15: queue the follow-up before ``hold``.
+* SEM-18b-1 (task 6384): drop the guard of ``queue_api_profile``, or drop
+  its call from one of the three API connect paths. Each turns its case red.
 """
 
 from __future__ import annotations

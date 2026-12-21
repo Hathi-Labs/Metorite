@@ -22,6 +22,9 @@ ref of ``list_bills``) is case 5 of ``test_data_fetch_r8.py``.
   ``test_an_org_template_saves_an_untrusted_draft`` goes red.
 * Send one request in ``profile_api``:
   ``test_no_request_leaves_the_box`` goes red.
+* Drop the trust mark check of ``datasets/fetch.with_refs``:
+  ``test_data_fetch.py::test_9_an_untrusted_model_gives_no_ref`` and case 5
+  of ``test_data_fetch_r8.py`` go red.
 """
 
 from __future__ import annotations
