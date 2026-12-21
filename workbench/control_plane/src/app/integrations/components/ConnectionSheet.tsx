@@ -20,6 +20,8 @@
  *
  * SEM-16a: an MCP row of an admin shows the data model under the chat part
  * (`McpModelSection`). The section draws nothing while its flag is off.
+ * SEM-18b-2: a served `api:` org row of an admin shows the same section,
+ * under the used-by part (`apiModelTarget`).
  *
  * IN-10a: a registry or MCP row shows "Used by": each app, workflow and skill
  * that the member may open, the count sentence, and a count of the rest. It
@@ -36,6 +38,7 @@ import { useViewMode } from "@/components/ViewModeProvider";
 import type { McpBrief, McpUse, PanelRead } from "../lib/mcpUse";
 import McpChatSection from "./McpChatSection";
 import McpModelSection from "./McpModelSection";
+import { apiModelTarget } from "../lib/mcpModel";
 
 import {
   APP_LABEL,
@@ -231,6 +234,7 @@ export function SheetBody({
   onAddOffice,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
+  const apiTarget = apiModelTarget(row);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
   const switchLocked = !onSwitches || savingSwitches;
   const offer = reconnectOffer(row, canManage);
@@ -326,7 +330,10 @@ export function SheetBody({
         />
       ) : null}
       {row.kind === "mcp" && canManage && chat && mcpName(row) ? (
-        <McpModelSection name={mcpName(row) ?? ""} label={row.label} canManage={canManage} />
+        <McpModelSection target={{ kind: "mcp", name: mcpName(row) ?? "" }} label={row.label} canManage={canManage} />
+      ) : null}
+      {canManage && apiTarget ? (
+        <McpModelSection target={apiTarget} label={rowLabel(row)} canManage={canManage} />
       ) : null}
       {plan.memberNote ? (
         <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground">{plan.memberNote}</p>

@@ -15,8 +15,17 @@
  *
  * The read hides each figure (`fill`, the sample size), so no word here
  * names one. Fence: `McpModelSection.test.tsx`.
+ *
+ * SEM-18b-2 (task 6385, `semantic_model.md` §10.15): the same panel shows
+ * the model of an API connection. A `ModelTarget` names the connection, and
+ * `modelBase` gives the one proxy path of each kind. An API row goes under
+ * `/api/integrations/api-model/{id}/model`, with the uuid of the registry
+ * row. The folder is not `api/[id]`, because `api/zoho_books` and
+ * `api/salesforce` are static folders there.
  */
 import { productName } from "@/lib/brand";
+
+import type { Connection } from "./connections";
 
 export type ModelSection = "code" | "ai" | "admin";
 export type ModelChange = "new" | "same";
@@ -59,7 +68,38 @@ export interface VerdictBody {
   verdict: ModelVerdict;
 }
 
-export const mcpModelKey = (name: string) => `integrations:mcp:${name}:model`;
+/** SEM-18b-2: the connection of the panel. An MCP server by its name, an API row by its uuid. */
+export type ModelTarget = { kind: "mcp"; name: string } | { kind: "api"; id: string };
+
+/** The proxy path of the model of *target*. Each segment is encoded. */
+export function modelBase(target: ModelTarget): string {
+  return target.kind === "mcp"
+    ? `/api/integrations/mcp/${encodeURIComponent(target.name)}/model`
+    : `/api/integrations/api-model/${encodeURIComponent(target.id)}/model`;
+}
+
+/** The cache key of the read of *target*. */
+export const modelKey = (target: ModelTarget) =>
+  target.kind === "mcp" ? `integrations:mcp:${target.name}:model` : `integrations:api:${target.id}:model`;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The statuses of an API row that the gateway serves (`profiler_api.SERVED_STATUSES`). */
+const SERVED: ReadonlySet<string> = new Set(["connected", "needs_reconnect"]);
+
+/**
+ * SEM-18b-2: the target of an API row, or `null`. The row is an `api:` org
+ * row of a served status, as the gateway rule `profiler_api.api_row_of`
+ * takes it. Its id is `api:<template>:<uuid>`, and the target holds the uuid.
+ */
+export function apiModelTarget(
+  row: Pick<Connection, "id" | "kind" | "provider" | "scope" | "status">,
+): ModelTarget | null {
+  if (row.kind === "mcp" || !row.provider.startsWith("api:")) return null;
+  if (row.scope !== "org" || !SERVED.has(row.status)) return null;
+  const prefix = `${row.provider}:`;
+  const id = row.id.startsWith(prefix) ? row.id.slice(prefix.length) : "";
+  return UUID.test(id) ? { kind: "api", id } : null;
+}
 
 export const MODEL_HEADING = "Data model";
 export const MODEL_FAILED = "The data model did not load.";

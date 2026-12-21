@@ -54,9 +54,12 @@ SEM-13e-3, and it is dark too. The owner chose option A of task
 connection, in §10.15. SEM-18b-1 (task 6384) is BUILT, dark behind
 `CONNECTION_MODEL_ORGS` (2026-12-21): `connections/profiler_api.py` makes the
 draft of an API connection from its template, with no request out. The three
-API connect paths queue it, and `with_refs` reads the trust mark. The rows
-SEM-18b-2 (task 6385) and SEM-18b-3 (task 6386) are open. Until SEM-18b-2,
-only a test approves an API draft.**
+API connect paths queue it, and `with_refs` reads the trust mark.
+SEM-18b-2 (task 6385) is BUILT, dark behind `CONNECTION_MODEL_ORGS`
+(2026-12-21): four routes under `/integrations/api/{connection_id}/model` and
+the section of the API connection sheet. An admin approves an API draft
+there. The flag flip waits for the owner preview (D218). SEM-18b-3 (task
+6386) is open.**
 
 **SEM-19a wrote the design in §10.12. SEM-19 (task 4185) is BUILT, dark
 behind `CONNECTION_MODEL_ORGS` (2026-12-06): the joins that the sample
@@ -772,7 +775,7 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-18a** (task 4571) | 3 | The design of SEM-18, docs only: §10.9. From the audit of SEM-18 (task 4184, 2026-11-30). The owner chose option A of task 4184 on 2026-11-30, and the design holds under it | `project-docs/specs/semantic_model.md` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, ste-lint, and a new audit of SEM-18a that says GO | SEM-13b |
 | **SEM-18b** (task 6339) | 3 | **The design is DONE (task 6339, 2026-12-17).** The profile of an API connection. §10.15 holds the design: the draft comes from the template alone, with verbatim keys and the column types of the set. The build is the three rows below | `project-docs/specs/semantic_model.md` (§10.15), `datasets.md` §6.1, the docstring of `tests/unit/test_data_fetch_r8.py` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, `test_index_completeness.py`, ste-lint | SEM-18 |
 | **SEM-18b-1** (task 6384) | 3 | **BUILT, dark (2026-12-21).** The draft of an API connection from its template, with no request out (§10.15). `profile()` takes an `api:` row, the job runs it, and the three connect paths queue it. `with_refs` gives no ref from a model with `untrusted_origin` true. Before this row, it ignored the mark. **Demo (task 5403):** after the approve, a `data_fetch` of `list_bills` keeps a ref on each projected column. The panel of SEM-18b-2 is the approve of the demo. **Done when** the five checks of §10.15 "Done when" pass, with the commands of §14 | `connections/profiler_api.py` (new: the body and the entry), `connections/profiler.py` (the API branch of `profile`), `connections/profile_trigger.py` (`queue_api_profile`), `routes/integrations_api_connect.py` (three calls), `datasets/fetch.py` (`with_refs` reads `untrusted_origin`), `tests/unit/test_connection_api_profile.py` (new), `test_data_fetch.py`, `test_data_fetch_r8.py` (case 5), `test_connection_profile_job.py` | HIGH (a tenant write from a worker, a trust mark) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_api_profile.py` (new: the body, the verbatim keys, the types of `columns_of`, the entry refusals, `same`, no request), `test_data_fetch.py` (an untrusted model gives no ref), `test_data_fetch_r8.py` case 5 (the ref of `list_bills`, org B gets none) | SEM-18b, DATA-3a-ref |
-| **SEM-18b-2** (task 6385) | 3 | The model panel of an API connection. The four routes of §10.14 take an `api:` row, and the API connection sheet shows the draft, Approve and "Read it again". **Demo (task 5403):** an admin opens Zoho Books, approves the draft, and the next `data_fetch` of `list_bills` keeps a ref on each column. **Done when** the R8 case approves through the route and the fetch gives the ref, a member without `integrations:manage` gets 403, the Vitest of the section passes, and the captures are on the task before the flag flip (D145, D218) | `routes/integrations.py` (four routes under `/integrations/api/{name}/model`), new proxies under `src/app/api/integrations/api-model/[name]/model/` (the static folders `zoho_books` and `salesforce` sit beside `api/[name]`), `McpModelSection.tsx`, `lib/mcpModel.ts`, `ConnectionSheet.tsx` | HIGH (fact writes) · UI · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_model_panel.py` and `_r8` (extended: an `api:` row), the Vitest of `McpModelSection` (an API row) | SEM-18b-1, SEM-16a |
+| **SEM-18b-2** (task 6385) | 3 | **BUILT, dark (2026-12-21). The flag flip waits for the owner preview (D218).** The model panel of an API connection. The four routes of §10.14 take an `api:` row, and the API connection sheet shows the draft, Approve and "Read it again" (§10.15.5). **Demo (task 5403):** an admin opens Zoho Books, approves the draft, and the next `data_fetch` of `list_bills` keeps a ref on each column. **Done when** the R8 case approves through the route and the fetch gives the ref, a member without `integrations:manage` gets 403, the Vitest of the section passes, and the captures are on the task before the flag flip (D145, D218) | `routes/integrations.py` (four routes under `/integrations/api/{connection_id}/model`, and the shared helpers of the MCP routes), `connections/profiler_api.py` (`api_row_of`, `again`), new proxies under `src/app/api/integrations/api-model/[id]/model/` (the static folders `zoho_books` and `salesforce` sit under `api/`), `McpModelSection.tsx`, `lib/mcpModel.ts`, `lib/api.ts`, `ConnectionSheet.tsx` | HIGH (fact writes) · UI · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_model_panel.py` (extended: an `api:` row), `test_connection_api_profile.py` (`again`, the count), `test_data_fetch_r8.py` case 6 (R8: the routes, org B, the job, the ref), the Vitest of `McpModelSection` and of the proxies | SEM-18b-1, SEM-16a |
 | **SEM-18b-3** (task 6386) | 3 | The sample figures of §10.9 on the `shape_read` ops of an API template. The entry with no member is `api_org_read.org_read` (API-10b), so the fence `test_nothing_calls_org_read_yet` takes a second caller. At most 50 records for each list, inside the caps of §4.2 and the daily share of `org_read`. Figures only, never a value. **Done when** a fake transport gives `fill` and the other figures on the fields of `list_invoices`, the profile calls no other op, the caps hold, and no record value is in the body | `connections/profiler_api.py`, `tests/unit/test_connection_api_profile.py`, `tests/unit/test_api_org_read.py` (`ORG_READ_CALLERS`) | HIGH (third-party data, egress) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, `API_CONNECTIONS_ORGS` | `test_connection_api_profile.py` (the figures, the caps, no value), `test_api_org_read.py`, `test_semantic_shape_only.py` | SEM-18b-1 |
 | **SEM-19** (task 4185) | 3 | **BUILT, dark (2026-12-06).** **Joins that the sample confirms.** The owner chose option A on 2026-11-30 (task 4184), so no count runs in SQL. The profiler proposes a join from the names of the keys, and tests it on the records of the shape reads. It keeps the join only when the sample proves it. A join that the sample cannot prove stays a question for the admin, never a part of the model. A side with `sample` 0 gives a question, never a refute. The signals, the cap, the verdict rules, the keyed hash of a run and the fences are in §10.12 (SEM-19a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the join words, `JOIN_FIGURE_KEYS` and `model_joins`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_semantic_model_r8.py` (extended, R8), `tests/unit/test_connection_join_confirm.py` (new). `profiler_decide.py` and the writer `connections/semantic_model.py` do not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_join_confirm.py` (new): a fixture join that the sample proves is kept, a join of two unrelated columns is dropped, and no key value reaches the draft. `test_semantic_shape_only.py` (extended): one case for each new row of §10.12. `test_connection_semantic_model_r8.py` (extended): a body with joins saves and reads back. The mutation of each is in §14 | SEM-18, task 4573 (the record count), and a GO audit of SEM-19a |
 | **SEM-19a** (task 4185) | 3 | The design of SEM-19, docs only: §10.12. It holds under option A of task 4184 (2026-11-30) | `project-docs/specs/semantic_model.md` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, ste-lint, and a new audit of SEM-19a that says GO | SEM-18a |
@@ -4027,6 +4030,54 @@ Zoho Books has 25 projected ops at `19a74508ed`, and each has its own
 5. No request leaves the box during the profile of an API connection. A fake
    transport that fails each call stays unused.
 
+
+#### 10.15.5 SEM-18b-2: the panel of an API connection
+
+Task 6385 built this on 2026-12-21. It is dark behind
+`CONNECTION_MODEL_ORGS`.
+
+**The routes.** `routes/integrations.py` holds four routes under
+`/integrations/api/{connection_id}/model`: the read, `{version}/part`,
+`{version}/approve` and `read-again`. They call the same helpers as the MCP
+routes of §10.14 (`_model_read`, `_model_part`, `_model_approve` and
+`_model_again`). So the permission, the flag, the answer and the audit line
+are the same. The read names `connection_id` where the MCP read names
+`server`. The audit action is `integrations.api_model.part` or
+`integrations.api_model.approve`, on the provider of the row.
+
+**The row.** The org comes from the session. `profiler_api.api_row_of` reads
+the row by its id in that org. It is the one rule of D-18b-4 step 2: the
+provider `api:`, the owning app, the org scope and a served status. The
+profile calls the same rule. An id of another org, or of any other row,
+gets 404.
+
+**"Read it again".** The route calls `profile_trigger.request_profile`, the
+door of the MCP route. So the job runs `profile_api` at once, with `again`
+true. A connect calls `queue_api_profile`, and that run has `again` false.
+
+With `again`, a saved row of the hash ends `same` only in one case. The row
+is the highest version, and it holds each `code` item of the body
+(`profiler_api._builds_again`). So the admin's press closes the carried
+note of D-18b-5 for an API row. When a template goes from version A to
+version B and back, the press saves a new draft from the first template.
+An item that the admin rejected comes back, as the first fix of §10.14
+says. The MCP path keeps its own rule, and it does not build again in that
+case.
+
+**The proxies.** The four proxies are under
+`src/app/api/integrations/api-model/[id]/model/`. The folder is not
+`api/[id]`, because `api/` holds the static folders `zoho_books` and
+`salesforce`. `[id]` is the uuid of the registry row.
+
+**The section.** `McpModelSection.tsx` takes a `target`: an MCP server by its
+name, or an API row by its uuid (`lib/mcpModel.ts`, `ModelTarget`). The view
+does not change. `ConnectionSheet.tsx` shows it for an admin on a served
+`api:` org row (`apiModelTarget`), under the used-by part. With the flag
+off, the read answers `state: off`, and the section draws nothing.
+
+**The count.** `api_body` counts a field name once for each entity, also
+when the entity stays out. Before, two ops of one refused entity counted a
+shared name twice.
 ---
 
 ## 11. The WS-CSY planner's ten rules, mapped
@@ -4286,6 +4337,15 @@ uv run pytest tests/unit/test_data_fetch_r8.py tests/unit/test_connection_semant
 uv run ruff check apps/services/gateway/gateway/connections/ \
   apps/services/gateway/gateway/datasets/fetch.py \
   apps/services/gateway/gateway/routes/integrations_api_connect.py
+# SEM-18b-2 (hermetic, then R8, then the Vitest of the section and the proxies)
+uv run pytest tests/unit/test_connection_model_panel.py tests/unit/test_connection_api_profile.py \
+  tests/unit/test_semantic_shape_only.py tests/unit/test_integrations_in0.py \
+  tests/unit/test_connection_profile_job.py -q
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest tests/unit/test_data_fetch_r8.py -rs -q
+uv run pytest tests/unit/test_connection_model_panel_r8.py -rs -q
+(cd workbench/control_plane && npx tsc --noEmit && \
+  npx vitest run src/app/integrations src/app/api/integrations/api-model src/lib/gatewayPath.test.ts)
 # Each slice: lint and types of the changed files (pr-check runs mypy report-only)
 uv run ruff check apps/services/gateway/gateway/connections/ evals/semantic/profiler/
 uv run mypy apps/services/gateway/gateway/connections/ --exclude '^apps/agents/'
