@@ -326,7 +326,10 @@ def test_a_studio_tool_belongs_to_the_studio_builder() -> None:
     assert "studio_check_look" in names
     # WS-STU STU-LOGO (task 5588): the app logo in studio-logo (52 to 53).
     assert "studio_logo" in names
-    assert len(names) == 53
+    # CH-TEAM-2d-1 (task 6314): the level of a channel post step joins
+    # studio-workflows (53 to 54).
+    assert "studio_workflow_post_level" in names
+    assert len(names) == 54
     for name in names:
         assert run.owner_of_tool(name) == pack.STUDIO, name
     assert run.owner_of_tool("read_email") == pack.EA

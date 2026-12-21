@@ -29,7 +29,8 @@ DATA-3a (task 5415) is built for the types half, dark behind the same flag.
 
 DATA-3a-ref (task 5560) is built, dark behind `DATASETS_ORGS` and
 `CONNECTION_MODEL_ORGS`. A column of a set keeps a ref to its field in the
-approved meaning model (§6.1). No API connection has a model before SEM-18b-1 (task 6384).
+approved meaning model (§6.1). SEM-18b-1 (task 6384) is built, dark: an API connection
+gets a draft model from its template, and `with_refs` reads the trust mark.
 
 DATA-3c (task 5417) is built, dark behind `SALESFORCE_MIRROR_ORGS`. The tool
 `mirror_count_records` takes `average_field` and gives the mean of one number field (§17.2).
@@ -418,9 +419,9 @@ The grammar needs typed fields. A dataset gets them in this order:
    **The trust mark.** A model with `untrusted_origin` true gives no ref.
    A reader that turns a ref into model text also skips such a model, as
    `connections/facts.py` does. So every reader of a model agrees
-   (`semantic_model.md` §3.4). Today `with_refs` ignores the mark.
-   Row SEM-18b-1 (task 6384) makes it read the mark. The fence is a new case
-   in `test_data_fetch.py`.
+   (`semantic_model.md` §3.4). Row SEM-18b-1 (task 6384) made `with_refs`
+   read the mark. A model with no mark gives no ref too. The fence is
+   `test_9_an_untrusted_model_gives_no_ref` in `test_data_fetch.py`.
 
    **The read.** `fetch._open` calls `semantic_model.read_approved` once for
    each fetch, before the walk, in a short `tenant_session(org)`. The org
@@ -431,12 +432,13 @@ The grammar needs typed fields. A dataset gets them in this order:
    **The answer.** The answer of `data_fetch` does not change. It keeps
    `columns` as `{name: type}`, so no ref and no model text get to the model.
 
-   **The known gap.** The profiler makes a model only for an `mcp:` row
-   (`profiler._server_of`). So no API connection has a model on production,
-   and no set of an API op gets a ref yet. Row SEM-18b-1 of
-   `semantic_model.md` (task 6384) closes the gap. Its design is §10.15
-   there (task 6339). The draft of an API connection comes from the
-   template alone, with the keys verbatim and the types of `columns_of`.
+   **The draft of an API connection.** Row SEM-18b-1 of `semantic_model.md`
+   (task 6384) closed the old gap: the profiler made a model only for an
+   `mcp:` row. Now `connections/profiler_api.py` makes the draft of an `api:`
+   row from the template alone, with the keys verbatim and the types of
+   `columns_of` (§10.15 there). An admin approves it through the panel of
+   SEM-18b-2. Until that row ships, only a test approves an API draft, so no
+   set on production gets a ref yet.
 3. **Inference**, for an MCP tool or a file with no projection. The type rule
    of the DOC-6 writer (`xlsx_export.infer_type`) reads the first 1,000 rows.
    An inferred column says `inferred`, and the chat says so in its answer.

@@ -28,6 +28,8 @@ index of the ``jobs`` table does. The R8 suite proves that index.
   ``decide_features.ON_BOUND_S`` to 20.
 * B14: add ``organization_id`` to the payload of ``_enqueue``.
 * B15: queue the follow-up before ``hold``.
+* SEM-18b-1 (task 6384): drop the guard of ``queue_api_profile``, or drop
+  its call from one of the three API connect paths. Each turns its case red.
 """
 
 from __future__ import annotations
@@ -855,3 +857,96 @@ async def test_the_door_answers_failed_when_profile_job_cannot_import(broken_imp
     from gateway.connections import profile_trigger
 
     assert await profile_trigger.request_profile(ORG, CID) == profile_trigger.FAILED
+
+
+# ── SEM-18b-1: the API door and the job of an ``api:`` row (§10.15) ─────────
+
+
+def _api_row(cid: str = CID) -> Any:
+    from gateway.connections.api import connect
+    from gateway.connections.api.zoho_books import ZOHO_BOOKS
+
+    return store.Connection(
+        id=cid, organization_id=ORG, provider="api:zoho_books", owning_app="integrations",
+        scope_kind="org", member_email=None, status="connected",
+        provider_meta={connect.META_OPS_HASH: connect.ops_hash(ZOHO_BOOKS)}, scopes=(),
+        connected_by="admin@a.test", last_sync_at=None, last_error=None, created_at=None,
+        updated_at=None)
+
+
+async def test_api_door_queues_one_connect_job_due_90_s_later(w) -> None:
+    """D-18b-6. The door queues reason ``connect`` with the key
+    ``profile:<id>``. A second connect while the job is live adds none."""
+    from gateway.connections import profile_trigger
+
+    w.rows = [_api_row()]
+    assert await profile_trigger.queue_api_profile(ORG, CID) is True
+    assert await profile_trigger.queue_api_profile(ORG, CID) is False
+    [job] = w.q.jobs
+    assert job["payload"] == {"connection_id": CID, "reason": "connect", "try": 1}
+    assert job["key"] == f"profile:{CID}" and job["run_at"] == NOW + timedelta(seconds=90)
+
+
+@pytest.mark.parametrize("off", ["connection_model_orgs", "job_queue"])
+async def test_api_door_queues_nothing_when_off_or_for_another_org(w, monkeypatch, off) -> None:
+    from gateway.connections import profile_trigger
+
+    w.rows = [_api_row()]
+    assert await profile_trigger.queue_api_profile(ORG, OTHER_CID) is False
+    monkeypatch.setattr(get_settings(), off, "" if off == "connection_model_orgs" else False,
+                        raising=False)
+    assert await profile_trigger.queue_api_profile(ORG, CID) is False
+    assert w.q.jobs == []
+
+
+async def test_api_door_never_raises_and_logs_the_class_only(w, monkeypatch) -> None:
+    """Mutation: drop the guard of ``queue_api_profile``, and this raises."""
+    from gateway.connections import profile_trigger
+
+    seen: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(profile_trigger._log, "warning",
+                        lambda event, **kw: seen.append((event, kw)))
+    w.rows = [_api_row()]
+    monkeypatch.setattr(queue, "enqueue", _fault)
+    assert await profile_trigger.queue_api_profile(ORG, CID) is False
+    assert await profile_trigger.queue_api_profile(ORG, "not-a-uuid") is False
+    assert seen == [("connections.profile_job.queue_failed",
+                     {"reason": "connect", "error": "RuntimeError"}),
+                    ("connections.profile_job.queue_failed",
+                     {"reason": "connect", "error": "ValueError"})]
+
+
+async def test_api_door_answers_false_when_profile_job_cannot_import(broken_import) -> None:
+    from gateway.connections import profile_trigger
+
+    assert await profile_trigger.queue_api_profile(ORG, CID) is False
+
+
+async def test_the_job_of_an_api_row_runs_the_profile_with_no_server(w) -> None:
+    """The job runs an ``api:`` row with no change: ``_server_of`` gives
+    None, so no approval hash is read, and ``profiler.profile`` runs."""
+    w.rows = [_api_row()]
+    w.approvals = {("zoho_books", "x"): "a" * 64}
+    await _run(w)
+    assert w.profiles == [{"org": ORG, "cid": CID, "again": False}]
+    assert w.q.order == ["hold", "complete"] and w.q.jobs == []
+
+
+def test_the_three_api_connect_paths_call_the_door_with_the_saved_row() -> None:
+    """D-18b-6. ``_finish``, ``connect_salesforce`` and
+    ``connect_org_template`` each call ``profile_trigger.queue_api_profile``
+    once, with the org and the id of the saved row, never a body value.
+    Mutation: drop one call -> red."""
+    path = _ROOT / "apps/services/gateway/gateway/routes/integrations_api_connect.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    calls: dict[str, list[str]] = {}
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for sub in ast.walk(node):
+            if (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute)
+                    and sub.func.attr == "queue_api_profile"):
+                calls.setdefault(node.name, []).append(
+                    ", ".join(ast.unparse(a) for a in sub.args))
+    assert calls == {"_finish": ["org, row.id"], "connect_salesforce": ["org, row.id"],
+                     "connect_org_template": ["org, row.id"]}

@@ -8,7 +8,11 @@ One job kind, :data:`KIND`, on the one queue (``docs/job_queue.md``) runs
 
 1. **A connect.** The register route and the OAuth callback call
    ``profile_trigger.queue_profile`` with :data:`CONNECT`, and it calls
-   :func:`after_save`. The job is due :data:`SETTLE` (90 s) later.
+   :func:`after_save`. The job is due :data:`SETTLE` (90 s) later. The three
+   connect paths of an API template call ``profile_trigger.queue_api_profile``
+   (SEM-18b-1), and it calls :func:`request` with :data:`CONNECT`. The job of
+   an ``api:`` row runs ``profiler.profile`` with no change, because
+   :func:`_server_of` gives None for it.
 2. **An approval.** The approve route does the same with :data:`APPROVE`.
    The job is due 90 s later.
 3. **The week.** :func:`seed_week` is a hook of ``worker.seed_hooks``. It

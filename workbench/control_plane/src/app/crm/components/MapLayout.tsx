@@ -57,8 +57,9 @@ import {
 import type { MapIo } from "../lib/mapIo";
 import { REGION_WORDS, regionFilter, type RegionFilter } from "../lib/mapRegions";
 import { placeOf, type Place } from "../lib/places";
+import { popStep } from "../lib/recordMap";
 import type { EntitySlug } from "../lib/types";
-import type { MapViewValue } from "../lib/urlState";
+import { formatMapView, parseView, type MapViewValue } from "../lib/urlState";
 import { RegionList, useRegions } from "./MapRegions";
 
 export type { MapIo } from "../lib/mapIo";
@@ -248,6 +249,8 @@ export default function MapLayout({
   zoomRef.current = zoom;
   const liveRef = useRef(live);
   liveRef.current = live;
+  /** What the map shows, as the address writes it. */
+  const cameraRef = useRef(view ? formatMapView(view) : null);
   const sizeRef = useRef(boxSize);
   sizeRef.current = boxSize;
 
@@ -332,6 +335,7 @@ export default function MapLayout({
   const onMoveEnd = useCallback(
     ({ view: next, bounds: b }: { view: MapViewState; bounds: MapBounds }) => {
       boundsRef.current = b;
+      cameraRef.current = formatMapView(next);
       setBounds(b);
       setZoom(next.zoom);
       onView({ lat: next.lat, lng: next.lng, zoom: next.zoom });
@@ -410,12 +414,31 @@ export default function MapLayout({
   const command = useCallback(
     (next: MapViewState) => {
       boundsRef.current = null;
+      cameraRef.current = formatMapView(next);
       setBounds(null);
       setLive((was) => ({ view: next, key: was.key + 1 }));
       onView(next);
     },
     [onView],
   );
+
+  // Back and Forward (CRX 11e-b): the map follows the view of the popped entry (`popStep`).
+  const [popped, setPopped] = useState<string | null>(null);
+  useEffect(() => {
+    const onPop = () => {
+      const next = parseView(window.location.search).mapView;
+      setPopped(next ? formatMapView(next) : null);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  useEffect(() => {
+    if (popped === null) return;
+    const step = popStep(popped, view, cameraRef.current);
+    if (step === "wait") return;
+    setPopped(null);
+    if (step === "move" && view) command(view);
+  }, [popped, view, command]);
 
   const onBubble = useCallback(
     (id: string) => {

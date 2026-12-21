@@ -1433,6 +1433,13 @@ These bind every slice of this rung. A reviewer refuses a slice that breaks one.
 - **A member can then:** read "Whitefield, Bengaluru, Karnataka 560066" under the name, with a
   small map, and press "Customers nearby".
 - **Files:** `RecordSheet.tsx` and `RecordShell.tsx`. **Fence:** a case in `crmMap.test.ts`.
+- **Follow-ups (CRX 11e-b, task 6317).**
+  - Back and Forward now move the map to the view of the entry (`popStep`). The map waits until
+    the page holds that entry, so it writes nothing over it.
+  - `MapView` has a `still` prop for a map that is a picture. The record page has no CSS rule
+    for the DOM of MapLibre.
+  - **Fences:** `recordPlaceMap.test.tsx` (the `onNearby` chain of the sheet, `popStep`, the
+    contact sheet), `e2e/crm-map-page.spec.ts` (Back) and `e2e/map-view.spec.ts` (`still`).
 
 ### 11f. States and countries. STANDARD
 - **A member can then:**
