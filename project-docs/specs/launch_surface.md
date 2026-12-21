@@ -907,9 +907,14 @@ the slice adds no BFF file. The choices that the text below did not record:
   series is deleted. This is a known limit, and task 6272 fixes it.
 - A task that no person made by hand is no hand act (task 6270). A
   dispatched run (`run_agent`) and a sandbox call stamp `agent`, through
-  `core.acting_task_source`. POST /tasks, the intake, the My Tasks capture,
-  the plan apply and the WhatsApp capture each call it. So the report does
-  not count these tasks.
+  `core.acting_task_source`. POST /projects/tasks, the intake, the My Tasks
+  capture and steps, the reminder promote, the My Day task, the plan apply,
+  the WhatsApp capture and the notes approve each call it. So the report
+  does not count these tasks.
+- Known limit: a workflow agent node, `POST /agent/run/async` and a Studio
+  run with no viewer send no run marker. The gateway reads their call as the
+  member's call, so their tasks still stamp `manual`. Task 6423 adds a
+  trusted run marker for them.
 - A meeting action item that `auto_dispatch` files stamps `automation`. A
   member who approves or dispatches an item makes a `manual` task. An
   automation, an import and a server capture stamp their own source. The
