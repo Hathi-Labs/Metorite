@@ -433,6 +433,7 @@
       "tests/unit/test_continue_mark_r8.py",
       "tests/unit/test_continue_stranger_frame.py",
       "tests/unit/test_credential_tenant_threading.py",
+      "tests/unit/test_crm_aggregate_places_r8.py",
       "tests/unit/test_crm_answer_consistency_r8.py",
       "tests/unit/test_crm_assign_r8.py",
       "tests/unit/test_crm_bulk_edit_r8.py",
