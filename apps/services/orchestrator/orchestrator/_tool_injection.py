@@ -5024,6 +5024,31 @@ async def _drop_pack_covered(
     return [], dropped
 
 
+async def _drop_pack_route_unless_on(
+    tools: list[Any], dropped: list[str], *, held: bool = False,
+) -> tuple[list[Any], list[str]]:
+    """Take the road route tool ``map_route`` out of a pack build while the org of the run is off
+    ``MAPS_ROUTE_ORGS`` (STU-MAPS MAPS-2 slice B, task 6297, D1 and D9).
+
+    The reader is ``acb_common.maps_flag.route_on``, the one that the gateway route reads. It needs
+    ``MAPS_ORGS`` too. The org is the run's own (:func:`_run_org_or_none`), never an argument (R5). It
+    fails closed: no org, or a fault, drops the tool. A build with no such tool reads no flag. The
+    owner ``org-admin`` has no other filter. Fence: ``tests/unit/test_maps_pack_dark.py``."""
+    from acb_skills.map_tools import map_route
+
+    name = map_route.__name__
+    if not any(_tool_name(t) == name for t in tools):
+        return tools, dropped
+    try:
+        from acb_common.maps_flag import route_on
+
+        if route_on(_run_org_or_none()):
+            return tools, dropped
+    except Exception:  # never show the tool after a fault
+        pass
+    return [t for t in tools if _tool_name(t) != name], [*dropped, name]
+
+
 def _studio_open() -> bool:
     """True when ``STUDIO_ORGS`` holds the org of this run (STU-G1).
 
@@ -5572,6 +5597,8 @@ _PACK_OWNER_FILTERS: dict[str, Callable[..., Awaitable[tuple[list[Any], list[str
     "crm-assistant": _drop_pack_mirror_writes,
     "studio-builder": _drop_pack_unless_studio,
     "projects-assistant": _drop_pack_covered,
+    # STU-MAPS MAPS-2 slice B (task 6297): map_route is off an org that MAPS_ROUTE_ORGS leaves out.
+    "org-admin": _drop_pack_route_unless_on,
 }
 
 #: The tools that an owner built, by owner: ``(module, its _agent_tools, {slug:

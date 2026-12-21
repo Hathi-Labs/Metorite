@@ -198,6 +198,24 @@ org_ids() {
   printf '%s' "$out"
 }
 
+# org_aliases KEY: the slug=orgid entries that the metadata key KEY names,
+# separated by "," for the gateway (GATEWAY_OPERATOR_ORG_ALIASES, task 6417).
+# `none` or no key is empty. A malformed entry stops the render.
+org_aliases() {
+  local a e out=""
+  a="$(md_key "instance/attributes/$1")" || exit 1
+  [ "$a" != none ] || a=""
+  local IFS=$'; \t\n'
+  set -f
+  for e in $a; do
+    [[ "$e" =~ ^[a-z0-9][a-z0-9-]{0,62}=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+      || fail "$1 holds '$e', which is not slug=orgid"
+    out="${out:+$out,}$e"
+  done
+  set +f
+  printf '%s' "$out"
+}
+
 # The private address of the Cloud SQL instance, from the metadata that infra.sh set.
 sql_host() {
   local h
