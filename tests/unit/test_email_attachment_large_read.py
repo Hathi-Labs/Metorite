@@ -328,7 +328,7 @@ class TestTheSlot:
         assert "Try again in a minute" in got.reason
         assert took < 2.0
         assert saves.saves == 0
-        assert m._READING == set(), "the hold of the member stayed taken"
+        assert not m._READING, "the hold of the member stayed taken"
 
     async def test_a_read_waits_for_a_slot_that_frees_soon(self, monkeypatch) -> None:
         monkeypatch.setattr(m, "LARGE_READ_WAIT_S", 2.0)
@@ -350,7 +350,7 @@ class TestTheTempFile:
             await _text()
         assert err.value.status_code == 502
         assert len(made) == 1 and not made[0].exists()
-        assert m._READING == set()
+        assert not m._READING
 
     async def test_it_goes_when_the_parse_fails(self, monkeypatch) -> None:
         _flag_on(monkeypatch)

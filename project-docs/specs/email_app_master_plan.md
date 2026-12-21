@@ -5076,6 +5076,11 @@ content. So each chat answers that it cannot read a file.
    - **15 MB in.** The route checks `size_bytes` of the row before the provider fetch, and answers
      413 above 15 MB. It checks the length of the bytes again after the fetch and after a cache
      hit. Outlook sends the file as base64 JSON (`outlook.py` ~:2209-2217).
+   - **100 MB in, behind a flag (task 6227, built, dark).** With
+     `EMAIL_LARGE_ATTACHMENT_READ_ORGS` on, a file of more than 15 MB and at most 100 MB reads.
+     The provider writes it to a temp file in chunks. The confined child of task 6072 reads it,
+     with larger caps in its spec. One large read runs at a time, with no bytes cache and no OCR.
+     Fence: `tests/unit/test_email_attachment_large_read.py`.
    - **48,000 characters out (20,000 until 2026-12-10, task 5890).** `truncated` says when the route cut the text.
 6. **No guess for an unknown type.** The résumé fallback decodes an unknown type as UTF-8. The new
    route never does that. The bytes of a zip or an image would reach the model as noise.
