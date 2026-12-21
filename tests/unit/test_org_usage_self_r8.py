@@ -34,6 +34,7 @@ is not a pass.
 | M6 | ``me.VISIT_SQL`` loses its India-day guard (``TRUE OR ...``), 2026-12-21 | ``test_b_two_loads_on_one_india_day_give_one_write``, ``test_b_a_stamp_from_earlier_today_is_kept`` |
 | M7 | ``_stamp_visit`` drops the ``user.agent`` check, 2026-12-21 | ``test_b_a_signed_agent_call_gets_no_stamp`` |
 | M8 | ``_stamp_visit`` drops the ``user.run_agent`` check, 2026-12-21 | ``test_b_a_dispatched_run_gets_no_stamp`` |
+| M9 | ``_stamp_visit`` drops the ``user.sandbox`` check, 2026-12-21 | ``test_org_usage_sql.py::TestTheWriterOffTheFlag::test_an_agent_path_runs_no_statement[sandbox-...]`` (hermetic) |
 """
 
 from __future__ import annotations

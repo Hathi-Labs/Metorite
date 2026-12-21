@@ -471,7 +471,12 @@ class TestTheVisitWriter:
 
 
 class TestTheWriterOffTheFlag:
-    """Hermetic (c): off the flag, the writer runs no statement."""
+    """Hermetic (c): off the flag, the writer runs no statement.
+
+    The double records each savepoint before it raises. The writer catches
+    every error and answers False, so ``is False`` alone proves nothing
+    (review round 3). Each test asserts that ``ran`` stays empty.
+    """
 
     def _user(self, org: str, active: bool = True) -> Any:
         from types import SimpleNamespace
@@ -485,6 +490,7 @@ class TestTheWriterOffTheFlag:
             self.ran: list[str] = []
 
         def begin_nested(self) -> Any:
+            self.ran.append("begin_nested")
             raise AssertionError("the writer opened a savepoint")
 
     @pytest.mark.parametrize("field,value", [("agent", object()), ("sandbox", object()),
@@ -498,7 +504,21 @@ class TestTheWriterOffTheFlag:
         monkeypatch.setattr(get_settings(), "member_usage_orgs", "*", raising=False)
         user = self._user("org-a")
         setattr(user, field, value)
-        assert asyncio.run(me._stamp_visit(self._Db(), "org-a", user)) is False
+        db = self._Db()
+        assert asyncio.run(me._stamp_visit(db, "org-a", user)) is False
+        assert db.ran == [], field
+
+    def test_a_human_request_opens_the_savepoint(self, monkeypatch) -> None:
+        """Positive control: with no agent marker and the flag on, the double
+        sees the savepoint. So an empty ``ran`` above means a skip."""
+        pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
+        from acb_common import get_settings
+        from gateway.routes.admin import me
+
+        monkeypatch.setattr(get_settings(), "member_usage_orgs", "*", raising=False)
+        db = self._Db()
+        assert asyncio.run(me._stamp_visit(db, "org-a", self._user("org-a"))) is False
+        assert db.ran == ["begin_nested"]
 
     @pytest.mark.parametrize("flag,active", [("", True), ("other-org", True), ("*", False)])
     def test_no_statement_runs(self, monkeypatch, flag, active) -> None:
@@ -507,5 +527,7 @@ class TestTheWriterOffTheFlag:
         from gateway.routes.admin import me
 
         monkeypatch.setattr(get_settings(), "member_usage_orgs", flag, raising=False)
-        out = asyncio.run(me._stamp_visit(self._Db(), "org-a", self._user("org-a", active)))
+        db = self._Db()
+        out = asyncio.run(me._stamp_visit(db, "org-a", self._user("org-a", active)))
         assert out is False
+        assert db.ran == []
