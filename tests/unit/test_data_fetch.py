@@ -51,6 +51,7 @@ Mutation table. F1, F4, F5 and F9 were run on 2026-12-06, and F18 to F20 on
 | F18 | ``_approved_model`` drops the flag check (DATA-3a-ref) | ``test_9_with_the_flag_off_no_ref_and_no_model_read`` |
 | F19 | ``with_refs`` copies the label of the model field | ``test_9_an_approved_model_gives_a_matched_column_its_ref_and_nothing_more`` |
 | F20 | ``with_refs`` matches a key of any entity | ``test_9_an_approved_model_gives_a_matched_column_its_ref_and_nothing_more`` |
+| F21 | ``with_refs`` ignores ``untrusted_origin`` (SEM-18b-1, 2026-12-21) | ``test_9_an_untrusted_model_gives_no_ref`` |
 """
 
 from __future__ import annotations
@@ -885,13 +886,13 @@ def _model_body() -> dict[str, Any]:
             "ai": {}, "admin": {"instructions": [{"text": _MODEL_RULE}]}}
 
 
-def _approved(version: int = 3) -> Any:
+def _approved(version: int = 3, *, untrusted: bool = False) -> Any:
     from gateway.connections import semantic_model as sm
 
     return sm.ApprovedModel(
         connection_id=str(uuid.uuid4()), version=version, body=_model_body(),
         shape_hash="0" * 64, made_by="admin", approved_role="admin",
-        approved_at=None, untrusted_origin=False)
+        approved_at=None, untrusted_origin=untrusted)
 
 
 def _model_world(monkeypatch: pytest.MonkeyPatch, *, on: bool = True,
@@ -1009,6 +1010,22 @@ def test_9_with_refs_needs_a_model_an_entity_and_a_match() -> None:
         "customer_name": {"entity": "bills", "key": "customer_name", "version": 7}}
     # The input list is not changed.
     assert all("ref" not in c for c in plain)
+
+
+def test_9_an_untrusted_model_gives_no_ref() -> None:
+    """SEM-18b-1 (``datasets.md`` §6.1 "The trust mark"). A model with
+    ``untrusted_origin`` true gives no ref, as each other reader of a model
+    skips it. A model object with no mark gives no ref too (fail closed).
+    The trusted control gives its refs. Mutation: drop the mark check of
+    ``with_refs`` -> the untrusted model gives refs -> red."""
+    from types import SimpleNamespace
+
+    op = ZOHO_BOOKS.op(_OP)
+    plain = df.columns_of(op)
+    assert any("ref" in c for c in df.with_refs(plain, op, _approved()))
+    assert df.with_refs(plain, op, _approved(untrusted=True)) == plain
+    unmarked = SimpleNamespace(body=_model_body(), version=3)
+    assert df.with_refs(plain, op, unmarked) == plain
 
 
 def test_9_each_reader_of_the_columns_reads_the_same_with_refs() -> None:
