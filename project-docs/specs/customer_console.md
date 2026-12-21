@@ -2038,6 +2038,11 @@ cd workbench/operator_console && npx tsc --noEmit && npx vitest run src/lib/tena
 **Status: BUILT 2026-10-30 on branch `mt-7d3489fd-aroh-seats`, not merged.**
 Nobody applied migration 038 to a real database or minted a real key.
 
+**Dated 2026-12-19 (Aroh, task 6395, Ishaan).** BUILT on branch
+`aroh-fix-live-6395a`, dark. With `CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED`
+on, resolve on an app box promotes an invited member (D50.3). It acts for a
+single org only, and it takes no seat. The flag is off by default.
+
 **Owner call, 2026-10-30.** The operator gives an organization the Aroh app
 with N seats, for example 2 Aroh users beside its Metorite users. A member of
 that organization signs in to Aroh with Metorite and gets a seat at once. There
@@ -2061,7 +2066,8 @@ credits, so the operator gives no separate credits.
 **The doors on the Aroh box.** The box the key belongs to decides the path,
 never a header. `customer_console/apps.py` holds the rules.
 - `POST /registry/resolve` reads `org_app`, not `org_placement`. It writes
-  nothing: no Core seat, no app seat, no promotion of an invited member. A
+  nothing: no Core seat, no app seat, no promotion of an invited member. The
+  one exception is the flag of task 6395 above. A
   `removed` or `suspended` membership is invisible, because the Aroh box has no
   tenant plane to refuse that person.
 - `POST /registry/seats` with `plan_slug: "aroh"` takes the member's seat. A

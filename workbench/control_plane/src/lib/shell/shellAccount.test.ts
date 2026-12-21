@@ -460,6 +460,13 @@ describe("the push column of the foot menu (PUSH-ASK, task 4960)", () => {
     expect(html).toMatch(/role="alert"[^>]*>This browser blocks notifications\.</);
   });
 
+  it("a failed Turn on that names an address offers a Copy button (task 6379)", () => {
+    const rows = { "asha@example.com": "off" } as const;
+    const html = menu(view(rows, { error: "Open brave://settings/privacy.", errorCopy: "brave://settings/privacy" }));
+    expect(html).toContain("Copy address");
+    expect(menu(view(rows, { error: "No address here." }))).not.toContain("Copy address");
+  });
+
   it("a tap calls turnOn with the account and its slot, and the busy row shows loading", () => {
     const push = view({});
     const slot = PushTurnOn({ email: "asha@fracktal.in", slot: 2, push }) as unknown as { props: { onClick: () => void } };

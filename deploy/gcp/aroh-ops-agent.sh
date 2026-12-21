@@ -57,7 +57,9 @@ RESTART_TRIES="${AROH_AGENT_RESTART_TRIES:-60}"
 CURL="${AROH_AGENT_CURL:-curl}"
 LIVE_LINK="${AROH_AGENT_LIVE_LINK:-/opt/acb/app}"
 MAX_AGE=900
-UNITS="acb-gateway acb-workbench acb-operator-console acb-customer-console acb acb-agent-edge caddy aroh-ops-agent"
+# The units of `status`. The WhatsApp link service (task 6398) is on this
+# list only: `logs` and `restart` do not take it (release_request.py).
+UNITS="acb-gateway acb-workbench acb-operator-console acb-customer-console acb acb-agent-edge caddy aroh-ops-agent acb-wa-group-trial"
 
 install -d -m 0700 "$STATE" "$RUN"
 { exec 3>>"$SERIAL"; } 2>/dev/null || exec 3>/dev/null

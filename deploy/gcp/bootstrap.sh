@@ -205,7 +205,10 @@ install -d -m 0755 -o root -g root /usr/local/lib/aroh
 install -d -m 0755 -o root -g root /usr/local/lib/aroh/ops_sql
 for f in aroh-ops-agent.sh:ops-agent.sh remote_release.sh:remote_release.sh release_request.py:release_request.py \
          ops_logs.py:ops_logs.py ops_flags.py:ops_flags.py ops_sql.sh:ops_sql.sh envfile.sh:envfile.sh \
-         ops_sql/agent_run_timings.sql:ops_sql/agent_run_timings.sql ops_sql/agent_run_summary.sql:ops_sql/agent_run_summary.sql; do
+         ops_sql/agent_run_timings.sql:ops_sql/agent_run_timings.sql ops_sql/agent_run_summary.sql:ops_sql/agent_run_summary.sql \
+         ops_sql/member_changes.sql:ops_sql/member_changes.sql ops_pgurl.py:ops_pgurl.py \
+         ops_sql/router_steps.sql:ops_sql/router_steps.sql \
+         ops_sql/router_usage_summary.sql:ops_sql/router_usage_summary.sql; do
   dst="/usr/local/lib/aroh/${f#*:}"; tmp="$(dirname "$dst")/.$(basename "$dst").new"
   install -m 0755 -o root -g root "$GCP_DIR/${f%%:*}" "$tmp"
   mv -f "$tmp" "$dst"

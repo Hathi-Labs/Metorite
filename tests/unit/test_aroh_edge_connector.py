@@ -97,6 +97,13 @@ def test_the_edge_and_the_gateway_open_the_door_for_every_org():
     assert _names(GW_TPL)["LINK_CONNECTOR_ORGS"] == "*"
 
 
+def test_the_gateway_opens_the_connect_guide_for_every_org():
+    """Task 6371: without CONNECT_GUIDE_ORGS the Tally card and the On-prem
+    entry stay hidden, although the door and the download are on."""
+    assert _names(GW_TPL)["CONNECT_GUIDE_ORGS"] == "*"
+    assert "CONNECT_GUIDE_ORGS" not in _names(EDGE_TPL)
+
+
 def test_the_edge_holds_no_bearer_and_no_platform_key():
     """EA3-1: the HMAC key is the one credential of the edge."""
     edge = _names(EDGE_TPL)
@@ -124,12 +131,42 @@ def test_infra_makes_the_signing_key_with_a_generated_value():
     assert '"agent-edge-signing-key:gen"' in _read(INFRA)
 
 
+#: The ONE secret name that a template may fill from the ``var`` table. The
+#: VM makes this secret itself: ``deploy/gcp/wa_link.sh secret`` reads it from
+#: ``/etc/acb-wa-group-trial/env`` (root, 0600). It never passes through the
+#: metadata, a conf file or Secret Manager, so a ``{{secret`` placeholder has
+#: no store to read it from. ``test_the_one_var_secret_comes_only_from_the_vm``
+#: proves that reason (AROH-WA, task 6398).
+VAR_SECRETS = {("app.env.template", "WA_GROUP_TRIAL_SECRET"): "{{var:WA_GROUP_TRIAL_SECRET}}"}
+
+
 def test_each_secret_comes_from_a_placeholder():
-    """No template holds a literal value for a secret name."""
+    """No template holds a literal value for a secret name. A ``{{var:`` value
+    comes from the metadata or the conf file, which a log or a reader of the
+    VM can see. So a secret takes a ``{{secret`` placeholder, except the one
+    exact line in ``VAR_SECRETS``."""
     for tpl in (EDGE_TPL, GW_TPL):
         for key, value in _names(tpl).items():
             if re.search(r"(SECRET|TOKEN|SIGNING_KEY|PASSWORD|MASTER_KEY)$", key) and value:
+                if (tpl.name, key) in VAR_SECRETS:
+                    assert value == VAR_SECRETS[(tpl.name, key)], (tpl.name, key)
+                    continue
                 assert value.startswith("{{secret"), (tpl.name, key)
+
+
+def test_the_one_var_secret_comes_only_from_the_vm():
+    """The reason of ``VAR_SECRETS``: the render fills the key only from
+    ``wa_link.sh secret``, never from ``md_key`` or the conf file."""
+    code = _code(_read(RENDER))
+    assert re.findall(r"\[WA_GROUP_TRIAL_SECRET\]=[^\n]*", code) == [
+        '[WA_GROUP_TRIAL_SECRET]="${wa_secret:-}"'
+    ]
+    sets = re.findall(r"\bwa_secret=(\S*)", code)
+    assert sorted(set(sets)) == ['""', '"$(bash'], sets
+    assert code.count('wa_secret="$(bash "$GCP_DIR/wa_link.sh" secret)"') == 1
+    for conf in GCP.glob("*.conf"):
+        assert "WA_GROUP_TRIAL_SECRET" not in _read(conf), conf.name
+    assert "WA_GROUP_TRIAL_SECRET" not in _read(INFRA)
 
 
 def test_no_secret_literal_in_the_changed_files():

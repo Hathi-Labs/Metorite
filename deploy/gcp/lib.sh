@@ -208,3 +208,18 @@ sql_host() {
 
 # val NAME FILE: the value of the last NAME= line, or nothing.
 val() { { grep -E "^$1=" "$2" 2>/dev/null || true; } | tail -1 | cut -d= -f2-; }
+
+# opens_an_org VALUE: 0 when the comma list VALUE holds `*` or one org id,
+# as the gateway reads a list of orgs (team_channels/flags.py _listed). An
+# empty list, or a list of commas, opens no org (AROH-WA, task 6398).
+opens_an_org() {
+  local item items
+  [ -n "$1" ] || return 1
+  IFS=, read -ra items <<< "$1"
+  for item in "${items[@]}"; do
+    item="${item//[[:space:]]/}"
+    [ "$item" != "*" ] || return 0
+    [[ ! "$item" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || return 0
+  done
+  return 1
+}

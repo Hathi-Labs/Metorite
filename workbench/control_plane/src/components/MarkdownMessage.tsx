@@ -202,7 +202,7 @@ const TERMINAL_LANGS = new Set([
 
 // ─── Copy button ─────────────────────────────────────────────────────────────
 
-function CopyButton({ text }: { text: string }) {
+function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <button
@@ -214,8 +214,42 @@ function CopyButton({ text }: { text: string }) {
       }
       className="text-[11px] text-muted-foreground hover:text-foreground transition-colors px-2 py-0.5 rounded hover:bg-secondary/60 font-mono"
     >
-      {copied ? "✓ Copied" : "Copy"}
+      {copied ? "✓ Copied" : label}
     </button>
+  );
+}
+
+// ─── A "text" fence as prose (task 6389, Aroh only) ─────────────────────────
+//
+// A model can put a reply draft in a ```text fence. The code block then draws
+// it in a typewriter font in a box, and a phone member reads a draft as code.
+// With the flag on, a fence whose language says "plain text" draws as the
+// chat's own prose, and the Copy action stays under it. The flag is
+// `NEXT_PUBLIC_CHAT_TEXT_FENCE_PROSE=1`, set only in Aroh's
+// `deploy/gcp/env/workbench.env.local.template`. Metorite's deploy never sets
+// it, so Metorite draws every fence as a code block, as before.
+// Fence: `src/components/textFenceProse.test.tsx`.
+
+/** The fence languages that mean plain text, not code. */
+export const PROSE_FENCE_LANGS: ReadonlySet<string> = new Set(["text", "txt", "plaintext"]);
+
+/**
+ * True when this build draws a plain-text fence as prose. Read the literal
+ * `process.env.NEXT_PUBLIC_CHAT_TEXT_FENCE_PROSE`: Next inlines only that form
+ * (`src/lib/publicFlags.test.ts`).
+ */
+export function textFenceAsProse(): boolean {
+  return process.env.NEXT_PUBLIC_CHAT_TEXT_FENCE_PROSE === "1";
+}
+
+function ProseFence({ text }: { text: string }) {
+  return (
+    <div className="my-3 border-l-2 border-border pl-3" data-prose-fence="">
+      <div className="whitespace-pre-wrap break-words">{text}</div>
+      <div className="mt-1 flex">
+        <CopyButton text={text} label="Copy text" />
+      </div>
+    </div>
   );
 }
 
@@ -645,6 +679,9 @@ export function MarkdownBody({
             // MCQ choices block — render interactive buttons instead of code.
             if (lang === "choices") {
               return <ChoiceBlock raw={codeString} onChoice={onChoice} />;
+            }
+            if (PROSE_FENCE_LANGS.has(lang) && textFenceAsProse()) {
+              return <ProseFence text={codeString} />;
             }
             return <CodeBlock lang={lang} code={codeString} />;
           }
