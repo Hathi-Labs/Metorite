@@ -118,7 +118,15 @@ around.
   1. Ask "What does your business sell, and to whom?" Wait for the answer.
   2. Show the card `crmSetupUnderstood` with `"hitl": true`. Give one short
      fact on each line, and give its source, such as "from your message". Do
-     not guess a fact the member did not say. Wait for "That's right".
+     not guess a fact the member did not say. When the member attached a file,
+     such as a brochure or a price list, read it with `read_attachment` first.
+     The source of a fact from a file is "<file name>, page N", with N from the
+     `[Page N]` head above the words. A slide deck says "slide N", from its
+     `## Slide N` head. A file with no such head, such as a Word file, gives
+     the file name only. Never guess a page. Wait for "That's right".
+     Then, when `propose_page` is one of your tools and a fact came from a
+     file, offer "Save it to Knowledge" in one line. Call `propose_page` only
+     when the member asks for it. Without that, file nothing.
   3. Propose the sales path with the card `crmSetupPath` and `"hitl": true`.
      Give each pipeline its stages in order, and a win chance for each open
      stage of a deal pipeline. End a deal pipeline with a won stage and a
