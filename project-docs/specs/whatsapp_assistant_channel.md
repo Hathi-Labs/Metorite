@@ -808,6 +808,7 @@ uv run ruff check packages/acb_skills/acb_skills/studio_tools.py apps/services/g
 uv run pytest tests/unit/test_workflow_channel_post_offer.py tests/unit/test_workflow_channel_post_offer_r8.py tests/unit/test_workflow_channel_post*.py tests/unit/test_studio_workflow_level_tool*.py tests/unit/test_tenant_policy*.py tests/unit/test_migration*.py -q -rs   # CH-TEAM-2d-2, after dev_db.sh
 uv run ruff check apps/services/gateway/gateway/team_channels/posts.py apps/services/gateway/gateway/routes/workflows tests/unit/test_workflow_channel_post_offer*.py   # CH-TEAM-2d-2
 uv run pytest tests/unit/test_workflow_channel_post_ladder.py tests/unit/test_workflow_channel_post_ladder_r8.py tests/unit/test_workflow_channel_post_offer.py -q -rs   # CH-TEAM-2e, after dev_db.sh
+uv run pytest tests/unit/test_workflow_channel_post_report_sweep.py tests/unit/test_workflow_channel_post_report_sweep_r8.py tests/unit/test_workflow_channel_post_ladder.py tests/unit/test_gateway_drain.py -q -rs   # CH-TEAM-2f, after dev_db.sh
 uv run pytest tests/unit/test_team_channel_write_as_asker_r8.py tests/unit/test_team_channel_policy_r8.py tests/unit/test_team_channel_structure.py tests/unit/test_decisions.py tests/unit/test_auto_park.py tests/unit/test_person_asks_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_flag_registry.py -q -rs   # FO-43c-2, after dev_db.sh
 # FO-43c-2 migration note: it must not quote the text `('align', 'auto', 'person')`, because `test_person_asks_r8._migration()` finds migration 359 by that text.
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/projects/decisions.py
@@ -3004,6 +3005,44 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 **Fence.** `tests/unit/test_studio_workflow_level_tool.py` (hermetic) and `tests/unit/test_studio_workflow_level_tool_r8.py` (R8, with a second org) for 2d-1. The count fences `test_studio_workflow_write_tools.py`, `test_tool_packs_registry.py`, `test_pack_tokens.py` and `test_one_assistant_measure_search.py` stay green. `tests/unit/test_workflow_channel_post_offer.py` (hermetic: the pure streak, the cap of Ask each run, a fault, the run hook) and `tests/unit/test_workflow_channel_post_offer_r8.py` (R8, with a second org: five in a row, the reject, the expiry, the refused row, the new digest, the edit, the fault) for 2d-2. `tests/unit/test_workflow_channel_post_ladder.py` (`test_e1_*`, `test_e2_*` and `test_e3_*`, mutants E1, E2 and E3) and R8 `test_e1_a_send_that_uses_the_budget_succeeds_and_keeps_the_level` in `tests/unit/test_workflow_channel_post_ladder_r8.py` for 2e.
 
 **Verification.** §8, with the CH-TEAM-2d lines.
+
+#### CH-TEAM-2f. A restart never loses a report of Act and report (task 6333)
+
+**Status.** SPEC (2026-12-21). One row, with migration 788, dark behind the three lists of `channel_post.org_allowed`. It has no flag of its own.
+
+**Why.** D131.3: each run reports what changed, with Undo. CH-TEAM-2e files the report of a post at Act and report in a detached task, after the node returns. A graceful restart waits for that task. A hard crash in the first second after the send loses the report, and the owner never learns that a post went with no ask.
+
+**Gate.** AGENT-SAFE. **HIGH tier**: a migration, and the report of a send that went with no ask. The first live send of each adapter stays the owner gate of CH-TEAM-2 (CLAUDE.md §3a rule 3).
+
+**Depends on.** CH-TEAM-2e (task 6332).
+
+**Build.**
+
+- **The migration.** Migration 788 adds `reported_at TIMESTAMPTZ NULL` to `team_channel_posts`. It is expand only (R6). Only `gateway/team_channels/posts.py` writes it.
+- **The claim of a report.** `posts.claim_report(db, run_id, node_id)` sets `reported_at = now()` with ONE conditional UPDATE: the row of the run and the node, `level='act_and_report'`, `state IN ('sent','unsure')` and `reported_at IS NULL`. It returns true only when it changed the row.
+- **The report of the run.** `_report_sent` calls `claim_report` first, in the same transaction as `park.file_owner_report`. When the claim changes no row, it files nothing. A fault rolls back the claim and the report together, so the row stays open for the sweep.
+- **The sweep.** `scheduler.scan_channel_reports` runs on the scheduler tick, beside `scan_channel_acts`. It loops over `_organization_ids()`, and it skips an org that `channel_post.org_allowed` does not open BEFORE it reads a row. For each org, it opens one tenant session of that org. It reads the open rows of the org: `level='act_and_report'`, `state IN ('sent','unsure')`, `reported_at IS NULL`, and `updated_at` older than `REPORT_GRACE` (10 minutes) and younger than `REPORT_LOOKBACK` (24 hours). For each row it calls `claim_report`, then it files the report in the same transaction. A fault of one org logs `workflows.channel_reports_org_failed` and never stops the other orgs.
+- **What the sweep files.** The report of `report_sent_title` and `report_sent_detail`, or of the unsure words for an `unsure` row. The sweep reads the post of the run's pinned version, with the read that the run uses. When that read fails, the report names the channel and the run and says that the post went. It holds no post text then. The owner is the `reader` of the row. The report keeps `announce=False`.
+- **Exactly once.** The run and the sweep take the same conditional UPDATE. So the first one that commits files the report, and the other files nothing. A sweep never files for a row that the run reported.
+- **The lookback.** A row older than `REPORT_LOOKBACK` gets no report from the sweep. So the rows from before migration 788 never file a late flood of reports.
+
+**Decisions.**
+
+- **An `unsure` row is in scope.** The task names only `sent`. CH-TEAM-2e reports `unsure` rows too, and the mail of an `unsure` row may have gone. So the sweep reports both. The audit may narrow it.
+- **The grace time is 10 minutes.** The detached task of 2e ends in seconds. So a row with no report after 10 minutes lost its report.
+- **No index.** `DAILY_CAP` holds each channel to 10 posts a day, so the read of the open rows is small.
+
+**Done when.**
+
+1. A sent post at Act and report has no report. After the grace time, the sweep files exactly ONE report for it. (R8)
+2. A post that the run reported gets no report from the sweep. A run and a sweep at the same time file ONE report. (R8)
+3. A row of org B never files into org A, and an org off `channel_post.org_allowed` reads no row. (R8, with a second org)
+4. A row older than the lookback gets no report. A row inside the grace time gets no report yet.
+5. A fault of the report rolls back the claim, so the next sweep files the report.
+
+**Fence.** `tests/unit/test_workflow_channel_post_report_sweep.py` (hermetic) and `tests/unit/test_workflow_channel_post_report_sweep_r8.py` (R8, with a second org). `tests/unit/test_workflow_channel_post_ladder.py` and `tests/unit/test_gateway_drain.py` stay green.
+
+**Verification.** §8, with the CH-TEAM-2f lines.
 
 #### CH-TEAM-3. The daily standup and other group digests (task 2444)
 
