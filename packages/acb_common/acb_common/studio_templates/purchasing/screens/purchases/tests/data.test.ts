@@ -3,7 +3,7 @@
  * and what stops them. They import no test library: vitest's `it` and `expect` fit the `TestKit`.
  */
 import {
-  approvePlan, createdId, formProblems, itemsOf, newRequest, nextPo, quotesOf, receivedPlan, rejectPlan, requestFormOf, requestRowOf,
+  approvePlan, changedSince, createdId, formProblems, itemsOf, newRequest, nextPo, quotesOf, receivedPlan, rejectPlan, requestFormOf, requestRowOf,
   savePlan, type ItemForm, type QuoteForm, type RequestForm,
 } from "../data";
 import { sampleForms, sampleRows } from "../samples";
@@ -67,6 +67,37 @@ export default function dataTests({ test, expect }: TestKit): void {
     const before = request({ id: "r1", status: "rejected", rejectionReason: "Too dear", decidedBy: "Priya", items: [item("i1", "Shoes", "25", "1450", { id: "l1" })], quotes: [quote("q1", "Karam", "38350", { id: "v1" })] });
     const data = (savePlan({ ...before, reason: "Cheaper now" }, false, TODAY, before).args as { data: Record<string, unknown> }).data;
     expect(["items" in data, "quotes" in data, data.status, data.decided_by, data.reason]).toEqual([false, false, "draft", null, "Cheaper now"]);
+    // A draft keeps the reason of the rejection. A send again clears it with the old decision.
+    expect("rejection_reason" in data).toBe(false);
+    const sent = (savePlan({ ...before, reason: "Cheaper now" }, true, TODAY, before).args as { data: Record<string, unknown> }).data;
+    expect([sent.status, sent.submitted_on, sent.decided_by, sent.decided_on, sent.rejection_reason]).toEqual(["submitted", TODAY, null, null, null]);
+  });
+
+  test("a save that does not change the status writes no status, so it never writes over a decision", () => {
+    const waiting = request({ id: "r1", status: "submitted", submittedOn: "2026-12-20", items: [item("i1", "Shoes", "25", "1450", { id: "l1" })], quotes: [quote("q1", "Karam", "38350", { id: "v1" })] });
+    for (const send of [false, true]) {
+      const data = (savePlan({ ...waiting, title: "Shoes, steel toe" }, send, TODAY, waiting).args as { data: Record<string, unknown> }).data;
+      expect(["status" in data, "submitted_on" in data, data.title]).toEqual([false, false, "Shoes, steel toe"]);
+    }
+    const draft = { ...waiting, status: "draft" as const };
+    expect((savePlan(draft, false, TODAY, draft).args as { data: Record<string, unknown> }).data.status).toBe(undefined);
+    expect((savePlan(draft, true, TODAY, draft).args as { data: Record<string, unknown> }).data.status).toBe("submitted");
+  });
+
+  test("a request that changed after the read is stale: a decision, a removed quote, a new total, a chosen mark", () => {
+    const read = request({ id: "r1", status: "submitted", items: [item("i1", "Shoes", "25", "1450", { id: "l1" })],
+      quotes: [quote("q1", "Karam", "38350", { id: "v1" }), quote("q2", "Udyog", "36250", { id: "v2" })] });
+    // A second read gives new React keys. The same record is not stale.
+    const again: RequestForm = { ...read, items: read.items.map((i) => ({ ...i, key: `k-${i.key}` })), quotes: read.quotes.map((q) => ({ ...q, key: `k-${q.key}` })) };
+    expect(changedSince(read, again)).toBe(false);
+    // B approved it: the status, the PO number, the vendor and the chosen mark changed.
+    expect(changedSince(read, { ...again, status: "approved", poNumber: "PO-2026-0003", vendor: "Udyog", amount: 36_250_00,
+      quotes: again.quotes.map((q) => ({ ...q, chosen: q.id === "v2" })) })).toBe(true);
+    expect(changedSince(read, { ...again, status: "rejected" })).toBe(true);
+    expect(changedSince(read, { ...again, quotes: [again.quotes[0]] })).toBe(true);
+    expect(changedSince(read, { ...again, quotes: [again.quotes[0], { ...again.quotes[1], total: "39000" }] })).toBe(true);
+    expect(changedSince(read, { ...again, items: [{ ...again.items[0], quantity: "30" }] })).toBe(true);
+    expect(changedSince(read, null)).toBe(true);
   });
 
   test("a save stops on a missing title, a bad item and a bad or repeated quote, and a send needs an item and a quote", () => {

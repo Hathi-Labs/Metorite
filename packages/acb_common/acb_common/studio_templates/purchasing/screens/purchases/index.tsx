@@ -7,7 +7,7 @@ import {
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  approvePlan, createdId, firstChoice, formProblems, itemsOf, newRequest, nextPo, quotesOf, receivedPlan, rejectPlan, requestFormOf,
+  approvePlan, changedSince, createdId, firstChoice, formProblems, itemsOf, newRequest, nextPo, quotesOf, receivedPlan, rejectPlan, requestFormOf,
   requestRowOf, rowOf, savePlan, type Plan, type RequestForm, type RequestRow,
 } from "./data";
 import { RequestEditor, plural, rupees } from "./editor";
@@ -195,6 +195,33 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (form) setChoice(firstChoice(form, today));
   };
 
+  /**
+   * Read the request again just before a write, and compare it with the read of the page. When another member
+   * decided it, or changed its items, its quotes or its sums, write nothing: show the request as it is now, and say
+   * so. Answers the rows of the list, or null when the write must not go. A new request needs no check.
+   *
+   * A short window stays open: the write waits for its approval card, and the platform has no stale check for a
+   * screen write. So a change in that window can still land under this one.
+   */
+  const checkFresh = async (): Promise<Row[] | null> => {
+    if (!open?.form.id || !open.before) return records ?? [];
+    const rows = await load();
+    if (!rows) {
+      setNotice({ tone: "error", title: "The request could not be checked", text: "Nothing is saved. Check the connection, then try again." });
+      return null;
+    }
+    const record = rows.find((r) => String(r.id) === open.form.id) as Record<string, unknown> | undefined;
+    const now = record ? await readRequest(door, record) : null;
+    if (changedSince(open.before, now)) {
+      setOpen(now ? { mode: "view", form: now, before: now } : null);
+      if (now) setChoice(firstChoice(now, today));
+      setNotice({ tone: "error", title: "This request changed. Check it, then try again.",
+        text: "Another member changed or decided it after you opened it. Nothing is saved." });
+      return null;
+    }
+    return rows;
+  };
+
   const save = async (send: boolean) => {
     if (!open || busy || left <= 0) return;
     setTried(send ? "send" : "save");
@@ -203,16 +230,17 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setNotice({ tone: "error", title: "The request is not saved yet", text: `Fix ${Object.keys(found).length === 1 ? "the field" : "the fields"} marked in red, then try again.` });
       return;
     }
-    // A sample saves as a new request, with the next real number, in the name of the member.
+    // A sample saves as a new draft request, with the next real number, in the name of the member. It keeps the
+    // title, the team, the date, the reason and the items. It drops the sample quotes: their vendors are made up.
     const form: RequestForm = sample
       ? { ...newRequest(real.map((r) => r.number), today, me), title: open.form.title, team: open.form.team, neededBy: open.form.neededBy,
-          reason: open.form.reason, items: open.form.items.map((l) => ({ ...l, id: undefined })),
-          quotes: open.form.quotes.map((x) => ({ ...x, id: undefined, chosen: false })) }
+          reason: open.form.reason, items: open.form.items.map((l) => ({ ...l, id: undefined })), quotes: [] }
       : open.form;
     const plan = savePlan(form, send, today, sample ? undefined : open.before);
     setBusy(true);
     setNotice(null);
     try {
+      if (!sample && !(await checkFresh())) return;
       // One write: the request, its items and its quotes. On the live app it is one approval.
       const res = await run(plan);
       if (!res.ok) {
@@ -244,6 +272,14 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setBusy(true);
     setNotice(null);
     try {
+      const rows = await checkFresh();
+      if (!rows) return;
+      // Another approval since the read may hold this PO number. Then write nothing: the next try takes the next one.
+      const given = (plan.args.data as Record<string, unknown> | undefined)?.po_number;
+      if (typeof given === "string" && rows.some((r) => r.po_number === given && String(r.id) !== next.id)) {
+        setNotice({ tone: "error", title: `PO number ${given} is taken`, text: "Another approval took it a moment ago. Nothing is saved. Approve again for the next number." });
+        return;
+      }
       const res = await run(plan);
       if (!res.ok) {
         setNotice(notSaved(res.message, "The decision"));

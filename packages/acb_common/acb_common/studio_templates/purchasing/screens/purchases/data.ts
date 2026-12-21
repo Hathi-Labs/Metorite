@@ -351,7 +351,8 @@ export interface Plan {
 
 /**
  * The one write of a save: the request, its sums, its items and its quotes. With `send` the request goes for
- * approval. A rejected request that is saved goes back to a draft, and a send clears the old decision.
+ * approval. A rejected request that is saved goes back to a draft, and a send clears the old decision and its
+ * reason. An update writes `status` only when it changes, so a save never writes over a decision with an old status.
  */
 export function savePlan(form: RequestForm, send: boolean, today: string, before?: RequestForm): Plan {
   const status: RequestStatus = send ? "submitted" : form.status === "rejected" ? "draft" : form.status;
@@ -363,15 +364,16 @@ export function savePlan(form: RequestForm, send: boolean, today: string, before
     requester_email: orNull(form.requesterEmail),
     needed_by: form.neededBy || null,
     reason: orNull(form.reason),
-    status,
     estimate: INR(formEstimate(form)),
     lowest_quote: INR(lowestQuote(form, today)),
     quote_count: form.quotes.length,
   };
+  if (!form.id || status !== form.status) data.status = status;
   if (send && form.status !== "submitted") data.submitted_on = today;
   if (form.status === "rejected") {
     data.decided_by = null;
     data.decided_on = null;
+    if (send) data.rejection_reason = null;
   }
   const items = linesFor(form.items, before?.items, !form.id, itemData);
   const quotes = linesFor(form.quotes, before?.quotes, !form.id, quoteData);
@@ -457,6 +459,28 @@ export function firstChoice(form: RequestForm, today: string): string | null {
 /** The comparison of the quotes of a form, by key. */
 export function comparisonOf(form: RequestForm, today: string) {
   return new Map(compareQuotes(quoteInputs(form), today).map((c) => [c.key, c]));
+}
+
+/**
+ * What a decision and a save rest on: the status, the decision, and each item and quote by record id, with the
+ * values that make the sums. The React keys of the editor are not part of it, so two reads of one record match.
+ */
+function basis(form: RequestForm): string {
+  return JSON.stringify({
+    status: form.status, po: form.poNumber, vendor: form.vendor, amount: form.amount, decidedOn: form.decidedOn,
+    items: form.items.map((i) => [i.id ?? "", i.item, i.quantity, i.price]),
+    quotes: form.quotes.map((q) => [q.id ?? "", q.vendor, q.total, q.deliveryDays, q.validUntil, q.chosen]),
+  });
+}
+
+/**
+ * True when the request changed in the store after the page read it: another member decided it, or changed its
+ * items, its quotes or its sums. `fresh` is null when the request is gone. The screen reads the request again just
+ * before each save and each decision, and writes nothing when this is true. The approval card of the write still
+ * leaves a short window: the platform has no stale check for a screen write.
+ */
+export function changedSince(read: RequestForm, fresh: RequestForm | null): boolean {
+  return !fresh || basis(read) !== basis(fresh);
 }
 
 /** The id of a record that a create answered: `{ id }` or `{ record: { id } }`. */

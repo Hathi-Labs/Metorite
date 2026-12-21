@@ -1,7 +1,8 @@
 /**
  * The sample requests of the first open. The screen shows them only while the app holds no request of its own, and
- * marks each one "Sample". They live in this file, never in the store: no write ever sends them. An approval or a
- * rejection of a sample changes this page only.
+ * marks each one "Sample". They live in this file, never in the store. An approval or a rejection of a sample
+ * changes this page only. "Save as a new request" copies the title, the team, the date, the reason and the items of
+ * a sample into a new request of the member. It never copies the sample quotes, because their vendors are made up.
  *
  * Each date counts from today, so a sample never reads as old. The vendors and the people are made up.
  */
