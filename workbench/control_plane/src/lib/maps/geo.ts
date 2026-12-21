@@ -182,7 +182,30 @@ export function mainLandBounds(geometry: { type: string; coordinates: unknown } 
   const largest = boundsOfGeometry({ type: "Polygon", coordinates: polygons[0].coordinates });
   const main = polygons.filter((p) => p.area >= polygons[0].area * MAIN_LAND_SHARE);
   const box = boundsOfGeometry({ type: "MultiPolygon", coordinates: main.map((p) => p.coordinates) });
-  return box && box[2] - box[0] <= 180 ? box : largest;
+  const land = box && box[2] - box[0] <= 180 ? box : largest;
+  // An atoll country: its main land is so small that the fit stops at the highest zoom, and then the
+  // map shows 1 to 10 % of the country. The whole box shows it all, when it stays under half the world.
+  if (land && fitZoomOf(land) >= MAIN_LAND_FIT_ZOOM) {
+    const whole = boundsOfGeometry(geometry);
+    if (whole && whole[2] - whole[0] < 180) return whole;
+  }
+  return land;
+}
+
+/**
+ * The highest zoom of a fit of regions: it equals `REGIONS_FIT_MAX_ZOOM` of `layers.ts`, which this
+ * file cannot import (a cycle). `card.test.ts` pins the two together.
+ */
+export const MAIN_LAND_FIT_ZOOM = 7.5;
+/** The size of a chat card map in px, to find the zoom at which a box fits (`mainLandBounds`). */
+const REFERENCE_CARD_PX = { width: 720, height: 360 };
+
+/** The zoom at which a box fits the reference card, with 512 px tiles and the Mercator height. */
+function fitZoomOf(box: MapBounds): number {
+  const mercator = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (Math.max(-85, Math.min(85, lat)) * Math.PI) / 360));
+  const wide = Math.max(box[2] - box[0], 1e-9);
+  const high = Math.max((mercator(box[3]) - mercator(box[1])) * (180 / Math.PI), 1e-9);
+  return Math.min(Math.log2((REFERENCE_CARD_PX.width * 360) / (512 * wide)), Math.log2((REFERENCE_CARD_PX.height * 360) / (512 * high)));
 }
 
 /**

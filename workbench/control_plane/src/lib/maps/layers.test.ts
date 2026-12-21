@@ -388,6 +388,19 @@ describe("the legend of the regions reads the ramp of the fill (MAPS-1b-i fix ro
   });
 });
 
+describe("one value draws one clear step (MAPS-1b-polish, task 6310)", () => {
+  it("a largest value of 1 gives one step that reads 1 and keeps the strongest colour", () => {
+    const p = palette();
+    expect(regionStops(1)).toEqual([1]);
+    const legend = regionLegend(p, 1);
+    expect(legend).toEqual([{ color: p.regionRamp[p.regionRamp.length - 1], from: 1, exact: true }]);
+    expect(regionFill(p, 1)).toEqual(["step", ["coalesce", ["feature-state", "v"], 0], legend[0].color, 1, legend[0].color]);
+  });
+  it("a ramp of many steps keeps the plus sign", () => {
+    expect(regionLegend(palette(), 120).every((s) => !s.exact)).toBe(true);
+  });
+});
+
 describe("values under 1 have a ramp and a legend (MAPS-1b-i fix round 2, P2-3)", () => {
   it("the stops scale to the largest value, rise strictly, and stay above 0", () => {
     expect(regionStops(0.42)).toEqual([0.01, 0.07, 0.15, 0.26, 0.36]);
