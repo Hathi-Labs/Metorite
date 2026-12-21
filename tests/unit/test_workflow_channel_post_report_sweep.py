@@ -16,11 +16,12 @@ the named tests red. Then it was reverted.
 
 | # | Mutant | Red |
 |---|---|---|
-| F1 | ``_report_sent`` drops ``claim_report`` | ``test_the_run_takes_the_claim_before_it_files`` and ``test_a_refused_claim_of_the_run_files_and_bumps_nothing``. R8 ``test_dw2_a_post_that_the_run_reported_gets_no_report_from_the_sweep`` |
-| F2 | ``report_open_post`` drops ``claim_report`` | ``test_a_refused_claim_of_the_sweep_files_nothing``. R8 ``test_dw1_*``, ``test_dw2_*`` and ``test_dw5_*`` |
-| F3 | ``scan_channel_reports`` drops the ``org_allowed`` gate | ``test_the_org_gate_comes_before_any_read``. R8 ``test_dw3_an_org_off_the_lists_reads_no_row`` |
+| F1 | ``_report_sent`` drops ``claim_report`` | ``test_the_run_takes_the_claim_before_it_files``, ``test_a_refused_claim_of_the_run_files_and_bumps_nothing``. R8 ``test_dw2_a_post_that_the_run_reported_gets_no_report_from_the_sweep``, ``test_dw2_a_run_and_a_sweep_at_the_same_time_file_one_report``, ``test_dw6_a_cancel_whose_settle_failed_gets_one_unsure_report`` |
+| F2 | ``report_open_post`` drops ``claim_report`` | ``test_a_refused_claim_of_the_sweep_files_nothing``, ``test_the_state_words_with_the_post_text``. R8 ``test_dw1_*``, ``test_dw2_a_run_and_a_sweep_*``, ``test_dw5_a_fault_of_one_row_*``, ``test_dw6_a_lost_cancel_*`` |
+| F3 | ``scan_channel_reports`` drops the ``org_allowed`` gate | ``test_the_org_gate_comes_before_any_read`` (and two more of the sweep). R8 ``test_dw3_an_org_off_the_lists_reads_no_row`` |
 | F4 | ``_OPEN_REPORTS_SQL`` drops the lookback | ``test_the_read_takes_the_grace_and_the_lookback``. R8 ``test_dw4_a_row_older_than_the_lookback_gets_no_report`` |
-| F5 | ``REPORT_OPEN`` drops ``sending`` | ``test_the_open_states_are_sending_sent_and_unsure``. R8 ``test_dw6_a_lost_cancel_report_of_a_sending_row_comes_from_the_sweep`` |
+| F5 | ``REPORT_OPEN`` drops ``sending`` | ``test_the_open_states_are_sending_sent_and_unsure``. R8 ``test_dw6_a_cancel_whose_settle_failed_gets_one_unsure_report``, ``test_dw6_a_lost_cancel_report_of_a_sending_row_comes_from_the_sweep`` |
+| F6 | The backfill of 788 takes the unbound UPDATE for each role | R8 ``test_dw7_the_backfill_binds_each_org_for_a_role_that_rls_binds`` |
 """
 
 from __future__ import annotations

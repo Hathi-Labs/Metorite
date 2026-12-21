@@ -4,7 +4,7 @@
 
 **CH-TEAM-2a is built (2026-12-10, task 6007).** **CH-TEAM-2b is merged (PR 4475, `e1cf81028d`, task 6008)**: the workflow step `channel_post`, with migration 784, dark. **CH-TEAM-2c is merged (PR 4597, `ed283605b9`, task 6009)**: the climb to Act and report, with migration 785, dark and with no UI. **CH-TEAM-2d-1 is merged (PR 4658, `ae0b7c814d`, task 6314)**: the chat tool that moves the level, dark, with no migration. **CH-TEAM-2d-2 is built on branch `ch-team-2d2` (2026-12-14, task 6327)**: Mira's offer of the next level, with migration 786, dark. **CH-TEAM-2e is built on branch `ch-team-2e` (2026-12-14, task 6332)**: the report at Act and report runs after the node, dark.
 
-**CH-TEAM-2f is spec (2026-12-21, task 6333)**: a `reported_at` mark and a sweep, with migration 788, dark.
+**CH-TEAM-2f is built on branch `ch-team-2f` (2026-12-21, task 6333, `a31d56db92`)**: a `reported_at` mark and a sweep, with migration 788, dark.
 
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
@@ -3011,7 +3011,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 
 #### CH-TEAM-2f. A restart never loses a report of Act and report (task 6333)
 
-**Status.** SPEC (2026-12-21), audited GO-NARROWED on the same day. One row, with migration 788, dark behind the three lists of `channel_post.org_allowed`. It has no flag of its own.
+**Status.** BUILT on branch `ch-team-2f` (2026-12-21, commit `a31d56db92`), audited GO-NARROWED on the same day. One row, with migration 788, dark behind the three lists of `channel_post.org_allowed`. It has no flag of its own. No flag is flipped, and no live mail goes.
 
 **Why.** D131.3: each run reports what changed, with Undo. CH-TEAM-2e files the report of a post at Act and report in a detached task, after the node returns. A graceful restart waits for that task. A hard crash after the send loses the report, and the owner never learns that a post went with no ask. A crash during the send leaves the row at `sending`, and nothing reports it either.
 
