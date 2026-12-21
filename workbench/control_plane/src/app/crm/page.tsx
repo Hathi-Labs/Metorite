@@ -179,6 +179,7 @@ import { useViewActions } from "./lib/useViewActions";
 import { useCrmViewCounts } from "./lib/useCrmViewCounts";
 import {
   convertTarget,
+  leadPipelineName,
   leadPipelineOptions,
   orderedPipelines,
   ownOrder,
@@ -2056,6 +2057,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     : undefined
                 }
                 entity={listEntity}
+                leadPipelines={listEntity === "leads" && !leadPipelineId ? leadPipelines : null}
                 fieldDefs={listFieldDefs}
                 columnKeys={activeSaved ? viewActions.columns : undefined}
                 onColumnsChange={onColumnsPicked}
@@ -2108,6 +2110,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             record={shownRecord}
             statuses={statusesFor(view.record.entity)}
             places={recordPlaces}
+            pipelineName={
+              view.record.entity === "leads" && shownRecord
+                ? leadPipelineName(shownRecord, leadPipelines)
+                : null
+            }
             journey={journeyFlag}
             tags={
               tags.on ? (

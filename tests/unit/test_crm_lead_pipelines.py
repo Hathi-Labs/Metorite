@@ -1766,3 +1766,30 @@ async def test_the_lead_list_reads_one_pipeline_or_the_default_list(pns) -> None
     assert await ids(None) == {inside, loose}
     assert (await _call(pns, admin, "GET", "/crm/leads",
                         params={"pipeline_id": "x"})).status_code == 422
+
+
+async def test_a_lead_pipeline_renames_and_the_undo_puts_the_name_back(
+    pns, monkeypatch,  # noqa: F811
+) -> None:
+    """CRM-M2j (task 6102). The PATCH answers the lead pipeline, Change history
+    says "lead pipeline", and the Undo restores the name. An org off
+    ``CRM_PIPELINES_ORGS`` gets 404 and keeps the name."""
+    from acb_common import get_settings
+
+    _seed(pns, pns.org_a)
+    _leads(pns, pns.org_a)
+    admin = _admin(pns.org_a)
+    web = (await _call(pns, admin, "POST", "/crm/pipelines", WEB)).json()
+    r = await _call(pns, admin, "PATCH", f"/crm/pipelines/{web['id']}", {"name": "Website"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["name"], r.json()["kind"]) == ("Website", "lead")
+    row = next(x for x in _rows(pns, pns.org_a)
+               if x.area == "pipeline" and x.action == "change")
+    assert row.summary == 'Renamed the lead pipeline "Web" to "Website"'
+    undo = await _call(pns, admin, "POST", f"/crm/change-history/{row.id}/undo")
+    assert undo.status_code == 200, undo.text
+    assert [p.name for p in _lead_pipelines(pns, pns.org_a)] == ["Web"]
+    monkeypatch.setattr(get_settings(), "crm_pipelines_orgs", pns.org_b, raising=False)
+    dark = await _call(pns, admin, "PATCH", f"/crm/pipelines/{web['id']}", {"name": "Other"})
+    assert dark.status_code == 404, dark.text
+    assert [p.name for p in _lead_pipelines(pns, pns.org_a)] == ["Web"]
