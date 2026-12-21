@@ -244,7 +244,16 @@ def _finish(cps: tuple[Counterpart, ...], files: tuple[File, ...], mails: tuple[
                        "the mail where the customer complained about blade edges",
                        "blade edges", (complaint.key,)))
     quotes = [m for m in mails if m.kind == "quote" and not _file_scan(files, m)]
-    for m in quotes[:7]:
+    seen: set[tuple[str, str]] = set()
+    picked: list[Mail] = []
+    for m in quotes:
+        pair = (m.subject, m.counterpart)
+        twin = sum(1 for x in mails if x.kind == "quote"
+                   and (x.subject, x.counterpart) == pair)
+        if twin == 1 and pair not in seen:
+            seen.add(pair)
+            picked.append(m)
+    for m in picked[:7]:
         part = m.subject.removeprefix("Quote for ")
         qs.append(Question(n("meaning"), "meaning",
                            f"the mail where we offered a {part} to {cp_name[m.counterpart]}",
@@ -275,16 +284,22 @@ def _finish(cps: tuple[Counterpart, ...], files: tuple[File, ...], mails: tuple[
                            f"does {cp_name[m.counterpart]} still owe me a reply",
                            f"{cp_name[m.counterpart].split()[0]} delivery", (m.key,)))
     # a customer (6): the checklist is the count of mails and a part word.
-    for c in cps[:6]:
+    made = 0
+    for c in cps:
         mine = [m for m in mails if m.counterpart == c.key]
-        deals = [m for m in mine if m.kind in ("quote", "order", "invoice")]
+        deals = [m for m in mine if m.kind in ("quote", "order", "invoice")
+                 and m.received_at.startswith("2026")]
+        sums = sorted({str(m.amount) for m in deals if m.amount})[:3]
+        if not sums or made == 6:
+            continue
+        made += 1
         qs.append(Question(n("customer"), "customer",
                            f"what is going on with {c.name} this year",
                            c.name.split()[0],
-                           checklist=tuple(sorted({
-                               str(m.amount) for m in deals if m.amount})[:3])))
+                           checklist=tuple(sums)))
     # an honest zero (4).
-    for word in ("turbine", "turbine order", "TRB invoice", "turbine quote"):
+    never, code = NEVER_SOLD
+    for word in (never, f"{never} order", f"{code} invoice", f"{never} quote"):
         qs.append(Question(n("zero"), "zero", f"the mail about a {word} that we sold",
                            word, expect_none=True))
     return Fixture(cps, files, mails, tuple(qs))
@@ -307,6 +322,7 @@ def problems(fx: Fixture) -> list[str]:
     if len(keys) != len(fx.mails):
         found.append("a mail key repeats")
     fkeys = {f.key for f in fx.files}
+    names = {c.key: c.name for c in fx.counterparts}
     if not any(f.scan for f in fx.files):
         found.append("no scan")
     if not any(m.in_reply_to is None and m.subject.startswith("Re:") for m in fx.mails):
@@ -328,6 +344,14 @@ def problems(fx: Fixture) -> list[str]:
             found.append(f"{q.id}: gold is not a mail")
         if q.cls in ("meaning", "file", "followup") and not q.gold_mails:
             found.append(f"{q.id}: no gold")
+        if q.cls == "customer" and not q.checklist:
+            found.append(f"{q.id}: an empty checklist")
+        if q.cls == "meaning" and q.id != "q-meaning-01":
+            twins = [m for m in fx.mails if m.kind == "quote"
+                     and f"a {m.subject.removeprefix('Quote for ')} to "
+                     f"{names[m.counterpart]}" in q.text]
+            if len(twins) != 1:
+                found.append(f"{q.id}: the text matches {len(twins)} mails, not one")
     return found
 
 
