@@ -1900,8 +1900,10 @@ class FlagRegistry(BaseSettings):
     # `email_approval_ask_orgs` lists the organization ids whose thread status
     # ask also asks whether the mail asks the owner for an approval, or `*`
     # for each one. Empty means off, the default: the `decide` request, the
-    # stored row and each route answer stay as before, and the column
-    # `email_thread_status.approval_ask` stays NULL. The mark needs
+    # stored row and each route answer stay as before, and no write names the
+    # column `email_thread_status.approval_ask`. A mark stored while the flag
+    # was on stays: clear it before a switch back on (docs/flag_reload.md).
+    # The mark needs
     # `email.thread_status` in `on`. The one reader is
     # `gateway.routes.email.automation.approval_ask.approval_ask_on`, and it
     # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change

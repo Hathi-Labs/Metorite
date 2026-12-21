@@ -25,6 +25,10 @@ Mutations this file catches (R7):
   -> ``test_a_writer_with_no_mark_keeps_the_column``;
 * the fallback of ``_resolve_on`` keeps an old TRUE (§26.3 item 6) ->
   ``test_the_fallback_of_the_resolver_clears_an_old_mark``;
+* the job path drops the mark of a decided status ->
+  ``test_the_job_path_stores_the_decided_mark``;
+* an automated write clears the mark of a held row ->
+  ``test_a_held_row_keeps_its_mark``;
 * an old TRUE stays when the owner's side sent last (§26.2 item 8) ->
   ``test_the_job_path_clears_an_old_mark_when_the_owners_side_sent_last``.
 
@@ -517,7 +521,7 @@ async def test_the_job_path_clears_an_old_mark_when_the_owners_side_sent_last(
     assert (row.status, row.approval_ask) == ("NEEDS_REPLY", None)
 
 
-@pytest.mark.parametrize("ask", ["no_rule_for_the_status", "ask_error", "undecided"])
+@pytest.mark.parametrize("ask", ["no_rule_for_the_status", "ask_error", "process_past"])
 async def test_the_fallback_of_the_resolver_clears_an_old_mark(db, monkeypatch, ask) -> None:
     """APR-2 fix round 3 (§26.3 item 6), the verifier's case. A row holds
     NEEDS_REPLY with ``approval_ask = true``, and the owner answers. The only
@@ -541,7 +545,7 @@ async def test_the_fallback_of_the_resolver_clears_an_old_mark(db, monkeypatch, 
     assert _row(db, box, thread).approval_ask is True
 
     message = _message(db, _reply(db, box, thread))
-    fake = _fake(monkeypatch, status=None if ask == "undecided" else "AWAITING_REPLY")
+    fake = _fake(monkeypatch, status=None if ask == "process_past" else "AWAITING_REPLY")
     if ask == "ask_error":
 
         async def _fail(*_a, **_kw):
@@ -553,7 +557,7 @@ async def test_the_fallback_of_the_resolver_clears_an_old_mark(db, monkeypatch, 
     assert first is not None and first.conversation and set(first.rules) == {"REPLY"}
     assert first.seen.approval is apr.CLEAR
     async with _as_member(db, db.org_b):
-        if ask == "undecided":
+        if ask == "process_past":
             # The Console answers no `status`, so the real parse voids it.
             with pytest.raises(DecisionUnavailable):
                 await replyzero.ask_status_first(first)
@@ -577,3 +581,70 @@ async def test_the_fallback_of_the_resolver_clears_an_old_mark(db, monkeypatch, 
         assert set(call["questions"]) == {"status"}
     row = _row(db, box, thread)
     assert (row.status, row.reason, row.approval_ask) == ("NEEDS_REPLY", "rule match", None)
+
+
+@pytest.mark.parametrize(("p", "mark"), [(0.9, True), (0.2, False)])
+async def test_the_job_path_stores_the_decided_mark(db, monkeypatch, p, mark) -> None:
+    """Fix round 4: the ONE production path that writes TRUE. The other party
+    sent last, and the thread is a conversation. ``read_status_first``, then
+    ``ask_status_first`` (a JobStatus), then ``_resolve_on`` with the only
+    rule REPLY, then the projection. The row stores the decided mark."""
+    from gateway.routes.email.automation import approval_ask as apr
+    from gateway.routes.email.automation import replyzero
+
+    _flag(monkeypatch, db.org_b)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    rule_match = _reply_rule(db, box)
+    thread, mid = _thread(db, box)
+    _status_row(db, box, thread, mid)
+    message = _message(db, mid)
+    fake = _fake(monkeypatch, status="REPLY", p=p)
+    async with _session(db) as s:
+        first = await replyzero.read_status_first(s, box, message)
+    assert first is not None and first.conversation and set(first.rules) == {"REPLY"}
+    assert isinstance(first.seen.approval, apr.ApprovalAsk)
+    async with _as_member(db, db.org_b):
+        status = await replyzero.ask_status_first(first)
+    assert status.verdict == ("REPLY", True) and status.verdict.approval is mark
+    async with _session(db) as s:
+        resolved = await replyzero._resolve_on(
+            s, box, message, [rule_match], provider=None, first=first, status=status
+        )
+        await replyzero.project_reply_status_from_matches(s, box, message, resolved)
+
+    (call,) = fake.calls
+    assert set(call["questions"]) == {"status", "approval"}
+    row = _row(db, box, thread)
+    assert (row.status, row.approval_ask) == ("NEEDS_REPLY", mark)
+
+
+async def test_a_held_row_keeps_its_mark(db, monkeypatch) -> None:
+    """Fix round 4 (task 3995 with APR-2): the member marked the thread done,
+    and the row holds a fresh TRUE. An automated projection runs on the held
+    row. The row keeps DONE, and the column stays TRUE."""
+    from gateway.routes.email.automation import mark_done, replyzero
+
+    _flag(monkeypatch, db.org_b)
+    monkeypatch.setenv("EMAIL_MARK_DONE_ORGS", db.org_b)
+    _clear()
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    thread, mid = _thread(db, box)
+    with db.admin_engine.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO email_thread_status (account_id, thread_id, status, "
+                "last_message_id, last_message_at, reason, approval_ask, organization_id) "
+                "VALUES (CAST(:a AS uuid), :t, 'DONE', CAST(:m AS uuid), now(), :r, true, "
+                "CAST(:o AS uuid))"
+            ),
+            {"a": box, "t": thread, "m": mid, "r": mark_done.MANUAL_DONE_REASON, "o": db.org_b},
+        )
+    match = {"rule": {"system_type": "REPLY", "name": "Needs Reply"}, "reason": "rule match"}
+    async with _session(db) as s:
+        await replyzero.project_reply_status_from_matches(s, box, _message(db, mid), [match])
+    row = _row(db, box, thread)
+    assert (row.status, row.reason, row.approval_ask) == (
+        "DONE",
+        mark_done.MANUAL_DONE_REASON,
+        True,
+    )

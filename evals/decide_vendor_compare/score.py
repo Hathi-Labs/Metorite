@@ -40,7 +40,10 @@ MATCH_THRESHOLD = 0.5
 MOVE_THRESHOLD = 0.7
 APPROVAL_THRESHOLD = 0.7
 #: The kinds of the 12 cases of §26.7 items 6 to 8. ``internal_ask`` is a
-#: known gap (task 6430) and stays outside the count.
+#: known gap (task 6430) and stays outside the count. A case with ``apr_twin``
+#: is the ``email.rule_match`` twin of an APR case. It is outside the count and
+#: outside the vendor scores, and its own report says whether the rule match
+#: picks a conversation rule.
 COUNTED_KINDS = {"direct", "cc_ask", "cc_no_ask", "past_approval"}
 GAP_KIND = "internal_ask"
 MOVE_ACTIONS = {"ARCHIVE", "MOVE_FOLDER", "TRASH", "MARK_SPAM"}
@@ -339,17 +342,46 @@ def mark_lines(ts):
     ]
 
 
+def owner_last(case: dict) -> bool:
+    """The owner's side sent last, so production asks no mark (CLEAR)."""
+    return case["thread"][-1]["side"] in ("owner", "owner_organisation")
+
+
 def gap_line(gap) -> str:
-    """The internal asks, on their own line. They are outside the 12."""
-    got = ", ".join(f"{c['id']}={j['ts']['status']}/{j['ts']['mark']}" for c, j in gap)
-    return f"internal ask: known gap, task 6430   {got or 'no answer'}"
+    """The internal asks, on their own line. They are outside the 12. The
+    owner's side sent last, so production asks no mark there (CLEAR)."""
+    got = ", ".join(f"{c['id']}={j['ts']['status']}" for c, j in gap)
+    return (f"internal ask: known gap, task 6430. Production asks no mark here (CLEAR)"
+            f"   {got or 'no answer'}")
+
+
+def twin_lines(cases, off) -> list[str]:
+    """§26.7: the rule-match twins of ap01 to ap08. A new single mail is not
+    a conversation yet, so production asks its status only when the rule
+    match picks a conversation rule (Needs Reply, Awaiting Reply, FYI, Done)."""
+    twins = [c for c in cases if c.get("apr_twin")]
+    if not twins:
+        return []
+    L = ["rule-match twins: does the rule match pick a conversation rule?"]
+    picks = 0
+    for c in twins:
+        j = judge(c, off.get(c["id"]))
+        if "error" in j:
+            L.append(f"    {c['id']}  {c['apr_kind']:8s} error: {j['error']}")
+            continue
+        conv = [r for r in j["rm"]["matched"] if _is_conv(next(x for x in c["rules"] if x["id"] == r))]
+        picks += bool(conv)
+        L.append(f"    {c['id']}  {c['apr_kind']:8s} conversation rule: {', '.join(conv) or 'NONE'}"
+                 f"   matched: {', '.join(j['rm']['matched']) or 'none'}")
+    L.insert(1, f"    picks one on {picks}/{len(twins)}   (record the result on task 6425 before APR-5)")
+    return L
 
 
 def approval_report(cases, off, on):
     """§26.7 items 6 to 9, for ONE model: its answers with the flag off
     (bodies.jsonl) and with the flag on (bodies_approval.jsonl)."""
     ts = [c for c in cases if c["feature"] == "email.thread_status"]
-    j_on = {c["id"]: judge(c, on.get(c["id"]), asked=True) for c in ts}
+    j_on = {c["id"]: judge(c, on.get(c["id"]), asked=not owner_last(c)) for c in ts}
     j_off = {c["id"]: judge(c, off.get(c["id"])) for c in ts}
     L = ["=== approval mark (flag on) ==="]
     errs = [(cid, j["error"]) for cid, j in j_on.items() if "error" in j]
@@ -371,6 +403,7 @@ def approval_report(cases, off, on):
     gap = [(c, j_on[c["id"]]) for c in ts
            if c.get("apr_kind") == GAP_KIND and "error" not in j_on[c["id"]]]
     L.append(gap_line(gap))
+    L.extend(twin_lines(cases, off))
     old = [c for c in ts if "approval" not in c["labels"]]
 
     def acc(judged):
@@ -392,7 +425,9 @@ def main():
     ap.add_argument("--approval-off", default=str(HERE / "results_approval_off.jsonl"))
     ap.add_argument("--approval-on", default=str(HERE / "results_approval_on.jsonl"))
     a = ap.parse_args()
-    cases = json.loads(Path(a.cases).read_text(encoding="utf-8"))["cases"]
+    all_cases = json.loads(Path(a.cases).read_text(encoding="utf-8"))["cases"]
+    # The rule-match twins have their own report in the approval section.
+    cases = [c for c in all_cases if not c.get("apr_twin")]
     res = {"jev": load_results(Path(a.jev)), "gemini": load_results(Path(a.gemini))}
     judged = {v: {c["id"]: judge(c, res[v].get(c["id"])) for c in cases} for v in res}
     nf = Counter(c["feature"] for c in cases)
@@ -414,7 +449,7 @@ def main():
     print()
     on = load_results(Path(a.approval_on))
     if on:
-        print(approval_report(cases, load_results(Path(a.approval_off)), on), "\n")
+        print(approval_report(all_cases, load_results(Path(a.approval_off)), on), "\n")
 
 
 if __name__ == "__main__":

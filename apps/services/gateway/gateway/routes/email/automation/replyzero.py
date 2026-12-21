@@ -109,18 +109,23 @@ async def _upsert_thread_status(
     (``mark_done.member_wrote_since_sql``), and this returns False. With the
     flag off the statement is the old one.
 
-    ``approval`` (APR-2, §26.3) is the approval mark of a DECIDED write:
-    True, False or None. Only a caller whose verdict asked the mark passes
-    it (``approval_ask.carry``). While ``EMAIL_APPROVAL_ASK_ORGS`` lists
-    the org, the statement then writes ``approval_ask``, None as NULL. With
-    no ``approval``, or with the flag off, the statement and its parameters
-    are the old ones. This is the ONE writer of the column."""
+    ``approval`` (APR-2, §26.3) is the approval mark of a status write:
+    True, False or None. Only ``approval_ask.write_mark`` gives it, and that
+    step reads ``EMAIL_APPROVAL_ASK_ORGS``, so this reads no flag. With an
+    ``approval`` the statement writes ``approval_ask``, None as NULL. An
+    automated write keeps the mark of a HELD row
+    (``mark_done.keep_held_expression``). With no ``approval`` the
+    statement and its parameters are the old ones. This is the ONE writer
+    of the column."""
     automated = preserve_done or guard or keep_held
-    marked = (approval is not approval_ask.NO_MARK
-              and approval_ask.approval_ask_on())
+    marked = approval is not approval_ask.NO_MARK
     mark_col = ", approval_ask" if marked else ""
     mark_val = ", CAST(:appr AS boolean)" if marked else ""
-    mark_set = "\n             approval_ask = EXCLUDED.approval_ask," if marked else ""
+    mark_set = ""
+    if marked:
+        mark_expr = mark_done.keep_held_expression(
+            automated, "approval_ask", "EXCLUDED.approval_ask")
+        mark_set = f"\n             approval_ask = {mark_expr},"
     member_guard = member_guard and mark_done.mark_done_on()
     status_expr = "EXCLUDED.status"
     if preserve_done:

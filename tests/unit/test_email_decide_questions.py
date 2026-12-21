@@ -1640,12 +1640,42 @@ async def _upsert(monkeypatch, flag: str, **kw) -> list[tuple[str, dict[str, Any
 
 
 async def test_the_writer_statement_is_the_old_one_with_the_flag_off(monkeypatch, tenant) -> None:
-    """§26.3 item 2: with the flag off, a mark changes nothing in the
-    statement or its parameters. With the flag on and no mark, the same."""
+    """§26.3 item 2 (fix round 4): with no mark, the statement and its
+    parameters are the old ones, with the flag on or off. The writer reads
+    no flag. Only `approval_ask.write_mark` gives a mark, and with the flag
+    off it gives none, so no flag-off write names the column."""
     old = await _upsert(monkeypatch, "")
     assert all("approval_ask" not in sql and "appr" not in p for sql, p in old)
-    assert await _upsert(monkeypatch, "", approval=True) == old
     assert await _upsert(monkeypatch, ORG) == old
+    _approval_flag(monkeypatch, "")
+    for mark in ({}, {"approval": True}, {"approval": None}):
+        assert apr.write_mark(mark) == {}
+    assert await _upsert(monkeypatch, "", **apr.write_mark({"approval": True})) == old
+
+
+async def test_an_automated_write_keeps_the_mark_of_a_held_row(monkeypatch, tenant) -> None:
+    """Fix round 4 (task 3995 with APR-2): with Mark done on, an automated
+    write keeps the stored mark of a held row, with the one held CASE of
+    `mark_done.keep_held_expression`. A write of the member sets the mark."""
+    from gateway.routes.email.automation import mark_done
+
+    monkeypatch.setattr(mark_done, "mark_done_on", lambda *a, **k: True)
+    automated, member = await _upsert(monkeypatch, ORG, approval=True)
+    held = mark_done.held_sql("email_thread_status")
+    assert (f"approval_ask = CASE WHEN {held} THEN email_thread_status.approval_ask "
+            "ELSE EXCLUDED.approval_ask END,") in automated[0]
+    assert "approval_ask = EXCLUDED.approval_ask," in member[0]
+
+
+def test_a_verdict_survives_copy_and_pickle() -> None:
+    import copy
+    import pickle
+
+    verdict = apr.Verdict("REPLY", True, False)
+    for twin in (copy.copy(verdict), copy.deepcopy(verdict),
+                 pickle.loads(pickle.dumps(verdict))):
+        assert type(twin) is apr.Verdict
+        assert twin == ("REPLY", True) and twin.approval is False
 
 
 async def test_the_writer_names_the_column_with_the_flag_on(monkeypatch, tenant) -> None:

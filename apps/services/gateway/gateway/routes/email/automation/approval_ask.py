@@ -131,6 +131,11 @@ class Verdict(tuple):
         made.approval = approval
         return made
 
+    def __getnewargs__(self) -> tuple[str, bool, bool | None]:
+        """The arguments of :meth:`__new__`, so that ``copy`` and ``pickle``
+        make a Verdict with its mark."""
+        return self[0], self[1], self.approval
+
 
 #: What the read step gives the ask: an ask of the mark, or a clear of it.
 Ask = ApprovalAsk | _Clear
@@ -198,6 +203,10 @@ def write_mark(mark: dict[str, Any]) -> dict[str, Any]:
     writes NULL, so no older TRUE stays on a row that a rule match, a
     fallback or a self-only thread wrote. It reads the flag once, and it
     reads no row.
+
+    ⚠️ With the flag off, no write names the column, so a mark that a write
+    stored while the flag was on stays on the row. Before the flag goes on
+    again for that org, clear the column of the org (§26.5, APR-5).
     """
     if not approval_ask_on():
         return {}

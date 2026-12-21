@@ -25926,6 +25926,8 @@ So one column is the smallest option.
 
 `email_approval_ask_orgs` goes in `flag_registry.py` at its sorted place, before `email_default_rules_orgs`. It holds a comma list of organization ids, or `*`. Empty means off, the default. The one reader is `gateway.routes.email.automation.approval_ask.approval_ask_on`, and it fails closed. A SIGHUP reload applies a change. A value on a box is an `enforcement-flip`.
 
+A switch-off does not clear the column, so an old mark stays on the row. Before the flag goes on again for an org, run `UPDATE email_thread_status SET approval_ask = NULL WHERE organization_id = '<org>'` (APR-5).
+
 The mark needs `email.thread_status` in `on`. On Aroh production the metadata key `aroh-decide` read `on` on 2026-12-21, and `deploy/gcp/parity/decide.env` then sets `email.thread_status=on`. Read the key again before the flip (APR-5).
 
 ### 26.6 Slices
@@ -25953,6 +25955,7 @@ APR-2 is done when:
 7. On the `tier-decide` model of Aroh, each Cc ask by name gets `REPLY`. Each Cc mail with no ask gets `FYI`.
 8. On that model, the mark is right on 10 or more of the 12 new cases. No case with no ask gets a mark.
 9. The 15 old status cases score no lower with the flag on than with it off, in one run.
+10. The live eval also reports the `email.rule_match` twins `ap01rm` to `ap08rm`. For each one, it says whether the rule match picks a conversation rule. The lane records the result on task 6425 before APR-5.
 
 APR-3 is done when:
 

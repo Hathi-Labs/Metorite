@@ -15,12 +15,13 @@ It does not call a model. It does not use the network. The cases are synthetic. 
 
 ## Files
 
-- `cases.json`: 54 cases. 25 are `email.rule_match` and 29 are `email.thread_status`. Six are marked `"ambiguous": true`. Each case holds the email, the rules or the thread, and the correct label.
+- `cases.json`: 62 cases. 33 are `email.rule_match` and 29 are `email.thread_status`. Six are marked `"ambiguous": true`. Each case holds the email, the rules or the thread, and the correct label.
 - The 12 cases `ap01` to `ap12` test the approval mark (APR-2, `email_app_master_plan.md` §26.7 items 5 to 9). Each one has the label `approval` and a value of `apr_kind`. Four are direct asks (`direct`), and four are asks on Cc that name the owner (`cc_ask`). Two are Cc mails with no ask (`cc_no_ask`). Two are notices of a past approval (`past_approval`).
-- The 2 cases `ap13` and `ap14` are approval asks from the owner's own staff (`internal_ask`). APR-2 gives them no mark, and task 6430 (APR-6) owns the change. The score shows them on their own line, "internal ask: known gap, task 6430". They are not part of the 12.
+- The 2 cases `ap13` and `ap14` are approval asks from the owner's own staff (`internal_ask`). APR-2 gives them no mark, and task 6430 (APR-6) owns the change. The score shows them on their own line, "internal ask: known gap, task 6430". They are not part of the 12. The owner's side sent last, so production asks no mark there (`CLEAR`).
+- The 8 cases `ap01rm` to `ap08rm` are the `email.rule_match` twins of `ap01` to `ap08`. They use the preset rules of `rules._PRESET_RULES`. A new single mail is not a conversation yet, so production asks its status only when the rule match picks a conversation rule. The score says, for each twin, whether the rule match picks one. The twins are outside the 12 and outside the vendor scores.
 - `build_bodies.py`: builds one request body for each case. It calls the real builders `engine._rule_match_requests` and `replyzero._status_question`. So the state and the questions are the ones that production sends.
 - `bodies.jsonl`: the output of `build_bodies.py`, with the flag `EMAIL_APPROVAL_ASK_ORGS` off. One line holds `{"case_id", "body"}`. The body is the JSON for `POST /api/operator/catalog/decide/try`.
-- `bodies_approval.jsonl`: each `email.thread_status` case, with the flag on. The request also asks the boolean `approval`, and the state holds `mailbox_owner.name`.
+- `bodies_approval.jsonl`: each `email.thread_status` case, with the flag on. The request also asks the boolean `approval`, and the state holds `mailbox_owner.name`. A thread whose last message is from the owner's side asks no mark, as in production.
 - `score.py`: reads the two result files and prints the report. It uses only the standard library.
 - `results_jev.jsonl` and `results_gemini.jsonl`: you add these after the run.
 
@@ -42,7 +43,7 @@ It does not call a model. It does not use the network. The cases are synthetic. 
 
    Use `--jev PATH` and `--gemini PATH` for other file names.
 
-4. To test the approval mark, use one model: the `tier-decide` model of the deployment. Send `bodies.jsonl` and write `results_approval_off.jsonl`. Send `bodies_approval.jsonl` and write `results_approval_on.jsonl`. Then run `python3 score.py`. The report "approval mark (flag on)" shows the mark on the 12 new cases. It shows the status of the Cc cases too. It also compares the old status cases with the flag off and on.
+4. To test the approval mark, use one model: the `tier-decide` model of the deployment. Send `bodies.jsonl` and write `results_approval_off.jsonl`. Send `bodies_approval.jsonl` and write `results_approval_on.jsonl`. Then run `python3 score.py`. The report "approval mark (flag on)" shows the mark on the 12 new cases. It shows the status of the Cc cases too. It also compares the old status cases with the flag off and on. It also reports the rule-match twins from `results_approval_off.jsonl`. Record that result on task 6425 before APR-5.
 
 ## How the score reads an answer
 

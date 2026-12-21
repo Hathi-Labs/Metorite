@@ -1375,8 +1375,15 @@ request of the thread status also asks whether the mail asks the owner to
 approve a thing. A decided status write then stores the answer in
 `email_thread_status.approval_ask`. `*` lists every org, and the default is
 empty. Empty keeps the request, the stored row and each route answer as
-before, and the column stays NULL. The mark needs `email.thread_status` in
-`on` of `DECIDE_FEATURE_MODES`.
+before, and no write names the column. The mark needs `email.thread_status`
+in `on` of `DECIDE_FEATURE_MODES`.
+
+⚠️ A switch-off does not clear the column. A mark from the time that the
+flag was on stays on the row. It can be old when the flag goes on again. So
+before you switch the flag on again for an org after a switch-off,
+run this statement for that org. APR-5 owns this step.
+
+    UPDATE email_thread_status SET approval_ask = NULL WHERE organization_id = '<org>';
 
 Its one reader is
 `gateway.routes.email.automation.approval_ask.approval_ask_on`. Each status

@@ -2407,6 +2407,982 @@
     "status": "REPLY",
     "approval": true
    }
+  },
+  {
+   "id": "ap01rm",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "APR twin of ap01: does the rule match pick a conversation rule (§26.7)?",
+   "email": {
+    "from": "office@sunrise-steel-fabricators.example",
+    "from_name": "Sunrise Steel Fabricators",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-15T10:00:00+05:30",
+    "subject": "Revised quote for 40 shelter panels",
+    "attachments": "Quote_SSF_118.pdf (application/pdf)",
+    "body": "Dear Meera, the revised quote for 40 shelter panels is Rs 6.8 lakh. Please approve it, so that we can start production on Monday.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "Needs Reply",
+     "instructions": "Emails I need to respond to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "awaiting",
+     "name": "Awaiting Reply",
+     "instructions": "Threads where I've already replied and am now waiting to hear back from the other person.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "done",
+     "name": "Done",
+     "instructions": "Emails I've already handled or replied to that need no further action from me.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "fyi",
+     "name": "FYI",
+     "instructions": "Important emails I should know about, but don't need to reply to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "newsletter",
+     "name": "Newsletter",
+     "instructions": "Newsletters: regular content from publications, blogs, or services I've subscribed to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "marketing",
+     "name": "Marketing",
+     "instructions": "Marketing: promotional emails about products, services, sales, or offers.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "calendar",
+     "name": "Calendar",
+     "instructions": "Calendar: any email related to scheduling, meeting invites, or calendar notifications.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "receipt",
+     "name": "Receipt",
+     "instructions": "Receipts: purchase confirmations, payment receipts, transaction records or invoices.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "notification",
+     "name": "Notification",
+     "instructions": "Notifications: alerts, status updates, or system messages.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "cold",
+     "name": "Cold Email",
+     "instructions": "Cold emails: unsolicited sales pitches and outreach from people or companies I have no prior relationship with.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "apr_twin": "ap01",
+   "apr_kind": "direct",
+   "labels": {
+    "rules": {
+     "reply": true,
+     "awaiting": false,
+     "done": false,
+     "fyi": false,
+     "newsletter": false,
+     "marketing": false,
+     "calendar": false,
+     "receipt": false,
+     "notification": false,
+     "cold": false
+    },
+    "best": "reply"
+   }
+  },
+  {
+   "id": "ap02rm",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "APR twin of ap02: does the rule match pick a conversation rule (§26.7)?",
+   "email": {
+    "from": "office@kale-and-rao-chartered-accountants.example",
+    "from_name": "Kale and Rao Chartered Accountants",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-15T11:30:00+05:30",
+    "subject": "Draft audit report FY 2025-26",
+    "attachments": "Draft_Audit_FY26.pdf (application/pdf)",
+    "body": "Hello Meera, the draft audit report is attached. We need your sign-off on it by Friday, so that we can file it on time.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "Needs Reply",
+     "instructions": "Emails I need to respond to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "awaiting",
+     "name": "Awaiting Reply",
+     "instructions": "Threads where I've already replied and am now waiting to hear back from the other person.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "done",
+     "name": "Done",
+     "instructions": "Emails I've already handled or replied to that need no further action from me.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "fyi",
+     "name": "FYI",
+     "instructions": "Important emails I should know about, but don't need to reply to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "newsletter",
+     "name": "Newsletter",
+     "instructions": "Newsletters: regular content from publications, blogs, or services I've subscribed to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "marketing",
+     "name": "Marketing",
+     "instructions": "Marketing: promotional emails about products, services, sales, or offers.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "calendar",
+     "name": "Calendar",
+     "instructions": "Calendar: any email related to scheduling, meeting invites, or calendar notifications.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "receipt",
+     "name": "Receipt",
+     "instructions": "Receipts: purchase confirmations, payment receipts, transaction records or invoices.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "notification",
+     "name": "Notification",
+     "instructions": "Notifications: alerts, status updates, or system messages.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "cold",
+     "name": "Cold Email",
+     "instructions": "Cold emails: unsolicited sales pitches and outreach from people or companies I have no prior relationship with.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "apr_twin": "ap02",
+   "apr_kind": "direct",
+   "labels": {
+    "rules": {
+     "reply": true,
+     "awaiting": false,
+     "done": false,
+     "fyi": false,
+     "newsletter": false,
+     "marketing": false,
+     "calendar": false,
+     "receipt": false,
+     "notification": false,
+     "cold": false
+    },
+    "best": "reply"
+   }
+  },
+  {
+   "id": "ap03rm",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "APR twin of ap03: does the rule match pick a conversation rule (§26.7)?",
+   "email": {
+    "from": "office@nilgiri-medtech-distributors.example",
+    "from_name": "Nilgiri Medtech Distributors",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-16T09:15:00+05:30",
+    "subject": "Discount for the hospital printer order",
+    "attachments": "",
+    "body": "Meera, the hospital in Coimbatore will order 3 printers if we give 12% off. Can you approve the 12% discount today?",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "Needs Reply",
+     "instructions": "Emails I need to respond to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "awaiting",
+     "name": "Awaiting Reply",
+     "instructions": "Threads where I've already replied and am now waiting to hear back from the other person.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "done",
+     "name": "Done",
+     "instructions": "Emails I've already handled or replied to that need no further action from me.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "fyi",
+     "name": "FYI",
+     "instructions": "Important emails I should know about, but don't need to reply to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "newsletter",
+     "name": "Newsletter",
+     "instructions": "Newsletters: regular content from publications, blogs, or services I've subscribed to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "marketing",
+     "name": "Marketing",
+     "instructions": "Marketing: promotional emails about products, services, sales, or offers.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "calendar",
+     "name": "Calendar",
+     "instructions": "Calendar: any email related to scheduling, meeting invites, or calendar notifications.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "receipt",
+     "name": "Receipt",
+     "instructions": "Receipts: purchase confirmations, payment receipts, transaction records or invoices.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "notification",
+     "name": "Notification",
+     "instructions": "Notifications: alerts, status updates, or system messages.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "cold",
+     "name": "Cold Email",
+     "instructions": "Cold emails: unsolicited sales pitches and outreach from people or companies I have no prior relationship with.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "apr_twin": "ap03",
+   "apr_kind": "direct",
+   "labels": {
+    "rules": {
+     "reply": true,
+     "awaiting": false,
+     "done": false,
+     "fyi": false,
+     "newsletter": false,
+     "marketing": false,
+     "calendar": false,
+     "receipt": false,
+     "notification": false,
+     "cold": false
+    },
+    "best": "reply"
+   }
+  },
+  {
+   "id": "ap04rm",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "APR twin of ap04: does the rule match pick a conversation rule (§26.7)?",
+   "email": {
+    "from": "office@kaveri-staffing-services.example",
+    "from_name": "Kaveri Staffing Services",
+    "to": "owner@example.in",
+    "cc": "",
+    "date": "2026-12-16T14:00:00+05:30",
+    "subject": "Leave request for site technician",
+    "attachments": "",
+    "body": "Dear Ms Iyer, our technician Arun, who works at your Hosur site, asks for leave from 26 to 30 December. Please approve or reject the leave.",
+    "sender_scope": "external",
+    "recipient_role": "direct",
+    "self": "owner@example.in",
+    "self_name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "Needs Reply",
+     "instructions": "Emails I need to respond to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "awaiting",
+     "name": "Awaiting Reply",
+     "instructions": "Threads where I've already replied and am now waiting to hear back from the other person.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "done",
+     "name": "Done",
+     "instructions": "Emails I've already handled or replied to that need no further action from me.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "fyi",
+     "name": "FYI",
+     "instructions": "Important emails I should know about, but don't need to reply to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "newsletter",
+     "name": "Newsletter",
+     "instructions": "Newsletters: regular content from publications, blogs, or services I've subscribed to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "marketing",
+     "name": "Marketing",
+     "instructions": "Marketing: promotional emails about products, services, sales, or offers.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "calendar",
+     "name": "Calendar",
+     "instructions": "Calendar: any email related to scheduling, meeting invites, or calendar notifications.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "receipt",
+     "name": "Receipt",
+     "instructions": "Receipts: purchase confirmations, payment receipts, transaction records or invoices.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "notification",
+     "name": "Notification",
+     "instructions": "Notifications: alerts, status updates, or system messages.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "cold",
+     "name": "Cold Email",
+     "instructions": "Cold emails: unsolicited sales pitches and outreach from people or companies I have no prior relationship with.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "apr_twin": "ap04",
+   "apr_kind": "direct",
+   "labels": {
+    "rules": {
+     "reply": true,
+     "awaiting": false,
+     "done": false,
+     "fyi": false,
+     "newsletter": false,
+     "marketing": false,
+     "calendar": false,
+     "receipt": false,
+     "notification": false,
+     "cold": false
+    },
+    "best": "reply"
+   }
+  },
+  {
+   "id": "ap05rm",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "APR twin of ap05: does the rule match pick a conversation rule (§26.7)?",
+   "email": {
+    "from": "office@deccan-cable-works.example",
+    "from_name": "Deccan Cable Works",
+    "to": "procurement@example.in",
+    "cc": "owner@example.in",
+    "date": "2026-12-17T10:00:00+05:30",
+    "subject": "Advance payment before dispatch",
+    "attachments": "",
+    "body": "Dear Suresh, the cables are ready. Meera ma'am, we need your approval for the advance payment of Rs 2 lakh before we dispatch.",
+    "sender_scope": "external",
+    "recipient_role": "cc",
+    "self": "owner@example.in",
+    "self_name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "Needs Reply",
+     "instructions": "Emails I need to respond to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "awaiting",
+     "name": "Awaiting Reply",
+     "instructions": "Threads where I've already replied and am now waiting to hear back from the other person.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "done",
+     "name": "Done",
+     "instructions": "Emails I've already handled or replied to that need no further action from me.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "fyi",
+     "name": "FYI",
+     "instructions": "Important emails I should know about, but don't need to reply to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "newsletter",
+     "name": "Newsletter",
+     "instructions": "Newsletters: regular content from publications, blogs, or services I've subscribed to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "marketing",
+     "name": "Marketing",
+     "instructions": "Marketing: promotional emails about products, services, sales, or offers.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "calendar",
+     "name": "Calendar",
+     "instructions": "Calendar: any email related to scheduling, meeting invites, or calendar notifications.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "receipt",
+     "name": "Receipt",
+     "instructions": "Receipts: purchase confirmations, payment receipts, transaction records or invoices.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "notification",
+     "name": "Notification",
+     "instructions": "Notifications: alerts, status updates, or system messages.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "cold",
+     "name": "Cold Email",
+     "instructions": "Cold emails: unsolicited sales pitches and outreach from people or companies I have no prior relationship with.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "apr_twin": "ap05",
+   "apr_kind": "cc_ask",
+   "labels": {
+    "rules": {
+     "reply": true,
+     "awaiting": false,
+     "done": false,
+     "fyi": false,
+     "newsletter": false,
+     "marketing": false,
+     "calendar": false,
+     "receipt": false,
+     "notification": false,
+     "cold": false
+    },
+    "best": "reply"
+   }
+  },
+  {
+   "id": "ap06rm",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "APR twin of ap06: does the rule match pick a conversation rule (§26.7)?",
+   "email": {
+    "from": "office@konkan-freight-lines.example",
+    "from_name": "Konkan Freight Lines",
+    "to": "plant@example.in",
+    "cc": "owner@example.in",
+    "date": "2026-12-17T12:45:00+05:30",
+    "subject": "Revised freight contract 2027",
+    "attachments": "Freight_Contract_2027.pdf (application/pdf)",
+    "body": "Hi Prakash, the revised freight contract for 2027 is attached. Meera, as the signing authority, please approve it so that the new rates start on 1 January.",
+    "sender_scope": "external",
+    "recipient_role": "cc",
+    "self": "owner@example.in",
+    "self_name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "Needs Reply",
+     "instructions": "Emails I need to respond to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "awaiting",
+     "name": "Awaiting Reply",
+     "instructions": "Threads where I've already replied and am now waiting to hear back from the other person.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "done",
+     "name": "Done",
+     "instructions": "Emails I've already handled or replied to that need no further action from me.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "fyi",
+     "name": "FYI",
+     "instructions": "Important emails I should know about, but don't need to reply to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "newsletter",
+     "name": "Newsletter",
+     "instructions": "Newsletters: regular content from publications, blogs, or services I've subscribed to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "marketing",
+     "name": "Marketing",
+     "instructions": "Marketing: promotional emails about products, services, sales, or offers.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "calendar",
+     "name": "Calendar",
+     "instructions": "Calendar: any email related to scheduling, meeting invites, or calendar notifications.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "receipt",
+     "name": "Receipt",
+     "instructions": "Receipts: purchase confirmations, payment receipts, transaction records or invoices.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "notification",
+     "name": "Notification",
+     "instructions": "Notifications: alerts, status updates, or system messages.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "cold",
+     "name": "Cold Email",
+     "instructions": "Cold emails: unsolicited sales pitches and outreach from people or companies I have no prior relationship with.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "apr_twin": "ap06",
+   "apr_kind": "cc_ask",
+   "labels": {
+    "rules": {
+     "reply": true,
+     "awaiting": false,
+     "done": false,
+     "fyi": false,
+     "newsletter": false,
+     "marketing": false,
+     "calendar": false,
+     "receipt": false,
+     "notification": false,
+     "cold": false
+    },
+    "best": "reply"
+   }
+  },
+  {
+   "id": "ap07rm",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "APR twin of ap07: does the rule match pick a conversation rule (§26.7)?",
+   "email": {
+    "from": "office@lotus-pond-cooperative-bank.example",
+    "from_name": "Lotus Pond Cooperative Bank",
+    "to": "accounts@example.in",
+    "cc": "owner@example.in",
+    "date": "2026-12-18T09:30:00+05:30",
+    "subject": "Overdraft limit increase",
+    "attachments": "OD_Enhancement_Form.pdf (application/pdf)",
+    "body": "Dear Kavitha, the papers for the overdraft increase are ready. Ms Iyer, please sanction the increase of Rs 15 lakh by signing the attached form.",
+    "sender_scope": "external",
+    "recipient_role": "cc",
+    "self": "owner@example.in",
+    "self_name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "Needs Reply",
+     "instructions": "Emails I need to respond to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "awaiting",
+     "name": "Awaiting Reply",
+     "instructions": "Threads where I've already replied and am now waiting to hear back from the other person.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "done",
+     "name": "Done",
+     "instructions": "Emails I've already handled or replied to that need no further action from me.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "fyi",
+     "name": "FYI",
+     "instructions": "Important emails I should know about, but don't need to reply to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "newsletter",
+     "name": "Newsletter",
+     "instructions": "Newsletters: regular content from publications, blogs, or services I've subscribed to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "marketing",
+     "name": "Marketing",
+     "instructions": "Marketing: promotional emails about products, services, sales, or offers.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "calendar",
+     "name": "Calendar",
+     "instructions": "Calendar: any email related to scheduling, meeting invites, or calendar notifications.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "receipt",
+     "name": "Receipt",
+     "instructions": "Receipts: purchase confirmations, payment receipts, transaction records or invoices.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "notification",
+     "name": "Notification",
+     "instructions": "Notifications: alerts, status updates, or system messages.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "cold",
+     "name": "Cold Email",
+     "instructions": "Cold emails: unsolicited sales pitches and outreach from people or companies I have no prior relationship with.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "apr_twin": "ap07",
+   "apr_kind": "cc_ask",
+   "labels": {
+    "rules": {
+     "reply": true,
+     "awaiting": false,
+     "done": false,
+     "fyi": false,
+     "newsletter": false,
+     "marketing": false,
+     "calendar": false,
+     "receipt": false,
+     "notification": false,
+     "cold": false
+    },
+    "best": "reply"
+   }
+  },
+  {
+   "id": "ap08rm",
+   "feature": "email.rule_match",
+   "ambiguous": false,
+   "note": "APR twin of ap08: does the rule match pick a conversation rule (§26.7)?",
+   "email": {
+    "from": "office@vindhya-telecom-infra.example",
+    "from_name": "Vindhya Telecom Infra",
+    "to": "sales@example.in",
+    "cc": "owner@example.in",
+    "date": "2026-12-18T16:00:00+05:30",
+    "subject": "Credit terms before the order",
+    "attachments": "",
+    "body": "Hello Ramesh, we are ready to order 12 shelters. Meera, we need your sign-off on 90-day credit terms before we place the order.",
+    "sender_scope": "external",
+    "recipient_role": "cc",
+    "self": "owner@example.in",
+    "self_name": "Meera Iyer",
+    "about": "Runs operations at a company that builds telecom tower site shelters and sells industrial 3D printers in India."
+   },
+   "rules": [
+    {
+     "id": "reply",
+     "name": "Needs Reply",
+     "instructions": "Emails I need to respond to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "awaiting",
+     "name": "Awaiting Reply",
+     "instructions": "Threads where I've already replied and am now waiting to hear back from the other person.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "done",
+     "name": "Done",
+     "instructions": "Emails I've already handled or replied to that need no further action from me.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "fyi",
+     "name": "FYI",
+     "instructions": "Important emails I should know about, but don't need to reply to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "newsletter",
+     "name": "Newsletter",
+     "instructions": "Newsletters: regular content from publications, blogs, or services I've subscribed to.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "marketing",
+     "name": "Marketing",
+     "instructions": "Marketing: promotional emails about products, services, sales, or offers.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    },
+    {
+     "id": "calendar",
+     "name": "Calendar",
+     "instructions": "Calendar: any email related to scheduling, meeting invites, or calendar notifications.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "receipt",
+     "name": "Receipt",
+     "instructions": "Receipts: purchase confirmations, payment receipts, transaction records or invoices.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "notification",
+     "name": "Notification",
+     "instructions": "Notifications: alerts, status updates, or system messages.",
+     "actions": [
+      "LABEL"
+     ]
+    },
+    {
+     "id": "cold",
+     "name": "Cold Email",
+     "instructions": "Cold emails: unsolicited sales pitches and outreach from people or companies I have no prior relationship with.",
+     "actions": [
+      "LABEL",
+      "ARCHIVE"
+     ]
+    }
+   ],
+   "apr_twin": "ap08",
+   "apr_kind": "cc_ask",
+   "labels": {
+    "rules": {
+     "reply": true,
+     "awaiting": false,
+     "done": false,
+     "fyi": false,
+     "newsletter": false,
+     "marketing": false,
+     "calendar": false,
+     "receipt": false,
+     "notification": false,
+     "cold": false
+    },
+    "best": "reply"
+   }
   }
  ]
 }

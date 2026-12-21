@@ -15,7 +15,9 @@ today, with ``EMAIL_APPROVAL_ASK_ORGS`` off. ``bodies_approval.jsonl`` holds
 each ``email.thread_status`` case as production asks it with the flag on
 (APR-2, ``email_app_master_plan.md`` §26.2): the same request also asks the
 boolean ``approval``, and the state holds ``mailbox_owner.name``. Its value
-comes from ``email.name`` of each case.
+comes from ``email.name`` of each case. As in ``approval_ask.read_ask``, a
+thread whose last message is from the owner's side gets ``CLEAR``: its request
+asks no mark and is the request of ``bodies.jsonl``.
 """
 from __future__ import annotations
 
@@ -65,7 +67,12 @@ def thread_status_body(case: dict, *, approval: bool = False) -> dict:
     user_sent_last = messages[-1]["side"] in ("owner", "owner_organisation")
     extra = {}
     if approval:
-        extra["approval"] = approval_ask.ApprovalAsk(owner_name=case["email"].get("name", ""))
+        # The rule of `read_ask`: no mark when the owner's side sent last.
+        extra["approval"] = (
+            approval_ask.CLEAR
+            if user_sent_last
+            else approval_ask.ApprovalAsk(owner_name=case["email"].get("name", ""))
+        )
     request = replyzero._status_question(
         messages, case["email"]["self"], case["email"].get("about", ""),
         user_sent_last=user_sent_last, corrections="", **extra,
