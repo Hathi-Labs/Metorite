@@ -44,6 +44,7 @@ import { UNKNOWN_ACTION } from "@/lib/studio/doorVet";
 import { CHANGE_REFUSED_WORDS, isMemberReason } from "@/lib/studio/screenMemberWords";
 import { readResult } from "@/lib/studio/readResult";
 import { useMe } from "@/lib/studio/screenMe";
+import type { MapLane } from "@/lib/studio/kit/maps";
 
 interface ScreenSdk {
   door: {
@@ -56,6 +57,8 @@ interface ScreenSdk {
   };
   /** STU-CF-R4: the member who views the screen, `{ email, name }`. Read it with `useMe()` of the kit. Old pages have none. */
   me?: { email: string; name: string };
+  /** STU-MAPS (tasks 6250, 6252): the map lane, only for an org with maps on. `route` needs the routes too. */
+  maps?: MapLane;
   /** Task 5761: true in the frame of the author check. The runtime opens each view once (`viewWalk.ts`). */
   walk?: boolean;
   /** STU-CF-R3: tell the page what the first paint held. Old pages have none. */

@@ -1,0 +1,67 @@
+{
+  "studio": 1,
+  "id": "example-site-routes",
+  "name": "Site routes",
+  "purpose": "Plan the road route between two sites and keep its distance and time.",
+  "team": "operations",
+  "objects": [
+    {
+      "name": "trip",
+      "fields": [
+        {
+          "key": "title",
+          "type": "text",
+          "required": true
+        },
+        {
+          "key": "from_place",
+          "type": "geo"
+        },
+        {
+          "key": "to_place",
+          "type": "geo"
+        },
+        {
+          "key": "distance_m",
+          "type": "number"
+        },
+        {
+          "key": "drive_time",
+          "type": "duration"
+        },
+        {
+          "key": "line",
+          "type": "longText"
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "id": "trips",
+      "uses": "object:trip.list"
+    },
+    {
+      "id": "trip_create",
+      "uses": "object:trip.create"
+    },
+    {
+      "id": "trip_update",
+      "uses": "object:trip.update"
+    }
+  ],
+  "views": [
+    {
+      "id": "main",
+      "block": "code",
+      "screen": "routes"
+    }
+  ],
+  "skill": {
+    "description": "Use for the road distance and the drive time between two sites.",
+    "instructions": "Read the saved distance of the trip. Do not guess a distance.",
+    "actions": [
+      "object:trip.list"
+    ]
+  }
+}

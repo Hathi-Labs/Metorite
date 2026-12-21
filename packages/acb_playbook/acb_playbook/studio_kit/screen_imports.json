@@ -76,6 +76,23 @@
       ]
     }
   ],
+  "dark_vendors": [
+    {
+      "spec": "maplibre-gl",
+      "version": "6.22.0",
+      "needs": [],
+      "dark": "maps"
+    },
+    {
+      "spec": "@cc/ui/maps",
+      "version": "kit",
+      "needs": [
+        "maplibre-gl"
+      ],
+      "dark": "maps",
+      "source": "kit"
+    }
+  ],
   "computed_import_text": "A screen may not import a computed name. Write the name of the file in quotes, as in import(\"./part\").",
   "refusals": [
     {
@@ -168,6 +185,34 @@
         "index.tsx"
       ],
       "text": "A screen may not import \"@cc/ui/maps\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable."
+    },
+    {
+      "spec": "left-pad",
+      "importer": "index.tsx",
+      "files": [
+        "index.tsx"
+      ],
+      "maps": true,
+      "text": "A screen may not import \"left-pad\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable, maplibre-gl, @cc/ui/maps."
+    },
+    {
+      "spec": "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+      "importer": "index.tsx",
+      "files": [
+        "index.tsx"
+      ],
+      "maps": true,
+      "text": "A screen may not import \"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable, maplibre-gl, @cc/ui/maps."
+    },
+    {
+      "spec": "@cc/ui/maps",
+      "importer": "index.tsx",
+      "files": [
+        "index.tsx"
+      ],
+      "code_first": false,
+      "maps": true,
+      "text": "A screen may not import \"@cc/ui/maps\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client or @cc/ui/blocks."
     }
   ],
   "kit": {
@@ -192,6 +237,11 @@
       "@types/react-dom": "^19",
       "typescript": "^5",
       "esbuild": "0.28.1"
+    },
+    "darkDevDependencies": {
+      "maps": {
+        "maplibre-gl": "6.22.0"
+      }
     }
   }
 }

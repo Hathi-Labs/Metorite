@@ -41,6 +41,13 @@ PR 4172 review P2-1, the parity with esbuild:
 * M12. ``_lex`` reads the rest of the file after a stray backtick as a template:
   ``test_the_server_check_agrees_with_esbuild_on_each_parity_case`` (the stray
   backtick cases). ``screenCheck.test.ts`` holds esbuild to the same fixture.
+
+STU-MAPS MAPS-4 (task 6252), the maps of the org:
+
+* M13. ``load_policy`` reads the dark libraries into ``vendors``, or ``refusal`` opens
+  them off the fact: ``test_the_check_takes_a_map_only_for_an_org_on_the_fact``.
+* M14. A check route passes ``maps=True``, or the org of the request:
+  ``test_both_check_routes_and_no_save_run_the_import_check``.
 """
 
 from __future__ import annotations
@@ -54,6 +61,7 @@ import time
 from pathlib import Path
 
 import pytest
+from acb_common.maps_flag import maps_on
 from acb_common.studio_flags import code_first_on
 from acb_common.studio_paths import MAX_FILES_BYTES
 from acb_playbook.kit_zip import STUDIO_EXAMPLES_DIR, screen_imports
@@ -72,8 +80,8 @@ OK_IMPORTS = (
 )
 
 
-def _problems(files: dict[str, str], *, code_first: bool = True) -> list[tuple[str, int, str]]:
-    return [(p["file"], p["line"], p["message"]) for p in screen_import_problems(files, code_first=code_first)]
+def _problems(files: dict[str, str], *, code_first: bool = True, maps: bool = False) -> list[tuple[str, int, str]]:
+    return [(p["file"], p["line"], p["message"]) for p in screen_import_problems(files, code_first=code_first, maps=maps)]
 
 
 def _why(spec: str) -> str:
@@ -108,8 +116,30 @@ def test_the_port_words_each_refusal_as_the_browser_does():
     assert not {"maplibre-gl", "@cc/ui/maps"} & set(load_policy().vendors)
     for case in cases:
         files = dict.fromkeys(case["files"], "")
-        got = refusal(case["spec"], case["importer"], files, vendors=case.get("code_first", True))
+        got = refusal(case["spec"], case["importer"], files, vendors=case.get("code_first", True),
+                      maps=case.get("maps", False))
         assert got == case["text"], case["spec"]
+
+
+def test_the_check_takes_a_map_only_for_an_org_on_the_fact():
+    """MAPS-4 done-when 3. Off the fact, or off code first, a map import is refused,
+    and the words name no map library but the one that the screen wrote. With the
+    fact, a map script from a URL is refused still."""
+    policy = load_policy()
+    assert policy.map_vendors == ("maplibre-gl", "@cc/ui/maps")
+    files = {"screens/sites/index.tsx": 'import { MapView } from "@cc/ui/maps";\n'
+                                        'import * as ml from "maplibre-gl";\n'
+                                        "export default () => <MapView label={String(ml)} markers={[]} />;\n"}
+    assert _problems(files, maps=True) == []
+    for facts in ({}, {"maps": False}, {"code_first": False, "maps": True}):
+        found = _problems(files, **facts)
+        assert [line for _, line, _ in found] == [1, 2], facts
+        assert "maplibre-gl" not in found[0][2] and "@cc/ui/maps" not in found[1][2], facts
+    for bad in ("https://unpkg.com/leaflet@1.9.4/dist/leaflet.js", "https://maps.googleapis.com/maps/api/js", "leaflet"):
+        src = {"screens/sites/index.tsx": f'import "{bad}";\nexport default () => null;\n'}
+        ((_, line, text),) = _problems(src, maps=True)
+        assert line == 1 and text.startswith(f'A screen may not import "{bad}".'), bad
+        assert "maplibre-gl, @cc/ui/maps." in text
 
 
 def test_an_allowed_import_resolves():
@@ -333,7 +363,8 @@ def _parity_cases() -> list[dict]:
 def test_the_server_check_agrees_with_esbuild_on_each_parity_case(case):
     """``refused`` is what esbuild refuses, and the vitest ``screenCheck.test.ts``
     holds esbuild to it. ``server`` replaces it only for a pinned gap, with ``gap``."""
-    found = screen_import_problems(case["files"], code_first=case.get("code_first", True))
+    found = screen_import_problems(case["files"], code_first=case.get("code_first", True),
+                                   maps=case.get("maps", False))
     got = [[p["file"], p["line"], _spec_of(p["message"])] for p in found]
     assert got == case.get("server", case["refused"])
     assert ("server" in case) == ("gap" in case), "a pinned gap says why"
@@ -367,6 +398,11 @@ def test_the_check_answer_holds_the_import_problems():
     assert asyncio.run(packages._check_out({}, [], record, lib, joined=True, code_first=True))["ok"] is True
     off = asyncio.run(packages._check_out({}, [], record, lib, joined=True, code_first=False))
     assert [p["message"] for p in off["problems"]] == [refusal("date-fns", "index.tsx", {}, vendors=False)]
+    # MAPS-4: so does the maps fact, and it is off by default.
+    site = {"screens/v/index.tsx": 'import { MapView } from "@cc/ui/maps";\nexport default () => MapView;\n'}
+    on = asyncio.run(packages._check_out({}, [], record, site, joined=True, code_first=True, maps=True))
+    assert on["ok"] is True
+    assert asyncio.run(packages._check_out({}, [], record, site, joined=True, code_first=True))["ok"] is False
     # A join that refused the folder: its problems stand alone, and the check reads no file.
     refused = [{"file": "app.json", "line": 1, "path": "$", "message": "The join refused it."}]
     out = asyncio.run(packages._check_out(folder, refused, record, files, joined=False, code_first=True))
@@ -396,6 +432,9 @@ def test_both_check_routes_and_no_save_run_the_import_check():
         # P1-2: the arm is the one reader of the flag, for the org of the session (R5).
         (code_first,) = [k.value for k in call.keywords if k.arg == "code_first"]
         assert ast.unparse(code_first) == "code_first_on(user.organization_id)", name
+        # MAPS-4: the maps fact too.
+        (maps,) = [k.value for k in call.keywords if k.arg == "maps"]
+        assert ast.unparse(maps) == "maps_on(user.organization_id)", name
     for name in ("save_draft_tree", "create_package_from_folder"):
         assert not calls(tops[name], "_check_out"), name
     source = inspect.getsource(packages._check_out)
@@ -406,6 +445,7 @@ def test_both_check_routes_and_no_save_run_the_import_check():
     assert ast.unparse(guard.items[0].context_expr) == "IMPORT_CHECK_SLOTS"
     assert "to_thread" in ast.unparse(guard)
     assert packages.IMPORT_CHECK_SLOTS._value == 2
-    assert "code_first=code_first" in source
+    assert "code_first=code_first" in source and "maps=maps" in source
+    assert packages.maps_on is maps_on
     assert packages.code_first_on is code_first_on
     assert check.SCREENS_DIR == "screens"
