@@ -27,6 +27,7 @@ import {
   withPoolFlag,
   type PoolFlag,
 } from "./mailbox";
+import { moreToLoad } from "./relatedHits";
 
 /**
  * Dev-only demo mode. With NEXT_PUBLIC_EMAIL_DEMO=1 (set in .env.local) the
@@ -1548,7 +1549,9 @@ export const useEmailStore = create<EmailState>((set, get) => ({
     } = state;
     // A broadened answer exists on page 1 only: page 2 would run the strict
     // AND query again and overwrite the total with 0 (task 2975 verifier).
-    if (loadingMore || state.searchBroadened || emails.length >= emailsTotal) return;
+    // MIQ-5a: `total` counts keyword hits only, so the related rows of page 1
+    // do not count here (relatedHits.ts).
+    if (loadingMore || state.searchBroadened || !moreToLoad(emails, emailsTotal)) return;
     set({ loadingMore: true });
     // A newer read or a change of the pool replaced the list this page
     // extends (EM-T8g-2 review F4).

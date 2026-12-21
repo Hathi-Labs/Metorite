@@ -6,9 +6,13 @@ Spec: ``project-docs/specs/mail_intelligence.md`` §5.4. The R8 half is
 * The reader of ``EMAIL_SEARCH_MEANING_ORGS`` fails closed, and the route
   also needs ``EMAIL_SEMANTIC_SEARCH_ENABLED``.
 * With the flag off, the vector half runs no statement and makes no embed.
-* ``query_inbox(everywhere=true)`` sends ``hybrid`` only with words and the
-  flag on for the bound tenant. A related row says so, and the page hint
-  counts the keyword rows only.
+* ``query_inbox(everywhere=true)`` sends ``hybrid`` only with words, the
+  flag on for the bound tenant, and ``EMAIL_SEMANTIC_SEARCH_ENABLED`` on: the
+  one check of the route. A related row says so, and the page hint counts
+  the keyword rows only.
+* NARROW keeps every keyword hit at its cut of 200. A related row takes a
+  free place only, keeps its mark in the snippet, and ``total`` counts the
+  keyword hits.
 """
 
 from __future__ import annotations
@@ -131,6 +135,11 @@ def test_query_inbox_sends_hybrid_only_with_words_and_the_flag(monkeypatch, flag
         flag("")
         _, sent = _ask(monkeypatch, answer, query="blades", everywhere=True)
         assert "hybrid" not in sent
+        flag(ORG, semantic=False)
+        # The route would add nothing, so the chat sends no hybrid and keeps
+        # the FS-2 windows and the FS-5b index.
+        _, sent = _ask(monkeypatch, answer, query="blades", everywhere=True)
+        assert "hybrid" not in sent
         flag(ORG)
         _, sent = _ask(monkeypatch, answer, query="blades", everywhere=True)
         assert sent["hybrid"] == "true"
@@ -143,10 +152,74 @@ def test_query_inbox_sends_hybrid_only_with_words_and_the_flag(monkeypatch, flag
 
 
 def test_a_related_row_says_so_and_the_page_hint_counts_keyword_rows(monkeypatch) -> None:
-    answer = {"emails": [_email(1, False), _email(2, True), _email(3, False)], "total": 41}
+    # `total` counts the 40 keyword hits. The related row counts apart.
+    answer = {"emails": [_email(1, False), _email(2, True), _email(3, False)], "total": 40,
+              "related_count": 1}
     out, _ = _ask(monkeypatch, answer, query="blades", everywhere=True, limit=2)
     lines = [line for line in out.splitlines() if line.startswith("• id=")]
     assert agents._RELATED_MARK in lines[1]
     assert agents._RELATED_MARK not in lines[0] + lines[2]
+    assert "Found 40 emails" in out and "showing 3, 1 of them near in meaning only" in out
     # 40 keyword hits, 2 on this page: the next page starts at 2.
     assert "offset=2" in out
+
+
+def test_the_meaning_ready_check_needs_both_flags(flag) -> None:
+    from acb_common.email_search_meaning_flag import email_search_meaning_ready
+
+    flag(ORG, semantic=False)
+    assert not email_search_meaning_ready(ORG)
+    flag("", semantic=True)
+    assert not email_search_meaning_ready(ORG)
+    flag(ORG, semantic=True)
+    assert email_search_meaning_ready(ORG) and not email_search_meaning_ready(None)
+
+
+# ── NARROW ──────────────────────────────────────────────────────────────────
+
+def _narrow():
+    spec = importlib.util.spec_from_file_location("ea_narrow_meaning", _AGENT.with_name(
+        "narrow_source.py"))
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+narrow = _narrow()
+
+
+def _row(i: int, related: bool = False) -> dict:
+    row = {"id": f"id{i}", "subject": f"s{i}", "snippet": f"snippet {i}",
+           "received_at": "2026-12-01T10:00:00+00:00", "from_address": {"email": "a@b.io"}}
+    if related:
+        row["related"] = True
+    return row
+
+
+def test_narrow_keeps_every_keyword_hit_at_the_cut() -> None:
+    """200 keyword hits, and 10 related rows that the fusion put near the top.
+    The cut keeps the 200 keyword hits, and no related row displaces one."""
+    cap = narrow.MAX_CANDIDATES
+    rows = [_row(i) for i in range(cap)]
+    fused = rows[:5] + [_row(1000 + j, related=True) for j in range(10)] + rows[5:]
+    kept = narrow.cut_rows(fused)
+    assert len(kept) == cap
+    assert [r["id"] for r in kept] == [r["id"] for r in rows]
+    # With free places, the related rows stay, in the order of the route.
+    few = [*rows[:3], _row(1000, related=True), *rows[3:5]]
+    assert [r["id"] for r in narrow.cut_rows(few)] == [r["id"] for r in few]
+
+
+def test_narrow_marks_a_related_candidate_and_counts_keyword_hits_only() -> None:
+    rows = [_row(1), _row(2, related=True), _row(3)]
+
+    async def get(_path, _params=None):
+        return {"emails": rows, "total": 2, "related_count": 1}
+
+    got = asyncio.run(narrow.EmailNarrowSource(get).candidates("blades", {}))
+    assert got.total == 2
+    snippets = [c.snippet for c in got.candidates]
+    assert snippets[1].startswith(narrow.RELATED_MARK)
+    assert not snippets[0].startswith(narrow.RELATED_MARK)
+    assert not snippets[2].startswith(narrow.RELATED_MARK)

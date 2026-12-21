@@ -54,7 +54,10 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
-from acb_common.email_search_meaning_flag import email_search_meaning_on
+from acb_common.email_search_meaning_flag import (
+    email_search_meaning_on,
+    email_search_meaning_ready,
+)
 from fastapi import Depends, Query
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.core import (
@@ -308,10 +311,12 @@ async def search_messages(
     accounts, except a mailbox that the member keeps separate (EM-T8g-1)."""
     # MIQ-5a: with EMAIL_SEARCH_MEANING_ORGS on, `hybrid` with words adds the
     # nearest mail on page 1 (`_add_meaning`), and the 0.5 blend is off on
-    # every page, so the pages keep one keyword order. Off, `blend` is
-    # `hybrid` and each statement below is the one of before.
+    # every page, so the pages keep one keyword order. The blend is off for
+    # each org of the flag, also with EMAIL_SEMANTIC_SEARCH_ENABLED off, so a
+    # call that gains no hit by meaning keeps the windows and the index. Off,
+    # `blend` is `hybrid` and each statement below is the one of before.
     meaning = _meaning_wanted(hybrid, q, user)
-    blend = hybrid and not meaning
+    blend = hybrid and not email_search_meaning_on(getattr(user, "organization_id", None))
     async with _tenant_session() as db:
         uid = user.email or "anonymous"
         account_id = await resolve_account_filter(db, account_id, uid)
@@ -556,16 +561,11 @@ def meaning_allowed(organization_id: str | None) -> bool:
 
     ``EMAIL_SEARCH_MEANING_ORGS`` must hold the org, and
     ``EMAIL_SEMANTIC_SEARCH_ENABLED`` must be on: the mail vectors exist only
-    then. The org comes from the session (R5). It fails closed.
+    then. The org comes from the session (R5). It fails closed. The one
+    check is ``acb_common.email_search_meaning_flag.email_search_meaning_ready``,
+    which ``query_inbox`` asks too.
     """
-    if not email_search_meaning_on(organization_id):
-        return False
-    try:
-        from acb_common import get_settings
-
-        return getattr(get_settings(), "email_semantic_search_enabled", False) is True
-    except Exception:
-        return False
+    return email_search_meaning_ready(organization_id)
 
 
 @asynccontextmanager
@@ -683,8 +683,10 @@ async def _add_meaning(
        tie goes to the keyword hit. Each keyword hit stays.
 
     A related hit carries ``related: true``, its snippet and an empty
-    highlight. ``total`` counts the related hits too, so the Email app pages
-    on. A failure of any step leaves *answer* as the keyword answer.
+    highlight. ``total`` stays the count of the keyword hits on every page,
+    and ``related_count`` gives the related hits of page 1 apart. So a client
+    that pages compares ``total`` with its keyword rows only. A failure of
+    any step leaves *answer* as the keyword answer.
     """
     if scope is None:
         return
@@ -745,8 +747,7 @@ async def _add_meaning(
     # `sorted` is stable, so the first seen wins a tie: the keyword hit.
     answer["emails"] = [items[i] for i in sorted(items, key=lambda i: -scores[i])]
     answer["hybrid"] = True
-    if answer.get("total") is not None:
-        answer["total"] += len(related)
+    answer["related_count"] = len(related)
 
 
 # ── The vector half of company search (WS-KG KG-3b) ─────────────────────────

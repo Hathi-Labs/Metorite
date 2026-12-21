@@ -9,6 +9,7 @@ import type { Email, EmailAccount } from "../lib/types";
 import { timeLabel } from "../lib/utils";
 import { useEmailStore, isRealFolder, foldersInScope, scopeBusy, checkedRows } from "../lib/emailStore";
 import { MailboxChip } from "./MailboxChip";
+import { keywordRowCount, moreToLoad } from "../lib/relatedHits";
 import { useMarkDone } from "./useMarkDone";
 import { markDoneItemLabel } from "../lib/markDone";
 import { UnreadBar, UnreadLabel, ReadToggle, readTone, rowButtonClass } from "./UnreadMark";
@@ -260,7 +261,8 @@ export function EmailList({
     }
   };
 
-  const hasMore = total !== undefined && emails.length < total;
+  // MIQ-5a: `total` counts keyword hits only, so related rows do not count.
+  const hasMore = total !== undefined && moreToLoad(emails, total);
   const canPageProvider = !hasMore && canBackfill && !!onBackfill;
 
   // ── Auto-load on scroll ──
@@ -718,7 +720,7 @@ export function EmailList({
                     : loadingMore
                       ? "Loading…"
                       : hasMore
-                        ? `Load more (${emails.length} of ${total})`
+                        ? `Load more (${keywordRowCount(emails)} of ${total})`
                         : "Load older messages from server"}
                 </Button>
               </div>

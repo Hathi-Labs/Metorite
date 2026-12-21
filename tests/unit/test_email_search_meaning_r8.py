@@ -17,8 +17,11 @@ a FAKE: no test here calls a model.
 * (3) The folder, the label, the sender, the recipient and the date filters
   bind to the hits by meaning, on the EXACT and the INDEX path.
 * (4) One search makes one embed call. A member with no vector makes none.
-  Page 2 adds no hit by meaning, and ``total`` counts the related hits of
-  page 1.
+  Page 2 adds no hit by meaning. ``total`` counts the keyword hits on each
+  page, and ``related_count`` counts the related hits of page 1.
+* (5) With the org flag on and ``EMAIL_SEMANTIC_SEARCH_ENABLED`` off, the
+  route makes no embed and adds nothing, and ``hybrid`` keeps the FS-2
+  windows open (no 0.5 blend).
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 Run (real Postgres)::
@@ -236,7 +239,8 @@ async def test_r8_a_mail_near_in_meaning_is_returned_and_marked_related(world, e
     near = next(e for e in got["emails"] if str(e["id"]) == w.ids["near"])
     assert near["snippet"] == "The edges came chipped." and near["highlight"] == ""
     assert near["sim"] == pytest.approx(1.0)
-    assert got["total"] == 7
+    # `total` counts the keyword hits only. The related hits count apart.
+    assert got["total"] == 1 and got["related_count"] == 6
     assert embed.calls == 1
 
 
@@ -250,7 +254,7 @@ async def test_r8_with_the_flag_off_no_mail_is_added_and_none_is_related(
     got = await _search(w, w.me, w.p.org_a)
     assert _ids(got) == [w.ids["kw"]]
     assert all("related" not in e for e in got["emails"])
-    assert got["total"] == 1
+    assert got["total"] == 1 and "related_count" not in got
     # The flag lists another org only: the same answer.
     monkeypatch.setattr(get_settings(), "email_search_meaning_orgs", w.p.org_b, raising=False)
     again = await _search(w, w.me, w.p.org_a)
@@ -307,9 +311,31 @@ async def test_r8_one_embed_page_two_adds_nothing_and_a_bare_mailbox_makes_no_ca
     assert _ids(first)[0] == w.ids["kw"] and len(first["emails"]) == 2
     assert _name(w, _related(first)) <= {"near", "archived", "labelled", "boss", "to_ria", "old"}
     assert len(_related(first)) == 1
-    assert first["total"] == 2 and embed.calls == 1
+    assert first["total"] == 1 and first["related_count"] == 1 and embed.calls == 1
     second = await _search(w, w.me, w.p.org_a, page_size=1, page=2)
+    # Page 2 gives the same keyword `total` as page 1, and no related count.
     assert _ids(second) == [] and second["total"] == 1 and embed.calls == 1
+    assert "related_count" not in second
     bare = await _search(w, w.bare, w.p.org_a)
     assert _ids(bare) == [w.ids["bare"]] and embed.calls == 1
     assert all("related" not in e for e in bare["emails"])
+
+
+@pytest.mark.asyncio
+async def test_r8_semantic_off_keeps_the_windows_and_adds_nothing(
+        world, embed, monkeypatch) -> None:
+    """The org flag on and EMAIL_SEMANTIC_SEARCH_ENABLED off: no embed, no
+    related hit, and the chat read keeps its windows (``total_exact``). With
+    the org flag off too, ``hybrid`` blends as before and takes no window."""
+    from acb_common import get_settings
+
+    w = world
+    monkeypatch.setattr(get_settings(), "email_semantic_search_enabled", False, raising=False)
+    monkeypatch.setattr(get_settings(), "mail_search_windows_orgs", "*", raising=False)
+    got = await _search(w, w.me, w.p.org_a, newest_first_budget_ms=12000)
+    assert _ids(got) == [w.ids["kw"]] and embed.calls == 0
+    assert all("related" not in e for e in got["emails"]) and "related_count" not in got
+    assert "total_exact" in got and got["hybrid"] is False
+    monkeypatch.setattr(get_settings(), "email_search_meaning_orgs", "", raising=False)
+    before = await _search(w, w.me, w.p.org_a, newest_first_budget_ms=12000)
+    assert _ids(before) == [w.ids["kw"]] and "total_exact" not in before

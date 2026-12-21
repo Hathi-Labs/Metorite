@@ -190,7 +190,9 @@ The blend reuses the fusion of `search_company`: `retrieval/company.py` (`by_fus
 
 **MIQ-5a comes first (rung 1).** It does the mail-vector half of this read now, with no parts. Today `hybrid` only re-orders the keyword hits, so a mail with no query word is never found. MIQ-5a adds the top vector hits of the member's mailbox to the keyword hits, fused by rank with the same fusion. `query_inbox` and the Email search bar send `hybrid`. A hit that only the meaning found says so.
 
-As built (task 5690): with `EMAIL_SEARCH_MEANING_ORGS` on, `hybrid` stops the 0.5 blend. So the keyword half keeps the windows of FS-2 and the index of FS-5b. Page 1 adds at most 10 hits of the same scope, and `total` counts them. A hit that holds no query word carries `related: true`. `query_inbox` sends `hybrid` only for an org of the flag. With the flag off, the answer is the one of before.
+As built (task 5690): with `EMAIL_SEARCH_MEANING_ORGS` on, `hybrid` stops the 0.5 blend. So the keyword half keeps the windows of FS-2 and the index of FS-5b. Page 1 adds at most 10 hits of the same scope. `total` stays the count of the keyword hits, and `related_count` counts the added hits. A hit that holds no query word carries `related: true`.
+
+`query_inbox` sends `hybrid` only when the flag holds the org and `EMAIL_SEMANTIC_SEARCH_ENABLED` is on. NARROW keeps each keyword hit at its cut, and a related hit takes a free place only. With the flag off, the answer is the one of before.
 
 MIQ-5 later adds the part vectors to the same read.
 

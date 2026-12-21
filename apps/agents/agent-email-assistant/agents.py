@@ -2938,20 +2938,28 @@ _RELATED_MARK = "[related in meaning, no query word] "
 
 
 def _meaning_params(query: str) -> dict[str, str]:
-    """``hybrid=true`` when *query* holds words and ``EMAIL_SEARCH_MEANING_ORGS``
-    holds the bound tenant of the run (MIQ-5a), else nothing. The route then
-    adds the mail nearest in meaning, as the search bar of the Email app asks
-    for it. The org never comes from the model. It fails closed."""
+    """``hybrid=true`` when *query* holds words and the route may add hits by
+    meaning for the bound tenant of the run (MIQ-5a), else nothing. The check
+    is the one of the route, ``email_search_meaning_ready``: the org is in
+    ``EMAIL_SEARCH_MEANING_ORGS`` and ``EMAIL_SEMANTIC_SEARCH_ENABLED`` is on.
+    So the chat never sends a ``hybrid`` that gains no hit and that would
+    close the FS-2 windows and the FS-5b index. The org never comes from the
+    model. It fails closed."""
     if not query.strip():
         return {}
     try:
         from acb_common.db import current_tenant
-        from acb_common.email_search_meaning_flag import email_search_meaning_on
+        from acb_common.email_search_meaning_flag import email_search_meaning_ready
 
-        on = email_search_meaning_on(current_tenant())
+        on = email_search_meaning_ready(current_tenant())
     except Exception:
         on = False
     return {"hybrid": "true"} if on else {}
+
+
+def _related_note(related: int) -> str:
+    """The words that count the related rows of a page, or "" with none."""
+    return f", {related} of them near in meaning only" if related else ""
 
 
 def _related_mark(e: dict[str, Any]) -> str:
@@ -3027,8 +3035,8 @@ async def _search_everywhere(
             f"{(e.get('received_at') or '')[:10]} | {_one_line(e.get('folder'), 30)} | "
             f"{_one_line(frm.get('name') or frm.get('email'), 80)}: "
             f"{_one_line(e.get('subject') or '(no subject)', 160)} — {_related_mark(e)}{matched}")
-    # MIQ-5a: the related hits are on page 1 only, and `total` counts them.
-    # The page hint counts the keyword hits, so it names the real next page.
+    # MIQ-5a: the related hits are on page 1 only. `total` counts the keyword
+    # hits only, and so does the page hint, so it names the real next page.
     related = sum(1 for e in emails if _related_mark(e))
     frame = UntrustedFrame.new()
     order = "best match first" if query else "newest first"
@@ -3036,7 +3044,7 @@ async def _search_everywhere(
         order = "newest mail first, best match first inside each part of time"
     lead = "Found at least" if partial else "Found"
     lines = [f"{lead} {total} emails in every folder but Junk and Trash, {order}; "
-             f"showing {len(rows)}:"]
+             f"showing {len(rows)}{_related_note(related)}:"]
     broadened = bool(data.get("broadened"))
     if broadened:
         lines.append("No email held every word, so these hold ANY of the words.")
@@ -3046,7 +3054,7 @@ async def _search_everywhere(
     elif partial:
         if line := _partial_page_line(data, start, len(rows) - related, size):
             lines.append(line)
-    elif line := page_line(total - related, start, len(rows) - related):
+    elif line := page_line(total, start, len(rows) - related):
         lines.append(line)
     return "\n".join(lines)
 

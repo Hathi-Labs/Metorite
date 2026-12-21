@@ -985,6 +985,9 @@ export interface SearchEmailsResult extends ListEmailsResponse {
   hybrid: boolean;
   /** True when no mail held every word, so the server searched for ANY word. */
   broadened: boolean;
+  /** MIQ-5a: the rows of page 1 that only their meaning found. `total` does
+   *  not count them. 0 when the server added none. */
+  relatedCount: number;
 }
 
 /** Ranked search over the user's email — the query surface behind the search bar.
@@ -1027,6 +1030,7 @@ export async function searchEmails(
     page_size: number;
     hybrid?: boolean;
     broadened?: boolean;
+    related_count?: number;
   }>(`/email/search?${sp.toString()}`);
 
   return {
@@ -1036,6 +1040,7 @@ export async function searchEmails(
     pageSize: raw.page_size ?? 50,
     hybrid: Boolean(raw.hybrid),
     broadened: Boolean(raw.broadened),
+    relatedCount: Number(raw.related_count ?? 0),
   };
 }
 
