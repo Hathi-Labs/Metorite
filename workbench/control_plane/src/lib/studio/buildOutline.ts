@@ -206,6 +206,12 @@ export function buildOutline(manifest: unknown, opts: OutlineOptions = {}): Outl
   return { hint: null, root: { id: "app", kind: "app", label: name, tab: "preview", children: modelBranches(m, opts) } };
 }
 
+/** Each field of a branch keeps one mark: "*" when it is required, and no type. */
+function shortHints(node: OutlineNode): OutlineNode {
+  const hint = node.kind === "field" ? (node.hint?.endsWith("· required") ? "*" : undefined) : node.hint;
+  return { ...node, hint, children: node.children?.map(shortHints) };
+}
+
 /**
  * STU-CF-R2: the one "Settings" node of the one IDE. It holds each branch of the manifest model
  * that has a part. The built-in pages and the default rail are not parts of the draft, so Pages
@@ -216,8 +222,11 @@ export function settingsNode(manifest: unknown, opts: Pick<OutlineOptions, "fram
   const declared = (id: string) => (id === "branch:pages" ? list(manifest.pages).length > 0 : id === "branch:rail" ? list(manifest.nav).length > 0 : true);
   const children = modelBranches(manifest, { frame: opts.frame })
     .filter((b) => declared(b.id) && !b.children?.every((c) => c.kind === "none"))
-    // The pane is narrow. The long grant text of an action would cut the action name.
-    .map((b) => (b.id === "branch:actions" ? { ...b, children: b.children?.map((c) => ({ ...c, hint: undefined })) } : b));
+    // The pane is narrow. The long grant text of an action would cut the action name, and the
+    // type of a field would cut the field name. So a field keeps only its required mark, and
+    // its form shows the type.
+    .map((b) => (b.id === "branch:actions" ? { ...b, children: b.children?.map((c) => ({ ...c, hint: undefined })) } : b))
+    .map(shortHints);
   return children.length ? { id: "settings", kind: "settings", label: "Settings", children } : null;
 }
 

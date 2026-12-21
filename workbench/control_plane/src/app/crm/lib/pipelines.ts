@@ -138,6 +138,20 @@ export function leadPipelineOptions(
   ];
 }
 
+/**
+ * The name of the lead pipeline of one lead (task 6102). A lead with none is on
+ * the default list. Null when the CRM has no lead pipeline, or while the list
+ * does not name the lead's pipeline: a row then says nothing wrong.
+ */
+export function leadPipelineName(
+  lead: { pipeline_id?: unknown },
+  leadPipelines: readonly DealPipeline[] | null | undefined,
+): string | null {
+  if (!leadPipelines?.length) return null;
+  if (!lead.pipeline_id) return DEFAULT_LEAD_LIST_LABEL;
+  return leadPipelines.find((p) => p.id === lead.pipeline_id)?.name ?? null;
+}
+
 /** The default deal pipeline: the flagged one, else the first in order. */
 export function defaultDeal(pipelines: readonly DealPipeline[]): DealPipeline | undefined {
   return pipelines.find((p) => p.is_default) ?? orderedPipelines(pipelines)[0];

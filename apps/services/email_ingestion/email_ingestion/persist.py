@@ -30,7 +30,7 @@ from uuid import uuid4
 from acb_common.pg_text import storable
 from sqlalchemy import text
 
-from email_ingestion import html_tier
+from email_ingestion import html_tier, imap_threads
 from email_ingestion.body_backfill import _html_to_text
 
 logger = logging.getLogger(__name__)
@@ -74,7 +74,7 @@ _INSERT = """INSERT INTO email_messages
      cc_addresses, bcc_addresses, subject,
      body_text, body_html, snippet,
      has_attachments, is_read, is_starred, is_flagged,
-     unsubscribe_link, received_at, synced_at, invite_tries)
+     unsubscribe_link, received_at, synced_at, invite_tries, thread_refs)
    VALUES
     (:id, :account_id, :provider_id, :internet_message_id, :thread_id,
      :folder, :labels, :categories, :importance,
@@ -82,7 +82,8 @@ _INSERT = """INSERT INTO email_messages
      :cc_addrs, :bcc_addrs, :subject,
      :body_text, :body_html, :snippet,
      :has_attachments, :is_read, :is_starred, :is_flagged,
-     :unsubscribe_link, :received_at, now(), :invite_tries)
+     :unsubscribe_link, :received_at, now(), :invite_tries,
+     CAST(:thread_refs AS text[]))
 """
 
 # On re-sync, refresh every column from the provider EXCEPT keep an already-stored
@@ -107,7 +108,16 @@ _INSERT = """INSERT INTO email_messages
 _SYNCED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("internet_message_id",
      "COALESCE(EXCLUDED.internet_message_id, email_messages.internet_message_id)"),
-    ("thread_id", "EXCLUDED.thread_id"),
+    # Task 5648 (§25, D-EM-76): under EMAIL_IMAP_THREADING_ORGS a stored IMAP
+    # row keeps its thread. Only the late-parent pull and the re-thread job
+    # move it, so a re-sync never splits a joined thread. A row that task
+    # 6029 emptied for another mail at its UID has no Message-ID any more, so
+    # the new mail takes its own thread and never the thread of the old mail.
+    ("thread_id", "CASE WHEN :keep_thread "
+                  "AND email_messages.internet_message_id IS NOT NULL "
+                  "THEN COALESCE(email_messages.thread_id, EXCLUDED.thread_id) "
+                  "ELSE EXCLUDED.thread_id END"),
+    ("thread_refs", "COALESCE(EXCLUDED.thread_refs, email_messages.thread_refs)"),
     ("folder", "EXCLUDED.folder"),
     ("labels", "EXCLUDED.labels"),
     ("categories", "CASE WHEN :categories_authoritative "
@@ -203,8 +213,16 @@ _ON_CONFLICT_UPDATE = "".join((
 #: Only two ids of this form say that two mails differ. Python cuts an odd id.
 _USABLE_MESSAGE_ID = re.compile(r"<[^<>]+>")
 
+#: Task 5258 (DIG-7a, review P1 of 2026-12-17): the row takes the NEW
+#: Message-ID here, never NULL. The CHECK ``email_messages_not_empty_shell``
+#: (migration 787) reads each UPDATE, and an old mail with no sender, no
+#: subject and no recipient (spam) keeps only its id and date. Both NULL would
+#: fail the CHECK, and the sync of that mailbox would stop on each cycle. The
+#: thread goes NULL, so the upsert gives the new mail its own thread and never
+#: the thread of the old mail (task 5648).
 _EMPTY_OTHER_MAIL = """UPDATE email_messages
-   SET internet_message_id = NULL, body_text = NULL, body_html = NULL,
+   SET internet_message_id = :imid, thread_id = NULL,
+       body_text = NULL, body_html = NULL,
        snippet = NULL, unsubscribe_link = NULL, received_at = NULL,
        categories = '{}', snoozed_until = NULL, invite_tries = NULL,
        insights_at = NULL, insights_tries = 0, insights_busy_since = NULL
@@ -428,6 +446,12 @@ def _message_params(
         "provider_id": strip_nul(msg.provider_message_id),
         "internet_message_id": getattr(msg, "internet_message_id", None),
         "thread_id": msg.thread_id,
+        # Task 5648: bound for the insert-only path too. ``upsert_message``
+        # sets the IMAP thread and ``keep_thread`` under the flag.
+        "thread_refs": (list(strip_nul(msg.thread_refs))
+                        if getattr(msg, "thread_refs", None) is not None
+                        else None),
+        "keep_thread": False,
         "folder": msg.folder or "INBOX",
         "labels": msg.labels,
         "categories": _canon_categories(getattr(msg, "categories", [])),
@@ -454,7 +478,12 @@ def _message_params(
         "body_text": body_text,
         "body_html": body_html,
         "snippet": msg.snippet[:200] if msg.snippet else "",
-        "has_attachments": msg.has_attachments,
+        # DIG-7a (task 5258, §24.4): an attachment list counts, as it does in
+        # `refusal_class`. The CHECK `email_messages_not_empty_shell` reads
+        # only this column, so without it the database would refuse a mail
+        # with only an attachment that the seam keeps.
+        "has_attachments": bool(
+            msg.has_attachments or getattr(msg, "attachments", None)),
         "is_read": msg.is_read,
         "is_starred": msg.is_starred,
         "is_flagged": msg.is_flagged,
@@ -588,10 +617,24 @@ async def upsert_message(
     if on_conflict == "update" and getattr(msg, "provider_id_reusable", False) is True:
         await _empty_row_of_another_mail(db, account_id, msg)
 
+    params = _message_params(account_id, msg, mark_invite=mark_invite)
+    # Task 5648 (§25, D-EM-76): the thread of an IMAP mail is the root of its
+    # conversation. Only the IMAP parse sets ``thread_refs``.
+    own = None
+    threaded = params["thread_refs"] is not None and imap_threads.imap_threading_on()
+    if threaded:
+        # Review P2 (2026-12-17): the cleaned id, so a NUL never reaches
+        # a thread key (tasks 5395 and 5528).
+        own = imap_threads.own_ref(params["internet_message_id"])
+        params["thread_id"] = await imap_threads.key_for(
+            db, account_id, own, params["thread_refs"], params["thread_id"])
+        params["keep_thread"] = True
     conflict = _ON_CONFLICT_UPDATE if on_conflict == "update" else _ON_CONFLICT_NOTHING
-    res = await db.execute(text(_INSERT + conflict + _RETURNING),
-                           _message_params(account_id, msg, mark_invite=mark_invite))
+    res = await db.execute(text(_INSERT + conflict + _RETURNING), params)
     written = _returned_a_row(res)
+    if threaded and written:
+        await imap_threads.pull_late_replies(
+            db, account_id, params["provider_id"], own)
     for att in msg.attachments:
         await db.execute(
             text(_ATTACHMENT_INSERT),

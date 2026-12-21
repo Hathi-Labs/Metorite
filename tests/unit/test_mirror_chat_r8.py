@@ -23,6 +23,7 @@ test reaches a network.
 | DATA-3c average | ``test_data3c_an_average_is_exact_and_server_side`` |
 | DATA-3c currency | ``test_data3c_an_average_of_two_currencies_groups_by_currency`` |
 | DATA-3c grant | ``test_data3c_no_grant_and_org_b_get_no_average`` |
+| DATA-3e number rule | ``test_data3e_the_mirror_reads_a_number_by_the_rule_of_the_dataset_store`` |
 | MR13 | ``test_mr13_org_b_sees_no_row_field_or_count_of_org_a`` |
 | MR18 | ``test_mr18_the_seed_answers_the_demo_question`` (the data half; the dev_up run is manual) |
 
@@ -36,7 +37,9 @@ The mutation that breaks each security row:
 - MR13: let ``mirror_tools._caller`` take an org that is not the run's.
 - DATA-3c: let ``check_average_field`` skip the currency check, take a text
   field, or let ``count_records`` skip ``_open`` for the average. Drop the
-  ``SUM_SHAPE`` test of ``_SUM_PART``.
+  shape test of ``_SUM_PART`` (``jsonb_casts.number_of``).
+- DATA-3e: put a second pattern in ``_SUM_PART``, such as the old CAPS-4
+  ``SUM_SHAPE``. The values of the five changed cases then count by it.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
@@ -561,7 +564,7 @@ async def test_caps4_a_sum_is_exact_and_server_side(mr, app_engine, monkeypatch)
     over all matching records and in each group. A value that is not a plain
     number is left out, and ``summed`` says how many values the sum added.
 
-    Mutations: drop the ``SUM_SHAPE`` test of ``_SUM_PART``, and the value
+    Mutations: drop the shape test of ``_SUM_PART``, and the value
     ``1e999999`` overflows ``numeric``, so the call fails. Drop
     ``check_sum_field``, and a text field sums with no refusal."""
     from gateway.crm_sync import salesforce_mirror_read as reader
@@ -693,7 +696,7 @@ async def test_data3c_an_average_is_exact_and_server_side(mr, app_engine, monkey
     sum and the count of the plain numbers. A value that is not a plain
     number is left out, and ``averaged`` says how many values the mean used.
 
-    Mutations: drop the ``SUM_SHAPE`` test of ``_SUM_PART``, and the value
+    Mutations: drop the shape test of ``_SUM_PART``, and the value
     ``1e999999`` overflows ``numeric``. Let ``check_average_field`` take a
     text field, and ``Name`` gives no refusal."""
     from orchestrator import mirror_tools
@@ -750,7 +753,7 @@ async def test_data3c_an_average_is_exact_and_server_side(mr, app_engine, monkey
         return seen
 
     plain = await _statements("Proposal")
-    assert any("avg" in s or "count(CASE" in s for s in plain)
+    assert any("avg" in s or "count((CASE WHEN jsonb_typeof" in s for s in plain)
     assert await _statements("x' OR 1=1 --") == plain
 
 
@@ -832,6 +835,65 @@ async def test_data3c_no_grant_and_org_b_get_no_average(mr, app_engine) -> None:
     amounts_b = [7 if r["Amount"] == 150000 else r["Amount"] for r in _opportunities()]
     assert (b["count"], b["averaged"], b["average"]) == (12, 12, _mean_text(amounts_b))
     assert b["average"] != mean_a
+
+
+# ── DATA-3e: one number rule for the mirror and the dataset store ───────────
+
+
+#: DATA-3e (task 6340): the five values whose answer changed, as jsonb, with
+#: True when the one rule reads them as a number. CAPS-4 ``SUM_SHAPE``
+#: (38 digits and 20 decimals, leading zeros) read each one the other way.
+_CHANGED = (
+    ("to_jsonb('007'::text)", False),
+    ("to_jsonb(CAST(:digits31 AS text))", False),
+    ("to_jsonb(CAST(:places25 AS text))", True),
+    ("'1e40'::jsonb", True),
+    ("CAST(:places25 AS jsonb)", True),
+)
+
+
+async def test_data3e_the_mirror_reads_a_number_by_the_rule_of_the_dataset_store(
+        mr, app_engine) -> None:
+    """DATA-3e (task 6340): the sum and the average of the mirror read a
+    value as a number by ``jsonb_casts.number_of(source=True)``, the cast of
+    the dataset store. On Postgres, the mirror's sum and count equal the sum
+    and the count of that cast, row by row, over the five changed values.
+
+    Mutation: put the old ``SUM_SHAPE`` test into ``_SUM_PART``, and the
+    string ``007`` and the 31-digit string count, while the 25-place values
+    and ``1e40`` do not."""
+    from decimal import Context, Decimal, localcontext
+
+    from acb_common import jsonb_casts
+    from orchestrator import mirror_tools
+
+    _assert_non_priv(app_engine)
+    await _seed(mr, mr.org_a)
+    digits31, places25 = "1" * 31, "0." + "0" * 24 + "1"
+    for i, (value, _number) in enumerate(_CHANGED):
+        _q(mr, "UPDATE crm_module_records SET fields = jsonb_set(fields, '{Amount}', "
+               f"{value}) WHERE organization_id = CAST(:o AS uuid) "
+               "AND ext_source = 'salesforce' AND fields ->> 'Amount' = :old",
+           o=mr.org_a, old=str(150000 + 25000 * i), digits31=digits31, places25=places25)
+    cast = jsonb_casts.number_of("r.fields", "'Amount'", source=True)
+    rows = _q(mr, f"SELECT {cast} AS v FROM crm_module_records r "
+                  "WHERE r.organization_id = CAST(:o AS uuid) AND r.ext_source = 'salesforce' "
+                  "AND r.module = 'SF_Opportunity'", o=mr.org_a)
+    numbers = [Decimal(r.v) for r in rows if r.v is not None]
+    kept = [150000 + 25000 * i for i in range(len(_CHANGED), 12)]
+    with localcontext(Context(prec=1000)):
+        want = sum((Decimal(v) for v in kept), Decimal(0)) + Decimal("1e40") + 2 * Decimal(places25)
+        assert sum(numbers, Decimal(0)) == want
+    assert len(numbers) == len(kept) + sum(n for _v, n in _CHANGED)
+    args = {"source": "salesforce", "object": "Opportunity"}
+    total = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, sum_field="Amount", **args))
+    assert (total["count"], total["summed"]) == (12, len(numbers))
+    assert total["sum"] == format(want, "f")
+    mean = _body(await _tool(mr, mr.org_a, mirror_tools.COUNT_TOOL, average_field="Amount",
+                             **args))
+    assert mean["averaged"] == len(numbers)
+    with localcontext(Context(prec=1000)):
+        assert mean["average"] == _mean_text(numbers)
 
 
 # ── MR13 ────────────────────────────────────────────────────────────────────
