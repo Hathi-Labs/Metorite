@@ -192,26 +192,36 @@ class TestTheFacet:
 
     async def test_the_control_a_listed_org_gets_the_count(self, flag):
         """Non-vacuity: the same read for a listed org runs one more
-        statement and answers ``approval``."""
+        statement and answers ``approval_mark``, a count of MAILS (the APR-4
+        review, P3), as each other count of the facets is."""
         flag(ORG)
         route, args = CASES["facets_inbox"]
         today = await capture(route, args)
         main = _main("facets_inbox")
         assert today != main
         assert today["statements"][:2] == main["statements"]
-        assert today["answer"] == {**main["answer"], "approval": MARKED}
+        assert today["answer"] == {**main["answer"], "approval_mark": MARKED}
+        assert "approval" not in today["answer"]["labels"]
         [(extra, params)] = today["statements"][2:]
         assert params == main["statements"][1][1]
-        # The count reads the view of the other counts, and the mark only
-        # with the status NEEDS_REPLY (§26.3 item 5).
-        where = "ea.user_id = :user_id"
-        assert where in extra and "em.account_id = :account_id" in extra
+        # The count reads the mails of the view of the other counts, and the
+        # mark only with the status NEEDS_REPLY (§26.3 item 5). The totals
+        # statement of main counts over the same FROM and WHERE.
+        from gateway.routes.email.automation.approval_ask import MARKED_MAIL_SQL
+
+        totals = main["statements"][1][0]
+        view = totals[totals.rindex("WHERE ") + len("WHERE "):]
+        assert extra == (
+            "SELECT COUNT(*) FROM email_messages em"
+            " JOIN email_accounts ea ON em.account_id = ea.id"
+            f" WHERE {view} AND {MARKED_MAIL_SQL}")
+        assert "em.account_id = :account_id" in extra
         assert "apr.status = 'NEEDS_REPLY' AND apr.approval_ask IS TRUE" in extra
 
     async def test_a_star_lists_every_org(self, flag):
         flag("*")
         route, args = CASES["facets_all"]
-        assert (await capture(route, args))["answer"]["approval"] == MARKED
+        assert (await capture(route, args))["answer"]["approval_mark"] == MARKED
 
 
 # ── the list filter and the search filter (§26.7 APR-4 item 2) ──────────────

@@ -910,9 +910,10 @@ export interface MessageFacets {
   uncategorized: number;
   /** Lowercased rule label → count. */
   labels: Record<string, number>;
-  /** The marked Needs Reply threads of the view (APR-4). The server sends
-   *  it only for an org of EMAIL_APPROVAL_ASK_ORGS. */
-  approval?: number;
+  /** The mail of the marked Needs Reply threads of the view (APR-4). The
+   *  server sends it only for an org of EMAIL_APPROVAL_ASK_ORGS. A top-level
+   *  key, never a key of `labels`, so no rule label can take it. */
+  approval_mark?: number;
 }
 
 export async function getMessageFacets(

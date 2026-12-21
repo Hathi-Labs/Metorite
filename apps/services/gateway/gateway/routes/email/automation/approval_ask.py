@@ -225,19 +225,24 @@ def filter_clause() -> str:
 
 
 def facet_sql(where_sql: str) -> str:
-    """The count of the facet ``approval``: the marked Needs Reply threads
-    with at least one mail in the view of the facets. *where_sql* is the
-    predicate of the view over ``em`` and ``ea``, the same one that the
-    other counts of the facets read. The caller runs it only while the flag
-    lists the org, so the facets of every other org stay main's."""
+    """The count of the facet ``approval_mark``: the MAIL of the marked Needs
+    Reply threads in the view of the facets. It counts mails, as each other
+    count of the facets does, so it equals the total of the list that the
+    chip opens. *where_sql* is the predicate of the view over ``em`` and
+    ``ea``, the same one that the other counts read. The caller runs it only
+    while the flag lists the org, so the facets of every other org stay
+    main's."""
     return (
-        "SELECT COUNT(*) FROM email_thread_status apr"
-        " WHERE apr.status = 'NEEDS_REPLY' AND apr.approval_ask IS TRUE"
-        " AND EXISTS (SELECT 1 FROM email_messages em"
+        "SELECT COUNT(*) FROM email_messages em"
         " JOIN email_accounts ea ON em.account_id = ea.id"
-        f" WHERE {where_sql}"
-        " AND em.account_id = apr.account_id AND em.thread_id = apr.thread_id)"
+        f" WHERE {where_sql} AND {MARKED_MAIL_SQL}"
     )
+
+
+#: The key of the count in the facets answer. A top-level key, never a key
+#: of ``labels``, so no rule label can take it, and the chip of a rule label
+#: "Approval" stays (the APR-4 review, P2).
+FACET_KEY = "approval_mark"
 
 
 def write_mark(mark: dict[str, Any]) -> dict[str, Any]:

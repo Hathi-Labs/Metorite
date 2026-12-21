@@ -227,14 +227,14 @@ async def message_facets(
             # still lights up the Newsletter chip.
             "labels": {r.label: int(r.n or 0) for r in rows},
         }
-        # APR-4 (§26.4 item 5): the marked Needs Reply threads of the view,
-        # only while EMAIL_APPROVAL_ASK_ORGS lists the org. For any other org
-        # no statement runs and the key is absent, so the answer is main's,
-        # and the Approval chip stays hidden.
+        # APR-4 (§26.4 item 5): the mail of the marked Needs Reply threads of
+        # the view, only while EMAIL_APPROVAL_ASK_ORGS lists the org. For any
+        # other org no statement runs and the key is absent, so the answer is
+        # main's, and the Approval chip stays hidden.
         from gateway.routes.email.automation import approval_ask
 
         if approval_ask.approval_ask_on():
-            out["approval"] = int((await db.execute(
+            out[approval_ask.FACET_KEY] = int((await db.execute(
                 text(approval_ask.facet_sql(where_sql)), params)).scalar() or 0)
         return out
 

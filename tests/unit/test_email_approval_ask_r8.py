@@ -42,7 +42,9 @@ Mutations this file catches (R7):
   -> ``test_the_facet_and_the_filter_read_the_marked_threads``;
 * a mark on a thread with another status shows in My Day, the facet or a
   filter (§26.3 item 5, the APR-3 review) ->
-  ``test_a_mark_on_a_closed_thread_shows_nowhere``.
+  ``test_a_mark_on_a_closed_thread_shows_nowhere``;
+* the facet counts threads, not mails (the APR-4 review, P3) ->
+  ``test_the_facet_counts_the_mails_of_a_marked_thread``.
 
 Run::
 
@@ -859,7 +861,7 @@ async def test_the_facet_and_the_filter_read_the_marked_threads(db, monkeypatch)
     user = _member(db)
 
     off = await _email_reads(db, user, box)
-    assert "approval" not in off["facets"]
+    assert "approval_mark" not in off["facets"]
     assert _threads(off["list"]) == _threads(off["search"]) == asks | rest
     # The rule of an org that is not listed: empty, never wider.
     assert off["list_approval"]["emails"] == [] and off["list_approval"]["total"] == 0
@@ -867,8 +869,8 @@ async def test_the_facet_and_the_filter_read_the_marked_threads(db, monkeypatch)
 
     _flag(monkeypatch, db.org_b)
     on = await _email_reads(db, user, box)
-    assert on["facets"]["approval"] == 2
-    assert {k: v for k, v in on["facets"].items() if k != "approval"} == off["facets"]
+    assert on["facets"]["approval_mark"] == 2
+    assert {k: v for k, v in on["facets"].items() if k != "approval_mark"} == off["facets"]
     assert _threads(on["list_approval"]) == asks and on["list_approval"]["total"] == 2
     assert _threads(on["search_approval"]) == asks and on["search_approval"]["total"] == 2
     # Without the parameter, the flag changes no row of the list.
@@ -906,9 +908,56 @@ async def test_a_mark_on_a_closed_thread_shows_nowhere(db, monkeypatch) -> None:
     assert threads[0]["approval_ask"] is True
     rows = [r["id"] for r in found.rows]
     assert f"email:{box}:{ask}" in rows
-    assert reads["facets"]["approval"] == 1
+    assert reads["facets"]["approval_mark"] == 1
     assert _threads(reads["list_approval"]) == {ask}
     assert _threads(reads["search_approval"]) == {ask}
     # The closed threads are in the plain list, and in no other answer.
     assert closed <= _threads(reads["list"])
     assert not [r for r in rows if r.rsplit(":", 1)[-1] in closed]
+
+
+def _more_mail(db, box: str, thread: str, n: int, at: datetime) -> None:
+    """*n* more inbound mails in the Inbox, in *thread*."""
+    me = _address(db.admin_engine, box)
+    with db.admin_engine.begin() as c:
+        for k in range(n):
+            c.execute(
+                text(
+                    "INSERT INTO email_messages (account_id, provider_message_id, thread_id, "
+                    "folder, from_address, to_addresses, subject, body_text, received_at, "
+                    "organization_id) VALUES (CAST(:a AS uuid), :p, :t, 'inbox', "
+                    "CAST(:frm AS jsonb), CAST(:to AS jsonb), :s, 'b', :r, CAST(:o AS uuid))"
+                ),
+                {
+                    "a": box,
+                    "p": f"apr4-{uuid.uuid4().hex[:10]}",
+                    "t": thread,
+                    "frm": json.dumps({"email": THEM, "name": "Sunrise Steel Accounts"}),
+                    "to": json.dumps([{"email": me}]),
+                    "s": f"Re: Approve PO 7781 ({k + 2})",
+                    "r": at + timedelta(minutes=k + 1),
+                    "o": db.org_b,
+                },
+            )
+
+
+async def test_the_facet_counts_the_mails_of_a_marked_thread(db, monkeypatch) -> None:
+    """The APR-4 review, P3: the facet counts MAILS, as each other count of
+    the facets does, so the count of the chip equals the total of the list
+    that it opens. One marked thread with 3 inbound mails in the Inbox gives
+    the facet 3 and a search total of 3. A Needs Reply thread with the mark
+    FALSE is the control: its 2 mails count in neither."""
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    now = datetime.now(UTC)
+    ask = _waiting(db, box, "Approve PO 7781", now - timedelta(hours=2), mark=True)
+    _more_mail(db, box, ask, 2, now - timedelta(hours=2))
+    other = _waiting(db, box, "Not an ask", now - timedelta(hours=4), mark=False)
+    _more_mail(db, box, other, 1, now - timedelta(hours=4))
+    _flag(monkeypatch, db.org_b)
+
+    reads = await _email_reads(db, _member(db), box)
+    assert reads["facets"]["approval_mark"] == 3
+    assert reads["search_approval"]["total"] == 3
+    assert _threads(reads["search_approval"]) == {ask}
+    assert reads["list_approval"]["total"] == 3
+    assert reads["facets"]["total"] == 5
