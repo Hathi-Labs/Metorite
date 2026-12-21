@@ -1704,6 +1704,24 @@ async def test_a_bad_rename_writes_nothing(monkeypatch, name, extra, words) -> N
     assert cards == [] and writes(calls) == []
 
 
+async def test_a_rename_to_a_name_that_differs_only_in_spaces_is_refused(monkeypatch) -> None:
+    """The chat finds a pipeline by name with case and spaces folded, so a
+    rename must refuse the same way."""
+    cards = approve(monkeypatch)
+    base = _feed_responder()
+
+    def respond(call: dict) -> Any:
+        found = base(call)
+        if call["method"] == "GET" and (call["params"] or {}).get("kind") == "lead":
+            found = [*found, {"id": str(uuid4()), "name": "Trade show", "kind": "lead"}]
+        return found
+
+    calls = _gateway(monkeypatch, respond)
+    out = await _M.crm_create_pipeline("Web", kind="lead", new_name="Trade  SHOW")
+    assert "A lead pipeline named Trade show exists already" in out, out
+    assert cards == [] and writes(calls) == []
+
+
 async def test_a_declined_rename_writes_nothing(monkeypatch) -> None:
     deny(monkeypatch)
     calls = _gateway(monkeypatch, _feed_responder())

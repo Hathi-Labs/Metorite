@@ -1824,10 +1824,10 @@ async def _rename_pipeline(wanted: str, renamed: str, which: str) -> str:
     pipelines = await (_get("/crm/pipelines", {"kind": which}) if which == "lead"
                        else _get("/crm/pipelines"))
     # The create refuses a name that a pipeline holds. A rename does so here,
-    # or the chat could not tell the two apart later.
-    for other in pipelines or []:
-        if (str(other.get("id")) != str(row.get("id"))
-                and str(other.get("name") or "").strip().casefold() == renamed.casefold()):
+    # or the chat could not tell the two apart later. `_matches_by_name` folds
+    # case and inner spaces, so this check is the rule of the lookup.
+    for other in _matches_by_name(pipelines, "name", renamed):
+        if str(other.get("id")) != str(row.get("id")):
             return f"A {noun} named {other.get('name')} exists already. Nothing was changed."
 
     from acb_skills.ask_tools import request_confirmation
