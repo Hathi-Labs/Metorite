@@ -2426,9 +2426,38 @@ async def read_email_attachment(email_id: str, attachment: str, offset: int = 0)
     except (TypeError, ValueError):
         start = 0
     extra: dict[str, Any] = {"params": {"offset": str(start)}} if start else {}
-    data = (await _request(
-        "GET", f"/email/attachments/{aid}/text", timeout=60.0, **extra)).json()
+    try:
+        data = (await _request(
+            "GET", f"/email/attachments/{aid}/text", timeout=60.0, **extra)).json()
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 413:
+            return _too_large_to_read(picked)
+        raise
     return _frame_attachment_text(data if isinstance(data, dict) else {}, UntrustedFrame.new())
+
+
+#: The file size that ``GET /email/attachments/{id}/text`` reads at most. A copy
+#: of the gateway's ``MAX_TEXT_INPUT_BYTES``. Fence:
+#: ``tests/unit/test_email_attachment_size_refusal.py``.
+_TEXT_ROUTE_MAX_BYTES = 15 * 1024 * 1024
+
+
+def _too_large_to_read(picked: dict[str, Any]) -> str:
+    """The answer for a file over the size that the text route reads (task 6227).
+
+    Our words, never the generic refusal: that one says "call the tool once
+    more", and the model then asked for the same file five times. The member
+    did not attach this file, so the words never ask them to attach one."""
+    size = picked.get("size_bytes")
+    # The stored size can be NULL or wrong (the route refuses the real bytes
+    # too), so it shows only when it is over the cap (review round 1).
+    over = isinstance(size, int) and size > _TEXT_ROUTE_MAX_BYTES
+    mb = f" ({size / (1024 * 1024):.1f} MB)" if over else ""
+    return (
+        f"{_attachment_line(picked)} is too large for me to read{mb}. Ask the "
+        "member for the pages that matter, or a smaller copy. Do not call "
+        "read_email_attachment again for this file."
+    )
 
 
 async def _save_email_attachment(email_id: str, attachment: str) -> str:

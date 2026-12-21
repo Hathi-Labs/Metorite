@@ -316,6 +316,25 @@ export function reasonHideSpec(opts: {
   });
 }
 
+/** A pick of the deal pipeline that one lead pipeline feeds (task 6102). */
+export function feedSpec(opts: {
+  put: (id: string, feeds: string | null) => unknown;
+  id: string;
+  name: string;
+  before: string | null;
+  after: string | null;
+}): ActionSpec<void> {
+  const { put, id, name, before, after } = opts;
+  const write = async (value: string | null) => {
+    await put(id, value);
+  };
+  return keepInScope({
+    write: () => write(after),
+    undo: putBack(write, before, after, `changed what "${name}" feeds`),
+    failure: "Could not save the feed. Try again.",
+  });
+}
+
 /** The rename of one lost reason. `onSaved` runs only when the write lands. */
 export function reasonRenameSpec(opts: {
   api: ReasonApi;
