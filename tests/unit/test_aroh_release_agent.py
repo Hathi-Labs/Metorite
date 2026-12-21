@@ -23,6 +23,7 @@ Nothing reaches Google, systemd or a VM.
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import signal
@@ -469,6 +470,15 @@ def test_ops_request_check(raw: str, answer: list[str]) -> None:
     assert release_request.check(raw, 900, 1000) == answer
 
 
+TENANT_WHERE = "u.organization_id = nullif(current_setting('app.tenant_id', true), '')::uuid"
+# Task 6400: the only places where a router_* template may name run_id.
+RUN_ID_CLAUSES = (
+    "case when u.run_id is null then 0 else dense_rank() over (order by u.run_id) end as run",
+    "case when u.run_id is null then 0\n                    else row_number() over (partition by u.run_id order by u.created_at) end as step",
+    "count(distinct u.run_id) as runs",
+)
+
+
 def test_each_sql_template_is_a_file_and_is_read_only() -> None:
     files = {p.stem for p in (GCP / "ops_sql").glob("*.sql")}
     assert files == release_request.SQL_TEMPLATES
@@ -484,15 +494,51 @@ def test_each_sql_template_is_a_file_and_is_read_only() -> None:
         assert sql.lstrip().startswith("SELECT :org AS org,"), name
         assert sql.count(";") == 1 and sql.rstrip().endswith(";"), name
         upper = sql.upper()
+        # No psql meta-command at all (\\g, \\gexec, \\o |cmd, \\set...): a
+        # plain substring ban, never a word match.
+        assert "\\" not in sql, (name, "backslash")
+        # Statement words as whole words, so a column such as updated_at is not
+        # an UPDATE (task 6395). A bare END stays legal: CASE needs it, and a
+        # second statement needs a second ; or a \\g, which fail above.
         for bad in ("INSERT", "UPDATE", "DELETE", "ALTER", "DROP", "CREATE", "GRANT", "COPY", "TRUNCATE",
-                    "BEGIN", "COMMIT", "SET_CONFIG", "\\"):
-            assert bad not in upper, (name, bad)
+                    "BEGIN", "COMMIT", "ROLLBACK", "ABORT", "SAVEPOINT", "SET", "RESET", "SET_CONFIG"):
+            assert not re.search(rf"(?<![A-Z_]){bad}(?![A-Z_])", upper), (name, bad)
+        # Postgres folds an unquoted name to lower case, so every name check
+        # reads the lower-case text, and a U& escaped name is refused (task 6395).
+        low = sql.lower()
+        assert "u&" not in low.replace(" ", ""), (name, "U&")
+        # No person and no SQL from a string, in every template (task 6395).
+        # ADVISORY (R7): a deny-list cannot name every table or function that
+        # holds a person. The control for that is review of each new template.
+        # The read-only part above (one statement, no backslash, no
+        # transaction word) is the fence.
+        for word in ("email", "display_name", "name", "phone", "avatar"):
+            assert not re.search(rf"(?<![a-z_]){word}(?![a-z_])", low), (name, word)
+        for fn in ("xml", "ts_stat", "dblink", "lo_", "pg_read", "||"):
+            assert fn not in low, (name, fn)
         # No content and no person: these columns hold text or an id.
+        # Task 6400: a router_* template groups the calls of one run, so it may
+        # name run_id only in these exact clauses. Each one gives a number
+        # (an ordinal, a step or a count), never the id itself.
+        rest = low.replace(TENANT_WHERE, "")
+        if name.startswith("router_"):
+            for clause in RUN_ID_CLAUSES:
+                rest = rest.replace(clause, "")
         for col in ("error_message", "error_traceback", "trace", "tool_summary", "user_id", "thread_id",
-                    "run_id", "organization_id"):
-            assert col not in sql, (name, col)
+                    "run_id", "organization_id", "user_email", "request_id", "client_ref"):
+            assert col not in rest, (name, col)
         # A tenant's own name shows only when it is one plain word.
-        assert "THEN agent_name ELSE '(other)'" in sql, name
+        if "agent_name" in sql:
+            assert "THEN agent_name ELSE '(other)'" in sql, name
+        # Task 6395: a member read prints counts only, and binds its rows to the
+        # bound tenant by this one clause (app_user may carry no RLS).
+        if "app_user" in low:
+            assert TENANT_WHERE in sql, name
+            assert "user_identity" not in low, name
+            # No id column in any spelling, and nothing can widen the tenant
+            # WHERE (an OR would let every org's rows through).
+            assert not re.search(r"(?<![A-Za-z_])\"?id\"?(?![A-Za-z_])", low.replace(TENANT_WHERE, "")), name
+            assert not re.search(r"(?<![A-Z_])OR(?![A-Z_])", upper), name
 
 
 def test_the_sql_script_binds_each_org_in_one_read_only_transaction() -> None:
@@ -560,6 +606,117 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
          "2026-12-16T19:22:17 ai_route.chosen tier=2 kind=chat request=r-1"),
         ("2026-12-17T01:00:01Z [info     ] mcp.attached servers=[1,{2:3}] n=1",
          "2026-12-17T01:00:01Z mcp.attached servers_n=2 n=1"),
+        # Task 6395: why a run failed. The code and the class leave, the ids go.
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=permission ref=ab12cd34 "
+         "run_id=r-9 error_type=PermissionDeniedError where=stream user_id=4",
+         "2026-12-17T14:57:31Z run_error code=permission error_type=PermissionDeniedError where=stream"),
+        # The free text of a Router refusal becomes one fixed slug.
+        ("2026-12-17T14:57:31Z [warning  ] acb_llm.router_refused router_tier=chat "
+         "router_status=403 router_detail='this member holds no aroh seat; take one first' stream=True",
+         "2026-12-17T14:57:31Z acb_llm.router_refused refusal=app_unseated router_tier=chat router_status=403"),
+        ('{"event":"acb_llm.router_refused","timestamp":"2026-12-17T14:57:31Z","router_status":403,'
+         '"router_detail":"organization is suspended","router_tier":"chat"}',
+         "2026-12-17T14:57:31Z acb_llm.router_refused router_status=403 refusal=org_suspended router_tier=chat"),
+        ("2026-12-17T14:57:31Z [warning  ] acb_llm.router_refused router_status=403 "
+         "router_detail=\"{'reason': 'run_ceiling_exceeded', 'run_id': 'r-9'}\"",
+         "2026-12-17T14:57:31Z acb_llm.router_refused refusal=run_ceiling_exceeded router_status=403"),
+        ("2026-12-17T14:57:31Z [warning  ] acb_llm.router_refused router_status=403 "
+         "router_detail='Mail jo@x.com about invoice 42' refusal=jo",
+         "2026-12-17T14:57:31Z acb_llm.router_refused refusal=other router_status=403"),
+        ("2026-12-17T14:57:31Z [info     ] v1.router_stream_refused status=403 elapsed_ms=41",
+         "2026-12-17T14:57:31Z v1.router_stream_refused status=403 elapsed_ms=41"),
+        ("2026-12-17T14:57:31Z [error    ] v1.router_unavailable error='boom jo@x.com' stream=True elapsed_ms=9",
+         "2026-12-17T14:57:31Z v1.router_unavailable elapsed_ms=9"),
+        # Task 6395 review: a k=v inside quoted free text never becomes a field.
+        ("2026-12-17T14:57:31Z [warning  ] v1.router_unavailable          elapsed_ms=3 "
+         "error='console said: model=gpt-ishaan n=5'",
+         "2026-12-17T14:57:31Z v1.router_unavailable elapsed_ms=3"),
+        ("2026-12-17T14:57:31Z [warning  ] acb_llm.router_refused         "
+         "router_detail='tier \"x\" can\\'t serve model=jo_smith where=ishaan' router_status=400 router_tier=fast",
+         "2026-12-17T14:57:31Z acb_llm.router_refused refusal=other router_status=400 router_tier=fast"),
+        ("2026-12-17T14:57:31Z [info     ] agent.run_timing agent=orchestrator note='a b model=x' total_ms=12",
+         "2026-12-17T14:57:31Z agent.run_timing agent=orchestrator total_ms=12"),
+        ("2026-12-17T14:57:31Z [warning  ] v1.router_unavailable          elapsed_ms=3 "
+         "error=\"bad input code=['jo_smith'] tools=[1,2,3] n={'jo': 7}\"",
+         "2026-12-17T14:57:31Z v1.router_unavailable elapsed_ms=3"),
+        ("2026-12-17T01:00:01Z [info     ] mcp.attached n=1 servers=[\"a] code=['jo'] b\"]",
+         "2026-12-17T01:00:01Z mcp.attached n=1"),
+        # A quote that does not close ends the line.
+        ("2026-12-17T14:57:31Z [info     ] agent.run_timing total_ms=12 note='a b model=jo where=x",
+         "2026-12-17T14:57:31Z agent.run_timing total_ms=12"),
+        # Task 6367: the limits of one chat answer. The chain and target go.
+        ("2026-12-17T19:00:00Z [info     ] chat.handoff_refused target=orchestrator "
+         "chain='orchestrator → email-assistant' depth=1 reason=cycle",
+         "2026-12-17T19:00:00Z chat.handoff_refused depth=1"),
+        ("2026-12-17T19:00:00Z [info     ] chat.step_limit_reached agent=email-assistant count=20 limit=20",
+         "2026-12-17T19:00:00Z chat.step_limit_reached agent=email-assistant count=20 limit=20"),
+        ("2026-12-17T19:00:00Z [info     ] chat.spend_limit_reached agent=orchestrator usd=0.5123 limit=0.5",
+         "2026-12-17T19:00:00Z chat.spend_limit_reached agent=orchestrator usd=0.5123 limit=0.5"),
+        ("2026-12-17T19:00:00Z [info     ] chat.spend_unpriced agent=orchestrator",
+         "2026-12-17T19:00:00Z chat.spend_unpriced agent=orchestrator"),
+        # Task 6395: a bare Console warning name leaves only from the fixed list.
+        ("deployment_key.app_unseated", "- console.warning name=deployment_key.app_unseated"),
+        ("router.run_ceiling_tripped", "- console.warning name=router.run_ceiling_tripped"),
+        ("jo.smith", None),
+        ("deployment_key.app_unseated jo@x.com", None),
+        # Task 6395: the status of a Router door call. No address, no id.
+        ('INFO:     127.0.0.1:5012 - "POST /v1/chat/completions HTTP/1.1" 403 Forbidden',
+         "- http.status method=POST path=/v1/chat/completions status=403"),
+        ('INFO:     10.0.0.4:5012 - "GET /v1/orgs/1f2e/seats HTTP/1.1" 200 OK', None),
+        ('INFO:     10.0.0.4:5012 - "GET /admin/x HTTP/1.1" 403 Forbidden', None),
+        ('INFO:     10.0.0.4:5012 - "GET /v1/users/alice HTTP/1.1" 403 Forbidden', None),
+        ('INFO:     10.0.0.4:5012 - "POST /v1/decide?who=jo@x.com HTTP/1.1" 403 Forbidden', None),
+        # Task 6395: the member and seat admin doors, fixed paths only.
+        ('INFO:     127.0.0.1:5012 - "POST /registry/members HTTP/1.1" 403 Forbidden',
+         "- http.status method=POST path=/registry/members status=403"),
+        ('INFO:     127.0.0.1:5012 - "POST /registry/members/remove HTTP/1.1" 200 OK',
+         "- http.status method=POST path=/registry/members/remove status=200"),
+        ('INFO:     127.0.0.1:5012 - "POST /registry/seats HTTP/1.1" 409 Conflict',
+         "- http.status method=POST path=/registry/seats status=409"),
+        ('INFO:     127.0.0.1:5012 - "POST /registry/members/jo@x.com HTTP/1.1" 403 Forbidden', None),
+        ('INFO:     127.0.0.1:5012 - "GET /registry/members HTTP/1.1" 200 OK', None),
+        # Task 6395: the gateway's member mirror onto the Console keeps only the status.
+        ("2026-12-17T12:35:02Z [warning  ] member_invite_console_refused  email=jo@x.com status=403 "
+         "body=\"{'detail': 'the acting member is not an admin on this deployment'}\"",
+         "2026-12-17T12:35:02Z member_invite_console_refused refusal=actor_not_on_deployment status=403"),
+        ("2026-12-17T12:35:02Z [warning  ] member_invite_console_unavailable email=jo@x.com error='unwired'",
+         "2026-12-17T12:35:02Z member_invite_console_unavailable error_kind=unwired"),
+        # Task 6395: the Console's refusal leaves as a fixed slug, never as text.
+        ("2026-12-17T12:37:51Z [warning  ] member_invite_console_refused  email=jo@x.com status=403 "
+         "body=\"{'detail': 'the acting member is not an active admin of this organization'}\"",
+         "2026-12-17T12:37:51Z member_invite_console_refused refusal=actor_not_active status=403"),
+        ("2026-12-17T12:37:51Z [warning  ] member_invite_console_refused  email=jo@x.com status=403 "
+         "body=\"{'detail': 'the acting member is not an admin on this deployment'}\"",
+         "2026-12-17T12:37:51Z member_invite_console_refused refusal=actor_not_on_deployment status=403"),
+        ("2026-12-17T12:37:51Z [warning  ] member_remove_console_refused  email=jo@x.com status=403 "
+         "body=\"{'detail': 'jo@x.com may not leave'}\"",
+         "2026-12-17T12:37:51Z member_remove_console_refused refusal=other status=403"),
+        ('{"event":"member_invite_console_refused","timestamp":"2026-12-17T12:37:51Z","status":403,'
+         '"email":"jo@x.com","body":"{\'detail\': \'organization is suspended; membership is locked\'}"}',
+         "2026-12-17T12:37:51Z member_invite_console_refused status=403 refusal=org_suspended"),
+        # Task 6395 review: the real structlog ConsoleRenderer line, which escapes
+        # the quotes of a detail that holds an apostrophe.
+        ("2026-12-17T12:37:51Z [warning  ] member_invite_console_refused  body='{\\'detail\\': "
+         "\"deployment key lacks the \\'member_admin\\' capability\"}' email=jo@x.com status=403",
+         "2026-12-17T12:37:51Z member_invite_console_refused refusal=key_capability status=403"),
+        # Task 6408: a gateway Router error leaves as a fixed slug, or not at all.
+        ("2026-12-18T04:22:38Z [error    ] v1.router_unavailable          "
+         "error='this box presents a deployment key, and the acting member is not proven; "
+         "an unsigned member cannot choose the organization' elapsed_ms=0",
+         "2026-12-18T04:22:38Z v1.router_unavailable error_kind=member_unproven elapsed_ms=0"),
+        ("2026-12-18T04:22:38Z [error    ] v1.router_unavailable          "
+         "error='this box presents a deployment key, which needs the acting member to resolve "
+         "a tenant, and none was supplied' elapsed_ms=0",
+         "2026-12-18T04:22:38Z v1.router_unavailable error_kind=member_missing elapsed_ms=0"),
+        ("2026-12-18T04:22:38Z [error    ] v1.router_unavailable          error='HTTP 503' elapsed_ms=4",
+         "2026-12-18T04:22:38Z v1.router_unavailable error_kind=http_503 elapsed_ms=4"),
+        ("2026-12-18T04:22:38Z [error    ] v1.router_unavailable          "
+         "error='connect to jo@x.com failed' error_kind=jo elapsed_ms=0",
+         "2026-12-18T04:22:38Z v1.router_unavailable elapsed_ms=0"),
+        # A free `reason` key in a Console body never leaves as a slug.
+        ("2026-12-17T12:37:51Z [warning  ] member_invite_console_refused  email=jo@x.com status=403 "
+         "body=\"{'detail': [{'reason': 'annlee'}]}\"",
+         "2026-12-17T12:37:51Z member_invite_console_refused refusal=other status=403"),
     ],
 )
 def test_the_log_filter_keeps_only_listed_events_and_fields(line: str, kept: str | None) -> None:

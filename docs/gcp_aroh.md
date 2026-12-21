@@ -819,6 +819,76 @@ turn it on, add the optional claim `xms_edov` to the Entra app, and set
 `removeUnverifiedEmailClaim` to `true` through Microsoft Graph.
 `deploy/gcp/README.md` §5d owns the steps.
 
+## 7d. The Aroh model map (task 6392)
+
+The tier map of Aroh lives in the database of the Aroh Console, in the
+table `tier_binding`. No file in this repo holds it, and no deploy writes
+it. An operator admin binds a tier on `operator.aroh.si` → **Tiers**. When
+`OPERATOR_ELEVATION_REQUIRED` is on, the bind also needs an elevation
+(`operator_roles.py`, `POST /catalog/bindings`). Metorite has its own Console and its own
+map, so a bind on Aroh does not change Metorite.
+
+**Vendor keys.** The Console reads a vendor key only from
+`operator.aroh.si` → **Providers**, and keeps it encrypted in its own
+database. Secret Manager holds no vendor key, because no reader takes one
+from there. So a new vendor needs no new secret name and no render change.
+
+**A backup from another vendor (item 11).** A tier holds a chain of up to
+three models (`MAX_CHAIN_ATTEMPTS`). The Router tries the steps in order and
+stops at the first step that answers. It drops a step whose vendor has no
+key, so a Claude step is safe before the Anthropic key is on Providers.
+The proposed chains of the task `chat`:
+
+| Tier | Chain |
+|---|---|
+| `tier-balanced` | `gemini/gemini-4-hydrogen` → `anthropic/claude-sonnet-5-5` → `gemini/gemini-3.8-flash` |
+| `tier-powerful` | `gemini/gemini-4-hydrogen` → `anthropic/claude-sonnet-5-5` → `gemini/gemini-3.8-flash` |
+| `tier-fast` | the Gemini model of item 10 → `anthropic/claude-haiku-5-5` |
+
+The code catalog lists the Claude ids and `gemini/gemini-3.5-flash-lite`.
+It does not list `gemini/gemini-4-hydrogen` or `gemini/gemini-3.8-flash`, so
+read their exact ids on `operator.aroh.si` → **Catalog** before the bind.
+
+⚠️ The window of a tier is the smallest window over its chain
+(`router.tier_windows`). A Claude step with a smaller window than Hydrogen
+makes the gateway budget each prompt of that tier to the Claude window.
+
+**Flash-Lite on `tier-fast` (item 10).** The "what kind?" classifier
+(`acb_skills.tier_policy.SYSTEM_ONE_TIER`) runs on `tier-fast`, and no
+setting moves it. The email rule picks (the labels) run on `tier-fast` too,
+except when the decide mode is `on`: then Jev answers on `tier-decide`
+(`email/automation/engine.py`). So a change of `tier-fast` moves every
+`tier-fast` job of Aroh. These jobs include the email brief, the insights,
+the draft plan and the task capture from mail.
+
+The gate is the eval arm `e_fastlite` of task 6393: the Aroh map with only `tier-fast`
+on `gemini/gemini-3.5-flash-lite`. Change the map only when that arm shows
+no drop in right answers and no rise in classifier timeouts or errors.
+
+The arm ran on 2026-12-17 and 18 (103 questions, 3 rounds), against arm
+`a_aroh`, on the same code and the same router settings:
+
+| Measure | `a_aroh` (3.8 Flash) | `e_fastlite` (Flash-Lite) |
+|---|---|---|
+| Classifier timeouts | 45 | 1 |
+| Classifier unavailable | 7 | 0 |
+| Classifier latency, median | 2157 ms | 689 ms |
+| Right answers, strict | 236 | 237 |
+| Right answers, without `no_email_delegation` | 280 | 277 |
+| Turn time, p90 | 57.0 s | 51.0 s |
+| Runaways | 36 | 30 |
+| Calls for each right answer | 7.69 | 7.42 |
+| Cost | USD 37.53 | USD 33.25 |
+
+The first kind differs on 18 of 309 turns. On 17 of them, `a_aroh` timed out
+and `e_fastlite` answered. The classifier gate passes, and the strict count
+of right answers shows no drop. The count without `no_email_delegation` is 3
+lower (1.1 %), inside the spread of the rounds (`a_aroh` 95, 93 and 92).
+
+**Check after a bind.** `operator.aroh.si` → **Tiers** shows the chain, and
+**Catalog health** shows each step. Report the bind on task 6392 with the
+chain and the time.
+
 ## 8. The coding eval of 2026-11-18 and 19
 
 The eval replayed four merged PRs: #2490, #2349, #2561 and #2566. Each tool got

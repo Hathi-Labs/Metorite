@@ -2033,6 +2033,14 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                       openInCard(openRecord(view, PARAM_FOR[listEntity], id));
                     }}
                     onSelect={bulkFlag ? (ids) => setPicked({ all: false, ids }) : undefined}
+                    selectedIds={bulkFlag && !picked.all ? picked.ids : undefined}
+                    onLogCall={(id) => {
+                      // The call-log job of the record page: its Timeline opens on Call (CRX 11d-b).
+                      setCameFrom({ param: PARAM_FOR[listEntity], lane: null });
+                      // A push, as "Open record" does, so Back returns to the map.
+                      openInCard(selectRecordTab(openRecord(view, PARAM_FOR[listEntity], id), "timeline"));
+                      setCallAsk((ask) => ({ n: (ask?.n ?? 0) + 1, id }));
+                    }}
                     mobile={isMobile}
                   />
                 )

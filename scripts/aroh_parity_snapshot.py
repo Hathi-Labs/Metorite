@@ -82,9 +82,45 @@ BOX_SWITCHES: dict[str, str] = {
     # It is read-only toward Zoho. CRM_ZOHO_SYNC and CRM_AUTO_LEAD, which
     # write to a live Zoho, stay off (test_aroh_metorite_parity.py).
     "CRM_MIRROR": "true",
+    # The held card of the email chat (email_app_master_plan.md §21). A chat
+    # that read outside mail then saves a draft and sends through one card,
+    # where the member ticks each person. Without it, a held chat refuses a
+    # new draft with "Nothing changed" and shows no card (task 6389, Aroh,
+    # 2026-12-17). Metorite production turned it on by H-388 (2026-10-23).
+    # #1263 deleted H-388 when its check passed. prod_flags.env does not hold
+    # it, because the staging export refuses every EMAIL and SEND key.
+    "EMAIL_HELD_CARD_SEND": "true",
     "JOB_QUEUE": "true",
     "KNOWLEDGE_ENABLED": "true",
     "MY_DAY_LOOP_ENABLED": "true",
+    # The chat switches of Metorite production (task 6410). The values are
+    # those of evals/one_assistant_measure/prod_flags.json, which the nightly
+    # eval mirrors. Without TOOL_PACKS, the orchestrator gives each mail and
+    # Projects job to a slow sub-agent. TOOL_PACKS_ORGS=* and STUDIO_ORGS=*
+    # come from the snapshot of the org lists.
+    # Fence: tests/unit/test_aroh_chat_switches.py.
+    "TOOL_PACKS": (
+        "email,email-setup,crm-records,projects,projects-plan,projects-structure,"
+        "projects-bulk,projects-reminders,studio"
+    ),
+    "CHAT_TOOL_AUTOLOAD": "true",
+    "ORCHESTRATOR_FLOOR_TRIM": "true",
+    "MAF_NATIVE_SESSIONS": "true",
+    "CHAT_FIRST_TOOLS": "true",
+    "TOOL_ARG_SHAPES": "true",
+    "NARROWING_AGENTS": "email-assistant",
+    "CONTEXT_RECENCY": "true",
+    "CHAT_DURABLE_ASKS": "true",
+    # The routing switches of Metorite production (task 6410, change 3). The
+    # values are those of prod_flags.json. Ishaan decided it (D270). The eval
+    # A/B of 2026-12-20 gave a median of 12.3 s against 13.4 s, and a p90 of
+    # 31.1 s against 45.2 s, with the same accuracy. SYSTEM_ONE_ON_DECIDE
+    # needs DECIDE_ENABLED of decide.env. Without it, each item falls back
+    # to tier-fast. Fence: tests/unit/test_aroh_chat_switches.py.
+    "AI_TIER_ROUTING": "*",
+    "AI_REASONING_OFF_AGENTS": "orchestrator",
+    "AI_TURN_KIND_PARALLEL": "orchestrator",
+    "SYSTEM_ONE_ON_DECIDE": "true",
 }
 
 #: The one box switch of decide.env.

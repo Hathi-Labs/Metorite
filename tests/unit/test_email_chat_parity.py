@@ -914,6 +914,31 @@ async def test_p2_1_a_held_chat_writes_no_new_draft(gw: Gateway) -> None:
     assert gw.cards == [] and gw.writes == []
 
 
+async def test_task_6389_a_held_chat_with_the_switch_on_shows_the_save_card(
+    gw: Gateway, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 6389 (Aroh, 2026-12-17). The same call as P2-1, with
+    EMAIL_HELD_CARD_SEND on, as on Metorite production since H-388. The draft
+    does not end at "Nothing changed": ONE card asks to save it in Drafts, and
+    nothing is written before the member's press. Aroh lacked the switch, so a
+    member there met the dead end. deploy/gcp/parity/metorite_flags.env now
+    sets it. Mutation: keep the switch off here → red."""
+    from acb_skills.write_artifact import bind_artifact_context
+
+    monkeypatch.setattr("acb_skills.held_card.held_card_send_enabled", lambda: True)
+    gw.answer = False  # the member has not pressed Save yet
+    bind_artifact_context(no_egress=True, agent_name="email-assistant", session_id="s-1")
+    try:
+        out = await agents.edit_draft(BOX, to=["kim@contoso.test"], body="Hi Kim")
+    finally:
+        bind_artifact_context(no_egress=False)
+    assert not out.startswith("Nothing changed. This chat read email"), out
+    [card] = gw.cards
+    assert card["title"] == "Save this new email in Drafts?"
+    assert "Hi Kim" in card["context"]
+    assert gw.writes == []
+
+
 DRAFT_ROW = {"id": "d1", "account_id": BOX, "folder": "drafts", "subject": "Re: Hi",
              "to_addresses": [{"email": "kim@contoso.test"}], "cc_addresses": [],
              "bcc_addresses": [], "body_text": "ok thx"}
