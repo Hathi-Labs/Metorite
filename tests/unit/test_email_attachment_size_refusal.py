@@ -53,7 +53,7 @@ def test_a_413_answers_in_our_words_and_asks_for_no_retry(monkeypatch, ea) -> No
     calls = _wire(monkeypatch, ea, 413)
     out = asyncio.run(ea.read_email_attachment(MAIL_ID, PDF_ID))
     assert calls == [f"/email/attachments/{PDF_ID}/text"]
-    assert "is too large for me to read (41 MB)" in out
+    assert "is too large for me to read (41.0 MB)" in out
     assert "Ask the member for the pages that matter, or a smaller copy." in out
     assert "Do not call read_email_attachment again for this file." in out
     assert "once more" not in out
@@ -79,3 +79,17 @@ def test_the_shared_413_text_never_invites_the_same_call() -> None:
     assert "(413)" in out
     assert "Do not call the tool again with the same input." in out
     assert "once more" not in out
+
+
+def test_a_wrong_small_stored_size_names_no_size(monkeypatch, ea) -> None:
+    """The stored size can be wrong. A size under the cap never shows."""
+    _wire(monkeypatch, ea, 413, size=2 * 1024 * 1024)
+    out = asyncio.run(ea.read_email_attachment(MAIL_ID, PDF_ID))
+    assert "is too large for me to read. Ask the member" in out
+    assert "MB" not in out
+
+
+def test_the_agent_cap_is_the_gateway_cap(ea) -> None:
+    from gateway.routes.email.transport.attachments import MAX_TEXT_INPUT_BYTES
+
+    assert ea._TEXT_ROUTE_MAX_BYTES == MAX_TEXT_INPUT_BYTES
