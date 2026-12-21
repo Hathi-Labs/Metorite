@@ -204,6 +204,8 @@ async def _stamp_visit(db: Any, org_id: str, user: UserContext) -> bool:
       it too. It adds no connection site and no Redis key.
     * It writes only for access that is active. A suspended member reads
       ``/auth/me`` and gets no stamp.
+    * It writes only for a human request. A signed agent call
+      (``user.agent`` set) gets no stamp.
     * ``org_membership.last_active_at`` stays as it is: D120 owns that table.
 
     It fails to False: the write runs in a savepoint, and an error gives a log
@@ -212,6 +214,11 @@ async def _stamp_visit(db: Any, org_id: str, user: UserContext) -> bool:
     """
     email = str(user.email or "").strip()
     if not org_id or "@" not in email or not user.access.is_active:
+        return False
+    # A signed agent call (an MCP lane, a box token) acts FOR the member, and
+    # the member did not visit. §12.3 keeps a bot run out of the counts, and
+    # the stamp follows it, so a watch never keeps an idle member "active".
+    if getattr(user, "agent", None) is not None:
         return False
     if not member_usage_allowed(user.organization_id):
         return False

@@ -32,6 +32,7 @@ is not a pass.
 | M4 | ``_own_credits`` drops the check of the echoed member | ``test_the_console_out_shows_the_counts_and_no_credits[org]`` |
 | M5 | ``my_usage_status`` reads the counts (``_read_counts``) | ``test_the_status_check_answers_on_with_no_sql_and_no_console`` |
 | M6 | ``me.VISIT_SQL`` loses its India-day guard (``TRUE OR ...``), 2026-12-21 | ``test_b_two_loads_on_one_india_day_give_one_write``, ``test_b_a_stamp_from_earlier_today_is_kept`` |
+| M7 | ``_stamp_visit`` drops the ``user.agent`` check, 2026-12-21 | ``test_b_a_signed_agent_call_gets_no_stamp`` |
 """
 
 from __future__ import annotations
@@ -288,7 +289,7 @@ async def _resolve(ns: Any, email: str, org: str) -> Any:
 
 
 async def _get(ns: Any, email: str, org: str | None = None, path: str = PATH,
-               **request: Any) -> httpx.Response:
+               agent: Any = None, **request: Any) -> httpx.Response:
     """The route as a request runs it. ``user.access`` is the resolver's answer."""
     from acb_auth import UserContext, UserRole, get_current_user
     from acb_common.db import bind_tenant, clear_tenant, release_tenant
@@ -298,7 +299,7 @@ async def _get(ns: Any, email: str, org: str | None = None, path: str = PATH,
     org = org or ns.a
     access = await _resolve(ns, email, org)
     user = UserContext(email=email, role=UserRole.EMPLOYEE, access=access,
-                       organization_id=org)
+                       organization_id=org, agent=agent)
 
     async def _caller() -> Any:
         bind_tenant(org)
@@ -655,6 +656,21 @@ async def test_c_the_visit_writes_nothing_off_the_flag(clean_stamps, monkeypatch
     monkeypatch.setattr(get_settings(), "member_usage_orgs", ns.b, raising=False)
     assert (await _get(ns, _email("member"), path=ME_PATH)).status_code == 200
     assert all(at is None for _, at in _stamps(ns))
+
+
+async def test_b_a_signed_agent_call_gets_no_stamp(clean_stamps) -> None:
+    """Review round 1: an MCP lane reads ``/auth/me`` for the member each day.
+    The member did not visit, so no stamp."""
+    from acb_auth.roles import AgentScope
+
+    ns = clean_stamps
+    scope = AgentScope(connection_id=str(uuid.uuid4()))
+    r = await _get(ns, _email("member"), path=ME_PATH, agent=scope)
+    assert r.status_code == 200
+    assert _stamp_of(ns, _email("member")) is None
+    # Positive control: the same member, as a human request, gets the stamp.
+    assert (await _get(ns, _email("member"), path=ME_PATH)).status_code == 200
+    assert _stamp_of(ns, _email("member")) is not None
 
 
 async def test_b_a_suspended_member_gets_no_stamp(clean_stamps) -> None:
