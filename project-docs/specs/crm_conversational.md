@@ -3747,7 +3747,7 @@ Later, the same chat does one thing at a time, such as "add a pipeline for AMC r
 | Cards in the chat | `emit_generative_ui`, `genUITemplates.tsx` and `write_artifact.py` | SET-1b adds two templates |
 | Undo | `crm_change_log` (migration 341), `log_change` and `@undoes` in `gateway/routes/crm/change_log.py` | No group Undo and no time limit. SET-1a adds a change set. The field studio writes no Change history row and has no Undo (`test_crm_change_history.py` lists its create route as PENDING). SET-1c adds a `field` area |
 | Open the dock with a first message | `openAssistant` in `src/lib/shell/assistant.ts` | SET-2 adds the entry points |
-| Files and Knowledge | Chat attachments (H-229, `read_attachment`) and `propose_page` (`knowledge_base.md` KB-5a) | SET-3 cites a file and its page. It files through `propose_page` only. The filing card stays with CON-1 (`company_context.md` §16.3) |
+| Files and Knowledge | Chat attachments (H-229, `read_attachment`) and `company_context.md` §16 | SET-3 cites a file and its page. Filing is not built (see the SET-3 build note) |
 | Presets by industry | `building_blocks.md` §4.2, spec only | None in v1. Mira gets the stages from the chat. A preset file is a later slice |
 
 CRM-SET adds no second assistant, no second Undo and no second card system.
@@ -3781,10 +3781,12 @@ uv run ruff check apps/services/gateway/gateway/routes/crm apps/agents/agent-crm
 uv run python scripts/affected_tests.py --run
 ```
 
-**SET-3 build (task 6266, AGENT-SAFE build, OWNER-GATE flip).** The change is in `apps/agents/agent-crm/instructions.md`. The "Save it to Knowledge" offer needs `propose_page`, so it needs `KNOWLEDGE_PROPOSALS` too. A Word file has no pages, so its source is the file name. Products from a price list stay a later slice.
+**SET-3 build, part 1 (task 6266, AGENT-SAFE build, OWNER-GATE flip).** Mira cites the file and the page of each fact. The change is in `apps/agents/agent-crm/instructions.md`. A Word file has no pages, so its source is the file name.
+
+**Not built: "Save it to Knowledge" (done-when 2 holds, because nothing files).** Only the orchestrator holds `propose_page`, so the CRM assistant cannot file a page. The offer needs one of two things. CON-1 builds the filing card (`company_context.md` §16.3). Or a slice gives the CRM assistant `propose_page`, after KB-5b ships the Review view and `KNOWLEDGE_PROPOSALS` is on.
 
 ```
-timeout 900 uv run pytest tests/unit/test_crm_setup_chat_cards.py tests/unit/test_h227_thread_scope.py tests/unit/test_kb_proposals.py -q
+timeout 900 uv run pytest tests/unit/test_crm_setup_chat_cards.py tests/unit/test_read_attachment.py tests/unit/test_h227_thread_scope.py -q
 cd workbench/control_plane && npx vitest run src/lib/crmSetupCards.test.ts src/components/genui/crmSetupCards.render.test.ts
 ```
 

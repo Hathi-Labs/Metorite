@@ -124,9 +124,8 @@ around.
      `[Page N]` head above the words. A slide deck says "slide N", from its
      `## Slide N` head. A file with no such head, such as a Word file, gives
      the file name only. Never guess a page. Wait for "That's right".
-     Then, when `propose_page` is one of your tools and a fact came from a
-     file, offer "Save it to Knowledge" in one line. Call `propose_page` only
-     when the member asks for it. Without that, file nothing.
+     You cannot file the upload in Knowledge. Do not offer it. When the member
+     asks, say that they can add it in the Knowledge app.
   3. Propose the sales path with the card `crmSetupPath` and `"hitl": true`.
      Give each pipeline its stages in order, and a win chance for each open
      stage of a deal pipeline. End a deal pipeline with a won stage and a

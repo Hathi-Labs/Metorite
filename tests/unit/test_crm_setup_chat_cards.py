@@ -70,14 +70,15 @@ def test_the_prompt_sends_mira_through_the_cards_and_never_writes_before_apply()
         assert needle in text, needle
 
 
-def test_the_setup_cites_a_file_and_files_nothing_without_a_press() -> None:
-    """CRM-SET SET-3 (task 6266): a fact from an upload names its file and
-    page, and Knowledge gets it only when the member asks."""
+def test_the_setup_cites_a_file_and_offers_no_filing_it_cannot_do() -> None:
+    """CRM-SET SET-3 part 1 (task 6266): a fact from an upload names its file
+    and page. The CRM assistant holds no Knowledge write, so it offers none."""
     text = (REPO / "apps/agents/agent-crm/instructions.md").read_text(encoding="utf-8")
     step = text.split("Show the card `crmSetupUnderstood`")[1].split("3. Propose")[0]
     flat = " ".join(step.split())
     assert "read it with `read_attachment` first" in flat
     assert '"<file name>, page N"' in flat
     assert "`[Page N]` head" in flat and "`## Slide N` head" in flat
-    assert "when `propose_page` is one of your tools" in flat
-    assert "Call `propose_page` only when the member asks for it" in flat
+    assert "You cannot file the upload in Knowledge. Do not offer it." in flat
+    names = {getattr(fn, "__name__", "") for fn in _M._TOOLS}
+    assert "propose_page" not in names, "then offer the save, and drop the line above"
