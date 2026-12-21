@@ -34,8 +34,10 @@ Mutations, each red here: drop the ``on_rows`` call of ``fetch_for`` (case 1,
 ``fetch.py`` return False (case 4). Drop the grant check of ``_source_consent``
 (case 3, the revoked read).
 Case 5: make ``_READ_SQL`` of ``semantic_model`` take a draft (red). A drop
-of only the org filter of ``_READ_SQL`` stays green, because FORCE RLS hides
-the planted row of org B. Both layers guard the read.
+of only the org filter of ``_READ_SQL`` stays green here, because FORCE RLS
+hides the planted row of org B. That mutation turns
+``test_semantic_shape_only.py::test_each_read_statement_names_the_bound_org``
+red. Both layers guard the read.
 """
 
 from __future__ import annotations
