@@ -305,6 +305,15 @@ test("the legend names the pin colours and colours by owner or source", async ({
   const owners = await legend.getByRole("listitem").allInnerTexts();
   expect(owners.length).toBeGreaterThan(0);
   expect(owners).not.toEqual(stages);
+  // CRX 11d-d: the four owners have four colours, and the dot of a row is one of them.
+  const paint = (all: Element[]) => all.map((el) => getComputedStyle(el).backgroundColor);
+  const swatches = await legend.getByRole("listitem").locator("span[aria-hidden]").evaluateAll(paint);
+  expect(swatches).toHaveLength(owners.length);
+  expect(new Set(swatches).size).toBe(owners.length);
+  expect(swatches).not.toContain("rgba(0, 0, 0, 0)");
+  const rows = await page.getByTestId("map-row-dot").evaluateAll(paint);
+  expect(rows.length).toBeGreaterThan(0);
+  for (const dot of rows) expect(swatches).toContain(dot);
   await expect(legend.getByRole("button", { name: "Owner" })).toHaveAttribute("aria-pressed", "true");
   await expect(legend.getByRole("button", { name: "Stage" })).toHaveAttribute("aria-pressed", "false");
   // The toggle stays where it was pressed: the card opens above it.

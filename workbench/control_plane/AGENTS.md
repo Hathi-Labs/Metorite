@@ -131,6 +131,8 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    A controlled `view` keeps the contract on its prop doc (`ViewEchoes` in
    `src/lib/maps/geo.ts`). A page may echo each report, rounded or not. A page
    that does not echo sets a new `viewKey` with each command.
+   A map that is a picture inside a page that scrolls passes `still`. Do not
+   style the inner DOM of MapLibre from a host (CRX 11e-b).
    Each tile and boundary file of a page comes through the BFF
    `src/app/api/maps/[[...path]]/route.ts` (MAPS-1a D5), the one transport.
    It takes only the closed set of `requests.ts`, and a path outside it gets
@@ -166,6 +168,9 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    the credit (`regionsFitPadding`). A new size fits the map again, until the
    member moves it. Fences:
    `card.test.ts`, `records.test.ts` and `e2e/chat-map-card.spec.ts`.
+   The districts of India (`india-districts`, MAPS-1b-ii) load only when a value
+   has a district key (`hasDistricts` of `src/lib/maps/geo.ts`). Do not add the
+   source to a map with no district, because the file is 623 KB.
    **`src/components/ui/StatTile.tsx` is the one stat tile** (AH-1). The
    chat templates, the report card and the App Home draw it. Do not add a
    second tile. **`src/components/ui/CardTile.tsx` is the one place tile.**

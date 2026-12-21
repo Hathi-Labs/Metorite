@@ -587,9 +587,24 @@ class _Running:
             _kill_group(proc)
 
 
-def _feed_blocking(stdin: Any, data: bytes) -> None:
+#: The bytes of a file that the feeder copies to a child at one time (task 6227).
+FEED_CHUNK = 1024 * 1024
+
+
+def _feed_blocking(stdin: Any, data: bytes | Path) -> None:
+    """Write *data* to the child, and close its stdin.
+
+    *data* is the bytes of a file, or the path of a file on disk. The feeder
+    copies a path a :data:`FEED_CHUNK` at a time, so the gateway never holds
+    a large file whole (task 6227). A child that stopped reading is no error.
+    """
     with contextlib.suppress(OSError, ValueError):
-        stdin.write(data)
+        if isinstance(data, bytes | bytearray | memoryview):
+            stdin.write(data)
+        else:
+            with open(data, "rb") as source:
+                while chunk := source.read(FEED_CHUNK):
+                    stdin.write(chunk)
     with contextlib.suppress(OSError, ValueError):
         stdin.close()
 
@@ -603,10 +618,13 @@ def _read_blocking(stdout: Any, stream: _Stream) -> None:
 
 
 def _run_blocking(
-    argv: list[str], data: bytes, timeout: float, held: _Held, running: _Running,
+    argv: list[str], data: bytes | Path, timeout: float, held: _Held, running: _Running,
     stream: _Stream,
 ) -> _Stream | str:
     """The child, for a loop that cannot spawn one (a Windows dev server).
+
+    *data* is bytes, or the path of a file that :func:`_feed_blocking` copies
+    in chunks (task 6227).
 
     It runs on :data:`_POOL`, and releases the slot when it ends. A timer
     kills the child at *timeout*, and a cancel of the caller kills it at once

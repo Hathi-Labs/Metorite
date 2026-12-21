@@ -59,6 +59,7 @@ def _mode(p: Any, org: str, mode: str) -> None:
 # ── 1. The line of the CRM Home ─────────────────────────────────────────────
 
 
+@_DB_GATE
 async def test_r8_the_home_counts_agree_with_the_lists(pl, app_engine, monkeypatch) -> None:
     _home_on(monkeypatch)
     org = pl.org_a
@@ -89,6 +90,7 @@ async def test_r8_the_home_counts_agree_with_the_lists(pl, app_engine, monkeypat
         assert home["places"][key] == total, key
 
 
+@_DB_GATE
 async def test_r8_off_the_flag_the_home_has_no_new_key(pl, app_engine, monkeypatch) -> None:
     _home_on(monkeypatch)
     await _lead(pl, pl.org_a, "By PIN", {"pin": "560066"})
@@ -100,6 +102,7 @@ async def test_r8_off_the_flag_the_home_has_no_new_key(pl, app_engine, monkeypat
     assert off == on
 
 
+@_DB_GATE
 async def test_r8_a_mirror_crm_gives_no_line(pl, app_engine, monkeypatch) -> None:
     _home_on(monkeypatch)
     _mode(pl, pl.org_a, "mirror")

@@ -35,6 +35,7 @@ from acb_common import bind_run_context, get_settings, run_context_scope
 from acb_skills import crm_tools
 from acb_skills import map_regions as mr
 from acb_skills import map_tools as mt
+from acb_skills.map_districts import DISTRICT_ALIASES, NAMES_THAT_NEED_A_STATE
 from acb_skills.tool_annotations import get_annotations
 from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
 
@@ -223,7 +224,7 @@ async def test_an_unknown_region_is_left_out_and_named(gateway, cards) -> None:
         text = await mt.show_map(regions=json.dumps(
             {"Karnataka": 120, "Atlantis": 5, "Kerala": "lots", "Jammu & Kashmir": 4, "goa": 2}))
     assert text.startswith("Map shown"), text
-    assert "«Atlantis» (not a state of India or a country)" in text
+    assert "«Atlantis» (not a state of India, a district of the Census of 2011, or a country)" in text
     assert "«Kerala» (the value is not a number)" in text
     assert cards.all()[0]["value"]["regions"] == {"IN-KA": 120.0, "IN-JK": 4.0, "IN-GA": 2.0}
 
@@ -436,20 +437,149 @@ async def test_bare_state_codes_of_the_crm_fill_the_states_of_india(gateway, car
 @pytest.mark.parametrize("codes", [["BR", "AS", "CH", "GA", "AR", "HR", "ML", "MN", "NL", "SK"],
                                    ["TR", "PY", "LA", "CG", "MZ", "MP", "UK"]])
 def test_each_bare_state_code_among_states_reads_as_a_state(codes) -> None:
-    keys, mixed = mr.resolve_regions(codes)
-    assert not mixed and keys == {c: f"IN-{c}" for c in codes}
+    keys, mixed, shared = mr.resolve_regions(codes)
+    assert not mixed and not shared and keys == {c: f"IN-{c}" for c in codes}
 
 
 def test_a_bare_code_among_countries_reads_as_a_country() -> None:
-    keys, mixed = mr.resolve_regions(["US", "BR", "NL", "TR"])
-    assert not mixed and keys == {"US": "US", "BR": "BR", "NL": "NL", "TR": "TR"}
+    keys, mixed, shared = mr.resolve_regions(["US", "BR", "NL", "TR"])
+    assert not mixed and not shared and keys == {"US": "US", "BR": "BR", "NL": "NL", "TR": "TR"}
+
+
+@pytest.mark.parametrize(("name", "key"), [
+    ("Ernakulam", "IN-KL-595"), ("ernakulam district", "IN-KL-595"), ("in-kl-595", "IN-KL-595"),
+    ("Gurugram", "IN-HR-086"), ("Bengaluru Urban", "IN-KA-572"), ("Kutch", "IN-GJ-468"),
+    ("The Nilgiris", "IN-TN-611"), ("Leh", "IN-LA-003"), ("Hyderabad", "IN-TS-536"),
+    ("Bijapur, Karnataka", "IN-KA-557"), ("Bijapur (KA)", "IN-KA-557"),
+    ("Bijapur district, Chhattisgarh", "IN-CG-417"), ("Hamirpur, UP", "IN-UP-168"),
+    ("Hamirpur Himachal Pradesh", "IN-HP-028"), ("North Sikkim", "IN-SK-241"),
+    ("North Delhi", "IN-DL-091"), ("South, Delhi", "IN-DL-098"),
+    # A name that two states share, a state that does not hold it, and a district made later.
+    # A bare name of a part of India, and a name that a newer district has too (review round 2).
+    ("Central", None), ("central district", None), ("North East", None), ("north-east", None),
+    ("South West", None), ("North West", None), ("North", None), ("Balrampur", None),
+    ("Central Delhi", "IN-DL-095"), ("Central, Delhi", "IN-DL-095"), ("North-East Delhi", "IN-DL-092"),
+    ("South West, DL", "IN-DL-097"), ("North West Delhi", "IN-DL-090"), ("IN-DL-092", "IN-DL-092"),
+    ("Balrampur, UP", "IN-UP-182"), ("Balrampur, Chhattisgarh", None), ("Mumbai City", "IN-MH-519"),
+    ("Bijapur", None), ("Aurangabad", None), ("Ernakulam, Karnataka", None), ("Palghar", None),
+    # A place that is a state and a district reads as the state, alone.
+    ("Puducherry", "IN-PY"), ("Chandigarh", "IN-CH"),
+])
+def test_a_district_name_gives_its_key(name, key) -> None:
+    """MAPS-1b-ii. Mutation: take the first of two keys for a shared name -> red."""
+    assert mr.region_key(name) == key
+
+
+def test_the_table_of_the_districts_equals_the_boundary_file() -> None:
+    data = json.loads((BOUNDARIES / "india-districts.geojson").read_text(encoding="utf-8"))
+    names = {f["properties"]["key"]: f["properties"]["name"] for f in data["features"]}
+    assert names == mr.DISTRICTS
+    for key in names:
+        # Each district has a name that gives it back, with its state where two states share one.
+        assert mr.district_candidates(mr.region_name(key)) == (key,), key
+        assert mr.district_candidates(f"{names[key]}, {mr.STATES[key[:5]]}") == (key,), key
+    plain = {mr.plain_name(n) for n in names.values()}
+    for alias, key in DISTRICT_ALIASES.items():
+        assert mr.plain_name(alias) == alias and alias not in plain, alias
+        assert key in names, alias
+
+
+def test_the_other_names_of_a_map_decide_a_state_that_is_a_district_too() -> None:
+    keys, mixed, _shared = mr.resolve_regions(["Puducherry", "Karaikal"])
+    assert not mixed and keys == {"Puducherry": "IN-PY-635", "Karaikal": "IN-PY-637"}
+    keys, mixed, _shared = mr.resolve_regions(["Puducherry", "Tamil Nadu"])
+    assert not mixed and keys == {"Puducherry": "IN-PY", "Tamil Nadu": "IN-TN"}
+
+
+async def test_a_map_of_districts_names_each_one_and_its_year(gateway, cards) -> None:
+    with _run("sales by district"):
+        text = await mt.show_map(regions=json.dumps({"Ernakulam": 12, "Bijapur, Karnataka": 3}))
+    assert text.startswith("Map shown"), text
+    assert "Filled: Ernakulam, Bijapur, Karnataka." in text and "Census of 2011" in text
+    card = cards.all()[0]["value"]
+    assert card["basemap"] == "outline" and card["regions"] == {"IN-KL-595": 12.0, "IN-KA-557": 3.0}
+    assert card["region_names"]["IN-KA-557"] == "Bijapur, Karnataka"
+
+
+async def test_a_shared_district_name_is_refused_with_its_choices(gateway, cards) -> None:
+    """The tool never picks one of two districts. Mutation: drop the refusal -> red."""
+    with _run():
+        text = await mt.show_map(regions=json.dumps({"Bijapur": 3, "Pune": 2}))
+    assert text.startswith("Refused:") and "«Bijapur»" in text
+    assert "Bijapur, Chhattisgarh" in text and "Bijapur, Karnataka" in text and "«Pune»" not in text
+    assert cards.all() == []
+
+
+async def test_region_wise_figures_never_fill_a_part_of_delhi(gateway, cards) -> None:
+    """Review round 2, P1. Mutation: empty NAMES_THAT_NEED_A_STATE -> red."""
+    with _run("sales region wise"):
+        text = await mt.show_map(regions=json.dumps({"Central": 9, "North East": 4, "South West": 2}))
+    assert text.startswith("Refused:") and cards.all() == []
+    for choice in ('"Central, Delhi"', '"North East, Delhi"', '"South West, Delhi"'):
+        assert choice in text
+    assert "part of India" in text
+    with _run("sales by district in Delhi"):
+        text = await mt.show_map(regions=json.dumps({"Central Delhi": 9, "North East, Delhi": 4}))
+    assert "Filled: Central, Delhi, North East, Delhi." in text
+    assert cards.all()[0]["value"]["region_names"] == {
+        "IN-DL-095": "Central, Delhi", "IN-DL-092": "North East, Delhi"}
+
+
+def test_each_district_name_of_compass_words_needs_its_state() -> None:
+    """A new row such as "South East" would fill a district for a part of India."""
+    zone = {"north", "south", "east", "west", "central", "middle", "upper", "lower"}
+    for key, name in mr.DISTRICTS.items():
+        if set(mr.plain_name(name).split()) <= zone:
+            assert mr.region_key(name) is None, key
+            assert mr.region_name(key).endswith(f", {mr.STATES[key[:5]]}"), key
+    for name in NAMES_THAT_NEED_A_STATE:
+        assert len(mr.district_candidates(name)) == 1, f"{name} is one row of the table"
+
+
+async def test_a_name_that_a_newer_district_has_too_asks_for_the_state(gateway, cards) -> None:
+    with _run():
+        text = await mt.show_map(regions=json.dumps({"Balrampur": 3, "Lucknow": 2}))
+    assert text.startswith("Refused:") and cards.all() == []
+    assert '"Balrampur, Uttar Pradesh"' in text and "Balrampur, Chhattisgarh" in text
+
+
+async def test_past_the_cap_of_regions_the_refusal_names_the_cap(gateway, cards) -> None:
+    count = mt.MAX_REGIONS + 1
+    with _run():
+        text = await mt.show_map(regions=json.dumps({f"Place {n}": 1 for n in range(count)}))
+    assert text.startswith("Refused:") and str(mt.MAX_REGIONS) in text and str(count) in text
+    assert "JSON object" not in text
+    assert f"{mt.MAX_REGIONS} regions" in (mt.show_map.__doc__ or "")
+
+
+async def test_a_mixed_map_names_the_regions_of_the_smaller_kind(gateway, cards) -> None:
+    with _run():
+        text = await mt.show_map(regions=json.dumps({"Delhi": 5, "Pune": 3, "Nagpur": 2}))
+    assert text.startswith("Refused:") and cards.all() == []
+    assert "do not fit the districts of the call" in text and "«Delhi» (a state of India)" in text
+    assert "«Pune»" not in text and "Delhi counts as a state" in text
+
+
+@pytest.mark.parametrize("names", [("Kerala", "Pune"), ("France", "Pune"), ("MH", "Pune")])
+async def test_a_mix_of_districts_and_another_kind_is_refused(gateway, cards, names) -> None:
+    with _run():
+        text = await mt.show_map(regions=json.dumps(dict.fromkeys(names, 1)))
+    assert text.startswith("Refused:") and "districts" in text
+    assert cards.all() == []
+
+
+async def test_every_district_of_india_fits_one_map(gateway, cards) -> None:
+    with _run():
+        text = await mt.show_map(regions=json.dumps(dict.fromkeys(mr.DISTRICTS, 1)))
+    assert "- Regions filled: 640." in text
+    assert len(cards.all()[0]["value"]["regions"]) == 640
 
 
 async def test_a_mix_of_states_and_countries_is_refused(gateway, cards) -> None:
     """P1-1. Mutation: drop the mix refusal -> red."""
     with _run():
         text = await mt.show_map(regions=json.dumps({"Karnataka": 3, "France": 2}))
-    assert text.startswith("Refused:") and "mix states of India and countries" in text
+    assert text.startswith("Refused:") and "more than one kind" in text and "«" in text
     assert cards.all() == []
 
 
