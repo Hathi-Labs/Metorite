@@ -80,6 +80,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -453,6 +454,7 @@ async def run_post(
     from acb_common.db import bind_tenant, release_tenant
     from gateway.team_channels import post_levels, posts
 
+    started = time.monotonic()  # the node budget runs from here (the offer)
     org = str(organization_id or "").strip().lower()
     level = (levels or {}).get(node_id)
     code = precheck(organization_id=org, test_run=test_run, parked=parked,
@@ -503,6 +505,16 @@ async def run_post(
     removed = len(result.verdict.removed) if result.verdict is not None else 0
     _log.info("workflows.channel_post_sent", run_id=run_id, post_id=claim.post_id,
               removed=removed, level=facts.level)
+    if not by_level:
+        # CH-TEAM-2d-2: after an approved post went, Mira may offer the next
+        # level. It never raises, and a fault files nothing. It uses only the
+        # rest of the node budget, so the node timeout never cuts it and a
+        # post that went never fails the run.
+        from gateway.routes.workflows.channel_post_offer import offer_next_level
+
+        await offer_next_level(
+            organization_id=org, workflow_id=workflow_id, node_id=node_id, gate=gate,
+            digest=digest, channel_id=post.channel_id, text=post.text, started=started)
     return {"sent": True, "post_id": claim.post_id, "channel_id": post.channel_id,
             "refs_removed": removed, "level": facts.level}
 
