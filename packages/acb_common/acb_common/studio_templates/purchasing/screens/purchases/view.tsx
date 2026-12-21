@@ -55,7 +55,7 @@ export function RequestView(props: ViewProps) {
             <div>
               <dt className="text-xs text-muted-foreground">Needed by</dt>
               <dd className={form.neededBy && form.neededBy < today && (form.status === "submitted" || form.status === "approved" || form.status === "draft") ? "text-destructive" : "text-foreground"}>
-                {form.neededBy ? neededText(form.neededBy, form.status, today) : "-"}
+                {!form.neededBy ? "-" : form.neededBy <= today ? neededText(form.neededBy, form.status, today) : dayText(form.neededBy)}
               </dd>
             </div>
             <div>

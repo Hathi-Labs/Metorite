@@ -11,7 +11,9 @@ import {
   requestRowOf, rowOf, savePlan, type Plan, type RequestForm, type RequestRow,
 } from "./data";
 import { RequestEditor, plural, rupees } from "./editor";
-import { STATUSES, expectedSpend, isDueSoon, isEditable, isoDay, monthName, neededText, paiseOf, statusOf, summaryOf } from "./purchase";
+import {
+  STATUSES, dayText, expectedSpend, isDueSoon, isEditable, isoDay, neededText, paiseOf, statusOf, summaryOf,
+} from "./purchase";
 import { isSampleId, sampleForms, sampleRows } from "./samples";
 import { RequestView } from "./view";
 
@@ -235,7 +237,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (sample) {
       setSamples(sampleSet.map((f) => (f.id === next.id ? next : f)));
       setOpen({ mode: "view", form: next, before: next });
-      setNotice({ ...done, text: "Nothing is saved, because this is a sample request." });
+      setNotice({ ...done, text: [done.text, "Nothing is saved, because this is a sample request."].filter(Boolean).join(" ") });
       return;
     }
     if (!plan || left <= 0) return;
@@ -385,11 +387,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             <button type="button" onClick={() => void openRequest(row)}
               className="flex w-full items-start justify-between gap-3 px-3 py-3 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
               <span className="flex min-w-0 flex-col gap-0.5">
-                <span className="flex items-center gap-2">
-                  <span className="truncate text-sm font-medium text-foreground">{row.title || "No title yet"}</span>
+                <span className="text-sm font-medium text-foreground">{row.title || "No title yet"}</span>
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                  {[row.number, row.requestedBy].filter(Boolean).join(" · ")}
                   {row.sample ? <Badge variant="outline">Sample</Badge> : null}
                 </span>
-                <span className="truncate text-xs text-muted-foreground">{[row.number, row.requestedBy, row.team].filter(Boolean).join(" · ")}</span>
                 <span className={late(row) ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{neededText(row.neededBy, row.status, today)}</span>
               </span>
               <span className="flex shrink-0 flex-col items-end gap-1">
@@ -407,27 +409,27 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           onRowClick={(row) => void openRequest(row as unknown as RequestRow)}
           columns={[
             {
-              key: "title", header: "Request", minWidth: "16rem",
+              key: "title", header: "Request", minWidth: "14rem",
               cell: ({ row }: { row: RequestRow }) => (
-                <span className="flex min-w-0 flex-col">
-                  <span className="inline-flex items-center gap-2">
-                    {/* The title is the keyboard way into the row: the click of a table row reaches no key. */}
-                    <button type="button" onClick={(e) => { e.stopPropagation(); void openRequest(row); }}
-                      className="truncate rounded-sm text-left font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                      {row.title || "No title yet"}
-                    </button>
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  {/* The title is the keyboard way into the row: the click of a table row reaches no key. It wraps, so the
+                      table fits a narrow frame. */}
+                  <button type="button" onClick={(e) => { e.stopPropagation(); void openRequest(row); }}
+                    className="rounded-sm text-left font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                    {row.title || "No title yet"}
+                  </button>
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                    {[row.number, row.requestedBy, row.team].filter(Boolean).join(" · ")}
                     {row.sample ? <Badge variant="outline">Sample</Badge> : null}
                   </span>
-                  <span className="truncate text-xs text-muted-foreground">{row.number}{row.team ? " · " + row.team : ""}</span>
                 </span>
               ),
             },
-            { key: "requestedBy", header: "Requested by", cell: ({ row }: { row: RequestRow }) => row.requestedBy || "-" },
             {
-              key: "neededBy", header: "Needed", nowrap: true,
+              key: "neededBy", header: "Needed by", nowrap: true,
               cell: ({ row }: { row: RequestRow }) => (late(row)
                 ? <span className="text-destructive">{neededText(row.neededBy, row.status, today)}</span>
-                : neededText(row.neededBy, row.status, today)),
+                : dayText(row.neededBy) || "-"),
             },
             { key: "status", header: "Status", nowrap: true, cell: ({ row }: { row: RequestRow }) => <Badge variant={statusOf(row.status).badge}>{statusOf(row.status).label}</Badge> },
             {
@@ -448,10 +450,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const tiles = (
     <div className="grid grid-cols-2 gap-3 @[64rem]:grid-cols-4">
-      <StatTile label="Waiting for approval" icon="Hourglass" value={compact(summary.waitingSpend)}
+      <StatTile label="To approve" icon="Hourglass" value={compact(summary.waitingSpend)}
         hint={summary.waitingCount ? plural(summary.waitingCount, "request waits", "requests wait") : "Nothing waits"} />
-      <StatTile label={`Approved in ${monthName(today)}`} icon="BadgeCheck" value={compact(summary.approvedSpend)}
-        hint={plural(summary.approvedCount, "request", "requests")} />
+      <StatTile label="Approved" icon="BadgeCheck" value={compact(summary.approvedSpend)}
+        hint={`${plural(summary.approvedCount, "request", "requests")} this month`} />
       <StatTile label="Due in 7 days" icon="CalendarClock" value={summary.dueSoon}
         hint={summary.late ? `${summary.late} late` : "Not received yet"} good={summary.late ? false : undefined} />
       <StatTile label="Drafts" icon="FilePen" value={summary.drafts} hint="Not sent yet" />
@@ -484,7 +486,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           <FilterBar
             search={q}
             onSearchChange={setQ}
-            searchPlaceholder="Search requests, people, vendors or PO numbers"
+            searchPlaceholder="Search requests"
             filters={[
               ...(myEmail ? [{ id: "mine", label: "Mine", active: mineOnly, count: rows.filter(isMine).length }] : []),
               ...STATUSES.map((s) => ({ id: s.id, label: s.label, active: status === s.id, count: rows.filter((r) => r.status === s.id).length })),
@@ -633,7 +635,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           </div>
         </Alert>
       ) : null}
-      {slow ? <p role="status" className="hidden text-sm text-muted-foreground @[48rem]:block">Approve the change in the card under the app. Nothing is saved until you do.</p> : null}
       {budgetView}
       {noticeView}
       {open.mode === "edit" ? (

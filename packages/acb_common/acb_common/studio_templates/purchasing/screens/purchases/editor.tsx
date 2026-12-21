@@ -167,7 +167,7 @@ export function RequestEditor({ form, sample, problems, today, onChange }: Edito
             <span className="text-sm text-muted-foreground">
               {form.quotes.length >= MAX_QUOTES
                 ? `A request holds up to ${MAX_QUOTES} quotes.`
-                : lowest ? <>Lowest <span className="font-medium tabular-nums text-foreground">{rupees(lowest)}</span></> : plural(form.quotes.length, "quote", "quotes")}
+                : lowest ? <>Lowest <span className="font-medium tabular-nums text-foreground">{rupees(lowest)}</span></> : ""}
             </span>
           </div>
         </CardContent>
@@ -246,7 +246,7 @@ function QuoteBox(props: { quote: QuoteForm; place: number; error?: string; onCh
           <Input id={id("valid")} type="date" value={quote.validUntil} onChange={(e) => onChange({ validUntil: e.target.value })} />
         </Field>
         <Field id={id("terms")} label="Payment terms">
-          <Input id={id("terms")} value={quote.terms} placeholder="30 days credit" autoComplete="off"
+          <Input id={id("terms")} value={quote.terms} placeholder="Such as 30 days credit" autoComplete="off"
             onChange={(e) => onChange({ terms: e.target.value })} />
         </Field>
         <Field id={id("contact")} label="Contact">
