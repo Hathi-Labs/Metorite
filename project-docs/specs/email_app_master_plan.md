@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** Specified, not built. Dark behind `EMAIL_APPROVAL_ASK_ORGS` (empty). One boolean mark on a Needs Reply thread, from the same `decide` request as the thread status. No fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
+
 > **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Built on branch `chatfix-6226-parked-approve`, not merged. It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
 
 > **Dated 2026-12-11, no read shows or stores the text of another IMAP mail (task 6066, Rung 0, §10.4.12).** Built on branch `imap-uid-6066`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_checked_read.py`.
@@ -25852,3 +25854,134 @@ A skip in the R8 file is a fail.
 - A mail with no Message-ID is not in the job. Its thread of before is the In-Reply-To of its parent, so it can stay apart when the parent moves.
 - Before the job runs, a reply that joined a thread of before (`<A>`) and a parent that arrives later can be in two threads. The job joins them.
 - The re-thread reads one mailbox at a time over one IMAP connection. On the largest tenant, 56,300 headers take about 300 batches of 200.
+
+## 26. Approval asks in Needs Reply (AROH-APR, task 6421, 2026-12-21)
+
+**Status.** Specified 2026-12-21, not built. Verified against code on 2026-12-21 at `origin/main` `30047d763f`. Dark behind `EMAIL_APPROVAL_ASK_ORGS`, which is empty by default.
+
+**Why.** Ishaan, 2026-12-21: "Bring approval category ... so that we don't create multiple copies." A senior executive on Aroh gets 200 to 300 mails a day, and most of them name the executive on Cc only. An approval request then sinks among the other Needs Reply threads.
+
+### 26.0 The answer, in six rules
+
+1. The thread status keeps its four values. An approval ask is a mark on a Needs Reply thread, not a fifth status.
+2. The `decide` request of the thread status also asks the mark. It is one more boolean question in that request.
+3. `email_thread_status` holds the mark in one new nullable column, `approval_ask`.
+4. A reader shows the mark only when the status is `NEEDS_REPLY` and the flag lists the org.
+5. My Day shows the mark on the `needs_reply` card. Email shows it as one quick filter.
+6. With the flag off, the request, the stored row and each route answer stay as they are today.
+
+### 26.1 Scope and non-goals
+
+In scope: the mark, its column, its question, the why line and the rank of My Day, one Email quick filter, and the eval cases.
+
+Not in scope:
+
+- No fifth thread status, provider label, conversation rule or list tab.
+- No second `decide` request for a mail. In `off` and `shadow` the old status call gives no mark, and the column stays NULL.
+- No new needs kind, card kind or card component.
+- No row in `/approvals` or `/waiting`. Task 1615 (`waiting_on_me.md`) owns those lists. A later amendment of that spec may add a mail kind.
+- No backfill job. A thread gets the mark at its next status ask. A Reclassify by the member asks each thread again, so it fills the mark too.
+- No change to `email_insights`, and no change to the Reach class of `needs_reply`.
+
+**What the audit checked and did not reuse (2026-12-21).** No mark of an ask type exists on a mail. An "Approval" AI rule cannot fire on a thread with a status (`replyzero._determined_matches`), and it writes a provider label. `email_insights` is a separate model call per message, with its own opt-in. The capture "Task" category needs a member act. A local category can lose to a provider sync.
+
+So one column is the smallest option.
+
+### 26.2 The question
+
+1. `replyzero._status_question` adds the question `approval`, a `BooleanQuestion`, when the flag lists the tenant.
+2. True means that the mail asks the owner to approve, sanction or sign off a thing. Examples are a payment, an order to buy, a quote, leave and a document.
+3. False means any other ask, a notice that an approval already happened, or no ask.
+4. With the flag on, the guidance holds one more clause. The clause is: "A Cc message that names the owner and asks for an approval is a direct ask."
+5. With the flag on, the state gets `mailbox_owner.name`, the display name of the member who owns the mailbox.
+6. `_read_status` reads the probability of `approval`. At 0.7 or more the mark is true. Under 0.7 it is false.
+7. A missing or unreadable `approval` answer gives NULL. It never voids the status.
+
+⚠️ Jev and `native_gemini_decisions` answer the whole request in one vendor call. `native_gemini` makes one vendor call for each question. On that handler the mark adds one vendor call to each status ask.
+
+### 26.3 The column and the writer
+
+1. The migration takes the next free number at build time (R1). It adds `approval_ask BOOLEAN` to `email_thread_status`, nullable, with no default and no index (R6, expand only).
+2. With the flag on, `_upsert_thread_status` writes `approval_ask` from the verdict of each decided write. With the flag off, the statement stays the same.
+3. The mark goes with the verdict to the writer. One path is `write_thread_status`. The other is `_determined_matches`, `_projection_of` and `_write_projection`.
+4. The other writers do not write the column. They are Mark done, Dismiss, Reopen, Fix, the filed FYI write, the follow-up job and the task link.
+5. Each reader shows the mark only with the status `NEEDS_REPLY`, so an old mark on a closed thread shows nowhere.
+
+### 26.4 My Day and Email
+
+1. With the flag on, `needs_reply_threads` reads a marked thread first. The digest statement stays the same.
+2. With the flag on, the cut of 15 rows in `needs._email` keeps a marked row first. Then it sorts the rows as today.
+3. With the flag on, the `needs_reply` signal holds the fact `approval_ask`. The why line is "Asks for your approval. Asked <day> at <time>." Its key is `approval_asked`.
+4. The score adds `APPROVAL_WEIGHT`, which is 6, beside the promise term. `feed_decide.old_level` does not hold it, so a judged weight keeps it. 47 plus 6 is 53: above a notification (51), below a task due today (55).
+5. `GET /email/messages/facets` gives the count `approval` for a listed org. `GET /email/messages` takes `approval=true` and keeps the mail of marked Needs Reply threads.
+6. `searchFilters.ts` gets the flag kind `approval` and the term `is:approval`. `QuickFilters.tsx` shows "Approval" after "Needs reply". The row shows a chip only with a count, so the chip stays hidden with the flag off.
+7. The chip uses the chip control and the colour tokens of `DESIGN_SYSTEM.md`. It adds no colour and no palette, bell, assistant rail or ⌘K listener (R9).
+
+### 26.5 The flag
+
+`email_approval_ask_orgs` goes in `flag_registry.py` at its sorted place, before `email_default_rules_orgs`. It holds a comma list of organization ids, or `*`. Empty means off, the default. The one reader is `gateway.routes.email.automation.approval_ask.approval_ask_on`, and it fails closed. A SIGHUP reload applies a change. A value on a box is an `enforcement-flip`.
+
+The mark needs `email.thread_status` in `on`. On Aroh production the metadata key `aroh-decide` read `on` on 2026-12-21, and `deploy/gcp/parity/decide.env` then sets `email.thread_status=on`. Read the key again before the flip (APR-5).
+
+### 26.6 Slices
+
+The rung is AROH-APR. In its demo, a new approval mail on app.aroh.si comes first among the Needs Reply cards of My Day. The Approval chip of Email finds it.
+
+| Slice | Task | Rung | What | Tier | Gate |
+|---|---|---|---|---|---|
+| APR-1 | 6424 | AROH-APR | This section, and the amendments of `my_day_feed.md` §4.4, §5.3 and §7 | LOW | AGENT-SAFE |
+| APR-2 | 6425 | AROH-APR | The question, the column, the writer, the flag, the reader and the eval cases | HIGH (migration) | AGENT-SAFE, dark |
+| APR-3 | 6426 | AROH-APR | The read order, the fact, the why line and the weight of My Day | STANDARD (shared seam) | AGENT-SAFE, dark |
+| APR-4 | 6427 | AROH-APR | The facet, the list filter and the chip of Email | STANDARD (UI) | AGENT-SAFE, dark, captures first |
+| APR-5 | 6428 | AROH-APR | The flag on Aroh production, and the walk | — | OWNER-GATE (Ishaan) |
+
+### 26.7 Acceptance
+
+APR-2 is done when:
+
+1. With the flag on and `email.thread_status` in `on`, one request holds `status` and `approval`.
+2. With the flag off, the request, the state and the guidance are the same as today, byte for byte.
+3. On a real database, a decided `NEEDS_REPLY` with the mark stores `true`. A write with the flag off stores NULL.
+4. A missing `approval` answer stores NULL, and the status still writes.
+5. `evals/decide_vendor_compare` holds at least 12 new cases, and `score.py` reports the mark.
+6. The new cases are 4 direct approval asks and 4 approval asks on Cc by name. Also 2 Cc mails with no ask, and 2 notices of a past approval.
+7. On the `tier-decide` model of Aroh, each Cc ask by name gets `REPLY`. Each Cc mail with no ask gets `FYI`.
+8. On that model, the mark is right on 10 or more of the 12 new cases. No case with no ask gets a mark.
+9. The 15 old status cases score no lower with the flag on than with it off, in one run.
+
+APR-3 is done when:
+
+1. With the flag on, a marked thread that is newer than 15 unmarked threads still reaches the feed.
+2. A marked card has the why line "Asks for your approval. Asked <day> at <time>."
+3. Of two new `needs_reply` cards of the same age, the marked card comes first.
+4. With the flag off, `GET /shell/feed` and `GET /shell/needs` give the same answer as today, byte for byte.
+
+APR-4 is done when:
+
+1. The facet `approval` shows only for a listed org.
+2. The filter `approval=true` gives only the mail of marked Needs Reply threads.
+3. `is:approval` parses, and the chip hides at a count of 0.
+4. The captures show the chip in light mode, in dark mode, at compact density and under a changed accent.
+
+### 26.8 Fences (R7)
+
+- `tests/unit/test_email_decide_questions.py`: the question set with the flag on and off.
+- `tests/unit/test_email_approval_ask_r8.py` (new, R8): the column, the writer and the read order.
+- `tests/unit/test_feed_rank.py`: the weight and the order.
+- `tests/unit/test_shell_feed.py` (`TestOneRegistry`) and `tests/unit/test_email_digest.py`: the answers with the flag off.
+- `tests/unit/test_flag_registry.py` and the `_READERS` line of `tests/unit/test_flag_reload.py`: the flag.
+- `src/app/email/lib/searchFilters.test.ts` (new): the term and the chip.
+
+### 26.9 Verify with
+
+    timeout 900 uv run pytest tests/unit/test_email_decide_questions.py tests/unit/test_email_decide_on.py tests/unit/test_email_decide_shadow.py tests/unit/test_email_reply_zero.py tests/unit/test_email_thread_status_parity.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py -n 2 -q
+    bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+    timeout 900 uv run pytest tests/unit/test_email_approval_ask_r8.py tests/unit/test_email_reply_zero_r8.py tests/unit/test_feed_mail_kinds_r8.py -n 2 -q
+    timeout 900 uv run pytest tests/unit/test_feed_rank.py tests/unit/test_shell_feed.py tests/unit/test_shell_needs.py tests/unit/test_email_digest.py tests/unit/test_feed_mail_kinds.py -n 2 -q
+    uv run ruff check <changed files>
+    cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/email/lib/searchFilters.test.ts
+
+### 26.10 Status drift that the audit found (2026-12-21)
+
+- §10.4.8 and the EM-T5b-2 note say that the thread status stays off in production until the owner's go. The parity snapshot of Metorite production of 2026-12-15 (`deploy/gcp/parity/decide.env`) holds `email.thread_status=on`. §10.2 holds no dated go for it. This section records the drift and makes no decision.
+- `my_day_feed.md` §4.4 said "five kinds" (`needs.py:159`). The code holds 15 kinds (`KIND_ORDER`, `needs.py:206`). APR-1 corrects it there.
