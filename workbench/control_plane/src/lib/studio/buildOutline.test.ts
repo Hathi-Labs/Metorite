@@ -161,6 +161,11 @@ describe("settingsNode (STU-CF-R2)", () => {
     expect(s.children!.map((c) => c.label)).toEqual(["Data", "Views", "Pages", "Rail", "Actions", "Rules", "Workflows", "Skill", "Code blocks"]);
   });
 
+  it("gives a field only its required mark, so the name of the field fits the pane", () => {
+    const fields = walk(settingsNode(manifest)!).filter((n) => n.kind === "field");
+    expect(fields.map((n) => n.hint)).toEqual(["*", undefined]);
+  });
+
   it("is absent for a new app and for a manifest that is not an object", () => {
     expect(settingsNode({ studio: 1, id: "a", name: "A", purpose: "p", objects: [], views: [], actions: [], workflows: [] }, { frame: true })).toBeNull();
     expect(settingsNode(null)).toBeNull();

@@ -50,6 +50,10 @@ figures of each field in `connections/profiler.py`, and their checks in
 SEM-13e-3, and it is dark too. The owner chose option A of task
 4184 on 2026-11-30.**
 
+**Task 6339 wrote the design of SEM-18b on 2026-12-17: the profile of an API
+connection, in §10.15. The build rows SEM-18b-1 (task 6384), SEM-18b-2 (task
+6385) and SEM-18b-3 (task 6386) are open. No API connection has a model yet.**
+
 **SEM-19a wrote the design in §10.12. SEM-19 (task 4185) is BUILT, dark
 behind `CONNECTION_MODEL_ORGS` (2026-12-06): the joins that the sample
 confirms, in `connections/profiler.py`, and their checks and
@@ -370,11 +374,26 @@ balance, personal data or free-text value. This design meets both:
   (rule 5).
 - **One read seam.** `org_facts` gets one more provider module for
   connections (`PROVIDER_MODULES`). The CRM provider adds the subjects
-  `measure:`, `join:` and `query:`. Every reader, the chat included, reads a
+  `measure:`, `join:` and `query:`. The `org_facts` tool of the chat reads a
   model through `org_facts.read`.
-  One exception: the dataset fetch (DATA-3a-ref, `datasets.md` §6.1) calls
-  `semantic_model.read_approved` directly. It needs only the keys and the
-  version of one connection, and no text of the model.
+
+  **The direct readers (checked at `19a74508ed`, task 6339).** Four code
+  paths outside the `org_facts` provider (`connections/facts.py`) call
+  `semantic_model.read_approved` directly:
+  1. `datasets/fetch.py` (`_approved_model`). The dataset fetch
+     (DATA-3a-ref, `datasets.md` §6.1) needs only the keys and the version
+     of one connection, and no text of the model.
+  2. `orchestrator/_tool_injection.py` (`_mcp_models`). The attach step
+     gives the approved body of each attached server to `server_brief`
+     (SEM-14b).
+  3. `routes/integrations.py` (`_approved_model`). The server panel shows
+     the body that the chat reads (CSY-9), with the same time limit.
+  4. `routes/integrations.py` (`read_mcp_model`). The model panel of
+     SEM-16a reads the approved version beside the draft (§10.14).
+
+  Readers 2 and 3 skip a model with `untrusted_origin` true, as
+  `connections/facts.py` does. Reader 4 shows that model with a warning
+  line. Reader 1 skips it after SEM-18b-1 (§10.15, `datasets.md` §6.1).
 
 ### 3.5 The format
 
@@ -747,7 +766,10 @@ A test file marked "new" does not exist yet. Its slice writes it, red first.
 | **SEM-17** | 3 | The Tally reads of §4.3 through the local link, with the untrusted mark | the LNK adapter | HIGH · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_profiler_tally.py` (new, synthetic). A draft of a local link saves with `untrusted_origin=True`. SEM-13a refuses a local link, so SEM-17 sets this mark (§10.5) | SEM-13, the LNK build slices (PR 2550), the repair of `records` (task 4573, §10.9, built 2026-12-05) |
 | **SEM-18** (task 4184) | 3 | **BUILT, dark (2026-12-01).** **Company intelligence rung 3 (task 4166, D235.4).** The sample figures of each field of a connection that the profiler reaches through a cloud HTTP MCP server (§4.2). They come from the records of the shape reads, at most 50 for each list, inside the caps of §4.2. For each field: the share of filled records, the count of distinct values, the length range of a text and the shares of closed pattern words. Never a record, never a value, and no minimum, maximum or top value. The draft marks each figure as a sample, with its size. The figures stay out of `shape_hash` and never go to a model. The keys, the null rule, the pattern words, the record floor, the merge and the fences are in §10.9. The audit of 2026-11-30 asked for that design (SEM-18a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the closed lists, `FIGURE_KEYS` and `has_money_mark`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_value_profile.py` (new). The writer `connections/semantic_model.py` does not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_value_profile.py` (new): a fixture with known values gives the right figures, and no value of the fixture appears in the draft. The caps of §4.2 hold. `test_semantic_shape_only.py` (extended): one case for each new row of §10.9. The mutation of each is in §14 | SEM-13b, and a GO audit of SEM-18a |
 | **SEM-18a** (task 4571) | 3 | The design of SEM-18, docs only: §10.9. From the audit of SEM-18 (task 4184, 2026-11-30). The owner chose option A of task 4184 on 2026-11-30, and the design holds under it | `project-docs/specs/semantic_model.md` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, ste-lint, and a new audit of SEM-18a that says GO | SEM-13b |
-| **SEM-18b** | 3 | The profile of an API connection. A template row can mark itself a shape read (`api_connections.md` §2.1, "Operations"). Today the profiler refuses an API connection, because `_server_of` takes only an `mcp:` row. So no set of an API op gets the meaning ref of `datasets.md` §6.1 before this row. This row profiles the shape reads of an API template with no member, with the shape of §10.5 and the figures of §10.9. **Not ready: it needs a design section first**: the no-member entry for an API op, its caps and its approvals | to design | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | to design | SEM-18, and the API op read of `api_connections.md` §2.3 |
+| **SEM-18b** (task 6339) | 3 | **The design is DONE (task 6339, 2026-12-17).** The profile of an API connection. §10.15 holds the design: the draft comes from the template alone, with verbatim keys and the column types of the set. The build is the three rows below | `project-docs/specs/semantic_model.md` (§10.15), `datasets.md` §6.1, the docstring of `tests/unit/test_data_fetch_r8.py` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, `test_index_completeness.py`, ste-lint | SEM-18 |
+| **SEM-18b-1** (task 6384) | 3 | The draft of an API connection from its template, with no request out (§10.15). `profile()` takes an `api:` row, the job runs it, and the three connect paths queue it. `with_refs` gives no ref from a model with `untrusted_origin` true, because today it ignores the mark. **Demo (task 5403):** after the approve, a `data_fetch` of `list_bills` keeps a ref on each projected column. The panel of SEM-18b-2 is the approve of the demo. **Done when** the five checks of §10.15 "Done when" pass, with the commands of §14 | `connections/profiler_api.py` (new: the body and the entry), `connections/profiler.py` (the API branch of `profile`), `connections/profile_trigger.py` (`queue_api_profile`), `routes/integrations_api_connect.py` (three calls), `datasets/fetch.py` (`with_refs` reads `untrusted_origin`), `tests/unit/test_connection_api_profile.py` (new), `test_data_fetch.py`, `test_data_fetch_r8.py` (case 5), `test_connection_profile_job.py` | HIGH (a tenant write from a worker, a trust mark) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_api_profile.py` (new: the body, the verbatim keys, the types of `columns_of`, the entry refusals, `same`, no request), `test_data_fetch.py` (an untrusted model gives no ref), `test_data_fetch_r8.py` case 5 (the ref of `list_bills`, org B gets none) | SEM-18b, DATA-3a-ref |
+| **SEM-18b-2** (task 6385) | 3 | The model panel of an API connection. The four routes of §10.14 take an `api:` row, and the API connection sheet shows the draft, Approve and "Read it again". **Demo (task 5403):** an admin opens Zoho Books, approves the draft, and the next `data_fetch` of `list_bills` keeps a ref on each column. **Done when** the R8 case approves through the route and the fetch gives the ref, a member without `integrations:manage` gets 403, the Vitest of the section passes, and the captures are on the task before the flag flip (D145, D218) | `routes/integrations.py` (four routes under `/integrations/api/{name}/model`), new proxies under `src/app/api/integrations/api-model/[name]/model/` (the static folders `zoho_books` and `salesforce` sit beside `api/[name]`), `McpModelSection.tsx`, `lib/mcpModel.ts`, `ConnectionSheet.tsx` | HIGH (fact writes) · UI · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_model_panel.py` and `_r8` (extended: an `api:` row), the Vitest of `McpModelSection` (an API row) | SEM-18b-1, SEM-16a |
+| **SEM-18b-3** (task 6386) | 3 | The sample figures of §10.9 on the `shape_read` ops of an API template. The entry with no member is `api_org_read.org_read` (API-10b), so the fence `test_nothing_calls_org_read_yet` takes a second caller. At most 50 records for each list, inside the caps of §4.2 and the daily share of `org_read`. Figures only, never a value. **Done when** a fake transport gives `fill` and the other figures on the fields of `list_invoices`, the profile calls no other op, the caps hold, and no record value is in the body | `connections/profiler_api.py`, `tests/unit/test_connection_api_profile.py`, `tests/unit/test_api_org_read.py` (`ORG_READ_CALLERS`) | HIGH (third-party data, egress) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, `API_CONNECTIONS_ORGS` | `test_connection_api_profile.py` (the figures, the caps, no value), `test_api_org_read.py`, `test_semantic_shape_only.py` | SEM-18b-1 |
 | **SEM-19** (task 4185) | 3 | **BUILT, dark (2026-12-06).** **Joins that the sample confirms.** The owner chose option A on 2026-11-30 (task 4184), so no count runs in SQL. The profiler proposes a join from the names of the keys, and tests it on the records of the shape reads. It keeps the join only when the sample proves it. A join that the sample cannot prove stays a question for the admin, never a part of the model. A side with `sample` 0 gives a question, never a refute. The signals, the cap, the verdict rules, the keyed hash of a run and the fences are in §10.12 (SEM-19a) | `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`shape_only`, the join words, `JOIN_FIGURE_KEYS` and `model_joins`), `tests/unit/test_semantic_shape_only.py` (extended), `tests/unit/test_connection_semantic_model_r8.py` (extended, R8), `tests/unit/test_connection_join_confirm.py` (new). `profiler_decide.py` and the writer `connections/semantic_model.py` do not change | HIGH (third-party data) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_join_confirm.py` (new): a fixture join that the sample proves is kept, a join of two unrelated columns is dropped, and no key value reaches the draft. `test_semantic_shape_only.py` (extended): one case for each new row of §10.12. `test_connection_semantic_model_r8.py` (extended): a body with joins saves and reads back. The mutation of each is in §14 | SEM-18, task 4573 (the record count), and a GO audit of SEM-19a |
 | **SEM-19a** (task 4185) | 3 | The design of SEM-19, docs only: §10.12. It holds under option A of task 4184 (2026-11-30) | `project-docs/specs/semantic_model.md` | LOW (docs) · AGENT-SAFE | none | `test_doc_names_resolve.py`, ste-lint, and a new audit of SEM-19a that says GO | SEM-18a |
 | **SEM-20** (task 4186) | 3 | **SEM-20b BUILT dark (task 5387, 2026-12-06). SEM-20c BUILT dark (task 5388, 2026-12-06).** A map to the core object types: the one closed list of `knowledge_graph.md` §3.1a (the objects, links and actions of Palantir). SEM-20 keeps no list of its own. **D257 (2026-12-05):** v1 maps a source to the core types of `company_types.py` (ONT-1a) and to the types of the pack that the admin chose (`company_model.md` §3.3). Certified company types join the map later (ONT-5b). With no pack chosen, v1 maps to the core types only. When the admin picks a pack, SEM-20 proposes a new map. A table that fits none stays unmapped, and its gap becomes a question. In v1 the admin gets the question (§10.13.5). Two entities that map to one type id form one term family, so "customer" in Zoho Books and "account" in an outside database name one type when both map to it (§10.13.6). The model proposes the map once per source, at write time, through the Router (D128, D235.4). The design is §10.13 (SEM-20a) | `gateway/connections/profiler_types.py` (new), `gateway/connections/profiler.py`, `gateway/crm_sync/catalogue.py` (`types` parts, `model_types`, `type_text`, `map_gaps`), `gateway/decide_features.py` (`connection.map_types`), `gateway/crm_sync/terms.py` (`term_families`), `gateway/connections/semantic_model.py` (`read_approved_all`), `gateway/connections/profile_job.py` (the reason `pack`). §10.13.1 splits them into SEM-20b, SEM-20c and SEM-20d | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (new): the types come from `company_types.py` (the core list of `knowledge_graph.md` §3.1a) and the chosen pack, and a table that fits none stays unmapped. The other fences of each slice are in §14 | SEM-19. SEM-20d also waits on ONT-1a, ONT-1c and ONT-1f (§10.13.1) |
@@ -3827,6 +3849,180 @@ preview).**
 
 **Done when:** the commands of §14 for SEM-16a pass.
 
+### 10.15 SEM-18b in detail: the profile of an API connection
+
+Task 6339 wrote this section on 2026-12-17, from the audit of that day. The
+audit read each anchor at `19a74508ed`. Row SEM-18b of §10.2 is now the
+design row. Three rows hold the build: SEM-18b-1 (task 6384), SEM-18b-2
+(task 6385) and SEM-18b-3 (task 6386).
+
+**The goal.** A set of an API op gets the meaning ref of `datasets.md` §6.1.
+That ref needs an approved model with a `code` field item for each column.
+Today no API connection gets to the profiler, because `profiler._server_of`
+takes only an `mcp:` row. So no set of an API op gets a ref.
+
+#### 10.15.1 The decisions
+
+**D-18b-1: slice 1 reads the template only.** SEM-18b-1 builds the draft from
+the projections of the template. It sends no request out. It runs no decide
+step (§10.7) and no map step (§10.13), whatever their modes are. So the `ai`
+section stays `{}`, and the run spends no credit. The reasons:
+
+1. `datasets/fetch.with_refs` needs two facts only. The entity key is
+   `Projection.items` of the op, and the field key is a projected field
+   name. The template holds both.
+2. A live shape read cannot get to most ops. Only one Zoho Books op holds
+   `shape_read=True` (`list_invoices`). A live profile gives `list_bills` no
+   entity, so a set of `list_bills` gets no ref.
+3. With no request, the slice adds no egress, no quota and no entry with no
+   member.
+
+**D-18b-2: the keys are verbatim.** The body keeps `Projection.items` and
+each field name exactly as the template writes them. It does not call
+`profiler.normalise_key`, because `with_refs` compares the two strings
+exactly. `normalise_key` changes a `-` to `_` and puts `_` into a run of
+digits, so a changed key never matches its column.
+
+An item whose key fails `catalogue.connection_key_problem` stays out of the
+body. When an entity
+key fails, each field of that entity stays out too. The run logs the count
+of the items that stay out, and never a name. The column of such an item
+gets no ref, and it still works as a column.
+
+**D-18b-3: the type words.** The type of each field item is the type that
+`datasets/fetch.columns_of(op)` gives its column. That is a word of
+`template.COLUMN_TYPES`, which equals the keys of
+`datasets/query.GRAMMAR_TYPES`: `text`, `email`, `select`, `number`,
+`money`, `date`, `datetime`, `checkbox` and `boolean`. So the model and the
+column of the set agree, by one rule. The body module imports `columns_of`
+and keeps no copy of its fallback rule.
+
+These words are not the words of `profiler.TYPE_WORDS`, which an MCP body
+uses (`string`, `integer`, `number`, `boolean`, `date` and others). The API
+path must not call `normalise_type`, because `normalise_type("money")` gives
+`unknown`. So the `code.fields` part holds two type vocabularies, one for
+each kind of connection. The code at `19a74508ed` accepts both words.
+`catalogue._code_field` checks a `type` against `_SLUG`
+(`[a-z][a-z0-9_]{0,39}`) only, and `_value_in_word` refuses only a type that
+holds a number or an amount. Each word of `COLUMN_TYPES` passes both checks.
+
+The readers of a field type also accept both words. `connections/facts.py`
+and `profiler_types` treat the type as plain text. The join step of §10.12
+compares types with `profiler._JOIN_TYPES`, which holds JSON words. An API
+body has no join in this design. A later join slice on an API body maps
+`GRAMMAR_TYPES` to the JSON words first.
+
+**D-18b-4: the entry.** `profile(org, connection_id)` takes an API row when
+each of these holds. Else it returns `refused:connection` and writes no row.
+
+1. `CONNECTION_MODEL_ORGS` holds the org. Else the outcome is `off`, with no
+   read.
+2. The row of `integrations` is read by its id in `tenant_session(org)`. Its
+   provider is `api:<template id>`, its `scope_kind` is the org, and its
+   status is in `api_org_read.SERVED_STATUSES` (connected or needs
+   reconnect). The org comes from the job, never from request input (R5).
+3. The template loads with `api_org_templates.load(db, org, <template id>)`,
+   in the same session. A T1 id gives the T1 object. An org id loads only
+   while `API_DISCOVERY_ORGS` holds the org.
+4. `connect.ops_approved(template, row.provider_meta)` holds. A changed
+   template asks the admin again (§2.2 of `api_connections.md`, D-API-10),
+   and gets no draft until then.
+
+A template with no class A op that has a projection ends `empty`, and writes
+no row. The body module reads no credential, and it imports no egress
+module.
+
+**D-18b-5: the `shape_hash`.** The hash is `profiler.shape_hash` over
+`{"template": <template id>, "ops": connect.ops_hash(template), "entities":
+<each entity key with its field keys and types, in body order>}`.
+
+The entities must be in the hash. `connect._ops_digest` reads the name, the
+method, the path, the query and the choices of an op, and no projection. So a
+change of a projection keeps the `ops_hash`. A run whose hash has a saved row
+ends `same`, through `read_shape` (SEM-13e-1), and writes no row. Slice 1
+does not read the keyword `again`. SEM-18b-2 decides it beside the panel.
+
+**D-18b-6: the producer.** A new door
+`profile_trigger.queue_api_profile(org, connection_id)` calls
+`profile_job.request` with the reason `connect`, inside one guard. It never
+raises, as `queue_profile` does. The three connect paths of
+`routes/integrations_api_connect.py` call it after the row saves:
+`_finish` (Zoho Books), `connect_salesforce` and `connect_org_template`. The
+id comes from the saved row, never from the body. The job
+`connection.profile` runs the API row with no change, because
+`profile_job._server_of` gives None for it.
+
+A connect also stores a new `ops_hash`, so the producer covers the approval
+of a changed template too. The weekly seed stays MCP only. Two template
+changes start no run: a change that `ops_approved` reads as soft, and a
+change of a projection only (D-18b-5). The next connect, or the "Read it
+again" of SEM-18b-2, then makes the new draft. That is a known limit of
+slice 1.
+
+**D-18b-7: the trust mark.** The draft of a T1 template saves with
+`untrusted_origin` False. The draft of an org template (API-8a, T2 or T3)
+saves with True. The test is `api.is_first_party(template)`. The text of an
+org template is third-party text, and an AI draft can write its op names,
+`items` and field names (API-8a S4b).
+
+Each reader that turns a model into text skips an untrusted model
+(§3.4). After SEM-18b-1, `with_refs` gives no ref from an untrusted model
+too (`datasets.md` §6.1). So an approved model of an org template reaches
+no reader of the chat. The panel of SEM-18b-2 shows it with the warning
+line of §10.14.
+
+#### 10.15.2 The body
+
+The body has the shape of §10.4. It holds `v`, a `code` section, `ai: {}`
+and `admin: {}`. The `code` section holds two parts:
+
+- **`entities`.** One item for each class A op with a projection:
+  `{"key": <Projection.items>}`. Two ops with the same `items` give one
+  entity. The body holds no `first_date`, `last_date` or `sample`.
+- **`fields`.** One item for each projected field of that op, in the order
+  of `Projection.fields`: `{"entity": <items>, "key": <field name>, "type":
+  <column type>}`. When two ops share an entity, the fields of the first op
+  in template order come first. A later op adds only the names that are new.
+
+The body holds no `joins` and no figure of §10.9. `shape_only(body)` must
+give None, and the body must stay under `semantic_model.BODY_BYTES_MAX`.
+Zoho Books has 25 projected ops at `19a74508ed`, and each has its own
+`items`. The write goes through `semantic_model.save_draft`, the one writer
+(`test_semantic_shape_only.py`).
+
+#### 10.15.3 Non-goals
+
+- **The figures.** No fill, distinct count, length or pattern share in slice
+  1. SEM-18b-3 adds them from the `shape_read` ops, through the no-member
+  entry `api_org_read.org_read`.
+- **The decide and map steps.** No `ai` item in slice 1. A later row can add
+  them for an API body. That row is HIGH, because it spends the credits of
+  the member who connected.
+- **The UI.** No route, proxy or panel in slice 1. SEM-18b-2 adds the panel
+  of the API connection sheet. Until then, only a test approves an API
+  draft.
+- **A weekly run of an API row.** See D-18b-6.
+
+#### 10.15.4 Done when (SEM-18b-1)
+
+1. A hermetic test builds the body of `ZOHO_BOOKS` with no lister, no caller
+   and no network. It holds one `code.entities` item for each projected
+   class A op, with `key` equal to `Projection.items`. Its `code.fields`
+   items equal the projected field names of each op, in order, with the
+   types of `columns_of`. `shape_only(body)` is None, and the body is under
+   `BODY_BYTES_MAX`.
+2. With the flag on, `profile(org, <api connection id>)` saves draft version
+   1. `untrusted_origin` is False for a T1 template and True for an org
+   template. With the flag off, it returns `off` and writes no row. A row
+   whose ops are not approved gets no draft.
+3. A second run on the same template ends `same`, and writes no row.
+4. R8: `semantic_model.approve` approves that draft. Then `run_fetch` of
+   `list_bills` gives `total`, `balance` and each other projected column the
+   ref `{"entity": "bills", "key": <name>, "version": 1}`. A set of org B
+   gets no ref. A model with `untrusted_origin` true gives no ref.
+5. No request leaves the box during the profile of an API connection. A fake
+   transport that fails each call stays unused.
+
 ---
 
 ## 11. The WS-CSY planner's ten rules, mapped
@@ -4071,6 +4267,21 @@ uv run ruff check apps/services/gateway/gateway/routes/integrations.py \
   apps/services/gateway/gateway/routes/studio/actions.py apps/services/gateway/gateway/main.py
 uv run pytest tests/unit/test_chat_parity.py tests/unit/test_flag_flip.py \
   tests/unit/test_fence_lists.py -q
+# SEM-18b (the design, task 6339): docs and one test docstring
+node .claude/hooks/ste-lint.mjs project-docs/specs/semantic_model.md project-docs/specs/datasets.md
+uv run pytest tests/unit/test_index_completeness.py tests/unit/test_doc_names_resolve.py \
+  tests/unit/test_fence_lists.py -q
+# SEM-18b-1 (hermetic first, then R8 on the database). No network, no decide call
+uv run pytest tests/unit/test_connection_api_profile.py tests/unit/test_connection_profiler.py \
+  tests/unit/test_semantic_shape_only.py tests/unit/test_data_fetch.py \
+  tests/unit/test_api_projection.py tests/unit/test_connection_profile_job.py \
+  tests/unit/test_job_effects_fence.py tests/unit/test_flag_reload.py -q
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest tests/unit/test_data_fetch_r8.py tests/unit/test_connection_semantic_model_r8.py \
+  tests/unit/test_connection_profile_job_r8.py -rs -q
+uv run ruff check apps/services/gateway/gateway/connections/ \
+  apps/services/gateway/gateway/datasets/fetch.py \
+  apps/services/gateway/gateway/routes/integrations_api_connect.py
 # Each slice: lint and types of the changed files (pr-check runs mypy report-only)
 uv run ruff check apps/services/gateway/gateway/connections/ evals/semantic/profiler/
 uv run mypy apps/services/gateway/gateway/connections/ --exclude '^apps/agents/'
