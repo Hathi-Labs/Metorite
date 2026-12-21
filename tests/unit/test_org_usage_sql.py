@@ -37,6 +37,7 @@ import pytest
 
 _ROOT = pathlib.Path(__file__).resolve().parents[2]
 USAGE = _ROOT / "apps/services/gateway/gateway/routes/admin/usage.py"
+ME = _ROOT / "apps/services/gateway/gateway/routes/admin/me.py"
 STORE = _ROOT / "apps/services/customer_console/customer_console/store.py"
 
 #: The columns that §12.5 rule 1 names. The text of a message, of its
@@ -135,10 +136,12 @@ class TestNoContentInTheRead:
             assert "organization_id = CAST(:org AS uuid)" in sql, name
             assert ">= :lo" in sql and "< :hi" in sql, name
         # Fix round 1: the last-active read is bounded by the org and 90 days
-        # in both of its halves (§12.3).
+        # in each of its halves (§12.3). ORG-USAGE-3b adds the third half, the
+        # visit stamp, with the same two bounds.
         last = consts["LAST_ACTIVE_SQL"]
-        assert last.count("organization_id = CAST(:org AS uuid)") == 2
+        assert last.count("organization_id = CAST(:org AS uuid)") == 3
         assert last.count("created_at >= :since") == 2
+        assert last.count("u.last_active_at >= :since") == 1
         assert consts["LAST_ACTIVE_DAYS"] == 90
         assert consts["ROSTER_SQL"].count("organization_id = CAST(:org AS uuid)") == 1
 
@@ -357,7 +360,7 @@ class TestTheOwnRead:
     def test_each_statement_takes_the_member_key(self, usage_tree) -> None:
         consts = _constants(usage_tree)
         probe = "CAST(:member AS text) IS NULL"
-        wants = {"ROSTER_SQL": 1, "QUESTIONS_SQL": 1, "TASKS_SQL": 1, "LAST_ACTIVE_SQL": 2}
+        wants = {"ROSTER_SQL": 1, "QUESTIONS_SQL": 1, "TASKS_SQL": 1, "LAST_ACTIVE_SQL": 3}
         for name, count in wants.items():
             assert consts[name].count(probe) == count, name
             assert consts[name].count("= CAST(:member AS text)") == count, name
@@ -410,3 +413,85 @@ def test_no_session_is_401(monkeypatch, path) -> None:
 
     r = asyncio.run(_call())
     assert r.status_code == 401, (path, r.status_code, r.text[:200])
+
+
+class TestTheVisitWriter:
+    """ORG-USAGE-3b (task 6313): the one write of ``GET /auth/me``.
+
+    The R8 half (``test_org_usage_self_r8.py``) pins (b) and (e) on a real
+    database. This half pins the shape that a refactor can break and that a
+    test on one day cannot see.
+    """
+
+    @pytest.fixture
+    def me_consts(self) -> dict[str, Any]:
+        return _constants(ast.parse(ME.read_text(encoding="utf-8")))
+
+    def test_the_day_is_the_day_of_the_report(self, me_consts, usage_tree) -> None:
+        assert me_consts["VISIT_TZ"] == _constants(usage_tree)["REPORT_TZ"]
+
+    def test_the_write_is_one_guarded_update_of_the_session_member(self, me_consts) -> None:
+        sql = " ".join(me_consts["VISIT_SQL"].split())
+        assert sql.startswith("UPDATE app_user SET last_active_at = now() WHERE")
+        assert "organization_id = CAST(:org AS uuid)" in sql
+        assert "lower(email) = lower(:e)" in sql
+        assert "status = 'active'" in sql
+        # The guard: no row matches when the stamp is on today in India.
+        assert "last_active_at IS NULL OR last_active_at < (date_trunc('day', " \
+               "now() AT TIME ZONE CAST(:tz AS text)) AT TIME ZONE CAST(:tz AS text))" in sql
+        # D120 owns org_membership.last_active_at.
+        assert "org_membership" not in me_consts["VISIT_SQL"]
+
+    def test_get_me_calls_the_writer_once_in_its_tenant_session(self) -> None:
+        tree = ast.parse(ME.read_text(encoding="utf-8"))
+        fn = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name == "get_me")
+        body = ast.unparse(fn)
+        assert body.count("await _stamp_visit(db, org_id, user)") == 1
+        # Inside the one ``_tenant_session()`` block: no second connection site.
+        assert body.count("_tenant_session()") == 1
+        src = ME.read_text(encoding="utf-8")
+        assert src.count("text(VISIT_SQL)") == 1
+        writer = next(n for n in ast.walk(tree)
+                      if isinstance(n, ast.AsyncFunctionDef) and n.name == "_stamp_visit")
+        # The code of the writer, its docstring left out, names no Redis key.
+        code = " ".join(ast.unparse(stmt) for stmt in writer.body[1:])
+        assert "redis" not in code.lower()
+
+    def test_the_writer_checks_the_flag_and_runs_in_a_savepoint(self) -> None:
+        tree = ast.parse(ME.read_text(encoding="utf-8"))
+        fn = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.AsyncFunctionDef) and n.name == "_stamp_visit")
+        body = ast.unparse(fn)
+        assert "member_usage_allowed(user.organization_id)" in body
+        assert "user.access.is_active" in body
+        assert "db.begin_nested()" in body
+        # The flag check comes before the statement.
+        assert body.index("member_usage_allowed") < body.index("text(VISIT_SQL)")
+
+
+class TestTheWriterOffTheFlag:
+    """Hermetic (c): off the flag, the writer runs no statement."""
+
+    def _user(self, org: str, active: bool = True) -> Any:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(email="a@x.test", organization_id=org,
+                               access=SimpleNamespace(is_active=active))
+
+    class _Db:
+        def __init__(self) -> None:
+            self.ran: list[str] = []
+
+        def begin_nested(self) -> Any:
+            raise AssertionError("the writer opened a savepoint")
+
+    @pytest.mark.parametrize("flag,active", [("", True), ("other-org", True), ("*", False)])
+    def test_no_statement_runs(self, monkeypatch, flag, active) -> None:
+        pytest.importorskip("gateway.routes.admin", reason="gateway not installed")
+        from acb_common import get_settings
+        from gateway.routes.admin import me
+
+        monkeypatch.setattr(get_settings(), "member_usage_orgs", flag, raising=False)
+        out = asyncio.run(me._stamp_visit(self._Db(), "org-a", self._user("org-a", active)))
+        assert out is False
