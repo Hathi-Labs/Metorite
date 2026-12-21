@@ -968,7 +968,9 @@ def test_the_seven_tools_sit_in_the_dark_workflow_pack() -> None:
     from acb_skills import tool_packs as tp
 
     tools = sf.SKILL_FAMILIES[PACK]["tools"]
-    assert tuple(tools)[2:] == ACT_NAMES
+    # CH-TEAM-2d-1 (task 6314): the level tool comes after the seven.
+    assert tuple(tools)[2:9] == ACT_NAMES
+    assert tuple(tools)[9:] == ("studio_workflow_post_level",)
     assert PACK not in tp.FOLLOWS, "the pack ships dark"
     for slug, fam in sf.SKILL_FAMILIES.items():
         if slug != PACK:

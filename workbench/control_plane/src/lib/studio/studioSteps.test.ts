@@ -148,7 +148,7 @@ describe("no Studio step shows a raw tool name", () => {
     "studio_install_package", "studio_connection_ask", "studio_workflow_read", "studio_workflow_publish",
     "studio_workflow_live", "studio_workflow_run", "studio_workflow_runs", "studio_workflow_check",
     "studio_workflow_catalog", "studio_workflow_save", "studio_workflow_build", "studio_workflow_module",
-    "studio_view_manage", "studio_files", "studio_file_save", "studio_check_screen", "studio_check_look",
+    "studio_workflow_post_level", "studio_view_manage", "studio_files", "studio_file_save", "studio_check_screen", "studio_check_look",
     "studio_logo",
   ];
   it.each(names)("%s", (name) => {
@@ -191,6 +191,7 @@ describe("a refused or stopped write never reads as done", () => {
     ["studio_workflow_build", /^Could not build a workflow$/],
     ["studio_workflow_module", /^Could not save a code module$/],
     ["studio_workflow_live", /^Could not change if a workflow runs$/],
+    ["studio_workflow_post_level", /^Could not change the level of a post step$/],
     ["studio_skill_save", /^Could not save a skill$/],
     ["studio_record_create", /^Could not add a record$/],
     ["studio_install_package", /^Could not add the app to your workspace$/],

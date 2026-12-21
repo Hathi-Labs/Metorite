@@ -411,6 +411,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                              "delete the workflow that chases invoices"),
     "studio_workflow_build": ("change the workflow so it also sends a summary",),
     "studio_workflow_module": ("write a code module that splits a full name",),
+    # CH-TEAM-2d-1 (task 6314): the level of a channel post step.
+    "studio_workflow_post_level": ("move the post step of my workflow to act and report",
+                                   "set the post step back to ask each run"),
     # -- studio-apps: the Custom Apps of the App Workshop (PAR-9, task 3950) --
     "custom_app_read": ("list my custom apps", "show the files of the custom app expenses"),
     "custom_app_save": ("rename the custom app expenses to Team expenses",

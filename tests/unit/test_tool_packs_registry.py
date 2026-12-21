@@ -799,7 +799,9 @@ RECORD_WRITES = ("studio_record_create", "studio_record_update", "studio_record_
 #: then the seven other Workflows acts of PAR-8a (three reads, four writes).
 WORKFLOW_WRITES = ("studio_workflow_publish", "studio_workflow_live", "studio_workflow_runs",
                    "studio_workflow_check", "studio_workflow_catalog", "studio_workflow_run",
-                   "studio_workflow_save", "studio_workflow_build", "studio_workflow_module")
+                   "studio_workflow_save", "studio_workflow_build", "studio_workflow_module",
+                   # CH-TEAM-2d-1 (task 6314): the level of a channel post step.
+                   "studio_workflow_post_level")
 #: The one tool of the fifth pack of the owner, the share of a skill (WS-STU J2d).
 SHARE_TOOLS = ("studio_skill_share",)
 #: The two tools of the fourth pack of the owner, the repair of a skill (TOF-3a F12c).

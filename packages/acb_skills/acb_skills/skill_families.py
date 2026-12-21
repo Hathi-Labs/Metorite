@@ -1231,18 +1231,21 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # names it (an owner-only line). Fence: test_studio_workflow_write_tools.py.
     # PAR-8a (chat_parity.md section 6.4, rung 5, task 3903): seven more tools of the
     # Workflows app join this pack, so it stays the one dark pack of workflow acts.
+    # CH-TEAM-2d-1 (task 6314): the tenth tool moves the level of a channel post step.
     "studio-workflows": {
         "label": "AI Studio workflows",
         "summary": (
             "Run a workflow and read its runs, check it, read the parts of a step, "
             "make, rename, copy or delete it, change its draft with the workflow helper, "
-            "manage its code modules, publish it, roll it back, pause it or turn it on again."
+            "manage its code modules, publish it, roll it back, pause it or turn it on again, "
+            "or move a step that posts to a team channel to Act and report or back."
         ),
         "description": (
             "A tool pack: the acts of the Workflows app, for the main assistant to "
             "load when a turn asks to run, change, publish or pause a workflow. A "
             "run, a delete, a change of the draft by the workflow helper and a save "
-            "of a code module each show one card. A publish, a roll back and a turn "
+            "of a code module each show one card. A move of a post step to Act and report "
+            "shows one card with the whole post text. A publish, a roll back and a turn "
             "on need the right to publish workflows, and show one card with the "
             "version, the triggers that are on and whether the organization runs "
             "workflows with no person present. A run loads a pack only where tool "
@@ -1258,6 +1261,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "studio_workflow_save",
             "studio_workflow_build",
             "studio_workflow_module",
+            "studio_workflow_post_level",
         ),
         "owner": "studio-builder",
         "core": False,
