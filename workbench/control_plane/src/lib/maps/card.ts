@@ -126,7 +126,7 @@ function markerOf(raw: unknown, entity: RecordEntity | null): MapMarker | null {
   if (raw.approximate === true) out.approximate = true;
   if (isObject(raw.props)) {
     const props: Record<string, string> = {};
-    for (const key of ["kind", "owner"] as const) {
+    for (const key of ["kind", "owner", "ownerRank"] as const) {
       const value = text(raw.props[key], 200);
       if (value) props[key] = value;
     }

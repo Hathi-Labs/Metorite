@@ -323,6 +323,10 @@ async def _read_source(slug: str, ids: list[str]) -> tuple[list[dict[str, Any]],
             "approximate": row.get("precision") != "pin",
             "props": {"kind": str(row.get("kind") or ""), "owner": str(row.get("owner") or "")},
         }
+        # CRX 11d-d: the colour rank of the owner, so the card paints the pin of a
+        # contact or a company in the colour of the Map layout.
+        if isinstance(row.get("owner_rank"), int):
+            marker["props"]["ownerRank"] = str(row["owner_rank"])
         # The stage of a lead or a deal: the card gives the pin the hue of its stage, as the
         # Map layout of the CRM does (``stageHue``).
         if row.get("status_id"):

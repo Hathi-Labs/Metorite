@@ -168,6 +168,46 @@ async def test_r8_a_lead_point_carries_its_lead_source(mp, app_engine) -> None:
     assert got["Asha Pune"] == "Web" and got["Ravi Blr"] is None
 
 
+async def test_r8_a_colour_rank_follows_the_person_not_the_view(mp, app_engine) -> None:
+    """CRX 11d-d: members by ``created_at``, then record owners who are not members."""
+    made = await _seed_leads(mp, mp.org_a)
+    owners = {"Asha Pune": "Zed@Example.Test", "Ravi Blr": "amy@example.test",
+              "Meera Blr": "gone@zoho.test", "Dev Delhi": "zed@example.test"}
+    with mp.admin_engine.begin() as c:
+        for name, email in owners.items():
+            c.execute(text("UPDATE crm_leads SET owner_email = :e, lead_source = :s "
+                           "WHERE id = CAST(:id AS uuid)"),
+                      {"e": email, "s": "Web" if name == "Ravi Blr" else "walk in",
+                       "id": made[name]["id"]})
+        # zed joined before amy, so zed ranks first. The name order is the other way round.
+        for email, day in (("zed@example.test", 1), ("amy@example.test", 2)):
+            c.execute(text(
+                "INSERT INTO app_user (organization_id, email, created_at) VALUES "
+                "(CAST(:org AS uuid), :e, make_date(2001, 1, :d))"),
+                {"org": mp.org_a, "e": email, "d": day})
+    got = {p["name"]: p for p in (await _map(mp, mp.org_a, "leads"))["points"]}
+    zed, amy = got["Asha Pune"]["owner_rank"], got["Ravi Blr"]["owner_rank"]
+    assert (zed, amy) == (0, 1)
+    assert got["Dev Delhi"]["owner_rank"] == zed, "case folds"
+    assert got["Meera Blr"]["owner_rank"] > amy, "a record owner who is not a member comes last"
+    # One filtered view holds amy only. amy keeps the rank.
+    one = await _map(mp, mp.org_a, "leads", "?owner=amy@example.test")
+    assert [p["owner_rank"] for p in one["points"]] == [amy]
+    assert got["Ravi Blr"]["source_rank"] != got["Asha Pune"]["source_rank"]
+    assert got["Asha Pune"]["source_rank"] == got["Dev Delhi"]["source_rank"]
+    # A second org ranks its own people from 0.
+    await _seed_leads(mp, mp.org_b, "B ")
+    with mp.admin_engine.begin() as c:
+        c.execute(text("UPDATE crm_leads SET owner_email = 'zed-b@zoho.test' "
+                       "WHERE lead_name = 'B Asha Pune'"))
+    theirs = {p["name"]: p for p in (await _map(mp, mp.org_b, "leads"))["points"]}
+    members_b = theirs["B Asha Pune"]["owner_rank"]
+    with mp.admin_engine.begin() as c:
+        count_b = c.execute(text("SELECT count(*) FROM app_user WHERE organization_id = "
+                                 "CAST(:org AS uuid)"), {"org": mp.org_b}).scalar_one()
+    assert members_b == count_b, "no member or owner of org A counts in org B"
+
+
 # ── 4. Bubbles ──────────────────────────────────────────────────────────────
 
 

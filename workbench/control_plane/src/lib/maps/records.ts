@@ -20,10 +20,10 @@ export function isRecordEntity(value: unknown): value is RecordEntity {
 
 /**
  * The key of `props` that colours a pin, and how: the stage type of leads and deals through
- * `statusAccent.ts`, else the owner through `categorical`.
+ * `statusAccent.ts`, else the owner through `categorical`, by the rank of the owner (`rankSlot`).
  */
-export function colorOf(entity: RecordEntity): MapColorBy & { key: "kind" | "owner"; scale: "status" | "category" } {
-  return entity === "leads" || entity === "deals" ? { key: "kind", scale: "status" } : { key: "owner", scale: "category" };
+export function colorOf(entity: RecordEntity): MapColorBy & { key: "kind" | "ownerRank"; scale: "status" | "rank" } {
+  return entity === "leads" || entity === "deals" ? { key: "kind", scale: "status" } : { key: "ownerRank", scale: "rank" };
 }
 
 /**

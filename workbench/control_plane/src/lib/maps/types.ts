@@ -38,7 +38,7 @@ export interface MapBubble {
 /** The colour of a point: a key of `props`, read as a category or as a status. */
 export interface MapColorBy {
   key: string;
-  scale: "category" | "status";
+  scale: "category" | "status" | "rank";
 }
 
 /** A line, as an encoded polyline (precision 5) or as `[lng, lat]` pairs. */

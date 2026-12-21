@@ -40,8 +40,8 @@ describe("one home for the look of a record", () => {
   it("the rules", () => {
     expect(colorOf("deals")).toEqual({ key: "kind", scale: "status" });
     expect(colorOf("leads")).toEqual({ key: "kind", scale: "status" });
-    expect(colorOf("contacts")).toEqual({ key: "owner", scale: "category" });
-    expect(colorOf("organizations")).toEqual({ key: "owner", scale: "category" });
+    expect(colorOf("contacts")).toEqual({ key: "ownerRank", scale: "rank" });
+    expect(colorOf("organizations")).toEqual({ key: "ownerRank", scale: "rank" });
     expect(isApproximate("pin")).toBe(false);
     expect(isApproximate("city")).toBe(true);
     expect(isApproximate(null)).toBe(true);
@@ -63,10 +63,10 @@ describe("one home for the look of a record", () => {
     for (const mode of ["light", "dark"] as const) {
       const p = palette(mode);
       for (const entity of RECORD_ENTITIES) {
-        const crm = toMarker(POINT)!;
+        const crm = toMarker({ ...POINT, owner_rank: 2 })!;
         const card = mapCardOf({
           id: "c", entity, markers: [{ id: "a", lat: 12.97, lng: 77.59, label: "Kaveri Foods",
-            approximate: true, props: { kind: "won", owner: "ravi@x.test" } }],
+            approximate: true, props: { kind: "won", owner: "ravi@x.test", ownerRank: "2" } }],
         })!;
         const crmColour = pointColor(crm, colorOf(entity), p);
         expect(pointColor(card.markers[0], cardColorBy(card), p), `${mode} ${entity}`).toBe(crmColour);

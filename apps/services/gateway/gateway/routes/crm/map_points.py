@@ -50,6 +50,15 @@ currency, and a bubble of anything else holds none.
 holds the tenant. The tenant and the identity come from the session and the
 token, never from the query.
 
+**Colour ranks** (CRX 11d-d, task 6316). Each point gives ``owner_rank``, and a
+point of a lead or a deal gives ``source_rank``. A rank is the place of the owner
+or the source in the order of the whole organization, from 0. It never comes from
+the filters or the view, so the colour of a person is the same on each screen.
+:data:`_OWNER_RANKS_SQL` ranks the members by ``app_user.created_at`` (each
+member, so a disabled one keeps its place), then each record owner who is not a
+member by their oldest record. :data:`_SOURCE_RANKS_SQL` ranks each lead source
+by its oldest lead or deal.
+
 **Off the flag** each route answers 404, as does a Mirror CRM (Zoho owns its
 records, and 11h brings its places).
 
@@ -114,6 +123,41 @@ _NAME_SQL = {
     ORGANIZATIONS.table: "b.name",
 }
 _STATUS_TABLE = {LEADS.table: "crm_lead_statuses", DEALS.table: "crm_deal_statuses"}
+
+#: The key of an owner or a source: case and outer spaces fold. A rank query and
+#: the CTE of :func:`_source` use this ONE expression, so their keys match.
+_KEY = "lower(btrim({}))"
+
+#: The rank of each owner of the tenant (row level security holds the tenant).
+#: Members come first, so a member rank never depends on a record.
+_OWNER_RANKS_SQL = f"""
+WITH members AS (
+    SELECT {_KEY.format('email')} AS key, 0 AS grp, created_at AS since FROM app_user
+),
+others AS (
+    SELECT {_KEY.format('o.owner_email')} AS key, 1 AS grp, o.created_at AS since FROM (
+        SELECT owner_email, created_at FROM crm_leads
+        UNION ALL SELECT owner_email, created_at FROM crm_deals
+        UNION ALL SELECT owner_email, created_at FROM crm_contacts
+        UNION ALL SELECT owner_email, created_at FROM crm_companies
+    ) o
+    WHERE btrim(COALESCE(o.owner_email, '')) <> ''
+      AND NOT EXISTS (SELECT 1 FROM members m WHERE m.key = {_KEY.format('o.owner_email')})
+)
+SELECT key, row_number() OVER (ORDER BY min(grp), min(since), key) - 1 AS rank
+FROM (SELECT * FROM members UNION ALL SELECT * FROM others) p GROUP BY key
+"""
+
+#: The rank of each lead source of the tenant, by its oldest lead or deal.
+_SOURCE_RANKS_SQL = f"""
+SELECT key, row_number() OVER (ORDER BY min(created_at), key) - 1 AS rank FROM (
+    SELECT {_KEY.format('lead_source')} AS key, created_at FROM crm_leads
+    UNION ALL SELECT {_KEY.format('lead_source')} AS key, created_at FROM crm_deals
+) s WHERE key <> '' GROUP BY key
+"""
+
+#: The ranks of the owners and of the sources, by key.
+Ranks = tuple[dict[str, int], dict[str, int]]
 
 
 def _refused(message: str) -> HTTPException:
@@ -188,7 +232,8 @@ def _source(entity: Entity, where: str) -> str:
     base = f"base AS (SELECT * FROM {entity.table}{where})"
     lead_source = "NULLIF(trim(b.lead_source), '')" if entity in (LEADS, DEALS) else "NULL::text"
     head = (f"SELECT b.id, {name} AS name, {kind} AS kind, {status_id} AS status_id, {stage}, "
-            f"b.owner_email AS owner, {lead_source} AS lead_source, ")
+            f"b.owner_email AS owner, {lead_source} AS lead_source, "
+            f"{_KEY.format('b.owner_email')} AS owner_key, {_KEY.format(lead_source)} AS source_key, ")
     if entity is DEALS:
         co = "co.lat IS NOT NULL AND co.lng IS NOT NULL"
         return (
@@ -231,14 +276,29 @@ def _num(value: Any) -> float | None:
     return float(value) if value is not None else None
 
 
-def _point(row: Any) -> dict[str, Any]:
+async def _ranks(db: Any, entity: Entity) -> Ranks:
+    """The colour ranks of the bound tenant. Contacts and companies have no source."""
+    owners = {r.key: int(r.rank) for r in (await db.execute(text(_OWNER_RANKS_SQL))).fetchall()}
+    sources: dict[str, int] = {}
+    if entity in (LEADS, DEALS):
+        sources = {r.key: int(r.rank)
+                   for r in (await db.execute(text(_SOURCE_RANKS_SQL))).fetchall()}
+    return owners, sources
+
+
+def _point(row: Any, ranks: Ranks) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": str(row.id), "name": row.name or "", "lat": _num(row.lat), "lng": _num(row.lng),
         "precision": row.prec, "kind": row.kind, "status_id": row.status_id,
         "owner": row.owner,
     }
+    owners, sources = ranks
+    if row.owner_key in owners:
+        out["owner_rank"] = owners[row.owner_key]
     if row.lead_source:
         out["lead_source"] = row.lead_source
+        if row.source_key in sources:
+            out["source_rank"] = sources[row.source_key]
     if row.amount is not None or row.currency:
         out["amount"] = _num(row.amount)
         out["currency"] = row.currency
@@ -282,25 +342,28 @@ async def read_points(
         "in_view": int(counts.in_view), "points": [], "bubbles": [],
     }
     if view.unplaced:
+        ranks = await _ranks(db, entity)
         rows = (await db.execute(text(
             f"{source} SELECT p.* FROM p WHERE NOT ({HAS_POINT}) "
             "ORDER BY p.name, p.id LIMIT :cap OFFSET :off"),
             {**bound, "cap": UNPLACED_LIMIT, "off": view.offset})).fetchall()
-        out.update(mode="unplaced", points=[_point(r) for r in rows], offset=view.offset)
+        out.update(mode="unplaced", points=[_point(r, ranks) for r in rows], offset=view.offset)
         return out
     if view.inview:
+        ranks = await _ranks(db, entity)
         # The same predicate as the bubbles (`shown`), so the pages hold exactly `in_view` records.
         rows = (await db.execute(text(
             f"{source} SELECT p.* FROM p WHERE {HAS_POINT} AND {shown} "
             "ORDER BY p.name, p.id LIMIT :cap OFFSET :off"),
             {**bound, "cap": UNPLACED_LIMIT, "off": view.offset})).fetchall()
-        out.update(mode="inview", points=[_point(r) for r in rows], offset=view.offset)
+        out.update(mode="inview", points=[_point(r, ranks) for r in rows], offset=view.offset)
         return out
     if out["in_view"] <= limit:
+        ranks = await _ranks(db, entity)
         rows = (await db.execute(text(
             f"{source} SELECT p.* FROM p WHERE {HAS_POINT} AND {shown} ORDER BY p.id LIMIT :cap"),
             {**bound, "cap": limit})).fetchall()
-        out.update(mode="points", points=[_point(r) for r in rows])
+        out.update(mode="points", points=[_point(r, ranks) for r in rows])
         return out
     out.update(mode="bubbles", bubbles=await _bubbles(db, source, shown, bound, view.zoom))
     return out
@@ -423,10 +486,11 @@ async def read_named_points(db: Any, entity: Entity, ids: list[str]) -> dict[str
     """The points of the records *ids* of *entity*, in the bound tenant. The same
     CTE as the Map layout (:func:`_source`), over the named rows only."""
     source = _source(entity, " WHERE id = ANY(CAST(:map_ids AS uuid[]))")
+    ranks = await _ranks(db, entity)
     rows = (await db.execute(text(
         f"{source} SELECT p.* FROM p WHERE {HAS_POINT} ORDER BY p.id LIMIT :cap"),
         {"map_ids": ids, "cap": POINTS_MAX_IDS})).fetchall()
-    points = [_point(r) for r in rows]
+    points = [_point(r, ranks) for r in rows]
     return {"entity": entity.slug, "asked": len(ids), "points": points,
             "not_on_map": len(ids) - len(points)}
 

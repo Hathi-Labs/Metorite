@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { boundsOfGeometry } from "@/lib/maps/geo";
+import { pointColor } from "@/lib/maps/paint";
 import { colorOf, isApproximate } from "@/lib/maps/records";
 
 import { exportQuery, queryString } from "../lib/filters";
@@ -21,6 +22,7 @@ import {
   colorByMode,
   colorModes,
   legendOf,
+  dotOf,
   inBounds,
   mapPath,
   placeAsk,
@@ -175,7 +177,7 @@ describe("the points of the view (items 4 and 5)", () => {
   it("colours leads and deals by the stage type, and the others by the owner", () => {
     expect(colorOf("deals")).toEqual({ key: "kind", scale: "status" });
     expect(colorOf("leads").key).toBe("kind");
-    expect(colorOf("contacts")).toEqual({ key: "owner", scale: "category" });
+    expect(colorOf("contacts")).toEqual({ key: "ownerRank", scale: "rank" });
   });
 });
 
@@ -410,14 +412,16 @@ describe("the words and the fences of the layout (rules 1, 5 and 9)", () => {
 });
 
 
+const MAP_LAYOUT = () => readFileSync(new URL("./MapLayout.tsx", import.meta.url), "utf8");
+
 // ── CRX 11d-b: the in-view page, the legend, the selected mark ──────────────
 
 describe("CRX 11d-b", () => {
   const stageOf = (id: string | null) => (id === "s1" ? { name: "New", dot: "bg-info" } : id === "s2" ? { name: "Won", dot: "bg-success" } : null);
   const pts = [
-    point("a", 1, 1, { status_id: "s1", owner: "asha@x.test", lead_source: "Web" }),
-    point("b", 2, 2, { status_id: "s1", owner: "asha@x.test" }),
-    point("c", 3, 3, { status_id: "s2", owner: "ravi@x.test", lead_source: "web " }),
+    point("a", 1, 1, { status_id: "s1", owner: "asha@x.test", owner_rank: 0, lead_source: "Web", source_rank: 1 }),
+    point("b", 2, 2, { status_id: "s1", owner: "asha@x.test", owner_rank: 0 }),
+    point("c", 3, 3, { status_id: "s2", owner: "ravi@x.test", owner_rank: 1, lead_source: "web ", source_rank: 1 }),
   ];
 
   it("asks the server for a page of the view with the filters of the bubbles", () => {
@@ -430,7 +434,8 @@ describe("CRX 11d-b", () => {
     expect(colorModes("deals")).toEqual(["stage", "owner", "source"]);
     expect(colorModes("contacts")).toEqual(["owner"]);
     expect(colorByMode("stage")).toEqual({ key: "kind", scale: "status" });
-    expect(colorByMode("source")).toEqual({ key: "source", scale: "category" });
+    expect(colorByMode("source")).toEqual({ key: "sourceRank", scale: "rank" });
+    expect(colorByMode("owner")).toEqual({ key: "ownerRank", scale: "rank" });
   });
 
   it("counts a legend by stage, most common first, with the dot of the stage", () => {
@@ -445,15 +450,49 @@ describe("CRX 11d-b", () => {
     expect(items[0].dot).toMatch(/^bg-cat-\d+$/);
   });
 
-  it("gives an owner the categorical dot of its hash slot, never a status colour", () => {
-    const { items } = legendOf("owner", pts, stageOf);
-    expect(items).toHaveLength(2);
-    for (const i of items) expect(i.dot).toMatch(/^bg-cat-\d+$/);
+  // CRX 11d-d (task 6316). Fence: a colour follows the person, never a hash of the email.
+  it("two owners in one view never share a slot while the org has 6 or fewer", () => {
+    const six = Array.from({ length: 6 }, (_, i) => point(`p${i}`, i, i, { owner: `o${i}@x.test`, owner_rank: i }));
+    const { items, other } = legendOf("owner", six, stageOf);
+    expect(new Set(items.map((i) => i.dot)).size).toBe(6);
+    expect(other).toBe(0);
+    // Never the green of "Won" (slot 3) or the red of "Lost" (slot 5).
+    for (const i of items) expect(i.dot).not.toMatch(/^bg-cat-(3|5)$/);
+    // The pins and the rows use the same six colours.
+    const seen: string[] = [];
+    const palette = { point: "#111", token: (name: string) => (seen.push(name), name) } as never;
+    const pins = toMarkers(six).map((m) => pointColor(m, colorByMode("owner"), palette));
+    expect(pins.map((c) => `bg-${c}`)).toEqual(six.map((p) => dotOf("owner", p, stageOf)));
+    expect(pins.map((c) => `bg-${c}`).sort()).toEqual(items.map((i) => i.dot).sort());
   });
 
-  it("caps the legend and counts the rest", () => {
-    const many = Array.from({ length: 11 }, (_, i) => point(`p${i}`, i, i, { owner: `o${i}@x.test` }));
+  it("keeps the colour of a person when the view holds other people", () => {
+    const meera = point("m", 1, 1, { owner: "meera@x.test", owner_rank: 4 });
+    const alone = legendOf("owner", [meera], stageOf).items[0].dot;
+    const many = legendOf("owner", [point("a", 2, 2, { owner: "a@x.test", owner_rank: 0 }), meera, meera], stageOf);
+    expect(many.items[0].dot).toBe(alone);
+  });
+
+  it("folds each owner past the six slots into one Other line, which comes last", () => {
+    const many = Array.from({ length: 11 }, (_, i) => point(`p${i}`, i, i, { owner: `o${i}@x.test`, owner_rank: i }));
     const { items, other } = legendOf("owner", many, stageOf);
+    expect(items).toHaveLength(7);
+    expect(items[6]).toMatchObject({ label: MAP_WORDS.legendRest, dot: "bg-muted-foreground" });
+    expect(other).toBe(0);
+    expect(dotOf("owner", many[7], stageOf)).toBe("bg-muted-foreground");
+    const both = legendOf("owner", [...many, point("n", 1, 1, { owner: null })], stageOf);
+    expect(both.items.at(-1)?.label).toBe(MAP_WORDS.legendOtherOrNone);
+  });
+
+  it("gives a row the dot of its stage in the mode Stage", () => {
+    expect(dotOf("stage", pts[0], stageOf)).toBe("bg-info");
+    expect(dotOf("stage", pts[2], stageOf)).toBe("bg-success");
+    expect(MAP_LAYOUT()).toContain("dotOf(shownMode, p, stage)");
+  });
+
+  it("caps the legend of the stages and counts the rest", () => {
+    const many = Array.from({ length: 11 }, (_, i) => point(`p${i}`, i, i, { status_id: `x${i}` }));
+    const { items, other } = legendOf("stage", many, (id) => ({ name: String(id), dot: "bg-info" }));
     expect(items).toHaveLength(8);
     expect(other).toBe(3);
   });
@@ -473,7 +512,7 @@ describe("CRX 11d-b", () => {
   });
 
   it("carries the source on the marker, so the map part can colour by it", () => {
-    expect(toMarkers(pts)[0].props?.source).toBe("Web");
-    expect(toMarkers(pts)[1].props?.source).toBe("");
+    expect(toMarkers(pts)[0].props?.sourceRank).toBe("1");
+    expect(toMarkers(pts)[1].props?.sourceRank).toBe("");
   });
 });

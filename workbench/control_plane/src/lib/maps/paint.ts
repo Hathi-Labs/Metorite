@@ -12,7 +12,7 @@
  * - A point with `colorBy` takes a status token (`statusAccent.ts`) or a categorical slot
  *   (`categorical.ts`, `hashSlot`). A caller names a key, never a colour.
  */
-import { hashSlot } from "@/lib/categorical";
+import { hashSlot, rankSlot } from "@/lib/categorical";
 import { resolveHue, type AccentHue } from "@/lib/statusAccent";
 
 import type { MapColorBy, MapMarker, MapMode, MapToken, MapTokens } from "./types";
@@ -211,5 +211,9 @@ export function pointColor(marker: MapMarker, colorBy: MapColorBy | undefined, p
   if (raw === undefined || raw === null || String(raw).trim() === "") return palette.token("muted-foreground");
   const value = String(raw);
   if (colorBy.scale === "status") return palette.token(HUE_TOKENS[resolveHue({ color: value, stageType: value, name: value })]);
+  if (colorBy.scale === "rank") {
+    const slot = rankSlot(Number(value));
+    return palette.token(slot === null ? "muted-foreground" : (`cat-${slot + 1}` as MapToken));
+  }
   return palette.token(`cat-${hashSlot(value) + 1}` as MapToken);
 }
