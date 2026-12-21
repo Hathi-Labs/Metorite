@@ -2000,10 +2000,12 @@ def _row_mark(e: dict[str, Any]) -> str:
 
 
 def _preview_only(e: dict[str, Any]) -> bool:
-    """True when the row has a snippet and no stored body."""
+    """True when the row has a snippet and no stored text body.
+
+    Both readers show ``body_text`` and never the HTML, so a row with HTML
+    only also shows the snippet, and it gets the note too."""
     return bool((e.get("snippet") or "").strip()
-                and not (e.get("body_text") or "").strip()
-                and not (e.get("body_html") or "").strip())
+                and not (e.get("body_text") or "").strip())
 
 
 @_annotate_risk(open_world=False)

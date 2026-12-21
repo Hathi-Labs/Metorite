@@ -254,3 +254,12 @@ def test_a_sent_row_with_a_body_gets_no_preview_note(monkeypatch, ea) -> None:
     out = asyncio.run(ea.read_thread(thread_id="t1"))
     assert "(you sent)" in out
     assert "preview is stored" not in out
+
+
+def test_an_html_only_row_that_shows_the_snippet_gets_the_note(monkeypatch, ea) -> None:
+    row = {**_draft_row(), "folder": "inbox", "body_html": "<p>the whole mail</p>"}
+    _fake_get(monkeypatch, ea, lambda p, q: row)
+    out = asyncio.run(ea.read_email("d1"))
+    assert "Only a 200-character preview is stored" in out
+    _fake_get(monkeypatch, ea, _route([row]))
+    assert "Only a 200-character preview is stored" in asyncio.run(ea.read_thread(thread_id="t1"))
