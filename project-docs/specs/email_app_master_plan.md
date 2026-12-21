@@ -5080,6 +5080,8 @@ content. So each chat answers that it cannot read a file.
      `EMAIL_LARGE_ATTACHMENT_READ_ORGS` on, a file of more than 15 MB and at most 100 MB reads.
      The provider writes it to a temp file in chunks. The confined child of task 6072 reads it,
      with larger caps in its spec. One large read runs at a time, with no bytes cache and no OCR.
+     Only a request of the route (the chat) reads a large file. The reply drafter keeps the 413.
+     The read ends within 50 s of the start of the route.
      Fence: `tests/unit/test_email_attachment_large_read.py`.
    - **48,000 characters out (20,000 until 2026-12-10, task 5890).** `truncated` says when the route cut the text.
 6. **No guess for an unknown type.** The résumé fallback decodes an unknown type as UTF-8. The new

@@ -1932,7 +1932,9 @@ class FlagRegistry(BaseSettings):
     # `*` for each one. Empty means off, the default: the route answers 413
     # above 15 MB, as before. On, the file goes to a temp file, and the
     # confined child of task 6072 reads it in chunks. One large read runs at a
-    # time, with no bytes cache and no OCR. The one reader is
+    # time, with no bytes cache and no OCR, within 50 s of the start of the
+    # route. Only a request of the route reads a large file. The reply drafter
+    # keeps the 413 above 15 MB. The one reader is
     # `gateway.routes.email.transport.attachments.large_read_on`, and it fails
     # closed. The name ends in `_orgs`, so a SIGHUP applies a change with no
     # restart. A value on a box is an `enforcement-flip`.

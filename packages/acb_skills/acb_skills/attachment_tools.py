@@ -427,24 +427,26 @@ async def parse_bounded(
 
 async def parse_large_bounded(
     path: Path, size: int, suffix: str, *,
-    on_worker_done: Callable[[], None] | None = None,
+    on_worker_done: Callable[[], None] | None = None, seconds: float | None = None,
 ) -> Extracted | str:
     """The text of a large file on disk, or a sentence that says why there is none.
 
     Task 6227. The same bounded pool and slots as :func:`parse_bounded`, and
     the same child (:func:`acb_skills.attachment_child.extract_text_file`).
-    The child reads *path* in chunks, with larger caps, and its answer comes
-    at most ``LARGE_DEADLINE_SECONDS + _WAIT_MARGIN`` seconds after the call.
+    The child reads *path* in chunks, with larger caps. Its parse has
+    *seconds*, at most ``LARGE_DEADLINE_SECONDS``, and the answer comes at most
+    that plus ``_WAIT_MARGIN`` seconds after the call.
     It never reads with OCR. *on_worker_done* runs as in :func:`parse_bounded`.
     """
     held: list[_Slot] = []
 
+    limit = LARGE_DEADLINE_SECONDS if seconds is None else min(seconds, LARGE_DEADLINE_SECONDS)
+
     def _read(file: Path, kind: str) -> Extracted:
-        return extract_text_file(file, size, kind)
+        return extract_text_file(file, size, kind, limit)
 
     try:
-        return await _parse_text(
-            path, suffix, held, _read, wait=LARGE_DEADLINE_SECONDS + _WAIT_MARGIN)
+        return await _parse_text(path, suffix, held, _read, wait=limit + _WAIT_MARGIN)
     finally:
         if on_worker_done is not None:
             if held:

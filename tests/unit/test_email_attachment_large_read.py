@@ -48,8 +48,8 @@ from tests.unit.test_email_attachment_text import (  # noqa: E402
     ATT_ID,
     ORG_A,
     _Harness,
-    _text,
     _unbound,  # noqa: F401 - the autouse fixture of the harness
+    _user,
 )
 
 MB = 1024 * 1024
@@ -85,6 +85,16 @@ def _big_pdf(pages: int, pad: int, words: bool = True) -> bytes:
 
 
 # ── The harness ──────────────────────────────────────────────────────────────
+
+
+async def _chat(**kw: Any) -> m.AttachmentTextModel:
+    """The read of the chat: a request of the route, which reads large files."""
+    return await m.attachment_text(ATT_ID, _user(), large_read=True, **kw)
+
+
+async def _drafter(**kw: Any) -> m.AttachmentTextModel:
+    """The read of the reply drafter (``draft_files._read_text``): a direct call."""
+    return await m.attachment_text(ATT_ID, _user(), ocr=False, **kw)
 
 
 @pytest.fixture(autouse=True)
@@ -169,7 +179,7 @@ class TestTheFlag:
         h = _Harness(monkeypatch, filename="big.txt", payload=b"x", size=16 * MB)
         saves = _Saves(monkeypatch, h)
         with pytest.raises(HTTPException) as err:
-            await _text()
+            await _chat()
         assert err.value.status_code == 413
         assert "15 MB" in err.value.detail
         assert (saves.saves, saves.gets, h.redis.calls) == (0, 0, [])
@@ -178,7 +188,7 @@ class TestTheFlag:
         h = _Harness(monkeypatch, filename="big.txt", payload=_text_file(16 * MB), size=10)
         _Saves(monkeypatch, h)
         with pytest.raises(HTTPException) as err:
-            await _text()
+            await _chat()
         assert err.value.status_code == 413
         assert "15 MB" in err.value.detail
 
@@ -187,7 +197,7 @@ class TestTheFlag:
         h = _Harness(monkeypatch, filename="big.txt", payload=b"x", size=16 * MB)
         _Saves(monkeypatch, h)
         with pytest.raises(HTTPException) as err:
-            await _text()
+            await _chat()
         assert err.value.status_code == 413
 
     async def test_flag_on_over_100_mb_is_413_before_the_fetch(self, monkeypatch) -> None:
@@ -197,7 +207,7 @@ class TestTheFlag:
         )
         saves = _Saves(monkeypatch, h)
         with pytest.raises(HTTPException) as err:
-            await _text()
+            await _chat()
         assert err.value.status_code == 413
         assert "100 MB" in err.value.detail
         assert (saves.saves, saves.gets, h.redis.calls) == (0, 0, [])
@@ -210,7 +220,7 @@ class TestTheFlag:
         _Saves(monkeypatch, h)
         made = _temp_files(monkeypatch)
         with pytest.raises(HTTPException) as err:
-            await _text()
+            await _chat()
         assert err.value.status_code == 413
         assert made and not any(p.exists() for p in made)
 
@@ -220,7 +230,7 @@ class TestTheFlag:
         h = _Harness(monkeypatch, filename="big.txt", payload=_text_file(17 * MB), size=10)
         _Saves(monkeypatch, h)
         with pytest.raises(HTTPException) as err:
-            await _text()
+            await _chat()
         assert err.value.status_code == 413
 
     def test_the_reader_fails_closed(self, monkeypatch) -> None:
@@ -249,7 +259,7 @@ class TestTheLargeRead:
         h = _Harness(monkeypatch, filename="big.txt", payload=_text_file(16 * MB))
         saves = _Saves(monkeypatch, h)
         made = _temp_files(monkeypatch)
-        got = await _text()
+        got = await _chat()
         assert got.kind == "txt", got.reason
         assert got.text.startswith("The quarterly figures")
         assert saves.saves == 1 and saves.gets == 0
@@ -266,7 +276,7 @@ class TestTheLargeRead:
         h = _Harness(monkeypatch, filename="big.txt", payload=_text_file(16 * MB), size=10)
         saves = _Saves(monkeypatch, h)
         made = _temp_files(monkeypatch)
-        got = await _text()
+        got = await _chat()
         assert got.kind == "txt"
         assert saves.gets == 1 and saves.saves == 0
         assert len(made) == 1 and not made[0].exists()
@@ -281,13 +291,13 @@ class TestTheLargeRead:
         h = _Harness(monkeypatch, filename="drawings.pdf", payload=data)
         saves = _Saves(monkeypatch, h)
         started = time.monotonic()
-        first = await _text()
+        first = await _chat()
         assert time.monotonic() - started < 45
         assert first.kind == "pdf", first.reason
         assert first.text.startswith("[Page 1]\nPage 1 row 1")
         assert first.truncated and first.next_offset == m.MAX_TEXT_OUTPUT_CHARS
         # The next part comes from the text cache, with no second download.
-        second = await m.attachment_text(ATT_ID, _user_of_harness(), offset=first.next_offset)
+        second = await _chat(offset=first.next_offset)
         assert second.offset == first.next_offset and second.text
         assert saves.saves == 1
         assert h.redis.calls == []
@@ -298,16 +308,10 @@ class TestTheLargeRead:
         data = _big_pdf(pages=3, pad=16 * MB, words=False)
         h = _Harness(monkeypatch, filename="scan.pdf", payload=data)
         _Saves(monkeypatch, h)
-        got = await _text()
+        got = await _chat()
         assert got.kind == "no_text"
         assert got.reason == m._LARGE_NO_TEXT_REASON
         assert "too large to OCR" in got.reason
-
-
-def _user_of_harness() -> Any:
-    from tests.unit.test_email_attachment_text import _user
-
-    return _user()
 
 
 # ── 3. The slot, the temp file and the faults ────────────────────────────────
@@ -322,7 +326,7 @@ class TestTheSlot:
         assert m._LARGE_READS.acquire(blocking=False)
         try:
             started = time.monotonic()
-            got = await _text()
+            got = await _chat()
             took = time.monotonic() - started
         finally:
             m._LARGE_READS.release()
@@ -350,7 +354,7 @@ class TestTheTempFile:
         saves.on_save = RuntimeError("provider down")
         made = _temp_files(monkeypatch)
         with pytest.raises(HTTPException) as err:
-            await _text()
+            await _chat()
         assert err.value.status_code == 502
         assert len(made) == 1 and not made[0].exists()
         assert not m._READING
@@ -362,7 +366,9 @@ class TestTheTempFile:
         made = _temp_files(monkeypatch)
         seen: list[tuple[bool, int]] = []
 
-        async def _boom(path: Path, size: int, suffix: str, *, on_worker_done=None) -> Any:
+        async def _boom(
+            path: Path, size: int, suffix: str, *, on_worker_done=None, seconds=None
+        ) -> Any:
             # The contract of parse_large_bounded: on_worker_done runs, also on a raise.
             seen.append((Path(path).exists(), size))
             on_worker_done()
@@ -370,7 +376,7 @@ class TestTheTempFile:
 
         monkeypatch.setattr(m, "parse_large_bounded", _boom)
         with pytest.raises(RuntimeError):
-            await _text()
+            await _chat()
         assert seen == [(True, 16 * MB)]
         assert len(made) == 1 and not made[0].exists()
 
@@ -382,7 +388,9 @@ class TestTheTempFile:
         _no_ocr(monkeypatch)
         got_args: list[Any] = []
 
-        async def _fake(path: Path, size: int, suffix: str, *, on_worker_done=None) -> Any:
+        async def _fake(
+            path: Path, size: int, suffix: str, *, on_worker_done=None, seconds=None
+        ) -> Any:
             got_args.append((type(path), size, suffix, Path(path).stat().st_size))
             if on_worker_done is not None:
                 on_worker_done()
@@ -392,7 +400,7 @@ class TestTheTempFile:
 
         monkeypatch.setattr(m, "parse_large_bounded", _fake)
         monkeypatch.setattr(m, "parse_bounded", lambda *_a, **_k: pytest.fail("small parse"))
-        got = await _text()
+        got = await _chat()
         assert got.text == "hello"
         assert got_args == [(type(Path("x")), 16 * MB, ".txt", 16 * MB)]
         assert h.redis.calls == []
@@ -565,3 +573,247 @@ class TestTheProviderSave:
         assert len(out.getvalue()) <= 55
         out = io.BytesIO()
         assert await provider_base.write_chunks(_chunks(b"y" * 100, 10), out, 100) == 100
+
+
+# ── 6. Review round 1: only the chat reads large, within one budget ──────────
+
+
+def _slot_free() -> bool:
+    if not m._LARGE_READS.acquire(blocking=False):
+        return False
+    m._LARGE_READS.release()
+    return True
+
+
+class TestOnlyTheChatReadsLarge:
+    """The reply drafter calls the route directly, and keeps the 413 of main."""
+
+    async def test_the_drafter_gets_413_for_a_20_mb_row(self, monkeypatch) -> None:
+        _flag_on(monkeypatch, "*")
+        h = _Harness(monkeypatch, filename="big.pdf", payload=b"x", size=20 * MB)
+        saves = _Saves(monkeypatch, h)
+        made = _temp_files(monkeypatch)
+        with pytest.raises(HTTPException) as err:
+            await _drafter()
+        assert err.value.status_code == 413
+        assert "15 MB" in err.value.detail
+        assert (saves.saves, saves.gets, made, h.redis.calls) == (0, 0, [], [])
+        assert _slot_free()
+
+    async def test_a_direct_call_with_no_keyword_gets_413(self, monkeypatch) -> None:
+        _flag_on(monkeypatch, "*")
+        h = _Harness(monkeypatch, filename="big.txt", payload=b"x", size=20 * MB)
+        saves = _Saves(monkeypatch, h)
+        with pytest.raises(HTTPException) as err:
+            await m.attachment_text(ATT_ID, _user())
+        assert err.value.status_code == 413
+        assert saves.saves == 0
+
+    async def test_the_drafter_gets_413_for_wrong_size_bytes(self, monkeypatch) -> None:
+        _flag_on(monkeypatch, "*")
+        h = _Harness(monkeypatch, filename="big.txt", payload=_text_file(16 * MB), size=10)
+        _Saves(monkeypatch, h)
+        made = _temp_files(monkeypatch)
+        with pytest.raises(HTTPException) as err:
+            await _drafter()
+        assert err.value.status_code == 413
+        assert "15 MB" in err.value.detail
+        assert made == [] and _slot_free()
+
+    def test_no_request_can_set_the_large_read(self) -> None:
+        from fastapi import FastAPI
+
+        app = FastAPI()
+        app.include_router(m.router)
+        names = {
+            p["name"]
+            for path in app.openapi()["paths"].values()
+            for op in path.values()
+            for p in op.get("parameters", [])
+        }
+        assert "large_read" not in names and "ocr" not in names
+
+
+class TestTheBudget:
+    """One deadline from the start of the route bounds the slot, the fetch and the parse."""
+
+    def test_the_budget_ends_inside_the_tool_timeout(self) -> None:
+        assert m.LARGE_ROUTE_BUDGET_S + m._LARGE_PARSE_MARGIN_S <= 55
+        assert m.LARGE_MIN_PARSE_S < ac.LARGE_DEADLINE_SECONDS
+
+    async def test_no_time_left_starts_nothing(self, monkeypatch) -> None:
+        _flag_on(monkeypatch)
+        monkeypatch.setattr(m, "LARGE_ROUTE_BUDGET_S", m.LARGE_MIN_PARSE_S - 1)
+        h = _Harness(monkeypatch, filename="big.txt", payload=b"x", size=16 * MB)
+        saves = _Saves(monkeypatch, h)
+        made = _temp_files(monkeypatch)
+        got = await _chat()
+        assert (got.kind, got.reason) == ("busy", m._LARGE_SLOW_REASON)
+        assert "Try again in a minute" in got.reason
+        assert (saves.saves, made) == (0, [])
+        assert _slot_free() and not m._READING
+
+    async def test_a_slow_fetch_leaves_too_little_for_the_parse(self, monkeypatch) -> None:
+        _flag_on(monkeypatch)
+        monkeypatch.setattr(m, "LARGE_MIN_PARSE_S", 0.5)
+        monkeypatch.setattr(m, "LARGE_ROUTE_BUDGET_S", 3.0)
+        h = _Harness(monkeypatch, filename="big.txt", payload=_text_file(16 * MB))
+        saves = _Saves(monkeypatch, h)
+        made = _temp_files(monkeypatch)
+        real = m._save_large
+
+        async def _slow(*a: Any, **k: Any) -> int:
+            await asyncio.sleep(0.8)
+            return await real(*a, **k)
+
+        monkeypatch.setattr(m, "_save_large", _slow)
+        monkeypatch.setattr(
+            m, "parse_large_bounded", lambda *_a, **_k: pytest.fail("a parse started")
+        )
+        got = await _chat()
+        assert (got.kind, got.reason) == ("busy", m._LARGE_SLOW_REASON)
+        assert saves.saves == 1
+        assert len(made) == 1 and not made[0].exists()
+        assert _slot_free() and not m._READING
+
+    async def test_the_fetch_gets_what_is_left(self, monkeypatch) -> None:
+        _flag_on(monkeypatch)
+        monkeypatch.setattr(m, "LARGE_ROUTE_BUDGET_S", m.LARGE_MIN_PARSE_S + 0.3)
+        h = _Harness(monkeypatch, filename="big.txt", payload=b"x", size=16 * MB)
+        _Saves(monkeypatch, h)
+        made = _temp_files(monkeypatch)
+
+        async def _never(*_a: Any, **_k: Any) -> int:
+            await asyncio.sleep(30)
+            return 0
+
+        class _Provider:
+            save_attachment = staticmethod(_never)
+
+        @asynccontextmanager
+        async def _session(*_a: Any, **_k: Any):
+            yield SimpleNamespace(provider=_Provider())
+
+        monkeypatch.setattr(m, "provider_session", _session)
+        started = time.monotonic()
+        with pytest.raises(HTTPException) as err:
+            await _chat()
+        assert err.value.status_code == 504
+        assert time.monotonic() - started < 2.0
+        assert len(made) == 1 and not made[0].exists()
+        assert _slot_free() and not m._READING
+
+    async def test_the_parse_gets_what_is_left(self, monkeypatch) -> None:
+        _flag_on(monkeypatch)
+        h = _Harness(monkeypatch, filename="big.txt", payload=_text_file(16 * MB))
+        _Saves(monkeypatch, h)
+        got_s: list[float] = []
+
+        async def _fake(
+            path: Path, size: int, suffix: str, *, on_worker_done=None, seconds=None
+        ) -> Any:
+            got_s.append(seconds)
+            on_worker_done()
+            return at.Extracted(text="hi", kind="txt", unit="line", read=1, total=1, stopped=False)
+
+        monkeypatch.setattr(m, "parse_large_bounded", _fake)
+        assert (await _chat()).text == "hi"
+        [seconds] = got_s
+        assert m.LARGE_MIN_PARSE_S <= seconds <= ac.LARGE_DEADLINE_SECONDS
+
+
+class TestTheCancel:
+    """A cancelled read frees its slot and its temp file."""
+
+    async def test_a_cancel_in_the_fetch(self, monkeypatch) -> None:
+        _flag_on(monkeypatch)
+        h = _Harness(monkeypatch, filename="big.txt", payload=b"x", size=16 * MB)
+        made = _temp_files(monkeypatch)
+        started = asyncio.Event()
+
+        async def _hang(*_a: Any, **_k: Any) -> int:
+            started.set()
+            await asyncio.sleep(30)
+            return 0
+
+        class _Provider:
+            save_attachment = staticmethod(_hang)
+
+        @asynccontextmanager
+        async def _session(*_a: Any, **_k: Any):
+            yield SimpleNamespace(provider=_Provider())
+
+        monkeypatch.setattr(m, "provider_session", _session)
+        assert h is not None
+        task = asyncio.ensure_future(_chat())
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert len(made) == 1 and not made[0].exists()
+        assert _slot_free() and not m._READING
+
+    async def test_a_cancel_in_the_parse(self, monkeypatch) -> None:
+        _flag_on(monkeypatch)
+        h = _Harness(monkeypatch, filename="big.txt", payload=_text_file(16 * MB))
+        _Saves(monkeypatch, h)
+        made = _temp_files(monkeypatch)
+        # A child that takes the file and never answers, in place of the worker.
+        code = "import sys, time; sys.stdin.buffer.read(); time.sleep(30)"
+        children: list[dict[str, Any]] = []
+
+        def _argv(spec: dict[str, Any]) -> list[str]:
+            children.append(spec)
+            return [sys.executable, "-I", "-c", code]
+
+        monkeypatch.setattr(ac, "_argv", _argv)
+        task = asyncio.ensure_future(_chat())
+        for _ in range(100):
+            if children:
+                break
+            await asyncio.sleep(0.05)
+        assert children and children[0]["max_file_bytes"] == ac.LARGE_MAX_FILE_BYTES
+        await asyncio.sleep(0.3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        for _ in range(100):  # the worker thread gives the slot back when its child ends
+            if _slot_free():
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.05)  # the hold release runs on the loop
+        assert _slot_free() and not m._READING
+        assert len(made) == 1 and not made[0].exists()
+
+
+class TestTheChildDoor:
+    def test_only_a_path_gets_the_large_caps(self, monkeypatch, tmp_path) -> None:
+        specs: list[dict[str, Any]] = []
+        code = 'import sys; sys.stdin.buffer.read(); print(\'{"fault": "failed"}\')'
+
+        def _argv(spec: dict[str, Any]) -> list[str]:
+            specs.append(dict(spec))
+            return [sys.executable, "-I", "-c", code]
+
+        monkeypatch.setattr(ac, "_argv", _argv)
+        path = tmp_path / "f.txt"
+        path.write_bytes(b"hello")
+        for data in (str(path), path):
+            with pytest.raises(at.AttachmentRefused):
+                ac._read("text", data, ".txt", 5)
+        assert "max_file_bytes" not in specs[0]
+        assert specs[0]["memory_bytes"] == ac.MEMORY_BYTES
+        assert specs[1]["max_file_bytes"] == ac.LARGE_MAX_FILE_BYTES
+
+    def test_the_parse_seconds_reach_the_spec(self, monkeypatch, tmp_path) -> None:
+        specs: list[dict[str, Any]] = []
+        code = 'import sys; sys.stdin.buffer.read(); print(\'{"fault": "failed"}\')'
+        monkeypatch.setattr(
+            ac, "_argv", lambda spec: specs.append(dict(spec)) or [sys.executable, "-I", "-c", code]
+        )
+        path = tmp_path / "f.txt"
+        path.write_bytes(b"hello")
+        for seconds in (12.0, 500.0):
+            with pytest.raises(at.AttachmentRefused):
+                ac.extract_text_file(path, 5, ".txt", seconds)
+        assert [s["seconds"] for s in specs] == [12.0, ac.LARGE_DEADLINE_SECONDS]

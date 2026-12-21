@@ -33,7 +33,7 @@ from acb_common.tenant_redis import (
     organization_scope,
 )
 from acb_skills import attachment_ocr
-from acb_skills.attachment_child import LARGE_MAX_FILE_BYTES
+from acb_skills.attachment_child import LARGE_DEADLINE_SECONDS, LARGE_MAX_FILE_BYTES
 from acb_skills.attachment_text import (
     LEGACY_OFFICE,
     READ_SUFFIXES,
@@ -538,6 +538,10 @@ _BUSY_REASON = (
 )
 _LARGE_BUSY_REASON = (
     "Another large file is being read now, so I did not read this one. "
+    "Try again in a minute."
+)
+_LARGE_SLOW_REASON = (
+    "This file is large, and too little time was left to read it now. "
     "Try again in a minute."
 )
 _LARGE_NO_TEXT_REASON = (
@@ -1046,11 +1050,22 @@ def large_read_on(org: object) -> bool:
 #: The large reads that run at one time in the gateway. Each one has a file of
 #: up to 100 MB on disk and a child of up to 1 GB.
 LARGE_READ_SLOTS = 1
-#: The seconds that a large read waits for a slot, before it answers busy.
+#: The seconds of a large read, from the start of the route (review round 1).
+#: ``read_email_attachment`` waits 60 s for the route. The hold wait, the slot
+#: wait, the download and the parse all come out of this budget. The parse
+#: answers at most ``_LARGE_PARSE_MARGIN_S`` after its own deadline, so the
+#: route answers by 52 s, and 8 s are left for the query and the reply.
+LARGE_ROUTE_BUDGET_S = 50.0
+#: The least seconds that a parse of a large file needs. With less of the
+#: budget left, the route answers "try again in a minute" and starts nothing.
+LARGE_MIN_PARSE_S = 10.0
+#: The most seconds that a large read waits for a slot, before it answers busy.
 LARGE_READ_WAIT_S = 3.0
-#: The seconds that the download of a large file may take. With the parse of
-#: ``LARGE_DEADLINE_SECONDS`` it ends inside the 60 s of the agent tool.
+#: The most seconds that the download of a large file may take.
 LARGE_FETCH_TIMEOUT_S = 25.0
+#: ``attachment_tools._WAIT_MARGIN``: the await of a parse ends this much after
+#: the deadline of its child.
+_LARGE_PARSE_MARGIN_S = 2.0
 #: A thread semaphore and not one of asyncio: the parse worker thread gives
 #: the slot back when its child ends.
 _LARGE_READS = threading.BoundedSemaphore(LARGE_READ_SLOTS)
@@ -1078,10 +1093,15 @@ def _is_large(row: Any) -> bool:
     return True
 
 
-async def _large_slot() -> bool:
-    """Take a slot of :data:`_LARGE_READS`, waiting :data:`LARGE_READ_WAIT_S` at most."""
+def _left(deadline: float) -> float:
+    """The seconds to *deadline*, a time of the running loop."""
+    return deadline - asyncio.get_running_loop().time()
+
+
+async def _large_slot(wait: float = LARGE_READ_WAIT_S) -> bool:
+    """Take a slot of :data:`_LARGE_READS`, waiting *wait* seconds at most."""
     loop = asyncio.get_running_loop()
-    end = loop.time() + LARGE_READ_WAIT_S
+    end = loop.time() + wait
     while not _LARGE_READS.acquire(blocking=False):
         if loop.time() >= end:
             return False
@@ -1089,8 +1109,12 @@ async def _large_slot() -> bool:
     return True
 
 
-async def _save_large(row: Any, user: UserContext, out: Any, aid: str) -> int:
+async def _save_large(
+    row: Any, user: UserContext, out: Any, aid: str, seconds: float,
+) -> int:
     """Write the bytes of *row* to *out*, a chunk at a time, and return their count.
+
+    The download may take *seconds*, and then the route answers 504.
 
     No Redis cache: a large file never goes into the bytes cache. The session
     opens outside the fault mapping, as in the route (review round 1).
@@ -1109,7 +1133,7 @@ async def _save_large(row: Any, user: UserContext, out: Any, aid: str) -> int:
             raise HTTPException(status_code=exc.status, detail=detail) from None
 
     async with _tenant_session() as db:
-        return await _fetch_for_text(_save(db), aid, LARGE_FETCH_TIMEOUT_S)
+        return await _fetch_for_text(_save(db), aid, seconds)
 
 
 def _remove(path: Path) -> None:
@@ -1119,9 +1143,14 @@ def _remove(path: Path) -> None:
         _log.warning("attachment_text.large_file_kept", error=type(exc).__name__)
 
 
+def _room(deadline: float) -> float:
+    """The seconds of the budget that a step before the parse may take."""
+    return _left(deadline) - LARGE_MIN_PARSE_S
+
+
 async def _read_large(
     row: Any, user: UserContext, hold: _ReadHold, offset: int, namespace: str,
-    aid: str, content: bytes | None = None,
+    aid: str, deadline: float, content: bytes | None = None,
 ) -> AttachmentTextModel:
     """The text of a file of more than 15 MB (task 6227).
 
@@ -1132,9 +1161,18 @@ async def _read_large(
     an ``offset`` parses nothing. The temp file goes when the read ends.
     *content* is a file that the plain fetch already got, because its stored
     size was wrong.
+
+    *deadline* is the end of :data:`LARGE_ROUTE_BUDGET_S`, a time of the loop.
+    The slot wait, the download and the parse each get what is left of it.
+    Each step keeps :data:`LARGE_MIN_PARSE_S` for the parse. When less is
+    left, the read answers "try again in a minute", and frees its slot and
+    its temp file.
     """
     base = _base(row)
-    if not await _large_slot():
+    slow = AttachmentTextModel(**base, kind="busy", reason=_LARGE_SLOW_REASON)
+    if _room(deadline) <= 0:
+        return slow
+    if not await _large_slot(min(LARGE_READ_WAIT_S, _room(deadline))):
         return AttachmentTextModel(**base, kind="busy", reason=_LARGE_BUSY_REASON)
     try:
         fd, name = tempfile.mkstemp(prefix="metorite-att-")
@@ -1159,16 +1197,23 @@ async def _read_large(
     try:
         with os.fdopen(fd, "wb") as out:
             if content is None:
-                size = await _save_large(row, user, out, aid)
+                if _room(deadline) <= 0:
+                    return slow
+                fetch_s = min(LARGE_FETCH_TIMEOUT_S, _room(deadline))
+                size = await _save_large(row, user, out, aid, fetch_s)
             else:
                 await asyncio.to_thread(out.write, content)
                 size = len(content)
         if not size:
             return AttachmentTextModel(**base, kind="unsupported", reason=_EMPTY_REASON)
+        parse_s = min(LARGE_DEADLINE_SECONDS, _left(deadline) - _LARGE_PARSE_MARGIN_S)
+        if parse_s < LARGE_MIN_PARSE_S:
+            return slow
         suffix = _text_suffix(row.filename, row.mime_type)
         hold.hand_off()
         handed = True
-        parsed = await parse_large_bounded(path, size, suffix, on_worker_done=_end)
+        parsed = await parse_large_bounded(
+            path, size, suffix, on_worker_done=_end, seconds=parse_s)
         if isinstance(parsed, str):
             _log.info("attachment_text.refused", aid=aid, kind=suffix, size=size, large=True)
             kind = "busy" if isinstance(parsed, ReaderBusy) else "unreadable"
@@ -1185,12 +1230,24 @@ async def _read_large(
             _remove(path)  # Linux drops an open file when its child ends
 
 
+def _route_reads_large() -> bool:
+    """The route's own answer for ``large_read``: always ``True`` (review round 1).
+
+    A dependency with no parameter adds no query parameter, so no request
+    sets it. A caller in the gateway that calls :func:`attachment_text`
+    itself, such as the reply drafter (``draft_files.py``), passes nothing,
+    and reads with the 15 MB cap of before.
+    """
+    return True
+
+
 @router.get("/attachments/{attachment_id}/text", response_model=AttachmentTextModel)
 async def attachment_text(  # noqa: C901 - the hold wait (Task 3865) and the large read (task 6227)
     attachment_id: str,
     user: UserContext = Depends(get_current_user),
     offset: int = 0,
     ocr: bool = Depends(_route_reads_with_ocr),
+    large_read: bool = Depends(_route_reads_large),
 ) -> AttachmentTextModel:
     """The text of one attachment of the caller's own mail (WS-17 EM-T11).
 
@@ -1223,7 +1280,11 @@ async def attachment_text(  # noqa: C901 - the hold wait (Task 3865) and the lar
 
     With ``EMAIL_LARGE_ATTACHMENT_READ_ORGS`` on for the organization of the
     session (task 6227), a file of more than 15 MB and at most 100 MB reads
-    through :func:`_read_large`. With it off, the route answers 413 as before.
+    through :func:`_read_large`, within :data:`LARGE_ROUTE_BUDGET_S` (50 s)
+    of the start of the route. With it off, the route answers 413 as before.
+    Only a request of the route reads a large file. *large_read* is ``True``
+    only through :func:`_route_reads_large`. A direct call that passes nothing,
+    such as the reply drafter, keeps the 413 above 15 MB.
     """
     from gateway.routes.email.transport.imap_files import read_pending
 
@@ -1236,7 +1297,9 @@ async def attachment_text(  # noqa: C901 - the hold wait (Task 3865) and the lar
     deadline = loop.time() + TEXT_ROUTE_BUDGET_S if use_ocr else None
     namespace = _cache_namespace(ocr=ocr)
     org_id = user.organization_id
-    large_on = large_read_on(org_id)
+    # `is True`: a direct call gets the Depends object, and reads as off.
+    large_on = large_read is True and large_read_on(org_id)
+    large_deadline = loop.time() + LARGE_ROUTE_BUDGET_S
     hold = _ReadHold(user)
     #: The fetch that this request started, if any (fix round 4).
     owned: list[_FetchJob] = []
@@ -1311,7 +1374,8 @@ async def attachment_text(  # noqa: C901 - the hold wait (Task 3865) and the lar
             if await hold.take_waiting():
                 got = await _fetch_once()
         if isinstance(got.stopped, _LargeRow):
-            return await _read_large(got.row, user, hold, offset, namespace, aid)
+            return await _read_large(
+                got.row, user, hold, offset, namespace, aid, large_deadline)
         if got.stopped:
             return _text_part(got.stopped, offset)
         row = got.row
@@ -1323,7 +1387,8 @@ async def attachment_text(  # noqa: C901 - the hold wait (Task 3865) and the lar
             if not large_on or len(got.content) > MAX_LARGE_TEXT_INPUT_BYTES:
                 limit = MAX_LARGE_TEXT_INPUT_BYTES if large_on else MAX_TEXT_INPUT_BYTES
                 raise HTTPException(status_code=413, detail=_too_large(limit))
-            return await _read_large(row, user, hold, offset, namespace, aid, got.content)
+            return await _read_large(
+                row, user, hold, offset, namespace, aid, large_deadline, got.content)
 
         suffix = _text_suffix(row.filename, row.mime_type)
         options: dict[str, Any] = {}

@@ -329,15 +329,23 @@ def _unavailable(why: str) -> ReaderUnavailable:
     return ReaderUnavailable(_UNAVAILABLE)
 
 
-def _read(op: str, data: bytes | Path, suffix: str, size: int | None = None) -> Any:
+def _read(
+    op: str, data: bytes | Path, suffix: str, size: int | None = None,
+    seconds: float | None = None,
+) -> Any:
     """The answer of one child, or a refusal as an exception.
 
-    *data* is bytes, or the path of a large file of *size* bytes (task 6227).
-    A path gets the caps of :data:`LARGE_LIMITS` and :data:`LARGE_DEADLINE_SECONDS`.
-    Bytes get the spec of before, key for key.
+    *data* is bytes, or a :class:`~pathlib.Path` of a large file of *size*
+    bytes (task 6227). Only a ``Path`` gets the caps of :data:`LARGE_LIMITS`,
+    so anything else fails closed to the small caps. A large read has
+    *seconds* for its parse, at most :data:`LARGE_DEADLINE_SECONDS`. Bytes get
+    the spec of before, key for key.
     """
-    large = not isinstance(data, bytes)
-    seconds = LARGE_DEADLINE_SECONDS if large else attachment_text.DEADLINE_SECONDS
+    large = isinstance(data, Path)
+    if not large:
+        seconds = attachment_text.DEADLINE_SECONDS
+    elif seconds is None or seconds > LARGE_DEADLINE_SECONDS:
+        seconds = LARGE_DEADLINE_SECONDS
     spec = {"op": op, "suffix": suffix, "seconds": seconds, "memory_bytes": MEMORY_BYTES,
             "cpu_seconds": CPU_SECONDS, "landlock_abi": LANDLOCK_ABI}
     if large:
@@ -366,7 +374,7 @@ def _read(op: str, data: bytes | Path, suffix: str, size: int | None = None) -> 
            else "timeout" if answer.timed_out or code == -getattr(signal, "SIGXCPU", 0)
            else "memory" if code == EXIT_MEMORY
            else "crash" if answer.ended else "no_answer")
-    size = len(data) if isinstance(data, bytes) else size
+    size = size if large else len(data)
     _log.warning("attachment.reader_ended", why=why, kind=suffix, size=size, code=code)
     if why == "timeout":
         raise AttachmentRefused(attachment_text._TOO_SLOW)
@@ -404,11 +412,14 @@ def large_too_large_sentence() -> str:
     )
 
 
-def extract_text_file(path: Path, size: int, suffix: str) -> Extracted:
+def extract_text_file(
+    path: Path, size: int, suffix: str, seconds: float | None = None,
+) -> Extracted:
     """The text of a large file on disk, in a child (task 6227).
 
     The feeder copies *path* to the child in chunks. *size* is the count of
-    its bytes. The child gets :data:`LARGE_LIMITS`. A file over
+    its bytes. The child gets :data:`LARGE_LIMITS`, and a parse of *seconds*,
+    at most :data:`LARGE_DEADLINE_SECONDS`. A file over
     :data:`LARGE_MAX_FILE_BYTES` starts no child. There is no OCR here.
     """
     kind = suffix.lower()
@@ -416,7 +427,7 @@ def extract_text_file(path: Path, size: int, suffix: str) -> Extracted:
         raise AttachmentRefused(unsupported_sentence(kind))
     if size > LARGE_MAX_FILE_BYTES:
         raise AttachmentRefused(large_too_large_sentence())
-    return _read("text", Path(path), kind, size)
+    return _read("text", Path(path), kind, size, seconds)
 
 
 def extract_table(data: bytes, suffix: str) -> Table:
