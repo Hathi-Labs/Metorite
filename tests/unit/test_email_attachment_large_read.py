@@ -19,6 +19,7 @@ Run::
 
     uv run pytest tests/unit/test_email_attachment_large_read.py -v -rs
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -77,7 +78,8 @@ def _big_pdf(pages: int, pad: int, words: bool = True) -> bytes:
             for row in range(40):
                 page.insert_text(
                     (40, 40 + row * 18),
-                    f"Page {n + 1} row {row + 1}: the order of steel bars for the site.")
+                    f"Page {n + 1} row {row + 1}: the order of steel bars for the site.",
+                )
     doc.embfile_add("pad.bin", os.urandom(pad))
     return doc.tobytes()
 
@@ -97,8 +99,7 @@ def _clean(monkeypatch):
 
 
 def _flag_on(monkeypatch, value: str = ORG_A) -> None:
-    monkeypatch.setattr(get_settings(), "email_large_attachment_read_orgs", value,
-                        raising=False)
+    monkeypatch.setattr(get_settings(), "email_large_attachment_read_orgs", value, raising=False)
 
 
 class _Saves:
@@ -117,8 +118,9 @@ class _Saves:
                 harness.provider_calls += 1
                 return harness.payload
 
-            async def save_attachment(self, _msg: str, _att: str, out: Any, *,
-                                      max_bytes: int) -> int:
+            async def save_attachment(
+                self, _msg: str, _att: str, out: Any, *, max_bytes: int
+            ) -> int:
                 saves.saves += 1
                 if saves.on_save is not None:
                     raise saves.on_save
@@ -127,7 +129,7 @@ class _Saves:
                     data = harness.payload
                     for at_ in range(0, len(data), provider_base.SAVE_CHUNK):
                         saves.chunks.append(min(provider_base.SAVE_CHUNK, len(data) - at_))
-                        yield data[at_:at_ + provider_base.SAVE_CHUNK]
+                        yield data[at_ : at_ + provider_base.SAVE_CHUNK]
 
                 return await provider_base.write_chunks(_parts(), out, max_bytes)
 
@@ -190,8 +192,9 @@ class TestTheFlag:
 
     async def test_flag_on_over_100_mb_is_413_before_the_fetch(self, monkeypatch) -> None:
         _flag_on(monkeypatch, "*")
-        h = _Harness(monkeypatch, filename="big.pdf", payload=b"x",
-                     size=m.MAX_LARGE_TEXT_INPUT_BYTES + 1)
+        h = _Harness(
+            monkeypatch, filename="big.pdf", payload=b"x", size=m.MAX_LARGE_TEXT_INPUT_BYTES + 1
+        )
         saves = _Saves(monkeypatch, h)
         with pytest.raises(HTTPException) as err:
             await _text()
@@ -203,8 +206,7 @@ class TestTheFlag:
         """The stored size said 16 MB, and the provider sent more than the cap."""
         _flag_on(monkeypatch)
         monkeypatch.setattr(m, "MAX_LARGE_TEXT_INPUT_BYTES", 17 * MB)
-        h = _Harness(monkeypatch, filename="big.txt", payload=_text_file(18 * MB),
-                     size=16 * MB)
+        h = _Harness(monkeypatch, filename="big.txt", payload=_text_file(18 * MB), size=16 * MB)
         _Saves(monkeypatch, h)
         made = _temp_files(monkeypatch)
         with pytest.raises(HTTPException) as err:
@@ -257,7 +259,8 @@ class TestTheLargeRead:
         assert len(made) == 1 and not made[0].exists()
 
     async def test_flag_on_wrong_size_bytes_read_through_the_large_path(
-        self, monkeypatch,
+        self,
+        monkeypatch,
     ) -> None:
         _flag_on(monkeypatch)
         h = _Harness(monkeypatch, filename="big.txt", payload=_text_file(16 * MB), size=10)
@@ -383,8 +386,9 @@ class TestTheTempFile:
             got_args.append((type(path), size, suffix, Path(path).stat().st_size))
             if on_worker_done is not None:
                 on_worker_done()
-            return at.Extracted(text="hello", kind="txt", unit="line", read=1, total=1,
-                                stopped=False)
+            return at.Extracted(
+                text="hello", kind="txt", unit="line", read=1, total=1, stopped=False
+            )
 
         monkeypatch.setattr(m, "parse_large_bounded", _fake)
         monkeypatch.setattr(m, "parse_bounded", lambda *_a, **_k: pytest.fail("small parse"))
@@ -447,7 +451,7 @@ class TestTheSpec:
         import json
 
         specs: list[dict[str, Any]] = []
-        code = ("import sys; sys.stdin.buffer.read(); print('{\"fault\": \"failed\"}')")
+        code = 'import sys; sys.stdin.buffer.read(); print(\'{"fault": "failed"}\')'
 
         def _argv(spec: dict[str, Any]) -> list[str]:
             specs.append(json.loads(json.dumps(spec)))
@@ -460,10 +464,16 @@ class TestTheSpec:
         specs = self._specs(monkeypatch)
         with pytest.raises(at.AttachmentRefused):
             ac.extract_text(b"hello", ".txt")
-        assert specs == [{
-            "op": "text", "suffix": ".txt", "seconds": at.DEADLINE_SECONDS,
-            "memory_bytes": ac.MEMORY_BYTES, "cpu_seconds": ac.CPU_SECONDS,
-            "landlock_abi": ac.LANDLOCK_ABI}]
+        assert specs == [
+            {
+                "op": "text",
+                "suffix": ".txt",
+                "seconds": at.DEADLINE_SECONDS,
+                "memory_bytes": ac.MEMORY_BYTES,
+                "cpu_seconds": ac.CPU_SECONDS,
+                "landlock_abi": ac.LANDLOCK_ABI,
+            }
+        ]
         assert at.MAX_FILE_BYTES == 25 * MB
 
     def test_the_large_spec_carries_the_larger_caps(self, monkeypatch, tmp_path) -> None:
@@ -472,10 +482,17 @@ class TestTheSpec:
         path.write_bytes(b"hello")
         with pytest.raises(at.AttachmentRefused):
             ac.extract_text_file(path, 5, ".txt")
-        assert specs == [{
-            "op": "text", "suffix": ".txt", "seconds": ac.LARGE_DEADLINE_SECONDS,
-            "memory_bytes": ac.LARGE_MEMORY_BYTES, "cpu_seconds": ac.LARGE_CPU_SECONDS,
-            "landlock_abi": ac.LANDLOCK_ABI, "max_file_bytes": ac.LARGE_MAX_FILE_BYTES}]
+        assert specs == [
+            {
+                "op": "text",
+                "suffix": ".txt",
+                "seconds": ac.LARGE_DEADLINE_SECONDS,
+                "memory_bytes": ac.LARGE_MEMORY_BYTES,
+                "cpu_seconds": ac.LARGE_CPU_SECONDS,
+                "landlock_abi": ac.LANDLOCK_ABI,
+                "max_file_bytes": ac.LARGE_MAX_FILE_BYTES,
+            }
+        ]
         assert ac.LARGE_MEMORY_BYTES > ac.MEMORY_BYTES
         assert ac.LARGE_CPU_SECONDS > ac.CPU_SECONDS
 
@@ -515,7 +532,7 @@ class TestTheRealChild:
 
 async def _chunks(data: bytes, size: int):
     for at_ in range(0, len(data), size):
-        yield data[at_:at_ + size]
+        yield data[at_ : at_ + size]
 
 
 class TestTheProviderSave:
@@ -524,8 +541,11 @@ class TestTheProviderSave:
         import base64
 
         body = os.urandom(10_000)
-        answer = (b'{\n  "attachmentId": "ANGjdJ8x-long_id",\n  "size": 10000,\n  "data": "'
-                  + base64.urlsafe_b64encode(body) + b'"\n}')
+        answer = (
+            b'{\n  "attachmentId": "ANGjdJ8x-long_id",\n  "size": 10000,\n  "data": "'
+            + base64.urlsafe_b64encode(body)
+            + b'"\n}'
+        )
         out = b"".join([p async for p in provider_base.base64_field(_chunks(answer, size), "data")])
         assert out == body
 
