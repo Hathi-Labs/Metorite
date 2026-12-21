@@ -411,6 +411,7 @@ def _render_with(tmp_path: Path, parity: str, decide: str,
         "instance/attributes/aroh-decide) printf '%s' \"$DECIDE\" ;; "
         "instance/name) printf 'aroh-prod-1' ;; *) printf '' ;; esac; }\n"
         "org_ids() { printf ''; }\n"
+        "org_aliases() { printf ''; }\n"  # task 6417
         "deployment_label() { printf 'aroh-prod'; }\n"
         "acb_env() { printf 'prod'; }\n"
         "declare -A cache=()\n"

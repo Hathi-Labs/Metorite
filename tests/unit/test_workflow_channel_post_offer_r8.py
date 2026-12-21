@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3 CH-TEAM-2d,
 D131.5 and the owner answer 4a90cff3 (``after_edit``). Code:
 ``routes/workflows/channel_post_offer.py``, ``team_channels/posts.py`` (the
-ledger half), ``park.post_streak_broken`` and migration 786
+ledger half), ``park.post_streak_broken`` and migration 788
 (``team_channel_posts.offered_at``). The hermetic half is
 ``tests/unit/test_workflow_channel_post_offer.py``.
 
@@ -107,14 +107,14 @@ def _level_row(ws: Any) -> Any:
     return rows[0] if rows else None
 
 
-# ── The shape of migration 786 ─────────────────────────────────────────────
+# ── The shape of migration 788 ─────────────────────────────────────────────
 
 def test_offered_at_is_a_nullable_time_on_the_ledger(ow) -> None:
     row = _admin_sql(ow.p, ow.a,
                      "SELECT data_type, is_nullable, column_default FROM "
                      "information_schema.columns WHERE table_name = 'team_channel_posts' "
                      "AND column_name = 'offered_at'")
-    assert row is not None, "migration 786 did not run"
+    assert row is not None, "migration 788 did not run"
     assert (row.data_type, row.is_nullable, row.column_default) == (
         "timestamp with time zone", "YES", None)
 

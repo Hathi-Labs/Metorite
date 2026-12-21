@@ -24,7 +24,7 @@ module holds the store of that step:
   ``routes/admin/team_channel_posts.py`` calls :func:`set_pause`.
 * :func:`recent_posts`, :func:`approved_streak`, :func:`offered_since_edit`
   and :func:`mark_offered` hold the ledger half of Mira's offer
-  (CH-TEAM-2d-2, migration 786). ``routes/workflows/channel_post_offer.py``
+  (CH-TEAM-2d-2, migration 788). ``routes/workflows/channel_post_offer.py``
   calls them.
 * :func:`claim_report` and :func:`open_reports` hold the ledger half of the
   report of a post at Act and report (CH-TEAM-2f, migration 789). The run
