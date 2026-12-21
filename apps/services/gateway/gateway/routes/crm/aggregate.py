@@ -28,7 +28,9 @@ read of the catalogue and no alias rule: both live in ``field_sql.py`` and
 :data:`MODULE_GROUPS` for a module. ``group_field=<key>`` groups by one field
 instead, with ``bucket`` for a date. A call gives one of the two, or neither.
 With neither, the answer is the measure over every filtered record: no
-group, the ``total``, and the count of records in ``records``. A model asks
+group, the ``total``, and the count of records in ``records``. CRX 11f adds
+:data:`PLACE_GROUPS` (``state`` and ``country``) for a Native CRM on
+``CRM_MAP_ORGS``. Off it they are unknown groups, as before the slice. A model asks
 "the sum of the invoices of October" with no group, and a 422 on that taught
 it nothing.
 
@@ -172,6 +174,7 @@ from acb_common.number_sense import (
 from acb_common.number_sense import findings as number_findings
 from acb_common.tool_refusals import record_semantic_refusal
 from fastapi import Depends, HTTPException, Query, Request
+from gateway import places_data as pd
 from gateway.crm_sync.value_groups import GroupField
 from gateway.crm_sync.value_groups import shown as one_line
 from gateway.routes.crm.core import (
@@ -268,6 +271,7 @@ from gateway.routes.crm.field_sql import (
 from gateway.routes.crm.flags import (
     answer_first_allowed,
     long_read_allowed,
+    map_allowed,
     module_find_allowed,
     semantic_model_allowed,
 )
@@ -284,6 +288,7 @@ from gateway.routes.crm.overlay import (
     lanes,
     overlay_of,
 )
+from gateway.routes.crm.places import PLACE_TABLES
 from gateway.routes.crm.records import ListParams, list_query
 from gateway.routes.crm.value_groups import counted_of, field_of, fold, short_forms
 from pydantic import BaseModel, Field
@@ -325,6 +330,25 @@ GROUPS: dict[str, str] = {
         "to_char(date_trunc('month', expected_close_date), 'YYYY-MM')"
     ),
 }
+
+#: CRX 11f (``crm_complete.md`` §18 11f): ``group_by`` of a place → its column.
+#: A state groups as the list filter ``place.state`` matches it
+#: (``places._part_clause``): by ``lower(state_name)``, never by the code. So a
+#: state with a name and no code counts, and a region holds the records of its
+#: list. Only on ``CRM_MAP_ORGS`` (``flags.map_allowed``) and a Native CRM.
+#: Elsewhere each is an unknown group, as before the slice.
+PLACE_GROUPS: dict[str, str] = {
+    "state": "lower(state_name)",
+    "country": "country_code",
+}
+
+#: The place of a deal is the place of its company, the rule of the list
+#: filter (``places.list_filters``). ``{col}`` is a column of the company.
+_DEAL_PLACE = "(SELECT {col} FROM crm_companies pc WHERE pc.id = crm_deals.company_id)"
+
+#: The column that names a group of a state, for its label.
+_STATE_LABEL = "min({col})"
+
 
 #: ``group_by`` on a generic module (CRM-Q25). A module record keeps Zoho's
 #: created time in ``ext_created_at``, so its created month is a real one.
@@ -774,12 +798,13 @@ def _check(
     allowed = MODULE_GROUPS if module is not None else GROUPS
     # CRM-Q34-2: `status` on a module groups by its status field (`@status`).
     status_group = module is not None and group_by == "status"
-    if group_by is not None and group_by not in allowed and not status_group:
-        raise _refuse(
-            f"Unknown group_by '{group_by}'. One of: {list(allowed)}. To group "
-            "by a field, give group_field=<key> instead, or give no group for "
-            "one total.",
-        )
+    # CRX 11f: a place group of a list with a place, on the flag. The Mirror
+    # check needs the session, so `_compute` makes it.
+    place_group = (module is None and group_by in PLACE_GROUPS
+                   and _place_entity(ENTITIES.get(entity)) and _places_on())
+    if (group_by is not None and group_by not in allowed and not status_group
+            and not place_group):
+        raise _unknown_group(group_by, allowed)
     if module is not None:
         if measure == "weighted":
             raise _refuse("'weighted' needs deals. A module has no probability.")
@@ -795,6 +820,68 @@ def _check(
     if group_by == "status" and not found.status_table:
         raise _refuse(f"{entity} have no status pipeline. Group by another key.")
     return found, None
+
+
+def _unknown_group(group_by: str, allowed: dict[str, str]) -> HTTPException:
+    """The 422 of a ``group_by`` that this call does not take. Its words are
+    the words of before CRX 11f, so an org off the flag reads the same."""
+    return _refuse(
+        f"Unknown group_by '{group_by}'. One of: {list(allowed)}. To group "
+        "by a field, give group_field=<key> instead, or give no group for "
+        "one total.",
+    )
+
+
+def _places_on() -> bool:
+    """CRX 11f: True when the bound org takes a group by place."""
+    org = current_tenant()
+    return bool(org) and map_allowed(str(org))
+
+
+def _place_entity(found: Entity | None) -> bool:
+    """True for a list that has a place: leads, contacts, companies and deals."""
+    return found is not None and (found is DEALS or found.table in PLACE_TABLES)
+
+
+def _place_key(found: Entity, group_by: str) -> tuple[str, str]:
+    """The SQL key and label of a group by place. A deal reads its company."""
+    column = PLACE_GROUPS[group_by]
+    label = _STATE_LABEL.format(col="state_name") if group_by == "state" else "NULL"
+    if found is not DEALS:
+        return column, label
+    key = _DEAL_PLACE.format(col=column)
+    if group_by == "state":
+        label = _STATE_LABEL.format(col=_DEAL_PLACE.format(col="state_name"))
+    return key, label
+
+
+def _fixed_group(found: Entity | None, module: str | None, group_by: str) -> tuple[str, str]:
+    """The SQL key and label of a ``group_by`` key word. A place group
+    (CRX 11f) passed ``_check`` and ``_compute`` on the flag only."""
+    if module is None and found is not None and group_by in PLACE_GROUPS:
+        return _place_key(found, group_by)
+    return (MODULE_GROUPS if module is not None else GROUPS)[group_by], "NULL"
+
+
+async def _check_place_group(db: Any, found: Entity | None, group_by: str | None,
+                             overlay: Overlay | None) -> None:
+    """CRX 11f: a Mirror CRM and an overlay hold no place (11a), so there a
+    place group is the unknown group of before the slice."""
+    if group_by not in PLACE_GROUPS or found is None:
+        return
+    if overlay is not None or await is_mirror_mode(db, current_tenant()):
+        raise _unknown_group(group_by, GROUPS)
+
+
+def _state_labels(values: dict[str | None, Any]) -> dict[str, str]:
+    """The DataMeet name of each group of a state of India, so "karnataka"
+    reads "Karnataka". A state that is not of India keeps its stored name."""
+    out: dict[str, str] = {}
+    for key in values:
+        code = pd.india_state(key) if key else None
+        if key and code:
+            out[key] = pd.STATE_NAME[code]
+    return out
 
 
 def _core_pairs_refusal() -> HTTPException:
@@ -832,8 +919,12 @@ def _and(where: str, clause: str) -> str:
     return f"{where} AND {clause}" if where else f" WHERE {clause}"
 
 
-async def _labels(db: Any, entity: Entity, group_by: str) -> dict[str, str]:
-    """Key → name for the status and pipeline groups."""
+async def _labels(db: Any, entity: Entity, group_by: str,
+                  values: dict[str | None, Any] | None = None) -> dict[str, str]:
+    """Key → name for the status, pipeline and state groups. *values* are
+    the groups of a state (CRX 11f)."""
+    if group_by == "state":
+        return _state_labels(values or {})
     if group_by == "status" and entity.status_table:
         rows = (await db.execute(
             text(f"SELECT id, name FROM {entity.status_table}"), {},
@@ -1280,8 +1371,7 @@ async def _read(
         # Task 3127: a module group reads the one detoasted copy too.
         source = from_source(source, group.source)
     elif group_by is not None:
-        key_sql = (MODULE_GROUPS if module is not None else GROUPS)[group_by]
-        label_sql = "NULL"
+        key_sql, label_sql = _fixed_group(found, module, group_by)
     else:
         key_sql, label_sql, group_clause = "NULL", "NULL", ""
     # The fixed month groups read the zone too. A bound value, never text.
@@ -1360,7 +1450,7 @@ async def _read(
     labels = (
         # CRX 2b: a value is text that a stranger can type, so one short line.
         {name: one_line(name, 80) for name in values if name} if valued
-        else await _labels(db, found, group_by) if found and group_by else {}
+        else await _labels(db, found, group_by, values) if found and group_by else {}
     )
     order = (
         await _status_order(db, found) if found and group_by == "status" else {}
@@ -2246,6 +2336,7 @@ async def _compute(
                 await overlay_of(db, current_tenant(), SLOT_OF.get(found.slug))
                 if found is not None else None
             )
+            await _check_place_group(db, found, group_by, overlay)
             if overlay is not None and found is not None:
                 if fields:
                     raise _refuse(
