@@ -27,7 +27,7 @@ module holds the store of that step:
   (CH-TEAM-2d-2, migration 786). ``routes/workflows/channel_post_offer.py``
   calls them.
 * :func:`claim_report` and :func:`open_reports` hold the ledger half of the
-  report of a post at Act and report (CH-TEAM-2f, migration 788). The run
+  report of a post at Act and report (CH-TEAM-2f, migration 789). The run
   (``channel_post._report_sent``) and the sweep
   (``scheduler.scan_channel_reports``) take the same conditional UPDATE of
   ``reported_at``, so exactly one of them files the report.
@@ -191,7 +191,7 @@ UPDATE team_channel_posts
 RETURNING id
 """
 
-# ── CH-TEAM-2f: the report of a post at Act and report (migration 788) ──
+# ── CH-TEAM-2f: the report of a post at Act and report (migration 789) ──
 
 #: The open rows of Act and report: the report is not filed yet.
 _REPORT_OPEN_SQL = (

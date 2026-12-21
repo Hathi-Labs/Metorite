@@ -1,5 +1,5 @@
 -- ============================================================================
--- 788_team_channel_posts_reported_at.sql — the mark of the report of a post
+-- 789_team_channel_posts_reported_at.sql — the mark of the report of a post
 -- at Act and report on the post ledger (CH-TEAM-2f, task 6333).
 --
 -- What:

@@ -60,7 +60,7 @@ report never runs a second time, because ``park.file_owner_report`` has no
 idempotency key. Mira's offer (``channel_post_offer.py``) still runs inside
 the node budget, and :func:`after_send_window` gives it its window.
 
-**A restart never loses the report (CH-TEAM-2f, task 6333, migration 788).**
+**A restart never loses the report (CH-TEAM-2f, task 6333, migration 789).**
 :func:`_report_sent` first takes ``posts.claim_report``, in the same
 transaction as ``park.file_owner_report``. No claim, no report. A fault rolls
 back the claim and the report together, so the row stays open. A hard crash
