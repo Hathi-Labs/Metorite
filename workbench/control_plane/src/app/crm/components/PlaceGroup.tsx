@@ -10,6 +10,9 @@
  * (`places.plan_place`). The save sends the four inputs as `place`, and the
  * gateway fills the district and the point.
  *
+ * The City box asks `GET /crm/places/lookup?q=` for the cities of what the member types
+ * (`CityInput`). A pick fills the city, the state and the country.
+ *
  * The note line has one height in each state (M1): empty, looking up, filled,
  * refused with the gateway's words, and failed with "Try again". It is one
  * `role="status"` region (M9). A newer PIN drops the answer of an older one
@@ -27,6 +30,7 @@ import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 
 import * as api from "../lib/api";
+import CityInput from "./CityInput";
 import { CrmError } from "../lib/api";
 import {
   INDIA,
@@ -38,6 +42,7 @@ import {
   editPlace,
   fillFromPin,
   lookupRefusal,
+  pickCity,
   pinDigits,
   pinNote,
   wantsLookup,
@@ -204,13 +209,15 @@ export default function PlaceGroup({
         </div>
         <label className="block min-w-0">
           <span className={LABEL}>City</span>
-          <Input
-            inputSize="sm"
+          <CityInput
             value={value.city}
-            maxLength={100}
-            autoComplete="address-level2"
+            country={value.country_code}
             disabled={disabled}
-            onChange={(event) => set("city", event.target.value)}
+            onType={(next) => set("city", next)}
+            onPick={(hit) => {
+              setTyped((was) => new Set(was).add("city").add("country_code").add("state_name"));
+              onChange(pickCity(latest.current, hit));
+            }}
           />
         </label>
         <label className="block min-w-0">
@@ -221,7 +228,7 @@ export default function PlaceGroup({
             maxLength={12}
             inputMode={india ? "numeric" : "text"}
             autoComplete="postal-code"
-            placeholder={india ? "560066" : undefined}
+            placeholder={india ? "e.g. 560001" : undefined}
             aria-invalid={lookup.kind === "refused" || undefined}
             aria-describedby={noteId}
             disabled={disabled}

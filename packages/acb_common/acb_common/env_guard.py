@@ -247,6 +247,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # owner writes it (work_plan.md §6 D4). The name has no `TOOL_` prefix, so
     # no prefix covers it.
     "SPECIALISTS_RETIRED_ORGS",
+    # Task 6390 (AROH-GEMINI 3): the orgs whose spreadsheet export lifts a
+    # nested "filters" object of a query source. It changes what a tool
+    # sends, so only the operator writes it.
+    "SPREADSHEET_NESTED_FILTERS_ORGS",
     # PAR-8b (chat_parity.md section 6.4): the orgs whose main assistant holds the
     # five Home tools. They join each request, so only the owner writes it.
     "HOME_TOOLS_ORGS",
@@ -343,6 +347,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # files. A wrong folder serves files to the public, so only the owner
     # writes them.
     "LINK_DOWNLOAD_ON", "CONNECTOR_DIST_DIR",
+    # CONN-11f: LINK_DOWNLOAD_MACOS_ON adds the macOS package to that public
+    # download. The owner writes it, as for LINK_DOWNLOAD_ON.
+    "LINK_DOWNLOAD_MACOS_ON",
     # WS-LNK LCJ-1: CONNECT_GUIDE_ORGS shows the guided connect dialogs of a
     # local connector in the Add menu of an org. The owner previews them
     # first, so only the owner writes it.
@@ -397,6 +404,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # with one retry. It changes the time and the reach of each turn, so only
     # the operator writes it.
     "MCP_CONNECT_RETRY_ORGS",
+    # Task 6410: the orgs whose chat reuses the tools/list answer of an MCP
+    # server for 300 s. It changes what each turn sends to the server, so only
+    # the operator writes it.
+    "MCP_LIST_CACHE_ORGS",
     # FS-5b (task 5873, D264): the orgs whose keyword mail read takes its
     # candidates from the GIN index, through the one SECURITY DEFINER
     # function of migration 670. It moves a tenant read, so only the
@@ -576,6 +587,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     "TEAM_CHATS_CONNECT_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
+    # AROH-WA (task 6398): WA_BUILD, WA_APP_ENV and WA_UNIT_DROPINS steer the
+    # root install of the link service. Only the Aroh deploy sets them, so
+    # only the operator writes them.
+    "WA_BUILD", "WA_APP_ENV", "WA_UNIT_DROPINS",
     # WS-MCP MCP-P1b-1: APP_REQUESTS_ORGS opens the approval store of the app
     # door for an org. A request waits for a member and can then run, so only
     # the owner writes it.

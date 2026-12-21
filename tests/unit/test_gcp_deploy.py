@@ -1016,9 +1016,12 @@ EDGE_ENV = ENV / "agent_edge.env.template"
 EDGE_ALLOWED = {
     "DATABASE_URL", "PGSSLROOTCERT", "DB_POOL_SIZE", "DB_MAX_OVERFLOW",
     "AGENT_ISSUER", "AGENT_RESOURCE", "AGENT_AUTHORIZE_URL", "APP_PUBLIC_URL", "BRAND",
+    # CONN-11d and CONN-11e (tasks 6375, 6376): the edge is on.
+    "AGENT_ACCESS_ENABLED", "AGENT_EDGE_SIGNING_KEY", "REDIS_URL", "LINK_CONNECTOR_ORGS",
+    "CONNECTOR_DIST_DIR", "LINK_DOWNLOAD_ON",
 }
 EDGE_FORBIDDEN = {
-    "AGENT_ACCESS_ENABLED", "AGENT_EDGE_SIGNING_KEY", "AGENT_EDGE_SIGNING_KEY_PREVIOUS",
+    "AGENT_EDGE_SIGNING_KEY_PREVIOUS",
     "GATEWAY_INTERNAL_TOKEN", "LITELLM_MASTER_KEY", "ACB_MASTER_KEY", "GATEWAY_SESSION_SECRET",
     "PGPASSWORD", "AGENT_ACCESS_WRITES_ENABLED", "DB_SYNC_POOL_SIZE", "DB_SYNC_MAX_OVERFLOW",
 }
@@ -1027,14 +1030,18 @@ EDGE_FORBIDDEN = {
 def test_the_edge_env_holds_only_its_names():
     names = _names(_read(EDGE_ENV), commented=False)
     assert set(names) == EDGE_ALLOWED
+    # The edge is on (CONN-11d), for every org (owner decision, 2026-12-17).
+    assert names["AGENT_ACCESS_ENABLED"] == "true"
+    assert names["LINK_CONNECTOR_ORGS"] == "*"
     # Not even a commented line names a forbidden setting with a value.
     every = _names(_read(EDGE_ENV), commented=True)
     assert not EDGE_FORBIDDEN & set(every)
     assert not any(n.endswith("_API_KEY") for n in every), "no provider key in the edge env"
-    # Only the DSN reads a secret, and it is the one of the gateway.
+    # Two secrets only: the DSN password of the gateway, and the signing key of
+    # the edge. The key is optional, so a missing secret renders blank (fail closed).
     body = "\n".join(ln for ln in _read(EDGE_ENV).splitlines() if not ln.lstrip().startswith("#"))
     secrets = {arg for kind, arg in PLACEHOLDER.findall(body) if kind.startswith("secret")}
-    assert secrets == {"db-app-password"}
+    assert secrets == {"db-app-password", "agent-edge-signing-key"}
 
 
 def test_the_edge_uses_the_gateway_dsn_and_one_connection():
@@ -1087,11 +1094,17 @@ def test_the_dark_fence_catches_each_form():
 
 
 def test_no_deploy_gcp_file_turns_agent_access_on():
+    # CONN-11d: the edge is on, and ONLY its own env template says so. Any other
+    # file that turns agent access on is a second switch, and a defect.
     files = [p for p in sorted(GCP.rglob("*")) if p.is_file()]
     files.append(HOSTINGER / "acb-agent-edge.service")
     files += sorted(p for p in (HOSTINGER / "acb-agent-edge.service.d").rglob("*") if p.is_file())
-    hits = {str(p.relative_to(ROOT)): h for p in files if (h := _agent_access_hits(_read(p), p.suffix))}
-    assert not hits, f"a file turns agent access on, and the edge must stay dark: {hits}"
+    # A line that only READS the flag, as deploy.sh does to choose its probe, is no switch.
+    hits = {str(p.relative_to(ROOT)): h for p in files
+            if p != EDGE_ENV and (h := [ln for ln in _agent_access_hits(_read(p), p.suffix)
+                                        if "(val AGENT_ACCESS_ENABLED" not in ln])}
+    assert not hits, f"a file other than the edge env turns agent access on: {hits}"
+    assert _agent_access_hits(_read(EDGE_ENV), EDGE_ENV.suffix), "the edge env must turn it on"
 
 
 def test_caddy_serves_the_mcp_host_to_the_edge():
@@ -1140,24 +1153,28 @@ def test_deploy_checks_the_edge_before_anything_changes():
     assert "-H 'Metadata-Flavor: Google' http://169.254.169.254/" in deploy
 
 
-def test_deploy_restarts_the_dark_edge_last_and_goes_on():
+def test_deploy_restarts_the_edge_right_after_the_gateway_and_fails_closed():
     deploy = _read(GCP / "deploy.sh")
-    console = deploy.index("wait_ready acb-operator-console http://127.0.0.1:3002/ 90")
+    gateway = deploy.index("wait_ready acb-gateway http://127.0.0.1:8080/health")
     restart = deploy.index("systemctl restart acb-agent-edge.service")
+    console = deploy.index("wait_ready acb-operator-console http://127.0.0.1:3002/ 90")
     seed = deploy.index("# ── 8. The demo seed")
-    assert deploy.index("wait_ready acb-gateway http://127.0.0.1:8080/health") < console < restart < seed
+    # The edge restarts right after the gateway, before the two surfaces of people.
+    assert gateway < restart < console < seed
     assert deploy.count("systemctl restart acb-agent-edge.service") == 1
-    block = deploy[restart:seed]
+    block = deploy[restart:console]
     assert "edge_url=http://127.0.0.1:8091/.well-known/oauth-authorization-server" in deploy
-    # A 404 counts as up: the dark edge answers 404 on every route.
-    assert '[[ "$edge_code" =~ ^[234][0-9][0-9]$ ]]' in block
-    # While the edge is dark, its failure does not stop the deploy.
-    assert "fail " not in block and "wait_up " not in block and "wait_ready " not in block
+    # With the flag on, only a 200 counts as up. Dark, a 2xx to 4xx still did.
+    assert "edge_want='^200$'" in deploy and "edge_want='^[234][0-9][0-9]$'" in deploy
+    assert '[[ "$edge_code" =~ $edge_want ]]' in block
+    # The edge fails closed, and the metadata key aroh-edge-required turns that off.
+    assert "aroh-edge-required" in deploy
+    assert 'fail "acb-agent-edge did not come up' in block
     assert "journalctl -u acb-agent-edge" in block
     assert "printf 'AROH-EDGE state=%s http=%s\\n' \"$edge_state\"" in block
-    # The comment says what must change when agent access turns on.
+    # The comment says the edge restarts right after the gateway and fails closed.
     head = deploy[deploy.index("# The MCP edge (AROH-7b"):restart]
-    assert "must stop" in head and "right after the" in head
+    assert "RIGHT AFTER" in head and "FAILS CLOSED" in head
 
 
 def test_deploy_prints_the_edge_evidence():

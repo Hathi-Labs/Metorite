@@ -16,6 +16,8 @@ import {
   linkFlagOf,
   linkDownloadOf,
   downloadUrl,
+  linkDownloadMacosOf,
+  macosDownloadUrl,
   approveBlock,
   countdown,
   editForm,
@@ -392,6 +394,19 @@ describe("the download signal and address (LNK-5)", () => {
   it("builds the address on the public host of the link door", () => {
     const b = { key: "metorite", mcp_host: "mcp.example.test" } as Parameters<typeof downloadUrl>[0];
     expect(downloadUrl(b)).toBe("https://mcp.example.test/connectors/download/installer");
+  });
+  it("reads the second boolean of the connections read", () => {
+    expect(linkDownloadMacosOf({ link_download_macos: true })).toBe(true);
+    expect(linkDownloadMacosOf({ link_download_macos: "true" })).toBe(false);
+    expect(linkDownloadMacosOf({ link_download: true })).toBe(false);
+    expect(linkDownloadMacosOf(null)).toBe(false);
+  });
+  it("drops a query or a hash from the macOS address", () => {
+    expect(macosDownloadUrl("https://h.test/connectors/download/installer?x=1#y")).toBe("https://h.test/connectors/download/installer-macos");
+  });
+  it("builds the macOS address beside the Windows one", () => {
+    const b = { key: "metorite", mcp_host: "mcp.example.test" } as Parameters<typeof downloadUrl>[0];
+    expect(macosDownloadUrl(downloadUrl(b) as string)).toBe("https://mcp.example.test/connectors/download/installer-macos");
   });
   it("gives no address when the brand has no public host", () => {
     const b = { key: "aroh", mcp_host: "" } as Parameters<typeof downloadUrl>[0];

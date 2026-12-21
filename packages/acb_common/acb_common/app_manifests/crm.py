@@ -248,14 +248,15 @@ _LEAD_ASSIGN = (
 _PLACES = (
     "CRX 11a: the record form asks for the place of one PIN code, or for the cities that "
     "start with some letters, while a person types. The record write fills the same place "
-    "from the same files, so a chat turn needs no lookup. No door reaches this route."
+    "from the same files, so a chat turn needs no lookup: create_lead and crm_update_record "
+    "take a place (CRX 11a-c). No door reaches this route."
 )
 #: CRX 11d (task 6243): the points of the Map layout, behind CRM_MAP_ORGS.
 _MAP = (
     "CRX 11d: the Map layout draws the places of the filtered list as pins and bubbles, and "
     "the screen needs the points of the view. These are the same records as the list with the "
-    "same filters, and the chat reads the list. The chat has no place filter yet (an 11a "
-    "follow-up), so it cannot count by place. No door reaches this route."
+    "same filters, and the chat reads the list. The chat counts by place with the place "
+    "filters of search_crm (CRX 11a-c). No door reaches this route."
 )
 #: STU-MAPS MAPS-1b-i (task 6256): the points of the records that the chat names,
 #: behind MAPS_ORGS and CRM_PLACES_ORGS. The chat tool ``show_map`` reads it.

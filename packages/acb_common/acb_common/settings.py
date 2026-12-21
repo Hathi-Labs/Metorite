@@ -1841,6 +1841,17 @@ class Settings(FlagRegistry):
     # Fence: tests/unit/test_run_cap.py.
     chat_max_runs_per_member: int = 5
 
+    # ── The limits of one chat answer (task 6367, Aroh) ─────────────────────
+    #
+    # `CHAT_STEP_LIMIT`, default 20: the model requests of one answer, the
+    # root run and each sub-run together. `CHAT_SPEND_LIMIT_USD`, default
+    # 0.50: the USD of one answer. Each acts only for an org of its list in
+    # flag_registry.py (`CHAT_STEP_LIMIT_ORGS`, `CHAT_SPEND_LIMIT_ORGS`). The
+    # readers are `orchestrator.answer_limits.step_limit` and `spend_limit_usd`.
+    # A restart applies a change. Fence: tests/unit/test_chat_runaway.py.
+    chat_step_limit: int = 20
+    chat_spend_limit_usd: float = 0.50
+
     # Copilot SDK chat (coworker sessions via /copilot/chat)
     # Auth order: LITELLM_MASTER_KEY → gateway /v1  |  GITHUB_TOKEN → api.githubcopilot.com
     # Model must be available in whichever provider is active.
@@ -2320,7 +2331,10 @@ class Settings(FlagRegistry):
     # the edge env. 🔴 A flip on a box is gate `enforcement-flip`, and the place
     # that serves the files is the owner's choice (LNK-Q4).
     # Fence: tests/unit/test_connector_download.py.
+    # CONN-11f (task 6377): `link_download_macos_on` opens the macOS package
+    # route too. It counts only while `link_download_on` is on. Default OFF.
     link_download_on: bool = False
+    link_download_macos_on: bool = False
     connector_dist_dir: str = ""
 
     # STU-B2c-1, the direct proof of a Studio write (`ai_studio.md` §20.4).

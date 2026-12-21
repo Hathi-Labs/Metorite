@@ -294,6 +294,8 @@ def _cell(entity: Entity, key: str, row: dict[str, Any]) -> Any:
         return " ".join(
             part for part in (row.get("first_name"), row.get("last_name")) if part
         )
+    if key == "place":
+        return places.export_cell(row.get("place"))
     return row.get(key)
 
 
@@ -441,6 +443,8 @@ async def _export(
     columns and the same rows."""
     async with _tenant_session() as db:
         exported = await read_filtered(db, entity, params, user)
+        # CRX 11a-c: a Place column when the org has places.
+        has_place = await places.read_for_export(db, entity, exported)
         extra = await custom_columns(db, entity)
         # CRM-Q17a-1: None outside CRM_FILL_RANK_ORGS, so the file keeps each column.
         empty = set(await empty_columns(
@@ -451,6 +455,8 @@ async def _export(
         c for c in COLUMNS[entity.slug]
         if c[0] not in empty or not _blank_in_each(entity, c[0], exported)
     )
+    if has_place:
+        columns = places.export_columns(columns)
     if fmt == "xlsx":
         # Task 4139: the same header and rows, through the one XLSX writer.
         return xlsx_export.list_workbook(

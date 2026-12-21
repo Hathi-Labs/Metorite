@@ -19,6 +19,7 @@ import {
   type DeskCheck,
   type PushPromptPanelProps,
 } from "./PushPromptSheet";
+import { copyAddress } from "@/components/PushCopyAddress";
 import { deskAskKey, localDay } from "@/lib/pushPrompt";
 
 type El = ReactElement<Record<string, unknown>>;
@@ -278,5 +279,26 @@ describe("applyDeskVerdict", () => {
   it("the sheet acts on its check through this one function", () => {
     const src = readFileSync(new URL("./PushPromptSheet.tsx", import.meta.url), "utf8");
     expect(src).toContain("applyDeskVerdict(verdict, { email, store, now: new Date(), show: setKind });");
+  });
+});
+
+describe("a failure that names a browser address (task 6379)", () => {
+  it("draws the note and a Copy button, on the card and the sheet", () => {
+    for (const kind of ["desk", "turn-on"] as const) {
+      const { html } = setup({ kind, note: "Open brave://settings/privacy.", copy: "brave://settings/privacy" });
+      expect(html).toContain("Open brave://settings/privacy.");
+      expect(html).toContain("Copy address");
+    }
+    expect(setup({ note: "No address here." }).html).not.toContain("Copy address");
+  });
+
+  it("copyAddress writes the address, and answers false on a refusal", async () => {
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    expect(await copyAddress("brave://settings/privacy")).toBe(true);
+    expect(writeText).toHaveBeenCalledWith("brave://settings/privacy");
+    writeText.mockRejectedValueOnce(new Error("no"));
+    expect(await copyAddress("x")).toBe(false);
+    vi.unstubAllGlobals();
   });
 });

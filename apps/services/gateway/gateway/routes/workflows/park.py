@@ -55,6 +55,11 @@ org (``routes/workflows/channel_post.py``). The caller passes a
 decision payload binds :data:`POST_DIGEST`. The step reads it again with
 :func:`approved_post_digest` before the send.
 
+**The report (CH-TEAM-2c).** :func:`file_owner_report` makes one private
+task for the owner on the same seam, with ``announce=False``: the report of a
+post at Act and report, and the report of a level that went back to Ask each
+run.
+
 **No score for any person (ALN-Q5).** Nothing here counts, groups or ranks a
 person.
 
@@ -695,6 +700,38 @@ async def _tell_expired(
             )
     except Exception as exc:  # the end of the run commits without the tell
         _log.warning("workflows.parked_tell_failed", error=type(exc).__name__)
+
+
+async def file_owner_report(db: Any, *, owner: str, title: str, description: str) -> str:
+    """One private report task in the owner's personal project, on *db*
+    (CH-TEAM-2c, D131.3 and D131.6).
+
+    The report of a post at Act and report, and the report of a level that
+    went back to Ask each run. It takes the seam of the park:
+    ``create_personal_task(..., announce=False)``, so no ``pm.task.created``
+    event starts a workflow that could post and report again with no end.
+    Nothing here commits. The caller calls :func:`bump_owner_my_day` after
+    its commit. Returns the task id.
+    """
+    from gateway.routes.projects.core import load_default_status
+    from gateway.routes.projects.personal import (
+        create_personal_task,
+        ensure_personal_project,
+    )
+
+    who = str(owner or "").strip().lower()
+    if "@" not in who:
+        raise ParkRefused("no_owner")
+    project = await ensure_personal_project(db, who)
+    project_id = str(project.id)
+    status = await load_default_status(db, project_id)
+    task = await create_personal_task(
+        db, who, project_id, project_id, str(status.id),
+        {"title": _clip(title, QUESTION_MAX), "description": description,
+         "source": "automation"},
+        announce=False,
+    )
+    return str(task.id)
 
 
 async def bump_owner_my_day(organization_id: str, owner: str) -> None:

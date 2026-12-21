@@ -129,6 +129,6 @@ describe("the download button of the app bar (CONN-10b, task 6330)", () => {
     const { join } = await import("node:path");
     const page = readFileSync(join(__dirname, "../page.tsx"), "utf-8");
     expect(page).toMatch(/const downloadHref = linkOn && downloadFlag\.data === true \? downloadUrl\(\) : null;/);
-    expect(page).toMatch(/<ConnectorDownloadButton href=\{downloadHref\} \/>/);
+    expect(page).toMatch(/<ConnectorDownloadButton href=\{downloadHref\} macos=\{macosOn\} \/>/);
   });
 });

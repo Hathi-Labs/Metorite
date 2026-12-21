@@ -314,6 +314,21 @@ async def _stamp(request: httpx.Request) -> None:
         pass
 
 
+async def _learn_served(response: httpx.Response) -> None:
+    """The response hook. Task 6391: keep the family of the served model.
+
+    It only reads the headers of a LiteLLM proxy answer
+    (``acb_llm.served_family``). It changes no request and no answer, and it
+    swallows its own failures.
+    """
+    try:
+        from acb_llm.served_family import learn_from_headers
+
+        learn_from_headers(response.headers)
+    except Exception:
+        pass
+
+
 def attributed_openai(
     *,
     base_url: str,
@@ -350,13 +365,21 @@ def attributed_openai(
     import openai
     from acb_common._log import chat_agent_label
 
+    from acb_llm.budget_stop import BudgetStopTransport
     from acb_llm.ride_through import RideThroughTransport
 
     headers = dict(default_headers) if default_headers is not None else None
     if headers and headers.get(AGENT):
         headers[AGENT] = chat_agent_label(headers[AGENT])
-    http_client = openai.DefaultAsyncHttpxClient(event_hooks={"request": [_stamp]})
-    http_client._transport = RideThroughTransport(http_client._transport)
+    http_client = openai.DefaultAsyncHttpxClient(
+        event_hooks={"request": [_stamp], "response": [_learn_served]},
+    )
+    # Task 6368: after a budget refusal, each send of the turn gets the same
+    # refusal here, and no byte leaves the process. It sits inside the
+    # ride-through, because a local refusal is an answer and is passed on.
+    http_client._transport = RideThroughTransport(
+        BudgetStopTransport(http_client._transport),
+    )
     return openai.AsyncOpenAI(
         base_url=base_url,
         api_key=api_key,

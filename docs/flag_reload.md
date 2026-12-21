@@ -441,6 +441,14 @@ each trash, before each new-mail card, in each `draft_reply` and in each `edit_d
 reload applies at once. A flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`CHAT_EMPTY_CLOSE_ORGS` turns on the closing call of an empty native turn
+(task 6369). For each listed org, a native run that did tool work and wrote
+no text calls the model once more, with tools off. The member gets that answer,
+and the "Say continue" line goes out only when the call fails. `*` lists every
+org, and the default is empty. Its one reader is
+`orchestrator.chat_empty_close.chat_empty_close_on`. The executor asks it at
+the end of each such run, so a reload applies to the next run.
+
 `CHAT_FOCUS_ORGS` turns on the item in focus of a chat
 (`chat_failure_modes.md` §6 row HRD-11a). For each listed org, the chat keeps
 the email or the Projects task that a tool call read or acted on last. The
@@ -478,6 +486,17 @@ Empty gives each prompt of before, byte for byte.
 Its one reader is `gateway.routes.agent_guidance.chat_guidance_allowed`. The
 executor asks it at the start of each turn, and the block asks it again. So a
 reload applies to the next turn. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`CHAT_HANDOFF_GUARD_ORGS` turns on the hand-off guard of a chat turn
+(task 6367). For each listed org, the specialist tools and
+`delegate_to_agent` ask the cycle and depth rule of `call_agent`. The chain
+of a turn starts at the root agent, so no sub-run calls `orchestrator` or
+an ancestor. The depth counts the first hand-off.
+
+`*` lists every org, and the default is empty. Empty gives each hand-off of
+before. Its one reader is `acb_skills.agent_tools.handoff_guard_on`. Each
+hand-off asks it, so a reload applies to the next hand-off. Aroh turns it on
+in `deploy/gcp/env/app.env.template`.
 
 `CHAT_JOIN_SHADOW_ORGS` turns on the shadow join log
 (`chat_organization.md` §7, CO-4). For each listed org, the first message of
@@ -699,6 +718,30 @@ The same id with other words gets 409 `send_id_reused`.
 it. Its one reader is `orchestrator.send_once.send_once_on`. The run route
 asks it at each send, so a reload applies to the next send. A flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`CHAT_SPEND_LIMIT_ORGS` turns on the spend limit of one chat answer
+(task 6367). For each listed org, the root run and each sub-run of one
+chat answer add the USD of each model response to one sum. A workflow, a
+batch run and a background run count nothing. At
+`CHAT_SPEND_LIMIT_USD` (default 0.50) or above, each next request goes out
+with `tool_choice` "none", so each run writes its closing answer.
+
+`*` lists every org, and the default is empty. Its one reader is
+`orchestrator.answer_limits.spend_limit_on`. Each run asks it, so a reload
+applies to the next run. A reload does not apply `CHAT_SPEND_LIMIT_USD`. A
+restart does.
+
+`CHAT_STEP_LIMIT_ORGS` turns on the step limit of one chat answer (task 6367).
+For each listed org, the root run and each sub-run of one chat answer count
+their model requests in one count. A workflow, a batch run and a background
+run count nothing. After `CHAT_STEP_LIMIT` (default 20) requests,
+each next request goes out with `tool_choice` "none". A tool call that still
+comes does not run.
+
+`*` lists every org, and the default is empty. Its one reader is
+`orchestrator.answer_limits.step_limit_on`. Each run asks it, so a reload
+applies to the next run. A reload does not apply `CHAT_STEP_LIMIT`. A
+restart does. Aroh turns it on in `deploy/gcp/env/app.env.template`.
 
 `CHAT_STEP_NARRATION_ORGS` turns on the step lines of a long chat turn
 (`projects_ai_chat.md` §24.13, task 5843). For each listed org, a web chat
@@ -1726,6 +1769,20 @@ start. So set the same value in the env file of both units, reload
 `acb-gateway`, and restart `acb-agent-edge`. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`MCP_LIST_CACHE_ORGS` keeps the `tools/list` answer of each MCP server of a
+chat in the memory of the process for 300 s (task 6410). The first load of a
+later run of the same org and the same server config takes it, so the connect
+waits for `initialize` only, and sends no ping and no list. A server with a skill pin
+and a `link` row always read the live list. The cache key holds the org, so
+one org never reads the list of another. One `mcp.list_cache` line names the
+server, the hit and the ms of the connect.
+
+`*` lists every org, and the default is empty. Empty keeps the old path, and
+nothing reads or writes the cache. Its one reader is
+`orchestrator._maf_mcp.list_cache_org_allowed`, which `attach_mcp_tools` asks
+on each turn, on the run's org. A reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `MCP_MAIL_PRECEDENCE_ORGS` turns on the precedence rule of a connected server
 over a sticky mail pack (`chat_connected_systems.md` §3.4, CSY-4). For each
 listed org, a turn whose words name an attachable MCP server evicts each sticky
@@ -2496,6 +2553,13 @@ runs and posts only when `TEAM_CHANNELS_ORGS`, `DECISIONS_ORGS` and
 no `channel_post` entry, and a publish, a rollback or a run with the step is
 refused. The pause route `/admin/team-channel-posts/pause` answers 404 off the
 flag. Each call asks the lists again, so a reload applies at once.
+
+CH-TEAM-2c (task 6009) adds no flag. The level route
+`/workflows/{id}/channel-posts/{node}/level` answers 404 while
+`channel_post.org_allowed` refuses the org. The cap route
+`/admin/team-channel-posts/level-cap` answers 404 off `TEAM_CHANNELS_ORGS`.
+A run reads the level and the cap only for an org that the three lists open.
+Each call asks the lists again, so a reload applies at once.
 
 `TEAM_CHATS_CONNECT_ORGS` opens Connect WhatsApp for each listed org
 (`team_chats.md` §7.12, D272). It needs `TEAM_CHATS_ORGS` too. On, an admin

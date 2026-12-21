@@ -10,6 +10,11 @@ production runbook). **Status:** built 2026-12-15, not yet run on a VM.
 minutes. `infra.sh release <sha>` builds the new commit beside the live one,
 then switches. It never restarts the VM.
 
+At the end of a redeploy, api does not answer for about 50 s more. The boot
+starts the units, and then `deploy.sh` restarts the gateway with no
+candidate (prod, 17 Dec). This adds to the outage of the reset, and a release
+never has it. The decision of task 6378 (17 Dec): no fix. Use `release`.
+
 ## 1. The commands
 
 Run them on the operator's machine, as a person who has signed gcloud in.
@@ -76,7 +81,13 @@ before it and the new one.
 ## 4. The order of `release.sh release <sha>`
 
 1. `release_dir.sh prepare`: the folder of the new sha.
-2. `bootstrap.sh`: the units and Caddy, as at a boot. ⚠️ Caddy restarts when
+2. `bootstrap.sh`: Caddy and the packages, as at a boot. It installs no
+   unit. It keeps the unit files of the new sha in
+   `/usr/local/lib/aroh/units/<sha>`. Each live unit gets the files of its
+   own folder when it starts in the switch. So a refusal or a rollback
+   keeps the unit files of the code that runs (task 6378).
+   ⚠️ The first release with this change saves the units installed then
+   as the set of the live sha. Check that no release was refused before it. ⚠️ Caddy restarts when
    its rendered file changed. That is the first release (the side ports).
    It is also the first release after each change of the template. Each
    restart is a blip of about 1 to 2 seconds on all sites.
@@ -173,7 +184,10 @@ said `switched` or `refused`. The probe found two gaps:
   took 1.15 seconds. The release that installed the new Caddyfile had one failed line
   at the Caddy restart, as §4 step 2 says.
 - The rollback took 92 seconds, not 30. The candidates start the whole stack
-  before the switch.
+  before the switch. The users see no downtime: the live units serve until
+  the candidates are healthy. The decision of task 6378 (17 Dec): keep it.
+  A warm copy of the last release would cut it to about 10 s. It costs about
+  2 GB of RAM. The simplest release path wins until Aroh is live.
 
 The account of the run could not write to Cloud Logging
 (`IAM_PERMISSION_DENIED`). The `AROH-*` lines are in the output of
@@ -276,7 +290,7 @@ When it shows nothing, do §9.4 once.
 
 | What you see | Do this |
 |---|---|
-| `state=refused` | The old sha serves. ⚠️ The units, Node and the Caddyfile of the refused sha stay installed (step 2 ran). If the refused sha changed a unit file, run `redeploy <live sha>` at a quiet time. Otherwise fix the build, then release again |
+| `state=refused` | The old sha serves, with its own unit files: step 2 only stores the units of the new sha (task 6378). ⚠️ Node and the Caddyfile of the refused sha stay installed (step 2 ran). Fix the build, then release again |
 | `state=rolled-back` | The new units did not start. The old sha serves. Read the lines of the run in the serial port: `gcloud compute instances get-serial-port-output aroh-prod-1 --zone=asia-south1-a --project=aroh-prod --port=1 \| grep 'aroh-release\['`, and run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh status` |
 | `state=switched`, but the new sha is bad | `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback`. It does no migration. ⚠️ On the FIRST release, the rollback goes to the adopted folder (§3). Use it only when the app-page check of §8 step 4 passed on the test VM. Otherwise use `redeploy <old sha>`, which has the old outage |
 | `state=failed-candidates-serve` | The candidates serve. Ask before the next act. The next release refuses until a person stops the candidates |
@@ -353,6 +367,27 @@ VM.
 | `infra.sh release <sha>` | The backup, then the release of §4 |
 | `infra.sh rollback` | The rollback of §6 |
 | `infra.sh status` | The live sha, the units, the disk, the memory and the last AROH-* lines (guest attribute `aroh-ops/status`) |
+| `infra.sh logs <since> [unit]` | The allow-listed events of one unit since `30m`, `6h` or up to `7d` (default `acb-gateway`). Only their numbers and a few plain words. Rows on serial port 2 (task 6365) |
+| `infra.sh sql <template>` | One fixed read-only query of `deploy/gcp/ops_sql/`: `agent_run_timings` or `agent_run_summary`. Rows on serial port 2 (task 6365) |
+| `infra.sh restart <unit>` | Restart one live `acb-*` unit, then wait for its health URL. It refuses while a release or its candidates run. The line `AROH-RESTART` on port 2 gives the state (task 6366) |
+| `infra.sh flags` | The flag names of the app `.env`, each with `on`, `off`, `all` or `n=<count>`. Read-only, and it never prints a value (task 6366) |
+
+⚠️ **`restart` stops the unit for its start time.** A restart of `acb-gateway`
+ends the chat runs in flight, and api answers 502 for 10 to 25 s. Use a
+release when you can. Report each production restart with its line.
+
+`flags` flips nothing. A flip stays OWNER-GATE, by `docs/flag_reload.md`.
+
+`logs` keeps only the events of `ops_logs.py`, which are the events of the
+Metorite eval. A field that lists names, such as `servers` or `tools`, leaves
+only its count and its sum, because a tenant chooses those names. Of each event it keeps the fields with a number. It also keeps
+a few named fields, such as `model` and `tier`, when the value is one plain word. An address, an id of a person and free text never
+pass. `sql` runs as `acb`, with only the `PG*` names of the app `.env`, in a
+read-only session and a `BEGIN READ ONLY` block.
+
+`agent_run` has FORCE row level security, so the
+script binds each organization in turn. A row shows the ordinal of its organization, never its id or name. A new query is a new file in
+`ops_sql/` and a new name in `release_request.py`, in a reviewed pull request.
 
 Each command writes an `AROH-OPS` line, with its id, command, operator, phase
 and rc, to the journal and to the serial port. The audit log of `setMetadata`
@@ -370,7 +405,7 @@ secret value comes out.
 already has root on the VM, through `startup-script` and a reset. The agent
 takes only the commands of its allow-list.
 
-**Later commands.** `logs`, `sql <template>`, `restart <unit>` and `flags`
-come in later slices of task 6362. Each one reaches the VM with an ordinary
+`logs` and `sql` end after 300 s. `sql` sends at most 3000 lines for all the
+organizations together, then the line `AROH-SQL-TRUNCATED`. Each one reaches the VM with an ordinary
 release, because the release installs the new agent. No second bootstrap is
 needed.
