@@ -421,6 +421,13 @@ and the sidebar counts.
 - **The needs view keeps its five kinds**: overdue, approval, due_today,
   notification and needs_reply (`KIND_ORDER`, `needs.py:159`). Its shape,
   order and caps do not change. Nothing in the bell changes.
+  ⚠️ **Correction, 2026-12-21 (APR-1, task 6424).** `KIND_ORDER` now holds
+  15 kinds (`needs.py:206`). The text "five kinds" and the anchor
+  `needs.py:159` are old.
+- **The approval mark (AROH-APR, `email_app_master_plan.md` §26).** With
+  `EMAIL_APPROVAL_ASK_ORGS` on, the email provider reads a marked thread
+  first. The shape, the order and the caps of the needs view stay. Only the
+  choice of the 15 rows changes (APR-3, task 6426).
 - **A new kind joins the needs view only by an amendment** of
   `navigation_shell.md` §7.2. The ticket that adds the kind names the
   amendment, and adds the kind to `KIND_ORDER`, to `NeedsKind` and to
@@ -546,7 +553,7 @@ catalogue in the PR that promotes Notes (H-21). Its link is
 
 | Kind | Signal | Why line | Body | Acts | AI | Phase |
 |---|---|---|---|---|---|---|
-| `needs_reply` | Today's provider | Template: "Asked yesterday at 4:12 PM." | The last message, 3 lines | Open thread, Snooze | None | MD-1 |
+| `needs_reply` | Today's provider | Template: "Asked yesterday at 4:12 PM." For a thread with the approval mark (`email_app_master_plan.md` §26, APR-3): "Asks for your approval. Asked yesterday at 4:12 PM." | The last message, 3 lines | Open thread, Snooze | None | MD-1 |
 | `reply_drafted` | `needs_reply` and a draft in `email_ai_drafts` (card B) | Template, plus the promise when the email app holds one for the thread | The full draft and its attachments. For a thread of 6 messages or more, the gist above it | "Review and send" (B), "Edit draft" | The draft is the email app's. The gist is a text composition (MD-6c) | MD-4 |
 | `promise_due` | A promise I made in sent mail falls due (card B's "You said you would send it by Friday") | Template from the promise | — | Done (A), Open thread | **None in My Day.** The email app's own detector found the promise and filed it as a task (`capture_email.py:1007`, `:1176`). The provider reads the open ones through `digest.promise_tasks`, which reads only a commitment task (§5.9 rule 10.1) | MD-3d, built |
 | `no_answer` | A mail I sent has waited longer than the mailbox's follow-up wait, 3 business days by default, and less than 30 days | Template | — | "Follow up" (opens the thread), Snooze | None. It reads the email app's AWAITING threads through `digest.awaiting_threads` | MD-3d, built |
@@ -1437,7 +1444,7 @@ score = base(kind) + urgency + weight + affinity − fatigue
 |---|---|---|
 | `base(kind)` | Code | A fixed number for each kind, in one table in `gateway/routes/shell/feed_rank.py`. Needs kinds start above information kinds |
 | `urgency` | Code | Grows as `urgent_at` comes near: +40 inside 2 h, +60 when passed. Overdue adds 2 for each day late, to 20 at most. A model never does date arithmetic |
-| `weight` | **`decide`**, `my_day.weight` (§10.3) | The level from 0 to 4, times 6. With no answer, or an answer under its gate, the old path sets it: the task's priority from the D78 matrix, +15 for a CRM customer, +10 for a promise |
+| `weight` | **`decide`**, `my_day.weight` (§10.3) | The level from 0 to 4, times 6. With no answer, or an answer under its gate, the old path sets it: the task's priority from the D78 matrix, +15 for a CRM customer, +10 for a promise. +6 for a thread with the approval mark (APR-3, `email_app_master_plan.md` §26.4). That term sits beside the promise term, outside `feed_decide.old_level` |
 | `affinity` | Code | From the member's own acts on this kind over 30 days: `(acted − not_useful) / shown × 20`, between −20 and +20. It is computed once each day, at day start |
 | `fatigue` | Code | −8 for each visit with no act, to −24 at most |
 
