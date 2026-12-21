@@ -213,16 +213,8 @@ _ON_CONFLICT_UPDATE = "".join((
 #: Only two ids of this form say that two mails differ. Python cuts an odd id.
 _USABLE_MESSAGE_ID = re.compile(r"<[^<>]+>")
 
-#: Task 5258 (DIG-7a, review P1 of 2026-12-17): the row takes the NEW
-#: Message-ID here, never NULL. The CHECK ``email_messages_not_empty_shell``
-#: (migration 787) reads each UPDATE, and an old mail with no sender, no
-#: subject and no recipient (spam) keeps only its id and date. Both NULL would
-#: fail the CHECK, and the sync of that mailbox would stop on each cycle. The
-#: thread goes NULL, so the upsert gives the new mail its own thread and never
-#: the thread of the old mail (task 5648).
 _EMPTY_OTHER_MAIL = """UPDATE email_messages
-   SET internet_message_id = :imid, thread_id = NULL,
-       body_text = NULL, body_html = NULL,
+   SET internet_message_id = NULL, body_text = NULL, body_html = NULL,
        snippet = NULL, unsubscribe_link = NULL, received_at = NULL,
        categories = '{}', snoozed_until = NULL, invite_tries = NULL,
        insights_at = NULL, insights_tries = 0, insights_busy_since = NULL
@@ -478,12 +470,7 @@ def _message_params(
         "body_text": body_text,
         "body_html": body_html,
         "snippet": msg.snippet[:200] if msg.snippet else "",
-        # DIG-7a (task 5258, §24.4): an attachment list counts, as it does in
-        # `refusal_class`. The CHECK `email_messages_not_empty_shell` reads
-        # only this column, so without it the database would refuse a mail
-        # with only an attachment that the seam keeps.
-        "has_attachments": bool(
-            msg.has_attachments or getattr(msg, "attachments", None)),
+        "has_attachments": msg.has_attachments,
         "is_read": msg.is_read,
         "is_starred": msg.is_starred,
         "is_flagged": msg.is_flagged,
