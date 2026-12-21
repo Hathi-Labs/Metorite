@@ -32,6 +32,13 @@ PR 4172 review P1-2, the kit follows the contract of the org that downloads it:
 * O12. ``build_studio_files`` stamps one fact for each org: ``test_the_kit_holds_the_stamp_of_the_org``.
 * O13. The route stamps the zip from the request, or not at all:
   ``test_the_route_stamps_the_contract_of_the_session_org``.
+
+STU-MAPS MAPS-4 (task 6252), the maps of the org:
+
+* O14. ``build_studio_files`` drops ``maps = bool(code_first and maps)``, or a map part goes to each org:
+  ``test_the_map_parts_follow_the_facts_of_the_org``.
+* O15. ``maps_section`` writes its own rule: ``test_agents_md_holds_the_one_map_rule``.
+* O16. The route drops ``maps_on``: ``test_the_route_stamps_the_map_facts_of_the_session_org``.
 """
 
 from __future__ import annotations
@@ -316,7 +323,7 @@ def test_the_tsconfig_checks_each_screen_of_pages():
 
 
 def _examples() -> dict[str, dict[str, str]]:
-    files = build_studio_files(code_first=True)
+    files = build_studio_files(code_first=True, maps=True)  # with maps, so the kit holds every example
     out: dict[str, dict[str, str]] = {}
     for path, body in files.items():
         if path.startswith("examples/"):
@@ -326,13 +333,13 @@ def _examples() -> dict[str, dict[str, str]]:
 
 
 def test_the_zip_holds_the_examples_with_a_code_screen():
-    """The two first examples, and each reference app of task 5554 (ten at most, so twelve in all)."""
+    """The three first examples (one with a map), and each reference app of task 5554 (twelve in all at most)."""
     from acb_common import studio_templates
 
     examples = _examples()
     assert 2 <= len(examples) <= 12, sorted(examples)
     assert set(studio_templates.CODE_TEMPLATE_IDS) <= set(examples), sorted(examples)
-    with zipfile.ZipFile(BytesIO(build_studio_kit_zip(code_first=True))) as zf:
+    with zipfile.ZipFile(BytesIO(build_studio_kit_zip(code_first=True, maps=True))) as zf:
         names = set(zf.namelist())
     for slug, folder in examples.items():
         assert {"app.json", "skill/SKILL.md"} <= set(folder), slug
@@ -388,12 +395,13 @@ def test_each_example_passes_the_import_check():
 
     for slug, folder in _examples().items():
         _, stored, _ = join_folder(folder)
-        assert screen_import_problems(stored, code_first=True) == [], slug
+        assert screen_import_problems(stored, code_first=True, maps=True) == [], slug
         specs = {site.spec for text in stored.values() for site in import_sites(text)}
         assert "@cc/ui/blocks" in specs, slug
         # P1-2: off the code-first fact, the check refuses each library, as the topic says.
         off = screen_import_problems(stored, code_first=False)
-        libraries = sorted(specs & {v["spec"] for v in screen_imports()["vendors"]})
+        every_library = screen_imports()["vendors"] + screen_imports()["dark_vendors"]
+        libraries = sorted(specs & {v["spec"] for v in every_library})
         assert [p["message"].split('"')[1] for p in off] == libraries, slug
     # One example shows a library of the list, and a second file of its screen.
     every = {site.spec for f in _examples().values() for p, t in f.items() if p.endswith((".ts", ".tsx"))
@@ -417,6 +425,49 @@ def test_the_kit_holds_the_stamp_of_the_org():
         assert "`kit.json`" in agents and "`codeFirst` is `false`" in agents
     with pytest.raises(TypeError):
         build_studio_files()  # each caller picks the contract
+
+
+def test_the_map_parts_follow_the_facts_of_the_org():
+    """MAPS-4. The map facts are off without ``codeFirst``, and the routes need the maps. Off, the prose, the package
+    and the examples name no map. The made files (types, mock, check) are the same for each org."""
+    off, on = build_studio_files(code_first=True), build_studio_files(code_first=True, maps=True)
+    assert {"types/maps.d.ts", "types/cc.d.ts", "mock/mapMock.ts"} <= set(on)
+    example = {p for p in on if p.startswith("examples/site-routes/")}
+    assert "examples/site-routes/pages/routes/index.tsx" in example
+    assert set(on) - set(off) == example
+    assert {p for p in off if off[p] != on[p]} == {KIT_STAMP, "AGENTS.md", "package.json", "SHA256SUMS"}
+    for path in ("AGENTS.md", "package.json"):
+        assert b"maplibre" not in off[path] and b"@cc/ui/maps" not in off[path] and b"MapView" not in off[path], path
+    package = json.loads(on["package.json"])["devDependencies"]
+    engine = {v["spec"]: v["version"] for v in screen_imports()["dark_vendors"] if v.get("source") != "kit"}
+    assert {k: v for k, v in package.items() if k not in json.loads(off["package.json"])["devDependencies"]} == engine
+    assert "@cc/ui/maps" not in package, "the map part is no npm package"
+    assert json.loads(on["tsconfig.json"])["compilerOptions"]["paths"]["@cc/ui/maps"] == ["./types/maps.d.ts"]
+    # The off twins: each one is the kit of an org with no map.
+    assert build_studio_files(code_first=True, maps_route=True) == off
+    assert build_studio_files(code_first=False, maps=True, maps_route=True) == build_studio_files(code_first=False)
+
+    def facts(**kw) -> tuple[bool, bool, bool]:
+        stamp = json.loads(build_studio_files(**kw)[KIT_STAMP])
+        return stamp["codeFirst"], stamp["maps"], stamp["mapsRoute"]
+
+    assert facts(code_first=True) == (True, False, False)
+    assert facts(code_first=True, maps=True) == (True, True, False)
+    assert facts(code_first=True, maps=True, maps_route=True) == (True, True, True)
+
+
+def test_agents_md_holds_the_one_map_rule():
+    """MAPS-4: the text of the rule, from the one constant that MAPS-1b-iii gives to Mira too."""
+    from acb_common.studio_map_rules import STUDIO_MAP_RULES
+
+    agents = build_studio_files(code_first=True, maps=True)["AGENTS.md"].decode("utf-8")
+    assert agents.count(STUDIO_MAP_RULES.strip()) == 1
+    assert len(STUDIO_MAP_RULES.split()) <= 80, "MAPS-1b D4: the rule holds at most 80 words"
+    types = (STUDIO_KIT_DIR / "types/maps.d.ts").read_text(encoding="utf-8")
+    for name in ("MapView", "useRoute", "RouteSummary"):
+        assert f"`{name}" in STUDIO_MAP_RULES and f"export declare function {name}(" in types, name
+    for prop in ("label", "height", "markers", "fit", "onMarkerClick", "routes"):
+        assert f"`{prop}" in STUDIO_MAP_RULES and re.search(rf"^    {prop}\??: ", types, re.M), prop
 
 
 def test_claude_md_and_gemini_md_point_to_agents_md():
@@ -452,7 +503,7 @@ _SECRET = re.compile(
 
 
 def test_the_zip_holds_no_token_no_address_and_no_org_data():
-    with zipfile.ZipFile(BytesIO(build_studio_kit_zip(code_first=True))) as zf:
+    with zipfile.ZipFile(BytesIO(build_studio_kit_zip(code_first=True, maps=True, maps_route=True))) as zf:
         for name in zf.namelist():
             text = zf.read(name).decode("utf-8")
             assert not _SECRET.search(text), f"{name} holds a secret or an id"
@@ -544,3 +595,19 @@ def test_the_tenant_comes_from_the_session(client, monkeypatch):
     c, _ = client
     monkeypatch.setattr(get_settings(), "studio_orgs", "22222222-2222-4222-8222-222222222222")
     assert c.get("/agent-kit/studio/app.zip?organization_id=22222222-2222-4222-8222-222222222222").status_code == 404
+
+
+@pytest.mark.parametrize(("maps", "route"), [(False, False), (True, False), (True, True)])
+def test_the_route_stamps_the_map_facts_of_the_session_org(client, monkeypatch, maps, route):
+    """MAPS-4: ``maps_on`` and ``route_on`` of the bound tenant, never a value of the request (R5)."""
+    c, _ = client
+    settings = get_settings()
+    monkeypatch.setattr(settings, "studio_orgs", ORG)
+    monkeypatch.setattr(settings, "studio_code_first_orgs", ORG)
+    monkeypatch.setattr(settings, "maps_orgs", ORG if maps else "22222222-2222-4222-8222-222222222222")
+    monkeypatch.setattr(settings, "maps_route_orgs", ORG if route else "")
+    res = c.get("/agent-kit/studio/app.zip?maps=true&mapsRoute=true")
+    with zipfile.ZipFile(BytesIO(res.content)) as zf:
+        stamp = json.loads(zf.read(KIT_STAMP))
+    assert (stamp["maps"], stamp["mapsRoute"]) == (maps, route)
+    assert res.content == build_studio_kit_zip(code_first=True, maps=maps, maps_route=route)

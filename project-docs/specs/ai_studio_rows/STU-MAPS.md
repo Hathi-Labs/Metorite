@@ -6,11 +6,13 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
+**Status (2026-12-21): MAPS-4, the outside kit, is built on the branch `maps-kit` (task 6252). The map parts of the kit stay dark behind `MAPS_ORGS` and `MAPS_ROUTE_ORGS` ("Built (MAPS-4)").**
+
 **Status (2026-12-21): MAPS-1b-ii, the districts of India, is built on the branch `maps-districts` (task 6298), dark behind `MAPS_ORGS`. City outlines are not built, because no clean source exists ("Built (1b-ii)").**
 
 **Status (2026-12-14): MAPS-2 slice B (D9, task 6297) is built on the branch `maps-2b`, dark. D10 waits for MAPS-1b-iii, which makes `_STUDIO_MAP_RULES`. `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). It holds MAPS-1a-i (PR 4561), MAPS-1a-ii (PR 4570), MAPS-CAP (PR 4579) and MAPS-2 slice A (PR 4586). All are dark, with no live call. MAPS-1b-i (PR 4587) merges with this text.**
 
-The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-1b-iii, D10 of MAPS-2 and MAPS-3 to MAPS-6 are not built.
+The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-1b-iii, D10 of MAPS-2, MAPS-3, MAPS-5 and MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has task 6256. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -348,7 +350,7 @@ Gate: AGENT-SAFE. The build ships dark behind `MAPS_ORGS`. The flip of `MAPS_ORG
   - `ScreenVendor` gets an optional field `source: "kit"`. `scripts/build-screen-runtime.mjs` bundles a kit source from the repo.
   - `screenVendors.test.ts` pins the sha256 of a kit source, in place of the pin from `package.json`.
 - Both entries carry `dark: "maps"`. `resolveImport` refuses a dark entry with plain words when the fact is off.
-- `scripts/build-studio-kit.mjs` leaves a dark entry out of `screen_imports.json`. So the outside kit does not change here, and MAPS-4 adds the entries.
+- `scripts/build-studio-kit.mjs` leaves a dark entry out of `screen_imports.json`. So the outside kit does not change here. MAPS-4 adds the entries in the key `dark_vendors`.
 - The gateway reads `screen_imports.json` in the import check of the two folder check routes (`gateway/studio/screen_imports.py`). So until MAPS-4, those two routes refuse the map imports. Rung 1 does not use them. Mira checks a screen with `studio_check_screen`, which reads the compile of the browser.
 - The refusal words of `resolveImport` name only the libraries that the org may import. So an org off the fact reads the same words as the server port. Fence: `tests/unit/test_studio_screen_imports.py`.
 - A kit part imports no vendor library (the note in `kit/charts.tsx`). So the map lives in `@cc/ui/maps`, and never in `@cc/ui/blocks`.
@@ -1095,6 +1097,22 @@ Gate: AGENT-SAFE. No flag of its own. A map in an outside app still needs `MAPS_
 
 - The check routes then take the map imports for an org on the fact only. The check must read the fact of the session, as it reads `code_first_on` today.
 - A coding agent can write a map that works in the mock door and fails on real tiles. The mock tile is blank, so the preview in Studio is the real check.
+
+### Built (MAPS-4), 2026-12-21
+
+MAPS-4 is built on the branch `maps-kit` (task 6252). It adds no flag and no migration. No test and no run called the route service.
+
+- **What is built.** Done-when 1 to 4. The kit holds `types/maps.d.ts`, `mock/mapMock.ts` and the lane `cc.maps` in `types/cc.d.ts`. The example app is `examples/site-routes/`.
+- **How a dark entry is gated.** `build-studio-kit.mjs` writes the two map imports to the key `dark_vendors` of `screen_imports.json`, with `dark: "maps"`. The key `vendors` holds only the open libraries, so a reader that does not ask the fact opens no map.
+  - The two check routes pass `maps_on` of the session org to `screen_import_problems`. Off the flag, or off code first, each map import is refused.
+  - The kit route stamps `kit.json` with `maps` and `mapsRoute` of the session org. `npm run check` and the mock door read the stamp. A missing fact reads as off.
+  - Off the flag, `AGENTS.md`, `package.json` and the examples name no map.
+  - Seven files are the same for each org, so they name maps with the flag off too. They are `types/maps.d.ts`, `types/cc.d.ts`, `mock/door.ts`, `mock/mapMock.ts`, `check/screen-compile.mjs`, `screen_imports.json` and `tsconfig.json`.
+- **The caps and the key.** An outside app runs in the same frame as each Studio screen. So it uses the lane of MAPS-1a and MAPS-2, with the same caps, and it receives no key.
+- **The door type.** The outside kit gets no `route` on `StudioDataDoor`. A screen calls `cc.maps.route`, and only the page around it asks `RouteDoor`. So the lane is the one path for a route.
+- **The one map rule.** `_STUDIO_MAP_RULES` of Mira does not exist yet (MAPS-1b-iii). The text lives in `acb_common/studio_map_rules.py` as `STUDIO_MAP_RULES`, and `AGENTS.md` reads it. MAPS-1b-iii must import that name.
+- **Not built.** The place calls of `cc.maps`, because MAPS-3 is not built. MAPS-3 adds them to the lane type, to `mapMock.ts` and to the kit.
+- **"Load from GitHub" (D259).** No route of the gateway loads an app from GitHub yet. When it lands, it must use the same check with the maps fact.
 
 ---
 

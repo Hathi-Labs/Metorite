@@ -24,6 +24,12 @@ other org refuses them with main's words (``resolveScreenImport`` with
 ``vendors`` false). So :func:`screen_import_problems` takes ``code_first``,
 and the two check routes pass ``code_first_on`` of the org of the session.
 
+**The maps of the org (STU-MAPS MAPS-4, task 6252).** A dark library sits in
+``dark_vendors`` of the JSON file with its fact. The fact ``maps`` is
+``maps_on`` of the org of the session. It opens ``maplibre-gl`` and
+``@cc/ui/maps``, and only with ``code_first``, as the browser compile does.
+Off, the words of a refusal do not name them.
+
 **The compile map.** A folder screen ``screens/<name>/index.tsx`` compiles its
 own folder. Each other file compiles in the map of each file outside
 ``modules/``, as ``draftScreens.ts`` builds it.
@@ -69,10 +75,12 @@ EXTENSIONS = ("", ".tsx", ".ts", ".jsx", ".js", "/index.tsx", "/index.ts")
 @dataclass(frozen=True)
 class ImportPolicy:
     """The imports of a screen: the runtime imports, the curated libraries,
-    and the text of a computed import."""
+    the libraries that the fact ``maps`` opens, and the text of a computed
+    import."""
 
     runtime: tuple[str, ...]
     vendors: tuple[str, ...]
+    map_vendors: tuple[str, ...]
     computed_text: str
 
 
@@ -83,6 +91,7 @@ def load_policy() -> ImportPolicy:
     return ImportPolicy(
         runtime=tuple(str(s) for s in data["runtime"]),
         vendors=tuple(str(v["spec"]) for v in data["vendors"]),
+        map_vendors=tuple(str(v["spec"]) for v in data["dark_vendors"] if v["dark"] == "maps"),
         computed_text=str(data["computed_import_text"]),
     )
 
@@ -106,13 +115,15 @@ def _join(importer: str, spec: str) -> str | None:
 
 
 def refusal(spec: str, importer: str, files: Mapping[str, Any], policy: ImportPolicy | None = None,
-            *, vendors: bool = True) -> str | None:
+            *, vendors: bool = True, maps: bool = False) -> str | None:
     """The text of the refusal of the import *spec* in the file *importer* of
     the compile map *files*, or None when the import resolves. The words are
     the words of ``resolveScreenImport`` of ``screenCompile.ts``. With
     *vendors* false (an org off ``STUDIO_CODE_FIRST_ORGS``), a curated library
-    is refused too, with main's words."""
+    is refused too, with main's words. *maps* opens the map libraries, and
+    only with *vendors*."""
     policy = policy or load_policy()
+    libraries = (*policy.vendors, *policy.map_vendors) if maps else policy.vendors
     if spec.startswith(("./", "../")):
         base = _join(importer, spec)
         if base is not None:
@@ -122,7 +133,7 @@ def refusal(spec: str, importer: str, files: Mapping[str, Any], policy: ImportPo
                 return (f'A screen may not import "{spec}". A file under modules/ runs on the server, '
                         "and a screen runs in the browser.")
         return f'The file "{spec}" is not a file of this screen.'
-    if spec in policy.runtime or (vendors and spec in policy.vendors):
+    if spec in policy.runtime or (vendors and spec in libraries):
         return None
     hint = " Draw icons with Icon from @cc/ui/blocks." if spec == "lucide-react" or spec.startswith(
         "lucide-react/") else ""
@@ -130,7 +141,7 @@ def refusal(spec: str, importer: str, files: Mapping[str, Any], policy: ImportPo
         *head, last = policy.runtime
         return f'A screen may not import "{spec}". A screen imports a file of its own, {", ".join(head)} or {last}.{hint}'
     return (f'A screen may not import "{spec}". A screen imports a file of its own, '
-            f"{', '.join(policy.runtime)}, or one of these libraries: {', '.join(policy.vendors)}.{hint}")
+            f"{', '.join(policy.runtime)}, or one of these libraries: {', '.join(libraries)}.{hint}")
 
 
 # --- the lexer ----------------------------------------------------------------
@@ -585,13 +596,15 @@ class _CompileMaps:
         return self.flat, stored
 
 
-def screen_import_problems(files: Mapping[str, str], *, code_first: bool,
+def screen_import_problems(files: Mapping[str, str], *, code_first: bool, maps: bool = False,
                            policy: ImportPolicy | None = None) -> list[dict[str, Any]]:
     """A problem ``{file, line, path, message}`` for each import of a file
     under ``screens/`` of the stored file map *files* that the Studio compile
     refuses. ``file`` is the folder path, such as ``pages/visits/index.tsx``.
     *code_first* is ``code_first_on`` of the org: without it, the compile
     refuses each curated library too. It has no default, so each caller picks.
+    *maps* is ``maps_on`` of the org. It is off by default, so a caller that
+    does not ask it refuses each map import.
 
     A file map over the cap of a draft gives no problem, and the check reads
     none of it (:func:`within_cap`). The join of a folder refuses such a map
@@ -599,16 +612,16 @@ def screen_import_problems(files: Mapping[str, str], *, code_first: bool,
     policy = policy or load_policy()
     if not within_cap(files):
         return []
-    maps = _CompileMaps(files)
+    compile_maps = _CompileMaps(files)
     out: list[dict[str, Any]] = []
     for stored in sorted(files):
         text = files[stored]
         if not stored.startswith(f"{SCREENS_DIR}/") or not CODE_FILE.search(stored) or not isinstance(text, str):
             continue
-        cmap, importer = maps.of(stored)
+        cmap, importer = compile_maps.of(stored)
         for site in import_sites(text):
             why = (policy.computed_text if site.spec is None
-                   else refusal(site.spec, importer, cmap, policy, vendors=code_first))
+                   else refusal(site.spec, importer, cmap, policy, vendors=code_first, maps=maps))
             if why is not None:
                 out.append({"file": folder_path(stored), "line": site.line, "path": None, "message": why})
     return out
