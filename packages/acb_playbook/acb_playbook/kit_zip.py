@@ -248,6 +248,8 @@ SCREEN_IMPORTS_FILE = STUDIO_KIT_DIR / "screen_imports.json"
 LIBRARIES_MARKER = "<!-- studio-kit:libraries -->"
 #: The command of the kit: the types, then the compile of each screen, as Studio compiles it.
 STUDIO_CHECK_SCRIPT = "node check/screen-compile.mjs && tsc -p ."
+#: STU-ONE-6b: ``npm test`` of the kit. It runs each ``pages/<name>/tests/*.test.ts``. Studio runs no app test.
+STUDIO_TEST_SCRIPT = "node check/run-tests.mjs"
 #: The first example apps of the kit, each one a draft as the store keeps it: ``manifest.json`` and
 #: ``screens/``. The build splits each one into a folder with ``split_folder``, as ``studio_pull`` does.
 #: Task 5554 adds the reference apps of the template registry (``acb_common.studio_templates``,
@@ -338,7 +340,7 @@ def studio_package(imports: dict | None = None) -> dict:
     """The kit ``package.json``: each library at its pin, its types, React, TypeScript and esbuild.
     Studio does not take this file."""
     dev = (imports if imports is not None else screen_imports())["kit"]["devDependencies"]
-    return {"private": True, "scripts": {"check": STUDIO_CHECK_SCRIPT},
+    return {"private": True, "scripts": {"check": STUDIO_CHECK_SCRIPT, "test": STUDIO_TEST_SCRIPT},
             "devDependencies": {k: dev[k] for k in sorted(dev)}}
 
 
@@ -410,6 +412,7 @@ def _studio_readme(version: int) -> str:
         "Your coding agent reads AGENTS.md. CLAUDE.md and GEMINI.md point to it.",
         "The schemas folder checks each JSON file. The types folder holds the types of window.cc and of the UI kit.",
         "Run npm install, then npm run check. It compiles each screen as Studio does, then checks the types of your screens.",
+        "Run npm test to run the test files of your screens. Studio does not run them.",
         f"{KIT_STAMP} holds the contract of your organization. When codeFirst is false, Studio refuses each library "
         "import, and a write sends {data} or {id, data}. npm run check reads it. Do not edit it.",
         "examples/ holds full apps. Copy one to the root of the folder to start from it.",
