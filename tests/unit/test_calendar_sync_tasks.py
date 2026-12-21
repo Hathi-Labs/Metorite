@@ -81,6 +81,10 @@ _MIGRATION = next(
 ALICE = "alice@task-out.test"
 BOB = "bob@task-out.test"
 CAROL = "carol@task-out.test"  # a second member of org A
+# ⚠️ Task 6411. T0 and NOW are fixed dates. task_out pushes only the blocks of the
+# last HISTORY_DAYS (30), counted from its clock. So every pass here must get
+# now=. A pass on the real clock drops T0 30 days after T0, and the release gate
+# went red on 2026-12-20. Fence: test_every_pass_takes_the_fixed_clock.
 T0 = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
 NOW = datetime(2026, 11, 20, 8, 0, tzinfo=UTC)
 SECRET = "ya29.SECRET-TOKEN-VALUE"
@@ -909,7 +913,8 @@ async def test_r8_a_reconnect_that_lost_the_stored_calendar_clears_no_block(worl
         fake.new_calendar = "cal-fresh"
         fake.feed = SyncResult(changes=[RemoteEvent(external_id="stranger", etag="s")],
                                next_cursor="c1", full=True)
-        s = await task_out.run_pass(world.org_a, world.conn["a"], provider=fake)
+        s = await task_out.run_pass(world.org_a, world.conn["a"], provider=fake,
+                                    now=lambda: NOW + timedelta(minutes=1))
         assert (await _block(world.org_a, ALICE, tid)).scheduled_start == T0  # untouched
     # The link is kept and re-verified in the new calendar (a 404 there would make it again).
     assert s.updated == 1 and len(_links(world, world.org_a)) == 1
@@ -930,7 +935,8 @@ async def test_r8_a_task_closed_during_the_gap_still_deletes_its_event_after_a_r
                            "WHERE id = CAST(:i AS uuid)"), {"i": world.conn["a"]})
         fake.listed = [CalendarInfo(id="cal-metorite", name="Metorite", primary=False, writable=True)]
         fake.feed = SyncResult(changes=[], next_cursor="c1", full=True)
-        s = await task_out.run_pass(world.org_a, world.conn["a"], provider=fake)
+        s = await task_out.run_pass(world.org_a, world.conn["a"], provider=fake,
+                                    now=lambda: NOW + timedelta(minutes=1))
     assert s.deleted == 1 and ("delete", "cal-metorite", "ev1") in fake.calls
     assert _links(world, world.org_a) == []
 
@@ -973,7 +979,8 @@ async def test_r8_a_crashed_pull_does_not_stop_the_push(world):
     fake.feed = RuntimeError("boom")
     async with _in(world, world.org_a):
         await _task(world.org_a, ALICE, "Pushes anyway", T0)
-        s = await task_out.run_pass(world.org_a, world.conn["a"], provider=fake)
+        s = await task_out.run_pass(world.org_a, world.conn["a"], provider=fake,
+                                    now=lambda: NOW)
     assert s.created == 1
 
 
@@ -1386,3 +1393,18 @@ async def test_r8_an_absent_switch_behaves_as_before(world):
         await _task(world.org_a, ALICE, "Default on", T0)
         s = await _pass(world, world.org_a, world.conn["a"], fake)
     assert s.created == 1 and "push_tasks" not in _meta(world)
+
+
+def test_every_pass_takes_the_fixed_clock():
+    """Task 6411. Each call of a pass in this file names ``now``, so no test
+    reads the real clock against the fixed T0."""
+    import ast
+
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    passes = {"run_pass", "reconcile_task_blocks"}
+    bare = [
+        node.lineno for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr in passes and not any(k.arg == "now" for k in node.keywords)
+    ]
+    assert bare == [], f"a pass with no now= on lines {bare}"
