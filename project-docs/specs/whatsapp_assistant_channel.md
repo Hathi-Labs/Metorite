@@ -3159,13 +3159,13 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 - `posts._kept_text` keeps the text only on a `sending` row at Act and report. A literal post, a post at Ask each run and a `refused` row keep NULL. The literal path does not change.
 - `posts.open_reports` reads the column. `channel_post.swept_post` gives a computed post with the stored text, so the sweep files the exact text to the owner of the row. A row with no text, such as a row from before 795, gets the report with no text (`REPORT_NO_DIGEST_TEXT`).
 - **Privacy.** The text holds task titles that the owner's scope reads. The column takes the readers of its table: FORCE RLS of 784, and no column grant. Only `posts._OPEN_REPORTS_SQL` reads it. No route, node result or log line names it. The sweep files it only to the owner of the row, after `park._owner_in_org`.
-- **Retention.** The row has no purge of its own. An org purge removes it by the cascade of `organization_id`. A member purge keeps the row, as an audit row. The text then stays until the org goes. The staging copy (`infra/staging/minimise.sql`) keeps the row of a kept org. That copy holds the same task titles in `pm_tasks`.
+- **Retention.** The claim of the report sets the text to NULL, in the transaction of the report. The end state `failed` sets it to NULL too. An open row older than the lookback gets no report, so it keeps the text until the org goes. An org purge removes the row by the cascade of `organization_id`. A member purge keeps the row, as an audit row. The staging copy (`infra/staging/minimise.sql`) keeps the row of a kept org, and that copy holds the same task titles in `pm_tasks`.
 - Done when:
   1. A standup posted at Act and report, with a stop before the report of CH-TEAM-2e, gets a swept report with the exact text.
   2. The literal `channel_post` path does not change: its `digest_text` stays NULL, and its swept report is the report of today.
   3. The migration applies on a scratch database and runs again with no change.
   4. The column widens no reader: no column grant, the readers of its table, and FORCE RLS.
-- **Fence.** `tests/unit/test_workflow_channel_post_report_sweep.py` (hermetic, with mutations F9 to F14) and `tests/unit/test_workflow_channel_post_report_sweep_r8.py` (R8). `tests/unit/test_workflow_channel_post_digest_r8.py` also runs the real standup through the sweep.
+- **Fence.** `tests/unit/test_workflow_channel_post_report_sweep.py` (hermetic, with mutations F9 to F16) and `tests/unit/test_workflow_channel_post_report_sweep_r8.py` (R8). `tests/unit/test_workflow_channel_post_digest_r8.py` also runs the real standup through the sweep.
 
 **CH-TEAM-3c. The template and the toggle (task 6436).**
 

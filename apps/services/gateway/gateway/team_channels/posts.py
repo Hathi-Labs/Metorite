@@ -34,8 +34,9 @@ module holds the store of that step:
 * ``digest_text`` (CH-TEAM-3d, migration 795) holds the exact text of a
   computed post at Act and report. :func:`claim_post` writes it in the
   INSERT of the ``sending`` row, so it is in the ledger before the send.
-  :func:`open_reports` reads it back for the sweep. No other statement
-  names it.
+  :func:`open_reports` reads it back for the sweep. :func:`claim_report`
+  clears it when the report is filed, and :func:`finish_post` clears it
+  when the row ends ``failed``. No other statement names it.
 
 Rules that must stay true:
 
@@ -60,7 +61,9 @@ Rules that must stay true:
 * ``digest_text`` holds the task titles that the owner's scope reads. Only
   a ``sending`` row at Act and report gets it (:func:`_kept_text`). Only
   ``_OPEN_REPORTS_SQL`` reads it, and the sweep files it to the owner of
-  the row only (fence: ``test_workflow_channel_post_report_sweep.py``).
+  the row only. It lives only until the report: the claim of the report
+  and the end state ``failed`` set it to NULL. The sweep reads it before
+  its claim (fence: ``test_workflow_channel_post_report_sweep.py``).
 
 Fences: ``tests/unit/test_workflow_channel_post.py`` and
 ``tests/unit/test_workflow_channel_post_r8.py`` (R8). The offer:
@@ -145,9 +148,12 @@ ON CONFLICT (organization_id, run_id, node_id) DO NOTHING
 RETURNING id::text AS id
 """
 
+#: A ``failed`` row sent nothing and gets no report, so the end state
+#: ``failed`` clears ``digest_text`` (CH-TEAM-3d).
 _FINISH_SQL = f"""
 UPDATE team_channel_posts
-   SET state = :state, reason = :reason, updated_at = now()
+   SET state = :state, reason = :reason, updated_at = now(),
+       digest_text = CASE WHEN :state = '{FAILED}' THEN NULL ELSE digest_text END
  WHERE organization_id = {_BOUND_ORG}
    AND id = CAST(:id AS uuid)
    AND state = '{SENDING}'
@@ -212,10 +218,12 @@ _REPORT_OPEN_SQL = (
 
 #: The claim of the report of one ``(run, node)``. ONE conditional UPDATE.
 #: A second claim waits on the row lock, reads ``reported_at`` again, and
-#: changes no row.
+#: changes no row. The claim clears ``digest_text`` (CH-TEAM-3d): each
+#: caller holds the text in memory, and the report goes in the same
+#: transaction, so a fault rolls back the clear too.
 _CLAIM_REPORT_SQL = f"""
 UPDATE team_channel_posts
-   SET reported_at = now()
+   SET reported_at = now(), digest_text = NULL
  WHERE {_REPORT_OPEN_SQL}
    AND run_id = CAST(:run AS uuid)
    AND node_id = :node
@@ -481,7 +489,9 @@ def settle_state(sent: bool, reason: str) -> str:
 
 async def finish_post(db: Any, post_id: str, *, sent: bool, reason: str = "") -> bool:
     """Move the ``sending`` row *post_id* to the state of
-    :func:`settle_state`. False when the row was not ``sending``."""
+    :func:`settle_state`. False when the row was not ``sending``. A
+    ``failed`` row gets no report, so its ``digest_text`` goes to NULL
+    (CH-TEAM-3d)."""
     row = (await db.execute(text(_FINISH_SQL), {
         "id": post_id, "state": settle_state(sent, reason),
         "reason": "" if sent else _clip_reason(reason),
@@ -545,7 +555,9 @@ async def claim_report(db: Any, run_id: str, node_id: str) -> bool:
     bound org. True only when this call changed the row.
 
     The caller files the report in the same transaction, so a fault rolls
-    back the claim and the report together, and the row stays open. A row
+    back the claim and the report together, and the row stays open. The
+    claim sets ``digest_text`` to NULL (CH-TEAM-3d), so the caller must
+    hold the text before it calls this. A rollback keeps the text. A row
     that another caller claimed, a row at Ask each run, a ``refused`` or
     ``failed`` row, and a row of another org all give False."""
     row = (await db.execute(text(_CLAIM_REPORT_SQL), {

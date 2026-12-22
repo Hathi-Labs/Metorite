@@ -41,6 +41,8 @@ CH-TEAM-3d (task 6437, migration 795 ``team_channel_posts.digest_text``):
 | 3 | ``test_3d_dw3_digest_text_is_a_nullable_text_and_795_runs_again`` |
 | 4 | ``test_3d_dw4_digest_text_has_the_readers_of_its_table`` |
 | Old row | ``test_3d_a_standup_row_with_no_text_gets_the_report_with_no_text`` |
+| Clear | ``test_3d_the_run_report_clears_the_text``, ``test_3d_the_sweep_report_clears_the_text``, ``test_3d_a_failed_send_clears_the_text``, ``test_3d_a_failed_run_report_keeps_the_text_for_the_sweep`` |
+| Refused | ``test_3d_a_refused_standup_row_keeps_no_text`` |
 
 The standup of these tests is a second workflow of Asha with
 ``"digest": "standup"``. Its computation (``channel_post.compute_digest``)
@@ -625,11 +627,15 @@ async def _start_standup(ws: Any, wid: str, serialized: dict) -> str:
     return await _on_app(ws, body)
 
 
-async def _lost_standup(ws: Any, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
-    """One standup at Act and report that sent its post and lost its
-    report. Returns ``digest_text`` of the row, read at the send."""
+async def _standup_ready(ws: Any, monkeypatch: pytest.MonkeyPatch, *,
+                         lose: bool = True) -> tuple[str, dict, list[Any]]:
+    """A standup of Asha at Act and report, with the fixed computation and
+    a spy on the send. *lose* drops the detached report of the run. Returns
+    the workflow, its graph, and the list that the spy fills with the
+    ``digest_text`` of each row at the send."""
     _fixed_standup(monkeypatch)
-    _lose_the_report(monkeypatch)
+    if lose:
+        _lose_the_report(monkeypatch)
     wid, serialized = await _standup_at_act_and_report(ws)
     real = channel_post._deliver
     at_send: list[Any] = []
@@ -639,6 +645,14 @@ async def _lost_standup(ws: Any, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         return await real(facts, post)
 
     monkeypatch.setattr(channel_post, "_deliver", deliver)
+    return wid, serialized, at_send
+
+
+async def _lost_standup(ws: Any, monkeypatch: pytest.MonkeyPatch, *,
+                        lose: bool = True) -> list[Any]:
+    """One standup at Act and report that sent its post. *lose* drops its
+    report. Returns ``digest_text`` of the row, read at the send."""
+    wid, serialized, at_send = await _standup_ready(ws, monkeypatch, lose=lose)
     run_id = await _start_standup(ws, wid, serialized)
     assert _run(ws, run_id).status == "succeeded", _run(ws, run_id)
     return at_send
@@ -753,3 +767,113 @@ def test_3d_dw4_digest_text_has_the_readers_of_its_table(clean_b, app_engine) ->
         in_a = c.execute(text("SELECT digest_text FROM team_channel_posts")).fetchall()
     assert STANDUP_TEXT not in [r.digest_text for r in in_b]
     assert [r.digest_text for r in in_a] == [STANDUP_TEXT]
+
+
+# ── CH-TEAM-3d: the text lives only until the report (review P2) ──────────
+
+
+async def test_3d_the_run_report_clears_the_text(rw, monkeypatch) -> None:
+    """The run files its own report (CH-TEAM-2e) with the text that it
+    holds in memory. The claim of that report sets ``digest_text`` to NULL,
+    so the task titles do not stay in the ledger. Mutant F15 goes red
+    here."""
+    at_send = await _lost_standup(rw, monkeypatch, lose=False)
+    assert at_send == [STANDUP_TEXT]
+    [row] = _posts(rw)
+    assert (row.state, row.reported_at is not None) == ("sent", True)
+    assert row.digest_text is None, "the report of the run kept the text"
+    [report] = _reports(rw, SENT_TITLE)
+    assert report.title == channel_post.report_sent_title(TITLE, STANDUP_TEXT)
+    assert STANDUP_TEXT in report.description
+
+
+async def test_3d_the_sweep_report_clears_the_text(rw, monkeypatch) -> None:
+    """The sweep reads the text before its claim, and the claim sets it to
+    NULL. The report holds the exact text. Mutant F15 goes red here."""
+    await _lost_standup(rw, monkeypatch)
+    [row] = _posts(rw)
+    assert row.digest_text == STANDUP_TEXT
+    _age(rw, 11)
+    assert await _sweep(rw) == 1
+    [row] = _posts(rw)
+    assert row.reported_at is not None
+    assert row.digest_text is None, "the swept report kept the text"
+    [report] = _reports(rw, SENT_TITLE)
+    assert STANDUP_TEXT in report.description
+    assert channel_post.REPORT_NO_DIGEST_TEXT not in report.description
+
+
+async def test_3d_a_failed_send_clears_the_text(rw, monkeypatch) -> None:
+    """The adapter refuses before the send starts, so the row ends
+    ``failed``. That row gets no report, so the finish sets the text to
+    NULL. The claim stored it first. Mutant F16 goes red here."""
+    from gateway.team_channels.adapters import ChannelSendRefused
+
+    async def refuse() -> None:
+        raise ChannelSendRefused("no_mailbox")
+
+    wid, serialized, at_send = await _standup_ready(rw, monkeypatch)
+    _use_adapter(refuse)
+    run_id = await _start_standup(rw, wid, serialized)
+    assert _run(rw, run_id).status == "failed", _run(rw, run_id)
+    assert at_send == [STANDUP_TEXT], "the claim did not store the text before the send"
+    [row] = _posts(rw)
+    assert (row.state, row.reason, row.level, row.reported_at) == (
+        "failed", "no_mailbox", "act_and_report", None)
+    assert row.digest_text is None, "a failed row kept the text"
+    _age(rw, 11)
+    assert await _sweep(rw) == 0
+    assert _reports(rw, SENT_TITLE) == [] and _reports(rw, UNSURE_TITLE) == []
+
+
+async def test_3d_a_failed_run_report_keeps_the_text_for_the_sweep(rw, monkeypatch) -> None:
+    """The report of the run fails in ``park.file_owner_report``. The fault
+    rolls back the claim and its clear together, so the row keeps the text.
+    The sweep after the grace files ONE report with that text, and then
+    the text is NULL."""
+    wid, serialized, _at_send = await _standup_ready(rw, monkeypatch, lose=False)
+    real = park.file_owner_report
+    calls = {"n": 0}
+
+    async def first_fails(db: Any, **kw: Any) -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("the task store is down")
+        return await real(db, **kw)
+
+    monkeypatch.setattr(park, "file_owner_report", first_fails)
+    run_id = await _start_standup(rw, wid, serialized)
+    assert _run(rw, run_id).status == "succeeded", _run(rw, run_id)
+    assert calls["n"] == 1, "the run did not try its report"
+    [row] = _posts(rw)
+    assert (row.state, row.reported_at, row.digest_text) == ("sent", None, STANDUP_TEXT)
+    assert _reports(rw, SENT_TITLE) == []
+    _age(rw, 11)
+    assert await _sweep(rw) == 1
+    [report] = _reports(rw, SENT_TITLE)
+    assert report.title == channel_post.report_sent_title(TITLE, STANDUP_TEXT)
+    assert STANDUP_TEXT in report.description
+    [row] = _posts(rw)
+    assert (row.reported_at is not None, row.digest_text) == (True, None)
+
+
+async def test_3d_a_refused_standup_row_keeps_no_text(rw, monkeypatch) -> None:
+    """Review P3. An admin pauses the posts. The standup at Act and report
+    computes its text, and the claim writes a ``refused`` row. That row
+    sent nothing, so it keeps NULL."""
+    from gateway.db import tenant_session
+
+    wid, serialized, at_send = await _standup_ready(rw, monkeypatch)
+
+    async def pause() -> Any:
+        async with tenant_session(rw.a) as db:
+            return await posts.set_pause(db, paused=True, by="admin@a.test")
+
+    await _on_app(rw, pause)
+    run_id = await _start_standup(rw, wid, serialized)
+    run = _run(rw, run_id)
+    assert run.status == "failed" and "(paused)" in run.error, run
+    assert at_send == [] and rw.state["sends"] == []
+    [row] = _posts(rw)
+    assert (row.state, row.reason, row.level, row.digest_text) == (
+        "refused", posts.PAUSED, "act_and_report", None)

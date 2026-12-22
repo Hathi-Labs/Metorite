@@ -1048,7 +1048,15 @@ async def swept_post(db: Any, row: Any) -> PinnedPost | None:
 
     A computed post (CH-TEAM-3b) gives the post with ``row.digest_text``,
     the exact text that the claim stored before the send (CH-TEAM-3d). A
-    row with no stored text gives None."""
+    row with no stored text gives None.
+
+    The stored text counts only after the run read and the digest check
+    pass. A run that is gone gives None, so the report has no text. That
+    fails closed: no check then ties the text to the reader and the step.
+
+    *row* is the read of ``posts.open_reports`` from before the claim. The
+    claim clears the column, so this reads the text from *row* and never
+    from the table."""
     from gateway.routes.workflows.runs import _pinned_graph
 
     run = (await db.execute(text(_RUN_OF_ROW_SQL), {"id": str(row.run_id)})).fetchone()

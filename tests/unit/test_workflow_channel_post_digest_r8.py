@@ -542,6 +542,7 @@ async def test_act_and_report_posts_at_once_and_reports_the_exact_text(w) -> Non
     assert len(_person_lines(body)) == 3
     [row] = _posts(w)
     assert (row.state, row.level, row.decision_id) == ("sent", "act_and_report", None)
+    assert row.reported_at is not None and row.digest_text is None, "the report kept the text"
     [report] = _admin_rows(
         w.p, w.a,
         "SELECT t.title, t.description FROM pm_tasks t JOIN pm_projects p "
@@ -578,6 +579,22 @@ async def test_act_and_report_a_lost_report_comes_from_the_sweep_with_the_text(
     assert row.digest_text in report.description
     assert channel_post.REPORT_NO_DIGEST_TEXT not in report.description
     assert channel_post.DIGEST_LABELS["standup"] not in report.description
+    assert _posts(w)[0].digest_text is None, "the swept report kept the text"
+
+
+async def test_an_ask_each_run_row_keeps_no_text(w) -> None:
+    """CH-TEAM-3d, review P3. At Ask each run the decision holds the text
+    that the owner approved, so the ledger row of the real standup keeps
+    NULL."""
+    run_id = await _start(w)
+    [made] = _decisions(w, run_id)
+    await _answer(w, made.id)
+    await _scan(w)
+    assert _run(w, run_id).status == "succeeded", _run(w, run_id)
+    assert len(w.state["sends"]) == 1
+    [row] = _posts(w)
+    assert (row.state, row.level, row.digest_text) == ("sent", "ask_each_run", None)
+    assert row.decision_id is not None
 
 
 # ── Done-when 2: no post on a day that is not a working day ────────────────

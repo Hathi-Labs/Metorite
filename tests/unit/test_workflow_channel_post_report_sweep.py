@@ -41,6 +41,8 @@ the named tests red. Then it was reverted.
 | F12 | Migration 795 drops ``IF NOT EXISTS`` | ``test_migration_795_adds_one_nullable_text_and_no_grant``. R8 ``test_3d_dw3_digest_text_is_a_nullable_text_and_795_runs_again`` |
 | F13 | Migration 795 grants ``SELECT (digest_text)`` to PUBLIC | ``test_migration_795_adds_one_nullable_text_and_no_grant``. R8 ``test_3d_dw4_digest_text_has_the_readers_of_its_table`` |
 | F14 | ``_RECENT_SQL`` reads ``digest_text`` | ``test_only_the_sweep_read_names_digest_text``, ``test_open_reports_reads_the_stored_text`` |
+| F15 | ``_CLAIM_REPORT_SQL`` keeps ``digest_text`` after the report | ``test_the_claim_is_one_conditional_update_of_the_run_and_the_node``, ``test_only_the_sweep_read_names_digest_text``. R8 ``test_3d_the_run_report_clears_the_text``, ``test_3d_the_sweep_report_clears_the_text``, ``test_3d_a_failed_run_report_keeps_the_text_for_the_sweep``. The digest R8 ``test_act_and_report_*`` |
+| F16 | ``_FINISH_SQL`` keeps ``digest_text`` on a ``failed`` row | ``test_only_the_sweep_read_names_digest_text``. R8 ``test_3d_a_failed_send_clears_the_text`` |
 """
 
 from __future__ import annotations
@@ -151,8 +153,11 @@ def test_the_open_states_are_sending_sent_and_unsure() -> None:
 
 
 def test_the_claim_is_one_conditional_update_of_the_run_and_the_node() -> None:
+    """The claim also clears ``digest_text`` (CH-TEAM-3d). Mutant F15 goes
+    red here."""
     flat = " ".join(posts._CLAIM_REPORT_SQL.split())
-    assert flat.startswith("UPDATE team_channel_posts SET reported_at = now() WHERE ")
+    assert flat.startswith(
+        "UPDATE team_channel_posts SET reported_at = now(), digest_text = NULL WHERE ")
     assert "AND run_id = CAST(:run AS uuid) AND node_id = :node RETURNING id" in flat
     assert flat.count("UPDATE ") == 1
 
@@ -237,13 +242,21 @@ def test_migration_795_adds_one_nullable_text_and_no_grant() -> None:
 
 def test_only_the_sweep_read_names_digest_text() -> None:
     """The text holds the task titles that the owner's scope reads. In
-    ``posts.py`` only the INSERT of the claim and the read of the sweep name
-    it. In the gateway, only ``posts.py`` and ``channel_post.py`` name it, so
-    no route, export or node result reads it. Mutant F14 goes red here."""
+    ``posts.py`` only the INSERT of the claim and the read of the sweep give
+    it a value or read it. The claim of the report and the finish only set
+    it to NULL. In the gateway, only ``posts.py`` and ``channel_post.py``
+    name it, so no route, export or node result reads it. Mutant F14 goes
+    red here."""
     named = sorted(name for name, value in vars(posts).items()
                    if name.endswith("_SQL") and isinstance(value, str)
                    and "digest_text" in value)
-    assert named == ["_INSERT_SQL", "_OPEN_REPORTS_SQL"]
+    assert named == ["_CLAIM_REPORT_SQL", "_FINISH_SQL", "_INSERT_SQL", "_OPEN_REPORTS_SQL"]
+    claim = " ".join(posts._CLAIM_REPORT_SQL.split())
+    assert claim.count("digest_text") == 1 and "digest_text = NULL" in claim
+    finish = " ".join(posts._FINISH_SQL.split())
+    assert finish.count("digest_text") == 2
+    assert ("digest_text = CASE WHEN :state = 'failed' THEN NULL ELSE digest_text END"
+            in finish)
     files = {p.relative_to(_GATEWAY).as_posix() for p in sorted(_GATEWAY.rglob("*.py"))
              if "digest_text" in p.read_text(encoding="utf-8")}
     assert files == {"team_channels/posts.py", "routes/workflows/channel_post.py"}
