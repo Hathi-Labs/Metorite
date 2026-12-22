@@ -210,6 +210,23 @@ async def test_only_a_voice_note_that_nobody_tried_is_asked_for(ns) -> None:
 
 
 @_DB_GATE
+async def test_a_note_with_the_id_of_another_person_is_not_asked_for(ns) -> None:
+    """The client of a sender chooses the id of a message. A note of a second
+    person with the id of an older one must not put words under the old name."""
+    await _link(ns)
+    lid, phone = "777000111222333@lid", "15551110000"
+    await _say(ns, sender_id=lid, phone=phone)
+    other = {"sender_id": "888000111222333@lid", "phone": "15552220000"}
+    assert (await _say(ns, **other)).body == {"stored": ["V1"]}
+    assert (await _say(ns, **{**other, "phone": ""})).body == {"stored": ["V1"]}
+    # One person shows as a LID in one message and as a phone in the next.
+    for same in ({"sender_id": lid, "phone": ""},
+                 {"sender_id": f"{phone}@s.whatsapp.net", "phone": phone}):
+        assert (await _say(ns, **same)).body == {"stored": ["V1"], "voice": ["V1"]}
+    assert _row(ns) == UNTRIED
+
+
+@_DB_GATE
 async def test_a_second_try_changes_nothing_and_costs_nothing(ns) -> None:
     await _link(ns)
     await _say(ns)
