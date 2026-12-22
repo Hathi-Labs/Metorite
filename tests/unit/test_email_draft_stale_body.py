@@ -1121,6 +1121,25 @@ class TestOneTemplateSignature:
             assert sent.count("Contoso") == 1, repr(sent)
 
     @_FORMS
+    async def test_the_held_card_seals_as_the_chat_card(self, box, monkeypatch, form) -> None:
+        """The send checks the digest of either card, so the two are equal."""
+        from gateway.routes.email import core
+        from gateway.routes.email.automation import held_card as hc
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _template_box(box, monkeypatch)
+        body, html = build_signed_bodies(getattr(_template_forms(), form), "Hi Ravi,", None)
+        _provider_draft(box, {"html": html, "sent": []})
+        monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+        local = _seed(box, body)
+
+        card = await _seal(box, local)
+        async with _as_member(box):
+            held_seal = await hc.seal_of(box.owner, box.aid, local)
+
+        assert held_seal == card["text_digest"]
+
+    @_FORMS
     async def test_a_narrowed_held_send_keeps_the_one_form(
         self, gbox, monkeypatch, form
     ) -> None:
