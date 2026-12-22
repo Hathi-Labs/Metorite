@@ -19,6 +19,11 @@
  *   the two numbers of each point. `RouteSummary` shows the road distance, the drive time and who made the route.
  *   `formatDistance` and `formatDuration` come from `lib/maps/format.ts`, so the chat card reads the same words.
  *
+ * - **A place by name comes from the parent** (MAPS-3b D6, task 6452). `PlaceSearch` calls `cc.maps.place({q})`, which the
+ *   SDK has only with the `studio_maps_place` fact. It gives a sure place to `onPick`, and the member picks each other
+ *   one. It shows the credit of the answer, and it never writes. `placeMarker` draws a centre hollow, and `placeView`
+ *   takes the map to the place.
+ *
  * The engine itself is the `maplibre-gl` entry of `SCREEN_VENDOR_IMPORTS`. Its vendor file sets the `blob:` worker
  * with the suffix `#.cjs` before this file runs, so MapView keeps that worker. The vendor build of this file reads
  * `maplibre-gl` from the frame, so the frame holds one copy of the engine.
@@ -26,19 +31,24 @@
  * A kit part of `@cc/ui/blocks` imports no vendor library (`kit/charts.tsx`). So the map lives here, and never in
  * `@cc/ui/blocks`. This file holds no network call: the kit closure refuses one (`KIT_REFUSED_TEXT`).
  */
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
+import Button from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
 import BaseMapView, { type MapViewProps as BaseMapViewProps } from "@/components/ui/MapView";
 import { formatDistance, formatDuration } from "@/lib/maps/format";
 import { decodeLine } from "@/lib/maps/geo";
+import { PLACE_WORDS, choiceLabels, choiceWords, placeMarker, placeNote, placeRequestOf, placeView, surePlace } from "@/lib/maps/place";
 import { MAP_FETCH_REASON, MapRequestError } from "@/lib/maps/requests";
 import { ROUTE_WORDS, routeRequestOf } from "@/lib/maps/route";
 import { mapStyle } from "@/lib/maps/styles";
 import { abortError } from "@/lib/maps/tileLoader";
-import type { MapRequest, MapToken, MapTransport, RoutePoint, RouteProfile, RouteRequest, RouteResult } from "@/lib/maps/types";
+import type {
+  MapRequest, MapToken, MapTransport, PlaceAnswer, PlaceMatch, PlaceRequest, RoutePoint, RouteProfile, RouteRequest, RouteResult,
+} from "@/lib/maps/types";
 import { cx } from "./cx";
 
-export { decodeLine, formatDistance, formatDuration, mapStyle };
+export { decodeLine, formatDistance, formatDuration, mapStyle, placeMarker, placeView };
 export type {
   MapBounds,
   MapColorBy,
@@ -47,6 +57,10 @@ export type {
   MapRegions,
   MapRoute,
   MapViewState,
+  PlaceAnswer,
+  PlaceKind,
+  PlaceMatch,
+  PlaceRequest,
   RouteLeg,
   RoutePoint,
   RouteProfile,
@@ -101,6 +115,8 @@ export interface MapLane {
   openCredit(name: string): Promise<unknown>;
   /** MAPS-2 D6. Only with the `studio_maps_route` fact too. */
   route?(request: RouteRequest): Promise<RouteResult>;
+  /** MAPS-3b D2. Only with the `studio_maps_place` fact too. */
+  place?(request: PlaceRequest): Promise<PlaceAnswer>;
 }
 
 /** The map methods of `window.cc`, or `null` when the org has no `studio_maps` fact. */
@@ -297,6 +313,160 @@ export function RouteSummary({ result, className }: { result: RouteResult | null
       <p data-route-credit="" className="text-xs text-muted-foreground">
         {result.attribution}
       </p>
+    </div>
+  );
+}
+
+/** The place lookup of the SDK (`cc.maps.place`), or `null` when the org has no `studio_maps_place` fact. */
+export function placeLane(): ((request: PlaceRequest) => Promise<PlaceAnswer>) | null {
+  const lane = mapLane();
+  const place = lane?.place;
+  return lane && typeof place === "function" ? (request) => place.call(lane, request) : null;
+}
+
+/** The words of a failed lookup: a busy lane, the plain sentence of the parent, or the words of no answer. */
+function placeFailure(err: unknown): string {
+  const e = err as { code?: unknown; message?: unknown } | null;
+  if (e?.code === "runtime_busy") return PLACE_WORDS.busy;
+  return typeof e?.message === "string" && e.message.trim() && e.message.length <= 200 ? e.message : PLACE_WORDS.failed;
+}
+
+export interface PlaceSearchProps {
+  /** The place that the member found or picked, or `null` when the member changes the text. */
+  onPick: (place: PlaceMatch | null) => void;
+  /** The label of the field. Default: "Place". */
+  label?: string;
+  placeholder?: string;
+  disabled?: boolean;
+  className?: string;
+}
+
+/**
+ * The place search of a screen (MAPS-3b D6): a field, a button, the choices, the words and the credit.
+ *
+ * - One sure place (`surePlace`) goes to `onPick` at once. Each other match is a button, and only a click picks it.
+ * - A new text takes the picked place away (`onPick(null)`), so a Save never keeps the place of an older text.
+ * - An answer that comes after a newer text or a newer search is dropped.
+ * - It never writes. The Save button of the screen does. The field stands in no `<form>`, so it works inside one.
+ */
+export function PlaceSearch({ onPick, label = "Place", placeholder = "City or PIN code", disabled = false, className }: PlaceSearchProps) {
+  const id = useId();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [answer, setAnswer] = useState<PlaceAnswer | null>(null);
+  const [picked, setPicked] = useState<PlaceMatch | null>(null);
+  /** The number of the newest text or search. An answer of an older one goes nowhere. */
+  const turn = useRef(0);
+  useEffect(() => () => {
+    turn.current = -1;
+  }, []);
+
+  const clear = () => {
+    turn.current += 1;
+    setBusy(false);
+    setError(null);
+    setAnswer(null);
+    if (picked) {
+      setPicked(null);
+      onPick(null);
+    }
+  };
+  const pick = (place: PlaceMatch) => {
+    setPicked(place);
+    onPick(place);
+  };
+  const find = async () => {
+    if (busy || disabled) return;
+    clear();
+    const request = placeRequestOf({ q: text });
+    const lane = placeLane();
+    if (!request || !lane) {
+      setError(lane ? PLACE_WORDS.bad : PLACE_WORDS.off);
+      return;
+    }
+    const mine = turn.current;
+    setBusy(true);
+    try {
+      const got = await lane(request);
+      if (turn.current !== mine) return;
+      setAnswer(got);
+      const sure = surePlace(got);
+      if (sure) pick(sure);
+    } catch (err) {
+      if (turn.current === mine) setError(placeFailure(err));
+    } finally {
+      if (turn.current === mine) setBusy(false);
+    }
+  };
+
+  const choices = answer && !surePlace(answer) ? answer.matches : [];
+  const labels = choiceLabels(choices);
+  const credit = answer?.matches[0]?.attribution;
+  const note = picked ? placeNote(picked) : null;
+  return (
+    <div data-place-search="" className={cx("flex flex-col gap-2", className)}>
+      <div className="flex flex-col gap-1">
+        <label htmlFor={`${id}-q`} className="text-xs font-medium text-foreground">{label}</label>
+        <div className="flex items-center gap-2">
+          <Input
+            id={`${id}-q`}
+            inputSize="lg"
+            className="min-w-0 flex-1"
+            value={text}
+            placeholder={placeholder}
+            disabled={disabled}
+            autoComplete="off"
+            aria-invalid={error ? true : undefined}
+            aria-describedby={`${id}-s`}
+            onChange={(e) => {
+              setText(e.target.value);
+              clear();
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              e.preventDefault();
+              void find();
+            }}
+          />
+          <Button type="button" size="lg" variant="secondary" disabled={disabled || busy || !text.trim()} onClick={() => void find()}>
+            {busy ? "Finding…" : "Find place"}
+          </Button>
+        </div>
+      </div>
+      <div id={`${id}-s`} role="status" className="flex flex-col gap-0.5 text-sm">
+        {error ? <p data-place-error="" className="text-destructive">{error}</p> : null}
+        {answer && (choices.length > 0 || answer.matches.length === 0) && !picked ? (
+          <p data-place-words="" className="text-foreground">{choiceWords(answer)}</p>
+        ) : null}
+        {picked ? (
+          <p data-place-picked="" className="break-words text-foreground">
+            <span className="font-semibold">{picked.label}</span>
+            {note ? <span className="text-muted-foreground">{` · ${note}`}</span> : null}
+          </p>
+        ) : null}
+      </div>
+      {choices.length > 0 ? (
+        <ul aria-label="Places" className="flex flex-col items-stretch gap-1">
+          {choices.map((m, i) => (
+            <li key={`${m.lat},${m.lng}`}>
+              <Button
+                type="button"
+                variant="secondary"
+                data-place-choice=""
+                selected={picked === m}
+                layout="flex items-center justify-start text-left"
+                className="w-full"
+                disabled={disabled}
+                onClick={() => pick(m)}
+              >
+                {labels[i]}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {credit ? <p data-place-credit="" className="text-xs text-muted-foreground">{credit}</p> : null}
     </div>
   );
 }

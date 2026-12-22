@@ -1806,9 +1806,14 @@ D1, task 6251). For each listed org that also has the tiles on, `POST
 and `map_route` take a city or a PIN code. `*` lists every org, and the default
 is empty. Off, the route answers the one 404 body.
 
+It also turns on the place search of a Studio screen (MAPS-3b, task 6452). The
+shell read says `studio_maps_place: true` when `MAPS_ORGS` and
+`STUDIO_CODE_FIRST_ORGS` hold the org too. It does not need `MAPS_ROUTE_ORGS`.
+
 Its one reader is `acb_common.maps_flag.place_on`. Each request asks it, so a
 reload applies a change. A place comes from the table of the gateway, and
-nothing leaves Metorite. The flip stays OWNER-GATE (`enforcement-flip`).
+nothing leaves Metorite. The flip stays OWNER-GATE (`enforcement-flip`). One
+flip opens the chat and the screens, so the owner preview shows both.
 
 `MAPS_ROUTE_ORGS` turns on the road route of a Studio screen (STU-MAPS MAPS-2
 D1, task 6250). For each listed org that also has the tiles on, `POST

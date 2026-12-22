@@ -363,6 +363,8 @@ COVERED: dict[str, str | tuple[str, str]] = {
     # ── Maps ── STU-MAPS MAPS-2 slice B (task 6297): a screen asks one road route (`fetchRoute`), and the chat tool
     # `map_route` asks the same gateway action as the member.
     "POST /api/maps/route": ("map_route", "POST /maps/route"),
+    # MAPS-3b (task 6452): a screen looks up one place (`fetchPlace`), as the chat tool `map_place` does.
+    "POST /api/maps/place": ("map_place", "POST /maps/place"),
     # ── Projects ──
     "GET /api/projects/nodes": "my_tasks_list_projects",
     # ── Tasks ──

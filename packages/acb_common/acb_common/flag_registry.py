@@ -2451,8 +2451,9 @@ class FlagRegistry(BaseSettings):
     maps_orgs: str = ""
 
     # `maps_place_orgs` (STU-MAPS MAPS-3a D1, task 6251) lists the organization
-    # ids whose chat takes a place name on a map, with a comma between ids, or
-    # `*`. Default empty means NO organization. The one reader is
+    # ids whose chat and whose Studio screens take a place name, with a comma
+    # between ids, or `*`. The shell fact `studio_maps_place` (MAPS-3b, task
+    # 6452) also needs `maps_orgs` and `studio_code_first_orgs`. Default empty means NO organization. The one reader is
     # `acb_common.maps_flag.place_on`, which also needs `tiles_on`. Off,
     # `POST /maps/place` answers the one 404 body, and `map_place` is absent. A
     # name reads the table of the gateway, and nothing leaves Metorite, so a flip

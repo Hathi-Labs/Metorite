@@ -1,6 +1,6 @@
 /**
  * GET /api/maps/tiles/{z}/{x}/{y} and GET /api/maps/boundary/{name} (STU-MAPS MAPS-1a D5, task 6249), and
- * POST /api/maps/route (STU-MAPS MAPS-2 D6, task 6250).
+ * POST /api/maps/route (STU-MAPS MAPS-2 D6, task 6250), and POST /api/maps/place (STU-MAPS MAPS-3b D4, task 6452).
  *
  * The one transport of the map. A CRM page and the chat fetch these two paths (`src/lib/maps/host.ts`),
  * and the lane of a screen frame fetches them from its parent page (MAPS-1a D4). The proxy sends each
@@ -31,10 +31,15 @@
  * does. A body past 4 KiB, or outside the grammar of D3 (`routeRequestOf`), gets 400 `bad_map_request` and no gateway
  * call. Only the two numbers of each point and the profile go on. The answer of the gateway passes back with its
  * status, its JSON body, `Content-Type` and `Retry-After`, and with `Cache-Control: no-store`.
+ *
+ * POST /api/maps/place takes one place lookup `{q}` (MAPS-3b) with the same checks and the same answer headers. Only the
+ * text `q` goes on (`placeRequestOf`). ⚠️ It goes in the body, never in a URL, and this file logs nothing. The query
+ * string of the request is never read.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { sameOrigin } from "@/lib/accountsServer";
 import { GATEWAY_URL, gatewayFetch, gatewayHeaders, requireIdentity } from "@/lib/gateway";
+import { PLACE_WORDS, placeRequestOf } from "@/lib/maps/place";
 import { validTile } from "@/lib/maps/requests";
 import { ROUTE_WORDS, routeRequestOf } from "@/lib/maps/route";
 import { BOUNDARY_NAMES } from "@/lib/maps/types";
@@ -107,14 +112,29 @@ export async function GET(
   return new NextResponse(await res.arrayBuffer(), { status: res.status, headers });
 }
 
-/** The largest body of a route (MAPS-2 D6). 25 points need about 1 KiB. */
-const MAX_ROUTE_BODY = 4_096;
+/** The largest body of a route (MAPS-2 D6) and of a place. 25 points need about 1 KiB, and 200 characters less. */
+const MAX_POST_BODY = 4_096;
 
 /** The refusal of a route outside the grammar of D3, in the words of a route. Never a 404. */
 const BAD_ROUTE = { detail: { code: "bad_map_request", message: ROUTE_WORDS.bad } };
 
-/** The headers of the gateway that pass back for a route. */
-const ROUTE_PASSED = ["Content-Type", "Retry-After"] as const;
+/** The refusal of a place lookup outside the grammar of MAPS-3a D2. */
+const BAD_PLACE = { detail: { code: "bad_map_request", message: PLACE_WORDS.bad } };
+
+/** The two posts of this route: the check, which gives the only body that goes on, and the refusal of a bad body. */
+const POSTS: Readonly<Record<"route" | "place", { check: (raw: unknown) => object | null; bad: object }>> = {
+  route: {
+    check: (raw) => {
+      const asked = routeRequestOf(raw);
+      return asked ? { points: asked.points, profile: asked.profile } : null;
+    },
+    bad: BAD_ROUTE,
+  },
+  place: { check: placeRequestOf, bad: BAD_PLACE },
+};
+
+/** The headers of the gateway that pass back for a route and for a place. */
+const POST_PASSED = ["Content-Type", "Retry-After"] as const;
 
 export async function POST(
   req: NextRequest,
@@ -129,32 +149,34 @@ export async function POST(
   const me = await requireIdentity();
   if (me instanceof NextResponse) return me;
   const { path = [] } = await ctx.params;
-  if (path.length !== 1 || path[0] !== "route") return NextResponse.json(BAD_ROUTE, { status: 400 });
+  const name = path.length === 1 && (path[0] === "route" || path[0] === "place") ? path[0] : null;
+  if (!name) return NextResponse.json(BAD_ROUTE, { status: 400 });
+  const { check, bad } = POSTS[name];
   const text = await req.text();
-  let asked: ReturnType<typeof routeRequestOf> = null;
-  if (new TextEncoder().encode(text).byteLength <= MAX_ROUTE_BODY) {
+  let asked: object | null = null;
+  if (new TextEncoder().encode(text).byteLength <= MAX_POST_BODY) {
     try {
-      asked = routeRequestOf(JSON.parse(text));
+      asked = check(JSON.parse(text));
     } catch {
       asked = null;
     }
   }
-  if (!asked) return NextResponse.json(BAD_ROUTE, { status: 400 });
+  if (!asked) return NextResponse.json(bad, { status: 400 });
   let res: Response;
   try {
-    res = await gatewayFetch(`${GATEWAY_URL}/maps/route`, {
+    res = await gatewayFetch(`${GATEWAY_URL}/maps/${name}`, {
       method: "POST",
       headers: await gatewayHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ points: asked.points, profile: asked.profile }),
+      body: JSON.stringify(asked),
       signal: AbortSignal.timeout(30_000),
     });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 502 });
   }
   const headers = new Headers({ "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" });
-  for (const name of ROUTE_PASSED) {
-    const value = res.headers.get(name);
-    if (value) headers.set(name, value);
+  for (const header of POST_PASSED) {
+    const value = res.headers.get(header);
+    if (value) headers.set(header, value);
   }
   return new NextResponse(await res.text(), { status: res.status, headers });
 }

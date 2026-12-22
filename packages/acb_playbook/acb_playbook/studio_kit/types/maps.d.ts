@@ -119,6 +119,7 @@ export interface MapLane {
     tile(request: MapRequest): Promise<MapLaneAnswer>;
     openCredit(name: string): Promise<unknown>;
     route?(request: RouteRequest): Promise<RouteResult>;
+    place?(request: PlaceRequest): Promise<PlaceAnswer>;
 }
 
 export interface MapLaneAnswer {
@@ -189,6 +190,60 @@ export interface MapViewState {
 }
 
 export type NumberSystem = "indian" | "international";
+
+export declare const PLACE_KINDS: readonly [
+    "pin",
+    "city",
+    "district"
+];
+
+export interface PlaceAnswer {
+    matches: PlaceMatch[];
+    exact: boolean;
+    country_named: boolean;
+    names: string[];
+    longer: string[];
+}
+
+export type PlaceKind = (typeof PLACE_KINDS)[number];
+
+export interface PlaceMatch {
+    lat: number;
+    lng: number;
+    label: string;
+    road: string | null;
+    area: string | null;
+    city: string | null;
+    state: string | null;
+    postcode: string | null;
+    country: string | null;
+    kind: PlaceKind;
+    provider: "table" | "sample";
+    at: string;
+    approximate: boolean;
+    attribution: string;
+}
+
+export interface PlacePoint {
+    lat: number;
+    lng: number;
+    label?: string | null;
+    kind?: string | null;
+}
+
+export interface PlaceRequest {
+    q: string;
+}
+
+export declare function PlaceSearch(props: PlaceSearchProps): React.ReactElement | null;
+
+export interface PlaceSearchProps {
+    onPick: (place: PlaceMatch | null) => void;
+    label?: string;
+    placeholder?: string;
+    disabled?: boolean;
+    className?: string;
+}
 
 export type PropertyValue = string | number | boolean | Expression | Record<string, unknown>;
 
@@ -290,6 +345,18 @@ export declare function mapLane(): MapLane | null;
 export declare function mapStyle(mode: MapMode): StyleSpec;
 
 export declare function openCredit(name: string): void;
+
+export declare function placeLane(): ((request: PlaceRequest) => Promise<PlaceAnswer>) | null;
+
+export declare function placeMarker(place: PlacePoint, id?: string): MapMarker;
+
+export declare function placeView(place: {
+    lat: number;
+    lng: number;
+} | null | undefined): {
+    view?: MapViewState;
+    viewKey?: string;
+};
 
 export declare function routeLane(): ((request: RouteRequest) => Promise<RouteResult>) | null;
 
