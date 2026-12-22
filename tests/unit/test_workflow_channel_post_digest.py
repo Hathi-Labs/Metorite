@@ -5,7 +5,7 @@ the CH-TEAM-3b block, and the owner answer 5bdbbf8a (2026-12-22,
 ``report_group``). Code: ``engine/graph.py`` (``CHANNEL_POST_DIGESTS`` and
 the validator), ``routes/workflows/channel_post.py`` (``pinned_post``,
 ``park_post``, ``run_post``, ``_claim_text``), ``routes/workflows/park.py``
-(``POST_TEXT``), ``routes/workflows/service._park_channel_post`` and
+(``POST_TEXT`` and ``POST_DAY``), ``routes/workflows/service._park_channel_post`` and
 ``team_channels/digest.py`` (``standup_post`` and ``standup_text``).
 
 This file needs no database. The R8 half, with real rows, the real park, the
@@ -27,6 +27,9 @@ Done-when → test:
 | text and digest | ``test_text_and_digest_together_are_refused`` | — |
 | unknown digest | ``test_an_unknown_digest_is_refused`` | — |
 | outside the group | ``test_the_people_are_the_bound_group`` | ``test_dw1_a_team_of_three_gets_one_post_with_three_lines`` (Carl) |
+| a scope with no project fails (review P1) | ``test_a_scope_with_no_project_fails_and_reads_no_task`` | ``test_a_scope_with_no_project_fails_the_run_with_no_park`` |
+| a yes on another day sends nothing (review P2) | ``test_a_yes_on_another_day_sends_nothing``, ``test_the_day_of_the_yes_is_the_local_date_of_the_org`` | ``test_a_yes_on_a_later_day_sends_nothing`` |
+| the 2d offer of a computed post (review F2) | — | ``test_the_offer_counts_five_standups_with_new_texts_and_an_edit_resets_it`` |
 
 **Mutations.** Each was run, and each turned the named test red. Then it was
 reverted exactly.
@@ -39,6 +42,9 @@ reverted exactly.
 | D4 | ``standup_post`` drops the ``withheld`` check | ``test_a_withheld_body_is_a_skip``, R8 ``test_a_withheld_body_posts_nothing`` |
 | D5 | ``bound_group_people`` returns the reader | ``test_the_people_are_the_bound_group``, R8 ``test_dw1_*``, ``test_act_and_report_*``, ``test_a_member_with_the_line_off_*``, ``test_org_b_*`` |
 | D6 | ``_park_channel_post`` fails the run on a skip | ``test_a_skip_at_the_park_ends_the_run_with_no_park``, R8 ``test_dw2_*``, ``test_a_withheld_body_posts_nothing``, ``test_a_post_with_no_line_posts_nothing`` |
+| D7 | ``standup_post`` drops the ``not scope.projects`` check | ``test_a_scope_with_no_project_fails_and_reads_no_task``, R8 ``test_a_scope_with_no_project_fails_the_run_with_no_park[no_feature]`` and ``[unreadable_project]`` |
+| D8 | ``_claim_text`` drops the check of ``approved_post_day`` | ``test_a_yes_on_another_day_sends_nothing`` (3 cases), R8 ``test_a_yes_on_a_later_day_sends_nothing`` |
+| D9 | ``_claim_for`` sends a new computation at the yes | R8 ``test_dw3_the_card_shows_the_text_and_the_yes_sends_it`` |
 """
 
 from __future__ import annotations
@@ -230,7 +236,8 @@ class _Reads:
     """Fakes of each read of ``standup_post``. Each call is recorded."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, policy: dict | None = None,
-                 body: dict | None = None, scope_reason: str | None = None) -> None:
+                 body: dict | None = None, scope_reason: str | None = None,
+                 projects: frozenset[str] | None = None) -> None:
         from gateway import work_schedule
         from gateway.routes.admin import groups
         from gateway.team_channels import read_scope
@@ -241,7 +248,8 @@ class _Reads:
         policy = work_schedule.normalise_policy(policy)
         scope = ChannelReadScope(channel_id=CHANNEL, reader=OWNER, participants_version=1,
                                  reason=scope_reason, group_subject="group:sales",
-                                 projects=frozenset({str(uuid.uuid4())}))
+                                 projects=frozenset({str(uuid.uuid4())})
+                                 if projects is None else projects)
 
         async def _policy(_db: Any) -> dict:
             self.calls.append("policy")
@@ -344,6 +352,19 @@ def test_a_scope_that_reads_nothing_names_its_reason(monkeypatch) -> None:
     assert digest.DIGEST_NO_SCOPE in channel_post.DIGEST_REFUSALS
 
 
+def test_a_scope_with_no_project_fails_and_reads_no_task(monkeypatch) -> None:
+    """P1 of the review. ``channel_read_scope`` gives no reason and no
+    project when the owner has no ``feature:projects``, when the policy names
+    only projects that nobody here can read, or when it names only CRM kinds.
+    The standup reads only tasks, so that scope fails the run, and no
+    empty body ends it as a success."""
+    reads = _Reads(monkeypatch, projects=frozenset())
+    out = asyncio.run(reads.run(TUESDAY))
+    assert (out.text, out.skip, out.detail) == (None, digest.DIGEST_NO_SCOPE,
+                                                digest.NO_PROJECTS)
+    assert "members" not in reads.calls and "body" not in reads.calls
+
+
 # ── The park binds the exact text ──────────────────────────────────────────
 
 def _fake_channel(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -379,6 +400,7 @@ def test_dw3_the_card_binds_the_exact_text(monkeypatch) -> None:
     assert TODAY_TEXT in card.description
     assert card.question.startswith('Post to "Sales floor": "Standup for 2026-12-22')
     assert card.digest == _config_digest()
+    assert card.day == "2026-12-22"
 
 
 def test_a_skip_at_the_park_raises_and_a_refusal_refuses(monkeypatch) -> None:
@@ -453,7 +475,11 @@ class _Send:
     """The fakes of the claim and the send. ``sent`` holds each post that
     went, and ``reports`` each post of a report."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, approved_text: str | None) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, approved_text: str | None,
+                 approved_day: str | None = "2026-12-22", now: datetime = TUESDAY,
+                 policy: dict | None = None) -> None:
+        from gateway import work_schedule
+
         self.sent: list[Any] = []
         self.reports: list[Any] = []
         self.refused: list[str] = []
@@ -470,6 +496,12 @@ class _Send:
 
         async def _text_of(_db: Any, **_k: Any) -> str | None:
             return approved_text
+
+        async def _day_of(_db: Any, **_k: Any) -> str | None:
+            return approved_day
+
+        async def _policy(_db: Any) -> dict:
+            return work_schedule.normalise_policy(policy)
 
         async def _claim_post(_db: Any, facts: Any) -> Any:
             return posts.Claim("post-1", posts.SENDING, "")
@@ -497,6 +529,9 @@ class _Send:
         monkeypatch.setattr(park, "_owner_in_org", _member)
         monkeypatch.setattr(park, "approved_post_digest", _digest_of)
         monkeypatch.setattr(park, "approved_post_text", _text_of)
+        monkeypatch.setattr(park, "approved_post_day", _day_of)
+        monkeypatch.setattr(work_schedule, "load_policy", _policy)
+        monkeypatch.setattr(channel_post, "_now", lambda: now)
         monkeypatch.setattr(posts, "claim_post", _claim_post)
         monkeypatch.setattr(posts, "record_refused", _refused)
         monkeypatch.setattr(channel_post, "_claim_level", _claim_level)
@@ -542,6 +577,33 @@ def test_a_decision_with_no_text_sends_nothing(monkeypatch) -> None:
     with pytest.raises(NodeExecutionError, match="not_approved"):
         _run(by_level=False)
     assert send.sent == [] and send.refused == [channel_post.NOT_APPROVED]
+
+
+@pytest.mark.parametrize("approved_day", ["2026-12-18", "2026-12-23", None])
+def test_a_yes_on_another_day_sends_nothing(monkeypatch, approved_day: str | None) -> None:
+    """P2 of the review. The park was on Friday, and the yes comes on Monday.
+    The text tells of Friday, so nothing goes, and the run fails with
+    ``digest_stale``. A decision with no day is stale too."""
+    _flags(monkeypatch)
+    monday = datetime(2026, 12, 21, 9, 0, tzinfo=UTC)
+    send = _Send(monkeypatch, approved_text=TODAY_TEXT, approved_day=approved_day,
+                 now=monday if approved_day != "2026-12-23" else TUESDAY)
+    with pytest.raises(NodeExecutionError, match="digest_stale"):
+        _run(by_level=False)
+    assert send.sent == [] and send.refused == [channel_post.DIGEST_STALE]
+    assert "(digest_stale)" in channel_post.refusal_words(channel_post.DIGEST_STALE)
+
+
+def test_the_day_of_the_yes_is_the_local_date_of_the_org(monkeypatch) -> None:
+    """Tuesday 20:00 UTC is Wednesday 01:30 in Kolkata. A park on that
+    Wednesday and a yes at that time are on one day, so the exact text
+    goes."""
+    _flags(monkeypatch)
+    send = _Send(monkeypatch, approved_text=TODAY_TEXT, approved_day="2026-12-23",
+                 now=datetime(2026, 12, 22, 20, 0, tzinfo=UTC),
+                 policy={"default_timezone": "Asia/Kolkata"})
+    assert _run(by_level=False)["sent"] is True
+    assert [p.text for p in send.sent] == [TODAY_TEXT] and send.refused == []
 
 
 def test_act_and_report_computes_sends_and_reports_the_exact_text(monkeypatch) -> None:

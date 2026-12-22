@@ -294,6 +294,9 @@ NOT_A_WORKING_DAY = "not_a_working_day"
 DIGEST_WITHHELD = "digest_withheld"
 DIGEST_EMPTY = "digest_empty"
 DIGEST_NO_SCOPE = "digest_no_scope"
+#: The detail of :data:`DIGEST_NO_SCOPE` when the scope has no reason and
+#: reads no project. A standup reads only tasks.
+NO_PROJECTS = "no_projects"
 
 #: The most titles that one section of a line names, and the longest title
 #: and name in a line. The count names each task.
@@ -419,7 +422,9 @@ async def standup_post(db: Any, channel_id: str, reader: str, *, now: datetime) 
     week and the holidays). Then ``channel_read_scope`` for *reader*, the
     owner of the workflow. Then the people of the bound group, then
     :func:`team_digest_body`, then :func:`standup_text`. Each refusal is a
-    skip with its reason, and no skip raises.
+    skip with its reason, and no skip raises. A scope that reads no project
+    gives :data:`DIGEST_NO_SCOPE`, with its reason or :data:`NO_PROJECTS` as
+    the detail, and the step fails the run on it.
     """
     from gateway.team_channels.read_scope import channel_read_scope
     from gateway.work_schedule import load_policy, works_on
@@ -431,6 +436,12 @@ async def standup_post(db: Any, channel_id: str, reader: str, *, now: datetime) 
     scope = await channel_read_scope(db, channel_id, reader)
     if scope.reason is not None:
         return DigestPost(day=day, skip=DIGEST_NO_SCOPE, detail=str(scope.reason)[:40])
+    if not scope.projects:
+        # A scope with no reason can still read no project: the reader has
+        # no ``feature:projects``, the policy names only projects that the
+        # reader or the group cannot read, or it names only CRM kinds. A
+        # standup reads only tasks, so that scope fails the run too.
+        return DigestPost(day=day, skip=DIGEST_NO_SCOPE, detail=NO_PROJECTS)
     people = await bound_group_people(db, scope)
     body = await team_digest_body(db, scope, people, day)
     if body.get("withheld"):

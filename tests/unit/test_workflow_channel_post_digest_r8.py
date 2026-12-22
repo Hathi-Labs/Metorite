@@ -214,7 +214,8 @@ def world(promoted):  # noqa: F811 - a fixture
     _person(p, a, "carl")
     _person(p, b, "bob")
     _group(p, a, [asha, ben, dora])
-    w = SimpleNamespace(p=p, a=a, b=b, dsn=p.app_url.render_as_string(hide_password=False))
+    w = SimpleNamespace(p=p, a=a, b=b, dsn=p.app_url.render_as_string(hide_password=False),
+                        asha=asha)
     w.p1 = _project(p, a)
     w.t_done = _task(p, a, w.p1, "Shipped the brochure", _email("asha"), category="done",
                      completed_at="2026-12-21T10:00:00+00:00")
@@ -333,12 +334,12 @@ async def _on_app(w: Any, body: Any) -> Any:
             await _drain()
 
 
-async def _start(w: Any) -> str:
+async def _start(w: Any, serialized: dict | None = None, version: int = 1) -> str:
     async def body() -> str:
         return await service.start_run(
-            workflow_id=w.wf, workflow_name="Standup", version=1, serialized=w.serialized,
-            trigger_kind="schedule", trigger_payload={"x": 1}, started_by="scheduler",
-            organization_id=w.a)
+            workflow_id=w.wf, workflow_name="Standup", version=version,
+            serialized=serialized or w.serialized, trigger_kind="schedule",
+            trigger_payload={"x": 1}, started_by="scheduler", organization_id=w.a)
 
     return await _on_app(w, body)
 
@@ -435,13 +436,27 @@ async def test_dw1_a_team_of_three_gets_one_post_with_three_lines(w) -> None:
     assert w.proposals == []
 
 
-async def test_dw3_the_card_shows_the_text_and_the_yes_sends_it(w) -> None:
+async def _compute_now(w: Any) -> digest.DigestPost:
+    """The standup that a new computation gives now, on a real session."""
+    from gateway.db import tenant_session
+
+    async def body() -> Any:
+        async with tenant_session(w.a) as db:
+            return await digest.standup_post(db, w.ch, OWNER, now=w.now)
+
+    return await _on_app(w, body)
+
+
+async def test_dw3_the_card_shows_the_text_and_the_yes_sends_it(w, monkeypatch) -> None:
     """The subject task shows the whole text, and the payload binds it. A
     task that changes between the park and the yes does not change the
-    post: the yes sends the text that the owner saw."""
+    post: the yes sends the text that the owner saw, byte for byte. The
+    clock stays on the working day of the park, so a new computation at the
+    yes would give another text that is not empty. The yes computes nothing."""
     run_id = await _start(w)
     [made] = _decisions(w, run_id)
     shown = _payload(made)[park.POST_TEXT]
+    assert _payload(made)[park.POST_DAY] == "2026-12-22"
     [task] = _admin_rows(w.p, w.a, "SELECT description FROM pm_tasks WHERE id = :t",
                          t=made.subject_id)
     assert shown in task.description and TITLE in task.description
@@ -449,16 +464,44 @@ async def test_dw3_the_card_shows_the_text_and_the_yes_sends_it(w) -> None:
     _admin_sql(w.p, w.a, "UPDATE pm_tasks SET title = 'Renamed after the park' WHERE id = :t",
                t=w.t_ben)
     try:
-        w.now = SATURDAY  # a new computation would skip: the yes must not compute
+        fresh = await _compute_now(w)
+        assert fresh.text and fresh.text != shown and "Renamed after the park" in fresh.text
+        bodies: list[Any] = []
+        real_body = digest.team_digest_body
+
+        async def _spy(*a: Any, **k: Any) -> Any:
+            bodies.append(1)
+            return await real_body(*a, **k)
+
+        monkeypatch.setattr(digest, "team_digest_body", _spy)
         await _answer(w, made.id)
         await _scan(w)
     finally:
         _admin_sql(w.p, w.a, "UPDATE pm_tasks SET title = 'Call the bank' WHERE id = :t",
                    t=w.t_ben)
     assert _run(w, run_id).status == "succeeded", _run(w, run_id)
+    assert bodies == [], "the yes computed the standup again"
     [(_blob, sent)] = w.state["sends"]
-    assert sent["body_text"].startswith(shown)
+    assert sent["body_text"] == shown
     assert "Renamed after the park" not in sent["body_text"]
+
+
+async def test_a_yes_on_a_later_day_sends_nothing(w) -> None:
+    """P2 of the review. The run parks on Friday, and the owner says yes on
+    Monday. The text tells of Friday, so no mail goes. The run fails with
+    ``digest_stale``, and the ledger holds one ``refused`` row."""
+    w.now = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)  # Friday
+    run_id = await _start(w)
+    [made] = _decisions(w, run_id)
+    assert _payload(made)[park.POST_DAY] == "2026-12-18"
+    w.now = datetime(2026, 12, 21, 9, 0, tzinfo=UTC)  # Monday
+    await _answer(w, made.id)
+    await _scan(w)
+    run = _run(w, run_id)
+    assert run.status == "failed" and "(digest_stale)" in run.error, run
+    assert w.state["sends"] == []
+    [row] = _posts(w)
+    assert (row.state, row.reason) == ("refused", channel_post.DIGEST_STALE)
 
 
 async def test_act_and_report_posts_at_once_and_reports_the_exact_text(w) -> None:
@@ -582,6 +625,113 @@ async def test_a_scope_that_reads_nothing_fails_the_run_with_no_park(w) -> None:
     run = _run(w, run_id)
     assert run.status == "failed" and "(digest_no_scope)" in run.error, run
     assert _decisions(w, run_id) == [] and _posts(w) == [] and w.state["sends"] == []
+
+
+@pytest.mark.parametrize("case", ["no_feature", "unreadable_project"])
+async def test_a_scope_with_no_project_fails_the_run_with_no_park(w, case: str) -> None:
+    """P1 of the review. The scope has no reason, and it reads no project:
+    the owner lost ``feature:projects``, or the policy names only a project
+    that the group cannot read. The run fails with ``digest_no_scope``. It
+    does not end as a success with an empty body."""
+    if case == "no_feature":
+        _admin_sql(w.p, w.a, "DELETE FROM user_permission_override WHERE user_id = "
+                             "CAST(:u AS uuid) AND permission = 'feature:projects'", u=w.asha)
+    else:
+        _admin_sql(w.p, w.a, "UPDATE team_channel_policies SET scope = CAST(:sc AS jsonb) "
+                             "WHERE channel_id = CAST(:c AS uuid)", c=w.ch,
+                   sc=json.dumps({"apps": ["projects"], "projects": [str(uuid.uuid4())]}))
+    try:
+        run_id = await _start(w)
+        run = _run(w, run_id)
+    finally:
+        if case == "no_feature":
+            _admin_sql(w.p, w.a,
+                       "INSERT INTO user_permission_override (user_id, permission, effect, "
+                       "reason, set_by, organization_id) VALUES (CAST(:u AS uuid), "
+                       "'feature:projects', 'allow', 'CH-TEAM-3b R8', 'seed', "
+                       "CAST(:o AS uuid))", u=w.asha)
+        else:
+            _admin_sql(w.p, w.a, "UPDATE team_channel_policies SET scope = CAST(:sc AS jsonb) "
+                                 "WHERE channel_id = CAST(:c AS uuid)", c=w.ch,
+                       sc=json.dumps({"apps": ["projects"], "projects": [w.p1]}))
+    assert run.status == "failed" and "(digest_no_scope)" in run.error, run
+    assert _decisions(w, run_id) == [] and _posts(w) == [] and w.state["sends"] == []
+
+
+# ── The 2d offer of a computed post ────────────────────────────────────────
+
+async def _approved(w: Any, serialized: dict | None = None, version: int = 1) -> str:
+    """One run that parks, gets the owner's yes and sends."""
+    run_id = await _start(w, serialized, version)
+    [made] = _decisions(w, run_id)
+    await _answer(w, made.id)
+    await _scan(w)
+    assert _run(w, run_id).status == "succeeded", _run(w, run_id)
+    return run_id
+
+
+def _offers(w: Any) -> list[Any]:
+    return _admin_rows(
+        w.p, w.a,
+        "SELECT t.title, t.description FROM pm_tasks t JOIN pm_projects p "
+        "ON p.id = t.project_id WHERE p.personal_owner = :ow AND t.source = 'automation' "
+        "AND t.title LIKE 'Let %' ORDER BY t.created_at", ow=OWNER)
+
+
+async def test_the_offer_counts_five_standups_with_new_texts_and_an_edit_resets_it(w) -> None:
+    """F2 of the review. Each approved standup has another text, because a
+    task changes its title before each run. The digest binds the config
+    (the label), so five in a row are a streak, and Mira offers once. Then an
+    edit of the config (a ref added) starts a new row: four more runs bring
+    no second offer, and the fifth brings it. The channel takes ten posts,
+    its daily cap."""
+    from gateway.db import tenant_session
+
+    async def cap() -> Any:
+        async with tenant_session(w.a) as db:
+            await post_levels.set_cap(db, level=post_levels.ACT_AND_REPORT, by="admin@a.test")
+
+    await _on_app(w, cap)
+    edited = compile_graph({
+        "nodes": [_node("start", "trigger", {"kind": "schedule"}), _node("gate", "approval"),
+                  _node("post", "channel_post", {"channel_id": w.ch, "digest": "standup",
+                                                 "refs": [{"kind": "task", "id": w.t_asha}]}),
+                  _node("done", "output", {"value": "end"})],
+        "edges": [{"id": f"{a}->{b}", "source": a, "target": b}
+                  for a, b in (("start", "gate"), ("gate", "post"), ("post", "done"))]})
+    try:
+        for n in range(5):
+            _admin_sql(w.p, w.a, "UPDATE pm_tasks SET title = :t WHERE id = :id",
+                       t=f"Call the bank, try {n}", id=w.t_ben)
+            await _approved(w)
+        rows = _posts(w)
+        assert len(rows) == 5 and len({r.post_digest for r in rows}) == 1
+        texts = [kw["body_text"] for _blob, kw in w.state["sends"]]
+        assert len(set(texts)) == 5, "the five texts are not different"
+        [made] = _offers(w)
+        assert made.title == 'Let "Standup" post with no ask?'
+        assert channel_post.DIGEST_LABELS["standup"] in made.description
+        assert "Call the bank" not in made.description
+        _admin_sql(w.p, w.a,
+                   "INSERT INTO workflow_versions (workflow_id, version, serialized, "
+                   "published_by, organization_id) VALUES (:w, 2, CAST(:s AS jsonb), 'seed', "
+                   "CAST(:o AS uuid))", w=w.wf, s=json.dumps(edited))
+        _admin_sql(w.p, w.a, "UPDATE workflows SET latest_version = 2 WHERE id = :w", w=w.wf)
+        for n in range(4):
+            _admin_sql(w.p, w.a, "UPDATE pm_tasks SET title = :t WHERE id = :id",
+                       t=f"Call the bank, edit {n}", id=w.t_ben)
+            await _approved(w, edited, 2)
+        assert len({r.post_digest for r in _posts(w)}) == 2
+        assert len(_offers(w)) == 1, "an offer came before five runs of the new config"
+        await _approved(w, edited, 2)
+        assert len(_offers(w)) == 2, "the edit did not start a new row"
+    finally:
+        _admin_sql(w.p, w.a, "UPDATE pm_tasks SET title = 'Call the bank' WHERE id = :t",
+                   t=w.t_ben)
+        _admin_sql(w.p, w.a, "UPDATE workflows SET latest_version = 1 WHERE id = :w", w=w.wf)
+        _admin_sql(w.p, w.a, "DELETE FROM workflow_runs WHERE workflow_id = :w", w=w.wf)
+        _admin_sql(w.p, w.a, "DELETE FROM workflow_versions WHERE workflow_id = :w "
+                             "AND version = 2", w=w.wf)
 
 
 async def test_org_b_never_reads_the_people_of_org_a(w) -> None:

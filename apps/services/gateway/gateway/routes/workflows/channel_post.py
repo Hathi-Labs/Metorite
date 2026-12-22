@@ -90,6 +90,9 @@ scope that reads nothing is no skip: it fails the run, as each refusal does
 * At Ask each run, the park binds the exact text in the decision payload
   (``park.POST_TEXT``), and the card shows it. An approval sends that text
   (``park.approved_post_text``), with no new computation.
+* The park also binds the org's local date (``park.POST_DAY``). A yes on
+  another local date sends nothing: the run fails with
+  :data:`DIGEST_STALE`, because the text tells of a past day.
 * At Act and report, the step computes the text, sends it, and the report
   after the node holds that exact text (CH-TEAM-2e).
 * The node result never holds the text, because a member who reads the run
@@ -168,6 +171,9 @@ SPENT = "spent"
 READER_NOT_IN_ORG = "reader_not_in_org"
 NOT_APPROVED = "not_approved"
 DIGEST_CHANGED = "digest_changed"
+#: The refusal of a computed post when the yes comes on another local date
+#: of the org than the park (CH-TEAM-3b). It writes a ``refused`` row.
+DIGEST_STALE = "digest_stale"
 #: The refusal at Act and report when the claim reads a lower level or cap,
 #: or another config, than the gate read (CH-TEAM-2c). It writes a row.
 LEVEL_CHANGED = "level_changed"
@@ -197,9 +203,12 @@ _WORDS: dict[str, str] = {
                   "organization. Nothing was sent (no_channel).",
     LEVEL_CHANGED: "The step went back to Ask each run, or an admin lowered the "
                    "cap, before the post went. Nothing was sent (level_changed).",
-    "digest_no_scope": "The channel reads no record for the owner of the workflow, "
+    "digest_no_scope": "The channel reads no project for the owner of the workflow, "
                        "or it has no policy or group, so the standup cannot post. "
                        "Nothing was sent (digest_no_scope).",
+    DIGEST_STALE: "The owner approved this standup on a later day than the day "
+                  "of its text, so the text is old. Nothing was sent "
+                  "(digest_stale).",
 }
 
 #: The words of an end where the mail went, or may have gone. The code
@@ -522,7 +531,7 @@ async def park_post(
         return park.PostPark(
             question=post_question(channel.title, shown.text),
             description=post_detail(channel.title, shown),
-            digest=digest, text=shown.text,
+            digest=digest, text=shown.text, day=outcome.day.isoformat(),
         )
     return park.PostPark(
         question=post_question(channel.title, post.text),
@@ -757,7 +766,12 @@ async def _claim_text(facts: Any, parked: Any, posts: Any) -> tuple[Any, str | N
     transaction of the run's org: the steps of :func:`_claim`, and the read
     of the approved text (``park.approved_post_text``) before the claim. A
     decision with no text refuses as :data:`NOT_APPROVED` and writes a
-    ``refused`` row. The text is never computed again here."""
+    ``refused`` row. The text is never computed again here.
+
+    The text is true only on the org's local date of the park
+    (``park.approved_post_day``). A yes on another local date, or a
+    decision with no date, refuses as :data:`DIGEST_STALE`. On the same
+    date, the exact approved text goes."""
     async with _tenant_session(facts.organization_id) as db:
         if not await park._owner_in_org(db, facts.reader, facts.organization_id):
             return await posts.record_refused(db, facts, READER_NOT_IN_ORG), None
@@ -770,7 +784,18 @@ async def _claim_text(facts: Any, parked: Any, posts: Any) -> tuple[Any, str | N
             return await posts.record_refused(db, facts, NOT_APPROVED), None
         if approved != facts.digest:
             return await posts.record_refused(db, facts, DIGEST_CHANGED), None
+        if await park.approved_post_day(db, **keys) != await _today(db):
+            return await posts.record_refused(db, facts, DIGEST_STALE), None
         return await posts.claim_post(db, facts), approved_text
+
+
+async def _today(db: Any) -> str:
+    """The org's local date now, as ``YYYY-MM-DD``, on *db*, a session that
+    binds the run's org (CH-TEAM-3b)."""
+    from gateway.team_channels.digest import local_day
+    from gateway.work_schedule import load_policy
+
+    return local_day(await load_policy(db), _now()).isoformat()
 
 
 async def _claim_level(facts: Any, posts: Any, post_levels: Any) -> Any:
