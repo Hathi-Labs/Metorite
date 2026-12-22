@@ -39,7 +39,8 @@ interface EditorProps {
   problems: Record<string, string>;
   today: string;
   door: StudioDataDoor;
-  onChange: (form: ClaimForm) => void;
+  /** One change of the form. It gets the newest form, so a key press never drops a receipt that just came in. */
+  onChange: (change: (form: ClaimForm) => ClaimForm) => void;
   /** True while a save waits. The fields are off then, because the save already holds the values that it writes. */
   busy: boolean;
   /** True while the page picks or uploads a receipt. The screen owns the pick, because the save waits for it. */
@@ -70,9 +71,9 @@ const errorProps = (id: string, error?: string) =>
 /** The editor of one claim: what it is for, each expense, and the receipts. */
 export function ClaimEditor(props: EditorProps) {
   const { form, sample, problems, today, onChange } = props;
-  const set = <K extends keyof ClaimForm>(key: K, value: ClaimForm[K]) => onChange({ ...form, [key]: value });
+  const set = <K extends keyof ClaimForm>(key: K, value: ClaimForm[K]) => onChange((f) => ({ ...f, [key]: value }));
   const setLine = (key: string, patch: Partial<LineForm>) =>
-    onChange({ ...form, lines: form.lines.map((l) => (l.key === key ? { ...l, ...patch } : l)) });
+    onChange((f) => ({ ...f, lines: f.lines.map((l) => (l.key === key ? { ...l, ...patch } : l)) }));
   const total = formTotal(form);
   const parts = byCategory(form.lines.map((l) => ({ category: l.category, amount: paiseOf(l.amount) })));
 
@@ -146,14 +147,14 @@ export function ClaimEditor(props: EditorProps) {
               {form.lines.map((line, i) => (
                 <LineRow key={line.key} line={line} place={i + 1} today={today} error={problems[`line:${line.key}`]}
                   onChange={(patch) => setLine(line.key, patch)}
-                  onRemove={() => onChange({ ...form, lines: form.lines.filter((l) => l.key !== line.key) })} />
+                  onRemove={() => onChange((f) => ({ ...f, lines: f.lines.filter((l) => l.key !== line.key) }))} />
               ))}
             </ol>
           )}
           {problems.lines ? <p className="text-xs text-destructive">{problems.lines}</p> : null}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Button variant="secondary" size="sm" icon="Plus" disabled={form.lines.length >= MAX_LINES}
-              onClick={() => onChange({ ...form, lines: [...form.lines, emptyLine(today)] })}>
+              onClick={() => onChange((f) => ({ ...f, lines: [...f.lines, emptyLine(today)] }))}>
               Add an expense
             </Button>
             <span className="text-sm text-muted-foreground">
@@ -168,7 +169,7 @@ export function ClaimEditor(props: EditorProps) {
 
       <ReceiptsEditor form={form} door={props.door} error={problems.receipts}
         picking={props.picking} pickError={props.pickError} onPick={props.onPick} onSkipPick={props.onSkipPick}
-        onRemove={(key) => onChange({ ...form, receipts: form.receipts.filter((r) => r.key !== key) })} />
+        onRemove={(key) => onChange((f) => ({ ...f, receipts: f.receipts.filter((r) => r.key !== key) }))} />
     </fieldset>
   );
 }
