@@ -212,6 +212,8 @@ class _Mailbox:
                 self.org, texts.older_files, self.account, limit=PAGE, leave=self.leave):
             for row in rows:
                 await self._file(row)
+        if self.waits:  # the last files met it too, so the mailbox is not done
+            raise _End("provider_refused")
 
     async def _meter(self) -> None:
         """Measure the mailbox. Only the sync cycle does it for the writer."""

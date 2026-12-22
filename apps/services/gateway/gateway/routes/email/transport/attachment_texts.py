@@ -1,15 +1,17 @@
 """Transport · attachment_texts — the stored text of each file of mail.
 
 WS-MIQ MIQ-2 (task 5656) and MIQ-3 (task 5657). Spec:
-``project-docs/specs/mail_intelligence.md`` §5.1 and §5.2. Table: ``email_attachment_texts`` (migration 796). This module is the
-ONE module that runs SQL on that table, except the storage meter.
+``project-docs/specs/mail_intelligence.md`` §5.1 and §5.2. Table:
+``email_attachment_texts`` (migration 796). This module is the ONE module that
+runs SQL on that table, except the storage meter.
 
 **The queue** (:func:`queue_new_mail`). The post-sync hook of each cycle. It
 reads ``EMAIL_ATTACHMENT_TEXT_ORGS`` and ``JOB_QUEUE`` FIRST, and with one of
 them off it opens no session. Then it queues one job of :data:`KIND` for each
 mail that has a file with no final row. It takes the mail of the last
 :data:`NEW_HOURS` hours only, and never history (``history_sql``). It leaves out
-Junk, Trash and Drafts (:data:`_READ_FOLDERS_SQL`). The payload holds the message id only.
+Junk, Trash and Drafts (:data:`_READ_FOLDERS_SQL`). The payload holds
+the message id only.
 
 **The older mail** (:func:`count_older`, :func:`older_files`, :func:`check_older`).
 All mail that the queue does not own (:data:`_NEW_SQL`): history, mail of more
