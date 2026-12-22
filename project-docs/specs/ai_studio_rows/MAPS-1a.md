@@ -4,7 +4,7 @@ Tier: HIGH
 
 Gate: AGENT-SAFE. The flip of `MAPS_ORGS` is OWNER-GATE (`enforcement-flip`)
 
-Task: 6249. Status (2026-12-12): open, spec only.
+Task: 6249. Status (2026-12-22): built, dark behind `MAPS_ORGS`.
 
 ## What
 
