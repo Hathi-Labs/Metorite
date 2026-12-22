@@ -20,6 +20,9 @@ R7 fences named here:
   ends (a hang guard).
 * ``draft-stale-held`` (:class:`TestTheHeldCard`). The card and the send
   seal the same pair, so a held send and a schedule go once with no 409.
+* ``draft-stale-narrow`` (:class:`TestTheNarrowedHeldSend`, R8, fix round 2).
+  A held send with an unticked person saves the live text that the card
+  sealed, for Gmail and for Outlook, and never the stored text.
 
 Run (real Postgres)::
 
@@ -48,21 +51,23 @@ from sqlalchemy import text
 from tests.unit import _held_card_fakes as F
 from tests.unit._draft_send_lock import draft_lock_answer
 
-# ``outlook``, ``promoted``, ``app_engine`` and ``fake`` are
+# ``gmail``, ``outlook``, ``promoted``, ``app_engine`` and ``fake`` are
 # fixtures, used by name.
 from tests.unit.test_email_drafts_keep_html import (  # noqa: F401
     SIG,
     SIG_TEXT,
     _as_member,
+    _parts,
     _row,
     _send,
     _sign,
     app_engine,
     fake,
+    gmail,
     outlook,
     promoted,
 )
-from tests.unit.test_gmail_send_and_drafts import _statements
+from tests.unit.test_gmail_send_and_drafts import RAVI, _decode, _statements
 from tests.unit.test_h3_rls_promotion_rehearsal import _DB_GATE
 
 ORG = "33333333-3333-4333-8333-333333333333"
@@ -503,3 +508,138 @@ class TestTheHeldCard:
 
         assert caught.value.status_code == 502
         assert held.provider.sent == [] and held.provider.updated == []
+
+
+# ── 4. R8: a held send with an unticked person (fix round 2) ────────────────
+
+LEE = "lee@contoso-em-g3a.test"
+_NARROW_HELD = {"to": [RAVI], "cc": [LEE], "bcc": []}
+_NARROW_TICKED = {"to": [RAVI], "cc": [], "bcc": []}
+
+
+def _seed_narrow(m: Any, pmid: str) -> str:
+    with m.admin.begin() as c:
+        return str(
+            c.execute(
+                text(
+                    "INSERT INTO email_messages (account_id, provider_message_id, "
+                    "thread_id, folder, subject, body_text, body_html, from_address, "
+                    "to_addresses, cc_addresses, organization_id) VALUES "
+                    "(CAST(:a AS uuid), :p, 't-c', 'drafts', 'Quote', :bt, NULL, "
+                    "'{}'::jsonb, CAST(:to AS jsonb), CAST(:cc AS jsonb), "
+                    "CAST(:o AS uuid)) RETURNING id::text"
+                ),
+                {
+                    "a": m.aid,
+                    "p": pmid,
+                    "bt": STALE,
+                    "o": m.org,
+                    "to": json.dumps([{"name": "", "email": RAVI}]),
+                    "cc": json.dumps([{"name": "", "email": LEE}]),
+                },
+            ).scalar_one()
+        )
+
+
+def _gmail_live_draft() -> bytes:
+    """The draft after the member edited it in Gmail web: the live text."""
+    from email.mime.text import MIMEText
+
+    mail = MIMEText(LIVE_TEXT, "plain", "utf-8")
+    mail["To"], mail["Cc"], mail["Subject"] = RAVI, LEE, "Quote"
+    return mail.as_bytes()
+
+
+#: What the fake ``get_full_body`` answers. On main it is a live read too, so
+#: this marks only WHICH text the narrowing saved.
+FULL_BODY = "The text of the full-body route."
+
+
+def _full_body_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each ``get_full_body`` of the narrowing."""
+    from gateway.routes.email.transport import messages
+
+    calls: list[str] = []
+
+    async def _full(message_id: str, _user: Any) -> dict[str, Any]:
+        calls.append(message_id)
+        return {"body_text": FULL_BODY}
+
+    monkeypatch.setattr(messages, "get_full_body", _full)
+    return calls
+
+
+async def _held_narrow_send(m: Any, local: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The card sealed the draft, then the member unticked Lee."""
+    from gateway.routes.email import core
+    from gateway.routes.email.automation import held_card as hc
+
+    monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+    async with _as_member(m):
+        seal = await hc.seal_of(m.owner, m.aid, local)
+        rec = {
+            "kind": "draft",
+            "account_id": m.aid,
+            "draft_id": local,
+            "held": _NARROW_HELD,
+            "seal": seal,
+        }
+        return await asyncio.wait_for(
+            hc._act_draft(rec, dict(_NARROW_TICKED), BackgroundTasks(), m.me), timeout=30
+        )
+
+
+def _gmail_texts(m: Any) -> list[str]:
+    """The text of each draft that the fake Gmail saved."""
+    return [_parts(_decode(b["message"]["raw"]))[0] for b in m.fake.saved]
+
+
+@pytest.fixture()
+def gbox(gmail):  # noqa: F811
+    return gmail
+
+
+@_DB_GATE
+class TestTheNarrowedHeldSend:
+    async def test_gmail_saves_and_sends_the_live_text(self, gbox, monkeypatch) -> None:
+        _flag(monkeypatch, "*")
+        gbox.fake.add_raw_draft("r-c", "m-c", _gmail_live_draft(), thread="t-c")
+        local = _seed_narrow(gbox, "m-c")
+        calls = _full_body_calls(monkeypatch)
+
+        assert (await _held_narrow_send(gbox, local, monkeypatch))["action"] == "send"
+
+        texts = _gmail_texts(gbox)
+        assert texts and all(LIVE_TEXT in t and STALE not in t for t in texts)
+        assert not any(FULL_BODY in t for t in texts)
+        assert gbox.fake.sent_drafts == ["r-c"]
+        # The narrowing reuses the read of the seal check.
+        assert calls == []
+
+    async def test_gmail_flag_off_is_main(self, gbox, monkeypatch) -> None:
+        _flag(monkeypatch, "")
+        gbox.fake.add_raw_draft("r-c", "m-c", _gmail_live_draft(), thread="t-c")
+        local = _seed_narrow(gbox, "m-c")
+        calls = _full_body_calls(monkeypatch)
+
+        await _held_narrow_send(gbox, local, monkeypatch)
+
+        assert calls == [local]
+        assert any(FULL_BODY in t for t in _gmail_texts(gbox))
+        assert gbox.fake.sent_drafts == ["r-c"]
+
+    async def test_outlook_keeps_and_signs_the_live_text(self, box, monkeypatch) -> None:
+        _flag(monkeypatch, "*")
+        _sign(box, SIG)
+        _live(box)
+        local = _seed_narrow(box, "AAMk-1")
+        calls = _full_body_calls(monkeypatch)
+
+        assert (await _held_narrow_send(box, local, monkeypatch))["action"] == "send"
+
+        texts = [p.update_draft.await_args_list for p in box.providers]
+        bodies = [c.kwargs.get("body_text") for calls_ in texts for c in calls_]
+        assert bodies and all(b is None or (LIVE_TEXT in b and STALE not in b) for b in bodies)
+        assert any(b and SIG_TEXT in b for b in bodies)
+        assert sum(p.send_draft.await_count for p in box.providers) == 1
+        assert calls == []

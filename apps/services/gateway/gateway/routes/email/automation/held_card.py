@@ -975,6 +975,8 @@ async def seal_of(
             signature = draft_form(forms, row.body_text)
             if shown is not None:
                 shown["text"] = str(row.body_text or "")
+                if live is not None:  # the text is the live read
+                    shown["live"] = "1"
             try:
                 return await draft_text_seal(sess.provider, row.provider_message_id,
                                              row.subject, row.body_text, signature,
@@ -1854,13 +1856,20 @@ def _audit(card_id: str, kind: str, rows: Sequence[dict[str, Any]], ids: frozens
 
 async def _narrow_draft(
     user: UserContext, rec: dict[str, Any], ticked: dict[str, list[str]],
+    live_text: str | None = None,
 ) -> str:
     """Take each unticked recipient off the draft, before the send.
 
     The row must still hold the recipients that the card showed. Else 409,
     and nothing is sent. The write is the draft save that ``edit_draft``
     uses (``PUT /email/drafts`` with ``keep_body``), so the text, the HTML
-    and the files of the draft stay. Returns the local id of the draft."""
+    and the files of the draft stay. Returns the local id of the draft.
+
+    Task 6416: *live_text* is the live text that the card sealed, from the
+    read of the seal check (``seal_of(..., shown=...)``). A Gmail save
+    writes the text it gets, so the save takes that text and never a stored
+    text that an edit at the provider made old. None reads the body as on
+    main (``get_full_body``)."""
     from gateway.routes.email.transport.messages import get_full_body
 
     owner = _owner(user)
@@ -1873,14 +1882,29 @@ async def _narrow_draft(
         raise HTTPException(
             status_code=409,
             detail="The recipients of this draft changed after the card. Nothing was sent.")
-    full = await get_full_body(rec["draft_id"], user)
+    if live_text is None:
+        live_text = str((await get_full_body(rec["draft_id"], user) or {}).get("body_text") or "")
     saved = await upsert_draft(DraftUpsertRequest(
         account_id=rec["account_id"], draft_id=rec["draft_id"],
         to=ticked[KIND_TO], cc=ticked[KIND_CC], bcc=ticked[KIND_BCC],
-        subject=str(row.subject or ""), body=str((full or {}).get("body_text") or ""),
+        subject=str(row.subject or ""), body=live_text,
         keep_html=True, keep_body=True,
     ), user)
     return str((saved or {}).get("id") or rec["draft_id"])
+
+
+async def _seal_now(
+    owner: str, rec: dict[str, Any], draft_id: str, user: UserContext,
+    shown: dict[str, str],
+) -> str:
+    """``seal_of`` of the draft. Under ``EMAIL_DRAFT_STALE_BODY_ORGS`` it fills
+    *shown* with the text that it sealed (task 6416). Off, it is the call of
+    main, so a fake ``seal_of`` of three arguments still serves."""
+    from gateway.routes.email.draft_body import draft_stale_body_on
+
+    if not draft_stale_body_on(getattr(user, "organization_id", None)):
+        return await seal_of(owner, rec["account_id"], draft_id)
+    return await seal_of(owner, rec["account_id"], draft_id, shown=shown)
 
 
 async def _act_draft(
@@ -1893,11 +1917,16 @@ async def _act_draft(
     draft_id = str(rec["draft_id"])
     # §21 fix round 1 (P1-b): the text is still the text the card showed,
     # before the narrowing writes the draft. A record with no seal sends nothing.
-    if not rec.get("seal") or await seal_of(owner, rec["account_id"], draft_id) != rec["seal"]:
+    # Task 6416: under EMAIL_DRAFT_STALE_BODY_ORGS the check keeps the live
+    # text that it read, and the narrowing saves that text.
+    shown: dict[str, str] = {}
+    if not rec.get("seal") or await _seal_now(owner, rec, draft_id, user, shown) != rec["seal"]:
         raise HTTPException(status_code=409, detail=DRAFT_TEXT_CHANGED_DETAIL)
     seal = rec["seal"]
     if not _same(ticked, rec["held"]):
-        draft_id = await _narrow_draft(user, rec, ticked)
+        # The keyword only under the flag, so a fake of three arguments serves.
+        live = {"live_text": shown["text"]} if shown.get("live") else {}
+        draft_id = await _narrow_draft(user, rec, ticked, **live)
         # The narrowing wrote the draft, so the send and the schedule carry
         # the seal of what it wrote.
         seal = await seal_of(owner, rec["account_id"], draft_id)
