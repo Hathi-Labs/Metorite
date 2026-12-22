@@ -192,6 +192,13 @@ def _http(status: int) -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError("no", request=req, response=httpx.Response(status, request=req))
 
 
+def _wrapped(status: int) -> Exception:
+    """The error of a provider library, with the status in its cause."""
+    exc = RuntimeError("the read failed")
+    exc.__cause__ = _http(status)
+    return exc
+
+
 # ── 1. The resume ───────────────────────────────────────────────────────────
 
 
@@ -436,6 +443,144 @@ async def test_r8_a_bare_fault_of_our_connect_costs_no_try(
     assert h.text_row(w.p, ids[1]).tries == 1
 
 
+@pytest.mark.parametrize("fault", [
+    ConnectionRefusedError, TimeoutError,
+    type("TooManyConnectionsError", (Exception,), {"__module__": "asyncpg"})])
+async def test_r8_a_fault_of_our_connect_in_a_probe_is_no_outage(
+    box, monkeypatch, capsys, fault,
+) -> None:
+    """The probe says nothing about the mailbox then, so it does not end as
+    ``faults``. No file that waited pays for it."""
+    w = box
+    ids, got = _files(w, monkeypatch, 8)
+    await _go(w, files=2)
+    got.files.update({f"f{n}": _http(503) for n in range(2, 7)})
+    real = shared.get_session_factory
+
+    def _factory() -> Any:
+        """The connect of the read of a probe fails."""
+        frame = sys._getframe(1)
+        while frame is not None:
+            if frame.f_code.co_name == "provider_answers":
+                raise fault()
+            frame = frame.f_back
+        return real()
+
+    monkeypatch.setattr(shared, "get_session_factory", _factory)
+    counts, clean = await _go(w)
+    assert f"ended={fault.__name__} " in capsys.readouterr().out and not clean
+    assert counts["waits"] == 5 and got.calls[-1] == "f6"
+    assert _status(w, *ids) == ["done"] * 2 + [None] * 6
+
+
+async def test_r8_a_fault_in_the_write_of_a_file_costs_it_a_try(box, monkeypatch) -> None:
+    """An error that passes through the session seam is no connect fault by that."""
+    w = box
+    ids, _got = _files(w, monkeypatch, 2)
+    real = job._write
+
+    async def _write(db: Any, row: Any, result: Any) -> str:
+        if str(row.id) == ids[0] and result.status == "done":
+            raise RuntimeError("no")
+        return await real(db, row, result)
+
+    monkeypatch.setattr(job, "_write", _write)
+    await _go(w)
+    row = h.text_row(w.p, ids[0])
+    assert (row.status, row.error_class, row.tries) == ("failed", "RuntimeError", 1)
+
+
+# ── The probes ──────────────────────────────────────────────────────────────
+
+
+async def _probes(w: Any, *, limit: int = 3, leave: Any = (), leave_mails: Any = ()) -> Any:
+    async with _scope(w), shared.tenant_session(w.org) as db:
+        done, due = await job.probe_files(
+            db, w.aid, limit=limit, leave=leave, leave_mails=leave_mails)
+    return [str(r.id) for r in done], [str(r.id) for r in due]
+
+
+async def test_r8_a_probe_reads_only_a_file_that_can_prove_the_mailbox(box, monkeypatch) -> None:
+    w = box
+    done = _file(w, "done")
+    trash = _file(w, "trash", folder="trash")
+    other = _file(w, "other", aid=_account(w.p, w.org))
+    for att in (done, trash, other):
+        _put(w, att, text="words")
+    _put(w, _file(w, "skipped"), status="skipped", reason="gone")
+    _file(w, "logo", name="logo.png", mime="image/png")
+    left, left_mail = _file(w, "left"), _file(w, "left_mail")
+    mid = h.mail(w.p, w.org, w.aid, age=2 * DAY)
+    pair = {h.attach(w.p, w.org, mid, "a.txt", mime="text/plain") for _ in range(2)}
+    mail = str(h.rows(w.p, "SELECT message_id FROM email_attachments WHERE id = "
+                      "CAST(:a AS uuid)", a=left_mail)[0][0])
+    got, due = await _probes(w, leave={left}, leave_mails={mail})
+    assert got == [done]
+    assert len(due) == 1 and set(due) < pair, "one file of each mail"
+
+
+async def test_r8_the_probes_come_from_any_place(box, monkeypatch) -> None:
+    """A fixed order would meet the same bad files in each run."""
+    w = box
+    for n in range(60):
+        att = _file(w, f"f{n}")
+        if n % 2:
+            _put(w, att, text="words")
+    seen = [await _probes(w) for _ in range(4)]
+    for kind in (0, 1):
+        assert all(len(one[kind]) == 3 for one in seen)
+        assert len({frozenset(one[kind]) for one in seen}) > 1
+
+
+async def test_r8_a_file_with_no_bytes_proves_nothing(box, monkeypatch) -> None:
+    w = box
+    att = _file(w, "a")
+    got = h.mailbox(monkeypatch, a=b"")
+    async with h.as_app(w.p, w.org):
+        for content, answer in ((b"", False), (_http(404), False), (b"words", True)):
+            got.files["a"] = content
+            row = SimpleNamespace(id=att, account_id=w.aid)
+            assert await job.provider_answers(row) is answer
+        gone = SimpleNamespace(id=uuid.uuid4(), account_id=w.aid)
+        assert await job.provider_answers(gone) is False
+
+
+async def test_r8_a_probe_is_the_one_try_of_its_file(box, monkeypatch) -> None:
+    w = box
+    ids, got = _files(w, monkeypatch, 10)
+    got.files.update({f"f{n}": _http(503) for n in range(5)})
+    _parse_gives(monkeypatch, "This file has a password.")
+    await _go(w)
+    assert [h.text_row(w.p, att).tries for att in ids] == [1] * 10
+    assert len(got.calls) == 10
+
+
+async def test_r8_a_stop_before_a_probe_ends_the_pass(box, monkeypatch, capsys) -> None:
+    w = box
+    _history(w)
+    _ids, got = _files(w, monkeypatch, 9)
+    await _go(w, files=2)
+    real = got.save_attachment
+
+    async def _save(*a: Any, **kw: Any) -> int:
+        if len(got.calls) == 6:  # the fifth fault
+            await asyncio.to_thread(_stop, w)
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(got, "save_attachment", _save)
+    got.files = dict.fromkeys(got.files, _http(503))
+    await _go(w)
+    assert len(got.calls) == 7 and "ended=stopped" in capsys.readouterr().out
+
+
+async def test_r8_a_fault_of_one_mailbox_stays_in_the_exit_code(box, monkeypatch) -> None:
+    w = box
+    bad, fine = _file(w, "bad"), _file(w, "fine", aid=_account(w.p, w.org))
+    h.mailbox(monkeypatch, bad=_http(503), fine=b"words")
+    _counts, clean = await _go(w, account=None)
+    assert _status(w, bad, fine) == [None, "done"] and not clean
+
+
 # ── 9 and 10. The Stop of the mail history ──────────────────────────────────
 
 
@@ -595,7 +740,7 @@ async def test_r8_a_refusal_of_the_mailbox_ends_it_with_no_row(
     got.files = dict.fromkeys(got.files, _http(429))
     got.signed_in = signed_in
     counts, clean = await _go(w)
-    assert counts["fetches"] == len(bf.BACKOFF_S) + 1 and not clean
+    assert counts["fetches"] == counts["waits"] == len(bf.BACKOFF_S) + 1 and not clean
     assert [s for s in w.clock.slept if s in bf.BACKOFF_S] == list(bf.BACKOFF_S)
     assert _status(w, *ids) == [None] * 6
     assert "ended=provider_refused" in capsys.readouterr().out
@@ -609,7 +754,8 @@ def _bad_and_good(w: Any, monkeypatch: Any, fault: Any, good: int) -> tuple[Any,
 
 
 @pytest.mark.parametrize(("fault", "good"), [
-    (httpx.ReadTimeout("slow"), 300), (_http(503), 7), (_http(403), 7)])
+    (httpx.ReadTimeout("slow"), 300), (_http(503), 7), (_http(403), 7),
+    (_wrapped(403), 7)])
 async def test_r8_files_that_never_read_do_not_block_the_older_ones(
     box, monkeypatch, fault, good,
 ) -> None:
@@ -720,6 +866,23 @@ async def test_r8_the_storage_limit_ends_the_mailbox(box, monkeypatch, capsys) -
     assert capsys.readouterr().out.count("ended=at_limit") == 2
 
 
+async def test_r8_the_meter_runs_after_a_stored_text_only(box, monkeypatch) -> None:
+    w = box
+    _files(w, monkeypatch, 2)
+    for n in range(3):
+        _file(w, f"p{n}", name="logo.png", mime="image/png", age=4 * DAY)
+    monkeypatch.setattr(bf, "METER_EVERY", 2)
+    real, calls = storage.measure_stored_bytes, []
+
+    async def _measure(*a: Any) -> Any:
+        calls.append(1)
+        return await real(*a)
+
+    monkeypatch.setattr(storage, "measure_stored_bytes", _measure)
+    await _go(w)
+    assert len(calls) == 2, "the start, and the second text"
+
+
 # ── 14. The estimate ────────────────────────────────────────────────────────
 
 
@@ -778,6 +941,8 @@ def test_an_account_that_matches_no_mailbox_exits_with_2(box, monkeypatch, capsy
     for extra in (["--estimate"], ["--max-files", "20"]):
         assert bf.main([*argv, *extra]) == 2
         assert "no mailbox of the orgs matches" in capsys.readouterr().out
+    # An org with no mailbox is no mistake of the operator.
+    assert bf.main(["--org", box.org, "--estimate"]) == 0
 
 
 def test_the_last_line_says_that_files_met_a_fault(box, monkeypatch, capsys) -> None:
@@ -904,14 +1069,19 @@ async def test_r8_an_imap_mail_with_six_bad_files_is_one_fault(box, monkeypatch)
     w = box
     aid = _account(w.p, w.org, provider="imap")
     bad = _imap_mail(w, aid, 6)
+    picture = h.attach(w.p, w.org, str(h.rows(
+        w.p, "SELECT message_id FROM email_attachments WHERE id = CAST(:a AS uuid)",
+        a=bad[0])[0][0]), "logo.png", mime="image/png")
     fine = [*_imap_mail(w, aid, 1, age=3 * DAY), *_imap_mail(w, aid, 2, age=4 * DAY)]
     _redis, reads, down = _imap(monkeypatch)
-    down.add(6)
+    down.add(7)  # with the picture
     for tries in range(1, job.MAX_TRIES + 1):
         assert (await _go(w, account=aid))[1]
         assert _status(w, *fine) == ["done"] * 3
         assert [h.text_row(w.p, att).tries for att in bad] == [tries] * 6
-        assert reads.count(6) == tries, "one read of the mail in a run"
+        assert reads.count(7) == tries, "one read of the mail in a run"
+        # The picture needs no fetch, so it never waits and never fails.
+        assert _status(w, picture) == [None if tries == 1 else "skipped"]
     assert (await _go(w, account=aid))[0]["fetches"] == 0
 
 
