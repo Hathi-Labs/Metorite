@@ -108,15 +108,17 @@ interface EditorProps {
   /** The words of each problem, shown after the first try to save. */
   problems: Record<string, string>;
   choices: readonly Person[];
+  /** True while a save waits. The fields are off then, because the save already holds the values that it writes. */
+  busy: boolean;
   onChange: (form: TicketForm) => void;
 }
 
 /** The editor of one ticket: who asked, on which channel, what about, how pressing, and by when. */
-export function TicketEditor({ form, copied, problems, choices, onChange }: EditorProps) {
+export function TicketEditor({ form, copied, problems, choices, busy, onChange }: EditorProps) {
   const set = <K extends keyof TicketForm>(key: K, value: TicketForm[K]) => onChange({ ...form, [key]: value });
   const isNew = !form.id;
   return (
-    <div className="@container flex flex-col gap-4">
+    <fieldset disabled={busy} className="@container m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
       {copied ? (
         <Alert icon="Info">
           <div className="flex flex-col gap-0.5">
@@ -198,6 +200,6 @@ export function TicketEditor({ form, copied, problems, choices, onChange }: Edit
           )}
         </CardContent>
       </Card>
-    </div>
+    </fieldset>
   );
 }

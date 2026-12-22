@@ -642,7 +642,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
               <AlertDescription>
                 {open.mode === "edit"
                   ? ["The changes to ticket", open.form.number, "are not saved, and they are lost when you leave."].join(" ")
-                  : "The text in the reply box is not added to the ticket, and it is lost when you leave. So are the files that you attached."}
+                  : "The text in the reply box is not added to the ticket, and it is lost when you leave. So are the files that you attached, and one that still uploads."}
               </AlertDescription>
             </div>
             <div className="flex shrink-0 gap-2">
@@ -655,8 +655,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {budgetView}
       {noticeView}
       {open.mode === "edit" ? (
-        <TicketEditor key={String(open.v)} form={open.form} copied={!!open.copied} problems={problems} choices={choices}
-          onChange={(form) => setOpen({ ...open, form })} />
+        <TicketEditor key={String(open.v)} form={open.form} copied={!!open.copied} problems={problems} choices={choices} busy={busy}
+          onChange={(form) => setOpen((o) => (o ? { ...o, form } : o))} />
       ) : (
         <TicketView form={open.form} sample={sample} now={now} door={door} me={{ name: me?.name ?? "", email: myEmail }} choices={choices}
           busy={busy} canWrite={sample || left > 0} block={block} version={open.r}

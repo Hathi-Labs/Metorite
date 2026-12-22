@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, FileView,
@@ -219,12 +219,15 @@ function Composer(props: ViewProps) {
   const [added, setAdded] = useState<FileItem[]>([]);
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
+  // The number of the last pick. A pick that the member skipped has an older number, and its file is dropped.
+  const pickRun = useRef(0);
   const problem = tried ? replyProblem(body) : null;
   const full = filesValue(form.files).length + added.length >= MAX_FILES;
   const canPick = typeof door.pickFile === "function" && !sample;
   const off = busy || !canWrite || !!block;
   const verb = kindOf(kind).verb;
-  const drafting = !!body.trim() || added.length > 0;
+  // A file that still uploads is part of the draft, so the page asks before it leaves the box.
+  const drafting = !!body.trim() || added.length > 0 || picking;
   const { onDraft } = props;
   useEffect(() => {
     onDraft(drafting);
@@ -233,7 +236,9 @@ function Composer(props: ViewProps) {
   useEffect(() => () => onDraft(false), [onDraft]);
 
   const pick = () => {
-    if (!door.pickFile || picking || full) return;
+    if (!door.pickFile || picking || full || off) return;
+    pickRun.current += 1;
+    const run = pickRun.current;
     setPicking(true);
     setPickError(null);
     // No wait before the door call: the click of the member must reach the page at once, so the picker opens.
@@ -245,14 +250,26 @@ function Composer(props: ViewProps) {
     }
     asked.then(
       (file) => {
+        if (run !== pickRun.current) return;
+        setPicking(false);
         if (file) setAdded((list) => [...list, { key: newKey(), id: file.id, name: file.name, mime: file.mime, size: file.size }]);
       },
-      (e: unknown) => setPickError(e instanceof Error && e.message ? e.message : "The file did not upload. Try again."),
-    ).finally(() => setPicking(false));
+      (e: unknown) => {
+        if (run !== pickRun.current) return;
+        setPicking(false);
+        setPickError(e instanceof Error && e.message ? e.message : "The file did not upload. Try again.");
+      },
+    );
+  };
+  /** Stop the wait for a file. The entry then goes without it, also when the upload ends later. */
+  const skipPick = () => {
+    pickRun.current += 1;
+    setPicking(false);
   };
 
+  // The box is off while a change waits for its card, because the card already holds the values that it writes.
   return (
-    <>
+    <fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0">
       <CardContent className="flex flex-col gap-3 pt-4">
         <Tabs variant="segmented" chrome="inline" dense activeTab={kind} onTabChange={(id) => setKind(id as ReplyKind)}
           tabs={KINDS.map((k) => ({ id: k.id, label: k.short }))} />
@@ -295,16 +312,19 @@ function Composer(props: ViewProps) {
       </CardContent>
       <CardFooter className="flex flex-wrap items-center justify-between gap-2">
         {canPick ? (
-          <Button variant="secondary" size="sm" icon="Paperclip" loading={picking} disabled={picking || full || off} onClick={pick}>Attach a file</Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" size="sm" icon="Paperclip" loading={picking} disabled={picking || full || off} onClick={pick}>Attach a file</Button>
+            {picking ? <Button variant="ghost" size="sm" onClick={skipPick}>Skip this file</Button> : null}
+          </div>
         ) : (
           <span className="text-xs text-muted-foreground">{sample ? "A sample takes no file." : NO_FILES_HERE}</span>
         )}
-        <Button variant="primary" size="sm" icon="Plus" loading={busy} disabled={off}
+        <Button variant="primary" size="sm" icon="Plus" loading={busy} disabled={off || picking}
           onClick={() => { setTried(true); if (!replyProblem(body)) props.onReply(kind, body, added); }}>
           {verb}
         </Button>
       </CardFooter>
-    </>
+    </fieldset>
   );
 }
 
