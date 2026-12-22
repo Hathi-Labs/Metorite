@@ -211,6 +211,18 @@ def test_a_result_row_keeps_the_arguments_of_each_call() -> None:
     ("Website Relaunch: 3/5 done.", True),
     ("Website Relaunch\n| Open | 2 |\n| Done | 3 |", True),
     ("Website Relaunch: 2 marketing tasks are open, #12 is due 29 Oct.", True),
+    ("Website Relaunch has 5 tasks. To do (1), In progress (1), Done (3)", True),
+    ("Website Relaunch\nOpen (2)\nDone (3)", True),
+    ("Website Relaunch: Open (2) · Done (3)", True),
+    ("Website Relaunch: Open (3) · Done (2)", False),
+    ("Website Relaunch\nOpen - 2\nDone - 3", True),
+    ("Website Relaunch\nOpen - 3\nDone - 2", False),
+    ("Website Relaunch: 3 done - 2 open", True),
+    ("Website Relaunch is 60% complete: 3 of 5 tasks are done.", True),
+    ("Website Relaunch: 3 of 5 done (60% complete).", True),
+    ("Website Relaunch: 2 of 5 done (40% complete).", False),
+    ("Website Relaunch has 5 tasks, 3 haven't been completed.", False),
+    ("Website Relaunch has 5 tasks, 2 haven't been completed.", True),
 ])
 def test_the_project_count_takes_the_open_or_the_total(answer: str, expected: bool) -> None:
     """``pm_project_view`` turn 1: the count is the open tasks or the total (task 6364)."""

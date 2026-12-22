@@ -16,20 +16,24 @@ _DONE = r"(?:done|completed?|finished|closed)\b"
 _MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
           r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
 
-#: Numbers that count no task: an ISO date, a list number, "#21", a day of a month.
+#: "Done (3)" and "Done - 3" are labels, as "Done: 3" is (``render_board`` prints the first).
+#: A dash is a label sign only when the number ends its part: "done - 2 open" is none.
+_LABELLED = re.compile(rf"\(\s*({_NUM})\s*\)|\s[-–—]\s*({_NUM})(?=\s*(?:$|[.,;·•|\n]))",
+                       re.IGNORECASE)
+#: Numbers that count no task: a percentage, an ISO date, a list number, "#21", a day of a month.
 _NOISE = re.compile(
-    rf"\d{{4}}-\d\d-\d\d|^\s*\d+[.)]\s|#\d+|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}\b"
+    rf"\d+(?:\.\d+)?\s*(?:%|percent\b)(?:\s+{_DONE})?|\d{{4}}-\d\d-\d\d|^\s*\d+[.)]\s|#\d+|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}\b"
     rf"|\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?\b", re.IGNORECASE | re.MULTILINE)
 #: "of the 5", "out of 5" and the "/5" of "3/5": a total, not the count of a state.
 _TOTAL = re.compile(rf"(?:\b(?:out\s+)?of\s+(?:the\s+|its\s+|all\s+)?|(?<=\d)\s*/\s*)({_NUM})",
                     re.IGNORECASE)
 _TOKEN = re.compile(
-    rf"(?P<open>\b(?:not|\w+n['’]t)\s+(?:yet\s+|be\s+)?{_DONE}|\bto\s+be\s+{_DONE}"
+    rf"(?P<open>\b(?:not|\w+n['’]t)\s+(?:(?:yet|be|been|fully)\s+){{0,3}}{_DONE}|\bto\s+be\s+{_DONE}"
     r"|\b(?:open|remaining|left|incomplete|unfinished|outstanding)\b)"
     r"|(?P<part>\b(?:to[ -]?do|in[ -]progress|in review)\b)"
     rf"|(?P<done>\b{_DONE})"
     rf"|(?P<num>\b{_NUM})"
-    r"|(?P<sep>[:=|])|(?P<stop>[.,;\n])|(?P<word>[\w'’]+)", re.IGNORECASE)
+    r"|(?P<sep>[:=|])|(?P<stop>[.,;·•\n])|(?P<word>[\w'’]+)", re.IGNORECASE)
 _STATES = ("open", "part", "done")
 #: The most words between a number and its state.
 _REACH = 6
@@ -43,6 +47,7 @@ def read(text: str) -> tuple[dict[str, list[int]], set[int]]:
     """``(the counts of each state, every number)``. The states are ``open``, ``done``
     and ``part``: a named part of the open tasks, such as "in progress"."""
     text = _NOISE.sub(" ", re.sub(r"[*_`]", "", text or ""))
+    text = _LABELLED.sub(lambda m: f" = {m.group(1) or m.group(2)} ; ", text)
     numbers = {_value(n) for n in _TOTAL.findall(text)}
     toks = [(str(m.lastgroup), m.group()) for m in _TOKEN.finditer(_TOTAL.sub(" ", text))]
     counts: dict[str, list[int]] = {s: [] for s in _STATES}
