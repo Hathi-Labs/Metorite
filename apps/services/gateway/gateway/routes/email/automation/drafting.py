@@ -21,13 +21,13 @@ from acb_llm.context import StreamTimeout
 from acb_llm.voice import voice_prompt
 from acb_skills.card_revise import draft_digest, draft_files_digest
 from acb_skills.untrusted import UntrustedFrame
-from email_ingestion.draft_stale import draft_stale_body_on
 from email_ingestion.llm_cap import automation_job, llm_slot
 from email_ingestion.persist import TRUNCATION_MARKER
 from email_ingestion.providers.base import (
     ProviderAttachmentFailed,
     ProviderDidNotAnswer,
     ProviderMailTooLarge,
+    reads_check_stored_mail,
     trash_checked,
 )
 from email_ingestion.providers.gmail import GmailDraftNotFound, GmailProvider
@@ -79,7 +79,9 @@ from gateway.routes.email.core import (
 )
 from gateway.routes.email.draft_body import (
     DRAFT_BODY_UNREAD_DETAIL,
-    live_body_of_empty_draft,
+    draft_stale_body_on,
+    read_live_draft,
+    store_live_draft,
 )
 from gateway.routes.email.mailbox_access import mailbox_ids_sql
 from gateway.routes.email.memory_purge import writable_memory_scope
@@ -3332,10 +3334,6 @@ async def _upsert_local_draft(
     to_list = (to_addresses if to_addresses is not None
                else [to_email] if to_email else [])
     clear = "body_html = NULL,\n             " if clear_html else ""
-    # Task 6416: under EMAIL_DRAFT_STALE_BODY_ORGS the date is the moment of
-    # this write, after the provider write. Its own save then never looks
-    # like an edit in the mail app to the next sync (``persist._DRAFT_STALE``).
-    stamp = "clock_timestamp()" if draft_stale_body_on() else "now()"
     res = await db.execute(text(
         """INSERT INTO email_messages
              (id, account_id, provider_message_id, thread_id, folder,
@@ -3346,7 +3344,7 @@ async def _upsert_local_draft(
            VALUES (:id, :aid, :pmid, :tid, 'drafts',
               :from_addr, :to_addrs, :cc_addrs, :bcc_addrs,
               :subject, :body, :snippet,
-              true, false, false, :has_att, """ + stamp + """, now())
+              true, false, false, :has_att, now(), now())
            ON CONFLICT (account_id, provider_message_id) DO UPDATE SET
              thread_id = COALESCE(EXCLUDED.thread_id, email_messages.thread_id),
              to_addresses = EXCLUDED.to_addresses,
@@ -3362,7 +3360,7 @@ async def _upsert_local_draft(
              """ + clear + """folder = 'drafts',
              -- The newest draft of a thread is the last one saved, on the
              -- server (``_THREAD_DRAFT_SQL``) and in the Email app alike.
-             received_at = """ + stamp + """,
+             received_at = now(),
              updated_at = now()
            RETURNING id"""
     ), {
@@ -4457,6 +4455,7 @@ def check_draft_send(subject: Any, body: Any) -> None:
 
 async def draft_text_seal(
     provider: Any, provider_message_id: str, subject: Any, body_text: Any, signature: str,
+    *, live: Any = None,
 ) -> str:
     """The seal of a draft's text: its subject, its stored text, and its live
     text at the provider. THE one rule (§21 fix round 1, P1-b).
@@ -4468,24 +4467,31 @@ async def draft_text_seal(
 
     A part with hidden content raises :class:`HiddenDraftText` (§21 fix
     round 2): the fold keeps a zero-width character, so a seal of it would
-    cover the hidden data and not catch it."""
+    cover the hidden data and not catch it.
+
+    *live* is a read of the body that the caller made already (task 6416,
+    ``_live_draft_row``). Then the seal makes no second read."""
     import hashlib
 
     check_draft_send(subject, body_text)
-    live = await asyncio.wait_for(
-        provider.get_message_body(provider_message_id), BODY_FETCH_TIMEOUT_S)
+    if live is None:
+        live = await asyncio.wait_for(
+            provider.get_message_body(provider_message_id), BODY_FETCH_TIMEOUT_S)
     check_draft_text(_live_draft_text(live))
     parts = (_normalize_text(str(subject or "")), _fold_draft(signature, str(body_text or "")),
              _fold_draft(signature, _live_draft_text(live)))
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
 
 
-async def _check_text_seal(provider: Any, drow: Any, expect: DraftExpect, signature: str) -> None:
+async def _check_text_seal(
+    provider: Any, drow: Any, expect: DraftExpect, signature: str, live: Any = None,
+) -> None:
     """409 when the draft's text is not the text the card sealed, 502 when the
-    provider gives no text. Nothing is sent in either case."""
+    provider gives no text. Nothing is sent in either case. *live* is a read
+    of the body that the send made already (task 6416)."""
     try:
         seal = await draft_text_seal(provider, drow.provider_message_id, drow.subject,
-                                     drow.body_text, signature)
+                                     drow.body_text, signature, live=live)
     except DraftTextRefused as exc:
         raise HTTPException(status_code=422, detail=exc.detail) from exc
     except Exception as exc:  # any failed read sends nothing
@@ -4495,7 +4501,7 @@ async def _check_text_seal(provider: Any, drow: Any, expect: DraftExpect, signat
 
 
 async def _check_chat_send(
-    provider: Any, drow: Any, expect: DraftExpect, signature: str,
+    provider: Any, drow: Any, expect: DraftExpect, signature: str, *, live: Any = None,
 ) -> None:
     """The checks of a send from a chat card (``expect``), before any
     provider write. A schedule fires through here too.
@@ -4508,7 +4514,7 @@ async def _check_chat_send(
     except DraftTextRefused as exc:
         raise HTTPException(status_code=422, detail=exc.detail) from None
     if expect.text_digest:
-        await _check_text_seal(provider, drow, expect, signature)
+        await _check_text_seal(provider, drow, expect, signature, live)
 
 
 async def check_draft_files(db: Any, draft_id: str, expect: DraftExpect) -> None:
@@ -4571,35 +4577,39 @@ async def _check_provider_recipients(
         raise HTTPException(status_code=409, detail=DRAFT_PROVIDER_CHANGED_DETAIL)
 
 
-async def _fresh_draft_row(
+async def _live_draft_row(
     db: Any, provider: Any, draft_id: str, drow: Any, org: object, *,
     detail: str, skip: bool = False,
-) -> Any:
-    """*drow* with the live text of a draft whose stored body is empty (task
-    6416, ``draft_body.live_body_of_empty_draft``).
+) -> tuple[Any, Any]:
+    """``(drow, live)``: *drow* with the text of the draft at the provider
+    NOW, and the read itself (task 6416, ``draft_body.py``).
 
-    Under ``EMAIL_DRAFT_STALE_BODY_ORGS`` the sync empties the stored body of
-    a draft that the member edited in the mail app. The route then reads the
-    body live, so it never shows or signs an empty or stale text. A failed
-    read answers 502 with *detail* before any provider write. With the flag
-    off, a stored text or *skip*, the row of before comes back. The caller
-    takes the form from the row that this returns (``draft_form``)."""
-    if skip:
-        return drow
+    Under ``EMAIL_DRAFT_STALE_BODY_ORGS`` the stored body of a draft can be
+    old: the sync of Outlook carries no body, so an edit in Outlook never
+    reaches the row. So the route reads the body live, stores it over the
+    body that it read (the ``:seen`` guard), and uses it. A failed read
+    answers 502 with *detail*. A save that wrote a newer body meanwhile
+    answers 409, and the row keeps that body. Each answer comes before any
+    provider write. With the flag off, *skip*, or IMAP (whose read of a UID
+    is checked, and whose sync holds the body), it gives ``(drow, None)``,
+    as before. The caller takes the form from the row (``draft_form``)."""
+    if skip or not draft_stale_body_on(org) or reads_check_stored_mail(provider):
+        return drow, None
     try:
-        live = await live_body_of_empty_draft(
-            db, provider, draft_id, drow.provider_message_id, drow.body_text, org=org)
+        live = await read_live_draft(provider, drow.provider_message_id)
     except Exception as exc:  # a failed read shows and sends nothing
         _log.warning("email.draft_live_body_failed", error=type(exc).__name__)
         raise HTTPException(status_code=502, detail=detail) from exc
-    if live is None:
-        return drow
+    body = _live_draft_text(live)
+    if body != (drow.body_text or "") and not await store_live_draft(
+            db, draft_id, body, getattr(live, "body_html", None), drow.body_text):
+        raise HTTPException(status_code=409, detail=DRAFT_TEXT_CHANGED_DETAIL)
     try:
         fields = dict(drow._mapping)
     except AttributeError:
         fields = dict(vars(drow))
-    fields["body_text"] = live
-    return SimpleNamespace(**fields)
+    fields["body_text"] = body
+    return SimpleNamespace(**fields), live
 
 
 @router.get("/drafts/seal")
@@ -4612,9 +4622,9 @@ async def draft_seal(
 
     It answers the subject and the text that the seal covers, so the card
     shows exactly them, and ``text_digest``, which the send and the schedule
-    carry in ``expect``. A read: it writes nothing, except the live body of a
-    draft whose stored body is empty (task 6416, the guarded write of
-    ``draft_body.live_body_of_empty_draft``)."""
+    carry in ``expect``. A read: it writes nothing, except the live body of
+    the draft under ``EMAIL_DRAFT_STALE_BODY_ORGS`` (task 6416, the guarded
+    write of ``draft_body.store_live_draft``)."""
     from gateway.routes.email.account_ref import resolve_account_filter
 
     _refuse_bad_draft_id(draft_id)
@@ -4635,14 +4645,16 @@ async def draft_seal(
         async with provider_session(
             db, user.email or "anonymous", account_id=account_id,
         ) as sess:
-            # Task 6416: an empty stored body is read live first.
-            drow = await _fresh_draft_row(
+            # Task 6416: the card shows the text at the provider now. The
+            # seal folds that same read, so it makes no second one.
+            drow, live = await _live_draft_row(
                 db, sess.provider, draft_id, drow, getattr(user, "organization_id", None),
                 detail=DRAFT_TEXT_READ_FAILED_DETAIL)
             signature = draft_form(forms, drow.body_text)
             try:
                 seal = await draft_text_seal(sess.provider, drow.provider_message_id,
-                                             drow.subject, drow.body_text, signature)
+                                             drow.subject, drow.body_text, signature,
+                                             live=live)
             except DraftTextRefused as exc:
                 raise HTTPException(status_code=422, detail=exc.detail) from exc
             except Exception as exc:  # the card shows nothing it cannot seal
@@ -4749,15 +4761,15 @@ async def send_draft_endpoint(
             # one form (``draft_form``, decision 9).
             forms = await signature_forms(db, req.account_id)
             # Task 6416: a signed send writes the text of the row over the
-            # provider draft, and a chat card checks it. So an empty stored
-            # body is read live first. An unsigned send writes no body.
-            drow = await _fresh_draft_row(
+            # provider draft, and a chat card checks it. So the text is read
+            # live first. An unsigned send with no card writes no body.
+            drow, live = await _live_draft_row(
                 db, provider, req.draft_id, drow, getattr(user, "organization_id", None),
                 detail=DRAFT_BODY_UNREAD_DETAIL,
                 skip=req.expect is None and not draft_form(forms, drow.body_text).strip())
             signature = draft_form(forms, drow.body_text)
             if req.expect is not None:
-                await _check_chat_send(provider, drow, req.expect, signature)
+                await _check_chat_send(provider, drow, req.expect, signature, live=live)
             # Each To, Cc and Bcc address of the row (EM-G3a review round 1,
             # F1 and F2). Gmail rebuilds the whole draft on the signing
             # update, and Outlook PATCHes each list that it gets.

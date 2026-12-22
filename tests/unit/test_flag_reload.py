@@ -346,7 +346,7 @@ _READERS = {
         "gateway.routes.email.automation.approval_ask", "approval_ask_on",
     ),
     "EMAIL_DRAFT_STALE_BODY_ORGS": (
-        "email_ingestion.draft_stale", "draft_stale_body_on",
+        "gateway.routes.email.draft_body", "draft_stale_body_on",
     ),
     "EMAIL_LARGE_ATTACHMENT_READ_ORGS": (
         "gateway.routes.email.transport.attachments", "large_read_on",

@@ -20,10 +20,14 @@ The fix is a read, not a backfill. With ``EMAIL_DRAFT_LIVE_BODY_ORGS`` on:
 The flag is off by default. Off, the open behaves as before.
 Fence: ``tests/unit/test_email_draft_body.py``.
 
-Task 6416 (``email_ingestion.draft_stale``). Under
-``EMAIL_DRAFT_STALE_BODY_ORGS`` the sync empties the stored body of a draft
-that the member edited in the mail app. :func:`live_body_of_empty_draft` is
-the read of such a body for ``/drafts/seal`` and ``/drafts/send``. Fence:
+Task 6416. The open is not the only reader of a draft body. ``GET
+/drafts/seal`` showed the stored body on the chat card, and a signed
+``POST /drafts/send`` wrote the stored body over the provider draft. So a
+draft that the member edited in Outlook went out with its OLD text, and the
+edit was lost. With ``EMAIL_DRAFT_STALE_BODY_ORGS`` on, the two routes read
+the body of a draft live (:func:`read_live_draft`) when they use it, store it
+the guarded way (:func:`store_live_draft`), and use it. A failed read sends
+nothing. The sync stays as it is. Fence:
 ``tests/unit/test_email_draft_stale_body.py``.
 """
 
@@ -69,8 +73,36 @@ def draft_live_body_on(org: object = None) -> bool:
         return False
 
 
-#: The answer of ``/drafts/send`` and ``/drafts/seal`` when the provider did
-#: not give the body of a draft whose stored body is empty (task 6416).
+
+def draft_stale_body_on(org: object = None) -> bool:
+    """True when ``EMAIL_DRAFT_STALE_BODY_ORGS`` holds organization *org*.
+    THE reader of the flag (task 6416).
+
+    The rules of :func:`draft_live_body_on`: a comma list of organization
+    ids, or ``*``. Empty means off, the default. A SIGHUP applies a change.
+    *org* defaults to the bound tenant, and no request field reaches it (R5).
+    It fails closed.
+    """
+    try:
+        from acb_common import get_settings
+        from acb_common.assistant_profile import _parse_orgs
+
+        orgs = _parse_orgs(
+            str(getattr(get_settings(), "email_draft_stale_body_orgs", "") or ""),
+            star=True)
+        if not orgs or "*" in orgs:
+            return bool(orgs)
+        if org is None:
+            from acb_common.db import current_tenant
+
+            org = current_tenant()
+        return str(org or "").strip().lower() in orgs
+    except Exception:
+        return False
+
+
+#: The answer of ``/drafts/send`` when the provider did not give the body of
+#: the draft (task 6416).
 DRAFT_BODY_UNREAD_DETAIL = (
     "The mail provider did not give the text of this draft. Nothing was sent. "
     "Try again in a moment.")
@@ -79,53 +111,48 @@ DRAFT_BODY_UNREAD_DETAIL = (
 #: read: a save of the draft meanwhile wrote a newer body (task 6224 PR 2).
 _STORE_LIVE_DRAFT_SQL = """UPDATE email_messages
    SET body_text = :bt, {html_set}, updated_at = now()
- WHERE id = :id AND COALESCE(body_text, '') = :seen"""
+ WHERE id = :id AND COALESCE(body_text, '') = :seen
+ RETURNING id"""
 
 
-async def live_body_of_empty_draft(
-    db: Any, provider: Any, draft_id: str, provider_message_id: str,
-    body_text: Any, *, org: object = None,
-) -> str | None:
-    """The live text of a draft whose stored body is empty, or None.
+async def read_live_draft(provider: Any, provider_message_id: str) -> Any:
+    """The body of a draft as the provider holds it NOW (task 6416).
 
-    Task 6416. None means: use the stored row as before. That is when
-    ``EMAIL_DRAFT_STALE_BODY_ORGS`` does not hold *org*, when the stored text
-    is not empty, or when the provider checks each read of a stored mail
-    (IMAP, which syncs the whole body). Else it reads the body alone from the
-    provider, THE one read of a stored mail (``read_stored_mail``), within
-    ``BODY_FETCH_TIMEOUT_S``. A failed or slow read RAISES, so the caller
-    shows and sends nothing. An HTML-only body gives a text made from the
-    HTML, as the open stores it. A text that is not empty is stored the
-    guarded way, on the session of the caller. *provider* is signed in."""
+    THE one read of a stored mail (``read_stored_mail``, the body alone),
+    within ``BODY_FETCH_TIMEOUT_S``. A failed or slow read raises. The caller
+    checks first that the provider is not IMAP (``reads_check_stored_mail``).
+    """
     import asyncio
 
+    from email_ingestion.providers.base import read_stored_mail
+    from gateway.routes.email.core import BODY_FETCH_TIMEOUT_S
+
+    return await asyncio.wait_for(
+        read_stored_mail(provider, provider_message_id, None, body_only=True),
+        BODY_FETCH_TIMEOUT_S)
+
+
+async def store_live_draft(
+    db: Any, draft_id: str, body_text: str, body_html: Any, seen: Any,
+) -> bool:
+    """Store a live draft body over the stored body *seen*. False when a save
+    wrote a newer body meanwhile: then the row keeps that body (task 6416).
+    It writes on the session of the caller, and the HTML is cold-safe."""
     from email_ingestion import html_tier
-    from email_ingestion.body_backfill import _html_to_text
-    from email_ingestion.draft_stale import draft_stale_body_on
     from email_ingestion.persist import (
         MAX_BODY_HTML_BYTES,
         MAX_BODY_TEXT_BYTES,
         strip_nul,
         truncate_body,
     )
-    from email_ingestion.providers.base import read_stored_mail, reads_check_stored_mail
-    from gateway.routes.email.core import BODY_FETCH_TIMEOUT_S
     from sqlalchemy import text
 
-    seen = str(body_text or "")
-    if seen.strip() or not draft_stale_body_on(org) or reads_check_stored_mail(provider):
-        return None
-    live = await asyncio.wait_for(
-        read_stored_mail(provider, provider_message_id, None, body_only=True),
-        BODY_FETCH_TIMEOUT_S)
-    html = truncate_body(getattr(live, "body_html", None) or None, MAX_BODY_HTML_BYTES)
-    body = truncate_body(getattr(live, "body_text", None) or "", MAX_BODY_TEXT_BYTES) or ""
-    if not body.strip() and html:
-        body = truncate_body(_html_to_text(html), MAX_BODY_TEXT_BYTES) or ""
-    if body.strip():
-        await db.execute(text(_STORE_LIVE_DRAFT_SQL.format(
-            html_set=html_tier.COLD_SAFE_HTML_SET)), {
-            "id": draft_id, "bt": strip_nul(body), "bh": strip_nul(html),
-            "html_cold_before": html_tier.cold_before(), "seen": seen,
-        })
-    return body
+    row = (await db.execute(text(_STORE_LIVE_DRAFT_SQL.format(
+        html_set=html_tier.COLD_SAFE_HTML_SET)), {
+        "id": draft_id,
+        "bt": strip_nul(truncate_body(body_text, MAX_BODY_TEXT_BYTES) or ""),
+        "bh": strip_nul(truncate_body(body_html or None, MAX_BODY_HTML_BYTES)),
+        "html_cold_before": html_tier.cold_before(),
+        "seen": str(seen or ""),
+    })).fetchone()
+    return row is not None
