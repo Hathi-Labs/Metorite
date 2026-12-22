@@ -48,8 +48,8 @@ from acb_auth import console_resolve
 from acb_common import get_settings
 from acb_skills import voice_note
 from gateway.jobs import daily_cap
-from gateway.routes.team_chats import wa_door
-from gateway.team_channels import ingest, voice, wa_link
+from gateway.routes.team_chats import reads, wa_door
+from gateway.team_channels import chat_messages, chat_read, ingest, voice, wa_link
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit import _wa_door_kit as kit
@@ -172,6 +172,15 @@ def _row(w: Any, mid: str = "V1") -> tuple[Any, ...]:
                                      "WHERE source_key = :k", k=mid)[0])
 
 
+async def _shown(w: Any) -> tuple[Any, Any]:
+    """The words and the state of the one message, as the page gets them."""
+    async with kit.bound(w.dsn, w.a) as db:
+        channel = (await chat_read.readable_channels(db, _email("asha")))[0]
+        page = await chat_messages.read_page(db, channel)
+    row = reads._row(page.messages[-1])
+    return row["body"], row["voice"]
+
+
 UNTRIED = ("voice", "", None)
 
 
@@ -186,6 +195,7 @@ async def test_a_note_becomes_text_and_the_payer_is_the_linker(ns) -> None:
     got = await _audio(ns)
     assert (got.status, got.signed, got.body) == (200, True, {})
     assert _row(ns) == ("voice", WORDS, "done")
+    assert await _shown(ns) == (WORDS, "done")
     call = ns.speech.calls[0]
     assert call["audio"] == b"RIFF" + AUDIO
     assert (call["member"], call["member_proven"], call["agent"], call["module_slug"]) == (
@@ -252,6 +262,7 @@ async def test_each_answer_of_the_speech_service_has_one_state(ns, answer, state
     ns.speech.answer = answer
     assert (await _audio(ns)).body == {}
     assert _row(ns) == ("voice", "", state)
+    assert await _shown(ns) == ("", state), "the page gets the state (TC-8d)"
     # The state is final: no later ask and no second call.
     assert (await _say(ns)).body == {"stored": ["V1"]}
     await _audio(ns)

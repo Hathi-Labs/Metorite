@@ -404,9 +404,20 @@ def _name(value: Any) -> str:
 #: The line in place of the text of a message that is no text.
 _KIND_LINES = {
     "media": "[a file, which is not kept here]",
-    "voice": "[a voice note, and its words are not kept here]",
+    "voice": "[a voice note, and nobody turned it into text]",
     "system": "[a notice of the group, such as a person who joined]",
     "deleted": "[this message was deleted]",
+}
+
+
+#: The line of a voice note by its state (``team_chats.md`` §7.11 item 9). A
+#: note with no state, and one whose reading never ended, get the line above.
+_VOICE_LINES = {
+    "done": "[a voice note. A machine wrote these words, so a word can be wrong]",
+    "empty": "[a voice note, and it holds no words]",
+    "no_credits": "[a voice note with no text, because the organization is out of AI credits]",
+    "too_long": "[a voice note with no text, because it is too long to read]",
+    "failed": "[a voice note with no text, because it could not be read]",
 }
 
 
@@ -416,7 +427,9 @@ def _text_lines(row: dict[str, Any], most: int) -> list[str]:
     kind = str(row.get("kind") or "")
     media = _name(row.get("media_name"))
     out = []
-    if media:
+    if kind == "voice" and row.get("voice") in _VOICE_LINES:
+        out.append(f"  {_VOICE_LINES[row['voice']]}")
+    elif media:
         out.append(f"  [a file, which is not kept here: {media}]")
     elif kind in _KIND_LINES:
         out.append(f"  {_KIND_LINES[kind]}")
