@@ -57,16 +57,17 @@ import {
   displayName,
   downloadUsageCsv,
   editRange,
-  indiaToday,
   lastActiveCell,
   nextSort,
   notActive,
   periodWords,
   rangeHeading,
+  rangeToday,
   restLine,
   sortUsageRows,
   splitRows,
   windowLabel,
+  type UsageDownloadResult,
   type UsageRange,
   type UsageReport,
   type UsageRow,
@@ -84,6 +85,14 @@ interface UsageTabProps {
   rangeError: string;
   /** Read a chosen range, or the default 7 days for null. */
   onRange: (range: UsageRange | null) => void;
+  /** The clock. A test injects one. Each use reads it again (fix round 1). */
+  now?: () => Date;
+}
+
+const NO_DOWNLOAD_FAULT: UsageDownloadResult = { message: "", range: false };
+
+function clockNow(): Date {
+  return new Date();
 }
 
 export default function UsageTab({
@@ -94,14 +103,14 @@ export default function UsageTab({
   range,
   rangeError,
   onRange,
+  now = clockNow,
 }: UsageTabProps) {
   const [sort, setSort] = useState(DEFAULT_SORT);
   const [filter, setFilter] = useState("all");
   // The two inputs. Null shows the days of the report on screen.
   const [draft, setDraft] = useState<UsageRange | null>(null);
-  const [today] = useState(() => indiaToday());
   const [downloading, setDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState("");
+  const [download, setDownload] = useState<UsageDownloadResult>(NO_DOWNLOAD_FAULT);
 
   const groups = useMemo(() => {
     if (!report) return { members: [], others: [] };
@@ -143,26 +152,28 @@ export default function UsageTab({
   const nobody = report.company.used === 0;
   const onSort = (key: UsageSortKey) => setSort(nextSort(sort, key));
 
-  // The inputs show the draft, else the days of the report on screen.
+  // The inputs show the draft, else the days of the report on screen. Today
+  // is read at each use, so a tab open past midnight takes the new day.
+  const today = rangeToday(now(), report);
   const inputs = draft ?? { start: report.window.start, end: report.window.end };
   const checked = draft ? checkUsageRange(draft.start, draft.end, today) : null;
   const current = checked ? checked.range : inputs;
   const onEdit = (field: "start" | "end", value: string) => {
-    const edit = editRange(inputs, field, value, today);
+    const edit = editRange(inputs, field, value, rangeToday(now(), report));
     setDraft(edit.draft);
-    setDownloadError("");
+    setDownload(NO_DOWNLOAD_FAULT);
     // Both days or none: a range goes out only when both pass the check.
     if (edit.send) onRange(edit.send);
   };
   const onReset = () => {
     setDraft(null);
-    setDownloadError("");
+    setDownload(NO_DOWNLOAD_FAULT);
     onRange(null);
   };
   const onDownload = async () => {
     if (!current) return;
     setDownloading(true);
-    setDownloadError(await downloadUsageCsv(current));
+    setDownload(await downloadUsageCsv(current));
     setDownloading(false);
   };
 
@@ -195,7 +206,8 @@ export default function UsageTab({
           start={inputs.start}
           end={inputs.end}
           today={today}
-          reason={checked?.reason || rangeError || downloadError}
+          reason={checked?.reason || rangeError || (download.range ? download.message : "")}
+          fault={download.range ? "" : download.message}
           canReset={draft !== null || chosen}
           canDownload={current !== null}
           downloading={downloading}
@@ -330,13 +342,16 @@ export default function UsageTab({
 
 /**
  * The range bar (ORG-USAGE-2d): the two days, the reset and Download CSV. The
- * date fields are the shared `Input`, and the reason sits under them.
+ * date fields are the shared `Input`, and the reason sits under them. A fault
+ * of a download that is not about the range shows in the same place, but it
+ * does not mark the inputs as invalid (fix round 1).
  */
 export function UsageRangeBar({
   start,
   end,
   today,
   reason,
+  fault = "",
   canReset,
   canDownload,
   downloading,
@@ -347,7 +362,10 @@ export function UsageRangeBar({
   start: string;
   end: string;
   today: string;
+  /** A reason about the range. Only this marks the inputs as invalid. */
   reason: string;
+  /** A download fault that is not about the range, or "". */
+  fault?: string;
   canReset: boolean;
   canDownload: boolean;
   downloading: boolean;
@@ -355,7 +373,8 @@ export function UsageRangeBar({
   onReset: () => void;
   onDownload: () => void;
 }) {
-  const described = reason ? "usage-range-reason" : undefined;
+  const message = reason || fault;
+  const described = message ? "usage-range-reason" : undefined;
   return (
     <div className="mt-3 flex flex-col gap-1.5">
       <div className="flex flex-wrap items-end gap-2">
@@ -405,9 +424,9 @@ export function UsageRangeBar({
           Download CSV
         </Button>
       </div>
-      {reason && (
+      {message && (
         <p id="usage-range-reason" role="alert" className="text-xs text-destructive">
-          {reason}
+          {message}
         </p>
       )}
     </div>

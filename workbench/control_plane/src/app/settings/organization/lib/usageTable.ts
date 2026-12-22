@@ -309,6 +309,19 @@ export function indiaToday(now: Date = new Date()): string {
   }).format(now);
 }
 
+/**
+ * Today for the range check and the inputs' max (ORG-USAGE-2d fix round 1).
+ * The tab reads it at each use, never once at mount, so a tab open past
+ * midnight in India takes the new day. It is the later of the clock's day and
+ * the end day of the report on screen, so a clock that runs behind the server
+ * does not refuse the day that the server calls today.
+ */
+export function rangeToday(now: Date, report: UsageReport | null): string {
+  const today = indiaToday(now);
+  const end = report?.window.end ?? "";
+  return /^\d{4}-\d{2}-\d{2}$/.test(end) && end > today ? end : today;
+}
+
 /** The day number of an ISO day, or null for text that is not a real day. */
 function dayNumber(iso: string): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
@@ -386,26 +399,48 @@ export function periodWords(report: UsageReport, chosen: boolean): string {
 }
 
 /**
+ * The answer of a download. `message` is "" when the file saved, else the
+ * words of the fault. `range` is true only when the words are a reason about
+ * the range (a 422), so only then do the date inputs read as invalid.
+ */
+export interface UsageDownloadResult {
+  message: string;
+  range: boolean;
+}
+
+/** The words of a download that this account may not make (a 403 or a 404). */
+export const DOWNLOAD_REFUSED_TEXT =
+  "Could not download the file. The usage report is not available to this account.";
+
+/**
  * Download the CSV of one range, and save the file with the name that the
- * server chose. It answers "" when the file saved, else the words of the
- * fault. A 422 gives the server's reason (ORG-USAGE-2d).
+ * server chose. A 422 gives the server's reason (ORG-USAGE-2d). A 403 or a 404
+ * says that the report is not available, because Try again cannot help.
  */
 export async function downloadUsageCsv(
   range: UsageRange,
   fetchImpl: typeof fetch = fetch,
   save: (body: Blob, filename: string) => void = saveCsv,
-): Promise<string> {
+): Promise<UsageDownloadResult> {
   try {
     const res = await fetchImpl(usageCsvUrl(range.start, range.end), { cache: "no-store" });
-    if (res.status === 422) return rangeRefusalText(await res.json().catch(() => null));
+    if (res.status === 422) {
+      return { message: rangeRefusalText(await res.json().catch(() => null)), range: true };
+    }
+    if (res.status === 403 || res.status === 404) {
+      return { message: DOWNLOAD_REFUSED_TEXT, range: false };
+    }
     if (!res.ok) {
-      return `Could not download the file. The server answered ${res.status}. Try again.`;
+      return {
+        message: `Could not download the file. The server answered ${res.status}. Try again.`,
+        range: false,
+      };
     }
     const name = filenameFromDisposition(res.headers.get("content-disposition"), "usage.csv");
     save(await res.blob(), name);
-    return "";
+    return { message: "", range: false };
   } catch {
-    return "Could not download the file. The connection failed. Try again.";
+    return { message: "Could not download the file. The connection failed. Try again.", range: false };
   }
 }
 

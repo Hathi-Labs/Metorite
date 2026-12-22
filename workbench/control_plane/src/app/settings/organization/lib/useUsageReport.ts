@@ -15,15 +15,20 @@
  * 3. **The range** (ORG-USAGE-2d). The first read sends no dates, so it reads
  *    the default 7 days. `setRange` reads a chosen range with both dates, or
  *    the default again for null. A 422 keeps the report on screen, and its
- *    reason goes in `rangeError`. Refresh reads the range of the report on
- *    screen.
+ *    reason goes in `rangeError`.
+ * 4. **Refresh and Try again read the wanted range** (fix round 1). That is
+ *    the range of the last read that the admin asked for, not the range of
+ *    the report on screen. So after a failed read of 1 to 30 Nov, Try again
+ *    reads 1 to 30 Nov, and the inputs, the heading, the table and Download
+ *    come back to one range. A read that a newer read passed draws nothing,
+ *    also when its body lands late.
  *
  * A 401, a 403 or a 404 of either read takes the tab away (`afterRead`). Any
  * other fault keeps the tab, and it says what happened, with Try again (fix
  * round 2). Over a report on screen, the report stays under the error.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import {
   afterRead,
@@ -55,6 +60,87 @@ export interface UsageReportState {
   setRange: (range: UsageRange | null) => void;
 }
 
+/** The setters that a read of the report writes. */
+export interface UsageReaderSink {
+  setLoading: (loading: boolean) => void;
+  setReport: (report: UsageReport | null) => void;
+  setShownRange: (range: UsageRange | null) => void;
+  setRangeError: (text: string) => void;
+  setError: (text: string) => void;
+  setClosed: (closed: boolean) => void;
+}
+
+export interface UsageReader {
+  /** Read one range, or the default 7 days for null. */
+  load: (want: UsageRange | null) => Promise<void>;
+  /** Refresh and Try again: read the wanted range again. */
+  refresh: () => Promise<void>;
+  /** True once a read of the report started. */
+  asked: { current: boolean };
+}
+
+/**
+ * The reads of the report, apart from React, so a test drives them with an
+ * injected fetch. The hook makes one reader for each mount.
+ */
+export function createUsageReader(
+  sink: UsageReaderSink,
+  // Resolved at each call, so a fetch that a test stubs on the global still reaches it.
+  fetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init),
+): UsageReader {
+  const seq = { current: 0 };
+  const asked = { current: false };
+  const hasReport = { current: false };
+  // The range of the newest read, set before its fetch (fix round 1).
+  const wanted: { current: UsageRange | null } = { current: null };
+
+  const load = async (want: UsageRange | null) => {
+    const mine = ++seq.current;
+    asked.current = true;
+    wanted.current = want;
+    sink.setLoading(true);
+    try {
+      const res = await fetch(usageReportUrl(want), { cache: "no-store" });
+      if (mine !== seq.current) return;
+      if (res.status === 422) {
+        // A refused range keeps the last good table, with the reason.
+        const body = await res.json().catch(() => null);
+        if (mine === seq.current) sink.setRangeError(rangeRefusalText(body));
+        return;
+      }
+      const body = res.ok ? await res.json().catch(() => null) : null;
+      // A newer read started while this body was in flight, so it wins.
+      if (mine !== seq.current) return;
+      const parsed = res.ok ? readUsageReport(body) : null;
+      const next = afterRead(res.status, parsed);
+      if (next === "show" && parsed) {
+        hasReport.current = true;
+        sink.setReport(parsed);
+        sink.setShownRange(want);
+        sink.setRangeError("");
+        sink.setError("");
+      } else if (next === "close") {
+        // A 404 (the flag went off), a 401 or a 403 (the right went away)
+        // takes the tab away, so it fails closed.
+        hasReport.current = false;
+        sink.setReport(null);
+        sink.setClosed(true);
+        sink.setError("");
+      } else {
+        // Any other fault keeps the tab, with words and Try again.
+        sink.setError(readErrorText(res.status, hasReport.current));
+      }
+    } catch {
+      if (mine !== seq.current) return;
+      sink.setError(readErrorText(null, hasReport.current));
+    } finally {
+      if (mine === seq.current) sink.setLoading(false);
+    }
+  };
+
+  return { load, refresh: () => load(wanted.current), asked };
+}
+
 /**
  * @param enabled the viewer holds `admin:audit:read`.
  * @param open the Usage tab is the open tab. The report reads only then.
@@ -67,10 +153,11 @@ export function useUsageReport(enabled: boolean, open: boolean): UsageReportStat
   const [error, setError] = useState("");
   const [range, setShownRange] = useState<UsageRange | null>(null);
   const [rangeError, setRangeError] = useState("");
-  const shownRange = useRef<UsageRange | null>(null);
-  const hasReport = useRef(false);
-  const asked = useRef(false);
-  const seq = useRef(0);
+  // The setters of useState do not change, so one reader serves the mount.
+  const [reader] = useState(() =>
+    createUsageReader({ setLoading, setReport, setShownRange, setRangeError, setError, setClosed }),
+  );
+  const { load, asked } = reader;
 
   const check = useCallback(async () => {
     try {
@@ -78,47 +165,6 @@ export function useUsageReport(enabled: boolean, open: boolean): UsageReportStat
       setChecked(res.ok);
     } catch {
       setChecked(false);
-    }
-  }, []);
-
-  const load = useCallback(async (want: UsageRange | null) => {
-    const mine = ++seq.current;
-    asked.current = true;
-    setLoading(true);
-    try {
-      const res = await fetch(usageReportUrl(want), { cache: "no-store" });
-      if (mine !== seq.current) return;
-      if (res.status === 422) {
-        // A refused range keeps the last good table, with the reason.
-        const body = await res.json().catch(() => null);
-        if (mine === seq.current) setRangeError(rangeRefusalText(body));
-        return;
-      }
-      const parsed = res.ok ? readUsageReport(await res.json().catch(() => null)) : null;
-      const next = afterRead(res.status, parsed);
-      if (next === "show" && parsed) {
-        hasReport.current = true;
-        shownRange.current = want;
-        setReport(parsed);
-        setShownRange(want);
-        setRangeError("");
-        setError("");
-      } else if (next === "close") {
-        // A 404 (the flag went off), a 401 or a 403 (the right went away)
-        // takes the tab away, so it fails closed.
-        hasReport.current = false;
-        setReport(null);
-        setClosed(true);
-        setError("");
-      } else {
-        // Any other fault keeps the tab, with words and Try again.
-        setError(readErrorText(res.status, hasReport.current));
-      }
-    } catch {
-      if (mine !== seq.current) return;
-      setError(readErrorText(null, hasReport.current));
-    } finally {
-      if (mine === seq.current) setLoading(false);
     }
   }, []);
 
@@ -139,7 +185,7 @@ export function useUsageReport(enabled: boolean, open: boolean): UsageReportStat
       await load(null);
     };
     void run();
-  }, [enabled, open, checked, load]);
+  }, [enabled, open, checked, load, asked]);
 
   const shown = enabled && checked === true && !closed;
   return {
@@ -148,7 +194,7 @@ export function useUsageReport(enabled: boolean, open: boolean): UsageReportStat
     report: shown ? report : null,
     loading: shown && loading,
     error: shown ? error : "",
-    refresh: () => void load(shownRange.current),
+    refresh: () => void reader.refresh(),
     range: shown ? range : null,
     rangeError: shown ? rangeError : "",
     setRange: (next) => {

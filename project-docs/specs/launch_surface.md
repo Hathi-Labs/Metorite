@@ -1161,6 +1161,9 @@ or changes them at the preview.
   `detail` of the answer under the inputs.
 - **Download.** It saves the range in the inputs through `saveCsv`, with the
   name that the server chose. The tab turns it off while the range is invalid.
+- **Fix round 1.** Refresh and Try again read the range of the last request.
+  So a retry after a fault brings all parts of the tab back to one range. The
+  tab reads today at each use, so a tab open past midnight takes the new day.
 
 The rules live in `lib/usageTable.ts`: `usageReportUrl`, `checkUsageRange`,
 `editRange` and `downloadUsageCsv`. Chat parity: the JSON read keeps its DEBT

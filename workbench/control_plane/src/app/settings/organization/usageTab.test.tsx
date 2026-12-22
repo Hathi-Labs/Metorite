@@ -1,5 +1,9 @@
 // ORG-USAGE-1 fix round 2: the load error of the Usage tab, the sort label of a
 // phone, and the counts of the chip and the muted group.
+//
+// ORG-USAGE-2d fix round 1. Mutation (R7), run on 2026-12-22, then restored:
+// (b) `today` fixed at mount, `const [today] = useState(() => indiaToday());`.
+//     Red: 2 of 181, the two tests of "today of the tab past midnight".
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
@@ -10,7 +14,8 @@ import FilterPills from "@/components/FilterPills";
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 
-import { UsageLoadError, UsageRangeBar, othersLabel } from "./UsageTab";
+import UsageTab, { UsageLoadError, UsageRangeBar, othersLabel } from "./UsageTab";
+import type { UsageReport } from "./lib/usageTable";
 
 /** Each React element under *node*, depth first. */
 function elements(node: ReactNode): ReactElement[] {
@@ -145,9 +150,83 @@ describe("the range bar (ORG-USAGE-2d)", () => {
     expect(tab).toContain("if (edit.send) onRange(edit.send);");
     expect(tab).toContain("canDownload={current !== null}");
     expect(tab).toMatch(/const onReset = \(\) => \{[\s\S]{0,120}onRange\(null\);/);
-    expect(tab).toContain("setDownloadError(await downloadUsageCsv(current));");
+    expect(tab).toContain("setDownload(await downloadUsageCsv(current));");
     // The page wires the range of the hook to the tab.
     const page = readFileSync(`${__dirname}/OrganizationAdmin.tsx`, "utf8");
     expect(page).toContain("onRange={usage.setRange}");
+  });
+});
+
+describe("the range bar after a fault (ORG-USAGE-2d fix round 1)", () => {
+  const base = {
+    start: "2026-11-01",
+    end: "2026-11-30",
+    today: "2026-12-22",
+    reason: "",
+    canReset: true,
+    canDownload: true,
+    downloading: false,
+    onEdit: () => {},
+    onReset: () => {},
+    onDownload: () => {},
+  };
+
+  it("a download fault shows in the place of the reason, and the inputs stay valid", () => {
+    const fault = "Could not download the file. The connection failed. Try again.";
+    const html = renderToStaticMarkup(UsageRangeBar({ ...base, fault }));
+    expect(html).toContain(fault);
+    expect(html).toContain('id="usage-range-reason"');
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('class="text-xs text-destructive"');
+    expect(html).not.toContain("aria-invalid");
+  });
+
+  it("a range reason still marks both inputs as invalid", () => {
+    const reason = "The server refused this range. Choose two other days.";
+    const html = renderToStaticMarkup(UsageRangeBar({ ...base, reason, fault: "x" }));
+    expect(html).toContain(reason);
+    expect(html).not.toContain(">x<");
+    expect(html.match(/aria-invalid="true"/g)).toHaveLength(2);
+  });
+
+  it("the tab sends a 422 of the download to the reason, and any other fault apart", () => {
+    const tab = readFileSync(`${__dirname}/UsageTab.tsx`, "utf8");
+    expect(tab).toContain('reason={checked?.reason || rangeError || (download.range ? download.message : "")}');
+    expect(tab).toContain('fault={download.range ? "" : download.message}');
+  });
+});
+
+describe("today of the tab past midnight (ORG-USAGE-2d fix round 1)", () => {
+  const shown: UsageReport = {
+    window: { start: "2029-12-25", end: "2029-12-31", days: 7, tz: "Asia/Kolkata" },
+    rows: [],
+    company: { members: 0, used: 0, questions: 0, credits: "0.0000" },
+    rest: { credits: "0.0000" },
+    ai: { available: true },
+  };
+  const props = {
+    report: shown,
+    loading: false,
+    error: "",
+    onRefresh: () => {},
+    range: null,
+    rangeError: "",
+    onRange: () => {},
+  };
+
+  it("the inputs' max is the day of the injected clock (mutation b)", () => {
+    // 18:31 UTC on 31 Dec 2029 is 00:01 on 1 Jan 2030 in India.
+    const html = renderToStaticMarkup(
+      <UsageTab {...props} now={() => new Date("2029-12-31T18:31:00Z")} />,
+    );
+    expect(html.match(/max="2030-01-01"/g)).toHaveLength(2);
+  });
+
+  it("the tab reads today at each use, and never keeps it in state (mutation b)", () => {
+    const tab = readFileSync(`${__dirname}/UsageTab.tsx`, "utf8");
+    expect(tab).not.toMatch(/useState\([^)]*(indiaToday|rangeToday)/);
+    expect(tab).toContain("const today = rangeToday(now(), report);");
+    // The edit check reads the clock at the edit, not at the last render.
+    expect(tab).toMatch(/const onEdit = [\s\S]{0,120}editRange\(inputs, field, value, rangeToday\(now\(\), report\)\)/);
   });
 });
