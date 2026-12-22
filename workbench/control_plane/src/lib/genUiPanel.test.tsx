@@ -119,6 +119,12 @@ describe("the live open", () => {
     expect(getState().activePath).toBe("genui:s-rev:v2");
   });
 
+  it("two views with no title keep two tabs", () => {
+    openGenUI({ id: "u1", sessionId: "s-untitled", spec: INFOGRAPHIC });
+    openGenUI({ id: "u2", sessionId: "s-untitled", spec: { ...INFOGRAPHIC, n: 2 } });
+    expect(getState().docs.filter((d) => d.sessionId === "s-untitled")).toHaveLength(2);
+  });
+
   it("the dock reads a signature that a file tab does not change", () => {
     openGenUI({ id: "x", sessionId: "s-sig", spec: INFOGRAPHIC });
     const before = hostSignature("s-sig");
@@ -169,6 +175,8 @@ describe("the panel in the dock", () => {
     expect(src).toMatch(/anchoredRight \? "-left-\[3px\]" : "-right-\[3px\]"/);
     expect(src).toMatch(/d\.startWidth \+ dir \* \(e\.clientX - d\.startX\)/);
     const dock = readFileSync(new URL("./shell/AssistantDock.tsx", import.meta.url), "utf-8");
-    expect(dock).toMatch(/anchoredRight=\{form !== "full"\} railLabel="Views"/);
+    expect(dock).toMatch(/anchoredRight=\{form !== "full"\} railLabel="Views" collapsed=\{panelTight\}/);
+    // One handle on the outer edge: the dock's edge hides while a view is open.
+    expect(dock).toMatch(/panelDrawn === 0 \? <ResizeEdge/);
   });
 });

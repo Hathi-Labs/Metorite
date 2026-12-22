@@ -114,6 +114,7 @@ export default function SidePanelEditor({
   maxWidth,
   anchoredRight = false,
   railLabel = "Documents",
+  collapsed = false,
 }: {
   /**
    * Draw nothing, not even the collapsed strip, until a document is open. For
@@ -134,6 +135,8 @@ export default function SidePanelEditor({
   anchoredRight?: boolean;
   /** The word on the collapsed rail: the dock shows only views. */
   railLabel?: string;
+  /** Draw only the rail: the host has no room for the panel. */
+  collapsed?: boolean;
 } = {}) {
   const state = useSyncExternalStore(subscribe, getState, getState);
   const { open, activePath } = state;
@@ -150,7 +153,7 @@ export default function SidePanelEditor({
   // count. The WHOLE rail is the click target (a thin strip is fiddly to hit
   // an icon inside).
   if (hideWhenEmpty && docs.length === 0) return null;
-  if (!open) {
+  if (!open || collapsed) {
     return (
       <aside className="flex w-10 shrink-0 flex-col border-r border-border bg-card/40">
         <button

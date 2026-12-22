@@ -165,8 +165,9 @@ export function openGenUI(entry: {
   // tab bar never shows three tabs of one name (task 6442).
   const path = `genui:${entry.sessionId}:${entry.id}`;
   const name = entry.title || "Interactive view";
-  const same = _state.docs.find((d) => d.kind === "genui" && d.sessionId === entry.sessionId
-    && d.name === name && d.path !== path);
+  // Two views with no title of their own keep two tabs.
+  const same = entry.title ? _state.docs.find((d) => d.kind === "genui" && d.sessionId === entry.sessionId
+    && d.name === name && d.path !== path) : undefined;
   if (same) {
     const docs = _state.docs.map((d) => (d === same
       ? { ...d, path, spec: entry.spec, live: undefined } : d));

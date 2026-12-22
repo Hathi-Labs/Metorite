@@ -1339,8 +1339,11 @@ function AssistantSurface({ phone }: { phone: boolean }) {
     ? room - (columnForm && listOpen ? 288 : 0) - (showFiles ? 256 : 0) - CHAT_MIN_PX
     : Math.floor(room * (floats ? 0.9 : 1)) - dockWidth - 80;
   // The collapsed rail of `SidePanelEditor` is 40 px wide.
+  // With less room than TIGHT_MIN_WIDTH, the panel folds to its rail, so
+  // the chat keeps its floor (review of #4750).
+  const panelTight = panelMax < TIGHT_MIN_WIDTH;
   const panelDrawn = panelTabs === 0 ? 0
-    : sideOpen ? Math.min(sideWidth, Math.max(TIGHT_MIN_WIDTH, panelMax)) : 40;
+    : sideOpen && !panelTight ? Math.min(sideWidth, panelMax) : 40;
   // CF-8: the phone's chrome with the flag on. The header's controls take
   // the phone's tap size, 44 px. Five of them leave the title about 140 px
   // at 390 px, and six would leave 90, so Files moves into the chat's "…"
@@ -1448,7 +1451,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
         }
       }}
     >
-      {st.open && form === "dock" && !phone ? <ResizeEdge width={st.width} /> : null}
+      {/* While a view is open, the panel's own handle owns the outer edge (task 6442). */}
+      {st.open && form === "dock" && !phone && panelDrawn === 0 ? <ResizeEdge width={st.width} /> : null}
       {/* Follow-up: the notes RecordingDock sits at this same height above the nav, and nobody has looked at the two together. */}
       {strip ? (
         <PeekStrip threadId={chat.activeId} lastPreview={active?.lastPreview} onOpen={fromPeek} onRaise={raise} />
@@ -1653,7 +1657,7 @@ function AssistantSurface({ phone }: { phone: boolean }) {
         ) : null}
         {panelHost && st.open ? (
           <SidePanelEditor hideWhenEmpty genUiOnly sessionId={chat.activeId} maxWidth={panelMax}
-            anchoredRight={form !== "full"} railLabel="Views" />
+            anchoredRight={form !== "full"} railLabel="Views" collapsed={panelTight} />
         ) : null}
         <div className="flex min-w-0 flex-1 flex-col">
           <div data-assistant-chat="" className="flex min-h-0 w-full flex-1 flex-col">
