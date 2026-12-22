@@ -585,7 +585,7 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 | 4e-5 | 2 | AGENT-SAFE | **BUILT 2026-11-30** (task 4501). A sharper selection. The CIV-32 repair works across a merge of main |
 | 4e-6 | – | OWNER-GATE (money) | A paid runner plan or larger runners |
 | 4e-7 | – | OWNER-GATE (D176 tier change) | Move the two 50,000-row perf tests of `test_studio_objects_batch_r8.py` (558 s and 286 s) to the batch and release tier |
-| 4f | 1 | AGENT-SAFE, HIGH | BUILT 2026-12-22 (task 6476). The batch shards of `unit-batch.yml` run `-n 4 --dist loadfile` with `PYTHONHASHSEED=0`, as pr-check does. Shard 2 had taken up to 41 of its 45 minutes in one process. Fence: `test_deploy_pipeline.py`. |
+| 4f | 1 | AGENT-SAFE, HIGH | BUILT 2026-12-22 (task 6476). The batch shards of `unit-batch.yml` run `-n 4 --dist loadfile` with `PYTHONHASHSEED=0`, as pr-check does. Each shard takes its own files, as in 4e-4, and `--no-db-list` counts an R8 file at 5% of its time. Shard 2 had taken up to 41 of its 45 minutes. Fence: `test_deploy_pipeline.py`. |
 
 **Names that must stay stable.** A slice must not change these names:
 

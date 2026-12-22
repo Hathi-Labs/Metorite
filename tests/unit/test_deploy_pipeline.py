@@ -1156,7 +1156,7 @@ def test_the_unit_run_keeps_its_flags_and_writes_a_report(parsed: dict) -> None:
     step = _named_step(parsed, UNIT_RUN)
     assert step in _batch_job("shard")["steps"]
     run = _flat(step["run"])
-    assert run.startswith("set -f " + UNIT_FLAGS), "the unit run keeps -x, -v, --reruns 1 and the fence ignore"
+    assert run.startswith("set -f ") and UNIT_FLAGS + " $PLUGIN $SPLIT " in run, "the unit run keeps -x, -v, --reruns 1 and the fence ignore"
     assert step["env"] == {"PYTEST_PATHS": "${{ inputs.paths }}"}
     assert _batch_on()["workflow_call"]["inputs"]["paths"]["default"] == "tests/unit/"
     assert "--junitxml=junit/shard-${{ matrix.shard }}.xml" in run and "-o junit_family=xunit1" in run
@@ -1466,6 +1466,66 @@ def test_the_shard_step_uses_the_split_of_pr_check(pr_check: dict) -> None:
     for text in (run, pr_run):
         assert "-n 4 --dist loadfile" in text
         assert "PYTHONHASHSEED=0 uv run python -m pytest" in text
+
+
+def _run_batch_shard(tmp_path: Path, guard_text: str | None = None, r8: str = "print('tests/unit/test_b.py')") -> tuple[int, str, str]:
+    """Run the real step for shard 2 in a small checkout. A fake `uv` prints
+    its arguments. Returns the exit code, those arguments and the file list."""
+    root = WORKFLOW.parents[2]
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "tests" / "unit").mkdir(parents=True)
+    (repo / "junit").mkdir()
+    names = [f"tests/unit/test_{c}.py" for c in "abcdefghijklmnop"]
+    for name in names:
+        (repo / name).write_text("", encoding="utf-8")
+    (repo / ".test_durations").write_text(json.dumps({f"{n}::t": 10.0 for n in names}), encoding="utf-8")
+    text = (root / "scripts" / "ci_unit_guard.py").read_text(encoding="utf-8")
+    (repo / "scripts" / "ci_unit_guard.py").write_text(guard_text or text, encoding="utf-8")
+    (repo / "scripts" / "affected_tests.py").write_text(r8 + "\n", encoding="utf-8")
+    (repo / "scripts" / "fences.py").write_text("print('--ignore=tests/unit/test_a.py')\n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "uv"
+    fake.write_text('#!/bin/sh\necho "UV $* SEED=$PYTHONHASHSEED"\n', encoding="utf-8", newline="\n")
+    fake.chmod(0o755)
+    run = _named_step({}, UNIT_RUN)["run"].replace("${{ matrix.shard }}", "2")
+    assert "${{" not in run
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+           "PYTEST_PATHS": "tests/unit/", "RUNNER_TEMP": str(tmp_path)}
+    env.pop("SHARD_SELECTED_FILES", None)
+    done = subprocess.run([_BASH, "--noprofile", "--norc", "-e", "-c", run],
+                          env=env, capture_output=True, text=True, timeout=60, cwd=repo)
+    picked = tmp_path / "selected.txt"
+    line = next((ln for ln in done.stdout.splitlines() if ln.startswith("UV ")), "")
+    return done.returncode, line, picked.read_text(encoding="utf-8") if picked.is_file() else ""
+
+
+@needs_bash
+def test_a_batch_shard_collects_its_own_files_only(tmp_path: Path) -> None:
+    """CIV-4f. No worker collects the whole tree, and pytest-split stays out:
+    with both cuts, a shard would run an eighth of its eighth."""
+    code, line, picked = _run_batch_shard(tmp_path)
+    assert code == 0
+    assert "-p pytest_only_selected" in line and "--splits" not in line
+    assert "-n 4 --dist loadfile" in line and "SEED=0" in line
+    assert picked.split() and "tests/unit/test_a.py" not in picked
+
+
+@needs_bash
+def test_a_batch_of_an_older_commit_keeps_the_old_split(tmp_path: Path) -> None:
+    """The workflow comes from main, and the tested commit can be older."""
+    code, line, _ = _run_batch_shard(tmp_path, guard_text="raise SystemExit(2)")
+    assert code == 0
+    assert "--splits 8 --group 2 --splitting-algorithm duration_based_chunks" in line
+    assert "pytest_only_selected" not in line
+
+
+@needs_bash
+def test_a_failed_pick_fails_the_batch_shard(tmp_path: Path) -> None:
+    """A fallback in ONE shard would mix the two cuts, and tests would be lost."""
+    code, line, _ = _run_batch_shard(tmp_path, r8="raise SystemExit(1)")
+    assert code != 0 and line == ""
 
 
 def test_the_batch_shards_never_take_the_name_of_a_pr_check_shard() -> None:

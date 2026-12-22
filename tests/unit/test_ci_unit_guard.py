@@ -1740,6 +1740,20 @@ def test_full_file_groups_fall_back_together() -> None:
     assert groups is not None and sorted(f for g in groups for f in g) == many
 
 
+def test_without_database_scales_the_r8_files_only() -> None:
+    """CIV-4f. An R8 test skips in the unit batch, so its measured time is not spent."""
+    secs = {"tests/unit/test_a_r8.py": 100.0, "tests/unit/test_b.py": 40.0}
+    got = guard.without_database(secs, {"tests/unit/test_a_r8.py", "tests/unit/test_new_r8.py"})
+    assert got == {"tests/unit/test_a_r8.py": 100.0 * guard.NO_DB_SHARE, "tests/unit/test_b.py": 40.0}
+    assert guard.without_database(None, {"x"}) is None
+
+
+def test_select_with_an_empty_r8_list_fails(tmp_path: Path) -> None:
+    empty = tmp_path / "r8.txt"
+    empty.write_text("", encoding="utf-8")
+    assert guard.main(["select", "--full", "true", "--group", "1", "--no-db-list", str(empty)]) == 1
+
+
 def test_unit_test_files_lists_what_pytest_collects(tmp_path: Path) -> None:
     unit = tmp_path / "tests" / "unit"
     (unit / "sub").mkdir(parents=True)

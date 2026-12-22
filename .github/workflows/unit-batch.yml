@@ -312,16 +312,39 @@ jobs:
       # pr-check (CIV-4e-2): the runner has 4 vCPU. One process took up to 41 of
       # the 45 minutes on 2026-12-22 (shard 2). The hash seed gives each worker
       # the same test ids. Fence: test_deploy_pipeline.py.
+      #
+      # Each shard takes its own FILES, as a FULL run of pr-check does
+      # (CIV-4e-4), so no worker collects the whole tree. `--no-db-list` counts
+      # an R8 file at 5% of its time, because its R8 tests skip here.
+      # ⚠️ Every shard must take the same way, or a test runs twice or never.
+      # So the way depends on the tested commit only: a release can test an
+      # older commit, and its script may not know `--no-db-list`. When it does
+      # know it, a failed pick fails the shard and never falls back.
       - name: Run unit tests (this shard)
         env:
           PYTEST_PATHS: ${{ inputs.paths }}
         run: |
           set -f
+          SPLIT="--splits 8 --group ${{ matrix.shard }} --splitting-algorithm duration_based_chunks"
+          PLUGIN=""
+          if [ "$PYTEST_PATHS" = "tests/unit/" ] && grep -q -e '"--no-db-list"' scripts/ci_unit_guard.py; then
+            PICK="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+            python3 scripts/affected_tests.py --r8 > "$PICK/r8_files.txt"
+            python3 scripts/ci_unit_guard.py select --full true --group "${{ matrix.shard }}" \
+              --no-db-list "$PICK/r8_files.txt" \
+              "--ignored=$(python3 scripts/fences.py pytest-ignore)" > "$PICK/pick.txt"
+            sed -n 's/^paths=//p' "$PICK/pick.txt" > "$PICK/selected.txt"
+            if grep -q . "$PICK/selected.txt"; then
+              export SHARD_SELECTED_FILES="$PICK/selected.txt"
+              export PYTHONPATH="$PWD/scripts${PYTHONPATH:+:$PYTHONPATH}"
+              PLUGIN="-p pytest_only_selected"
+              SPLIT=""
+            fi
+          fi
           PYTHONHASHSEED=0 uv run python -m pytest $PYTEST_PATHS -x -v --reruns 1 \
             -n 4 --dist loadfile \
             $(python3 scripts/fences.py pytest-ignore) \
-            --splits 8 --group ${{ matrix.shard }} \
-            --splitting-algorithm duration_based_chunks \
+            $PLUGIN $SPLIT \
             -o junit_family=xunit1 --junitxml=junit/shard-${{ matrix.shard }}.xml
 
       # `always()`, so a RED shard keeps its report. The bisect poller reads
