@@ -408,7 +408,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       if (w.note && openRun.current === at) setBoxVersion((n) => n + 1);
       showAfter(next, w.kind, id, at, w.opened);
       setTried(false);
-      setNotice(next ? w.done : { ...w.done, text: [w.done.text, "It is saved, but the page could not read it again. Open it from the list to check it."].filter(Boolean).join(" ") });
+      setNotice(next ? w.done : { ...w.done, text: [w.done.text, "It is saved, but the page could not read it again. Open it from the list to check it.",
+        w.opened && !w.note && drafts.note ? "The interview note that you typed is not kept." : ""].filter(Boolean).join(" ") });
     } catch {
       if (openRun.current === at) setLeaving(null);
       setNotice({ tone: "error", title: [w.what, "may not be saved"].join(" "), text: "The connection dropped. Open the list to check, then try again." });
