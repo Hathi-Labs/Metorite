@@ -192,11 +192,41 @@ def _spaced_form(
                  _visible_spacing(sig_text)):
         if _held(form):
             return form
-    # Always above the quote, also without ``above_quote``. This search is not
-    # one of main, so it must not copy the limit of main: a signature in the
+    # Only in the new text, also without ``above_quote``. This search is not
+    # one of main, so it must not copy the limits of main: a signature in the
     # quote of an earlier mail leaves a new reply with none.
+    end = _new_text_end(body_text) if quoted_thread else len(body_text)
     return next((form for form in _reflowed_forms(sig_text, body_text)
-                 if held_above_quote(form, body_text, quoted_thread=quoted_thread)), sig_text)
+                 if body_text.find(form) < end), sig_text)
+
+
+#: A line that can be one of a mail header, in any language: ``Von: Ravi``.
+_HEADER_LINE = re.compile(r"\s*\*?[^\W\d_][^:\n]{0,30}:(?:\*?\s|\*?$)")
+#: The least such lines in a row that make a header (from, date, to, subject).
+_HEADER_LINES = 4
+
+
+def _new_text_end(body: str) -> int:
+    """Where the new text of *body* ends, for the reflowed search (task 6457).
+
+    The first of two places: the trailing quote, and the first header block.
+    :func:`~gateway.routes.email.quoting.trailing_quote_start` knows the
+    English headers only. A block is four header lines in a row, blank lines
+    aside, so it is found in each language. A wrong answer here is safe: the
+    send then adds a signature, as it does without this search."""
+    end = trailing_quote_start(body, from_block_quotes=True)
+    at = start = run = 0
+    for line in body[:end].split("\n"):
+        if line.strip():
+            if _HEADER_LINE.match(line):
+                start = start if run else at
+                run += 1
+                if run == _HEADER_LINES:
+                    return start
+            else:
+                run = 0
+        at += len(line) + 1
+    return end
 
 
 #: The most forms that :func:`_reflowed_forms` gives. A body holds one form
