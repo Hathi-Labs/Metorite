@@ -137,7 +137,7 @@ def flip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     return run
 
 
-@pytest.mark.parametrize("op", [{"remove": ORG}, {"off": True}, {"set": OTHER}])
+@pytest.mark.parametrize("op", [{"remove": ORG}, {"off": True}, {"set": OTHER}, {"add": "*"}, {"add": " * "}])
 def test_only_an_add_closes_with_no_owner_answer(flip: Any, op: dict[str, Any]) -> None:
     assert "deploy lock" in flip(add=ORG), "an add needs no answer"
     assert "owner-only" in flip(**op)
