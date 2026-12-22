@@ -102,7 +102,7 @@ def test_no_module_of_the_shell_the_reach_or_the_brief_reads_an_insight() -> Non
     push = {n for n in _imports(gateway / "reach" / "groups_push.py") if "team_channels" in n}
     assert {n.split(".")[2] for n in push if n.count(".") > 1} == {"day_counts", "flags"}
     assert {p.name for p, src in _sources() if "day_counts" in src} == {
-        "day_counts.py", "groups_push.py", "my_day.py"}
+        "groups_push.py", "my_day.py"}
     # And of the whole platform, two routes and the job read one.
     users = {p for p, src in _sources() if p.parent != _PACKAGE and "team_channels" in src and any(
         n in ("gateway.team_channels.insights", "gateway.team_channels.my_day")
