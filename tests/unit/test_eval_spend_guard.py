@@ -168,37 +168,58 @@ def test_a_run_stops_before_a_chat_that_would_start_in_a_peak_band(monkeypatch, 
     assert data["rows"] and data["stopped"] is None
 
 
-# ── the owner ceiling of USD 500 (task 3649, raised for tasks 6364 and 6393) ────────────
+# ── the owner ceiling: USD 10, and USD 500 on the Aroh Router only (tasks 3649, 6364) ──
+
+AROH = spend.AROH_PROD_ROUTER
 
 
-def test_the_owner_ceiling_is_five_hundred_dollars() -> None:
-    """Mutation: raise ``OWNER_SPEND_CEILING_USD`` -> red."""
-    assert spend.OWNER_SPEND_CEILING_USD == 500.0 == run.OWNER_SPEND_CEILING_USD
+def test_the_owner_ceiling_is_ten_dollars_and_five_hundred_on_aroh_only() -> None:
+    """Mutation: raise ``OWNER_SPEND_CEILING_USD``, or add a Router to the table -> red."""
+    assert spend.OWNER_SPEND_CEILING_USD == 10.0 == run.OWNER_SPEND_CEILING_USD
+    assert spend.ROUTER_CEILINGS_USD == {"aroh-prod": 500.0}
+    assert spend.ceiling_for("metorite") == spend.ceiling_for("") == spend.ceiling_for("x") == 10.0
 
 
 def test_the_ceiling_gate_allows_up_to_the_ceiling_and_refuses_above() -> None:
-    """Mutation: drop the ``> ceiling`` check in ``ceiling_gate`` -> a budget of 500.01 passes -> red."""
-    assert spend.ceiling_gate(30.0, 0.0) == (True, "")
-    assert spend.ceiling_gate(30.0, 30.0) == (True, "")
-    ok, why = spend.ceiling_gate(500.01, 30.0)
-    assert not ok and "ceiling" in why
-    ok, why = spend.ceiling_gate(500.0, 500.5)
-    assert not ok and "ceiling" in why
+    """Mutation: drop a ``> top`` check in ``ceiling_gate`` -> red."""
+    assert spend.ceiling_gate(10.0, 10.0) == (True, "")
+    assert spend.ceiling_gate(500.0, 500.0, AROH) == (True, "")
+    for budget, before, router in ((10.01, 0.0, "metorite"), (10.0, 10.5, "metorite"),
+                                   (500.0, 0.0, "metorite"), (500.01, 30.0, AROH),
+                                   (500.0, 500.5, AROH)):
+        ok, why = spend.ceiling_gate(budget, before, router)
+        assert not ok and "ceiling" in why and router in why
+
+
+def test_the_aroh_claim_is_refused_on_the_metorite_tunnel(monkeypatch, capsys) -> None:
+    """Mutation: drop the ``router_claim_ok`` call in ``main`` -> the preflight runs -> red."""
+    assert spend.router_claim_ok(AROH, "http://127.0.0.1:18095") == (True, "")
+    assert spend.router_claim_ok("metorite", "http://127.0.0.1:18090") == (True, "")
+    assert spend.router_claim_ok(AROH, "http://127.0.0.1:bad")[0] is False
+
+    def boom(*_a, **_k):
+        raise AssertionError("a call was made")
+
+    monkeypatch.setattr(run, "router_env", lambda: ("http://127.0.0.1:18090", "k"))
+    monkeypatch.setattr(run, "utc_now", lambda: at(2, 12))
+    monkeypatch.setattr(run, "_preflight", boom)
+    code = run.main(["--live", "--router", AROH, "--budget-usd", "400", "--spent-before", "80"])
+    assert code == run.EXIT_NO_GO and "18090" in capsys.readouterr().out
 
 
 def test_the_gate_reads_the_budget_as_a_cumulative_cap() -> None:
     """Task 6364. The old gate refused ``budget + spent_before > ceiling``, but the run
     loop counts the budget from ``spent_before``. A chunk at S=30 under a ceiling of 60
     got 0 of room. Mutation: put back ``b + s > ceiling`` -> (60, 30) refuses -> red."""
-    assert spend.ceiling_gate(60.0, 30.0) == (True, "")
-    assert spend.ceiling_gate(60.0, 59.9) == (True, "")
-    assert spend.ceiling_gate(500.0, 499.9) == (True, "")
+    assert spend.ceiling_gate(60.0, 30.0, AROH) == (True, "")
+    assert spend.ceiling_gate(500.0, 499.9, AROH) == (True, "")
+    assert spend.ceiling_gate(10.0, 9.9) == (True, "")
 
 
 def test_a_chunk_at_thirty_gets_thirty_of_room(monkeypatch, tmp_path) -> None:
     """Task 6364. The gate passes (60, 30), and the run spends about 30 more before
     the budget stops it. So the room is ceiling - S, not ceiling - 2S."""
-    assert spend.ceiling_gate(60.0, 30.0)[0] is True
+    assert spend.ceiling_gate(60.0, 30.0, AROH)[0] is True
     # Ten turns (five_turns on two arms) of USD 3: the run spends all 30 of the room.
     data, _ = _live(monkeypatch, tmp_path, 3.0, budget=60.0, before=30.0)
     assert len(data["rows"]) == 10 and data["spent_usd"] == 60.0
@@ -207,7 +228,7 @@ def test_a_chunk_at_thirty_gets_thirty_of_room(monkeypatch, tmp_path) -> None:
 def test_live_main_passes_the_gate_at_thirty_of_sixty(monkeypatch, capsys) -> None:
     """Task 6364: ``--budget-usd 60 --spent-before 30`` reaches the Router step."""
     monkeypatch.setattr(run, "router_env", lambda: None)
-    code = run.main(["--live", "--budget-usd", "60", "--spent-before", "30"])
+    code = run.main(["--live", "--router", AROH, "--budget-usd", "60", "--spent-before", "30"])
     out = capsys.readouterr().out
     assert "ceiling" not in out and "LITELLM_BASE_URL" in out and code == run.EXIT_NO_GO
 
@@ -225,7 +246,7 @@ def test_live_main_refuses_above_the_ceiling_before_any_credential(monkeypatch, 
 
     monkeypatch.setattr(run, "router_env", boom)
     monkeypatch.setattr(run, "_preflight", boom)
-    code = run.main(["--live", "--budget-usd", "501", "--spent-before", "30"])
+    code = run.main(["--live", "--budget-usd", "60"])
     assert code == run.EXIT_NO_GO == 2
     assert "ceiling" in capsys.readouterr().out
 

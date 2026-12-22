@@ -2024,7 +2024,8 @@ def run_live(router: tuple[str, str], scenarios: tuple[Scenario, ...], arms: tup
              first_repeat: int = 1, spent_before: float = 0.0,
              allow_peak: bool = True, clock: Any = None,
              tier_map: dict[str, str] | None = None,
-             mirror_prod: bool = False) -> dict[str, Any]:
+             mirror_prod: bool = False,
+             router_name: str = spend.METORITE_ROUTER) -> dict[str, Any]:
     """The live chats. *budget* caps the spend, counted from *spent_before*,
     so a run in chunks keeps one cap. The check runs before each chat AND
     before each turn after the first, so one long chat cannot pass the cap by
@@ -2043,6 +2044,8 @@ def run_live(router: tuple[str, str], scenarios: tuple[Scenario, ...], arms: tup
         "date": started.date().isoformat(), "sha": _sha(), "tier": tier,
         "started_utc": started.strftime("%Y-%m-%d %H:%M:%S UTC"),
         "member": ds.MEMBER,
+        # Task 6364: the Router that the person named. It set the owner ceiling.
+        "router": router_name,
         "tier_map": dict(tier_map or {}),
         # Task 2874 part 3: the production flags that this run set (None: none).
         "mirror_prod": mirror.header() if mirror_prod else None,
@@ -2131,7 +2134,8 @@ def merge(paths: list[Path], out: Path) -> dict[str, Any]:
     if len({json.dumps(p.get("mirror_prod"), sort_keys=True) for p in parts}) > 1:
         raise ValueError("the chunks ran with different --mirror-prod settings. Do not merge them.")
     data = {k: v for k, v in parts[0].items()
-            if k not in ("rows", "summary", "stopped", "sha", "tier_map")}
+            if k not in ("rows", "summary", "stopped", "sha", "tier_map", "router")}
+    data["routers"] = sorted({p["router"] for p in parts if p.get("router")})
     maps: dict[str, dict[str, str]] = {}
     for path, p in zip(paths, parts, strict=True):
         header = p.get("tier_map") or {}
@@ -2303,6 +2307,10 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 - one command line
     parser.add_argument("--tier-map", default="",
                         help="EVAL ONLY. Send a tier's requests to another tier, for example "
                              "tier-balanced=tier-fast. Targets are tiers, never model ids")
+    parser.add_argument("--router", default=spend.METORITE_ROUTER,
+                        choices=(spend.METORITE_ROUTER, spend.AROH_PROD_ROUTER),
+                        help="live: the Router behind the tunnel. It sets the owner ceiling: "
+                             "USD 10, or USD 500 on aroh-prod (D270)")
     parser.add_argument("--budget-usd", type=float, default=5.0)
     parser.add_argument("--allow-peak", action="store_true",
                         help="live: run inside a DeepSeek peak band (twice the price)")
@@ -2399,7 +2407,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 - one command line
         except (OSError, ValueError, AttributeError, TypeError):
             print("NO-GO: --spent-before-from: a chunk file does not read.")
             return EXIT_NO_GO
-    ok, why = spend.ceiling_gate(args.budget_usd, earlier)
+    ok, why = spend.ceiling_gate(args.budget_usd, earlier, args.router)
     if not ok:
         print(why)
         return EXIT_NO_GO
@@ -2413,6 +2421,10 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 - one command line
         # Fix round 1: the Router is reached through a tunnel on this machine.
         print(f"NO-GO: {router[0]} is not on this machine. Open the tunnel to the Console.")
         return EXIT_NO_GO
+    ok, why = spend.router_claim_ok(args.router, router[0])
+    if not ok:
+        print(why)
+        return EXIT_NO_GO
     if not _peak_ok(args.allow_peak):
         return EXIT_NO_GO
     ok, why = _preflight(router, args.tier)
@@ -2424,7 +2436,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 - one command line
     data = run_live(router, scenarios, arms, repeat=max(1, args.repeat), tier=args.tier,
                     budget=args.budget_usd, out=out, timeout=args.timeout,
                     first_repeat=args.first_repeat, spent_before=before,
-                    allow_peak=args.allow_peak, tier_map=tier_map, mirror_prod=args.mirror_prod)
+                    allow_peak=args.allow_peak, tier_map=tier_map, mirror_prod=args.mirror_prod,
+                    router_name=args.router)
     print(report(public_view(data)))
     print(f"results: {out}")
     return EXIT_PASS

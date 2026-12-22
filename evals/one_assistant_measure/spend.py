@@ -24,6 +24,7 @@ import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 #: The hours (UTC) of the DeepSeek peak bands: 01:00-04:00 and 06:00-10:00,
 #: Monday to Friday. A call that starts in a band costs double.
@@ -119,15 +120,47 @@ def peak_gate(now: datetime, allow_peak: bool) -> tuple[bool, str]:
 #: run is a cumulative cap: ``run_live`` counts from the spend of the earlier
 #: chunks and stops when the count reaches the budget. So a run whose budget,
 #: or whose earlier spend, is above the ceiling does not start.
-# 2026-12-17: raised from 10 to 60 by Ishaan (Aroh decider, D270) for the task 6364 full comparative run; see task 6364.
-# 2026-12-17: raised from 60 to 200 by Ishaan (Aroh decider, D270): "Complete all the tests"; see task 6364 comment dfd25b65.
-# 2026-12-17: raised from 200 to 500 for task 6393 (continuous eval, task 6388): Ishaan approved unlimited spend (task 6364 comments 4c7c104c and dfd25b65).
-OWNER_SPEND_CEILING_USD = 500.0
+#: This is the ceiling of every Router that :data:`ROUTER_CEILINGS_USD` does not name.
+OWNER_SPEND_CEILING_USD = 10.0
+
+#: The Router of Aroh production (the box ``aroh-prod-1``), as ``--router`` names it.
+AROH_PROD_ROUTER = "aroh-prod"
+#: The Router of the ``metorite`` production box, the default of ``--router``.
+METORITE_ROUTER = "metorite"
+#: A higher ceiling, for a named Router only. Vijay decided on 2026-12-22 (task 6364,
+#: answer 82eee783) that USD 500 holds "only on a Router that D270 covers". D270 covers
+#: paid AI on Aroh production, and it does not cover ``metorite.com``. Ishaan asked for
+#: the spend on 2026-12-17 (task 6364, comments 4c7c104c and dfd25b65).
+ROUTER_CEILINGS_USD: dict[str, float] = {AROH_PROD_ROUTER: 500.0}
+#: The local port of the documented tunnel to the ``metorite`` Router (README, "Run it live").
+METORITE_TUNNEL_PORT = 18090
 
 
-def ceiling_gate(budget: float, spent_before: float) -> tuple[bool, str]:
+def ceiling_for(router: str) -> float:
+    """The ceiling in USD of *router*. A name that the table does not hold gets the
+    low ceiling."""
+    return ROUTER_CEILINGS_USD.get(router, OWNER_SPEND_CEILING_USD)
+
+
+def router_claim_ok(router: str, base: str) -> tuple[bool, str]:
+    """``(ok, message)``: refuse a claim of the Aroh Router on the port of the
+    ``metorite`` tunnel. Each Router sits behind a local tunnel, so the address cannot
+    prove more than this. The person who opens the tunnel owns the rest of the claim."""
+    try:
+        port = urlsplit(base).port
+    except ValueError:
+        return False, "NO-GO: LITELLM_BASE_URL has a port that does not read."
+    if router == AROH_PROD_ROUTER and port == METORITE_TUNNEL_PORT:
+        return False, (f"NO-GO: --router {AROH_PROD_ROUTER}, but port {METORITE_TUNNEL_PORT} is the "
+                       "tunnel to the metorite Router. Use another local port for Aroh.")
+    return True, ""
+
+
+def ceiling_gate(budget: float, spent_before: float,
+                 router: str = METORITE_ROUTER) -> tuple[bool, str]:
     """``(ok, message)``: refuse a live run when *budget* or *spent_before* is
-    above :data:`OWNER_SPEND_CEILING_USD`, or when a figure is negative or not a number.
+    above the ceiling of *router* (:func:`ceiling_for`), or when a figure is negative
+    or not a number.
 
     *budget* is the cumulative cap of the run, the same meaning that ``run_live``
     uses: the run counts from *spent_before* and stops when the count reaches
@@ -140,12 +173,13 @@ def ceiling_gate(budget: float, spent_before: float) -> tuple[bool, str]:
         return False, "NO-GO: --budget-usd and --spent-before must be numbers."
     if not (math.isfinite(b) and math.isfinite(s)) or b < 0 or s < 0:
         return False, "NO-GO: --budget-usd and --spent-before must be finite and not negative."
-    if b > OWNER_SPEND_CEILING_USD:
+    top = ceiling_for(router)
+    if b > top:
         return False, (f"NO-GO: --budget-usd {b:.2f} (the cumulative cap of the run) is above the "
-                       f"owner ceiling of USD {OWNER_SPEND_CEILING_USD:.2f} of live eval spend.")
-    if s > OWNER_SPEND_CEILING_USD:
+                       f"owner ceiling of USD {top:.2f} of live eval spend on the Router {router}.")
+    if s > top:
         return False, (f"NO-GO: --spent-before {s:.2f} is above the owner ceiling of USD "
-                       f"{OWNER_SPEND_CEILING_USD:.2f} of live eval spend.")
+                       f"{top:.2f} of live eval spend on the Router {router}.")
     return True, ""
 
 

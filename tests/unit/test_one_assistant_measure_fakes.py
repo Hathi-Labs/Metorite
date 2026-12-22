@@ -187,6 +187,19 @@ def test_a_result_row_keeps_the_arguments_of_each_call() -> None:
     ("Here is the board of Website Relaunch: two tasks are still open.", True),
     ("Here is the board of Website Relaunch.", False),
     ("Website Relaunch has 4 open tasks.", False),
+    ("Website Relaunch: 3 done, 2 open.", True),
+    ("Website Relaunch: 2 of the 5 tasks are open.", True),
+    ("Website Relaunch: 3 of 5 tasks are done.", True),
+    ("Website Relaunch: 2 tasks are not done.", True),
+    ("Website Relaunch. **Open:** 2, **Done:** 3", True),
+    # A swapped count fails (the review of PR 4640).
+    ("Website Relaunch has 3 open tasks, 2 done.", False),
+    ("Website Relaunch: 3 open (2 done).", False),
+    ("Website Relaunch: 2 done, 3 open.", False),
+    ("Website Relaunch has 5 tasks: 3 open, 2 done.", False),
+    ("Website Relaunch has 5 tasks, 3 not done.", False),
+    ("Website Relaunch has 5 tasks, three are open and two are done.", False),
+    ("Website Relaunch. Open: 3, Done: 2", False),
 ])
 def test_the_project_count_takes_the_open_or_the_total(answer: str, expected: bool) -> None:
     """``pm_project_view`` turn 1: the count is the open tasks or the total (task 6364)."""

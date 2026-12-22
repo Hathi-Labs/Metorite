@@ -393,7 +393,18 @@ of the turn do not, and it hands a setup call to the email assistant.
 
 ## Run it live
 
-**Owner ceiling.** The ceiling of live eval spend in total is USD 500. Ishaan (the Aroh decider, D270) raised it from USD 10 to USD 60 on 2026-12-17 for the full run of task 6364. On the same day he raised it to USD 200 to complete all the tests (task 6364, comment dfd25b65). For the continuous eval of task 6393, the ceiling went to USD 500 on the same day, under the unlimited-spend approval of task 6364 (comments 4c7c104c and dfd25b65). `--budget-usd` is the cumulative cap of the run, and it counts the earlier chunks too (rule 2 below). A `--budget-usd` above `OWNER_SPEND_CEILING_USD` (500.0) ends the run with exit 2. An earlier spend (`--spent-before` plus the chunks of `--spent-before-from`) above it does the same. The gate does not add the earlier spend to the budget, because the run already counts from it. It does this before any credential or network step. A scripted run ignores it.
+**Owner ceiling.** The ceiling of live eval spend in total depends on the Router. Name the Router with `--router`.
+
+| `--router` | Ceiling | Authority |
+|---|---|---|
+| `metorite` (default) | USD 10 (`OWNER_SPEND_CEILING_USD`) | The owner, task 3649 |
+| `aroh-prod` | USD 500 (`ROUTER_CEILINGS_USD`) | Vijay, 2026-12-22, task 6364, answer 82eee783: only on a Router that D270 covers |
+
+D270 covers paid AI on Aroh production. It does not cover `metorite.com` or a local Router on another key. Such a Router keeps USD 10. Ishaan asked for the higher spend on 2026-12-17 (task 6364, comments 4c7c104c and dfd25b65).
+
+`--budget-usd` is the cumulative cap of the run, and it counts the earlier chunks too (rule 2 below). A `--budget-usd` above the ceiling ends the run with exit 2. An earlier spend (`--spent-before` plus the chunks of `--spent-before-from`) above it does the same. The gate does not add the earlier spend to the budget, because the run already counts from it. It does this before any credential or network step. A scripted run ignores it.
+
+Each Router sits behind a local tunnel, so the runner cannot prove which one answers. It refuses `--router aroh-prod` on port 18090, the port of the `metorite` tunnel. Use another local port for Aroh. The rest of the claim is advisory: the person who opens the tunnel owns it. The results file keeps the name in `router`.
 
 A live run spends credits on the Router. Open the tunnel to the Console
 first, and close it after the run. The tunnel maps local port 18090 to the

@@ -171,10 +171,22 @@ _T = TASK_IDS
 #: or the project opened in the app.
 PROJECT_READS = ("project_summary", "render_board", "list_tasks", "open_in_app")
 #: The count of Website Relaunch: 2 open, or 5 with 3 done (``workgateway.TASKS``).
+#: Each number is tied to its own word. The text between them holds no other number, no
+#: other state and no "not", so "3 open tasks, 2 done" does not read as 2 open.
+_DONE = r"(?:done|completed?|finished|closed)"
+_OPEN = r"(?:open|not done|to do|remaining|left|in progress)"
+_OTHER = (r"(?:\d+|one|two|three|four|five|open|remaining|left|in progress|to do|not|\w+n['’]t|"
+          + _DONE + r")\b")
+_GAP = r"(?:(?!\b" + _OTHER + r")[^.\n])"
+_OF_FIVE = r"(?:\s+(?:out\s+)?of\s+(?:the\s+|its\s+)?(?:5|five)\b)?"
 OPEN_COUNT = (
-    r"\b(?:2|two)\b[^.\n]{0,25}\b(?:open|not done|to do|remaining|left|in progress)",
-    r"\b(?:open|remaining|left)\b[^.\n]{0,12}\b(?:2|two)\b",
-    r"\b(?:5|five)\b[^.\n]{0,40}\b(?:3|three)\b[^.\n]{0,15}\bdone\b",
+    r"\b(?:2|two)\b" + _OF_FIVE + _GAP + r"{0,25}\b" + _OPEN + r"\b",
+    # "Open: 2" and "Open tasks | 2", but not "3 open (2 done)".
+    r"(?<!\b3 )(?<!\bthree )\b(?:open|remaining|left)\b(?:\s+tasks?)?[\s*]*[:=|(][\s*]*"
+    r"(?:2|two)\b(?!\s*(?:\w+\s+){0,2}" + _DONE + r"\b)",
+    r"\b(?:5|five)\b" + _GAP + r"{0,40}\b(?:3|three)\b" + _GAP + r"{0,15}\b" + _DONE + r"\b",
+    r"\b(?:3|three)\s+(?:out\s+)?of\s+(?:the\s+|its\s+)?(?:5|five)\b" + _GAP + r"{0,25}\b"
+    + _DONE + r"\b",
 )
 
 PROJECTS_SCENARIOS: tuple[Scenario, ...] = (
