@@ -25,6 +25,7 @@ import {
   MIN_PANEL_WIDTH,
   MAX_PANEL_WIDTH,
   DEFAULT_PANEL_WIDTH,
+  hostDocs,
 } from "@/lib/sidePanelStore";
 import DocumentPane from "@/components/DocumentPane";
 import GenerativeUINode from "@/components/GenerativeUINode";
@@ -39,7 +40,11 @@ import { emitAgentEvent } from "@/lib/agentEvents";
  * so a window listener would drop the drag mid-gesture. Capture keeps every
  * pointer event routed to this handle until release.
  */
-function ResizeHandle({ width }: { width: number }) {
+function ResizeHandle({ width, anchoredRight = false }: { width: number; anchoredRight?: boolean }) {
+  // A host anchored on the right (the shell dock, task 6442) grows the panel
+  // to the left. The handle then sits on the left edge, and a drag or an
+  // arrow to the left widens the panel, as the dock's own edge does.
+  const dir = anchoredRight ? -1 : 1;
   const drag = useRef<{ startX: number; startWidth: number } | null>(null);
 
   return (
@@ -62,7 +67,7 @@ function ResizeHandle({ width }: { width: number }) {
         const d = drag.current;
         if (!d) return;
         // Panel sits on the LEFT, so dragging right widens it.
-        setPanelWidth(d.startWidth + (e.clientX - d.startX));
+        setPanelWidth(d.startWidth + dir * (e.clientX - d.startX));
       }}
       onPointerUp={(e) => {
         if (!drag.current) return;
@@ -80,9 +85,9 @@ function ResizeHandle({ width }: { width: number }) {
       onKeyDown={(e) => {
         const step = e.shiftKey ? 64 : 16;
         if (e.key === "ArrowLeft") {
-          setPanelWidth(width - step);
+          setPanelWidth(width - dir * step);
         } else if (e.key === "ArrowRight") {
-          setPanelWidth(width + step);
+          setPanelWidth(width + dir * step);
         } else {
           return;
         }
@@ -92,15 +97,24 @@ function ResizeHandle({ width }: { width: number }) {
       title="Drag to resize · double-click to reset"
       // A 1px border is impossible to grab, so the hit area is 7px straddling
       // the edge while the visible line stays hairline-thin until hovered.
-      className="group/resize absolute -right-[3px] top-0 z-20 h-full w-[7px] cursor-col-resize touch-none select-none focus-visible:outline-none"
+      className={`group/resize absolute ${anchoredRight ? "-left-[3px]" : "-right-[3px]"} top-0 z-20 h-full w-[7px] cursor-col-resize touch-none select-none focus-visible:outline-none`}
     >
       <div className="pointer-events-none absolute inset-y-0 left-[3px] w-px bg-transparent transition-colors group-hover/resize:bg-primary group-focus-visible/resize:bg-primary" />
     </div>
   );
 }
 
+/** The floor of a panel in a tight host, so the chat beside it keeps room. */
+export const TIGHT_MIN_WIDTH = 240;
+
 export default function SidePanelEditor({
   hideWhenEmpty = false,
+  sessionId,
+  genUiOnly = false,
+  maxWidth,
+  anchoredRight = false,
+  railLabel = "Documents",
+  collapsed = false,
 }: {
   /**
    * Draw nothing, not even the collapsed strip, until a document is open. For
@@ -108,9 +122,26 @@ export default function SidePanelEditor({
    * standing part of the layout (the chat page).
    */
   hideWhenEmpty?: boolean;
+  /** Draw only the tabs of this chat (the shell dock, task 6442). */
+  sessionId?: string | null;
+  /** Draw only panel views, no file tabs (the shell dock, task 6442). */
+  genUiOnly?: boolean;
+  /**
+   * The widest the panel may draw here, in px. The stored width stays. A
+   * tight host may go below MIN_PANEL_WIDTH, down to {@link TIGHT_MIN_WIDTH}.
+   */
+  maxWidth?: number;
+  /** The host grows the panel to the left (the shell dock). */
+  anchoredRight?: boolean;
+  /** The word on the collapsed rail: the dock shows only views. */
+  railLabel?: string;
+  /** Draw only the rail: the host has no room for the panel. */
+  collapsed?: boolean;
 } = {}) {
   const state = useSyncExternalStore(subscribe, getState, getState);
-  const { open, docs, activePath, width } = state;
+  const { open, activePath } = state;
+  const docs = hostDocs(state, { sessionId, genUiOnly });
+  const width = maxWidth !== undefined ? Math.min(state.width, Math.max(TIGHT_MIN_WIDTH, maxWidth)) : state.width;
 
   // Apply the persisted width once on the client. Not seeded at module load —
   // that would desync SSR and hydration (see sidePanelStore).
@@ -122,15 +153,15 @@ export default function SidePanelEditor({
   // count. The WHOLE rail is the click target (a thin strip is fiddly to hit
   // an icon inside).
   if (hideWhenEmpty && docs.length === 0) return null;
-  if (!open) {
+  if (!open || collapsed) {
     return (
       <aside className="flex w-10 shrink-0 flex-col border-r border-border bg-card/40">
         <button
           onClick={togglePanel}
           className="flex w-full flex-1 cursor-pointer flex-col items-center py-2.5 text-muted-foreground hover:bg-secondary/60 hover:text-foreground transition-colors"
-          title="Open document panel"
+          title={`Open ${railLabel.toLowerCase()} panel`}
         >
-          <Icon name="FileText" size={15} />
+          <Icon name={railLabel === "Documents" ? "FileText" : "AppWindow"} size={15} />
           {docs.length > 0 && (
             <span className="mt-1 rounded-full bg-secondary px-1 text-[10px]">
               {docs.length}
@@ -141,7 +172,7 @@ export default function SidePanelEditor({
               className="text-[10px] font-semibold tracking-widest"
               style={{ writingMode: "vertical-rl", transform: "rotate(180deg)" }}
             >
-              DOCUMENTS
+              {railLabel.toUpperCase()}
             </span>
           </span>
         </button>
@@ -149,14 +180,15 @@ export default function SidePanelEditor({
     );
   }
 
-  const active = docs.find((d) => d.path === activePath) ?? null;
+  // A filtered host whose active tab is another host's shows its newest tab.
+  const active = docs.find((d) => d.path === activePath) ?? docs[docs.length - 1] ?? null;
 
   return (
     <aside
       className="relative flex shrink-0 flex-col border-r border-border bg-card/20"
       style={{ width }}
     >
-      <ResizeHandle width={width} />
+      <ResizeHandle width={width} anchoredRight={anchoredRight} />
       {/* Tab bar */}
       <div className="flex items-stretch border-b border-border bg-card/50">
         <div className="flex flex-1 items-stretch overflow-x-auto">
@@ -166,7 +198,7 @@ export default function SidePanelEditor({
             </div>
           ) : (
             docs.map((d) => {
-              const isActive = d.path === activePath;
+              const isActive = d.path === active?.path;
               return (
                 <div
                   key={d.path}
