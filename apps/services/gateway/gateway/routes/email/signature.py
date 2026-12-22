@@ -195,13 +195,22 @@ def _spaced_form(
     # Only in the new text, also without ``above_quote``. This search is not
     # one of main, so it must not copy the limits of main: a signature in the
     # quote of an earlier mail leaves a new reply with none.
+    forms = _reflowed_forms(sig_text, body_text)
+    if not forms:
+        return sig_text
     end = _new_text_end(body_text) if quoted_thread else len(body_text)
-    return next((form for form in _reflowed_forms(sig_text, body_text)
-                 if body_text.find(form) < end), sig_text)
+    return next((form for form in forms if body_text.find(form) < end), sig_text)
 
 
 #: A line that can be one of a mail header, in any language: ``Von: Ravi``.
-_HEADER_LINE = re.compile(r"\s*\*?[^\W\d_][^:\n]{0,30}:(?:\*?\s|\*?$)")
+_HEADER_LINE = re.compile(r"\s*\*?[^\W\d_][^:\uff1a\n]{0,30}(?::(?:\*?\s|\*?$)|\uff1a)")
+#: The first line of the header that a mail client puts above a quote, by its
+#: word for "From". A list of labelled lines of the member (bank details, a
+#: meeting, a signature with ``Phone:``) starts with another word.
+_FROM_WORD = re.compile(
+    r"(?i)\s*\*?(?:from|von|de|da|van|fr\u00e5n|fra|od|l\u00e4hett\u00e4j\u00e4|felad\u00f3"
+    r"|kimden|g\u00f6nderen|\u043e\u0442|\u53d1\u4ef6\u4eba|\u5bc4\u4ef6\u8005|\u5dee\u51fa\u4eba"
+    r"|\ubcf4\ub0b8 \uc0ac\ub78c)\s*[:\uff1a]")
 #: The least such lines in a row that make a header (from, date, to, subject).
 _HEADER_LINES = 4
 
@@ -212,13 +221,14 @@ def _new_text_end(body: str) -> int:
     The first of two places: the trailing quote, and the first header block.
     :func:`~gateway.routes.email.quoting.trailing_quote_start` knows the
     English headers only. A block is four header lines in a row, blank lines
-    aside, so it is found in each language. A wrong answer here is safe: the
-    send then adds a signature, as it does without this search."""
+    aside, and the first one has the word of a mail client for "From". In a
+    language that the list does not hold, a signature in the quote counts as
+    held."""
     end = trailing_quote_start(body, from_block_quotes=True)
     at = start = run = 0
     for line in body[:end].split("\n"):
         if line.strip():
-            if _HEADER_LINE.match(line):
+            if _HEADER_LINE.match(line) if run else _FROM_WORD.match(line):
                 start = start if run else at
                 run += 1
                 if run == _HEADER_LINES:
