@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/team_chats.md`` §7.11. Code:
 ``gateway/team_channels/voice.py``, ``payer.py``, ``ingest.py`` and
-``gateway/routes/team_chats/wa_door.py``. Migration 797.
+``gateway/routes/team_chats/wa_door.py``. Migration 798.
 
 Each request goes through the REAL gateway app and a REAL Postgres, sealed and
 signed by ``_wa_door_kit.py``. The speech service and the decoder are fakes, so
@@ -127,7 +127,11 @@ def ns(world, monkeypatch):
         world.used.append((namespace, org, cap))
         return True
 
+    async def used(_namespace: str, org: str, _day: str) -> int:
+        return sum(1 for u in world.used if u[1] == org)
+
     monkeypatch.setattr(daily_cap, "reserve", reserve)
+    monkeypatch.setattr(daily_cap, "used", used)
     for org, device in ((world.a, kit.DEVICE_A), (world.b, kit.DEVICE_B)):
         kit.admin(world.p, org, "INSERT INTO team_chat_wa_devices (organization_id, state, "
                                 "device_jid) VALUES (CAST(:o AS uuid), 'connected', :d)", d=device)
@@ -233,6 +237,12 @@ async def test_a_note_with_the_id_of_another_person_is_not_asked_for(ns) -> None
     for same in ({"sender_id": lid, "phone": ""},
                  {"sender_id": f"{phone}@s.whatsapp.net", "phone": phone}):
         assert (await _say(ns, **same)).body == {"stored": ["V1"], "voice": ["V1"]}
+    # One batch with both: the answer cannot say which audio it wants.
+    two = await kit.send(ns.dsn, kit.INGEST, ns.a, kit.batch(
+        kit.DEVICE_A, kit.GROUP,
+        kit.message("V1", kind="voice", body="", sender_id=lid, phone=phone),
+        kit.message("V1", kind="voice", body="", **other)))
+    assert two.body == {"stored": ["V1"]}
     assert _row(ns) == UNTRIED
 
 
@@ -304,7 +314,9 @@ async def test_a_note_over_a_limit_and_a_bad_note_cost_nothing(ns, monkeypatch) 
     await _audio(ns, "V5", audio="not base64!")
     assert [_row(ns, m)[2] for m in ("V1", "V2", "V3", "V4", "V5")] == [
         "too_long", "too_long", "failed", None, "failed"]
-    assert ns.speech.calls == [] and ns.used == []
+    assert ns.speech.calls == []
+    # A decode uses the day too: V2 to V5. The service sent no audio for V1.
+    assert len(ns.used) == 4
 
 
 # ── A change during the call ────────────────────────────────────────────────
@@ -335,6 +347,25 @@ async def test_an_edit_during_the_call_wins(ns) -> None:
     ns.speech.during = edit
     await _audio(ns)
     assert _row(ns) == ("voice", "", None)
+    # The edited note never starts again, or the org pays for it twice.
+    assert (await _say(ns)).body == {"stored": ["V1"]}
+    await _audio(ns)
+    assert len(ns.speech.calls) == 1 and _row(ns) == ("voice", "", None)
+
+
+@_DB_GATE
+async def test_a_payer_who_leaves_during_the_decode_pays_nothing(ns, monkeypatch) -> None:
+    await _link(ns)
+    await _say(ns)
+
+    def to_wav(note: bytes) -> Any:
+        kit.admin(ns.p, ns.a, "UPDATE app_user SET status = 'suspended' WHERE email = :e",
+                  e=_email("admin"))
+        return voice_note.Wav(b"RIFF" + note, 2.0)
+
+    monkeypatch.setattr(voice_note, "to_wav", to_wav)
+    assert (await _audio(ns)).body == {}
+    assert ns.speech.calls == [] and _row(ns) == UNTRIED
 
 
 @_DB_GATE
@@ -408,9 +439,25 @@ async def test_the_cap_of_the_day_stops_the_call(ns, monkeypatch, fault) -> None
 
     await _link(ns)
     await _say(ns)
+    decoded: list[bytes] = []
+    monkeypatch.setattr(voice_note, "to_wav", decoded.append)
     monkeypatch.setattr(daily_cap, "reserve", reserve)
     assert (await _audio(ns)).body == {}
+    assert decoded == [], "a note over the cap takes no place of the decoder"
     assert ns.speech.calls == [] and _row(ns) == UNTRIED
+
+
+@_DB_GATE
+@pytest.mark.parametrize("fault", [False, True])
+async def test_at_the_cap_no_audio_is_asked_for(ns, monkeypatch, fault) -> None:
+    async def used(*_a: Any) -> int:
+        if fault:
+            raise ConnectionError("redis down")
+        return voice.NOTES_A_DAY
+
+    await _link(ns)
+    monkeypatch.setattr(daily_cap, "used", used)
+    assert (await _say(ns)).body == {"stored": ["V1"]}
 
 
 @_DB_GATE
