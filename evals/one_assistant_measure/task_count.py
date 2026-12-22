@@ -23,17 +23,29 @@ _PLAIN = str.maketrans({0x2019: "'", 0x2013: "-", 0x2014: "-", 0x00B7: ";", 0x20
                         "*": None, "_": None, "`": None})
 #: Numbers that count no task: a percentage, an ISO date, a list number, "#21", a day of a month.
 _NOISE = re.compile(
-    rf"\d+(?:\.\d+)?\s*(?:%|percent\b)|\d{{4}}-\d\d-\d\d|^\s*\d+[.)]\s|#\d+"
+    rf"\d+(?:\.\d+)?\s*(?:%|percent\b)|\d{{4}}-\d\d-\d\d|\b\d{{1,2}}/\d{{1,2}}/\d{{2,4}}\b"
+    rf"|\b\d{{1,2}}/(?:1[1-9]|[23]\d)\b|\b(?:due|by|on|until)\s+\d{{1,2}}/\d{{1,2}}\b|^\s*\d+[.)]\s|#\d+"
     rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}\b|\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?\b", _FLAGS)
 #: "Done (3)", "Done (3 tasks)" and "Done - 3" are labels, as "Done: 3" is. A dash is a
 #: label sign only when the number ends its part: "3 done - 2 open" holds no label.
 _LABELLED = re.compile(rf"\(\s*({_NUM})(?:\s+tasks?)?\s*\)|\s-\s*({_NUM})(?=\s*(?:$|[.,:;|]))", _FLAGS)
-#: "of the 5", "out of 5" and the "/5" of "3/5": a total, not the count of a state.
+_STATE_WORD = (r"(?:open|remaining|left|pending|outstanding|unfinished|incomplete|to[ -]?do"
+               rf"|in[ -]progress|in review|not\s+\w+|{_DONE})")
+#: "of the 5", "out of 5" and the "/5" of "3/5": a total, not the count of a state. The 2
+#: of "1 of the 2 open tasks" is a state count, so it is no total.
 _OF_TOTAL = re.compile(
-    rf"(?:\b(?:out\s+)?of\s+(?:the\s+|its\s+|all\s+)?|(?<=\d)\s*/\s*)({_NUM})", _FLAGS)
-#: "has 5 tasks" and "Total: 5".
-_SAID_TOTAL = re.compile(rf"\b(?:has|have|holds|contains|with)\s+({_NUM})\s+tasks?\b(?!\s+\w)"
-                         rf"|\btotal(?:\s+tasks?)?\s*[:=|]?\s*({_NUM})", _FLAGS)
+    rf"(?:\b(?:out\s+)?of\s+(?:the\s+|its\s+|all\s+)?|(?<=\d)\s*/\s*)({_NUM})"
+    rf"(?!\s+{_STATE_WORD}\s+tasks?\b)", _FLAGS)
+#: "5 tasks" with no word that says which tasks: "5 tasks, ...", "5 tasks in Website ...".
+_N_TASKS = re.compile(
+    rf"\b({_NUM})\s+tasks?\b(?=\s*(?:[,:;.(-]|$)|\s+(?:in|on)\s+(?!progress|review|total|to\b)"
+    r"|\s+and\b)", _FLAGS)
+#: "5 tasks in total" and "Total: 5". The first form comes before the second, so
+#: "5 tasks in total: 3 done" gives 5. The second form stays on one line.
+_SAID_TOTAL = re.compile(
+    rf"\b({_NUM})\s+(?:tasks?\s+)?(?:in\s+)?total\b"
+    rf"|\btotal(?:[ \t]+tasks?)?[ \t]*[:=|]?[ \t]*({_NUM})(?![ \t]+(?:tasks?[ \t]+)?{_STATE_WORD})",
+    _FLAGS)
 _TOKEN = re.compile(
     rf"(?P<open>\b(?:not|\w+n't)\s+(?:[a-z]+\s+){{0,2}}{_DONE}|\bto\s+be\s+{_DONE}"
     r"|\b(?:open|remaining|left|incomplete|unfinished|outstanding|pending)\b)"
@@ -57,19 +69,19 @@ def _cells(line: str) -> list[str]:
 
 
 def _flat_tables(text: str) -> str:
-    """Each row of a Markdown table with a header of words, as "Open: 2 ; Done: 3"."""
+    """Each row of a Markdown table whose header names a state, as "Open: 2 ; Done: 3".
+    Any other table stays: "| Done | 3 |" is a label already."""
     out: list[str] = []
-    header: list[str] = []
+    header: list[str] | None = None  # None: outside a table
     for line in text.split("\n"):
         if line.count("|") < 2:
-            header = []
+            header = None
         elif re.fullmatch(r"[\s|:-]+", line):
             continue
-        elif not header:
-            header = _cells(line)
-            if re.search(r"\d", line):
-                header = []
-        elif len(cells := _cells(line)) == len(header):
+        elif header is None:
+            named = re.search(rf"\b{_STATE_WORD}", line, _FLAGS) and not re.search(r"\d", line)
+            header = _cells(line) if named else []
+        elif header and len(cells := _cells(line)) == len(header):
             line = " ; ".join(f"{h}: {c}" for h, c in zip(header, cells, strict=True))
         out.append(line)
     return "\n".join(out)
@@ -103,6 +115,12 @@ def read(text: str) -> tuple[dict[str, list[int]], set[int], set[int]]:
     text = _NOISE.sub(" ", _flat_tables((text or "").translate(_PLAIN)))
     text = _LABELLED.sub(lambda m: f" = {m.group(1) or m.group(2)} ; ", text)
     totals = {_value(n) for n in _OF_TOTAL.findall(text)}
+    # The first "N tasks" of the answer is the size of the project. "Done: 3 tasks" is not.
+    first = next((m for m in _N_TASKS.finditer(text)
+                  if not re.search(rf"\b{_STATE_WORD}[\s:=|]*$", text[:m.start()], re.IGNORECASE)),
+                 None)
+    if first:
+        totals.add(_value(first.group(1)))
     text = _OF_TOTAL.sub(" ", text)
     totals |= {_value(a or b) for a, b in _SAID_TOTAL.findall(text)}
     toks: list[Token] = [(str(m.lastgroup), m.group()) for m in _TOKEN.finditer(text)]
