@@ -2669,6 +2669,14 @@ Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
 applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
 D4), because the store holds the words of real people.
 
+`TEAM_CHATS_OFF_ORGS` turns Team chats off for each listed org, also when
+`TEAM_CHATS_ORGS` is `*` (task 6174). The org loses the page, the routes, the
+chat packs, the insights and Connect WhatsApp. The data stays. `*` closes every
+org, and the default is empty. Its one reader is
+`gateway.team_channels.flags.team_chats_allowed`, and a reload applies a change.
+An `--add` closes, so it needs no answer. To take an org off the list is
+OWNER-ONLY (`work_plan.md` §6 D4), because it opens the history again.
+
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip
 stays OWNER-GATE (`enforcement-flip`).
@@ -2874,7 +2882,8 @@ Task 4086. Run `scripts/flag_flip.sh` on the box as `acb`, from `/opt/acb/app`:
 The tool refuses a name that is not in `acb_common/flag_registry.py`. It
 refuses a flag in `OWNER_ONLY_FLAGS` without `--owner-approved <answer id>`.
 `--off` and `--remove` need no answer id, because closing a flag is the safe
-way. Each refusal comes before any write.
+way. For `TEAM_CHATS_OFF_ORGS` it is the other way round. Only `--add <org id>`
+closes there, and each other change needs the answer id. Each refusal comes before any write.
 
 ⚠️ **On Aroh, a flip lasts until the next render** (task 6346). The render of
 the Aroh VM writes `.env` again at each boot and each `redeploy`, and the
