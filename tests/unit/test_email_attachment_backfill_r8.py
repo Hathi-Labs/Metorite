@@ -508,8 +508,8 @@ async def test_r8_a_pause_in_the_middle_is_not_done(box, monkeypatch, capsys, fi
     _on_fetch(got, lambda n: h.seed(
         w.p, "UPDATE email_accounts SET sync_enabled = false WHERE id = CAST(:a AS uuid)",
         a=w.aid) if n == 2 else None)
-    _counts, clean = await _go(w)
-    assert got.calls == ["f0", "f1"] and not clean
+    counts, clean = await _go(w)
+    assert got.calls == ["f0", "f1"] and not clean and counts["left"] == 0
     assert "ended=paused" in capsys.readouterr().out
 
 
@@ -594,6 +594,16 @@ async def test_r8_files_that_never_read_do_not_block_the_older_ones(
     assert (await _go(w))[0]["fetches"] == 0, "they are final"
     good_calls = [pid for pid in got.calls if pid not in {f"f{n}" for n in range(5)}]
     assert len(good_calls) == good + 2, "two later runs read one good file again"
+
+
+async def test_r8_one_file_that_never_reads_is_final_after_three_runs(box, monkeypatch) -> None:
+    """Fewer than 5 faults, and no due file after it: the pass asks at its end."""
+    w = box
+    ids, got = _files(w, monkeypatch, 3)
+    got.files["f2"] = _http(503)  # the oldest one
+    for tries in range(1, job.MAX_TRIES + 1):
+        assert (await _go(w))[1] and h.text_row(w.p, ids[2]).tries == tries
+    assert (await _go(w))[0]["fetches"] == 0 and _status(w, *ids[:2]) == ["done"] * 2
 
 
 @pytest.mark.parametrize("fault", [_http(503), _http(403), httpx.ReadTimeout("slow")])
