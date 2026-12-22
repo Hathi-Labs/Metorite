@@ -245,13 +245,20 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     );
   };
 
-  /** Read the list and the claim `id` again after a write, and show the claim. */
-  const reopen = async (id: string | null) => {
+  /**
+   * True when the page still shows what the write `at` started from, or the page of the same record. The member can open
+   * another one while the card waits, and the end of the write must not replace it.
+   */
+  const stillOpen = (o: Open | null, id: string | null, at: number) => openRun.current === at || (!!id && o?.mode === "view" && o.form.id === id);
+
+  /** Read the list and the claim `id` again after a write, and show the claim. A leave question of before is out of date. */
+  const reopen = async (id: string | null, at: number) => {
     const fresh = await load();
     const record = id ? (fresh ?? []).find((r) => String(r.id) === id) as Record<string, unknown> | undefined : undefined;
     const form = record ? await readClaim(door, record) : null;
     setSamplesHidden(false);
-    setOpen(form ? { mode: "view", form, before: form } : null);
+    if (openRun.current === at) setLeaving(null);
+    setOpen((o) => (!stillOpen(o, id, at) ? o : form ? { mode: "view", form, before: form } : null));
   };
 
   /**
@@ -262,7 +269,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    * Each update also names `receipts`, so the platform keeps the time of the claim that its card read, and refuses the
    * write when the claim changed before Approve (`record_changed`).
    */
-  const checkFresh = async (): Promise<Row[] | null> => {
+  const checkFresh = async (at: number): Promise<Row[] | null> => {
     if (!open?.form.id || !open.before) return records ?? [];
     const fresh = await load();
     if (!fresh) {
@@ -278,7 +285,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       return null;
     }
     if (changedSince(open.before, now)) {
-      setOpen(now ? { mode: "view", form: now, before: now } : null);
+      if (openRun.current === at) setLeaving(null);
+      setOpen((o) => (!stillOpen(o, open.form.id ?? null, at) ? o : now ? { mode: "view", form: now, before: now } : null));
       setNotice({ tone: "error", title: "This claim changed. Check it, then try again.",
         text: open.mode === "edit"
           ? "Another member changed or decided it after you opened it. Nothing is saved, and your edits are not kept. Receipts that you added are not kept either. Edit it again if it still needs your change."
@@ -304,17 +312,19 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     // the expenses. It takes no person, team, note or decision of the sample, because those are made up.
     const form: ClaimForm = sample ? copyOfSample(open.form, real.map((r) => r.number), today, me) : open.form;
     const plan = savePlan(form, send, today, sample ? undefined : open.before);
+    const at = openRun.current;
+    setLeaving(null);
     setBusy(true);
     setNotice(null);
     try {
-      if (!sample && !(await checkFresh())) return;
+      if (!sample && !(await checkFresh(at))) return;
       // One write: the claim, its expenses and its receipts. On the live app it is one approval.
       const res = await run(plan);
       if (!res.ok) {
         setNotice(notSaved(res.message, `Claim ${form.number}`));
         return;
       }
-      await reopen(form.id ?? createdId(res.data));
+      await reopen(form.id ?? createdId(res.data), at);
       setTried(null);
       setNotice(send
         ? { tone: "success", title: `Claim ${form.number} is sent for approval`, text: "Another person approves it on the Approvals page." }
@@ -336,16 +346,18 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       return;
     }
     if (!plan || left <= 0) return;
+    const at = openRun.current;
+    setLeaving(null);
     setBusy(true);
     setNotice(null);
     try {
-      if (!(await checkFresh())) return;
+      if (!(await checkFresh(at))) return;
       const res = await run(plan);
       if (!res.ok) {
         setNotice(notSaved(res.message, "The decision"));
         return;
       }
-      await reopen(next.id ?? null);
+      await reopen(next.id ?? null, at);
       setNotice(done);
     } catch {
       setNotice({ tone: "error", title: "The decision may not be saved", text: "The connection dropped. Open the list to check, then try again." });
