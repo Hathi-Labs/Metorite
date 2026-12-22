@@ -146,7 +146,7 @@ SENDS = re.compile(
     r"\.(?:Send(?!er)\w+|MarkRead|SubscribePresence|JoinGroup\w+|SetGroup\w+|CreateGroup|LeaveGroup|UpdateGroup\w+"
     r"|LinkGroup|UnlinkGroup|RevokeMessage|Build\w+|SetForceActiveDeliveryReceipts|SetStatusMessage"
     r"|SetPrivacySetting|SetDefaultDisappearingTimer|SetDisappearingTimer|UpdateBlocklist|RejectCall"
-    r"|Upload\w*|Download\w+|NewsletterMarkViewed|NewsletterSendReaction|NewsletterSubscribeLiveUpdates|NewsletterToggleMute|FollowNewsletter|CreateNewsletter|AcceptTOSNotice|PairPhone"
+    r"|Upload\w*|Download(?!ableMessage)\w+|NewsletterMarkViewed|NewsletterSendReaction|NewsletterSubscribeLiveUpdates|NewsletterToggleMute|FollowNewsletter|CreateNewsletter|AcceptTOSNotice|PairPhone"
     r"|Encrypt\w+|MarkNotDirty|DangerousInternals)\b"
 )
 
@@ -161,6 +161,21 @@ def test_only_the_voice_path_downloads() -> None:
     (team_chats.md §7.11 item 2)."""
     calls = {name: len(re.findall(r"\.Download\(", text)) for name, text in RUNS.items()}
     assert {name: n for name, n in calls.items() if n} == {"voice.go": 1}
+
+
+def test_the_limits_of_a_note_are_the_ones_of_the_gateway() -> None:
+    """TC-8c: the two halves hold the same numbers, or a note gets a 503, a 413
+    or a refusal that nobody asks about again (team_chats.md §7.11)."""
+    from acb_skills import voice_note
+    from gateway.routes.team_chats import wa_door
+
+    go = {name: eval(value.replace("<<", "* 2 **"))
+          for text in (RUNS["voice.go"], RUNS["gateway.go"])
+          for name, value in re.findall(r"^\s*(\w+)\s+= (\d+(?: << \d+)?)\s*$", text, re.MULTILINE)}
+    assert go["voiceSlots"] == wa_door.VOICE_SLOTS
+    assert go["maxVoiceRequest"] == wa_door.MAX_VOICE
+    assert go["maxVoiceBytes"] == voice_note.MAX_BYTES
+    assert go["maxVoiceSeconds"] == voice_note.MAX_SECONDS
 
 
 def test_the_logout_is_the_only_new_act() -> None:
