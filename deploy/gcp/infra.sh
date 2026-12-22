@@ -114,6 +114,11 @@ AROH_GMAIL_CONNECT="${AROH_GMAIL_CONNECT:-}"
 # separated by ";". Never "*": one box can serve more than one customer.
 AROH_CRM_ORGS="${AROH_CRM_ORGS:-}"
 AROH_KNOWLEDGE_ORGS="${AROH_KNOWLEDGE_ORGS:-}"
+# The organizations whose private chats get a summary (task 6439), as org ids
+# separated by ";". Never "*". The summary job spends the AI credits of each
+# org with no request of a member, so an org goes here only after a named
+# approver on task 6305.
+AROH_CHAT_SUMMARY_ORGS="${AROH_CHAT_SUMMARY_ORGS:-}"
 # The Console slug of an org whose tenant slug differs, as slug=orgid entries
 # separated by ";" (task 6417). The operator member doors find the tenant org
 # by it. Empty: each Console slug must equal its tenant slug, as on Metorite.
@@ -150,7 +155,8 @@ case "$AROH_ACB_ENV" in ""|staging|prod) ;; *) fail "AROH_ACB_ENV must be stagin
 # A metadata value may hold no comma: gcloud --metadata splits on it. A list
 # of admins uses ";" (lib.sh org_admins).
 for v in "$AROH_ORG_NAME" "$AROH_ORG_DOMAIN" "$AROH_ORG_ADMINS" "$AROH_DEMO_EMAIL" "$AROH_DEMO_PROD_OWNER" \
-         "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS" "$AROH_OPERATOR_ORG_ALIASES"; do
+         "$AROH_GMAIL_CONNECT_MEMBERS" "$AROH_CRM_ORGS" "$AROH_KNOWLEDGE_ORGS" "$AROH_CHAT_SUMMARY_ORGS" \
+         "$AROH_OPERATOR_ORG_ALIASES"; do
   case "$v" in *,*) fail "the setting '$v' holds a comma" ;; esac
 done
 # Check each Gmail address here too, with the regex of lib.sh. Else a typo
@@ -163,6 +169,9 @@ done
 set -f
 for e in ${AROH_CRM_ORGS//;/ } ${AROH_KNOWLEDGE_ORGS//;/ }; do
   [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "AROH_CRM_ORGS or AROH_KNOWLEDGE_ORGS holds '$e', which is not an org id"
+done
+for e in ${AROH_CHAT_SUMMARY_ORGS//;/ }; do
+  [[ "$e" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "AROH_CHAT_SUMMARY_ORGS holds '$e', which is not an org id"
 done
 # Each alias is slug=orgid, with the regex of lib.sh org_aliases (task 6417).
 for e in ${AROH_OPERATOR_ORG_ALIASES//;/ }; do
@@ -293,6 +302,9 @@ vm_metadata() {  # SQL_IP [REF]
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
   m="$m,aroh-knowledge-orgs=${AROH_KNOWLEDGE_ORGS:-none}"
+  # The chat summary orgs (task 6439). Always written: `none` clears an old
+  # list, and the render then turns the summaries off.
+  m="$m,aroh-chat-summary-orgs=${AROH_CHAT_SUMMARY_ORGS:-none}"
   # The operator org aliases (task 6417). Always written: `none` clears an
   # old list, and the render then writes an empty map.
   m="$m,aroh-operator-org-aliases=${AROH_OPERATOR_ORG_ALIASES:-none}"

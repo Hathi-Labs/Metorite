@@ -108,6 +108,20 @@ def test_the_words_load_nothing_with_the_flag_off(box, monkeypatch) -> None:
     assert tp.MAPS_PACK in tp.choose(turn, allowed=tp.packs_on(ORG), base_tools=56).slugs
 
 
+@pytest.mark.parametrize("words", (
+    "today's field staff by circle on an India map",
+    "map of India with our circles",
+    "draw india map",
+))
+def test_the_india_words_follow_the_flag(box, monkeypatch, words: str) -> None:
+    """Task 6440: a map of India loads the pack only for an org on MAPS_ORGS."""
+    member = tp._member_part("sales@fracktal.in")
+    turn = tp.PackTurn(ORG, "chat-1", member, 1, (), words, True)
+    assert tp.MAPS_PACK not in tp.choose(turn, allowed=tp.packs_on(ORG), base_tools=56).slugs
+    monkeypatch.setattr(box, "maps_orgs", ORG)
+    assert tp.MAPS_PACK in tp.choose(turn, allowed=tp.packs_on(ORG), base_tools=56).slugs
+
+
 def test_the_pack_stays_out_of_studio_and_of_the_studio_catalog() -> None:
     from acb_skills import skill_packs as skp
 

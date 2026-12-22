@@ -631,7 +631,12 @@ The commands of the usage report are in §12.10.
 2026-12-13 16:12 UTC (owner answer 9de972db). 🟢 ORG-USAGE-3a is on `main`
 (PR 4598, task 6261): the own read, the page, the link and the notice line.
 🟡 ORG-USAGE-3b is BUILT on branch `usage-3b-last-active` (PR 4696, task
-6313): the visit stamp. ORG-USAGE-2 and ORG-USAGE-4 are SPEC ONLY.**
+6313): the visit stamp.**
+
+**🟢 ORG-USAGE-2a is on `main` (PR 4710, task 6260):
+migration 790, the index. 🟡 ORG-USAGE-2b is BUILT on branch `usage-2b-range`
+(task 6260): the range. The CSV (ORG-USAGE-2 item 2), the date picker on the
+tab and ORG-USAGE-4 are SPEC ONLY.**
 
 Written on 2026-12-12 and verified against code on 2026-12-12, at `origin/main`
 `b29e18ae20`. Metorite task 6237. Owner decision **D273**. The slices are
@@ -1014,7 +1019,7 @@ What it builds:
   and the rupee value on the company line only.
 - `tests/unit/test_chat_parity.py`. It pins point 4.
 
-#### ORG-USAGE-2 · Any date range, and a CSV — **AGENT-SAFE** · 📐 SPEC ONLY
+#### ORG-USAGE-2 · Any date range, and a CSV — **AGENT-SAFE** · 🟢 2a LIVE, 🟡 2b BUILT
 
 **The interaction.** An admin picks a start day and an end day on the Usage tab.
 The table reads that range. Download gives a CSV file of the same table.
@@ -1055,6 +1060,36 @@ What it builds:
 - `tests/unit/test_customer_console_usage_range.py` (extended). It pins the
   India edges on the Console door.
 - `bash scripts/premerge.sh`. It checks the migration number at merge (R1).
+
+**As built: ORG-USAGE-2b (2026-12-22, branch `usage-2b-range`, task 6260).**
+`GET /admin/usage/members` takes the optional query parameters `start` and
+`end`. They are ISO dates, India days, and both are inside. With neither, the
+route reads the last 7 days, as before. `requested_window` in `usage.py` holds
+the rules of the Console's `_usage_window`:
+
+- Only one of the two dates gets 422. The Console reads a start with no end as
+  "to today", but the report always names both days.
+- An end before the start gets 422, and so does a span over `USAGE_MAX_DAYS`
+  (365). The gateway never clamps a range.
+- An end after today is allowed, as the Console door allows it. Those days
+  count zero.
+- A start before 2000-01-01 gets 422 (`RANGE_FIRST_DAY`), and so does an end
+  more than `USAGE_MAX_DAYS` after today. Without these bounds, `9999-12-31`
+  overflows the cut and `0001-01-01` makes a time that Postgres refuses. So
+  each was a 500. The Console door has no bound, so it takes each range that
+  passes here.
+
+Each refusal comes after the gates and before any session or Console call.
+`range_window` makes the one India cut, and the 7-day default uses it too. The
+answer's `window.days` is the real span. The credits check compares the
+Console's `windowDays` with the real span, so an answer of another span shows
+no credits.
+
+`GET /auth/me/usage` and both status checks do not change.
+`last_active` keeps its own 90-day read. The chat parity row of the route is a
+DEBT row by verb and path, so the new parameters need no parity change.
+Fences: `test_org_usage_r8.py` pins (a) and (b), and `test_org_usage_sql.py`
+pins the helper, its edges and `USAGE_MAX_DAYS` equal to the Console's.
 
 #### ORG-USAGE-3 · Each member's own numbers, and the notice — **AGENT-SAFE** · 🟢 3a LIVE, 🟡 3b BUILT
 
