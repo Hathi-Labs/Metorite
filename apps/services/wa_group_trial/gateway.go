@@ -17,6 +17,11 @@ import (
 const (
 	ingestPath = "/internal/team-chats/ingest"
 	eventPath  = "/internal/team-chats/wa-event"
+	voicePath  = "/internal/team-chats/voice"
+
+	maxVoiceRequest = 30 << 20 // bytes of one body of the voice path
+	// The gateway decodes the note and waits for the speech service.
+	voiceWait = 240 * time.Second
 )
 
 var errNotLoopback = errors.New("the address is not loopback")
@@ -31,6 +36,14 @@ type batch struct {
 	GroupID  string    `json:"group_id,omitempty"`
 	Messages []message `json:"messages,omitempty"`
 	Gap      *gap      `json:"gap,omitempty"`
+
+	note *voiceNote // of the one message, and only for a voice note
+}
+
+// stored is the plain answer to an ingest (contract/v2/stored.schema.json).
+type stored struct {
+	Stored []string `json:"stored"`
+	Voice  []string `json:"voice"` // the notes whose audio the gateway wants
 }
 
 // deviceEvent is the plain body of a wa-event request
@@ -77,7 +90,11 @@ type gateway struct {
 	base string
 	keys *keys
 	http *http.Client
+	slow *http.Client // for the voice path only
 	now  func() time.Time
+	// voice holds one entry for each note that runs, over all devices.
+	voice chan struct{}
+	large chan struct{} // one entry while a large note runs
 }
 
 func newGateway(c config, k *keys) *gateway {
@@ -91,49 +108,78 @@ func newGateway(c config, k *keys) *gateway {
 			return nil
 		},
 	}
-	return &gateway{
-		base: c.gateway,
-		keys: k,
-		now:  time.Now,
-		http: &http.Client{
-			// The handler queue of whatsmeow waits for this answer.
-			Timeout:       10 * time.Second,
+	client := func(wait time.Duration) *http.Client {
+		return &http.Client{
+			Timeout:       wait,
 			Transport:     &http.Transport{Proxy: nil, DialContext: dialer.DialContext, DisableKeepAlives: true},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		}
+	}
+	return &gateway{
+		base:  c.gateway,
+		keys:  k,
+		now:   time.Now,
+		http:  client(10 * time.Second), // the handler queue of whatsmeow waits for this answer
+		slow:  client(voiceWait),
+		voice: make(chan struct{}, voiceSlots),
+		large: make(chan struct{}, 1),
 	}
 }
 
-// post seals, signs and sends one body for one org. The second answer is a
-// short code for the state file. It never holds a text from the gateway.
+// post sends one body for one org. The second answer is a short code for the
+// state file. It never holds a text from the gateway.
 func (g *gateway) post(ctx context.Context, path, org string, body any) (verdict, string) {
+	answer, _, code := g.send(ctx, g.http, maxRequest, path, org, body)
+	return answer, code
+}
+
+// ingest sends one batch, and reads what the gateway stored and asks for. An
+// answer that does not parse asks for nothing. The batch is still taken.
+func (g *gateway) ingest(ctx context.Context, org string, b batch) (verdict, stored, string) {
+	var said stored
+	answer, plain, code := g.send(ctx, g.http, maxRequest, ingestPath, org, b)
+	if answer == taken && json.Unmarshal(plain, &said) != nil {
+		said = stored{}
+	}
+	return answer, said, code
+}
+
+// sendVoice sends one voice note.
+func (g *gateway) sendVoice(ctx context.Context, org string, b voiceBody) (verdict, string) {
+	answer, _, code := g.send(ctx, g.slow, maxVoiceRequest, voicePath, org, b)
+	return answer, code
+}
+
+// send seals, signs and sends one body, and gives the plain answer.
+func (g *gateway) send(ctx context.Context, client *http.Client, limit int, path, org string, body any,
+) (verdict, []byte, string) {
 	plain, err := json.Marshal(body)
-	if err != nil || len(plain) > maxRequest {
-		return notTaken, "batch_unreadable"
+	if err != nil || len(plain) > limit {
+		return notTaken, nil, "batch_unreadable"
 	}
 	at := g.now().Unix()
 	aad := requestText(at, path, org)
 	env, err := g.keys.sealBody(plain, aad)
 	if err != nil {
-		return notTaken, "seal_failed"
+		return notTaken, nil, "seal_failed"
 	}
 	signature := g.keys.signRequest(aad, env)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.base+path, bytes.NewReader(env))
 	if err != nil {
-		return notTaken, "gateway_no_answer"
+		return notTaken, nil, "gateway_no_answer"
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Metorite-Time", strconv.FormatInt(at, 10))
 	req.Header.Set("X-Metorite-Org", org)
 	req.Header.Set("X-Metorite-Signature", signature)
-	res, err := g.http.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
-		return notTaken, "gateway_no_answer"
+		return notTaken, nil, "gateway_no_answer"
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxRequest))
 	if err != nil {
-		return notTaken, "gateway_no_answer"
+		return notTaken, nil, "gateway_no_answer"
 	}
 	var answer verdict
 	switch {
@@ -144,17 +190,18 @@ func (g *gateway) post(ctx context.Context, path, org string, body any) (verdict
 	default:
 		// A 503 of the flood cap or of a database fault lands here too: the
 		// line of this device waits (rule 11).
-		return notTaken, "gateway_" + strconv.Itoa(res.StatusCode)
+		return notTaken, nil, "gateway_" + strconv.Itoa(res.StatusCode)
 	}
 	// Each of these two answers lets WhatsApp forget the message. So only the
 	// gateway may give one: another process on the port cannot sign it, and
 	// an answer of another request or status does not fit (rule 8).
 	text := answerText(res.StatusCode, signature)
 	if !sameSignature(res.Header.Get("X-Metorite-Answer"), g.keys.signText(text)) {
-		return notTaken, "gateway_unsigned"
+		return notTaken, nil, "gateway_unsigned"
 	}
-	if _, err := g.keys.openBody(raw, text); err != nil {
-		return notTaken, "gateway_unsigned"
+	opened, err := g.keys.openBody(raw, text)
+	if err != nil {
+		return notTaken, nil, "gateway_unsigned"
 	}
-	return answer, ""
+	return answer, opened, ""
 }

@@ -31,6 +31,11 @@ type stateFields struct {
 	// a gap yet. A restart reads it, so the hole is not lost.
 	AwaySince string       `json:"away_since,omitempty"`
 	Dropped   map[drop]int `json:"dropped"`
+	// The voice notes that the gateway asked for: the ones it took, and the
+	// ones that stay a label, with the short code of the last one.
+	VoiceSent      int    `json:"voice_sent,omitempty"`
+	VoiceLost      int    `json:"voice_lost,omitempty"`
+	LastVoiceError string `json:"last_voice_error,omitempty"`
 	// Announced is true once the gateway took the event `paired` of this
 	// device with a signed answer (rule 10). No message goes before it.
 	Announced bool `json:"announced"`
@@ -156,6 +161,21 @@ func (s *state) notTaken(code string) {
 	s.now.NotTaken++
 	s.now.LastError = code
 	s.mu.Unlock()
+}
+
+func (s *state) voiceSent() {
+	s.mu.Lock()
+	s.now.VoiceSent++
+	s.mu.Unlock()
+	s.save()
+}
+
+func (s *state) voiceLost(code string) {
+	s.mu.Lock()
+	s.now.VoiceLost++
+	s.now.LastVoiceError = code
+	s.mu.Unlock()
+	s.save()
 }
 
 func (s *state) dropped(reason drop) {

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"time"
 
 	"go.mau.fi/whatsmeow"
@@ -19,6 +21,9 @@ import (
 // pairing (GetQRChannel and Connect) and the logout are its only acts that
 // change a state at WhatsApp. listen_test.go pins this list.
 //
+// Download gets one file: a voice note that the gateway asked for (voice.go).
+// It reads from WhatsApp, and tells nobody.
+//
 // The one exception is the protocol itself, which whatsmeow runs without a call
 // from us. It pairs, keeps the connection alive, uploads its keys, acknowledges
 // a message, and sends the delivery receipt "inactive" (no grey ticks). It asks
@@ -31,6 +36,7 @@ type linkedDevice interface {
 	Logout(ctx context.Context) error
 	GetJoinedGroups(ctx context.Context) ([]*types.GroupInfo, error)
 	DecryptSecretEncryptedMessage(ctx context.Context, e *events.Message) (*waE2E.Message, error)
+	Download(ctx context.Context, file whatsmeow.DownloadableMessage) ([]byte, error)
 }
 
 // newClient makes the client of one device. A test gives a fake one.
@@ -49,8 +55,43 @@ func newLinkedDevice(device *store.Device, log waLog.Logger, onEvent func(any) b
 	client.InitialAutoReconnect = true
 	// The old messages stay on the phone.
 	client.ManualHistorySyncDownload = true
+	client.SetMediaHTTPClient(&http.Client{Transport: cappedMedia{http.DefaultTransport}})
 	client.AddEventHandlerWithSuccessStatus(onEvent)
 	return client
+}
+
+// cappedMedia puts a limit on the bytes of a voice note. whatsmeow reads a file
+// whole before it checks its size. whatsmeow gets its own files through the
+// same client, so the limit binds only a request whose context holds one.
+type cappedMedia struct{ next http.RoundTripper }
+
+type cappedKey struct{}
+
+func (c cappedMedia) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := c.next.RoundTrip(req)
+	if limit, ok := req.Context().Value(cappedKey{}).(int64); ok && err == nil {
+		res.Body = &cappedBody{ReadCloser: res.Body, left: limit, over: res.ContentLength > limit}
+	}
+	return res, err
+}
+
+// cappedBody gives errTooLong from a read. An error of RoundTrip would look
+// like a fault of the network, and whatsmeow would then try five times.
+type cappedBody struct {
+	io.ReadCloser
+	left int64
+	over bool
+}
+
+func (b *cappedBody) Read(p []byte) (int, error) {
+	if b.over || b.left < 0 {
+		return 0, errTooLong
+	}
+	n, err := b.ReadCloser.Read(p[:min(int64(len(p)), b.left+1)])
+	if b.left -= int64(n); b.left < 0 {
+		return 0, errTooLong
+	}
+	return n, err
 }
 
 // qrStep is one step of a pairing: a new code, or the end. A code lives in
