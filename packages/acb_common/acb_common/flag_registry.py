@@ -1957,6 +1957,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_draft_body.py.
     email_draft_live_body_orgs: str = ""
 
+    # ── A stored draft body that an edit made stale (task 6416) ─────────────
+    #
+    # `email_draft_stale_body_orgs` lists the organization ids, or `*` for each
+    # one. Empty means off, the default, and the seal and the send of a draft
+    # behave as before. On, `/drafts/seal`, the held card and a `/drafts/send`
+    # that uses the body read the body of the draft live from the provider
+    # and use it. They write no row. A failed read sends nothing. The one
+    # reader is `gateway.routes.email.draft_body.draft_stale_body_on`, and it
+    # fails closed.
+    # The name ends in `_orgs`, so a SIGHUP applies a change with no restart.
+    # A value on a box is an `enforcement-flip`.
+    # Fence: tests/unit/test_email_draft_stale_body.py.
+    email_draft_stale_body_orgs: str = ""
+
     # ── The one email card of a new mail (email_app_master_plan.md §18.10) ──
     #
     # `email_edit_card_orgs` lists the organization ids whose chat shows a new

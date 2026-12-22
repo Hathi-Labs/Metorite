@@ -31,6 +31,7 @@ from html.parser import HTMLParser
 from typing import Any
 
 from acb_common import get_logger
+from acb_skills.reply_card import visible_spacing as _visible_spacing
 from email_ingestion.body_backfill import html_text
 from gateway.routes.email.quoting import (
     split_quoted_html,
@@ -81,7 +82,7 @@ def signature_text(signature: str) -> str:
 
 
 def append_signature_text(
-    signature: str, body_text: str, *, above_quote: bool = False,
+    signature: str, body_text: str, *, above_quote: bool = False, spaced: bool = False,
 ) -> str:
     """The plain-text half of :func:`build_signed_bodies`: the body with the
     signature's text inserted under the new text, above any quoted thread.
@@ -89,8 +90,9 @@ def append_signature_text(
     Idempotent — a body already carrying the signature text is returned
     unchanged — so every draft-write path can call it unconditionally and a
     reopened/re-saved draft never accumulates copies. ``above_quote`` is the
-    keyword of :func:`build_signed_bodies`."""
-    return build_signed_bodies(signature, body_text, None, above_quote=above_quote)[0]
+    keyword of :func:`build_signed_bodies`, and so is ``spaced``."""
+    return build_signed_bodies(
+        signature, body_text, None, above_quote=above_quote, spaced=spaced)[0]
 
 
 def strip_signature_text(signature: str, body_text: str) -> str:
@@ -150,9 +152,21 @@ def sign_html(signature: str, body_html: str) -> str:
     return f"{main_html}<br><br>{sig_html}{quoted_html}"
 
 
+def _spaced_form(signature: str, body_text: str, sig_text: str) -> str:
+    """The form of the signature that a live draft read holds (task 6416,
+    fix round 6): the first form that *body_text* holds. The bytes of main
+    come first, so a body that holds them signs as on main. Then the form of
+    an HTML read (``draft_body.live_html_text``, the ONE maker of a live
+    HTML text), then the form of a text read."""
+    from gateway.routes.email.draft_body import live_html_text
+
+    forms = (sig_text, live_html_text(signature_html(signature)), _visible_spacing(sig_text))
+    return next((f for f in forms if f and f in body_text), forms[0])
+
+
 def build_signed_bodies(
     signature: str, body_text: str, body_html: str | None = None, *,
-    quoted_thread: bool = True, above_quote: bool = False,
+    quoted_thread: bool = True, above_quote: bool = False, spaced: bool = False,
 ) -> tuple[str, str | None]:
     """Append the signature to a message in both representations.
 
@@ -182,6 +196,15 @@ def build_signed_bodies(
     at that same quote. A send passes ``SignatureForms.rendered``. False keeps
     the search and the split of main, so a ``custom`` signature keeps its
     bytes (decision 3).
+
+    ``spaced`` (task 6416, fix rounds 5 and 6): the body is a live draft
+    read (``draft_body.live_draft_text``). The dedupe and the swap then look
+    for the signature in each form that such a read gives: the signature HTML
+    through ``draft_body.live_html_text`` (an HTML body), or the signature
+    text through ``reply_card.visible_spacing`` (a text body). So a draft
+    that holds the signature gets no second one. An appended signature keeps its own bytes. False keeps the
+    search of main. Only a send under ``EMAIL_DRAFT_STALE_BODY_ORGS`` passes
+    True.
     """
     sig = (signature or "").strip()
     if not sig:
@@ -190,6 +213,8 @@ def build_signed_bodies(
     sig_text = signature_text(sig)
     sig_html = signature_html(sig)
     body_text = body_text or ""
+    # The form of the signature text that the dedupe and the swap look for.
+    held_text = _spaced_form(sig, body_text, sig_text) if spaced else sig_text
 
     # Already signed (drafts now carry the signature in-body): leave the text
     # alone AND never add a second block. When the HTML part must be derived,
@@ -197,17 +222,17 @@ def build_signed_bodies(
     # a signed draft still goes out with the rich signature (links, formatting)
     # rather than its escaped plain-text rendering.
     if above_quote:
-        held = held_above_quote(sig_text, body_text, quoted_thread=quoted_thread)
+        held = held_above_quote(held_text, body_text, quoted_thread=quoted_thread)
     else:
-        held = bool(sig_text) and sig_text in body_text
+        held = bool(held_text) and held_text in body_text
     if held:
         if body_html and body_html.strip():
             return body_text, body_html
         # The first match. With ``above_quote``, the match that counts.
-        idx = (_held_at(sig_text, body_text, quoted_thread=quoted_thread) if above_quote
-               else body_text.find(sig_text))
+        idx = (_held_at(held_text, body_text, quoted_thread=quoted_thread) if above_quote
+               else body_text.find(held_text))
         pre = body_text[:idx].rstrip("\n")
-        post = body_text[idx + len(sig_text):].strip("\n")
+        post = body_text[idx + len(held_text):].strip("\n")
         out_html = f"{_text_to_html(pre)}<br><br>{sig_html}" if pre else sig_html
         if post:
             out_html += f"<br><br>{_text_to_html(post)}"

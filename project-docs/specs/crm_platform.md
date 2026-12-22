@@ -19,6 +19,7 @@
 > **Built 2026-11-18, CRM-Q34-6 (task 3699):** `crm_list_fields` finds a field by its words in one module or in each mirrored module. It is dark behind `CRM_MODULE_FIND_ORGS`, empty by default.
 > **Built 2026-11-22, task 3869 (not merged):** the mirror reads each generic module in full once in 7 days, and discovery queues one full read of a module whose stored pick-list values left the current options (§18.7, CRM-Q6a). It is dark behind `CRM_MODULE_REREAD_ORGS`, empty by default. No migration.
 > **Built 2026-11-22, task 3870 (not merged, round 3 on 2026-11-28):** the weekly read of a generic module is also its delete walk (§18.7, CRM-Q6a). A row that two complete weekly reads missed goes, by the rule and the guards of the core walk. Each walk counts Zoho at its start (owner choice, 2026-11-28). Migration 525 adds `crm_module_records.ext_seen_at`. The same flag gates it. Its R8 file ran on a real database on 2026-11-28: 7 passed, 0 skipped.
+> **Built 2026-12-22, task 4254 (not merged):** a delete walk asks Zoho about each record that two walks missed, before it deletes the row (§18.7, "The check before a delete"). So a record in an approval process stays. The 24-hour gap between two strikes now runs from the end of the last passing walk. The change only removes deletes. It has no new flag and no migration, so it is live for the core walk of each org when it merges.
 > **Built 2026-11-22, CRM-Q30c (task 3868), not merged:** the read tools say how old the Zoho mirror of a module is. `GET /crm/sync/mirror-age` gives the age of each module, and the note of the read tools adds one line when the module of the call is held, not available in Zoho, or read 2 hours ago or more. It is dark behind `CRM_MIRROR_AGE_ORGS`, empty by default. No migration. See §18.11.2.
 
 > **Board row:** WS-53 · **Created:** 2026-10-11 · **Owner directive:** 2026-10-11
@@ -1722,7 +1723,7 @@ each of these on a real database:
   mirror for ever. The chat then said "Draft" for an invoice that Zoho no
   longer held (task 3729, cause 1). Now the weekly full read is also a walk
   (`engine._SeenWalk`). It reads no page of its own. It spends 1 credit, for
-  the Zoho count at its start.
+  the Zoho count at its start, and the credits of the check before a delete.
   - Migration 525 adds `crm_module_records.ext_seen_at`, nullable, with no
     default and no backfill. NULL means that no complete read listed the
     record yet.
@@ -1786,6 +1787,33 @@ each of these on a real database:
     unavailable, as in the core walk. Two walks less than 24 hours apart
     (`MODULE_WALK_GAP`) are one strike. So a label read minutes after a
     weekly read cannot be strike two.
+    Task 4254: the 24 hours run from the END of the last passing walk to the
+    start of the next. The reserve can pace one walk over days. The cursor
+    keeps that end in `seen_prev_end`. A cursor from before has no end, so the
+    walk takes `last_reconciled_at`, the end of the last full read. That time
+    is the same or later, so it can only delay a strike.
+  - **The check before a delete (task 4254, core walk and generic walk).**
+    Zoho's v2 "Get Records" page says that `approved` defaults to `true`, "get
+    only approved records". So the list hides a Quote that an edit sent back
+    into approval, and two walks miss it. Now `engine._confirmed_gone` reads
+    each stale id before the last page lands: `list_by_ids(any_state=True)`,
+    which sends `approved=both`, and `converted=both` for a lead. It costs 1
+    credit for each 100 stale ids. An id that Zoho returns is not deleted, and
+    the read writes nothing to the mirror.
+    - The list and the count send no `approved`, as before. The list decides
+      what the mirror imports. The page of the count was not found, so nobody
+      knows whether the count takes the parameter. One rule for the list and
+      another for the count could hide a short read.
+    - Zoho refuses the read, or the budget ends: the walk refuses with
+      `unconfirmed`, deletes nothing and keeps `seen_prev`. An answer with no
+      list of records is a refusal too, never an empty answer.
+    - The check never spends `MODULES_RESERVE`. The walk then pauses before
+      its last page, and the next run reads that page again. A run that read
+      no earlier page of the walk refuses and does not pause, so a walk never
+      waits for ever.
+    - ⚠️ Not proved: no Zoho test org exists here. The tests use a fake Zoho
+      that follows the documented default. If Zoho ignores `approved` on a
+      read with `ids`, the walk deletes as it did before.
   - The delete goes through `core.delete_module_records_from_source`, the
     door of the deleted list. So the activities of a record go by the same
     cascade (migration 275). The walk names the org in each statement, also

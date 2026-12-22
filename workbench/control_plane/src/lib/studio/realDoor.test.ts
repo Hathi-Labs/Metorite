@@ -49,7 +49,7 @@ import {
   AGGREGATE_KEYS, HISTORY_KEYS, HISTORY_LIMIT, historyBody, RUNS_KEYS, RUNS_LIMIT, runsBody, TREE_KEYS, TREE_LEVEL, TREE_PARENT, treeBody, flattenTree, aggregateBody, APPROVAL_SENTENCE, WAITING_SENTENCE, DoorReadError, STUDIO_OFF, createRealDoor, flattenRecords, getPackage, isReadSource, answerNames,
   listOrgPackages, listPackages, mapAnswer, ownMessage, createDoorKeeper, createLivePreviewDoor, verbMap,
   NOT_OPEN_SENTENCE, READ_ONLY_SENTENCE, VIEW_HEADER, packageAccess, readActions,
-  GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
+  FILE_GONE_SENTENCE, GONE_SENTENCE, NEEDS_CONNECTION_SENTENCE, NOT_DECLARED_SENTENCE, SIGN_IN_SENTENCE, UNPUBLISHED_SENTENCE, busySentence, refusalOf,
   type ObjectRow,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -1347,6 +1347,22 @@ describe("STU-FILE Q6: the file methods of the real door (slice 6, task 5774)", 
     expect(out.size).toBe(5);
     expect(new Uint8Array(out.bytes)).toEqual(bytes);
     expect(door.fileUrl!(REF)).toBe(f.seen[0].url);
+  });
+
+  it("says that the FILE cannot open on a 404, never that the record is gone (task 6454)", async () => {
+    // Mutation: drop the 404 branch of `file` and the sentence is GONE_SENTENCE again -> red.
+    const f = rawFetch(() => new Response(JSON.stringify({ detail: "Not found" }), { status: 404 }));
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: f.impl });
+    await expect(door.file!(REF)).rejects.toThrow(FILE_GONE_SENTENCE);
+    await expect(door.file!(REF)).rejects.not.toThrow(GONE_SENTENCE);
+  });
+
+  it("gives the member the route's own sentence for the cap on staged files (task 6454)", async () => {
+    // Mutation: take `too_many_staged` out of UPLOAD_OWN_CODES -> red.
+    const message = "You have 20 uploaded files that no record holds yet. Save them in a record, or wait 48 hours, then try again.";
+    const f = rawFetch(() => new Response(JSON.stringify({ detail: { code: "too_many_staged", message } }), { status: 429 }));
+    const door = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: f.impl });
+    await expect(door.upload!("expense", "receipt", new File([new Uint8Array([1])], "x.png"))).rejects.toThrow(message);
   });
 
   it("refuses an answer with no Content-Disposition: it came from another route", async () => {

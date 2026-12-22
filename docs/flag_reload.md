@@ -1426,6 +1426,17 @@ starts automatic writes in members' mailboxes. It stays OWNER-GATE
 (`enforcement-flip`). After the flip, run
 `scripts/seed_default_email_rules.py` once, first as a dry run.
 
+`EMAIL_DRAFT_STALE_BODY_ORGS` keeps a stale draft body out of the chat card
+and the send (task 6416). For each listed org, `/drafts/seal`, the held card
+and a `/drafts/send` that uses the body read the body of the draft live from
+the provider. They use that text, and they write no row. When that read
+fails, the route sends nothing. `*` lists every org, and the default
+is empty. Empty keeps the behaviour of before.
+
+Its one reader is `gateway.routes.email.draft_body.draft_stale_body_on`. Each
+seal and each send asks it, so a reload applies to the next one. A flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `EMAIL_IMAP_THREADING_ORGS` turns on the threading of IMAP mail
 (`email_app_master_plan.md` §25, task 5648). For each listed org, a new IMAP
 mail takes the thread of its conversation from `References` and
