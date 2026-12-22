@@ -6,13 +6,15 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
+**Status (2026-12-21): MAPS-1b-iii, the rule of Mira for a screen, is built on the branch `maps-1b-iii` (task 6432), with D10 of MAPS-2. It is dark behind `MAPS_ORGS` and `STUDIO_CODE_FIRST_ORGS` ("Built (1b-iii)").**
+
 **Status (2026-12-21): MAPS-4, the outside kit, is built on the branch `maps-kit` (task 6252). The map parts of the kit stay dark behind `MAPS_ORGS` and `MAPS_ROUTE_ORGS` ("Built (MAPS-4)").**
 
 **Status (2026-12-21): MAPS-1b-ii, the districts of India, is built on the branch `maps-districts` (task 6298), dark behind `MAPS_ORGS`. City outlines are not built, because no clean source exists ("Built (1b-ii)").**
 
-**Status (2026-12-14): MAPS-2 slice B (D9, task 6297) is built on the branch `maps-2b`, dark. D10 waits for MAPS-1b-iii, which makes `_STUDIO_MAP_RULES`. `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). It holds MAPS-1a-i (PR 4561), MAPS-1a-ii (PR 4570), MAPS-CAP (PR 4579) and MAPS-2 slice A (PR 4586). All are dark, with no live call. MAPS-1b-i (PR 4587) merges with this text.**
+**Status (2026-12-14): MAPS-2 slice B (D9, task 6297) is built on the branch `maps-2b`, dark. `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). It holds MAPS-1a-i (PR 4561), MAPS-1a-ii (PR 4570), MAPS-CAP (PR 4579) and MAPS-2 slice A (PR 4586). All are dark, with no live call. MAPS-1b-i (PR 4587) merges with this text.**
 
-The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-1b-iii, D10 of MAPS-2, MAPS-3, MAPS-5 and MAPS-6 are not built.
+The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-3, MAPS-5 and MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has task 6256. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -580,7 +582,7 @@ Then run `bash scripts/dev_up.sh` with the small extract of 11c, put the org on 
 
 ---
 
-## MAPS-1b — the map in the chat, and Mira's rule (HIGH), task 6256 — 1b-i and 1b-ii BUILT, 1b-iii not built
+## MAPS-1b — the map in the chat, and Mira's rule (HIGH), task 6256 — BUILT, dark
 
 **Depends on 11c and MAPS-1a.** 11c brings `MapView.tsx`. MAPS-1a brings `MAPS_ORGS`, the routes and the kit that Mira's rule names.
 
@@ -606,7 +608,7 @@ The spec-auditor gave GO-NARROWED on 2026-12-13. The owner's words give three as
 |---|---|---|---|
 | 1b-i | 1 | 6256 | `show_map`, the coordinate source, the outline basemap, the card, the chat rule of the `maps` pack and the registries (D1 to D3, D5) |
 | 1b-ii | 2 | 6298 | BUILT, dark. The districts of India as regions, with their outlines. The city outlines are not built, because no clean source exists |
-| 1b-iii | 1 | none yet | Mira's rule for a screen (D4). It waits on 1a-ii (task 6291), because `@cc/ui/maps` comes from that slice |
+| 1b-iii | 1 | 6432 | [x] BUILT, dark. Mira's rule for a screen (D4), with D10 of MAPS-2 |
 
 ### Decisions
 
@@ -683,7 +685,7 @@ Items 1 to 6 bind 1b-i, except item 5, which binds 1b-iii. Items 7 to 12 are the
 2. `show_map` checks and returns its markers, and it declares its annotations. Fence: `tests/unit/test_map_tools.py` (new).
 3. The chat card draws the markers with `MapView.tsx`, and each registry of D3 names the tool or the card. Fence: `test_pack_guards.py`, `test_wac_channel_parity.py`, `chatCardConformance.test.ts`, `chatCardScroll.test.ts` and `test_chat_parity.py`.
 4. The new pack passes the registry and the count. Fence: `tests/unit/test_tool_packs_registry.py` (one tool, one pack) and `tests/unit/test_exact_tool_count.py` (the count of the pack cap).
-5. Mira's rule holds D4 (1b-iii). Fence: `test_studio_code_tools.py`.
+5. [x] Mira's rule holds D4 (1b-iii, task 6432). Fence: `test_studio_code_tools.py`.
 6. In a real Chromium, the card of a stubbed tool event draws three pins. Fence: `e2e/chat-map-card.spec.ts` (new), in the `ci` project.
 7. The words of the pack load `maps` for a place question, and not for a question with no place. Fence: `tests/unit/test_map_pack_words.py` (new). It is deterministic, and it blocks.
 8. The rules of the pack pin the four cases of D5 in at most 80 words. Fence: `test_map_pack_words.py`.
@@ -702,9 +704,9 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
 
 ### Built (1b-i), 2026-12-13
 
-1b-i is BUILT on the branch `maps-1b-mt-914cca11` (task 6256), dark behind `MAPS_ORGS`. 1b-iii (D4) is not built.
+1b-i is BUILT on the branch `maps-1b-mt-914cca11` (task 6256), dark behind `MAPS_ORGS`. 1b-iii (D4) came later, with task 6432 ("Built (1b-iii)").
 
-- **What is built.** D1, D1a to D1c, D2, D3 and D5. Done-when 1 to 4 and 6 to 12. Done-when 5 waits on 1a-ii (task 6291).
+- **What is built.** D1, D1a to D1c, D2, D3 and D5. Done-when 1 to 4 and 6 to 12. Task 6432 built done-when 5.
 - **The pack.** `maps` is the last pack of `PACKS`, so the cap of a turn drops it first. It is a web chat pack, so a WhatsApp turn or a batch run holds no map.
 - **What the build chose.**
   - A pair of coordinates in the words of the member loads the pack. Each number needs 3 decimals or more, so a pair of sums of money loads nothing.
@@ -770,6 +772,16 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
   - The shapes of OpenStreetMap are ODbL. A cut of them in this file set needs an owner decision on the share-alike terms. The district of a city is the nearest region today.
 - **Known limits.** Each district is simplified alone, as each state is. So at zoom 7 a thin double line can show between two districts. A census name such as `North` (Delhi) shows with no state in the readout of the map, and the list of the card says `North, Delhi`.
 
+### Built (1b-iii), 2026-12-21
+
+1b-iii is BUILT on the branch `maps-1b-iii` (task 6432). It holds D4, and D10 of MAPS-2.
+
+- **The one text.** `_STUDIO_MAP_RULES` in `tool_packs.py` is `STUDIO_MAP_RULES` of `acb_common/studio_map_rules.py`, by import. The outside kit holds the same text. It has 78 words, and its cap is 80.
+- **The gate.** `pack_rules` adds the block to `studio-code` when `STUDIO_CODE_FIRST_ORGS` and `MAPS_ORGS` both hold the org of the run. These two flags make the fact `studio_maps`, which opens the two map imports in the compile. A fault reads as off. The flag `CRM_MAP_ORGS` alone opens no rule.
+- **The two imports.** The IMPORTS rule of Mira lists each import that a file may have, and it names no map import. So the first line of the map rule opens `@cc/ui/maps` and `maplibre-gl`.
+- **The route.** The rule names the hook `useRoute`, which calls `cc.maps.route`. For an org off `MAPS_ROUTE_ORGS`, the hook answers an `error` with words, and the screen still compiles.
+- **Not checked.** No live model built a screen with this rule. The rung 1 demo checks it after the flags flip.
+
 ---
 
 ## MAPS-2 — a road route with distance, time and turns, saved on a record (HIGH), task 6250
@@ -784,7 +796,7 @@ Gate: AGENT-SAFE for the build, dark behind `MAPS_ROUTE_ORGS`. The build runs ag
 **Two slices (the audit of 2026-12-13).**
 
 - **Slice A, the route of a screen (task 6250).** D1 to D8. Done-when 1 to 8 and 12 to 14. Done-when 11 is the live call, and the owner runs it after the key.
-- **Slice B, the chat (task 6297). [x] D9 built, [ ] D10 waits for MAPS-1b-iii.** D9 and D10. Done-when 9 and 10, and the chat half of done-when 1. It needs MAPS-1b (task 6256) first, because MAPS-1b makes the `maps` pack and `_STUDIO_MAP_RULES`.
+- **Slice B, the chat (task 6297). [x] D9 built, [x] D10 built with MAPS-1b-iii (task 6432).** D9 and D10. Done-when 9 and 10, and the chat half of done-when 1. It needs MAPS-1b (task 6256) first, because MAPS-1b makes the `maps` pack and `_STUDIO_MAP_RULES`.
 
 **The read.** A route is a value of a record: a road distance, a drive time and a line. The map draws it, and the record keeps it.
 
@@ -972,7 +984,7 @@ await cc.door.run("object:fibre_route.update", {
 7. A screen picks two points, gets a route, and saves `length_m`, `drive_s` and `route_line` through the card of L1c. After a reload, the record shows them. Fence: `e2e/studio-map-route.spec.ts` (new), in the `ci` project, with `/api/maps/route` and the door stubbed.
 8. The preview gives a straight sample route and calls no provider. Fence: `src/lib/studio/sampleDoor.test.ts` (new), for `makeSampleDoor` and for the test door of the IDE pane.
 9. `map_route` gives the numbers, at most 20 steps and a short line, and the card draws the route. The tool declares read only, idempotent and open world. A golden trajectory holds the route question (advisory). Fence: `test_map_tools.py`, `test_chat_parity.py` and `chatCardConformance.test.ts`. Slice B.
-10. The rule names the route and the save shape. Fence: `test_studio_code_tools.py`. Slice B, after MAPS-1b makes `_STUDIO_MAP_RULES`.
+10. [x] The rule names the route and the save shape. Fence: `test_studio_code_tools.py`. Built with MAPS-1b-iii (task 6432).
 11. After the key, a live call gives a route between two points in Bengaluru. It checks the host, the header and the field names of the adapter. Fence: advisory. The owner, or the verifier with the key, runs `tests/live/live_maps_route.py` (new) by hand. ⚠️ This run is a gate before the flip of `MAPS_ROUTE_ORGS`. The fakes of the tests come from the docs. Only the live run proves the host, the path, the header and the fields.
 12. The `app-env` entry of `deploy/secrets/manifest.json` takes `MAPS_ORS_API_KEY`, with the validator `non_empty`. Fence: `tests/unit/test_secrets_drop.py` (the exact list of `allowed_keys` and `validators`).
 13. The member sees who made the route. The route summary of a screen shows "Route by openrouteservice (HeiGIT), OpenStreetMap contributors". The card of slice B shows it too. Fence: `test_maps_route.py` (the constant of the gateway) and `e2e/studio-map-route.spec.ts` (the words on the screen). Before the flip, the privacy notice names openrouteservice (HeiGIT) as a processor of the route points. That line is an OWNER-GATE act, and its fence is advisory.
@@ -1038,7 +1050,7 @@ Slice B builds D9 on the branch `maps-2b` (task 6297), dark behind `MAPS_ROUTE_O
 - **Dark.** `_tool_injection._drop_pack_route_unless_on` drops the tool for an org off `MAPS_ROUTE_ORGS` (`route_on`, which needs `MAPS_ORGS` too). It fails closed. The `when` line of the pack names no route, so an org on `MAPS_ORGS` only sees no route offer. The words "by road", "road distance", "driving distance", "drive time" and "driving time" load the pack. The rule holds one line for `map_route`, "if you hold it", and the rule stays at 78 words.
 - **The card.** The event is `map_card` with a `route` key. `MapToolCard` draws the line with `routes` of `MapView`, the road distance, the drive time, the steps as text and "Route by openrouteservice (HeiGIT), OpenStreetMap contributors". The words are a constant of the card (`ROUTE_CREDIT`), never text of the event.
 - **The registries.** `DISPLAY_TOOLS`, `WITHHELD_TOOLS` and `WHATSAPP_FORMS`, the family `maps`, `config.json` of `agent-org-admin`, `chatPlacement.ts` and the org-admin scope fence. `chat_parity.py` holds `POST /api/maps/route` as a COVERED row (`map_route`, `POST /maps/route`), and the `shell` ceiling goes from 6 to 5.
-- **Not built: D10.** `_STUDIO_MAP_RULES` does not exist, because MAPS-1b-iii (the rule of Mira for a screen) is not built. Done-when 10 stays open. The slice of MAPS-1b-iii adds the route and the save shape of D7 to the rule. The rule keeps its cap of 80 words, and a case in `test_studio_code_tools.py` holds it.
+- **D10.** Slice B did not build it. MAPS-1b-iii (task 6432) built it, with the route and the save shape of D7 in the rule ("Built (1b-iii)").
 - **Open.** The golden trajectory of the route question (done-when 9, advisory) is not written. The e2e capture of the route card is not taken. Both need a stack with the route flag on and a fake service.
 
 ### Rung 1 demo (11c, MAPS-1a, MAPS-1b and MAPS-2)
@@ -1110,7 +1122,7 @@ MAPS-4 is built on the branch `maps-kit` (task 6252). It adds no flag and no mig
   - Seven files are the same for each org, so they name maps with the flag off too. They are `types/maps.d.ts`, `types/cc.d.ts`, `mock/door.ts`, `mock/mapMock.ts`, `check/screen-compile.mjs`, `screen_imports.json` and `tsconfig.json`.
 - **The caps and the key.** An outside app runs in the same frame as each Studio screen. So it uses the lane of MAPS-1a and MAPS-2, with the same caps, and it receives no key.
 - **The door type.** The outside kit gets no `route` on `StudioDataDoor`. A screen calls `cc.maps.route`, and only the page around it asks `RouteDoor`. So the lane is the one path for a route.
-- **The one map rule.** `_STUDIO_MAP_RULES` of Mira does not exist yet (MAPS-1b-iii). The text lives in `acb_common/studio_map_rules.py` as `STUDIO_MAP_RULES`, and `AGENTS.md` reads it. MAPS-1b-iii must import that name.
+- **The one map rule.** The text lives in `acb_common/studio_map_rules.py` as `STUDIO_MAP_RULES`, and `AGENTS.md` reads it. `_STUDIO_MAP_RULES` of Mira is the same object (MAPS-1b-iii, task 6432).
 - **Not built.** The place calls of `cc.maps`, because MAPS-3 is not built. MAPS-3 adds them to the lane type, to `mapMock.ts` and to the kit.
 - **"Load from GitHub" (D259).** No route of the gateway loads an app from GitHub yet. When it lands, it must use the same check with the maps fact.
 

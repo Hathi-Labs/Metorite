@@ -4,7 +4,7 @@ Tier: STANDARD
 
 Gate: AGENT-SAFE. The flip is the flip of MAPS-1a
 
-Task: none yet. Status (2026-12-12): open, spec only.
+Tasks: 6256 (1b-i), 6298 (1b-ii) and 6432 (1b-iii). Status (2026-12-21): built, dark behind `MAPS_ORGS`.
 
 ## What
 

@@ -482,9 +482,8 @@ def test_the_pack_rules_carry_the_kit_the_imports_and_the_publish_rule() -> None
 def _vendor_specs() -> list[str]:
     """The libraries of the screen compile, from ``SCREEN_VENDOR_IMPORTS`` of ``screenCompile.ts``.
 
-    A ``dark`` entry is left out (STU-MAPS MAPS-1a D3, task 6291). It is only for an org with its own fact
-    (``studio_maps``), so the rules of every code-first org do not name it. MAPS-1b (task 6256) gives Mira
-    the rule of the map."""
+    It holds the two ``dark`` entries of the map too (STU-MAPS MAPS-1a D3, task 6291). They are only for an
+    org with the fact ``studio_maps``, so ``_STUDIO_MAP_RULES`` names them (MAPS-1b-iii, task 6432)."""
     import re
     from pathlib import Path
 
@@ -492,8 +491,7 @@ def _vendor_specs() -> list[str]:
            / "screenCompile.ts").read_text(encoding="utf-8")
     block = src[src.index("SCREEN_VENDOR_IMPORTS"):]
     block = block[:block.index("].map(")]
-    return [m.group(1) for line in block.splitlines() if "dark:" not in line
-            for m in [re.search(r'spec: "([^"]+)"', line)] if m]
+    return [m.group(1) for line in block.splitlines() for m in [re.search(r'spec: "([^"]+)"', line)] if m]
 
 
 def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop() -> None:
@@ -510,8 +508,9 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     # STU-FILE (dark): the file parts are in ``_STUDIO_FILE_RULES``, only for an org on STUDIO_FILE_UPLOAD_ORGS.
     assert [n for n in kit if n not in words] == ["FileField", "FileView"]
     libs = _vendor_specs()
-    assert len(libs) == 12 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
-    assert [lib for lib in libs if lib not in rules] == []
+    assert len(libs) == 14 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
+    # STU-MAPS (dark): the two map imports are in ``_STUDIO_MAP_RULES``, only for an org on MAPS_ORGS.
+    assert [lib for lib in libs if lib not in rules] == ["maplibre-gl", "@cc/ui/maps"]
     assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1320, "the rules keep to 1320 words (1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"
     # The code-first shape: objects in the manifest, the screen in a folder, a code view.
     assert "screens/<name>/index.tsx" in rules and '"block": "code"' in rules
@@ -1979,6 +1978,71 @@ def test_the_file_rule_is_only_for_an_org_on_the_upload_flag(card_mode: None, mo
         assert "FileView({door,object,record,field,value})" in rules
         assert tp.pack_rules(tp.PACKS["studio"]) == tp._STUDIO_FIRST_RULES
         monkeypatch.setitem(get_settings().__dict__, "studio_file_upload_orgs", "")
+        assert tp.pack_rules(found) == tp._STUDIO_CODE_FIRST_RULES
+    finally:
+        release_tenant(token)
+
+
+def test_the_map_rule_is_the_one_text_and_names_the_parts_the_route_and_the_save() -> None:
+    """STU-MAPS MAPS-1b D4 and MAPS-2 D10 (task 6432). ``_STUDIO_MAP_RULES`` is the text of the outside kit. Mutations:
+    write a second text in ``tool_packs.py``, drop a prop, or drop the ``longText`` field -> red."""
+    from acb_common.studio_map_rules import STUDIO_MAP_RULES
+
+    rule = tp._STUDIO_MAP_RULES
+    assert rule is STUDIO_MAP_RULES
+    assert len(rule.split()) <= 80, "MAPS-1b D4: the rule holds at most 80 words"
+    # The parts of the kit, with the two imports that the IMPORTS rule does not name.
+    for name in ("`@cc/ui/maps`", "`maplibre-gl`", "`MapView`", "`label`", "`height`", "`markers`", "`routes`",
+                 "`fit=", "`onMarkerClick`", "{id, lat, lng, label}", "`geo` field"):
+        assert name in rule, name
+    # The route of ``cc.maps.route``, through the hook of the kit, and the save shape of MAPS-2 D7.
+    assert "call `useRoute(points)`" in rule and "`RouteSummary`" in rule
+    for pair in ("`distance_m` in a `number`", "`duration_s` in a `duration`", "`line` in a `longText` field"):
+        assert pair in rule, pair
+    assert "Never load a map script or a tile URL." in rule
+
+
+def test_the_map_rule_is_only_for_an_org_on_the_maps_flag(card_mode: None, monkeypatch) -> None:
+    """STU-MAPS MAPS-1b D4 (task 6432), dark. The compile refuses the two map imports off the fact ``studio_maps``
+    (``MAPS_ORGS`` and ``STUDIO_CODE_FIRST_ORGS``), so an org off either flag reads no map word. Mutations: drop
+    ``_screen_maps_on`` from ``pack_rules``, give the rule to a pack off code first, or return after the file
+    rule -> red."""
+    from acb_common import maps_flag
+    from acb_common.db import bind_tenant, release_tenant
+
+    def no_map_word(text: str) -> bool:
+        return not re.search(r"\bmaps?\b|MapView|maplibre|useRoute|RouteSummary|onMarkerClick", text, re.I)
+
+    found, settings = tp.PACKS["studio-code"], get_settings()
+    monkeypatch.setattr(settings, "studio_code_first_orgs", "")
+    monkeypatch.setattr(settings, "maps_orgs", "")
+    monkeypatch.setattr(settings, "crm_map_orgs", "*")  # the tiles of the CRM open no import of a screen
+    monkeypatch.setitem(settings.__dict__, "studio_file_upload_orgs", "")
+    token = bind_tenant(ORG)
+    try:
+        assert no_map_word(tp.pack_rules(found))
+        monkeypatch.setattr(settings, "maps_orgs", ORG)
+        assert tp.pack_rules(found) == found.rules  # off the code-first flag: the rules of before
+        monkeypatch.setattr(settings, "studio_code_first_orgs", ORG)
+        assert tp.pack_rules(found) == tp._STUDIO_CODE_FIRST_RULES.rstrip() + "\n" + tp._STUDIO_MAP_RULES
+        assert tp.rules_for("studio-code") == tp.pack_rules(found)
+        assert tp.pack_rules(tp.PACKS["studio"]) == tp._STUDIO_FIRST_RULES
+        # The two dark rules together, each one once.
+        monkeypatch.setitem(settings.__dict__, "studio_file_upload_orgs", ORG)
+        both = tp.pack_rules(found)
+        assert both.count("\n- FILES. ") == 1 and both.count("\n- MAPS. ") == 1
+        monkeypatch.setitem(settings.__dict__, "studio_file_upload_orgs", "")
+        # Code first with maps off, for another org, and after a fault of the reader: no map word.
+        for orgs in ("", "another-org"):
+            monkeypatch.setattr(settings, "maps_orgs", orgs)
+            assert tp.pack_rules(found) == tp._STUDIO_CODE_FIRST_RULES and no_map_word(tp.pack_rules(found)), orgs
+        monkeypatch.setattr(settings, "maps_orgs", "*")
+        assert tp._STUDIO_MAP_RULES in tp.pack_rules(found)
+
+        def fault(_org: object) -> bool:
+            raise RuntimeError("no settings")
+
+        monkeypatch.setattr(maps_flag, "maps_on", fault)
         assert tp.pack_rules(found) == tp._STUDIO_CODE_FIRST_RULES
     finally:
         release_tenant(token)
