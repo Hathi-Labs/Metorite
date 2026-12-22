@@ -714,7 +714,7 @@ screen). The two tabs always list the same people.
 | Column | What it counts | Source |
 |---|---|---|
 | Questions asked | Member turns in the window: `role = 'user'`, the member as `author_email` in any case, `created_at` in the window, and `member_typed IS NOT FALSE` | `chat_message`, under FORCE RLS (`generated/04_policies.sql:200`) |
-| Days active | The India days in the window with one or more questions asked, or with one or more tasks that the member made by hand (`pm_tasks.created_by`, `source = 'manual'`). A copy of a recurring task is no hand act: only the first row of each `recurrence_id` counts | `chat_message`, `pm_tasks` |
+| Days active | The India days in the window with one or more questions asked, or with one or more tasks that the member made by hand (`pm_tasks.created_by`, `source = 'manual'`). A copy of a recurring task is no hand act: `pm_tasks.recurrence_copy` marks it, and the read leaves it out | `chat_message`, `pm_tasks` |
 | AI used | The credits that the Console attributed to the member in the window. Refusal rows do not count (`refusal_reason IS NULL`). It includes AI work that runs for the member in the background, such as the sorting of their mail (`decide_features.ask`, its `member` argument). So a member can show credits with 0 days active, and the footnote says so | `usage_event`, through `store.usage_by_member` (`store.py:1533`) |
 | Apps used | The number of distinct apps in which the member acted: `chat` for a question, `projects` for a task made by hand, and `studio` for a `build` step of a user tool (`user_tool_runs.member_email`, `phase = 'build'`). The names show on hover | `chat_message`, `pm_tasks`, `user_tool_runs` (FORCE RLS, `506_user_tool_runs.sql`) |
 | Last active | The India day (`YYYY-MM-DD`, never a time) of the latest question or task made by hand in the last 90 days. The 90-day bound keeps the read bounded by the org and a window. From ORG-USAGE-3, also `app_user.last_active_at`. "Not in 90 days" when there is none | `chat_message`, `pm_tasks`, `app_user` |
@@ -901,10 +901,10 @@ the slice adds no BFF file. The choices that the text below did not record:
   screen reader names "Sort by".
 - A copy of a recurring task is no hand act (fix round 2).
   `recurrence.spawn_successor` keeps the series creator as `created_by` and
-  stamps `now()`. So the read counts only the first row of each
-  `recurrence_id`. A series that "Stop repeating" detached loses that link,
-  so its old copies count again. The same holds when the first row of a
-  series is deleted. This is a known limit, and task 6272 fixes it.
+  stamps `now()`. So it marks each copy with `pm_tasks.recurrence_copy`, and
+  the read leaves a marked row out (task 6272, migration 794). The mark
+  survives "Stop repeating" and a delete of the first row. The migration
+  marked the old copies too.
 - A task that no person made by hand is no hand act (task 6270). A
   dispatched run (`run_agent`) and a sandbox call stamp `agent`, through
   `core.acting_task_source`. So the report does not count these tasks.

@@ -188,14 +188,12 @@ SELECT lower(m.author_email) AS email_key,
 #:
 #: A copy of a recurring task is no hand act (fix round 2). Each close of a
 #: recurring task makes the next copy (``recurrence.spawn_successor``): it
-#: carries ``source`` and ``recurrence_id``, keeps the series creator as
-#: ``created_by``, and takes ``created_at = now()``. So a member who made a
-#: weekly task months ago would show as active each week that a colleague
-#: closes it. The first row of a series is the hand act. Each later row of
-#: the same ``recurrence_id`` is a copy, and the statement leaves it out. The
-#: partial index ``idx_pm_tasks_recurrence`` serves the probe. A series that
-#: "Stop repeating" detached keeps no ``recurrence_id``, so its copies made
-#: before the stop count again: that is a known limit.
+#: carries ``source``, keeps the series creator as ``created_by``, and takes
+#: ``created_at = now()``. So a member who made a weekly task months ago would
+#: show as active each week that a colleague closes it. ``spawn_successor``
+#: marks each copy with ``recurrence_copy`` (task 6272), and the statement
+#: leaves it out. The mark survives "Stop repeating" and a delete of the
+#: first row. ``IS NOT TRUE`` counts a NULL as no copy.
 TASKS_SQL = """
 SELECT lower(t.created_by) AS email_key,
        COUNT(*) AS tasks,
@@ -205,11 +203,7 @@ SELECT lower(t.created_by) AS email_key,
  WHERE t.organization_id = CAST(:org AS uuid)
    AND t.source = 'manual'
    AND (CAST(:member AS text) IS NULL OR lower(t.created_by) = CAST(:member AS text))
-   AND (t.recurrence_id IS NULL
-        OR NOT EXISTS (SELECT 1 FROM pm_tasks f
-                        WHERE f.recurrence_id = t.recurrence_id
-                          AND f.organization_id = t.organization_id
-                          AND (f.created_at, f.id) < (t.created_at, t.id)))
+   AND t.recurrence_copy IS NOT TRUE
    AND t.created_at >= :lo
    AND t.created_at < :hi
  GROUP BY lower(t.created_by)
@@ -251,11 +245,7 @@ SELECT a.email_key AS email_key,
            AND t.source = 'manual'
            AND (CAST(:member AS text) IS NULL
                 OR lower(t.created_by) = CAST(:member AS text))
-           AND (t.recurrence_id IS NULL
-                OR NOT EXISTS (SELECT 1 FROM pm_tasks f
-                                WHERE f.recurrence_id = t.recurrence_id
-                                  AND f.organization_id = t.organization_id
-                                  AND (f.created_at, f.id) < (t.created_at, t.id)))
+           AND t.recurrence_copy IS NOT TRUE
            AND t.created_at >= :since
          GROUP BY lower(t.created_by)
         UNION ALL

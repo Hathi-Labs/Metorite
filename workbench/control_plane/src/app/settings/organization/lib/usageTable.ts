@@ -289,12 +289,18 @@ export function afterRead(
   return "error";
 }
 
-/** The words of a failed read: what happened, why, and what to do next. */
+/**
+ * The words of a failed read: what happened, why, and what to do next. A 200
+ * comes here only when its body has a shape that the tab cannot read, so the
+ * server is not busy (task 6272).
+ */
 export function readErrorText(status: number | null, hasReport: boolean): string {
   const why =
     status === null
       ? "The connection failed."
-      : `The server answered ${status}, so it may be busy or restarting.`;
+      : status === 200
+        ? "The server sent an answer that this page cannot read. Reload the page to get the latest version."
+        : `The server answered ${status}, so it may be busy or restarting.`;
   const now = hasReport ? " The table shows the last counts." : "";
   return `Could not load the usage counts. ${why}${now} Try again.`;
 }

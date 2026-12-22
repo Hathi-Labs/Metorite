@@ -253,6 +253,11 @@ describe("who sees the tab (h)", () => {
     expect(first).toContain("Could not load the usage counts.");
     expect(first).toContain("502");
     expect(first).toContain("Try again.");
+    expect(first).toContain("busy or restarting");
+    // Task 6272: a 200 with a body that the tab cannot read is no busy server.
+    const unread = readErrorText(200, false);
+    expect(unread).toContain("cannot read");
+    expect(unread).not.toContain("busy");
     expect(readErrorText(null, true)).toContain("The connection failed.");
     expect(readErrorText(null, true)).toContain("The table shows the last counts.");
   });
