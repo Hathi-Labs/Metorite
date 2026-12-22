@@ -256,14 +256,26 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     else go();
   };
 
+  /**
+   * True when the page still shows what the write `at` started from, or the page of the same record. The member can open
+   * another one while the card waits, and the end of the write must not replace it.
+   */
+  const stillOpen = (o: Open | null, id: string | null, at: number) => openRun.current === at || (!!id && o?.mode === "view" && o.form.id === id);
+
+  /** Show the ticket `id` after the write `at`, or the list when it is gone. A leave question of before is out of date. */
+  const showAfter = (form: TicketForm | null, id: string | null, at: number, reset: boolean) => {
+    if (openRun.current === at) setLeaving(null);
+    setOpen((o) => (!stillOpen(o, id, at) ? o
+      : form ? { mode: "view", form, before: form, v: (o?.v ?? 0) + 1, r: (o?.r ?? 0) + (reset ? 1 : 0) } : null));
+  };
+
   /** Read the list and the ticket `id` again after a write, and show the ticket. `reset` empties the reply box. */
-  const reopen = async (id: string | null, reset: boolean) => {
+  const reopen = async (id: string | null, reset: boolean, at: number) => {
     const fresh = await load();
     const record = id ? (fresh ?? []).find((r) => String(r.id) === id) as Record<string, unknown> | undefined : undefined;
     const form = record ? await readTicket(door, record) : null;
     setSamplesHidden(false);
-    if (form) show(form, reset);
-    else setOpen(null);
+    showAfter(form, id, at, reset);
   };
 
   /**
@@ -274,7 +286,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    * Each update also names `files`, so the platform keeps the time of the ticket that its card read, and refuses
    * the write when the ticket changed before Approve (`record_changed`).
    */
-  const checkFresh = async (typed: string): Promise<boolean> => {
+  const checkFresh = async (typed: string, at: number): Promise<boolean> => {
     if (!open?.form.id || !open.before) return true;
     const fresh = await load();
     if (!fresh) {
@@ -290,8 +302,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       return false;
     }
     if (changedSince(open.before, current)) {
-      if (current) show(current, true);
-      else setOpen(null);
+      showAfter(current, open.form.id, at, true);
       setNotice({ tone: "error", title: "This ticket changed. Check it, then try again.",
         text: ["Another member changed it after you opened it. Nothing is saved.", typed].filter(Boolean).join(" ") });
       return false;
@@ -313,17 +324,19 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       return;
     }
     const plan = savePlan(form, Date.now());
+    const at = openRun.current;
+    setLeaving(null);
     setBusy(true);
     setNotice(null);
     try {
-      if (!(await checkFresh("Your typed edits are not kept. Edit it again if it still needs your change."))) return;
+      if (!(await checkFresh("Your typed edits are not kept. Edit it again if it still needs your change.", at))) return;
       // One write: the ticket. On the live app it is one approval.
       const res = await run(plan);
       if (!res.ok) {
         setNotice(notSaved(res.message, ["Ticket", form.number].join(" ")));
         return;
       }
-      await reopen(form.id ?? createdId(res.data), true);
+      await reopen(form.id ?? createdId(res.data), true, at);
       setTried(false);
       setNotice({ tone: "success", title: ["Ticket", form.number, "is saved"].join(" ") });
     } catch {
@@ -347,16 +360,18 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       return;
     }
     if (!plan || left <= 0) return;
+    const at = openRun.current;
+    setLeaving(null);
     setBusy(true);
     setNotice(null);
     try {
-      if (!(await checkFresh(TYPED_LOST))) return;
+      if (!(await checkFresh(TYPED_LOST, at))) return;
       const res = await run(plan);
       if (!res.ok) {
         setNotice(notSaved(res.message, "The change"));
         return;
       }
-      await reopen(next.id ?? null, entry);
+      await reopen(next.id ?? null, entry, at);
       setNotice(done);
     } catch {
       setNotice({ tone: "error", title: "The change may not be saved", text: "The connection dropped. Open the queue to check, then try again." });
