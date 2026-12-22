@@ -69,7 +69,6 @@ Fences: ``tests/unit/test_map_tools.py``, ``tests/unit/test_map_tools_r8.py`` (R
 from __future__ import annotations
 
 import json
-import math
 import re
 import unicodedata
 import uuid
@@ -216,9 +215,8 @@ REFUSALS: dict[str, str] = {
                        "call. Never pick one. Ask the member which place {name} is. The member must write the place "
                        "with its state or its country. An area or a street is not in the table."),
     "place_after": ("Refused: the member wrote «{wrote}», and that does not fit «{resolved}». Never call again with "
-                    "«{place}» alone, because it gives the same wrong place. If the member named a state or a country, "
-                    "call again with it. If the member gave a list of places, pass each one as a point of this route. "
-                    "Else ask the member which place {name} is."),
+                    "«{place}» alone, because it gives the same wrong place. Call again with the state or the "
+                    "country that the member wrote, or ask the member which place {name} is."),
     "place_longer": ("Refused: the member did not write «{place}». The member wrote «{longer}», and that is another "
                      "place. Call again with the full name that the member wrote, or ask the member."),
     "place_not_said": ("Refused: the member did not write «{place}» in this message, so {name} is not a place "
@@ -357,7 +355,7 @@ async def _find_places(query: str) -> dict[str, Any] | str:
             continue
         matches.append({"lat": lat, "lng": lng, "label": label, "kind": str(row.get("kind") or ""),
                         "country": str(row.get("country") or ""),
-                        "postcode": str(row.get("postcode") or ""), "approximate": row.get("approximate") is not False})
+                        "state": str(row.get("state") or ""), "approximate": row.get("approximate") is not False})
     return {"matches": matches, "exact": got.get("exact") is True, "country_named": got.get("country_named") is True,
             "names": [str(n) for n in names] if isinstance(names, list) else [],
             "longer": [str(n) for n in longer] if isinstance(longer, list) else []}
@@ -424,8 +422,12 @@ def _region_said(part: str, raw_words: str, words: str) -> bool:
 
 #: The words that end a place name after a comma: "Gandhinagar, Jammu to Pune".
 _LINK_WORDS = frozenset(("and", "or", "to", "from", "by", "via", "in", "at", "on", "for", "is", "are", "the", "then", "with", "of", "not"))
-#: A city this near the resolved place does not contradict it: "Thane, Mumbai", in km.
-_NEAR_KM = 60.0
+#: The states of India and the countries that are also one city. In "Pune to Mumbai, Delhi to Agra", Delhi is
+#: the next place and not the state of Mumbai, so these never contradict a name.
+_CITY_REGIONS = frozenset(("IN-DL", "IN-CH", "IN-PY", "SG", "HK", "MO", "MC"))
+#: The most lookups of :func:`_contradiction` in one call of ``map_route``, and the text that it reads after a name.
+_MAX_MIDDLES = 5
+_AFTER_CHARS = 160
 
 
 def _words_after(names: list[str], longer: list[str], raw_words: str) -> list[str]:
@@ -438,7 +440,7 @@ def _words_after(names: list[str], longer: list[str], raw_words: str) -> list[st
 
     for name in sorted(longer, key=len, reverse=True):
         text = re.sub(found(name), "|", text, flags=re.IGNORECASE)
-    return [text[hit.end():] for name in dict.fromkeys(names) if plain_name(name)
+    return [text[hit.end():hit.end() + _AFTER_CHARS] for name in dict.fromkeys(names) if plain_name(name)
             for hit in re.finditer(found(name), text, flags=re.IGNORECASE)]
 
 
@@ -455,86 +457,44 @@ def _region_at(text: str, *, codes: bool) -> str:
     return ""
 
 
-async def _city_at(text: str) -> tuple[str, dict[str, Any], str] | str | None:
-    """``(words, answer, rest)`` of the city or the PIN that starts *text*, None for none, or a refusal. A short
-    name in small letters counts only for a city of India, because "can" is a city of Turkey."""
-    words: list[re.Match[str]] = []
-    for word in re.finditer(r"\S+", re.split(r"[,();:?!\n|]", text, maxsplit=1)[0]):
-        if len(words) == 3 or word.group(0).lower() in _LINK_WORDS or word.group(0) == "&":
-            break
-        words.append(word)
-    for last in reversed(words):
-        part = " ".join(text[:last.end()].split()).strip(" .'\"")
-        if not part:
-            continue
-        got = await _find_places(part)
-        if isinstance(got, str):
-            return got
-        if got["exact"] and any(m["country"] == "IN" or len(part) > 4 or part[0].isupper() for m in got["matches"]):
-            return part, got, text[last.end():]
-    return None
+async def _contradiction(same: list[str], found: dict[str, Any], middles: dict[str, bool]) -> str:
+    """The state or the country that the member wrote right after the name and that does not fit its one match,
+    or "" (fix rounds 2 and 3). It may also be a refusal of the lookup. From "Hyderabad, Pakistan to Karachi" the
+    model may not pass "Hyderabad".
 
-
-def _km(a: dict[str, Any], b: dict[str, Any]) -> float:
-    """About the distance of two near points, in km."""
-    east = (a["lng"] - b["lng"]) * math.cos(math.radians((a["lat"] + b["lat"]) / 2))
-    return 111.2 * math.hypot(a["lat"] - b["lat"], east)
-
-
-def _same_place(found: dict[str, Any], others: list[str]) -> bool:
-    """True when the city *found* is one of *others*, the names of the other points of the route."""
-    return bool({plain_name(n) for n in found["names"]} & {plain_name(n) for n in others})
-
-
-async def _contradiction(head: str, same: list[str], found: dict[str, Any], others: list[str]) -> str:
-    """What the member wrote after *head* that does not fit its one match, or "" (fix round 2). It may also be
-    a refusal of the lookup. From "Hyderabad, Pakistan to Karachi" the model may not pass "Hyderabad".
-
-    A state or a country right after the name must fit. A city or a PIN after a comma must be near the place,
-    or be another point of this route, or stand in a list of three: "from Pune, Delhi and Nagpur"."""
+    It asks no lookup, but for the part between of "Hyderabad, Sindh, Pakistan". *middles* keeps each such answer
+    for the whole call, at most :data:`_MAX_MIDDLES`."""
     match = found["matches"][0]
+    own = candidates(match["state"])[0]
     wrong = ""
     for after in _words_after(same, found["longer"], _member_words()):
         mark = re.match(r"\s*[,(]\s*", after)
         text = after[mark.end():] if mark else re.sub(r"^\s+(?:in\s+)?", "", after)
-        region = _region_at(text, codes=bool(mark))
-        # A PIN is one place, so a city after it never decides.
-        city = await _city_at(text) if (mark or region) and not match["postcode"] else None
-        if isinstance(city, str):
-            return city
-        step = re.match(r"([^,();:?!\n|]{1,40}),\s*", text) if mark and not region and city is None else None
+        region, middle = _region_at(text, codes=bool(mark)), ""
+        step = re.match(r"([^,();:?!\n|]{1,40}),\s*", text) if mark and not region else None
         if step and not _LINK_WORDS & set(step.group(1).lower().split()):
-            # "Hyderabad, Sindh, Pakistan": the table does not know the part between.
-            region = _region_at(text[step.end():], codes=True)
-        if region:
-            fit = await _find_places(f"{head}, {region}")
-            if isinstance(fit, str):
-                return fit
-            if fit["exact"] and match in fit["matches"]:
-                return ""
-        if city is None:
-            wrong = wrong or region
+            region, middle = _region_at(text[step.end():], codes=True), plain_name(step.group(1))
+        state, country = candidates(region)
+        if not region or {state, country} & _CITY_REGIONS:
             continue
-        words, place, rest = city
-        if _same_place(place, others):
-            continue
-        # "Delhi" is a state and a city. "Pakistan" is no city of India, so it never stands in a list.
-        if region and not any(m["country"] == "IN" for m in place["matches"]):
-            wrong = wrong or region
-            continue
-        # "Pune Delhi distance" names two places. Only a mark ties the second one to the first.
-        if not mark or any(_km(match, m) <= _NEAR_KM for m in place["matches"]):
-            continue
-        link = re.match(r"\s*(?:,\s*(?:and\s+|or\s+)?|and\s+|or\s+|&\s*)", rest, flags=re.IGNORECASE)
-        third = await _city_at(rest[link.end():]) if link else None
-        if isinstance(third, str):
-            return third
-        if third is None or _same_place(third[1], others):
-            wrong = wrong or words
+        if (state and state == own) or (country and country == match["country"]):
+            return ""
+        if middle:
+            # The region of "Mumbai, Bangalore, Karnataka" is that of the city between. "Sindh" is no city.
+            if middle not in middles:
+                if len(middles) >= _MAX_MIDDLES:
+                    continue
+                got = await _find_places(middle)
+                if isinstance(got, str):
+                    return got
+                middles[middle] = got["exact"] and bool(got["matches"])
+            if middles[middle]:
+                continue
+        wrong = wrong or region
     return wrong
 
 
-async def _member_place(query: str, name: str, others: list[str]) -> dict[str, Any] | str:
+async def _member_place(query: str, name: str, middles: dict[str, bool]) -> dict[str, Any] | str:
     """The one place *query* of a route point, or a refusal. Its name must be in the member's words of this
     turn, by its old or its new name. A part that the member did not write leaves the query, so the model never
     decides which of two places the member means. The place must then fit the whole text of the model too
@@ -569,7 +529,7 @@ async def _member_place(query: str, name: str, others: list[str]) -> dict[str, A
             return whole_text
         if not whole_text["exact"] or match not in whole_text["matches"]:
             return _refusal("place_conflict", resolved=match["label"], place=_clean(query, LABEL_CHARS), name=name)
-    wrong = await _contradiction(head, same, found, others)
+    wrong = await _contradiction(same, found, middles)
     if wrong.startswith("Refused:"):
         return wrong
     if wrong:
@@ -901,21 +861,15 @@ async def show_map(markers: str = "", title: str = "", basemap: str = "", region
 # ── map_route: a road route (STU-MAPS MAPS-2 slice B, task 6297, D9) ────────────────────────────
 
 
-def _other_names(raws: list[Any], own: int) -> list[str]:
-    """The place names of the points of a route, without the point *own*."""
-    names = [_place_name(point) for n, raw in enumerate(raws) if n != own and isinstance(point := _parsed(raw, dict), dict)]
-    return [_PLACE_PARTS.split(name)[0].strip() for name in names if name]
-
-
-async def _route_point(raw: Any, name: str, numbers: list[tuple[Decimal, int]], others: list[str]) -> dict[str, Any] | str:
+async def _route_point(raw: Any, name: str, numbers: list[tuple[Decimal, int]], middles: dict[str, bool]) -> dict[str, Any] | str:
     """One point of a route, checked, or a refusal. Its numbers, or its place name, must be in the
-    member's words. *others* holds the place names of the other points."""
+    member's words. *middles* is the store of :func:`_contradiction` for this call."""
     point = _parsed(raw, dict)
     if point is None or point is ...:
         return _refusal("bad_route_point", name=name)
     place = _place_name(point)
     if place:
-        match = await _member_place(place, name, others)
+        match = await _member_place(place, name, middles)
         return match if isinstance(match, str) else {**_place_marker(match), "kind": match["kind"]}
     lat = _coordinate(point.get("lat"), -90.0, 90.0)
     lng = _coordinate(point.get("lng", point.get("lon")), -180.0, 180.0)
@@ -1020,18 +974,18 @@ async def map_route(from_point: str = "", to_point: str = "", stops: str = "", m
         return _refusal("bad_mode")
     numbers = member_numbers(_member_words())
     listed = _parsed(stops, list)
-    raws = [from_point, to_point, *(listed if isinstance(listed, list) else ())]
-    start = await _route_point(from_point, "from_point", numbers, _other_names(raws, 0))
+    middles: dict[str, bool] = {}
+    start = await _route_point(from_point, "from_point", numbers, middles)
     if isinstance(start, str):
         return start
-    end = await _route_point(to_point, "to_point", numbers, _other_names(raws, 1))
+    end = await _route_point(to_point, "to_point", numbers, middles)
     if isinstance(end, str):
         return end
     between: list[dict[str, Any]] = []
     if listed is ... or (listed is not None and len(listed) > MAX_ROUTE_STOPS):
         return _refusal("bad_stops", cap=MAX_ROUTE_STOPS)
     for number, raw in enumerate(listed or (), start=1):
-        point = await _route_point(raw, f"stop {number}", numbers, _other_names(raws, number + 1))
+        point = await _route_point(raw, f"stop {number}", numbers, middles)
         if isinstance(point, str):
             return point
         between.append(point)

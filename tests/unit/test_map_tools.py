@@ -987,11 +987,6 @@ async def test_a_route_mixes_a_pin_code_and_numbers(places, cards) -> None:
     ("Hyderabad (PK) to Mumbai", "Hyderabad", "wrote «Hyderabad, PK»"),
     ("from Hyderabad in Pakistan to Mumbai", "Hyderabad", "wrote «Hyderabad, Pakistan»"),
     ("hyderabad pakistan to mumbai", "Hyderabad", "wrote «Hyderabad, pakistan»"),
-    ("Gandhinagar, Jammu to Mumbai", "Gandhinagar", "wrote «Gandhinagar, Jammu»"),
-    ("gandhinagar, jammu to mumbai", "Gandhinagar", "wrote «Gandhinagar, jammu»"),
-    ("between Gandhinagar, Jammu and Mumbai", "Gandhinagar", "pass each one as a point"),
-    ("Gandhinagar, 180004 to Mumbai", "Gandhinagar", "wrote «Gandhinagar, 180004»"),
-    ("Salem, Oregon to Mumbai", "Salem", "wrote «Salem, Oregon»"),
 ])
 async def test_a_route_refuses_a_place_that_the_member_did_not_settle(places, cards, words, start, expect) -> None:
     """Done-when 6. The model never decides which place the member means. Mutation: skip ``_said``, keep each
@@ -1039,6 +1034,12 @@ async def test_a_part_of_the_model_that_fits_the_place_does_not_stop_a_route(pla
     ("how far is Mumbai from Pune, Delhi and Nagpur?", ["Mumbai", "Pune"]),
     ("how far is Mumbai from Pune, Jaipur, Nagpur?", ["Mumbai", "Pune"]),
     ("Pune Delhi distance", ["Pune", "Delhi"]),
+    ("Distance from Pune to Mumbai, Delhi to Agra", ["Pune", "Mumbai"]),
+    ("Pune to Mumbai, Bangalore to Chennai", ["Pune", "Mumbai"]),
+    ("Pune to Mumbai, Nashik to Surat", ["Pune", "Mumbai"]),
+    ("Mumbai to Pune, Best route?", ["Pune", "Mumbai"]),
+    ("Pune, Best route? to Mumbai", ["Pune", "Mumbai"]),
+    ("Pune to Mumbai, Bangalore, Karnataka to Chennai", ["Pune", "Mumbai"]),
     ("Pune, Maharashtra to Mumbai, India", ["Pune", "Mumbai"]),
     ("Thane, Mumbai to Pune", ["Thane", "Pune"]),
     ("the road from Pune, Singapore", ["Pune", "Singapore, SG"]),
@@ -1050,13 +1051,35 @@ async def test_a_part_of_the_model_that_fits_the_place_does_not_stop_a_route(pla
     ("distance from 411001 to 174001", ["411001", "174001, Bilaspur (HP), Himachal Pradesh"]),
 ])
 async def test_a_list_of_places_of_the_member_still_gives_a_route(places, cards, words, points) -> None:
-    """Fix round 2. A comma also stands between two stops. Mutation: refuse each city after a comma, or drop
-    the other points, the near city or the list of three -> red."""
+    """Fix rounds 2 and 3. A comma also stands between two places. Mutation: refuse a city after a comma, empty
+    ``_CITY_REGIONS`` or skip the lookup of the part between -> red."""
     first, *stops, last = points
     with _run(words):
         text = await mt.map_route(from_point=_at(first), to_point=_at(last),
                                   stops=json.dumps([{"place": p} for p in stops]))
     assert text.startswith("Route shown"), text
+
+
+@pytest.mark.parametrize(("words", "most"), [
+    ("Pune to Mumbai\n" + "Pune, Nashik\n" * 150, 2),
+    ("Pune to Mumbai\n" + "Pune, Best Traders, Karnataka\n" * 150, 3),
+    ("Pune to Mumbai\n" + "".join(f"Pune, Nagpur, Karnataka\nPune, Zed{n}, Mars\n" for n in range(150)), 3),
+    ("Pune to Mumbai\n" + "".join(f"Pune, Zed{n}, Karnataka\n" for n in range(700)), 7),
+], ids=["cities", "one-part", "a-city-between", "many-parts"])
+async def test_the_words_after_a_name_cost_few_lookups(places, cards, words, most) -> None:
+    """Fix round 3. Two lookups are the two points. Mutation: ask for each row, or drop the cap -> red."""
+    with _run(words):
+        await mt.map_route(from_point=_at("Pune"), to_point=_at("Mumbai"))
+    assert len(_asked(places, "/maps/place")) <= most
+
+
+def test_the_regions_that_are_also_a_city() -> None:
+    """Each state of India whose name is a city of India is in ``_CITY_REGIONS``, by the table."""
+    from acb_skills.map_regions import STATES
+    from gateway import places_data as pd
+
+    cities = {key for key, name in STATES.items() if any(c.country_code == "IN" for c in pd.named_cities(name))}
+    assert cities == {key for key in mt._CITY_REGIONS if key.startswith("IN-")}
 
 
 async def test_the_refusal_of_a_country_of_the_model_says_what_works(places, cards) -> None:
