@@ -173,7 +173,8 @@ def test_the_template_lines():
     app = _names(_read(ENV / "app.env.template"))
     assert app["ASSISTANT_PROFILE_ENABLED"] == "{{var:DEMO_AI_ON}}"
     assert app["ASSISTANT_PROFILE_ORGS"] == "{{var:DEMO_AI_ORGS}}"
-    assert app["ASSISTANT_CHAT_SUMMARY_ORGS"] == "{{var:DEMO_AI_ORGS}}"
+    # Task 6439: the demo AI org joins the list of the metadata key once.
+    assert app["ASSISTANT_CHAT_SUMMARY_ORGS"] == "{{var:CHAT_SUMMARY_ORGS}}"
     assert app["EMAIL_INSIGHTS"] == "{{var:DEMO_AI_ON}}"
     assert app["EMAIL_INSIGHTS_ORGS"] == "{{var:DEMO_AI_ORGS}}"
     assert app["JOB_QUEUE"] == "{{var:DEMO_AI_ON}}"

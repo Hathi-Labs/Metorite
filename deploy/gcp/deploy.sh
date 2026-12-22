@@ -18,6 +18,9 @@
 #      5b. the deployment key of the Console (cc_key.sh, task 5999), only
 #          with aroh-cc-deployment-key=on, then the env files again,
 #   6. the two Next.js builds, as acb, when the commit changed,
+#      6b. the street map file (task 6441): the pin of this commit names its
+#          parts, and the placement moves the checked file to the shared
+#          folder. It prints AROH-STREET-MAP, and a failure never stops it,
 #   7. the services, in order, each waited for. The MCP edge starts right
 #      after the gateway (CONN-11d, task 6375), and its failure stops the
 #      deploy, unless the metadata key aroh-edge-required is `off`. Its
@@ -286,6 +289,44 @@ build_next() {  # DIR NAME
 say "6. The Next.js builds"
 build_next "$APP/workbench/control_plane" "the app"
 build_next "$APP/workbench/operator_console" "the operator console"
+
+# ── 6b. The street map (task 6441) ──────────────────────────────────────────
+# The pin deploy/gcp/street_map.json of the ROOT clone names the parts of the
+# street map file and their SHA-256. scripts/street_map_place.py checks each
+# one and moves the whole file to $AROH_STREET_MAP (lib.sh) in one rename. The
+# gateway reads that path (MAPS_PMTILES_PATH of app.env.template). It runs as
+# acb, as step 4c does, so root never writes through a path that acb can
+# change, and the gateway (User=acb) can read the file. It runs before the
+# gateway starts: step 7 at a boot, the candidates of release.sh in a release.
+# A file of the same pin stays, and the stamp beside it spares a new hash.
+#   - The pin says `unpublished` (exit 3): AROH-STREET-MAP state=skipped.
+#   - Any failure: AROH-STREET-MAP state=failed rc=N. The deploy goes on, and
+#     the file that was there stays (no file: each tile answers 503).
+say "6b. The street map"
+map_dir="${AROH_STREET_MAP%/*}"
+map_err="$AROH_RUN/street-map.err"
+: > "$map_err"
+map_rc=0
+map_out=""
+if ! as_acb mkdir -p "$map_dir" 2>>"$map_err"; then
+  map_rc=90
+elif [ -L "$AROH_SHARED" ] || [ -L "$map_dir" ]; then
+  printf '6b: %s or its parent is a symlink\n' "$map_dir" >> "$map_err"
+  map_rc=91
+else
+  as_acb chmod 0755 "$map_dir" 2>>"$map_err" || true
+  map_out="$(as_acb timeout -k 30 2400 /usr/bin/python3 -I "$SRC/scripts/street_map_place.py" \
+    "$GCP_DIR/street_map.json" "$AROH_STREET_MAP" </dev/null 2>>"$map_err" | tail -n 1)" || map_rc=$?
+fi
+if { [ "$map_rc" = 0 ] || [ "$map_rc" = 3 ]; } && [[ "$map_out" == "AROH-STREET-MAP state="* ]]; then
+  printf '%s\n' "$map_out"
+else
+  [ "$map_rc" != 0 ] || map_rc=92
+  cat "$map_err" >&2 || true
+  printf 'AROH-STREET-MAP state=failed rc=%s\n' "$map_rc"
+  note "6b: the street map placement failed (exit $map_rc). The map stays as it was. The deploy goes on."
+fi
+
 fi  # phase != after: steps 1 to 6
 
 if [ "$phase" = build ]; then

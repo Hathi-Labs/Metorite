@@ -722,11 +722,13 @@ _CREDENTIAL_CASCADES: dict[str, tuple[str, ...]] = {
     # reaches a shared row only while its user_id is the leaver, until SM-8
     # leaves a shared row out of the member scope (shared_mailbox.md §4.2).
     # WS-17 SG-2 adds `email_signature_settings`, the signature mode of the
-    # mailbox.
+    # mailbox. WS-MIQ MIQ-2 adds `email_attachment_texts`, the stored text of
+    # each file.
     "email_accounts": (
         "crm_auto_lead_cursors",
         "email_actions", "email_ai_drafts", "email_assistant_settings",
-        "email_attachments", "email_cold_senders", "email_contacts",
+        "email_attachment_texts", "email_attachments", "email_cold_senders",
+        "email_contacts",
         "email_embeddings", "email_executed_rules", "email_folders",
         "email_insights", "email_knowledge", "email_learned_patterns",
         "email_mailbox_grants", "email_mailbox_member_prefs", "email_messages",

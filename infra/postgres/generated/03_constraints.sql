@@ -807,6 +807,18 @@ ALTER TABLE email_assistant_settings ADD CONSTRAINT email_assistant_settings_org
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS email_assistant_settings_org_idx ON email_assistant_settings (organization_id);
 
+-- email_attachment_texts
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM email_attachment_texts WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: email_attachment_texts still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE email_attachment_texts ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE email_attachment_texts ADD CONSTRAINT email_attachment_texts_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS email_attachment_texts_org_idx ON email_attachment_texts (organization_id);
+
 -- email_attachments
 DO $$
 BEGIN
