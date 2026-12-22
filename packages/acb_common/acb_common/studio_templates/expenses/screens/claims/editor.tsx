@@ -252,8 +252,10 @@ function ReceiptsEditor(props: Pick<EditorProps, "form" | "door" | "picking" | "
         {pickError ? <p role="alert" className="text-xs text-destructive">{pickError}</p> : null}
         {canPick ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button variant="secondary" size="sm" icon="Paperclip" loading={picking} disabled={picking || full} onClick={onPick}>Add a receipt</Button>
-            {picking ? <Button variant="ghost" size="sm" onClick={onSkipPick}>Skip this file</Button> : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="secondary" size="sm" icon="Paperclip" loading={picking} disabled={picking || full} onClick={onPick}>Add a receipt</Button>
+              {picking ? <Button variant="ghost" size="sm" onClick={onSkipPick}>Skip this file</Button> : null}
+            </div>
             <span className="text-xs text-muted-foreground">
               {picking ? "You can save when the file is here, or skip it." : full ? `A claim holds up to ${MAX_RECEIPTS} receipts.` : form.receipts.length > savedCount ? "A new receipt is kept when you save the claim." : ""}
             </span>
