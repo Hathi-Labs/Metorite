@@ -136,10 +136,12 @@ def refusal(spec: str, importer: str, files: Mapping[str, Any], policy: ImportPo
             # (``is_screen_source``), so the import finds no file. Name the rule and the rename.
             dotted = [part for part in base.split("/") if part.startswith(".")]
             if dotted:
-                renamed = "/".join(part.lstrip(".") for part in base.split("/"))
+                parts = [part.lstrip(".") for part in base.split("/")]
+                # A name of dots only has no rename to show (PR 4764 review nit).
+                example = f', such as "{"/".join(parts)}"' if all(parts) else ""
                 return (f'The file "{spec}" has a name that starts with a dot ("{dotted[0]}"). '
                         "A screen never runs such a file. "
-                        f'Rename it without the dot, such as "{renamed}", and import the new name.')
+                        f"Rename it without the dot{example}, and import the new name.")
         return f'The file "{spec}" is not a file of this screen.'
     if spec in policy.runtime or (vendors and spec in libraries):
         return None

@@ -236,7 +236,7 @@ export function withoutVet(door: StudioDataDoor): StudioDataDoor {
 }
 
 export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk, walkViews = false, pickWords }: CustomScreenProps) {
-  const [nonce] = useState(newBridgeNonce);
+  const [nonce, setNonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
   // STU-CF-R4: a preview door gives its sample member. The real door has none, so the member is the session.
   const { access } = useAccess();
@@ -282,9 +282,10 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const [deadJob, setDeadJob] = useState<ScreenJob | null>(null);
   // Task 5566: the frame that the shell moved with a plain move, in a browser with no `moveBefore`
   // (`lib/shell/pageHost.ts`). The browser reloads it, so its `left` and its second `load` are the move and not an
-  // escape. The block mounts a fresh frame, and the bridge never answers the moved one again.
+  // escape. The block takes a NEW nonce, so it compiles and mounts a fresh frame, and a late `left` of the moved
+  // frame names the old nonce, which the bridge refuses (PR 4764 review P1: `acceptsFrameLeft` checks the nonce, not
+  // the source). The bridge never answers the moved frame again.
   const movedRef = useRef<HTMLIFrameElement | null>(null);
-  const [remount, setRemount] = useState(0);
   const getFrame = useCallback(() => {
     const f = frameRef.current;
     return f && !watch.isDead(f) && f !== movedRef.current ? f : null;
@@ -295,7 +296,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
       const host = (e as CustomEvent<PageHostMoveDetail>).detail?.host;
       if (!f || !host || !host.contains(f) || watch.isDead(f)) return;
       movedRef.current = f;
-      setRemount((n) => n + 1);
+      setNonce(newBridgeNonce());
     };
     window.addEventListener(PAGE_HOST_MOVE, onMove);
     return () => window.removeEventListener(PAGE_HOST_MOVE, onMove);
@@ -508,7 +509,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   }
   return (
     <div data-screen-state="ready" data-screen-id={screenId}>
-      <SandboxedHtml key={`${remount}|${state.html}`} html={state.html} kind="screen" maps={state.maps} iconNames={state.icons} iframeRef={frameRef} onFrameLoad={onFrameLoad} />
+      <SandboxedHtml key={state.html} html={state.html} kind="screen" maps={state.maps} iconNames={state.icons} iframeRef={frameRef} onFrameLoad={onFrameLoad} />
       {/* STU-FILE Q6: the picker of this page. The frame never holds it. */}
       {uploads ? <input ref={pickInput} type="file" tabIndex={-1} aria-hidden="true" className="sr-only" data-screen-pick-input="" /> : null}
       {uploads && offer ? (

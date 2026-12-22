@@ -35,7 +35,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { movePageHost } from "@/lib/shell/pageHost";
+import { pageHostRef } from "@/lib/shell/pageHost";
 import { useSession } from "next-auth/react";
 import { useChatScope, useChatSignOutClear } from "@/hooks/useChatSessions";
 import Sidebar, { NeedsCount } from "@/components/Sidebar";
@@ -247,13 +247,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   // Task 4807: the one host of the page, and the ref that puts it in a frame's `<main>`.
   const [pageHost] = useState(makePageHost);
-  const holdPage = useCallback(
-    (main: HTMLElement | null) => {
-      // Task 5566: `movePageHost` keeps a custom screen running over the move (`lib/shell/pageHost.ts`).
-      if (main && pageHost) movePageHost(main, pageHost);
-    },
-    [pageHost],
-  );
+  // Task 5566: the ref parks the host before React removes the old `<main>`, and the moves keep a custom screen
+  // running over a switch of layout (`lib/shell/pageHost.ts`).
+  const holdPage = useMemo(() => pageHostRef(pageHost), [pageHost]);
 
   const openDrawer = useCallback((content: ReactNode, kind: DrawerKind = "sheet") => {
     setDrawerContent(content);

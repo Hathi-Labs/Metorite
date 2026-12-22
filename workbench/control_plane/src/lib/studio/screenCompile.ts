@@ -297,11 +297,13 @@ export function resolveScreenImport(spec: string, importer: string, files: Scree
       // `draftScreens.ts`), so the import finds no file. Name the rule and the rename.
       const dotted = base.split("/").filter((part) => part.startsWith("."));
       if (dotted.length > 0) {
-        const renamed = base.split("/").map((part) => part.replace(/^\.+/, "")).join("/");
+        const parts = base.split("/").map((part) => part.replace(/^\.+/, ""));
+        // A name of dots only has no rename to show (PR 4764 review nit).
+        const example = parts.every(Boolean) ? `, such as "${parts.join("/")}"` : "";
         return {
           kind: "refused",
           why: `The file "${spec}" has a name that starts with a dot ("${dotted[0]}"). A screen never runs such a file. `
-            + `Rename it without the dot, such as "${renamed}", and import the new name.`,
+            + `Rename it without the dot${example}, and import the new name.`,
         };
       }
     }

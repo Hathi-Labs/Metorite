@@ -2,14 +2,16 @@
  * The frame of a custom screen over a move of the page, a theme switch and the keyboard (task 5566).
  *
  * It uses the stubbed harness of `e2e/studio-pick-file.spec.ts`: no dev server, and `page.route` serves one origin.
- * The host page bundles the REAL `CustomScreen`, the REAL runtime asset of a screen, and the REAL `movePageHost` of
- * the shell (`lib/shell/pageHost.ts`). The page draws the cell in a host node, as `AppShell` does (task 4807), and a
- * test moves that host from one `<main>` to the other, as a resize from 1440 px to 390 px does.
+ * The host page bundles the REAL `CustomScreen`, the REAL runtime asset of a screen, and the REAL `pageHostRef` of
+ * the shell (`lib/shell/pageHost.ts`). The page has the shape of `AppShell` (task 4807): the page draws in a host
+ * node, the desktop layout is a `<div>` and the phone layout a Fragment, and each holds a `<main>` whose ref takes the
+ * host. A switch makes React remove the old tree, with its `<main>`, before it gives the new `<main>` to the ref (PR
+ * 4764 review P0), as a resize from 1440 px to 390 px does.
  *
- * 1. A move with `moveBefore` keeps the screen running and what the member typed.
- * 2. A browser with no `moveBefore` reloads the frame on the move. The screen then mounts a fresh frame, and the page
- *    shows no false "left its frame" refusal. A plain `appendChild` with no notice still shows the refusal: the
- *    control case proves that the test sees the bug.
+ * 1. A switch with `moveBefore` keeps the screen running and what the member typed, there and back.
+ * 2. A browser with no `moveBefore` reloads the frame on the move. The screen then mounts a fresh frame with a new
+ *    nonce, and the page shows no false "left its frame" refusal. The control case runs the ref of `<main>` from
+ *    before the fix on the same switch, and it shows the refusal: the test sees the bug.
  * 3. A theme switch repaints the ground of the frame.
  * 4. Tab reaches a control of the screen, and the control draws a focus ring.
  */
@@ -45,52 +47,44 @@ const SCREEN = {
 };
 
 const HARNESS = `
-import { createElement as h, useEffect, useState } from "react";
+import { createElement as h, Fragment, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { ThemeProvider, useTheme } from "next-themes";
 import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
 import { createRealDoor } from "@/lib/studio/realDoor";
-import { movePageHost } from "@/lib/shell/pageHost";
+import { pageHostRef } from "@/lib/shell/pageHost";
 import { __setStudioCodeFirstForTests } from "@/lib/shell/shellPrefs";
 
 __setStudioCodeFirstForTests(true);
 const H = window.__harness;
 const door = createRealDoor({ packageId: H.pkg, actions: [] });
-// The host of the page, as AppShell makes it (task 4807): drawn once, through a portal, and moved between mains.
+// The host of the page, as AppShell makes it (task 4807): drawn once, through a portal, and held by the <main> of
+// the layout that shows. "old" is the ref of main before task 5566: a plain appendChild when the main mounts.
 const host = document.createElement("div");
 host.setAttribute("data-shell-page", "");
 host.style.display = "contents";
-window.__move = (to, how) => {
-  const main = document.getElementById(to);
-  if (how === "raw") { main.appendChild(host); return; }
-  if (how === "plain") {
-    const keep = Element.prototype.moveBefore;
-    Element.prototype.moveBefore = undefined;
-    try { movePageHost(main, host); } finally { Element.prototype.moveBefore = keep; }
-    return;
-  }
-  movePageHost(main, host);
-};
+const oldRef = (main) => { if (main && host.parentNode !== main) main.appendChild(host); };
 function Theme() {
   const { setTheme } = useTheme();
   useEffect(() => { window.__setTheme = setTheme; }, [setTheme]);
   return null;
 }
-function Page() {
-  const [ready, setReady] = useState(false);
-  useEffect(() => { document.getElementById("wide").appendChild(host); setReady(true); }, []);
+function Shell() {
+  const [phone, setPhone] = useState(false);
+  useEffect(() => { window.__phone = setPhone; }, []);
+  const hold = useMemo(() => (H.mode === "old" ? oldRef : pageHostRef(host)), []);
   const cell = h("section", { id: "c-notes", className: "rounded-xl border border-border bg-card p-3" },
     h(ScreenCellBoundary, null, h(CustomScreen, { screenId: "c-notes", files: H.files, door, onNavigate: () => undefined })));
-  return h("div", null,
-    h(Theme),
-    h("button", { id: "before" }, "Before the screen"),
-    h("main", { id: "wide", className: "p-3" }),
-    h("main", { id: "narrow", className: "p-3", style: { maxWidth: "390px" } }),
-    ready ? createPortal(cell, host) : null);
+  // The SAME shape as AppShell: the desktop layout is a div, the phone layout a Fragment, so a switch makes React
+  // remove the old tree with its main before it gives the new main to the ref.
+  const frame = phone
+    ? h(Fragment, null, h("nav", null, "phone bar"), h("main", { ref: hold, id: "narrow", className: "p-3" }))
+    : h("div", { "data-app-shell": "" }, h("aside", null, "sidebar"), h("main", { ref: hold, id: "wide", className: "p-3" }));
+  return h(Fragment, null, h(Theme), h("button", { id: "before" }, "Before the screen"), frame, createPortal(cell, host));
 }
 createRoot(document.getElementById("root")).render(
-  h(ThemeProvider, { attribute: "class", defaultTheme: "dark", enableSystem: false }, h(Page)),
+  h(ThemeProvider, { attribute: "class", defaultTheme: "dark", enableSystem: false }, h(Shell)),
 );
 `;
 
@@ -122,12 +116,12 @@ test.beforeAll(async () => {
   assets["/host.css"] = { body: runtime.css, type: "text/css" };
 });
 
-async function open(page: Page): Promise<void> {
+async function open(page: Page, mode: "new" | "old" = "new"): Promise<void> {
   await page.setViewportSize({ width: 1100, height: 900 });
   await page.route(`${ORIGIN}/**`, async (route) => {
     const u = new URL(route.request().url());
     if (u.pathname === "/") {
-      const data = JSON.stringify({ pkg: PKG, files: SCREEN }).replace(/</g, "\\u003c");
+      const data = JSON.stringify({ pkg: PKG, files: SCREEN, mode }).replace(/</g, "\\u003c");
       const html =
         `<!doctype html><html class="dark"><head><meta charset="utf-8"><link rel="stylesheet" href="/host.css">` +
         `<style>:root{color-scheme:dark;\n${appTokenCss(THEME, "dark", "  ", "classic")}\n}</style></head>` +
@@ -155,21 +149,39 @@ const REFUSAL = /leave its frame/;
 
 test.describe.configure({ timeout: 120_000 });
 
-test("a move of the page with moveBefore keeps the screen running and what the member typed", async ({ page }) => {
+type Win = { __phone: (on: boolean) => void; __setTheme: (m: string) => void };
+
+/**
+ * The switch of a resize or a turned tablet: the phone layout takes the place of the desktop one, or back. `plain`
+ * takes `moveBefore` away for the rest of the test, as in a browser that has none, such as an older Safari.
+ */
+async function turn(page: Page, phone: boolean, plain = false): Promise<void> {
+  await page.evaluate(({ phone, plain }) => {
+    if (plain) (Element.prototype as unknown as { moveBefore?: unknown }).moveBefore = undefined;
+    (window as unknown as Win).__phone(phone);
+  }, { phone, plain });
+}
+
+test("a switch to the phone layout and back keeps the screen running and what the member typed", async ({ page }) => {
   await open(page);
   const frame = await frameOf(page);
   await frame.locator("[data-in]").fill("half a note");
-  await page.evaluate(() => (window as unknown as { __move: (to: string, how?: string) => void }).__move("narrow"));
+  await turn(page, true);
   await page.waitForTimeout(3_000);
   await expect(page.locator("#narrow #c-notes iframe")).toHaveCount(1);
   await expect(page.locator("#c-notes")).not.toContainText(REFUSAL);
   await expect(frame.locator("[data-in]")).toHaveValue("half a note");
+  await turn(page, false);
+  await page.waitForTimeout(3_000);
+  await expect(page.locator("#wide #c-notes iframe")).toHaveCount(1);
+  await expect(page.locator("#c-notes")).not.toContainText(REFUSAL);
+  await expect(frame.locator("[data-in]")).toHaveValue("half a note");
 });
 
-test("with no moveBefore, a move mounts a fresh frame and shows no false refusal", async ({ page }) => {
+test("with no moveBefore, a switch mounts a fresh frame and shows no false refusal", async ({ page }) => {
   await open(page);
   await frameOf(page);
-  await page.evaluate(() => (window as unknown as { __move: (to: string, how?: string) => void }).__move("narrow", "plain"));
+  await turn(page, true, true);
   // The beat limit of a frame is 9 s, so a refusal of the old frame would show by now.
   await page.waitForTimeout(11_000);
   await expect(page.locator("#c-notes")).not.toContainText(REFUSAL);
@@ -178,10 +190,10 @@ test("with no moveBefore, a move mounts a fresh frame and shows no false refusal
   await expect(fresh.locator("[data-out]")).toHaveAttribute("data-out", "!");
 });
 
-test("the control: a plain move with no notice still shows the refusal, so the cases above see the bug", async ({ page }) => {
-  await open(page);
+test("the control: the ref of main before the fix shows the refusal on the same switch, so the cases above see the bug", async ({ page }) => {
+  await open(page, "old");
   await frameOf(page);
-  await page.evaluate(() => (window as unknown as { __move: (to: string, how?: string) => void }).__move("narrow", "raw"));
+  await turn(page, true);
   await expect(page.locator("#c-notes")).toContainText(REFUSAL, { timeout: 15_000 });
 });
 
@@ -190,10 +202,10 @@ test("a theme switch repaints the ground of the frame", async ({ page }) => {
   const frame = await frameOf(page);
   const ground = () => frame.evaluate(() => getComputedStyle(document.body).backgroundColor);
   const dark = await ground();
-  await page.evaluate(() => (window as unknown as { __setTheme: (m: string) => void }).__setTheme("light"));
+  await page.evaluate(() => (window as unknown as Win).__setTheme("light"));
   await expect.poll(ground, { timeout: 10_000 }).not.toBe(dark);
   expect(await ground()).toBe("rgb(255, 255, 255)");
-  await page.evaluate(() => (window as unknown as { __setTheme: (m: string) => void }).__setTheme("dark"));
+  await page.evaluate(() => (window as unknown as Win).__setTheme("dark"));
   await expect.poll(ground, { timeout: 10_000 }).toBe(dark);
 });
 

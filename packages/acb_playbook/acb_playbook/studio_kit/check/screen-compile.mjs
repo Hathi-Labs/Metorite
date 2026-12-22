@@ -286,10 +286,11 @@ function resolveScreenImport(spec, importer, files, vendors = true, maps = false
       }
       const dotted = base.split("/").filter((part) => part.startsWith("."));
       if (dotted.length > 0) {
-        const renamed = base.split("/").map((part) => part.replace(/^\.+/, "")).join("/");
+        const parts = base.split("/").map((part) => part.replace(/^\.+/, ""));
+        const example = parts.every(Boolean) ? `, such as "${parts.join("/")}"` : "";
         return {
           kind: "refused",
-          why: `The file "${spec}" has a name that starts with a dot ("${dotted[0]}"). A screen never runs such a file. Rename it without the dot, such as "${renamed}", and import the new name.`
+          why: `The file "${spec}" has a name that starts with a dot ("${dotted[0]}"). A screen never runs such a file. Rename it without the dot${example}, and import the new name.`
         };
       }
     }
