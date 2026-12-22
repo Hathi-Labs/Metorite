@@ -812,6 +812,7 @@
       "tests/unit/test_team_chats_day_r8.py",
       "tests/unit/test_team_chats_forget_r8.py",
       "tests/unit/test_team_chats_guards_r8.py",
+      "tests/unit/test_team_chats_holes_r8.py",
       "tests/unit/test_team_chats_insights_r8.py",
       "tests/unit/test_team_chats_my_day_r8.py",
       "tests/unit/test_team_chats_pack_r8.py",
