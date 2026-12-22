@@ -12,6 +12,11 @@
  * 2. **The report, on open.** `GET /api/admin/usage/members` runs only when the
  *    admin opens the tab, and again on Refresh (fix round 1: a page open costs
  *    no read of the counts).
+ * 3. **The range** (ORG-USAGE-2d). The first read sends no dates, so it reads
+ *    the default 7 days. `setRange` reads a chosen range with both dates, or
+ *    the default again for null. A 422 keeps the report on screen, and its
+ *    reason goes in `rangeError`. Refresh reads the range of the report on
+ *    screen.
  *
  * A 401, a 403 or a 404 of either read takes the tab away (`afterRead`). Any
  * other fault keeps the tab, and it says what happened, with Try again (fix
@@ -20,7 +25,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { afterRead, readErrorText, readUsageReport, type UsageReport } from "./usageTable";
+import {
+  afterRead,
+  rangeRefusalText,
+  readErrorText,
+  readUsageReport,
+  usageReportUrl,
+  type UsageRange,
+  type UsageReport,
+} from "./usageTable";
 
 export interface UsageReportState {
   /** True once the check answered 200 and no read since closed the tab. */
@@ -34,6 +47,12 @@ export interface UsageReportState {
   /** The words of a failed refresh over a report on screen, or "". */
   error: string;
   refresh: () => void;
+  /** The range of the report on screen, or null for the default 7 days. */
+  range: UsageRange | null;
+  /** The reason of a range that the server refused (422), or "". */
+  rangeError: string;
+  /** Read a chosen range, or the default 7 days for null. */
+  setRange: (range: UsageRange | null) => void;
 }
 
 /**
@@ -46,6 +65,9 @@ export function useUsageReport(enabled: boolean, open: boolean): UsageReportStat
   const [report, setReport] = useState<UsageReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [range, setShownRange] = useState<UsageRange | null>(null);
+  const [rangeError, setRangeError] = useState("");
+  const shownRange = useRef<UsageRange | null>(null);
   const hasReport = useRef(false);
   const asked = useRef(false);
   const seq = useRef(0);
@@ -59,18 +81,27 @@ export function useUsageReport(enabled: boolean, open: boolean): UsageReportStat
     }
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (want: UsageRange | null) => {
     const mine = ++seq.current;
     asked.current = true;
     setLoading(true);
     try {
-      const res = await fetch("/api/admin/usage/members", { cache: "no-store" });
+      const res = await fetch(usageReportUrl(want), { cache: "no-store" });
       if (mine !== seq.current) return;
+      if (res.status === 422) {
+        // A refused range keeps the last good table, with the reason.
+        const body = await res.json().catch(() => null);
+        if (mine === seq.current) setRangeError(rangeRefusalText(body));
+        return;
+      }
       const parsed = res.ok ? readUsageReport(await res.json().catch(() => null)) : null;
       const next = afterRead(res.status, parsed);
       if (next === "show" && parsed) {
         hasReport.current = true;
+        shownRange.current = want;
         setReport(parsed);
+        setShownRange(want);
+        setRangeError("");
         setError("");
       } else if (next === "close") {
         // A 404 (the flag went off), a 401 or a 403 (the right went away)
@@ -105,7 +136,7 @@ export function useUsageReport(enabled: boolean, open: boolean): UsageReportStat
   useEffect(() => {
     if (!enabled || !open || checked !== true || asked.current) return;
     const run = async () => {
-      await load();
+      await load(null);
     };
     void run();
   }, [enabled, open, checked, load]);
@@ -117,6 +148,12 @@ export function useUsageReport(enabled: boolean, open: boolean): UsageReportStat
     report: shown ? report : null,
     loading: shown && loading,
     error: shown ? error : "",
-    refresh: () => void load(),
+    refresh: () => void load(shownRange.current),
+    range: shown ? range : null,
+    rangeError: shown ? rangeError : "",
+    setRange: (next) => {
+      setRangeError("");
+      void load(next);
+    },
   };
 }

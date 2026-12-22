@@ -16,6 +16,12 @@
  * by that column, and a second click turns the order round. On a phone, each
  * member is one stacked row, and the sort pills above the list do the same.
  *
+ * The range (ORG-USAGE-2d): the admin picks a start day and an end day. When
+ * both pass the check, the table reads that range, and the heading names its
+ * days. "Last 7 days" goes back to the default. Download CSV saves the file of
+ * the range on screen, with the name that the server chose. A bad range shows
+ * its reason under the inputs, sends no request, and keeps the last table.
+ *
  * ## Rules of this surface
  *
  * 1. **Counts only.** The read holds no message, no title and no tool text.
@@ -34,6 +40,7 @@
 import { useMemo, useState } from "react";
 
 import Button from "@/components/ui/Button";
+import Input from "@/components/ui/Input";
 import Icon from "@/components/Icon";
 import FilterPills from "@/components/FilterPills";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -42,17 +49,25 @@ import {
   DEFAULT_SORT,
   SORT_LABELS,
   USAGE_COLUMNS,
+  RANGE_FIRST_DAY,
   appNames,
+  checkUsageRange,
   companyLine,
   creditCell,
   displayName,
+  downloadUsageCsv,
+  editRange,
+  indiaToday,
   lastActiveCell,
   nextSort,
   notActive,
+  periodWords,
+  rangeHeading,
   restLine,
   sortUsageRows,
   splitRows,
   windowLabel,
+  type UsageRange,
   type UsageReport,
   type UsageRow,
   type UsageSortKey,
@@ -63,11 +78,30 @@ interface UsageTabProps {
   loading: boolean;
   error: string;
   onRefresh: () => void;
+  /** The range of the report on screen, or null for the default 7 days. */
+  range: UsageRange | null;
+  /** The reason of a range that the server refused, or "". */
+  rangeError: string;
+  /** Read a chosen range, or the default 7 days for null. */
+  onRange: (range: UsageRange | null) => void;
 }
 
-export default function UsageTab({ report, loading, error, onRefresh }: UsageTabProps) {
+export default function UsageTab({
+  report,
+  loading,
+  error,
+  onRefresh,
+  range,
+  rangeError,
+  onRange,
+}: UsageTabProps) {
   const [sort, setSort] = useState(DEFAULT_SORT);
   const [filter, setFilter] = useState("all");
+  // The two inputs. Null shows the days of the report on screen.
+  const [draft, setDraft] = useState<UsageRange | null>(null);
+  const [today] = useState(() => indiaToday());
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
 
   const groups = useMemo(() => {
     if (!report) return { members: [], others: [] };
@@ -101,19 +135,48 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
     );
   }
 
-  const line = companyLine(report);
+  const chosen = range !== null;
+  const period = periodWords(report, chosen);
+  const line = companyLine(report, period);
   const rest = restLine(report);
   const idle = notActive(report.rows).length;
   const nobody = report.company.used === 0;
   const onSort = (key: UsageSortKey) => setSort(nextSort(sort, key));
 
+  // The inputs show the draft, else the days of the report on screen.
+  const inputs = draft ?? { start: report.window.start, end: report.window.end };
+  const checked = draft ? checkUsageRange(draft.start, draft.end, today) : null;
+  const current = checked ? checked.range : inputs;
+  const onEdit = (field: "start" | "end", value: string) => {
+    const edit = editRange(inputs, field, value, today);
+    setDraft(edit.draft);
+    setDownloadError("");
+    // Both days or none: a range goes out only when both pass the check.
+    if (edit.send) onRange(edit.send);
+  };
+  const onReset = () => {
+    setDraft(null);
+    setDownloadError("");
+    onRange(null);
+  };
+  const onDownload = async () => {
+    if (!current) return;
+    setDownloading(true);
+    setDownloadError(await downloadUsageCsv(current));
+    setDownloading(false);
+  };
+
   return (
     <div className="flex flex-col gap-4">
       <div className="rounded-xl border border-border bg-card/40 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-foreground">Usage this week</h2>
+          <h2 className="text-sm font-semibold text-foreground">
+            {chosen ? rangeHeading(report) : "Usage this week"}
+          </h2>
           <div className="flex items-center gap-2">
-            <span className="text-[11px] text-muted-foreground">{windowLabel(report)}</span>
+            <span className="text-[11px] text-muted-foreground">
+              {chosen ? "India time" : windowLabel(report)}
+            </span>
             <Button
               variant="ghost"
               size="icon-sm"
@@ -128,6 +191,18 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
         <p className="mt-2 text-sm text-foreground" role="status">
           {line.used} · {line.questions} · {line.credits}
         </p>
+        <UsageRangeBar
+          start={inputs.start}
+          end={inputs.end}
+          today={today}
+          reason={checked?.reason || rangeError || downloadError}
+          canReset={draft !== null || chosen}
+          canDownload={current !== null}
+          downloading={downloading}
+          onEdit={onEdit}
+          onReset={onReset}
+          onDownload={() => void onDownload()}
+        />
       </div>
 
       {error && (
@@ -139,8 +214,10 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
 
       {nobody && (
         <p className="text-xs text-muted-foreground">
-          No member asked a question or made a task in these 7 days. Each member
-          still has a row, so you can see who has not started.
+          {chosen
+            ? `No member asked a question or made a task ${period}.`
+            : "No member asked a question or made a task in these 7 days."}{" "}
+          Each member still has a row, so you can see who has not started.
         </p>
       )}
 
@@ -149,7 +226,7 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
       <FilterPills
         items={[
           { id: "all", label: "Members", count: report.company.members },
-          { id: "inactive", label: "Not active this week", count: idle },
+          { id: "inactive", label: `Not active ${period}`, count: idle },
         ]}
         activeId={filter}
         onChange={setFilter}
@@ -157,7 +234,7 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
 
       {groups.members.length === 0 && groups.others.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          Each member used the app on one or more days this week.
+          Each member used the app on one or more days {period}.
         </p>
       ) : (
         <>
@@ -247,6 +324,92 @@ export default function UsageTab({ report, loading, error, onRefresh }: UsageTab
         </p>
         <p>Admins see counts only, never messages.</p>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The range bar (ORG-USAGE-2d): the two days, the reset and Download CSV. The
+ * date fields are the shared `Input`, and the reason sits under them.
+ */
+export function UsageRangeBar({
+  start,
+  end,
+  today,
+  reason,
+  canReset,
+  canDownload,
+  downloading,
+  onEdit,
+  onReset,
+  onDownload,
+}: {
+  start: string;
+  end: string;
+  today: string;
+  reason: string;
+  canReset: boolean;
+  canDownload: boolean;
+  downloading: boolean;
+  onEdit: (field: "start" | "end", value: string) => void;
+  onReset: () => void;
+  onDownload: () => void;
+}) {
+  const described = reason ? "usage-range-reason" : undefined;
+  return (
+    <div className="mt-3 flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+          Start day
+          <Input
+            type="date"
+            inputSize="sm"
+            value={start}
+            min={RANGE_FIRST_DAY}
+            max={today}
+            onChange={(e) => onEdit("start", e.target.value)}
+            aria-invalid={reason ? true : undefined}
+            aria-describedby={described}
+            className="w-36"
+            data-usage-range="start"
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+          End day
+          <Input
+            type="date"
+            inputSize="sm"
+            value={end}
+            min={RANGE_FIRST_DAY}
+            max={today}
+            onChange={(e) => onEdit("end", e.target.value)}
+            aria-invalid={reason ? true : undefined}
+            aria-describedby={described}
+            className="w-36"
+            data-usage-range="end"
+          />
+        </label>
+        {canReset && (
+          <Button variant="ghost" size="sm" onClick={onReset}>
+            Last 7 days
+          </Button>
+        )}
+        <Button
+          variant="secondary"
+          size="sm"
+          icon="Download"
+          onClick={onDownload}
+          disabled={!canDownload}
+          loading={downloading}
+        >
+          Download CSV
+        </Button>
+      </div>
+      {reason && (
+        <p id="usage-range-reason" role="alert" className="text-xs text-destructive">
+          {reason}
+        </p>
+      )}
     </div>
   );
 }

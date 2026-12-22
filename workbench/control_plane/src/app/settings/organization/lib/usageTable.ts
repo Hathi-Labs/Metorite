@@ -27,12 +27,30 @@ import {
   formatCredits,
   formatRupees,
 } from "@/app/settings/billing/lib/billing";
+import { filenameFromDisposition, saveCsv } from "@/lib/export";
 
 /** The capability that opens the Usage tab (§12.4). No new grant word. */
 export const USAGE_CAPABILITY = "admin:audit:read";
 
 /** The browser read. A literal path, so the chat parity fence can read it. */
 export const USAGE_URL = "/api/admin/usage/members";
+
+/** A chosen range: two India days, `YYYY-MM-DD`, both inside (ORG-USAGE-2d). */
+export interface UsageRange {
+  start: string;
+  end: string;
+}
+
+/**
+ * The read of one range, or of the default 7 days for null. The tab sends
+ * both dates or none, never one (ORG-USAGE-2d). The chat parity fence reads
+ * this builder as the path of `USAGE_URL`.
+ */
+export function usageReportUrl(range: UsageRange | null): string {
+  if (range === null) return USAGE_URL;
+  const qs = new URLSearchParams({ start: range.start, end: range.end }).toString();
+  return `${USAGE_URL}?${qs}`;
+}
 
 /**
  * The CSV of the report (ORG-USAGE-2c). The BFF route relays the gateway's
@@ -226,7 +244,10 @@ export function creditCell(credits: string | null): string {
  * the questions of those members, and the credits of the whole company with
  * their rupee value. The ONLY place a rupee value shows.
  */
-export function companyLine(report: UsageReport): {
+export function companyLine(
+  report: UsageReport,
+  period = "this week",
+): {
   used: string;
   questions: string;
   credits: string;
@@ -239,7 +260,7 @@ export function companyLine(report: UsageReport): {
     credits = `${formatCredits(n)} credits for the whole company (${formatRupees(creditsToRupees(n))})`;
   }
   return {
-    used: `${company.used} of ${company.members} members used the app this week`,
+    used: `${company.used} of ${company.members} members used the app ${period}`,
     questions: `${questions} ${company.questions === 1 ? "question" : "questions"} from them`,
     credits,
   };
@@ -254,16 +275,138 @@ export function restLine(report: UsageReport): string | null {
   );
 }
 
+/** An India day as "1 Nov 2025". Noon in India, so no browser zone moves it. */
+function indiaDay(iso: string): string {
+  return new Date(`${iso}T12:00:00+05:30`).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "Asia/Kolkata",
+  });
+}
+
 /** A date that a reader in India and in the US read as the same day. */
 export function windowLabel(report: UsageReport): string {
-  const fmt = (iso: string) =>
-    new Date(`${iso}T12:00:00+05:30`).toLocaleDateString("en-IN", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-      timeZone: "Asia/Kolkata",
-    });
-  return `${fmt(report.window.start)} to ${fmt(report.window.end)}, India time`;
+  return `${indiaDay(report.window.start)} to ${indiaDay(report.window.end)}, India time`;
+}
+
+// ── The range of the tab (ORG-USAGE-2d) ─────────────────────────────────────
+
+/** The longest range, in days. `usage.py` `USAGE_MAX_DAYS` is the same number. */
+export const USAGE_MAX_DAYS = 365;
+
+/** The first day that the gateway takes (`usage.py`, `RANGE_FIRST_DAY`). */
+export const RANGE_FIRST_DAY = "2000-01-01";
+
+/** Today in India, as `YYYY-MM-DD`. The end input takes no later day. */
+export function indiaToday(now: Date = new Date()): string {
+  // The en-CA locale writes a date as YYYY-MM-DD.
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
+/** The day number of an ISO day, or null for text that is not a real day. */
+function dayNumber(iso: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const ms = Date.parse(`${iso}T00:00:00Z`);
+  if (Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== iso) return null;
+  return ms / 86_400_000;
+}
+
+/**
+ * The check of two days in the client, before any read. It holds the rules
+ * of the gateway (`requested_window`), so a bad range sends no request. A
+ * range comes back only when both days pass. Else the reason says what is
+ * wrong and what to do.
+ */
+export function checkUsageRange(
+  start: string,
+  end: string,
+  today: string,
+): { range: UsageRange | null; reason: string } {
+  const a = dayNumber(start);
+  const b = dayNumber(end);
+  const refuse = (reason: string) => ({ range: null, reason });
+  if (a === null || b === null) return refuse("Choose a start day and an end day.");
+  if (start < RANGE_FIRST_DAY) {
+    return refuse("The start day is before 1 Jan 2000. Choose a later start day.");
+  }
+  if (end > today) return refuse("The end day is after today. Choose today or an earlier day.");
+  if (b < a) {
+    return refuse("The end day is before the start day. Choose an end day on or after the start day.");
+  }
+  if (b - a + 1 > USAGE_MAX_DAYS) {
+    return refuse(`The range is longer than ${USAGE_MAX_DAYS} days. Choose a shorter range.`);
+  }
+  return { range: { start, end }, reason: "" };
+}
+
+/**
+ * One edit of a date input. The tab keeps the two inputs as a draft, and it
+ * sends a range only when both days pass the check. So it sends both dates
+ * or none, and never one.
+ */
+export function editRange(
+  draft: UsageRange,
+  field: "start" | "end",
+  value: string,
+  today: string,
+): { draft: UsageRange; send: UsageRange | null; reason: string } {
+  const next = { ...draft, [field]: value };
+  const { range, reason } = checkUsageRange(next.start, next.end, today);
+  return { draft: next, send: range, reason };
+}
+
+/** The words of a 422 of the server. The gateway's `detail` is its reason. */
+export function rangeRefusalText(body: unknown): string {
+  const detail = (body as { detail?: unknown } | null)?.detail;
+  if (typeof detail === "string" && detail.trim()) {
+    return `The server refused this range: ${detail.trim()}. Choose two other days.`;
+  }
+  return "The server refused this range. Choose two other days.";
+}
+
+/** The heading of a chosen range: "1 Nov 2025 to 30 Nov 2025 · 30 days". */
+export function rangeHeading(report: UsageReport): string {
+  const { start, end, days } = report.window;
+  return `${indiaDay(start)} to ${indiaDay(end)} · ${days} ${days === 1 ? "day" : "days"}`;
+}
+
+/**
+ * The words of the period in the line, the filter and the notices. The
+ * default 7 days keep "this week". A chosen range names its length.
+ */
+export function periodWords(report: UsageReport, chosen: boolean): string {
+  if (!chosen) return "this week";
+  return report.window.days === 1 ? "on this day" : `in these ${report.window.days} days`;
+}
+
+/**
+ * Download the CSV of one range, and save the file with the name that the
+ * server chose. It answers "" when the file saved, else the words of the
+ * fault. A 422 gives the server's reason (ORG-USAGE-2d).
+ */
+export async function downloadUsageCsv(
+  range: UsageRange,
+  fetchImpl: typeof fetch = fetch,
+  save: (body: Blob, filename: string) => void = saveCsv,
+): Promise<string> {
+  try {
+    const res = await fetchImpl(usageCsvUrl(range.start, range.end), { cache: "no-store" });
+    if (res.status === 422) return rangeRefusalText(await res.json().catch(() => null));
+    if (!res.ok) {
+      return `Could not download the file. The server answered ${res.status}. Try again.`;
+    }
+    const name = filenameFromDisposition(res.headers.get("content-disposition"), "usage.csv");
+    save(await res.blob(), name);
+    return "";
+  } catch {
+    return "Could not download the file. The connection failed. Try again.";
+  }
 }
 
 /** Last active, as a day in India, or "Not in 90 days" when the read found none. */
