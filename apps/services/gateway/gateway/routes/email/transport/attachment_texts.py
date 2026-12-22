@@ -72,6 +72,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, replace
 from typing import Any
 
+from acb_common import db as shared_db
 from acb_common.db import bind_tenant, mark_background, release_background, release_tenant
 from acb_common.email_attachment_text_flag import email_attachment_text_on
 from acb_common.pg_text import storable
@@ -96,6 +97,7 @@ __all__ = [
     "check_older",
     "count_older",
     "needs_fetch",
+    "no_connection",
     "older_files",
     "page_offsets",
     "probe_files",
@@ -480,6 +482,19 @@ def page_offsets(full: str) -> tuple[int, ...]:
         at = place + len(head)
 
 
+def no_connection(exc: BaseException) -> bool:
+    """True for a bare ``OSError`` or ``TimeoutError`` of a connect to OUR
+    database. The class alone does not tell it from a fault of the provider. The
+    place does: it passed through the session seam, and no session is open across
+    a provider call (R-MIQ-5)."""
+    at = exc.__traceback__ if isinstance(exc, OSError) else None
+    while at is not None:
+        if at.tb_frame.f_code.co_filename == shared_db.__file__:
+            return True
+        at = at.tb_next
+    return False
+
+
 async def provider_answers(row: Any) -> bool:
     """True when the provider gives the bytes of a file that it gave before. It
     reads no cache and writes no row. A fault of the database raises."""
@@ -493,7 +508,7 @@ async def provider_answers(row: Any) -> bool:
             got = await fetch_file_for_account(
                 str(row.id), str(row.account_id), max_bytes=MAX_BYTES, fresh=True)
     except Exception as exc:
-        if _is_database_fault(exc):
+        if _is_database_fault(exc) or no_connection(exc):
             raise
         return False
     return got is not None and bool(got.content)
@@ -519,7 +534,7 @@ async def _fetch(row: Any) -> tuple[bytes, bool] | _Result:
         got = await fetch_file_for_account(
             str(row.id), str(row.account_id), max_bytes=MAX_BYTES)
     except Exception as exc:
-        if _is_database_fault(exc):
+        if _is_database_fault(exc) or no_connection(exc):
             raise  # ours, so it costs the file no try
         if any(_status_of(cur) == 413 for cur in _chain(exc)):
             return _Result("skipped", reason="too_large")

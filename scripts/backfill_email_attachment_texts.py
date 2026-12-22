@@ -26,7 +26,7 @@ needs no flag. It reads rows only: the files, their bytes and the SHORTEST time.
 * One database session at a time, and none across a fetch or a parse. Before
   each step it waits while the database refuses a connect. ⚠️ It sees its own
   pool only, never the pool of the gateway.
-* ``--max-files`` is the cap on the fetches of the whole run.
+* ``--max-files`` is the cap on the fetches of the whole run, 20 or more.
 
 **The stop and the resume.** Each file has its own commit, so it is safe to end
 the process at any time, and the next run goes on from the rows. A row that is
@@ -46,13 +46,14 @@ answers. So the file that waited is the fault, and it gets a ``failed`` row with
 one try. After 5 mails with a fault in a row, and at the end, the pass asks for
 that proof itself: it reads at most 3 files that it read before, then at most 3
 due files from any place in the mailbox. With no proof it is an outage: no row,
-no try, and the mailbox ends with ``faults``. ⚠️ The probes count in
-``--max-files``, so give a run 20 or more.
+no try, and the mailbox ends with ``faults``. The probes count in
+``--max-files``, so the script refuses a cap below 20.
 
 **What ends a mailbox early:** its storage limit, a sign-in or a rate limit that
 stays after three waits, an outage, and a member who pauses the mailbox. The
 exit code is 1 for each, except the storage limit. A last line says when files
-met a fault. Run the command again then.
+met a fault. ⚠️ Wait some hours before the next run then. Three runs in one fault
+of the provider can make a good file final.
 
 ⚠️ It can fetch a file twice in one case: the job of new mail has a file open
 when its mail passes 24 hours. The first row stays.
@@ -109,6 +110,9 @@ BACKOFF_S = (30.0, 60.0, 120.0)
 MAX_FAULTS = 5
 #: The files of each kind that this question reads at most.
 PROBES = 3
+#: The least ``--max-files``. The faults and the probes take 11 of a run, so a
+#: smaller cap could end on the same bad files each time.
+MIN_FILES = 20
 #: The longest wait for a quiet database, before a mailbox ends.
 QUIET_WAIT_S = 300.0
 LOCK_PATH = "/tmp/metorite-email-attachment-texts.lock"
@@ -327,7 +331,7 @@ class _Mailbox:
             word = type(exc).__name__
             # The class only: the text of a SQL error can hold the text of a file.
             print(f"{self.account}: error={word}", flush=True)
-            if db_busy.is_db_unavailable(exc):
+            if db_busy.is_db_unavailable(exc) or texts.no_connection(exc):
                 db_busy.mark()
                 self.faults += 1  # ours, so no file pays for it
             else:
@@ -440,7 +444,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="an organization id (repeat)")
     ap.add_argument("--account", type=_uuid, default=None, help="one mailbox only")
     ap.add_argument("--max-files", type=int, default=None,
-                    help="the cap on the fetches of the whole run (required for a run)")
+                    help=f"the cap on the fetches of the whole run, {MIN_FILES} or more "
+                         "(required for a run)")
     ap.add_argument("--estimate", action="store_true", help="count only, fetch nothing")
     ap.add_argument("--after-stop", action="store_true",
                     help="also read a mailbox whose history a Stop cut before this run")
@@ -455,8 +460,9 @@ def main(argv: list[str] | None = None) -> int:
             total = asyncio.run(_estimate(orgs, args.account, args.after_stop))
             print("total: " + _line(_shown(total)))
             return 0
-        if args.max_files is None or args.max_files < 1:
-            print("A run needs --max-files N (1 or more). Run --estimate first.")
+        if args.max_files is None or args.max_files < MIN_FILES:
+            print(f"Refused: a run needs --max-files N, {MIN_FILES} or more. "
+                  "Run --estimate first. Nothing ran.")
             return 2
         closed = [org for org in orgs if not email_attachment_text_on(org)]
         if closed:
@@ -485,7 +491,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print("total: " + _line(dict(counts)))
     if not_read := counts["waits"] + counts["errors"]:
-        print(f"Not complete: {not_read} files met a fault. Run the command again.")
+        print(f"Not complete: {not_read} files met a fault. "
+              "run the command again. Three runs in one provider fault can make a "
+              "good file final.")
     return 0 if clean else 1
 
 

@@ -191,10 +191,10 @@ Any other fault can come from the file or from the mailbox: a 5xx, a timeout or 
 
 - After the fault, the pass leaves that mail for this run and goes on. The file writes no row yet.
 - The next file that the provider gives, and no cache, proves that the mailbox answers. So the file that waited is the fault. It gets a `failed` row with one try, and it is final after three runs. When the read of a whole IMAP mail failed, each due file of that mail gets the try.
-- After five mails with a fault in a row, and at the end, the pass asks for the proof itself. It reads at most 3 files that it read before, and it writes nothing for them. Then it reads at most 3 due files from any place in the mailbox. These reads use the fetch budget and `--max-files`, so a run needs a cap of 20 or more.
+- After five mails with a fault in a row, and at the end, the pass asks for the proof itself. It reads at most 3 files that it read before, and it writes nothing for them. Then it reads at most 3 due files from any place in the mailbox. These reads use the fetch budget and `--max-files`, so the script refuses a cap below 20.
 - With no proof it is an outage. No file gets a row or a try, and the mailbox ends with `faults` and exit 1.
 
-A fault of our database counts no try of a file. A run that met a fault says so in its last line, and the operator runs it again.
+A fault of our database counts no try of a file. A run that met a fault says so in its last line. The operator waits some hours and runs it again, because three runs in one fault of the provider can make a good file final.
 
 **The other ends.** A member who pauses the mailbox ends the pass with `paused` and exit 1. The storage limit ends it, and the pass measures the mailbox at its start and after each 100 stored texts.
 

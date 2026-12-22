@@ -307,7 +307,7 @@ def test_a_second_run_on_the_box_exits_with_2(box, monkeypatch, capsys) -> None:
         return bf.Counter(), True
 
     monkeypatch.setattr(bf, "_run", _never)
-    argv = ["--org", box.org, "--max-files", "5"]
+    argv = ["--org", box.org, "--max-files", "20"]
     other = subprocess.Popen(
         [sys.executable, "-c", "import fcntl, sys, time\n"
          "f = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\n"
@@ -403,6 +403,37 @@ async def test_r8_a_refused_connect_costs_the_file_no_try(box, monkeypatch) -> N
     counts, clean = await _go(w)
     assert (counts["errors"], counts["done"], clean) == (1, 1, True)
     assert _status(w, *ids) == [None, "done"]
+
+
+@pytest.mark.parametrize("fault", [ConnectionRefusedError, TimeoutError])
+@pytest.mark.parametrize("place", ["fetch", "save"])
+async def test_r8_a_bare_fault_of_our_connect_costs_no_try(
+    box, monkeypatch, place, fault,
+) -> None:
+    """The same classes from the provider wait, and then count a try."""
+    w = box
+    ids, got = _files(w, monkeypatch, 3)
+    monkeypatch.setattr(db_busy, "BUSY_WINDOW_S", 0.1)
+    got.files["f1"] = fault()  # from the provider
+    real, sessions = shared.get_session_factory, []
+
+    def _factory() -> Any:
+        """The connect of one session of ``store_file`` for ``f0`` fails."""
+        frame, names = sys._getframe(1), set()
+        while frame is not None:
+            names.add(frame.f_code.co_name)
+            frame = frame.f_back
+        if ("fetch_file_for_account" if place == "fetch" else "_save") in names:
+            sessions.append(place)
+            if len(sessions) == 1:
+                raise fault()
+        return real()
+
+    monkeypatch.setattr(shared, "get_session_factory", _factory)
+    counts, clean = await _go(w)
+    assert (counts["errors"], counts["waits"], clean) == (1, 1, True)
+    assert _status(w, *ids) == [None, "failed", "done"]
+    assert h.text_row(w.p, ids[1]).tries == 1
 
 
 # ── 9 and 10. The Stop of the mail history ──────────────────────────────────
@@ -625,6 +656,35 @@ async def test_r8_an_outage_costs_no_try_and_loses_nothing(
     assert (await _go(w))[1] and _status(w, *ids) == ["done"] * 15
 
 
+@pytest.mark.parametrize(("cap", "fetches", "ended"), [
+    (1000, 11, "faults"), (7, 7, "max_files"), (9, 9, "max_files")])
+async def test_r8_the_probes_keep_the_budget(
+    box, monkeypatch, capsys, cap, fetches, ended,
+) -> None:
+    """5 faults, then 3 files that it read before, then 3 due ones. A cap of 7
+    ends in the first kind of probe, and a cap of 9 in the second."""
+    w = box
+    _ids, got = _files(w, monkeypatch, 15)
+    starts: list[float] = []
+    real = got.save_attachment
+
+    async def _save(*a: Any, **kw: Any) -> int:
+        starts.append(w.clock.now)
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(got, "save_attachment", _save)
+    await _go(w, files=4)
+    got.files = dict.fromkeys(got.files, _http(503))
+    counts, _clean = await _go(w, files=cap)
+    assert counts["fetches"] == fetches and len(starts) == 4 + fetches
+    probes = got.calls[4 + bf.MAX_FAULTS:]
+    before = {f"f{n}" for n in range(4)}
+    assert [pid in before for pid in probes] == [True, True, True, False, False, False][
+        :fetches - bf.MAX_FAULTS]
+    assert all(b - a > bf.SPACING_S - 1e-6 for a, b in pairwise(starts)), starts
+    assert f"ended={ended}" in capsys.readouterr().out
+
+
 async def test_r8_a_bad_file_does_not_hide_another_file_of_its_mail(box, monkeypatch) -> None:
     w = box
     mid = h.mail(w.p, w.org, w.aid, age=2 * DAY)
@@ -684,12 +744,12 @@ async def test_r8_the_estimate_counts_and_fetches_nothing(box, monkeypatch, caps
 
 
 @pytest.mark.parametrize(("orgs", "ocr", "extra", "code"), [
-    ("one", True, ["--max-files", "5"], 2),
+    ("one", True, ["--max-files", "20"], 2),
     ("both", True, [], 2),
-    ("both", True, ["--max-files", "0"], 2),
-    ("both", False, ["--max-files", "5"], 2),
-    ("both", False, ["--max-files", "5", "--without-ocr"], 0),
-    ("both", True, ["--max-files", "5"], 0),
+    ("both", True, ["--max-files", "19"], 2),
+    ("both", False, ["--max-files", "20"], 2),
+    ("both", False, ["--max-files", "20", "--without-ocr"], 0),
+    ("both", True, ["--max-files", "20"], 0),
 ])
 def test_the_gate_of_a_run(box, monkeypatch, capsys, orgs, ocr, extra, code) -> None:
     w = box
@@ -704,7 +764,9 @@ def test_the_gate_of_a_run(box, monkeypatch, capsys, orgs, ocr, extra, code) -> 
     monkeypatch.setattr(bf, "_run", _seen)
     assert bf.main(["--org", w.org, "--org", w.p.org_b, *extra]) == code
     assert ran == ([[w.org, w.p.org_b]] if code == 0 else [])
-    assert f"ATTACHMENT_OCR is {'on' if ocr else 'off'}." in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"ATTACHMENT_OCR is {'on' if ocr else 'off'}." in out
+    assert ("needs --max-files N, 20 or more" in out) == (extra[1:] in ([], ["19"]))
 
 
 def test_an_account_that_matches_no_mailbox_exits_with_2(box, monkeypatch, capsys) -> None:
@@ -713,19 +775,19 @@ def test_an_account_that_matches_no_mailbox_exits_with_2(box, monkeypatch, capsy
 
     monkeypatch.setattr(bf, "_mailboxes", _none)
     argv = ["--org", box.org, "--account", str(uuid.uuid4())]
-    for extra in (["--estimate"], ["--max-files", "5"]):
+    for extra in (["--estimate"], ["--max-files", "20"]):
         assert bf.main([*argv, *extra]) == 2
         assert "no mailbox of the orgs matches" in capsys.readouterr().out
 
 
 def test_the_last_line_says_that_files_met_a_fault(box, monkeypatch, capsys) -> None:
-    for counts, last in ((bf.Counter(done=1, waits=2, errors=1), "Not complete: 3 files"),
+    for counts, last in ((bf.Counter(done=1, waits=2, errors=1), "Not complete: 3 files met a fault. Wait some hours"),
                          (bf.Counter(done=1), "total: done=1")):
         async def _ends(*_a: Any, _counts: Any = counts, **_k: Any) -> Any:
             return _counts, True
 
         monkeypatch.setattr(bf, "_run", _ends)
-        assert bf.main(["--org", box.org, "--max-files", "5"]) == 0
+        assert bf.main(["--org", box.org, "--max-files", "20"]) == 0
         assert capsys.readouterr().out.splitlines()[-1].startswith(last)
 
 
@@ -775,7 +837,7 @@ def test_an_error_of_the_run_prints_its_class_only(box, monkeypatch, capsys) -> 
         raise RuntimeError("secret total 80")
 
     monkeypatch.setattr(bf, "_run", _fails)
-    assert bf.main(["--org", box.org, "--max-files", "5"]) == 1
+    assert bf.main(["--org", box.org, "--max-files", "20"]) == 1
     got = capsys.readouterr()
     assert "Failed: RuntimeError" in got.out and "secret" not in got.out + got.err
 
