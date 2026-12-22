@@ -1044,6 +1044,7 @@ class ZohoSource:
         method refuses more. An id Zoho does not return is absent from the
         answer, and so is any record that the call did not ask for. A 204 is
         an empty answer. The refusals are the ones of :meth:`list_changed`.
+        With ``any_state``, a row that was not asked for and a 304 are errors.
 
         ``any_state`` (task 4254) also asks for the records that Zoho hides
         from a plain read: the unapproved ones, and the converted leads. The
@@ -1063,8 +1064,12 @@ class ZohoSource:
         if any_state:
             params |= {**_EXTRA_PARAMS.get(entity, {}), **_ANY_STATE_PARAMS}
         r = await self._get(path, params=params)
-        if r.status_code in (204, 304):
+        # A 304 answers a conditional read, and this read is none. In any
+        # state the caller deletes what the answer lacks, so a 304 is an error.
+        if r.status_code == 204 or (r.status_code == 304 and not any_state):
             return ()
+        if r.status_code == 304:
+            raise SourceError(f"Zoho answered {path} with 304 to a read with no condition")
         if _is_scope_refusal(r):
             raise ZohoScopeError(
                 _read_scope(entity), str(_error_body(r).get("message") or "")[:200],
@@ -1080,6 +1085,10 @@ class ZohoSource:
         records = _records(entity, rows, _CHANGED_TIME_KEYS)
         if any_state and len(records) != len(rows):
             raise SourceError(f"Zoho answered {path} with a row that has no id")
+        # A row that nobody asked for says that Zoho did not apply ``ids``. Such
+        # an answer proves no record gone.
+        if any_state and any(rec.ext_id not in wanted for rec in records):
+            raise SourceError(f"Zoho answered {path} with a record that was not asked for")
         return tuple(rec for rec in records if rec.ext_id in wanted)
 
     # ── 3b. Discovery (CRM-Q1) ──────────────────────────────────────────────

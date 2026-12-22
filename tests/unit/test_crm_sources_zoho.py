@@ -1211,6 +1211,9 @@ async def test_the_reads_of_the_normal_sync_send_no_approved_parameter() -> None
     (400, {"code": "INVALID_DATA", "message": "approved"}),
     (200, {"info": {}}),
     (200, {"data": [{"Name": "no id"}]}),
+    # A row that nobody asked for says that Zoho did not apply ``ids``.
+    (200, {"data": [{"id": "999"}]}),
+    (304, {}),
 ])
 async def test_a_read_in_any_state_never_takes_an_odd_answer_as_empty(
     status: int, body: dict[str, Any],
