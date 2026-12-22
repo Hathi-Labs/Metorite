@@ -900,23 +900,121 @@ class TestFiles:
         """The password reaches docker by name only: the env prefix of the
         command sets it, and the command names it with ``-e NAME``. Mutations,
         each red: ``-e MINIO_ROOT_PASSWORD=$(files_password)``, the same with
-        quotes, and ``-e X=$(files_password)`` (verifier P2-1 of PR 4754)."""
-        before, run = self._docker_run(_function("start_files"))
+        quotes, and ``-e X=$(files_password)`` (verifier P2-1 of PR 4754). The
+        bucket step gives mc the password in MC_HOST_local, by name too, so
+        no argv of the container holds it either (task 6463)."""
+        before, run = self._docker_run(_function("files_run"))
         assert before.strip() == 'MINIO_ROOT_USER="$FILES_USER" MINIO_ROOT_PASSWORD="$(files_password)" \\', before
         assert "-e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD" in run
         for leak in ("files_password", "MINIO_ROOT_PASSWORD=", "TOKEN"):
             assert leak not in run, (leak, run)
-        assert '"$MINIO_ROOT_PASSWORD"' in _function("start_files")  # mc reads it inside the container
+        bucket = _function("files_bucket").splitlines()
+        at = next(i for i, ln in enumerate(bucket) if "mc mb" in ln)
+        assert bucket[at - 1].strip().startswith('MC_HOST_local="http://$FILES_USER:$(files_password)@127.0.0.1:9000" \\')
+        assert "dk exec -e MC_HOST_local " in bucket[at] and "files_password" not in bucket[at], bucket[at]
+        assert "mc alias set" not in BODY and '"$MINIO_ROOT_PASSWORD"' not in BODY
         assert "${TOKEN#dev-}" in BODY[BODY.index("files_password()"):BODY.index("files_password()") + 80]
 
     def test_the_store_port_binds_the_loopback_only(self):
         """The MinIO port binds DB_BIND, which is 127.0.0.1 on a plain host.
         Mutation: ``-p "$FILES_PORT:9000"`` binds every interface -> red
         (verifier P2-2 of PR 4754)."""
-        _, run = self._docker_run(_function("start_files"))
+        _, run = self._docker_run(_function("files_run"))
         assert '-p "$DB_BIND:$FILES_PORT:9000"' in run, run
         assert len(re.findall(r"(?<!\S)-p\s", run)) == 1, run
         assert 'DB_BIND="${DEV_UP_BIND:-127.0.0.1}"' in BODY
+
+    @staticmethod
+    def _shell(script: str, docker: str) -> tuple[int, list[str], str]:
+        """Run the real functions of the store with a fake ``dk``. ``docker``
+        is the body of the fake: it sees the arguments in ``$*`` and may set
+        the exit code. Each call goes to the log, one line each."""
+        if _BASH is None:
+            pytest.skip("needs bash")
+        line = next(ln for ln in BODY.splitlines() if ln.startswith("files_password()"))
+        funcs = "\n".join([line] + [_function(n) for n in ("files_run", "files_ready", "files_bucket", "start_files",
+                                                             "sync_files", "gw_sig")])
+        body = f"""
+NAME=metorite-dev-t; TOKEN=dev-abc; FILES_USER=metorite-dev; FILES_BUCKET=metorite-dev-files
+FILES_IMAGE=img; FILES_PORT=6500; DB_BIND=127.0.0.1; REPO=/r; MODEL=0; PROFILES=studio
+LOG=$(mktemp)
+say() {{ :; }}
+fail() {{ echo "FAIL $*"; cat "$LOG"; exit 9; }}
+sleep() {{ :; }}
+port_busy() {{ return 1; }}
+dk() {{
+  echo "$*" >> "$LOG"
+  {docker}
+}}
+{funcs}
+{script}
+cat "$LOG"
+"""
+        r = subprocess.run([_BASH, "-c", body], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        return r.returncode, r.stdout.splitlines(), r.stderr
+
+    def test_a_container_with_another_password_is_made_again(self):
+        """Task 6463 (review P2 of PR 4754): a container of an older stack with
+        the same name runs, but the password of this stack does not open it.
+        The start removes it with its volume and makes it again. Mutation:
+        check the bucket with the container's own password, or skip the
+        removal -> red."""
+        fake = """
+case "$*" in
+  "inspect -f {{.State.Running}} metorite-dev-t-files") echo true ;;
+  *"mc mb"*) [ -f "$LOG.new" ] ;;
+  "run -d"*) : > "$LOG.new" ;;
+esac
+"""
+        code, log, err = self._shell("start_files", fake)
+        assert code == 0, (log, err)
+        rm = next(i for i, ln in enumerate(log) if ln.startswith("rm -f -v metorite-dev-t-files"))
+        run = next(i for i, ln in enumerate(log) if ln.startswith("run -d --name metorite-dev-t-files"))
+        assert rm < run, log
+        assert any("exec -e MC_HOST_local metorite-dev-t-files mc mb --ignore-existing local/metorite-dev-files" in ln
+                   for ln in log[run:]), log
+
+    def test_a_container_with_the_password_of_this_stack_is_kept(self):
+        fake = """
+case "$*" in
+  "inspect -f {{.State.Running}} metorite-dev-t-files") echo true ;;
+esac
+"""
+        code, log, err = self._shell("start_files", fake)
+        assert code == 0, (log, err)
+        assert not any(ln.startswith(("rm ", "run ")) for ln in log), log
+
+    def test_no_files_stops_a_running_store_and_files_starts_it(self):
+        """``sync_files``: with --no-files a running store stops, and its data
+        stays. Mutation: drop the stop -> red."""
+        fake = """
+case "$*" in
+  "inspect -f {{.State.Running}} metorite-dev-t-files") echo true ;;
+esac
+"""
+        code, log, _ = self._shell("FILES=0; sync_files", fake)
+        assert code == 0 and "stop metorite-dev-t-files" in log, log
+        assert not any(ln.startswith("rm ") for ln in log), log
+
+    def test_the_gateway_signature_names_files_only_when_on(self):
+        """A stack with no store keeps the signature it had before --files, so
+        its gateway does not start again (review P3 of PR 4754). Mutation:
+        print ``files=$FILES`` always -> red."""
+        _, off, _ = self._shell('FILES=0; echo "SIG[$(gw_sig)]"', ":")
+        _, on, _ = self._shell('FILES=1; echo "SIG[$(gw_sig)]"', ":")
+        assert "SIG[model=0 profile=studio]" in off, off
+        assert "SIG[model=0 profile=studio files=1]" in on, on
+
+    def test_the_slot_choice_checks_the_store_port_only_with_files(self):
+        """Mutation: drop the FILES guard of the slot choice -> red."""
+        assert '{ [ "$FILES" != 1 ] || ! port_busy "$FILES_PORT"; }' in _function("new_state")
+
+    def test_the_banner_says_when_the_upload_needs_the_studio_profile(self):
+        """With --files and no studio profile, the store runs, but the upload
+        needs code first too (task 6463). Mutation: one sentence for both -> red."""
+        up = _function("cmd_up")
+        assert 'upload="The Studio file upload needs --profile studio too."' in up
+        assert 'case ",$PROFILES," in *,studio,*) upload="Studio file upload is on." ;; esac' in up
 
     def test_the_image_is_pinned_by_its_digest(self):
         line = next(ln for ln in BODY.splitlines() if ln.startswith("FILES_IMAGE="))

@@ -32,10 +32,18 @@ R7 fences named here:
   send, a card send, the held card and its schedule carry one signature for
   an NBSP signature and a ``-- `` signature. With the flag off, the send is
   as on main.
+* ``draft-stale-template-signature`` (:class:`TestOneTemplateSignature`, R8,
+  task 6469). With ``EMAIL_SIGNATURE_TEMPLATES_ORGS`` on too, a live draft
+  that holds the compact, the full or the stored form keeps that one form, on
+  a send, a retry, a card send and a held send with an unticked person.
 * ``draft-stale-source-lines`` (fix rounds 5 and 6). A source line end of
   desktop Outlook inside a paragraph is one space, and one beside the tag of
   a block element stays a line end. A ``<pre>`` part and a text body
   keep their lines, and the join is linear.
+
+* ``draft-stale-reflowed-signature`` (:class:`TestOneReflowedSignature`, R8,
+  task 6457). One signature also when the provider changed the white space of
+  the signature, on an IMAP draft, and when Gmail wrote the text part again.
 
 Run (real Postgres)::
 
@@ -1036,6 +1044,398 @@ async def test_the_held_card_and_its_schedule_sign_once(held, monkeypatch, sig, 
     [update] = held.provider.updated
     assert update["body_text"].count("Contoso") == 1, repr(update["body_text"])
     assert held.provider.sent == ["pm-1"]
+
+
+# ── 6a. A template signature on a live send (task 6469) ─────────────────────
+
+#: The renderer writes each field with single plain spaces, so a live text
+#: holds the bytes of the full and the compact form.
+_TEMPLATE_FIELDS = {
+    "name": "Asha Rao",
+    "title": "Head of Sales",
+    "company": "Contoso",
+    "phone": "+91 98450 12345",
+}
+#: The signature of the mailbox before its owner chose a template. A draft of
+#: that time holds it. The live text has no NBSP and no source line end, so
+#: the byte search of ``for_body`` missed it, and the send added the full form.
+_OLD_SIG = "<p>Asha&nbsp;|&nbsp;Contoso<br>\nPune</p>"
+
+
+def _template_forms(reply_mode: str = "full") -> Any:
+    from gateway.routes.email import signature, signature_render
+
+    return signature.SignatureForms(
+        stored=_OLD_SIG,
+        full=signature_render.render("classic", _TEMPLATE_FIELDS)[0],
+        short=signature_render.render("compact", _TEMPLATE_FIELDS)[0],
+        reply_mode=reply_mode,
+        rendered=True,
+    )
+
+
+def _template_box(m: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both flags on, and a ``template`` row for the mailbox."""
+    _flag(monkeypatch, "*")
+    monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "*", raising=False)
+    _sign(m, _OLD_SIG)
+    with m.admin.begin() as c:
+        c.execute(
+            text(
+                "INSERT INTO email_signature_settings (account_id, organization_id, mode, "
+                "layout, fields, reply_mode) VALUES (CAST(:a AS uuid), CAST(:o AS uuid), "
+                "'template', 'classic', CAST(:f AS jsonb), 'short')"
+            ),
+            {"a": m.aid, "o": m.org, "f": json.dumps(_TEMPLATE_FIELDS)},
+        )
+
+
+_FORMS = pytest.mark.parametrize("form", ["full", "short", "stored"])
+
+
+@_DB_GATE
+class TestOneTemplateSignature:
+    @_FORMS
+    @pytest.mark.parametrize("as_html", [False, True], ids=["text", "html"])
+    async def test_a_send_and_a_card_send_keep_the_one_form(
+        self, box, monkeypatch, form, as_html
+    ) -> None:
+        """The send, then its retry after a failed send, then a card send."""
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _template_box(box, monkeypatch)
+        body, html = build_signed_bodies(
+            getattr(_template_forms(), form), "Hi Ravi,\n\nThe price is 40.", None)
+        state = {"text": "" if as_html else body, "html": html, "sent": [], "fail": True}
+        _provider_draft(box, state)
+        local = _seed(box, body)
+
+        with pytest.raises(Exception):  # noqa: B017 - the failed send of the fake
+            await _send(box, local)
+        card = await _seal(box, local)
+        expect = {"to": ["ravi@em-g3a-f7.test"], "text_digest": card["text_digest"]}
+        assert await _send(box, local, expect=expect) == {"sent": True}
+
+        assert len(state["sent"]) == 2
+        for sent in state["sent"]:
+            assert sent.count("Contoso") == 1, repr(sent)
+
+    @_FORMS
+    async def test_the_held_card_seals_as_the_chat_card(self, box, monkeypatch, form) -> None:
+        """The send checks the digest of either card, so the two are equal."""
+        from gateway.routes.email import core
+        from gateway.routes.email.automation import held_card as hc
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _template_box(box, monkeypatch)
+        body, html = build_signed_bodies(getattr(_template_forms(), form), "Hi Ravi,", None)
+        _provider_draft(box, {"html": html, "sent": []})
+        monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+        local = _seed(box, body)
+
+        card = await _seal(box, local)
+        async with _as_member(box):
+            held_seal = await hc.seal_of(box.owner, box.aid, local)
+
+        assert held_seal == card["text_digest"]
+
+    async def test_an_imap_draft_seals_the_same_on_both_cards_and_the_send(
+        self, box, monkeypatch
+    ) -> None:
+        """IMAP makes no live read. The draft holds the exact short form. The
+        full form has the same words with other white space, so the search of
+        a send finds it first. The seal takes only an exact form out of the
+        text, so a card that searches as main does gives another digest, and
+        the send answers 409."""
+        from gateway.routes.email import core
+        from gateway.routes.email.automation import held_card as hc
+        from gateway.routes.email.signature import SignatureForms, build_signed_bodies
+
+        forms = SignatureForms(
+            stored=_BLOCK_SIG, full="<div>Asha Rao</div><div>Contoso</div>",
+            short="<div>Asha Rao</div><br><div>Contoso</div>", rendered=True)
+
+        async def _forms(*_a: Any, **_k: Any) -> Any:
+            return forms
+
+        _flag(monkeypatch, "*")
+        _sign(box, _BLOCK_SIG)
+        _live(box, imap=True)
+        monkeypatch.setattr(drafting, "signature_forms", _forms)
+        monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+        local = _seed(box, build_signed_bodies(forms.short, "Hi Ravi,", None)[0])
+
+        card = await _seal(box, local)
+        async with _as_member(box):
+            held_seal = await hc.seal_of(box.owner, box.aid, local)
+        assert held_seal == card["text_digest"]
+        expect = {"to": ["ravi@em-g3a-f7.test"], "text_digest": held_seal}
+        assert await _send(box, local, expect=expect) == {"sent": True}
+
+    @_FORMS
+    async def test_a_narrowed_held_send_keeps_the_one_form(
+        self, gbox, monkeypatch, form
+    ) -> None:
+        from email.mime.text import MIMEText
+
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _template_box(gbox, monkeypatch)
+        signed = build_signed_bodies(getattr(_template_forms(), form), "Hi Ravi,", None)[0]
+        mail = MIMEText(signed, "plain", "utf-8")
+        mail["To"], mail["Cc"], mail["Subject"] = RAVI, LEE, "Quote"
+        gbox.fake.add_raw_draft("r-c", "m-c", mail.as_bytes(), thread="t-c")
+        local = _seed_narrow(gbox, "m-c")
+        _full_body_calls(monkeypatch)
+
+        assert (await _held_narrow_send(gbox, local, monkeypatch))["action"] == "send"
+
+        texts = _gmail_texts(gbox)
+        assert texts and all(t.count("Contoso") == 1 for t in texts), texts
+
+
+@_FORMS
+@pytest.mark.parametrize("reply_mode", ["full", "short", "none"])
+def test_for_body_finds_each_form_of_a_live_text(form: str, reply_mode: str) -> None:
+    """``spaced`` finds the form, and the default is the search of main, which
+    misses the stored form (the defect of task 6469)."""
+    forms = _template_forms(reply_mode)
+    want = getattr(forms, form)
+    live = "Hi Ravi,\n\n" + draft_body.live_html_text(want)
+
+    assert drafting.draft_form(forms, live, spaced=True) == want
+    assert drafting._signed_draft(forms, live, spaced=True) == live
+    main = forms.full if form == "stored" else want
+    assert drafting.draft_form(forms, live) == main
+
+
+def test_a_form_in_the_quote_never_counts_as_held() -> None:
+    """The quote holds the byte form of the signature, and the new text holds
+    the form of an HTML read. The new text counts. With the form in the quote
+    only, the send still signs above the quote."""
+    from gateway.routes.email.signature import SignatureForms, signature_text
+
+    sig = "<p>Asha Rao, Head of\nSales, Contoso</p>"  # one line for a reader
+    forms = SignatureForms(stored="", full=sig, short="", rendered=True)
+    raw, live = signature_text(sig), draft_body.live_html_text(sig)
+    assert raw != live
+    quote = f"-----Original Message-----\nFrom: Asha\n\nOld text\n\n{raw}"
+
+    signed = f"Hi Ravi,\n\n{live}\n\n{quote}"
+    assert drafting._signed_draft(forms, signed, spaced=True) == signed
+
+    bare = drafting._signed_draft(forms, f"Hi Ravi,\n\n{quote}", spaced=True)
+    assert "Contoso" in bare.split("-----Original")[0], bare
+
+
+# ── 6b. A signature that the provider wrote again (task 6457) ──────────────
+
+#: Two blocks and no white space between them, as a signature editor saves it.
+_BLOCK_SIG = "<div>Asha Rao</div><div>Contoso</div><div>Pune</div>"
+
+
+def _with_source_lines(html: str) -> str:
+    """The HTML as Outlook can store it: a source line end after each block."""
+    return html.replace("</div>", "</div>\r\n")
+
+
+@_DB_GATE
+class TestOneReflowedSignature:
+    @pytest.mark.parametrize("template", [False, True], ids=["custom", "template"])
+    async def test_source_lines_between_the_blocks_add_no_second_one(
+        self, box, monkeypatch, template
+    ) -> None:
+        from gateway.routes.email.signature import build_signed_bodies
+
+        if template:
+            _template_box(box, monkeypatch)
+            sig = _template_forms().full
+        else:
+            _flag(monkeypatch, "*")
+            _sign(box, _BLOCK_SIG)
+            sig = _BLOCK_SIG
+        body, html = build_signed_bodies(sig, "Hi Ravi,\n\nThe price is 40.", None)
+        state = {"html": _with_source_lines(html), "sent": []}
+        _provider_draft(box, state)
+        local = _seed(box, body)
+        card = await _seal(box, local)
+        expect = {"to": ["ravi@em-g3a-f7.test"], "text_digest": card["text_digest"]}
+
+        assert await _send(box, local, expect=expect) == {"sent": True}
+
+        assert state["sent"][-1].count("Contoso") == 1, repr(state["sent"][-1])
+
+    @pytest.mark.parametrize("new, names", [
+        ("Hi Ravi, yes, Friday works.", ("From", "Sent", "To", "Subject")),
+        ("Hi Ravi, yes, Friday works.", ("Von", "Gesendet", "An", "Betreff")),
+        ("Hi Ravi, yes, Friday works.",
+         ("De\u00a0", "Envoy\u00e9\u00a0", "\u00c0\u00a0", "Objet\u00a0")),
+        ("", ("From", "Sent", "To", "Subject")),
+        ("", ("Von", "Gesendet", "An", "Betreff")),
+    ], ids=["english", "german", "french", "forward", "german-forward"])
+    async def test_a_reflowed_signature_in_the_quote_only_still_signs(
+        self, box, monkeypatch, new, names
+    ) -> None:
+        """The member replies in Outlook with no signature, under an earlier
+        mail of the member that holds it. Or the member forwards that mail
+        with no new text."""
+        _flag(monkeypatch, "*")
+        _sign(box, _BLOCK_SIG)
+        html = (
+            f"<div>{new}</div><div>{names[0]}: Asha</div><div>{names[1]}: Monday, 10:30</div>"
+            f"<div>{names[2]}: Ravi</div><div>{names[3]}: Quote</div><div>The price is 40.</div>"
+            f"{_with_source_lines(_BLOCK_SIG)}"
+        )
+        state = {"html": html, "sent": []}
+        _provider_draft(box, state)
+        local = _seed(box, "Hi")
+
+        assert await _send(box, local) == {"sent": True}
+
+        # The one of the quote, and the one that the send adds.
+        assert state["sent"][-1].count("Contoso") == 2, state["sent"][-1]
+        # The text split of main knows the English headers only, so in another
+        # language the added one goes to the end, as on main.
+        if new and names[0] == "From":
+            assert "Contoso" in state["sent"][-1].split(": Asha")[0], state["sent"][-1]
+
+    @_SPACED_SIGS
+    async def test_an_imap_draft_of_a_chat_save_signs_once(self, box, monkeypatch, sig) -> None:
+        """A chat save normalised the spacing of the stored text, and IMAP
+        makes no live read."""
+        from acb_skills.reply_card import strip_invisible_spacing
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _flag(monkeypatch, "*")
+        _sign(box, sig)
+        _live(box, imap=True)
+        stored = strip_invisible_spacing(build_signed_bodies(sig, "Hi Ravi,", None)[0])
+        local = _seed(box, stored)
+        card = await _seal(box, local)
+        expect = {"to": ["ravi@em-g3a-f7.test"], "text_digest": card["text_digest"]}
+
+        assert await _send(box, local, expect=expect) == {"sent": True}
+
+        [update] = [c for p in box.providers for c in p.update_draft.await_args_list]
+        assert update.kwargs["body_text"].count("Contoso") == 1, update.kwargs["body_text"]
+        assert all(p.get_message_body.await_count <= 1 for p in box.providers)
+
+    @_FORMS
+    async def test_a_gmail_text_part_with_its_marks_adds_no_second_one(
+        self, gbox, monkeypatch, form
+    ) -> None:
+        """Gmail web writes bold as ``*...*`` in the text part. The HTML part
+        holds the form, so the draft goes with its own two parts."""
+        from email.mime.multipart import MIMEMultipart
+        from email.mime.text import MIMEText
+
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _template_box(gbox, monkeypatch)
+        body, html = build_signed_bodies(getattr(_template_forms(), form), "Hi Ravi,", None)
+        marked = body.replace("Asha", "*Asha*")
+        mail = MIMEMultipart("alternative")
+        mail.attach(MIMEText(marked, "plain", "utf-8"))
+        mail.attach(MIMEText(html, "html", "utf-8"))
+        mail["To"], mail["Subject"] = RAVI, "Quote"
+        gbox.fake.add_raw_draft("r-c", "m-c", mail.as_bytes(), thread="t-c")
+        local = _seed_narrow(gbox, "m-c")
+
+        assert await _send(gbox, local) == {"sent": True}
+
+        sent_text, sent_html = _parts(_decode(gbox.fake.saved[-1]["message"]["raw"]))
+        assert sent_text.count("Contoso") == 1, sent_text
+        assert sent_html.count("Contoso") == 1, sent_html
+
+
+def test_a_reflowed_form_is_whole_lines_in_the_new_text() -> None:
+    from gateway.routes.email.signature import _spaced_form, build_signed_bodies
+
+    text_ = "Asha Rao\nContoso"
+    reflowed = "Asha  Rao\n\n Contoso"
+    assert _spaced_form(text_, f"Hi,\n\n{reflowed}", text_) == reflowed
+    # The words inside a sentence are no signature, so the send signs.
+    for prose in ("Ask Asha\u00a0Rao Contoso", "Asha\u00a0Rao Contoso called."):
+        assert build_signed_bodies(text_, prose, None, spaced=True)[0].endswith(text_)
+    # A form in the quote only does not count, so a new reply gets its own.
+    quoted = f"Hi,\n\n-----Original Message-----\nFrom: Asha\n\n{reflowed}"
+    for above_quote in (True, False):  # a rendered and a ``custom`` signature
+        signed = build_signed_bodies(
+            text_, quoted, None, spaced=True, above_quote=above_quote)[0]
+        assert signed.startswith(f"Hi,\n\n{text_}\n\n-----Original"), signed
+
+
+@pytest.mark.parametrize("text_, new", [
+    ("Hi,\n\nPrice: 40\nQty: 3\nTotal: 120\n\nThanks", None),
+    ("Hi,\nName: X\nAccount: 1\nIFSC: A\nBank: B\nThanks", None),
+    ("Date: Friday\nTime: 10:30\nPlace: Pune\nAgenda: price", None),
+    ("Hi\n\u53d1\u4ef6\u4eba\uff1aA\n\u53d1\u9001\u65f6\u95f4: B\n\u6536\u4ef6\u4eba: C\n\u4e3b\u9898: x", "Hi\n"),
+    ("Hi\n\nVon: A\n\nGesendet: B\nAn:\nBetreff: x\nAlt", "Hi\n\n"),
+    ("Hi\n*De :* A\n*Envoy\u00e9 :* B\n*\u00c0 :* C\n*Objet :* x\nAlt", "Hi\n"),
+])
+def test_the_end_of_the_new_text_in_each_language(text_, new) -> None:
+    from gateway.routes.email.signature import _new_text_end
+
+    assert text_[:_new_text_end(text_)] == (text_ if new is None else new)
+
+
+@pytest.mark.parametrize("above_quote", [False, True])
+@pytest.mark.parametrize("new, sig", [
+    ("Price: 40\nQty: 3\nTotal: 120\nDelivery: Friday\n\nThanks", _BLOCK_SIG),
+    ("Name: X Ltd\nAccount: 1\nIFSC: ABC\nBank: B", _BLOCK_SIG),
+    ("Hi", "<div>Name: Asha</div><div>Phone: 1</div><div>Email: a@b.example</div><div>Web: b</div>"),
+], ids=["order", "bank", "labelled-signature"])
+def test_labelled_lines_never_hide_a_signature(new, sig, above_quote) -> None:
+    from gateway.routes.email.signature import build_signed_bodies, signature_text
+
+    body = f"{new}\n\n" + "\n\n".join(signature_text(sig).split("\n"))
+    assert build_signed_bodies(
+        sig, body, None, spaced=True, above_quote=above_quote)[0] == body
+
+
+@pytest.mark.parametrize("piece", ["Asha ", "Asha\n", " \n", "Asha Rao\n"])
+def test_the_reflowed_search_is_linear(piece: str) -> None:
+    from gateway.routes.email.signature import _reflowed_forms
+
+    from tests.unit._linear_time import assert_linear
+
+    def _setup(size: int) -> Any:
+        body = piece * size
+        return lambda: _reflowed_forms("Asha Rao\nContoso", body)
+
+    assert_linear(_setup, 40_000)
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+async def test_the_learning_ignores_the_signature_of_a_live_text(monkeypatch, on) -> None:
+    """The sent text is a live read. With the flag off, the strip is main's."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from gateway.routes.email.signature import SignatureForms
+
+    from tests.unit._email_fakes import bind_db
+
+    _flag(monkeypatch, "*" if on else "")
+    sig = "<p>Asha&nbsp;|&nbsp;Contoso</p>"
+    learned: list[Any] = []
+
+    async def extract(*a: Any, **k: Any) -> list[Any]:
+        learned.append(a)
+        return []
+
+    db = AsyncMock()
+    row = MagicMock()
+    row.fetchone.return_value = SimpleNamespace(
+        draft_text="Hi Ravi,\n\nThanks!", from_address={"email": RAVI}, body_text="Hi", snippet="")
+    db.execute.return_value = row
+    monkeypatch.setattr(drafting, "_tenant_session", bind_db(db))
+    monkeypatch.setattr(
+        drafting, "_account_forms", AsyncMock(return_value=SignatureForms(stored=sig, full=sig)))
+    monkeypatch.setattr(drafting, "_llm_extract_reply_memories", extract)
+
+    await drafting._learn_from_sent("acc", "t1", "Hi Ravi,\n\nThanks!\n\nAsha | Contoso")
+
+    assert bool(learned) is not on
 
 
 def test_main_keeps_its_dedupe_with_no_spaced_keyword() -> None:

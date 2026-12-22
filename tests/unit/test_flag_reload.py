@@ -358,6 +358,9 @@ _READERS = {
     "EMAIL_SEARCH_MEANING_ORGS": (
         "acb_common.email_search_meaning_flag", "email_search_meaning_on",
     ),
+    "EMAIL_THREAD_COUNTERPARTS_ORGS": (
+        "acb_common.email_thread_counterparts_flag", "email_thread_counterparts_on",
+    ),
     "FORGE_FIX_ORGS": ("gateway.routes.projects.forge_checks", "forge_fix_allowed"),
     "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
