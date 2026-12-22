@@ -58,7 +58,7 @@ def _counterpart(p: Any, org: str, account: str, mid: str) -> str:
     return str(h.seed(
         p, "INSERT INTO email_thread_counterparts (organization_id, account_id, "
         "thread_key, basis_message_id, counterpart_key, outcome) VALUES "
-        "(CAST(:o AS uuid), CAST(:a AS uuid), :m, CAST(:m AS uuid), 'acme.example', "
+        "(CAST(:o AS uuid), CAST(:a AS uuid), CAST(:m AS text), CAST(:m AS uuid), 'acme.example', "
         "'none') RETURNING id", o=org, a=account, m=mid))
 
 

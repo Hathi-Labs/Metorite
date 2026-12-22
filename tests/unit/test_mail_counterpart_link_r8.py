@@ -452,9 +452,11 @@ async def test_r8_a_re_thread_leaves_no_orphan(w) -> None:
     await w.go()
     assert set(w.rows()) == {one, two}
     await w.run(lambda db: imap_threads.join_threads(db, w.aid, apply=True))
-    got = await w.go()
-    assert got.deleted == 1 and len(w.rows()) == 1
-    assert next(iter(w.rows().values()))[::2] == (company, "domain")
+    await w.go()
+    now = h.rows(w.p, "SELECT DISTINCT thread_id FROM email_messages WHERE account_id = "
+                 "CAST(:a AS uuid)", a=w.aid)
+    assert len(now) == 1, "the join gave one thread"
+    assert {t: r[::2] for t, r in w.rows().items()} == {now[0][0]: (company, "domain")}
 
 
 async def test_r8_a_second_pass_changes_nothing(w) -> None:
@@ -468,6 +470,13 @@ async def test_r8_a_second_pass_changes_nothing(w) -> None:
     before = h.rows(w.p, snap)
     assert (await w.go()).changes == 0
     assert h.rows(w.p, snap) == before, "resolved_at and the row version stay"
+
+    async def plan(db: Any) -> str:
+        await job.reconcile(db, w.org, w.aid)
+        return (await db.execute(text("SHOW enable_nestloop"))).scalar_one()
+
+    # A bad row estimate took a mailbox of 56,000 mails past 200 s.
+    assert await w.run(plan) == "off"
     # A mail that goes to the trash takes its thread out.
     h.seed(w.p, "UPDATE email_messages SET folder = 'trash' WHERE thread_id = 't0'")
     got = await w.go()

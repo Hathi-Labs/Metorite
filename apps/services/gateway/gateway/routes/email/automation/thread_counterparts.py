@@ -105,6 +105,13 @@ def share(outcomes: Mapping[str, int]) -> float | None:
 
 _MAILBOXES_SQL = text("SELECT id::text AS id FROM email_accounts ORDER BY created_at, id")
 
+#: ⚠️ Keep it. Postgres multiplies the odds of the org by the odds of the
+#: mailbox, so it can expect one mail where 56,000 are. It then joins two
+#: lists of 35,000 threads row by row, and the run took more than 200 s with
+#: no statistics. With hash joins it takes about 3 s, with or without them.
+#: LOCAL: the setting ends with the transaction.
+_PLAN_SQL = text("SELECT set_config('enable_nestloop', 'off', true)")
+
 _COUNT_SQL = text(
     f"SELECT w.outcome, count(*) AS n FROM ({THREAD_COUNTERPARTS_SQL}) AS w "
     "GROUP BY w.outcome")
@@ -144,6 +151,7 @@ async def _params(db: Any, org: str, account_id: str) -> dict[str, Any] | None:
     me = await resolve_self(db, account_id)
     if not me.address:
         return None
+    await db.execute(_PLAN_SQL)
     own = {*await resolve_org_domains(db, account_id), work_domain(me.address) or ""}
     return {"org": org, "aid": account_id, "self": sorted(me.self_addresses),
             "own": sorted(own - CONSUMER_DOMAINS - {""})}
