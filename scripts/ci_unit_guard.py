@@ -470,6 +470,21 @@ def _collected_files(files: list[str], root: Path) -> set[str] | str:
     return held
 
 
+def _collected_by(case: ET.Element, modules: dict[str, str]) -> str:
+    """The test file that collected this case. ``modules`` maps the dotted name
+    of each file of the tree to its path.
+
+    In xunit1, ``file`` names the module that DEFINES the test. A test that a
+    class inherits from another module has the file of that module, so the
+    ``classname`` decides. A collection skip has no classname there."""
+    parts = case.get("classname", "").split(".")
+    while parts:
+        if ".".join(parts) in modules:
+            return modules[".".join(parts)]
+        parts.pop()
+    return _file(case)
+
+
 def _some(names: list[str]) -> str:
     more = f" and {len(names) - _NAMED} more" if len(names) > _NAMED else ""
     return ", ".join(names[:_NAMED]) + more
@@ -484,6 +499,11 @@ def batch_complete(junit_dir: Path, ignored: str = "", root: Path = Path(".")) -
     reports = sorted(junit_dir.rglob("*.xml")) if junit_dir.is_dir() else []
     if not reports:
         return [f"no JUnit report under {junit_dir}. The unit run wrote nothing."]
+    tree = unit_test_files(root, ignored)
+    if not tree:
+        return [f"no test file under {root / UNIT_DIR}. The check has nothing to compare."]
+    modules = {f.removesuffix(".py").replace("/", "."): f for f in tree}
+    ran: set[str] = set()
     seen: dict[tuple[str, str, str], set[Path]] = {}
     for report in reports:
         try:
@@ -491,16 +511,17 @@ def batch_complete(junit_dir: Path, ignored: str = "", root: Path = Path(".")) -
         except ET.ParseError as exc:
             return [f"the JUnit report {report} does not parse: {exc}"]
         for case in cases:
-            key = (_file(case), case.get("classname", ""), case.get("name", ""))
-            seen.setdefault(key, set()).add(report)
+            file = _collected_by(case, modules)
+            ran.add(file)
+            # The old cut collects the whole tree in each shard, so a module
+            # that skips at collection is in all 8 reports. That is no fault.
+            if not _collection_skipped(case):
+                key = (file, case.get("classname", ""), case.get("name", ""))
+                seen.setdefault(key, set()).add(report)
     problems = []
     twice = sorted(f"{file}::{name}" for (file, _, name), where in seen.items() if len(where) > 1)
     if twice:
         problems.append(f"{len(twice)} tests ran in two shards, so the shard cut is wrong: {_some(twice)}")
-    tree = unit_test_files(root, ignored)
-    if not tree:
-        return [*problems, f"no test file under {root / UNIT_DIR}. The check has nothing to compare."]
-    ran = {file for file, _, _ in seen}
     missing = [f for f in tree if f not in ran]
     if len(missing) > MAX_FILES_TO_COLLECT:
         return [*problems, f"{len(missing)} of {len(tree)} test files ran in no shard: {_some(missing)}"]

@@ -1806,6 +1806,39 @@ def test_batch_complete_names_a_test_that_ran_in_two_shards(tmp_path: Path) -> N
     assert "1 tests ran in two shards" in problem and "tests/unit/test_a.py::test_x" in problem
 
 
+def _real_batch(root: Path, junit: Path, shards: list[list[str]]) -> None:
+    """Let pytest itself write the reports, as the shards do."""
+    for n, files in enumerate(shards, 1):
+        done = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "2", "--dist", "loadfile",
+             "-o", "junit_family=xunit1", f"--junitxml={junit}/shard-{n}.xml", *files],
+            cwd=root, capture_output=True, text=True, timeout=120)
+        assert done.returncode in (0, 5), done.stdout + done.stderr
+
+
+def test_batch_complete_reads_the_file_that_collected_an_inherited_test(tmp_path: Path) -> None:
+    """xunit1 writes the file of the module that DEFINES a test. A file that only
+    inherits its tests ran, and it does not stand in for a lost base file."""
+    base = "class TestBase:\n    def test_x(self):\n        pass\n"
+    child = "import test_base\n\n\nclass TestChild(test_base.TestBase):\n    pass\n"
+    junit, root = _batch(tmp_path, {}, {"test_base.py": base, "test_child.py": child})
+    _real_batch(root, junit, [["tests/unit/test_base.py"], ["tests/unit/test_child.py"]])
+    assert "test_base.py" in (junit / "shard-2.xml").read_text(encoding="utf-8"), "the trap is there"
+    assert guard.batch_complete(junit, "", root) == []
+    (junit / "shard-1.xml").unlink()
+    [problem] = guard.batch_complete(junit, "", root)
+    assert problem.endswith("ran in no shard: tests/unit/test_base.py")
+
+
+def test_batch_complete_accepts_a_module_skip_in_each_report(tmp_path: Path) -> None:
+    """With the old cut, each shard collects the whole tree and reports the skip."""
+    skip = "import pytest\npytest.skip('no tool', allow_module_level=True)\n"
+    junit, root = _batch(tmp_path, {}, {"test_a.py": _PLAIN, "test_skip.py": skip})
+    both = ["tests/unit/test_a.py", "tests/unit/test_skip.py"]
+    _real_batch(root, junit, [both, both[1:]])
+    assert guard.batch_complete(junit, "", root) == []
+
+
 def test_batch_complete_does_not_ask_pytest_about_a_broken_cut(tmp_path: Path, monkeypatch) -> None:
     lost = {f"test_{i:03d}.py": _PLAIN for i in range(guard.MAX_FILES_TO_COLLECT + 1)}
     junit, root = _batch(tmp_path, {"shard-1": ["test_a.py::test_x"]}, {"test_a.py": _PLAIN, **lost})
