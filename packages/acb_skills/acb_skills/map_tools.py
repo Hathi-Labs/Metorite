@@ -328,8 +328,9 @@ async def _find_places(query: str) -> dict[str, Any] | str:
                            off="place_off", no_answer="place_no_answer")
     if isinstance(got, str):
         return got
-    matches = []
-    for row in got.get("matches") if isinstance(got.get("matches"), list) else ():
+    matches: list[dict[str, Any]] = []
+    rows, names = got.get("matches"), got.get("names")
+    for row in rows if isinstance(rows, list) else ():
         if not isinstance(row, dict):
             continue
         lat, lng = _coordinate(row.get("lat"), -90.0, 90.0), _coordinate(row.get("lng"), -180.0, 180.0)
@@ -339,7 +340,7 @@ async def _find_places(query: str) -> dict[str, Any] | str:
         matches.append({"lat": lat, "lng": lng, "label": label, "kind": str(row.get("kind") or ""),
                         "country": str(row.get("country") or ""), "approximate": row.get("approximate") is not False})
     return {"matches": matches, "exact": got.get("exact") is True, "country_named": got.get("country_named") is True,
-            "names": [str(n) for n in got.get("names") or ()]}
+            "names": [str(n) for n in names] if isinstance(names, list) else []}
 
 
 def _place_problem(query: str, found: dict[str, Any]) -> str:
@@ -410,7 +411,7 @@ async def _member_place(query: str, name: str) -> dict[str, Any] | str:
     problem = _place_problem(asked, found)
     if problem:
         return _refusal("place", problems=problem)
-    match = found["matches"][0]
+    match: dict[str, Any] = found["matches"][0]
     if match["kind"] not in ("pin", "city"):
         return _refusal("place_district", place=match["label"])
     return match
