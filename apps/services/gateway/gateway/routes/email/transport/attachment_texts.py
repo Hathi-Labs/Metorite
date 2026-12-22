@@ -1,7 +1,7 @@
-"""Transport · attachment_texts — the stored text of each file of new mail.
+"""Transport · attachment_texts — the stored text of each file of mail.
 
-WS-MIQ MIQ-2, task 5656. Spec: ``project-docs/specs/mail_intelligence.md``
-§5.1. Table: ``email_attachment_texts`` (migration 796). This module is the
+WS-MIQ MIQ-2 (task 5656) and MIQ-3 (task 5657). Spec:
+``project-docs/specs/mail_intelligence.md`` §5.1 and §5.2. Table: ``email_attachment_texts`` (migration 796). This module is the
 ONE module that runs SQL on that table, except the storage meter.
 
 **The queue** (:func:`queue_new_mail`). The post-sync hook of each cycle. It
@@ -9,7 +9,13 @@ reads ``EMAIL_ATTACHMENT_TEXT_ORGS`` and ``JOB_QUEUE`` FIRST, and with one of
 them off it opens no session. Then it queues one job of :data:`KIND` for each
 mail that has a file with no final row. It takes the mail of the last
 :data:`NEW_HOURS` hours only, and never history (``history_sql``). It leaves out
-Junk, Trash and Drafts (:data:`_READ_FOLDERS_SQL`). Older mail is MIQ-3. The payload holds the message id only.
+Junk, Trash and Drafts (:data:`_READ_FOLDERS_SQL`). The payload holds the message id only.
+
+**The older mail** (:func:`count_older`, :func:`older_files`, :func:`check_older`).
+All mail that the queue does not own (:data:`_NEW_SQL`): history, mail of more
+than :data:`NEW_HOURS` hours and mail with no date. Only the operator script
+``scripts/backfill_email_attachment_texts.py`` reads it, one time for each file.
+The script and the job share :func:`store_file`, so one path writes the table.
 
 **The job** (:func:`store_texts`). A ``detached`` kind with
 ``idempotent=True`` and ``effect="own_rows"``. It reads one file at a time:
@@ -25,8 +31,10 @@ Junk, Trash and Drafts (:data:`_READ_FOLDERS_SQL`). Older mail is MIQ-3. The pay
 **The three states.** ``done`` has the text. ``skipped`` has a reason
 (:data:`REASONS`), and the job never reads that file again. ``failed`` has an
 error class and a count of tries. The job tries a ``failed`` file again until
-:data:`MAX_TRIES`. :func:`read_stored` serves a ``done`` row only, so any
-other file reads from the provider as before.
+:data:`MAX_TRIES`. A file that the provider does not find is ``failed`` with the
+class ``gone`` first, because a mail that moves gets a new provider id. Its last
+try writes ``skipped``. :func:`read_stored` serves a whole ``done`` row only, so
+any other file reads from the provider as before.
 
 **What waits.** A busy reader, a rate limit, a sign-in fault and an outage are
 no fault of the file. They write no row and count no try. The job goes back to
@@ -46,7 +54,8 @@ reasons. An error of a run becomes :class:`StoreFailed` with the error class
 only, because the text of a SQL error can hold a bound value, and the worker
 writes that text to ``jobs.last_error``.
 
-Fences: ``tests/unit/test_email_attachment_texts_r8.py`` and
+Fences: ``tests/unit/test_email_attachment_texts_r8.py``,
+``tests/unit/test_email_attachment_backfill_r8.py`` and
 ``tests/unit/test_mail_intel_privacy_r8.py`` (R8),
 ``tests/unit/test_job_effects_fence.py``.
 """
@@ -55,14 +64,15 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 from acb_common.db import bind_tenant, mark_background, release_background, release_tenant
 from acb_common.email_attachment_text_flag import email_attachment_text_on
 from acb_common.pg_text import storable
 from email_ingestion import storage
-from email_ingestion.import_window import history_sql
+from email_ingestion.import_window import history_cut_sql, history_sql
 from gateway.db import current_tenant
 from gateway.jobs import queue, worker
 from gateway.routes.email.core import _log, _tenant_session
@@ -75,11 +85,18 @@ __all__ = [
     "MAX_PAGES",
     "MAX_TRIES",
     "REASONS",
+    "FileWaits",
+    "Outcome",
     "StoreFailed",
+    "check_older",
+    "count_older",
+    "needs_fetch",
+    "older_files",
     "page_offsets",
     "queue_new_mail",
     "read_stored",
     "register_jobs",
+    "store_file",
     "store_texts",
 ]
 
@@ -113,11 +130,11 @@ PARSE_MIN_S = 60.0
 REASONS: frozenset[str] = frozenset({
     # With no fetch. An image waits for Q-MIQ-3.
     "image", "zip", "unsupported_type", "too_large",
-    # The provider: the file is gone, or it is a link to a cloud file.
+    # The provider: no try found the file, or it is a link to a cloud file.
     "gone", "no_bytes",
     # The caps.
     "too_many_pages", "too_much_text",
-    # No words. A pass with ATTACHMENT_OCR on finds `scan_ocr_off`.
+    # No words. `scan_ocr_off` is final too: no pass reads it again with OCR.
     "scan_ocr_off", "ocr_no_words", "no_text",
 })
 
@@ -127,7 +144,7 @@ class StoreFailed(Exception):
     error, so ``jobs.last_error`` holds no text of a file."""
 
 
-class _Wait(Exception):
+class FileWaits(Exception):
     """The file waits: a fault that passes with time. No row, and no try.
 
     *stop* is True when the next file would meet the same fault: a busy
@@ -153,6 +170,21 @@ class _Result:
     ocr: bool = False
     truncated: bool = False
     size_bytes: int | None = None
+    #: The seconds of the fetch, for the rate of a provider. Not a column.
+    fetch_s: float = 0.0
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What :func:`store_file` did. ``word`` is the status of the row that it
+    wrote. ``at_limit`` says that the mailbox is at its storage limit, and
+    ``lost`` that the file went or another writer was first. Both wrote no
+    row."""
+
+    word: str
+    #: The seconds of the fetch, and the bytes that it gave.
+    fetch_s: float = 0.0
+    fetched_bytes: int = 0
 
 
 # ── The SQL ─────────────────────────────────────────────────────────────────
@@ -167,13 +199,18 @@ _DUE = ("(t.id IS NULL OR (t.status = 'failed' AND t.tries < CAST(:max_tries AS 
 _READ_FOLDERS_SQL = ("LOWER(COALESCE(em.folder, '')) NOT IN "
                      "('drafts', 'draft', 'junk', 'spam', 'trash', 'deleted')")
 
+#: The mail that the queue owns: received in the last hours, and not history.
+#: It reads ``em``. ⚠️ ``received_at`` can be NULL, and then this is NULL. So the
+#: older mail is ``IS NOT TRUE``, never ``NOT``.
+_NEW_SQL = (f"(em.received_at >= now() - interval '{NEW_HOURS} hours' "
+            f"AND NOT {history_sql('em')})")
+
 #: The new mails of one mailbox that have a file to read.
 _NEW_MAIL_SQL = text(
     "SELECT em.id, a.stored_bytes FROM email_messages em "
     "JOIN email_accounts a ON a.id = em.account_id "
     "WHERE em.account_id = CAST(:account AS uuid) "
-    f"AND em.received_at >= now() - interval '{NEW_HOURS} hours' "
-    f"AND NOT {history_sql('em')} AND {_READ_FOLDERS_SQL} "
+    f"AND {_NEW_SQL} AND {_READ_FOLDERS_SQL} "
     "AND EXISTS (SELECT 1 FROM email_attachments ea "
     " LEFT JOIN email_attachment_texts t ON t.attachment_id = ea.id "
     f" WHERE ea.message_id = em.id AND {_DUE}) "
@@ -182,12 +219,38 @@ _NEW_MAIL_SQL = text(
 #: The files of one mail that have no final row. A file that failed goes last.
 _FILES_SQL = text(
     "SELECT ea.id, ea.filename, ea.mime_type, ea.size_bytes, em.account_id, "
-    "a.stored_bytes "
+    "a.stored_bytes, COALESCE(t.tries, 0) AS tries "
     "FROM email_attachments ea JOIN email_messages em ON em.id = ea.message_id "
     "JOIN email_accounts a ON a.id = em.account_id "
     "LEFT JOIN email_attachment_texts t ON t.attachment_id = ea.id "
     f"WHERE ea.message_id = CAST(:mid AS uuid) AND {_READ_FOLDERS_SQL} AND {_DUE} "
     "ORDER BY COALESCE(t.tries, 0), ea.created_at, ea.id")
+
+#: The older files with no final row, of a mailbox that syncs.
+_OLDER_FROM = (
+    "FROM email_messages em JOIN email_accounts a ON a.id = em.account_id "
+    "JOIN email_attachments ea ON ea.message_id = em.id "
+    "LEFT JOIN email_attachment_texts t ON t.attachment_id = ea.id ")
+_OLDER_WHERE = (f"a.sync_enabled AND {_NEW_SQL} IS NOT TRUE "
+                f"AND {_READ_FOLDERS_SQL} AND {_DUE} ")
+
+_OLDER_COUNT_SQL = text(
+    f"SELECT ea.filename, ea.mime_type, ea.size_bytes {_OLDER_FROM}"
+    f"WHERE em.account_id = CAST(:account AS uuid) AND {_OLDER_WHERE}")
+
+#: One page, newest mail first. The files of one mail stay together, so an IMAP
+#: mailbox reads each mail one time. ``idx_email_messages_received_nl`` serves it.
+_OLDER_FILES_SQL = text(
+    "SELECT ea.id, ea.filename, ea.mime_type, ea.size_bytes, em.account_id, "
+    f"COALESCE(t.tries, 0) AS tries {_OLDER_FROM}"
+    f"WHERE em.account_id = CAST(:account AS uuid) AND {_OLDER_WHERE}"
+    "AND NOT ea.id = ANY(CAST(:leave AS uuid[])) "
+    "ORDER BY em.received_at DESC NULLS LAST, em.id DESC, ea.created_at, ea.id "
+    "LIMIT :files")
+
+_OLDER_CHECK_SQL = text(
+    f"SELECT {history_cut_sql('a')} AS cut, ({_OLDER_WHERE}) IS TRUE AS due "
+    f"{_OLDER_FROM}WHERE ea.id = CAST(:aid AS uuid)")
 
 _METER_SQL = text(
     "SELECT stored_bytes FROM email_accounts WHERE id = CAST(:account AS uuid)")
@@ -221,7 +284,7 @@ _READ_SQL = text(
 
 
 async def read_stored(db: Any, attachment_id: str) -> Any:
-    """The ``done`` row of a file, or None.
+    """The ``done`` row of a file, or None. It can be ``truncated``.
 
     ⚠️ The caller proved that the member may read the file, with
     ``mailbox_predicate``, and it asked the flag. Row level security binds the
@@ -260,6 +323,50 @@ async def queue_new_mail(account_id: str) -> int | None:
     return made
 
 
+# ── The older mail ──────────────────────────────────────────────────────────
+
+
+async def count_older(db: Any, account_id: str) -> Counter[str]:
+    """The older files of the mailbox that have no final row, by count.
+
+    ``files`` is each one, and ``fetch`` the ones that need the provider. For
+    those, ``bytes`` is the sum of the stored sizes, and ``unknown`` counts the
+    files with no stored size. It reads the name of each file, because the skip
+    rule of the job is code (:func:`_skip_reason`), and it keeps none."""
+    count: Counter[str] = Counter()
+    for row in (await db.execute(_OLDER_COUNT_SQL, {
+            "account": account_id, "max_tries": MAX_TRIES})).fetchall():
+        count["files"] += 1
+        if needs_fetch(row):
+            count["fetch"] += 1
+            count["bytes"] += row.size_bytes or 0
+            count["unknown"] += row.size_bytes is None
+    return count
+
+
+async def older_files(
+    db: Any, account_id: str, *, limit: int, leave: Sequence[str],
+) -> list[Any]:
+    """The next older files of the mailbox with no final row, newest mail first.
+
+    *leave* holds the ids that this run tried already. A row that is final
+    leaves the set by itself, so a new run needs no state to go on."""
+    return list((await db.execute(_OLDER_FILES_SQL, {
+        "account": account_id, "max_tries": MAX_TRIES, "leave": list(leave),
+        "files": limit})).fetchall())
+
+
+async def check_older(db: Any, attachment_id: str) -> Any:
+    """``cut`` and ``due`` of an older file, just before its read. None when the
+    file is gone.
+
+    ``cut``: a Stop of the member, or the storage limit, ended the mail history
+    of the mailbox (``history_cut_sql``). ``due`` is False when the mail moved to
+    the trash, the mailbox is paused, or the job of new mail read the file."""
+    return (await db.execute(_OLDER_CHECK_SQL, {
+        "aid": attachment_id, "max_tries": MAX_TRIES})).fetchone()
+
+
 # ── One file ────────────────────────────────────────────────────────────────
 
 
@@ -284,6 +391,11 @@ def _skip_reason(row: Any) -> str | None:
         if suffix not in READ_SUFFIXES:
             return "unsupported_type"
     return "too_large" if (row.size_bytes or 0) > MAX_BYTES else None
+
+
+def needs_fetch(row: Any) -> bool:
+    """True when the read of this file calls the provider."""
+    return _skip_reason(row) is None
 
 
 def page_offsets(full: str) -> tuple[int, ...]:
@@ -317,18 +429,27 @@ async def _fetch(row: Any) -> bytes | _Result:
         _status_of,
         _transient,
     )
-    from gateway.routes.email.transport.attachments import fetch_file_for_account
+    from gateway.routes.email.transport.attachments import (
+        _is_database_fault,
+        fetch_file_for_account,
+    )
 
     try:
         got = await fetch_file_for_account(
             str(row.id), str(row.account_id), max_bytes=MAX_BYTES)
     except Exception as exc:
+        if _is_database_fault(exc):
+            raise  # ours, so it costs the file no try
         if any(_status_of(cur) == 413 for cur in _chain(exc)):
             return _Result("skipped", reason="too_large")
         if _file_gone(exc):
+            # A mail that moved has a new provider id after the next sync, so a
+            # 404 can pass. Only the last try is final.
+            if row.tries + 1 < MAX_TRIES:
+                return _Result("failed", error_class="gone")
             return _Result("skipped", reason="gone")
         if _transient(exc):
-            raise _Wait(type(exc).__name__, stop=_org_wide(exc)) from exc
+            raise FileWaits(type(exc).__name__, stop=_org_wide(exc)) from exc
         return _Result("failed", error_class=type(exc).__name__[:80])
     if got is None:
         return _Result("skipped", reason="gone")
@@ -353,7 +474,7 @@ async def _read(row: Any, content: bytes) -> _Result:
         # counts a try.
         return _Result("failed", error_class="reader_stopped", size_bytes=size)
     if isinstance(parsed, ReaderBusy) or parsed == _BUSY:
-        raise _Wait("reader_busy", stop=True)
+        raise FileWaits("reader_busy", stop=True)
     ocr_on = attachment_ocr.ocr_enabled()
     if isinstance(parsed, str):
         if isinstance(parsed, _OcrMayRead) and not ocr_on:
@@ -380,21 +501,21 @@ async def _read(row: Any, content: bytes) -> _Result:
         page_offsets=page_offsets(full) if pdf else (), **facts)
 
 
-async def _save(row: Any, result: _Result) -> bool:
-    """Write the row of one file. False when the mailbox is at its limit."""
+async def _save(row: Any, result: _Result) -> str:
+    """Write the row of one file. The answer is the ``word`` of :class:`Outcome`."""
     async with _tenant_session() as db:
         stored = (await db.execute(
             _METER_SQL, {"account": str(row.account_id)})).scalar_one_or_none()
         if storage.at_limit(stored):
-            return False
-        await db.execute(_WRITE_SQL, {
+            return "at_limit"
+        wrote = await db.execute(_WRITE_SQL, {
             "aid": str(row.id), "status": result.status, "kind": result.kind,
             "text": result.text, "chars": len(result.text or ""), "pages": result.pages,
             "page_offsets": list(result.page_offsets), "ocr": result.ocr,
             "truncated": result.truncated, "reason": result.reason,
             "error_class": result.error_class, "size_bytes": result.size_bytes,
             "version": VERSION})
-    return True
+        return result.status if wrote.rowcount else "lost"
 
 
 async def _one_file(row: Any, left: float) -> _Result | None:
@@ -404,16 +525,37 @@ async def _one_file(row: Any, left: float) -> _Result | None:
     scope = asyncio.timeout(left)
     try:
         async with scope:
+            start = loop.time()
             content = await _fetch(row)
+            took = loop.time() - start
             if isinstance(content, _Result):
-                return content
+                return replace(content, fetch_s=took)
             if end - loop.time() < PARSE_MIN_S:
                 return None
-            return await _read(row, content)
+            return replace(await _read(row, content), fetch_s=took)
     except TimeoutError:
         if scope.expired():
             return None
         raise
+
+
+async def store_file(row: Any, left: float, *, whole: bool) -> Outcome | None:
+    """Read one file in *left* seconds, and write its row. The ONE path that
+    writes: the job of new mail and the pass over older mail both call it.
+
+    *whole* says that *left* is the whole time of a run. A file that needs more
+    is then ``failed``. Else the answer is None, and the file waits with no row.
+    It raises :class:`FileWaits`, and a fault of the database as it is. It needs
+    a bound tenant, and no open session of the caller (R-MIQ-5)."""
+    reason = _skip_reason(row)
+    result = (_Result("skipped", reason=reason) if reason is not None
+              else await _one_file(row, left))
+    if result is None:
+        if not whole:
+            return None
+        result = _Result("failed", error_class="slow")
+    return Outcome(await _save(row, result), fetch_s=result.fetch_s,
+                   fetched_bytes=result.size_bytes or 0)
 
 
 # ── The job ─────────────────────────────────────────────────────────────────
@@ -433,33 +575,24 @@ async def _read_mail(message_id: str) -> str | None:
     waits: str | None = None
     fetched = 0
     for row in rows:
-        reason = _skip_reason(row)
-        if reason is not None:
-            result: _Result | None = _Result("skipped", reason=reason)
-        else:
-            left = end - loop.time()
+        left = end - loop.time()
+        if needs_fetch(row):
             if fetched and left < FILE_MIN_S:
                 counts["left"] += 1  # the next cycle queues the mail again
                 continue
             fetched += 1
-            try:
-                result = await _one_file(row, left)
-            except _Wait as wait:
-                counts["waits"] += 1
-                waits = wait.word
-                if wait.stop:
-                    break
-                continue
-            if result is None:
-                if fetched > 1:
-                    counts["left"] += 1
-                    continue
-                # It had the whole time of a run, so the fault is the file's.
-                result = _Result("failed", error_class="slow")
-        if not await _save(row, result):
-            counts["at_limit"] += 1
+        try:
+            got = await store_file(row, left, whole=fetched == 1)
+        except FileWaits as wait:
+            counts["waits"] += 1
+            waits = wait.word
+            if wait.stop:
+                break
+            continue
+        word = got.word if got is not None else "left"
+        counts[word] += 1
+        if word == "at_limit":
             break
-        counts[result.status] += 1
     _log.info("email.attachment_texts.mail", account_id=str(rows[0].account_id),
               files=len(rows), **{k: counts[k] for k in sorted(counts)})
     return waits

@@ -28,6 +28,7 @@ from acb_skills import attachment_ocr, attachment_tools
 from acb_skills.attachment_text import Extracted, ReaderBusy, ReaderStopped
 from email_ingestion import storage
 from email_ingestion.persist import ATTACHMENT_UPSERT_BY_ID, attachment_params
+from email_ingestion.providers.base import ProviderFileRefused
 from fastapi import HTTPException
 from gateway.routes.email.transport import attachment_texts as job
 from gateway.routes.email.transport import attachments as att_mod
@@ -320,13 +321,44 @@ async def test_r8_a_refused_sign_in_waits_and_stops_the_run(box, monkeypatch) ->
     assert got.calls == [] and not h.text_row(w.p, first) and not h.text_row(w.p, second)
 
 
-async def test_r8_a_file_that_is_gone_is_skipped_and_the_others_read(box, monkeypatch) -> None:
+@pytest.mark.parametrize("fault", [
+    _http(404), ProviderFileRefused("moved", "I did not find this mail.")])
+async def test_r8_a_file_that_is_gone_is_final_on_its_last_try_only(
+    box, monkeypatch, fault,
+) -> None:
     w = box
     gone, here = _file(w, "a.txt", "a1"), _file(w, "b.txt", "a2")
-    h.mailbox(monkeypatch, a1=_http(404), a2=b"still here")
-    assert await _both(w) == "done"
-    assert h.text_row(w.p, gone).reason == "gone"
+    h.mailbox(monkeypatch, a1=fault, a2=b"still here")
+    seen = []
+    for _ in range(job.MAX_TRIES):
+        assert await _both(w) == "done"
+        row = h.text_row(w.p, gone)
+        seen.append((row.status, row.error_class, row.reason))
+    assert seen == [("failed", "gone", None), ("failed", "gone", None),
+                    ("skipped", None, "gone")]
+    assert await _queue(w) == 0
     assert h.text_row(w.p, here).text.strip() == "still here"
+
+
+async def test_r8_a_file_that_moved_is_read_with_its_new_provider_id(box, monkeypatch) -> None:
+    w = box
+    att = _file(w, "a.txt", "a1", mime="text/plain")
+    h.mailbox(monkeypatch, a1=_http(404), a2=b"moved here")
+    assert await _both(w) == "done"
+    h.seed(w.p, "UPDATE email_attachments SET provider_attachment_id = 'a2' "
+           "WHERE id = CAST(:a AS uuid)", a=att)
+    assert await _both(w) == "done"
+    row = h.text_row(w.p, att)
+    assert (row.status, row.error_class, row.text.strip()) == ("done", None, "moved here")
+
+
+async def test_r8_a_fault_of_the_database_in_the_fetch_costs_no_try(box, monkeypatch) -> None:
+    w = box
+    att = _file(w, "a.txt", "a1", mime="text/plain")
+    refused = type("TooManyConnectionsError", (Exception,), {"__module__": "asyncpg"})
+    h.mailbox(monkeypatch, a1=refused("too many clients"))
+    assert await _both(w) == "retry"
+    assert h.text_row(w.p, att) is None
 
 
 async def test_r8_a_file_that_fails_gets_three_tries(box, monkeypatch) -> None:
@@ -487,7 +519,7 @@ async def test_r8_a_done_row_answers_with_no_provider_call(box, monkeypatch) -> 
     # 20 MB: the live read refuses it at 15 MB, and the stored text answers.
     att = _file(w, "a.pdf", "a1", size=20 * 1024 * 1024)
     body = "a" * 48_000 + "b" * 48_000 + "end"
-    _put(w, att, text=body, truncated=True)
+    _put(w, att, text=body)
     used = _no_provider(monkeypatch)
     first = await _route(w, att)
     assert (first.kind, first.chars, first.offset, first.next_offset) == (
@@ -495,15 +527,17 @@ async def test_r8_a_done_row_answers_with_no_provider_call(box, monkeypatch) -> 
     second = await _route(w, att, offset=first.next_offset)
     last = await _route(w, att, offset=second.next_offset)
     assert first.text + second.text + last.text == body
-    assert last.next_offset is None and last.truncated is True
+    assert last.next_offset is None and last.truncated is False
     assert used == []
 
 
 @pytest.mark.parametrize("cols", [
     {"status": "skipped", "reason": "too_much_text"},
-    {"status": "failed", "error_class": "slow", "tries": 3}])
-async def test_r8_a_row_that_is_not_done_reads_live(box, monkeypatch, cols) -> None:
-    """N3: a file of 401,000 characters is readable today, and it stays so."""
+    {"status": "failed", "error_class": "slow", "tries": 3},
+    {"text": "the first part", "truncated": True}])
+async def test_r8_a_row_that_is_not_whole_reads_live(box, monkeypatch, cols) -> None:
+    """N3: a file of 401,000 characters is readable today, and it stays so. A
+    text that the clock of the reader cut never hides the rest of the file."""
     w = box
     att = _file(w, "a.txt", "a1", mime="text/plain")
     _put(w, att, **cols)
@@ -559,10 +593,11 @@ async def test_r8_an_imap_file_reads_the_mail_after_the_session_closed(box, monk
 
     async def _prepare(_db: Any, row: Any, **_kw: Any) -> Any:
         assert got.open_sessions == 1
-        return SimpleNamespace(row=row)
+        return imap_files.PendingRead(None, aid, "p", mid, None, [], w.org, "ira")
 
-    async def _mail(_pending: Any) -> Any:
+    async def _mail(pending: Any) -> Any:
         assert got.open_sessions == 0, "a session is open across the mail server"
+        assert pending.keep_s == imap_files.BACKGROUND_KEEP_S
         return SimpleNamespace(files={att: b"from imap"})
 
     monkeypatch.setattr(imap_files, "prepare", _prepare)

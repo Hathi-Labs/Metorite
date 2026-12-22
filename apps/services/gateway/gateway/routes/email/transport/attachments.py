@@ -17,7 +17,7 @@ import tempfile
 import threading
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
@@ -403,10 +403,11 @@ async def fetch_file_for_account(
 
     A file of Gmail or Outlook goes into NO cache. A file of an IMAP mailbox
     goes through ``imap_files``, which reads the whole mail once and keeps its
-    own cache, so the other files of the mail cost no second read.
+    own cache, so the other files of the mail cost no second read. That cache
+    lasts ``BACKGROUND_KEEP_S`` here, because no member waits for these files.
     """
     from gateway.db import current_tenant
-    from gateway.routes.email.transport.imap_files import read_pending
+    from gateway.routes.email.transport.imap_files import BACKGROUND_KEEP_S, read_pending
 
     aid, acc = _canonical_uuid(attachment_id), _canonical_uuid(account_id)
     if aid is None or acc is None:
@@ -425,6 +426,8 @@ async def fetch_file_for_account(
         else:
             provider, store, _owner = await _provider_for_account_any(db, acc)
     if imap:
+        if got.pending is not None:
+            got = replace(got, pending=replace(got.pending, keep_s=BACKGROUND_KEEP_S))
         return await read_pending(got)
     out = io.BytesIO()
     try:
@@ -950,19 +953,20 @@ async def _stored_text(
     Only after the ownership check of :func:`_fetch_owned_attachment`, in its
     session. With ``EMAIL_ATTACHMENT_TEXT_ORGS`` off for the organization it
     sends no SQL. A row that is not ``done`` gives ``None``, so the file is
-    read from the provider as before. *ocr* ``False`` skips a text that OCR
-    read, because that caller asked for none.
+    read from the provider as before. So does a ``truncated`` one: the reader
+    stopped before the end, and a live read with more time can give the rest.
+    *ocr* ``False`` skips a text that OCR read, because that caller asked for
+    none.
     """
     if not email_attachment_text_on(org_id):
         return None
     from gateway.routes.email.transport.attachment_texts import read_stored
 
     got = await read_stored(db, str(row.id))
-    if got is None or (got.ocr and not ocr):
+    if got is None or got.truncated or (got.ocr and not ocr):
         return None
     return AttachmentTextModel(
-        **_base(row), kind=got.kind, text=got.text, truncated=bool(got.truncated),
-        chars=len(got.text))
+        **_base(row), kind=got.kind, text=got.text, chars=len(got.text))
 
 
 async def _cached_text(

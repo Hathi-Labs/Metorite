@@ -532,6 +532,7 @@
       "tests/unit/test_document_dataset_tables_r8.py",
       "tests/unit/test_email_approval_ask_r8.py",
       "tests/unit/test_email_attach_shared_agent_r8.py",
+      "tests/unit/test_email_attachment_backfill_r8.py",
       "tests/unit/test_email_attachment_texts_r8.py",
       "tests/unit/test_email_card_precondition.py",
       "tests/unit/test_email_history_extend_r8.py",

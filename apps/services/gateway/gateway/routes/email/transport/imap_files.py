@@ -54,6 +54,10 @@ READ_LIMIT_S = 150.0
 #: The seconds that a refusal is kept, and the most refusals kept.
 REFUSAL_KEEP_S = 300.0
 REFUSALS_MAX = 2_000
+#: The seconds that the cache keeps a file of a background read (WS-MIQ MIQ-3).
+#: A pass over a mailbox reads thousands of files, and an hour of them can fill
+#: Redis. It is long enough for the other files of the same mail.
+BACKGROUND_KEEP_S = 300
 #: The largest file that goes in the cache: the cap of the text route.
 CACHE_MAX_BYTES = 15 * 1024 * 1024
 
@@ -85,6 +89,8 @@ class PendingRead:
     org_id: Any
     #: Whose turn it is: one read at a time.
     member: str
+    #: The seconds that the cache keeps each file of the mail.
+    keep_s: int = ATTACHMENT_CACHE_TTL_SECS
 
 
 @dataclass(frozen=True)
@@ -176,8 +182,8 @@ async def _cached(org_id: Any, row_id: str) -> bytes | None:
     return None
 
 
-async def _remember(org_id: Any, row_id: str, content: bytes) -> None:
-    """Cache one file. Best effort, and never empty bytes."""
+async def _remember(org_id: Any, row_id: str, content: bytes, keep_s: int) -> None:
+    """Cache one file for *keep_s* seconds. Best effort, and never empty bytes."""
     from gateway.routes.email.transport.attachments import _binary_redis_gate
 
     if not org_id or not content or len(content) > CACHE_MAX_BYTES:
@@ -186,7 +192,7 @@ async def _remember(org_id: Any, row_id: str, content: bytes) -> None:
         async with _binary_redis_gate():
             with organization_scope(org_id):
                 await get_tenant_redis(binary=True).setex(
-                    key("email-att-imap", row_id), ATTACHMENT_CACHE_TTL_SECS, content)
+                    key("email-att-imap", row_id), keep_s, content)
 
 
 # ── The read: with no session open ──────────────────────────────────────────
@@ -276,7 +282,7 @@ async def _read_mail(pending: PendingRead) -> MailRead:
                 continue  # the search did not finish, so the next open tries again
             _REFUSED[row_id] = (_clock() + REFUSAL_KEEP_S, answer)
         else:
-            await _remember(pending.org_id, row_id, answer)
+            await _remember(pending.org_id, row_id, answer, pending.keep_s)
     return MailRead(answers, body_text, body_html, whole)
 
 
