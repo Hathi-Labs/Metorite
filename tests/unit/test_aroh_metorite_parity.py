@@ -580,6 +580,12 @@ def test_each_web_switch_on_metorite_is_on_aroh_or_named(snap):
     )
 
 
+def test_the_aroh_web_build_turns_the_result_card_on():
+    """Ishaan, 2026-12-22 (task 6443, answer 6769af8c)."""
+    lines = _read(ENV / "workbench.env.local.template").splitlines()
+    assert lines.count("NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD=1") == 1
+
+
 def test_a_web_switch_that_waits_on_ishaan_is_not_on_aroh(snap):
     aroh = _aroh_web()
     for name in snap.WEB_WAITS:

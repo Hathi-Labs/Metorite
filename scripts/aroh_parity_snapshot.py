@@ -201,13 +201,10 @@ WEB_EXCLUDED: dict[str, str] = {
 }
 
 #: The web switches that Metorite production has on and Aroh does not: each
-#: changes an Aroh screen, so it waits on Ishaan (task 6443). It moves out of
-#: this list only in a PR that he approves.
-WEB_WAITS: dict[str, str] = {
-    "NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD": (
-        "the result card after a connect on /integrations: waits on Ishaan (task 6443)"
-    ),
-}
+#: changes an Aroh screen, so it waits on Ishaan. It moves out of this list
+#: only in a PR that he approves. Empty since task 6443: Ishaan turned the
+#: result card of /integrations on for Aroh (answer 6769af8c, 2026-12-22).
+WEB_WAITS: dict[str, str] = {}
 
 
 def web_overlay() -> dict[str, str]:
