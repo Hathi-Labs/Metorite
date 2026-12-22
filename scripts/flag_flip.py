@@ -555,9 +555,9 @@ def flip(a: argparse.Namespace) -> int:
     if key not in names:
         raise Refused(f"{key} is not in acb_common/flag_registry.py. This tool flips per-org flags only")
     # --off and --remove only close a flag, the fail-safe way, so they need no
-    # answer. For an off list it is --add of one org, and never of *. The answer id is recorded, not checked: the box has no Metorite
-    # token.
-    closing = (a.add or "*").strip() != "*" if key in OFF_LISTS else a.off or a.remove is not None
+    # answer. For an off list it is --add of one plain org id.
+    # The answer id is recorded, not checked: the box has no Metorite token.
+    closing = bool(ORG_RE.fullmatch(a.add or "")) if key in OFF_LISTS else a.off or a.remove is not None
     if key in owner_only and not closing and not (a.owner_approved and ANSWER_RE.fullmatch(a.owner_approved)):
         raise Refused(f"{key} is owner-only (money, identity or a third party). Pass --owner-approved <answer id>")
 
