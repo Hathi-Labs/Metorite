@@ -137,8 +137,12 @@ describe("the words", () => {
   });
 
   it("say when messages may be missing, and the last message", () => {
+    expect(holeLine({ from: at(11, 5), to: at(11, 5) }, NOW)).toMatch(/^Messages may be missing at 11 Dec, .+\.$/);
     expect(holeLine({ from: at(11, 5), to: at(11, 6, 30) }, NOW)).toMatch(
       /^Messages may be missing from 11 Dec, .+ to 11 Dec, .+\.$/,
+    );
+    expect(holeLine({ from: at(11, 5), to: at(15, 6) }, NOW, 2)).toMatch(
+      /^Messages may be missing at 2 times between 11 Dec, .+ and 15 Dec, .+\.$/,
     );
     const holes = { count: 3, oldest_from: at(10, 1), shown: [{ from: at(11, 5), to: at(11, 6) }] };
     expect(holeLines(holes, NOW)).toHaveLength(2);

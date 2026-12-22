@@ -502,6 +502,20 @@ _THE_SANDBOX_METER_CALLER = "packages/acb_skills/acb_skills/sandbox_meter.py"
 #: derives the org from placement and membership. The entry is NARROWED by
 #: ``test_the_usage_report_touches_only_the_billing_read`` below.
 _THE_USAGE_REPORT_CALLER = "apps/services/gateway/gateway/routes/admin/usage.py"
+#: ⚠️ **The EIGHTEENTH entry — the voice notes of a WhatsApp group, TC-8b,
+#: task 6464, 2026-12-22 — and the argument.**
+#:
+#: ``gateway/team_channels/voice.py`` sends the audio of ONE voice note to the
+#: Console's metered transcribe door and stores the text (``team_chats.md``
+#: §7.11). It **allocates no seat** and never touches ``resolve_for_signin``.
+#:
+#: **Why it had to be added.** The org pays for the call, and the Console is
+#: the one meter. A direct call of a speech vendor would bill nothing.
+#:
+#: 📌 The member is the payer of the group, read from the import or the link
+#: row (``team_channels/payer.py``), never from the signed body (R11). The
+#: entry is NARROWED by ``test_the_group_voice_notes_touch_only_the_transcribe_client``.
+_THE_GROUP_VOICE_CALLER = "apps/services/gateway/gateway/team_channels/voice.py"
 _ALLOWED_CALLERS = (
     _THE_IN_PRODUCT_AI_CALLER,
     _THE_ONE_CALLER,
@@ -520,6 +534,7 @@ _ALLOWED_CALLERS = (
     _THE_PROVIDER_ALERT_CALLER,
     _THE_SANDBOX_METER_CALLER,
     _THE_USAGE_REPORT_CALLER,
+    _THE_GROUP_VOICE_CALLER,
 )
 
 #: The ONLY names ``jobs/headless_turn.py`` may read from ``console_resolve``:
@@ -686,6 +701,14 @@ def test_the_voice_route_touches_only_the_transcribe_client() -> None:
         f"{sorted((used | imported) - _TRANSCRIBE_ALLOWED_NAMES)} from "
         f"console_resolve, beyond {sorted(_TRANSCRIBE_ALLOWED_NAMES)}"
     )
+
+
+def test_the_group_voice_notes_touch_only_the_transcribe_client() -> None:
+    """``team_channels/voice.py`` is on the list for TWO names (TC-8b): the
+    transcribe client and the wiring question that it asks before it wants any
+    audio."""
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_GROUP_VOICE_CALLER))
+    assert (used | imported) == {"transcribe_on_console", "router_is_wired"}
 
 
 def test_the_headless_meter_touches_only_the_run_spend_client() -> None:

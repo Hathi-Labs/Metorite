@@ -403,6 +403,7 @@ _READERS = {
         "gateway.team_channels.flags", "team_chats_connect_allowed",
     ),
     "TEAM_CHATS_ORGS": ("gateway.team_channels.flags", "team_chats_allowed"),
+    "TEAM_CHATS_VOICE_ORGS": ("gateway.team_channels.flags", "team_chats_voice_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
@@ -420,12 +421,13 @@ _READERS = {
 }
 
 
-#: A flag → the flag that its reader needs too.
+#: A flag → the flags that its reader needs too.
 _NEEDS = {
-    "CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS",
-    "CRM_MAP_ORGS": "CRM_PLACES_ORGS",
-    "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS",
-    "TEAM_CHATS_CONNECT_ORGS": "TEAM_CHATS_ORGS",
+    "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),
+    "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
+    "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),
+    "TEAM_CHATS_CONNECT_ORGS": ("TEAM_CHATS_ORGS",),
+    "TEAM_CHATS_VOICE_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
 }
 
 
@@ -440,7 +442,7 @@ def test_a_flag_reloads_and_its_reader_follows(env, monkeypatch, flag) -> None:
     assert fr.reloadable(flag)
     # `setenv` records the key, so the teardown takes out what the reload writes.
     monkeypatch.setenv(flag, "")
-    needs = {_NEEDS[flag]: "acme,globex"} if flag in _NEEDS else {}
+    needs = dict.fromkeys(_NEEDS.get(flag, ()), "acme,globex")
     for key, value in needs.items():
         monkeypatch.setenv(key, value)
     get_settings.cache_clear()

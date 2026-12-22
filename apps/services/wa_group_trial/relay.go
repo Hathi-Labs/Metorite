@@ -63,6 +63,9 @@ type relay struct {
 	groups  sync.Mutex
 	known   map[string]*groupFacts // nil means "ask WhatsApp"
 	stopped map[string]bool
+
+	notesMu sync.Mutex
+	notes   map[string]context.CancelFunc // the voice notes that wait or run
 }
 
 // groupFacts is what the service must know of a group before a message of it
@@ -286,7 +289,11 @@ func (r *relay) onMessage(e *events.Message) bool {
 		r.state.dropped(dropDisappearing)
 		return true
 	}
-	return r.deliver(batch{GroupID: group, Messages: []message{msg}})
+	b := batch{GroupID: group, Messages: []message{msg}}
+	if msg.Op == "new" && msg.Kind == "voice" {
+		b.note = noteOf(msg.ID, e.Message)
+	}
+	return r.deliver(b)
 }
 
 // groupsUnknown keeps the message for WhatsApp to send again. It counts as a
@@ -376,10 +383,11 @@ func (r *relay) settleAway(from time.Time) {
 	r.state.back(stamp, next)
 }
 
-// took counts an answer of the gateway. A taken gap of a time away ends that
-// time in the state file.
-func (r *relay) took(b batch, answer verdict) {
+// took counts an answer of the gateway, and acts on it. A taken gap of a time
+// away ends that time in the state file.
+func (r *relay) took(b batch, answer verdict, said stored) {
 	r.count(answer)
+	r.onAnswer(b, said)
 	if b.Gap != nil && b.Gap.Reason == "offline" {
 		r.mu.Lock()
 		next := r.awayFrom
@@ -395,23 +403,23 @@ func (r *relay) report(b batch) {
 	if r.keptForLater(b) {
 		return
 	}
-	answer, code := r.send(b)
+	answer, said, code := r.send(b)
 	if answer == notTaken {
 		r.state.notTaken(code)
 		r.hold(&b)
 		return
 	}
-	r.took(b, answer)
+	r.took(b, answer, said)
 }
 
 // send gives one batch to the gateway, after the greeting of this device. A
 // gateway that has not taken the greeting takes no message of the device.
-func (r *relay) send(b batch) (verdict, string) {
+func (r *relay) send(b batch) (verdict, stored, string) {
 	if r.greet() == notTaken {
-		return notTaken, "not_greeted"
+		return notTaken, stored{}, "not_greeted"
 	}
 	b.Device = r.deviceJID()
-	return r.gateway.post(r.ctx, ingestPath, r.org, b)
+	return r.gateway.ingest(r.ctx, r.org, b)
 }
 
 // openSecretEdit turns a secret edit into an ordinary one. Newer clients may
@@ -444,13 +452,13 @@ func (r *relay) deliver(b batch) bool {
 	if r.keptForLater(b) {
 		return false
 	}
-	answer, code := r.send(b)
+	answer, said, code := r.send(b)
 	if answer == notTaken {
 		r.state.notTaken(code)
 		r.hold(&b)
 		return false
 	}
-	r.took(b, answer)
+	r.took(b, answer, said)
 	return true
 }
 
@@ -531,13 +539,13 @@ func (r *relay) sendHeld() bool {
 		}
 		next := r.held[0]
 		r.mu.Unlock()
-		answer, code := r.send(next)
+		answer, said, code := r.send(next)
 		if answer == notTaken {
 			r.state.notTaken(code)
 			r.state.save()
 			return false
 		}
-		r.took(next, answer)
+		r.took(next, answer, said)
 		r.mu.Lock()
 		r.held = r.held[1:]
 		r.mu.Unlock()

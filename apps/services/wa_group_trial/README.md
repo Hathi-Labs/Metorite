@@ -99,6 +99,15 @@ docker run --rm -v "$PWD:/src" -w /src golang:1.26 go test -run TestMeasureTheMe
 
 It keeps the text of a group message, a caption, the question of a poll, an edit and a delete. A file and a voice note come as a message with no file.
 
+**The one download is a voice note, on a request of the gateway.** The answer to a message may hold `voice`, the ids of the notes whose audio the gateway wants. With no such answer, the service downloads nothing. `TEAM_CHATS_VOICE_ORGS` of the gateway is the switch, and it is empty by default.
+
+- A note holds 10 minutes and 16 MB at most. The service reads the claims of the sender, and it cuts the download at the size that the sender claimed. For a note over a limit, it sends `too_long` and no audio.
+- The audio, its key and its path live in memory only. No log and no file gets them.
+- Two notes run at one time, over all devices. Of two notes over 4 MB, one waits. Two notes of 16 MB took 430 MiB in `TestMeasureTwoNotes`. A note of 16 MB beside one of 4 MB took 350 MiB at most.
+- A note never holds a message. A failed note gets no second try, and its message stays a label.
+- A delete that the gateway took ends the fetch of its note.
+- `state.json` counts `voice_sent` and `voice_lost`, with the short code of the last loss in `last_voice_error`.
+
 It drops the rest, and keeps a count of each:
 
 - A 1:1 chat, a status, a channel and the old messages.
