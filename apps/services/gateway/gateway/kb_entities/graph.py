@@ -90,6 +90,12 @@ AMBIGUOUS edge, each removed edge and each INFERRED edge below
 :data:`INFERRED_FLOOR` (§4.2, §4.4). It answers ids only and checks no
 visibility. :func:`search_allowed` is the one reader of ``GRAPH_SEARCH_ORGS``.
 
+**The counterpart of a mail thread (WS-MIQ MIQ-9a).** :data:`THREAD_COUNTERPARTS_SQL`
+answers the outside party of each thread of ONE mailbox and the CRM company
+that the edges give it (``mail_intelligence.md`` §6.2). It reads ids and one
+key, writes nothing, and makes no entity (KG-31b). Its one caller is
+``routes/email/automation/thread_counterparts.py``.
+
 **The tenant comes from the session (R5, R11).** The sweep runs in the
 tenant session of the job, and each statement also names the org. A read
 and a removal take the org from ``user.organization_id`` beside row level
@@ -2298,6 +2304,150 @@ async def neighbour_edges(
                       confidence=float(r.confidence), order=int(r.k)) for r in rows]
 
 
+# ── The counterpart of a mail thread (WS-MIQ MIQ-9a) ────────────────────────
+#
+# ``mail_intelligence.md`` §6.2 holds the rule. One statement resolves every
+# thread of one mailbox, so 56,000 mails cost one scan and no loop. The steps
+# stop at the first answer: a contact, a domain, a connection. AMBIGUOUS stops
+# the resolve too, and never falls through to the domain.
+
+#: The folders that name no counterpart, in lower case.
+_NOT_COUNTERPART_FOLDERS = "('drafts', 'draft', 'junk', 'spam', 'trash', 'deleted')"
+
+
+def _graph_row(alias: str, *, live: bool = True) -> str:
+    """The graph row *alias* of ``:org``: live, or removed by a person (§4.4)."""
+    gone = "IS NULL" if live else "IS NOT NULL"
+    return (f"{alias}.organization_id = CAST(:org AS uuid) AND {alias}.page_id IS NULL "
+            f"AND {alias}.removed_at {gone}")
+
+
+def _is_address(expr: str) -> str:
+    return f"COALESCE({expr}, '') LIKE '%_@_%'"
+
+
+def _of_the_members_side(expr: str) -> str:
+    """*expr* is an address of the member (``:self``) or on a domain of the
+    organization (``:own``), as ``identity.sender_scope`` decides it."""
+    return (f"({expr} = ANY(CAST(:self AS text[])) "
+            f"OR COALESCE({_domain_of_sql(expr)}, '') = ANY(CAST(:own AS text[])))")
+
+
+#: The counterpart of each thread of the mailbox ``:aid``. Columns:
+#: ``thread_key``, ``basis_message_id``, ``counterpart_company_id``,
+#: ``counterpart_key`` and ``outcome``. Binds: ``:org``, ``:aid``, ``:self``
+#: (the addresses of the member) and ``:own`` (the domains of the org).
+#:
+#: * ``pick`` is the first mail that names an outside party in From or To. A
+#:   Cc address is never read, so a Cc contact is never the counterpart.
+#: * ``edge`` is the one record that the ``participant`` edge of THAT mail
+#:   names, and the record must hold the address. With two holders of the
+#:   address, only a row that a person kept counts (KG-23a), so an EXTRACTED
+#:   row from before the second holder never links.
+#: * The company of a contact is ``crm_contacts.company_id`` of today, and a
+#:   live edge must agree. An old edge of a contact that moved links nothing.
+#: * ``barred`` holds each company whose ``domain_company`` edge a person
+#:   removed in this mailbox. The host rule of an outbound mail obeys it.
+THREAD_COUNTERPARTS_SQL = (
+    "WITH mail AS MATERIALIZED ("
+    "SELECT em.id, COALESCE(em.thread_id, em.id::text) AS thread_key, em.received_at, "
+    + _address_key("em.from_address->>'email'") + " AS sender, em.to_addresses "
+    "FROM email_messages em WHERE em.organization_id = CAST(:org AS uuid) "
+    "AND em.account_id = CAST(:aid AS uuid) "
+    f"AND LOWER(COALESCE(em.folder, '')) NOT IN {_NOT_COUNTERPART_FOLDERS}"
+    "), sided AS ("
+    f"SELECT m.*, CASE WHEN NOT {_is_address('m.sender')} THEN 'unknown' "
+    f"WHEN {_of_the_members_side('m.sender')} THEN 'ours' ELSE 'theirs' END AS side "
+    "FROM mail m"
+    "), party AS ("
+    "SELECT s.id, s.thread_key, s.received_at, s.side, "
+    "CASE WHEN s.side = 'theirs' THEN s.sender ELSE t.addr END AS addr, "
+    "(s.side = 'unknown' OR (s.side = 'ours' AND COALESCE(t.n, 0) = 0)) AS unread "
+    "FROM sided s LEFT JOIN LATERAL ("
+    "SELECT count(*) AS n, (array_agg(x.k ORDER BY x.pos) "
+    f"FILTER (WHERE NOT {_of_the_members_side('x.k')}))[1] AS addr "
+    "FROM (SELECT " + _address_key("e.v->>'email'") + " AS k, e.pos "
+    "FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.to_addresses) = 'array' "
+    "THEN s.to_addresses ELSE '[]'::jsonb END) WITH ORDINALITY AS e(v, pos)) AS x "
+    f"WHERE {_is_address('x.k')}) AS t ON s.side = 'ours'"
+    "), pick AS MATERIALIZED ("
+    "SELECT DISTINCT ON (p.thread_key) p.thread_key, p.id, p.side, p.addr, "
+    + _domain_of_sql("p.addr") + " AS host, "
+    "bool_or(p.unread) OVER (PARTITION BY p.thread_key) AS unread "
+    "FROM party p ORDER BY p.thread_key, (p.addr IS NULL), p.received_at NULLS LAST, p.id"
+    "), cand AS MATERIALIZED (" + _ADDRESS_CANDIDATES + "), held AS ("
+    "SELECT c.k, count(*) AS n, count(*) FILTER (WHERE c.tk = 'contact') AS contacts "
+    "FROM cand c GROUP BY c.k"
+    "), edge AS ("
+    "SELECT p.thread_key, count(*) AS n, min(l.target_kind) AS kind, min(l.target_id) AS t "
+    "FROM pick p JOIN held h ON h.k = p.addr "
+    "JOIN kb_links l ON l.source_kind = 'email' AND l.source_id = p.id::text "
+    "AND l.relation = 'participant' "
+    "JOIN cand c ON c.tk = l.target_kind AND c.t = l.target_id AND c.k = p.addr "
+    f"WHERE {_graph_row('l')} AND l.provenance = 'EXTRACTED' "
+    "AND (h.n = 1 OR l.created_by LIKE '%@%') GROUP BY p.thread_key"
+    "), first_step AS ("
+    "SELECT p.*, CASE WHEN h.k IS NULL THEN 'open' "
+    "WHEN e.n = 1 AND e.kind = 'contact' THEN 'contact' "
+    "WHEN h.contacts = 0 AND (h.n = 1 OR e.n = 1) THEN 'open' "
+    "WHEN h.n > 1 AND COALESCE(e.n, 0) <> 1 THEN 'ambiguous' "
+    "ELSE 'stop' END AS step, CASE WHEN e.kind = 'contact' THEN e.t END AS contact "
+    "FROM pick p LEFT JOIN held h ON h.k = p.addr "
+    "LEFT JOIN edge e ON e.thread_key = p.thread_key"
+    "), known AS ("
+    "SELECT f.*, c.company_id AS now_company, EXISTS (SELECT 1 FROM kb_links l "
+    "WHERE l.source_kind = 'contact' AND l.source_id = f.contact "
+    "AND l.relation = 'contact_company' AND l.target_kind = 'company' "
+    "AND l.target_id = c.company_id::text "
+    f"AND {_graph_row('l')} AND l.provenance = 'EXTRACTED') AS agreed "
+    "FROM first_step f LEFT JOIN crm_contacts c ON f.step = 'contact' "
+    "AND c.id::text = f.contact AND c.organization_id = CAST(:org AS uuid)"
+    "), hosts AS MATERIALIZED (" + _ONE_COMPANY_HOSTS + "), barred AS MATERIALIZED ("
+    "SELECT DISTINCT l.target_id AS t FROM kb_links l "
+    "JOIN email_messages em ON em.id::text = l.source_id "
+    "AND em.account_id = CAST(:aid AS uuid) AND em.organization_id = CAST(:org AS uuid) "
+    "WHERE l.source_kind = 'email' AND l.relation = 'domain_company' "
+    f"AND l.target_kind = 'company' AND {_graph_row('l', live=False)}"
+    "), by_host AS ("
+    "SELECT k.thread_key, o.t FROM known k JOIN hosts o ON o.k = k.host "
+    "WHERE CASE WHEN k.side = 'theirs' THEN EXISTS (SELECT 1 FROM kb_links l "
+    "WHERE l.source_kind = 'email' AND l.source_id = k.id::text "
+    "AND l.relation = 'domain_company' AND l.target_kind = 'company' AND l.target_id = o.t "
+    f"AND {_graph_row('l')} AND l.provenance = 'EXTRACTED') "
+    "ELSE NOT EXISTS (SELECT 1 FROM barred b WHERE b.t = o.t) END"
+    "), by_books AS ("
+    # One Books customer names the contact and the company. An AMBIGUOUS half
+    # makes the whole step ambiguous.
+    "SELECT a.target_id AS contact, count(DISTINCT co.id) AS n, min(co.id::text) AS t, "
+    "bool_or(a.provenance <> 'EXTRACTED' OR b.provenance <> 'EXTRACTED') AS vague "
+    "FROM kb_links a JOIN kb_links b ON b.source_kind = a.source_kind "
+    "AND b.source_id = a.source_id AND b.relation = a.relation AND b.target_kind = 'company' "
+    "JOIN crm_companies co ON co.id::text = b.target_id "
+    "AND co.organization_id = CAST(:org AS uuid) "
+    "WHERE a.source_kind = 'connection_record' AND a.relation = 'books_customer' "
+    f"AND a.target_kind = 'contact' AND {_graph_row('a')} AND {_graph_row('b')} "
+    "GROUP BY a.target_id"
+    "), decided AS ("
+    "SELECT k.thread_key, k.id, k.addr, k.host, "
+    "CASE WHEN k.addr IS NULL THEN CASE WHEN k.unread THEN 'none' ELSE 'internal' END "
+    "WHEN k.step = 'ambiguous' THEN 'ambiguous' "
+    "WHEN k.step = 'stop' THEN 'none' "
+    "WHEN k.now_company IS NOT NULL THEN CASE WHEN k.agreed THEN 'contact' ELSE 'none' END "
+    "WHEN h.t IS NOT NULL THEN 'domain' "
+    "WHEN b.vague OR b.n > 1 THEN 'ambiguous' "
+    "WHEN b.n = 1 THEN 'connection' ELSE 'none' END AS outcome, "
+    "k.now_company, h.t AS host_company, b.t AS books_company "
+    "FROM known k LEFT JOIN by_host h ON h.thread_key = k.thread_key "
+    "LEFT JOIN by_books b ON b.contact = k.contact) "
+    "SELECT d.thread_key, d.id AS basis_message_id, "
+    "CASE d.outcome WHEN 'contact' THEN d.now_company "
+    "WHEN 'domain' THEN CAST(d.host_company AS uuid) "
+    "WHEN 'connection' THEN CAST(d.books_company AS uuid) END AS counterpart_company_id, "
+    f"CASE WHEN d.host IN ({_CONSUMER_SQL}) THEN d.addr ELSE COALESCE(d.host, d.addr) END "
+    "AS counterpart_key, d.outcome FROM decided d"
+)
+
+
 __all__ = [
     "APP_KINDS",
     "CONFIRM_MARK",
@@ -2328,6 +2478,7 @@ __all__ = [
     "SWEEP_FORMS",
     "SWEEP_KIND",
     "TAX_ID_MAX_TEXT",
+    "THREAD_COUNTERPARTS_SQL",
     "DefaultCode",
     "Edge",
     "EdgeForm",

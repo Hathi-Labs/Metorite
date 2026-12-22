@@ -53,9 +53,19 @@ def _file_text(p: Any, org: str, account: str, mid: str) -> str:
     return att
 
 
+def _counterpart(p: Any, org: str, account: str, mid: str) -> str:
+    """The row of the thread of the mail (MIQ-9a). It gives its id."""
+    return str(h.seed(
+        p, "INSERT INTO email_thread_counterparts (organization_id, account_id, "
+        "thread_key, basis_message_id, counterpart_key, outcome) VALUES "
+        "(CAST(:o AS uuid), CAST(:a AS uuid), :m, CAST(:m AS uuid), 'acme.example', "
+        "'none') RETURNING id", o=org, a=account, m=mid))
+
+
 #: Each table of derived mail rows, with the writer of one row for a mail.
 TABLES: tuple[tuple[str, Callable[[Any, str, str, str], str]], ...] = (
     ("email_attachment_texts", _file_text),
+    ("email_thread_counterparts", _counterpart),
 )
 
 

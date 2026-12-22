@@ -8,6 +8,8 @@
 
 > **Built:** MIQ-0 (task 5651, PR 4068) wrote this spec. MIQ-0b (task 5729) moved its ladder to the owner's order of 2026-12-08. MIQ-5a (task 5690) is built dark on 2026-12-21, behind `EMAIL_SEARCH_MEANING_ORGS`. Its flip waits for the MIQ-1 gain (R-MIQ-1). MIQ-2 (task 5656) is built dark on 2026-12-22, behind `EMAIL_ATTACHMENT_TEXT_ORGS` (migration 796). Its flip waits for Q-MIQ-1 and for the MIQ-1 gain.
 
+> **Built dark, MIQ-9a** (task 5663, 2026-12-22): the customer of each thread, behind `EMAIL_THREAD_COUNTERPARTS_ORGS` (migration 797). Its flip waits for the linked share of production on the task. MIQ-9b (task 6456) is the read of the facts, and it is not built.
+
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
 > **Board:** project "My Email". Epic task 5650 holds the ladder table. MIQ-0 is task 5651, and MIQ-0b is task 5729. Demo tasks 5691, 5652 and 5653. Slice tasks 5654 to 5665 and 5690. §9 gives the task of each row.
@@ -263,7 +265,9 @@ Each number is an estimate that its slice measures and writes on its task.
 
 ### 6.2 The customer of a thread (MIQ-9)
 
-**The counterpart.** It is the outside party of a thread. It is the sender of the first mail, or the first `To` recipient when the member's side wrote first. A mail of colleagues with no outside party does not count, so the next mail of the thread decides. A Cc or Bcc recipient is never the counterpart. Drafts, junk and trash do not count. A thread whose `From` and `To` name only the member's side is `internal`.
+**The counterpart.** It is the outside party of a thread. It is the sender of the first mail, or the first `To` recipient when the member's side wrote first. A mail of colleagues with no outside party does not count, so the next mail of the thread decides.
+
+A Cc or Bcc recipient is never the counterpart. Drafts, junk and trash do not count. A thread whose `From` and `To` name only the member's side is `internal`.
 
 **The row.** Table `email_thread_counterparts` (migration 797) holds one row for each thread of a mailbox:
 
@@ -284,7 +288,9 @@ Each number is an estimate that its slice measures and writes on its task.
 
 **AMBIGUOUS stops the resolve.** Two or more `people` or `crm_contacts` rows with one address give `ambiguous`, with no company. It never falls through to the domain. A pick of the name match (KG-22a) stays AMBIGUOUS, so it never links. A confirm of KG-23a makes the edge EXTRACTED, so the thread links on the next pass (D128.5).
 
-**The job.** `email.thread_counterparts` on `jobs/queue.py`, one job for each mailbox and night, from 22:00 UTC. The sweep of the graph runs at 20:00 and KG-20 at 21:00. The job resolves the whole mailbox in one statement. It writes only the rows that change, and it deletes the row of a thread that is gone. So a new edge, a removed edge, a CRM merge and a re-thread need no event. A new mail links the next night.
+**The job.** `email.thread_counterparts` on `jobs/queue.py`, one job for each mailbox and night, from 22:00 UTC. The sweep of the graph runs at 20:00 and KG-20 at 21:00. The job resolves the whole mailbox in one statement. It writes only the rows that change, and it deletes the row of a thread that is gone.
+
+So a new edge, a removed edge, a CRM merge and a re-thread need no event. A new mail links the next night.
 
 **The share.** The linked threads divided by the threads that are not `internal`. `scripts/mail_counterpart_share.py` prints it, and it writes nothing. ⚠️ The production number comes from that script BEFORE the flip, because the dark job writes no row.
 
@@ -399,7 +405,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-6 | Later | Mail hits pass through the SEM-V7 re-rank | STANDARD | AGENT-SAFE dark. The flip follows SEM-V7 | `COMPANY_RERANK_ORGS` | `test_company_rerank.py` (new in SEM-V7), and a case for mail hits in it | The MIQ-1 recall at 5 gains over MIQ-5 | MIQ-5, SEM-V7 (4987) | 5660 |
 | MIQ-7 | Later | The job `email.index_mailbox` after a first sync and after each history extend, and its progress in the Mail history banner | HIGH (job queue, sessions) | AGENT-SAFE dark | `EMAIL_INDEX_JOB_ORGS` | `test_email_index_job_r8.py` (new), `test_job_effects_fence.py` | A fixture import is indexed with no script. The banner counts it. The session budget of 5595 holds | MIQ-3, MIQ-4 | 5661 |
 | MIQ-8 | 3 | `email_thread_digests`, its job and the quote check | HIGH (mail text to a model, privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_THREAD_DIGESTS_ORGS` | `test_email_thread_digests_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, the purge fences | A changed thread gets one digest after 10 minutes. An ask with no quote is dropped. A purge removes the rows | 5648, 5644 (board only) | 5662 |
-| MIQ-9a | 2 | The counterpart of a thread through the graph (§6.2): the table, the resolver, the nightly job, and the linked share | HIGH (identity, migration) | AGENT-SAFE dark. The flip is OWNER-GATE, after the linked share is on the task | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_tenant_coverage.py` | Each fixture thread with a known customer links to it. A known customer is a CRM company that the edges reach. An AMBIGUOUS match never links. The share is on the task | 5648, KG-20 (4175) | 5663 |
+| MIQ-9a | 2 | The counterpart of a thread through the graph (§6.2): the table, the resolver, the nightly job, and the linked share | HIGH (identity, migration) | **Built dark 2026-12-22 (migration 797).** The flip is OWNER-GATE, after the linked share is on the task | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py`, `test_admin_member_purge.py`, `test_email_mailbox_purge_durable.py`, `test_tenant_coverage.py` | Each fixture thread with a known customer links to it. A known customer is a CRM company that the edges reach. An AMBIGUOUS match never links. The share is on the task | 5648, KG-20 (4175) | 5663 |
 | MIQ-9b | 2 | The facts of a customer: `GET /email/insights` and `query_insights` read them through the thread row (§6.2) | HIGH (visibility) | AGENT-SAFE dark. The flip is the one of MIQ-9a | `EMAIL_THREAD_COUNTERPARTS_ORGS` | `test_mail_counterpart_link_r8.py`, `test_email_insights_route.py` | The total of a customer equals the sum of its facts, by currency. A member with no CRM access sees no company name. With the flag off, the answer is the one of today | MIQ-9a, 5644 | 6456 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
