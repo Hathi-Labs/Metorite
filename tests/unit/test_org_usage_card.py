@@ -29,6 +29,10 @@ went red. Commit first, and restore with ``git checkout``.
 * M6, (e). ``feed._org_usage``: take the day in UTC, not in India time.
   ``test_e_monday_in_india_gives_the_card[sun-19:00Z]`` and
   ``test_e_tuesday_to_sunday_give_no_card[mon-18:31Z]``.
+* M7, fix round 1. ``feed._org_usage``: drop ``console_limit_s``, so the
+  hop waits the door's 5.0 s. ``test_a_slow_console_gives_the_card_with_no_credits``.
+* M8, fix round 1. ``feed_rank.group``: ``usage_week`` reads ``needs_you``.
+  ``test_the_brief_never_takes_the_card``.
 """
 
 from __future__ import annotations
@@ -70,6 +74,10 @@ PEOPLE = (
     ("chitra@usage.test", "Chitra Iyer", "active"),
     ("dev@usage.test", "Devendra", "invited"),
 )
+
+
+#: The real hop, before the fixture fakes it.
+_REAL_CONSOLE_CREDITS = usage._console_credits
 
 
 def _user(*grants: str, email: str = ME, org: str | None = ORG) -> UserContext:
@@ -115,7 +123,7 @@ def world(monkeypatch, fakes):  # noqa: F811 - a fixture
                    "dev@usage.test": {"questions": 2, **day}},
             made={}, built={}, latest={"asha.rao@usage.test": "2026-12-15"})
 
-    async def console(actor, start, end):
+    async def console(actor, start, end, *, limit_s=None):
         w.windows.append((start, end))
         return w.credits
 
@@ -160,7 +168,8 @@ def test_the_provider_reads_only_the_company_line() -> None:
     source = inspect.getsource(feed._org_usage)
     assert "usage.company_report(" in source and 'report["company"]' in source
     assert '"rows"' not in source and "text(" not in source
-    assert "_report(admin, start, end)" in inspect.getsource(usage.company_report)
+    assert "_report(admin, start, end, " in inspect.getsource(usage.company_report)
+    assert "console_limit_s=USAGE_CONSOLE_LIMIT_S" in source
 
 
 # ── (a) the admin on a Monday, never a manager or a member ──────────────────
@@ -174,12 +183,11 @@ def test_a_an_admin_gets_one_card_on_monday(world) -> None:
     assert card["signal_id"] == SIGNAL and card["app"] == "organization"
     assert card["group"] == "fyi" and card["why_key"] == "usage_week"
     # Three active members, two used the app. The invited member is not counted.
-    assert card["title"] == "2 of 3 members used the app"
+    assert card["title"] == "2 of 3 members used the app last week"
     assert card["facts"] == {"start": "2026-12-14", "end": "2026-12-20", "members": 3,
                              "used": 2, "questions": 12, "credits": "12.7500",
                              "rupees": "127.50"}
-    assert card["why"] == ("Last week, 14 Dec to 20 Dec: 12 questions and 12.75 credits "
-                           "(\u20b9127.50). Open Usage for the counts of each member.")
+    assert card["why"] == "12 questions \u00b7 12.8 credits (\u20b9127.50) \u00b7 14 to 20 Dec."
     assert card["expires_at"] == "2026-12-22T00:00:00+05:30"
     assert world.users and world.users[0].email == ME
 
@@ -233,8 +241,7 @@ def test_b_no_credits_gives_no_rupees(world) -> None:
     [card] = _cards(run_feed(_user(*ADMIN)))
     assert card["facts"]["credits"] is None and card["facts"]["rupees"] is None
     assert "\u20b9" not in card["why"]
-    assert card["why"] == ("Last week, 14 Dec to 20 Dec: 12 questions and no credit total "
-                           "from billing. Open Usage for the counts of each member.")
+    assert card["why"] == "12 questions \u00b7 no credit total \u00b7 14 to 20 Dec."
 
 
 # ── (c) the flag ────────────────────────────────────────────────────────────
@@ -307,5 +314,99 @@ def test_the_week_of_one_member_reads_in_the_singular(world, monkeypatch) -> Non
     monkeypatch.setattr(usage, "_read_counts", one)
     world.credits = {}
     [card] = _cards(run_feed(_user(*ADMIN)))
-    assert card["title"] == "1 of 1 member used the app"
-    assert card["why"].startswith("Last week, 14 Dec to 20 Dec: 1 question and 0 credits (\u20b90.00).")
+    assert card["title"] == "1 of 1 member used the app last week"
+    assert card["why"] == "1 question \u00b7 0 credits (\u20b90.00) \u00b7 14 to 20 Dec."
+
+
+# ── Fix round 1 ─────────────────────────────────────────────────────────────
+
+
+def test_a_slow_console_gives_the_card_with_no_credits(world, monkeypatch) -> None:
+    """The Console hop sleeps past the limit of the card. The card still shows,
+    with no credit total, and the source reads ok. The real ``_console_credits``
+    runs, with the door faked to sleep."""
+    import asyncio
+    import time as clock
+
+    async def slow(door, *, actor_email, scope=None, window=None):
+        await asyncio.sleep(5.0)
+        return 200, {"rows": [], "windowDays": 7}
+
+    monkeypatch.setattr(usage, "_console_credits", _REAL_CONSOLE_CREDITS)
+    monkeypatch.setattr(usage, "billing_read_on_console", slow)
+    monkeypatch.setattr(usage, "is_wired", lambda: True)
+    monkeypatch.setattr(feed, "USAGE_CONSOLE_LIMIT_S", 0.2)
+    began = clock.perf_counter()
+    answer = run_feed(_user(*ADMIN))
+    assert clock.perf_counter() - began < 1.5
+    assert answer["sources"]["org_usage"] == "ok"
+    [card] = _cards(answer)
+    assert card["facts"]["credits"] is None and card["facts"]["rupees"] is None
+    assert card["why"] == "12 questions \u00b7 no credit total \u00b7 14 to 20 Dec."
+
+
+def test_the_tab_keeps_the_door_wait() -> None:
+    """With no limit, ``_console_credits`` waits on the door as before."""
+    assert "console_limit_s: float | None = None" in inspect.getsource(usage._report)
+    assert "limit_s: float | None = None" in inspect.getsource(_REAL_CONSOLE_CREDITS)
+    assert "console_limit_s=" not in inspect.getsource(usage.usage_members)
+    assert "console_limit_s=" not in inspect.getsource(usage.usage_members_csv)
+
+
+#: The outputs of ``formatCredits`` and ``formatRupees`` of
+#: ``workbench/control_plane/src/app/settings/billing/lib/billing.ts``, from:
+#: node -e 'const r=a=>new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",
+#:   maximumFractionDigits:2}).format(a);const c=x=>new Intl.NumberFormat("en-IN",
+#:   {maximumFractionDigits:Math.abs(x)<100&&!Number.isInteger(x)?1:0}).format(x);
+#:   for(const x of [12.75,1234.5,0,1234567.5,99.95,0.25])
+#:   console.log(JSON.stringify([x,c(x),r(x*10)]))'
+BILLING_TS = [
+    ("12.75", "12.8", "\u20b9127.50"),
+    ("1234.5", "1,235", "\u20b912,345.00"),
+    ("0", "0", "\u20b90.00"),
+    ("1234567.5", "12,34,568", "\u20b91,23,45,675.00"),
+    ("99.95", "100", "\u20b9999.50"),
+    ("0.25", "0.3", "\u20b92.50"),
+]
+
+
+@pytest.mark.parametrize("credits,shown,rupees", BILLING_TS)
+def test_the_numbers_read_as_the_billing_page_writes_them(credits, shown, rupees) -> None:
+    value = Decimal(credits)
+    assert feed.usage_credits_text(value) == shown
+    assert feed.usage_rupees_text(value * usage.RUPEES_PER_CREDIT) == rupees
+
+
+def test_the_brief_never_takes_the_card() -> None:
+    """The group ``fyi`` keeps the card out of the brief, not the reach class.
+    A move of the group to Now or Needs you turns this red."""
+    from zoneinfo import ZoneInfo
+
+    from gateway.brief import gather
+    from gateway.reach import plan
+
+    tz = ZoneInfo(usage.REPORT_TZ)
+    signal = feed._usage_week_signal({"members": 3, "used": 2, "questions": 9,
+                                      "credits": "1.5000"}, START, END, tz)
+    [card] = feed.build_cards([signal], MONDAY, tz, MONDAY.astimezone(tz).date())
+    assert card["kind"] == "usage_week"
+    assert plan.brief_items([card]) == []
+    assert gather.claims([card], MONDAY) == []
+
+
+def test_the_cache_key_holds_the_usage_flag(monkeypatch) -> None:
+    """An org that leaves MEMBER_USAGE_ORGS gets a new key, so a stored card
+    drops at the next read. Only while ``org_usage`` is listed."""
+    from gateway.routes.shell import cache
+
+    user = _user(*ADMIN)
+    _list(monkeypatch, "org_usage")
+    monkeypatch.setattr(get_settings(), "member_usage_orgs", "*", raising=False)
+    on = cache.features_hash(user)
+    monkeypatch.setattr(get_settings(), "member_usage_orgs", "", raising=False)
+    off = cache.features_hash(user)
+    assert on != off
+    _list(monkeypatch, "")
+    unlisted_off = cache.features_hash(user)
+    monkeypatch.setattr(get_settings(), "member_usage_orgs", "*", raising=False)
+    assert cache.features_hash(user) == unlisted_off

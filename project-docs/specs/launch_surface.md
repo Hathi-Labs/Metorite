@@ -1292,7 +1292,7 @@ What it builds:
 | `admin` | `True`, so the card needs the admin floor `admin:members:read` too |
 | `permission` | `admin:audit:read` |
 | `app` | `organization`. The card draws as Organisation, with its icon |
-| `REACH_CLASS` | `none`. The card never leaves My Day |
+| `REACH_CLASS` | `none`, so the card sends no mail and no push. The group `fyi` keeps it out of the brief, because `plan.brief_items` takes only Now and Needs you |
 | Signal id | `org:usage:<Monday of last week>`, so a dismiss holds for that week |
 | Link | `/settings/organization?tab=usage&start=<Monday>&end=<Sunday>` |
 | Expires | 00:00 on Tuesday, India time |
@@ -1302,6 +1302,19 @@ The provider reads the report through `usage.company_report`, which calls
 used the app, the questions and the credits. The rupee value is the credits
 times `RUPEES_PER_CREDIT`. With no credits from the Console, the card shows
 no rupees. The clock is the feed's one clock, `needs._now`.
+
+**The text (fix round 1).** The title is "N of M members used the app last
+week". The why line puts the totals first, so a cut line still shows them:
+"31 questions · 12.8 credits (₹127.50) · 14 to 20 Dec." The credits and the
+rupees use the rules of `formatCredits` and `formatRupees` in `billing.ts`,
+with the Indian grouping.
+
+The card waits 1.0 s at most for the Console
+(`USAGE_CONSOLE_LIMIT_S`). Past it, the line says "no credit total", and the
+source still reads `ok`. The tab and the CSV keep the 5.0 s of the door.
+
+`cache.features_hash` holds the `MEMBER_USAGE_ORGS` gate of the org while
+`org_usage` is listed. So an org that leaves the flag drops a stored card.
 
 The card ships dark. `org_usage` joins `MY_DAY_PROVIDERS` only by a flip
 (`enforcement-flip`), after the measure of `my_day_feed.md` §5.9 item 7.

@@ -99,7 +99,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -1282,6 +1282,10 @@ register(Provider("idle_work", ("projects",), _idle_work, IDLE_WORK_KINDS,
 # `_r8` twin.
 
 USAGE_WEEK_KINDS = frozenset({"usage_week"})
+#: The longest wait of the card on the Console hop (fix round 1). The door
+#: waits 5.0 s, past the feed's 2.0 s for a provider. Past this limit the
+#: card shows no credit total, and the source still reads ok.
+USAGE_CONSOLE_LIMIT_S = 1.0
 #: The Usage tab of Organisation. The card adds the week as `start` and `end`.
 USAGE_TAB_HREF = "/settings/organization?tab=usage"
 
@@ -1302,7 +1306,7 @@ def _usage_week_signal(company: dict[str, Any], start: date, end: date,
     rupees = (None if credits is None else
               str((Decimal(str(credits)) * usage.RUPEES_PER_CREDIT).quantize(Decimal("0.01"))))
     noun = "member" if members == 1 else "members"
-    title = f"{used} of {members} {noun} used the app"
+    title = f"{used} of {members} {noun} used the app last week"
     href = _usage_href(start, end)
     monday = datetime.combine(end + timedelta(days=1), time.min, tzinfo=tz)
     return Signal(
@@ -1329,7 +1333,8 @@ async def _org_usage(user: UserContext) -> Found:
         return Found([], 0, capped=False, signals=lambda: [])
     start, end = today - timedelta(days=7), today - timedelta(days=1)
     # The one read of the report: its session, its tenant and its Console hop.
-    report = await usage.company_report(user, start, end)
+    report = await usage.company_report(user, start, end,
+                                        console_limit_s=USAGE_CONSOLE_LIMIT_S)
     signals = [_usage_week_signal(report["company"], start, end, tz)]
     return Found([], 1, capped=False, signals=lambda: signals)
 
@@ -1752,26 +1757,60 @@ def _idle_work_line(facts: dict[str, Any]) -> str:
     return f"{boxes} {items} of idle work. The report on each machine lists them."
 
 
+def _en_in(value: Decimal, places: int) -> str:
+    """*value* with *places* digits after the point, half up, in the Indian
+    grouping of ``Intl.NumberFormat("en-IN")``: 12,34,568. The digits after
+    the point stay as given, and the caller drops the zeros it must."""
+    text = format(abs(value).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP), "f")
+    whole, _, part = text.partition(".")
+    head, tail = whole[:-3], whole[-3:]
+    groups = []
+    while len(head) > 2:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    if head:
+        groups.insert(0, head)
+    body = ",".join([*groups, tail]) + (f".{part}" if part else "")
+    return f"-{body}" if value < 0 and body.strip("0.,") else body
+
+
+def usage_credits_text(value: Decimal) -> str:
+    """The credits as ``formatCredits`` of ``billing.ts`` writes them: one
+    digit below 100 for a number with a fraction, none from 100, and no
+    zero at the end of the fraction."""
+    places = 1 if abs(value) < 100 and value != value.to_integral_value() else 0
+    text = _en_in(value, places)
+    return text[:-2] if text.endswith(".0") else text
+
+
+def usage_rupees_text(value: Decimal) -> str:
+    """The rupees as ``formatRupees`` of ``billing.ts`` writes them: the sign,
+    the Indian grouping and two digits after the point."""
+    return f"\u20b9{_en_in(value, 2)}"
+
+
 def _usage_week_line(facts: dict[str, Any]) -> str:
-    """The why line of ``usage_week`` (ORG-USAGE-4a). A code template over the
-    week and three totals of the company: it names no member."""
+    """The why line of ``usage_week`` (ORG-USAGE-4a). A code template over two
+    totals of the company and the week: it names no member. The totals come
+    first, so a cut line still shows them (fix round 1)."""
     try:
         start = date.fromisoformat(str(facts.get("start")))
         end = date.fromisoformat(str(facts.get("end")))
-        week = (f"{start.day} {start.strftime('%b')} to {end.day} {end.strftime('%b')}")
+        week = (f"{start.day} to {end.day} {end.strftime('%b')}" if start.month == end.month
+                else f"{start.day} {start.strftime('%b')} to {end.day} {end.strftime('%b')}")
     except ValueError:
         week = "last week"
     q = facts.get("questions")
     q = q if isinstance(q, int) and not isinstance(q, bool) and q > 0 else 0
     asked = "1 question" if q == 1 else f"{q} questions"
-    credits, rupees = facts.get("credits"), facts.get("rupees")
     try:
-        shown = format(Decimal(str(credits)).normalize(), "f") if credits is not None else None
+        credits = Decimal(str(facts["credits"])) if facts.get("credits") is not None else None
+        rupees = Decimal(str(facts["rupees"])) if facts.get("rupees") is not None else None
     except ArithmeticError:
-        shown = None
-    spent = (f"{shown} credits (\u20b9{rupees})" if shown is not None and rupees is not None
-             else "no credit total from billing")
-    return f"Last week, {week}: {asked} and {spent}. Open Usage for the counts of each member."
+        credits = rupees = None
+    spent = (f"{usage_credits_text(credits)} credits ({usage_rupees_text(rupees)})"
+             if credits is not None and rupees is not None else "no credit total")
+    return f"{asked} \u00b7 {spent} \u00b7 {week}."
 
 
 def _review_line(facts: dict[str, Any], tz: ZoneInfo, today: date) -> str:

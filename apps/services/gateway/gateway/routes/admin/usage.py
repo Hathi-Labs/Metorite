@@ -111,6 +111,7 @@ org.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import unicodedata
 from datetime import date, datetime, timedelta
@@ -435,21 +436,28 @@ def _money(value: Decimal) -> str:
 
 
 async def _console_credits(
-    actor_email: str, start: date, end: date
+    actor_email: str, start: date, end: date, *, limit_s: float | None = None
 ) -> dict[str, Decimal] | None:
     """The credits of each member over the window, keyed by lower-cased email.
 
     ``None`` when the Console gives no answer that the report can use: an
     unwired box, an outage, a refusal, or an answer of another window. The
     key ``unattributed`` holds the credits of no member.
+
+    ``limit_s`` cuts the hop shorter than the door's own 5.0 s timeout. The
+    weekly card of My Day gives it (ORG-USAGE-4a), because the feed gives a
+    provider 2.0 s. A hop past the limit reads as no answer: ``None``. With
+    no limit, the tab and the CSV wait as before.
     """
     if not is_wired():
         _log.warning("usage_report.console_unwired")
         return None
     try:
-        status_code, payload = await billing_read_on_console(
+        hop = billing_read_on_console(
             "usage_members", actor_email=actor_email, window=(start, end),
         )
+        status_code, payload = await (hop if limit_s is None
+                                      else asyncio.wait_for(hop, limit_s))
     except ConsoleBillingUnavailable as exc:
         _log.warning("usage_report.console_unavailable", error=str(exc)[:200])
         return None
@@ -739,7 +747,10 @@ async def usage_status(
     return {"on": True}
 
 
-async def _report(admin: UserContext, start: date | None, end: date | None) -> dict[str, Any]:
+async def _report(
+    admin: UserContext, start: date | None, end: date | None, *,
+    console_limit_s: float | None = None,
+) -> dict[str, Any]:
     """The report of both forms: the rows, the company line and the rest line.
 
     ``usage_members`` answers it as JSON, and ``usage_members_csv`` renders
@@ -753,7 +764,8 @@ async def _report(admin: UserContext, start: date | None, end: date | None) -> d
         counts = await _read_counts(db, org_id, lo, hi)
 
     # The Console hop runs after the session closed.
-    credits = await _console_credits(admin.email or "", start, end)
+    credits = await _console_credits(admin.email or "", start, end,
+                                     limit_s=console_limit_s)
 
     rows: list[dict[str, Any]] = []
     shown_credits = Decimal(0)
@@ -785,15 +797,18 @@ async def _report(admin: UserContext, start: date | None, end: date | None) -> d
     }
 
 
-async def company_report(admin: UserContext, start: date, end: date) -> dict[str, Any]:
+async def company_report(
+    admin: UserContext, start: date, end: date, *, console_limit_s: float | None = None
+) -> dict[str, Any]:
     """The report of a range, for the weekly card of My Day (ORG-USAGE-4a).
 
     It calls ``_report`` and does nothing more. So the card reads the same
     rows, with the same SQL and the same Console hop, as the tab. The caller
     gates the flag and ``admin:audit:read`` before it calls this, and it
-    reads only ``company``, never a row of a member.
+    reads only ``company``, never a row of a member. ``console_limit_s`` cuts
+    the Console hop short (``_console_credits``).
     """
-    return await _report(admin, start, end)
+    return await _report(admin, start, end, console_limit_s=console_limit_s)
 
 
 @router.get(
