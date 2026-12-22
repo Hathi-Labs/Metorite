@@ -886,14 +886,37 @@ class TestFiles:
         body = _function("gateway_env")
         assert body.rstrip().splitlines()[-2].strip() == "files_env"
 
+    @staticmethod
+    def _docker_run(start: str) -> tuple[str, str]:
+        """The line before ``dk run`` and the whole ``dk run`` command, with its continuation lines."""
+        lines = start.splitlines()
+        at = next(i for i, ln in enumerate(lines) if "dk run" in ln)
+        end = at
+        while lines[end].rstrip().endswith("\\"):
+            end += 1
+        return lines[at - 1], "\n".join(lines[at:end + 1])
+
     def test_the_password_never_reaches_an_argv(self):
-        """The password goes to docker by name only. Mutation: write
-        ``-e MINIO_ROOT_PASSWORD=...`` -> red."""
-        start = _function("start_files")
-        assert "-e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD" in start
-        assert "MINIO_ROOT_PASSWORD=" not in start.replace('MINIO_ROOT_PASSWORD="$(files_password)"', "")
-        assert '"$MINIO_ROOT_PASSWORD"' in start  # mc reads it inside the container
+        """The password reaches docker by name only: the env prefix of the
+        command sets it, and the command names it with ``-e NAME``. Mutations,
+        each red: ``-e MINIO_ROOT_PASSWORD=$(files_password)``, the same with
+        quotes, and ``-e X=$(files_password)`` (verifier P2-1 of PR 4754)."""
+        before, run = self._docker_run(_function("start_files"))
+        assert before.strip() == 'MINIO_ROOT_USER="$FILES_USER" MINIO_ROOT_PASSWORD="$(files_password)" \\', before
+        assert "-e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD" in run
+        for leak in ("files_password", "MINIO_ROOT_PASSWORD=", "TOKEN"):
+            assert leak not in run, (leak, run)
+        assert '"$MINIO_ROOT_PASSWORD"' in _function("start_files")  # mc reads it inside the container
         assert "${TOKEN#dev-}" in BODY[BODY.index("files_password()"):BODY.index("files_password()") + 80]
+
+    def test_the_store_port_binds_the_loopback_only(self):
+        """The MinIO port binds DB_BIND, which is 127.0.0.1 on a plain host.
+        Mutation: ``-p "$FILES_PORT:9000"`` binds every interface -> red
+        (verifier P2-2 of PR 4754)."""
+        _, run = self._docker_run(_function("start_files"))
+        assert '-p "$DB_BIND:$FILES_PORT:9000"' in run, run
+        assert len(re.findall(r"(?<!\S)-p\s", run)) == 1, run
+        assert 'DB_BIND="${DEV_UP_BIND:-127.0.0.1}"' in BODY
 
     def test_the_image_is_pinned_by_its_digest(self):
         line = next(ln for ln in BODY.splitlines() if ln.startswith("FILES_IMAGE="))
