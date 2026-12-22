@@ -7,6 +7,7 @@ import {
   DEFAULT_SORT,
   USAGE_CAPABILITY,
   USAGE_COLUMNS,
+  USAGE_CSV_URL,
   USAGE_STATUS_URL,
   USAGE_URL,
   afterRead,
@@ -23,6 +24,7 @@ import {
   splitRows,
   type UsageReport,
   type UsageRow,
+  usageCsvUrl,
 } from "./usageTable";
 
 /**
@@ -262,5 +264,27 @@ describe("who sees the tab (h)", () => {
     expect(unread).not.toContain("Try again.");
     expect(readErrorText(null, true)).toContain("The connection failed.");
     expect(readErrorText(null, true)).toContain("The table shows the last counts.");
+  });
+});
+
+describe("the CSV of the report (ORG-USAGE-2c)", () => {
+  it("goes through the BFF route and names the two days of the range", () => {
+    expect(USAGE_CSV_URL).toBe("/api/admin/usage/members.csv");
+    expect(usageCsvUrl("2025-11-01", "2025-11-30")).toBe(
+      "/api/admin/usage/members.csv?start=2025-11-01&end=2025-11-30",
+    );
+  });
+
+  it("has the columns of the table, which the gateway's CSV_HEADINGS repeats", () => {
+    // `test_org_usage_sql.py` reads these labels and holds them equal to
+    // `usage.py`'s `CSV_HEADINGS`.
+    expect(USAGE_COLUMNS.map((c) => c.label)).toEqual([
+      "Member",
+      "Days active",
+      "Questions",
+      "AI used",
+      "Apps used",
+      "Last active",
+    ]);
   });
 });
