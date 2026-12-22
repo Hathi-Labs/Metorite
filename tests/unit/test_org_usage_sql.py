@@ -156,15 +156,16 @@ class TestNoContentInTheRead:
 
 
     def test_a_recurring_copy_is_left_out_of_both_task_reads(self, usage_tree) -> None:
-        """Fix round 2 (P1): only the first row of each ``recurrence_id`` is a
-        hand act, in the window read and in the last-active read."""
+        """Task 6272: both task reads leave a copy out by its durable mark. They
+        also leave out a task that is newer than its live rule, for a copy
+        that the old gateway made with no mark."""
         consts = _constants(usage_tree)
-        probe = "(f.created_at, f.id) < (t.created_at, t.id)"
         for name in ("TASKS_SQL", "LAST_ACTIVE_SQL"):
             sql = consts[name]
-            assert "t.recurrence_id IS NULL" in sql, name
-            assert "f.recurrence_id = t.recurrence_id" in sql, name
-            assert probe in sql, name
+            assert sql.count("t.recurrence_copy IS NOT TRUE") == 1, name
+            assert "r.id = t.recurrence_id" in sql, name
+            assert "r.organization_id = t.organization_id" in sql, name
+            assert "t.created_at > r.created_at" in sql, name
 
 
 class TestTheBuildCount:

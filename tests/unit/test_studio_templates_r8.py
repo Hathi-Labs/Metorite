@@ -433,11 +433,13 @@ def test_r8_the_route_list_is_the_registry(world, monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "studio_code_first_orgs", world.a)
     status, got = _run(world, lambda: _call("list_app_templates", world.a, ANA))
     assert status == 200
-    assert got["templates"] == [dict(t) for t in reg.list_templates()]
+    # Task 6415: a code-first org sees each reference app in place of the block template it replaces.
+    assert got["templates"] == [dict(t) for t in reg.list_templates() if t["id"] not in reg.REPLACED_BY]
     # The reference apps come first in the gallery.
     assert {t["id"] for t in got["templates"][:len(reg.CODE_TEMPLATE_IDS)]} == reg.CODE_TEMPLATE_IDS
     status, got = _run(world, lambda: _call("list_app_templates", world.b, ZED))
     assert not {t["id"] for t in got["templates"]} & reg.CODE_TEMPLATE_IDS
+    assert set(reg.REPLACED_BY) <= {t["id"] for t in got["templates"]}
 
 
 # --- Task 5554 (STU-CF-EX): a reference app installs with its draft files ---------
@@ -625,3 +627,54 @@ def test_r8_a_reference_app_is_a_private_draft_of_its_member_in_its_org_only(wor
     ben_list, ben_get, ben_files, ben_tree = _run(world, lambda: reads(world.a, BEN))
     assert ben_list[1]["packages"] == []
     assert ben_get[0] == 404 and ben_files[0] == 404 and ben_tree[0] == 404
+
+
+# --- Task 6415 (STU-CF-EX-3): the purchase requests reference app ----------------
+# M11: serve a replaced block template to a code-first org. The 422 case goes red.
+# M12: ask `_template_listed` in the publish. The republish case goes red.
+
+PURCHASE = "purchasing"
+REPLACED = "purchase-requests"
+
+
+def test_r8_the_purchase_app_installs_with_its_files_and_three_objects(world, monkeypatch) -> None:
+    _code_first(world, monkeypatch, code_right=True)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": PURCHASE}))
+    assert status == 200, got
+    pid = got["package"]["id"]
+    assert got["version"]["version"] == 1
+    assert sorted(o["name"] for o in got["objects"]) == ["request", "request_item", "vendor_quote"]
+    files, sha = _version_files(world, pid)
+    assert files == reg.get_template_files(PURCHASE)
+    assert isinstance(sha, str) and len(sha) == 64
+
+
+def test_r8_a_code_first_org_cannot_install_the_replaced_template(world, monkeypatch) -> None:
+    _code_first(world, monkeypatch, code_right=True)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": REPLACED}))
+    assert status == 422, got
+    assert _apps(world) == []
+
+
+def test_r8_a_package_of_the_replaced_template_still_publishes_after_the_flag(world, monkeypatch) -> None:
+    """Off the flag, org A installs the block template as before. After the flag flip, the
+    owner still publishes that package: the publish asks `_template_served`, not
+    `_template_listed`, so the answer is never 422 `template_off`."""
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": REPLACED}))
+    assert status == 200, got
+    assert sorted(o["name"] for o in got["objects"]) == ["request"]
+    pid = got["package"]["id"]
+    _code_first(world, monkeypatch, code_right=True)
+
+    async def republish() -> tuple[int, Any]:
+        token = bind_tenant(world.a)
+        try:
+            return 200, await packages._publish_draft(_user(world.a, ANA), pid, "", None, packages.ORIGIN_IDE)
+        except HTTPException as exc:
+            return exc.status_code, exc.detail
+        finally:
+            release_tenant(token)
+
+    status, again = _run(world, republish)
+    assert status == 200, again
+    assert _versions(world, pid) == [1, 2]

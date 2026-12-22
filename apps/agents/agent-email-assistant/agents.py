@@ -2995,6 +2995,41 @@ _COUNTS_FILTERS = ("query", "days", "sender_category", "from_email",
                    "to_email", "attachment_name")
 
 
+#: MIQ-5a (task 5690): the mark of a search row that does not match all the
+#: words of the query. Only the meaning of the mail found it.
+_RELATED_MARK = "[related in meaning, does not match all the words] "
+
+
+def _meaning_params(query: str) -> dict[str, str]:
+    """``hybrid=true`` when *query* holds words and the route may add hits by
+    meaning for the bound tenant of the run (MIQ-5a), else nothing. The check
+    is the one of the route, ``email_search_meaning_ready``: the org is in
+    ``EMAIL_SEARCH_MEANING_ORGS`` and ``EMAIL_SEMANTIC_SEARCH_ENABLED`` is on.
+    So the chat never sends a ``hybrid`` that gains no hit and that would
+    close the FS-2 windows and the FS-5b index. The org never comes from the
+    model. It fails closed."""
+    if not query.strip():
+        return {}
+    try:
+        from acb_common.db import current_tenant
+        from acb_common.email_search_meaning_flag import email_search_meaning_ready
+
+        on = email_search_meaning_ready(current_tenant())
+    except Exception:
+        on = False
+    return {"hybrid": "true"} if on else {}
+
+
+def _related_note(related: int) -> str:
+    """The words that count the related rows of a page, or "" with none."""
+    return f", {related} of them near in meaning only" if related else ""
+
+
+def _related_mark(e: dict[str, Any]) -> str:
+    """:data:`_RELATED_MARK` for a row that only the meaning found, else ""."""
+    return _RELATED_MARK if e.get("related") is True else ""
+
+
 def _mark_free(value: Any, limit: int) -> str:
     """The highlight of a search row on one line, with no ``<mark>`` tag."""
     return _one_line(re.sub(r"</?mark>", "", str(value or "")), limit)
@@ -3029,6 +3064,7 @@ async def _search_everywhere(
     if query:
         sp["q"] = query
         sp["newest_first_budget_ms"] = str(_SEARCH_WINDOW_BUDGET_MS)
+        sp.update(_meaning_params(query))
     if account_id:
         sp["account_id"] = account_id
     renames = {"from_email": "from_addr"}
@@ -3061,24 +3097,29 @@ async def _search_everywhere(
             f"• id={e.get('id')}{acct}{_link_field(e.get('id'), e.get('subject'))} | "
             f"{(e.get('received_at') or '')[:10]} | {_one_line(e.get('folder'), 30)} | "
             f"{_one_line(frm.get('name') or frm.get('email'), 80)}: "
-            f"{_one_line(e.get('subject') or '(no subject)', 160)} — {matched}")
+            f"{_one_line(e.get('subject') or '(no subject)', 160)} — {_related_mark(e)}{matched}")
+    # MIQ-5a: the related hits are on page 1 only. `total` counts the keyword
+    # hits only, and so does the page hint, so it names the real next page.
+    related = sum(1 for e in emails if _related_mark(e))
     frame = UntrustedFrame.new()
     order = "best match first" if query else "newest first"
     if "total_exact" in data:
         order = "newest mail first, best match first inside each part of time"
     lead = "Found at least" if partial else "Found"
     lines = [f"{lead} {total} emails in every folder but Junk and Trash, {order}; "
-             f"showing {len(rows)}:"]
-    broadened = bool(data.get("broadened"))
+             f"showing {len(rows)}{_related_note(related)}:"]
+    # A page of related rows only holds no row that the ANY search found, so
+    # the broadened lines would be false for it.
+    broadened = bool(data.get("broadened")) and len(rows) > related
     if broadened:
         lines.append("No email held every word, so these hold ANY of the words.")
     lines += [frame.note(_SEARCH_DATA_WHAT), frame.wrap("SEARCH", "\n".join(rows))]
     if broadened:
         lines.append(_SEARCH_BROADENED_ONE_PAGE)
     elif partial:
-        if line := _partial_page_line(data, start, len(rows), size):
+        if line := _partial_page_line(data, start, len(rows) - related, size):
             lines.append(line)
-    elif line := page_line(total, start, len(rows)):
+    elif line := page_line(total, start, len(rows) - related):
         lines.append(line)
     return "\n".join(lines)
 
