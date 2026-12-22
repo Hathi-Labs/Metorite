@@ -45,8 +45,11 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
 from email_ingestion import imap_threads
+from fastapi import HTTPException
 from gateway.jobs import worker
 from gateway.kb_entities import graph, visibility
+from gateway.routes.crm import access as crm_access
+from gateway.routes.crm import records as crm_records
 from gateway.routes.email.automation import identity
 from gateway.routes.email.automation import insights as facts
 from gateway.routes.email.automation import thread_counterparts as job
@@ -935,8 +938,8 @@ async def test_r8_a_company_that_does_not_open_gives_nothing(f, monkeypatch) -> 
     await w.go()
     real = visibility.open_refs
 
-    async def _one(user: Any, refs: Any) -> set[str]:
-        return await real(user, refs) - {f"company:{shut}"}
+    async def _one(user: Any, refs: Any, **k: Any) -> set[str]:
+        return await real(user, refs, **k) - {f"company:{shut}"}
 
     monkeypatch.setattr(visibility, "open_refs", _one)
     got = await f.read(NAME)
@@ -960,9 +963,9 @@ async def test_r8_a_second_member_gets_nothing_of_the_link(f, monkeypatch) -> No
     asked: list[str] = []
     real = visibility.open_refs
 
-    async def _spy(user: Any, refs: Any) -> set[str]:
+    async def _spy(user: Any, refs: Any, **k: Any) -> set[str]:
         asked.extend(refs)
-        return await real(user, refs)
+        return await real(user, refs, **k)
 
     monkeypatch.setattr(visibility, "open_refs", _spy)
     # Rita gets no match, no name, and no question about the company.
@@ -976,7 +979,7 @@ async def test_r8_a_second_member_gets_nothing_of_the_link(f, monkeypatch) -> No
     # Mia gets her own facts only.
     got = await f.read(name)
     assert _ids(got) == {mine} and _sums(got) == {"INR": ("7.00", 1)}
-    assert set(asked) == {f"company:{company}"}
+    assert asked == [f"company:{company}"], "the filter opened it, so the row asks no more"
 
 
 async def test_r8_one_invoice_in_two_mailboxes_counts_once(f) -> None:
@@ -994,30 +997,164 @@ async def test_r8_one_invoice_in_two_mailboxes_counts_once(f) -> None:
     assert _ids(await f.read(name, account_id=second)) == {two}
 
 
-async def test_r8_more_companies_than_one_page_of_the_crm_all_count(f) -> None:
-    """The CRM opens 100 records for each call and drops the rest with no word."""
-    w, n = f.w, 101
-    mid = w.mail("t0", w.at("x"), w.me)
-    p = {"a": w.aid, "o": w.org, "n": n, "m": mid}
-    h.seed(w.p, "WITH co AS (INSERT INTO crm_companies (name, organization_id) SELECT "
-           "'miq9-many ' || i, CAST(:o AS uuid) FROM generate_series(1, :n) i RETURNING id), "
+def _many(f: Facts, n: int, name: str = "miq9-many") -> None:
+    """*n* companies, each with one thread and one fact of INR 1."""
+    h.seed(f.w.p, "WITH co AS (INSERT INTO crm_companies (name, organization_id) SELECT "
+           ":name || ' ' || i, CAST(:o AS uuid) FROM generate_series(1, :n) i RETURNING id), "
            "num AS (SELECT id, row_number() OVER () AS i FROM co), "
            "em AS (INSERT INTO email_messages (account_id, provider_message_id, thread_id, "
            "folder, from_address, to_addresses, subject, received_at, organization_id) SELECT "
-           "CAST(:a AS uuid), 'many-' || i, 'many-' || i, 'inbox', '{}', '[]', 's', now(), "
+           "CAST(:a AS uuid), :name || i, :name || i, 'inbox', '{}', '[]', 's', now(), "
            "CAST(:o AS uuid) FROM num RETURNING id, thread_id), "
            "tc AS (INSERT INTO email_thread_counterparts (organization_id, account_id, "
            "thread_key, basis_message_id, counterpart_company_id, outcome) SELECT "
            "CAST(:o AS uuid), CAST(:a AS uuid), em.thread_id, em.id, num.id, 'contact' "
-           "FROM em JOIN num ON em.thread_id = 'many-' || num.i RETURNING 1) "
+           "FROM em JOIN num ON em.thread_id = :name || num.i RETURNING 1) "
            "INSERT INTO email_insights (organization_id, account_id, message_id, domain, "
            "fact_type, direction, title, amount, currency, quote, confidence, "
            "extractor_version, dedupe_key) SELECT CAST(:o AS uuid), CAST(:a AS uuid), em.id, "
            "'finance', 'invoice', 'receivable', 'x', 1, 'INR', 'q', 0.9, 'fin-1', "
-           "em.thread_id FROM em WHERE CAST(:m AS uuid) IS NOT NULL", **p)
+           "em.thread_id FROM em", a=f.w.aid, o=f.w.org, n=n, name=name)
+
+
+def _count_steps(monkeypatch: Any, shut: int = 0) -> list[list[str]]:
+    """The refs of each ``open_refs`` call. The first *shut* calls open nothing."""
+    steps: list[list[str]] = []
+    real = visibility.open_refs
+
+    async def _spy(user: Any, refs: Any, **k: Any) -> set[str]:
+        steps.append(list(refs))
+        return set() if len(steps) <= shut else await real(user, refs, **k)
+
+    monkeypatch.setattr(visibility, "open_refs", _spy)
+    return steps
+
+
+async def test_r8_more_companies_than_one_page_of_the_crm_all_count(f, monkeypatch) -> None:
+    """The CRM opens 100 records for each call and drops the rest with no word."""
+    n = facts._MAX_CUSTOMERS
+    _many(f, n)
+    steps = _count_steps(monkeypatch)
     got = await f.read("miq9-many")
     assert _sums(got) == {"INR": (f"{n}.00", n)}
     assert None not in [r["customer"] for r in got["rows"]]
+    assert [len(x) for x in steps] == [100] * 5
+
+
+async def test_r8_a_name_of_too_many_companies_is_refused_and_never_cut(f, monkeypatch) -> None:
+    n = facts._MAX_CUSTOMERS + 1
+    _many(f, n)
+    steps = _count_steps(monkeypatch)
+    with pytest.raises(HTTPException) as err:
+        await f.read("miq9-many")
+    assert (err.value.status_code, err.value.detail) == (422, facts._TOO_WIDE)
+    assert "miq9" not in err.value.detail and "compan" not in err.value.detail
+    assert len(steps) == 1, "one check is enough to refuse"
+    assert _sums(await f.read("miq9-many 77")) == {"INR": ("1.00", 1)}
+
+
+async def test_r8_too_wide_is_refused_when_only_a_later_company_opens(f, monkeypatch) -> None:
+    _many(f, facts._MAX_CUSTOMERS + 1)
+    steps = _count_steps(monkeypatch, shut=5)
+    with pytest.raises(HTTPException):
+        await f.read("miq9-many")
+    assert len(steps) == 6
+
+
+async def test_r8_too_wide_tells_a_member_with_no_crm_nothing(f) -> None:
+    _many(f, facts._MAX_CUSTOMERS + 1)
+    got = await f.read("miq9-many", perms=())
+    assert got == await f.read(f"{NAME}nobody", perms=())
+    assert got["total_count"] == 0
+
+
+async def test_r8_only_a_company_with_a_fact_of_the_request_is_checked(f, monkeypatch) -> None:
+    w = f.w
+    with_fact, bare = w.company("client"), w.company("bare")
+    f.add(w.mail("t", w.at("client"), w.me))
+    w.mail("u", w.at("bare"), w.me)
+    await w.go()
+    assert w.rows()["u"][0] == bare
+    steps = _count_steps(monkeypatch)
+    # An invoice is finance, it is open, and it has no due date.
+    for over in ({"domain": "sales"}, {"fact_type": "order"}, {"state": "done"},
+                 {"window": "overdue"}):
+        assert _ids(await f.read(NAME, **over)) == set()
+    assert steps == []
+    assert len(_ids(await f.read(NAME))) == 1
+    assert steps == [[f"company:{with_fact}"]]
+
+
+async def _http(f: Facts, who: str) -> Any:
+    """``GET /email/insights`` through the router and the 503 of ``main.py``."""
+    import httpx
+    from acb_auth import get_current_user
+    from fastapi import FastAPI
+    from gateway.main import _db_unavailable
+    from gateway.routes.email import router
+
+    app = FastAPI()
+    app.add_exception_handler(Exception, _db_unavailable)
+    app.include_router(router)
+    user = _principal(f.mia, f.w.org, "feature:email", CRM)
+    app.dependency_overrides[get_current_user] = lambda: user
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with h.as_app(f.w.p, f.w.org), httpx.AsyncClient(
+            transport=transport, base_url="http://t.test") as client:
+        return await client.get("/email/insights", params={
+            "counterpart": who, "window": "all", "state": "all", "limit": 500})
+
+
+@pytest.mark.parametrize("fails", ["first", "second", "gate"])
+async def test_r8_a_check_that_failed_is_a_503_and_never_a_low_total(
+        f, monkeypatch, fails) -> None:
+    """The fault starts in the CRM's own read, so each layer above must let it
+    through: the gates, the source, ``open_refs`` and the route."""
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    _many(f, 150)
+    fine = await _http(f, "miq9-many")
+    assert fine.status_code == 200 and fine.json()["total_count"] == 150
+    module, name = (crm_access, "read_settings") if fails == "gate" else (
+        crm_records, "open_records")
+    real, calls = getattr(module, name), []
+
+    async def _fault(*a: Any, **k: Any) -> Any:
+        calls.append(1)
+        if len(calls) == (2 if fails == "second" else 1):
+            raise PoolTimeout("QueuePool limit reached, connection timed out")
+        return await real(*a, **k)
+
+    monkeypatch.setattr(module, name, _fault)
+    got = await _http(f, "miq9-many")
+    assert got.status_code == 503 and got.json()["code"] == "db_busy"
+    assert got.headers["retry-after"] == "3"
+    assert "miq9" not in got.text and "compan" not in got.text.lower()
+    assert len(calls) == (2 if fails == "second" else 1)
+
+
+async def test_r8_a_fault_of_the_label_leaves_the_totals_alone(f, monkeypatch) -> None:
+    w = f.w
+    w.company("client")
+    f.add(w.mail("t", w.at("client"), w.me), "7.00")
+    await w.go()
+    fine = await f.read()
+
+    async def _fault(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("the check failed")
+
+    monkeypatch.setattr(crm_records, "open_records", _fault)
+    got = await f.read()
+    assert fine["rows"][0].pop("customer") is not None
+    assert got["rows"][0].pop("customer") is None
+    assert got == fine
+    # The other callers of ``open_refs`` keep their answer.
+    async with h.as_app(w.p, w.org):
+        user = _principal(f.mia, w.org, CRM)
+        ref = f"company:{uuid.uuid4()}"
+        assert await visibility.open_refs(user, [ref]) == set()
+        with pytest.raises(RuntimeError):
+            await visibility.open_refs(user, [ref], strict=True)
 
 
 async def test_r8_the_flag_off_is_the_answer_of_before(f, monkeypatch) -> None:

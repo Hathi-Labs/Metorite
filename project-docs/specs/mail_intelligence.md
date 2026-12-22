@@ -316,10 +316,16 @@ MIQ-9 is rung 2, so it does not wait for the digests of MIQ-8. MIQ-8, MIQ-9b and
 
 With the flag on for the org, `GET /email/insights` changes in two ways:
 
-- The filter `counterpart` also matches the name of the CRM company of the thread. So the totals of a customer hold each fact of its threads, the member's own sent quotes too.
+- The filter `counterpart` also matches the name of the CRM company of the thread. So the totals of a customer hold each fact of its threads.
 - Each row gains `customer`, as `{id, name}`, or null.
 
 ⚠️ **Two checks bind this read.** Row level security on `email_thread_counterparts` binds the organization only. So the join also binds the mailbox of the fact, which the owner scope let in. A company counts only when `visibility.open_refs` opens it for the member. A member with no CRM access gets no name and no match by the name, because a match alone shows that the link exists.
+
+**A check that failed is not a refusal.** The filter calls `open_refs` with `strict=True`, so a database fault raises. The route then answers 503 for a busy database, and never a total that is too low. Only the `customer` of a row reads null after a fault, because no total reads it.
+
+**A filter that is too wide.** Only a company with a fact in the request goes to the CRM check. A name that matches more than 500 of them gets a 422 that asks for a longer name. The list is never cut, because a cut gives a wrong total. A member with no CRM access never sees that refusal.
+
+**What the totals hold today.** The extractor writes finance facts only, and it skips the Sent folder (`insights_job.py`). So it writes no quote and no order now. The read includes them, the member's own sent quotes too, when the extractor writes them. No filter by the date of the mail exists, so a total covers mail of all dates.
 
 Null covers each case with no name to show, so it does not say which one. A thread that is ambiguous or not linked, and a company that the member cannot open, look the same.
 

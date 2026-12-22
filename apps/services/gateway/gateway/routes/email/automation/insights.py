@@ -44,6 +44,10 @@ the CRM company of its mail thread as ``{id, name}``, or None. The filter
 * ⚠️ A company counts only when ``visibility.open_refs`` opens it for the
   member. Without that, a member gets no name AND no match by the name,
   because a match alone shows that the link exists.
+* A check that failed is not a refusal. The filter then raises, and the
+  gateway answers 503 for a busy database, never a total that is too low.
+  Only the ``customer`` of a row reads None after a fault.
+* A name that matches more than ``_MAX_CUSTOMERS`` companies is a 422.
 * None covers each case with no name to show, so it does not say which one.
 * With the org off, the route runs the statements of before and no other one,
   and no row holds the key ``customer``.
@@ -71,7 +75,7 @@ from gateway.routes.email.automation.insights_store import (
     insights_enabled,
     opt_in_sql,
 )
-from gateway.routes.email.core import _account_scope, _tenant_session, router
+from gateway.routes.email.core import _account_scope, _log, _tenant_session, router
 from sqlalchemy import text
 
 __all__ = ["MAX_LIMIT", "STATES", "WINDOWS", "list_insights"]
@@ -111,37 +115,74 @@ _OF_CUSTOMERS_SQL = (
     f"EXISTS (SELECT 1 FROM {_THREAD_ROW_SQL} "
     "AND tc.counterpart_company_id = ANY(CAST(:customers AS uuid[])))")
 
-#: The company of each fact of ``:facts``. The caller read the ids through its
-#: owner scope.
-_CUSTOMERS_SQL = (
-    "SELECT em.id, c.id AS company, c.name FROM email_insights em "
+#: Each fact with the CRM company of its mail thread, as ``c``. Each reader
+#: adds a WHERE that holds the owner scope, or ids that passed it.
+_FACT_CUSTOMER_SQL = (
+    "FROM email_insights em "
     "JOIN LATERAL (SELECT tc.counterpart_company_id AS cid "
     f"FROM {_THREAD_ROW_SQL}) link ON true "
-    "JOIN crm_companies c ON c.id = link.cid "
-    "WHERE em.id = ANY(CAST(:facts AS uuid[]))")
+    "JOIN crm_companies c ON c.id = link.cid WHERE ")
+
+#: The most companies that one ``counterpart`` can match: five calls of
+#: ``open_refs``. ⚠️ Never cut the list at it. A cut gives a total that is too
+#: low, so a wider name is refused.
+_MAX_CUSTOMERS = 5 * _OPEN_STEP
+
+_TOO_WIDE = ("The counterpart matches too many names, so no total is given. "
+             "Give a longer part of the name.")
 
 
 async def _opened(user: UserContext, companies: Iterable[Any]) -> set[str]:
     """The ids of *companies* that *user* can open in the CRM. It is the one
     check of a customer here. Call it with no session open, because the CRM
-    opens its own."""
+    opens its own.
+
+    ⚠️ Strict: a check that failed raises. Read as "may not open", it would
+    drop companies from a total of money with no word."""
     ids = sorted({str(c) for c in companies})
     out: set[str] = set()
     for i in range(0, len(ids), _OPEN_STEP):
         out |= await visibility.open_refs(
-            user, [f"company:{c}" for c in ids[i:i + _OPEN_STEP]])
+            user, [f"company:{c}" for c in ids[i:i + _OPEN_STEP]], strict=True)
     return {ref.partition(":")[2] for ref in out}
 
 
-async def _customers_named(user: UserContext, scope: str, params: dict[str, Any]) -> list[str]:
-    """The companies with a name like ``:who`` that a thread in *scope* names
-    and that *user* can open. *scope* is the text of ``_account_scope``."""
+async def _customers_named(
+    user: UserContext, where: list[str], params: dict[str, Any],
+) -> set[str]:
+    """The companies with a name like ``:who`` that a fact in *where* names and
+    that *user* can open. *where* holds the owner scope and each other filter
+    of the request, so a company with no such fact costs no check."""
     async with _tenant_session() as db:
         found = (await db.execute(text(
-            "SELECT DISTINCT c.id FROM email_thread_counterparts em "
-            "JOIN crm_companies c ON c.id = em.counterpart_company_id "
-            f"WHERE {scope} AND c.name ILIKE :who ESCAPE '\\'"), params)).scalars().all()
-    return sorted(await _opened(user, found))
+            f"SELECT DISTINCT c.id {_FACT_CUSTOMER_SQL}{' AND '.join(where)} "
+            f"AND c.name ILIKE :who ESCAPE '\\' LIMIT {_MAX_CUSTOMERS + 1}"),
+            params)).scalars().all()
+    if len(found) <= _MAX_CUSTOMERS:
+        return await _opened(user, found)
+    # Too wide. Say so only to a member who can open one of them: the refusal
+    # shows that companies exist. For any other member no company counts.
+    for i in range(0, len(found), _OPEN_STEP):
+        if await _opened(user, found[i:i + _OPEN_STEP]):
+            raise _bad(_TOO_WIDE)
+    return set()
+
+
+async def _customers_of(
+    user: UserContext, facts: Iterable[Any], known: set[str],
+) -> dict[Any, dict[str, str]]:
+    """``fact id -> {id, name}`` for the page. *facts* are rows of
+    :data:`_FACT_CUSTOMER_SQL`, and *known* the companies that *user* opened
+    already. A check that failed gives no name: the totals do not read it."""
+    linked = list(facts)
+    try:
+        opened = known | await _opened(
+            user, {str(f.company) for f in linked} - known)
+    except Exception as exc:  # a label only. The error can hold an id.
+        _log.warning("email.insights.customer_check_failed", error=type(exc).__name__)
+        return {}
+    return {f.id: {"id": str(f.company), "name": f.name}
+            for f in linked if str(f.company) in opened}
 
 
 def _today() -> date:
@@ -258,12 +299,14 @@ async def list_insights(
     if due is not None:
         where.append(due)
     linked = email_thread_counterparts_on(current_tenant())
+    customers: set[str] = set()
     who = (counterpart or "").strip()[:_COUNTERPART_CAP]
     if who:
         by_customer = ""
         params["who"] = _like(who)
         if linked:
-            params["customers"] = await _customers_named(user, scope, params)
+            customers = await _customers_named(user, where, params)
+            params["customers"] = sorted(customers)
             by_customer = f" OR {_OF_CUSTOMERS_SQL}"
         where.append("(em.counterpart ILIKE :who ESCAPE '\\' "
                      "OR em.counterpart_email ILIKE :who ESCAPE '\\'"
@@ -305,17 +348,16 @@ async def list_insights(
             "AND f.state <> 'dismissed' "
             "GROUP BY f.currency, f.direction "
             "ORDER BY f.currency, f.direction NULLS LAST"), params)).fetchall()
-        of_fact = {} if not linked else {
-            c.id: c for c in (await db.execute(
-                text(_CUSTOMERS_SQL), {"facts": [str(r.id) for r in rows]})).fetchall()}
+        of_facts = [] if not linked else (await db.execute(text(
+            f"SELECT em.id, c.id AS company, c.name {_FACT_CUSTOMER_SQL}"
+            "em.id = ANY(CAST(:facts AS uuid[]))"),
+            {"facts": [str(r.id) for r in rows]})).fetchall()
 
     listed = [_row(r) for r in rows]
     if linked:
-        opened = await _opened(user, (c.company for c in of_fact.values()))
+        named = await _customers_of(user, of_facts, customers)
         for r, row in zip(rows, listed, strict=True):
-            c = of_fact.get(r.id)
-            row["customer"] = ({"id": str(c.company), "name": c.name}
-                               if c is not None and str(c.company) in opened else None)
+            row["customer"] = named.get(r.id)
 
     return {
         "available": True,

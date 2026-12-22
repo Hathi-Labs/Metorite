@@ -3579,6 +3579,9 @@ async def query_insights(
     names its source mail as email_id, and its quote is text from that mail.
     "customer" in a fact is the CRM company of its mail thread. A fact with no
     "customer" has no company that you can name, so do not guess one.
+    No filter by the date of the mail exists: window reads the due date. A
+    total covers mail of all dates. When the user asks about a year or a
+    month, say that the total covers all dates.
     """
     start, _ = bounds(offset, 1, default=1, maximum=1)
     if domain not in _INSIGHT_DOMAINS:
