@@ -64,13 +64,14 @@ def test_each_join_of_the_payer_names_the_org_of_the_group() -> None:
     foreign key holds no org. So each join of the payer names the org of the
     group, beside RLS. The R8 test cannot see a missing predicate, because RLS
     on ``app_user`` hides the member of another org there."""
-    from gateway.team_channels import insight_batch
+    from gateway.team_channels import payer
     from gateway.team_channels.store import _BOUND_ORG
 
-    sql = " ".join(insight_batch._GROUP.split())
-    for alias in ("i", "iu", "l", "lu", "r"):
+    sql = " ".join(payer.GROUP.split())
+    for alias in ("i", "p", "l", "lu", "r"):
         assert f"{alias}.organization_id = c.organization_id" in sql, alias
     assert "a.organization_id = r.organization_id" in sql
+    assert "u.organization_id = p.organization_id" in sql
     assert f"c.organization_id = {_BOUND_ORG}" in sql
 
 

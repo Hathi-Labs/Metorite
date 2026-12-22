@@ -6,6 +6,9 @@ Spec: ``project-docs/specs/team_chats.md`` §7.10 and §7.12.2. The wire is
 * ``POST /internal/team-chats/ingest``: the messages and the holes of a linked
   device.
 * ``POST /internal/team-chats/wa-event``: a change of a device.
+* ``POST /internal/team-chats/voice``: the audio of one voice note that the
+  answer of an ingest asked for (TC-8b, §7.11). ``team_channels/voice.py`` does
+  the work.
 
 Each request passes these steps in this order. A step that fails ends it.
 
@@ -30,6 +33,12 @@ Each request passes these steps in this order. A step that fails ends it.
    ``{}``. The counter is in Redis through the tenant wrapper. When Redis does
    not answer, the door takes the message.
 
+The voice path differs in four points. Two requests run at one time, and one
+more gets a plain 503 before its body is read. The body holds :data:`MAX_VOICE`
+bytes at most. Step 7 asks ``team_chats_voice_allowed``. Steps 8 and 9 are in
+``voice.take``, which opens and closes its own sessions, and its flood cap is
+:data:`voice.NOTES_A_DAY`. The answer is a signed 200 ``{}``, also for a repeat.
+
 Each answer after step 6 is sealed and signed over
 ``answer.<status>.<signature of the request>`` (rule 8). A group that the org
 did not link, a device JID that is not the JID of the row, and a fault of one
@@ -40,11 +49,12 @@ signed 503, so the service holds the line and nothing is lost (rule 11).
 JID or a QR code.** Each line holds a fixed code and counts.
 
 Fences: ``tests/unit/test_wa_trial_ingest_r8.py``,
-``tests/unit/test_wa_connect_r8.py``.
+``tests/unit/test_wa_connect_r8.py``, ``tests/unit/test_team_chats_voice_r8.py``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import time
@@ -56,8 +66,8 @@ from acb_common import get_logger, get_settings
 from fastapi import APIRouter, HTTPException, Request, Response
 from gateway.db import tenant_session
 from gateway.routes.team_chats.upload import read_capped
-from gateway.team_channels import ingest, wa_link, wa_wire
-from gateway.team_channels.flags import team_chats_connect_allowed
+from gateway.team_channels import ingest, voice, wa_link, wa_wire
+from gateway.team_channels.flags import team_chats_connect_allowed, team_chats_voice_allowed
 from gateway.team_channels.ingest import IngestError, SourceMessage
 from gateway.team_channels.store import TeamChannelError, TeamStoreError
 
@@ -65,9 +75,14 @@ _log = get_logger("gateway.routes.team_chats.wa_door")
 
 INGEST_PATH = "/internal/team-chats/ingest"
 EVENT_PATH = "/internal/team-chats/wa-event"
+VOICE_PATH = "/internal/team-chats/voice"
 
 #: The most bytes of a request body (§7.12.2 rule 3).
 MAX_BODY = 1024 * 1024
+#: The same for the voice path: 16 MB of audio, in base64 twice.
+MAX_VOICE = 30 * 1024 * 1024
+#: The voice requests that run at one time. One holds about 100 MB for a moment.
+VOICE_SLOTS = 2
 #: The most messages of one org in one minute (§7.12.1).
 FLOOD_CAP = 1200
 FLOOD_NAMESPACE = "wa_door"
@@ -200,9 +215,13 @@ async def _ingest(db: Any, body: dict[str, Any], org: str
     if stored:
         await ingest.close_gaps(db, cid, stored)
         await wa_link.touch(db, body["device"])
-    ids = [m["id"] for m in messages if m["id"] in stored]
-    return ({"stored": list(dict.fromkeys(ids))}, "stored",
-            {"messages": len(messages), "stored": len(stored)})
+    ids = list(dict.fromkeys(m["id"] for m in messages if m["id"] in stored))
+    answer: dict[str, Any] = {"stored": ids}
+    notes = {m["id"] for m in messages if m["op"] == "new" and m["kind"] == "voice"}
+    ask = await voice.asked(db, org, cid, [i for i in ids if i in notes])
+    if ask:
+        answer["voice"] = ask
+    return answer, "stored", {"messages": len(messages), "stored": len(stored), "voice": len(ask)}
 
 
 async def _gap(db: Any, body: dict[str, Any], _org: str
@@ -264,7 +283,28 @@ async def _in_tenant(org: str, work: Work, body: dict[str, Any]
 
 # ── The door ────────────────────────────────────────────────────────────────
 
-async def _door(request: Request, path: str, schema: str, work: Work) -> Response:
+async def _aside(raw: bytes, work: Callable[..., Any], *args: Any) -> Any:
+    """Run *work* in a thread when the body is large, so 30 MB of crypto holds
+    no other request of the gateway."""
+    if len(raw) <= MAX_BODY:
+        return work(*args)
+    return await asyncio.to_thread(work, *args)
+
+
+Run = Callable[[str, dict[str, Any]], Awaitable[tuple[int, dict[str, Any], str, dict[str, int]]]]
+
+
+def _opened(k: wa_wire.Keys, raw: bytes, aad: bytes, schema: str) -> tuple[Any, str | None]:
+    """The plain body, or the code of the fault."""
+    try:
+        body = json.loads(wa_wire.open_envelope(k, raw, aad))
+    except (wa_wire.WireError, ValueError, RecursionError):
+        return None, "bad_envelope"
+    return (body, None) if wa_wire.fits(schema, body) else (None, "bad_body")
+
+
+async def _door(request: Request, path: str, schema: str, run: Run,
+                allowed: Callable[[str], bool], cap: int = MAX_BODY) -> Response:
     if not _loopback(request):
         _note(path, 404, "not_loopback")
         return _plain(404)
@@ -273,7 +313,7 @@ async def _door(request: Request, path: str, schema: str, work: Work) -> Respons
         _note(path, 404, "no_secret")
         return _plain(404)
     try:
-        raw = bytes(await read_capped(request, MAX_BODY, HTTPException(413)))
+        raw = bytes(await read_capped(request, cap, HTTPException(413)))
     except HTTPException:
         _note(path, 413, "too_large")
         return _plain(413)
@@ -282,22 +322,19 @@ async def _door(request: Request, path: str, schema: str, work: Work) -> Respons
     signature = request.headers.get(wa_wire.SIGNATURE_HEADER, "")
     k = wa_wire.keys(secret)
     if not (wa_wire.good_org(org) and wa_wire.fresh(t, _now())
-            and wa_wire.verify_request(k, t, path, org, raw, signature)):
+            and await _aside(raw, wa_wire.verify_request, k, t, path, org, raw, signature)):
         _note(path, 401, "bad_signature")
         return _plain(401)
-    try:
-        plain = wa_wire.open_envelope(k, raw, wa_wire.request_aad(t, path, org))
-        body = json.loads(plain)
-    except (wa_wire.WireError, ValueError, RecursionError):
-        _note(path, 401, "bad_envelope", org)
-        return _plain(401)
-    if not wa_wire.fits(schema, body):
-        _note(path, 422, "bad_body", org)
-        return _plain(422)
-    if not team_chats_connect_allowed(org):
+    body, fault = await _aside(raw, _opened, k, raw, wa_wire.request_aad(t, path, org), schema)
+    del raw
+    if fault is not None:
+        status = 401 if fault == "bad_envelope" else 422
+        _note(path, status, fault, org)
+        return _plain(status)
+    if not allowed(org):
         _note(path, 404, "closed", org)
         return _signed(k, 404, signature, {})
-    status, answer, code, counts = await _in_tenant(org, work, body)
+    status, answer, code, counts = await run(org, body)
     _note(path, status, code, org, **counts)
     return _signed(k, status, signature, answer)
 
@@ -305,13 +342,48 @@ async def _door(request: Request, path: str, schema: str, work: Work) -> Respons
 @door_router.post("/ingest", include_in_schema=False)
 async def wa_ingest(request: Request) -> Response:
     """The messages and the holes of a linked device (§7.12.2)."""
-    return await _door(request, INGEST_PATH, "ingest", _ingest)
+    return await _door(request, INGEST_PATH, "ingest",
+                       lambda org, body: _in_tenant(org, _ingest, body),
+                       team_chats_connect_allowed)
 
 
 @door_router.post("/wa-event", include_in_schema=False)
 async def wa_event(request: Request) -> Response:
     """A change of a linked device (§7.12.2 rule 10)."""
-    return await _door(request, EVENT_PATH, "event", _event)
+    return await _door(request, EVENT_PATH, "event",
+                       lambda org, body: _in_tenant(org, _event, body),
+                       team_chats_connect_allowed)
+
+
+#: The voice requests that run now. One event loop counts them.
+_voice_busy = 0
+
+
+async def _voice(org: str, body: dict[str, Any]
+                 ) -> tuple[int, dict[str, Any], str, dict[str, int]]:
+    try:
+        code, counts = await voice.take(org, body)
+    except Exception as exc:  # the type only, never the text
+        _log.warning("team_chats.wa_door_db_fault", error=type(exc).__name__)
+        return 503, {}, "db_fault", {}
+    return 200, {}, code, counts
+
+
+@door_router.post("/voice", include_in_schema=False)
+async def wa_voice(request: Request) -> Response:
+    """The audio of one voice note (§7.11 item 3)."""
+    global _voice_busy
+    if not _loopback(request):
+        _note(VOICE_PATH, 404, "not_loopback")
+        return _plain(404)
+    if _voice_busy >= VOICE_SLOTS:
+        _note(VOICE_PATH, 503, "busy")
+        return _plain(503)
+    _voice_busy += 1
+    try:
+        return await _door(request, VOICE_PATH, "voice", _voice, team_chats_voice_allowed, MAX_VOICE)
+    finally:
+        _voice_busy -= 1
 
 
 def check_schemas() -> bool:
