@@ -2871,7 +2871,8 @@ Task 4086. Run `scripts/flag_flip.sh` on the box as `acb`, from `/opt/acb/app`:
 The tool refuses a name that is not in `acb_common/flag_registry.py`. It
 refuses a flag in `OWNER_ONLY_FLAGS` without `--owner-approved <answer id>`.
 `--off` and `--remove` need no answer id, because closing a flag is the safe
-way. Each refusal comes before any write.
+way. For `TEAM_CHATS_OFF_ORGS` it is the other way round. Only `--add <org id>`
+closes there, and each other change needs the answer id. Each refusal comes before any write.
 
 ⚠️ **On Aroh, a flip lasts until the next render** (task 6346). The render of
 the Aroh VM writes `.env` again at each boot and each `redeploy`, and the

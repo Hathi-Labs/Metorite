@@ -107,9 +107,10 @@ UNMANAGED_ENVS = {
 #: the value turn the feature ON for every org, so the tool refuses both.
 #: Fence: test_flag_flip.py reads the reader.
 EMPTY_MEANS_ALL = frozenset({"ASSISTANT_PROFILE_ORGS"})
-#: The lists that turn a feature OFF for an org (TC-L8, task 6174). Only --add
-#: closes there: --off and --remove open the feature again, so they need the
-#: answer of the owner. So does ``--add *``, which closes it for every org. Fence: tests/unit/test_team_chats_off_orgs.py.
+#: The owner-only lists that turn a feature OFF for an org (TC-L8, task 6174).
+#: Only --add closes there: --off and --remove open the feature again, so they
+#: need the answer of the owner. So does ``--add *``, which closes it for every
+#: org. Fence: tests/unit/test_team_chats_off_orgs.py.
 OFF_LISTS = frozenset({"TEAM_CHATS_OFF_ORGS"})
 #: How long a flip waits for a deploy that holds the deploy lock.
 LOCK_WAIT_S = float(os.environ.get("FLAG_FLIP_LOCK_WAIT_S", "120"))

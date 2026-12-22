@@ -41,6 +41,8 @@ If the admin removes the whole group and adds it again, the list of removed peop
 
 The flag reloads with no restart (`docs/flag_reload.md`).
 
+**Before you add a company with a linked number.** Ask its admin to open Team chats and press Disconnect. Ask the admin to finish each request to remove a person (§3) too. When the company is on the list, each of these pages answers 404, so only the phone itself can end the link. The service then still receives the messages of the number, and it drops them.
+
 **Connect WhatsApp stops too.** The door answers a signed 404, and the service drops each new message of that company. Those messages do not come back, and the page shows no hole for them. An edit and a delete are lost too. So a message that its sender deleted in that time shows again when you give Team chats back. Tell the company first. To keep the messages, do not use this list.
 
 **Aroh.** `deploy/gcp/render_env.sh` writes `.env` again at a release, and it does not know this flag. The company then opens again. So do not use this list on Aroh before task 6472.
