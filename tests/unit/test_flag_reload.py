@@ -402,6 +402,9 @@ _READERS = {
     "TEAM_CHATS_CONNECT_ORGS": (
         "gateway.team_channels.flags", "team_chats_connect_allowed",
     ),
+    "TEAM_CHATS_DAY_PUSH_ORGS": (
+        "gateway.team_channels.flags", "team_chats_day_push_allowed",
+    ),
     "TEAM_CHATS_ORGS": ("gateway.team_channels.flags", "team_chats_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
@@ -426,6 +429,7 @@ _NEEDS = {
     "CRM_MAP_ORGS": "CRM_PLACES_ORGS",
     "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS",
     "TEAM_CHATS_CONNECT_ORGS": "TEAM_CHATS_ORGS",
+    "TEAM_CHATS_DAY_PUSH_ORGS": "TEAM_CHATS_ORGS",
 }
 
 

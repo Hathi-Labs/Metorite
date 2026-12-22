@@ -584,6 +584,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # D271 TC-2a (task 6036): TEAM_CHATS_ORGS opens the history of a work
     # group for an org. A tenant must not open it, so only the owner writes it.
     "TEAM_CHATS_ORGS",
+    # TC-9d (task 6328): TEAM_CHATS_DAY_PUSH_ORGS sends a push to the phone of a
+    # member each morning. A tenant must not open it, so only the owner writes it.
+    "TEAM_CHATS_DAY_PUSH_ORGS",
     # TC-L8 (task 6174): TEAM_CHATS_OFF_ORGS closes Team chats for one company. A
     # tenant must not take itself off it, so only the owner writes it.
     "TEAM_CHATS_OFF_ORGS",

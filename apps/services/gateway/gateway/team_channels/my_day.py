@@ -5,7 +5,7 @@ Spec: ``project-docs/specs/team_chats.md`` §6.3 and §7.8, D-TCH-10. Migration
 709 (``team_channel_insight_marks``).
 
 This module is the ONE writer of ``team_channel_insight_marks``. Only
-``routes/team_chats/my_day.py`` calls it.
+``routes/team_chats/my_day.py`` calls it. ``day_counts.py`` only counts marks.
 
 Rules that must stay true:
 
@@ -92,6 +92,17 @@ SELECT i.id AS insight_id, i.kind AS insight_kind, i.label, i.due_on,
  LIMIT {ITEMS}
 """
 
+#: The insights that the member marked, as "not needed" or as a task. The items
+#: above leave the same ones out.
+_MARKED_SQL = f"""
+SELECT k.insight_id::text
+  FROM team_channel_insight_marks k
+  JOIN app_user u ON u.id = k.user_id
+ WHERE k.organization_id = {_BOUND_ORG}
+   AND k.insight_id = ANY (CAST(:ids AS uuid[]))
+   AND {_MEMBER}
+"""
+
 #: FOR KEY SHARE waits for a delete of the insight that runs, and then finds
 #: none. A second mark of the member waits for the first one, and it gives the
 #: task that the first one made. "Task" stays when "not needed" comes later.
@@ -146,6 +157,15 @@ async def items(db: Any, channels: Sequence[ReadableChannel], email: str) -> tup
         Item(id=str(m["insight_id"]), kind=m["insight_kind"], label=m["label"],
              due_on=m["due_on"], message=chat_messages._message(row))
         for row, m in ((row, row._mapping) for row in rows))
+
+
+async def marked(db: Any, ids: Sequence[str], email: str) -> set[str]:
+    """The insights of *ids* that the member *email* marked. The caller read
+    *ids* from the groups of the member."""
+    if not ids:
+        return set()
+    return {str(r[0]) for r in (await _execute(db, _MARKED_SQL, {
+        "ids": list(ids), "email": email.strip().lower()})).all()}
 
 
 async def mark(
