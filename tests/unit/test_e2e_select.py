@@ -169,8 +169,11 @@ def test_the_shared_harness_selects_its_importers_and_an_unused_helper_selects_a
 
 def test_shard_plan_never_leaves_a_shard_without_a_spec():
     assert sel.shard_plan(1) == (1, [1])
-    assert sel.shard_plan(2) == (2, [1, 2])
-    assert sel.shard_plan(40) == (6, [1, 2, 3, 4, 5, 6])
+    assert sel.shard_plan(8) == (1, [1])
+    assert sel.shard_plan(9) == (2, [1, 2])
+    assert sel.shard_plan(24) == (3, [1, 2, 3])
+    assert sel.shard_plan(41) == (6, [1, 2, 3, 4, 5, 6])
+    assert sel.shard_plan(200) == (6, [1, 2, 3, 4, 5, 6])
 
 
 def test_main_prints_the_outputs(tmp_path, capsys):

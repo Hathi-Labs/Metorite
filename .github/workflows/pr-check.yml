@@ -55,8 +55,8 @@ jobs:
   #
   # A job that does not touch its area is SKIPPED by `if:`. GitHub counts a
   # skipped job as satisfied, so a required check still passes (see the note
-  # at the top). A backend PR then frees 4 of the Free plan's 20 runners: the
-  # operator console and the three e2e shards. Measured 15-19 Oct: a shard
+  # at the top). A backend PR then frees 7 of the Free plan's 20 runners: the
+  # operator console and the six e2e shards. Measured 15-19 Oct: a shard
   # waited up to 22 minutes for a runner.
   #
   # `frontend` gates ONLY the e2e shards: the browser suite stubs `/api/**`

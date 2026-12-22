@@ -45,6 +45,9 @@ MAP_PATH = Path(__file__).resolve().parent / "e2e_spec_map.json"
 # The one count. pr-check.yml, e2e-nightly.yml and ci_pc/steps.py repeat it, and
 # tests/unit/test_e2e_select.py fails when a copy differs.
 SHARDS = 6
+# A partial selection takes one shard for each 8 specs. More shards cost about
+# 2 minutes of setup each and can hold no test (Playwright keeps a file whole).
+SPECS_PER_SHARD = 8
 
 
 def load_map(path: Path = MAP_PATH) -> dict:
@@ -288,7 +291,7 @@ def unmapped_specs(spec_map: dict, specs: list[str]) -> set[str]:
 
 
 def shard_plan(count: int) -> tuple[int, list[int]]:
-    total = max(1, min(SHARDS, count))
+    total = max(1, min(SHARDS, -(-count // SPECS_PER_SHARD)))
     return total, list(range(1, total + 1))
 
 
