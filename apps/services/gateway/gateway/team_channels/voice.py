@@ -60,16 +60,29 @@ def _wired() -> bool:
     return router_is_wired()
 
 
-async def asked(db: Any, org: str, channel_id: str, keys: Iterable[str]) -> list[str]:
-    """The notes of *keys* whose audio the gateway wants, in the order of
-    *keys*. Empty off the flag, with no speech service and with no payer."""
-    keys = list(keys)
-    if not keys or not team_chats_voice_allowed(org) or not _wired():
+async def asked(db: Any, org: str, channel_id: str,
+                notes: Iterable[tuple[str, str, str | None]]) -> list[str]:
+    """The ids of *notes* whose audio the gateway wants, in their order. Empty
+    off the flag, with no speech service and with no payer.
+
+    A note is its id, the id of its sender and the phone of its sender. The
+    client of a sender chooses the id of a message. So a second person can send
+    a note with the id of an older one, and the older row stays. The gateway
+    asks only when the row is of the same sender, by the rule of an edit
+    (``ingest._EDIT_SQL``). Else the words of one person stand under the name
+    of another one.
+    """
+    notes = list(notes)
+    if not notes or not team_chats_voice_allowed(org) or not _wired():
         return []
-    wanted = await ingest.voice_wanted(db, channel_id, SOURCE, keys)
+    rows = await ingest.voice_wanted(db, channel_id, SOURCE, [key for key, _, _ in notes])
+    nobody = (None, None)
+    wanted = [key for key, sender_id, phone in notes
+              if (sender_id and rows.get(key, nobody)[0] == sender_id)
+              or (phone and rows.get(key, nobody)[1] == phone)]
     if not wanted or await payer.payer_of(db, channel_id) is None:
         return []
-    return [k for k in dict.fromkeys(keys) if k in wanted]
+    return list(dict.fromkeys(wanted))
 
 
 async def _channel(db: Any, org: str, body: dict[str, Any]) -> str | None:

@@ -574,9 +574,9 @@ SELECT source_key
    AND source_key = ANY(CAST(:keys AS text[]))
 """
 
-#: The voice notes out of *keys* that nobody tried to read (TC-8b).
+#: The voice notes out of *keys* that nobody tried to read, and who sent each.
 _VOICE_WANTED_SQL = f"""
-SELECT source_key
+SELECT source_key, sender_id, sender_address
   FROM team_channel_messages
  WHERE organization_id = {_BOUND_ORG}
    AND channel_id = CAST(:cid AS uuid)
@@ -721,15 +721,17 @@ async def held_keys(db: Any, channel_id: Any, source: str, keys: Iterable[str]) 
     return set(rows.scalars().all())
 
 
-async def voice_wanted(db: Any, channel_id: Any, source: str, keys: Iterable[str]) -> set[str]:
-    """The voice notes of *keys* that nobody tried to read (TC-8b)."""
+async def voice_wanted(db: Any, channel_id: Any, source: str, keys: Iterable[str],
+                       ) -> dict[str, tuple[str | None, str | None]]:
+    """The voice notes of *keys* that nobody tried to read (TC-8b). Each one has
+    the id and the phone of its sender, because a key is no proof of a sender."""
     wanted = [k for k in dict.fromkeys(keys) if k]
     cid = _channel_uuid(channel_id)
     if not wanted or cid is None:
-        return set()
+        return {}
     rows = await _run(db, _VOICE_WANTED_SQL,
                       {"cid": cid, "source": source, "keys": wanted}, "voice")
-    return set(rows.scalars().all())
+    return {key: (sender_id, phone) for key, sender_id, phone in rows.all()}
 
 
 async def move_voice(db: Any, channel_id: Any, source: str, key: str, *,

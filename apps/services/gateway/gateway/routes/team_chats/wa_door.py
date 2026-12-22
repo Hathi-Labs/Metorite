@@ -217,8 +217,9 @@ async def _ingest(db: Any, body: dict[str, Any], org: str
         await wa_link.touch(db, body["device"])
     ids = list(dict.fromkeys(m["id"] for m in messages if m["id"] in stored))
     answer: dict[str, Any] = {"stored": ids}
-    notes = {m["id"] for m in messages if m["op"] == "new" and m["kind"] == "voice"}
-    ask = await voice.asked(db, org, cid, [i for i in ids if i in notes])
+    ask = await voice.asked(db, org, cid, [
+        (m["id"], m["sender_id"], m["sender_phone"] or None) for m in messages
+        if m["op"] == "new" and m["kind"] == "voice" and m["id"] in stored])
     if ask:
         answer["voice"] = ask
     return answer, "stored", {"messages": len(messages), "stored": len(stored), "voice": len(ask)}
