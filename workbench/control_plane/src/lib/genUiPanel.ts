@@ -48,11 +48,24 @@ export function genUiPanelId(spec: unknown): string {
   if (typeof rec.request_id === "string" && rec.request_id) return rec.request_id;
   let text: string;
   try {
-    text = JSON.stringify(spec) ?? "";
+    text = stableJson(spec);
   } catch {
     text = String(spec);
   }
   return `v-${hash(text)}`;
+}
+
+/**
+ * JSON with the keys of each object in sorted order. The server keeps the
+ * events in a `jsonb` column, and `jsonb` orders keys its own way, so a
+ * reloaded spec must hash the same as the live one.
+ */
+function stableJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) => {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return v;
+    const rec = v as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(rec).sort().map((k) => [k, rec[k]]));
+  }) ?? "";
 }
 
 /** The first heading in a code string: `<h1>`–`<h3>`, or a Markdown `#`. */

@@ -67,6 +67,11 @@ describe("the id of a panel view", () => {
     expect(genUiPanelId(INFOGRAPHIC)).not.toBe(genUiPanelId({ ...INFOGRAPHIC, title: "Other" }));
   });
 
+  it("is the same after the server reorders the keys (jsonb)", () => {
+    const reordered = { root: { props: { code: INFOGRAPHIC.root.props.code }, type: "html" }, surface: "panel" };
+    expect(genUiPanelId(reordered)).toBe(genUiPanelId(INFOGRAPHIC));
+  });
+
   it("keeps the request id of a blocking view", () => {
     expect(genUiPanelId({ surface: "panel", request_id: "r-1" })).toBe("r-1");
   });
@@ -81,7 +86,7 @@ describe("the live open", () => {
   it("opens the view once", () => {
     const entry = { id: genUiPanelId(INFOGRAPHIC), title: genUiPanelTitle(INFOGRAPHIC), sessionId: "s-once", spec: INFOGRAPHIC };
     expect(autoOpenGenUI(entry)).toBe(true);
-    const path = `genui:${entry.id}`;
+    const path = `genui:s-once:${entry.id}`;
     expect(getState().open).toBe(true);
     expect(getState().activePath).toBe(path);
     expect(getState().docs.find((d) => d.path === path)?.name).toBe("Board infographic");
@@ -99,12 +104,19 @@ describe("the live open", () => {
     expect(getState().docs.filter((d) => d.sessionId === "s-one")).toHaveLength(1);
   });
 
+  it("gives the same element in two chats two tabs", () => {
+    openGenUI({ id: "same", sessionId: "s-a", spec: INFOGRAPHIC });
+    openGenUI({ id: "same", sessionId: "s-b", spec: INFOGRAPHIC });
+    closeDoc("genui:s-a:same");
+    expect(getState().docs.map((d) => d.path)).toContain("genui:s-b:same");
+  });
+
   it("the dock draws only the panel views of its own chat", () => {
     openDoc({ path: "outputs/a.md", sessionId: "s-dock" });
     openGenUI({ id: "x", sessionId: "s-dock", spec: INFOGRAPHIC });
     openGenUI({ id: "y", sessionId: "s-other", spec: INFOGRAPHIC });
     const docs = hostDocs(getState(), { sessionId: "s-dock", genUiOnly: true });
-    expect(docs.map((d) => d.path)).toEqual(["genui:x"]);
+    expect(docs.map((d) => d.path)).toEqual(["genui:s-dock:x"]);
     expect(hostDocs(getState())).toHaveLength(3);
   });
 });

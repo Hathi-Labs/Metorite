@@ -20,7 +20,8 @@
 
 export interface OpenDoc {
   /** Workspace-relative path, e.g. "outputs/reports/q3.md" — the tab identity.
-   *  Generative-UI tabs use a synthetic "genui:<id>" path (no file behind it). */
+   *  Generative-UI tabs use a synthetic "genui:<session>:<id>" path (no file
+   *  behind it). The session is in it, so two chats never share a tab (task 6442). */
   path: string;
   /** Basename for the tab label. */
   name: string;
@@ -161,7 +162,7 @@ export function openGenUI(entry: {
   id: string; title?: string; sessionId: string; spec: unknown;
 }): void {
   openDoc({
-    path: `genui:${entry.id}`,
+    path: `genui:${entry.sessionId}:${entry.id}`,
     name: entry.title || "Interactive view",
     sessionId: entry.sessionId,
     kind: "genui",
