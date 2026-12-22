@@ -4778,7 +4778,8 @@ async def send_draft_endpoint(
                 # Fallback (e.g. IMAP): send a fresh message threaded via the
                 # reply reference, then bin the leftover draft.
                 send_text, send_html = build_signed_bodies(
-                    signature, drow.body_text or "", None, above_quote=forms.rendered)
+                    signature, drow.body_text or "", None, above_quote=forms.rendered,
+                    spaced=live is not None)
                 await provider.send_message(
                     to=to, subject=drow.subject or "",
                     body_text=send_text, body_html=send_html,
@@ -4811,8 +4812,12 @@ async def send_draft_endpoint(
                 send_to, send_cc, send_bcc = to or None, cc or None, bcc or None
 
             if signature.strip():
+                # Task 6416 fix round 5: a live text has the spacing of
+                # ``visible_spacing``, so the dedupe looks for the signature
+                # in that form. Else a signed draft gets a second signature.
                 send_text, send_html = build_signed_bodies(
-                    signature, drow.body_text or "", None, above_quote=forms.rendered)
+                    signature, drow.body_text or "", None, above_quote=forms.rendered,
+                    spaced=live is not None)
                 # A Gmail draft keeps its HTML and its inline images, and
                 # the signature goes into that HTML (EM-G3a-f7 PR-C1b). Each
                 # other provider signs as on main.

@@ -27,6 +27,14 @@ R7 fences named here:
 * ``draft-stale-narrow`` (:class:`TestTheNarrowedHeldSend`, R8, fix round 2).
   A held send with an unticked person saves the live text that the card
   sealed, for Gmail and for Outlook, and never the stored text.
+* ``draft-stale-one-signature`` (:class:`TestOneSignatureOnALiveSend`, R8,
+  fix round 5). A live send of a signed draft, its retry after a failed
+  send, a card send, the held card and its schedule carry one signature for
+  an NBSP signature and a ``-- `` signature. With the flag off, the send is
+  as on main.
+* ``draft-stale-source-lines`` (fix round 5). A source line end of desktop
+  Outlook inside a paragraph is one space. A ``<pre>`` part and a text body
+  keep their lines, and the join is linear.
 
 Run (real Postgres)::
 
@@ -840,3 +848,194 @@ class TestRealOutlookBodiesOnTheHeldCard:
             HELD_SIG, want, None
         )
         assert held.provider.sent == ["pm-1"]
+
+
+# ── 6. One signature on a live send (fix round 5, F1) ───────────────────────
+
+#: A signature with NBSP, and one with the space of ``-- ``. The live text has
+#: neither: ``visible_spacing`` makes NBSP a plain space and drops a line-end
+#: space. So the dedupe of main found no signature and added a second one.
+_SPACED_SIGS = pytest.mark.parametrize(
+    "sig", ["<p>Asha&nbsp;|&nbsp;Contoso</p>", "-- \nAsha\nContoso"], ids=["nbsp", "dashdash"]
+)
+
+
+def _provider_draft(m: Any, state: dict[str, Any]) -> None:
+    """Each provider of the box acts as one draft: an update stores the HTML
+    that a read gives back, and the first send fails when ``fail`` is set."""
+    original = drafting.provider_session
+
+    @asynccontextmanager
+    async def _session(*a: Any, **kw: Any) -> Any:
+        async with original(*a, **kw) as sess:
+
+            async def read(_pmid: str) -> Any:
+                return SimpleNamespace(body_text=state.get("text", ""), body_html=state["html"])
+
+            async def update(pid: str, **k: Any) -> str:
+                state.update(text="", html=k["body_html"])
+                state["sent"].append(k["body_text"])
+                return pid
+
+            async def send(_pmid: str) -> None:
+                if state.pop("fail", False):
+                    raise RuntimeError("send failed")
+
+            sess.provider.get_message_body.side_effect = read
+            sess.provider.update_draft.side_effect = update
+            sess.provider.send_draft.side_effect = send
+            yield sess
+
+    m.monkeypatch.setattr(drafting, "provider_session", _session)
+
+
+@_DB_GATE
+class TestOneSignatureOnALiveSend:
+    @_SPACED_SIGS
+    async def test_a_signed_draft_goes_with_one_signature(self, box, monkeypatch, sig) -> None:
+        """The composer saved the draft with the signature (``_signed_draft``),
+        and nobody edited it. The first send adds no second signature."""
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _flag(monkeypatch, "*")
+        _sign(box, sig)
+        stored = build_signed_bodies(sig, "Hi Ravi,\n\nThe price is 40.", None)[0]
+        state = {"text": stored, "html": None, "sent": []}
+        _provider_draft(box, state)
+        local = _seed(box, stored)
+
+        assert await _send(box, local) == {"sent": True}
+
+        assert state["sent"][-1].count("Contoso") == 1, repr(state["sent"][-1])
+
+    @_SPACED_SIGS
+    async def test_a_retry_after_a_failed_send_adds_no_second_one(
+        self, box, monkeypatch, sig
+    ) -> None:
+        """The update signed the provider draft, and the send failed. The
+        member sends again, and the read gives the signed HTML back."""
+        _flag(monkeypatch, "*")
+        _sign(box, sig)
+        state = {"html": "<p>Hi Ravi,</p>", "fail": True, "sent": []}
+        _provider_draft(box, state)
+        local = _seed(box, "Hi Ravi,")
+
+        with pytest.raises(Exception):  # noqa: B017 - the failed send of the fake
+            await _send(box, local)
+        assert await _send(box, local) == {"sent": True}
+
+        assert len(state["sent"]) == 2
+        for sent in state["sent"]:
+            assert sent.count("Contoso") == 1, repr(sent)
+
+    @_SPACED_SIGS
+    async def test_a_card_send_goes_with_one_signature(self, box, monkeypatch, sig) -> None:
+        """The card of the chat checks the live text, and the send signs it."""
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _flag(monkeypatch, "*")
+        _sign(box, sig)
+        stored = build_signed_bodies(sig, "Hi Ravi,", None)[0]
+        state = {"text": stored, "html": None, "sent": []}
+        _provider_draft(box, state)
+        local = _seed(box, stored)
+        card = await _seal(box, local)
+        expect = {"to": ["ravi@em-g3a-f7.test"], "text_digest": card["text_digest"]}
+
+        assert await _send(box, local, expect=expect) == {"sent": True}
+
+        assert state["sent"][-1].count("Contoso") == 1, repr(state["sent"][-1])
+
+    @_SPACED_SIGS
+    async def test_the_flag_off_is_main(self, box, monkeypatch, sig) -> None:
+        """Main signs the stored text, which holds the signature bytes."""
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _flag(monkeypatch, "")
+        _sign(box, sig)
+        stored = build_signed_bodies(sig, "Hi Ravi,", None)[0]
+        state = {"text": stored, "html": None, "sent": []}
+        _provider_draft(box, state)
+        local = _seed(box, stored)
+
+        assert await _send(box, local) == {"sent": True}
+
+        assert state["sent"] == [stored]
+
+
+@_SPACED_SIGS
+@pytest.mark.parametrize("kind", ["draft", "schedule"])
+async def test_the_held_card_and_its_schedule_sign_once(held, monkeypatch, sig, kind) -> None:
+    """The held card and the fire of its schedule use the one draft send."""
+    from gateway.routes.email.signature import build_signed_bodies
+
+    _flag(monkeypatch, "*")
+    monkeypatch.setattr(__import__(__name__, fromlist=["_"]), "HELD_SIG", sig)
+    held.provider.html = build_signed_bodies(sig, HELD_LIVE, None)[1]
+
+    act = await _held_act(held, kind=kind)
+    if kind == "schedule":
+        [req] = held.scheduled
+        await drafting.send_draft_endpoint(
+            drafting.DraftSendRequest(account_id=F.BOX, draft_id=F.DRAFT, expect=req.expect),
+            SimpleNamespace(add_task=lambda *a, **k: None),
+            user=_USER,
+        )
+
+    assert act["action"] == ("schedule" if kind == "schedule" else "send")
+    [update] = held.provider.updated
+    assert update["body_text"].count("Contoso") == 1, repr(update["body_text"])
+    assert held.provider.sent == ["pm-1"]
+
+
+def test_main_keeps_its_dedupe_with_no_spaced_keyword() -> None:
+    """``spaced`` False is the search of main, byte for byte."""
+    from gateway.routes.email.signature import build_signed_bodies
+
+    sig = "<p>Asha&nbsp;|&nbsp;Contoso</p>"
+    body = "Hi Ravi,\n\nAsha | Contoso"
+    assert build_signed_bodies(sig, body, None)[0] == body + "\n\nAsha\xa0|\xa0Contoso"
+    assert build_signed_bodies(sig, body, None, spaced=True)[0] == body
+
+
+# ── 7. The source line ends of desktop Outlook (fix round 5, F2) ────────────
+
+#: Desktop Outlook wraps its HTML source near 76 characters, inside a
+#: paragraph. A reader sees one paragraph.
+OUTLOOK_WRAPPED = (
+    '<html><body><div class="WordSection1">\r\n<p class="MsoNormal">Please send the signed'
+    " copy of the agreement to our\r\noffice before the end of the month, so that we can"
+    ' start the work on\r\n  time.<o:p></o:p></p>\r\n<p class="MsoNormal">Asha<br>\r\nContoso'
+    "<o:p></o:p></p>\r\n</div></body></html>"
+)
+
+
+def test_a_wrapped_desktop_paragraph_is_one_line() -> None:
+    got = draft_body.live_draft_text(SimpleNamespace(body_text="", body_html=OUTLOOK_WRAPPED))
+    assert got == (
+        "Please send the signed copy of the agreement to our office before the end of the"
+        " month, so that we can start the work on time.\nAsha\nContoso"
+    )
+
+
+def test_a_pre_part_and_a_text_body_keep_their_lines() -> None:
+    html = "<p>One\r\ntwo</p><PRE class=x>  a\r\n    b\n</PRE ><p>three\nfour</p><pre>c\nd"
+    got = draft_body.live_draft_text(SimpleNamespace(body_text="", body_html=html))
+    assert got == "One two\n  a\n    b\nthree four\nc\nd"
+    text_body = "Line one of the text\nline two"
+    assert draft_body.live_draft_text(SimpleNamespace(body_text=text_body)) == text_body
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [" ", "</pre", "<pre", "<br> ", " \r\n "],
+    ids=["spaces", "pre-end", "pre", "br", "breaks"],
+)
+def test_the_join_is_linear_on_hostile_input(piece: str) -> None:
+    from tests.unit._linear_time import assert_linear
+
+    def _setup(size: int) -> Any:
+        html = piece * size + "x"
+        return lambda: draft_body._join_source_lines(html)
+
+    assert_linear(_setup, 40_000)

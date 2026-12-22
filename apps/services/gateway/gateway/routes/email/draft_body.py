@@ -176,6 +176,67 @@ def _drop_unseen_html(html: str) -> str:
     return "".join(out)
 
 
+#: A ``<pre>`` part, where a source line end is a line the reader sees.
+_PRE_START = re.compile(r"(?i)<pre\b")
+_PRE_END = re.compile(r"(?i)</pre\b")
+#: A line end of the HTML source.
+_SOURCE_BREAK = re.compile(r"\r\n|\r|\n")
+#: The spaces after a tag that ends a line. A browser shows none of them, and
+#: the converter would put them at the start of the next line.
+_SPACE_AFTER_BREAK = re.compile(
+    r"(?i)(<\s*+br\s*+/?>|</\s*+(?:p|div|tr|li|h[1-6]|table)\s*+>) ++")
+#: The mark of a joined source line end. The converter keeps it, and
+#: :func:`_unmark_source_lines` makes it one space, or nothing at a line edge.
+#: The HTML loses each NUL first, which a browser does not show.
+_JOINED = "\x00"
+
+
+def _join_pieces(pieces: list[str], sep: str, *, drop_empty: bool) -> str:
+    """*pieces* joined by *sep*, each without the spaces and tabs beside a
+    cut. A split, and never a pattern with a space run on each side of the
+    cut: such a pattern retries each space of a long run."""
+    last = len(pieces) - 1
+    kept = (
+        p.rstrip(" \t") if i == 0 else p.lstrip(" \t") if i == last else p.strip(" \t")
+        for i, p in enumerate(pieces))
+    return sep.join(p for p in kept if p or not drop_empty)
+
+
+def _join_source_lines(html: str) -> str:
+    """*html* with each source line end as a mark of :data:`_JOINED` (fix
+    round 5). Desktop Outlook wraps its source near 76 characters, so a
+    paragraph holds line ends that no reader sees. Only ``<br>`` and a block
+    end then make a line. The text of a ``<pre>`` part stays as it is, and an
+    unclosed ``<pre>`` runs to the end. Each search starts past the last cut,
+    so the time is linear."""
+    def _join(part: str) -> str:
+        joined = _join_pieces(_SOURCE_BREAK.split(part), _JOINED, drop_empty=False)
+        return _SPACE_AFTER_BREAK.sub(r"\1", joined)
+
+    html = html.replace(_JOINED, "")
+    out: list[str] = []
+    at = 0
+    while (m := _PRE_START.search(html, at)) is not None:
+        out.append(_join(html[at:m.start()]))
+        end = _PRE_END.search(html, m.end())
+        close = -1 if end is None else html.find(">", end.end())
+        stop = len(html) if close < 0 else close + 1
+        out.append(html[m.start():stop])
+        at = stop
+    out.append(_join(html[at:]))
+    return "".join(out)
+
+
+def _unmark_source_lines(text: str) -> str:
+    """*text* of the converter with each mark of :func:`_join_source_lines`
+    as one space inside a line, and as nothing at the start or the end of a
+    line, as a browser shows it. A line with no mark (a ``<pre>`` line) stays
+    as it is."""
+    return "\n".join(
+        _join_pieces(line.split(_JOINED), " ", drop_empty=True) if _JOINED in line else line
+        for line in text.split("\n"))
+
+
 def live_draft_text(msg: Any) -> str:
     """The text of a live draft read, as a chat card shows it and a signed
     send signs it (task 6416, fix round 3). THE one maker of it.
@@ -183,8 +244,8 @@ def live_draft_text(msg: Any) -> str:
     A text body is used as it is. An HTML body (Graph gives HTML by default)
     loses what a reader never sees (:func:`_drop_unseen_html`: the CSS of
     Outlook on the web, the head and the Office XML of desktop Outlook), then
-    becomes text through the converter of the stored body
-    (``body_backfill._html_to_text``). Last, ``reply_card.visible_spacing``
+    joins its source lines (:func:`_join_source_lines`), and becomes text
+    through the converter of the stored body (``body_backfill._html_to_text``). Last, ``reply_card.visible_spacing``
     gives it the form that a chat save of a draft stores: one kind of line
     end, NBSP as a plain space, no space at the end of a line, and one blank
     line for a run. So the card never refuses normal Outlook spacing."""
@@ -194,5 +255,5 @@ def live_draft_text(msg: Any) -> str:
     body = str(getattr(msg, "body_text", "") or "")
     if not body.strip():
         html = str(getattr(msg, "body_html", "") or "")[:HTML_TEXT_INPUT_CAP]
-        body = _html_to_text(_drop_unseen_html(html))
+        body = _unmark_source_lines(_html_to_text(_join_source_lines(_drop_unseen_html(html))))
     return visible_spacing(body)
