@@ -48,6 +48,7 @@ import { DismissableCard } from "@/components/ToolCardShell";
 import { useDismissedToolCards, dismissToolCard, noticeDismissKey } from "@/lib/dismissedTools";
 import { openDoc, openGenUI } from "@/lib/sidePanelStore";
 import { useSidePanelFits } from "@/lib/sidePanelFit";
+import { genUiPanelId, genUiPanelTitle, isPanelView, useGenUiPanelHost } from "@/lib/genUiPanel";
 import { AgentAvatar, useAgentAvatars } from "@/components/AgentAvatar";
 import { capabilityLabel, type RoomParticipant } from "@/lib/rooms";
 import { EntityIndexContext } from "@/components/ChatEntityPill";
@@ -264,6 +265,9 @@ function MessageBubble({
 }) {
   // Whether a document may open in the side panel here (`lib/sidePanelFit.ts`).
   const panelFits = useSidePanelFits();
+  // Whether a side panel draws beside this chat. The phone sheet has none,
+  // so a panel view draws inline there (task 6442).
+  const panelHost = useGenUiPanelHost();
   // A link to a file in the reply opens these viewers, as the file card does
   // (owner report, 2026-10-16, `components/ArtifactLink.tsx`). The report
   // card opens its report through the same openers (`ReportTemplate`).
@@ -832,9 +836,11 @@ function MessageBubble({
     // the composer can find it and scroll to it (§24 rule 1).
     const ask = genUiPlacement(spec) === "ask";
     const askAttr = ask ? { "data-chat-ask": genUiTarget(message.id, i, spec) } : {};
-    if (rec.surface === "panel") {
-      const title = typeof rec.title === "string" && rec.title
-        ? rec.title : "Interactive view";
+    if (panelHost && isPanelView(spec)) {
+      // The chip names the view (task 6442): its title, else a heading in
+      // it. Its id is the live stream's id, so a click focuses the tab that
+      // the stream opened, and never opens a second one.
+      const title = genUiPanelTitle(spec);
       return (
         <Button
           key={i}
@@ -842,15 +848,16 @@ function MessageBubble({
           variant="secondary"
           size="sm"
           icon="AppWindow"
+          data-genui-panel-chip=""
           onClick={() => openGenUI({
-            id: `${message.id}:${i}`,
+            id: genUiPanelId(spec),
             title,
             sessionId,
             spec,
           })}
         >
           <span className="font-medium text-foreground">{title}</span>
-          <span>· Open in the side panel</span>
+          <span>· Open beside the chat</span>
         </Button>
       );
     }

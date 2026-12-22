@@ -75,6 +75,17 @@ EXCLUDED: dict[str, str] = {
     ),
 }
 
+#: The TOOL_PACKS of Metorite production (evals/one_assistant_measure/prod_flags.json).
+PROD_TOOL_PACKS: tuple[str, ...] = (
+    "email", "email-setup", "crm-records", "projects", "projects-plan", "projects-structure",
+    "projects-bulk", "projects-reminders", "studio",
+)
+
+#: The packs that Aroh adds to the TOOL_PACKS of Metorite production (task 6440,
+#: Ishaan, D270). MAPS_ORGS still gates the maps pack for each org. Metorite
+#: production does not change. Fence: tests/unit/test_aroh_chat_switches.py.
+AROH_EXTRA_PACKS: tuple[str, ...] = ("maps",)
+
 #: The box switches that Metorite production turns on and the AI paths read.
 #: Each one has evidence: scripts/dev_up/prod_flags.env, or the gateway log of
 #: Metorite production (JOB_QUEUE: `gateway.job_worker started=True`, task 6346).
@@ -106,10 +117,10 @@ BOX_SWITCHES: dict[str, str] = {
     # Projects job to a slow sub-agent. TOOL_PACKS_ORGS=* and STUDIO_ORGS=*
     # come from the snapshot of the org lists.
     # Fence: tests/unit/test_aroh_chat_switches.py.
-    "TOOL_PACKS": (
-        "email,email-setup,crm-records,projects,projects-plan,projects-structure,"
-        "projects-bulk,projects-reminders,studio"
-    ),
+    # Aroh adds one pack to the list of Metorite production: ``maps``
+    # (AROH_EXTRA_PACKS). Without it, show_map never loads on Aroh, and the
+    # chat drew a map of India by hand in a file (task 6440, Ishaan, D270).
+    "TOOL_PACKS": ",".join((*PROD_TOOL_PACKS, *AROH_EXTRA_PACKS)),
     "CHAT_TOOL_AUTOLOAD": "true",
     "ORCHESTRATOR_FLOOR_TRIM": "true",
     "MAF_NATIVE_SESSIONS": "true",

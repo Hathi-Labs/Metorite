@@ -393,6 +393,10 @@ async def _save_files(files: dict[str, bytes]) -> list[dict[str, Any]]:
             entry["shown_in_chat"] = True
         else:
             entry["shown_in_chat"] = False
+            # Task 6440: the model reads why the file was not saved, such as the refusal
+            # of a hand-drawn border of India, so it can act on it.
+            if isinstance(out, dict) and out.get("error"):
+                entry["error"] = str(out["error"])[:400]
         saved.append(entry)
     return saved
 

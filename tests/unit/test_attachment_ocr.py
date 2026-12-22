@@ -1572,6 +1572,9 @@ CALLERS: dict[tuple[str, str, str], tuple[bool, str]] = {
     ("apps/services/gateway/gateway/routes/email/automation/insights_job.py",
      "_read_file", "parse_bounded"):
         (False, "the Insights job: a background batch, text files only (task 5644)"),
+    ("apps/services/gateway/gateway/routes/email/transport/attachment_texts.py",
+     "_read", "parse_bounded"):
+        (True, "the file text job: a run of 200 s, and a parse starts with 60 s or more (MIQ-2)"),
     ("apps/services/gateway/gateway/table_preview.py", "text_response", "parse_bounded"):
         (False, "the viewer text preview of an OpenDocument text (FV-4): never a scan"),
 }

@@ -102,13 +102,20 @@ def test_the_demo_org_id_is_in_gcp_conf_only():
 
 
 def test_no_deploy_file_sets_the_chat_summary_list():
-    """ASSISTANT_CHAT_SUMMARY_ORGS spends model credits. Only the demo AI
-    switch of task 6305 fills it (tests/unit/test_aroh_demo_ai_wiring.py)."""
+    """ASSISTANT_CHAT_SUMMARY_ORGS spends model credits. Two paths fill it:
+    the demo AI switch of task 6305 (tests/unit/test_aroh_demo_ai_wiring.py)
+    and the metadata key aroh-chat-summary-orgs of task 6439, through one
+    render variable. No other file writes the name."""
     for p in sorted(GCP.rglob("*")):
         if p.is_file() and p.suffix != ".md" and p.name != "app.env.template":
             assert "ASSISTANT_CHAT_SUMMARY" not in _code(_read(p)), p.name
     app = _names(_read(ENV / "app.env.template"))
-    assert app["ASSISTANT_CHAT_SUMMARY_ORGS"] == "{{var:DEMO_AI_ORGS}}"
+    assert app["ASSISTANT_CHAT_SUMMARY_ORGS"] == "{{var:CHAT_SUMMARY_ORGS}}"
+    render = _code(_read(GCP / "render_env.sh"))
+    assert render.count("chat_summary_orgs=") == 2
+    assert 'chat_summary_orgs="$(org_ids aroh-chat-summary-orgs)" || exit 1' in render
+    assert 'chat_summary_orgs="$(with_org "$chat_summary_orgs" "$demo_ai_orgs")"' in render
+    assert '[CHAT_SUMMARY_ORGS]="$chat_summary_orgs"' in render
 
 
 def test_playground_template_lines():
@@ -610,7 +617,8 @@ def test_the_test_path_ignores_the_production_key(tmp_path: Path):
     assert _read(tmp_path / "md_calls").split() == ["instance/attributes/aroh-demo-playground"]
 
 
-def _render_app(tmp_path: Path, *, prod_play: str, ai: str = "vertex", boxwide: str = "") -> dict[str, str]:
+def _render_app(tmp_path: Path, *, prod_play: str, ai: str = "vertex", boxwide: str = "",
+                chat: str = "") -> dict[str, str]:
     """The whole app.env of production, through the S10 harness, with
     AROH_DEMO_AI forced on: the production path must never read it."""
     from tests.unit import test_aroh_demo_ai_wiring as ai_wiring
@@ -635,7 +643,8 @@ def _render_app(tmp_path: Path, *, prod_play: str, ai: str = "vertex", boxwide: 
         "  instance/attributes/aroh-demo-playground-prod) printf '%s' \"$PROD_PLAY\" ;;\n"
         "  instance/attributes/aroh-demo-prod-boxwide) printf '%s' \"$BOXWIDE\" ;;\n"
         "  instance/attributes/aroh-demo-playground) printf on ;; esac; }\n"
-        "org_ids() { printf ''; }\n"
+        # Task 6439: only the chat summary key has a value.
+        "org_ids() { case \"$1\" in aroh-chat-summary-orgs) printf '%s' \"$CHAT\" ;; esac; }\n"
         "org_aliases() { printf ''; }\n"  # task 6417
         "deployment_label() { printf 'aroh-prod'; }\n"
         "acb_env() { printf 'prod'; }\n"
@@ -654,7 +663,7 @@ def _render_app(tmp_path: Path, *, prod_play: str, ai: str = "vertex", boxwide: 
         + f"\nrender \"$GCP_DIR/env/app.env.template\" '{(out / 'app.env').as_posix()}'\n",
         encoding="utf-8", newline="\n")
     r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True, encoding="utf-8",
-                       env={**os.environ, "PROD_PLAY": prod_play, "BOXWIDE": boxwide}, timeout=60)
+                       env={**os.environ, "PROD_PLAY": prod_play, "BOXWIDE": boxwide, "CHAT": chat}, timeout=60)
     assert r.returncode == 0, r.stderr
     return _names(_read(out / "app.env"))
 
@@ -768,3 +777,83 @@ def test_the_boxwide_key_is_read_only_inside_the_open_prod_path(tmp_path: Path):
     r = _render(tmp_path / "t", "demo", "on", "", "")
     assert r.stdout.splitlines()[-1] == f"demo={KAVERI_ORG}|true"
     assert "aroh-demo-prod-boxwide" not in _read(GCP / "infra.sh")
+
+
+# ── The chat summaries of production (task 6439) ────────────────────────────
+
+
+@needs_bash
+@pytest.mark.parametrize("prod_play", ["", "on"])
+def test_the_chat_summary_key_changes_only_its_own_line(tmp_path: Path, prod_play: str):
+    """The key names an org: that org, and only that line, changes. No key
+    (or `none`, which org_ids reads as empty) renders as before."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    before = _render_app(tmp_path / "a", prod_play=prod_play)
+    after = _render_app(tmp_path / "b", prod_play=prod_play, chat=OTHER_ORG)
+    assert before["ASSISTANT_CHAT_SUMMARY_ORGS"] == ""
+    assert after["ASSISTANT_CHAT_SUMMARY_ORGS"] == OTHER_ORG
+    assert {k for k in after if after[k] != before.get(k)} == {"ASSISTANT_CHAT_SUMMARY_ORGS"}
+    # The demo AI is never read on production, so Kaveri never joins.
+    assert KAVERI_ORG not in after["ASSISTANT_CHAT_SUMMARY_ORGS"]
+
+
+@needs_bash
+@pytest.mark.parametrize("value", ["*", f"{OTHER_ORG};*", "not-an-org"])
+def test_the_render_refuses_a_star_or_a_bad_chat_summary_entry(tmp_path: Path, value: str):
+    """The real org_ids of lib.sh stops the render on "*" or a typo."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    script = tmp_path / "org_ids.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f". '{(GCP / 'lib.sh').as_posix()}'\n"
+        f"AROH_RUN='{run_dir.as_posix()}'\n"
+        "fail() { printf 'FAIL %s\\n' \"$*\" >&2; exit 1; }\n"
+        "md_key() { printf '%s' \"$VALUE\"; }\n"
+        "out=\"$(org_ids aroh-chat-summary-orgs)\" || exit 1\n"
+        "printf 'OUT=%s\\n' \"$out\"\n",
+        encoding="utf-8", newline="\n")
+    r = subprocess.run(["bash", script.as_posix()], capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "VALUE": value}, timeout=30)
+    assert r.returncode != 0
+    assert "aroh-chat-summary-orgs holds" in r.stderr
+    assert "OUT=" not in r.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("conf", ["gcp.conf", "gcp.prod.conf"])
+def test_infra_always_writes_the_chat_summary_key(tmp_path: Path, conf: str):
+    """Empty in both settings files: the plan writes `none`, which clears an
+    old list. Ishaan's org goes on only after the approval on task 6305."""
+    assert _names(_read(GCP / "gcp.prod.conf"))["AROH_CHAT_SUMMARY_ORGS"] == ""
+    assert "AROH_CHAT_SUMMARY_ORGS" not in _names(_read(GCP / "gcp.conf"))
+    out = _plan(tmp_path, conf)
+    assert "aroh-chat-summary-orgs=none" in out
+
+
+def _plan_with(tmp_path: Path, line: str) -> subprocess.CompletedProcess[str]:
+    """infra.sh plan on a copy of deploy/gcp whose gcp.conf ends with LINE."""
+    gcp = tmp_path / "gcp"
+    shutil.copytree(GCP, gcp)
+    with (gcp / "gcp.conf").open("a", encoding="utf-8", newline="\n") as f:
+        f.write(f"\n{line}\n")
+    bin_dir = _fake_gcloud(tmp_path)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "AROH_CONF": "gcp.conf"}
+    return subprocess.run(["bash", str(gcp / "infra.sh"), "plan"], capture_output=True, text=True,
+                          encoding="utf-8", env=env, timeout=60)
+
+
+@needs_bash
+def test_infra_writes_the_listed_org(tmp_path: Path):
+    r = _plan_with(tmp_path, f"AROH_CHAT_SUMMARY_ORGS={OTHER_ORG}")
+    assert r.returncode == 0, r.stderr
+    assert f"aroh-chat-summary-orgs={OTHER_ORG}" in r.stdout.replace("\\,", ",").replace(r"\;", ";")
+
+
+@needs_bash
+@pytest.mark.parametrize("value", ["'*'", f"'{OTHER_ORG};*'", "not-an-org", f"'{OTHER_ORG},{OTHER_ORG}'"])
+def test_infra_refuses_a_star_a_typo_or_a_comma(tmp_path: Path, value: str):
+    r = _plan_with(tmp_path, f"AROH_CHAT_SUMMARY_ORGS={value}")
+    assert r.returncode != 0
+    assert "AROH_CHAT_SUMMARY_ORGS holds" in r.stderr or "holds a comma" in r.stderr

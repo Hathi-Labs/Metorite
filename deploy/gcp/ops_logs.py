@@ -52,6 +52,10 @@ EVENTS = frozenset({
     "member_invite_console_unavailable", "member_invite_console_failed",
     "member_remove_console_refused", "member_remove_console_unavailable",
     "member_remove_console_failed", "member_remove_console_owner_transferred",
+    # Task 6441: the street map file line of the gateway start (MAPS-1a D6). The
+    # state, the size and the sha256 leave. The path is not one plain word, so it
+    # goes; the AROH-STREET-MAP line of the release names it.
+    "maps.street_map.file", "maps.street_map.missing",
 })
 # Text fields that the order names (task 6362 comment f8414acd), plus the
 # route words. The value must be a short plain word, or the field goes.
@@ -60,6 +64,8 @@ TEXT_FIELDS = frozenset({
     # Task 6395: the run error code, the class name, the step, the Router tier,
     # and the slug that REFUSALS makes. Each must still be one plain word.
     "code", "error_type", "where", "router_tier", "refusal",
+    # Task 6441: the state word and the sha256 of the street map file line.
+    "state", "sha256",
 })
 # Task 6395: the free text of a Router refusal (`router_detail`) never leaves
 # the VM. Only the slug of the first prefix that matches leaves, else `other`.

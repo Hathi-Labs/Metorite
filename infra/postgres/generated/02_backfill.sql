@@ -216,6 +216,9 @@ UPDATE email_ai_drafts SET organization_id = (SELECT id FROM organization WHERE 
 UPDATE email_assistant_settings SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 
+UPDATE email_attachment_texts SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
+ WHERE organization_id IS NULL;
+
 UPDATE email_attachments SET organization_id = (SELECT id FROM organization WHERE slug = 'default')
  WHERE organization_id IS NULL;
 

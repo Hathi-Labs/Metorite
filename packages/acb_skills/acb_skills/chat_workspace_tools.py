@@ -544,7 +544,10 @@ async def edit_chat_file(path: str, content: str) -> dict[str, Any]:
         return _refusal(_NOT_TEXT)
     if not isinstance(content, str):
         return _refusal(_BAD_CONTENT)
-    problem = hidden_problem(content, "content")
+    # Task 6440: no file draws the border of India by hand (india_outline_guard).
+    from acb_skills.india_outline_guard import outline_refusal
+
+    problem = hidden_problem(content, "content") or outline_refusal(content, _suffix(rel))
     if problem is not None:
         return _refusal(f"{problem} Nothing changed.")
     if _FALSE_BREAK.search(content):
