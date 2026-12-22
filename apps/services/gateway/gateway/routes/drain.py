@@ -34,6 +34,10 @@ What it counts:
 - the mailbox teardowns that a purge door stopped waiting for
   (``routes.email.teardown._TEARDOWNS``, WS-17 EM-G11f1b). The credentials
   went with the rows, so a teardown that a stop cuts cannot run again.
+- the detached reports at Act and report
+  (``routes.workflows.channel_post._REPORT_TASKS``, CH-TEAM-2e).
+  ``park.file_owner_report`` has no idempotency key, so a report that a stop
+  cuts cannot run again.
 
 An open stream is never counted. It ends only when its client goes, and the
 holds in front of the gateway reconnect it.
@@ -133,6 +137,12 @@ def _teardown_runs() -> int:
     return live_teardown_count()
 
 
+def _report_runs() -> int:
+    from gateway.routes.workflows.channel_post import live_report_count
+
+    return live_report_count()
+
+
 @router.get("/drain", dependencies=[Depends(require_internal_auth)])
 async def drain() -> dict[str, int]:
     """The work a stop would end now. ``runs`` is the sum the stop step reads.
@@ -142,13 +152,15 @@ async def drain() -> dict[str, int]:
     chat, waiting = _chat_runs()
     projects = _projects_runs()
     teardowns = _teardown_runs()
+    reports = _report_runs()
     after = _after_response[0]
     return {
-        "runs": chat + projects + after + teardowns,
+        "runs": chat + projects + after + teardowns + reports,
         "chat": chat,
         "projects": projects,
         "after_response": after,
         "email_teardowns": teardowns,
+        "channel_reports": reports,
         "waiting_on_a_person": waiting,
     }
 

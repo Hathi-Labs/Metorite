@@ -39,6 +39,8 @@ import type { DealPipeline, Status } from "../lib/types";
 import { DEFAULT_VIEW, parseView, selectTab, serializeView } from "../lib/urlState";
 import { PlanPreview } from "./NewPipelineDialog";
 import { defaultLeadList, FeedPicker, feedsLine, LEAD_PIPELINES_NOTE } from "./PipelineSettings";
+import { withPipelineColumn } from "./RecordList";
+import { leadPipelineName } from "../lib/pipelines";
 import { QuickCreateForm } from "./QuickCreateModal";
 import { PipelineSections } from "./SettingsCards";
 
@@ -462,5 +464,22 @@ describe("the Leads board reads (CRM-M4b)", () => {
     await old;
     expect(useCrmStore.getState().leadLanes[0].rows.map((r) => r.id)).toEqual(["l-web"]);
     expect(useCrmStore.getState().loading).toBe(false);
+  });
+});
+
+describe("task 6102: a lead row names its pipeline", () => {
+  it("names the lead pipeline, the default list, and nothing for an unknown id", () => {
+    expect(leadPipelineName({ pipeline_id: WEB.id }, [WEB])).toBe(WEB.name);
+    expect(leadPipelineName({}, [WEB])).toBe("Default list");
+    expect(leadPipelineName({ pipeline_id: "gone" }, [WEB])).toBeNull();
+    expect(leadPipelineName({ pipeline_id: WEB.id }, [])).toBeNull();
+  });
+  it("adds the column after the stage", () => {
+    const keys = withPipelineColumn([
+      { key: "first_name", label: "Name" },
+      { key: "status_name", label: "Stage" },
+      { key: "owner_email", label: "Owner" },
+    ]).map((c) => c.key);
+    expect(keys).toEqual(["first_name", "status_name", "pipeline_id", "owner_email"]);
   });
 });

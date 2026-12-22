@@ -94,7 +94,8 @@ export interface ScreenVendor {
   /**
    * STU-MAPS MAPS-1a D3. The fact that opens a dark entry. `maps` is the `studio_maps` fact of the shell read. Off the
    * fact, `resolveScreenImport` refuses the entry, and its words name only the libraries that the org may import.
-   * `scripts/build-studio-kit.mjs` leaves a dark entry out of `screen_imports.json` (MAPS-4 adds it).
+   * `scripts/build-studio-kit.mjs` writes a dark entry to `dark_vendors` of `screen_imports.json`, never to `vendors`
+   * (MAPS-4). So the gateway check takes it only for an org on the fact.
    */
   dark?: "maps";
   /** A stylesheet of the package, relative to the package. The vendor file puts it first in the head of the frame. */
@@ -137,7 +138,7 @@ export const SCREEN_VENDOR_SPECS: readonly string[] = Object.freeze(SCREEN_VENDO
 /**
  * The specifiers that an org may import (MAPS-1a D3): each entry with no `dark`, and the `maps` entries only with
  * the `studio_maps` fact. The refusal of an import names this list, so an org off the fact reads the words of the
- * server port, which reads `screen_imports.json` with no dark entry.
+ * server port, which reads the same split from `screen_imports.json`.
  */
 export function vendorSpecsFor(maps: boolean): readonly string[] {
   return SCREEN_VENDOR_IMPORTS.filter((v) => !v.dark || (v.dark === "maps" && maps)).map((v) => v.spec);

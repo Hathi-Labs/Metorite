@@ -33,6 +33,11 @@ first, as above. It needs no admin right, because a member reads only their
 own row. A caller whose access is not active gets 403, as in
 ``my_integrations``.
 
+The last-active column also reads the visit stamp, ``app_user.last_active_at``
+(ORG-USAGE-3b, task 6313). ``GET /auth/me`` writes it once each India day
+(``me._stamp_visit``), and only when the flag holds the org. The routes of
+this module write nothing.
+
 The AI number comes from the ``self`` scope of the Console activity door,
 with the window of the report (``_own_credits``). That door names only the
 acting member, so no request can read a colleague's number. Nothing here
@@ -183,14 +188,18 @@ SELECT lower(m.author_email) AS email_key,
 #:
 #: A copy of a recurring task is no hand act (fix round 2). Each close of a
 #: recurring task makes the next copy (``recurrence.spawn_successor``): it
-#: carries ``source`` and ``recurrence_id``, keeps the series creator as
-#: ``created_by``, and takes ``created_at = now()``. So a member who made a
-#: weekly task months ago would show as active each week that a colleague
-#: closes it. The first row of a series is the hand act. Each later row of
-#: the same ``recurrence_id`` is a copy, and the statement leaves it out. The
-#: partial index ``idx_pm_tasks_recurrence`` serves the probe. A series that
-#: "Stop repeating" detached keeps no ``recurrence_id``, so its copies made
-#: before the stop count again: that is a known limit.
+#: carries ``source``, keeps the series creator as ``created_by``, and takes
+#: ``created_at = now()``. So a member who made a weekly task months ago would
+#: show as active each week that a colleague closes it. ``spawn_successor``
+#: marks each copy with ``recurrence_copy`` (task 6272), and the statement
+#: leaves it out. The mark survives "Stop repeating" and a delete of the
+#: first row. ``IS NOT TRUE`` counts a NULL as no copy.
+#:
+#: The statement also leaves out a task that is newer than its live rule. A
+#: rule is always made after its first task, so such a task is a copy. This
+#: covers a copy that the old gateway made with no mark, between migration 794
+#: and the restart. The probe reads the rules of the org only, by primary key
+#: or in one hash, as the planner picks.
 TASKS_SQL = """
 SELECT lower(t.created_by) AS email_key,
        COUNT(*) AS tasks,
@@ -200,11 +209,11 @@ SELECT lower(t.created_by) AS email_key,
  WHERE t.organization_id = CAST(:org AS uuid)
    AND t.source = 'manual'
    AND (CAST(:member AS text) IS NULL OR lower(t.created_by) = CAST(:member AS text))
-   AND (t.recurrence_id IS NULL
-        OR NOT EXISTS (SELECT 1 FROM pm_tasks f
-                        WHERE f.recurrence_id = t.recurrence_id
-                          AND f.organization_id = t.organization_id
-                          AND (f.created_at, f.id) < (t.created_at, t.id)))
+   AND t.recurrence_copy IS NOT TRUE
+   AND NOT EXISTS (SELECT 1 FROM pm_recurrences r
+                    WHERE r.id = t.recurrence_id
+                      AND r.organization_id = t.organization_id
+                      AND t.created_at > r.created_at)
    AND t.created_at >= :lo
    AND t.created_at < :hi
  GROUP BY lower(t.created_by)
@@ -219,6 +228,12 @@ SELECT lower(t.created_by) AS email_key,
 #: window, as the window statements are. It answers the India day, as
 #: ``YYYY-MM-DD``, and never a time (§12.2). A recurring copy is left out, as
 #: in ``TASKS_SQL``.
+#:
+#: The third half is the visit stamp, ``app_user.last_active_at``
+#: (ORG-USAGE-3b, task 6313). ``GET /auth/me`` writes it once each India day
+#: (``me._stamp_visit``). ``MAX`` over the three halves takes the later of
+#: the last act and the stamp (§12.8, ORG-USAGE-3 item 4). The stamp has the
+#: same 90-day bound. It never feeds days active (§12.3).
 LAST_ACTIVE_SQL = """
 SELECT a.email_key AS email_key,
        to_char(MAX(a.at) AT TIME ZONE CAST(:tz AS text), 'YYYY-MM-DD') AS last_on
@@ -240,13 +255,20 @@ SELECT a.email_key AS email_key,
            AND t.source = 'manual'
            AND (CAST(:member AS text) IS NULL
                 OR lower(t.created_by) = CAST(:member AS text))
-           AND (t.recurrence_id IS NULL
-                OR NOT EXISTS (SELECT 1 FROM pm_tasks f
-                                WHERE f.recurrence_id = t.recurrence_id
-                                  AND f.organization_id = t.organization_id
-                                  AND (f.created_at, f.id) < (t.created_at, t.id)))
+           AND t.recurrence_copy IS NOT TRUE
+           AND NOT EXISTS (SELECT 1 FROM pm_recurrences r
+                            WHERE r.id = t.recurrence_id
+                              AND r.organization_id = t.organization_id
+                              AND t.created_at > r.created_at)
            AND t.created_at >= :since
          GROUP BY lower(t.created_by)
+        UNION ALL
+        SELECT lower(u.email) AS email_key, u.last_active_at AS at
+          FROM app_user u
+         WHERE u.organization_id = CAST(:org AS uuid)
+           AND (CAST(:member AS text) IS NULL
+                OR lower(u.email) = CAST(:member AS text))
+           AND u.last_active_at >= :since
        ) a
  GROUP BY a.email_key
 """

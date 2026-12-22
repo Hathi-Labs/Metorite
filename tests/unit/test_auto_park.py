@@ -665,14 +665,19 @@ def test_f5_the_decided_scan_lives_in_the_one_org_loop() -> None:
     spec says that the settle of a team channel act has its own loop, gated
     by ``TEAM_CHANNELS_ORGS`` AND ``DECISIONS_ORGS`` and never by
     ``WORKFLOW_UNATTENDED_ORGS``. So it cannot live in the loop of
-    ``scan_due_waits``, whose first step is the unattended list check."""
+    ``scan_due_waits``, whose first step is the unattended list check.
+
+    CH-TEAM-2f (task 6333) adds ONE more loop: ``scan_channel_reports``. The
+    spec puts it beside ``scan_channel_acts``, gated by
+    ``channel_post.org_allowed`` before any read."""
     tree = ast.parse(_SCHEDULER.read_text(encoding="utf-8"))
     org_calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
                  and _name(n.func) == "_organization_ids"]
-    assert len(org_calls) == 3, "a fourth loop over the orgs"
-    channel = _function(_SCHEDULER, "scan_channel_acts")
-    assert len([n for n in ast.walk(channel) if isinstance(n, ast.Call)
-                and _name(n.func) == "_organization_ids"]) == 1
+    assert len(org_calls) == 4, "a fifth loop over the orgs"
+    for name in ("scan_channel_acts", "scan_channel_reports"):
+        channel = _function(_SCHEDULER, name)
+        assert len([n for n in ast.walk(channel) if isinstance(n, ast.Call)
+                    and _name(n.func) == "_organization_ids"]) == 1, name
     scan = _function(_SCHEDULER, "scan_due_waits")
     loop = next(n for n in ast.walk(scan) if isinstance(n, ast.For))
     assert isinstance(loop.body[0], ast.If)  # the list check comes first

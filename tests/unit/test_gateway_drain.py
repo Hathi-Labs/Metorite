@@ -589,7 +589,7 @@ class TestTheDrainRoute:
         assert r.json() == {
             "runs": 3, "chat": 2, "projects": 1,
             "after_response": 0, "email_teardowns": 0,
-            "waiting_on_a_person": 0,
+            "channel_reports": 0, "waiting_on_a_person": 0,
         }
 
     def test_it_counts_a_held_mailbox_teardown(
@@ -603,6 +603,19 @@ class TestTheDrainRoute:
         monkeypatch.setattr(teardown, "_TEARDOWNS", {_Task(False), _Task(True)})
         body = client.get("/internal/drain", headers=AUTH).json()
         assert body["email_teardowns"] == 1
+        assert body["runs"] == 1
+
+    def test_it_counts_a_pending_channel_report(
+        self, client, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # CH-TEAM-2e. The report at Act and report runs after the node in
+        # `_REPORT_TASKS`. `park.file_owner_report` has no idempotency key,
+        # so a stop must wait for a report that has not ended.
+        from gateway.routes.workflows import channel_post
+
+        monkeypatch.setattr(channel_post, "_REPORT_TASKS", {_Task(False), _Task(True)})
+        body = client.get("/internal/drain", headers=AUTH).json()
+        assert body["channel_reports"] == 1
         assert body["runs"] == 1
 
     def test_a_run_waiting_on_a_person_is_not_waited_for(

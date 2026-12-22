@@ -40,6 +40,9 @@ TC-5a (task 6077) adds three modules, and this file imports none of them.
 member. ``insight_batch`` is the read of the job, and ``insight_prompt`` holds
 the prompt and the checks of the answer.
 
+CH-TEAM-3a (task 6434) adds ``digest``, the body of a team digest. It reads
+only inside a ``ChannelReadScope``, and this file does not import it.
+
 Fences: ``tests/unit/test_team_channel_audience.py``,
 ``tests/unit/test_team_channel_policy_r8.py`` and
 ``tests/unit/test_team_channel_read_scope_r8.py`` (R8 and hermetic).

@@ -24,8 +24,14 @@ type raises :class:`acb_skills.narrowing.FilterRefused`, because the route
 drops a date that it cannot parse in silence (``search._parse_dt``).
 
 **Recall is lexical** (§2.3, Q3). ``hybrid=true`` only re-orders the
-full-text matches. The route ANDs bare words, so the member's question as it
-stands finds almost nothing. With no ``words`` filter, the adapter searches
+full-text matches. With ``EMAIL_SEARCH_MEANING_ORGS`` on for the org, the
+route also adds the nearest mail by meaning to page 1 (MIQ-5a, task 5690).
+Each such row carries ``related: true``. :func:`cut_rows` keeps every keyword
+hit at the cut, and a related row takes a free place only. ``total`` counts
+the keyword hits, and the snippet of a related candidate starts with
+:data:`RELATED_MARK`, so PICK knows that the mail does not match all
+the words. The route ANDs bare words, so the member's question as it stands
+finds almost nothing. With no ``words`` filter, the adapter searches
 for ANY word of the question (an ``OR`` of its words). With ``words``, the
 model names the search words itself, with their synonyms.
 
@@ -273,6 +279,28 @@ def _canonical(value: Any) -> str | None:
         return None
 
 
+#: MIQ-5a: the start of the snippet of a candidate that only its meaning found.
+RELATED_MARK = "[related in meaning, does not match all the words] "
+
+
+def _related(row: Mapping[str, Any]) -> bool:
+    return row.get("related") is True
+
+
+def cut_rows(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """At most :data:`MAX_CANDIDATES` rows, in the order of the route (MIQ-5a).
+
+    The fusion of the route puts related rows among the keyword hits. A plain
+    cut would then drop keyword hits at the end. So every keyword hit up to
+    the cap stays, and a related row takes a place that is still free.
+    """
+    keyword = [r for r in rows if not _related(r)][:MAX_CANDIDATES]
+    free = MAX_CANDIDATES - len(keyword)
+    related = [r for r in rows if _related(r)][:free]
+    kept = {id(r) for r in (*keyword, *related)}
+    return [r for r in rows if id(r) in kept]
+
+
 def candidate_of(row: Mapping[str, Any]) -> Candidate:
     """One search row as a short summary. It reads no body field.
 
@@ -289,7 +317,7 @@ def candidate_of(row: Mapping[str, Any]) -> Candidate:
         title=str(row.get("subject") or "(no subject)"),
         who=_who(row.get("from_address")),
         when=str(row.get("received_at") or ""),
-        snippet=str(snippet or ""),
+        snippet=(RELATED_MARK if _related(row) else "") + str(snippet or ""),
     )
 
 
@@ -318,10 +346,12 @@ class EmailNarrowSource:
         params = search_params(query, filters)
         data = await self._get(SEARCH_PATH, params)
         rows = data.get("emails") if isinstance(data, Mapping) else None
-        rows = [r for r in (rows or []) if isinstance(r, Mapping)][:MAX_CANDIDATES]
+        rows = cut_rows([r for r in (rows or []) if isinstance(r, Mapping)])
         total = data.get("total") if isinstance(data, Mapping) else 0
         total = total if isinstance(total, int) and not isinstance(total, bool) else 0
-        return Narrowed(candidates=[candidate_of(r) for r in rows], total=max(total, len(rows)))
+        # MIQ-5a: `total` counts the keyword hits only, and so does this floor.
+        keyword = sum(1 for r in rows if not _related(r))
+        return Narrowed(candidates=[candidate_of(r) for r in rows], total=max(total, keyword))
 
     async def read(self, ids: Sequence[str]) -> list[FullItem]:
         """READ: the route of ``read_email``, for the kept ids only, in order.
@@ -377,10 +407,12 @@ __all__ = [
     "MESSAGE_PATH",
     "PARAMS",
     "READ_PARAMS",
+    "RELATED_MARK",
     "SEARCH_PATH",
     "WORDS",
     "EmailNarrowSource",
     "candidate_of",
+    "cut_rows",
     "search_params",
     "search_text",
 ]

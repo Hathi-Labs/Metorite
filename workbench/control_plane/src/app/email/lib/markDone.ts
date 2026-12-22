@@ -150,7 +150,11 @@ export function restoredCategories(
   );
 }
 
-/** The labels that the view requires: the label view and each tag pill. */
+/**
+ * The labels that the view requires: the label view and each tag pill. The
+ * approval pill is not here: it filters by the status of the conversation, so
+ * Mark done removes each loaded row of the conversation (`drawThread`, APR-5).
+ */
 export function requiredLabels(view: {
   selectedLabel: string | null;
   searchFilters: ReadonlyArray<SearchFilter>;

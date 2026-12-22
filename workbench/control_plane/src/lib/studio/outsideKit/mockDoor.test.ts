@@ -7,12 +7,18 @@
 //   - normalise a write with no codeFirst -> "off the code-first fact, refuses a flat write" (PR 4172 P1-2).
 //   - drop writeBody -> "on the code-first fact, takes a flat write".
 //   - drop datetimeRefusal -> "refuses a date and time with no seconds or offset" (PR 4172 re-review P2-B).
+//   - put `cc.maps` on each mock -> "holds cc.maps only for an org with maps on" (MAPS-4, task 6252).
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { CREDIT_REASON } from "@/app/build/apps/lib/ccBridge";
+import { MAP_REQUEST_REASON } from "@/lib/maps/requests";
+import { ROUTE_WORDS, straightRoute } from "@/lib/maps/route";
 import { PREVIEW_KEPT, SAMPLE_REFUSAL } from "../sampleRows";
+import type { MapLane } from "../kit/maps";
+import { MOCK_CREDIT_REASON } from "./mapMock";
 import { createMockDoor, installMockDoor, MOCK_KEPT, MOCK_REFUSAL, type MockRow } from "./mockDoor";
 
 const VISITS: MockRow[] = [
@@ -131,10 +137,47 @@ describe("the mock door", () => {
     }
   });
 
-  it("imports only ./writeBody, which the kit ships beside it", async () => {
+  it("holds cc.maps only for an org with maps on, and route only with the routes on (MAPS-4)", () => {
+    const keys = (kit: object) => {
+      const target: { cc?: { maps?: object } } = {};
+      installMockDoor({ visit: VISITS }, target, kit);
+      return target.cc?.maps ? Object.keys(target.cc.maps) : null;
+    };
+    expect(keys({ codeFirst: true, maps: true, mapsRoute: true })).toEqual(["tile", "openCredit", "route"]);
+    expect(keys({ codeFirst: true, maps: true })).toEqual(["tile", "openCredit"]);
+    for (const off of [{ codeFirst: true }, { maps: true, mapsRoute: true }, { codeFirst: true, mapsRoute: true }, { codeFirst: true, maps: "yes" }]) {
+      expect(keys(off), JSON.stringify(off)).toBeNull();
+    }
+  });
+
+  it("answers a blank tile and the sample route of the preview, with the refusals of the real lane (MAPS-4)", async () => {
+    const target: { cc?: { maps: MapLane } } = {};
+    installMockDoor({}, target, { codeFirst: true, maps: true, mapsRoute: true });
+    const maps = target.cc!.maps;
+    const tile = await maps.tile({ kind: "tile", z: 6, x: 45, y: 28 });
+    expect(tile.status).toBe(200);
+    expect(tile.bytes?.byteLength).toBe(0);
+    expect(await maps.tile({ kind: "boundary", name: "countries" })).toEqual({ status: 204 });
+    await expect(maps.tile({ kind: "tile", z: 40, x: 0, y: 0 })).rejects.toMatchObject({ code: "door_refused", reason: MAP_REQUEST_REASON });
+    expect(MOCK_CREDIT_REASON).toBe(CREDIT_REASON);
+    await expect(maps.openCredit("https://x.test")).rejects.toMatchObject({ code: "door_refused", reason: CREDIT_REASON });
+    await maps.openCredit("Protomaps");
+    const points = [{ lat: 12.97, lng: 77.59 }, { lat: 13.08, lng: 80.27 }];
+    const got = await maps.route!({ points });
+    expect(got).toEqual({ ...straightRoute({ points, profile: "car" }), at: got.at });
+    expect(got.provider).toBe("sample");
+    await expect(maps.route!({ points: points.slice(1) })).rejects.toMatchObject({ code: "door_refused", reason: ROUTE_WORDS.bad });
+  });
+
+  it("imports only ./writeBody and ./mapMock, which the kit ships beside it", async () => {
     const { readFileSync } = await import("node:fs");
     const src = readFileSync(new URL("./mockDoor.ts", import.meta.url), "utf-8");
-    expect(src.match(/^import .*$/gm)).toEqual(['import { writeBody } from "./writeBody";']);
+    expect(src.match(/^import .*$/gm)).toEqual([
+      'import { createMockMaps } from "./mapMock";', 'import { writeBody } from "./writeBody";',
+    ]);
+    // The kit ships `mapMock.ts` as one file with the map rules inside, so it imports nothing and sends nothing.
+    const kitMaps = readFileSync(resolve(__dirname, "../../../../../../packages/acb_playbook/acb_playbook/studio_kit/mock/mapMock.ts"), "utf-8");
+    expect(kitMaps).not.toMatch(/^import |\bfetch\(|XMLHttpRequest|WebSocket/m);
     const body = readFileSync(new URL("./writeBody.ts", import.meta.url), "utf-8");
     expect(body).not.toMatch(/^import /m);
     expect(src).not.toMatch(/\bfetch\(/);

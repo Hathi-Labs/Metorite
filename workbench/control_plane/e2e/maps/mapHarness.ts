@@ -173,7 +173,7 @@ export function mapAnswerer(opts: ServeOptions = {}, gate: Promise<void> = Promi
       }
       return true;
     }
-    const boundary = /^\/api\/maps\/boundary\/(india-outline|india-states|countries)$/.exec(url.pathname);
+    const boundary = /^\/api\/maps\/boundary\/(india-outline|india-states|india-districts|countries)$/.exec(url.pathname);
     if (boundary) {
       if (opts.boundaryStatus) {
         await route.fulfill({ status: opts.boundaryStatus, contentType: "application/json", body: '{"detail":"Not Found"}' });
@@ -255,7 +255,7 @@ export async function serveMapFiles(p: Page): Promise<void> {
   });
   await p.route("**/api/maps/boundary/*", (route) => {
     const name = new URL(route.request().url()).pathname.split("/").pop() ?? "";
-    if (!/^(india-outline|india-states|countries)$/.test(name)) return route.fulfill({ status: 404 });
+    if (!/^(india-outline|india-states|india-districts|countries)$/.test(name)) return route.fulfill({ status: 404 });
     return route.fulfill({ status: 200, contentType: "application/geo+json", body: readFileSync(path.join(BOUNDARIES, `${name}.geojson`)) });
   });
 }

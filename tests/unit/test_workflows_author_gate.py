@@ -147,6 +147,8 @@ EXPECTED_ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/workflows/{workflow_id}/enable"): STOP,
     ("GET", "/workflows/{workflow_id}/channel-posts/{node_id}/level"): LEVEL,
     ("PUT", "/workflows/{workflow_id}/channel-posts/{node_id}/level"): LEVEL,
+    # CH-TEAM-2d-1: the live post of the step, for the chat card of a move.
+    ("GET", "/workflows/{workflow_id}/channel-posts/{node_id}"): LEVEL,
     # STB-6c: arm or disarm one trigger. The owner decision of 2026-11-13 puts
     # it in the live class: `workflows:publish` and no Studio right.
     ("POST", "/workflows/{workflow_id}/triggers/{kind}/state"): LIVE,
