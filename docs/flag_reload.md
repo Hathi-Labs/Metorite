@@ -1185,7 +1185,8 @@ default is empty. Empty keeps the 422 of `q` on a module total, and the list
 matches the record name only, byte for byte.
 
 Its one reader is `gateway.routes.crm.flags.module_find_allowed`, and each
-module read asks it. A reload applies a change. A name in the list spends
+module read asks it. The chat tool asks the same reader for the line at the
+read budget (task 3726). A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
 
 `CRM_MODULE_REREAD_ORGS` turns on the weekly full read of the generic modules

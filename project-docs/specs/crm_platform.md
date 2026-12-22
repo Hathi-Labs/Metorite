@@ -16,6 +16,7 @@
 > **Built 2026-11-29, task 4280:** a text or picklist filter of a module counts only the value that the member asked for, in every script (§18.16.6).
 > **Built 2026-11-29, task 4343:** a term answer decides only the word of its question (§18.16.4).
 > **Built 2026-11-18, CRM-Q34-12 (task 3761):** a module route takes the API name or the label of a module. `modules.resolve_module` is the one resolver. It tries the API name, the folded API name, then the label, plural label and singular label. It never guesses between two modules, and an unknown module answers a 404 that names up to 3 close ones. The list, record, timeline, field list, field search, term and aggregate paths use it. No flag, no new tool. Fence: `tests/unit/test_crm_module_resolver.py`.
+> **Built 2026-12-22, task 3726 (not merged):** a reply that reaches its budget of CRM reads lists the parts that are left and offers to go on (§18.16.3). It is dark behind `CRM_MODULE_FIND_ORGS`. No migration.
 > **Built 2026-11-18, CRM-Q34-6 (task 3699):** `crm_list_fields` finds a field by its words in one module or in each mirrored module. It is dark behind `CRM_MODULE_FIND_ORGS`, empty by default.
 > **Built 2026-11-22, task 3869 (not merged):** the mirror reads each generic module in full once in 7 days, and discovery queues one full read of a module whose stored pick-list values left the current options (§18.7, CRM-Q6a). It is dark behind `CRM_MODULE_REREAD_ORGS`, empty by default. No migration.
 > **Built 2026-11-22, task 3870 (not merged, round 3 on 2026-11-28):** the weekly read of a generic module is also its delete walk (§18.7, CRM-Q6a). A row that two complete weekly reads missed goes, by the rule and the guards of the core walk. Each walk counts Zoho at its start (owner choice, 2026-11-28). Migration 525 adds `crm_module_records.ext_seen_at`. The same flag gates it. Its R8 file ran on a real database on 2026-11-28: 7 passed, 0 skipped.
@@ -8553,6 +8554,21 @@ round for one module. They also made 9 `crm_get_module_record` and 7
   raised them from 8 and 20. A read past it reads
   nothing and answers "Answer with what you have, and state the
   assumption".
+- **A question of several parts** (built 2026-12-22, task 3726, not merged).
+  One call of `crm_aggregate` with `fields` gives up to 5 measures of one
+  breakdown (CRM-Q25e part 2). So 5 measures over 8 months spend 1 of the 50
+  totals. One call for each figure spends 40, and that fits too. This task
+  changed no limit, no parameter and no tool text.
+- For an org on `CRM_MODULE_FIND_ORGS`, the line at the budget
+  (`BUDGET_LEFT_LINE`) also tells the model to list the parts that it did
+  not read, and to offer to go on. The next message of the member opens a
+  new budget. Off the list, the line is the line of before, byte for byte.
+- Limits: a split takes one measure word for all its fields, on one module,
+  with one group field. Measures in two modules take two calls.
+- Fences: `test_five_measures_over_eight_months_take_one_total` and
+  `test_a_reply_at_the_cap_says_what_is_left` in `test_crm_large_reads.py`.
+  `test_five_measures_of_one_site_over_eight_months_in_one_call` in
+  `test_crm_two_group_r8.py` reads a real database.
 - A run with no holder (a batch run off the answer-first list) has no
   cache and no budget, as before.
 
