@@ -6,6 +6,8 @@
 
 **CH-TEAM-2f is merged (PR 4730, `7e936c3f31`, task 6333)**: a `reported_at` mark and a sweep, with migration 792, dark. **CH-TEAM-3 is audited (2026-12-22, task 2444)**: HIGH, split into 3a, 3b and 3c, and 3b waits on two owner decisions.
 
+**CH-TEAM-3a is built on branch `ch-team-3a` (2026-12-22, task 6434)**: the body of a team digest, `team_channels/digest.py`, and the setting `team_digest_line_off`. It has no migration and no caller yet, so it is dark. CH-TEAM-3b wires it into `channel.post`.
+
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
 **Status:** H-391 built on the branch `email-whatsapp-confirm`, not merged
@@ -2345,6 +2347,7 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | **CH-TEAM-2c** | 6009 | The climb to Act and report: the stored level and a route to move it (D131.3, D131.6, D131.8). | HIGH. | AGENT-SAFE. A migration. The owner answered Q2 (answer 6f9fc986, 2026-12-13): the route only, with no UI now. | CH-TEAM-2b, Q2. | `tests/unit/test_workflow_channel_post_ladder.py` and `tests/unit/test_workflow_channel_post_ladder_r8.py` (built 2026-12-13 on branch `ch-team-2c`, dark, migration 785). |
 | **CH-TEAM-2d-1** | 6314 | Rung 1 of 2d. The chat tool `studio_workflow_post_level` that moves the level, with one card for an up-move, and the read `GET /workflows/{id}/channel-posts/{step}` that the card shows. | HIGH. | AGENT-SAFE. No migration. | CH-TEAM-2c. | `tests/unit/test_studio_workflow_level_tool.py` and `tests/unit/test_studio_workflow_level_tool_r8.py` (built 2026-12-14 on branch `ch-team-2d`, dark). |
 | **CH-TEAM-2d-2** | 6327 | Rung 2 of 2d. Mira's offer of the next level after five approved runs in a row with no edit. | HIGH. | AGENT-SAFE. A migration (`team_channel_posts.offered_at`). | CH-TEAM-2d-1. | `tests/unit/test_workflow_channel_post_offer.py` and `tests/unit/test_workflow_channel_post_offer_r8.py` (built 2026-12-14 on branch `ch-team-2d2`, dark, migration 791). |
+| **CH-TEAM-3a** | 6434 | BUILT (2026-12-22, branch `ch-team-3a`), dark, no migration. The body of a team digest: `team_digest_body(db, scope, people, day)`, cut by `channel_read_scope`, and the key `team_digest_line_off` of `my_day_prefs`. | HIGH (visibility). | AGENT-SAFE. No caller. | CH-TEAM-1b, the team pulse T1. | `tests/unit/test_team_digest.py`, `tests/unit/test_team_digest_r8.py` and `tests/unit/test_my_day_prefs.py`. |
 | **FO-43c** | 5513 | The run-time guards at the seam: rules 3b and 7 of `front_office_apps.md` §2.7, and the fence of the defaults. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. | `tests/unit/test_team_channel_private_part_r8.py`, `tests/unit/test_team_channel_outsider_pause_r8.py` and `tests/unit/test_team_channel_write_as_asker_r8.py` (built 2026-12-10, dark). |
 | **FO-43c-2** | 6067 | Rule 3a: a write that a tag asks for runs with the asker's own rights. The owner chose the park (answer 364a50ac, 2026-12-11). The slice splits into FO-43c-2a and FO-43c-2b. | HIGH. | AGENT-SAFE build, dark. HIGH. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py` (the write half, planned). |
 | **FO-43c-2a** | 6099 | BUILT (2026-12-11), dark, migration 725. The policy action `create_task`, the gated tool, the park as a My Day decision of the asker, and the act ledger. Done-whens 1, 2, 3, 6 and 7. | HIGH. A migration. | AGENT-SAFE build, dark. HIGH. The flip of `TEAM_CHANNELS_ORGS` and `DECISIONS_ORGS` stays owner-gated. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py`, `tests/unit/test_team_channel_policy_r8.py`, `tests/unit/test_team_channel_structure.py`, `tests/unit/test_tenant_coverage.py` and `tests/unit/test_auto_park.py`. |
@@ -3061,6 +3064,14 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 
 #### CH-TEAM-3. The daily standup and other group digests (task 2444)
 
+**Status: CH-TEAM-3a BUILT (2026-12-22, task 6434), dark, with no caller.** `gateway/team_channels/digest.py` gives one line for each person. The line holds the tasks done since the last working day of the org, the focus tasks and the blocked tasks. Focus and blocked are the rules of the pulse, called and not copied. The timer, the template and the post are CH-TEAM-3b.
+
+- The days are UTC days. CH-TEAM-3b passes the org's local date as `day`, from the `default_timezone` of the policy.
+- The read uses `ChannelReadScope.projects` and `scope.task_row`, and not the reader's own read. A project of a private tree is out.
+- Each count comes from the rows that pass.
+- `routes/shell/prefs.py` takes the key `team_digest_line_off`. A write puts the value under each spelling of the address.
+- The read of the key runs under a SAVEPOINT. A read error hides each line, and the body says `withheld`. CH-TEAM-3b must skip the post when `withheld` is true.
+
 **Status.** Audited 2026-12-22 (spec-auditor, Opus): NO-GO on the first text, and HIGH tier. This text holds the split of the audit. Two owner decisions are open on task 2444 (see "Open questions"). CH-TEAM-3a does not depend on them.
 
 **Gate.** AGENT-SAFE. **Tier** HIGH: the slice reads member data under a visibility cut, and it sends to a group. **Unblocked** by the answer to Q-CHT-5 (owner, 2026-11-08). A line shows done, focus and blocked work, with no label. Each member can leave their own line out.
@@ -3092,7 +3103,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 
 **CH-TEAM-3a. The digest read (task 6434).**
 
-- `team_digest_body(db, scope, people, day)` in `gateway/team_channels/digest.py`. For each person, it reads the tasks done on the working day before `day`, today's focus, and the blocked tasks.
+- `team_digest_body(db, scope, people, day)` in `gateway/team_channels/digest.py`. For each person, it reads the tasks done, today's focus and the blocked tasks. "Done" starts at the start of the org's last working day before `day`, and it stops at the start of `day`. On a Monday, "done" holds the weekend too.
 - Each task row passes `scope.task_row` (`channel_read_scope`) first. The read counts again over the rows that pass (D-CHT-4).
 - The output holds no `pill`, `status`, `needs_help` or `help_reasons` key.
 - The key `team_digest_line_off` joins `PREF_KEYS`. Its reader fails closed: a `true` hides the line.

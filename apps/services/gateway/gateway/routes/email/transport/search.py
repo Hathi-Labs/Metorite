@@ -284,6 +284,10 @@ async def search_messages(
         None, description="Substring match on a file name of the message"),
     importance: str | None = Query(
         None, description="Provider importance: high | normal | low"),
+    # APR-4 (task 6427): only the mail of marked Needs Reply threads. Empty
+    # for an org that EMAIL_APPROVAL_ASK_ORGS does not list. A plain
+    # default, so a direct call that leaves it out gets False.
+    approval: bool = False,
     hybrid: bool = Query(
         False, description="Blend semantic (vector) similarity into the ranking"),
     light: bool = Query(
@@ -369,6 +373,14 @@ async def search_messages(
                 "sender_category": sender_category,
                 "importance": importance,
             })
+            if approval:
+                # APR-4 (§26.4 item 5): the clause of the list, from its one
+                # home. No mail for an org that the flag does not list.
+                from gateway.routes.email.automation.approval_ask import (
+                    filter_clause,
+                )
+
+                where.append(filter_clause())
             # MIQ-5a: the scope of the vector half. Every clause but the
             # keyword match, taken before the FS-5b clause of the index ids.
             scope_where = [c for c in where if c is not fts_clause]

@@ -914,6 +914,10 @@ export interface MessageFacets {
   uncategorized: number;
   /** Lowercased rule label → count. */
   labels: Record<string, number>;
+  /** The mail of the marked Needs Reply threads of the view (APR-4). The
+   *  server sends it only for an org of EMAIL_APPROVAL_ASK_ORGS. A top-level
+   *  key, never a key of `labels`, so no rule label can take it. */
+  approval_mark?: number;
 }
 
 export async function getMessageFacets(
@@ -971,6 +975,8 @@ export interface SearchEmailsParams {
   receivedBefore?: string;
   /** Provider importance: "high" | "normal" | "low". */
   importance?: string;
+  /** `is:approval` pill: only the mail of marked Needs Reply threads. */
+  approval?: boolean;
   /** Ask for semantic (vector) re-ranking. The server honours it only when
    *  semantic search is enabled + embeddings exist; otherwise it returns pure
    *  lexical results and `hybrid: false`. */
@@ -1020,6 +1026,7 @@ export async function searchEmails(
   if (params.receivedAfter) sp.set("received_after", params.receivedAfter);
   if (params.receivedBefore) sp.set("received_before", params.receivedBefore);
   if (params.importance) sp.set("importance", params.importance);
+  if (params.approval) sp.set("approval", "true");
   if (params.hybrid) sp.set("hybrid", "true");
   if (params.light) sp.set("light", "true");
   if (params.page) sp.set("page", String(params.page));
