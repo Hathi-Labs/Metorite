@@ -32,6 +32,10 @@ is not a pass.
 | M5 | the company total leaves out the unattributed credits | ``test_g_the_rows_and_the_rest_add_up_to_the_company_total`` |
 | M6 | the window statement loses its ``created_at`` bound | ``test_l_the_window_read_carries_the_org_and_the_window`` |
 | M7 | ``check_task_values`` loses the stamp of task 6270 (run on 2026-12-21) | ``test_n_a_task_of_a_dispatched_run_or_a_sandbox_call_is_not_counted`` |
+| M8 | ``TASKS_SQL`` or ``LAST_ACTIVE_SQL`` loses ``recurrence_copy IS NOT TRUE`` | ``test_o_a_stopped_or_first_deleted_series_adds_nothing[stop]`` |
+| M9 | ``spawn_successor`` does not write ``recurrence_copy`` | ``test_o_a_stopped_or_first_deleted_series_adds_nothing`` |
+| M10 | ``LAST_ACTIVE_SQL`` loses ``AT TIME ZONE`` | ``test_last_active_is_the_india_day_after_midnight`` |
+| M11 | ``TASKS_SQL`` or ``LAST_ACTIVE_SQL`` loses the probe of the live rule | ``test_a_recurring_copy_is_no_hand_act`` |
 
 ``test_k_two_orgs_never_leak`` is a positive control of FORCE RLS and of the
 org predicates together. A drop of one predicate leaves the other guard, so
@@ -158,15 +162,18 @@ _NUMBER = [0]
 
 
 def _task(c: Any, org: str, proj: tuple[str, str], by: str, at: datetime, *,
-          source: str = "manual", recurrence: str | None = None) -> None:
+          source: str = "manual", recurrence: str | None = None,
+          copy: bool = False) -> None:
     _NUMBER[0] += 1
     c.execute(text(
         "INSERT INTO pm_tasks (id, organization_id, project_id, root_project_id, "
-        "task_number, status_id, title, created_by, created_at, source, recurrence_id) "
+        "task_number, status_id, title, created_by, created_at, source, recurrence_id, "
+        "recurrence_copy) "
         "VALUES (:id, CAST(:o AS uuid), :p, :p, :n, :s, 'never shown', :e, :at, :src, "
-        "CAST(:r AS uuid))"),
+        "CAST(:r AS uuid), :copy)"),
         {"id": str(uuid.uuid4()), "o": org, "p": proj[0], "n": 900000 + _NUMBER[0],
-         "s": proj[1], "e": by, "at": at, "src": source, "r": recurrence})
+         "s": proj[1], "e": by, "at": at, "src": source, "r": recurrence,
+         "copy": copy})
 
 
 def _rule(c: Any, org: str, proj: tuple[str, str], by: str, at: datetime) -> str:
@@ -198,8 +205,8 @@ def people(promoted):  # noqa: F811 - a fixture
       tool, and a turn 8 days ago (outside the window).
     * ``mixed``: one turn with a mixed-case ``author_email``.
     * ``admin``: one manual task and one ``build`` step today.
-    * ``idle``: one turn 30 days ago, so last active is set and the counts
-      are zero.
+    * ``idle``: one turn 30 days ago at 01:00 in India, so last active is set
+      and the counts are zero. In UTC that turn is on the day before.
     * ``invited``: nothing. ``gone`` is removed, so the roster leaves it out.
     * ``paused``: suspended, with a question of today. Its row shows it, and
       the company line does not count it.
@@ -224,7 +231,7 @@ def people(promoted):  # noqa: F811 - a fixture
         _turn(c, a, sa, "orchestrator", _ist(0, 11), typed=None, role="assistant")
         _turn(c, a, sa, _email("member"), _ist(8, 12), typed=True)
         _turn(c, a, sa, MIXED_AUTHOR, _ist(1, 15), typed=True)
-        _turn(c, a, sa, _email("idle"), _ist(30, 12), typed=True)
+        _turn(c, a, sa, _email("idle"), _ist(30, 1), typed=True)
         _turn(c, a, sa, _email("gone"), _ist(1, 12), typed=True)
         _turn(c, a, sa, _email("paused"), _ist(0, 9), typed=True)
         _turn(c, a, sa, _email("old"), _ist(120, 12), typed=True)
@@ -240,7 +247,9 @@ def people(promoted):  # noqa: F811 - a fixture
         # the series creator as `created_by` and stamps `now()`).
         weekly = _rule(c, a, proj, _email("weekly"), _ist(60, 10))
         _task(c, a, proj, _email("weekly"), _ist(60, 9), recurrence=weekly)
-        _task(c, a, proj, _email("weekly"), _ist(30, 16), recurrence=weekly)
+        _task(c, a, proj, _email("weekly"), _ist(30, 16), recurrence=weekly, copy=True)
+        # Task 6272: the old gateway made this copy after migration 794, so it
+        # has no mark. The live rule still names it.
         _task(c, a, proj, _email("weekly"), _ist(0, 16), recurrence=weekly)
         # The series of `planner`: its first row is today, a hand act.
         planner = _rule(c, a, proj, _email("planner"), _ist(0, 7))
@@ -410,7 +419,7 @@ async def test_a_the_counts_follow_section_12_3(ns) -> None:
     idle = rows[_email("idle")]
     assert (idle["questions"], idle["days_active"], idle["apps"]) == (0, 0, [])
     # Last active is the India day of the latest act in 90 days.
-    assert idle["last_active"] == _ist(30, 12).date().isoformat()
+    assert idle["last_active"] == _ist(30, 1).date().isoformat()
     assert member["last_active"] == _ist(0, 14).date().isoformat()
     # The company line: active members only.
     company = (await _get(ns, _email("admin"))).json()["company"]
@@ -439,7 +448,7 @@ async def test_one_set_the_company_line_counts_active_members_only(ns) -> None:
 async def test_last_active_reads_the_last_90_days(ns) -> None:
     """Fix round 1 (cost): last active is bounded by the org and 90 days."""
     rows = _rows((await _get(ns, _email("admin"))).json())
-    assert rows[_email("idle")]["last_active"] == _ist(30, 12).date().isoformat()
+    assert rows[_email("idle")]["last_active"] == _ist(30, 1).date().isoformat()
     # The turn of 120 days ago is outside the bound.
     assert rows[_email("old")]["last_active"] is None
 
@@ -453,6 +462,18 @@ async def test_last_active_is_a_day_and_never_a_time(ns) -> None:
     assert len(days) >= 5
     for day in days:
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", day), day
+
+
+async def test_last_active_is_the_india_day_after_midnight(ns) -> None:
+    """Task 6272. 01:00 in India is 19:30 UTC of the day before, so a read
+    with no ``AT TIME ZONE`` names the wrong day. A turn at 23:30 in India is
+    18:00 UTC of the same day, so it would prove nothing."""
+    from datetime import UTC
+
+    at = _ist(30, 1)
+    assert at.astimezone(UTC).date() == at.date() - timedelta(days=1)
+    rows = _rows((await _get(ns, _email("admin"))).json())
+    assert rows[_email("idle")]["last_active"] == at.date().isoformat()
 
 
 async def test_a_recurring_copy_is_no_hand_act(ns) -> None:
@@ -657,6 +678,9 @@ def test_l_the_window_read_carries_the_org_and_the_window(ns, app_engine) -> Non
     reads = (
         (usage.QUESTIONS_SQL, {"org": ns.a, "member": None, "lo": lo, "hi": hi,
                                "tz": usage.REPORT_TZ}),
+        # Task 6272: the task read too.
+        (usage.TASKS_SQL, {"org": ns.a, "member": None, "lo": lo, "hi": hi,
+                           "tz": usage.REPORT_TZ}),
         # Fix round 1: the last-active read is bounded by 90 days too.
         (usage.LAST_ACTIVE_SQL, {"org": ns.a, "member": None, "since": since,
                                  "tz": usage.REPORT_TZ}),
@@ -804,3 +828,106 @@ async def test_n_a_task_of_a_dispatched_run_or_a_sandbox_call_is_not_counted(ns)
                       {"r": space})
             c.execute(text("DELETE FROM pm_projects WHERE id = :r"), {"r": space})
             c.execute(text("DELETE FROM app_user WHERE email = :e"), {"e": runner})
+
+
+# ── (o) task 6272: the mark of a copy survives a stop and a delete ──────────
+
+
+async def _call(ns: Any, user: Any, method: str, path: str, body: Any = None) -> httpx.Response:
+    """One request of the real Projects router, as *user*."""
+    from acb_auth import get_current_user
+    from acb_common.db import bind_tenant, clear_tenant, release_tenant
+    from fastapi import FastAPI
+    from gateway.routes.projects import router
+
+    async def _caller() -> Any:
+        bind_tenant(user.organization_id)
+        return user
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = _caller
+    async with tenant_engine_scope(ns.dsn):
+        scope = clear_tenant()
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                         base_url="http://gateway.test") as client:
+                return await client.request(method, path, json=body)
+        finally:
+            release_tenant(scope)
+
+
+@pytest.mark.parametrize("end", ["stop", "delete_first"])
+async def test_o_a_stopped_or_first_deleted_series_adds_nothing(ns, end) -> None:
+    """Task 6272. The real routes set a rule on a task of 60 days ago and close
+    it today, so ``spawn_successor`` makes the copy. Then the series is stopped,
+    or its first row is deleted. The copy of today adds no day, no app and no
+    last active to the creator."""
+    from acb_auth import UserContext, UserRole
+
+    maker = _email(f"maker-{end.replace('_', '-')}")
+    first, done = str(uuid.uuid4()), str(uuid.uuid4())
+    with ns.p.admin_engine.begin() as c:
+        _seed_person(c, ns.a, maker, "owner", "active")
+        space, lane = _project(c, ns.a, maker)
+        proj = str(uuid.uuid4())
+        c.execute(text(
+            "INSERT INTO pm_task_statuses (id, organization_id, project_id, name, category, "
+            "position) VALUES (:id, CAST(:o AS uuid), :p, 'Done', 'done', 20)"),
+            {"id": done, "o": ns.a, "p": space})
+        c.execute(text(
+            "INSERT INTO pm_projects (id, organization_id, name, created_by, "
+            "parent_project_id) VALUES (:id, CAST(:o AS uuid), 'usage series', :e, :s)"),
+            {"id": proj, "o": ns.a, "e": maker, "s": space})
+        c.execute(text(
+            "INSERT INTO pm_tasks (id, organization_id, project_id, root_project_id, "
+            "task_number, status_id, title, created_by, created_at, source) VALUES "
+            "(:id, CAST(:o AS uuid), :p, :r, 990101, :s, 'never shown', :e, :at, 'manual')"),
+            {"id": first, "o": ns.a, "p": proj, "r": space, "s": lane, "e": maker,
+             "at": _ist(60, 9)})
+    try:
+        access = await _resolve(ns, maker, ns.a)
+        user = UserContext(email=maker, role=UserRole.EMPLOYEE, access=access,
+                           organization_id=ns.a)
+        r = await _call(ns, user, "PUT", f"/projects/tasks/{first}/recurrence",
+                        {"freq": "daily"})
+        assert r.status_code == 200, r.text
+        r = await _call(ns, user, "PATCH", f"/projects/tasks/{first}", {"status_id": done})
+        assert r.status_code == 200, r.text
+
+        def series() -> list[Any]:
+            with ns.p.admin_engine.connect() as c:
+                return list(c.execute(text(
+                    "SELECT id, recurrence_id, recurrence_copy, source, created_by FROM pm_tasks "
+                    "WHERE root_project_id = CAST(:r AS uuid) ORDER BY created_at"), {"r": space}))
+
+        rows = series()
+        assert [(str(x.id) == first, x.recurrence_copy) for x in rows] == [
+            (True, False), (False, True)]
+        # The copy looks like a hand act of the creator in each other column.
+        assert (rows[1].source, rows[1].created_by) == ("manual", maker)
+
+        if end == "stop":
+            r = await _call(ns, user, "DELETE", f"/projects/tasks/{first}/recurrence")
+            assert r.status_code == 200 and r.json()["cleared"] is True, r.text
+            assert [x.recurrence_id for x in series()] == [None, None]
+            last = _ist(60, 9).date().isoformat()
+        else:
+            r = await _call(ns, user, "DELETE", f"/projects/tasks/{first}")
+            assert r.status_code in (200, 204), r.text
+            assert [str(x.id) for x in series()] == [str(rows[1].id)]
+            last = None
+        mine = _rows((await _get(ns, _email("admin"))).json())[maker]
+        assert (mine["days_active"], mine["apps"], mine["last_active"]) == (0, [], last)
+    finally:
+        with ns.p.admin_engine.begin() as c:
+            for table in ("pm_activities", "pm_task_assignees", "pm_task_watchers"):
+                c.execute(text(
+                    f"DELETE FROM {table} WHERE task_id IN (SELECT id FROM pm_tasks "
+                    "WHERE root_project_id = :r)"), {"r": space})
+            c.execute(text("DELETE FROM pm_tasks WHERE root_project_id = :r"), {"r": space})
+            c.execute(text("DELETE FROM pm_recurrences WHERE project_id = :r"), {"r": space})
+            c.execute(text("DELETE FROM pm_projects WHERE id = :p"), {"p": proj})
+            c.execute(text("DELETE FROM pm_task_statuses WHERE project_id = :r"), {"r": space})
+            c.execute(text("DELETE FROM pm_projects WHERE id = :r"), {"r": space})
+            c.execute(text("DELETE FROM app_user WHERE email = :e"), {"e": maker})

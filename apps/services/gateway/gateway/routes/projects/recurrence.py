@@ -370,6 +370,10 @@ async def spawn_successor(db: Any, task: Any, *, actor_id: str) -> str | None:
     }
     values["due_at"] = when
     values["recurrence_id"] = rule["id"]
+    # Task 6272. The durable mark of a copy. "Stop repeating" clears
+    # `recurrence_id` and a delete can take the first row, and the mark stays.
+    # The usage report reads it, because a copy is no hand act of its creator.
+    values["recurrence_copy"] = True
     # WS-64 OP-8 (D-OP-12). The successor keeps the series' creator. The
     # completer is in the activity row below, and nowhere else: a stamp of
     # the completer would give them the delete authority of a creator.
