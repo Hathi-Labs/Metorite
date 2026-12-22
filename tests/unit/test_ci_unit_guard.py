@@ -1756,6 +1756,82 @@ def test_select_with_an_empty_r8_list_fails(tmp_path: Path) -> None:
     assert end.value.code, "a non-zero exit"
 
 
+def _batch(tmp_path: Path, reports: dict[str, list[str]], files: dict[str, str]) -> tuple[Path, Path]:
+    """A small checkout and its junit folder. A report holds `file::test` ids."""
+    root = tmp_path / "root"
+    root.mkdir(parents=True)
+    for name, text in files.items():
+        path = root / "tests" / "unit" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    (root / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\naddopts = \"-m 'not integration'\"\nmarkers = ['integration: x']\n",
+        encoding="utf-8")
+    junit = tmp_path / "junit"
+    junit.mkdir()
+    for shard, ids in reports.items():
+        cases = "".join(
+            f'<testcase classname="c" file="tests/unit/{i.split("::")[0]}" name="{i.split("::")[1]}"/>' for i in ids)
+        (junit / f"{shard}.xml").write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>", encoding="utf-8")
+    return junit, root
+
+
+_PLAIN = "def test_x():\n    pass\n"
+_MARKED = "import pytest\npytestmark = pytest.mark.integration\n" + _PLAIN
+
+
+def test_batch_complete_accepts_a_file_with_no_test_for_this_run(tmp_path: Path) -> None:
+    """CIV-4g. pytest answers: a marker left out each test of test_b.py, and
+    test_c.py holds none. The process fence test_f.py runs in no shard."""
+    junit, root = _batch(tmp_path, {"shard-1": ["test_a.py::test_x"]}, {
+        "test_a.py": _PLAIN, "test_b.py": _MARKED, "test_c.py": "X = 1\n", "test_f.py": _PLAIN})
+    assert guard.batch_complete(junit, "--ignore=tests/unit/test_f.py", root) == []
+
+
+def test_batch_complete_names_a_file_that_ran_in_no_shard(tmp_path: Path) -> None:
+    junit, root = _batch(tmp_path, {"shard-1": ["test_a.py::test_x"]}, {
+        "test_a.py": _PLAIN, "test_b.py": _MARKED, "sub/test_lost.py": _PLAIN})
+    [problem] = guard.batch_complete(junit, "", root)
+    assert "1 test files hold tests and ran in no shard: tests/unit/sub/test_lost.py" in problem
+
+
+def test_batch_complete_names_a_test_that_ran_in_two_shards(tmp_path: Path) -> None:
+    """The old cut may split one FILE over two shards. One TEST twice is wrong."""
+    files = {"test_a.py": _PLAIN}
+    split = {"shard-1": ["test_a.py::test_x"], "shard-2": ["test_a.py::test_y"]}
+    junit, root = _batch(tmp_path / "split", split, files)
+    assert guard.batch_complete(junit, "", root) == []
+    junit, root = _batch(tmp_path / "twice", {"shard-1": ["test_a.py::test_x"], "shard-2": ["test_a.py::test_x"]}, files)
+    [problem] = guard.batch_complete(junit, "", root)
+    assert "1 tests ran in two shards" in problem and "tests/unit/test_a.py::test_x" in problem
+
+
+def test_batch_complete_does_not_ask_pytest_about_a_broken_cut(tmp_path: Path, monkeypatch) -> None:
+    lost = {f"test_{i:03d}.py": _PLAIN for i in range(guard.MAX_FILES_TO_COLLECT + 1)}
+    junit, root = _batch(tmp_path, {"shard-1": ["test_a.py::test_x"]}, {"test_a.py": _PLAIN, **lost})
+    monkeypatch.setattr(guard, "_collected_files", lambda *a: pytest.fail("asked pytest"))
+    [problem] = guard.batch_complete(junit, "", root)
+    assert f"{len(lost)} of {len(lost) + 1} test files ran in no shard" in problem
+
+
+def test_batch_complete_fails_closed(tmp_path: Path) -> None:
+    ok = {"shard-1": ["test_a.py::test_x"]}
+    junit, root = _batch(tmp_path / "broken", ok, {"test_a.py": _PLAIN, "test_b.py": "import no_such_module_x\n"})
+    assert "pytest cannot collect" in guard.batch_complete(junit, "", root)[0]
+    (junit / "shard-2.xml").write_text("<testsuites>", encoding="utf-8")
+    assert "does not parse" in guard.batch_complete(junit, "", root)[0]
+    assert "no JUnit report" in guard.batch_complete(tmp_path / "none", "", root)[0]
+    assert "nothing to compare" in guard.batch_complete(_batch(tmp_path / "empty", ok, {})[0], "", tmp_path / "x")[0]
+
+
+def test_the_batch_complete_command_exits_1_on_a_problem(tmp_path: Path, monkeypatch, capsys) -> None:
+    junit, root = _batch(tmp_path, {"shard-1": ["test_a.py::test_x"]}, {"test_a.py": _PLAIN, "test_b.py": _PLAIN})
+    monkeypatch.chdir(root)
+    assert guard.main(["batch-complete", "--junit", str(junit)]) == 1
+    assert "::error::1 test files hold tests and ran in no shard: tests/unit/test_b.py" in capsys.readouterr().out
+    assert guard.main(["batch-complete", "--junit", str(junit), "--ignored=--ignore=tests/unit/test_b.py"]) == 0
+
+
 def test_unit_test_files_lists_what_pytest_collects(tmp_path: Path) -> None:
     unit = tmp_path / "tests" / "unit"
     (unit / "sub").mkdir(parents=True)
