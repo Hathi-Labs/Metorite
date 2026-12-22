@@ -1407,10 +1407,10 @@ starts automatic writes in members' mailboxes. It stays OWNER-GATE
 `scripts/seed_default_email_rules.py` once, first as a dry run.
 
 `EMAIL_DRAFT_STALE_BODY_ORGS` keeps a stale draft body out of the chat card
-and the send (task 6416). For each listed org, `/drafts/seal` and a
-`/drafts/send` that uses the body read the body of the draft live from the
-provider. They store it over the body that they read, and they use it. When
-that read fails, the route sends nothing. `*` lists every org, and the default
+and the send (task 6416). For each listed org, `/drafts/seal`, the held card
+and a `/drafts/send` that uses the body read the body of the draft live from
+the provider. They use that text, and they write no row. When that read
+fails, the route sends nothing. `*` lists every org, and the default
 is empty. Empty keeps the behaviour of before.
 
 Its one reader is `gateway.routes.email.draft_body.draft_stale_body_on`. Each

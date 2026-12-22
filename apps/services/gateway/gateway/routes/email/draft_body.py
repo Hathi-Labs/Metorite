@@ -34,6 +34,7 @@ sync stays as it is. Fence:
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 #: The folder keys of an unsent draft. ``canonical_folder`` gives ``drafts``,
@@ -125,3 +126,52 @@ async def read_live_draft(provider: Any, provider_message_id: str) -> Any:
         read_stored_mail(provider, provider_message_id, None, body_only=True),
         BODY_FETCH_TIMEOUT_S)
 
+
+
+#: The start of a part of an HTML body that a reader never sees: a comment
+#: (the ``<!--[if gte mso 9]>`` blocks of desktop Outlook), and the raw text
+#: of ``<style>``, ``<script>``, ``<head>`` and ``<xml>``. ``\b`` keeps
+#: ``<header>`` and ``<headline>`` out.
+_UNSEEN_START = re.compile(r"(?i)<!--|<(style|script|head|xml)\b")
+
+
+def _drop_unseen_html(html: str) -> str:
+    """*html* without the parts that :data:`_UNSEEN_START` names, in linear
+    time: each search starts past the last cut. A part with no end runs to
+    the end of the HTML, as a browser reads it."""
+    out: list[str] = []
+    low = html.lower()
+    at = 0
+    while (m := _UNSEEN_START.search(html, at)) is not None:
+        out.append(html[at:m.start()])
+        if m.group(1) is None:
+            end = low.find("-->", m.end())
+            at = len(html) if end < 0 else end + 3
+            continue
+        end = low.find(f"</{m.group(1).lower()}", m.end())
+        close = -1 if end < 0 else low.find(">", end)
+        at = len(html) if close < 0 else close + 1
+    out.append(html[at:])
+    return "".join(out)
+
+
+def live_draft_text(msg: Any) -> str:
+    """The text of a live draft read, as a chat card shows it and a signed
+    send signs it (task 6416, fix round 3). THE one maker of it.
+
+    A text body is used as it is. An HTML body (Graph gives HTML by default)
+    loses what a reader never sees (:func:`_drop_unseen_html`: the CSS of
+    Outlook on the web, the head and the Office XML of desktop Outlook), then
+    becomes text through the converter of the stored body
+    (``body_backfill._html_to_text``). Last, ``reply_card.visible_spacing``
+    gives it the form that a chat save of a draft stores: one kind of line
+    end, NBSP as a plain space, no space at the end of a line, and one blank
+    line for a run. So the card never refuses normal Outlook spacing."""
+    from acb_skills.reply_card import visible_spacing
+    from email_ingestion.body_backfill import HTML_TEXT_INPUT_CAP, _html_to_text
+
+    body = str(getattr(msg, "body_text", "") or "")
+    if not body.strip():
+        html = str(getattr(msg, "body_html", "") or "")[:HTML_TEXT_INPUT_CAP]
+        body = _html_to_text(_drop_unseen_html(html))
+    return visible_spacing(body)

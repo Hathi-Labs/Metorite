@@ -80,6 +80,7 @@ from gateway.routes.email.core import (
 from gateway.routes.email.draft_body import (
     DRAFT_BODY_UNREAD_DETAIL,
     draft_stale_body_on,
+    live_draft_text,
     read_live_draft,
 )
 from gateway.routes.email.mailbox_access import mailbox_ids_sql
@@ -4585,7 +4586,8 @@ async def _live_draft_row(
     Under ``EMAIL_DRAFT_STALE_BODY_ORGS`` the stored body of a draft can be
     old: the sync of Outlook carries no body, so an edit in Outlook never
     reaches the row. So the route reads the body live and uses it. The text
-    lives in memory only. 🔴 No write of ``email_messages``: a row lock
+    is ``draft_body.live_draft_text`` of the read: no CSS, and the spacing of
+    a chat save. It lives in memory only. 🔴 No write of ``email_messages``: a row lock
     inside the send transaction blocks ``_commit_draft_move`` from its second
     session for ever, and holds a lock across the provider calls. The open
     (``EMAIL_DRAFT_LIVE_BODY_ORGS``) refreshes the stored body. A failed read
@@ -4604,7 +4606,7 @@ async def _live_draft_row(
         fields = dict(drow._mapping)
     except AttributeError:
         fields = dict(vars(drow))
-    fields["body_text"] = _live_draft_text(live)
+    fields["body_text"] = live_draft_text(live)
     return SimpleNamespace(**fields), live
 
 

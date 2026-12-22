@@ -1943,9 +1943,9 @@ class FlagRegistry(BaseSettings):
     #
     # `email_draft_stale_body_orgs` lists the organization ids, or `*` for each
     # one. Empty means off, the default, and the seal and the send of a draft
-    # behave as before. On, `/drafts/seal` and a `/drafts/send` that uses the
-    # body read the body of the draft live from the provider, store it over
-    # the body they read, and use it. A failed read sends nothing. The one
+    # behave as before. On, `/drafts/seal`, the held card and a `/drafts/send`
+    # that uses the body read the body of the draft live from the provider
+    # and use it. They write no row. A failed read sends nothing. The one
     # reader is `gateway.routes.email.draft_body.draft_stale_body_on`, and it
     # fails closed.
     # The name ends in `_orgs`, so a SIGHUP applies a change with no restart.

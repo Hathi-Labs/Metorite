@@ -20,6 +20,10 @@ R7 fences named here:
   ends (a hang guard).
 * ``draft-stale-held`` (:class:`TestTheHeldCard`). The card and the send
   seal the same pair, so a held send and a schedule go once with no 409.
+* ``draft-stale-outlook-html`` (:class:`TestRealOutlookBodies`, fix round 3).
+  An Outlook on the web body and a desktop Outlook body give the card, the
+  held card and a signed send the exact text with no CSS and no 422. A signed
+  Outlook send flattens the HTML to that text, as main does for a stored body.
 * ``draft-stale-narrow`` (:class:`TestTheNarrowedHeldSend`, R8, fix round 2).
   A held send with an unticked person saves the live text that the card
   sealed, for Gmail and for Outlook, and never the stored text.
@@ -138,14 +142,16 @@ def _seed(m: Any, body_text: str) -> str:
         )
 
 
-def _live(m: Any, *, fails: bool = False, imap: bool = False, new_id: str = "") -> None:
+def _live(
+    m: Any, *, fails: bool = False, imap: bool = False, new_id: str = "", html: str = LIVE_HTML
+) -> None:
     """Each provider of the box answers its live read as asked."""
     original = drafting.provider_session
 
     async def _read(_pmid: str) -> Any:
         if fails:
             raise RuntimeError("the read failed")
-        return SimpleNamespace(body_text="", body_html=LIVE_HTML)
+        return SimpleNamespace(body_text="", body_html=html)
 
     @asynccontextmanager
     async def _session(*a: Any, **kw: Any) -> Any:
@@ -334,6 +340,7 @@ HELD_SIG = "Jane | Acme"
 
 class _HeldProvider:
     def __init__(self, *, fails: bool = False) -> None:
+        self.html = ""
         self.fails = fails
         self.reads = 0
         self.sent: list[str] = []
@@ -343,6 +350,8 @@ class _HeldProvider:
         self.reads += 1
         if self.fails:
             raise RuntimeError("down")
+        if self.html:
+            return SimpleNamespace(body_text="", body_html=self.html)
         return SimpleNamespace(body_text=HELD_LIVE, body_html="")
 
     async def get_draft_recipients(self, _pmid: str) -> dict[str, list[str]]:
@@ -643,3 +652,156 @@ class TestTheNarrowedHeldSend:
         assert any(b and SIG_TEXT in b for b in bodies)
         assert sum(p.send_draft.await_count for p in box.providers) == 1
         assert calls == []
+
+
+# ── 5. Real Outlook bodies (fix round 3) ────────────────────────────────────
+
+#: Outlook on the web: a ``<style>`` block in the head, ``<div>`` lines, a
+#: ``<br>`` blank line, a link and ``\r\n`` line ends.
+OUTLOOK_WEB = (
+    '<html><head>\r\n<meta http-equiv="Content-Type" content="text/html; charset=utf-8">\r\n'
+    '<style type="text/css" style="display:none;"> P {margin-top:0;margin-bottom:0;} </style>\r\n'
+    '</head>\r\n<body dir="ltr">\r\n<div class="elementToProof" style="font-family: Aptos; '
+    'font-size: 12pt; color: rgb(0, 0, 0);">\r\nHi Ravi,</div>\r\n'
+    '<div class="elementToProof" style="font-family: Aptos;">\r\n<br>\r\n</div>\r\n'
+    '<div class="elementToProof">\r\nPlease see <a href="https://example.com/plan" '
+    'id="LPlnk">the plan</a> before Friday.</div>\r\n</body>\r\n</html>\r\n'
+)
+OUTLOOK_WEB_TEXT = "Hi Ravi,\n\nPlease see the plan before Friday."
+
+#: Desktop Outlook: Word CSS in a comment, Office XML in a conditional
+#: comment, ``<o:p>&nbsp;</o:p>`` blank lines, ``.&nbsp; `` and ``\r\n``.
+OUTLOOK_DESKTOP = (
+    '<html xmlns:v="urn:schemas-microsoft-com:vml" '
+    'xmlns:o="urn:schemas-microsoft-com:office:office"><head>'
+    '<meta http-equiv="Content-Type" content="text/html; charset=utf-8">'
+    '<meta name="Generator" content="Microsoft Word 15 (filtered medium)">'
+    "<style><!--\r\n/* Style Definitions */\r\np.MsoNormal, li.MsoNormal\r\n"
+    "\t{margin:0cm;\r\n\tfont-size:11.0pt;}\r\n--></style>"
+    '<!--[if gte mso 9]><xml>\r\n<o:shapedefaults v:ext="edit" spidmax="1026" />\r\n'
+    "</xml><![endif]--></head>"
+    '<body lang="EN-GB" link="#0563C1"><div class="WordSection1">\r\n'
+    '<p class="MsoNormal">Hi Ravi,<o:p></o:p></p>\r\n'
+    '<p class="MsoNormal"><o:p>&nbsp;</o:p></p>\r\n'
+    '<p class="MsoNormal">The quote is attached.&nbsp; Call me on Friday.<o:p></o:p></p>\r\n'
+    '<p class="MsoNormal"><o:p>&nbsp;</o:p></p>\r\n'
+    '<p class="MsoNormal">Asha<o:p></o:p></p>\r\n</div>\r\n</body>\r\n</html>\r\n'
+)
+OUTLOOK_DESKTOP_TEXT = "Hi Ravi,\n\nThe quote is attached.  Call me on Friday.\n\nAsha"
+
+_BODIES = pytest.mark.parametrize(
+    ("html", "want"),
+    [(OUTLOOK_WEB, OUTLOOK_WEB_TEXT), (OUTLOOK_DESKTOP, OUTLOOK_DESKTOP_TEXT)],
+    ids=["outlook-web", "outlook-desktop"],
+)
+
+
+def _no_css(*texts: Any) -> None:
+    for t in texts:
+        for mark in ("margin", "MsoNormal", "Style Definitions", "shapedefaults", "\r"):
+            assert mark not in str(t or ""), (mark, t)
+
+
+@_BODIES
+def test_the_live_text_of_a_real_outlook_body(html: str, want: str) -> None:
+    got = draft_body.live_draft_text(SimpleNamespace(body_text="", body_html=html))
+    assert got == want
+    _no_css(got)
+    drafting.check_draft_send("Quote", got)  # the card refuses no spacing
+
+
+def test_the_unseen_parts_go_and_a_header_stays() -> None:
+    html = "<header>Top</header><style>x{}</style><!-- a --><p>Body</p><script>1"
+    assert draft_body._drop_unseen_html(html) == "<header>Top</header><p>Body</p>"
+
+
+@_DB_GATE
+class TestRealOutlookBodies:
+    @_BODIES
+    async def test_the_card_shows_the_exact_text(self, box, monkeypatch, html, want) -> None:
+        _flag(monkeypatch, "*")
+        _live(box, html=html)
+        local = _seed(box, STALE)
+
+        card = await _seal(box, local)
+
+        assert card["body_text"] == want
+
+    @_BODIES
+    async def test_a_signed_send_signs_the_exact_text(self, box, monkeypatch, html, want) -> None:
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _flag(monkeypatch, "*")
+        _sign(box, SIG)
+        _live(box, html=html)
+        local = _seed(box, STALE)
+
+        await _send(box, local)
+
+        update = box.providers[0].update_draft.await_args.kwargs
+        assert (update["body_text"], update["body_html"]) == build_signed_bodies(SIG, want, None)
+        _no_css(update["body_text"], update["body_html"])
+        # Parity with main: a signed Outlook send makes its HTML from the text.
+        assert "href" not in update["body_html"]
+
+    @_BODIES
+    async def test_a_card_send_goes_with_the_exact_text(self, box, monkeypatch, html, want) -> None:
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _flag(monkeypatch, "*")
+        _sign(box, SIG)
+        _live(box, html=html)
+        local = _seed(box, STALE)
+        card = await _seal(box, local)
+        box.providers.clear()
+        expect = {"to": ["ravi@em-g3a-f7.test"], "text_digest": card["text_digest"]}
+
+        assert await _send(box, local, expect=expect) == {"sent": True}
+
+        update = box.providers[0].update_draft.await_args.kwargs
+        assert (update["body_text"], update["body_html"]) == build_signed_bodies(SIG, want, None)
+
+    async def test_main_flattens_a_row_that_holds_the_html(self, box, monkeypatch) -> None:
+        """The parity proof: with the flag off and the HTML in the row, main
+        signs the stored text and sends HTML made from it, with no link."""
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _flag(monkeypatch, "")
+        _sign(box, SIG)
+        _live(box, html=OUTLOOK_WEB)
+        local = _seed(box, OUTLOOK_WEB_TEXT)
+        with box.admin.begin() as c:
+            c.execute(
+                text("UPDATE email_messages SET body_html = :h WHERE id = CAST(:i AS uuid)"),
+                {"h": OUTLOOK_WEB, "i": local},
+            )
+
+        await _send(box, local)
+
+        update = box.providers[0].update_draft.await_args.kwargs
+        assert (update["body_text"], update["body_html"]) == build_signed_bodies(
+            SIG, OUTLOOK_WEB_TEXT, None
+        )
+        assert "href" not in update["body_html"]
+
+
+class TestRealOutlookBodiesOnTheHeldCard:
+    @_BODIES
+    async def test_the_held_card_shows_and_sends_the_exact_text(
+        self, held, monkeypatch, html, want
+    ) -> None:
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _flag(monkeypatch, "*")
+        held.provider.html = html
+        req = SimpleNamespace(account_id=F.BOX, draft_id=F.DRAFT)
+
+        seal, shown = await held.hc._live_seal(F.MEMBER, req, _USER)
+        assert shown == want and seal
+
+        assert (await _held_act(held))["action"] == "send"
+        [update] = held.provider.updated
+        assert (update["body_text"], update["body_html"]) == build_signed_bodies(
+            HELD_SIG, want, None
+        )
+        assert held.provider.sent == ["pm-1"]
