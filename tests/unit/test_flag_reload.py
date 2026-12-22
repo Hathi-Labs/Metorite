@@ -348,6 +348,9 @@ _READERS = {
     "EMAIL_ATTACHMENT_TEXT_ORGS": (
         "acb_common.email_attachment_text_flag", "email_attachment_text_on",
     ),
+    "EMAIL_DRAFT_STALE_BODY_ORGS": (
+        "gateway.routes.email.draft_body", "draft_stale_body_on",
+    ),
     "EMAIL_LARGE_ATTACHMENT_READ_ORGS": (
         "gateway.routes.email.transport.attachments", "large_read_on",
     ),

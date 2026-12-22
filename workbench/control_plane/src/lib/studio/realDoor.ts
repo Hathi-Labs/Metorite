@@ -115,6 +115,12 @@ export const APPROVAL_SENTENCE =
   "Direct edits are not on for your workspace yet, so this change was not saved.";
 export { WAITING_SENTENCE };
 export const GONE_SENTENCE = "That record is gone. Reload the list.";
+/**
+ * STU-FILE-12 (task 6454). The 404 of `door.file` and `door.download`. The serve route gives ONE 404 body for a file
+ * that is gone and for a file that this member may not open (`routes/studio/files.py`), so the sentence names both.
+ * The record sentence above was false here: the record is there, and only the file is not.
+ */
+export const FILE_GONE_SENTENCE = "You cannot open this file. It is gone, or you do not have access to it. Reload the page.";
 export const UNPUBLISHED_SENTENCE = "This package has no such object yet. Publish the package first.";
 export const SIGN_IN_SENTENCE = "Your session ended. Sign in again.";
 /**
@@ -344,10 +350,13 @@ export function busySentence(retryAfter: string | null | undefined): string {
 /**
  * STU-FILE Q2 and Q5. The codes of a refused upload whose `message` the member reads as the gateway wrote
  * it. Each sentence is a constant of the route that names the limit and the next step, and no value.
+ * `too_many_staged` is the cap on files picked and not saved (PR 4249). Without it the member read a general
+ * sentence (task 6454).
  */
 const UPLOAD_OWN_CODES: ReadonlySet<string> = new Set([
   "file_too_large", "file_type", "file_invalid", "field_invalid", "files_off", "store_unavailable",
   "residency_refused", "storage_quota_exhausted", "access_denied", "package_paused", "upload_rate",
+  "too_many_staged",
 ]);
 
 /** STU-FILE Q2. The sentence of a refused upload: the own sentence of the route, else the door words. */
@@ -665,6 +674,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
       }
       if (!res.ok) {
         const body: unknown = await res.json().catch(() => ({}));
+        if (res.status === 404) throw new DoorReadError(FILE_GONE_SENTENCE, 404);
         throw new DoorReadError(mapAnswer(res.status, body, res.headers?.get?.("Retry-After") ?? null).message ?? ACTION_FAILED, res.status);
       }
       const disposition = res.headers.get("Content-Disposition");
