@@ -1390,6 +1390,21 @@ Its one reader is
 ask and each status write asks it, so a reload applies to the next one. A
 flip stays OWNER-GATE (`enforcement-flip`).
 
+`EMAIL_ATTACHMENT_TEXT_ORGS` stores the text of each file of new mail once
+(`mail_intelligence.md` §5.1, MIQ-2, task 5656). For each listed org, a job
+reads each file of the mail of the last 24 hours and writes its text to
+`email_attachment_texts`. The text route of Email then answers from that row,
+with no call to the mail provider. `*` lists every org, and the default is
+empty. Empty queues no job, sends no SQL on the table and keeps the route as
+before. The job also needs `JOB_QUEUE`. A switch-off keeps the stored rows, and
+no read serves them.
+
+Its one reader is
+`acb_common.email_attachment_text_flag.email_attachment_text_on`. Each sync
+cycle, each job and each request ask it, so a reload applies to the next one.
+A flip stays OWNER-GATE (`enforcement-flip`). It waits for Q-MIQ-1 and for the
+MIQ-1 gain (R-MIQ-1).
+
 `EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
 (`email_app_master_plan.md` §12.3.13.7, task 5636, owner 2026-12-08). For
 each listed org, a mailbox gets the preset rules once after its first sync, at

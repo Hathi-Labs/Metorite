@@ -732,6 +732,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.crm_form_retry_jobs_skipped", error=type(exc).__name__)
     try:
+        # The kind `email.attachment_text` registers at import (WS-MIQ MIQ-2,
+        # gateway/routes/email/transport/attachment_texts.py). Dark: the hook
+        # queues a job only for an org on EMAIL_ATTACHMENT_TEXT_ORGS. Its own
+        # try, for the reason above.
+        from gateway.routes.email.transport import (
+            attachment_texts as _attachment_texts,  # noqa: F401
+        )
+    except Exception as exc:
+        _log.warning("gateway.attachment_text_jobs_skipped", error=type(exc).__name__)
+    try:
         # The task vector kind and its prune hook register at import (WS-SF
         # SF-1, gateway/routes/projects/task_vectors.py). Dark: the enqueue and
         # the reconcile need TASK_VECTORS_ORGS. Its own try, for the reason above.

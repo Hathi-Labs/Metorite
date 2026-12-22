@@ -2025,6 +2025,21 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_email_search_meaning_r8.py.
     email_search_meaning_orgs: str = ""
 
+    # ── The stored text of mail attachments (MIQ-2, task 5656) ──────────────
+    #
+    # `email_attachment_text_orgs` lists the organization ids whose new mail
+    # gets the text of each file stored once, in `email_attachment_texts`
+    # (mail_intelligence.md §5.1). The text route reads the stored text first.
+    # `*` lists each org. Empty means off, the default: no job, no row, no SQL
+    # on the table, and the route is as before. The job also needs `JOB_QUEUE`.
+    # The one reader is
+    # `acb_common.email_attachment_text_flag.email_attachment_text_on`, and it
+    # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change
+    # with no restart. A value on a box is an `enforcement-flip`, and it
+    # waits for Q-MIQ-1 and for the MIQ-1 gain (R-MIQ-1). Fence:
+    # tests/unit/test_email_attachment_texts_r8.py.
+    email_attachment_text_orgs: str = ""
+
     # ── Email signature layouts (WS-17 SG-2, email_app_master_plan.md §23.5) ─
     #
     # `email_signature_templates_orgs` lists the organization ids whose

@@ -383,6 +383,7 @@ def register_email_post_sync_hooks() -> None:
     )
     from gateway.routes.email.automation.insights_job import extract_insights
     from gateway.routes.email.digest import _maybe_send_digest
+    from gateway.routes.email.transport.attachment_texts import queue_new_mail
     from gateway.routes.email.transport.imap_inline_files import fill_old_mail
     from gateway.routes.email.transport.sync import _ensure_subscription
 
@@ -407,6 +408,8 @@ def register_email_post_sync_hooks() -> None:
         # itself in as_mailbox_owner after, so with the flag off the hook
         # opens no session (§13.5 item 1).
         extract_insights=extract_insights,
+        # MIQ-2: it only queues jobs, and no model runs, so it needs no owner.
+        store_attachment_texts=queue_new_mail,
         # Task 6040: no model runs, so it needs no owner.
         fill_old_mail=fill_old_mail,
         send_digest=as_mailbox_owner(_maybe_send_digest),
