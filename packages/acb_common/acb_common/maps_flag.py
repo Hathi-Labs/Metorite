@@ -3,7 +3,8 @@
 ``MAPS_ORGS`` opens the map of a Studio screen and of the chat.
 ``CRM_MAP_ORGS`` opens the map of the CRM (CRX 11d to 11g,
 ``crm_complete.md`` §18). ``MAPS_ROUTE_ORGS`` opens the road route of a
-Studio screen (MAPS-2 D1, task 6250). Each is a comma list of organization ids. ``*``
+Studio screen (MAPS-2 D1, task 6250). ``MAPS_PLACE_ORGS`` opens a place name
+in the chat (MAPS-3a D1, task 6251). Each is a comma list of organization ids. ``*``
 opens every org, and empty opens none. The default is OFF. The readers run on
 each call, so a reload of the settings (SIGHUP) takes effect with no restart
 (``docs/flag_reload.md``).
@@ -73,3 +74,14 @@ def route_on(organization_id: str | None) -> bool:
     ``POST /maps/route`` reads it, and the shell fact ``studio_maps_route``
     asks it beside ``maps_on`` and ``code_first_on``."""
     return _listed("maps_route_orgs", organization_id) and tiles_on(organization_id)
+
+
+def place_on(organization_id: str | None) -> bool:
+    """True when ``MAPS_PLACE_ORGS`` holds the org, or holds ``*``, AND the
+    tiles are on for it (:func:`tiles_on`). Default OFF (STU-MAPS MAPS-3a D1).
+
+    A place name becomes a point from the PIN and city table of the gateway
+    (``gateway.places_data``), so nothing leaves Metorite and the flip is not
+    owner-only. ``POST /maps/place``, the pack filter of ``map_place`` and the
+    place form of ``show_map`` and ``map_route`` read it."""
+    return _listed("maps_place_orgs", organization_id) and tiles_on(organization_id)
