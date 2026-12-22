@@ -78,7 +78,10 @@ export function ClaimView(props: ViewProps) {
         </CardContent>
       </Card>
 
-      <Decision key={[form.id ?? "new", form.status].join(":")} {...props} />
+      {/* The decision is off while a write waits for its card, because the card already holds the values that it writes. */}
+      <fieldset disabled={props.busy} className="m-0 min-w-0 border-0 p-0">
+        <Decision key={[form.id ?? "new", form.status].join(":")} {...props} />
+      </fieldset>
 
       <Card>
         <CardHeader>
@@ -246,7 +249,7 @@ function Decision(props: ViewProps) {
       <Alert icon="FilePen">
         <div className="min-w-0">
           <AlertTitle>This claim is a draft</AlertTitle>
-          <AlertDescription>{form.rejectionReason ? `It was rejected: ${form.rejectionReason} ` : ""}Nobody approves a draft. Edit it, add the receipts, then send it for approval.</AlertDescription>
+          <AlertDescription>{form.rejectionReason ? `It was rejected: ${form.rejectionReason.replace(/([^.!?])$/, "$1.")} ` : ""}Nobody approves a draft. Edit it, add the receipts, then send it for approval.</AlertDescription>
         </div>
       </Alert>
     );

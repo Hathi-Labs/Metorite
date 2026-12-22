@@ -82,11 +82,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [slow, setSlow] = useState(false);
   const [changes, setChanges] = useState(0);
+  // True when the store holds more claims than one read takes.
+  const [capped, setCapped] = useState(false);
   // A receipt that the page picks or uploads now. The save waits for it, so a claim never goes without its receipt.
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
   // The number of the last pick. A pick that the member skipped or left has an older number, and its file is dropped.
   const pickRun = useRef(0);
+  // The number of the last open. A record that loads after the member went on has an older number, and it does not open.
+  const openRun = useRef(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
   const run = (plan: Plan) => {
@@ -100,6 +104,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const load = useCallback(async () => {
     try {
       const claims = await readAll(door, "object:claim.list");
+      setCapped(claims.length >= MAX_ROWS && (await door.read({ action: "object:claim.list", args: { limit: 1, offset: MAX_ROWS } })).length > 0);
       setRecords(claims);
       setFailed(null);
       return claims;
@@ -159,6 +164,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   // ── open, save, decide and leave ───────────────────────────────────────────
   const openClaim = async (row: ClaimRow) => {
+    openRun.current += 1;
+    const run = openRun.current;
     setTried(null);
     setNotice(null);
     if (isSampleId(row.id)) {
@@ -170,13 +177,16 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!record) return;
     try {
       const form = await readClaim(door, record);
+      if (run !== openRun.current) return;
       setOpen({ mode: "view", form, before: form });
     } catch {
+      if (run !== openRun.current) return;
       setNotice({ tone: "error", title: "The claim did not open", text: "Its expenses did not load. Check the connection, then try again." });
     }
   };
 
   const startNew = () => {
+    openRun.current += 1;
     setTried(null);
     // A claim takes the email of the session. With none, the claim would name nobody, so the screen files none.
     if (!myEmail) {
@@ -200,7 +210,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   /** Leave the open claim. A change that is not saved, or a receipt that still uploads, asks first. */
   const leave = (then: () => void) => {
-    const go = () => { dropPick(); then(); };
+    const go = () => { openRun.current += 1; dropPick(); then(); };
     if ((dirty && !sample) || picking) setLeaving(() => go);
     else go();
   };
@@ -418,11 +428,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     </Alert>
   ) : null;
 
-  const cappedView = real.length >= MAX_ROWS ? (
+  const cappedView = capped ? (
     <Alert icon="Info">
       <div className="min-w-0">
         <AlertTitle>Only the first 2,000 claims show</AlertTitle>
-        <AlertDescription>The app can hold more claims than one page reads. The counts, the tiles and the search cover these 2,000 only.</AlertDescription>
+        <AlertDescription>The app holds more claims than one page reads. The counts, the tiles and the search cover these 2,000 only.</AlertDescription>
       </div>
     </Alert>
   ) : null;
@@ -687,7 +697,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {open.mode === "edit" ? (
         <ClaimEditor form={open.form} sample={sample} problems={problems} today={today} door={door}
           busy={busy} picking={picking} pickError={pickError} onPick={pickReceipt} onSkipPick={dropPick}
-          onChange={(form) => setOpen((o) => (o ? { ...o, form } : o))} />
+          onChange={(change) => setOpen((o) => (o ? { ...o, form: change(o.form) } : o))} />
       ) : (
         <ClaimView form={open.form} sample={sample} today={today} door={door} block={block} busy={busy} canWrite={sample || left > 0}
           onApprove={approve} onReject={reject} onPaid={paid} />

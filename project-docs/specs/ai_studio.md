@@ -1867,7 +1867,7 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **It fails closed.** A claim with no `claimant_email` cannot be decided, and the screen says so. Only the person who filed an open claim can change it. A viewer with no email cannot file or change a claim.
 - **The skill.** The chat skill finds claims (`find_claims`). No skill pack serves a `get`. It files no claim, because a claim from the chat could name no person.
 - **A new send.** A send clears the old decision and its reason, also when an earlier save made the claim a draft.
-- **The fields wait too.** The fields of the editor are off while a save waits for its card, because the card already holds the values. The list shows 2,000 claims at most, and then the page says so.
+- **The fields wait too.** The fields of the editor and of the decision are off while a write waits for its card, because the card already holds the values. The list shows 2,000 claims at most, and then the page says so.
 - **The limits.** The store does not enforce the own-claim rule, so another app or the API can still write the decision. A role cannot hold the approval or the payment. A receipt belongs to the claim, not to one expense. A staged receipt of a save that did not go stays in the store until the sweep (48 hours). The local stack has no object store (STU-FILE slice 10), so the upload was not run end to end on it. Two members who make a claim at once can get one claim number.
 
 **STU-CF-EX-5 (task 6422).** 🔨 **BUILT** (2026-12-21, branch `stu-ref-desk`, cut from `stu-ref-expense`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app `helpdesk`, "Support desk", replaces the block template `support-desk`.
