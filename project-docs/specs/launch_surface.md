@@ -634,9 +634,10 @@ The commands of the usage report are in §12.10.
 6313): the visit stamp.**
 
 **🟢 ORG-USAGE-2a is on `main` (PR 4710, task 6260):
-migration 790, the index. 🟡 ORG-USAGE-2b is BUILT on branch `usage-2b-range`
-(task 6260): the range. The CSV (ORG-USAGE-2 item 2), the date picker on the
-tab and ORG-USAGE-4 are SPEC ONLY.**
+migration 790, the index. 🟢 ORG-USAGE-2b is on `main` (PR 4752, task 6260):
+the range. 🟡 ORG-USAGE-2c is BUILT on branch `usage-2c-csv` (task 6260): the
+CSV route and its BFF route. The Download button and the date picker on the
+tab, and ORG-USAGE-4, are SPEC ONLY.**
 
 Written on 2026-12-12 and verified against code on 2026-12-12, at `origin/main`
 `b29e18ae20`. Metorite task 6237. Owner decision **D273**. The slices are
@@ -988,9 +989,10 @@ What it builds:
   as the app role under FORCE RLS.
 - (l) A test reads the plan of the `chat_message` window read with `EXPLAIN`, as
   the app role. The scan of `chat_message` carries the `created_at` window and
-  the org. No index on `created_at` exists until ORG-USAGE-2. So the cost is
-  bounded by the org and the `created_at` window. The flag stays empty for each
-  customer org until a person measures the read on production.
+  the org. ORG-USAGE-2a (migration 790) adds the index on `organization_id` and
+  `created_at`, and `test_org_usage_index_r8.py` reads that plan. So the cost
+  is bounded by the org and the `created_at` window. `MEMBER_USAGE_ORGS` is `*`
+  since 2026-12-13 (owner answer 9de972db).
 - (m) The join on email is lower-cased. A test proves that a mixed-case
   `author_email` matches the roster row.
 - (n) The Console door takes the org from the session and the acting member, as
@@ -1019,7 +1021,7 @@ What it builds:
   and the rupee value on the company line only.
 - `tests/unit/test_chat_parity.py`. It pins point 4.
 
-#### ORG-USAGE-2 · Any date range, and a CSV — **AGENT-SAFE** · 🟢 2a LIVE, 🟡 2b BUILT
+#### ORG-USAGE-2 · Any date range, and a CSV — **AGENT-SAFE** · 🟢 2a LIVE, 🟢 2b LIVE, 🟡 2c BUILT
 
 **The interaction.** An admin picks a start day and an end day on the Usage tab.
 The table reads that range. Download gives a CSV file of the same table.
@@ -1090,6 +1092,43 @@ no credits.
 DEBT row by verb and path, so the new parameters need no parity change.
 Fences: `test_org_usage_r8.py` pins (a) and (b), and `test_org_usage_sql.py`
 pins the helper, its edges and `USAGE_MAX_DAYS` equal to the Console's.
+
+**As built: ORG-USAGE-2c (the CSV) (2026-12-22, branch `usage-2c-csv`, task
+6260).** `GET /admin/usage/members.csv` is the CSV form of the report. It
+follows the `.csv` path of the Projects and CRM exports. The JSON route and
+the CSV route both call `_report` in `usage.py`, so they read the same rows.
+They have the same gates, the same `start` and `end`, and the same 422s.
+
+- The columns are `CSV_HEADINGS`: the six headings of `USAGE_COLUMNS`, in the
+  order of the tab. A hermetic test holds the two equal.
+- Member is the name, else the email. An invited or a suspended member has
+  the status after the name. The lines come in the default order of the tab.
+- Apps used is the count. Last active is the ISO India day, or "Not in 90
+  days". AI used is the credits as the JSON gives them.
+- A credit that the Console did not give is an empty cell, never 0.
+- The rest line comes under the rows, only when the tab shows one. The
+  company line comes last, so the AI column adds up to it. Its first cell
+  holds "N of M members used the app" and the rupee value. No other line
+  holds a rupee value. `RUPEES_PER_CREDIT` in `usage.py` equals the web
+  app's rate, and a hermetic test holds the two equal.
+- The file goes through `gateway.csv_export`, the one CSV writer. It is
+  UTF-8 with a BOM, as the two exports are. A cell that starts with `=`, `+`,
+  `-`, `@`, a tab or a CR gets a leading `'`.
+- The file name is `usage-<start>-to-<end>.csv`. `csv_export.attachment_headers`
+  builds the header, and it refuses a name with any other character.
+
+The BFF route is `src/app/api/admin/usage/members.csv/route.ts`. The
+catch-all decodes the body as text, so it would lose the BOM and the file
+name. The route forwards `start` and `end` only. It relays the status, the
+type, the file name and the bytes, and it sets `Cache-Control: no-store`.
+
+`usageTable.ts` names the path as `USAGE_CSV_URL`. Its chat parity decision
+is EXEMPT, kind `download`. The tab gets no Download button in this slice,
+because a new control waits for the owner's preview.
+
+Fences: `test_org_usage_r8.py` pins (c), and `test_org_usage_sql.py` pins
+the render. The BFF fences are `route.test.ts` beside the route and
+`src/lib/export.test.ts`.
 
 #### ORG-USAGE-3 · Each member's own numbers, and the notice — **AGENT-SAFE** · 🟢 3a LIVE, 🟡 3b BUILT
 
