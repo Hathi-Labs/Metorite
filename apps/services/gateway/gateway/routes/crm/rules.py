@@ -287,7 +287,7 @@ class RuleIn(BaseModel):
 ABOUT_MAX = 200
 
 
-class RuleProposal(RuleIn):
+class RuleToHold(RuleIn):
     """The body of ``POST /crm/rules/propose``. CRM-Q34-8: *module* and *field*
     name the one field of the rule, by key or by label, both or neither."""
 
@@ -859,7 +859,7 @@ async def confirm(org: str, user: Any, token: str, choice: str, origin: str) -> 
                       rule=_model(row, user, names))
 
 
-def _no_field_when_off(payload: RuleProposal, user: Any) -> None:
+def _no_field_when_off(payload: RuleToHold, user: Any) -> None:
     """Off ``CRM_RULE_FIELDS_ORGS``, *module* and *field* are the unknown keys
     that they were before CRM-Q34-8: the 422 of ``extra="forbid"``, to the
     byte, before any other check of the route."""
@@ -872,7 +872,7 @@ def _no_field_when_off(payload: RuleProposal, user: Any) -> None:
 
 
 @router.post("/rules/propose", response_model=ProposeOut, dependencies=_GUARDS)
-async def propose_rule(payload: RuleProposal, user: UserContext = Depends(get_current_user),
+async def propose_rule(payload: RuleToHold, user: UserContext = Depends(get_current_user),
                        ) -> ProposeOut:
     """Hold a rule from the chat for the member's confirm. It saves nothing.
     CRM-Q34-8: *module* and *field* name the one field of the rule."""
@@ -917,8 +917,8 @@ __all__ = [
     "RuleIn",
     "RuleModel",
     "RulePatch",
-    "RuleProposal",
     "RuleRow",
+    "RuleToHold",
     "RulesOut",
     "add_rule",
     "change_rule",
