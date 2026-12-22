@@ -939,16 +939,8 @@ def vector_count_sql(owned_sql: str, where_sql: str | None = None) -> str:
     return f"SELECT count(*) FROM ({inner}) AS s"
 
 
-def vector_read_sql(where_sql: str, owned_sql: str, *, indexed: bool) -> str:
-    """The SQL of the vector read (task 6027). Pure.
-
-    *owned_sql* is the subquery of the member's mailboxes
-    (``core._owned_accounts_sql``), and *where_sql* is the full scope of the
-    search on ``em``. Both filter INSIDE the CTE. *indexed* picks the INDEX
-    path, else the EXACT path. Binds ``:qvec`` and ``:limit``, and ``:pool``
-    with *indexed*. The outer query reads the mail of the ``:limit`` nearest
-    only, and applies *where_sql* again.
-    """
+def _near_sql(where_sql: str, owned_sql: str, *, indexed: bool) -> str:
+    """The candidates of a vector read, with the whole scope inside. Pure."""
     near = (
         "SELECT ee.message_id, ee.embedding <=> CAST(:qvec AS vector) AS dist"
         " FROM email_embeddings ee"
@@ -961,9 +953,27 @@ def vector_read_sql(where_sql: str, owned_sql: str, *, indexed: bool) -> str:
             + " <~> " + _QUANTIZED.format(vector="CAST(:qvec AS vector)")
             + " LIMIT :pool"
         )
+    return near
+
+
+def vector_read_sql(
+    where_sql: str, owned_sql: str, *, indexed: bool,
+    columns: str = _VECTOR_HIT_COLUMNS,
+) -> str:
+    """The SQL of the vector read (task 6027). Pure. *columns* is code, never
+    request input.
+
+    *owned_sql* is the subquery of the member's mailboxes
+    (``core._owned_accounts_sql``), and *where_sql* is the full scope of the
+    search on ``em``. Both filter INSIDE the CTE. *indexed* picks the INDEX
+    path, else the EXACT path. Binds ``:qvec`` and ``:limit``, and ``:pool``
+    with *indexed*. The outer query reads the mail of the ``:limit`` nearest
+    only, and applies *where_sql* again.
+    """
+    near = _near_sql(where_sql, owned_sql, indexed=indexed)
     return (
         f"WITH near AS MATERIALIZED ({near})"
-        f" SELECT {_VECTOR_HIT_COLUMNS}"
+        f" SELECT {columns}"
         " FROM (SELECT near.message_id, near.dist FROM near"
         " ORDER BY near.dist LIMIT :limit) AS top"
         " JOIN email_messages em ON em.id = top.message_id"
@@ -1197,6 +1207,65 @@ async def _semantic_messages_before(
                  LIMIT :limit"""
         ), params)).fetchall()
     return _vector_hits(rows)
+
+
+#: The scope of :func:`nearest_sent`: the Sent mail of one mailbox, without
+#: the thread that the draft answers.
+_SENT_SCOPE = ("em.account_id = :aid AND LOWER(COALESCE(em.folder, '')) = 'sent'"
+               " AND (:extid = '' OR COALESCE(em.thread_id, '') <> :extid)")
+
+
+async def nearest_sent(
+    db: Any, account_id: str, qvec: list[float], *,
+    exclude_thread_id: str | None = None, limit: int = 3,
+) -> list[Any]:
+    """The Sent mail of *account_id* nearest to *qvec*: ``body_text`` and
+    ``snippet``, nearest first (task 6178).
+
+    It is the vector read of :func:`semantic_messages` over another scope: the
+    same count, the same two paths and the same LOCAL limits. The caller asks
+    :func:`vector_read_allowed` first, and it owns the access check of
+    *account_id*.
+
+    It runs in the session of the caller. So it runs in a savepoint that
+    ALWAYS rolls back: the read writes nothing, and the rollback ends each
+    LOCAL setting (``enable_sort`` off, the statement limit). A read that
+    fails or passes its limit also leaves the transaction of the caller whole.
+    It raises on a failure, and it raises :class:`VectorScanShort` when the
+    index gives no row of a scope that holds some.
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    if not isinstance(db, AsyncSession):  # a hermetic double has no transaction
+        return await _nearest_sent_rows(db, account_id, qvec, exclude_thread_id, limit)
+    async with db.begin_nested() as savepoint:
+        rows = await _nearest_sent_rows(db, account_id, qvec, exclude_thread_id, limit)
+        await savepoint.rollback()
+    return rows
+
+
+async def _nearest_sent_rows(
+    db: Any, account_id: str, qvec: list[float],
+    exclude_thread_id: str | None, limit: int,
+) -> list[Any]:
+    """The statements of :func:`nearest_sent`."""
+    owned = "CAST(:aid AS uuid)"
+    params: dict[str, Any] = {"aid": str(account_id), "extid": exclude_thread_id or ""}
+    count = await vector_scope_size(db, owned, _SENT_SCOPE, params, dated=True)
+    if count == 0:
+        return []
+    indexed = count > VECTOR_EXACT_MAX
+    await vector_settings(db, indexed=indexed)
+    params["qvec"] = "[" + ",".join(f"{x:.7f}" for x in qvec) + "]"
+    params["limit"] = max(1, int(limit))
+    if indexed:
+        params["pool"] = max(VECTOR_CANDIDATES, int(limit))
+    rows = (await db.execute(text(vector_read_sql(
+        _SENT_SCOPE, owned, indexed=indexed,
+        columns="em.body_text, em.snippet")), params)).fetchall()
+    if indexed and not rows:
+        raise VectorScanShort("the vector index gave no row of the scope")
+    return list(rows)
 
 
 # ── The related mail of company search (WS-FIND FIND-3) ─────────────────────
