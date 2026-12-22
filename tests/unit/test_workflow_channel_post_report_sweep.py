@@ -7,6 +7,17 @@ Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §19.3
 ``routes/workflows/scheduler.py`` (``scan_channel_reports``) and migration
 792 (``team_channel_posts.reported_at``).
 
+CH-TEAM-3d (task 6437) adds migration 795 (``team_channel_posts.digest_text``):
+the claim of a computed post at Act and report stores its exact text, and
+the sweep files that text. Done-when → test:
+
+| # | Here | R8 file |
+|---|---|---|
+| 1. A lost standup report from the sweep holds the exact text | ``test_open_reports_reads_the_stored_text``, ``test_kept_text_is_only_on_a_sending_row_at_act_and_report``; ``test_workflow_channel_post_digest.py`` ``test_act_and_report_gives_the_claim_the_text_that_goes``, ``test_the_swept_report_of_a_computed_post_holds_the_stored_text`` | ``test_3d_dw1_a_lost_standup_report_holds_the_exact_text`` |
+| 2. The literal path does not change | ``test_the_insert_of_a_literal_or_refused_row_keeps_no_text``, ``test_the_state_words_with_the_post_text`` | ``test_3d_dw2_a_literal_post_keeps_no_text_and_the_same_report`` |
+| 3. The migration applies and runs again | ``test_migration_795_adds_one_nullable_text_and_no_grant`` | ``test_3d_dw3_digest_text_is_a_nullable_text_and_795_runs_again`` |
+| 4. The column widens no reader | ``test_only_the_sweep_read_names_digest_text`` | ``test_3d_dw4_digest_text_has_the_readers_of_its_table`` |
+
 This file needs no database. The R8 half, with a real run, the real claim
 under FORCE RLS and a second org, is
 ``tests/unit/test_workflow_channel_post_report_sweep_r8.py``.
@@ -24,6 +35,14 @@ the named tests red. Then it was reverted.
 | F6 | The backfill of 792 takes the unbound UPDATE for each role | R8 ``test_dw7_the_backfill_binds_each_org_for_a_role_that_rls_binds`` |
 | F7 | ``report_open_post`` drops the ``park._owner_in_org`` check | ``test_a_reader_who_left_the_org_gets_no_report_and_the_row_closes``. R8 ``test_a_reader_who_left_the_org_gets_no_report_from_the_sweep`` |
 | F8 | ``_report_sent`` keeps the claim after a fault of ``file_owner_report`` | R8 ``test_dw5_a_fault_of_the_run_report_rolls_back_its_claim`` |
+| F9 | ``run_post`` gives the claim no ``digest_text`` | ``test_workflow_channel_post_digest.py`` ``test_act_and_report_gives_the_claim_the_text_that_goes``. R8 ``test_3d_dw1_a_lost_standup_report_holds_the_exact_text`` |
+| F10 | ``swept_post`` drops the stored text of a computed post | ``test_workflow_channel_post_digest.py`` ``test_the_swept_report_of_a_computed_post_holds_the_stored_text``. R8 ``test_3d_dw1_a_lost_standup_report_holds_the_exact_text`` |
+| F11 | ``run_post`` keeps the text of a literal post too | R8 ``test_3d_dw2_a_literal_post_keeps_no_text_and_the_same_report`` |
+| F12 | Migration 795 drops ``IF NOT EXISTS`` | ``test_migration_795_adds_one_nullable_text_and_no_grant``. R8 ``test_3d_dw3_digest_text_is_a_nullable_text_and_795_runs_again`` |
+| F13 | Migration 795 grants ``SELECT (digest_text)`` to PUBLIC | ``test_migration_795_adds_one_nullable_text_and_no_grant``. R8 ``test_3d_dw4_digest_text_has_the_readers_of_its_table`` |
+| F14 | ``_RECENT_SQL`` reads ``digest_text`` | ``test_only_the_sweep_read_names_digest_text``, ``test_open_reports_reads_the_stored_text`` |
+| F15 | ``_CLAIM_REPORT_SQL`` keeps ``digest_text`` after the report | ``test_the_claim_is_one_conditional_update_of_the_run_and_the_node``, ``test_only_the_sweep_read_names_digest_text``. R8 ``test_3d_the_run_report_clears_the_text``, ``test_3d_the_sweep_report_clears_the_text``, ``test_3d_a_failed_run_report_keeps_the_text_for_the_sweep``. The digest R8 ``test_act_and_report_*`` |
+| F16 | ``_FINISH_SQL`` keeps ``digest_text`` on a ``failed`` row | ``test_only_the_sweep_read_names_digest_text``. R8 ``test_3d_a_failed_send_clears_the_text`` |
 """
 
 from __future__ import annotations
@@ -134,8 +153,11 @@ def test_the_open_states_are_sending_sent_and_unsure() -> None:
 
 
 def test_the_claim_is_one_conditional_update_of_the_run_and_the_node() -> None:
+    """The claim also clears ``digest_text`` (CH-TEAM-3d). Mutant F15 goes
+    red here."""
     flat = " ".join(posts._CLAIM_REPORT_SQL.split())
-    assert flat.startswith("UPDATE team_channel_posts SET reported_at = now() WHERE ")
+    assert flat.startswith(
+        "UPDATE team_channel_posts SET reported_at = now(), digest_text = NULL WHERE ")
     assert "AND run_id = CAST(:run AS uuid) AND node_id = :node RETURNING id" in flat
     assert flat.count("UPDATE ") == 1
 
@@ -187,6 +209,93 @@ def test_posts_stays_the_one_writer_of_reported_at() -> None:
     writers = {p.relative_to(_GATEWAY).as_posix() for p in sorted(_GATEWAY.rglob("*.py"))
                if re.search(r"SET\s+reported_at", p.read_text(encoding="utf-8"))}
     assert writers == {"team_channels/posts.py"}
+
+
+# ── CH-TEAM-3d: the stored text of a computed post (migration 795) ─────────
+
+
+def _migration_795() -> str:
+    """Migration 795, found by CONTENT, so a renumber at merge (R1) does not
+    break this test."""
+    found = [p for p in sorted(_MIGRATIONS.glob("*.sql"))
+             if "COMMENT ON COLUMN team_channel_posts.digest_text" in p.read_text(encoding="utf-8")]
+    assert len(found) == 1, found
+    return found[0].read_text(encoding="utf-8")
+
+
+def test_migration_795_adds_one_nullable_text_and_no_grant() -> None:
+    """Expand only (R6): one nullable text with no default, so the ADD is a
+    change of the catalog. It adds no grant and no policy, so the column
+    takes the readers of its table. Mutants F12 and F13 go red here."""
+    sql = " ".join(_migration_795().split())
+    assert "BEGIN; SET LOCAL lock_timeout = '5s';" in sql
+    assert ("ALTER TABLE team_channel_posts ADD COLUMN IF NOT EXISTS digest_text "
+            "TEXT NULL;") in sql
+    assert "COMMENT ON COLUMN team_channel_posts.digest_text" in sql
+    assert sql.rstrip().endswith("COMMIT;")
+    body = re.sub(r"--[^\n]*", "", _migration_795()).upper()
+    for word in ("DROP ", "NOT NULL", "RENAME", "DEFAULT ", "GRANT ", "REVOKE ",
+                 "POLICY", "UPDATE ", "ROW LEVEL SECURITY"):
+        assert word not in body, word
+    assert body.count("ALTER TABLE") == 1
+
+
+def test_only_the_sweep_read_names_digest_text() -> None:
+    """The text holds the task titles that the owner's scope reads. In
+    ``posts.py`` only the INSERT of the claim and the read of the sweep give
+    it a value or read it. The claim of the report and the finish only set
+    it to NULL. In the gateway, only ``posts.py`` and ``channel_post.py``
+    name it, so no route, export or node result reads it. Mutant F14 goes
+    red here."""
+    named = sorted(name for name, value in vars(posts).items()
+                   if name.endswith("_SQL") and isinstance(value, str)
+                   and "digest_text" in value)
+    assert named == ["_CLAIM_REPORT_SQL", "_FINISH_SQL", "_INSERT_SQL", "_OPEN_REPORTS_SQL"]
+    claim = " ".join(posts._CLAIM_REPORT_SQL.split())
+    assert claim.count("digest_text") == 1 and "digest_text = NULL" in claim
+    finish = " ".join(posts._FINISH_SQL.split())
+    assert finish.count("digest_text") == 2
+    assert ("digest_text = CASE WHEN :state = 'failed' THEN NULL ELSE digest_text END"
+            in finish)
+    files = {p.relative_to(_GATEWAY).as_posix() for p in sorted(_GATEWAY.rglob("*.py"))
+             if "digest_text" in p.read_text(encoding="utf-8")}
+    assert files == {"team_channels/posts.py", "routes/workflows/channel_post.py"}
+
+
+def _facts(*, level: str = "act_and_report", text: str | None = "Standup\nAsha — done: 1",
+           decision: str | None = None) -> posts.PostFacts:
+    return posts.PostFacts(organization_id=ORG, channel_id=CHANNEL, workflow_id="wf-1",
+                           run_id=RUN, node_id="post", reader=OWNER, decision_id=decision,
+                           digest=_digest(), level=level, digest_text=text)
+
+
+def test_kept_text_is_only_on_a_sending_row_at_act_and_report() -> None:
+    facts = _facts()
+    assert posts._kept_text(facts, posts.SENDING) == facts.digest_text
+    for state in (posts.REFUSED, posts.SENT, posts.UNSURE, posts.FAILED):
+        assert posts._kept_text(facts, state) is None, state
+    assert posts._kept_text(_facts(level="ask_each_run", decision="d-1"), posts.SENDING) is None
+    assert posts._kept_text(_facts(text=None), posts.SENDING) is None
+    assert posts._kept_text(_facts(text=""), posts.SENDING) is None
+
+
+def test_the_insert_of_a_literal_or_refused_row_keeps_no_text() -> None:
+    """A literal post gives no text, and a ``refused`` row sent nothing, so
+    each INSERT binds NULL. The ``sending`` row of a computed post binds
+    the text."""
+    db = _Db(first=SimpleNamespace(id="row-1"))
+    asyncio.run(posts._insert(db, _facts(text=None), posts.SENDING, ""))
+    asyncio.run(posts._insert(db, _facts(), posts.REFUSED, posts.PAUSED))
+    asyncio.run(posts._insert(db, _facts(), posts.SENDING, ""))
+    assert [params["digest_text"] for _sql, params in db.seen] == [
+        None, None, "Standup\nAsha — done: 1"]
+    assert all("digest_text" in sql for sql, _params in db.seen)
+
+
+def test_open_reports_reads_the_stored_text() -> None:
+    flat = " ".join(posts._OPEN_REPORTS_SQL.split())
+    assert "post_digest, state, digest_text FROM team_channel_posts" in flat
+    assert "digest_text" not in posts._RECENT_SQL
 
 
 # ── The sweep: the org gate, the window, a fault ───────────────────────────

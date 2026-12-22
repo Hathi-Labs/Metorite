@@ -24,6 +24,7 @@ Done-when → test:
 | no line | ``test_a_body_with_no_line_is_a_skip`` | ``test_a_post_with_no_line_posts_nothing`` |
 | a scope that reads nothing fails | ``test_act_and_report_fails_on_a_scope_that_reads_nothing`` | ``test_a_scope_that_reads_nothing_fails_the_run_with_no_park`` |
 | Act and report | ``test_act_and_report_computes_sends_and_reports_the_exact_text`` | ``test_act_and_report_posts_at_once_and_reports_the_exact_text`` |
+| a lost report at Act and report holds the text (CH-TEAM-3d) | ``test_act_and_report_gives_the_claim_the_text_that_goes``, ``test_the_swept_report_of_a_computed_post_holds_the_stored_text`` | ``test_act_and_report_a_lost_report_comes_from_the_sweep_with_the_text`` |
 | text and digest | ``test_text_and_digest_together_are_refused`` | — |
 | unknown digest | ``test_an_unknown_digest_is_refused`` | — |
 | outside the group | ``test_the_people_are_the_bound_group`` | ``test_dw1_a_team_of_three_gets_one_post_with_three_lines`` (Carl) |
@@ -483,6 +484,7 @@ class _Send:
         self.sent: list[Any] = []
         self.reports: list[Any] = []
         self.refused: list[str] = []
+        self.facts: list[Any] = []
 
         @contextlib.asynccontextmanager
         async def _session(_org: Any) -> Any:
@@ -504,13 +506,15 @@ class _Send:
             return work_schedule.normalise_policy(policy)
 
         async def _claim_post(_db: Any, facts: Any) -> Any:
+            self.facts.append(facts)
             return posts.Claim("post-1", posts.SENDING, "")
 
         async def _refused(_db: Any, facts: Any, reason: str) -> Any:
             self.refused.append(reason)
             return posts.Claim("post-r", posts.REFUSED, reason)
 
-        async def _claim_level(*_a: Any, **_k: Any) -> Any:
+        async def _claim_level(facts: Any, *_a: Any, **_k: Any) -> Any:
+            self.facts.append(facts)
             return posts.Claim("post-1", posts.SENDING, "")
 
         async def _send(facts: Any, post: Any, claim: Any, _posts: Any) -> Any:
@@ -619,6 +623,30 @@ def test_act_and_report_computes_sends_and_reports_the_exact_text(monkeypatch) -
     assert "text" not in done
 
 
+def test_act_and_report_gives_the_claim_the_text_that_goes(monkeypatch) -> None:
+    """CH-TEAM-3d (task 6437). The claim at Act and report gets the exact
+    computed text, so the ledger row holds it before the send. Mutant F9
+    of ``test_workflow_channel_post_report_sweep.py`` goes red here."""
+    _flags(monkeypatch)
+    send = _Send(monkeypatch, approved_text=None)
+    _fake_compute(monkeypatch, digest.DigestPost(day=date(2026, 12, 22), text=TODAY_TEXT))
+    _run(by_level=True)
+    [facts] = send.facts
+    assert (facts.level, facts.digest_text) == (post_levels.ACT_AND_REPORT, TODAY_TEXT)
+    assert [p.text for p in send.sent] == [facts.digest_text]
+
+
+def test_ask_each_run_gives_the_claim_no_text(monkeypatch) -> None:
+    """CH-TEAM-3d. At Ask each run the decision holds the text, so the
+    ledger row keeps none."""
+    _flags(monkeypatch)
+    send = _Send(monkeypatch, approved_text=TODAY_TEXT)
+    _run(by_level=False)
+    [facts] = send.facts
+    assert (facts.level, facts.digest_text) == (post_levels.ASK_EACH_RUN, None)
+    assert [p.text for p in send.sent] == [TODAY_TEXT]
+
+
 @pytest.mark.parametrize("skip", [digest.NOT_A_WORKING_DAY, digest.DIGEST_WITHHELD,
                                   digest.DIGEST_EMPTY])
 def test_act_and_report_skips_with_no_claim_and_no_send(monkeypatch, skip: str) -> None:
@@ -647,9 +675,11 @@ def test_act_and_report_fails_on_a_scope_that_reads_nothing(monkeypatch) -> None
     assert send.sent == []
 
 
-# ── The sweep of CH-TEAM-2f files a report with no text ─────────────────────
+# ── The sweep of CH-TEAM-2f: the stored text, or no text ────────────────────
 
 def test_the_swept_report_of_a_computed_post_has_no_text(monkeypatch) -> None:
+    """A row with no ``digest_text``, such as a row from before migration
+    795, gets the report with no text."""
     from gateway.routes.workflows import runs
 
     async def _pinned(_db: Any, _run: Any) -> dict:
@@ -668,3 +698,47 @@ def test_the_swept_report_of_a_computed_post_has_no_text(monkeypatch) -> None:
     words = channel_post.report_run_detail("Sales floor", "r", unsure=False, computed=True)
     assert channel_post.REPORT_NO_DIGEST_TEXT in words
     assert channel_post.DIGEST_LABELS["standup"] not in words
+
+
+@pytest.mark.parametrize("stored", [None, ""])
+def test_a_row_with_no_stored_text_gives_no_post(monkeypatch, stored: Any) -> None:
+    from gateway.routes.workflows import runs
+
+    async def _pinned(_db: Any, _run: Any) -> dict:
+        return _serialized()
+
+    class _Db:
+        async def execute(self, *_a: Any, **_k: Any) -> Any:
+            return SimpleNamespace(fetchone=lambda: SimpleNamespace(id="r", workflow_id=WID,
+                                                                    version=1))
+
+    monkeypatch.setattr(runs, "_pinned_graph", _pinned)
+    row = SimpleNamespace(run_id=str(uuid.uuid4()), node_id="post", reader=OWNER,
+                          post_digest=_config_digest(), digest_text=stored)
+    assert asyncio.run(channel_post.swept_post(_Db(), row)) is None
+
+
+def test_the_swept_report_of_a_computed_post_holds_the_stored_text(monkeypatch) -> None:
+    """CH-TEAM-3d (task 6437). The row holds the text that the claim stored
+    before the send, so the sweep gives the post with that exact text, and
+    never the label of the config. Mutant F10 of
+    ``test_workflow_channel_post_report_sweep.py`` goes red here."""
+    from gateway.routes.workflows import runs
+
+    async def _pinned(_db: Any, _run: Any) -> dict:
+        return _serialized()
+
+    class _Db:
+        async def execute(self, *_a: Any, **_k: Any) -> Any:
+            return SimpleNamespace(fetchone=lambda: SimpleNamespace(id="r", workflow_id=WID,
+                                                                    version=1))
+
+    monkeypatch.setattr(runs, "_pinned_graph", _pinned)
+    row = SimpleNamespace(run_id=str(uuid.uuid4()), node_id="post", reader=OWNER,
+                          post_digest=_config_digest(), digest_text=TODAY_TEXT)
+    post = asyncio.run(channel_post.swept_post(_Db(), row))
+    assert post is not None and post.text == TODAY_TEXT and post.digest == "standup"
+    detail = channel_post.report_sent_detail("Sales floor", post)
+    assert TODAY_TEXT in detail
+    assert channel_post.REPORT_NO_DIGEST_TEXT not in detail
+    assert channel_post.DIGEST_LABELS["standup"] not in detail
