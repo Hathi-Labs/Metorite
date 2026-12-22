@@ -1497,13 +1497,16 @@ MIQ-1 gain (R-MIQ-1).
 for each mailbox and night writes `email_thread_counterparts`. `*` lists every
 org, and the default is empty. Empty queues no job, opens no session and
 writes no row. The job also needs `JOB_QUEUE`, and it reads the edges that
-`GRAPH_SWEEP_ORGS` writes. A switch-off keeps the stored rows. No read serves
-them before MIQ-9b.
+`GRAPH_SWEEP_ORGS` writes. A switch-off keeps the stored rows.
+
+The switch also opens the customer of a fact in `GET /email/insights` and
+`query_insights` (MIQ-9b, task 6456). Empty keeps that answer as before, byte
+for byte, so no read serves the stored rows.
 
 Its one reader is
 `acb_common.email_thread_counterparts_flag.email_thread_counterparts_on`. Each
-tick of the seed hook and each job ask it, so a reload applies to the next one.
-A flip stays OWNER-GATE (`enforcement-flip`). It waits for the linked share,
+tick of the seed hook, each job and each read of the facts ask it, so a reload
+applies to the next one. A flip stays OWNER-GATE (`enforcement-flip`). It waits for the linked share,
 which `scripts/mail_counterpart_share.py` prints with no write.
 
 `FIND_CLAIM_CHECK` turns on the "not found" check of a chat answer

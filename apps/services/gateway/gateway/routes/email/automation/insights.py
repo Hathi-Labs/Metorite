@@ -33,17 +33,37 @@ from the bound tenant, never from the request (R5, R11).
 * Each amount is a decimal string, so no float rounds it on the way out.
 * The window uses UTC dates. A time zone of the member is a later change.
 
+**The customer of a fact (WS-MIQ MIQ-9b, ``mail_intelligence.md`` §6.2).** With
+``EMAIL_THREAD_COUNTERPARTS_ORGS`` on for the org, each row gains ``customer``:
+the CRM company of its mail thread as ``{id, name}``, or None. The filter
+``counterpart`` then also matches the name of that company.
+
+* ⚠️ Row level security on ``email_thread_counterparts`` binds the org only.
+  So each read here binds the mailbox too: ``_account_scope``, or the
+  ``account_id`` of a fact that the scope already let in.
+* ⚠️ A company counts only when ``visibility.open_refs`` opens it for the
+  member. Without that, a member gets no name AND no match by the name,
+  because a match alone shows that the link exists.
+* None covers each case with no name to show, so it does not say which one.
+* With the org off, the route runs the statements of before and no other one,
+  and no row holds the key ``customer``.
+
 Fence: ``tests/unit/test_email_insights_route.py`` (R8, as the role
-``acb_app_h3rls``) and ``tests/unit/test_email_owner_scope_fence.py``.
+``acb_app_h3rls``), ``tests/unit/test_mail_counterpart_link_r8.py`` (R8) and
+``tests/unit/test_email_owner_scope_fence.py``.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.email_thread_counterparts_flag import email_thread_counterparts_on
 from fastapi import Depends, HTTPException, Query
+from gateway.db import current_tenant
+from gateway.kb_entities import visibility
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.automation.insights_store import (
     DOMAINS,
@@ -71,6 +91,57 @@ _COLUMNS = (
     "em.fact_type, em.direction, em.title, em.counterpart, "
     "em.counterpart_email, em.ref, em.amount, em.currency, em.due_on, "
     "em.quote, em.confidence, em.state, em.created_at")
+
+# ── The customer of a fact (MIQ-9b) ─────────────────────────────────────────
+
+#: The most companies of one ``open_refs`` call. The CRM opens one page of 100
+#: records for each call, and it drops the rest with no word.
+_OPEN_STEP = 100
+
+#: The mail of a fact ``em`` and the thread row of that mail, in the mailbox
+#: of the fact. ⚠️ Two mailboxes can hold one thread key, so keep the
+#: ``account_id``. The key is the one of ``THREAD_COUNTERPARTS_SQL``.
+_THREAD_ROW_SQL = (
+    "email_messages cm JOIN email_thread_counterparts tc "
+    "ON tc.thread_key = COALESCE(cm.thread_id, cm.id::text) "
+    "WHERE cm.id = em.message_id AND tc.account_id = em.account_id")
+
+#: The fact is of one of the companies ``:customers``.
+_OF_CUSTOMERS_SQL = (
+    f"EXISTS (SELECT 1 FROM {_THREAD_ROW_SQL} "
+    "AND tc.counterpart_company_id = ANY(CAST(:customers AS uuid[])))")
+
+#: The company of each fact of ``:facts``. The caller read the ids through its
+#: owner scope.
+_CUSTOMERS_SQL = (
+    "SELECT em.id, c.id AS company, c.name FROM email_insights em "
+    "JOIN LATERAL (SELECT tc.counterpart_company_id AS cid "
+    f"FROM {_THREAD_ROW_SQL}) link ON true "
+    "JOIN crm_companies c ON c.id = link.cid "
+    "WHERE em.id = ANY(CAST(:facts AS uuid[]))")
+
+
+async def _opened(user: UserContext, companies: Iterable[Any]) -> set[str]:
+    """The ids of *companies* that *user* can open in the CRM. It is the one
+    check of a customer here. Call it with no session open, because the CRM
+    opens its own."""
+    ids = sorted({str(c) for c in companies})
+    out: set[str] = set()
+    for i in range(0, len(ids), _OPEN_STEP):
+        out |= await visibility.open_refs(
+            user, [f"company:{c}" for c in ids[i:i + _OPEN_STEP]])
+    return {ref.partition(":")[2] for ref in out}
+
+
+async def _customers_named(user: UserContext, scope: str, params: dict[str, Any]) -> list[str]:
+    """The companies with a name like ``:who`` that a thread in *scope* names
+    and that *user* can open. *scope* is the text of ``_account_scope``."""
+    async with _tenant_session() as db:
+        found = (await db.execute(text(
+            "SELECT DISTINCT c.id FROM email_thread_counterparts em "
+            "JOIN crm_companies c ON c.id = em.counterpart_company_id "
+            f"WHERE {scope} AND c.name ILIKE :who ESCAPE '\\'"), params)).scalars().all()
+    return sorted(await _opened(user, found))
 
 
 def _today() -> date:
@@ -147,7 +218,8 @@ async def list_insights(
 
     ``account_id`` names one mailbox. With none, the read covers All inboxes:
     each mailbox of the member that is not kept separate. The answer is
-    ``{available, enabled, rows, total_count, truncated, totals}``.
+    ``{available, enabled, rows, total_count, truncated, totals}``. A row holds
+    ``customer`` only while the org has MIQ-9b on (module docstring).
     """
     if domain is not None and domain not in DOMAINS:
         raise _bad(f"domain must be one of {', '.join(DOMAINS)}")
@@ -185,11 +257,17 @@ async def list_insights(
     due = _window_sql(window, params)
     if due is not None:
         where.append(due)
+    linked = email_thread_counterparts_on(current_tenant())
     who = (counterpart or "").strip()[:_COUNTERPART_CAP]
     if who:
-        where.append("(em.counterpart ILIKE :who ESCAPE '\\' "
-                     "OR em.counterpart_email ILIKE :who ESCAPE '\\')")
+        by_customer = ""
         params["who"] = _like(who)
+        if linked:
+            params["customers"] = await _customers_named(user, scope, params)
+            by_customer = f" OR {_OF_CUSTOMERS_SQL}"
+        where.append("(em.counterpart ILIKE :who ESCAPE '\\' "
+                     "OR em.counterpart_email ILIKE :who ESCAPE '\\'"
+                     f"{by_customer})")
 
     # The fold of All inboxes: one row for each dedupe key, the oldest. With
     # one mailbox the unique index already holds one row for each key.
@@ -227,11 +305,22 @@ async def list_insights(
             "AND f.state <> 'dismissed' "
             "GROUP BY f.currency, f.direction "
             "ORDER BY f.currency, f.direction NULLS LAST"), params)).fetchall()
+        of_fact = {} if not linked else {
+            c.id: c for c in (await db.execute(
+                text(_CUSTOMERS_SQL), {"facts": [str(r.id) for r in rows]})).fetchall()}
+
+    listed = [_row(r) for r in rows]
+    if linked:
+        opened = await _opened(user, (c.company for c in of_fact.values()))
+        for r, row in zip(rows, listed, strict=True):
+            c = of_fact.get(r.id)
+            row["customer"] = ({"id": str(c.company), "name": c.name}
+                               if c is not None and str(c.company) in opened else None)
 
     return {
         "available": True,
         "enabled": bool(enabled),
-        "rows": [_row(r) for r in rows],
+        "rows": listed,
         "total_count": int(total),
         "truncated": offset + len(rows) < int(total),
         "totals": [

@@ -3446,6 +3446,10 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
     for key in ("counterpart", "title"):
         if row.get(key):
             parts.append(clean(row.get(key)))
+    # MIQ-9b: the CRM company of the mail thread, or no word of it.
+    customer = row.get("customer")
+    if isinstance(customer, dict) and customer.get("name"):
+        parts.append(f"customer {clean(customer.get('name'))}")
     if row.get("ref"):
         parts.append(f"ref {clean(row.get('ref'))}")
     if row.get("amount") and row.get("currency"):
@@ -3565,13 +3569,16 @@ async def query_insights(
         purchase_order, payment_confirmation or credit_note
       window: overdue | next_7_days | next_30_days | open (each open fact) |
         all (each fact, also done and dismissed)
-      counterpart: part of a company name or a sender address
+      counterpart: part of a company name or a sender address. It also finds
+        the facts of a CRM customer by its name, when mail threads have one.
       account_id: one mailbox. Leave it out in All inboxes.
       limit: facts in one page, from 1 to 500 (20 when you give none).
       offset: facts to skip. The answer names the next offset when more match.
     The answer gives the totals from the database, one for each currency and
     direction. Use them as they are, and never add amounts yourself. Each fact
     names its source mail as email_id, and its quote is text from that mail.
+    "customer" in a fact is the CRM company of its mail thread. A fact with no
+    "customer" has no company that you can name, so do not guess one.
     """
     start, _ = bounds(offset, 1, default=1, maximum=1)
     if domain not in _INSIGHT_DOMAINS:
