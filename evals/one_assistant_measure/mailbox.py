@@ -711,6 +711,7 @@ class Mailbox(Gateway):
 
     async def delete(self, path: str) -> Any:
         self.calls.append(("DELETE", path, None))
+        self.unknown.append(f"DELETE {path}")
         return {}
 
     async def request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:

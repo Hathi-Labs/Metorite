@@ -404,7 +404,7 @@ D270 covers paid AI on Aroh production. It does not cover `metorite.com` or a lo
 
 `--budget-usd` is the cumulative cap of the run, and it counts the earlier chunks too (rule 2 below). A `--budget-usd` above the ceiling ends the run with exit 2. An earlier spend (`--spent-before` plus the chunks of `--spent-before-from`) above it does the same. The gate does not add the earlier spend to the budget, because the run already counts from it. It does this before any credential or network step. A scripted run ignores it.
 
-Each Router sits behind a local tunnel, so the runner cannot prove which one answers. It refuses `--router aroh-prod` on port 18090, the port of the `metorite` tunnel. Use another local port for Aroh. The rest of the claim is advisory: the person who opens the tunnel owns it. The results file keeps the name in `router`.
+Each Router sits behind a local tunnel, so the runner cannot prove which one answers. It accepts `--router aroh-prod` on local port 18095 only (`spend.AROH_TUNNEL_PORT`). Open the Aroh tunnel on that port, and use that port for nothing else. The rest of the claim is advisory: the person who opens the tunnel owns it. The results file keeps the name in `router`, and a merged file keeps each name in `routers`.
 
 A live run spends credits on the Router. Open the tunnel to the Console
 first, and close it after the run. The tunnel maps local port 18090 to the

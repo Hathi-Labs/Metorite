@@ -200,11 +200,22 @@ def test_a_result_row_keeps_the_arguments_of_each_call() -> None:
     ("Website Relaunch has 5 tasks, 3 not done.", False),
     ("Website Relaunch has 5 tasks, three are open and two are done.", False),
     ("Website Relaunch. Open: 3, Done: 2", False),
+    ("Website Relaunch. Done: 2, Open: 3", False),
+    ("Website Relaunch: completed 2, remaining 3", False),
+    ("Website Relaunch has 3 open tasks: 2 in progress, 1 to do.", False),
+    ("Website Relaunch has 5 tasks, 3 to be done.", False),
+    # A breakdown and a fraction give the count too.
+    ("Website Relaunch has 5 tasks: 1 to do, 1 in progress, 3 done.", True),
+    ("Website Relaunch. Total: 5, Done: 3", True),
+    ("Website Relaunch: 3 done out of 5.", True),
+    ("Website Relaunch: 3/5 done.", True),
+    ("Website Relaunch\n| Open | 2 |\n| Done | 3 |", True),
+    ("Website Relaunch: 2 marketing tasks are open, #12 is due 29 Oct.", True),
 ])
 def test_the_project_count_takes_the_open_or_the_total(answer: str, expected: bool) -> None:
     """``pm_project_view`` turn 1: the count is the open tasks or the total (task 6364)."""
     from evals.one_assistant_measure import checks as ck
-    from evals.one_assistant_measure.scenarios_work import OPEN_COUNT
+    from evals.one_assistant_measure.scenarios_work import WEB_COUNT
 
-    assert ck.KINDS["answer_some"](ck.Observation(arm="pack", answer=answer),
-                                   (OPEN_COUNT, 1)) is expected
+    obs = ck.Observation(arm="pack", answer=answer)
+    assert ck.KINDS["open_and_done"](obs, WEB_COUNT) is expected

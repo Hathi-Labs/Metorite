@@ -132,8 +132,9 @@ METORITE_ROUTER = "metorite"
 #: paid AI on Aroh production, and it does not cover ``metorite.com``. Ishaan asked for
 #: the spend on 2026-12-17 (task 6364, comments 4c7c104c and dfd25b65).
 ROUTER_CEILINGS_USD: dict[str, float] = {AROH_PROD_ROUTER: 500.0}
-#: The local port of the documented tunnel to the ``metorite`` Router (README, "Run it live").
-METORITE_TUNNEL_PORT = 18090
+#: The one local port of a tunnel to the Aroh Router (README, "Run it live"). The
+#: ``metorite`` tunnel uses 18090, and a Router on its own box uses 8090.
+AROH_TUNNEL_PORT = 18095
 
 
 def ceiling_for(router: str) -> float:
@@ -143,16 +144,16 @@ def ceiling_for(router: str) -> float:
 
 
 def router_claim_ok(router: str, base: str) -> tuple[bool, str]:
-    """``(ok, message)``: refuse a claim of the Aroh Router on the port of the
-    ``metorite`` tunnel. Each Router sits behind a local tunnel, so the address cannot
-    prove more than this. The person who opens the tunnel owns the rest of the claim."""
+    """``(ok, message)``: accept a claim of the Aroh Router on :data:`AROH_TUNNEL_PORT`
+    only. Each Router sits behind a local tunnel, so the address cannot prove more than
+    this. The person who opens the tunnel owns the rest of the claim."""
     try:
         port = urlsplit(base).port
     except ValueError:
         return False, "NO-GO: LITELLM_BASE_URL has a port that does not read."
-    if router == AROH_PROD_ROUTER and port == METORITE_TUNNEL_PORT:
-        return False, (f"NO-GO: --router {AROH_PROD_ROUTER}, but port {METORITE_TUNNEL_PORT} is the "
-                       "tunnel to the metorite Router. Use another local port for Aroh.")
+    if router == AROH_PROD_ROUTER and port != AROH_TUNNEL_PORT:
+        return False, (f"NO-GO: --router {AROH_PROD_ROUTER} needs the Aroh tunnel on local port "
+                       f"{AROH_TUNNEL_PORT}, but LITELLM_BASE_URL has port {port}.")
     return True, ""
 
 

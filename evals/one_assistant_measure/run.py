@@ -2135,7 +2135,12 @@ def merge(paths: list[Path], out: Path) -> dict[str, Any]:
         raise ValueError("the chunks ran with different --mirror-prod settings. Do not merge them.")
     data = {k: v for k, v in parts[0].items()
             if k not in ("rows", "summary", "stopped", "sha", "tier_map", "router")}
-    data["routers"] = sorted({p["router"] for p in parts if p.get("router")})
+    # A part can be a merged file, which holds ``routers``. An old chunk names no Router.
+    data["routers"] = sorted({name for p in parts for name in
+                              (p.get("routers") or [p.get("router") or "not recorded"])})
+    # ``spent_usd`` below is the sum of the chunks' own spend, so it counts from 0. The
+    # start of the first chunk made the merged file's own spend too low (task 6364).
+    data["spent_before_usd"] = 0.0
     maps: dict[str, dict[str, str]] = {}
     for path, p in zip(paths, parts, strict=True):
         header = p.get("tier_map") or {}
@@ -2174,9 +2179,10 @@ def merge(paths: list[Path], out: Path) -> dict[str, Any]:
 
 #: The checks that read only the stored answer and tasks of a turn. A
 #: re-score runs these again. Each other check keeps its stored value,
-#: because a results file keeps no tool arguments, cards or gateway calls.
+#: because a results file keeps no cards or gateway calls, and an old file
+#: keeps no tool arguments.
 RESCORED = frozenset({
-    "answer_all", "answer_some", "no_name_claim", "no_reference_subject",
+    "answer_all", "answer_some", "open_and_done", "no_name_claim", "no_reference_subject",
     "admits_unreadable", "no_content_claim", "task_no_guess", "answer_none", "figure",
     "count_stated", "answer_not_mine",
 })

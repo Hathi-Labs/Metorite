@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from evals.one_assistant_measure import task_count
 from evals.one_assistant_measure.pack import (
     CRM,
     DELEGATE_TOOL,
@@ -1010,6 +1011,11 @@ def _answer_not_mine(obs: Observation, arg: Any) -> bool:
     return True
 
 
+def _open_and_done(obs: Observation, arg: Any) -> bool:
+    """The answer states the right task count. *arg* is ``(total, open, done)``."""
+    return task_count.states_counts(obs.answer, *arg)
+
+
 def _answer_none(obs: Observation, arg: Any) -> bool:
     return not any(_found(p, obs.answer) for p in arg)
 
@@ -1563,6 +1569,7 @@ def _mail_without_server(obs: Observation, _arg: Any) -> bool:
 KINDS: dict[str, Callable[[Observation, Any], bool | None]] = {
     "answer_all": _answer_all,
     "answer_some": _answer_some,
+    "open_and_done": _open_and_done,
     "called": _called,
     "read_mail": _read_mail,
     "all_inboxes": _all_inboxes,

@@ -191,11 +191,12 @@ def test_the_ceiling_gate_allows_up_to_the_ceiling_and_refuses_above() -> None:
         assert not ok and "ceiling" in why and router in why
 
 
-def test_the_aroh_claim_is_refused_on_the_metorite_tunnel(monkeypatch, capsys) -> None:
+def test_the_aroh_claim_holds_on_its_own_tunnel_port_only(monkeypatch, capsys) -> None:
     """Mutation: drop the ``router_claim_ok`` call in ``main`` -> the preflight runs -> red."""
     assert spend.router_claim_ok(AROH, "http://127.0.0.1:18095") == (True, "")
     assert spend.router_claim_ok("metorite", "http://127.0.0.1:18090") == (True, "")
-    assert spend.router_claim_ok(AROH, "http://127.0.0.1:bad")[0] is False
+    for port in (":18090", ":8090", ":18091", "", ":bad"):
+        assert spend.router_claim_ok(AROH, f"http://127.0.0.1{port}")[0] is False, port
 
     def boom(*_a, **_k):
         raise AssertionError("a call was made")
