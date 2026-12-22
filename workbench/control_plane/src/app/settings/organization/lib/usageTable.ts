@@ -325,9 +325,13 @@ export function rangeToday(now: Date, report: UsageReport | null): string {
 /** The day number of an ISO day, or null for text that is not a real day. */
 function dayNumber(iso: string): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
-  const ms = Date.parse(`${iso}T00:00:00Z`);
-  if (Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== iso) return null;
-  return ms / 86_400_000;
+  const [y, m, d] = iso.split("-").map(Number);
+  // setUTCFullYear keeps a year below 100, which Date.UTC would move to 19xx.
+  const day = new Date(0);
+  day.setUTCFullYear(y, m - 1, d);
+  // A day that rolled over, such as 31 Feb, is not a real day.
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== m - 1 || day.getUTCDate() !== d) return null;
+  return day.getTime() / 86_400_000;
 }
 
 /**
