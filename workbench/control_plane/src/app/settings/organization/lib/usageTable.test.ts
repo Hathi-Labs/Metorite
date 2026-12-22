@@ -267,7 +267,9 @@ describe("who sees the tab (h)", () => {
   it("the words of a failed read say what happened and what to do", () => {
     const first = readErrorText(502, false);
     expect(first).toContain("Could not load the usage counts.");
-    expect(first).toContain("502");
+    // J4: a member sees no bare HTTP code.
+    expect(first).not.toContain("502");
+    expect(first).toBe("Could not load the usage counts. The server may be busy or restarting. Try again.");
     expect(first).toContain("Try again.");
     expect(first).toContain("busy or restarting");
     // Task 6272: a 200 with a body that the tab cannot read is no busy server.
@@ -449,7 +451,10 @@ describe("Download CSV (ORG-USAGE-2d)", () => {
   it("another fault says what happened", async () => {
     const down = (async () => new Response("", { status: 502 })) as unknown as typeof fetch;
     const busy = await downloadUsageCsv(NOV, down, () => {});
-    expect(busy.message).toContain("The server answered 502");
+    expect(busy.message).toBe(
+      "Could not download the file. The server may be busy or restarting. Try again.",
+    );
+    expect(busy.message).not.toContain("502");
     expect(busy.range).toBe(false);
     const cut = (async () => {
       throw new TypeError("network");
@@ -467,8 +472,10 @@ describe("Download CSV (ORG-USAGE-2d)", () => {
       expect(result).toEqual({ message: DOWNLOAD_REFUSED_TEXT, range: false });
       expect(result.message).not.toContain("Try again");
     }
+    // U6: the words give a step that the admin can take.
     expect(DOWNLOAD_REFUSED_TEXT).toBe(
-      "Could not download the file. The usage report is not available to this account.",
+      "Could not download the file. The usage report is not available to this account. " +
+        "Reload the page. If it still fails, ask the owner of the organisation for access.",
     );
   });
 });

@@ -438,9 +438,15 @@ export interface UsageDownloadResult {
   range: boolean;
 }
 
-/** The words of a download that this account may not make (a 403 or a 404). */
+/**
+ * The words of a download that this account may not make (a 403 or a 404).
+ * A 403 means that the role changed, and a 404 means that the report is off
+ * for the organisation. A reload shows the page as it is now, and the owner
+ * can give the access back. Try again cannot help, so the words do not say it.
+ */
 export const DOWNLOAD_REFUSED_TEXT =
-  "Could not download the file. The usage report is not available to this account.";
+  "Could not download the file. The usage report is not available to this account. " +
+  "Reload the page. If it still fails, ask the owner of the organisation for access.";
 
 /**
  * Download the CSV of one range, and save the file with the name that the
@@ -462,7 +468,8 @@ export async function downloadUsageCsv(
     }
     if (!res.ok) {
       return {
-        message: `Could not download the file. The server answered ${res.status}. Try again.`,
+        // A member sees no bare HTTP code (J4), only what it means.
+        message: "Could not download the file. The server may be busy or restarting. Try again.",
         range: false,
       };
     }
@@ -522,7 +529,7 @@ export function readErrorText(status: number | null, hasReport: boolean): string
       ? "The connection failed."
       : status === 200
         ? "The server sent an answer that this page cannot read."
-        : `The server answered ${status}, so it may be busy or restarting.`;
+        : "The server may be busy or restarting.";
   const now = hasReport ? " The table shows the last counts." : "";
   // An old page reads the same answer again, so a 200 needs a reload.
   const next = status === 200 ? "Reload the page." : "Try again.";

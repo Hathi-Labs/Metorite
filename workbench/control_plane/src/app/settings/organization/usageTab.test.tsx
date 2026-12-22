@@ -26,11 +26,11 @@ function elements(node: ReactNode): ReactElement[] {
 }
 
 describe("a failed first read keeps the tab (fix round 2)", () => {
-  const message = "Could not load the usage counts. The server answered 502, so it may be busy or restarting. Try again.";
+  const message = "Could not load the usage counts. The server may be busy or restarting. Try again.";
 
   it("says what happened and offers Try again", () => {
     const html = renderToStaticMarkup(<UsageLoadError message={message} onRetry={() => {}} />);
-    expect(html).toContain("502");
+    expect(html).toContain("busy or restarting");
     expect(html).toContain("Try again");
     expect(html).toContain('role="alert"');
   });

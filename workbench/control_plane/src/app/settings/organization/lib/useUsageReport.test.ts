@@ -93,7 +93,7 @@ describe("Try again after a failed range read (fix round 1, item 1)", () => {
     await reader.load(NOV);
     expect(state.report).toBe(WEEK_REPORT);
     expect(state.range).toBeNull();
-    expect(state.error).toContain("502");
+    expect(state.error).toContain("busy or restarting");
 
     // Try again (mutation (a)): it reads 1 to 30 Nov, not the 7 days on screen.
     await reader.refresh();
