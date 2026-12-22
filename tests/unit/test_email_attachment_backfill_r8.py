@@ -37,6 +37,8 @@ from acb_skills import attachment_ocr, attachment_tools
 from acb_skills.attachment_text import Extracted
 from email_ingestion import scheduler, storage
 from email_ingestion.import_window import history_cut_sql
+from email_ingestion.providers.base import ProviderFileRefused
+from fastapi import HTTPException
 from gateway.routes.email.transport import attachment_texts as job
 from gateway.routes.email.transport import imap_files, import_history
 from sqlalchemy import event
@@ -489,6 +491,54 @@ async def test_r8_only_a_fault_of_the_network_is_a_fault_of_our_connect(
     assert job.no_connection(caught.value) is ours
 
 
+async def test_r8_an_error_of_the_write_costs_the_file_a_try(box, monkeypatch) -> None:
+    """The next file reads, so the fault is of the file."""
+    w = box
+    ids, _got = _files(w, monkeypatch, 2)
+    real = job.store_file
+
+    async def _store(row: Any, *a: Any, **kw: Any) -> Any:
+        if str(row.id) == ids[0]:
+            raise RuntimeError("no")
+        return await real(row, *a, **kw)
+
+    monkeypatch.setattr(job, "store_file", _store)
+    counts, _clean = await _go(w)
+    row = h.text_row(w.p, ids[0])
+    assert counts["errors"] == 1
+    assert (row.status, row.error_class, row.tries) == ("failed", "RuntimeError", 1)
+
+
+async def test_r8_five_faults_of_our_connect_end_the_mailbox(
+    box, monkeypatch, capsys,
+) -> None:
+    w = box
+    ids, _got = _files(w, monkeypatch, 10)
+    marks: list[int] = []
+    monkeypatch.setattr(db_busy, "mark", lambda: marks.append(1))
+
+    async def _store(*_a: Any, **_k: Any) -> Any:
+        async with shared.tenant_session(w.org):
+            raise AssertionError("the connect fails")
+
+    real_factory = shared.get_session_factory
+
+    def _factory() -> Any:
+        frame = sys._getframe(1)
+        while frame is not None:
+            if frame.f_code is _store.__code__:
+                raise ConnectionRefusedError
+            frame = frame.f_back
+        return real_factory()
+
+    monkeypatch.setattr(job, "store_file", _store)
+    monkeypatch.setattr(shared, "get_session_factory", _factory)
+    counts, clean = await _go(w)
+    assert counts["errors"] == len(marks) == bf.MAX_FAULTS + bf.PROBES and not clean
+    assert "ended=faults" in capsys.readouterr().out
+    assert _status(w, *ids) == [None] * 10
+
+
 # ── The probes ──────────────────────────────────────────────────────────────
 
 
@@ -761,6 +811,53 @@ async def test_r8_a_refusal_of_the_mailbox_ends_it_with_no_row(
     assert "ended=provider_refused" in capsys.readouterr().out
 
 
+async def test_r8_a_file_that_reads_starts_the_back_off_again(box, monkeypatch) -> None:
+    w = box
+    ids, got = _files(w, monkeypatch, 12)
+    got.files.update({f"f{n}": _http(429) for n in range(0, 12, 2)})
+    _counts, clean = await _go(w)
+    assert clean and _status(w, *ids) == [None, "done"] * 6
+    assert [s for s in w.clock.slept if s in bf.BACKOFF_S] == [bf.BACKOFF_S[0]] * 6
+
+
+async def test_r8_a_mailbox_that_fills_up_ends_the_pass(box, monkeypatch, capsys) -> None:
+    w = box
+    ids, got = _files(w, monkeypatch, 3)
+    _on_fetch(got, lambda n: h.seed(
+        w.p, "UPDATE email_accounts SET stored_bytes = :b WHERE id = CAST(:a AS uuid)",
+        b=storage.storage_limit_bytes(), a=w.aid) if n == 2 else None)
+    await _go(w)
+    assert got.calls == ["f0", "f1"] and _status(w, *ids) == ["done", None, None]
+    assert "ended=at_limit" in capsys.readouterr().out
+
+
+async def test_r8_a_file_that_went_before_its_turn_is_not_fetched(box, monkeypatch) -> None:
+    w = box
+    ids, got = _files(w, monkeypatch, 3)
+    _on_fetch(got, lambda n: h.seed(
+        w.p, "DELETE FROM email_attachments WHERE id = CAST(:a AS uuid)", a=ids[1])
+        if n == 1 else None)
+    counts, _clean = await _go(w)
+    assert got.calls == ["f0", "f2"] and (counts["fetches"], counts["left"]) == (2, 1)
+
+
+async def test_r8_a_stop_before_the_first_file_ends_the_pass(box, monkeypatch, capsys) -> None:
+    """The mailbox was open when the run listed it."""
+    w = box
+    _history(w)
+    _ids, got = _files(w, monkeypatch, 2)
+    real = job.older_files
+
+    async def _older(*a: Any, **kw: Any) -> Any:
+        rows = await real(*a, **kw)
+        await asyncio.to_thread(_stop, w)
+        return rows
+
+    monkeypatch.setattr(job, "older_files", _older)
+    await _go(w)
+    assert got.calls == [] and "ended=stopped" in capsys.readouterr().out
+
+
 def _bad_and_good(w: Any, monkeypatch: Any, fault: Any, good: int) -> tuple[Any, Any, Any]:
     """5 files at the head that always meet *fault*, and *good* older ones."""
     ids, got = _files(w, monkeypatch, 5 + good)
@@ -971,6 +1068,15 @@ def test_the_last_line_says_that_files_met_a_fault(box, monkeypatch, capsys) -> 
         assert capsys.readouterr().out.splitlines()[-1].startswith(last)
 
 
+def test_a_run_that_ends_with_a_fault_exits_with_1(box, monkeypatch) -> None:
+    for clean, code in ((True, 0), (False, 1)):
+        async def _ends(*_a: Any, _clean: bool = clean, **_k: Any) -> Any:
+            return bf.Counter(), _clean
+
+        monkeypatch.setattr(bf, "_run", _ends)
+        assert bf.main(["--org", box.org, "--max-files", "20"]) == code
+
+
 async def test_r8_a_second_tenant_gets_no_row(box, monkeypatch) -> None:
     w = box
     theirs = _account(w.p, w.p.org_b)
@@ -1098,6 +1204,21 @@ async def test_r8_an_imap_mail_with_six_bad_files_is_one_fault(box, monkeypatch)
         # The picture needs no fetch, so it never waits and never fails.
         assert _status(w, picture) == [None if tries == 1 else "skipped"]
     assert (await _go(w, account=aid))[0]["fetches"] == 0
+
+
+@pytest.mark.parametrize("whole", [True, False])
+async def test_a_refusal_of_one_file_is_no_refusal_of_its_mail(monkeypatch, whole) -> None:
+    no = ProviderFileRefused("busy", "Not now.", 503)
+
+    async def _read(_pending: Any) -> Any:
+        return imap_files.MailRead(files={"a": no}, refused=no if whole else None)
+
+    monkeypatch.setattr(imap_files, "read_mail", _read)
+    with pytest.raises(HTTPException) as caught:
+        await imap_files.read_pending(SimpleNamespace(
+            pending=object(), row=SimpleNamespace(id="a")))
+    assert isinstance(caught.value, imap_files.MailReadFailed) is whole
+    assert caught.value.status_code == 503
 
 
 async def test_r8_a_file_from_the_cache_proves_nothing(box, monkeypatch) -> None:
