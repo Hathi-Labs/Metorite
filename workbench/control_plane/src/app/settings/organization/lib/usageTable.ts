@@ -34,6 +34,20 @@ export const USAGE_CAPABILITY = "admin:audit:read";
 /** The browser read. A literal path, so the chat parity fence can read it. */
 export const USAGE_URL = "/api/admin/usage/members";
 
+/**
+ * The CSV of the report (ORG-USAGE-2c). The BFF route relays the gateway's
+ * file, and the server names it `usage-<start>-to-<end>.csv`. Its columns are
+ * `USAGE_COLUMNS` (`usage.py`, `CSV_HEADINGS`). Chat parity: EXEMPT, kind
+ * `download`.
+ */
+export const USAGE_CSV_URL = "/api/admin/usage/members.csv";
+
+/** The CSV of one range: two India days, `YYYY-MM-DD`, both inside. */
+export function usageCsvUrl(start: string, end: string): string {
+  const qs = new URLSearchParams({ start, end }).toString();
+  return `${USAGE_CSV_URL}?${qs}`;
+}
+
 /** The check that draws the tab. It runs no SQL on the gateway. */
 export const USAGE_STATUS_URL = "/api/admin/usage/status";
 

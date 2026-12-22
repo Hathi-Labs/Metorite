@@ -114,6 +114,13 @@ const EXPORT_PROXIES: {
     load: () => import("@/app/api/crm/[...path]/route"),
     path: ["export", "leads.csv"],
   },
+  {
+    // ORG-USAGE-2c: the CSV of the usage report, a route of its own.
+    name: "app/api/admin/usage/members.csv/route.ts",
+    source: "app/api/admin/usage/members.csv/route.ts",
+    load: () => import("@/app/api/admin/usage/members.csv/route"),
+    path: [],
+  },
 ];
 
 function proxySource(relative: string): string {
