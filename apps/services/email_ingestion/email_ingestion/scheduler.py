@@ -2605,6 +2605,18 @@ async def _run_insights_hook(hooks: Any, account_id: str) -> None:
         )
 
 
+async def _run_attachment_text_hook(hooks: Any, account_id: str) -> None:
+    """The file text hook of one cycle (WS-MIQ MIQ-2). A failure never stops
+    the cycle. The log carries the error type only, never mail text."""
+    try:
+        await run_hook(hooks.store_attachment_texts, account_id)
+    except Exception as exc:
+        logger.warning(
+            "sync.attachment_texts_failed account_id=%s error_type=%s",
+            account_id, type(exc).__name__,
+        )
+
+
 async def _wait_for_next_cycle(
     hooks: Any, account_id: str, interval_secs: int, *, backoff_secs: int,
     resume_soon: bool,
@@ -2733,6 +2745,10 @@ async def _account_sync_loop(
                 # WS-17 EM-T14b-2: the Insights job, every cycle. Its gate
                 # (EMAIL_INSIGHTS) runs before any session opens.
                 await _run_insights_hook(hooks, account_id)
+                # WS-MIQ MIQ-2: queue the file text of new mail. Its gate
+                # (EMAIL_ATTACHMENT_TEXT_ORGS and JOB_QUEUE) runs before any
+                # session opens.
+                await _run_attachment_text_hook(hooks, account_id)
                 # Send a scheduled digest if one is due (opt-in per account).
                 try:
                     await run_hook(hooks.send_digest, account_id)

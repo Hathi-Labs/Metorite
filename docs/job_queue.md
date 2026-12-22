@@ -203,6 +203,21 @@ text of an error, because that text can hold a visitor answer.
 `crm_conversational.md` "UX-1b build notes" holds the design, and
 `test_crm_public_form_retry_r8.py` is the fence.
 
+**A producer in the sync cycle.** `routes/email/transport/attachment_texts.py::queue_new_mail`
+(WS-MIQ MIQ-2) enqueues `email.attachment_text`, one job for each new mail with
+a file that has no stored text. It is a post-sync hook. It reads
+`EMAIL_ATTACHMENT_TEXT_ORGS` and `worker.worker_enabled()` before it opens a
+session. The payload holds the message id only, and the dedupe key is that id.
+
+The handler is a detached kind with `idempotent=True` and `effect="own_rows"`.
+It opens no session across a provider call or a parse. A busy reader, a rate
+limit or a sign-in fault goes to `queue.fail`, so the backoff of the queue
+spaces the calls. A run that is short of time completes, and the next cycle
+enqueues the mail for the files that are left. An error becomes `StoreFailed`
+with the error class only, so `last_error` holds no text of a file.
+`mail_intelligence.md` §5.1 holds the design, and
+`test_email_attachment_texts_r8.py` is the fence.
+
 ## 5a. The detached mode (BR-1b-a, built)
 
 The adversarial review of BR-1a recorded this contract. BR-1b-a built it.

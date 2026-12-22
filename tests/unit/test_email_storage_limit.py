@@ -770,7 +770,9 @@ class TestTheMeterOnARealDatabase:
         length that the meter does not name fails here."""
         tables = (("email_messages", storage.MESSAGE_COLUMNS),
                   ("email_attachments", storage.ATTACHMENT_COLUMNS),
-                  ("email_embeddings", storage.EMBEDDING_COLUMNS))
+                  ("email_embeddings", storage.EMBEDDING_COLUMNS),
+                  # WS-MIQ MIQ-2: the stored text of each file.
+                  ("email_attachment_texts", storage.ATTACHMENT_TEXT_COLUMNS))
         with promoted.admin_engine.connect() as c:
             for table, named in tables:
                 found = set(c.execute(text(
