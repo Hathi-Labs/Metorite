@@ -93,6 +93,12 @@ _EXTRA_PARAMS: Mapping[str, Mapping[str, Any]] = MappingProxyType(
     {"lead": MappingProxyType({"converted": "both"})}
 )
 
+#: The extra parameter of a read by ids that asks whether a record still
+#: exists (task 4254). Zoho's v2 "Get Records" page says that ``approved``
+#: defaults to ``true``, "get only approved records". So the changed list hides
+#: a record that an edit sent back into approval, and only ``both`` returns it.
+_ANY_STATE_PARAMS: Mapping[str, Any] = MappingProxyType({"approved": "both"})
+
 _RATE_LIMIT_CODE = "TOO_MANY_REQUESTS"
 
 #: Zoho sends this header only after half of the daily credits are spent
@@ -1028,7 +1034,7 @@ class ZohoSource:
     # ── 12. Records by id (CRM-Q23b) ────────────────────────────────────────
 
     async def list_by_ids(
-        self, entity: str, ext_ids: Sequence[str],
+        self, entity: str, ext_ids: Sequence[str], *, any_state: bool = False,
     ) -> tuple[SourceRecord, ...]:
         """The records of these ids: ``GET /crm/v2/{module}?ids=a,b,c``.
 
@@ -1038,6 +1044,12 @@ class ZohoSource:
         method refuses more. An id Zoho does not return is absent from the
         answer, and so is any record that the call did not ask for. A 204 is
         an empty answer. The refusals are the ones of :meth:`list_changed`.
+        With ``any_state``, a row that was not asked for and a 304 are errors.
+
+        ``any_state`` (task 4254) also asks for the records that Zoho hides
+        from a plain read: the unapproved ones, and the converted leads. The
+        caller deletes what the answer lacks, so a 200 with no ``data`` list
+        is an error there, and never an empty answer.
         """
         ids = [str(i) for i in ext_ids]
         if not ids:
@@ -1048,9 +1060,16 @@ class ZohoSource:
             raise SourceError("An id is not a plain id")
         module = _module(entity)
         path = f"/crm/{RECORDS_API_VERSION}/{module}"
-        r = await self._get(path, params={"ids": ",".join(ids)})
-        if r.status_code in (204, 304):
+        params: dict[str, Any] = {"ids": ",".join(ids)}
+        if any_state:
+            params |= {**_EXTRA_PARAMS.get(entity, {}), **_ANY_STATE_PARAMS}
+        r = await self._get(path, params=params)
+        # A 304 answers a conditional read, and this read is none. In any
+        # state the caller deletes what the answer lacks, so a 304 is an error.
+        if r.status_code == 204 or (r.status_code == 304 and not any_state):
             return ()
+        if r.status_code == 304:
+            raise SourceError(f"Zoho answered {path} with 304 to a read with no condition")
         if _is_scope_refusal(r):
             raise ZohoScopeError(
                 _read_scope(entity), str(_error_body(r).get("message") or "")[:200],
@@ -1060,7 +1079,16 @@ class ZohoSource:
             raise ZohoModuleUnavailable(module, code)
         self._raise_for_status(r, path)
         wanted = set(ids)
-        records = _records(entity, _error_body(r).get("data"), _CHANGED_TIME_KEYS)
+        rows = _error_body(r).get("data")
+        if any_state and not isinstance(rows, list):
+            raise SourceError(f"Zoho answered {path} with no list of records")
+        records = _records(entity, rows, _CHANGED_TIME_KEYS)
+        if any_state and len(records) != len(rows):
+            raise SourceError(f"Zoho answered {path} with a row that has no id")
+        # A row that nobody asked for says that Zoho did not apply ``ids``. Such
+        # an answer proves no record gone.
+        if any_state and any(rec.ext_id not in wanted for rec in records):
+            raise SourceError(f"Zoho answered {path} with a record that was not asked for")
         return tuple(rec for rec in records if rec.ext_id in wanted)
 
     # ── 3b. Discovery (CRM-Q1) ──────────────────────────────────────────────
