@@ -904,6 +904,10 @@ SHARD_TIERS = ((40, 1), (120, 3))
 SHARD_TARGET_S = 300
 DEFAULT_FILE_S = 10.0
 DURATIONS_PATH = Path(".test_durations")
+#: CIV-4f (task 6476). `.test_durations` holds the time of each R8 test WITH a
+#: database. The unit batch has none, so those tests skip. Measured over three
+#: batches of 2026-12-22: 1,183 R8 files took 890 s, and the file gives 17,957 s.
+NO_DB_SHARE = 0.05
 
 
 def file_seconds(path: Path | None = None) -> dict[str, float] | None:
@@ -917,6 +921,31 @@ def file_seconds(path: Path | None = None) -> dict[str, float] | None:
         return out or None
     except (OSError, ValueError, TypeError, AttributeError):
         return None
+
+
+def _r8_file_list(path: Path) -> set[str]:
+    """The files of ``affected_tests.py --r8``. An empty list ends the command."""
+    files = set(path.read_text(encoding="utf-8").split())
+    if not files:
+        raise SystemExit("::error::the --no-db-list file is empty")
+    return files
+
+
+def without_database(
+    seconds: dict[str, float] | None, r8_files: set[str]
+) -> dict[str, float] | None:
+    """CIV-4f: the file times of a run with no database. A file of the ``--r8``
+    list keeps NO_DB_SHARE of its time, because its R8 tests skip there."""
+    if not seconds:
+        return seconds
+    return {f: s * NO_DB_SHARE if f in r8_files else s for f, s in seconds.items()}
+
+
+def _select_seconds(no_db_list: Path | None) -> dict[str, float] | None:
+    """The file times of ``select``, scaled when the run has no database."""
+    if no_db_list is None:
+        return file_seconds()
+    return without_database(file_seconds(), _r8_file_list(no_db_list))
 
 
 def missing_timing_warnings(paths: list[str], seconds: dict[str, float] | None) -> list[str]:
@@ -1209,6 +1238,10 @@ def main(argv: list[str] | None = None) -> int:
         "--group", type=int, default=0,
         help="CIV-4e-4: this shard's number. A FULL run then gets its own files in paths",
     )
+    sel.add_argument(
+        "--no-db-list", type=Path, default=None,
+        help="CIV-4f: the run has no database. The file holds the output of affected_tests.py --r8",
+    )
     e = sub.add_parser("empty-report", help="write a zero-test JUnit report if none exists")
     e.add_argument("--out", type=Path, required=True)
     f = sub.add_parser("failures", help="annotate the failed tests of a JUnit report (task 5438)")
@@ -1252,7 +1285,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "select":
         mode, paths = select_shard(args.full, args.files, args.ignored, args.changes_result)
-        secs = file_seconds()
+        secs = _select_seconds(args.no_db_list)
         if mode == "full" and args.group >= 1:
             # CIV-4e-4. Paths of a FULL run name this shard's files. Empty paths
             # keep the old split of the whole tree.

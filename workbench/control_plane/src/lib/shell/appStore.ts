@@ -54,6 +54,12 @@ export type StoreAction =
   /** No action for this member. `note` says why. */
   | { kind: "none"; note: string };
 
+/** The package and the stamp of a logo that a store card draws. */
+export interface StoreLogo {
+  pkg: string;
+  stamp: string;
+}
+
 export interface StoreCard {
   key: string;
   name: string;
@@ -64,6 +70,12 @@ export interface StoreCard {
   icon: string;
   publisher: Publisher;
   action: StoreAction;
+  /**
+   * The logo of a Studio package (STU-LOGO, task 5588): its id and the stamp of its picture. Only a package of the
+   * member with a logo has it, and the card then draws `PackageLogo` in the place of `icon`, while the shell fact
+   * `studio_logo` is on (`StoreCardLogo`).
+   */
+  logo?: StoreLogo;
   /**
    * The App Workshop slug that "Customize" copies through `POST /apps/{slug}/fork`.
    * That route needs view access only, so each team app that `GET /apps` gave has it.
@@ -154,6 +166,25 @@ export function purposeById(...lists: ReadonlyArray<readonly PackageSummary[] | 
   const out = new Map<string, string>();
   for (const list of lists) for (const p of list ?? []) if (purpose(p.description)) out.set(p.id, purpose(p.description));
   return out;
+}
+
+/**
+ * The stamp of the logo of each package that a list the store already read gives, by id (STU-LOGO, task 5588). A
+ * package with no logo has no entry. It reads nothing. Only the member's own list (`GET /studio/packages`) carries
+ * a stamp: the org list sends none, and gives a member who is no admin nothing. So an install of a colleague's
+ * package keeps its icon until its install claim carries the stamp (PR 4774 review P1).
+ */
+export function logoById(...lists: ReadonlyArray<readonly PackageSummary[] | null | undefined>): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const list of lists) for (const p of list ?? []) if (typeof p.logo === "string" && p.logo.trim()) out.set(p.id, p.logo.trim());
+  return out;
+}
+
+/** The logo of an install href, when its package has one in `logos`. */
+export function installLogo(href: string, logos: ReadonlyMap<string, string>): StoreLogo | undefined {
+  const pkg = packageIdOfHref(href);
+  const stamp = pkg ? logos.get(pkg) : undefined;
+  return pkg && stamp ? { pkg, stamp } : undefined;
 }
 
 /**
@@ -253,6 +284,7 @@ export function yourCards(packages: readonly PackageSummary[] | null, apps: read
       line: purpose(p.description),
       state: live ? liveState(p.live_version as number) : STORE_WORDS.draft,
       icon: "Boxes",
+      logo: typeof p.logo === "string" && p.logo.trim() ? { pkg: p.id, stamp: p.logo.trim() } : undefined,
       publisher: "you",
       action: live
         ? { kind: "link", label: OPEN, href: appHref(p.id) }

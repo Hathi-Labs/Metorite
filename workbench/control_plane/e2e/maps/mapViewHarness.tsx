@@ -491,6 +491,14 @@ const CARD_VALUES: Record<string, unknown> = {
     regions: { "IN-KA": 0.42, "IN-MH": 0.31, "IN-TN": 0.18, "IN-KL": 0.05 },
     region_names: { "IN-KA": "Karnataka", "IN-MH": "Maharashtra", "IN-TN": "Tamil Nadu", "IN-KL": "Kerala" },
   },
+  // Two places by name (MAPS-3a): a city centre is approximate, and a PIN code is not.
+  places: {
+    id: "card-places", title: "Our cities", basemap: "street", entity: "", not_on_map: 0, regions: {}, places: true,
+    markers: [
+      { id: "m1", lat: 18.5195, lng: 73.8553, label: "Pune, Maharashtra", approximate: true },
+      { id: "m2", lat: 12.9716, lng: 77.7473, label: "560066, Bengaluru, Karnataka", approximate: false },
+    ],
+  },
   // Two names that the tool left out: "Orrisa", and a value that is not a number (P2-4).
   leftout: {
     id: "card-leftout", title: "Sales by state", basemap: "outline", entity: "", not_on_map: 0, left_out: 2, markers: [],

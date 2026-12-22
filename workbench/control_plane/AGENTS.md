@@ -157,14 +157,15 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    street map, and it asks for no tile. A boundary 404 means maps are off, as a
    tile 404 does. The map card of the chat is `src/components/maps/MapToolCard.tsx`,
    and `src/lib/maps/card.ts` holds its rules. It reads the `map_card` event of
-   `show_map`. `src/lib/maps/records.ts` is the one home of `colorOf` and
+   `show_map`, `map_route` and their place names. The credit of GeoNames on it is
+   the constant `PLACES_CREDIT`, never text of the event. `src/lib/maps/records.ts` is the one home of `colorOf` and
    `isApproximate`, so a CRM pin and a card pin draw alike. A map inside a
    scrolling page sets `cooperative`, so a wheel scrolls the page. A map of
    regions draws its legend (`regionLegend`) and reads a pressed region, and
    `fit="regions"` fits the filled regions. A fit that fills regions stops at
    `REGIONS_FIT_MAX_ZOOM`, under the zoom where each fill stops. A country fits
-   its main land (`mainLandBounds`). A short map keeps room for each pin name
-   and the credit (`pointsFitPadding`). A fit of regions clears the legend and
+   its main land (`mainLandBounds`). A short map keeps room for each line of
+   a pin name in the chat card (`nameRoom`) and the credit (`pointsFitPadding`). A fit of regions clears the legend and
    the credit (`regionsFitPadding`). A new size fits the map again, until the
    member moves it. Fences:
    `card.test.ts`, `records.test.ts` and `e2e/chat-map-card.spec.ts`.

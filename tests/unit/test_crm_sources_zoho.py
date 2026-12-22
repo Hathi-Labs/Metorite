@@ -1181,6 +1181,49 @@ async def test_a_read_by_ids_reads_a_generic_module_and_an_empty_answer() -> Non
     assert await Fake([]).source().list_by_ids("note", []) == ()
 
 
+async def test_a_read_by_ids_in_any_state_asks_for_unapproved_records() -> None:
+    """Task 4254. ``approved`` defaults to ``true`` at Zoho, so only this read
+    sends ``both``. A lead sends ``converted=both`` too."""
+    row = {"id": "1", "$approved": False}
+    fake = Fake([ok({"data": [row]}), ok({"data": [row]}), ok({"data": [row]})])
+    source = fake.source()
+    records = await source.list_by_ids("module:Quotes", ["1", "2"], any_state=True)
+    assert [r.ext_id for r in records] == ["1"]
+    assert dict(fake.requests[0].url.params) == {"ids": "1,2", "approved": "both"}
+    await source.list_by_ids("lead", ["1"], any_state=True)
+    assert dict(fake.requests[1].url.params) == {
+        "ids": "1", "approved": "both", "converted": "both"}
+    await source.list_by_ids("lead", ["1"])
+    assert dict(fake.requests[2].url.params) == {"ids": "1"}, "a plain read is unchanged"
+
+
+async def test_the_reads_of_the_normal_sync_send_no_approved_parameter() -> None:
+    """The list decides what the mirror imports, and the walk compares it with
+    the count. Both keep Zoho's default, so they stay one set of records."""
+    fake = Fake([ok({"data": []}), ok({"count": 1})])
+    source = fake.source()
+    await source.list_changed("module:Quotes")
+    await source.count_records("module:Quotes")
+    assert all("approved" not in r.url.params for r in fake.requests)
+
+
+@pytest.mark.parametrize(("status", "body"), [
+    (400, {"code": "INVALID_DATA", "message": "approved"}),
+    (200, {"info": {}}),
+    (200, {"data": [{"Name": "no id"}]}),
+    # A row that nobody asked for says that Zoho did not apply ``ids``.
+    (200, {"data": [{"id": "999"}]}),
+    (304, {}),
+])
+async def test_a_read_in_any_state_never_takes_an_odd_answer_as_empty(
+    status: int, body: dict[str, Any],
+) -> None:
+    """The caller deletes what the answer lacks (task 4254)."""
+    fake = Fake([ok(body, status=status)])
+    with pytest.raises(SourceError):
+        await fake.source().list_by_ids("module:Quotes", ["1"], any_state=True)
+
+
 async def test_a_read_by_ids_refuses_more_than_the_cap_and_an_odd_id() -> None:
     from gateway.crm_sources.base import IDS_PER_CALL
 

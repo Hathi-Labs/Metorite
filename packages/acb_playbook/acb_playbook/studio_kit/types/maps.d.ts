@@ -44,6 +44,7 @@ export interface BaseMapViewProps {
     label: string;
     openCredit?: (name: string) => void;
     cooperative?: boolean;
+    nameRoom?: boolean;
     still?: boolean;
 }
 
