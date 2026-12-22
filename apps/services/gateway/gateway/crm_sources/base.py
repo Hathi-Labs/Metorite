@@ -294,9 +294,11 @@ class CrmSource(Protocol):
     # 12. The records of a list of ids, one call (CRM-Q23b). At most
     # IDS_PER_CALL ids. An id the provider does not return is absent from the
     # answer. The sync reads a dropped activity again with it, once its parent
-    # is in.
+    # is in. ``any_state`` asks for the records that the provider hides from a
+    # plain list too, such as one in an approval process. A delete walk uses it
+    # to ask whether a record still exists (task 4254).
     async def list_by_ids(
-        self, entity: str, ext_ids: Sequence[str],
+        self, entity: str, ext_ids: Sequence[str], *, any_state: bool = False,
     ) -> tuple[SourceRecord, ...]: ...
 
 

@@ -107,23 +107,37 @@ export const POINTS_FIT_MAX_ZOOM = 12;
 export const LABEL_SIZE_PX = 11;
 /** The widest name of a point, in em (`text-max-width` of `pointLabelLayer`). */
 export const LABEL_MAX_WIDTH_EM = 10;
+/**
+ * The width of one character of a name, in em. The regular font takes about 0.5 em, and the rest is a
+ * margin, so a name near the limit counts as two lines and gets more room, never less.
+ */
+const LABEL_CHAR_EM = 0.55;
 /** The height of the credit strip at the foot of the map, with its gap, in px (`data-map-credit`). */
 export const CREDIT_STRIP_PX = 24;
 /** The room that a narrow map (a phone) adds under a fit, because its credit strip sits higher and wider (task 6310). */
 export const NARROW_CREDIT_EXTRA_PX = 12;
 
 /**
+ * The lines of the longest name of a point, from 1 to 3 (MAPS-3a fix round 1). A name past
+ * LABEL_MAX_WIDTH_EM wraps: "560066, Bengaluru, Karnataka" takes two lines.
+ */
+export function nameLines(markers: readonly Pick<MapMarker, "label">[]): number {
+  const longest = markers.reduce((n, m) => Math.max(n, m.label?.length ?? 0), 0);
+  return Math.min(3, Math.max(1, Math.ceil((longest * LABEL_CHAR_EM) / LABEL_MAX_WIDTH_EM)));
+}
+
+/**
  * The padding of a fit of points, in px (MAPS-1b-i fix round 2). In a short map (a chat card) the
  * fit keeps room for the name under each pin, and for the credit strip at the foot. A name is
  * centred under its pin, so each side keeps half of the widest name. A tall map (the CRM page)
- * keeps `fitPadding`.
+ * keeps `fitPadding`. `lines` is the count of `nameLines`: each line of a name takes its own room.
  */
-export function pointsFitPadding(height: number, narrow = false): { top: number; right: number; bottom: number; left: number } {
+export function pointsFitPadding(height: number, narrow = false, lines = 1): { top: number; right: number; bottom: number; left: number } {
   const base = fitPadding(height);
   const extra = narrow ? NARROW_CREDIT_EXTRA_PX : 0;
   if (height > 400) return { top: base, right: base, bottom: base, left: base };
   // The name starts LABEL_OFFSET_EM under the pin, and one line is about 1.2 em high.
-  const name = Math.ceil(LABEL_SIZE_PX * (LABEL_OFFSET_EM + 1.2));
+  const name = Math.ceil(LABEL_SIZE_PX * (LABEL_OFFSET_EM + 1.2 * lines));
   const side = Math.ceil((LABEL_SIZE_PX * LABEL_MAX_WIDTH_EM) / 2);
   return { top: base, right: side, bottom: name + CREDIT_STRIP_PX + base / 2 + extra, left: side };
 }

@@ -1222,3 +1222,69 @@ async def test_q_or_a_date_group_never_offers_a_page_2(few, places, app_engine) 
         first = await _ok(few, a, **query)
         assert first["omitted"] > 0 and "next_group_page" not in first, query
         assert await _ok(few, a, **query, group_page=2) == first, query
+
+
+# ── A question of several parts in one call (task 3726) ─────────────────────
+
+_PARTS = ("Billing", "Rent", "Power", "Fees", "Other_Cost")
+
+
+@pytest.fixture
+def bills(ns, monkeypatch):
+    """Org A: 480 bills over 3 sites and 8 months, with 5 amounts. Power is
+    empty on each fifth bill. Org B: one bill of the same site and month."""
+    a, b = ns.org_a, ns.org_b
+    defs = [("Site", "lookup", {"lookup_module": "Sites"}, False, False),
+            ("Bill_Date", "date", None, False, False),
+            *((key, "currency", None, False, False) for key in _PARTS)]
+    for org in (a, b):
+        _mirror_org(ns, org, [_module("Bills")])
+        _defs(ns, org, "module:Bills", defs)
+    seed = text(
+        "INSERT INTO crm_module_records (organization_id, module, ext_source, ext_id, "
+        "name, fields) SELECT CAST(:o AS uuid), 'Bills', 'zoho', 'bill' || g, 'Bill ' || g, "
+        "jsonb_build_object('Site', jsonb_build_object('id', 's' || (g % 3), 'name', "
+        "'Site ' || (g % 3)), 'Bill_Date', '2026-0' || (1 + (g / 3) % 8) || '-15', "
+        "'Billing', g + 100, 'Rent', g % 41 + 1, 'Power', CASE WHEN g % 5 = 0 THEN NULL "
+        "ELSE g % 17 + 1 END, 'Fees', g % 7 + 1, 'Other_Cost', g % 3 + 1) "
+        "FROM generate_series(1, CAST(:n AS int)) AS g")
+    with ns.admin_engine.begin() as c:
+        c.execute(seed, {"o": a, "n": 480})
+        c.execute(seed, {"o": b, "n": 90})
+    _set(monkeypatch, "*")
+    return ns
+
+
+@pytest.mark.parametrize("listed", ["*", ""])
+async def test_five_measures_of_one_site_over_eight_months_in_one_call(
+        bills, app_engine, monkeypatch, listed) -> None:
+    """Task 3726: one call gives the 40 figures of an independent GROUP BY, and
+    it spends 1 total of the run. It is the same on the list and off it."""
+    import acb_skills.crm_tools as tools
+
+    a = bills.org_a
+    _set(monkeypatch, listed)
+    sums = ", ".join(f"sum(CAST(fields ->> '{key}' AS numeric))" for key in _PARTS)
+    with bills.admin_engine.connect() as c:
+        truth = {row[0]: [float(v) for v in row[1:]] for row in c.execute(text(
+            f"SELECT left(fields ->> 'Bill_Date', 7), {sums} FROM crm_module_records "
+            "WHERE organization_id = CAST(:o AS uuid) AND module = 'Bills' "
+            "AND fields -> 'Site' ->> 'id' = 's1' GROUP BY 1"), {"o": a})}
+    assert len(truth) == 8
+    token = tools.open_asks_for_run()
+    try:
+        calls, out = await _sent_and_text(
+            bills, a, monkeypatch, entity="module:Bills", measure="sum",
+            fields=list(_PARTS), group_field="Bill_Date", bucket="month",
+            field_filters={"Site": "Site 1"})
+        reads = tools.run_asks().reads
+    finally:
+        tools.release_asks(token)
+    assert len(calls) == 1 and (reads.aggregates, reads.total) == (1, 1)
+    groups = calls[0][1]["groups"]
+    assert [g["key"] for g in groups] == sorted(truth)
+    assert {g["key"]: [g["split"][key] for key in _PARTS] for g in groups} == truth
+    for month, values in truth.items():
+        want = "; ".join(f"{key.replace('_', ' ')} INR {value:,.0f}"
+                         for key, value in zip(_PARTS, values, strict=True))
+        assert f"- {month}: {want}" in out.splitlines()

@@ -9,10 +9,13 @@
  * purpose wrap, so a long name such as "Purchase orders for the second
  * warehouse" stays readable.
  *
- * `StoreCardLogo` is the ONE logo slot of the store. Today it draws the
- * icon. Task 5588 (branch `stu-local-logo`) exports `PackageLogo`, the
- * AI-made logo with the icon as its fallback. That change swaps the body of
- * `StoreCardLogo` alone, and no card changes.
+ * `StoreCardLogo` is the ONE logo slot of the store. A Studio package with a
+ * logo (STU-LOGO, task 5588) draws `PackageLogo`, the AI-made or uploaded
+ * picture, at the size of the slot, while the shell fact `studio_logo` is
+ * on. Each other card draws its icon, as before. With `STUDIO_LOGO_ORGS` off
+ * the fact is off, so a stamp kept from an earlier flip draws nothing and
+ * reads nothing (PR 4774 review P3), and the store draws as on main.
+ * Fence: `appStoreRender.test.ts`.
  *
  * `StoreCardBody` is the top half (logo, name and purpose). The Installed section wraps
  * it in the link of the app, and the other sections draw it in a `div`.
@@ -20,8 +23,10 @@
 import type { ReactNode } from "react";
 
 import Icon from "@/components/Icon";
+import { PackageLogo } from "@/components/studio/PackageLogo";
 import Badge from "@/components/ui/Badge";
-import { PUBLISHER_LABEL, type Publisher } from "./appStore";
+import { useStudioLogoOn } from "@/lib/shell/shellPrefs";
+import { PUBLISHER_LABEL, type Publisher, type StoreLogo } from "./appStore";
 
 /** The outline of a card. `here` marks the app the member is in. */
 export function storeCardFrame(here = false): string {
@@ -32,9 +37,20 @@ export function storeCardFrame(here = false): string {
 
 /**
  * The logo slot. Each card of the store draws its logo here, and nowhere
- * else. Task 5588 puts `PackageLogo` in this place.
+ * else. A package with a logo draws `PackageLogo` in the 32 px of the slot
+ * (`size-8!` over the 36 px of its `md` size), and a picture that fails to
+ * load gives way to the same icon tile (task 5588).
  */
-export function StoreCardLogo({ icon }: { icon: string }) {
+export function StoreCardLogo({ icon, logo, name }: { icon: string; logo?: StoreLogo; name?: string }) {
+  const logoOn = useStudioLogoOn();
+  if (logo && logoOn) {
+    return (
+      <span data-store-logo="" className="mt-0.5 flex shrink-0">
+        <PackageLogo pkg={logo.pkg} stamp={logo.stamp} name={name ?? ""} size="md" icon={icon}
+          tile="border-transparent bg-secondary text-muted-foreground" className="size-8!" />
+      </span>
+    );
+  }
   return (
     <span data-store-logo="" className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
       <Icon name={icon} size={16} />
@@ -43,10 +59,12 @@ export function StoreCardLogo({ icon }: { icon: string }) {
 }
 
 /** The logo, the name in two lines at most, and the purpose in two lines at most. */
-export function StoreCardBody({ icon, name, line, padEnd = false }: { icon: string; name: string; line: string; padEnd?: boolean }) {
+export function StoreCardBody({ icon, name, line, padEnd = false, logo }: {
+  icon: string; name: string; line: string; padEnd?: boolean; logo?: StoreLogo;
+}) {
   return (
     <span className={`flex min-w-0 items-start gap-3 ${padEnd ? "pr-7" : ""}`}>
-      <StoreCardLogo icon={icon} />
+      <StoreCardLogo icon={icon} logo={logo} name={name} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span data-store-name="" className="line-clamp-2 break-words text-sm font-medium leading-snug text-foreground">
           {name}

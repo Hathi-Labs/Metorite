@@ -555,6 +555,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # STU-MAPS MAPS-2 slice B (task 6297): the road route of the chat.
     "map_route": ("how far is it by road from 12.9716, 77.5946 to 13.0827, 80.2707?",
                   "road distance from 18.5204, 73.8567 to 19.0760, 72.8777 by car"),
+    # STU-MAPS MAPS-3a (task 6251): a place name to a point, dark behind MAPS_PLACE_ORGS.
+    "map_place": ("show Pune and Nagpur on a map",),
     # -- chat-threads: the chat list of the member (PAR-11 part a, task 4012) --
     # The pack is dark, and EVERY names each pack, so this table reads the pack
     # set of a box whose TOOL_PACKS line names it.

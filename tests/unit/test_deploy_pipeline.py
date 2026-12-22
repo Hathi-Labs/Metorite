@@ -814,6 +814,7 @@ SKIP_PAST = (
 
 sys.path.insert(0, str(_ROOT / "scripts"))
 import affected_tests  # noqa: E402  scripts/affected_tests.py, the --r8 rule
+import ci_unit_guard  # noqa: E402  scripts/ci_unit_guard.py, the file cut
 
 
 @pytest.fixture(scope="module")
@@ -1145,7 +1146,7 @@ SHARD_CHECK = "Every shard passed"
 REPORTS_CHECK = "Each shard left its report"
 #: The pytest command of the `test` job before CIV-4c. No flag may go.
 #: CIV-4d: PYTEST_PATHS is `tests/unit/`, the default of the input `paths`.
-UNIT_FLAGS = "uv run python -m pytest $PYTEST_PATHS -x -v --reruns 1 $(python3 scripts/fences.py pytest-ignore)"
+UNIT_FLAGS = "PYTHONHASHSEED=0 uv run python -m pytest $PYTEST_PATHS -x -v --reruns 1 -n 4 --dist loadfile $IGNORED"
 #: The split flags of pr-check's unit shards (CIV-4d).
 SPLIT_FLAGS = (
     "--splits {n} --group ${{{{ matrix.shard }}}} --splitting-algorithm duration_based_chunks"
@@ -1156,7 +1157,8 @@ def test_the_unit_run_keeps_its_flags_and_writes_a_report(parsed: dict) -> None:
     step = _named_step(parsed, UNIT_RUN)
     assert step in _batch_job("shard")["steps"]
     run = _flat(step["run"])
-    assert run.startswith("set -f " + UNIT_FLAGS), "the unit run keeps -x, -v, --reruns 1 and the fence ignore"
+    assert 'IGNORED="$(python3 scripts/fences.py pytest-ignore)"' in run
+    assert run.startswith("set -f ") and UNIT_FLAGS + " $PLUGIN $SPLIT " in run, "the unit run keeps -x, -v, --reruns 1 and the fence ignore"
     assert step["env"] == {"PYTEST_PATHS": "${{ inputs.paths }}"}
     assert _batch_on()["workflow_call"]["inputs"]["paths"]["default"] == "tests/unit/"
     assert "--junitxml=junit/shard-${{ matrix.shard }}.xml" in run and "-o junit_family=xunit1" in run
@@ -1459,9 +1461,108 @@ def test_the_shard_step_uses_the_split_of_pr_check(pr_check: dict) -> None:
         assert flag in run and flag in pr_run, flag
     assert "--splits " in pr_run
     assert (WORKFLOW.parents[2] / ".test_durations").is_file(), "pytest-split reads .test_durations"
-    # CIV-4e-2: pr-check's shards run 4 pytest-xdist workers, one file at a
-    # time each. The batch shards of unit-batch.yml do not use xdist yet.
-    assert "-n 4 --dist loadfile" in pr_run
+    # CIV-4e-2 and CIV-4f: the shards of both workflows run 4 pytest-xdist
+    # workers, one file at a time each. One process took up to 41 of the 45
+    # minutes of a batch shard on 2026-12-22. The hash seed gives each worker
+    # the same test ids, or xdist refuses to run.
+    for text in (run, pr_run):
+        assert "-n 4 --dist loadfile" in text
+        assert "PYTHONHASHSEED=0 uv run python -m pytest" in text
+
+
+_BATCH_FILES = [f"tests/unit/test_{i:02d}.py" for i in range(40)]
+_BATCH_R8 = _BATCH_FILES[1:13]  # these cost the most, and they skip with no database
+_BATCH_SECONDS = {f: 400.0 if f in _BATCH_R8 else 10.0 + i for i, f in enumerate(_BATCH_FILES)}
+_R8_SCRIPT = f"print({chr(10).join(_BATCH_R8)!r})"
+_IGNORE_SCRIPT = f"print('--ignore={_BATCH_FILES[0]}')"
+
+
+def _run_batch_shards(
+    tmp_path: Path, shards: list[int], guard_text: str | None = None,
+    r8: str = _R8_SCRIPT, ignore: str = _IGNORE_SCRIPT,
+) -> list[tuple[int, str, list[str]]]:
+    """Run the real step for each shard in a small checkout. A fake `uv` prints
+    its arguments. Gives the exit code, those arguments and the picked files."""
+    repo = tmp_path / "repo"
+    for folder in ("scripts", "tests/unit", "junit"):
+        (repo / folder).mkdir(parents=True)
+    for name in _BATCH_FILES:
+        (repo / name).write_text("", encoding="utf-8")
+    (repo / ".test_durations").write_text(
+        json.dumps({f"{f}::t": s for f, s in _BATCH_SECONDS.items()}), encoding="utf-8")
+    text = (WORKFLOW.parents[2] / "scripts" / "ci_unit_guard.py").read_text(encoding="utf-8")
+    (repo / "scripts" / "ci_unit_guard.py").write_text(guard_text or text, encoding="utf-8")
+    (repo / "scripts" / "affected_tests.py").write_text(r8 + "\n", encoding="utf-8")
+    (repo / "scripts" / "fences.py").write_text(ignore + "\n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "uv"
+    fake.write_text('#!/bin/sh\necho "UV $* SEED=$PYTHONHASHSEED LIST=$SHARD_SELECTED_FILES"\n',
+                    encoding="utf-8", newline="\n")
+    fake.chmod(0o755)
+    out = []
+    for shard in shards:
+        run = _named_step({}, UNIT_RUN)["run"].replace("${{ matrix.shard }}", str(shard))
+        assert "${{" not in run
+        temp = tmp_path / f"runner{shard}"
+        temp.mkdir()
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+               "PYTEST_PATHS": "tests/unit/", "RUNNER_TEMP": str(temp)}
+        env.pop("SHARD_SELECTED_FILES", None)
+        done = subprocess.run([_BASH, "--noprofile", "--norc", "-e", "-c", run],
+                              env=env, capture_output=True, text=True, timeout=60, cwd=repo)
+        line = next((ln for ln in done.stdout.splitlines() if ln.startswith("UV ")), "")
+        listed = line.rpartition("LIST=")[2].strip()
+        picked = Path(listed).read_text(encoding="utf-8").split() if listed else []
+        out.append((done.returncode, line, picked))
+    return out
+
+
+@needs_bash
+def test_the_eight_batch_shards_run_each_file_once(tmp_path: Path) -> None:
+    """CIV-4f. The real step, for all 8 shards. When two shards took one group,
+    the files of another group would never run at the release gate."""
+    shards = _batch()["jobs"]["shard"]["strategy"]["matrix"]["shard"]
+    assert shards == list(range(1, 9))
+    got = _run_batch_shards(tmp_path, shards)
+    for code, line, picked in got:
+        assert code == 0 and picked
+        assert "-p pytest_only_selected" in line and "--splits" not in line
+        assert "-n 4 --dist loadfile" in line and "SEED=0" in line
+    every = [f for _, _, picked in got for f in picked]
+    assert sorted(every) == _BATCH_FILES[1:], "each file once, and the fence never"
+
+
+@needs_bash
+def test_the_batch_shards_count_an_r8_file_at_five_percent(tmp_path: Path) -> None:
+    """The share is a literal here, so a change of NO_DB_SHARE needs a new measurement."""
+    spent = {f: s * 0.05 if f in _BATCH_R8 else s for f, s in _BATCH_SECONDS.items()}
+    want = ci_unit_guard.full_file_groups(_BATCH_FILES[1:], spent)
+    assert want != ci_unit_guard.full_file_groups(_BATCH_FILES[1:], _BATCH_SECONDS)
+    assert [picked for _, _, picked in _run_batch_shards(tmp_path, list(range(1, 9)))] == want
+
+
+@needs_bash
+def test_a_batch_of_an_older_commit_keeps_the_old_split(tmp_path: Path) -> None:
+    """The workflow comes from main, and the tested commit can be older."""
+    got = _run_batch_shards(tmp_path, [2, 7], guard_text="raise SystemExit(2)")
+    for shard, (code, line, _) in zip([2, 7], got, strict=True):
+        assert code == 0
+        assert f"--splits 8 --group {shard} --splitting-algorithm duration_based_chunks" in line
+        assert "pytest_only_selected" not in line
+
+
+@needs_bash
+@pytest.mark.parametrize("broken", [
+    {"r8": "raise SystemExit(1)"},
+    {"r8": "pass"},
+    {"ignore": "raise SystemExit(1)"},
+    {"guard_text": 'KNOWN = "--no-db-list"\nraise SystemExit(1)'},
+], ids=["r8-list-fails", "r8-list-empty", "fence-list-fails", "select-fails"])
+def test_a_failed_pick_fails_the_batch_shard(tmp_path: Path, broken: dict[str, str]) -> None:
+    """A fallback in ONE shard would mix the two cuts, and tests would be lost."""
+    [(code, line, _)] = _run_batch_shards(tmp_path, [2], **broken)
+    assert code != 0 and line == ""
 
 
 def test_the_batch_shards_never_take_the_name_of_a_pr_check_shard() -> None:

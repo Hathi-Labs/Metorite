@@ -631,6 +631,13 @@ CREATE POLICY email_sync_log_tenant_isolation ON email_sync_log
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE email_thread_counterparts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE email_thread_counterparts FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS email_thread_counterparts_tenant_isolation ON email_thread_counterparts;
+CREATE POLICY email_thread_counterparts_tenant_isolation ON email_thread_counterparts
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE email_thread_status ENABLE ROW LEVEL SECURITY;
 ALTER TABLE email_thread_status FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS email_thread_status_tenant_isolation ON email_thread_status;
