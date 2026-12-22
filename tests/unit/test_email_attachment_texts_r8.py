@@ -583,3 +583,28 @@ def test_the_page_offsets_follow_the_sequence() -> None:
     assert [body[o:].split("\n")[0] for o in got] == ["[Page 1]", "[Page 2]", "[Page 3]"]
     assert got[1] == body.index("\n[Page 2]\n") + 1
     assert job.page_offsets("no head") == ()
+
+
+async def test_the_sync_cycle_calls_the_hook_and_survives_its_error(monkeypatch) -> None:
+    """The one wiring of the producer: the gateway registers it, and the cycle
+    of a mailbox runs it. An error of it never stops the cycle."""
+    import inspect
+
+    from email_ingestion import scheduler
+    from gateway.routes.email import scheduler_hooks
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(
+        scheduler_hooks, "register_post_sync_hooks", lambda **kw: seen.update(kw))
+    scheduler_hooks.register_email_post_sync_hooks()
+    assert seen["store_attachment_texts"] is job.queue_new_mail
+    calls: list[str] = []
+
+    async def _fails(account_id: str) -> None:
+        calls.append(account_id)
+        raise RuntimeError("no")
+
+    await scheduler._run_attachment_text_hook(
+        SimpleNamespace(store_attachment_texts=_fails), "acct")
+    assert calls == ["acct"]
+    assert "_run_attachment_text_hook(hooks, account_id)" in inspect.getsource(scheduler)
