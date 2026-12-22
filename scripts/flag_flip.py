@@ -106,6 +106,10 @@ UNMANAGED_ENVS = {
 #: the value turn the feature ON for every org, so the tool refuses both.
 #: Fence: test_flag_flip.py reads the reader.
 EMPTY_MEANS_ALL = frozenset({"ASSISTANT_PROFILE_ORGS"})
+#: The lists that turn a feature OFF for an org (TC-L8, task 6174). Only --add
+#: closes there: --off and --remove open the feature again, so they need the
+#: answer of the owner. Fence: tests/unit/test_team_chats_off_orgs.py.
+OFF_LISTS = frozenset({"TEAM_CHATS_OFF_ORGS"})
 #: How long a flip waits for a deploy that holds the deploy lock.
 LOCK_WAIT_S = float(os.environ.get("FLAG_FLIP_LOCK_WAIT_S", "120"))
 #: The units that read the root .env at start, besides the gateway. A flip
@@ -550,9 +554,9 @@ def flip(a: argparse.Namespace) -> int:
     if key not in names:
         raise Refused(f"{key} is not in acb_common/flag_registry.py. This tool flips per-org flags only")
     # --off and --remove only close a flag, the fail-safe way, so they need no
-    # answer. The answer id is recorded, not checked: the box has no Metorite
+    # answer. For an off list it is --add. The answer id is recorded, not checked: the box has no Metorite
     # token.
-    closing = a.off or a.remove is not None
+    closing = a.add is not None if key in OFF_LISTS else a.off or a.remove is not None
     if key in owner_only and not closing and not (a.owner_approved and ANSWER_RE.fullmatch(a.owner_approved)):
         raise Refused(f"{key} is owner-only (money, identity or a third party). Pass --owner-approved <answer id>")
 

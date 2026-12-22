@@ -34,11 +34,14 @@ If the admin removes the whole group and adds it again, the list of removed peop
 
 ## 4. Turn Team chats off for one company
 
-`TEAM_CHATS_ORGS` is `*` on production since 2026-12-11. The reader is `team_channels/flags.team_chats_allowed`. It reads a comma list of org ids, and `*` opens every org. **The flag has no `*` minus a list.** A value of `*,<org id>` still opens every org.
+`TEAM_CHATS_ORGS` is `*` on production since 2026-12-11. The reader is `team_channels/flags.team_chats_allowed`. It reads a comma list of org ids, and `*` opens every org. A second list, `TEAM_CHATS_OFF_ORGS`, closes one org, and it wins (task 6174). Do not change `TEAM_CHATS_ORGS` for one company.
 
-To exclude one company, replace `*` with the list of every other org id. Use `scripts/flag_flip.sh TEAM_CHATS_ORGS --set "<id>,<id>,..." --task <n>`. Count the org ids with the owner before you run it. A new company then needs an `--add` to get Team chats.
+1. Run `bash scripts/flag_flip.sh TEAM_CHATS_OFF_ORGS --add <org id> --task <n>`. Add `--dry-run` first to see the change. This closes, so it needs no owner answer.
+2. To give Team chats back, run the same command with `--remove <org id> --owner-approved <answer id>`. That is an owner act, because it opens the history again.
 
-The flag reloads with no restart (`docs/flag_reload.md`). The flip is an owner act. Any value other than empty is OWNER-ONLY, so the command needs `--owner-approved <answer id>`.
+The flag reloads with no restart (`docs/flag_reload.md`).
+
+**Connect WhatsApp stops too.** The door answers a signed 404, and the service drops each new message of that company. Those messages do not come back, and the page shows no hole for them. Tell the company first. To keep the messages, do not use this list.
 
 What the company sees when the flag is off:
 
@@ -47,7 +50,7 @@ What the company sees when the flag is off:
 - The pack `team-chats` hides itself for the org (`tool_packs.hidden_packs`). Mira has no tool to read a group, and a run of that org no longer reads a team chat.
 - The job that finds What happened stops with the reason `off`.
 
-The data stays. A listed org gets it all back when the flag opens again.
+The data stays, and the hourly delete keeps running. The org gets its history back when you take it off the list.
 
 ## 5. Roll back the flag for everybody
 

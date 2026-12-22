@@ -384,6 +384,7 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **Demo 2** | 2 | A promise in the real group reaches My Day, and one tap makes the task | | TC-5, TC-6 | at rung 2 |
 | **TC-L3** | 1 | An admin who reads a group removes the messages of one person, and a later import keeps them out (§5.1). **Built**, no page button | HIGH, migration 732 | TC-2b, TC-5a | 6163 |
 | FO-70a, FO-71a | 3 | The live SIM gives its messages to `ingest_messages` (`front_office_apps.md` §10, §7.10 here) | HIGH | TC-2a | 4484, 4485 |
+| **TC-L8** | 1 | Turn Team chats off for one company while it is on for everybody (`TEAM_CHATS_OFF_ORGS`, §10). **Built** | STANDARD | TC-2b | 6174 |
 | **TC-WA-0 to TC-WA-3** | 3 | Connect WhatsApp from the app, for every company (§7.12, D272) | HIGH | FO-70a | 6218, 4485 |
 | **TC-8** | 3 | Voice notes as text, and a hole that shows on the page (§7.11) | HIGH | FO-71a | 6167 |
 | **Demo 3** | 3 | A message in a real group shows in Metorite within a minute | | TC-8 | at rung 3 |
@@ -922,6 +923,7 @@ The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn th
 ## 10. Owner acts
 
 - The flip of `TEAM_CHATS_ORGS` on production, with the box named.
+- To take a company off `TEAM_CHATS_OFF_ORGS` (TC-L8, task 6174). That list closes Team chats for one company while `TEAM_CHATS_ORGS` is `*`. It wins, also for Connect WhatsApp. To add a company closes, so support does it (`docs/team_chats_runbook.md` §4).
 - One exported group for Demo 1.
 - The company SIM for rung 3 (task 5112).
 - The flip of `TEAM_CHATS_CONNECT_ORGS` to `*`, the first start of the service unit, and the move of the device that the owner paired on 2026-12-12 (§7.12, D272).

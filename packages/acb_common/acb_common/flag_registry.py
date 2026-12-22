@@ -3429,6 +3429,18 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_team_chats_r8.py, tests/unit/test_flag_reload.py.
     team_chats_orgs: str = ""
 
+    # ── Team chats off for one company (TC-L8, task 6174) ───────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty closes no
+    # org, the default. An org on this list has no Team chats and no Connect
+    # WhatsApp, also when TEAM_CHATS_ORGS is `*`. The data stays. The one
+    # reader is `gateway.team_channels.flags.team_chats_allowed`. A SIGHUP
+    # reload applies a change (`docs/flag_reload.md`). Only the owner takes an
+    # org OFF this list, because that opens the history again (`work_plan.md`
+    # §6 D4). An `--add` closes, so it needs no answer. Fences:
+    # tests/unit/test_team_chats_off_orgs.py, tests/unit/test_flag_reload.py.
+    team_chats_off_orgs: str = ""
+
     # ── The teams of Projects (WS-39 T-1, task 2532) ────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -3778,6 +3790,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     subagent_data_tools_orgs
     team_channels_orgs
     team_chats_connect_orgs
+    team_chats_off_orgs
     team_chats_orgs
     teams_orgs
     today_rule_orgs
