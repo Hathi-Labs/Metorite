@@ -114,7 +114,8 @@ class TestTheAllowlist:
     def test_the_keys_are_the_spec_s(self) -> None:
         assert prefs.PREF_KEYS == ("mutes", "open_in_app", "corrections",
                                    "hide_push_details", "push_prompt", "rule_mutes",
-                                   "block_notify", "setup", "calendar_offer_later")
+                                   "block_notify", "setup", "calendar_offer_later",
+                                   "team_digest_line_off")
         assert set(prefs._CLEAN) == set(prefs.PREF_KEYS)
 
     @pytest.mark.parametrize("body", [
@@ -541,3 +542,89 @@ class TestCalendarOfferLater:
         out = prefs.stored_prefs({"calendar_offer_later": ["google:a@b.test", "bad", 3,
                                                             "OUTLOOK:A@B.TEST"]})
         assert out["calendar_offer_later"] == ["google:a@b.test", "outlook:a@b.test"]
+
+
+# ── CH-TEAM-3a (task 6434): the digest line of a member ─────────────────────
+
+
+class _Rows:
+    def __init__(self, rows: list[tuple[str, Any]]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[tuple[str, Any]]:
+        return self._rows
+
+
+class _PrefsRowsDB:
+    """Answers the read of ``digest_lines_off`` with fixed rows."""
+
+    def __init__(self, rows: list[tuple[str, Any]], fail: bool = False) -> None:
+        self.rows = rows
+        self.fail = fail
+        self.sql: list[tuple[str, dict[str, Any]]] = []
+
+    async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _Rows:
+        if self.fail:
+            raise RuntimeError("database away")
+        self.sql.append((str(stmt), dict(params or {})))
+        return _Rows(self.rows)
+
+
+class TestTeamDigestLineOff:
+    """CH-TEAM-3a: ``team_digest_line_off`` is a strict boolean on write, and
+    the digest reader fails closed."""
+
+    @pytest.mark.parametrize("value", [True, False])
+    def test_the_route_takes_the_key_and_reads_it_back(self, fake: _FakeDB,
+                                                       value: bool) -> None:
+        res = _put({"key": "team_digest_line_off", "value": value})
+        assert res.status_code == 200, res.text
+        assert res.json()["team_digest_line_off"] is value
+        [(_, params)] = [w for w in _writes(fake) if "pkey" in w[1]]
+        assert (params["pkey"], json.loads(params["pval"])) == ("team_digest_line_off", value)
+        assert res.json()["corrections"] == ["Acme mail never needs me"]
+        fake.row = {"team_digest_line_off": value}
+        assert _client(_user()).get("/shell/feed/prefs").json() == {
+            "team_digest_line_off": value}
+
+    @pytest.mark.parametrize("value", [1, 0, "true", "false", None, [], {}])
+    def test_the_write_takes_a_strict_boolean(self, fake: _FakeDB, value: Any) -> None:
+        res = _put({"key": "team_digest_line_off", "value": value})
+        assert res.status_code == 422, res.text
+        assert fake.sql == []
+
+    @pytest.mark.parametrize("value", [True, "true", "TRUE ", "1", 1, 1.0, 2, "yes", "on"])
+    def test_each_truthy_spelling_hides_the_line(self, value: Any) -> None:
+        assert prefs.digest_line_off({"team_digest_line_off": value}) is True
+        assert prefs.digest_line_off(json.dumps({"team_digest_line_off": value})) is True
+
+    @pytest.mark.parametrize("raw", [
+        None, "", "not json", [], 5, {}, {"team_digest_line_off": False},
+        {"team_digest_line_off": 0}, {"team_digest_line_off": "false"},
+        {"team_digest_line_off": None}, {"team_digest_line_off": ["true"]},
+        {"other": True},
+    ])
+    def test_no_explicit_true_keeps_the_line(self, raw: Any) -> None:
+        assert prefs.digest_line_off(raw) is False
+
+    async def test_one_true_under_any_spelling_hides_the_line(self) -> None:
+        db = _PrefsRowsDB([("ana@alpha.example", {"team_digest_line_off": False}),
+                           ("ana@alpha.example", {"team_digest_line_off": "true"}),
+                           ("ben@alpha.example", {"team_digest_line_off": False}),
+                           ("cy@alpha.example", "not json")])
+        off = await prefs.digest_lines_off(
+            db, ["Ana@Alpha.example", "ben@alpha.example", "cy@alpha.example"])
+        assert off == frozenset({"ana@alpha.example"})
+        [(sql, params)] = db.sql
+        assert "organization_id = " in sql and "lower(user_id) = ANY" in sql
+        assert params == {"uids": ["ana@alpha.example", "ben@alpha.example",
+                                   "cy@alpha.example"]}
+
+    async def test_a_read_error_raises_so_the_digest_hides_each_line(self) -> None:
+        with pytest.raises(RuntimeError):
+            await prefs.digest_lines_off(_PrefsRowsDB([], fail=True), ["ana@alpha.example"])
+
+    async def test_no_member_reads_nothing(self) -> None:
+        db = _PrefsRowsDB([])
+        assert await prefs.digest_lines_off(db, ["", "  "]) == frozenset()
+        assert db.sql == []
