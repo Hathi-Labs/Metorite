@@ -72,6 +72,8 @@ export interface CandidateForm {
   /** The lower-case email of the owner, a member, or "" for nobody. */
   owner: string;
   ownerName: string;
+  /** The email in the open box of another owner, not taken yet. No box is open when it is undefined. Never a stored field. */
+  ownerTyped?: string;
   stage: Stage;
   stageSince: string;
   joiningDate: string;
@@ -243,6 +245,9 @@ export function newOpening(): OpeningForm {
   return { title: "", team: "", location: "", status: "open", seats: "1", targetDate: "", files: [] };
 }
 
+/** The words of an owner email that is not whole. */
+export const OWNER_EMAIL_PROBLEM = "Enter a whole email, such as name@company.in, or choose another owner in the list.";
+
 /** What stops a candidate from being saved: a field key to its words. Empty means it can go. */
 export function candidateProblems(form: CandidateForm): Record<string, string> {
   const out: Record<string, string> = {};
@@ -251,6 +256,7 @@ export function candidateProblems(form: CandidateForm): Record<string, string> {
   if (form.email.trim() && !emailOf(form.email)) out.email = "Enter an email such as name@company.in, or leave it empty.";
   if (form.phone.trim() && !phoneOf(form.phone)) out.phone = "Enter ten digits, or a number that starts with + and the country code.";
   if (!form.opening) out.opening = "Choose the opening.";
+  if (form.ownerTyped !== undefined && !emailOf(form.ownerTyped)) out.owner = OWNER_EMAIL_PROBLEM;
   return out;
 }
 
@@ -296,11 +302,14 @@ export function candidatePlan(form: CandidateForm, now: number): Plan {
     source: form.source || null, resume: filesValue(form.files),
   };
   if (form.id) return { action: "object:candidate.update", args: { id: form.id, data } };
+  // A whole email in the open box is the owner that the member wants, also with no press on "Use this email".
+  const typed = emailOf(form.ownerTyped ?? "");
+  const owner = typed ?? form.owner;
   return {
     action: "object:candidate.create",
     args: {
       data: filled({
-        ...data, owner: form.owner || null, owner_name: form.owner ? orNull(form.ownerName) : null, stage: "applied",
+        ...data, owner: owner || null, owner_name: owner ? (typed ?? orNull(form.ownerName)) : null, stage: "applied",
         stage_since: isoTime(now), added_by: orNull(form.addedBy), added_by_email: orNull(form.addedByEmail), added_at: isoTime(now),
       }),
     },
@@ -529,6 +538,18 @@ function basis(form: CandidateForm | OpeningForm): string {
  */
 export function changedSince<T extends CandidateForm | OpeningForm>(read: T, fresh: T | null): boolean {
   return !fresh || basis(read) !== basis(fresh);
+}
+
+/** A part of the candidate page that holds typed text. */
+export type Part = "note" | "offer" | "reject" | "owner";
+const PART_WORDS: Record<Part, string> = { note: "the interview note", offer: "the offer", reject: "the reason", owner: "the owner email" };
+
+/** The words that name each typed text that a page drops, or "" when it drops none. */
+export function notKept(parts: readonly Part[]): string {
+  const names = parts.map((p) => PART_WORDS[p]);
+  if (!names.length) return "";
+  const list = names.length === 1 ? names[0] : [names.slice(0, -1).join(", "), names[names.length - 1]].join(" and ");
+  return [list.charAt(0).toUpperCase(), list.slice(1), " that you typed ", names.length === 1 ? "is" : "are", " not kept."].join("");
 }
 
 /** The id of a record that a create answered: `{ id }` or `{ record: { id } }`. */

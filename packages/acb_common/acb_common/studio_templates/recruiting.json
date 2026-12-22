@@ -43,7 +43,7 @@
       "name": "candidate_note",
       "label": "Interview note or decision",
       "fields": [
-        {"key": "candidate", "type": "relation", "label": "Candidate", "to": "candidate"},
+        {"key": "candidate", "type": "relation", "label": "Candidate", "to": "candidate", "hot": true},
         {"key": "kind", "type": "select", "label": "Kind", "options": ["interview", "offer", "rejection"]},
         {"key": "day", "type": "date", "label": "Day"},
         {"key": "interviewer", "type": "text", "label": "Interviewer"},
@@ -61,9 +61,11 @@
   ],
   "actions": [
     {"id": "find_candidates", "uses": "object:candidate.list"},
+    {"id": "candidate_get", "uses": "object:candidate.get"},
     {"id": "candidate_create", "uses": "object:candidate.create"},
     {"id": "candidate_update", "uses": "object:candidate.update"},
     {"id": "find_openings", "uses": "object:opening.list"},
+    {"id": "opening_get", "uses": "object:opening.get"},
     {"id": "opening_create", "uses": "object:opening.create"},
     {"id": "opening_update", "uses": "object:opening.update"},
     {"id": "find_notes", "uses": "object:candidate_note.list"}

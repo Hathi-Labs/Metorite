@@ -6,7 +6,7 @@ import {
 } from "@cc/ui/blocks";
 import type { StudioDataDoor } from "@cc/ui/blocks";
 
-import { MAX_FILES, openingName, type CandidateForm, type FileItem, type OpeningForm, type OpeningRow, type Person } from "./data";
+import { MAX_FILES, OWNER_EMAIL_PROBLEM, openingName, type CandidateForm, type FileItem, type OpeningForm, type OpeningRow, type Person } from "./data";
 import { OPENING_STATUSES, SOURCES, emailOf, type OpeningStatus, type Source } from "./hiring";
 
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -37,24 +37,25 @@ export const OTHER_MEMBER_HINT = "Type the work email of a member of this worksp
 
 /**
  * The owner box: nobody, a member that the app knows, or the email of another member. `onPick` gets the member, or
- * null for nobody. The box of another member asks for a whole email before it calls `onPick`.
+ * null for nobody. The box of another member asks for a whole email before it calls `onPick`. `typed` is the text of
+ * that box, or undefined when it is closed. The parent holds it, so a save or a leave never drops it with no words.
  */
 export function OwnerPicker(props: {
   id: string; value: string; valueName: string; choices: readonly Person[]; disabled?: boolean; onPick: (p: Person | null) => void; pickLabel?: string;
+  typed: string | undefined; onTyped: (text: string | undefined) => void; error?: string;
 }) {
-  const { id, value, valueName, choices, disabled, onPick } = props;
-  const [other, setOther] = useState(false);
-  const [typed, setTyped] = useState("");
+  const { id, value, valueName, choices, disabled, onPick, typed, onTyped } = props;
+  const other = typed !== undefined;
   const [tried, setTried] = useState(false);
   // An owner that the list does not hold still shows, by name.
   const known = value && !choices.some((c) => c.email === value) ? [...choices, { email: value, name: valueName || value }] : choices;
-  const problem = tried && !emailOf(typed) ? "Enter a whole email, such as name@company.in." : undefined;
+  const problem = props.error ?? (tried && !emailOf(typed ?? "") ? OWNER_EMAIL_PROBLEM : undefined);
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <Select value={other ? OTHER : value || NOBODY} disabled={disabled}
         onValueChange={(v) => {
-          if (v === OTHER) { setOther(true); setTried(false); return; }
-          setOther(false);
+          if (v === OTHER) { onTyped(typed ?? ""); setTried(false); return; }
+          onTyped(undefined);
           onPick(v === NOBODY ? null : known.find((c) => c.email === v) ?? null);
         }}>
         <SelectTrigger aria-label="Owner"><SelectValue placeholder="Nobody yet" /></SelectTrigger>
@@ -67,16 +68,14 @@ export function OwnerPicker(props: {
       {other ? (
         <div className="flex min-w-0 flex-col gap-1.5">
           <Label htmlFor={id}>Email of the member</Label>
-          <div className="flex min-w-0 gap-2">
-            <Input id={id} type="email" value={typed} placeholder="name@company.in" autoComplete="off" disabled={disabled}
-              onChange={(e) => setTyped(e.target.value)} {...errorProps(id, problem)} />
-            <Button variant="secondary" size="sm" disabled={disabled}
+          <div className="flex min-w-0 flex-wrap gap-2">
+            <Input id={id} type="email" className="min-w-0 flex-1 basis-40" value={typed} placeholder="name@company.in" autoComplete="off" disabled={disabled}
+              onChange={(e) => onTyped(e.target.value)} {...errorProps(id, problem)} />
+            <Button variant="secondary" size="sm" className="shrink-0" disabled={disabled}
               onClick={() => {
                 setTried(true);
-                const email = emailOf(typed);
+                const email = emailOf(typed ?? "");
                 if (!email) return;
-                setOther(false);
-                setTyped("");
                 setTried(false);
                 onPick({ email, name: email });
               }}>
@@ -205,7 +204,8 @@ export function CandidateEditor(props: EditorProps<CandidateForm> & { choices: r
             <div className="@[44rem]:col-span-2">
               <Field id="c-owner" label="Owner">
                 <OwnerPicker id="c-owner-email" value={form.owner} valueName={form.ownerName} choices={choices}
-                  onPick={(p) => onChange((f) => ({ ...f, owner: p?.email ?? "", ownerName: p?.name ?? "" }))} />
+                  typed={form.ownerTyped} onTyped={(text) => onChange((f) => ({ ...f, ownerTyped: text }))} error={problems.owner}
+                  onPick={(p) => onChange((f) => ({ ...f, owner: p?.email ?? "", ownerName: p?.name ?? "", ownerTyped: undefined }))} />
               </Field>
             </div>
           )}

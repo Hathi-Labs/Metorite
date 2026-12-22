@@ -7,9 +7,10 @@ import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
   MAX_FILES, NO_VIEWER, afterPlan, candidateFormOf, candidatePlan, candidateProblems, candidateRowOf, changedSince, createdId, isMine,
-  joiningText, movePlan, newCandidate, newKey, newOpening, notePlan, notesOf, offerPlan, openingChoices, openingFormOf, openingName,
+  joiningText, movePlan, newCandidate, newKey, newOpening, notKept, notePlan, notesOf, offerPlan, openingChoices, openingFormOf, openingName,
   openingPlan, openingProblems, openingRowOf, openingRowOfForm, openingStatusPlan, ownerChoices, ownerPlan, rejectPlan, rowOf, viewerEmail,
-  type Author, type CandidateForm, type CandidateRow, type NoteDraft, type OfferDraft, type OpeningForm, type OpeningRow, type Person, type Plan,
+  type Author, type CandidateForm, type CandidateRow, type NoteDraft, type OfferDraft, type OpeningForm, type OpeningRow, type Part, type Person,
+  type Plan,
 } from "./data";
 import { CandidateEditor, OpeningEditor, plural } from "./editor";
 import {
@@ -17,7 +18,7 @@ import {
   seatsOf, seatsText, stageOf, stageText, summaryOf, timeOf, type OpeningStatus, type Stage,
 } from "./hiring";
 import { copyOfOpening, isSampleId, sampleCandidates, sampleOpenings } from "./samples";
-import { CandidateView, OpeningView, type Panel, type Part } from "./view";
+import { CandidateView, OpeningView, type Panel } from "./view";
 
 /** The most pages that one read takes: 20 pages of 100 rows. */
 const MAX_PAGES = 20;
@@ -45,6 +46,18 @@ async function readCandidate(door: StudioDataDoor, record: Row): Promise<Candida
   const filter = [{ field: "candidate", op: "eq", value: String(record.id) }];
   const { rows } = await readPages(door, "object:candidate_note.list", { filter });
   return candidateFormOf(record, notesOf(rows));
+}
+
+/** One record by its id, also one that the 2,000 rows of the list leave out. Null when the store does not hold it. */
+async function readRecord(door: StudioDataDoor, object: "candidate" | "opening", id: string): Promise<Row | null> {
+  try {
+    const rows = await door.read({ action: ["object:", object, ".get"].join(""), args: { id } });
+    return rows.find((r) => String(r.id) === id) ?? null;
+  } catch (e) {
+    // The door says that a record is gone in words only. Any other failure is a failed read.
+    if (e instanceof Error && /record is gone/i.test(e.message)) return null;
+    throw e;
+  }
 }
 
 /** All records of the last read. */
@@ -90,7 +103,8 @@ function notSaved(message: string | undefined, what: string): Notice {
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const NO_DRAFTS: Record<Part, boolean> = { note: false, offer: false, reject: false };
+const NO_DRAFTS: Record<Part, boolean> = { note: false, offer: false, reject: false, owner: false };
+const partsOf = (d: Record<Part, boolean>): Part[] => (Object.keys(d) as Part[]).filter((p) => d[p]);
 const ANY = "all";
 type PageId = "pipeline" | "mine" | "openings";
 
@@ -102,6 +116,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const [records, setRecords] = useState<Records | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  // True after the first read that worked. Before it, the page does not know which openings exist.
+  const [loaded, setLoaded] = useState(false);
   // The names of what the store holds more of than one read takes.
   const [capped, setCapped] = useState<string[]>([]);
   const [page, setPage] = useState<PageId>("pipeline");
@@ -117,6 +133,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   // Which parts of the candidate page hold typed text that is not saved yet.
   const [drafts, setDrafts] = useState(NO_DRAFTS);
   const [notice, setNotice] = useState<Notice | null>(null);
+  // True only while one write waits for its card. `busy` is also true while the page reads before and after it.
+  const [waiting, setWaiting] = useState(false);
   const [slow, setSlow] = useState(false);
   const [changes, setChanges] = useState(0);
   // A file that the page picks or uploads now. The save waits for it, so a record never goes without its file.
@@ -128,9 +146,14 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const openRun = useRef(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  const run = (plan: Plan) => {
+  const run = async (plan: Plan) => {
     if (!door.sample) setChanges((n) => n + 1);
-    return door.run(plan.action, plan.args);
+    setWaiting(true);
+    try {
+      return await door.run(plan.action, plan.args);
+    } finally {
+      setWaiting(false);
+    }
   };
   const [q, setQ] = useState("");
   const [openingFilter, setOpeningFilter] = useState(ANY);
@@ -152,6 +175,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       const fresh = { candidates: candidates.rows, openings: openings.rows };
       setCapped([candidates.more ? "candidates" : "", openings.more ? "openings" : ""].filter(Boolean));
       setRecords(fresh);
+      setLoaded(true);
       setFailed(null);
       return fresh;
     } catch (e) {
@@ -172,13 +196,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   }, [notice]);
   // A write on the live app waits for the member to approve its card, under the app. After a moment the page says so.
   useEffect(() => {
-    if (!busy || door.sample) {
+    if (!waiting || door.sample) {
       setSlow(false);
       return;
     }
     const t = setTimeout(() => setSlow(true), 1200);
     return () => clearTimeout(t);
-  }, [busy, door]);
+  }, [waiting, door]);
 
   const real = useMemo(() => (records?.candidates ?? []).map(candidateRowOf), [records]);
   const realOpenings = useMemo(() => (records?.openings ?? []).map(openingRowOf), [records]);
@@ -192,7 +216,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   // The owner box offers real members only: the viewer and the owners of real candidates, never a made-up sample person.
   const choices = useMemo(() => ownerChoices(real, me), [real, me]);
   const openingById = useMemo(() => new Map(openings.map((o) => [o.id, o])), [openings]);
-  const jobOf = useCallback((r: { opening: string }) => openingById.get(r.opening)?.title || "No opening", [openingById]);
+  const jobOf = useCallback((r: { opening: string }) => openingById.get(r.opening)?.title || (r.opening ? "Opening not found" : "No opening"), [openingById]);
 
   // "Mine" fails closed: with no email, the page cannot tell which candidate is the viewer's, so it shows none.
   const mine = useMemo(() => rows.filter((r) => isActive(r.stage) && isMine(r, me)), [rows, me]);
@@ -219,7 +243,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   // ── open and leave ─────────────────────────────────────────────────────────
   const sample = !!open && isSampleId(open.form.id);
   const dirty = !!open && open.mode === "edit" && !same(open.form, open.before);
-  const drafting = drafts.note || drafts.offer || drafts.reject;
+  const drafting = partsOf(drafts).length > 0;
   const onDraft = useCallback((part: Part, typed: boolean) => setDrafts((d) => (d[part] === typed ? d : { ...d, [part]: typed })), []);
 
   /** Stop the wait for a file. Its file reaches no record, also when the upload ends later. */
@@ -284,6 +308,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (words) setNotice(words);
   };
   const startCandidate = (opening = "") => {
+    if (!loaded) return;
     turn();
     if (!myEmail) {
       setNotice({ tone: "error", title: "You cannot add a candidate here", text: NO_VIEWER });
@@ -330,26 +355,27 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   };
 
   // ── the writes ─────────────────────────────────────────────────────────────
-  /** Read one record of the last list again, with the notes of a candidate. Null when it is gone. */
-  const readShown = async (kind: Open["kind"], id: string, from: Records): Promise<Shown | null> => {
-    if (kind === "opening") {
-      const record = from.openings.find((r) => String(r.id) === id);
-      return record ? { kind, form: openingFormOf(record) } : null;
-    }
-    const record = from.candidates.find((r) => String(r.id) === id);
+  /** Read one record again by its id, with the notes of a candidate. Null when it is gone. */
+  const readShown = async (kind: Open["kind"], id: string): Promise<Shown | null> => {
+    const record = await readRecord(door, kind, id);
+    if (kind === "opening") return record ? { kind, form: openingFormOf(record) } : null;
     return record ? { kind, form: await readCandidate(door, record) } : null;
   };
 
   /**
    * Show a record after the write `at`, or the list when it is gone. The member can open another record while the card
    * waits, and the end of the write must not replace it. A leave question of before is out of date. A move on the
-   * board starts with nothing open (`opened` false), so its end opens nothing.
+   * board starts with nothing open (`opened` false), so its end opens nothing. `keepPanel` leaves the open offer or
+   * reject form with its text, for a new note that lands beside it.
    */
-  const showAfter = (next: Shown | null, kind: Open["kind"], id: string | null, at: number, opened: boolean) => {
-    if (openRun.current === at) { setLeaving(null); setPanel(null); }
+  const showAfter = (next: Shown | null, kind: Open["kind"], id: string | null, at: number, opened: boolean, keepPanel = false) => {
+    const own = openRun.current === at;
+    if (own) setLeaving(null);
+    if (own && !(keepPanel && next)) setPanel(null);
     setOpen((o) => {
-      const stillOpen = (opened && openRun.current === at) || (!!id && o?.mode === "view" && o.kind === kind && o.form.id === id);
-      return !stillOpen ? o : next ? viewOf(next) : null;
+      if (opened && own) return next ? viewOf(next) : null;
+      // The member went away and opened the same record again. With no fresh read, that page stays, with its text.
+      return next && !!id && o?.mode === "view" && o.kind === kind && o.form.id === id ? viewOf(next) : o;
     });
   };
 
@@ -361,24 +387,27 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
    * Each update also names the file field, so the platform keeps the time of the record that its card read, and
    * refuses the write when the record changed before Approve (`record_changed`).
    */
-  const checkFresh = async (before: Shown | null, typed: string, at: number, opened: boolean): Promise<boolean> => {
+  const checkFresh = async (before: Shown | null, edited: string, at: number, opened: boolean): Promise<boolean> => {
     if (!before?.form.id) return true;
     const what = before.kind;
     let current: Shown | null = null;
     try {
-      const fresh = await load();
-      if (!fresh) throw new Error("no read");
-      current = await readShown(what, before.form.id, fresh);
+      current = await readShown(what, before.form.id);
     } catch {
       setNotice({ tone: "error", title: [nameOf(before), "could not be checked"].join(" "), text: "Nothing is saved. Check the connection, then try again." });
       return false;
     }
     if (changedSince<CandidateForm | OpeningForm>(before.form, current?.form ?? null)) {
-      if (openRun.current === at) setBoxVersion((n) => n + 1);
+      // The page goes on with the new record: the note box and the step form start again. The owner box stays with the page.
+      const own = opened && openRun.current === at;
+      const lost = !own ? "" : edited || notKept(partsOf(drafts).filter((p) => p !== "owner" || !current));
+      if (own) setBoxVersion((n) => n + 1);
       showAfter(current, what, before.form.id, at, opened);
       // The member can have another record open by now, so the title names this one.
-      setNotice({ tone: "error", title: [nameOf(before), "changed. Check it, then try again."].join(" "),
-        text: ["Another member changed this", what, "after you opened it. Nothing is saved.", typed].filter(Boolean).join(" ") });
+      setNotice({ tone: "error", title: [nameOf(before), current ? "changed. Check it, then try again." : "is not in the app any more"].join(" "),
+        text: [current ? ["Another member changed this", what, "after you opened it."].join(" ") : ["The store does not hold this", what, "now."].join(" "),
+          "Nothing is saved.", lost].filter(Boolean).join(" ") });
+      void load();
       return false;
     }
     return true;
@@ -386,15 +415,16 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   /**
    * The one way of each write: check the record, send ONE write, read again, and say what happened. `before` is the
-   * record as the page read it, or null for a new one. `typed` says what a stale read drops. `note` empties the note box.
+   * record as the page read it, or null for a new one. `edited` says what a stale read
+   * drops from the editor. `part` is the typed text that the write saves. Each other typed text stays on the page.
    */
-  const write = async (w: { kind: Open["kind"]; before: Shown | null; plan: Plan; typed: string; what: string; done: Notice; opened: boolean; note?: boolean }) => {
+  const write = async (w: { kind: Open["kind"]; before: Shown | null; plan: Plan; edited?: string; what: string; done: Notice; opened: boolean; part?: Part }) => {
     const at = openRun.current;
     setLeaving(null);
     setBusy(true);
     setNotice(null);
     try {
-      if (!(await checkFresh(w.before, w.typed, at, w.opened))) return;
+      if (!(await checkFresh(w.before, w.edited ?? "", at, w.opened))) return;
       const res = await run(w.plan);
       if (!res.ok) {
         setNotice(notSaved(res.message, w.what));
@@ -403,13 +433,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       // The write landed. When the read after it fails, the page closes the record and says so, because what it
       // shows is out of date, and a second save of a new record would make it twice.
       const id = w.before?.form.id ?? createdId(res.data);
-      const fresh = await load();
-      const next = id && fresh ? await readShown(w.kind, id, fresh).catch(() => null) : null;
-      if (w.note && openRun.current === at) setBoxVersion((n) => n + 1);
-      showAfter(next, w.kind, id, at, w.opened);
+      const [next] = await Promise.all([id ? readShown(w.kind, id).catch(() => null) : null, load()]);
+      const own = w.opened && openRun.current === at;
+      if (w.part === "note" && own) setBoxVersion((n) => n + 1);
+      showAfter(next, w.kind, id, at, w.opened, w.part === "note");
       setTried(false);
       setNotice(next ? w.done : { ...w.done, text: [w.done.text, "It is saved, but the page could not read it again. Open it from the list to check it.",
-        w.opened && !w.note && drafts.note ? "The interview note that you typed is not kept." : ""].filter(Boolean).join(" ") });
+        own ? notKept(partsOf(drafts).filter((p) => p !== w.part)) : ""].filter(Boolean).join(" ") });
     } catch {
       if (openRun.current === at) setLeaving(null);
       setNotice({ tone: "error", title: [w.what, "may not be saved"].join(" "), text: "The connection dropped. Open the list to check, then try again." });
@@ -434,7 +464,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     void write({
       kind: open.kind, before, opened: true, what: name,
       plan: open.kind === "candidate" ? candidatePlan(open.form, Date.now()) : openingPlan(open.form),
-      typed: "Your typed edits and the files that you added are not kept. Edit it again if it still needs your change.",
+      edited: "Your typed edits and the files that you added are not kept. Edit it again if it still needs your change.",
       done: { tone: "success", title: [name, "is saved"].join(" ") },
     });
   };
@@ -457,8 +487,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       return;
     }
     if (left <= 0) return;
-    const lost = opened && drafting ? "The text that you typed is not kept. Write it again if it is still needed." : "";
-    void write({ kind: "candidate", before: { kind: "candidate", form }, plan, typed: lost, what: ["The change to", form.name].join(" "), done, opened, note: part === "note" });
+    void write({ kind: "candidate", before: { kind: "candidate", form }, plan, what: ["The change to", form.name].join(" "), done, opened, part });
   };
 
   const author = (at: number): Author => ({ name: me?.name || myEmail, email: myEmail, now: at });
@@ -478,7 +507,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const onOwner = (p: Person | null) => {
     if (!current) return;
     step(current, ownerPlan(current, p),
-      { tone: "success", title: p ? [current.name, "is now with", p.name || p.email].join(" ") : [current.name, "has no owner now"].join(" ") }, true);
+      { tone: "success", title: p ? [current.name, "is now with", p.name || p.email].join(" ") : [current.name, "has no owner now"].join(" ") }, true, "owner");
   };
   const onNote = (d: NoteDraft) => {
     if (current) step(current, notePlan(current, d, today, author(Date.now())), { tone: "success", title: "The interview note is added" }, true, "note");
@@ -506,7 +535,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     }
     const plan = openingStatusPlan(form, to);
     if (!plan || !myEmail || left <= 0) return;
-    void write({ kind: "opening", before: { kind: "opening", form }, plan, typed: "", what: ["The change to", form.title].join(" "), done, opened: true });
+    void write({ kind: "opening", before: { kind: "opening", form }, plan, what: ["The change to", form.title].join(" "), done, opened: true });
   };
 
   /**
@@ -541,14 +570,18 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     } finally {
       setBusy(false);
     }
-    if (at === openRun.current) step(form, movePlan(form, to, Date.now()), movedNotice(form, to), false);
+    if (at !== openRun.current) {
+      setNotice({ tone: "error", title: "The card did not move", text: ["You opened another page before", row.name, "loaded, so nothing is saved. Move the card again."].join(" ") });
+      return;
+    }
+    step(form, movePlan(form, to, Date.now()), movedNotice(form, to), false);
   };
 
   // ── the header of the app: the page, or what is open and its actions ────────
   const actions = !open ? (
     page === "openings"
       ? <Button variant="primary" size="sm" icon="Plus" disabled={busy} onClick={() => startOpening(newOpening())}>New opening</Button>
-      : <Button variant="primary" size="sm" icon="Plus" disabled={busy} onClick={() => startCandidate()}>New candidate</Button>
+      : <Button variant="primary" size="sm" icon="Plus" disabled={busy || !loaded} onClick={() => startCandidate()}>New candidate</Button>
   ) : open.mode === "edit" ? (
     <>
       <span role="status" className="hidden text-xs text-muted-foreground @[48rem]:inline">
@@ -592,11 +625,20 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     </Alert>
   ) : null;
 
+  const cappedView = capped.map((what) => (
+    <Alert key={what} icon="Info">
+      <div className="min-w-0">
+        <AlertTitle>{["Only the first 2,000", what, "show"].join(" ")}</AlertTitle>
+        <AlertDescription>{["The app holds more", what, "than one page reads. The counts, the seats, the tiles and the search cover these 2,000 only."].join(" ")}</AlertDescription>
+      </div>
+    </Alert>
+  ));
+
   const head = (
     <>
       {/* New is off while a write runs, so the list says why. */}
       {busy && !door.sample ? (
-        <p role="status" className="text-xs text-muted-foreground">{slow ? "Approve the change in the card under the app. New is off until then." : "Saving the change"}</p>
+        <p role="status" className="text-xs text-muted-foreground">{slow ? "Approve the change in the card under the app. New is off until then." : waiting ? "Saving the change" : "Reading the records. New is off until they load."}</p>
       ) : null}
       {budgetView}
       {noticeView}
@@ -611,14 +653,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           </div>
         </Alert>
       ) : null}
-      {capped.map((what) => (
-        <Alert key={what} icon="Info">
-          <div className="min-w-0">
-            <AlertTitle>{["Only the first 2,000", what, "show"].join(" ")}</AlertTitle>
-            <AlertDescription>{["The app holds more", what, "than one page reads. The counts, the seats, the tiles and the search cover these 2,000 only."].join(" ")}</AlertDescription>
-          </div>
-        </Alert>
-      ))}
+      {cappedView}
       {showSamples ? (
         <Alert icon="Sparkles">
           <div className="flex min-w-0 flex-1 flex-col gap-2 @[48rem]:flex-row @[48rem]:items-center @[48rem]:justify-between">
@@ -907,6 +942,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       ) : null}
       {budgetView}
       {noticeView}
+      {editing || sample ? null : cappedView}
       {open.kind === "candidate" ? (
         open.mode === "edit" ? (
           <CandidateEditor {...pick} form={open.form} problems={problems} busy={busy} choices={choices} openings={openingChoices(realOpenings, open.before?.opening ?? "")}

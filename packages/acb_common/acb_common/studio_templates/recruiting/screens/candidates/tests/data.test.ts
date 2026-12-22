@@ -5,7 +5,7 @@
  */
 import {
   MAX_FILES, afterPlan, averageOf, candidateFormOf, candidatePlan, candidateProblems, candidateRowOf, changedSince, createdId, emptyNote,
-  filesOf, isMine, joiningText, movePlan, newCandidate, newOpening, noteProblems, notePlan, notesOf, offerDraftOf, offerOf, offerPlan,
+  filesOf, isMine, joiningText, movePlan, newCandidate, newOpening, notKept, noteProblems, notePlan, notesOf, offerDraftOf, offerOf, offerPlan,
   offerProblems, openingChoices, openingFormOf, openingName, openingPlan, openingProblems, openingRowOf, openingRowOfForm, openingStatusPlan,
   ownerChoices, ownerPlan, reasonProblem, rejectPlan, rejectionOf, rowOf,
   type CandidateForm, type FileItem, type Note, type NoteDraft, type OpeningForm,
@@ -47,6 +47,22 @@ export default function dataTests({ test, expect }: TestKit): void {
       stage_since: isoTime(NOW), added_by: "Asha Kulkarni", added_by_email: "asha@example.in", added_at: isoTime(NOW),
     });
     expect("resume" in args(candidatePlan({ ...newCandidate(ASHA, "o1"), name: "Neha" }, NOW)).data).toBe(false);
+  });
+
+  test("an owner email in the open box is taken when it is whole, and stops the save when it is not", () => {
+    const form = { ...newCandidate(ASHA, "o1"), name: "Neha" };
+    const data = args(candidatePlan({ ...form, ownerTyped: " Ravi@Example.in " }, NOW)).data;
+    expect([data.owner, data.owner_name, "ownerTyped" in data]).toEqual(["ravi@example.in", "ravi@example.in", false]);
+    expect(Object.keys(candidateProblems({ ...form, ownerTyped: "ravi@" }))).toEqual(["owner"]);
+    expect(Object.keys(candidateProblems({ ...form, ownerTyped: "" }))).toEqual(["owner"]);
+    expect(candidateProblems({ ...form, ownerTyped: "ravi@example.in" })).toEqual({});
+    expect(candidateProblems(form)).toEqual({});
+  });
+
+  test("the words name each typed text that a page drops", () => {
+    expect(notKept([])).toBe("");
+    expect(notKept(["note"])).toBe("The interview note that you typed is not kept.");
+    expect(notKept(["note", "offer", "owner"])).toBe("The interview note, the offer and the owner email that you typed are not kept.");
   });
 
   test("a save of a candidate names the resume, and never the stage or the owner", () => {

@@ -8,7 +8,7 @@ import type { StudioDataDoor } from "@cc/ui/blocks";
 
 import {
   averageOf, emptyNote, interviewsOf, isMine, noteProblems, offerDraftOf, offerOf, offerProblems, openingName, reasonProblem, rejectionOf,
-  type CandidateForm, type CandidateRow, type FileItem, type NoteDraft, type OfferDraft, type OpeningForm, type OpeningRow, type Person,
+  type CandidateForm, type CandidateRow, type FileItem, type NoteDraft, type OfferDraft, type OpeningForm, type OpeningRow, type Part, type Person,
 } from "./data";
 import { Field, OwnerPicker, errorProps, plural } from "./editor";
 import {
@@ -18,12 +18,10 @@ import {
 
 /** The words where a member can expect a mail: the app sends none. */
 export const NO_MAIL_OFFER = "This app sends no mail and no message. Send the offer from your own mail, and record it here, so the team knows what you offered.";
-export const NO_MAIL_REJECT = "This app sends no mail and no message. Tell the candidate from your own mail or phone. The reason below is for the team only.";
+export const NO_MAIL_REJECT = "This app sends no mail and no message. Tell the candidate from your own mail or phone.";
 
 /** The two forms of a step that needs more words. */
 export type Panel = "offer" | "reject" | null;
-/** A part of the page that holds typed text. The page asks before it drops one. */
-export type Part = "note" | "offer" | "reject";
 
 export const rupees = (paise: number) => formatMoney({ minor: paise, currency: "INR" }, { compact: false });
 
@@ -85,7 +83,7 @@ export function CandidateView(props: CandidateProps) {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <CardTitle>{form.name || "No name yet"}</CardTitle>
-              <CardDescription className="mt-1">{[opening ? openingName(opening) : "No opening", sourceLabel(form.source)].filter(Boolean).join(" · ")}</CardDescription>
+              <CardDescription className="mt-1">{[opening ? openingName(opening) : form.opening ? "Opening not found" : "No opening", sourceLabel(form.source)].filter(Boolean).join(" · ")}</CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {props.sample ? <Badge variant="outline">Sample</Badge> : null}
@@ -117,7 +115,7 @@ export function CandidateView(props: CandidateProps) {
             <AlertTitle>{["Rejected on", dayText(rejection.day)].join(" ")}</AlertTitle>
             <AlertDescription>
               <span className="whitespace-pre-line break-words">{rejection.body}</span>
-              <span className="mt-1 block text-xs">{["Written by", [rejection.author || "a member", ". Only this page shows the reason."].join("")].join(" ")}</span>
+              <span className="mt-1 block text-xs">{["Written by", [rejection.author || "a member", ". Each member who can open this app can read the reason."].join("")].join(" ")}</span>
             </AlertDescription>
           </div>
         </Alert>
@@ -141,6 +139,10 @@ function StepCard(props: CandidateProps) {
   const off = busy || !canWrite || !!block;
   const next = nextStage(form.stage);
   const full = seats.full && form.stage !== "hired";
+  // The email in the box of another owner. It lives here, so an open offer form does not drop it. It goes when the owner changes.
+  const [ownerTyped, setOwnerTyped] = useState<string | undefined>(undefined);
+  useEffect(() => setOwnerTyped(undefined), [form.owner]);
+  useDraft("owner", !!ownerTyped?.trim(), props.onDraft);
   return (
     <Card role="region" aria-label="Next step">
       <CardHeader>
@@ -171,7 +173,9 @@ function StepCard(props: CandidateProps) {
         </CardContent>
       ) : null}
       {panel === "offer" ? <OfferForm {...props} /> : panel === "reject" ? <RejectForm {...props} /> : (
-        <CardContent className="grid gap-4 @[48rem]:grid-cols-[minmax(0,1fr)_16rem_16rem] @[48rem]:items-end">
+        <CardContent className={ownerTyped === undefined
+          ? "grid gap-4 @[48rem]:grid-cols-[minmax(0,1fr)_16rem_16rem] @[48rem]:items-end"
+          : "grid items-start gap-4 @[48rem]:grid-cols-[minmax(0,1fr)_16rem_16rem]"}>
           <div className="flex flex-wrap items-center gap-2">
             {next ? (
               <Button variant="primary" size="sm" icon={next === "hired" ? "Check" : "ArrowRight"} loading={busy} disabled={off}
@@ -197,7 +201,8 @@ function StepCard(props: CandidateProps) {
                 <Button variant="text" size="sm" disabled={off} onClick={() => props.onOwner({ email: me.email, name: me.name || me.email })}>Assign to me</Button>
               ) : null}
             </div>
-            <OwnerPicker id="w-owner-email" value={form.owner} valueName={form.ownerName} choices={choices} disabled={off} pickLabel="Make the owner" onPick={props.onOwner} />
+            <OwnerPicker id="w-owner-email" value={form.owner} valueName={form.ownerName} choices={choices} disabled={off} pickLabel="Make the owner"
+              typed={ownerTyped} onTyped={setOwnerTyped} onPick={(p) => { if (p?.email === form.owner) setOwnerTyped(undefined); else props.onOwner(p); }} />
           </div>
         </CardContent>
       )}
@@ -238,7 +243,7 @@ function OfferForm(props: CandidateProps) {
             <Input id="of-joins" type="date" min={today} value={d.joiningDate} onChange={(e) => set({ joiningDate: e.target.value })} {...errorProps("of-joins", problems.joiningDate)} />
           </Field>
           <div className="@[44rem]:col-span-2">
-            <Field id="of-note" label="Terms or a note" error={problems.note} hint="Optional. For the team only.">
+            <Field id="of-note" label="Terms or a note" error={problems.note} hint="Optional. Each member who can open this app can read the offer. The lists do not show it.">
               <Textarea id="of-note" rows={2} value={d.note} onChange={(e) => set({ note: e.target.value })} {...errorProps("of-note", problems.note)} />
             </Field>
           </div>
@@ -266,7 +271,7 @@ function RejectForm(props: CandidateProps) {
     <fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0" aria-label="The rejection">
       <CardContent className="flex flex-col gap-3">
         <NoMail text={NO_MAIL_REJECT} />
-        <Field id="re-reason" label="Why" error={problem} hint="Only the page of this candidate shows it. The lists and the search do not.">
+        <Field id="re-reason" label="Why" error={problem} hint="Each member who can open this app can read the reason. The lists do not show it.">
           <Textarea id="re-reason" rows={3} value={reason} placeholder="Write facts about the job, not about the person" onChange={(e) => setReason(e.target.value)} {...errorProps("re-reason", problem)} />
         </Field>
       </CardContent>
@@ -310,7 +315,7 @@ function Interviews(props: CandidateProps) {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <CardTitle>Interview notes</CardTitle>
-            <CardDescription className="mt-1">{notes.length ? "The first interview comes first. Only this page shows the notes and the scores." : "Nobody wrote a note yet. Add one after each interview."}</CardDescription>
+            <CardDescription className="mt-1">{notes.length ? "The first interview comes first. Each member who can open this app can read the notes and the scores. The lists do not show them." : "Nobody wrote a note yet. Add one after each interview. Each member who can open this app can read it."}</CardDescription>
           </div>
           {average !== null ? (
             <div className="flex items-baseline gap-2">
