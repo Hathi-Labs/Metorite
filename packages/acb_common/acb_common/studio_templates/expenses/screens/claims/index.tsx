@@ -287,7 +287,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (changedSince(open.before, now)) {
       if (openRun.current === at) setLeaving(null);
       setOpen((o) => (!stillOpen(o, open.form.id ?? null, at) ? o : now ? { mode: "view", form: now, before: now } : null));
-      setNotice({ tone: "error", title: "This claim changed. Check it, then try again.",
+      setNotice({ tone: "error", title: `Claim ${open.form.number} changed. Check it, then try again.`,
         text: open.mode === "edit"
           ? "Another member changed or decided it after you opened it. Nothing is saved, and your edits are not kept. Receipts that you added are not kept either. Edit it again if it still needs your change."
           : "Another member changed or decided it after you opened it. Nothing is saved." });
@@ -330,6 +330,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
         ? { tone: "success", title: `Claim ${form.number} is sent for approval`, text: "Another person approves it on the Approvals page." }
         : { tone: "success", title: `Claim ${form.number} is saved` });
     } catch {
+      if (openRun.current === at) setLeaving(null);
       setNotice({ tone: "error", title: `Claim ${form.number} may not be saved`, text: "The connection dropped. Open the list to check, then try again." });
     } finally {
       setBusy(false);
@@ -360,6 +361,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       await reopen(next.id ?? null, at);
       setNotice(done);
     } catch {
+      if (openRun.current === at) setLeaving(null);
       setNotice({ tone: "error", title: "The decision may not be saved", text: "The connection dropped. Open the list to check, then try again." });
     } finally {
       setBusy(false);
@@ -574,6 +576,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <>
       {budgetView}
       {noticeView}
+      {/* New is off while a write runs, so the list says why. */}
+      {busy ? (
+        <p role="status" className="text-xs text-muted-foreground">{slow ? "Approve the change in the card under the app. New is off until then." : "Saving the change"}</p>
+      ) : null}
       {failedView}
       {cappedView}
       {sampleBanner}
