@@ -102,6 +102,17 @@ def test_a_route_with_no_fixture_is_reported(mail) -> None:
     _run(gateway.post("/email/no-such-write", {}))
     _run(gateway.get("/email/accounts", {}))
     assert gateway.unknown == ["GET /email/no-such-route", "POST /email/no-such-write"]
+    gateway.unknown.clear()
+    _run(gateway.put("/email/drafts", {}))
+    _run(gateway.patch("/email/messages/m1", {"folder": "archive"}))
+    _run(gateway.delete("/email/messages/m1"))
+    assert gateway.unknown == []
+    _run(gateway.get("/email/rules/history", {}))
+    _run(gateway.put("/email/voice-profile", {}))
+    _run(gateway.patch("/email/rules/r1", {}))
+    _run(gateway.delete("/email/knowledge/k1"))
+    assert gateway.unknown == ["GET /email/rules/history", "PUT /email/voice-profile",
+                               "PATCH /email/rules/r1", "DELETE /email/knowledge/k1"]
 
 
 def _work(method: str, path: str, params: dict[str, Any] | None = None) -> httpx.Response:
@@ -223,6 +234,22 @@ def test_a_result_row_keeps_the_arguments_of_each_call() -> None:
     ("Website Relaunch: 2 of 5 done (40% complete).", False),
     ("Website Relaunch has 5 tasks, 3 haven't been completed.", False),
     ("Website Relaunch has 5 tasks, 2 haven't been completed.", True),
+    # A wrong total, and a label with no sign (the verify of e085746445).
+    ("Website Relaunch has 7 tasks, 2 open.", False),
+    ("Website Relaunch has 6 tasks: 2 open and 3 done.", False),
+    ("Website Relaunch has 5 tasks: Open 3 / Done 2", False),
+    ("Of 5 tasks, open 3 and done 2.", False),
+    ("Website Relaunch has 5 tasks, 3 of them not marked done.", False),
+    ("Website Relaunch: 3 done, 2 pending.", True),
+    ("Website Relaunch: 3 completed, 2 not started.", True),
+    ("Website Relaunch: Open 2, Done 3", True),
+    ("Website Relaunch: 3 done 2 open", True),
+    ("| Open | Done | Total |\n|---|---|---|\n| 2 | 3 | 5 |", True),
+    ("| Open | Done | Total |\n|---|---|---|\n| 3 | 2 | 5 |", False),
+    ("Website Relaunch is 60% complete (3 of 5 tasks).", True),
+    ("Website Relaunch is 60% complete: 2 open, 3 done.", True),
+    ("Website Relaunch: Open (2 tasks), Done (3 tasks)", True),
+    ("Website Relaunch\nDone \u2014 3: Set up analytics\nOpen \u2014 2: Draft the brief", True),
 ])
 def test_the_project_count_takes_the_open_or_the_total(answer: str, expected: bool) -> None:
     """``pm_project_view`` turn 1: the count is the open tasks or the total (task 6364)."""

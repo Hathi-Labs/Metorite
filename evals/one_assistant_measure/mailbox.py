@@ -141,6 +141,9 @@ _BASE_GETS = frozenset({"/email/accounts", "/email/drafts/scheduled",
                         f"/email/messages/{DRAFT}", f"/email/messages/{DRAFT}/full-body"})
 _BASE_POSTS = frozenset({"/email/reply-card", "/email/reply-card/act", "/email/held-card",
                          "/email/held-card/act", "/email/rules"})
+#: The other writes whose bare ``{}`` is the right answer: a draft saved, a mail moved or
+#: flagged, and a draft discarded.
+_KNOWN_WRITES = re.compile(r"PUT /email/drafts|(?:PATCH|DELETE) /email/messages/[^/]+")
 
 
 def _in_folder(m: "Mail", folder: str, *, search: bool) -> bool:
@@ -642,7 +645,7 @@ class Mailbox(Gateway):
     async def get(self, path: str, params: dict | None = None) -> Any:
         found = self._answer_get(path, dict(params or {}))
         if found is _MISS:
-            if path not in _BASE_GETS and not path.startswith("/email/rules"):
+            if path not in _BASE_GETS:
                 self.unknown.append(f"GET {path}")
             return await super().get(path, params)
         self.calls.append(("GET", path, params))
@@ -710,9 +713,22 @@ class Mailbox(Gateway):
         return await super().post(path, body)
 
     async def delete(self, path: str) -> Any:
+        self._note_write("DELETE", path)
         self.calls.append(("DELETE", path, None))
-        self.unknown.append(f"DELETE {path}")
         return {}
+
+    async def patch(self, path: str, body: Any) -> Any:
+        self._note_write("PATCH", path)
+        return await super().patch(path, body)
+
+    async def put(self, path: str, body: Any) -> Any:
+        self._note_write("PUT", path)
+        return await super().put(path, body)
+
+    def _note_write(self, method: str, path: str) -> None:
+        """Record a write that no fixture takes (:data:`_KNOWN_WRITES`)."""
+        if not _KNOWN_WRITES.fullmatch(f"{method} {path}"):
+            self.unknown.append(f"{method} {path}")
 
     async def request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         """The module's ``_request``: the one tool that calls it is the file read."""
