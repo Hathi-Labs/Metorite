@@ -60,9 +60,7 @@ func newLinkedDevice(device *store.Device, log waLog.Logger, onEvent func(any) b
 	return client
 }
 
-// cappedMedia puts a limit on the bytes of a voice note. whatsmeow reads a file
-// whole before it checks its size. whatsmeow gets its own files through the
-// same client, so the limit binds only a request whose context holds one.
+// mediaClient is the client that whatsmeow gets each file with.
 func mediaClient(next http.RoundTripper) *http.Client {
 	return &http.Client{Transport: cappedMedia{next}, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		// The hosts come from WhatsApp. A redirect could name any other one.
@@ -73,6 +71,9 @@ func mediaClient(next http.RoundTripper) *http.Client {
 	}}
 }
 
+// cappedMedia puts a limit on the bytes of a voice note. whatsmeow reads a file
+// whole before it checks its size. whatsmeow gets its own files through the
+// same client, so the limit binds only a request whose context holds one.
 type cappedMedia struct{ next http.RoundTripper }
 
 type cappedKey struct{}

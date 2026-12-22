@@ -103,7 +103,7 @@ It keeps the text of a group message, a caption, the question of a poll, an edit
 
 - A note holds 10 minutes and 16 MB at most. The service reads the claims of the sender, and it cuts the download at the size that the sender claimed. For a note over a limit, it sends `too_long` and no audio.
 - The audio, its key and its path live in memory only. No log and no file gets them.
-- Two notes run at one time, over all devices. Of two notes over 4 MB, one waits. Two notes of 16 MB took 430 MiB in `TestMeasureTwoNotes`. A note of 16 MB beside one of 4 MB took 350 MiB at most.
+- Two notes run at one time, over all devices, and one for each device. So one busy group holds up no other org. Of two notes over 4 MB, one waits. Two notes of 16 MB took 430 MiB in `TestMeasureTwoNotes`. A note of 16 MB beside one of 4 MB took 350 MiB at most.
 - A note never holds a message. A failed note gets no second try, and its message stays a label.
 - A delete that the gateway took ends the fetch of its note.
 - `state.json` counts `voice_sent` and `voice_lost`, with the short code of the last loss in `last_voice_error`.
