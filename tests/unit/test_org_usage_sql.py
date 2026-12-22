@@ -157,12 +157,15 @@ class TestNoContentInTheRead:
 
     def test_a_recurring_copy_is_left_out_of_both_task_reads(self, usage_tree) -> None:
         """Task 6272: both task reads leave a copy out by its durable mark. They
-        never read ``recurrence_id``, which "Stop repeating" clears."""
+        also leave out a task that is newer than its live rule, for a copy
+        that the old gateway made with no mark."""
         consts = _constants(usage_tree)
         for name in ("TASKS_SQL", "LAST_ACTIVE_SQL"):
             sql = consts[name]
             assert sql.count("t.recurrence_copy IS NOT TRUE") == 1, name
-            assert "recurrence_id" not in sql, name
+            assert "r.id = t.recurrence_id" in sql, name
+            assert "r.organization_id = t.organization_id" in sql, name
+            assert "t.created_at > r.created_at" in sql, name
 
 
 class TestTheBuildCount:

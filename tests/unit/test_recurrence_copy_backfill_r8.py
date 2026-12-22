@@ -214,7 +214,8 @@ def test_a_second_run_changes_nothing(migrated) -> None:
     def state() -> list[Any]:
         with migrated.eng.connect() as c:
             return c.execute(text(
-                "SELECT id, recurrence_copy, fields_at, updated_at FROM pm_tasks "
+                # xmin moves on each write of a row, also one that changes nothing.
+                "SELECT id, xmin::text, recurrence_copy, fields_at, updated_at FROM pm_tasks "
                 "ORDER BY id")).all()
 
     before = state()

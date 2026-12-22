@@ -32,9 +32,10 @@ is not a pass.
 | M5 | the company total leaves out the unattributed credits | ``test_g_the_rows_and_the_rest_add_up_to_the_company_total`` |
 | M6 | the window statement loses its ``created_at`` bound | ``test_l_the_window_read_carries_the_org_and_the_window`` |
 | M7 | ``check_task_values`` loses the stamp of task 6270 (run on 2026-12-21) | ``test_n_a_task_of_a_dispatched_run_or_a_sandbox_call_is_not_counted`` |
-| M8 | ``TASKS_SQL`` or ``LAST_ACTIVE_SQL`` loses ``recurrence_copy IS NOT TRUE`` | ``test_a_recurring_copy_is_no_hand_act`` |
+| M8 | ``TASKS_SQL`` or ``LAST_ACTIVE_SQL`` loses ``recurrence_copy IS NOT TRUE`` | ``test_o_a_stopped_or_first_deleted_series_adds_nothing[stop]`` |
 | M9 | ``spawn_successor`` does not write ``recurrence_copy`` | ``test_o_a_stopped_or_first_deleted_series_adds_nothing`` |
 | M10 | ``LAST_ACTIVE_SQL`` loses ``AT TIME ZONE`` | ``test_last_active_is_the_india_day_after_midnight`` |
+| M11 | ``TASKS_SQL`` or ``LAST_ACTIVE_SQL`` loses the probe of the live rule | ``test_a_recurring_copy_is_no_hand_act`` |
 
 ``test_k_two_orgs_never_leak`` is a positive control of FORCE RLS and of the
 org predicates together. A drop of one predicate leaves the other guard, so
@@ -247,7 +248,9 @@ def people(promoted):  # noqa: F811 - a fixture
         weekly = _rule(c, a, proj, _email("weekly"), _ist(60, 10))
         _task(c, a, proj, _email("weekly"), _ist(60, 9), recurrence=weekly)
         _task(c, a, proj, _email("weekly"), _ist(30, 16), recurrence=weekly, copy=True)
-        _task(c, a, proj, _email("weekly"), _ist(0, 16), recurrence=weekly, copy=True)
+        # Task 6272: the old gateway made this copy after migration 794, so it
+        # has no mark. The live rule still names it.
+        _task(c, a, proj, _email("weekly"), _ist(0, 16), recurrence=weekly)
         # The series of `planner`: its first row is today, a hand act.
         planner = _rule(c, a, proj, _email("planner"), _ist(0, 7))
         _task(c, a, proj, _email("planner"), _ist(0, 7), recurrence=planner)

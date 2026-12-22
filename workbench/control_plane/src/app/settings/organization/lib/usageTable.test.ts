@@ -258,6 +258,8 @@ describe("who sees the tab (h)", () => {
     const unread = readErrorText(200, false);
     expect(unread).toContain("cannot read");
     expect(unread).not.toContain("busy");
+    expect(unread).toContain("Reload the page.");
+    expect(unread).not.toContain("Try again.");
     expect(readErrorText(null, true)).toContain("The connection failed.");
     expect(readErrorText(null, true)).toContain("The table shows the last counts.");
   });

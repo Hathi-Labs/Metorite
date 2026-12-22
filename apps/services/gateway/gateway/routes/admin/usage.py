@@ -194,6 +194,11 @@ SELECT lower(m.author_email) AS email_key,
 #: marks each copy with ``recurrence_copy`` (task 6272), and the statement
 #: leaves it out. The mark survives "Stop repeating" and a delete of the
 #: first row. ``IS NOT TRUE`` counts a NULL as no copy.
+#:
+#: The statement also leaves out a task that is newer than its live rule. A
+#: rule is always made after its first task, so such a task is a copy. This
+#: covers a copy that the old gateway made with no mark, between migration 794
+#: and the restart. The primary key of ``pm_recurrences`` serves the probe.
 TASKS_SQL = """
 SELECT lower(t.created_by) AS email_key,
        COUNT(*) AS tasks,
@@ -204,6 +209,10 @@ SELECT lower(t.created_by) AS email_key,
    AND t.source = 'manual'
    AND (CAST(:member AS text) IS NULL OR lower(t.created_by) = CAST(:member AS text))
    AND t.recurrence_copy IS NOT TRUE
+   AND NOT EXISTS (SELECT 1 FROM pm_recurrences r
+                    WHERE r.id = t.recurrence_id
+                      AND r.organization_id = t.organization_id
+                      AND t.created_at > r.created_at)
    AND t.created_at >= :lo
    AND t.created_at < :hi
  GROUP BY lower(t.created_by)
@@ -246,6 +255,10 @@ SELECT a.email_key AS email_key,
            AND (CAST(:member AS text) IS NULL
                 OR lower(t.created_by) = CAST(:member AS text))
            AND t.recurrence_copy IS NOT TRUE
+           AND NOT EXISTS (SELECT 1 FROM pm_recurrences r
+                            WHERE r.id = t.recurrence_id
+                              AND r.organization_id = t.organization_id
+                              AND t.created_at > r.created_at)
            AND t.created_at >= :since
          GROUP BY lower(t.created_by)
         UNION ALL

@@ -35,10 +35,14 @@
 --     not last for the time of the backfill, which takes row locks only.
 --   * The backfill does not SET `updated_at`, so no task looks edited and the
 --     delta feed sends nothing. The trigger of 304 moves `fields_at` of a
---     marked row. A client that holds the current version still writes.
+--     marked row. A client that holds the current version still writes. When
+--     a comment then moves `updated_at`, that client gets 412 once and reads
+--     the task again.
 --   * The old code can make a copy between this file and the restart. That
---     copy stays FALSE. The gap is minutes, and the effect is one day on the
---     report of one member.
+--     copy stays FALSE. The gap can be long: a refused release or a rollback
+--     leaves the old code on this schema. So the report also leaves out a task
+--     that is newer than its live rule. Only a series that is made and then
+--     stopped around such a gap still counts its unmarked copy.
 --
 -- ── Row security ───────────────────────────────────────────────────────────
 --

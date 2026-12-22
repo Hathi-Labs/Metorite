@@ -299,10 +299,12 @@ export function readErrorText(status: number | null, hasReport: boolean): string
     status === null
       ? "The connection failed."
       : status === 200
-        ? "The server sent an answer that this page cannot read. Reload the page to get the latest version."
+        ? "The server sent an answer that this page cannot read."
         : `The server answered ${status}, so it may be busy or restarting.`;
   const now = hasReport ? " The table shows the last counts." : "";
-  return `Could not load the usage counts. ${why}${now} Try again.`;
+  // An old page reads the same answer again, so a 200 needs a reload.
+  const next = status === 200 ? "Reload the page." : "Try again.";
+  return `Could not load the usage counts. ${why}${now} ${next}`;
 }
 
 /**

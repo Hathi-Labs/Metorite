@@ -903,8 +903,11 @@ the slice adds no BFF file. The choices that the text below did not record:
   `recurrence.spawn_successor` keeps the series creator as `created_by` and
   stamps `now()`. So it marks each copy with `pm_tasks.recurrence_copy`, and
   the read leaves a marked row out (task 6272, migration 794). The mark
-  survives "Stop repeating" and a delete of the first row. The migration
-  marked the old copies too.
+  survives "Stop repeating" and a delete of the first row. The read also
+  leaves out a task that is newer than its live rule, for a copy that the
+  old gateway made with no mark. The migration marked each old copy that its
+  rule or its `successor_id` activity still names. An old copy with neither
+  trace still counts.
 - A task that no person made by hand is no hand act (task 6270). A
   dispatched run (`run_agent`) and a sandbox call stamp `agent`, through
   `core.acting_task_source`. So the report does not count these tasks.
