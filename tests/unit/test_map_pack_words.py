@@ -49,6 +49,21 @@ PLACE = (
     "how far is it by road to our Pune office",
     "what is the road distance to the plant?",
     "what is the drive time from the depot to the site",
+    # Task 6440: a map of India, of its states or of its districts. Each one returned None
+    # before, and the model drew the border of India by hand in a file.
+    "today's field staff by circle on an India map",
+    "show field ops on India map",
+    "map of India with our circles",
+    "India map of staff by state",
+    "draw india map",
+    "an Indian map of our ten circles",
+    "show a state map of the staff",
+    "the district map of Kerala",
+    "a karnataka map of our depots",
+    "map of tamil nadu with the field teams",
+    "map of the states with staff counts",
+    "show the bharat map of our circles",
+    "a map of bharat with staff counts",
 )
 
 #: Questions with no place. None may load the pack.
@@ -76,6 +91,11 @@ NO_PLACE = (
     "which route does the bus take",
     "the rate by weight and road class in the price list",
     "how far is our Chennai warehouse from the Bengaluru plant",
+    # Task 6440: a state or India with no map word loads no map.
+    "staff by state in India",
+    "the state of our India business",
+    "map up the fields",
+    "our Indiana office",
 )
 
 
@@ -147,3 +167,40 @@ def test_the_studio_words_load_no_chat_map() -> None:
     """In the Studio a map word asks for a map of a screen (1b-iii)."""
     turn = tp.PackTurn("org-1", "chat-1", "m", 1, (), "add a map of customers", True, surface="studio")
     assert tp._asked_now(turn, tp.MAPS_PACK) is None
+
+
+# ── The always-on map rule (task 6440) ──────────────────────────────────────
+
+#: The rule that reaches each call of an org on MAPS_ORGS: the ``when`` line of the pack.
+RULE = "Never draw a border in a file."
+
+
+def test_the_when_line_is_the_always_on_rule() -> None:
+    """Mutation: drop India or the border rule from the ``when`` line -> red."""
+    when = tp.PACKS[tp.MAPS_PACK].when
+    assert "India, its states and districts" in when and RULE in when
+
+
+def test_the_load_tool_carries_the_rule_where_the_pack_is_offered(monkeypatch) -> None:
+    """The catalog of load_skill_tools holds the rule for an org on MAPS_ORGS, and holds
+    no word of it for an org off the flag. Mutation: drop the line from the catalog -> red."""
+    from acb_common import get_settings
+
+    org = "0f0f0f0f-0000-4000-8000-0000000000b3"
+    s = get_settings()
+    for name, value in (("tool_packs", "*"), ("tool_packs_orgs", "*"), ("maps_orgs", org)):
+        monkeypatch.setattr(s, name, value, raising=False)
+    on = str(getattr(tp.load_tool(tp.loadable(tp.packs_on(org))), "description", ""))
+    assert RULE in on
+    monkeypatch.setattr(s, "maps_orgs", "", raising=False)
+    off = str(getattr(tp.load_tool(tp.loadable(tp.packs_on(org))), "description", ""))
+    assert RULE not in off and "India" not in off
+
+
+def test_the_state_names_come_from_the_regions() -> None:
+    """The names next to "map" are the states of ``map_regions``, and no short code."""
+    from acb_skills.map_regions import STATES
+
+    assert "karnataka" in tp._MAP_STATE_NAMES and "tamil nadu" in tp._MAP_STATE_NAMES
+    assert len(tp._MAP_STATE_NAMES) >= len(STATES)
+    assert not {"up", "j and k", "dnhdd"} & set(tp._MAP_STATE_NAMES)
