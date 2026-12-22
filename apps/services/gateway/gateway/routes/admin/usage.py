@@ -116,7 +116,7 @@ import re
 import unicodedata
 from datetime import date, datetime, timedelta
 from datetime import time as day_time
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
@@ -193,6 +193,42 @@ CSV_HEADINGS: tuple[str, ...] = (
 #: ``test_org_usage_sql.py`` holds the two equal. Only the company line of
 #: the CSV shows a rupee value (D273 point 5).
 RUPEES_PER_CREDIT = Decimal(10)
+
+
+def _intl(x: float, places: int, keep_zeros: bool) -> str:
+    """*x* as ``Intl.NumberFormat("en-IN")`` writes it with at most *places*
+    digits after the point. ICU rounds the SHORTEST decimal text of the
+    double (``repr``, which is the text of JavaScript's ``String(x)``), with a
+    tie away from zero. The exact binary value gives another paisa on about
+    one value in ten. The whole part takes the one Indian grouping,
+    ``number_system.group``. With *keep_zeros*, the fraction keeps all
+    *places* digits, as a currency does.
+    """
+    from acb_common import number_system
+
+    cut = Decimal(repr(x)).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+    whole, _, part = format(abs(cut), "f").partition(".")
+    if not keep_zeros:
+        part = part.rstrip("0")
+    body = number_system.group(Decimal(whole), "indian") + (f".{part}" if part else "")
+    return f"-{body}" if cut < 0 else body
+
+
+def usage_credits_text(credits: Any) -> str:
+    """The credits as the tab writes them: ``formatCredits(Number(credits))``
+    of ``billing.ts``. One digit below 100 for a number with a fraction, and
+    none from 100 (ORG-USAGE-4a)."""
+    x = float(Decimal(str(credits)))
+    places = 1 if abs(x) < 100 and not x.is_integer() else 0
+    return _intl(x, places, keep_zeros=False)
+
+
+def usage_rupees_text(credits: Any) -> str:
+    """The rupee value of *credits* as the tab writes it:
+    ``formatRupees(creditsToRupees(Number(credits)))``. The product is a
+    double, as in the browser, so the card and the tab agree to the paisa."""
+    x = float(Decimal(str(credits))) * float(RUPEES_PER_CREDIT)
+    return f"\u20b9{_intl(x, 2, keep_zeros=True)}"
 
 #: The words of the rest line, as the tab writes them (``restLine``).
 CSV_REST_WORDS = "Credits with no member, or of people who are not on the roster"

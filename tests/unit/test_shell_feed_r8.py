@@ -434,7 +434,7 @@ class TestTheUsageCardOnARealDatabase:
         facts = card["facts"]
         assert facts["start"] == start and facts["end"] == end
         assert facts["used"] >= 1 and facts["members"] >= 3 and facts["questions"] >= 1
-        assert facts["credits"] == "1.5000" and facts["rupees"] == "15.00"
+        assert facts["credits"] == "1.5000" and facts["rupees"] == "15.0000"
         # (b): the seeded people are named by their email, and none reaches the card.
         blob = json.dumps(card, default=str).lower()
         for email in (ME, OTHER, PLANLESS):

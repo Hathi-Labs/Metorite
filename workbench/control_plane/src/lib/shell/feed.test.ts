@@ -1864,7 +1864,7 @@ describe("the usage_week card kind", () => {
     group: "fyi",
     score: 23,
     title: "4 of 6 members used the app last week",
-    why: "31 questions \u00b7 12.5 credits (\u20b9125.00) \u00b7 14 to 20 Dec.",
+    why: "12.5 credits (\u20b9125.00) \u00b7 31 questions \u00b7 14 to 20 Dec.",
     at: "2026-12-20T18:30:00+00:00",
     href: HREF,
     acts: [{ id: "open-usage", label: "Open Usage", class: "A", way: "open", href: HREF }],

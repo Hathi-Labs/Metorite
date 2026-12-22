@@ -33,6 +33,10 @@ went red. Commit first, and restore with ``git checkout``.
   hop waits the door's 5.0 s. ``test_a_slow_console_gives_the_card_with_no_credits``.
 * M8, fix round 1. ``feed_rank.group``: ``usage_week`` reads ``needs_you``.
   ``test_the_brief_never_takes_the_card``.
+* J, fix round 2. ``feed.USAGE_CONSOLE_LIMIT_S = 10.0``.
+  ``test_the_card_limit_is_under_the_provider_budget``.
+* K, fix round 2. ``usage._intl``: cut ``Decimal(x)`` to 2 places half-even.
+  ``test_the_numbers_read_as_the_billing_page_writes_them``.
 """
 
 from __future__ import annotations
@@ -186,8 +190,8 @@ def test_a_an_admin_gets_one_card_on_monday(world) -> None:
     assert card["title"] == "2 of 3 members used the app last week"
     assert card["facts"] == {"start": "2026-12-14", "end": "2026-12-20", "members": 3,
                              "used": 2, "questions": 12, "credits": "12.7500",
-                             "rupees": "127.50"}
-    assert card["why"] == "12 questions \u00b7 12.8 credits (\u20b9127.50) \u00b7 14 to 20 Dec."
+                             "rupees": "127.5000"}
+    assert card["why"] == "12.8 credits (\u20b9127.50) \u00b7 12 questions \u00b7 14 to 20 Dec."
     assert card["expires_at"] == "2026-12-22T00:00:00+05:30"
     assert world.users and world.users[0].email == ME
 
@@ -241,7 +245,7 @@ def test_b_no_credits_gives_no_rupees(world) -> None:
     [card] = _cards(run_feed(_user(*ADMIN)))
     assert card["facts"]["credits"] is None and card["facts"]["rupees"] is None
     assert "\u20b9" not in card["why"]
-    assert card["why"] == "12 questions \u00b7 no credit total \u00b7 14 to 20 Dec."
+    assert card["why"] == "12 questions \u00b7 14 to 20 Dec. No credit total from billing."
 
 
 # ── (c) the flag ────────────────────────────────────────────────────────────
@@ -315,7 +319,7 @@ def test_the_week_of_one_member_reads_in_the_singular(world, monkeypatch) -> Non
     world.credits = {}
     [card] = _cards(run_feed(_user(*ADMIN)))
     assert card["title"] == "1 of 1 member used the app last week"
-    assert card["why"] == "1 question \u00b7 0 credits (\u20b90.00) \u00b7 14 to 20 Dec."
+    assert card["why"] == "0 credits (\u20b90.00) \u00b7 1 question \u00b7 14 to 20 Dec."
 
 
 # ── Fix round 1 ─────────────────────────────────────────────────────────────
@@ -342,7 +346,14 @@ def test_a_slow_console_gives_the_card_with_no_credits(world, monkeypatch) -> No
     assert answer["sources"]["org_usage"] == "ok"
     [card] = _cards(answer)
     assert card["facts"]["credits"] is None and card["facts"]["rupees"] is None
-    assert card["why"] == "12 questions \u00b7 no credit total \u00b7 14 to 20 Dec."
+    assert card["why"] == "12 questions \u00b7 14 to 20 Dec. No credit total from billing."
+
+
+def test_the_card_limit_is_under_the_provider_budget() -> None:
+    """R7: the Console limit of the card stays under the feed's limit of a
+    provider, so a slow Console never fails the source."""
+    assert feed.USAGE_CONSOLE_LIMIT_S < feed.FEED_PROVIDER_TIMEOUT_S
+    assert feed.USAGE_CONSOLE_LIMIT_S <= 1.0
 
 
 def test_the_tab_keeps_the_door_wait() -> None:
@@ -367,14 +378,33 @@ BILLING_TS = [
     ("1234567.5", "12,34,568", "\u20b91,23,45,675.00"),
     ("99.95", "100", "\u20b9999.50"),
     ("0.25", "0.3", "\u20b92.50"),
+    # Fix round 2: two ties where the exact Decimal cut gives another paisa.
+    ("0.9685", "1", "\u20b99.69"),
+    ("1.4255", "1.4", "\u20b914.25"),
+    ("120.9975", "121", "\u20b91,209.98"),
+    ("3.1115", "3.1", "\u20b931.12"),
 ]
+
+
+#: Fix round 2. The text matched node on 50,007 values, 0 mismatches
+#: (2026-12-22), 50,000 random 4-place values up to 10**11 plus the ties
+#: above. The scripts stay out of the repo. The node half, with vals.json a
+#: JSON list of 4-place texts:
+#:   node -e 'const fs=require("fs");const v=JSON.parse(fs.readFileSync("vals.json"));
+#:   const r=a=>new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",
+#:   maximumFractionDigits:2}).format(a);const c=x=>new Intl.NumberFormat("en-IN",
+#:   {maximumFractionDigits:Math.abs(x)<100&&!Number.isInteger(x)?1:0}).format(x);
+#:   fs.writeFileSync("node.json",JSON.stringify(v.map(s=>[s,c(+s),r(+s*10)])))'
+#: The Python half compares each row with usage.usage_credits_text(s) and
+#: usage.usage_rupees_text(s).
 
 
 @pytest.mark.parametrize("credits,shown,rupees", BILLING_TS)
 def test_the_numbers_read_as_the_billing_page_writes_them(credits, shown, rupees) -> None:
     value = Decimal(credits)
-    assert feed.usage_credits_text(value) == shown
-    assert feed.usage_rupees_text(value * usage.RUPEES_PER_CREDIT) == rupees
+    assert usage.usage_credits_text(value) == shown
+    assert usage.usage_rupees_text(value) == rupees
+    assert usage.usage_credits_text(credits) == shown  # the 4-place text of the report
 
 
 def test_the_brief_never_takes_the_card() -> None:

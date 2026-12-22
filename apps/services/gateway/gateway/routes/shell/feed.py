@@ -99,7 +99,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -1303,8 +1303,9 @@ def _usage_week_signal(company: dict[str, Any], start: date, end: date,
 
     members, used = int(company.get("members") or 0), int(company.get("used") or 0)
     credits = company.get("credits")
-    rupees = (None if credits is None else
-              str((Decimal(str(credits)) * usage.RUPEES_PER_CREDIT).quantize(Decimal("0.01"))))
+    # The exact value, credits x 10, with no cut. Only the why line rounds,
+    # as the tab does (``usage.usage_rupees_text``).
+    rupees = None if credits is None else str(Decimal(str(credits)) * usage.RUPEES_PER_CREDIT)
     noun = "member" if members == 1 else "members"
     title = f"{used} of {members} {noun} used the app last week"
     href = _usage_href(start, end)
@@ -1757,42 +1758,13 @@ def _idle_work_line(facts: dict[str, Any]) -> str:
     return f"{boxes} {items} of idle work. The report on each machine lists them."
 
 
-def _en_in(value: Decimal, places: int) -> str:
-    """*value* with *places* digits after the point, half up, in the Indian
-    grouping of ``Intl.NumberFormat("en-IN")``: 12,34,568. The digits after
-    the point stay as given, and the caller drops the zeros it must."""
-    text = format(abs(value).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP), "f")
-    whole, _, part = text.partition(".")
-    head, tail = whole[:-3], whole[-3:]
-    groups = []
-    while len(head) > 2:
-        groups.insert(0, head[-2:])
-        head = head[:-2]
-    if head:
-        groups.insert(0, head)
-    body = ",".join([*groups, tail]) + (f".{part}" if part else "")
-    return f"-{body}" if value < 0 and body.strip("0.,") else body
-
-
-def usage_credits_text(value: Decimal) -> str:
-    """The credits as ``formatCredits`` of ``billing.ts`` writes them: one
-    digit below 100 for a number with a fraction, none from 100, and no
-    zero at the end of the fraction."""
-    places = 1 if abs(value) < 100 and value != value.to_integral_value() else 0
-    text = _en_in(value, places)
-    return text[:-2] if text.endswith(".0") else text
-
-
-def usage_rupees_text(value: Decimal) -> str:
-    """The rupees as ``formatRupees`` of ``billing.ts`` writes them: the sign,
-    the Indian grouping and two digits after the point."""
-    return f"\u20b9{_en_in(value, 2)}"
-
-
 def _usage_week_line(facts: dict[str, Any]) -> str:
     """The why line of ``usage_week`` (ORG-USAGE-4a). A code template over two
-    totals of the company and the week: it names no member. The totals come
-    first, so a cut line still shows them (fix round 1)."""
+    totals of the company and the week: it names no member. The credits come
+    first, so a line cut at 390 px still shows them (fix round 2). The numbers
+    are those of the Usage tab (``usage.usage_credits_text``)."""
+    from gateway.routes.admin import usage
+
     try:
         start = date.fromisoformat(str(facts.get("start")))
         end = date.fromisoformat(str(facts.get("end")))
@@ -1805,12 +1777,12 @@ def _usage_week_line(facts: dict[str, Any]) -> str:
     asked = "1 question" if q == 1 else f"{q} questions"
     try:
         credits = Decimal(str(facts["credits"])) if facts.get("credits") is not None else None
-        rupees = Decimal(str(facts["rupees"])) if facts.get("rupees") is not None else None
     except ArithmeticError:
-        credits = rupees = None
-    spent = (f"{usage_credits_text(credits)} credits ({usage_rupees_text(rupees)})"
-             if credits is not None and rupees is not None else "no credit total")
-    return f"{asked} \u00b7 {spent} \u00b7 {week}."
+        credits = None
+    if credits is None:
+        return f"{asked} \u00b7 {week}. No credit total from billing."
+    return (f"{usage.usage_credits_text(credits)} credits "
+            f"({usage.usage_rupees_text(credits)}) \u00b7 {asked} \u00b7 {week}.")
 
 
 def _review_line(facts: dict[str, Any], tz: ZoneInfo, today: date) -> str:

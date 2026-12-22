@@ -1299,19 +1299,26 @@ What it builds:
 
 The provider reads the report through `usage.company_report`, which calls
 `_report`. It reads only the company line: the members, the members who
-used the app, the questions and the credits. The rupee value is the credits
-times `RUPEES_PER_CREDIT`. With no credits from the Console, the card shows
-no rupees. The clock is the feed's one clock, `needs._now`.
+used the app, the questions and the credits. The `rupees` fact is the exact
+value of the credits times `RUPEES_PER_CREDIT`, with no cut. With no credits
+from the Console, the card shows no rupees. The clock is the feed's one
+clock, `needs._now`.
 
-**The text (fix round 1).** The title is "N of M members used the app last
-week". The why line puts the totals first, so a cut line still shows them:
-"31 questions · 12.8 credits (₹127.50) · 14 to 20 Dec." The credits and the
-rupees use the rules of `formatCredits` and `formatRupees` in `billing.ts`,
-with the Indian grouping.
+**The text (fix rounds 1 and 2).** The title is "N of M members used the app
+last week". The why line puts the credits first, so a line cut at 390 px
+still shows them. An example is "12.8 credits (₹127.50) · 12 questions · 14
+to 20 Dec". With no credits, the line is "12 questions · 14 to 20 Dec. No
+credit total from billing".
 
-The card waits 1.0 s at most for the Console
-(`USAGE_CONSOLE_LIMIT_S`). Past it, the line says "no credit total", and the
-source still reads `ok`. The tab and the CSV keep the 5.0 s of the door.
+The numbers of the line are those of the Usage tab. `usage.usage_credits_text`
+writes `formatCredits(Number(credits))` of `billing.ts`. `usage.usage_rupees_text`
+writes `formatRupees(credits * 10)`, on the product of two doubles, as the
+browser computes it. Both cut the shortest text of the double, with a tie
+away from zero, as ICU does. The whole part takes `number_system.group`.
+
+The card waits 1.0 s at most for the Console (`USAGE_CONSOLE_LIMIT_S`). Past
+it, the line has no credit total, and the source still reads `ok`. The tab
+and the CSV keep the 5.0 s of the door.
 
 `cache.features_hash` holds the `MEMBER_USAGE_ORGS` gate of the org while
 `org_usage` is listed. So an org that leaves the flag drops a stored card.
