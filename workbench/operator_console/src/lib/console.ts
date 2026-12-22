@@ -305,6 +305,13 @@ export const removeRegistryMember = (body: unknown, d?: Deps) =>
 export const addRegistryMember = (body: unknown, d?: Deps) =>
   callConsole("/registry/members", { method: "POST", body }, d ?? {});
 
+// The registry half of making an owner (task 6438). Body {org_slug,
+// member_email}. The Console sets the person's registry role to `owner` and
+// demotes nobody. A repeat answers {changed: false}, so a retry is safe. The
+// BFF calls it FIRST, and calls the tenant door only after a 200.
+export const makeRegistryOwner = (body: unknown, d?: Deps) =>
+  callConsole("/registry/members/make-owner", { method: "POST", body }, d ?? {});
+
 // The registry half of renaming an organization (CP-8, 2026-10-27). Body
 // {org_slug, name}. The Console writes `organization.name`, the only name it
 // stores, and never the slug. A repeat with the same name writes the same
