@@ -52,7 +52,7 @@ STAMP = "stamp"  # core.acting_task_source of the request user
 FIXED = "fixed"  # a literal non-manual source, or a value of the caller
 HAND = "hand"  # a member's own click: `manual` is the truth
 PASS = "pass"  # a funnel: it writes the source that its caller gives
-EXEMPT_6272 = "exempt: task 6272"  # a recurring copy; 6272 marks it
+COPY = "copy"  # a recurring copy: `recurrence_copy` marks it (task 6272)
 
 #: ``(path under apps/, enclosing function, callee)`` → ``(calls, how,
 #: (path, function, needle))``. The needle is a text that must stand in that
@@ -72,8 +72,8 @@ WRITERS: dict[tuple[str, str, str], tuple[int, str, tuple[str, str, str]]] = {
         (1, FIXED, (f"{G}/routes/projects/import_writer.py", "_write_tasks",
                     '"source": "import"')),
     (f"{G}/routes/projects/recurrence.py", "spawn_successor", "insert_row"):
-        (1, EXEMPT_6272, (f"{G}/routes/projects/recurrence.py", "spawn_successor",
-                          "recurrence_id")),
+        (1, COPY, (f"{G}/routes/projects/recurrence.py", "spawn_successor",
+                   'values["recurrence_copy"] = True')),
     # ── create_task_in: check_task_values stamps the source ───────────────
     (f"{G}/routes/projects/tasks.py", "create_task", "create_task_in"):
         (1, STAMP, (f"{G}/routes/projects/tasks.py", "create_task", "check_task_values(")),
@@ -232,7 +232,7 @@ def test_every_writer_of_pm_tasks_is_listed() -> None:
 @pytest.mark.parametrize("key", sorted(WRITERS), ids=lambda k: f"{k[0]}:{k[1]}")
 def test_each_writer_holds_the_text_that_sets_its_source(key) -> None:
     _calls, how, (rel, qualname, needle) = WRITERS[key]
-    assert how in {STAMP, FIXED, HAND, PASS, EXEMPT_6272}
+    assert how in {STAMP, FIXED, HAND, PASS, COPY}
     assert needle in _function_text(rel, qualname), (key, how, needle)
 
 
