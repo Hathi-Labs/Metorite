@@ -1,0 +1,61 @@
+{
+  "studio": 1,
+  "id": "helpdesk",
+  "name": "Support desk",
+  "purpose": "Log each question of a customer as a ticket, work the queue with an owner and a due time, and record each reply.",
+  "team": "support",
+  "objects": [
+    {
+      "name": "ticket",
+      "label": "Ticket",
+      "fields": [
+        {"key": "number", "type": "text", "label": "Ticket number", "required": true},
+        {"key": "subject", "type": "text", "label": "Subject", "required": true},
+        {"key": "customer", "type": "text", "label": "Customer"},
+        {"key": "contact_email", "type": "email", "label": "Contact email"},
+        {"key": "channel", "type": "select", "label": "Channel", "options": ["mail", "whatsapp", "phone", "web"]},
+        {"key": "priority", "type": "select", "label": "Priority", "options": ["low", "normal", "high", "urgent"]},
+        {"key": "owner", "type": "person", "label": "Owner"},
+        {"key": "owner_name", "type": "text", "label": "Name of the owner"},
+        {"key": "due", "type": "datetime", "label": "Due"},
+        {"key": "status", "type": "select", "label": "Status", "options": ["new", "open", "waiting", "solved"]},
+        {"key": "description", "type": "longText", "label": "What the customer asked"},
+        {"key": "opened_by", "type": "text", "label": "Logged by"},
+        {"key": "opened_by_email", "type": "email", "label": "Email of the member who logged it"},
+        {"key": "opened_at", "type": "datetime", "label": "Logged at"},
+        {"key": "solved_at", "type": "datetime", "label": "Solved at"},
+        {"key": "reply_count", "type": "number", "label": "Replies and notes"},
+        {"key": "last_reply_at", "type": "datetime", "label": "Last entry at"},
+        {"key": "files", "type": "file", "label": "Files", "many": true},
+        {"key": "replies", "type": "relation", "label": "Replies and notes", "to": "ticket_reply", "lines": "ticket"}
+      ]
+    },
+    {
+      "name": "ticket_reply",
+      "label": "Reply or note",
+      "fields": [
+        {"key": "ticket", "type": "relation", "label": "Ticket", "to": "ticket"},
+        {"key": "kind", "type": "select", "label": "Kind", "options": ["customer", "reply", "note"]},
+        {"key": "body", "type": "longText", "label": "Text", "required": true},
+        {"key": "author", "type": "text", "label": "Written by"},
+        {"key": "author_email", "type": "email", "label": "Email of the writer"},
+        {"key": "written_at", "type": "datetime", "label": "Written at"},
+        {"key": "position", "type": "number", "label": "Order"}
+      ]
+    }
+  ],
+  "actions": [
+    {"id": "find_tickets", "uses": "object:ticket.list"},
+    {"id": "ticket_create", "uses": "object:ticket.create"},
+    {"id": "ticket_update", "uses": "object:ticket.update"},
+    {"id": "find_replies", "uses": "object:ticket_reply.list"}
+  ],
+  "views": [
+    {"id": "main", "block": "code", "screen": "tickets"}
+  ],
+  "skill": {
+    "description": "Use for support tickets: find a ticket, and see its customer, owner, priority, status and due time.",
+    "instructions": "To log a ticket, tell the member to open the Support desk app, because a ticket takes its number and the name of the member there. Never change the owner, the priority or the status of a ticket for the member, and never say that a reply was sent: the app sends no mail.",
+    "actions": ["find_tickets"]
+  }
+}
