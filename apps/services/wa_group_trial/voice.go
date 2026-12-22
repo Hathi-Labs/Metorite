@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -32,8 +33,9 @@ const (
 	fetchDeadline = 2 * time.Minute
 )
 
-// errTooLong says that a download has more bytes than a note may have.
-var errTooLong = errors.New("the voice note is too long")
+// errTooLong says that a download has more bytes than a note may have. It is a
+// context.Canceled too, because whatsmeow then asks no other host for the file.
+var errTooLong = fmt.Errorf("the voice note is too long: %w", context.Canceled)
 
 // voiceNote is what a download needs. It travels beside the message, in an
 // unexported field of the batch, so no JSON and no log can hold the key.
@@ -189,11 +191,14 @@ func (r *relay) passNote(ctx context.Context, group string, n *voiceNote) string
 			return "group_stopped"
 		}
 	}
-	answer, code := r.gateway.sendVoice(ctx, r.org, body)
-	switch {
-	case ctx.Err() != nil:
+	if ctx.Err() != nil {
 		return "cancelled"
-	case answer == notWanted:
+	}
+	// A delete does not end this request. The gateway keeps its place until the
+	// work ends, so the next note would find no place. The gateway itself keeps
+	// the words of a deleted note out.
+	answer, code := r.gateway.sendVoice(r.ctx, r.org, body)
+	if answer == notWanted {
 		return "not_wanted"
 	}
 	return code

@@ -431,7 +431,7 @@ func TestADownloadIsCut(t *testing.T) {
 		_, _ = w.Write(make([]byte, size.Load()))
 	}))
 	defer from.Close()
-	client := &http.Client{Transport: cappedMedia{http.DefaultTransport}}
+	client := mediaClient(http.DefaultTransport)
 	for _, c := range []struct {
 		size   int64
 		claims bool
@@ -456,9 +456,51 @@ func TestADownloadIsCut(t *testing.T) {
 		}
 		got, err := io.ReadAll(res.Body)
 		_ = res.Body.Close()
-		if errors.Is(err, errTooLong) != c.cut || int64(len(got)) > c.size || (!c.cut && int64(len(got)) != c.size) {
+		// whatsmeow asks no second host after a context.Canceled.
+		if errors.Is(err, errTooLong) != c.cut || errors.Is(err, context.Canceled) != c.cut || int64(len(got)) > c.size || (!c.cut && int64(len(got)) != c.size) {
 			t.Errorf("%+v: %d bytes, %v", c, len(got), err)
 		}
+	}
+}
+
+func TestADownloadFollowsNoRedirect(t *testing.T) {
+	var reached atomic.Int64
+	inside := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))
+	defer inside.Close()
+	from := httptest.NewServer(http.RedirectHandler(inside.URL, http.StatusFound))
+	defer from.Close()
+	req, _ := http.NewRequestWithContext(
+		context.WithValue(context.Background(), cappedKey{}, int64(10)), http.MethodGet, from.URL, nil)
+	res, err := mediaClient(http.DefaultTransport).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusFound || reached.Load() != 0 {
+		t.Errorf("status %d, and the other host got %d requests", res.StatusCode, reached.Load())
+	}
+}
+
+// A delete during the request to the gateway leaves that request alone.
+func TestADeleteDoesNotCutARequest(t *testing.T) {
+	d := newDoor(t, 200)
+	d.ask, d.voiceGate = []string{"3EB0TARGET"}, make(chan struct{})
+	b := newBench(t, d.URL)
+	b.device.download = gives("x")
+	e := groupEvent(aNote())
+	e.Info.ID = "3EB0TARGET"
+	b.onEvent(e)
+	eventually(t, "the request", func() bool { return len(d.spoke()) == 1 })
+	d.says(func() { d.ask, d.gone = nil, []string{noteID} })
+	b.onEvent(groupEvent(revoked()))
+	time.Sleep(30 * time.Millisecond)
+	if len(b.gateway.voice) != 1 {
+		t.Error("the note gave its place away while the gateway works")
+	}
+	close(d.voiceGate)
+	b.idle(t)
+	if n := b.counts(); n.VoiceSent != 1 {
+		t.Errorf("the counts are %+v", n)
 	}
 }
 

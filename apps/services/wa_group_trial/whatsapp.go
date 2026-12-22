@@ -22,7 +22,7 @@ import (
 // change a state at WhatsApp. listen_test.go pins this list.
 //
 // Download gets one file: a voice note that the gateway asked for (voice.go).
-// It reads from WhatsApp, and tells nobody.
+// It asks WhatsApp for a file, and no other person sees that.
 //
 // The one exception is the protocol itself, which whatsmeow runs without a call
 // from us. It pairs, keeps the connection alive, uploads its keys, acknowledges
@@ -55,7 +55,7 @@ func newLinkedDevice(device *store.Device, log waLog.Logger, onEvent func(any) b
 	client.InitialAutoReconnect = true
 	// The old messages stay on the phone.
 	client.ManualHistorySyncDownload = true
-	client.SetMediaHTTPClient(&http.Client{Transport: cappedMedia{http.DefaultTransport}})
+	client.SetMediaHTTPClient(mediaClient(http.DefaultTransport))
 	client.AddEventHandlerWithSuccessStatus(onEvent)
 	return client
 }
@@ -63,6 +63,16 @@ func newLinkedDevice(device *store.Device, log waLog.Logger, onEvent func(any) b
 // cappedMedia puts a limit on the bytes of a voice note. whatsmeow reads a file
 // whole before it checks its size. whatsmeow gets its own files through the
 // same client, so the limit binds only a request whose context holds one.
+func mediaClient(next http.RoundTripper) *http.Client {
+	return &http.Client{Transport: cappedMedia{next}, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		// The hosts come from WhatsApp. A redirect could name any other one.
+		if _, ours := req.Context().Value(cappedKey{}).(int64); ours || len(via) >= 10 {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}}
+}
+
 type cappedMedia struct{ next http.RoundTripper }
 
 type cappedKey struct{}
