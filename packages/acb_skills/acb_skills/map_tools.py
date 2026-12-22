@@ -68,6 +68,7 @@ Fences: ``tests/unit/test_map_tools.py``, ``tests/unit/test_map_tools_r8.py`` (R
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import unicodedata
@@ -448,8 +449,10 @@ def _region_at(text: str, *, codes: bool) -> str:
     """The state or the country that starts *text*, the longest one, or "". A code of two letters counts only
     after a mark (*codes*) and in capital letters."""
     words = re.split(r"[,();:?!\n|]", text, maxsplit=1)[0].split()
-    for size in range(min(8, len(words)), 0, -1):
-        part = " ".join(words[:size]).strip(" .'\"")
+    # The first one word, the first two, and so on, to eight words.
+    prefixes = [run for _, run in zip(range(8), itertools.accumulate(words, "{} {}".format), strict=False)]
+    for prefix in reversed(prefixes):
+        part = prefix.strip(" .'\"")
         if len(part) == 2 and not (codes and part.isupper()):
             continue
         if any(candidates(part)):
