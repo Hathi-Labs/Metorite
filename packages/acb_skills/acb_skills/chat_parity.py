@@ -1562,6 +1562,12 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "A probe with no data: it says only whether the usage report is on for this org and this "
         "admin, so the page draws the Usage tab. The report read itself is a DEBT row of P-8.",
     ),
+    # ORG-USAGE-2c (task 6260): the CSV of the usage report (launch_surface.md section 12.8).
+    "GET /api/admin/usage/members.csv": (
+        "download",
+        "Streams the CSV file of the usage report for an admin to open in a spreadsheet. A file "
+        "is for the browser. The report read itself is a DEBT row of P-8.",
+    ),
     "GET /api/me/usage/status": (
         "health",
         "A probe with no data: it says only whether the own usage page is on for this org and "
