@@ -104,8 +104,9 @@ export default function AppLauncher({
   const myPackages = useCachedResource(studioHeld ? STORE_PACKAGES_KEY : null, readStorePackages);
   const orgPackages = useCachedResource(studioHeld ? STORE_ORG_KEY : null, readStoreOrg);
   const purposes = purposeById(myPackages.data, orgPackages.data?.packages);
-  // STU-LOGO (task 5588): the logo of an installed package, from the same two reads.
-  const logos = logoById(myPackages.data, orgPackages.data?.packages);
+  // STU-LOGO (task 5588): the logo of an installed package of the member, from the same read. The org list carries
+  // no stamp (PR 4774 review P1).
+  const logos = logoById(myPackages.data);
   // Land on a section when the page that opened the store asked for one.
   useEffect(() => {
     if (!open || !startAt || building) return;

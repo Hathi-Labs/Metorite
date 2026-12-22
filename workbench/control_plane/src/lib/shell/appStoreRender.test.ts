@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   features: ["projects"] as string[],
   resources: {} as Record<string, Res>,
   manifest: null as unknown,
+  logoOn: false,
 }));
 
 vi.mock("next/link", () => ({
@@ -45,6 +46,11 @@ vi.mock("@/lib/useCachedResource", () => ({
     return h.resources[key] ?? { data: undefined, loading: true, refreshing: false, error: null, refresh: () => {} };
   },
 }));
+// STU-LOGO (task 5588): the shell fact `studio_logo`. Its server snapshot is false, so a static render needs the mock.
+vi.mock("@/lib/shell/shellPrefs", async (orig) => {
+  const real = await orig<typeof import("@/lib/shell/shellPrefs")>();
+  return { ...real, useStudioLogoOn: () => h.logoOn };
+});
 vi.mock("./packageManifest", async (orig) => {
   const real = await orig<typeof import("./packageManifest")>();
   return { ...real, usePackageManifest: () => (h.manifest ?? real.EMPTY_MANIFEST) as typeof real.EMPTY_MANIFEST };
@@ -75,6 +81,7 @@ beforeEach(() => {
   h.features = ["projects"];
   h.resources = {};
   h.manifest = null;
+  h.logoOn = false;
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -164,29 +171,56 @@ describe("the sections under Installed", () => {
   });
 
   it("draw the logo of a package that has one in the one logo slot, and the icon for one that has none (STU-LOGO, task 5588)", () => {
-    // Mutation: draw `<Icon>` in StoreCardLogo for every card -> red.
+    // Mutations, each red: draw `<Icon>` in StoreCardLogo for every card; drop the check of the fact.
     h.features = ["studio", "build.apps"];
+    h.logoOn = true;
     h.resources = {
       [KEYS.templates]: ok([]),
       [KEYS.packages]: ok([
-        { id: "p-logo", name: "Van checks", status: "live", live_version: 2, updated_at: "2026-12-03T00:00:00Z", logo: "202612221030" },
+        { id: "p-logo", name: "Van checks", status: "live", live_version: 2, updated_at: "2026-12-03T00:00:00Z", logo: "b3431ea08316" },
         { id: "p-none", name: "Site notes", status: "draft", live_version: null, updated_at: "2026-12-02T00:00:00Z", logo: "" },
       ]),
       [KEYS.org]: ok({ admin: false, packages: [], truncated: false }),
       [KEYS.apps]: ok([]),
     };
-    const html = sections();
-    const card = (key: string) => {
+    const cardOf = (html: string, key: string) => {
       const at = html.indexOf(`data-store-card="${key}"`);
       return html.slice(at, html.indexOf("</li>", at));
     };
+    const html = sections();
     // The picture of the package, at the 32 px of the slot, and the name of the app as its alt text.
-    expect(card("pkg:p-logo")).toMatch(/data-store-logo=""[^>]*><img[^>]*alt="Van checks logo"[^>]*data-package-logo="p-logo"/);
-    expect(card("pkg:p-logo")).toContain("size-8!");
+    expect(cardOf(html, "pkg:p-logo")).toMatch(/data-store-logo=""[^>]*><img[^>]*alt="Van checks logo"[^>]*data-package-logo="p-logo"/);
+    expect(cardOf(html, "pkg:p-logo")).toContain("size-8!");
     // No stamp: the icon tile, as before.
-    expect(card("pkg:p-none")).not.toContain("data-package-logo");
-    expect(card("pkg:p-none")).toMatch(/data-store-logo="" class="mt-0\.5 flex h-8 w-8/);
+    expect(cardOf(html, "pkg:p-none")).not.toContain("data-package-logo");
+    expect(cardOf(html, "pkg:p-none")).toMatch(/data-store-logo="" class="mt-0\.5 flex h-8 w-8/);
     expect(html.match(/data-store-logo/g)?.length).toBe(html.match(/data-store-card=/g)?.length);
+    // With the fact off (STUDIO_LOGO_ORGS off), a kept stamp draws nothing and reads nothing (review P3).
+    h.logoOn = false;
+    const off = sections();
+    expect(off).not.toContain("data-package-logo");
+    expect(cardOf(off, "pkg:p-logo")).toMatch(/data-store-logo="" class="mt-0\.5 flex h-8 w-8/);
+  });
+
+  it("draw the logo of an installed package of the member in the Installed section (STU-LOGO, review P2 of PR 4774)", () => {
+    // Mutation: drop `logo=` of the Installed card in AppLauncher -> red.
+    vi.stubEnv("NEXT_PUBLIC_STUDIO_STORE", "1");
+    h.features = ["projects", "studio"];
+    h.logoOn = true;
+    h.manifest = parseManifest({ version: "v", contributions: { nav: [
+      { key: "/apps/p-logo", source: "private", install_id: "i1", href: "/apps/p-logo", label: "Van checks", feature: "studio" },
+    ] } });
+    h.resources = {
+      [KEYS.packages]: ok([{ id: "p-logo", name: "Van checks", status: "live", live_version: 2, updated_at: null, logo: "b3431ea08316" }]),
+      [KEYS.org]: ok({ admin: false, packages: [], truncated: false }),
+    };
+    const html = launcher();
+    const at = html.indexOf('data-store-card="/apps/p-logo"');
+    expect(at).toBeGreaterThan(-1);
+    const card = html.slice(at, html.indexOf("</a>", at));
+    expect(card).toMatch(/data-package-logo="p-logo"/);
+    // A built-in app never gets a logo.
+    expect(html.match(/data-package-logo=/g)?.length).toBe(1);
   });
 
   it("say each list is empty, in words", () => {

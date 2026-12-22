@@ -11,9 +11,11 @@
  *
  * `StoreCardLogo` is the ONE logo slot of the store. A Studio package with a
  * logo (STU-LOGO, task 5588) draws `PackageLogo`, the AI-made or uploaded
- * picture, at the size of the slot. Each other card draws its icon, as
- * before. With `STUDIO_LOGO_ORGS` off no package has a logo, so the store
- * draws as on main. Fence: `appStoreRender.test.ts`.
+ * picture, at the size of the slot, while the shell fact `studio_logo` is
+ * on. Each other card draws its icon, as before. With `STUDIO_LOGO_ORGS` off
+ * the fact is off, so a stamp kept from an earlier flip draws nothing and
+ * reads nothing (PR 4774 review P3), and the store draws as on main.
+ * Fence: `appStoreRender.test.ts`.
  *
  * `StoreCardBody` is the top half (logo, name and purpose). The Installed section wraps
  * it in the link of the app, and the other sections draw it in a `div`.
@@ -23,6 +25,7 @@ import type { ReactNode } from "react";
 import Icon from "@/components/Icon";
 import { PackageLogo } from "@/components/studio/PackageLogo";
 import Badge from "@/components/ui/Badge";
+import { useStudioLogoOn } from "@/lib/shell/shellPrefs";
 import { PUBLISHER_LABEL, type Publisher, type StoreLogo } from "./appStore";
 
 /** The outline of a card. `here` marks the app the member is in. */
@@ -39,7 +42,8 @@ export function storeCardFrame(here = false): string {
  * load gives way to the same icon tile (task 5588).
  */
 export function StoreCardLogo({ icon, logo, name }: { icon: string; logo?: StoreLogo; name?: string }) {
-  if (logo) {
+  const logoOn = useStudioLogoOn();
+  if (logo && logoOn) {
     return (
       <span data-store-logo="" className="mt-0.5 flex shrink-0">
         <PackageLogo pkg={logo.pkg} stamp={logo.stamp} name={name ?? ""} size="md" icon={icon}

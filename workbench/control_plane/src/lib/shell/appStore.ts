@@ -71,9 +71,9 @@ export interface StoreCard {
   publisher: Publisher;
   action: StoreAction;
   /**
-   * The logo of a Studio package (STU-LOGO, task 5588): its id and the stamp of its picture. Only a package with a
-   * logo has it, and the card then draws `PackageLogo` in the place of `icon`. With `STUDIO_LOGO_ORGS` off, no package
-   * has a stamp, so no card has a logo.
+   * The logo of a Studio package (STU-LOGO, task 5588): its id and the stamp of its picture. Only a package of the
+   * member with a logo has it, and the card then draws `PackageLogo` in the place of `icon`, while the shell fact
+   * `studio_logo` is on (`StoreCardLogo`).
    */
   logo?: StoreLogo;
   /**
@@ -170,7 +170,9 @@ export function purposeById(...lists: ReadonlyArray<readonly PackageSummary[] | 
 
 /**
  * The stamp of the logo of each package that a list the store already read gives, by id (STU-LOGO, task 5588). A
- * package with no logo has no entry. It reads nothing.
+ * package with no logo has no entry. It reads nothing. Only the member's own list (`GET /studio/packages`) carries
+ * a stamp: the org list sends none, and gives a member who is no admin nothing. So an install of a colleague's
+ * package keeps its icon until its install claim carries the stamp (PR 4774 review P1).
  */
 export function logoById(...lists: ReadonlyArray<readonly PackageSummary[] | null | undefined>): Map<string, string> {
   const out = new Map<string, string>();
@@ -222,7 +224,6 @@ export function teamCards(
   purposes: ReadonlyMap<string, string> = new Map(),
   features: readonly string[] = [],
   own: ReadonlySet<string> = new Set(),
-  logos: ReadonlyMap<string, string> = new Map(),
 ): StoreCard[] {
   const cards: StoreCard[] = [];
   const seen = new Set<string>();
@@ -242,7 +243,6 @@ export function teamCards(
       name: label,
       line: installLine(href, note, purposes, "team"),
       icon: typeof e.payload.icon === "string" && e.payload.icon ? e.payload.icon : "Box",
-      logo: installLogo(href, logos),
       publisher: "team",
       action: { kind: "link", label: OPEN, href },
     });

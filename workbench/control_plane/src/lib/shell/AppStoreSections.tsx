@@ -36,7 +36,7 @@ import type { OrgPackages, PackageSummary } from "@/lib/studio/realDoor";
 import { listTemplates, startFromTemplate, type AppTemplate } from "@/lib/studio/templatesApi";
 import { useCachedResource } from "@/lib/useCachedResource";
 import {
-  CUSTOMIZE, STORE_WORDS, arohCards, logoById, purposeById, teamCards, yourCards, type StoreCard,
+  CUSTOMIZE, STORE_WORDS, arohCards, purposeById, teamCards, yourCards, type StoreCard,
 } from "./appStore";
 import { usePackageManifest } from "./packageManifest";
 import { STORE_ORG_KEY, STORE_PACKAGES_KEY, readStoreOrg, readStorePackages } from "./appStoreReads";
@@ -225,15 +225,13 @@ export default function AppStoreSections({ onClose }: { onClose: () => void }) {
   // The installs of the organization and of the groups come from the manifest, which needs no
   // read here. The Workshop apps of other members come from `GET /apps`.
   const purposes = purposeById(packages.data, org.data?.packages);
-  // STU-LOGO (task 5588): the logo of each package that the two reads give.
-  const logos = logoById(packages.data, org.data?.packages);
   // An install of the member's own package shows under "Built by you", not here (review F7).
   const own = new Set((packages.data ?? []).map((p) => p.id));
   let team: React.ReactNode;
-  const installCards = teamCards(null, manifest, me, purposes, access.features, own, logos);
+  const installCards = teamCards(null, manifest, me, purposes, access.features, own);
   if (build && apps.loading && installCards.length === 0) team = <Loading label={STORE_WORDS.team} />;
   else {
-    const cards = teamCards(build ? (apps.data ?? null) : null, manifest, me, purposes, access.features, own, logos);
+    const cards = teamCards(build ? (apps.data ?? null) : null, manifest, me, purposes, access.features, own);
     const failed = build && apps.error && apps.data === undefined;
     team = (
       <>
