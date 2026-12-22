@@ -67,6 +67,9 @@ from acb_common.number_check import COORDINATE_PAIR as _COORDINATE_PAIR
 from acb_common.studio_map_rules import STUDIO_MAP_RULES
 from agent_framework import ContextProvider, FunctionMiddleware, tool
 
+from acb_skills.map_regions import ALIASES as _MAP_ALIASES
+from acb_skills.map_regions import STATES as _MAP_STATES
+from acb_skills.map_regions import plain_name as _plain_name
 from acb_skills.skill_families import SKILL_FAMILIES, is_pack
 
 _log = get_logger("acb_skills.tool_packs")
@@ -129,6 +132,7 @@ __all__ = [
     "hidden_packs",
     "load_tool",
     "loadable",
+    "maps_pack_on",
     "marks_chat",
     "matched_layer",
     "note_used",
@@ -2658,11 +2662,23 @@ _MAP_PLACES = ("state", "states", "region", "regions", "city", "cities", "countr
 _MAP_THINGS = ("customers", "customer", "clients", "dealers", "distributors", "sites", "offices",
                "stores", "branches", "warehouses", "leads", "deals", "suppliers")
 
+#: The names of the states of India that load the ``maps`` pack before or after "map":
+#: "karnataka map", "map of kerala" (task 6440). They come from ``map_regions.STATES`` and
+#: from its long aliases, so the list is bounded. A short alias such as "up" or "j and k" is
+#: out, because "up map" is no place.
+_MAP_STATE_NAMES = tuple(dict.fromkeys(
+    [_plain_name(name) for name in _MAP_STATES.values()]
+    + [k for k, v in _MAP_ALIASES.items() if v.startswith("IN-") and len(k) > 5 and k != "j and k"]
+))
+
 #: The words of the ``maps`` pack (D5). A bare "map", "state", "map of", "heat map" or "plot" is
 #: out: "map the columns", "the state of the deal", "the field map of the import", a heat map
 #: chart and "plot the trend" name no place, and the Company map is another page. A bare "route",
 #: "directions" or "how far" stays out ("route this ticket"). Only the road words below load the
-#: pack for a route (MAPS-2 slice B, task 6297). Fence: ``test_map_pack_words.py``.
+#: pack for a route (MAPS-2 slice B, task 6297). A map of India, of its states or of its
+#: districts loads the pack (task 6440): "india map", "map of india", "state map" and each
+#: name of :data:`_MAP_STATE_NAMES` next to "map". Without the pack, the model drew the border
+#: of India by hand in a file, and the border was wrong. Fence: ``test_map_pack_words.py``.
 _MAPS_WORDS = (
     "on a map", "on the map", "on map", "a map of", "show a map", "show me a map", "show the map",
     "in a map", "map view", "state wise", "state-wise", "statewise", "region wise", "region-wise",
@@ -2674,6 +2690,12 @@ _MAPS_WORDS = (
     *(f"where are our {thing}" for thing in _MAP_THINGS),
     *(f"{verb} our {thing}" for verb in ("map", "plot") for thing in _MAP_THINGS),
     *(f"{noun} by {place}" for noun in _MAP_NOUNS for place in _MAP_PLACES),
+    "india map", "india's map", "indian map", "map of india", "bharat map", "map of bharat",
+    "map of indian states", "india state map", "india states map", "india district map",
+    "map of the states", "map of states", "state map", "states map", "map of the districts",
+    "map of districts", "district map", "districts map",
+    *(f"{name} map" for name in _MAP_STATE_NAMES),
+    *(f"map of {name}" for name in _MAP_STATE_NAMES),
 )
 
 #: A pair of coordinates in the member's words loads the ``maps`` pack:
@@ -3357,10 +3379,14 @@ PACKS: dict[str, Pack] = {
     # org-admin, a pack-only owner with no specialist, as team-chats. It is hidden for an
     # organization off MAPS_ORGS (:func:`hidden_packs`), also where TOOL_PACKS is "*". It
     # is NOT in FOLLOWS, and it has no surface. In the Studio, a map word asks for a map
-    # of a screen (1b-iii), so the words do not load it there.
+    # of a screen (1b-iii), so the words do not load it there. Task 6440: the ``when`` line
+    # is the always-on map rule. The catalog of load_skill_tools holds it in each call of an
+    # org on MAPS_ORGS, also when no word loads the pack. It names no tool, and an org off
+    # the flag never reads it. Fence: ``test_map_pack_words.py``.
     "maps": Pack(
         slug="maps",
-        when="Load to show places on a map: sites, customers by place, or figures by region.",
+        when=("Load for a map: places, figures by region, or India, its states and districts. "
+              "Never draw a border in a file."),
         rules=_MAPS_RULES,
         references=(_COORDINATE_PAIR,),
         words=_MAPS_WORDS,
@@ -3756,6 +3782,15 @@ def _file_upload_on(org: object) -> bool:
 #: also on ``MAPS_ORGS`` (:func:`pack_rules`). It IS the one text that the outside kit holds, never
 #: a copy. Each other org reads no map word, because its compile refuses the two map imports.
 _STUDIO_MAP_RULES = STUDIO_MAP_RULES
+
+
+def maps_pack_on(org: object) -> bool:
+    """True when the ``maps`` pack is on for *org*: :func:`packs_on` names it, so the
+    chat can load show_map. ``india_outline_guard`` asks it (task 6440). It fails closed."""
+    try:
+        return MAPS_PACK in packs_on(org)
+    except Exception:  # a fault reads as off
+        return False
 
 
 def _screen_maps_on(org: object) -> bool:
