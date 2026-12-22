@@ -24,10 +24,11 @@ Task 6416. The open is not the only reader of a draft body. ``GET
 /drafts/seal`` showed the stored body on the chat card, and a signed
 ``POST /drafts/send`` wrote the stored body over the provider draft. So a
 draft that the member edited in Outlook went out with its OLD text, and the
-edit was lost. With ``EMAIL_DRAFT_STALE_BODY_ORGS`` on, the two routes read
-the body of a draft live (:func:`read_live_draft`) when they use it, store it
-the guarded way (:func:`store_live_draft`), and use it. A failed read sends
-nothing. The sync stays as it is. Fence:
+edit was lost. With ``EMAIL_DRAFT_STALE_BODY_ORGS`` on, the two routes and
+the held card (``held_card.seal_of``) read the body of a draft live
+(:func:`read_live_draft`) when they use it, and use it in memory. They write
+no row: the open refreshes the stored body. A failed read sends nothing. The
+sync stays as it is. Fence:
 ``tests/unit/test_email_draft_stale_body.py``.
 """
 
@@ -107,13 +108,6 @@ DRAFT_BODY_UNREAD_DETAIL = (
     "The mail provider did not give the text of this draft. Nothing was sent. "
     "Try again in a moment.")
 
-#: The guarded write of a live draft body. Only over the body that the route
-#: read: a save of the draft meanwhile wrote a newer body (task 6224 PR 2).
-_STORE_LIVE_DRAFT_SQL = """UPDATE email_messages
-   SET body_text = :bt, {html_set}, updated_at = now()
- WHERE id = :id AND COALESCE(body_text, '') = :seen
- RETURNING id"""
-
 
 async def read_live_draft(provider: Any, provider_message_id: str) -> Any:
     """The body of a draft as the provider holds it NOW (task 6416).
@@ -131,28 +125,3 @@ async def read_live_draft(provider: Any, provider_message_id: str) -> Any:
         read_stored_mail(provider, provider_message_id, None, body_only=True),
         BODY_FETCH_TIMEOUT_S)
 
-
-async def store_live_draft(
-    db: Any, draft_id: str, body_text: str, body_html: Any, seen: Any,
-) -> bool:
-    """Store a live draft body over the stored body *seen*. False when a save
-    wrote a newer body meanwhile: then the row keeps that body (task 6416).
-    It writes on the session of the caller, and the HTML is cold-safe."""
-    from email_ingestion import html_tier
-    from email_ingestion.persist import (
-        MAX_BODY_HTML_BYTES,
-        MAX_BODY_TEXT_BYTES,
-        strip_nul,
-        truncate_body,
-    )
-    from sqlalchemy import text
-
-    row = (await db.execute(text(_STORE_LIVE_DRAFT_SQL.format(
-        html_set=html_tier.COLD_SAFE_HTML_SET)), {
-        "id": draft_id,
-        "bt": strip_nul(truncate_body(body_text, MAX_BODY_TEXT_BYTES) or ""),
-        "bh": strip_nul(truncate_body(body_html or None, MAX_BODY_HTML_BYTES)),
-        "html_cold_before": html_tier.cold_before(),
-        "seen": str(seen or ""),
-    })).fetchone()
-    return row is not None

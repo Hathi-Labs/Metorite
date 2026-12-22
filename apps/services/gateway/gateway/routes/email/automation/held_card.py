@@ -939,16 +939,25 @@ SEAL_ROW_SQL = (
 )
 
 
-async def seal_of(owner: str, account_id: str, draft_id: str) -> str:
+async def seal_of(
+    owner: str, account_id: str, draft_id: str, *, shown: dict[str, str] | None = None,
+) -> str:
     """The seal of a draft's text NOW (``drafting.draft_text_seal``): the
     subject, the stored text and the live text at the provider. 404 for no
     draft, 502 for a provider that gives no text. A seam, so a test passes a
     fake. The form of the signature comes from ``drafting.draft_form``, as at
-    ``/drafts/send`` and ``GET /drafts/seal`` (WS-17 SG-5a, decision 9)."""
+    ``/drafts/send`` and ``GET /drafts/seal`` (WS-17 SG-5a, decision 9).
+
+    Task 6416: under ``EMAIL_DRAFT_STALE_BODY_ORGS`` the text is the live
+    text (``drafting._live_draft_row``), in place of the stored one, as the
+    send seals it. One read gives both parts. *shown*, when given, gets the
+    text that the seal covers under ``"text"``, so the card shows that text.
+    It writes no row."""
     from gateway.routes.email.automation.drafting import (
         DRAFT_TEXT_READ_FAILED_DETAIL,
         DraftTextRefused,
         _account_forms,
+        _live_draft_row,
         draft_form,
         draft_text_seal,
     )
@@ -959,11 +968,17 @@ async def seal_of(owner: str, account_id: str, draft_id: str) -> str:
             "id": draft_id, "aid": account_id, "uid": owner})).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Draft not found")
-        signature = draft_form(await _account_forms(db, account_id), row.body_text)
+        forms = await _account_forms(db, account_id)
         async with provider_session(db, owner, account_id=account_id) as sess:
+            row, live = await _live_draft_row(
+                sess.provider, row, None, detail=DRAFT_TEXT_READ_FAILED_DETAIL)
+            signature = draft_form(forms, row.body_text)
+            if shown is not None:
+                shown["text"] = str(row.body_text or "")
             try:
                 return await draft_text_seal(sess.provider, row.provider_message_id,
-                                             row.subject, row.body_text, signature)
+                                             row.subject, row.body_text, signature,
+                                             live=live)
             except DraftTextRefused as exc:  # §21 fix rounds 2 and 3
                 raise HTTPException(status_code=422, detail=exc.detail) from exc
             except Exception as exc:  # nothing shows or goes that is not sealed
@@ -1001,6 +1016,23 @@ def _stamp(when: datetime) -> str:
     return when.strftime("%a %d %b %Y, %H:%M (%z)")
 
 
+async def _live_seal(
+    owner: str, req: HeldCardRequest, user: UserContext,
+) -> tuple[str | None, str]:
+    """``(seal, text)`` of the live draft under ``EMAIL_DRAFT_STALE_BODY_ORGS``
+    (task 6416), else ``(None, "")``. The text passes the look-alike check of
+    the stored text. A failed read answers 502, and no card shows."""
+    from gateway.routes.email.draft_body import draft_stale_body_on
+
+    if not draft_stale_body_on(getattr(user, "organization_id", None)):
+        return None, ""
+    shown: dict[str, str] = {}
+    seal = await seal_of(owner, req.account_id, req.draft_id, shown=shown)
+    live = shown.get("text", "")
+    refuse_lookalike({"text": live})
+    return seal, live
+
+
 async def _draft_card(req: HeldCardRequest, user: UserContext) -> dict[str, Any]:
     """Build and record the card of one saved draft (``draft`` or ``schedule``)."""
     owner = _owner(user)
@@ -1036,7 +1068,10 @@ async def _draft_card(req: HeldCardRequest, user: UserContext) -> dict[str, Any]
     # warning, so a person of the thread on a look-alike domain is flagged.
     rows = recipient_rows(lists, classes, {*known, *(domain_of(s) for s in senders)})
     _refuse_new_bcc(rows)
-    body = _check_text(str(row.body_text or ""))
+    # Task 6416: under EMAIL_DRAFT_STALE_BODY_ORGS the card shows the live text,
+    # and seals it as the send does. Off, the seal is taken below, as on main.
+    seal, shown = await _live_seal(owner, req, user)
+    body = _check_text(shown if seal is not None else str(row.body_text or ""))
     mailbox = (f"{me.label} · {me.address}" if me.label and me.label != me.address
                else me.address)
     # The whole subject: ``check_draft_send`` capped it (fix round 3).
@@ -1065,7 +1100,8 @@ async def _draft_card(req: HeldCardRequest, user: UserContext) -> dict[str, Any]
         "send_at": when.isoformat() if when else "",
         "held": lists, "rows": rows,
         # §21 fix round 1 (P1-b): the text that the card showed.
-        "seal": await seal_of(owner, req.account_id, req.draft_id),
+        "seal": seal if seal is not None else await seal_of(
+            owner, req.account_id, req.draft_id),
     }
     card_id = await write_record(user, record)
     _log.info("email.held_card_built", kind=req.kind, rows=len(rows), new=new)
