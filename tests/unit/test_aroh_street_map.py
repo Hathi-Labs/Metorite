@@ -491,3 +491,30 @@ def test_the_margin_keeps_the_release_floor(mod):
     m = re.search(r"avail_kb\" -ge \$\(\((\d+) \* 1024 \* 1024\)\)", text)
     assert m, "release_dir.sh no longer states its free-space floor"
     assert (int(m.group(1)) + 1) * 1024 ** 3 <= mod.MARGIN
+
+
+def _ops_logs():
+    spec = importlib.util.spec_from_file_location("ops_logs_6441", GCP / "ops_logs.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_ops_log_filter_keeps_the_street_map_file_line():
+    """`infra.sh logs` on aroh-prod-1 is the only way to read the gateway log
+    (no SSH), so the D6 file line must pass the filter with its size and sha256."""
+    logs = _ops_logs()
+    sha = "ab" * 32
+    console = (f"2026-12-22T16:00:00Z [info     ] maps.street_map.file           "
+               f"path=/opt/aroh/shared/maps/street_map.pmtiles sha256={sha} size=4019386345 state=present")
+    out = logs.parse(console)
+    assert out is not None
+    assert "maps.street_map.file" in out
+    assert f"sha256={sha}" in out and "size=4019386345" in out and "state=present" in out
+    assert "/opt/aroh" not in out
+    js = json.dumps({"event": "maps.street_map.file", "timestamp": "2026-12-22T16:00:00Z",
+                     "path": "/opt/aroh/shared/maps/street_map.pmtiles", "state": "missing",
+                     "error": "FileNotFoundError"})
+    out = logs.parse(js)
+    assert out is not None and "state=missing" in out and "/opt/aroh" not in out
