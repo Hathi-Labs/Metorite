@@ -17,6 +17,7 @@ Run::
 from __future__ import annotations
 
 import contextlib
+import functools
 import inspect
 import json
 from pathlib import Path
@@ -45,6 +46,7 @@ def _client(router, user: UserContext) -> TestClient:
     return TestClient(app)
 
 
+@functools.cache  # the zip holds the time in 2 s steps, so two builds can differ (task 6455)
 def _book() -> bytes:
     one = xb.sheet(row(1, inline("A1", "Item") + inline("B1", "Qty")) + row(2, inline("A2", "Nozzle") + num("B2", 4)))
     return xb.workbook([("Parts", one), ("Blank", xb.sheet(""))])
