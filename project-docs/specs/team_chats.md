@@ -1,6 +1,6 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). D272 (2026-12-12, task 6218) adds §7.12: Connect WhatsApp from the app, for every org. TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet. TC-WA-2 (task 6218) is built: the service holds one device for each org, with the wire v2, the control address and `adopt` (§7.12.5). Its fences are the `go test` of the service and `tests/unit/test_wa_trial_isolation.py`. The unit runs only after the owner enables it. AROH-WA (task 6398) is built: Aroh runs the service while `aroh-wa-link` is `on` (§7.12.5 item 10, `deploy/gcp/README.md` §5e). TC-WA-1 (task 4485) is built dark behind `TEAM_CHATS_CONNECT_ORGS`: migration 780, the door `/internal/team-chats/*`, the writers `wa_link.py`, `store.link_whatsapp_group` and `store.bind_provider`, the holes and the control client. Its fences are `tests/unit/test_wa_trial_ingest_r8.py`, `tests/unit/test_wa_connect_r8.py` and `tests/unit/test_wa_wire.py`. TC-WA-3 (task 6218) is built dark behind the same flag: the seven routes of §7.12.6 and Connect WhatsApp on the page. Its fences are `tests/unit/test_wa_connect_routes_r8.py` and `src/app/team-chats/lib/connect.test.ts`. The owner approves the captures before the merge (§7.12.6 item 10). The same slice makes the insight job skip a message that a live edit or delete changed during the call. TC-9 (task 6319, 2026-12-14) adds §7.13, the day of the groups. TC-9a (task 6320) is built: a live group with no import gets insights, and the linker pays. Its fences are `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-9b (task 6321) is built dark: the route `GET /team-chats/day` and the fourth chat tool `team_chats_day`. Its fences are `tests/unit/test_team_chats_day_r8.py` and `tests/unit/test_team_chats_pack.py`. TC-9c is planned. The owner answered Q-TC9-1 on 2026-12-14 with B, a morning push with counts only (D-TCH-13). TC-9d (task 6328) is planned.**
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). D272 (2026-12-12, task 6218) adds §7.12: Connect WhatsApp from the app, for every org. TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet. TC-WA-2 (task 6218) is built: the service holds one device for each org, with the wire v2, the control address and `adopt` (§7.12.5). Its fences are the `go test` of the service and `tests/unit/test_wa_trial_isolation.py`. The unit runs only after the owner enables it. AROH-WA (task 6398) is built: Aroh runs the service while `aroh-wa-link` is `on` (§7.12.5 item 10, `deploy/gcp/README.md` §5e). TC-WA-1 (task 4485) is built dark behind `TEAM_CHATS_CONNECT_ORGS`: migration 780, the door `/internal/team-chats/*`, the writers `wa_link.py`, `store.link_whatsapp_group` and `store.bind_provider`, the holes and the control client. Its fences are `tests/unit/test_wa_trial_ingest_r8.py`, `tests/unit/test_wa_connect_r8.py` and `tests/unit/test_wa_wire.py`. TC-WA-3 (task 6218) is built dark behind the same flag: the seven routes of §7.12.6 and Connect WhatsApp on the page. Its fences are `tests/unit/test_wa_connect_routes_r8.py` and `src/app/team-chats/lib/connect.test.ts`. The owner approves the captures before the merge (§7.12.6 item 10). The same slice makes the insight job skip a message that a live edit or delete changed during the call. TC-9 (task 6319, 2026-12-14) adds §7.13, the day of the groups. TC-9a (task 6320) is built: a live group with no import gets insights, and the linker pays. Its fences are `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-9b (task 6321) is built dark: the route `GET /team-chats/day` and the fourth chat tool `team_chats_day`. Its fences are `tests/unit/test_team_chats_day_r8.py` and `tests/unit/test_team_chats_pack.py`. TC-9c is planned. The owner answered Q-TC9-1 on 2026-12-14 with B, a morning push with counts only (D-TCH-13). TC-9d (task 6328) is planned. TC-WA-3b (task 6231) is built dark: three chat tools for the groups of the number (§7.12.7). Its fences are `tests/unit/test_whatsapp_group_tools.py` and `tests/unit/test_whatsapp_group_tools_r8.py`.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -673,6 +673,7 @@ TC-8 fetches a voice note only for an id in `stored`, and never for a 200 with a
 | **TC-WA-1** | The door for many orgs (FO-71a, §7.10): migration 780, the two internal routes, the seal, the writers, the gaps and the control client | HIGH, migration | TC-WA-0 | `tests/unit/test_wa_trial_ingest_r8.py`, `tests/unit/test_wa_connect_r8.py`, `tests/unit/test_wa_wire.py` |
 | **TC-WA-2** | The service holds many devices: one store for each org, the control address, the seal, the cap, the log lines, the move of the paired device, and the unit | HIGH | TC-WA-0 | `go test` of the service: `seal_test.go`, `control_test.go`, `devices_test.go`. Also `tests/unit/test_wa_trial_isolation.py` |
 | **TC-WA-3** | The page and its routes (§7.12.6): Connect WhatsApp, the QR, the words of the risk, the pick of groups and readers, the status and Disconnect | HIGH, UI | TC-WA-1 | `tests/unit/test_wa_connect_routes_r8.py` and the tests in `src/app/team-chats/lib/` |
+| **TC-WA-3b** | The chat tools for the list, the link and the unlink of a group (§7.12.7, task 6231) | HIGH, dark | TC-WA-3 | `tests/unit/test_whatsapp_group_tools.py`, `tests/unit/test_whatsapp_group_tools_r8.py` |
 | **Demo TC-WA** | An admin connects the company number in the app, picks one group, and a new message of that group shows in Team chats within a minute | | TC-WA-1 to TC-WA-3, the release | Owner act |
 
 TC-WA-1 and TC-WA-2 build side by side, each against the vectors.
@@ -717,12 +718,12 @@ Each route needs `admin:access:manage` and the flag. A member who is not an admi
 | `GET /team-chats/whatsapp` | The state, the name of the number, the last message and the open holes. `qr` only for the admin who started the pairing. Another admin gets `pairing_by_other` true |
 | `POST /team-chats/whatsapp/connect` | Body `{"risk_read": true}`. Starts a pairing. 409 `pairing_by_other` when another admin pairs. 409 `exists` when a device is connected |
 | `POST /team-chats/whatsapp/cancel` | Ends the pairing of this admin |
-| `GET /team-chats/whatsapp/groups` | The groups of the number, each with `linked` and the id of a group from a file with the same title |
+| `GET /team-chats/whatsapp/groups` | The groups of the number, each with `linked`, `file_channel_id` (a group from a file with the same title) and `kept_channel_id` (the group of an earlier link, which a new link uses again) |
 | `POST /team-chats/whatsapp/link` | `{"group_id","title","readers":[emails],"keep_days","notice_confirmed":true,"join_channel_id"?}`. 422 with no reader or no notice |
 | `POST /team-chats/whatsapp/unlink` | `{"group_id"}`. The history stays |
 | `POST /team-chats/whatsapp/disconnect` | Logs the device out. The history stays |
 
-`acb_skills/chat_parity.py` names these routes as page-only, with no chat tool.
+`acb_skills/chat_parity.py` names the four pairing routes as page-only, with no chat tool. The list, the link and the unlink have chat tools (§7.12.7).
 
 1. An admin of an org on both flags sees **Connect WhatsApp** in Team chats. A member who is not an admin sees no button.
 2. The page shows the words of the risk first. The admin ticks that they read them, and then the QR shows. A new QR replaces the old one when it ends. On success the page shows "Connected" and the name of the number.
@@ -734,6 +735,30 @@ Each route needs `admin:access:manage` and the flag. A member who is not an admi
 8. **Disconnect** logs the device out and keeps the history.
 9. A member who is not named on a group's list reads no message of it, also an admin. Only an admin sees the titles in the pick (§4).
 10. The owner approves the captures on task 6218 before the merge.
+
+#### 7.12.7 TC-WA-3b, the chat tools and done when
+
+Task 6231. Code: `acb_skills/whatsapp_group_tools.py`. The pack is `whatsapp-groups`, of the owner `org-admin`.
+
+| Tool | What |
+|---|---|
+| `whatsapp_groups` | The groups of the connected number, with the size and `linked`. It changes nothing |
+| `link_whatsapp_group` | Links one group for the people that the admin names, after one card |
+| `unlink_whatsapp_group` | Ends the link of one group, after one card. The history stays |
+
+1. **Dark.** The pack is hidden for an org off `TEAM_CHATS_CONNECT_ORGS` or `TEAM_CHATS_ORGS`. `TOOL_PACKS` must also name `whatsapp-groups`, because the pack follows no parent. A sub-agent and a read-only turn hold none of the tools.
+2. **The route decides.** Each tool calls its route of §7.12.6 as the member. A member without `admin:access:manage` gets a refusal, no title and no card.
+3. **No pairing.** No tool connects, cancels or disconnects a number. No tool reads `GET /team-chats/whatsapp`, because its answer can hold a QR code.
+4. **The member's own chat only.** A room and a run with no verified member get a refusal before any request.
+5. **The list marks no chat.** It holds titles and sizes, and no message. So an admin lists the groups and links one in the same chat. The titles sit in one untrusted block.
+6. **A chat that read outside text changes no group.** A message of a team chat or a mail closes both writes for that chat. The tool says to start a new chat or to use the page.
+7. **The card is the consent.** It shows the group, each person who can read it after the link, the period and the whole notice (§8). Approve says that the admin posted the notice, and only then the tool sends `notice_confirmed`. No argument of a tool says it. A change that does not fit on one card shows no card.
+8. **The people of before.** A group with a history keeps its earlier readers and its period. The card and the notice name those readers too. The tool joins the history of a file with the same title.
+9. **The race rule.** The tool reads the group and its readers again after Approve. When one changed, it sends nothing.
+10. No log line holds a title, a name, an address or a group id.
+11. The three rows leave the debt of `team_chats` in `chat_parity.py` (9 to 6).
+
+**The flip.** Add `whatsapp-groups` to `TOOL_PACKS`. The owner approves it first (D218).
 
 ### 7.13 TC-9: the day of the groups (task 6319)
 
@@ -879,7 +904,6 @@ Each idea needs its own rows and an audit before a build.
 - **TC-11.** Metorite matches a sender to a member (task 5110). Then My Day can show "you promised" and "asked you".
 - **TC-12.** A customer named in a group shows on its CRM record, for the readers of that group only.
 - **TC-L3b.** The page button for TC-L3 (§5.1).
-- **TC-WA-3b** (task 6231). The chat tools for the group list, the link and the unlink.
 
 
 ## 8. The page and the Shell manifest (R9)

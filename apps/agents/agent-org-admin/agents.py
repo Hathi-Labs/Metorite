@@ -29,7 +29,8 @@ part a, task 4012), and its eight tools of who is in a chat are in
 ``acb_skills.chat_room_tools`` (PAR-11 part b, task 4013). The three reads of the
 pack ``team-chats`` are in ``acb_skills.team_chat_tools`` (TC-3b, task 6037). The one
 tool of the pack ``maps`` is in ``acb_skills.map_tools`` (STU-MAPS MAPS-1b-i, task
-6256). This module keeps no copy. They call the admin and Integrations routes over
+6256). The three tools of the pack ``whatsapp-groups`` are in
+``acb_skills.whatsapp_group_tools`` (TC-WA-3b, task 6231). This module keeps no copy. They call the admin and Integrations routes over
 HTTP as the member, and take no org or member argument. The routes decide
 each right.
 
@@ -63,6 +64,7 @@ from acb_skills.org_admin_more_tools import ORG_ADMIN_MORE_TOOLS, ORG_ADMIN_SEAT
 from acb_skills.org_admin_tools import ORG_ADMIN_TOOLS
 from acb_skills.people_tools import PEOPLE_TOOLS
 from acb_skills.team_chat_tools import TEAM_CHAT_TOOLS
+from acb_skills.whatsapp_group_tools import WHATSAPP_GROUP_TOOLS
 
 _INSTRUCTIONS_FILE = Path(__file__).parent / "instructions.md"
 INSTRUCTIONS = (

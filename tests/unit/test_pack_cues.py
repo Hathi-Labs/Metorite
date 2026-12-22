@@ -158,6 +158,10 @@ WHEN = {
     "crm-prices": "Load to read the catalog products, or to read, add or change the price of one.",
     # STU-MAPS MAPS-1b-i (task 6256): dark, off MAPS_ORGS. No route words (task 6297).
     "maps": "Load to show places on a map: sites, customers by place, or figures by region.",
+    # TC-WA-3b (task 6231): hidden off TEAM_CHATS_CONNECT_ORGS.
+    "whatsapp-groups": (
+        "Load for an admin who wants to link or unlink a WhatsApp group of the company, or to "
+        "see which groups can be linked."),
 }
 
 
