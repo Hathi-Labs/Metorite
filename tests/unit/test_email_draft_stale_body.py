@@ -1282,7 +1282,8 @@ class TestOneReflowedSignature:
     @pytest.mark.parametrize("new, names", [
         ("Hi Ravi, yes, Friday works.", ("From", "Sent", "To", "Subject")),
         ("Hi Ravi, yes, Friday works.", ("Von", "Gesendet", "An", "Betreff")),
-        ("Hi Ravi, yes, Friday works.", ("De\u00a0", "Envoy\u00e9\u00a0", "\u00c0\u00a0", "Objet\u00a0")),
+        ("Hi Ravi, yes, Friday works.",
+         ("De\u00a0", "Envoy\u00e9\u00a0", "\u00c0\u00a0", "Objet\u00a0")),
         ("", ("From", "Sent", "To", "Subject")),
         ("", ("Von", "Gesendet", "An", "Betreff")),
     ], ids=["english", "german", "french", "forward", "german-forward"])
