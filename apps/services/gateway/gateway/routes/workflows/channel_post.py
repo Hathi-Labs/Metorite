@@ -96,8 +96,13 @@ scope that reads nothing is no skip: it fails the run, as each refusal does
 * At Act and report, the step computes the text, sends it, and the report
   after the node holds that exact text (CH-TEAM-2e).
 * The node result never holds the text, because a member who reads the run
-  may not read each task of it. The sweep of CH-TEAM-2f therefore files a
-  report with no text for a computed post (:data:`REPORT_NO_DIGEST_TEXT`).
+  may not read each task of it.
+* CH-TEAM-3d (task 6437, migration 795): the claim at Act and report writes
+  the exact text to ``team_channel_posts.digest_text``, in the INSERT of
+  the ``sending`` row, before the send. When the process stops before the
+  report, the sweep of CH-TEAM-2f files that text to the owner
+  (:func:`swept_post`). A row with no stored text, such as a row from
+  before 795, gets the report with no text (:data:`REPORT_NO_DIGEST_TEXT`).
 
 **The palette gate (decision 7).** :func:`run_refusal` is the run door of the
 gate. ``service.start_run`` asks it, so each door refuses a run with the step
@@ -670,7 +675,10 @@ async def run_post(
         organization_id=org, channel_id=post.channel_id, workflow_id=workflow_id,
         run_id=run_id, node_id=node_id, reader=reader,
         decision_id=None if by_level else parked.decision_id, digest=digest,
-        level=post_levels.ACT_AND_REPORT if by_level else post_levels.ASK_EACH_RUN)
+        level=post_levels.ACT_AND_REPORT if by_level else post_levels.ASK_EACH_RUN,
+        # CH-TEAM-3d: the claim keeps the computed text for the sweep. A
+        # literal post keeps none, because its config holds the text.
+        digest_text=sent_post.text if by_level and post.digest is not None else None)
     token = bind_tenant(org)
     claimed = False
     try:
@@ -982,9 +990,10 @@ REPORT_NO_TEXT = (
     "The post text is not shown here, because the workflow or its version "
     "changed after the run. Look in the channel to read the post."
 )
-#: The words of a swept report of a computed post (CH-TEAM-3b). The run
-#: stores no text of such a post, so the report names the channel and the
-#: run only.
+#: The words of a swept report of a computed post whose row holds no
+#: ``digest_text`` (CH-TEAM-3b): a row from before migration 795. The
+#: report names the channel and the run only. A row with the text gets the
+#: text (CH-TEAM-3d).
 REPORT_NO_DIGEST_TEXT = (
     "The text of this post was written at the run, and the run keeps no copy "
     "of it. Look in the channel to read the post."
@@ -1035,7 +1044,11 @@ async def swept_post(db: Any, row: Any) -> PinnedPost | None:
     then ``runs._pinned_graph``, then :func:`pinned_post`. It gives the post
     only when :func:`post_digest` with ``row.reader`` equals
     ``row.post_digest``. A run that is gone, a step that is gone and a
-    changed text, ref, channel or owner all give None."""
+    changed text, ref, channel or owner all give None.
+
+    A computed post (CH-TEAM-3b) gives the post with ``row.digest_text``,
+    the exact text that the claim stored before the send (CH-TEAM-3d). A
+    row with no stored text gives None."""
     from gateway.routes.workflows.runs import _pinned_graph
 
     run = (await db.execute(text(_RUN_OF_ROW_SQL), {"id": str(row.run_id)})).fetchone()
@@ -1048,7 +1061,9 @@ async def swept_post(db: Any, row: Any) -> PinnedPost | None:
         return None
     if post.digest is not None:
         # CH-TEAM-3b: the config holds the label, not the text that went.
-        return None
+        # CH-TEAM-3d: the ledger row holds that text, from the claim.
+        stored = getattr(row, "digest_text", None)
+        return with_text(post, str(stored)) if stored else None
     return post
 
 

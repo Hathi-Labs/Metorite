@@ -31,6 +31,11 @@ module holds the store of that step:
   (``channel_post._report_sent``) and the sweep
   (``scheduler.scan_channel_reports``) take the same conditional UPDATE of
   ``reported_at``, so exactly one of them files the report.
+* ``digest_text`` (CH-TEAM-3d, migration 795) holds the exact text of a
+  computed post at Act and report. :func:`claim_post` writes it in the
+  INSERT of the ``sending`` row, so it is in the ledger before the send.
+  :func:`open_reports` reads it back for the sweep. No other statement
+  names it.
 
 Rules that must stay true:
 
@@ -52,6 +57,10 @@ Rules that must stay true:
 * A fault of the pause read raises. It never reads as "not paused". A
   stored value of another shape reads as paused.
 * It never calls ``resolve_session_access`` (D-CHT-2).
+* ``digest_text`` holds the task titles that the owner's scope reads. Only
+  a ``sending`` row at Act and report gets it (:func:`_kept_text`). Only
+  ``_OPEN_REPORTS_SQL`` reads it, and the sweep files it to the owner of
+  the row only (fence: ``test_workflow_channel_post_report_sweep.py``).
 
 Fences: ``tests/unit/test_workflow_channel_post.py`` and
 ``tests/unit/test_workflow_channel_post_r8.py`` (R8). The offer:
@@ -128,9 +137,10 @@ SELECT count(*) AS n
 _INSERT_SQL = f"""
 INSERT INTO team_channel_posts
        (organization_id, channel_id, workflow_id, run_id, node_id, reader,
-        decision_id, post_digest, state, reason, level)
+        decision_id, post_digest, state, reason, level, digest_text)
 VALUES ({_BOUND_ORG}, CAST(:cid AS uuid), CAST(:wid AS uuid), CAST(:run AS uuid),
-        :node, :reader, CAST(:did AS uuid), :digest, :state, :reason, :level)
+        :node, :reader, CAST(:did AS uuid), :digest, :state, :reason, :level,
+        :digest_text)
 ON CONFLICT (organization_id, run_id, node_id) DO NOTHING
 RETURNING id::text AS id
 """
@@ -217,7 +227,7 @@ RETURNING id
 _OPEN_REPORTS_SQL = f"""
 SELECT id::text AS id, organization_id::text AS organization_id,
        channel_id::text AS channel_id, workflow_id::text AS workflow_id,
-       run_id::text AS run_id, node_id, reader, post_digest, state
+       run_id::text AS run_id, node_id, reader, post_digest, state, digest_text
   FROM team_channel_posts
  WHERE {_REPORT_OPEN_SQL}
    AND updated_at <= now() - make_interval(secs => :grace)
@@ -257,7 +267,11 @@ class PostFacts:
 
     A post at Act and report (CH-TEAM-2c) has no decision: *decision_id* is
     None and *level* is ``act_and_report``. The CHECK of migration 785
-    refuses a row with no decision at another level."""
+    refuses a row with no decision at another level.
+
+    *digest_text* (CH-TEAM-3d) is the exact text of a computed post at Act
+    and report, which the step computed at this run. It is None for each
+    other post. Only the ``sending`` row keeps it (:func:`_kept_text`)."""
 
     organization_id: str
     channel_id: str
@@ -268,6 +282,7 @@ class PostFacts:
     decision_id: str | None
     digest: str
     level: str = "ask_each_run"
+    digest_text: str | None = None
 
 
 @dataclass(frozen=True)
@@ -321,12 +336,23 @@ async def _require_bound(db: Any, organization_id: str) -> None:
         raise PostStoreError("The session is not bound to the org of the post.")
 
 
+def _kept_text(facts: PostFacts, state: str) -> str | None:
+    """The ``digest_text`` of a new row (CH-TEAM-3d). Only a ``sending`` row
+    at Act and report keeps the text of a computed post. A ``refused`` row
+    sent nothing, and a row at Ask each run has its text in the decision, so
+    each keeps NULL."""
+    if state != SENDING or facts.level != ACT_AND_REPORT or not facts.digest_text:
+        return None
+    return str(facts.digest_text)
+
+
 async def _insert(db: Any, facts: PostFacts, state: str, reason: str) -> str | None:
     row = (await db.execute(text(_INSERT_SQL), {
         "cid": facts.channel_id, "wid": facts.workflow_id, "run": facts.run_id,
         "node": facts.node_id, "reader": facts.reader.strip().lower(),
         "did": facts.decision_id, "digest": facts.digest, "state": state,
         "reason": _clip_reason(reason), "level": facts.level,
+        "digest_text": _kept_text(facts, state),
     })).first()
     return str(row.id) if row is not None else None
 
@@ -531,6 +557,7 @@ async def open_reports(db: Any, *, grace: float, lookback: float, limit: int) ->
     """The open rows of the bound org (:data:`REPORT_OPEN`, at Act and
     report, with no ``reported_at``) whose ``updated_at`` is at least
     *grace* seconds old and less than *lookback* seconds old, oldest first,
-    *limit* at most. It writes nothing."""
+    *limit* at most. It writes nothing. Each row holds ``digest_text``, the
+    text of a computed post, or None (CH-TEAM-3d)."""
     return list((await db.execute(text(_OPEN_REPORTS_SQL), {
         "grace": float(grace), "lookback": float(lookback), "n": int(limit)})).fetchall())
