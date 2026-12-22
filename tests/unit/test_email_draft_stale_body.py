@@ -23,7 +23,10 @@ R7 fences named here:
 * ``draft-stale-outlook-html`` (:class:`TestRealOutlookBodies`, fix round 3).
   An Outlook on the web body and a desktop Outlook body give the card, the
   held card and a signed send the exact text with no CSS and no 422. A signed
-  Outlook send flattens the HTML to that text, as main does for a stored body.
+  Outlook send with the flag off flattens the HTML to that text.
+* ``draft-stale-outlook-keeps-html`` (:class:`TestOutlookKeepsItsHtml`, R8,
+  task 6457). A signed send keeps the links and the formatting of an Outlook
+  draft. The signature goes above the quote and inside the body.
 * ``draft-stale-narrow`` (:class:`TestTheNarrowedHeldSend`, R8, fix round 2).
   A held send with an unticked person saves the live text that the card
   sealed, for Gmail and for Outlook, and never the stored text.
@@ -752,6 +755,15 @@ _BODIES = pytest.mark.parametrize(
 )
 
 
+def _signed_document(html: str, sig: str) -> str:
+    """The document of Outlook with the signature at the end of its body, and
+    each other byte as it was (task 6457)."""
+    from gateway.routes.email.signature import signature_html
+
+    before, after = html.split("</body>")
+    return f"{before}<br><br>{signature_html(sig)}</body>{after}"
+
+
 def _no_css(*texts: Any) -> None:
     for t in texts:
         for mark in ("margin", "MsoNormal", "Style Definitions", "shapedefaults", "\r"):
@@ -830,10 +842,11 @@ class TestRealOutlookBodies:
         await _send(box, local)
 
         update = box.providers[0].update_draft.await_args.kwargs
-        assert (update["body_text"], update["body_html"]) == build_signed_bodies(SIG, want, None)
-        _no_css(update["body_text"], update["body_html"])
-        # Parity with main: a signed Outlook send makes its HTML from the text.
-        assert "href" not in update["body_html"]
+        assert update["body_text"] == build_signed_bodies(SIG, want, None)[0]
+        assert update["body_html"] == _signed_document(html, SIG)
+        _no_css(update["body_text"])
+        # Task 6457: the links of the member go out. Main dropped them.
+        assert update["body_html"].count("href") == html.count("href")
 
     @_BODIES
     async def test_a_card_send_goes_with_the_exact_text(self, box, monkeypatch, html, want) -> None:
@@ -850,7 +863,8 @@ class TestRealOutlookBodies:
         assert await _send(box, local, expect=expect) == {"sent": True}
 
         update = box.providers[0].update_draft.await_args.kwargs
-        assert (update["body_text"], update["body_html"]) == build_signed_bodies(SIG, want, None)
+        assert update["body_text"] == build_signed_bodies(SIG, want, None)[0]
+        assert update["body_html"] == _signed_document(html, SIG)
 
     async def test_main_flattens_a_row_that_holds_the_html(self, box, monkeypatch) -> None:
         """The parity proof: with the flag off and the HTML in the row, main
@@ -892,9 +906,8 @@ class TestRealOutlookBodiesOnTheHeldCard:
 
         assert (await _held_act(held))["action"] == "send"
         [update] = held.provider.updated
-        assert (update["body_text"], update["body_html"]) == build_signed_bodies(
-            HELD_SIG, want, None
-        )
+        assert update["body_text"] == build_signed_bodies(HELD_SIG, want, None)[0]
+        assert update["body_html"] == _signed_document(html, HELD_SIG)
         assert held.provider.sent == ["pm-1"]
 
 
@@ -1279,6 +1292,78 @@ class TestOneReflowedSignature:
         sent_text, sent_html = _parts(_decode(gbox.fake.saved[-1]["message"]["raw"]))
         assert sent_text.count("Contoso") == 1, sent_text
         assert sent_html.count("Contoso") == 1, sent_html
+
+
+# ── 6c. A signed Outlook send keeps the HTML (task 6457 part B) ─────────────
+
+_RICH_SIG = '<div>Asha Rao</div><div><a href="https://contoso.example">Contoso</a></div>'
+_QUOTE_HTML = (
+    '<hr tabindex="-1"><div id="divRplyFwdMsg"><b>From:</b> Ravi</div><div>Old text of Asha Rao'
+    ' Contoso</div>'
+)
+
+
+@_DB_GATE
+class TestOutlookKeepsItsHtml:
+    async def _sent(self, box: Any, html: str, seed: str = "Hi") -> dict[str, Any]:
+        _live(box, html=html)
+        local = _seed(box, seed)
+        assert await _send(box, local) == {"sent": True}
+        return box.providers[-1].update_draft.await_args.kwargs
+
+    async def test_the_signature_goes_above_the_quote(self, box, monkeypatch) -> None:
+        _flag(monkeypatch, "*")
+        _sign(box, _RICH_SIG)
+        new = '<html><body><div>See <a href="https://example.com/p">the plan</a>.</div>'
+        update = await self._sent(box, f"{new}{_QUOTE_HTML}</body></html>")
+        assert update["body_html"] == f"{new}<br><br>{_RICH_SIG}{_QUOTE_HTML}</body></html>"
+
+    async def test_a_signed_formatted_draft_goes_as_it_is(self, box, monkeypatch) -> None:
+        """The retry after a failed send reads the signed HTML back."""
+        _flag(monkeypatch, "*")
+        _sign(box, _RICH_SIG)
+        html = f"<html><body><div>Hi <b>Ravi</b></div>\r\n{_with_source_lines(_RICH_SIG)}</body></html>"
+        update = await self._sent(box, html)
+        assert update["body_html"] == html
+        assert update["body_text"].count("Contoso") == 1
+
+    async def test_a_text_draft_of_metorite_keeps_its_rich_signature(
+        self, box, monkeypatch
+    ) -> None:
+        """The composer saved a text with the signature as text, and Exchange
+        turned it into HTML with no formatting. The signature goes as HTML."""
+        _flag(monkeypatch, "*")
+        _sign(box, _RICH_SIG)
+        html = (
+            '<html><head><meta name="Generator" content="Microsoft Exchange Server">\r\n'
+            "<!-- converted from text --><style><!-- .EmailQuote { margin-left: 1pt; } --></style>"
+            '</head>\r\n<body><font size="2"><span style="font-size:11pt;"><div class="PlainText">'
+            "Hi Ravi,<br>\r\n<br>\r\nAsha Rao<br>\r\nContoso</div></span></font></body></html>"
+        )
+        update = await self._sent(box, html)
+        assert update["body_html"].count("Contoso</a>") == 1, update["body_html"]
+        assert update["body_text"].count("Contoso") == 1, update["body_text"]
+
+    async def test_the_flag_off_flattens_as_main(self, box, monkeypatch) -> None:
+        from gateway.routes.email.signature import build_signed_bodies
+
+        _flag(monkeypatch, "")
+        _sign(box, _RICH_SIG)
+        update = await self._sent(box, "<body><b>Hi</b></body>", "The stored text")
+        assert (update["body_text"], update["body_html"]) == build_signed_bodies(
+            _RICH_SIG, "The stored text", None)
+
+
+def test_a_body_with_no_document_gets_the_signature_at_its_end() -> None:
+    from gateway.routes.email.signature import SignatureForms, sign_live_html
+
+    forms = SignatureForms(stored="Asha", full="Asha")
+    for html, want in (
+        ("<p>İyi günler</p>", "<p>İyi günler</p><br><br>Asha"),
+        ("<body><p>İyi</p></BODY ></html>", "<body><p>İyi</p><br><br>Asha</BODY ></html>"),
+        ("", "PAIR"),
+    ):
+        assert sign_live_html(forms, "Asha", ("t", "PAIR"), html, unsigned="u") == ("t", want)
 
 
 def test_a_reflowed_form_is_whole_lines_in_the_new_text() -> None:

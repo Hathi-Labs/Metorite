@@ -214,6 +214,15 @@ class TestTheOpenOnARealDatabase:
         assert "the bills go out on Monday" in _bodies(world.admin, mid)[0]
         assert world.state["body"] == 2
 
+    async def test_the_stored_text_of_a_draft_holds_no_css(self, world) -> None:
+        """Task 6457: Outlook puts CSS in the head, and NBSP in the text."""
+        mid = _seed(world.admin, org=world.org, account=world.account,
+                    folder="drafts", received_at=HOT, body_text="old text")
+        world.state["html"] = ("<html><head><style> P {margin-top:0;} </style></head><body>"
+                               "<p>Hi.&nbsp; Call me</p>\r\n</body></html>")
+        msg = await _open(world, mid)
+        assert msg.body_text == _bodies(world.admin, mid)[0] == "Hi.  Call me"
+
     async def test_the_live_read_keeps_the_files_flag(self, world) -> None:
         mid = _seed(world.admin, org=world.org, account=world.account,
                     folder="drafts", received_at=HOT, body_text="old text",
