@@ -23,7 +23,7 @@ Without the database each R8 test SKIPS, and the run reads green. A skip is not 
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -45,11 +45,10 @@ from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 (fixtures)
     _group,
     _http,
     _msg,
+    _today,
     ns,
     world,
 )
-
-BASE = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(days=2)
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
@@ -57,7 +56,8 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
 
 
 def _at(minutes: float) -> datetime:
-    return BASE + timedelta(minutes=minutes)
+    """*minutes* after the base time, which is midnight UTC two days ago."""
+    return _today() - timedelta(days=2) + timedelta(minutes=minutes)
 
 
 async def _hole(w: Any, chat: str, start: float, end: float | None = None, *,
@@ -74,9 +74,9 @@ async def _read(w: Any, who: str, chat: str, query: str = "") -> Any:
 
 
 def _times(body: Any) -> list[tuple[float, float]]:
-    """The holes of an answer, in minutes after :data:`BASE`."""
+    """The holes of an answer, in minutes after the base time of :func:`_at`."""
     def minutes(raw: str) -> float:
-        return (datetime.fromisoformat(raw) - BASE).total_seconds() / 60
+        return (datetime.fromisoformat(raw) - _at(0)).total_seconds() / 60
 
     for hole in body["holes"]:
         assert set(hole) == {"from", "to"}, "a hole names no reason and no message"
