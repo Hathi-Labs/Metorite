@@ -469,3 +469,38 @@ async def test_hide_can_be_turned_off_under_the_other_spelling(db) -> None:
         assert await _hidden(db.org_b, low) is True
     rows = dict(_stored(db, mixed))
     assert rows[db.org_a]["hide_push_details"] is False
+
+
+async def _lines_off(org: str, emails: list[str]) -> frozenset[str]:
+    from acb_common.db import tenant_session
+    from gateway.routes.shell.prefs import digest_lines_off
+
+    async with tenant_session(org) as session:
+        return await digest_lines_off(session, emails)
+
+
+async def test_the_digest_line_can_be_turned_on_under_the_other_spelling(db) -> None:
+    """CH-TEAM-3a, review P2-1: off as one spelling, on as the other, through
+    the PUT. The digest read says on, and so does ``GET /feed/prefs``. The
+    row of the other organization keeps its value."""
+    low = _address()
+    mixed = low.replace("prefs.", "Prefs.")
+    db.made.extend([low, mixed])
+    with db.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO user_settings (user_id, organization_id, my_day_prefs) "
+            "VALUES (:u, CAST(:o AS uuid), "
+            "jsonb_build_object('team_digest_line_off', true))"),
+            {"u": low, "o": db.org_b})
+    async with tenant_engine_scope(_app_dsn(db)):
+        await _put(db.org_a, _member(mixed), "team_digest_line_off", True)
+        await _put(db.org_a, _member(low), "mutes", ["overdue"])
+        assert await _lines_off(db.org_a, [low]) == frozenset({low})
+        saved = await _put(db.org_a, _member(low), "team_digest_line_off", False)
+        assert saved["team_digest_line_off"] is False
+        assert await _lines_off(db.org_a, [low, mixed]) == frozenset()
+        assert (await _get(db.org_a, _member(mixed)))["team_digest_line_off"] is False
+        # The tenant wall: the row of org B still hides.
+        assert await _lines_off(db.org_b, [low]) == frozenset({low})
+    rows = dict(_stored(db, mixed))
+    assert rows[db.org_a]["team_digest_line_off"] is False

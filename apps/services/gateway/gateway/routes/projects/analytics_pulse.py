@@ -103,6 +103,8 @@ HELP_NOTE = (
 _STALE = dict(HYGIENE_KINDS)["stale_in_progress"]
 
 #: A focus task: in progress, or due today or tomorrow, on the UTC calendar.
+#: ``team_channels/digest.py`` reads it too (CH-TEAM-3a), so the team digest
+#: and the pulse agree on what focus is. Do not write a second copy.
 _FOCUS_WHEN = (
     "(s.category = :started_cat"
     " OR (t.due_at AT TIME ZONE 'UTC')::date"
