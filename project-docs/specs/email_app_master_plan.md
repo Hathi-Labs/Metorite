@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark, and APR-4 (task 6427) is built dark on branch `aroh-apr4-mt-9a90e20a`, not merged. APR-5 is not done, and `EMAIL_APPROVAL_ASK_ORGS` (empty) keeps all of it dark. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
+
 > **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Built on branch `chatfix-6226-parked-approve`, not merged. It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
 
 > **Dated 2026-12-11, no read shows or stores the text of another IMAP mail (task 6066, Rung 0, §10.4.12).** Built on branch `imap-uid-6066`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_checked_read.py`.
@@ -5076,6 +5078,13 @@ content. So each chat answers that it cannot read a file.
    - **15 MB in.** The route checks `size_bytes` of the row before the provider fetch, and answers
      413 above 15 MB. It checks the length of the bytes again after the fetch and after a cache
      hit. Outlook sends the file as base64 JSON (`outlook.py` ~:2209-2217).
+   - **100 MB in, behind a flag (task 6227, built, dark).** With
+     `EMAIL_LARGE_ATTACHMENT_READ_ORGS` on, a file of more than 15 MB and at most 100 MB reads.
+     The provider writes it to a temp file in chunks. The confined child of task 6072 reads it,
+     with larger caps in its spec. One large read runs at a time, with no bytes cache and no OCR.
+     Only a request of the route (the chat) reads a large file. The reply drafter keeps the 413.
+     The read ends within 50 s of the start of the route.
+     Fence: `tests/unit/test_email_attachment_large_read.py`.
    - **48,000 characters out (20,000 until 2026-12-10, task 5890).** `truncated` says when the route cut the text.
 6. **No guess for an unknown type.** The résumé fallback decodes an unknown type as UTF-8. The new
    route never does that. The bytes of a zip or an image would reach the model as noise.
@@ -19118,6 +19127,7 @@ owner's, except where a row says "agent decision".
 | **D-EM-73** | **Background work that changes a mailbox shows in the sync banner.** It extends D-EM-58 from a sync to a run of the rules over older mail (EM-S11), and then to the cleaner sweep (EM-S11b). One row for each mailbox. The end is honest: done, failed or stopped, and never "done" for a run that a restart ended. A test run shows no row. (Owner, 2026-11-14, task 3165.) |
 | **D-EM-74** | **A member can extend the window of a mailbox after the connect.** This holds for Gmail, Outlook and IMAP. The extension only moves the start earlier. The bound of 24 months of D-EM-56 stays. The imported history gets no rules and no Insights unless the member starts them, which amends D-EM-50 for that mail. *Amended by D-EM-76 (owner, 2026-12-08): Insights reads the history. The rules still do not.* It adds a preset of 24 months to the choices of D-EM-54. The dialog shows no estimate until HIST-1, which amends D-EM-57 for that time. (Owner, 2026-12-05, epic 5260. The history predicate and the amendments of D-EM-54 and D-EM-57 are agent decisions.) §14.4.5b holds the design. |
 | **D-EM-75** | **The default rules run by default.** A mailbox gets the preset rules once, after its first sync, with no member act. Auto-run reads ON for a mailbox with no settings row for every provider, Gmail too. A stored choice still wins, so a member's OFF stays OFF. A member who deletes the rules never gets them again. The seeded rules act only on mail that arrives after the seed, and never on history (D-EM-74). Reply drafting stays OFF until the member turns it on (D-EM-6). This reverses point 3 of the decision of 2026-11-08 (task 2267) and amends D-EM-15. (Owner, 2026-12-08, task 5636. The one-time mark and the flag are agent decisions.) §12.3.13.7 holds the design. |
+| **D-EM-76** | **The thread of an IMAP mail is the root of its conversation (task 5648, 2026-12-08).** The IMAP parse reads `References` and `In-Reply-To`. The insert takes the thread of a stored reference, and a late parent pulls its replies in. Outlook and Gmail keep the provider thread. Dark behind `EMAIL_IMAP_THREADING_ORGS`. §25 |
 
 ### 14.4 The design
 
@@ -25655,3 +25665,257 @@ timeout 300 uv run python scripts/affected_tests.py --gate --base origin/main
 ```
 
 A skip in `test_mail_provider_fixtures.py` is a fail. The last command must list that file in `files`. Read it only for that, and do not run the set.
+
+## 25. IMAP threading: a reply joins its conversation (task 5648, Rung 0, 2026-12-08)
+
+**Status:** specified 2026-12-08. The spec-auditor gave GO-NARROWED, and its five edits are in this text. Built on the branch `imapthread-5648`, not merged, dark behind `EMAIL_IMAP_THREADING_ORGS`. Tier HIGH: the ingest path, migration 786, and a data repair on production.
+
+| Slice | Gate | Rung | What |
+|---|---|---|---|
+| IMT-1 (task 5648) | AGENT-SAFE | Rung 0 | D-EM-76 rules 1 to 4, migration 786, the job script (a dry run by default), the fences. The flag stays empty |
+| IMT-2 | OWNER-GATE (`enforcement-flip`, §6 D4) | Rung 0 demo | The flag flip and the production run of §25.6, by metorite-78 |
+
+**Non-goals.** Outlook and Gmail threads. A merge of threads by subject. A re-thread of mail with no Message-ID.
+
+### 25.1 The defect
+
+On production at 12:10 UTC on 2026-12-08, IMAP mail had 1.00 mails per thread (56,300 mails, 56,210 threads). Outlook had 1.62 and Gmail had 1.30. `providers/imap.py` gives a mail its OWN Message-ID as `thread_id`. So a reply never joins the thread of its parent. The read path ignores `References`, and it reads `In-Reply-To` only when the mail has no Message-ID.
+
+The effects for the member:
+
+- `read_thread` shows one mail, not the conversation.
+- Reply Zero cannot see that a customer answered. So "awaiting reply" and the follow-ups are wrong.
+- The Email app lists each reply as its own thread.
+- A thread summary and the facts of a thread see one mail.
+
+### 25.2 The decision (D-EM-76)
+
+**D-EM-76.** The thread of an IMAP mail is the root of its conversation. Outlook and Gmail keep the thread id of the provider. The rule has four parts.
+
+1. **The references.** The IMAP parse reads `References` and then `In-Reply-To`, in that order, with no duplicate. It keeps each id as `<id>`, with its case. The list goes on the mail as `thread_refs`. Only the IMAP parse sets it. For every other provider it is `None`, and nothing in this section applies.
+2. **The key at insert.** `persist.upsert_message` looks up the stored mails of the mailbox whose `internet_message_id` is in `thread_refs`. The first match in list order gives its `thread_id`. With no match, the key is the first reference. With no reference, it is the mail's own Message-ID. A key that the rule makes is normalised: no angle brackets, no white space, lower case. A mail with no Message-ID and no reference keeps the id of before.
+3. **A parent that arrives late.** After the insert, the stored mails whose thread is the normalised own id of the new mail move to the thread of the new mail. The status row, the AI draft, the assignment and the task origins of the old thread move with them (25.4). The pull reads the thread ids only, through `idx_email_messages_thread`. It does not scan `thread_refs`, so it does not see a stored reply that joined a thread of before (`<A>`). The job of 25.3 joins that case, and it can run again at any time.
+4. **A stored thread does not change at a re-sync.** Under the flag, the update of a stored IMAP row keeps its `thread_id`. Only the rule of point 3 and the re-thread job (25.3) change it. So a re-sync never splits a thread that the job joined.
+
+5. **A reply names the mail it answers (review P1).** A thread key is the root id in lower case, so it is no Message-ID of the answered mail. When a reply names a UID, `IMAPProvider._reply_headers` reads that mail's `Message-ID` and `References` at the server (`BODY.PEEK`). `In-Reply-To` is that id, with its case, and `References` is its references with that id at the end. When the read fails, the rule of task 4965 applies. The send of a saved IMAP draft, and the new draft that replaces an edited IMAP draft, name the last reference of the old draft, which is its parent (`drafting.py`).
+
+`thread_refs` is stored in the new column `email_messages.thread_refs TEXT[]` (migration 786, nullable, expand-only). An empty array means "read, and no reference". NULL means "not read yet". The column is stored for each IMAP mail, with the flag on or off.
+
+**The flag.** `EMAIL_IMAP_THREADING_ORGS` is a reloadable `*_ORGS` list, and `*` lists each org. Its default is empty. Empty means that points 2 to 4 do not run, and `thread_id` is the id of before. The one reader is `imap_threads.imap_threading_on`. A flip is an enforcement-flip (`work_plan.md` §6 D4).
+
+### 25.3 The re-thread of stored mail
+
+`scripts/rethread_imap_mail.py` repairs the mail that is already stored. It is a dry run by default, and `--apply` writes. It refuses an org that the flag does not list, because a re-sync with the flag off writes the old ids back. It reads no body, and it prints no address and no subject.
+
+1. **Read the headers.** For each IMAP mailbox of the org, it takes the rows with `thread_refs` NULL and a Message-ID, in batches. It asks the server for `BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)]` of each UID, so the mail stays unread. It writes `thread_refs` only when the Message-ID of the answer matches the stored `internet_message_id`. Otherwise (a UID that is gone, or a new UIDVALIDITY), it writes an empty array, and the mail keeps its own thread. The job prints that count as `no_answer`. Each id goes through `storable`, so a byte that Postgres refuses never stops a batch (task 5528). `--max-mails` bounds one run. A run that stops resumes at the next NULL row.
+2. **Join the threads.** The job joins a mailbox only when it has no NULL row left. In memory, for one mailbox at a time, the job joins each mail to each of its references (union-find). The key of a group is `own_key` of its oldest mail: the first reference of that mail, else its own id, normalised, with NO lookup. The oldest is the least `(received_at, id)`. Each row whose key changes moves, with the side rows of 25.4.
+
+   The job normalises the key of almost each thread of before (`<A>` becomes `a`). So on the largest tenant it rewrites about 56,000 rows and their side rows, one time.
+
+A second run with no new mail changes nothing. **Run the job a second time after the first `--apply`.** A mail that the sync stores during the run takes the thread of before, and the second run joins it.
+
+`--apply` needs `--backup <file>`. The file opens before the first write. The job appends each side row that it deletes (25.4) to that file, as one JSON line, and syncs it to disk BEFORE the commit of the join. So a copy that fails rolls the join back. The dry run writes the join in a savepoint and rolls it back, so it prints `side_rows_deleted` before anything is lost. History mail stays history, because `history_sql` reads the dates of each message and not its thread (HIST-2b).
+
+### 25.4 The rows that follow a thread
+
+When the last mail of a thread moves to another thread:
+
+- **`email_thread_status`.** If the target thread has no status row, the NEWEST row of the old threads (by `last_message_at`) takes the new key. Each other old row is deleted, and the job keeps a copy (25.3). The kept row names a `last_message_id` that is not the latest mail of the joined thread, so `_maybe_classify_threads` determines it again, under its own floor and its own Auto-run rule. The job sends no label and calls no model.
+- **`email_ai_drafts`.** The same rule, newest by `created_at`.
+- **`email_thread_assignments`.** The same rule, newest by `assigned_at`.
+- **`pm_tasks.origin`.** A task made from a mail holds `origin.email_id` (the row id) and `origin.thread_id`. Each moved mail sets `origin.thread_id` of its tasks to the new key, so the digest and the task card still find the thread.
+- **Not moved, on purpose.** `email_executed_rules`, `email_rule_patterns` and `email_rule_guidance` hold `thread_id` next to `message_id`, as the record of where a run or a pattern came from. Each reader joins on `message_id`. `snoozed_until` is a column of each message, so a joined thread can be snoozed in part. That is the same as for an Outlook thread.
+
+**The cost for Reply Zero.** Each moved status row names an old `last_message_id`. So `_maybe_classify_threads` (`replyzero.py`) determines the thread again, at most its cap in each cycle. A thread with its latest mail above the floor of the oldest enabled rule can cost one model call and one IMAP label write. A thread below the floor is not selected.
+
+### 25.5 Fences (R7)
+
+- `tests/unit/test_imap_threading.py`: the parse (the list order, the case, the duplicates) and the key rule. A conversation of an original, a reply, a reply to the reply, and a parent that arrives late gives ONE thread. The flag is empty by default, and it has one reader.
+- `tests/unit/test_imap_threading_r8.py` (R8, real Postgres, the non-privileged role): the insert rule, the late parent with its status row, a re-sync that keeps the thread, the flag off as before, Outlook untouched, the re-thread job twice with the same result, and the job bound to its tenant.
+- **Reply Zero (in place of a check on the local stack).** `dev_up.sh` has no IMAP server. So an R8 test sends the sent original and then the customer's reply through `upsert_message` with the flag on. It asserts ONE thread, and that the status row of the thread names a message that is not the latest, so `_backfill_candidates_sql` selects the thread again.
+
+**Verify with:**
+
+```bash
+export METORITE_SCRATCH_SLOT=<n>
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+timeout 900 uv run pytest -n 2 -q -rs tests/unit/test_imap_threading.py tests/unit/test_imap_threading_r8.py tests/unit/test_email_upsert_guard.py tests/unit/test_email_imap_folder_ids.py
+timeout 120 uv run ruff check apps/services/email_ingestion/email_ingestion/imap_threads.py scripts/rethread_imap_mail.py
+```
+
+A skip in the R8 file is a fail.
+
+### 25.6 After the merge (metorite-78)
+
+1. Put the org of the largest IMAP tenant in `EMAIL_IMAP_THREADING_ORGS` (an enforcement-flip, owner approval).
+2. On the box: `uv run python scripts/rethread_imap_mail.py --org <uuid>` (dry run). Read `side_rows_deleted` and `no_answer`. Then run it with `--apply --backup <file>` until the line reads `unread_after=0 ... join=done`, and then one more time. The one UPDATE of a mailbox holds row locks on its mail for a few seconds, and the sync of that mailbox waits.
+3. Check that the mails per thread of the IMAP mail rise above 1.0 (the query of 25.1).
+
+### 25.7 Known limits
+
+- A client that sends a broken `References` header (an id of another conversation) joins the two threads. Union-find cannot undo it.
+- A mail with no Message-ID and no reference keeps a thread of its own.
+- **`thread_refs` is not in the storage meter.** It is in `storage.MESSAGE_DERIVED_COLUMNS`, as `fts` is, because the job fills it with no choice by the member.
+- **A new IMAP reply draft before its next sync.** The app stores a local draft with no `thread_refs` (`_upsert_local_draft`). Until the sync reads the draft back, an edit-and-save or a send of it names the thread key, by the rule of task 4965. The first draft that the app makes names the parent by UID, so only that short window is open. Follow-up, with the savepoint around the read in `_update_provider_draft` (review P3).
+- **The flag is one-way after `--apply`.** With the flag empty again, a re-sync writes the id of before back into a stored row (a full re-sync after a new UIDVALIDITY), and the threads split again.
+- A mail with no Message-ID is not in the job. Its thread of before is the In-Reply-To of its parent, so it can stay apart when the parent moves.
+- Before the job runs, a reply that joined a thread of before (`<A>`) and a parent that arrives later can be in two threads. The job joins them.
+- The re-thread reads one mailbox at a time over one IMAP connection. On the largest tenant, 56,300 headers take about 300 batches of 200.
+
+## 26. Approval asks in Needs Reply (AROH-APR, task 6421, 2026-12-21)
+
+**Status.** Specified 2026-12-21, and verified against code at `origin/main` `30047d763f`. PR 4722 (`d05ad6b0a1`) merged APR-2 (task 6425) dark, with migration 789 (`email_thread_status.approval_ask`). It adds the flag, the reader `approval_ask.approval_ask_on`, the question and the writer. It also adds 14 eval cases and the 8 rule-match twins `ap01rm` to `ap08rm`.
+
+PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark on 2026-12-21. It builds §26.4 items 1 to 4: the read order, the cut, the fact, the why line and the weight.
+
+APR-4 (task 6427) is built dark on branch `aroh-apr4-mt-9a90e20a` on 2026-12-21, not merged. It builds §26.4 items 5 to 7: the facet, the list and search filter, the term `is:approval` and the chip. It also adds `approval=1` to the My Day cache key. APR-5 is not done. `EMAIL_APPROVAL_ASK_ORGS` keeps all of it dark, and it is empty by default.
+
+**Why.** Ishaan, 2026-12-21: "Bring approval category ... so that we don't create multiple copies." A senior executive on Aroh gets 200 to 300 mails a day, and most of them name the executive on Cc only. An approval request then sinks among the other Needs Reply threads.
+
+### 26.0 The answer, in six rules
+
+1. The thread status keeps its four values. An approval ask is a mark on a Needs Reply thread, not a fifth status.
+2. The `decide` request of the thread status also asks the mark. It is one more boolean question in that request.
+3. `email_thread_status` holds the mark in one new nullable column, `approval_ask`.
+4. A reader shows the mark only when the status is `NEEDS_REPLY` and the flag lists the org.
+5. My Day shows the mark on the `needs_reply` card. Email shows it as one quick filter.
+6. With the flag off, the request, the stored row and each route answer stay as they are today.
+
+### 26.1 Scope and non-goals
+
+In scope: the mark, its column, its question, the why line and the rank of My Day, one Email quick filter, and the eval cases.
+
+Not in scope:
+
+- No fifth thread status, provider label, conversation rule or list tab.
+- No second `decide` request for a mail. In `off` and `shadow` the old status call gives no mark, and the column stays NULL.
+- No new needs kind, card kind or card component.
+- No row in `/approvals` or `/waiting`. Task 1615 (`waiting_on_me.md`) owns those lists. A later amendment of that spec may add a mail kind.
+- No backfill job. A thread gets the mark at its next status ask. A Reclassify by the member asks each thread of the Reply Zero backfill again. The new-mail floor of §10.4.8 item 7 limits that backfill. So a Reclassify fills the mark on those threads only.
+- No change to `email_insights`, and no change to the Reach class of `needs_reply`.
+- An approval ask from a sender of the owner's own organisation gets no mark in APR-2. The approval guidance reads only an ask from the other party. `build_thread_context` reads such a thread as `our_side_last`, and `write_thread_status` then forces AWAITING. The job path can still write NEEDS_REPLY, from a REPLY answer or from a REPLY rule match. With the flag on, each such write clears the mark (§26.3 item 6). Task 6430 (APR-6) owns the change.
+
+**What the audit checked and did not reuse (2026-12-21).** No mark of an ask type exists on a mail. An "Approval" AI rule cannot fire on a thread with a status (`replyzero._determined_matches`), and it writes a provider label. `email_insights` is a separate model call per message, with its own opt-in. The capture "Task" category needs a member act. A local category can lose to a provider sync.
+
+So one column is the smallest option.
+
+### 26.2 The question
+
+1. `replyzero._status_question` adds the question `approval`, a `BooleanQuestion`, when the flag lists the tenant.
+2. True means that the mail asks the owner to approve, sanction or sign off a thing. Examples are a payment, an order to buy, a quote, leave and a document.
+3. False means any other ask, a notice that an approval already happened, or no ask.
+4. With the flag on, the guidance holds one more clause. The clause is: "A Cc message that names the owner and asks for an approval is a direct ask."
+5. With the flag on, the state gets `mailbox_owner.name`, the display name of the member who owns the mailbox.
+6. `_read_status` reads the probability of `approval`. At 0.7 or more the mark is true. Under 0.7 it is false.
+7. A missing or unreadable `approval` answer voids the whole decision, as for each other question (amended 2026-12-21, APR-2 review). The parse of `acb_llm.decide` refuses a missing answer and a boolean answer with no probability. The ask then gives no decision, nothing is written, and a later cycle asks again (D-EM-8). Only a parsed probability out of 0 to 1 gives NULL.
+8. With the flag on, when the owner's side sent last, the request asks no mark and reads no name. It is the request of before, byte for byte. The verdict holds the mark NULL, so the writer clears an old mark (amended 2026-12-21, APR-2 fix round 2). `read_thread_status` and `_determine_status_of` both apply this rule.
+
+⚠️ Jev and `native_gemini_decisions` answer the whole request in one vendor call. `native_gemini` makes one vendor call for each question. On that handler the mark adds one vendor call to each status ask.
+
+⚠️ On `native_gemini` the approval question is its own vendor call. A failure of that call voids the status too (item 7). So check the handler of `tier-decide` before the flip (APR-5).
+
+### 26.3 The column and the writer
+
+1. The migration takes the next free number at build time (R1). It adds `approval_ask BOOLEAN` to `email_thread_status`, nullable, with no default and no index (R6, expand only).
+2. With the flag on, `_upsert_thread_status` writes `approval_ask` from the verdict of each decided write. With the flag off, the statement stays the same.
+3. The mark goes with the verdict to the writer. One path is `write_thread_status`. The other is `_determined_matches`, `_projection_of` and `_write_projection`.
+4. The other writers do not write the column. They are Mark done, Dismiss, Reopen, Fix, the filed FYI write, the follow-up job and the task link.
+5. Each reader shows the mark only with the status `NEEDS_REPLY`, so an old mark on a closed thread shows nowhere.
+6. With the flag on, each projection write names the column, and only a decided status with a mark writes TRUE. APR-2 fix round 3 added this item on 2026-12-21. `approval_ask.write_mark` gives the mark to `_projection_of` and to `write_thread_status`. A plain rule match, the fallback of `_resolve_on`, a self-only thread and a verdict with no mark write NULL. With the flag off, the statement stays the same. With Mark done on, a held row keeps its mark (`mark_done.keep_held_expression`), and other rows take the new mark.
+
+### 26.4 My Day and Email
+
+1. With the flag on, `needs_reply_threads` reads a marked thread first. The digest statement stays the same.
+2. With the flag on, the cut of 15 rows in `needs._email` keeps a marked row first. Then it sorts the rows as today.
+3. With the flag on, the `needs_reply` signal holds the fact `approval_ask`. The why line is "Asks for your approval. Asked <day> at <time>." Its key is `approval_asked`.
+4. The score adds `APPROVAL_WEIGHT`, which is 6, beside the promise term. `feed_decide.old_level` does not hold it, so a judged weight keeps it. 47 plus 6 is 53: above a notification (51), below a task due today (55).
+5. `GET /email/messages/facets` gives the count `approval_mark` for a listed org (key amended 2026-12-21, APR-4 review). It counts mails, as each other facet does. `GET /email/messages` takes `approval=true` and keeps the mail of marked Needs Reply threads.
+6. `searchFilters.ts` gets the flag kind `approval` and the term `is:approval`. `QuickFilters.tsx` shows "Approval" after "Needs reply". The row shows a chip only with a count, so the chip stays hidden with the flag off.
+7. The chip uses the chip control and the colour tokens of `DESIGN_SYSTEM.md`. It adds no colour and no palette, bell, assistant rail or ⌘K listener (R9).
+
+**APR-3 as built (2026-12-21).** `needs_reply_threads` is the one place that reads the flag. With the flag on, each of its rows holds `approval_ask`, so each `needs_reply` signal holds the fact as True or False. With the flag off, no row holds it, and no later step changes. The needs rows keep their shape, and the mark changes no fingerprint. The time of the why line uses the 24-hour clock of My Day (`feed._clock`).
+
+**APR-4 as built (2026-12-21).** `approval_ask.py` holds the one clause of the mark for a mail list (`MARKED_MAIL_SQL`), and the count of the facet (`facet_sql`). The Email chip sends its pill to `GET /email/search`, not to `GET /email/messages`. So both routes take `approval=true`, with a plain default of False, and both add the one clause.
+
+- For an org that the flag does not list, `approval=true` gives no mail. The read adds `FALSE`, so it never widens, and a typed `is:approval` pill shows no mail that it does not filter. The facets of such an org run no new statement and hold no `approval_mark` key.
+- A thread load (`thread_id`) ignores the parameter, so it keeps each message of the thread.
+- The facet `approval_mark` counts MAILS, as each other count of the facets does (APR-4 review, P3). It counts the mail of the view of the other counts, with `MARKED_MAIL_SQL`.
+- The chip counts and lists only received mail (APR-4 review 3). `MARKED_MAIL_SQL` holds the guard of `UNCATEGORIZED_SQL` (`core.NOT_OUTBOUND_SQL`), so sent, drafts and outbox stay out. The facets of "all" leave out sent mail, and the search of "all" keeps it. With the guard, the count of the chip equals the list total in each folder, and the chip does not show in Sent. The chip shows its count only above 0 (`searchFilters.quickChipShows`), and it stays while it is on.
+- The key `approval_mark` is a top-level key of the facets answer, never a key of `labels`. The chip does not add it to `CURATED_FACETS` (APR-4 review, P2). So a rule label "Approval" keeps its own chip, with the flag off and on, and the two chips can show together. Each chip takes its filter key as its React key.
+- `cache.features_hash` adds `approval=1` for a listed org, so a flip misses the My Day cache at once. Each other key keeps its bytes.
+
+### 26.5 The flag
+
+`email_approval_ask_orgs` goes in `flag_registry.py` at its sorted place, before `email_default_rules_orgs`. It holds a comma list of organization ids, or `*`. Empty means off, the default. The one reader is `gateway.routes.email.automation.approval_ask.approval_ask_on`, and it fails closed. A SIGHUP reload applies a change. A value on a box is an `enforcement-flip`.
+
+A switch-off does not clear the column, so an old mark stays on the row. Before the flag goes on again for an org, run `UPDATE email_thread_status SET approval_ask = NULL WHERE organization_id = '<org>'` (APR-5).
+
+The mark needs `email.thread_status` in `on`. On Aroh production the metadata key `aroh-decide` read `on` on 2026-12-21, and `deploy/gcp/parity/decide.env` then sets `email.thread_status=on`. Read the key again before the flip (APR-5).
+
+### 26.6 Slices
+
+The rung is AROH-APR. In its demo, a new approval mail on app.aroh.si comes first among the Needs Reply cards of My Day. The Approval chip of Email finds it.
+
+| Slice | Task | Rung | What | Tier | Gate |
+|---|---|---|---|---|---|
+| APR-1 | 6424 | AROH-APR | This section, and the amendments of `my_day_feed.md` §4.4, §5.3 and §7 | LOW | AGENT-SAFE |
+| APR-2 | 6425 | AROH-APR | The question, the column, the writer, the flag, the reader and the eval cases | HIGH (migration) | AGENT-SAFE, dark |
+| APR-3 | 6426 | AROH-APR | The read order, the fact, the why line and the weight of My Day | STANDARD (shared seam) | AGENT-SAFE, dark |
+| APR-4 | 6427 | AROH-APR | The facet, the list filter and the chip of Email | STANDARD (UI) | AGENT-SAFE, dark, captures first |
+| APR-5 | 6428 | AROH-APR | The flag on Aroh production, and the walk | — | OWNER-GATE (Ishaan) |
+
+### 26.7 Acceptance
+
+APR-2 is done when:
+
+1. With the flag on and `email.thread_status` in `on`, one request holds `status` and `approval`.
+2. With the flag off, the request, the state and the guidance are the same as today, byte for byte.
+3. On a real database, a decided `NEEDS_REPLY` with the mark stores `true`. A write with the flag off stores NULL.
+4. A missing `approval` answer, or a boolean answer with no probability, voids the decision. The stored row does not change (amended 2026-12-21).
+5. `evals/decide_vendor_compare` holds at least 12 new cases, and `score.py` reports the mark.
+6. The new cases are 4 direct approval asks and 4 approval asks on Cc by name. Also 2 Cc mails with no ask, and 2 notices of a past approval.
+7. On the `tier-decide` model of Aroh, each Cc ask by name gets `REPLY`. Each Cc mail with no ask gets `FYI`.
+8. On that model, the mark is right on 10 or more of the 12 new cases. No case with no ask gets a mark.
+9. The 15 old status cases score no lower with the flag on than with it off, in one run.
+10. The live eval also reports the `email.rule_match` twins `ap01rm` to `ap08rm`. For each one, it says whether the rule match picks a conversation rule. The lane records the result on task 6425 before APR-5.
+
+APR-3 is done when:
+
+1. With the flag on, a marked thread that is newer than 15 unmarked threads still reaches the feed.
+2. A marked card has the why line "Asks for your approval. Asked <day> at <time>."
+3. Of two new `needs_reply` cards of the same age, the marked card comes first.
+4. With the flag off, `GET /shell/feed` and `GET /shell/needs` give the same answer as today, byte for byte.
+
+APR-4 is done when:
+
+1. The facet `approval_mark` shows only for a listed org.
+2. The filter `approval=true` gives only the mail of marked Needs Reply threads.
+3. `is:approval` parses, and the chip hides at a count of 0.
+4. The captures show the chip in light mode, in dark mode, at compact density and under a changed accent.
+
+### 26.8 Fences (R7)
+
+- `tests/unit/test_email_decide_questions.py`: the question set with the flag on and off.
+- `tests/unit/test_email_approval_ask_r8.py` (new, R8): the column, the writer and the read order.
+- `tests/unit/test_feed_rank.py`: the weight and the order.
+- `tests/unit/test_shell_feed.py` (`TestOneRegistry`) and `tests/unit/test_email_digest.py`: the answers with the flag off.
+- `tests/unit/test_flag_registry.py` and the `_READERS` line of `tests/unit/test_flag_reload.py`: the flag.
+- `src/app/email/lib/searchFilters.test.ts` (new): the term and the chip.
+- `tests/unit/test_email_approval_filter.py` (new, APR-4): the facet, the list filter, the search filter and the cache key, with the flag on and off. The flag-off reads equal the record of main (`tests/unit/_email_before_apr4.py`), byte for byte.
+- `tests/unit/test_email_approval_ask_r8.py` (APR-4 cases, R8): the facet count and the filters on a real database. Also the mail count of a marked thread with 3 mails, and a mark on a closed thread that shows nowhere.
+- `src/app/email/components/QuickFilters.test.ts` (new, APR-4 review): a rule label "Approval" keeps its chip beside the Approval chip.
+
+### 26.9 Verify with
+
+    timeout 900 uv run pytest tests/unit/test_email_decide_questions.py tests/unit/test_email_decide_on.py tests/unit/test_email_decide_shadow.py tests/unit/test_email_reply_zero.py tests/unit/test_email_thread_status_parity.py tests/unit/test_flag_registry.py tests/unit/test_flag_reload.py -n 2 -q
+    bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+    timeout 900 uv run pytest tests/unit/test_email_approval_ask_r8.py tests/unit/test_email_reply_zero_r8.py tests/unit/test_feed_mail_kinds_r8.py -n 2 -q
+    timeout 900 uv run pytest tests/unit/test_feed_rank.py tests/unit/test_shell_feed.py tests/unit/test_shell_needs.py tests/unit/test_email_digest.py tests/unit/test_feed_mail_kinds.py -n 2 -q
+    timeout 900 uv run pytest tests/unit/test_email_approval_filter.py tests/unit/test_email_facets.py tests/unit/test_shell_search.py -n 2 -q
+    uv run ruff check <changed files>
+    cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/email/lib/searchFilters.test.ts src/app/email/components/QuickFilters.test.ts
+
+### 26.10 Status drift that the audit found (2026-12-21)
+
+- §10.4.8 and the EM-T5b-2 note say that the thread status stays off in production until the owner's go. The parity snapshot of Metorite production of 2026-12-15 (`deploy/gcp/parity/decide.env`) holds `email.thread_status=on`. §10.2 holds no dated go for it. This section records the drift and makes no decision.
+- `my_day_feed.md` §4.4 said "five kinds" (`needs.py:159`). The code holds 15 kinds (`KIND_ORDER`, `needs.py:206`). APR-1 corrects it there.

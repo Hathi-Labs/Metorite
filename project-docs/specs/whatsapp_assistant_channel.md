@@ -2,7 +2,11 @@
 
 **CH-TEAM-1a is built (2026-12-04, task 2442).** Migration 647 adds the team channel record and its participants. `gateway/team_channels/` maps each participant to a member. **FO-43b is built (2026-12-07, task 5512)**, and **CH-TEAM-1b is built (2026-12-10, task 5124)**, both dark behind `TEAM_CHANNELS_ORGS`. **FO-43c is built at the seam (2026-12-10, task 5513)**: rules 3b and 7, dark. The other CH-TEAM slices are not built.
 
-**CH-TEAM-2a is built (2026-12-10, task 6007).** **CH-TEAM-2b is merged (PR 4475, `e1cf81028d`, task 6008)**: the workflow step `channel_post`, with migration 784, dark. **CH-TEAM-2c is built on branch `ch-team-2c` (2026-12-13, task 6009)**: the climb to Act and report, with migration 785, dark and with no UI.
+**CH-TEAM-2a is built (2026-12-10, task 6007).** **CH-TEAM-2b is merged (PR 4475, `e1cf81028d`, task 6008)**: the workflow step `channel_post`, with migration 784, dark. **CH-TEAM-2c is merged (PR 4597, `ed283605b9`, task 6009)**: the climb to Act and report, with migration 785, dark and with no UI. **CH-TEAM-2d-1 is merged (PR 4658, `ae0b7c814d`, task 6314)**: the chat tool that moves the level, dark, with no migration. **CH-TEAM-2d-2 is merged (PR 4713, `10744128cd`, task 6327)**: Mira's offer of the next level, with migration 791, dark. **CH-TEAM-2e is merged (PR 4729, `6484a118e3`, task 6332)**: the report at Act and report runs after the node, dark.
+
+**CH-TEAM-2f is merged (PR 4730, `7e936c3f31`, task 6333)**: a `reported_at` mark and a sweep, with migration 792, dark. **CH-TEAM-3 is audited (2026-12-22, task 2444)**: HIGH, split into 3a, 3b and 3c, and 3b waits on two owner decisions.
+
+**CH-TEAM-3a is built on branch `ch-team-3a` (2026-12-22, task 6434)**: the body of a team digest, `team_channels/digest.py`, and the setting `team_digest_line_off`. It has no migration and no caller yet, so it is dark. CH-TEAM-3b wires it into `channel.post`.
 
 **§19 specifies CH-TEAM (2026-11-09, epic task 2431).** Mira in team channels: the audience check, a post step, the daily standup, a WhatsApp group, Mira's email address and Slack later. D115 still binds its WhatsApp parts.
 
@@ -803,6 +807,14 @@ uv run pytest tests/unit/test_workflow_channel_post.py tests/unit/test_workflow_
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/workflows   # CH-TEAM-2b
 uv run pytest tests/unit/test_workflow_channel_post_ladder.py tests/unit/test_workflow_channel_post_ladder_r8.py tests/unit/test_workflow_channel_post.py tests/unit/test_workflow_channel_post_r8.py tests/unit/test_auto_park.py tests/unit/test_tenant_coverage.py tests/unit/test_workflows_tool_contract.py tests/unit/test_team_channel*.py tests/unit/test_late_approve_grant.py tests/unit/test_migration*.py tests/unit/test_flag_reload*.py -q   # CH-TEAM-2c, after dev_db.sh
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/workflows apps/services/gateway/gateway/routes/admin/team_channel_posts.py   # CH-TEAM-2c
+uv run pytest tests/unit/test_studio_workflow_level_tool.py tests/unit/test_studio_workflow_level_tool_r8.py tests/unit/test_studio_workflow_write_tools.py tests/unit/test_tool_packs_registry.py tests/unit/test_pack_tokens.py tests/unit/test_one_assistant_measure_search.py tests/unit/test_chat_parity.py tests/unit/test_workflows_author_gate.py -q   # CH-TEAM-2d-1, after dev_db.sh
+uv run ruff check packages/acb_skills/acb_skills/studio_tools.py apps/services/gateway/gateway/routes/workflows/channel_post_view.py tests/unit/test_studio_workflow_level_tool*.py   # CH-TEAM-2d-1
+uv run pytest tests/unit/test_workflow_channel_post_offer.py tests/unit/test_workflow_channel_post_offer_r8.py tests/unit/test_workflow_channel_post*.py tests/unit/test_studio_workflow_level_tool*.py tests/unit/test_tenant_policy*.py tests/unit/test_migration*.py -q -rs   # CH-TEAM-2d-2, after dev_db.sh
+uv run ruff check apps/services/gateway/gateway/team_channels/posts.py apps/services/gateway/gateway/routes/workflows tests/unit/test_workflow_channel_post_offer*.py   # CH-TEAM-2d-2
+uv run pytest tests/unit/test_workflow_channel_post_ladder.py tests/unit/test_workflow_channel_post_ladder_r8.py tests/unit/test_workflow_channel_post_offer.py -q -rs   # CH-TEAM-2e, after dev_db.sh
+uv run pytest tests/unit/test_workflow_channel_post_report_sweep.py tests/unit/test_workflow_channel_post_report_sweep_r8.py tests/unit/test_workflow_channel_post_ladder.py tests/unit/test_gateway_drain.py tests/unit/test_migration*.py tests/unit/test_tenant_coverage.py tests/unit/test_workflows_unattended_flag.py -q -rs   # CH-TEAM-2f, after dev_db.sh
+uv run ruff check apps/services/gateway/gateway/team_channels/posts.py apps/services/gateway/gateway/routes/workflows   # CH-TEAM-2f
+uv run pytest tests/unit/test_team_digest.py tests/unit/test_team_digest_r8.py tests/unit/test_my_day_prefs.py -q   # CH-TEAM-3a, after dev_db.sh
 uv run pytest tests/unit/test_team_channel_write_as_asker_r8.py tests/unit/test_team_channel_policy_r8.py tests/unit/test_team_channel_structure.py tests/unit/test_decisions.py tests/unit/test_auto_park.py tests/unit/test_person_asks_r8.py tests/unit/test_tenant_coverage.py tests/unit/test_flag_registry.py -q -rs   # FO-43c-2, after dev_db.sh
 # FO-43c-2 migration note: it must not quote the text `('align', 'auto', 'person')`, because `test_person_asks_r8._migration()` finds migration 359 by that text.
 uv run ruff check apps/services/gateway/gateway/team_channels apps/services/gateway/gateway/routes/projects/decisions.py
@@ -2222,7 +2234,7 @@ with no text does not park.
 
 **Status: CH-TEAM-1a BUILT (2026-12-04, task 2442). FO-43b BUILT (2026-12-07, task 5512). CH-TEAM-1b BUILT (2026-12-10, task 5124), dark behind `TEAM_CHANNELS_ORGS`.**
 
-**Status of CH-TEAM-2: CH-TEAM-2b MERGED (PR 4475, `e1cf81028d`, task 6008, migration 784), dark. CH-TEAM-2c BUILT on branch `ch-team-2c` (2026-12-13, task 6009, migration 785), dark. The rest is SPEC.**
+**Status of CH-TEAM-2: CH-TEAM-2b MERGED (PR 4475, `e1cf81028d`, task 6008, migration 784), dark. CH-TEAM-2c BUILT on branch `ch-team-2c` (2026-12-13, task 6009, migration 785), dark. CH-TEAM-2d-1 BUILT on branch `ch-team-2d` (2026-12-14, task 6314, no migration), dark. CH-TEAM-2d-2 BUILT on branch `ch-team-2d2` (2026-12-14, task 6327, migration 791), dark, and CH-TEAM-2e BUILT on branch `ch-team-2e` (task 6332). The rest is SPEC.**
 
 Migration 647 holds `team_channels` and `team_channel_participants`. `gateway/team_channels/` resolves a channel and computes its audience. The fences are `tests/unit/test_team_channel_audience.py`, `tests/unit/test_team_channel_policy_r8.py` and `tests/unit/test_team_channel_read_scope_r8.py`.
 
@@ -2323,8 +2335,8 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | Id | Task | What | Tier | Gate | Depends on | Fence |
 |---|---|---|---|---|---|---|
 | **CH-TEAM-1** | 2442 | The team channel and the audience check | HIGH | AGENT-SAFE. No overlap with `wa_chats`, the member links or the O6 point `channels` (see the row) | Nothing | `tests/unit/test_team_channel_audience.py` (CH-TEAM-1a built, 2026-12-04. CH-TEAM-1b built, 2026-12-10) |
-| **CH-TEAM-2** | 2443 | Post to a team channel: the step `channel.post` | HIGH | AGENT-SAFE build. **OWNER-GATE** for the first live send of each adapter to real people (CLAUDE.md §3a rule 3) | CH-TEAM-1. The email adapter needs a sending mailbox (task 733 for a shared one) | Four slices, in the rows CH-TEAM-2a, CH-TEAM-2b, CH-TEAM-2c and CH-TEAM-2d (planned) |
-| **CH-TEAM-3** | 2444 | The daily standup and other group digests | STANDARD | AGENT-SAFE. Unblocked by the answer to Q-CHT-5 (2026-11-08) | CH-TEAM-2, the team pulse T1 (built), Q-CHT-5 | `tests/unit/test_team_digest.py` (planned) |
+| **CH-TEAM-2** | 2443 | Post to a team channel: the step `channel.post` | HIGH | AGENT-SAFE build. **OWNER-GATE** for the first live send of each adapter to real people (CLAUDE.md §3a rule 3) | CH-TEAM-1. The email adapter needs a sending mailbox (task 733 for a shared one) | Five slices, in the rows CH-TEAM-2a, CH-TEAM-2b, CH-TEAM-2c, CH-TEAM-2d-1 and CH-TEAM-2d-2 |
+| **CH-TEAM-3** | 2444 (3a 6434, 3b 6435, 3c 6436) | The daily standup and other group digests | HIGH (audit 2026-12-22) | AGENT-SAFE. Q-CHT-5 answered (2026-11-08). 3b waits on two owner decisions (task 2444) | CH-TEAM-2 (merged) | `tests/unit/test_team_digest.py` (planned) |
 | **CH-TEAM-4** | 2445 | Mira in a WhatsApp group | HIGH | Unblocked by the answers to Q-CHT-2 (both halves) and Q-CHT-1 (half B), 2026-11-08. AGENT-SAFE to build. **OWNER-GATE** for the OBA, the live number (WAC-0) and a live group | CH-TEAM-1, WAC-8. Half B: CH-TEAM-2 | `tests/unit/test_wac_group_tag.py` (planned) |
 | **CH-TEAM-5** | 2446 | Metorite's own number and Mira's email address | HIGH | Unblocked by the answer to Q-CHT-4 (2026-11-08). AGENT-SAFE build. **Do not dispatch before PR 1999 merges.** **OWNER-GATE** for the OBA and a live address | CH-TEAM-1, task 733 (SM-3 to SM-9), `ai_studio.md` O17 (task 2421), Q-CHT-4 | `tests/unit/test_mira_inbound_address.py` (planned) |
 | **CH-TEAM-6** | 2447 | Slack, later | HIGH | Unblocked by the answer to Q-CHT-6 (2026-11-08). AGENT-SAFE build. **OWNER-GATE** for the Slack app and its secrets | CH-TEAM-1, CH-TEAM-2, Q-CHT-6 | `tests/unit/test_slack_connector.py` (planned) |
@@ -2333,7 +2345,9 @@ Each slice ships dark behind `TEAM_CHANNELS_ORGS`, off by default. The name of t
 | **CH-TEAM-2a** | 6007 | The email adapter at the seam: one mail from the reader's private mailbox to the member addresses. `deliver_checked` carries the sender. | HIGH. | AGENT-SAFE. No migration. A fake provider only. | CH-TEAM-1b. | `tests/unit/test_team_channel_email_adapter_r8.py` (planned). |
 | **CH-TEAM-2b** | 6008 | The step `channel.post` at Ask each run: the owner park, the post ledger, the cap, the pause, the palette gate and the text rule. | HIGH. | AGENT-SAFE. A migration. | CH-TEAM-2a. | `tests/unit/test_workflow_channel_post.py` and `tests/unit/test_workflow_channel_post_r8.py` (merged in PR 4475, `e1cf81028d`, dark, migration 784). |
 | **CH-TEAM-2c** | 6009 | The climb to Act and report: the stored level and a route to move it (D131.3, D131.6, D131.8). | HIGH. | AGENT-SAFE. A migration. The owner answered Q2 (answer 6f9fc986, 2026-12-13): the route only, with no UI now. | CH-TEAM-2b, Q2. | `tests/unit/test_workflow_channel_post_ladder.py` and `tests/unit/test_workflow_channel_post_ladder_r8.py` (built 2026-12-13 on branch `ch-team-2c`, dark, migration 785). |
-| **CH-TEAM-2d** | 6314 | Mira's offer of the next level after five approved runs in a row with no edit, and a chat tool that moves the level. | HIGH. | AGENT-SAFE. No migration planned. | CH-TEAM-2c. | Planned. |
+| **CH-TEAM-2d-1** | 6314 | Rung 1 of 2d. The chat tool `studio_workflow_post_level` that moves the level, with one card for an up-move, and the read `GET /workflows/{id}/channel-posts/{step}` that the card shows. | HIGH. | AGENT-SAFE. No migration. | CH-TEAM-2c. | `tests/unit/test_studio_workflow_level_tool.py` and `tests/unit/test_studio_workflow_level_tool_r8.py` (built 2026-12-14 on branch `ch-team-2d`, dark). |
+| **CH-TEAM-2d-2** | 6327 | Rung 2 of 2d. Mira's offer of the next level after five approved runs in a row with no edit. | HIGH. | AGENT-SAFE. A migration (`team_channel_posts.offered_at`). | CH-TEAM-2d-1. | `tests/unit/test_workflow_channel_post_offer.py` and `tests/unit/test_workflow_channel_post_offer_r8.py` (built 2026-12-14 on branch `ch-team-2d2`, dark, migration 791). |
+| **CH-TEAM-3a** | 6434 | BUILT (2026-12-22, branch `ch-team-3a`), dark, no migration. The body of a team digest: `team_digest_body(db, scope, people, day)`, cut by `channel_read_scope`, and the key `team_digest_line_off` of `my_day_prefs`. | HIGH (visibility). | AGENT-SAFE. No caller. | CH-TEAM-1b, the team pulse T1. | `tests/unit/test_team_digest.py`, `tests/unit/test_team_digest_r8.py` and `tests/unit/test_my_day_prefs.py`. |
 | **FO-43c** | 5513 | The run-time guards at the seam: rules 3b and 7 of `front_office_apps.md` §2.7, and the fence of the defaults. | HIGH. | AGENT-SAFE. No live send. | CH-TEAM-1b, FO-43b. | `tests/unit/test_team_channel_private_part_r8.py`, `tests/unit/test_team_channel_outsider_pause_r8.py` and `tests/unit/test_team_channel_write_as_asker_r8.py` (built 2026-12-10, dark). |
 | **FO-43c-2** | 6067 | Rule 3a: a write that a tag asks for runs with the asker's own rights. The owner chose the park (answer 364a50ac, 2026-12-11). The slice splits into FO-43c-2a and FO-43c-2b. | HIGH. | AGENT-SAFE build, dark. HIGH. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py` (the write half, planned). |
 | **FO-43c-2a** | 6099 | BUILT (2026-12-11), dark, migration 725. The policy action `create_task`, the gated tool, the park as a My Day decision of the asker, and the act ledger. Done-whens 1, 2, 3, 6 and 7. | HIGH. A migration. | AGENT-SAFE build, dark. HIGH. The flip of `TEAM_CHANNELS_ORGS` and `DECISIONS_ORGS` stays owner-gated. | FO-43c. | `tests/unit/test_team_channel_write_as_asker_r8.py`, `tests/unit/test_team_channel_policy_r8.py`, `tests/unit/test_team_channel_structure.py`, `tests/unit/test_tenant_coverage.py` and `tests/unit/test_auto_park.py`. |
@@ -2728,7 +2742,7 @@ The settle runs only on the tick of the workflow scheduler. So the flip also nee
 
 #### CH-TEAM-2. Post to a team channel (task 2443)
 
-**Status: four slices. CH-TEAM-2a BUILT (2026-12-10). CH-TEAM-2b MERGED (PR 4475, `e1cf81028d`), dark, migration 784. CH-TEAM-2c BUILT on branch `ch-team-2c` (2026-12-13), dark, migration 785. CH-TEAM-2d (task 6314) is SPEC.**
+**Status: five slices. CH-TEAM-2a BUILT (2026-12-10). CH-TEAM-2b MERGED (PR 4475, `e1cf81028d`), dark, migration 784. CH-TEAM-2c BUILT on branch `ch-team-2c` (2026-12-13), dark, migration 785. CH-TEAM-2d-1 (task 6314) BUILT on branch `ch-team-2d` (2026-12-14), dark, with no migration. CH-TEAM-2d-2 (task 6327) BUILT on branch `ch-team-2d2` (2026-12-14), dark, migration 791, and its fix CH-TEAM-2e (task 6332) BUILT on branch `ch-team-2e`.**
 
 An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its findings. It splits the work into CH-TEAM-2a (task 6007), CH-TEAM-2b (task 6008) and CH-TEAM-2c (task 6009). Verified against code on 2026-12-10 at branch `ch-team-1b` `db001d8a32`.
 
@@ -2927,7 +2941,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 - **The owner's own Undo files no report.** The owner did the move. A down-move by an admin files one report for the owner.
 - **A refusal at the claim writes a row.** `level_changed` writes a `refused` row with no decision and the level `act_and_report`, as the refusals of CH-TEAM-2b after the decision read do.
 
-**Moved to CH-TEAM-2d (task 6314).** Mira's offer of the next level after five approved runs in a row with no edit, and a chat tool. This slice builds neither.
+**Moved to CH-TEAM-2d.** CH-TEAM-2d-1 (task 6314) builds the chat tool. CH-TEAM-2d-2 (task 6327) builds Mira's offer of the next level after five approved runs in a row with no edit. This slice builds neither.
 
 **Done when.**
 
@@ -2941,32 +2955,183 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 
 **Fence.** `tests/unit/test_workflow_channel_post_ladder.py` (hermetic: the pure choice, the post-only scope, the digest, the run hook, 404, 403 and 422) and `tests/unit/test_workflow_channel_post_ladder_r8.py` (R8, with a second org). `tests/unit/test_workflow_channel_post.py`, `tests/unit/test_team_channel_audience.py`, `tests/unit/test_late_approve_grant.py` and `tests/unit/test_auto_park.py` stay green.
 
-#### CH-TEAM-3. The daily standup and other group digests (task 2444)
+#### CH-TEAM-2d. The chat tool and Mira's offer (tasks 6314 and 6327)
 
-**Gate.** AGENT-SAFE. **Tier** STANDARD. **Unblocked** by the answer to Q-CHT-5, what a standup may show about a person (owner, 2026-11-08).
+**Status.** Two rows. **CH-TEAM-2d-1 (task 6314) is BUILT on branch `ch-team-2d` (2026-12-14)**, dark behind the three lists of `channel_post.org_allowed` and the dark pack `studio-workflows`. It has no migration. **CH-TEAM-2d-2 (task 6327) is BUILT on branch `ch-team-2d2` (2026-12-14)**, with migration 791, dark behind the same three lists. No flag is flipped, and no live mail goes.
 
-**Build.**
+**Status of CH-TEAM-2e.** Task 6332 is BUILT on branch `ch-team-2e` (2026-12-14), a fix of 2c and 2d-2. It has no migration and no flag of its own.
 
-- A workflow template, "Daily standup". A timer starts it at the time that the team picks, on the org's working days. A step reads the team pulse (`projects_reports.md` T1, the `pulse` section) for the team. Then `channel.post` sends it.
-- Each person gets one line: done yesterday, today's focus and blocked work. The numbers come from the pulse reads, with no new arithmetic.
-- **What a digest never shows.**
-  - A private task.
-  - A task in a project that one participant cannot open (the audience check).
-  - The labels "Needs help" and "Behind". A digest gives no score for a person.
-  - The line of a member who turned their line off (Q-CHT-5).
-- **The setting.** A member turns their own line off with one boolean key, `team_digest_line_off`, in `user_settings.my_day_prefs` (`my_day_feed.md` §13.3). It is a key of a JSON column, so it needs no migration. The audit may move it.
-- Other digests use the same shape, for example the weekly team pulse, or the CRM weekly digest (`crm_platform.md` CRM-I4) to a sales channel.
+**Gate.** AGENT-SAFE. **HIGH tier**: an approval, and an act that later sends with no ask. The first live send of each adapter stays the owner gate of CH-TEAM-2 (CLAUDE.md §3a rule 3).
+
+**Depends on.** CH-TEAM-2c.
+
+**Build of CH-TEAM-2d-1 (the chat tool).**
+
+- **The tool.** `studio_workflow_post_level(workflow_id, step_id, level)` in `acb_skills/studio_tools.py`, the last tool of the dark pack `studio-workflows`. The level is `act_and_report` or `ask_each_run`. The tool takes no org, no owner and no confirm argument (R5). It sends ONE `PUT .../level` with `{"level": ...}`. An up-move also sends the `digest` of the post on its card, and no other key. The route keeps each gate.
+- **The read of the card.** `GET /workflows/{workflow_id}/channel-posts/{node_id}` (`routes/workflows/channel_post_view.py`). It gives the name of the workflow, the latest version, and the channel, the text and the digest of the post in that version. It also gives who may move the level, and the 409 that an up-move gets now. It calls `channel_post_level._up_facts`, so the read and the route never differ. It writes nothing. It gives the post only to the owner or to an admin with `admin:access:manage`. Only the owner gets the 409 of an up-move (`up_refusal`). A step that the latest version dropped, but that has a stored level, is not a 404. The read gives `in_version: false` and `post: null`, so the Undo can still set the level back.
+- **The card of an up-move.** It ALWAYS shows ONE card, in a clear chat too. The card names the workflow, the step, the live version, the channel, the count of record links and the whole post text. It says that each run then posts with no ask. Only `approved` sends the PUT. After `approved` the tool reads the post and the level again. It sends nothing when the level, the version or the digest changed.
+- **The digest binding (fix round, 2026-12-14).** `LevelIn` takes an optional `digest`. On an up-move, the route compares it with the digest of `_up_facts` under `_lock_workflow_or_404`. A difference is a 409 `digest_changed`, and nothing is stored. So a publish between the second read and the PUT never stores the digest of a text that the owner did not see. A PUT with no digest works as in CH-TEAM-2c.
+- **A down-move (the Undo).** It shows a card only where `_must_ask` says so, as a pause does. A down-move is the safe way, so the tool does not read again after its card, and a new version never blocks it. It also goes on when the live version dropped the step. Otherwise a rollback to the old version finds the step at Act and report, and each post goes with no ask.
+- **No card for a refused move.** A member who may not move the level gets the 403 words of the route. An up-move that the route refuses now gets the 409 code and words of the route. A post text with a character that no person sees gets no card.
+
+**Build of CH-TEAM-2d-2 (the offer).**
+
+- **An approved run** is a `team_channel_posts` row with `state='sent'`, `level='ask_each_run'` and a `decision_id` that is not null.
+- **Five in a row.** Mira offers the next level after five approved runs in a row of the same step, with one `post_digest`. A rejected or expired decision breaks the row.
+- **The offer** is one `park.file_owner_report` task for the owner. It is filed only while `_up_facts` would pass, and while the admin cap allows Act and report.
+- **The migration** adds `offered_at TIMESTAMPTZ NULL` to `team_channel_posts`. Take the number at build time (R1). The column is nullable (R6).
+- **As built (2026-12-14).** Migration 791 (`791_team_channel_posts_offered_at.sql`). `channel_post.run_post` calls `channel_post_offer.offer_next_level` after an approved post went, and never after a post at Act and report. The check runs in ONE transaction of the run's org. `posts.approved_streak` reads the five newest rows of the step. `publish._lock_workflow_or_404` locks the workflow row, so two runs that end at once take turns. `posts.offered_since_edit` finds an offer for the digest since the last row with another digest. `park.post_streak_broken` reads the post decisions of the gate (`payload.workflow_id`, `payload.node_id` and `payload.post_digest`). A rejected or expired decision asked on or after the oldest decision of the row breaks it. A refused row breaks it through the ledger. Then `_up_facts` must pass for the live version with the same digest, and the stored level must not be Act and report. `posts.mark_offered` marks the newest row, and `park.file_owner_report` files the task in the same transaction. The check waits 5 seconds at most, and never longer than the rest of the 90 s node budget less 10 s (`channel_post_offer.offer_window`). With less than 1 s left after the send, the check does not run, so the node timeout never cuts it. A fault, a slow check or a skipped check files nothing, marks nothing and never fails the run. The next approved run offers again.
+
+**CH-TEAM-2e (task 6332, as built 2026-12-14). The report runs after the node.**
+
+- **The problem.** At Act and report, `run_post` filed the report of a sent post inside the 90 s node budget, with no bound. A send that used most of the budget let the node timeout cut the report. Then the run failed although the post went, and `set_back_on_failure` moved each level of the workflow down.
+- **The fix.** At Act and report, for `sent` and `unsure`, `run_post` starts `_report_sent` as a detached task (`channel_post._spawn_report`). The module set `_REPORT_TASKS` holds a strong reference until the task ends, as `notes.recordings._spawn_pipeline` does. The node returns at once. So the node budget never cuts the report, and the node budget never skips the report (D131.3). The task opens its own `_tenant_session` of the org.
+- **A fault.** The task never raises. A fault, or a cancel at shutdown, logs `workflows.channel_post_report_failed` and files nothing. The task never runs the report a second time, because `park.file_owner_report` has no idempotency key.
+- **The gap.** The report runs after the node returns. The restart drain counts each pending report as `channel_reports` and adds it to `runs`. So a graceful restart waits for the pending reports. A hard crash can still lose one. Task 6333 (CH-TEAM-2f, a `reported_at` column and a sweep) is the durable fix. Fence: `test_it_counts_a_pending_channel_report` in `tests/unit/test_gateway_drain.py`.
+- **The offer.** `channel_post.after_send_window` stays the window of Mira's offer (`channel_post_offer.offer_window`). The offer does not change.
+- **Not changed.** The report of the cancel branch stays shielded and has no window, because the node budget is already gone there.
+
+**Decisions.**
+
+- **The card reads the live version (2d-1).** The up-move binds the post of the latest version, and a draft can differ from it, for example after a rollback. So the card reads the version through the new read, and never the draft of `GET /workflows/{id}`. The owner may change it.
+- **The read sits beside the level route (2d-1).** CH-TEAM-2c stays as it is. The new read reuses its checks, and it adds no write.
+- **The offer comes again only after an edit (2d-2).** Owner answer 4a90cff3, 2026-12-14: `after_edit`. Mira offers again only after the post text changes, which gives a new digest, and after five new approved runs.
+- **An edit back to an old text is an edit (2d-2, as built).** The mark counts only since the last row with another digest. So text A, then text B, then text A again brings a new offer after five runs of A. A reject is no edit, so the next five approved runs of the same text bring no second offer.
 
 **Done when.**
 
-1. A team of 3 with tasks gets one post at 09:00 on a working day, with 3 lines.
-2. No post goes out on a day that is not a working day.
-3. A private task never shows.
-4. A task in a project that one participant cannot open never shows.
-5. A member with `team_digest_line_off` set to true is not in the post.
-6. The post needs no manual input.
+1. A non-owner's up-move answers 403 and shows no card. A workflow of org B answers 404. (2d-1)
+2. An up-move shows ONE card. Only `approved` sends ONE PUT. A level, a version or a digest that changed after the card sends nothing. (2d-1)
+3. A 409 `scope_not_post_only` comes back with the words of the route. (2d-1)
+4. A Studio turn with the pack stays within `MAX_REQUEST_TOOLS`. The count fences pass with their new numbers: 90, 120 and 107. (2d-1)
+5. A down-move follows `_must_ask`. A down-move of a step that the live version dropped sets the level back. After a rollback, the next run parks. (2d-1)
+5a. An up-move PUT with a digest that differs from the live post answers 409 `digest_changed`. Only the owner or an admin reads the post, and an org off the flag reads a 404. (2d-1)
+6. After five approved runs in a row with one digest, the owner gets ONE offer task. A rejected or expired decision breaks the row. No second offer comes before an edit and five new approved runs. (2d-2)
+7. A send uses almost all of the node budget at Act and report. The run succeeds, the levels stay, nothing raises, and the owner gets ONE report after the node returns. A mutation that waits for the report inline, drops the strong reference or runs the report twice turns a test red. (2e)
 
-**Fence.** `tests/unit/test_team_digest.py` (planned).
+**Fence.** `tests/unit/test_studio_workflow_level_tool.py` (hermetic) and `tests/unit/test_studio_workflow_level_tool_r8.py` (R8, with a second org) for 2d-1. The count fences `test_studio_workflow_write_tools.py`, `test_tool_packs_registry.py`, `test_pack_tokens.py` and `test_one_assistant_measure_search.py` stay green. `tests/unit/test_workflow_channel_post_offer.py` (hermetic: the pure streak, the cap of Ask each run, a fault, the run hook) and `tests/unit/test_workflow_channel_post_offer_r8.py` (R8, with a second org: five in a row, the reject, the expiry, the refused row, the new digest, the edit, the fault) for 2d-2. `tests/unit/test_workflow_channel_post_ladder.py` (`test_e1_*`, `test_e2_*` and `test_e3_*`, mutants E1, E2 and E3) and R8 `test_e1_a_send_that_uses_the_budget_succeeds_and_keeps_the_level` in `tests/unit/test_workflow_channel_post_ladder_r8.py` for 2e.
+
+**Verification.** §8, with the CH-TEAM-2d lines.
+
+#### CH-TEAM-2f. A restart never loses a report of Act and report (task 6333)
+
+**Status.** BUILT on branch `ch-team-2f` (2026-12-21, commit `a31d56db92`), audited GO-NARROWED on the same day. One row, with migration 792, dark behind the three lists of `channel_post.org_allowed`. It has no flag of its own. No flag is flipped, and no live mail goes.
+
+**Why.** D131.3: each run reports what changed, with Undo. CH-TEAM-2e files the report of a post at Act and report in a detached task, after the node returns. A graceful restart waits for that task. A hard crash after the send loses the report, and the owner never learns that a post went with no ask. A crash during the send leaves the row at `sending`, and nothing reports it either.
+
+**Gate.** AGENT-SAFE. **HIGH tier**: a migration, and the report of a send that went with no ask. The first live send of each adapter stays the owner gate of CH-TEAM-2 (CLAUDE.md §3a rule 3).
+
+**Depends on.** CH-TEAM-2e (task 6332, PR 4729), which follows 2d-2 (PR 4713, merged as `10744128cd`). Merge this slice after 2e. Main took 786, 787, 789 and 790, and 2d-2 landed as 791. So 2f moved to 792 (2026-12-21). Re-check 792 at merge (R1).
+
+**Build.**
+
+- **The migration.** Migration 792 adds `reported_at TIMESTAMPTZ NULL` to `team_channel_posts`. It is expand only (R6). Only `gateway/team_channels/posts.py` writes it.
+- **The backfill.** The same migration sets `reported_at = updated_at` on each row with `level='act_and_report'` and a state of `sending`, `sent` or `unsure`. So the rows from before 792 never get a late report. The old code can report a row between the migration and the restart, and then the sweep can report it a second time. The step is dark, so this risk is accepted.
+- **The open states.** A row with `level='act_and_report'`, a state of `sending`, `sent` or `unsure`, and `reported_at IS NULL` is open.
+- **The claim of a report.** `posts.claim_report(db, run_id, node_id)` sets `reported_at = now()` with ONE conditional UPDATE on the open row of the run and the node. It returns true only when it changed the row.
+- **The report of the run.** `_report_sent` calls `claim_report` first, in the same transaction as `park.file_owner_report`. When the claim changes no row, it files nothing. A fault rolls back the claim and the report together, so the row stays open for the sweep. This holds for the shielded report of the cancel branch too, where the row can stay at `sending`.
+- **The sweep.** `scheduler.scan_channel_reports` runs on the scheduler tick, beside `scan_channel_acts`. It loops over `_organization_ids()`, and it skips an org that `channel_post.org_allowed` does not open BEFORE it reads a row. It reads the open rows of the org in one tenant session of the org. It takes each row with `updated_at` older than `REPORT_GRACE` (10 minutes) and younger than `REPORT_LOOKBACK` (24 hours).
+- **One transaction for each row.** For each row, the sweep opens a new tenant session of the org. In that session it takes `claim_report` and files the report. A fault rolls back that row only, and the row stays open until the lookback ends. A fault of one org logs `workflows.channel_reports_org_failed` and never stops the other orgs.
+- **What the sweep files.** A `sent` row gets the words of `report_sent_title` and `report_sent_detail`. An `unsure` row gets the unsure words. A `sending` row older than `REPORT_GRACE` gets the unsure words too. The node budget is 90 s, so no send runs then. The owner is the `reader` of the row, and the report keeps `announce=False`.
+- **The post text.** The sweep reads the `workflow_runs` row of `run_id`, then `runs._pinned_graph(db, run)`, then `channel_post.pinned_post(serialized, node_id)`. It uses that text only when `post_digest(..., row.reader)` equals `row.post_digest`. The title comes from `store.resolve_channel(db, row.channel_id)`. When the workflow is gone, or the digest differs, the report names the channel and the run, and it says that the post went. It holds no post text then.
+- **My Day.** `bump_owner_my_day` runs after the commit of each row. A crash before the bump only leaves My Day stale.
+- **Exactly once.** The run and the sweep take the same conditional UPDATE. A second UPDATE waits on the row lock, then reads `reported_at` again and changes no row. So the first one that commits files the report, and the other files nothing.
+- **An org that leaves the lists.** Its rows stay open. When the org comes back inside the lookback, the sweep reports them.
+- **A reader who left the org.** After the claim, the sweep checks the reader with `park._owner_in_org`. When the reader is not an active member, the sweep keeps the claim and files nothing. So the row closes, and the sweep logs `workflows.channel_post_report_reader_gone` with the run id.
+
+**Decisions.**
+
+- **The `unsure` and `sending` rows are in scope.** The task names only `sent`. CH-TEAM-2e reports `unsure` rows, and the cancel branch reports a row that stays at `sending`. A sweep that skips them loses a report that 2e gives now.
+- **The grace time is 10 minutes.** The detached task of 2e ends in seconds. The node budget is 90 s. So a row with no report after 10 minutes lost its report.
+- **No index.** `DAILY_CAP` holds each channel to 10 posts a day. The rows of an org grow with its channels, and the read takes only the open rows of 24 hours. Add a partial index on `reported_at IS NULL` when one org has many channels.
+- **A reader who left gets no report.** The owner may later route it to the current owner of the workflow.
+
+**Not in scope.** A `sending` row that is not at Act and report. A report of a row older than the lookback.
+
+**Done when.**
+
+1. A sent post at Act and report has no report. After the grace time, the sweep files exactly ONE report for it. (R8)
+2. A post that the run reported gets no report from the sweep. A run and a sweep at the same time file ONE report. (R8)
+3. A row of org B never files into org A, and an org off `channel_post.org_allowed` reads no row. (R8, with a second org)
+4. A row older than the lookback gets no report. A row inside the grace time gets no report yet.
+5. A fault of the report rolls back the claim, so the next sweep files the report. A fault of one row does not stop the other rows of the org.
+6. A cancel after the claim, where `_settle_cancelled` failed, gets ONE unsure report.
+7. A row from before migration 792 gets no report.
+
+**Fence.** `tests/unit/test_workflow_channel_post_report_sweep.py` (hermetic) and `tests/unit/test_workflow_channel_post_report_sweep_r8.py` (R8, with a second org). `tests/unit/test_workflow_channel_post_ladder.py` and `tests/unit/test_gateway_drain.py` stay green.
+
+**Verification.** §8, with the CH-TEAM-2f lines.
+
+#### CH-TEAM-3. The daily standup and other group digests (task 2444)
+
+**Status: CH-TEAM-3a BUILT (2026-12-22, task 6434), dark, with no caller.** `gateway/team_channels/digest.py` gives one line for each person. The line holds the tasks done since the last working day of the org, the focus tasks and the blocked tasks. Focus and blocked are the rules of the pulse, called and not copied. The timer, the template and the post are CH-TEAM-3b.
+
+- The days are UTC days. CH-TEAM-3b passes the org's local date as `day`, from the `default_timezone` of the policy.
+- The read uses `ChannelReadScope.projects` and `scope.task_row`, and not the reader's own read. A project of a private tree is out.
+- Each count comes from the rows that pass.
+- `routes/shell/prefs.py` takes the key `team_digest_line_off`. A write puts the value under each spelling of the address.
+- The read of the key runs under a SAVEPOINT. A read error hides each line, and the body says `withheld`. CH-TEAM-3b must skip the post when `withheld` is true.
+
+**Status.** Audited 2026-12-22 (spec-auditor, Opus): NO-GO on the first text, and HIGH tier. This text holds the split of the audit. Two owner decisions are open on task 2444 (see "Open questions"). CH-TEAM-3a does not depend on them.
+
+**Gate.** AGENT-SAFE. **Tier** HIGH: the slice reads member data under a visibility cut, and it sends to a group. **Unblocked** by the answer to Q-CHT-5 (owner, 2026-11-08). A line shows done, focus and blocked work, with no label. Each member can leave their own line out.
+
+**Dark.** Behind the three lists of `channel_post.org_allowed` (`TEAM_CHANNELS_ORGS`, `DECISIONS_ORGS` and `WORKFLOW_UNATTENDED_ORGS`). No new flag and no migration.
+
+**Non-goals.**
+
+- No other digest in this section. The weekly team pulse and the CRM weekly digest (`crm_platform.md` CRM-I4) reuse the read later, each with its own row.
+- No score, no rank and no label for a person.
+- No new count from SQL. Each count comes from the rows that pass the scope.
+- No Slack and no WhatsApp group adapter. The post goes through `channel_post` and its adapters as they are.
+
+**What the code gives (audit, 2026-12-22).**
+
+- The team pulse (`routes/projects/analytics_pulse.py`, `pulse_row` and `pulse_body`) does not fit. It has no "done yesterday". It reads with the reader's visibility, not `channel_read_scope`. `blocked_count` is a SQL count. Its rows carry `pill`, `status`, `needs_help` and `help_reasons`, and Q-CHT-5 forbids each one. So CH-TEAM-3a adds its own read.
+- A `kind='schedule'` trigger fires on a cron in a time zone (`routes/workflows/scheduler.py`). The cron does not read the org's working days or holidays. The source of those is `work_schedule.load_policy`.
+- A channel has no team column. Its people come from `team_channel_policies.group_subject`, an `org_group` slug.
+- `user_settings.my_day_prefs` exists (migration 259). `PUT /shell/feed/prefs` writes it, but only the keys of `PREF_KEYS` (`routes/shell/prefs.py`).
+- `channel_post` takes only `channel_id`, `text` and `refs` (`engine/graph.py`, `CHANNEL_POST_KEYS`), and `pinned_post` refuses `{{`. So no step can pass a computed text to it today.
+
+**Rows.**
+
+| Row | Task | What | Tier | Rung | Fence |
+|---|---|---|---|---|---|
+| **CH-TEAM-3a** | 6434 | The digest read and the line-off key | HIGH | none (a read with no demo) | `tests/unit/test_team_digest.py`, `tests/unit/test_team_digest_r8.py`, `tests/unit/test_my_day_prefs.py` |
+| **CH-TEAM-3b** | 6435 | `channel_post` computes a digest text, and the working-day gate | HIGH | The owner approves a real standup post | `tests/unit/test_workflow_channel_post_digest.py`, `tests/unit/test_workflow_channel_post_digest_r8.py` |
+| **CH-TEAM-3c** | 6436 | The "Daily standup" template and the toggle of a member's line | STANDARD | The standup posts with no manual input | Named by the row's own audit |
+
+**CH-TEAM-3a. The digest read (task 6434).**
+
+- `team_digest_body(db, scope, people, day)` in `gateway/team_channels/digest.py`. For each person, it reads the tasks done, today's focus and the blocked tasks. "Done" starts at the start of the org's last working day before `day`, and it stops at the start of `day`. On a Monday, "done" holds the weekend too.
+- Each task row passes `scope.task_row` (`channel_read_scope`) first. The read counts again over the rows that pass (D-CHT-4).
+- The output holds no `pill`, `status`, `needs_help` or `help_reasons` key.
+- The key `team_digest_line_off` joins `PREF_KEYS`. Its reader fails closed: a `true` hides the line.
+- Done when:
+  1. A private task never shows.
+  2. A task outside `channel_read_scope` never shows.
+  3. A member with `team_digest_line_off` true has no line.
+  4. The output holds no label key.
+
+**CH-TEAM-3b. The computed post and the working-day gate (task 6435).**
+
+- The `channel_post` config takes a literal `digest` key. The step computes the text with CH-TEAM-3a at run time. The park binds that exact text, and the decision shows it.
+- The gate reads `work_schedule.load_policy`. On a day off, the run ends with no post and logs the reason.
+- Done when:
+  1. A team of 3 with tasks gets one post at 09:00 on a working day, with 3 lines.
+  2. No post goes out on a day that is not a working day.
+  3. The parked question shows the exact text.
+
+**CH-TEAM-3c. The template and the toggle (task 6436).**
+
+- A "Daily standup" workflow template: a schedule trigger at the time that the team picks, then `channel_post` with the `digest` key. The audit found no catalog of workflow templates. The audit of this row names its home.
+- A toggle in the member's settings for `team_digest_line_off`.
+- Done when: a standup made from the template posts with no manual input at Act and report.
+
+**Open questions (owner, task 2444, asked 2026-12-22).**
+
+1. A level at Act and report binds the config digest and not the text (`post_levels.py`). May a computed daily text post at once, with the exact text in the report after the run? Or does each standup wait for approval?
+2. Whose lines go in the post? The members of the bound `group:<slug>`, or the people in the report scope of the workflow owner (§7.1)?
 
 #### CH-TEAM-4. Mira in a WhatsApp group (task 2445)
 

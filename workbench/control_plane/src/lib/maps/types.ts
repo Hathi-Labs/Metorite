@@ -38,7 +38,9 @@ export interface MapBubble {
 /** The colour of a point: a key of `props`, read as a category or as a status. */
 export interface MapColorBy {
   key: string;
-  scale: "category" | "status";
+  scale: "category" | "status" | "rank";
+  /** Scale `rank` only: the key of `props` that colours a point that has no rank (a card saved before ranks, or an org off the flag). It takes the hash of that value, as before. */
+  fallback?: string;
 }
 
 /** A line, as an encoded polyline (precision 5) or as `[lng, lat]` pairs. */
@@ -49,7 +51,8 @@ export interface MapRoute {
 
 /**
  * The value of each region. `values` is keyed by the feature property `key` of a boundary file
- * (`IN-KA` for a state, `FR` for a country).
+ * (`IN-KA` for a state, `IN-KL-595` for a district, `FR` for a country). The districts draw only when
+ * a value is of a district, so no other map loads their file.
  */
 export interface MapRegions {
   values: Record<string, number>;
@@ -79,8 +82,8 @@ export type MapMode = "light" | "dark";
  */
 export type MapBasemap = "street" | "outline";
 
-/** The boundary files of 11c (`gateway/maps/data/`). */
-export const BOUNDARY_NAMES = ["india-outline", "india-states", "countries"] as const;
+/** The boundary files (`gateway/maps/data/`): three of 11c, and the districts of MAPS-1b-ii. */
+export const BOUNDARY_NAMES = ["india-outline", "india-states", "india-districts", "countries"] as const;
 export type BoundaryName = (typeof BOUNDARY_NAMES)[number];
 
 /**

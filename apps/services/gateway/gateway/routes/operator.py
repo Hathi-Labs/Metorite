@@ -208,6 +208,73 @@ def _require_operator_token(presented: str | None, act: str) -> None:
         raise HTTPException(status_code=403, detail="act not enabled on this deployment")
 
 
+#: One entry of ``GATEWAY_OPERATOR_ORG_ALIASES``: a Console slug, ``=``, and a
+#: tenant org id. The slug grammar is the signup grammar (lower case, a
+#: DNS-label shape), and the id is a lower-case UUID.
+_ALIAS_ENTRY_RE = re.compile(
+    r"^([a-z0-9](?:[a-z0-9-]{0,62}))="
+    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+)
+
+_ORG_EXISTS_SQL = "SELECT id FROM organization WHERE id = CAST(:org AS uuid)"
+
+
+def _operator_org_aliases() -> dict[str, str]:
+    """The Console slug to tenant org id map of this deployment (task 6417).
+
+    **Why.** The operator console names an org by its CONSOLE slug. On most
+    boxes the tenant org has the same slug, because the slug joins the two
+    planes (CP-2b §6(k)). On Aroh production the first org of the box (Dewin)
+    has the tenant slug ``default``, and its Console org (the org of the org
+    key) has the slug ``dewin``. ``scripts/aroh_console_ai_arm.py`` joins
+    those two by the org id, not by the slug. So the member doors found no
+    tenant org for ``dewin``, and every seat for Dewin failed with a 404.
+
+    ``GATEWAY_OPERATOR_ORG_ALIASES`` is a server setting, ``slug=uuid``
+    entries separated by ``,`` or ``;``. Unset or blank is an empty map, so
+    Metorite does not change. A malformed entry is dropped, never guessed.
+    Read per request, as ``GATEWAY_OPERATOR_ACTS`` is.
+
+    R11 holds: the request names only the Console slug, as before. The
+    tenant org comes from this server-side map or from the slug lookup.
+    Fence: tests/unit/test_operator_org_alias.py.
+    """
+    raw = os.environ.get("GATEWAY_OPERATOR_ORG_ALIASES", "").strip()
+    out: dict[str, str] = {}
+    for entry in re.split(r"[,;\s]+", raw):
+        m = _ALIAS_ENTRY_RE.match(entry)
+        if m is not None:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+async def _member_door_org_id(slug: str) -> str | None:
+    """The tenant org of a member door's PATH slug, or None (task 6417).
+
+    An alias wins over the slug lookup: it is the deployment's explicit
+    statement of which tenant org a Console org is. The aliased id must name
+    an org that exists, else the answer is None and the door says 404, as for
+    an unknown slug. ``organization`` is RLS-exempt, so the check runs in a
+    session bound to that id, and this module opens no unbound session.
+
+    With no alias for the slug, this is ``organization_id_for_slug`` of the
+    trimmed slug, byte for byte the lookup that the doors used before.
+    Only the two member doors use this. The purge, the rename and the form
+    doors keep the exact slug lookup.
+    """
+    from acb_auth.offboard import organization_id_for_slug
+
+    s = (slug or "").strip()
+    aliased = _operator_org_aliases().get(s)
+    if aliased is None:
+        return await organization_id_for_slug(s)
+    async with _tenant_session(aliased) as db:
+        found = (
+            await db.execute(text(_ORG_EXISTS_SQL), {"org": aliased})
+        ).scalar_one_or_none()
+    return None if found is None else str(found)
+
+
 async def plan_org_teardown(db: Any, org_id: str) -> list[TeardownPlan]:
     """The callback of the org purge (WS-17 EM-G11f1c, §12.3.13.9.2).
 
@@ -570,9 +637,9 @@ async def add_organization_member(
     if "@" not in email:
         raise HTTPException(status_code=400, detail="A valid email is required.")
 
-    from acb_auth.offboard import organization_id_for_slug
-
-    org_id = await organization_id_for_slug((slug or "").strip())
+    # Task 6417: a Console slug that this deployment aliases to a tenant org
+    # finds that org. With no alias, the exact slug lookup, as before.
+    org_id = await _member_door_org_id(slug)
     if org_id is None:
         raise HTTPException(status_code=404, detail=f"no organization {slug!r}")
 
@@ -681,11 +748,10 @@ async def remove_organization_member(
             detail=f"mode must be one of {list(_MEMBER_MODES)}",
         )
 
-    from acb_auth.offboard import organization_id_for_slug
-
     # Whitespace-trim ONLY, never case-fold: the org purge's rule, and its
-    # reason (a mixed-case slug must not read as absent).
-    org_id = await organization_id_for_slug((slug or "").strip())
+    # reason (a mixed-case slug must not read as absent). Task 6417: a Console
+    # slug that this deployment aliases finds its tenant org.
+    org_id = await _member_door_org_id(slug)
     if org_id is None:
         raise HTTPException(status_code=404, detail=f"no organization {slug!r}")
 

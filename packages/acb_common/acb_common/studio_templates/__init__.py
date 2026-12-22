@@ -28,6 +28,12 @@ one publish path. Only an org on ``STUDIO_CODE_FIRST_ORGS`` sees and installs a
 reference app. ``acb_playbook.kit_zip.studio_examples`` reads the same files,
 so Mira's example library holds no second copy.
 ``tests/unit/test_studio_templates.py`` holds the files to the draft rules.
+
+**A replaced block template (task 6415, STU-CF-EX-3).** :data:`REPLACED_BY` maps
+a block template to the reference app that replaces it. An org on
+``STUDIO_CODE_FIRST_ORGS`` sees and installs the reference app only. Each other
+org keeps the block template, unchanged. A package that a member made from the
+block template stays as it is, and its owner may still publish it.
 """
 
 from __future__ import annotations
@@ -39,6 +45,7 @@ from typing import Any
 __all__ = [
     "CODE_TEMPLATE_IDS",
     "OPS_TEMPLATE_IDS",
+    "REPLACED_BY",
     "TEMPLATE_IDS",
     "TemplateInfo",
     "get_template",
@@ -56,6 +63,7 @@ _DIR = Path(__file__).resolve().parent
 TEMPLATE_IDS: tuple[str, ...] = (
     "quote-builder",
     "leave-planner",
+    "purchasing",
     "field-visits",
     "support-desk",
     "purchase-requests",
@@ -76,7 +84,13 @@ OPS_TEMPLATE_IDS: frozenset[str] = frozenset({"operations"})
 #: draft files. The flag ``STUDIO_CODE_FIRST_ORGS`` gates each of them in the
 #: routes, and the one reader is ``acb_common.studio_flags.code_first_on``.
 #: ``test_studio_templates`` holds this set equal to the folders on disk.
-CODE_TEMPLATE_IDS: frozenset[str] = frozenset({"quote-builder", "leave-planner"})
+CODE_TEMPLATE_IDS: frozenset[str] = frozenset({"quote-builder", "leave-planner", "purchasing"})
+
+#: The block templates that a reference app replaces (task 6415): the block id to
+#: the reference id. The routes leave the block id out of the gallery and the
+#: install for an org on ``STUDIO_CODE_FIRST_ORGS``. Each other org keeps it.
+#: ``test_studio_templates`` holds each side in the registry.
+REPLACED_BY: dict[str, str] = {"purchase-requests": "purchasing"}
 
 
 class TemplateInfo(dict[str, Any]):

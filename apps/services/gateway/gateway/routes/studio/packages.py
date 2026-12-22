@@ -499,6 +499,7 @@ from typing import Any, NamedTuple
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common import studio_templates as templates
+from acb_common.maps_flag import maps_on
 from acb_common.studio_consent import consent, consent_hash, widens
 from acb_common.studio_flags import code_first_on
 from acb_common.studio_folder import (
@@ -1110,6 +1111,20 @@ def _template_served(template_id: object, organization_id: str | None) -> bool:
     return flags.ops_apps_allowed(organization_id) and flags.logic_allowed(organization_id)
 
 
+def _template_listed(template_id: object, organization_id: str | None) -> bool:
+    """True when the gallery shows *template_id* to the org, and the install
+    takes it (task 6415). That is :func:`_template_served`, less a block
+    template of ``templates.REPLACED_BY`` for an org on
+    ``STUDIO_CODE_FIRST_ORGS``: that org sees the reference app in its place.
+    The publish asks :func:`_template_served` only, so a package that a member
+    made from the block template before still publishes. The org comes from the
+    session (R5)."""
+    if not _template_served(template_id, organization_id):
+        return False
+    return not (isinstance(template_id, str) and template_id in templates.REPLACED_BY
+                and code_first_on(organization_id))
+
+
 async def _create_template_draft(user: UserContext, manifest: dict[str, Any],
                                  files: dict[str, str]) -> tuple[dict[str, Any], str | None]:
     """The create of a reference app (task 5554): the draft package and its
@@ -1147,11 +1162,13 @@ async def _create_template_draft(user: UserContext, manifest: dict[str, Any],
 @router.get("/templates")
 async def list_app_templates(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     """The Studio app templates of the code registry: id, name and purpose. An
-    org off ``OPS_APPS_ORGS`` does not see the Operations listings (OPM-1)."""
+    org off ``OPS_APPS_ORGS`` does not see the Operations listings (OPM-1). An
+    org on ``STUDIO_CODE_FIRST_ORGS`` does not see a block template that a
+    reference app replaces (task 6415)."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return {"templates": [dict(t) for t in templates.list_templates()
-                          if _template_served(t["id"], user.organization_id)]}
+                          if _template_listed(t["id"], user.organization_id)]}
 
 
 @router.post("/packages/from-template", status_code=201,
@@ -1175,7 +1192,9 @@ async def create_from_template(
 
     An Operations listing for an org off ``OPS_APPS_ORGS`` is an unknown
     template: 422 before any read, so the answer does not show that it exists
-    (OPM-1). So is a reference app for an org off ``STUDIO_CODE_FIRST_ORGS``.
+    (OPM-1). So is a reference app for an org off ``STUDIO_CODE_FIRST_ORGS``,
+    and a block template that a reference app replaces for an org on it
+    (task 6415).
 
     A reference app (task 5554) carries draft files.
     :func:`_create_template_draft` saves them with the package, and the publish
@@ -1186,7 +1205,7 @@ async def create_from_template(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     body = await _json_body(request)
     wanted = body.get("template")
-    served = _template_served(wanted, user.organization_id)
+    served = _template_listed(wanted, user.organization_id)
     manifest = templates.get_template(wanted) if served else None
     if manifest is None:
         raise _unprocessable(UNKNOWN_TEMPLATE, [{"path": "$.template", "message": UNKNOWN_TEMPLATE}])
@@ -1734,7 +1753,7 @@ IMPORT_CHECK_SLOTS = asyncio.Semaphore(2)
 
 async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
                      record: Mapping[str, Any], files: Mapping[str, str], *,
-                     joined: bool, code_first: bool) -> dict[str, Any]:
+                     joined: bool, code_first: bool, maps: bool = False) -> dict[str, Any]:
     """The answer of a check route: ``ok``, ``problems``, ``other_paths`` and
     the record actions that a save would add.
 
@@ -1749,11 +1768,13 @@ async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
     requests meanwhile. The caller calls it after its session closes.
 
     P1-2: *code_first* is ``code_first_on`` of the org of the session (R5).
-    Off, a curated library is refused, as the compile of the browser refuses it."""
+    Off, a curated library is refused, as the compile of the browser refuses it.
+    STU-MAPS MAPS-4: *maps* is ``maps_on`` of the same org. Off, each map
+    import is refused."""
     if joined:
         async with IMPORT_CHECK_SLOTS:
             found = await asyncio.to_thread(screen_import_check.screen_import_problems, files,
-                                            code_first=code_first)
+                                            code_first=code_first, maps=maps)
         problems = [*problems, *found]
     return _encodable({"ok": not problems, "problems": problems[:MAX_PROBLEMS],
                        "other_paths": other_paths(folder), "record_actions": dict(record)})
@@ -1855,7 +1876,8 @@ async def check_draft_tree(
                     db, user.email, files, current.files, studio_held=held)
                 problems = _code_problems(refused, files, current.files)
     return await _check_out(folder, problems, record, files, joined=_manifest is not None,
-                            code_first=code_first_on(user.organization_id))
+                            code_first=code_first_on(user.organization_id),
+                            maps=maps_on(user.organization_id))
 
 
 @router.post("/folder/check")
@@ -1886,7 +1908,8 @@ async def check_folder(
                 db, user.email, files, {}, studio_held=held)
         problems = _code_problems(refused, files, {})
     return await _check_out(folder, problems, record, files, joined=_manifest is not None,
-                            code_first=code_first_on(user.organization_id))
+                            code_first=code_first_on(user.organization_id),
+                            maps=maps_on(user.organization_id))
 
 
 @router.post("/packages/tree", status_code=201, dependencies=[Depends(capture_actor_via)])

@@ -160,3 +160,18 @@ It changes no ranking, no decay and no digest. It edits nothing under
 `gateway/retrieval/`. A change to the score maths must keep
 `tests/unit/test_search_company_eval.py` green. That test fails on a mutation of
 `k`, of the percentile rank and of the source filter.
+
+## The mail measurement (WS-MIQ MIQ-1, task 5654)
+
+`mail_intel.py` holds a made-up mailbox and 40 questions for mail search. The
+owning text is `project-docs/specs/mail_intelligence.md` §7. A seed builds it, so
+one seed gives one set. It holds 400 mails, 120 files, 20 counterparts and
+six classes of question: meaning, file, count, follow-up, customer and zero.
+
+- `python -m evals.search_company.mail_intel` builds the set and checks it.
+- `tests/unit/test_mail_intel_eval.py` proves that the set loads and that the
+  scorer is deterministic. No database is needed.
+- `tests/unit/test_mail_intel_baseline_r8.py` seeds the set into a real database,
+  asks today's read the 40 questions, and prints the score. Use `-s`.
+
+A later slice runs the same seed and writes the change on its task (R-MIQ-1).

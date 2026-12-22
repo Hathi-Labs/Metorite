@@ -844,9 +844,11 @@ def test_the_pack_holds_the_two_writes_of_the_studio_owner() -> None:
     fam = sf.SKILL_FAMILIES[PACK]
     assert fam["owner"] == STUDIO and sf.is_pack(PACK) and fam["core"] is False
     # PAR-8a: the seven other Workflows acts join the pack after the two writes.
+    # CH-TEAM-2d-1 (task 6314): the level of a channel post step comes last.
     assert tuple(fam["tools"]) == (
         "studio_workflow_publish", "studio_workflow_live",
-        *(fn.__name__ for fn in st.STUDIO_WORKFLOW_ACT_TOOLS))
+        *(fn.__name__ for fn in st.STUDIO_WORKFLOW_ACT_TOOLS),
+        *(fn.__name__ for fn in st.STUDIO_WORKFLOW_LEVEL_TOOLS))
     # WS-67 TS-1b: studio-more sits between the core and this pack. This pack
     # does not join studio-more, and it stays out of FOLLOWS.
     # STU-J2b-3a: studio-approvals sits between studio-more and this pack.
@@ -956,8 +958,9 @@ def test_a_studio_turn_with_the_pack_stays_within_the_request_cap(
     monkeypatch, held: str,
 ) -> None:
     """A turn on the Studio surface whose words ask to publish a workflow, at
-    the production base (56) with the load tool (+1): 56 + 1 + 10 + 13 + 9 = 89
-    tools, under ``MAX_REQUEST_TOOLS`` (82 before the seven tools of PAR-8a). WS-67 TS-1b: the two Studio packs and
+    the production base (56) with the load tool (+1): 56 + 1 + 10 + 13 + 10 = 90
+    tools, under ``MAX_REQUEST_TOOLS`` (82 before the seven tools of PAR-8a, 89
+    before the level tool of CH-TEAM-2d-1). WS-67 TS-1b: the two Studio packs and
     this pack are the three places of ``MAX_PACKS``. Mutation: grow the pack
     past the room -> red."""
     from acb_common import get_settings
@@ -972,15 +975,16 @@ def test_a_studio_turn_with_the_pack_stays_within_the_request_cap(
     assert choice.slugs == ("studio", "studio-more", PACK), choice
     assert choice.skipped == () and choice.evicted == (), choice
     total = PROD_BASE + 1 + sum(len(sf.SKILL_FAMILIES[s]["tools"]) for s in choice.slugs)
-    assert total <= tp.MAX_REQUEST_TOOLS == 110, total
+    assert total == 90 <= tp.MAX_REQUEST_TOOLS == 110, total
 
 
 def test_with_the_email_pack_the_three_packs_do_not_fit() -> None:
     """The room limit of STB-6a: email, the Studio tools and this pack would
-    send 119 tools (112 before the seven tools of PAR-8a). The cap drops the pack that came by the surface alone first
+    send 120 tools (112 before the seven tools of PAR-8a, 119 before the level
+    tool of CH-TEAM-2d-1). The cap drops the pack that came by the surface alone first
     (task 1573), so the member's words keep the email and the workflow writes.
     WS-67 TS-1b: the last pack that came by the surface alone is studio-more,
-    so the core now stays (106 tools with PAR-8a). This test records the limit,
+    so the core now stays (107 tools with CH-TEAM-2d-1). This test records the limit,
     and it is an open item of the owner."""
     from tests.unit.test_pack_turn_keeps_used_packs import PROD_BASE, SPECIALISTS
 
@@ -993,9 +997,9 @@ def test_with_the_email_pack_the_three_packs_do_not_fit() -> None:
     sizes = {s: len(sf.SKILL_FAMILIES[s]["tools"])
              for s in ("email", "studio", "studio-more", PACK)}
     every = PROD_BASE + 1 + sum(sizes.values()) - SPECIALISTS["email-assistant"]
-    assert every == 119 > tp.MAX_REQUEST_TOOLS
+    assert every == 120 > tp.MAX_REQUEST_TOOLS
     kept = every - sizes["studio-more"]
-    assert kept == 106 <= tp.MAX_REQUEST_TOOLS
+    assert kept == 107 <= tp.MAX_REQUEST_TOOLS
 
 
 # -- 11. The parity rows -----------------------------------------------------------

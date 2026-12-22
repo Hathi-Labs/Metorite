@@ -67,8 +67,10 @@ items, then the copied items.
 member, so it never takes a grant and never counts a member. It still obeys
 what the admin approved, and a failed read of the approvals gives no call.
 
-**The origin.** It profiles only an ``mcp:`` org row of the registry whose
-transport is ``http-sse`` or ``http`` (the cloud MCP path). It refuses each
+**The origin.** It profiles an ``mcp:`` org row of the registry whose
+transport is ``http-sse`` or ``http`` (the cloud MCP path). SEM-18b-1
+(§10.15) adds an ``api:`` org row, in ``connections/profiler_api.py``: its
+draft comes from the template alone, with no request out. It refuses each
 other row, so it refuses a local link. SEM-17 sets the untrusted mark for
 a local link.
 
@@ -1565,7 +1567,7 @@ async def _write(org: str, connection_id: Any, body: dict[str, Any], digest: str
 
 async def profile(org: str, connection_id: Any, *, lister: mcp_tools.Lister | None = None,
                   caller: mcp_tools.Caller | None = None, again: bool = False) -> Profile:
-    """Profile the MCP connection *connection_id* of *org*, and write a draft
+    """Profile the connection *connection_id* of *org*, and write a draft
     of its model (§4.2 steps 1, 2 and 4, §10.5).
 
     *org* comes from the caller's job, never from request input (R5).
@@ -1573,8 +1575,10 @@ async def profile(org: str, connection_id: Any, *, lister: mcp_tools.Lister | No
 
     1. ``connection_model_allowed(org)``, else :data:`OFF`: no list, no
        call and no write.
-    2. The row: a ``connected`` ``mcp:`` org row with an HTTP transport,
-       else ``refused:connection``.
+    2. The row: a ``connected`` ``mcp:`` org row with an HTTP transport.
+       Else the API branch of SEM-18b-1 (``profiler_api.profile_api``,
+       §10.15): an ``api:`` org row gets a draft from its template, with no
+       request out. Each other row is ``refused:connection``.
     3. The no-member entry (``mcp_tools.org_read_run``): a connected server
        of *org* whose ``agent_scope`` holds ``*``, and a read of the
        approvals that did not fail. A server with ``always_confirm``, or
@@ -1592,7 +1596,11 @@ async def profile(org: str, connection_id: Any, *, lister: mcp_tools.Lister | No
         return Profile(OFF)
     found = await _server_of(org, connection_id)
     if found is None:
-        return Profile("refused:connection")
+        # SEM-18b-1 (§10.15): an ``api:`` row gets its draft from its
+        # template, with no request out. Each other row is refused there.
+        from gateway.connections import profiler_api
+
+        return await profiler_api.profile_api(org, connection_id)
     server, connected_by = found
     try:
         async with mcp_tools.org_read_run(org, server, lister=lister, caller=caller) as run:

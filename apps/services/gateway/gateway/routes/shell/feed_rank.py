@@ -194,6 +194,11 @@ AFFINITY_MIN_SHOWN = 5
 WEIGHT_STEP = 6
 #: The old path adds this for a promise on the card (§7, §5.9 item 8, MD-3d).
 PROMISE_WEIGHT = 10
+#: The old path adds this for a Needs Reply thread with the approval mark
+#: (APR-3, ``email_app_master_plan.md`` §26.4 item 4). It sits beside the
+#: promise term, outside ``feed_decide.old_level``, so a judged weight keeps
+#: it. 47 + 6 = 53: above a notification (51), below a task due today (55).
+APPROVAL_WEIGHT = 6
 #: The D78 level of each cell, mapped onto 0 to 4 by its rank:
 #: ``round((7 - rank) * 4 / 6)``. Rank 1 (Critical) is 4, and rank 7 (Low
 #: Priority) is 0. Written out so the table reads at a glance.
@@ -239,10 +244,17 @@ def weight(facts: dict[str, Any], kinds: Iterable[str] = ()) -> int:
 
     ``kinds`` is empty by default, so a caller that asks only for the level
     (``feed_decide.old_level``) gets the level. A card with no promise gets
-    the weight it had before MD-3d."""
+    the weight it had before MD-3d.
+
+    APR-3: 6 more (:data:`APPROVAL_WEIGHT`) when ``needs_reply`` is one of
+    ``kinds`` and the fact ``approval_ask`` is True. Only a read with the
+    flag on gives that fact, so with the flag off each weight stays."""
+    kinds = tuple(kinds)
     cell = facts.get("priority")
     level = LEVEL_BY_CELL[cell] * WEIGHT_STEP if cell in CELL_META else 0
-    return level + (PROMISE_WEIGHT if "promise_due" in kinds else 0)
+    marked = "needs_reply" in kinds and facts.get("approval_ask") is True
+    return (level + (PROMISE_WEIGHT if "promise_due" in kinds else 0)
+            + (APPROVAL_WEIGHT if marked else 0))
 
 
 def _count(counts: Mapping[str, Any], name: str) -> int:

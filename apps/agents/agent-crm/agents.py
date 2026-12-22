@@ -1694,6 +1694,7 @@ async def crm_create_pipeline(
     kind: str = "deal",
     feeds: str | None = None,
     change_feed: bool = False,
+    new_name: str | None = None,
 ) -> str:
     """Create a new deal pipeline or lead pipeline: a name, and its stages in
     order. Only a CRM admin can, and the person you act for approves it on a
@@ -1722,6 +1723,9 @@ async def crm_create_pipeline(
     EXISTING lead pipeline feeds: ``name`` is that lead pipeline, and
     ``feeds`` the deal pipeline, or "default".
 
+    ``new_name`` creates nothing either. It renames an EXISTING pipeline:
+    ``name`` is the name it has now. Send kind="lead" for a lead pipeline.
+
     When the list has no won stage or no lost stage, the CRM adds its own, so
     that a deal or a lead in the new pipeline can close. The card shows each
     stage before anything is made. Use crm_list_pipelines to read the
@@ -1729,7 +1733,10 @@ async def crm_create_pipeline(
     wanted = str(name or "").strip()
     if not wanted:
         return "A pipeline needs a name. Ask what to call it. Nothing was changed."
+    renamed = str(new_name or "").strip()
     if change_feed:
+        if renamed:
+            return "Send a new name or a new feed, and not both. Nothing was changed."
         return await _change_feed(wanted, str(feeds or "").strip())
     which = str(kind or "deal").strip().lower()
     if which not in _PIPELINE_WORDS:
@@ -1737,6 +1744,8 @@ async def crm_create_pipeline(
             f"'{kind}' is not a kind of pipeline. Use kind='deal' or kind='lead'. "
             "Nothing was changed."
         )
+    if renamed:
+        return await _rename_pipeline(wanted, renamed, which)
     words = _PIPELINE_WORDS[which]
     body, refusal = await _pipeline_request(wanted, which, stages, copy_from, feeds)
     if body is None:
@@ -1793,6 +1802,55 @@ async def crm_create_pipeline(
     except GatewayRefusal as refused:
         return _off_or_raise(refused)
     return _pipeline_made(made if isinstance(made, dict) else {}, which, title, planned)
+
+
+#: The first line of the card of a rename (CRM-M2j).
+_RENAME_NOTE = (
+    "Only the name changes. The stages and the records stay. Change history "
+    "keeps it, with Undo."
+)
+
+
+async def _rename_pipeline(wanted: str, renamed: str, which: str) -> str:
+    """``crm_create_pipeline`` with ``new_name``: one PATCH of a pipeline,
+    on one card (CRM-M2j, task 6102)."""
+    noun = _PIPELINE_WORDS[which]["pipeline"]
+    row, refusal = await _one_pipeline(wanted, which, noun)
+    if row is None:
+        return str(refusal)
+    title = str(row.get("name") or wanted)
+    if title == renamed:
+        return f"The {noun} is called {title} already. Nothing was changed."
+    pipelines = await (_get("/crm/pipelines", {"kind": which}) if which == "lead"
+                       else _get("/crm/pipelines"))
+    # The create refuses a name that a pipeline holds. A rename does so here,
+    # or the chat could not tell the two apart later. `_matches_by_name` folds
+    # case and inner spaces, so this check is the rule of the lookup.
+    for other in _matches_by_name(pipelines, "name", renamed):
+        if str(other.get("id")) != str(row.get("id")):
+            return f"A {noun} named {other.get('name')} exists already. Nothing was changed."
+
+    from acb_skills.ask_tools import request_confirmation
+    answer = await request_confirmation(
+        close_on_steer=True,
+        title=f"Rename the {noun} {title}?",
+        detail=f"{noun} · {title} → {renamed}",
+        context=await _held_fields_block(
+            {"pipeline": title, "kind": noun, "new name": renamed}, note=_RENAME_NOTE),
+    )
+    if not answer:
+        return _not_written(answer, unchanged=f"The {noun} is still called {title}.")
+    try:
+        record = _record_uuid(str(row.get("id")))
+        await _patch(f"/crm/pipelines/{record}", {"name": renamed})
+    except _MirrorBlocked as blocked:
+        return f"Nothing was changed. {blocked} {_PIPELINE_MIRROR}"
+    except GatewayRefusal as refused:
+        return _off_or_raise(refused)
+    return (
+        f"The {noun} {title} is called {renamed} now. Change history keeps the "
+        "change, with Undo."
+    )
 
 
 #: The first line of the card of a feed change (CRM-M4b).

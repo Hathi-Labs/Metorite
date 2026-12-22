@@ -185,6 +185,47 @@ test("Deals: compact density with a violet accent, and dark", async ({ page }) =
   await shot(page, "5-deals-dark");
 });
 
+/** Three companies near Mumbai. The place of each record is in Delhi, so "Customers nearby" moves. */
+const COMPANY_NAMES = ["Harbour One", "Harbour Two", "Harbour Three"];
+const COMPANIES = COMPANY_NAMES.map((name, i) => ({
+  id: `o${i}`, name, lat: 19.07 + i / 100, lng: 72.87, precision: "pin", kind: "open", status_id: null, owner: OWNERS[0],
+}));
+
+test("Companies: Back after Customers nearby takes the map back with the record (CRX 11e-b)", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setup(page);
+  await page.route(/\/api\/crm\/(map\/)?organizations(\/o\d(\/timeline)?)?(\?|$)/, (r) => {
+    const p = new URL(r.request().url()).pathname;
+    const place = { city: "Delhi", state_name: "Delhi", country_code: "IN", pin: "110001", lat: 28.61, lng: 77.21, precision: "pin" };
+    const json = p.endsWith("/timeline")
+      ? { entries: [] }
+      : p.includes("/map/")
+      ? { entity: "organizations", mode: "points", limit: 20000, total: 3, with_point: 3, no_place: 0, in_view: 3, bubbles: [], points: COMPANIES }
+      : p.endsWith("/organizations")
+        ? { rows: COMPANIES.map((c) => ({ id: c.id, organization_name: c.name, owner_email: c.owner })), total: 3 }
+        : { id: p.split("/").pop(), organization_name: "Harbour One", owner_email: OWNERS[0], place };
+    return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(json) });
+  });
+  await page.goto("/crm?tab=organizations&layout=map&mv=19.07%2C72.87%2C10");
+  await ready(page);
+  const list = page.getByTestId("map-list");
+  await expect(list.locator("h2")).toHaveText("3 in view");
+  await list.getByRole("button", { name: "Open record: Harbour One" }).click();
+  await page.getByRole("link", { name: "Customers nearby" }).click();
+  // The camera is in Delhi, which holds no company.
+  await expect(page).toHaveURL(/mv=28\.61%2C77\.21%2C12/);
+  await expect(list.locator("h2")).toHaveText("0 in view", { timeout: 30_000 });
+  await page.goBack();
+  await expect(page).toHaveURL(/organization=o0/);
+  await expect(page.getByRole("link", { name: "Customers nearby" })).toBeVisible();
+  await expect(list.locator("h2")).toHaveText("3 in view", { timeout: 30_000 });
+  // The map wrote nothing over the entry: the record stays open, at its view.
+  await expect(page).toHaveURL(/mv=19\.07%2C72\.87%2C10/);
+  await expect(page).toHaveURL(/organization=o0/);
+  await page.goForward();
+  await expect(list.locator("h2")).toHaveText("0 in view", { timeout: 30_000 });
+});
+
 test("Deals on a phone: the sheet is under the map and opens", async ({ browser }) => {
   // A real phone has a touch screen: a tap, and no hover ring.
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });

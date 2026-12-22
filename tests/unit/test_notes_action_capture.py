@@ -110,8 +110,13 @@ def _install(monkeypatch, module, db) -> None:
         monkeypatch.setattr(module, "_get_db", _get_db)
 
 
-def _user(email: str = ALICE):
-    return SimpleNamespace(email=email)
+def _user(email: str = ALICE, **over):
+    import dataclasses
+
+    from acb_auth import UserContext, UserRole
+
+    return dataclasses.replace(
+        UserContext(email=email, role=UserRole.EMPLOYEE), **over)
 
 
 # ── 1. The capture ──────────────────────────────────────────────────────────
@@ -119,7 +124,7 @@ def _user(email: str = ALICE):
 async def test_the_capture_is_an_inbox_capture_with_the_meeting_origin(
     source,
 ) -> None:
-    task_id = await actions._create_task_from_action(None, ALICE, _action())
+    task_id = await actions._create_task_from_action(None, ALICE, _action(), source="manual")
     assert task_id == "task-1"
     (cap,) = source.captures
     assert cap.uid == ALICE
@@ -136,8 +141,8 @@ async def test_the_capture_is_an_inbox_capture_with_the_meeting_origin(
 async def test_a_second_capture_of_one_action_finds_the_first(source) -> None:
     """``_dispatch`` commits the task and marks the row in two sessions. A
     failure between them left a draft whose retry wrote a second task."""
-    first = await actions._create_task_from_action(None, ALICE, _action())
-    again = await actions._create_task_from_action(None, ALICE, _action())
+    first = await actions._create_task_from_action(None, ALICE, _action(), source="manual")
+    again = await actions._create_task_from_action(None, ALICE, _action(), source="manual")
     assert first == again == "task-1"
     assert len(source.captures) == 1
     assert source.lookups[-1] == (ALICE, "action_item_id", "a-1")
@@ -183,7 +188,7 @@ async def test_approve_with_a_lost_ref_still_writes_one_task(
     monkeypatch, source,
 ) -> None:
     """The row says draft, but the capture exists: find it, do not add one."""
-    await actions._create_task_from_action(None, ALICE, _action())
+    await actions._create_task_from_action(None, ALICE, _action(), source="manual")
     db = _Db(_action())
     _install(monkeypatch, actions, db)
     out = await actions.approve_action("a-1", user=_user())
@@ -276,3 +281,54 @@ async def test_reject_closes_an_item_that_a_dispatch_holds(
     _install(monkeypatch, actions, db)
     out = await actions.reject_action("a-1", user=_user())
     assert out.status == "rejected"
+
+
+# ── 4. Task 6270: the source of the task says who acted ─────────────────────
+#
+# Mutations (R7), run on 2026-12-21. Each one made its tests go red:
+# M1. `approve_action` passes `source="manual"`: the run case below.
+# M2. `_dispatch` falls back to `manual` for a background run: the
+#     auto-default case below.
+# M3. `_create_task_from_action` drops `task_source`: every case below, and
+#     `test_flag_on_dispatches_in_the_meetings_org` (R8).
+# M4. `auto_dispatch` passes `task_source="manual"`:
+#     `test_flag_on_dispatches_in_the_meetings_org` (R8) and
+#     `test_every_notes_dispatch_states_its_task_source`.
+
+
+@pytest.mark.parametrize(("over", "want"), [
+    ({}, "manual"),
+    ({"run_agent": "agent-meeting-notes"}, "agent"),
+], ids=["member", "run"])
+async def test_approve_stamps_the_source_of_its_user(
+    monkeypatch, source, over, want,
+) -> None:
+    db = _Db(_action())
+    _install(monkeypatch, actions, db)
+    await actions.approve_action("a-1", user=_user(**over))
+    (cap,) = source.captures
+    assert cap.fields["task_source"] == want
+
+
+@pytest.mark.parametrize(("kw", "want"), [
+    ({"background": True}, "automation"),
+    ({"background": True, "task_source": "automation"}, "automation"),
+    ({"task_source": "manual"}, "manual"),
+    ({}, "manual"),
+], ids=["auto-default", "auto", "click", "click-default"])
+async def test_a_dispatch_writes_the_source_that_its_caller_states(
+    monkeypatch, source, kw, want,
+) -> None:
+    db = _Db(_action())
+    _install(monkeypatch, dispatch, db)
+
+    async def _quiet(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(dispatch, "_mark", _quiet)
+    monkeypatch.setattr(dispatch, "_audit", _quiet)
+    ref, error = await dispatch._dispatch(
+        _action(), SimpleNamespace(owner_email=ALICE), ALICE, **kw)
+    assert error is None and ref == "task-1"
+    (cap,) = source.captures
+    assert cap.fields["task_source"] == want

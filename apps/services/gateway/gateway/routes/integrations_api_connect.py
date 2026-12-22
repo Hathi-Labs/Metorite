@@ -109,6 +109,12 @@ drops the sealed key, in one transaction under the same lock. Fences:
 ``tests/unit/test_api_org_templates.py``,
 ``tests/unit/test_api_org_templates_r8.py`` (R8).
 
+**The draft of the model (SEM-18b-1, ``semantic_model.md`` §10.15).** After
+the save commits, ``_finish``, ``connect_salesforce`` and
+``connect_org_template`` call ``profile_trigger.queue_api_profile`` with the id
+of the saved row. The door never raises, so the answer stays the same. Fence:
+``tests/unit/test_connection_profile_job.py``.
+
 **The document draft (API-8a S4a, §2.14).** ``POST .../org/draft`` takes
 ``{document_url}`` and needs the same two flags and the same permission. It
 checks the address with no lookup, spends one call of the limiter and one of
@@ -149,6 +155,7 @@ from gateway.connections import (
     api_egress,
     api_org_templates,
     mcp_tools,
+    profile_trigger,
     store,
 )
 from gateway.connections.api import connect, salesforce
@@ -586,6 +593,9 @@ async def _finish(org: str, member: str, credential: SourceCredential,
     # failed save never kills the old token.
     if old is not None and old.refresh_token and old.refresh_token != credential.refresh_token:
         await _revoke(old, "reconnect")
+    # SEM-18b-1 (D-18b-6): the draft of the model, from the saved row. The
+    # door never raises, so the answer of the connect never changes.
+    await profile_trigger.queue_api_profile(org, row.id)
     return row
 
 
@@ -1033,6 +1043,7 @@ async def connect_salesforce(
         await _salesforce_revoke(old, "reconnect")
     audit_integration_api(user, org, SALESFORCE_PROVIDER)
     _log.info("api.connect_connected", template=SALESFORCE.id)
+    await profile_trigger.queue_api_profile(org, row.id)
     return _salesforce_status(row)
 
 
@@ -1189,6 +1200,7 @@ async def connect_org_template(
             connected_by=member, scopes=())
     audit_integration_api(user, org, template.provider)
     _log.info("api.connect_connected", template=template.id, version=version)
+    await profile_trigger.queue_api_profile(org, row.id)
     return OrgTemplateOut(
         connected=row.status == store.STATUS_CONNECTED, provider=template.provider,
         template_id=template.id, version=version, host=plan.host,

@@ -287,10 +287,12 @@ def w(world, monkeypatch):
 # ── The steps of a test ────────────────────────────────────────────────────
 
 async def _drain() -> None:
-    tasks = [t for t in asyncio.all_tasks()
-             if t.get_name().startswith(("workflow-run:", "workflow-resume:"))]
-    if tasks:
-        await asyncio.wait(tasks, timeout=30)
+    """Wait for each run, and then for each report that a run left behind.
+    A post at Act and report files its report after the node (CH-TEAM-2e)."""
+    for prefix in (("workflow-run:", "workflow-resume:"), (channel_post.REPORT_TASK_PREFIX,)):
+        tasks = [t for t in asyncio.all_tasks() if t.get_name().startswith(prefix)]
+        if tasks:
+            await asyncio.wait(tasks, timeout=30)
 
 
 async def _on_app(w: Any, body: Any) -> Any:

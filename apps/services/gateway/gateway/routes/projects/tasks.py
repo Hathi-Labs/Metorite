@@ -95,6 +95,7 @@ from gateway.routes.projects.core import (
     TaskModel,
     TaskPatchIn,
     _tenant_session,
+    acting_task_source,
     actor,
     apply_status_transition,
     archive_note,
@@ -1505,6 +1506,10 @@ def check_task_values(
         # The task source of an agent comes from branch 0's signed context,
         # never from the body (the narrowing above refuses a body `source`).
         values["source"] = AGENT_TASK_SOURCE
+    # Task 6270. A dispatched run or a sandbox call stamps `agent`, so the
+    # usage report does not count its task as the member's act by hand.
+    elif (stamped := acting_task_source(user, values.get("source"))) is not None:
+        values["source"] = stamped
     values["title"] = title
     values["created_by"] = actor(user)
     return first_assignees

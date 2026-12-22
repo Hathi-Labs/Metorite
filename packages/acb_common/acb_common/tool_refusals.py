@@ -426,6 +426,13 @@ def _by_status(voice: RefusalVoice) -> dict[int, tuple[str, str]]:
             "The row changed since it was read (412).",
             "Read the row again, then call the tool once more.",
         ),
+        # Task 6227: a size is no argument that the model can fix, so a 413
+        # never invites the same call again.
+        413: (
+            f"The {app} refused this, because it is too large (413).",
+            "Tell the member what the gateway said. Do not call the tool again "
+            "with the same input.",
+        ),
         422: (
             f"The {app} refused an argument (422).",
             "Fix the argument that the gateway names, and call the tool once more.",
