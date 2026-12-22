@@ -3720,7 +3720,7 @@ def owner_packs(owner: str) -> tuple[str, ...]:
     return tuple(slug for slug in PACKS
                  if is_pack(slug) and slug not in (
                      AGENTS_PACK, MODULES_PACK, TEAM_CHATS_PACK, FUNNEL_PACK, FORM_DRAFTS_PACK,
-                     PRICES_PACK, MAPS_PACK)
+                     PRICES_PACK, MAPS_PACK, WA_GROUPS_PACK)
                  and str(SKILL_FAMILIES[slug].get("owner")) == str(owner))
 
 

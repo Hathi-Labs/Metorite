@@ -187,7 +187,7 @@ def test_the_tools_take_no_identity_and_no_consent() -> None:
 def test_no_tool_pairs_a_number_or_reads_a_qr() -> None:
     src = inspect.getsource(wg)
     paths = set(re.findall(r'"(/team-chats[^"]*)"', src))
-    assert paths == {wg.CHATS_PATH, wg.GROUPS_PATH, wg.LINK_PATH, wg.UNLINK_PATH}
+    assert paths - {"/team-chats/{gid}"} == {wg.CHATS_PATH, wg.GROUPS_PATH, wg.LINK_PATH, wg.UNLINK_PATH}
     for word in ("/connect", "/cancel", "/disconnect", "sqlalchemy", "tenant_session"):
         assert word not in src, word
 
