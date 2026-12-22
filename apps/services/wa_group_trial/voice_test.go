@@ -351,17 +351,19 @@ func TestALargeNoteRunsAlone(t *testing.T) {
 	large := func(a *waE2E.AudioMessage) { a.FileLength = proto.Uint64(largeVoiceBytes + 1) }
 	unknown := func(a *waE2E.AudioMessage) { a.FileLength = nil }
 	d := newDoor(t, 200)
-	b := newBench(t, d.URL)
+	b, second, third := newBench(t, d.URL), newBench(t, d.URL), newBench(t, d.URL)
+	second.gateway, third.gateway = b.gateway, b.gateway
 	open := make(chan struct{})
 	var mu sync.Mutex
 	var limits []int64
-	b.device.download = func(ctx context.Context, _ whatsmeow.DownloadableMessage) ([]byte, error) {
+	download := func(ctx context.Context, _ whatsmeow.DownloadableMessage) ([]byte, error) {
 		mu.Lock()
 		limits = append(limits, ctx.Value(cappedKey{}).(int64))
 		mu.Unlock()
 		<-open
 		return []byte("x"), nil
 	}
+	b.device.download, second.device.download, third.device.download = download, download, download
 	seen := func() []int64 {
 		mu.Lock()
 		defer mu.Unlock()
@@ -369,18 +371,67 @@ func TestALargeNoteRunsAlone(t *testing.T) {
 	}
 	b.startNote(testGroup.String(), noteOf("A", aNote(large)))
 	eventually(t, "the large note", func() bool { return len(seen()) == 1 })
-	b.startNote(testGroup.String(), noteOf("B", aNote(unknown)))
+	second.startNote(testGroup.String(), noteOf("B", aNote(unknown)))
 	time.Sleep(30 * time.Millisecond)
-	b.startNote(testGroup.String(), noteOf("C", aNote()))
+	third.startNote(testGroup.String(), noteOf("C", aNote()))
 	eventually(t, "the small note", func() bool { return len(seen()) == 2 })
 	time.Sleep(30 * time.Millisecond)
 	if got := seen(); !slices.Equal(got, []int64{9 + cipherExtra, largeVoiceBytes + 1 + cipherExtra}) {
 		t.Errorf("the limits of the downloads that run are %v", got)
 	}
 	close(open)
-	b.idle(t)
+	for _, each := range []*bench{b, second, third} {
+		each.idle(t)
+	}
 	if got := seen(); len(got) != 3 || got[2] != maxVoiceBytes+cipherExtra {
 		t.Errorf("the limits are %v", got)
+	}
+}
+
+// A member who sends many notes holds up no other org.
+func TestOneDeviceTakesOnePlace(t *testing.T) {
+	d := newDoor(t, 200)
+	busy, calm := newBench(t, d.URL), newBench(t, d.URL)
+	calm.gateway = busy.gateway
+	open := make(chan struct{})
+	busy.device.download = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
+		<-open
+		return []byte("x"), nil
+	}
+	calm.device.download = gives("x")
+	for i := range 10 {
+		busy.startNote(testGroup.String(), noteOf(strings.Repeat("A", i+1), aNote()))
+	}
+	eventually(t, "the first note", func() bool { return len(busy.gateway.voice) == 1 })
+	calm.startNote(testGroup.String(), noteOf("B", aNote()))
+	eventually(t, "the note of the calm org", func() bool { return calm.counts().VoiceSent == 1 })
+	if n := len(busy.gateway.voice); n != 1 {
+		t.Errorf("the busy org has %d places", n)
+	}
+	close(open)
+	busy.idle(t)
+}
+
+// The end of a device leaves its request at the gateway alone, because the
+// gateway keeps its place too. The old run writes no state after its end.
+func TestTheEndOfADeviceDoesNotCutARequest(t *testing.T) {
+	d := newDoor(t, 200)
+	d.ask, d.voiceGate = []string{noteID}, make(chan struct{})
+	b := newBench(t, d.URL)
+	ctx, end := context.WithCancel(b.ctx)
+	b.ctx = ctx
+	b.device.download = gives("x")
+	b.onEvent(groupEvent(aNote()))
+	eventually(t, "the request", func() bool { return len(d.spoke()) == 1 })
+	end()
+	time.Sleep(30 * time.Millisecond)
+	if len(b.gateway.voice) != 1 {
+		t.Error("the note gave its place away while the gateway works")
+	}
+	close(d.voiceGate)
+	b.idle(t)
+	if n := b.counts(); n.VoiceSent != 0 || n.VoiceLost != 0 {
+		t.Errorf("the old run counted %+v", n)
 	}
 }
 
@@ -527,15 +578,18 @@ func TestMeasureTwoNotes(t *testing.T) {
 		return io.ReadAll(io.LimitReader(zeros{}, ctx.Value(cappedKey{}).(int64)-cipherExtra))
 	}
 	t.Logf("before: %s", measure())
+	other := newBench(t, from.URL)
+	other.gateway, other.device.download = b.gateway, b.device.download
 	for i, id := range []string{"A", "B", "C", "D", "E", "F"} {
-		size := uint64(maxVoiceBytes)
+		size, each := uint64(maxVoiceBytes), b
 		if i%2 == 1 {
-			size = largeVoiceBytes
+			size, each = largeVoiceBytes, other
 		}
-		b.startNote(testGroup.String(), noteOf(id, aNote(func(a *waE2E.AudioMessage) { a.FileLength = &size })))
+		each.startNote(testGroup.String(), noteOf(id, aNote(func(a *waE2E.AudioMessage) { a.FileLength = &size })))
 	}
 	b.idle(t)
-	if n := b.counts(); n.VoiceSent != 6 {
+	other.idle(t)
+	if n := b.counts(); n.VoiceSent+other.counts().VoiceSent != 6 {
 		t.Errorf("the counts are %+v", n)
 	}
 	raw, _ := os.ReadFile("/proc/self/status")

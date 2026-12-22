@@ -122,7 +122,7 @@ func (r *relay) startNote(group string, n *voiceNote) {
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
 	if r.notes == nil {
-		r.notes = map[string]context.CancelFunc{}
+		r.notes, r.turn = map[string]context.CancelFunc{}, make(chan struct{}, 1)
 	}
 	r.notes[key] = cancel
 	go safely(r.log, func() {
@@ -132,9 +132,13 @@ func (r *relay) startNote(group string, n *voiceNote) {
 			delete(r.notes, key)
 			r.notesMu.Unlock()
 		}()
-		if code := r.passNote(ctx, group, n); code != "" {
+		code := r.passNote(ctx, group, n)
+		switch {
+		case r.ctx.Err() != nil:
+			// The device ended. A new pairing may own the state file now.
+		case code != "":
 			r.state.voiceLost(code)
-		} else {
+		default:
 			r.state.voiceSent()
 		}
 	})
@@ -152,9 +156,11 @@ func (r *relay) dropNote(group, id string) {
 // when the note did not pass. There is no second try: the message stays a
 // label, and a wrong note never holds another one.
 func (r *relay) passNote(ctx context.Context, group string, n *voiceNote) string {
-	places := []chan struct{}{r.gateway.voice}
+	// One device runs one note at a time. So a member who sends fifty notes
+	// holds up the notes of that org only, and never the ones of another org.
+	places := []chan struct{}{r.turn, r.gateway.voice}
 	if !n.tooLong() && n.limit() > largeVoiceBytes {
-		places = []chan struct{}{r.gateway.large, r.gateway.voice}
+		places = []chan struct{}{r.turn, r.gateway.large, r.gateway.voice}
 	}
 	for _, place := range places {
 		select {
@@ -194,10 +200,11 @@ func (r *relay) passNote(ctx context.Context, group string, n *voiceNote) string
 	if ctx.Err() != nil {
 		return "cancelled"
 	}
-	// A delete does not end this request. The gateway keeps its place until the
-	// work ends, so the next note would find no place. The gateway itself keeps
-	// the words of a deleted note out.
-	answer, code := r.gateway.sendVoice(r.ctx, r.org, body)
+	// A delete does not end this request, and the end of the device does not end
+	// it. The gateway keeps its place until the work ends, so the next note, also
+	// one of another org, would find no place. The gateway itself keeps the words
+	// of a deleted note and of an ended link out.
+	answer, code := r.gateway.sendVoice(context.WithoutCancel(r.ctx), r.org, body)
 	if answer == notWanted {
 		return "not_wanted"
 	}

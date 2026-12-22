@@ -66,6 +66,7 @@ type relay struct {
 
 	notesMu sync.Mutex
 	notes   map[string]context.CancelFunc // the voice notes that wait or run
+	turn    chan struct{}                 // one entry for the note that runs
 }
 
 // groupFacts is what the service must know of a group before a message of it
