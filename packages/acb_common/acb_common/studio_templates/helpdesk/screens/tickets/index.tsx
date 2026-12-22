@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, Skeleton, StatTile, useMe,
@@ -24,8 +24,8 @@ const MAX_PAGES = 20;
 export const MAX_ROWS = MAX_PAGES * 100;
 
 /**
- * The rows of a list action, page by page: the door serves at most 100 rows a call. `more` is true when the last
- * page was full, so the store may hold more rows than the page shows.
+ * The rows of a list action, page by page: the door serves at most 100 rows a call. After a full
+ * read, one more read of one row tells if the store holds more rows than the page shows.
  */
 async function readPages(door: StudioDataDoor, action: string, args: Record<string, unknown> = {}): Promise<{ rows: Row[]; more: boolean }> {
   const out: Row[] = [];
@@ -34,7 +34,7 @@ async function readPages(door: StudioDataDoor, action: string, args: Record<stri
     out.push(...rows);
     if (rows.length < 100) return { rows: out, more: false };
   }
-  return { rows: out, more: true };
+  return { rows: out, more: (await door.read({ action, args: { ...args, limit: 1, offset: MAX_ROWS } })).length > 0 };
 }
 
 async function readAll(door: StudioDataDoor, action: string, args: Record<string, unknown> = {}): Promise<Row[]> {
@@ -101,6 +101,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [leaving, setLeaving] = useState<null | (() => void)>(null);
   // True while the reply box holds typed text or an attached file that is not added yet.
   const [drafting, setDrafting] = useState(false);
+  // The number of the last open. A record that loads after the member went on has an older number, and it does not open.
+  const openRun = useRef(0);
   // True when the store holds more tickets than one read takes.
   const [capped, setCapped] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -194,6 +196,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setOpen((o) => ({ mode: "view", form, before: form, v: (o?.v ?? 0) + 1, r: (o?.r ?? 0) + (reset ? 1 : 0) }));
 
   const openTicket = async (row: TicketRow) => {
+    openRun.current += 1;
+    const run = openRun.current;
     setTried(false);
     setNotice(null);
     if (isSampleId(row.id)) {
@@ -204,13 +208,17 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const record = (records ?? []).find((r) => String(r.id) === row.id) as Record<string, unknown> | undefined;
     if (!record) return;
     try {
-      show(await readTicket(door, record), true);
+      const form = await readTicket(door, record);
+      if (run !== openRun.current) return;
+      show(form, true);
     } catch {
+      if (run !== openRun.current) return;
       setNotice({ tone: "error", title: "The ticket did not open", text: "Its replies did not load. Check the connection, then try again." });
     }
   };
 
   const startNew = () => {
+    openRun.current += 1;
     setTried(false);
     // A ticket names the member who opened it. With no email, the screen writes nothing.
     if (!myEmail) {
@@ -242,7 +250,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const problems = open && tried ? formProblems(open.form) : {};
 
   /** Leave the open ticket. A change that is not saved asks first. */
-  const leave = (then: () => void) => ((dirty && !sample) || (drafting && open?.mode === "view") ? setLeaving(() => then) : then());
+  const leave = (then: () => void) => {
+    const go = () => { openRun.current += 1; then(); };
+    if ((dirty && !sample) || (drafting && open?.mode === "view")) setLeaving(() => go);
+    else go();
+  };
 
   /** Read the list and the ticket `id` again after a write, and show the ticket. `reset` empties the reply box. */
   const reopen = async (id: string | null, reset: boolean) => {
@@ -402,7 +414,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   ) : sample ? (
     <Button variant="secondary" size="sm" icon="Plus" onClick={() => copySample(open.form)}>Copy to a new ticket</Button>
   ) : myEmail ? (
-    <Button variant="secondary" size="sm" icon="Pencil" onClick={() => leave(() => { setTried(false); setOpen({ ...open, mode: "edit" }); })}>Edit</Button>
+    <Button variant="secondary" size="sm" icon="Pencil" disabled={busy} onClick={() => leave(() => { setTried(false); setOpen({ ...open, mode: "edit" }); })}>Edit</Button>
   ) : null;
 
   // ── the pieces of each page ────────────────────────────────────────────────
@@ -656,7 +668,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {noticeView}
       {open.mode === "edit" ? (
         <TicketEditor key={String(open.v)} form={open.form} copied={!!open.copied} problems={problems} choices={choices} busy={busy}
-          onChange={(form) => setOpen((o) => (o ? { ...o, form } : o))} />
+          onChange={(change) => setOpen((o) => (o ? { ...o, form: change(o.form) } : o))} />
       ) : (
         <TicketView form={open.form} sample={sample} now={now} door={door} me={{ name: me?.name ?? "", email: myEmail }} choices={choices}
           busy={busy} canWrite={sample || left > 0} block={block} version={open.r}

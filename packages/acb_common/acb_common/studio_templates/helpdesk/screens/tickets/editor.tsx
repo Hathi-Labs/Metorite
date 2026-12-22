@@ -110,12 +110,13 @@ interface EditorProps {
   choices: readonly Person[];
   /** True while a save waits. The fields are off then, because the save already holds the values that it writes. */
   busy: boolean;
-  onChange: (form: TicketForm) => void;
+  /** One change of the form. It gets the newest form. */
+  onChange: (change: (form: TicketForm) => TicketForm) => void;
 }
 
 /** The editor of one ticket: who asked, on which channel, what about, how pressing, and by when. */
 export function TicketEditor({ form, copied, problems, choices, busy, onChange }: EditorProps) {
-  const set = <K extends keyof TicketForm>(key: K, value: TicketForm[K]) => onChange({ ...form, [key]: value });
+  const set = <K extends keyof TicketForm>(key: K, value: TicketForm[K]) => onChange((f) => ({ ...f, [key]: value }));
   const isNew = !form.id;
   return (
     <fieldset disabled={busy} className="@container m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
@@ -192,7 +193,7 @@ export function TicketEditor({ form, copied, problems, choices, busy, onChange }
             <div className="@[44rem]:col-span-2">
               <Field id="t-owner" label="Owner">
                 <OwnerPicker id="t-owner-email" value={form.owner} valueName={form.ownerName} choices={choices}
-                  onPick={(p) => onChange({ ...form, owner: p?.email ?? "", ownerName: p?.name ?? "" })} />
+                  onPick={(p) => onChange((f) => ({ ...f, owner: p?.email ?? "", ownerName: p?.name ?? "" }))} />
               </Field>
             </div>
           ) : (
