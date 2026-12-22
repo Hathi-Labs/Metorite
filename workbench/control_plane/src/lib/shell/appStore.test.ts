@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppMeta } from "@/app/build/apps/lib/types";
 import type { OrgPackage, PackageSummary } from "@/lib/studio/realDoor";
 import {
-  CONTINUE, OPEN, STORE_WORDS, USE_AS_START, arohCards, installLine, installedPublisher, packageIdOfHref,
-  purposeById, teamCards, yourCards,
+  CONTINUE, OPEN, STORE_WORDS, USE_AS_START, arohCards, installLine, installLogo, installedPublisher, logoById,
+  packageIdOfHref, purposeById, teamCards, yourCards,
 } from "./appStore";
 import { APP_STORE_OPEN_EVENT, appStoreOn, listenForAppStore, openAppStore } from "./appStoreFlag";
 import { EMPTY_MANIFEST, parseManifest } from "./packageManifest";
@@ -251,5 +251,45 @@ describe("the purpose of an installed package (P1-1)", () => {
         description: "Track the spare parts of each site." },
     ] } });
     expect(teamCards(null, m, ME, new Map(), ["studio"])[0].line).toBe("Track the spare parts of each site.");
+  });
+});
+
+describe("the logo of a Studio package (STU-LOGO, task 5588)", () => {
+  // Mutations, each red: drop `logo` from yourCards; drop the `logos` argument of teamCards; keep an empty stamp.
+  const installs = parseManifest({
+    version: "v1",
+    contributions: {
+      nav: [
+        { key: "/apps/p-logo", source: "org", install_id: "i1", href: "/apps/p-logo", label: "Van checks", icon: "Truck", feature: "studio" },
+        { key: "/apps/p-none", source: "org", install_id: "i2", href: "/apps/p-none", label: "Site notes", feature: "studio" },
+      ],
+    },
+  });
+
+  it("reads the stamp of each package that has one, and none for an empty stamp", () => {
+    const logos = logoById([pkg({ id: "a", logo: "202612221030" }), pkg({ id: "b", logo: "" })], [orgPkg({ id: "c", logo: " 7 " })]);
+    expect([...logos.entries()]).toEqual([["a", "202612221030"], ["c", "7"]]);
+    expect(installLogo("/apps/a", logos)).toEqual({ pkg: "a", stamp: "202612221030" });
+    expect(installLogo("/apps/b", logos)).toBeUndefined();
+    expect(installLogo("/projects", logos)).toBeUndefined();
+  });
+
+  it("gives a card of the member's own package its logo, and a package with no logo none", () => {
+    const cards = yourCards([pkg({ id: "with", logo: "202612221030", updated_at: "2026-12-03T00:00:00Z" }), pkg({ id: "without" })], null, ME);
+    expect(cards[0].logo).toEqual({ pkg: "with", stamp: "202612221030" });
+    expect(cards[1].logo).toBeUndefined();
+    // The icon stays as the fallback of a picture that does not load.
+    expect(cards[0].icon).toBe("Boxes");
+  });
+
+  it("gives an install card of the team the logo of its package, from a list the store already read", () => {
+    const cards = teamCards(null, installs, ME, new Map(), ["studio"], new Set(), new Map([["p-logo", "5"]]));
+    expect(cards.map((c) => [c.key, c.logo])).toEqual([
+      ["install:/apps/p-logo", { pkg: "p-logo", stamp: "5" }],
+      ["install:/apps/p-none", undefined],
+    ]);
+    expect(cards[0].icon).toBe("Truck");
+    // With no list, as for a member who reads none, no card has a logo: the store draws as before.
+    expect(teamCards(null, installs, ME, new Map(), ["studio"]).every((c) => c.logo === undefined)).toBe(true);
   });
 });

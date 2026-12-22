@@ -43,7 +43,7 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import type { NavPane, NavSection } from "@/lib/nav";
-import { STORE_WORDS, installLine, installedPublisher, purposeById } from "@/lib/shell/appStore";
+import { STORE_WORDS, installLine, installLogo, installedPublisher, logoById, purposeById } from "@/lib/shell/appStore";
 import { STORE_ORG_KEY, STORE_PACKAGES_KEY, readStoreOrg, readStorePackages } from "@/lib/shell/appStoreReads";
 import { canUseFeature } from "@/lib/access";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -104,6 +104,8 @@ export default function AppLauncher({
   const myPackages = useCachedResource(studioHeld ? STORE_PACKAGES_KEY : null, readStorePackages);
   const orgPackages = useCachedResource(studioHeld ? STORE_ORG_KEY : null, readStoreOrg);
   const purposes = purposeById(myPackages.data, orgPackages.data?.packages);
+  // STU-LOGO (task 5588): the logo of an installed package, from the same two reads.
+  const logos = logoById(myPackages.data, orgPackages.data?.packages);
   // Land on a section when the page that opened the store asked for one.
   useEffect(() => {
     if (!open || !startAt || building) return;
@@ -166,7 +168,7 @@ export default function AppLauncher({
             data-store-card={p.href}
             className={storeCardFrame(here)}
           >
-            <StoreCardBody icon={p.icon} name={p.label} line={builtIn.has(p.href) ? (p.blurb ?? p.note) : installLine(p.href, p.blurb ?? p.note, purposes, installedPublisher(p, builtIn, manifest))} padEnd={starrable} />
+            <StoreCardBody icon={p.icon} name={p.label} line={builtIn.has(p.href) ? (p.blurb ?? p.note) : installLine(p.href, p.blurb ?? p.note, purposes, installedPublisher(p, builtIn, manifest))} padEnd={starrable} logo={builtIn.has(p.href) ? undefined : installLogo(p.href, logos)} />
             <StoreCardFoot publisher={installedPublisher(p, builtIn, manifest)}>
               <span className="text-xs font-medium text-primary">Open</span>
             </StoreCardFoot>

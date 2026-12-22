@@ -163,6 +163,32 @@ describe("the sections under Installed", () => {
     expect(html).toContain(STORE_WORDS.readFailed);
   });
 
+  it("draw the logo of a package that has one in the one logo slot, and the icon for one that has none (STU-LOGO, task 5588)", () => {
+    // Mutation: draw `<Icon>` in StoreCardLogo for every card -> red.
+    h.features = ["studio", "build.apps"];
+    h.resources = {
+      [KEYS.templates]: ok([]),
+      [KEYS.packages]: ok([
+        { id: "p-logo", name: "Van checks", status: "live", live_version: 2, updated_at: "2026-12-03T00:00:00Z", logo: "202612221030" },
+        { id: "p-none", name: "Site notes", status: "draft", live_version: null, updated_at: "2026-12-02T00:00:00Z", logo: "" },
+      ]),
+      [KEYS.org]: ok({ admin: false, packages: [], truncated: false }),
+      [KEYS.apps]: ok([]),
+    };
+    const html = sections();
+    const card = (key: string) => {
+      const at = html.indexOf(`data-store-card="${key}"`);
+      return html.slice(at, html.indexOf("</li>", at));
+    };
+    // The picture of the package, at the 32 px of the slot, and the name of the app as its alt text.
+    expect(card("pkg:p-logo")).toMatch(/data-store-logo=""[^>]*><img[^>]*alt="Van checks logo"[^>]*data-package-logo="p-logo"/);
+    expect(card("pkg:p-logo")).toContain("size-8!");
+    // No stamp: the icon tile, as before.
+    expect(card("pkg:p-none")).not.toContain("data-package-logo");
+    expect(card("pkg:p-none")).toMatch(/data-store-logo="" class="mt-0\.5 flex h-8 w-8/);
+    expect(html.match(/data-store-logo/g)?.length).toBe(html.match(/data-store-card=/g)?.length);
+  });
+
   it("say each list is empty, in words", () => {
     h.features = ["studio", "build.apps"];
     h.resources = {
