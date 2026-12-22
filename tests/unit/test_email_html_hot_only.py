@@ -524,7 +524,11 @@ class TestOnlyTheNamedWritersWriteHtml:
         from gateway.routes.email.automation import drafting
 
         src = inspect.getsource(drafting._upsert_local_draft)
-        assert "'drafts'" in src and "now(), now())" in src, (
+        # Task 6416: under EMAIL_DRAFT_STALE_BODY_ORGS the date is
+        # ``clock_timestamp()``, the time of the write. It is as hot as now().
+        stamp = ('stamp = "clock_timestamp()" if draft_stale_body_on() else "now()"'
+                 in src and 'stamp + """, now())' in src)
+        assert "'drafts'" in src and ("now(), now())" in src or stamp), (
             "the draft row must keep received_at = now(), or it needs the cold check"
         )
 

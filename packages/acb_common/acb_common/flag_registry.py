@@ -1939,6 +1939,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_draft_body.py.
     email_draft_live_body_orgs: str = ""
 
+    # ── A stored draft body that an edit made stale (task 6416) ─────────────
+    #
+    # `email_draft_stale_body_orgs` lists the organization ids, or `*` for each
+    # one. Empty means off, the default, and the sync, the seal and the send
+    # of a draft behave as before. On, the sync empties the stored body of a
+    # draft whose date moved forward with no body, and `/drafts/seal` and
+    # `/drafts/send` read an empty draft body live from the provider. A failed
+    # read sends nothing. The one reader is
+    # `email_ingestion.draft_stale.draft_stale_body_on`, and it fails closed.
+    # The name ends in `_orgs`, so a SIGHUP applies a change with no restart.
+    # A value on a box is an `enforcement-flip`.
+    # Fence: tests/unit/test_email_draft_stale_body.py.
+    email_draft_stale_body_orgs: str = ""
+
     # ── The one email card of a new mail (email_app_master_plan.md §18.10) ──
     #
     # `email_edit_card_orgs` lists the organization ids whose chat shows a new

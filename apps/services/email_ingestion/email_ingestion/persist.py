@@ -32,6 +32,7 @@ from sqlalchemy import text
 
 from email_ingestion import html_tier, imap_threads
 from email_ingestion.body_backfill import _html_to_text
+from email_ingestion.draft_stale import draft_stale_body_on
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,26 @@ _INSERT = """INSERT INTO email_messages
      CAST(:thread_refs AS text[]))
 """
 
+#: Task 6416 (``draft_stale.py``): the stored body of a draft goes stale when
+#: the member edits it in Outlook, because the list of Graph carries no body.
+#: Under ``EMAIL_DRAFT_STALE_BODY_ORGS`` (the ``:draft_stale_clear`` bind),
+#: the SET empties the body of a draft when ALL of these hold: the incoming
+#: text and HTML are empty, the date is no estimate, and the date moved more
+#: than :data:`DRAFT_STALE_MARGIN` past the stored one. The date of an Outlook
+#: draft is its last change. The margin absorbs the clock of the provider: a
+#: local copy that Metorite saves takes ``clock_timestamp()`` after the
+#: provider write, so its own save is no edit. With the bind false, each CASE
+#: gives the value of before. The guard compares the same CASE, so a second
+#: tick with an equal date writes nothing.
+DRAFT_STALE_MARGIN = "interval '10 seconds'"
+_DRAFT_STALE = (
+    "(:draft_stale_clear AND LOWER(EXCLUDED.folder) IN ('drafts', 'draft') "
+    "AND NULLIF(EXCLUDED.body_text, '') IS NULL "
+    "AND NULLIF(EXCLUDED.body_html, '') IS NULL "
+    "AND NOT :received_at_estimated "
+    f"AND EXCLUDED.received_at > email_messages.received_at + {DRAFT_STALE_MARGIN})"
+)
+
 # On re-sync, refresh every column from the provider EXCEPT keep an already-stored
 # body / snippet / unsubscribe link when the incoming row is empty. Outlook lists
 # headers-only (empty body) on every tick, which would otherwise clobber a body
@@ -132,12 +153,15 @@ _SYNCED_COLUMNS: tuple[tuple[str, str], ...] = (
     # A text that `_bodies` made from the HTML (EM-S3) never replaces a stored
     # text that is not empty. A text that the provider sent replaces it, as
     # before. The guard compares this same CASE, so it sees no change.
-    ("body_text", "CASE WHEN :body_text_derived "
+    ("body_text", f"CASE WHEN {_DRAFT_STALE} THEN '' "
+                  "WHEN :body_text_derived "
                   "THEN COALESCE(NULLIF(email_messages.body_text, ''), "
                   "NULLIF(EXCLUDED.body_text, ''), email_messages.body_text) "
                   "ELSE COALESCE(NULLIF(EXCLUDED.body_text, ''), "
                   "email_messages.body_text) END"),
-    ("body_html", "COALESCE(NULLIF(EXCLUDED.body_html, ''), email_messages.body_html)"),
+    ("body_html", f"CASE WHEN {_DRAFT_STALE} THEN NULL "
+                  "ELSE COALESCE(NULLIF(EXCLUDED.body_html, ''), "
+                  "email_messages.body_html) END"),
     ("snippet", "COALESCE(NULLIF(EXCLUDED.snippet, ''), email_messages.snippet)"),
     # Task 6040: a list of Graph gives ``hasAttachments`` false for a mail whose
     # only file is an inline PDF. So a stored file keeps the flag. A draft can
@@ -444,6 +468,9 @@ def _message_params(
                         if getattr(msg, "thread_refs", None) is not None
                         else None),
         "keep_thread": False,
+        # Task 6416: bound for the insert-only path too. ``upsert_message``
+        # sets it under EMAIL_DRAFT_STALE_BODY_ORGS.
+        "draft_stale_clear": False,
         "folder": msg.folder or "INBOX",
         "labels": msg.labels,
         "categories": _canon_categories(getattr(msg, "categories", [])),
@@ -616,6 +643,8 @@ async def upsert_message(
         params["thread_id"] = await imap_threads.key_for(
             db, account_id, own, params["thread_refs"], params["thread_id"])
         params["keep_thread"] = True
+    # Task 6416: the org is the bound tenant of the sync, never an input.
+    params["draft_stale_clear"] = draft_stale_body_on()
     conflict = _ON_CONFLICT_UPDATE if on_conflict == "update" else _ON_CONFLICT_NOTHING
     res = await db.execute(text(_INSERT + conflict + _RETURNING), params)
     written = _returned_a_row(res)
