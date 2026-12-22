@@ -110,6 +110,25 @@ test("a card of CRM records draws its approximate point hollow, as the CRM layou
   onlyOurHost(served);
 });
 
+test("a card of places by name credits GeoNames and draws a city centre hollow", async ({ page }) => {
+  // MAPS-3a, task 6251, D7. A card with no place of the table has no such credit.
+  const served = await open(page, "kind=places");
+  await ready(page);
+  const pins = await withMap<{ label: string; approximate: boolean }[]>(
+    page,
+    `(map) => map.getStyle().sources["cc-markers"].data.features.map((f) => ({ label: f.properties.label, approximate: f.properties.a === 1 }))`,
+  );
+  expect(pins.sort((a, b) => a.label.localeCompare(b.label))).toEqual([
+    { label: "560066, Bengaluru, Karnataka", approximate: false },
+    { label: "Pune, Maharashtra", approximate: true },
+  ]);
+  await expect(page.locator("[data-places-credit]")).toHaveText("Places: GeoNames (CC BY 4.0)");
+  onlyOurHost(served);
+  await open(page, "kind=points");
+  await ready(page);
+  await expect(page.locator("[data-places-credit]")).toHaveCount(0);
+});
+
 test("the outline card fills the states and asks for no tile", async ({ page }) => {
   const served = await open(page, "kind=states");
   await expect(page.locator("[data-map-tool-card]")).toHaveAttribute("data-basemap", "outline");

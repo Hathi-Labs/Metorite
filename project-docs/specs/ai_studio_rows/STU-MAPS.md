@@ -6,6 +6,8 @@ Gate: AGENT-SAFE for each build. Each flag flip is OWNER-GATE (`enforcement-flip
 
 Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head holds `crm_complete.md` §18 (CRX rung 11, task 6236). Task 6235. The spike is commit `7f1ecaa7cd` on the branch `stu-maps-spike`.
 
+**Status (2026-12-22): MAPS-3a, a place name in the chat, is built on the branch `maps-places` (task 6251). It is dark behind `MAPS_PLACE_ORGS` ("Built (MAPS-3a)").**
+
 **Status (2026-12-21): MAPS-1b-iii, the rule of Mira for a screen, is built on the branch `maps-1b-iii` (task 6432), with D10 of MAPS-2. It is dark behind `MAPS_ORGS` and `STUDIO_CODE_FIRST_ORGS` ("Built (1b-iii)").**
 
 **Status (2026-12-21): MAPS-4, the outside kit, is built on the branch `maps-kit` (task 6252). The map parts of the kit stay dark behind `MAPS_ORGS` and `MAPS_ROUTE_ORGS` ("Built (MAPS-4)").**
@@ -14,7 +16,7 @@ Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head hol
 
 **Status (2026-12-14): MAPS-2 slice B (D9, task 6297) is built on the branch `maps-2b`, dark. `main` holds CRX 11c and 11c-b (PR 4545 and PR 4558). It holds MAPS-1a-i (PR 4561), MAPS-1a-ii (PR 4570), MAPS-CAP (PR 4579) and MAPS-2 slice A (PR 4586). All are dark, with no live call. MAPS-1b-i (PR 4587) merges with this text.**
 
-The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-3, MAPS-5 and MAPS-6 are not built.
+The street map file is on the box, and the gateway reads it after `MAPS_PMTILES_PATH` is set (`docs/street_map.md`). The router key is not on the box yet (the owner, through the secrets drop). MAPS-3b, MAPS-3c, MAPS-5 and MAPS-6 are not built.
 
 The order is CRX 11c (task 6242), then MAPS-1a, MAPS-1b and MAPS-2. Tasks 6249 to 6254 hold MAPS-1 to MAPS-6. MAPS-1 is split: MAPS-1a keeps task 6249, and MAPS-1b has task 6256. `ai_studio.md` §12 records the answer to STU-Q8, and §14 holds the index lines.
 
@@ -1071,7 +1073,7 @@ Gate: AGENT-SAFE for the build, dark behind `MAPS_PLACE_ORGS`. A hosted address 
 
 | Slice | Task | What | Waits for |
 |---|---|---|---|
-| 3a | 6251 | The chat, from the table. The tool `map_place`, a place name in `show_map` and `map_route`, and `POST /maps/place` | Nothing |
+| 3a | 6251 | [x] BUILT, dark. The chat, from the table. The tool `map_place`, a place name in `show_map` and `map_route`, and `POST /maps/place` | Nothing |
 | 3b | 6452 | The screen, from the table. `cc.maps.place`, the BFF, the kit and the map rule of Mira | 3a |
 | 3c | 6453 | A full address, `reverse` and `nearby`, from a provider | MAPS-6, or an owner yes to Q-MAPS-1 |
 
@@ -1101,7 +1103,7 @@ The route makes no outside call, and it never calls `spend_day`. It writes no au
 - `matches` holds at most 5 places. Each one is `{lat, lng, label, road, area, city, state, postcode, country, kind, provider, at, approximate, attribution}`, with null for an unknown value. `provider` is `table`.
 - `kind` is `pin`, `city` or `district`. A PIN with no point of its own takes the point of its city (`city`) or of its district (`district`). `approximate` is true for both.
 - `exact` is false when no place has the name, and each match only starts with it. Such a match is an offer, never an answer.
-- `country_named` is true when the query names a country or a state.
+- `country_named` is true when the query has a part for a state or a country.
 - `names` holds the names that mean the same place: the name itself and its old or new name (`CITY_ALIASES`).
 
 **D4. The rules of the table.**
@@ -1141,6 +1143,21 @@ timeout 900 uv run pytest -q tests/unit/test_maps_place.py tests/unit/test_maps_
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps src/lib/chatCardConformance.test.ts src/lib/chatPlacement.test.ts
 cd workbench/control_plane && npx playwright test e2e/chat-map-card.spec.ts --project=ci
 ```
+
+### Built (MAPS-3a), 2026-12-22
+
+MAPS-3a is BUILT on the branch `maps-places` (task 6251), dark behind `MAPS_PLACE_ORGS`. It adds no table and no migration, and it makes no outside call.
+
+- **A PIN with no point of its own.** The table holds 6,754 of them. It gives the point of the city, or of the district. So 781001 is a `district` match, and `map_route` refuses it.
+- **Two towns with one name in one state.** 37 names have two or three towns in one state, such as Udaipur in Rajasthan. The label cannot tell them apart, so the refusal asks for the PIN code.
+- **The start of a name.** "Thiruvananthap" gives the full name as an offer. A map tool never draws an offer.
+- **The words of the member.** `map_route` drops a state that the member did not write, before it asks. So "Aurangabad" from the member is refused with its two choices, also when the model writes "Aurangabad, Bihar". A state counts by each of its names, and a code of two letters counts only in capital letters.
+- **The label.** The card shows the name of the table, never a label of the model.
+- **The cap of names.** One map takes at most 50 different place names, because each one is a call of the gateway.
+- **Known limits.**
+  - The table has no area, no street and no district name.
+  - "Bijapur" gives the town of Chhattisgarh only. The table holds the city of Karnataka as Vijayapura, and `CITY_ALIASES` has no row for it.
+  - The state of the member can stand beside another city of the same message. The answer and the card name the resolved place.
 
 ### MAPS-3b — a place in a screen, from the table (HIGH), task 6452
 

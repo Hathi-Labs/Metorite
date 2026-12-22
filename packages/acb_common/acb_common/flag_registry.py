@@ -2420,6 +2420,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_auth_me_shell.py.
     maps_orgs: str = ""
 
+    # `maps_place_orgs` (STU-MAPS MAPS-3a D1, task 6251) lists the organization
+    # ids whose chat takes a place name on a map, with a comma between ids, or
+    # `*`. Default empty means NO organization. The one reader is
+    # `acb_common.maps_flag.place_on`, which also needs `tiles_on`. Off,
+    # `POST /maps/place` answers the one 404 body, and `map_place` is absent. A
+    # name reads the table of the gateway, and nothing leaves Metorite, so a flip
+    # on a box is gate `enforcement-flip`. A SIGHUP reload applies a change
+    # (`docs/flag_reload.md`). Fences: tests/unit/test_maps_place.py and
+    # tests/unit/test_maps_pack_dark.py.
+    maps_place_orgs: str = ""
+
     # `maps_route_orgs` (STU-MAPS MAPS-2 D1, task 6250) lists the organization
     # ids whose Studio screens may ask for a road route, with a comma between
     # ids, or `*`. Default empty means NO organization. A route sends the

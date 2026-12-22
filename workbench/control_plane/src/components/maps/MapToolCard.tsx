@@ -24,6 +24,8 @@
  *   steps (at most 20, drawn as text because a road name is outside text) and names the maker of the
  *   route: "Route by openrouteservice (HeiGIT), OpenStreetMap contributors".
  *
+ * - A place name (MAPS-3a, task 6251): a card with a point of the place table names GeoNames under the map.
+ *
  * Every rule lives in `lib/maps/card.ts`, and this file only wires it. Fences:
  * `lib/maps/card.test.ts`, `lib/chatCardConformance.test.ts` and `e2e/chat-map-card.spec.ts`.
  */
@@ -116,6 +118,9 @@ export function MapToolCard({ card }: { card: MapCard }) {
               </ShowMore>
             ) : null}
             {note ? <p className="mt-1.5 text-xs text-muted-foreground">{note}</p> : null}
+            {card.placesCredit ? (
+              <p className="mt-0.5 text-xs text-muted-foreground" data-places-credit="">{card.placesCredit}</p>
+            ) : null}
           </RollupBody>
         </section>
       </RollupCard>

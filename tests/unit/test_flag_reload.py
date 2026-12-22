@@ -360,6 +360,7 @@ _READERS = {
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
     "MAPS_ORGS": ("acb_common.maps_flag", "maps_on"),
+    "MAPS_PLACE_ORGS": ("acb_common.maps_flag", "place_on"),
     "MCP_URL_MASK_ONLY_ORGS": ("gateway.connections.mcp", "mcp_url_mask_only_listed"),
     "MCP_URL_SEALED_ORGS": ("gateway.connections.mcp", "mcp_url_sealed_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
@@ -419,6 +420,7 @@ _NEEDS = {
     "CRM_COHORTS_ORGS": "CRM_FUNNEL_ORGS",
     "CRM_MAP_ORGS": "CRM_PLACES_ORGS",
     "CRM_MERGE_ORGS": "CRM_RECYCLE_BIN_ORGS",
+    "MAPS_PLACE_ORGS": "MAPS_ORGS",
     "TEAM_CHATS_CONNECT_ORGS": "TEAM_CHATS_ORGS",
 }
 

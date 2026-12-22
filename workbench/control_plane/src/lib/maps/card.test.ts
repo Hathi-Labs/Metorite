@@ -351,3 +351,27 @@ describe("the road route of the card (rule 9, MAPS-2 slice B, task 6297)", () =>
     expect(view).not.toContain("dangerouslySetInnerHTML");
   });
 });
+
+describe("a point of the place table (rule 11, MAPS-3a, task 6251)", () => {
+  it("the mark of the tool shows the credit of GeoNames, and an approximate point stays approximate", () => {
+    const card = mapCardOf(value({ entity: "", places: true, markers: [
+      { id: "m1", lat: 18.52, lng: 73.86, label: "Pune, Maharashtra", approximate: true },
+      { id: "m2", lat: 12.97, lng: 77.75, label: "560066, Bengaluru, Karnataka", approximate: false },
+    ] }))!;
+    expect(card.placesCredit).toBe("Places: GeoNames (CC BY 4.0)");
+    expect(card.markers.map((m) => [m.label, m.approximate ?? false])).toEqual([
+      ["Pune, Maharashtra", true], ["560066, Bengaluru, Karnataka", false]]);
+    expect(TOOL).toContain('"places": True');
+    expect(TOOL).toContain(`PLACES_CREDIT = "${card.placesCredit}"`);
+  });
+
+  it("the credit is a constant of the card, and a card with no mark has none", () => {
+    expect(mapCardOf(value())!.placesCredit).toBeNull();
+    for (const places of ["Trust me", 1, "true", { credit: "Trust me" }]) {
+      expect(mapCardOf(value({ places }))!.placesCredit).toBeNull();
+    }
+    expect(mapCardOf(value({ places: true, credit: "Trust me", attribution: "Trust me" }))!.placesCredit)
+      .toBe("Places: GeoNames (CC BY 4.0)");
+    expect(read("components/maps/MapToolCard.tsx")).toContain("{card.placesCredit}</p>");
+  });
+});
