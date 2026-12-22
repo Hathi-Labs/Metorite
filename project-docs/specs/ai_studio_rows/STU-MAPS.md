@@ -87,7 +87,7 @@ in conjunction with a non-Google map
 - **MAPS-1a.** The flag, the CSP of a screen frame, the kit, the bridge lane, the BFF, and the gateway routes for tiles and boundaries.
 - **MAPS-1b.** The chat tool `show_map`, its card and Mira's rule.
 - **MAPS-2.** A road route between two or more points, with the road distance, the drive time, the turns and the road names. The app saves the result on a record.
-- **MAPS-3.** Location details: an address to a point, a point to an address, and places near a point.
+- **MAPS-3.** Location details: a place name to a point (3a in the chat, 3b in a screen), then a full address, a point to an address, and places near a point (3c).
 - **MAPS-4.** The outside kit: an app that a coding agent builds outside Metorite uses the same map parts.
 - **MAPS-5.** Google, with the key of the org.
 - **MAPS-6.** Our own server for routes and place search.
@@ -1061,26 +1061,114 @@ In the demo, the owner opens the app. The owner picks two points, sees the route
 
 ---
 
-## MAPS-3 — location details: an address, a point, and places near it (HIGH), task 6251
+## MAPS-3 — location details: an address, a point, and places near it (HIGH), tasks 6251, 6452 and 6453
 
 Gate: AGENT-SAFE for the build, dark behind `MAPS_PLACE_ORGS`. A hosted address provider is OWNER-GATE, because the text of an address leaves Metorite (CRX rule 6, Q-MAPS-1). The flip is OWNER-GATE (`enforcement-flip`).
 
-**The interaction.** A member types an address in a screen or in the chat. The map moves to the point, and shows the address, the area and the places near it. A click on the map shows the address of that point.
+**The interaction.** A member types a place in a screen or in the chat. The map moves to the point, and shows the place and its area. With 3c, the member types a full address, and a click on the map shows the address of that point.
 
-- **Calls.** `cc.maps.place({q})` gives up to 5 matches. `cc.maps.reverse({lat, lng})` gives one address. `cc.maps.nearby({lat, lng, kind, radius_m})` gives up to 50 places of one kind, within 5 km. The tools are `map_place`, `map_reverse` and `map_nearby`.
-- **The result.** Each match holds `{lat, lng, label, road, area, city, state, postcode, country, kind, provider, at}`. An app saves the point into a `geo` field and the words into `text` fields, through the door write.
-- **The PIN and city table first.** For a PIN code or a city name, the gateway uses the table of CRX 11a, with no outside call.
-- **The provider.** For a full address, the gateway calls one adapter seam, `gateway/maps/places.py`. The build and the tests use a fake with recorded answers. The real provider is our own server of MAPS-6 (Nominatim or Photon for addresses, and an index of places from OpenStreetMap). A hosted provider before MAPS-6 needs the owner (Q-MAPS-1).
-- **The cap.** Each lookup counts in the same 2,000 a day of the org as a route (owner).
-- **The order.** The build may land before MAPS-6. The flip waits for MAPS-6, or for an owner yes to a hosted provider.
+### The slices (the split of 2026-12-22)
 
-**Done when (MAPS-3).**
+| Slice | Task | What | Waits for |
+|---|---|---|---|
+| 3a | 6251 | The chat, from the table. The tool `map_place`, a place name in `show_map` and `map_route`, and `POST /maps/place` | Nothing |
+| 3b | 6452 | The screen, from the table. `cc.maps.place`, the BFF, the kit and the map rule of Mira | 3a |
+| 3c | 6453 | A full address, `reverse` and `nearby`, from a provider | MAPS-6, or an owner yes to Q-MAPS-1 |
 
-1. Off the flag, the calls are absent, and the routes and tools are hidden. Fence: `ccBridge.test.ts`, `tests/unit/test_maps_place.py` (new) and `test_maps_pack_dark.py`.
-2. Each call gives the shape above, from the fake. A query of more than 200 characters, or a radius past 5 km, is refused. Fence: `test_maps_place.py`.
-3. A lookup counts in the cap of the org, and a cache hit does not. No address text goes into a log. Fence: `test_maps_place.py`.
-4. A screen finds an address and saves its point and its words on a record. Fence: `e2e/studio-map-place.spec.ts` (new).
-5. The chat tools pass the parity and the card rules. Fence: `test_chat_parity.py`, `test_map_tools.py` and `chatCardConformance.test.ts`.
+- **The table.** 3a and 3b read the PIN and city table of CRX 11a. They make no outside call, so no address leaves Metorite.
+- **The cap.** A table answer spends no lookup of the 2,000 a day. It counts only in the call cap of `/maps`. An answer of a provider (3c) spends one.
+- **The flip.** Only 3c waits for MAPS-6. The flip of `MAPS_PLACE_ORGS` for 3a and 3b waits for the owner preview only.
+- **The switch of 3c.** The outside provider gets its own switch. So `MAPS_PLACE_ORGS` alone never sends the text of an address out of Metorite.
+
+### MAPS-3a — a place name in the chat, from the table (HIGH), task 6251
+
+**The interaction (3a).** A member asks for a map or a road distance and names a city or a PIN code. The map card shows the point of each place, with its resolved name and the credit of GeoNames.
+
+**D1. The flag.** `MAPS_PLACE_ORGS` is a list of org ids or `*`, and it is empty by default. The reader is `maps_flag.place_on(org)`: the org is on the list, AND `tiles_on(org)` is true. The flag is not owner-only, because nothing leaves Metorite.
+
+**D2. The route.** `POST /maps/place` takes `{q}`. The checks run in this order:
+
+1. The session.
+2. The flag. Off, the answer is the one 404 body.
+3. The grammar. An empty text, more than 200 characters or a control character gets 400 `bad_map_request`.
+4. The call cap of `/maps` (`take_call`). Past it, 429. With a Redis fault, 503.
+5. The table (`gateway/maps/places.py`).
+
+The route makes no outside call, and it never calls `spend_day`. It writes no audit row. No log line holds the text of the query or a coordinate.
+
+**D3. The answer.** It is `{matches, exact, country_named, names}`.
+
+- `matches` holds at most 5 places. Each one is `{lat, lng, label, road, area, city, state, postcode, country, kind, provider, at, approximate, attribution}`, with null for an unknown value. `provider` is `table`.
+- `kind` is `pin`, `city` or `district`. A PIN with no point of its own takes the point of its city (`city`) or of its district (`district`). `approximate` is true for both.
+- `exact` is false when no place has the name, and each match only starts with it. Such a match is an offer, never an answer.
+- `country_named` is true when the query names a country or a state.
+- `names` holds the names that mean the same place: the name itself and its old or new name (`CITY_ALIASES`).
+
+**D4. The rules of the table.**
+
+- With no country in the query, the places of India answer first. Places outside India answer only when India has none.
+- A part after a comma must be a state of India or a country. Any other part gives no match, so "MG Road, Pune" is never a guess.
+- A name that several places have gives each of them. The table never picks one.
+
+**D5. The tool `map_place(q)`.** It joins the `maps` pack, hidden off the flag (`_drop_pack_route_unless_on`). It draws no card. Its answer holds the matches with their numbers. Its docstring is the one place that teaches the form `{"place": "Pune"}`. The signature and the docstring of `show_map` and `map_route` do not change, so an org off the flag sees the schema of `main`.
+
+**D6. A place in a map tool.** A marker of `show_map` and a point of `map_route` take `{"place": "Pune"}` in the JSON that they take today.
+
+- A point with raw numbers keeps its rule: its numbers must be in the member's words. An answer of `map_place` never adds a number to that list.
+- The tool resolves the name through `POST /maps/place`. The model never copies a coordinate.
+- Several matches give a refusal with the choices. A name that is only outside India gives a refusal with the offer ("Whitefield, GB"), unless the call names the country.
+- `show_map` takes a name from any context, and the card shows the resolved name.
+- `map_route` takes a name only from the member's words of this turn. An old and a new name of a city count both ways. A state or country that the member did not write never decides between places.
+- `map_route` refuses a `district` match. For a `city` match, the answer says that the distance runs from the centre of the city.
+- `map_route` sends only numbers to `POST /maps/route`, never a name.
+
+**D7. The card.** A card with a point of the table shows "Places: GeoNames (CC BY 4.0)". The words are a constant of the card, never text of the event. A point that is approximate draws hollow, as a CRM point does.
+
+**Done when (MAPS-3a).**
+
+1. Off the flag, `POST /maps/place` gives the one 404 body and `map_place` is absent. The schemas of `show_map` and `map_route` equal `main`, and a place name gets the refusal of `main`. Fence: `tests/unit/test_maps_place.py` (new), `test_maps_flag.py` and `test_maps_pack_dark.py`.
+2. 560066 gives one `pin` match, and 781001 gives an approximate match. Bangalore gives Bengaluru, and "Pune, Maharashtra" gives Pune. Aurangabad gives two or more. An unknown name gives none. Fence: `test_maps_place.py`.
+3. A bad query gets 400, a call past the cap 429, and a Redis fault 503. A table answer never calls `spend_day`. Fence: `test_maps_place.py`.
+4. No path calls `outbound_guard` or another host. No log and no audit row holds the query or a coordinate. Fence: `test_maps_place.py`.
+5. `show_map` with names draws the resolved points, with the GeoNames credit and the approximate mark. It refuses a name of several places, a name only outside India and an unknown name, with the choices. Fence: `test_map_tools.py` and `card.test.ts`.
+6. `map_route` takes two names from the member's words, and the body to `/maps/route` holds numbers only. A name that is not in the words, or a `district` match, is refused with no route call. Fence: `test_map_tools.py`.
+7. An invented raw coordinate is refused, also right after a `map_place` answer that held it. Fence: `test_map_tools.py`.
+
+### Verify (MAPS-3a)
+
+```bash
+timeout 900 uv run pytest -q tests/unit/test_maps_place.py tests/unit/test_maps_flag.py tests/unit/test_maps_route.py tests/unit/test_maps_routes.py tests/unit/test_maps_redis_keys.py tests/unit/test_map_tools.py tests/unit/test_map_pack_words.py tests/unit/test_maps_pack_dark.py tests/unit/test_pack_cues.py tests/unit/test_pack_requests.py tests/unit/test_tool_packs_registry.py tests/unit/test_subagent_blocked_tools.py tests/unit/test_chat_parity.py tests/unit/test_crm_places_data.py tests/unit/test_flag_registry.py tests/unit/test_flag_flip.py tests/unit/test_flag_reload.py tests/unit/test_flag_doc_sorted.py
+cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps src/lib/chatCardConformance.test.ts src/lib/chatPlacement.test.ts
+cd workbench/control_plane && npx playwright test e2e/chat-map-card.spec.ts --project=ci
+```
+
+### MAPS-3b — a place in a screen, from the table (HIGH), task 6452
+
+- `cc.maps.place({q})` gives the answer of `POST /maps/place`, through the BFF and the lane of a screen.
+- The kit, the mock door and `STUDIO_MAP_RULES` name the call.
+- An app saves the point into a `geo` field and the words into `text` fields, through the door write.
+
+**Done when (MAPS-3b).**
+
+1. Off the flag, the call is absent. Fence: `ccBridge.test.ts`.
+2. A screen finds a place and saves its point and its words on a record. Fence: `e2e/studio-map-place.spec.ts` (new).
+
+### MAPS-3c — a full address, reverse and nearby (HIGH), task 6453
+
+It waits for MAPS-6, or for an owner yes to a hosted provider (Q-MAPS-1).
+
+- **Calls.** `cc.maps.place({q})` takes a full address and gives up to 5 matches. `cc.maps.reverse({lat, lng})` gives one address. `cc.maps.nearby({lat, lng, kind, radius_m})` gives up to 50 places of one kind, within 5 km. The tools are `map_place`, `map_reverse` and `map_nearby`.
+- **The provider.** For a full address, the gateway calls one adapter behind `gateway/maps/places.py`, after the table. The build and the tests use a fake with recorded answers. The real provider is our own server of MAPS-6 (Nominatim or Photon for addresses, and an index of places from OpenStreetMap).
+- **The switch.** The provider has its own switch, beside `MAPS_PLACE_ORGS`.
+- **The cap.** Each lookup of the provider counts in the same 2,000 a day of the org as a route (owner).
+- **The order.** The build may land before MAPS-6. The flip of the switch waits for MAPS-6, or for an owner yes to a hosted provider.
+
+**Done when (MAPS-3c).**
+
+1. Off the switch, the new calls and tools are absent, and `place` reads the table only. Fence: `ccBridge.test.ts`, `test_maps_place.py` and `test_maps_pack_dark.py`.
+2. Each call gives the shape of D3, from the fake. A radius past 5 km is refused. Fence: `test_maps_place.py`.
+3. A lookup of the provider counts in the cap of the org, and a cache hit does not. No address text goes into a log. Fence: `test_maps_place.py`.
+4. The chat tools pass the parity and the card rules. Fence: `test_chat_parity.py`, `test_map_tools.py` and `chatCardConformance.test.ts`.
 
 **Risk.** Addresses in India are often not in OpenStreetMap at house level. A match may stop at the road or the area. The result says which (`kind`).
 
@@ -1187,7 +1275,7 @@ Flag: none. The setting `MAPS_ROUTE_PROVIDER` picks the provider, and a change o
 | Rung | Slices | Demo |
 |---|---|---|
 | 1 | CRX 11c, MAPS-1a, MAPS-1b and MAPS-2. MAPS-6 too, if Q-MAPS-4 is no | "Fibre route length": pick two points, see the route on the roads, save the road distance (above) |
-| 2 | MAPS-6, then MAPS-3 | Type an address, see the point, the details and the places near it. Routes come from our own server |
+| 2 | MAPS-3a, MAPS-3b, then MAPS-6 and MAPS-3c | Name a city or a PIN, see the point and the road distance. Then type an address, see the details and the places near it. Routes come from our own server |
 | 3 | MAPS-4 | An app that a coding agent built outside Metorite shows a map and a route in Studio |
 | 4 | MAPS-5 | An org with its own Google key gets a Google map and Google routes in the chat |
 

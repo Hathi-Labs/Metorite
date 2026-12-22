@@ -2,9 +2,9 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. A hosted address provider and the flip are OWNER-GATE
+Gate: AGENT-SAFE. A hosted address provider and each flip are OWNER-GATE
 
-Task: 6251. Status (2026-12-12): open, spec only.
+Tasks: 6251 (3a, the chat), 6452 (3b, a screen) and 6453 (3c, a full address, reverse and nearby). Status (2026-12-22): 3a in build. 3b and 3c are open, and 3c waits for MAPS-6 or Q-MAPS-1.
 
 ## What
 
