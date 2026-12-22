@@ -458,7 +458,7 @@ def _walk_dicts(node: Any) -> list[dict[str, Any]]:
 #: prints is one path: the size of the body it built, or the error it raised.
 #: Small limits make a broken bound fail in seconds (review of 86abb4ea9f):
 #: 1 GB of address space and CHILD_CPU seconds of CPU. A bounded case needs
-#: about 250 MB, and 5 to 6 CPU seconds on the dev box.
+#: about 250 MB, and 5 to 9 CPU seconds on the dev box (2026-12-22).
 _OUTBOUND_CHILD = r"""
 import copy, json, random, resource, sys
 resource.setrlimit(resource.RLIMIT_AS, (1024**3,) * 2)
@@ -536,9 +536,9 @@ class TestTheOutboundBodyIsBounded:
     #: a linear factor. The bound is two caps. The expansion itself holds one.
     BODY_LIMIT = 2 * CAP_BYTES
 
-    #: The CPU seconds of one child, and the wall seconds before a kill. A
-    #: bounded child took 7 to 15 CPU seconds on a GitHub runner on 2026-12-22,
-    #: so the old limit of 15 killed a good one (exit -24, task 6471).
+    #: The CPU seconds of one child, and the wall seconds before a kill. On
+    #: 2026-12-22 the old limit of 15 killed a good child on a GitHub runner
+    #: (exit -24, task 6471). The memory cap stops most broken bounds first.
     CHILD_CPU = 45
     CHILD_TIMEOUT = 120
 
@@ -567,6 +567,10 @@ class TestTheOutboundBodyIsBounded:
         assert len(rows) == _OUTBOUND_PATHS
         for row in rows:
             assert row.get("size", 0) <= self.BODY_LIMIT, row
+        # The bound refuses each bomb on this path. ``self_feeding`` costs much
+        # CPU and builds a small body, so no size and no memory cap catches it.
+        vertex = [row.get("raised") for row in rows if row["path"] == "vertex"]
+        assert vertex == ["SchemaTooLarge"], rows
 
     @pytest.mark.parametrize("seed", [1, 2, 3, 4])
     def test_no_random_graph_leaves_the_process_too_large(self, seed: str) -> None:
