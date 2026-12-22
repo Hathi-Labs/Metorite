@@ -172,7 +172,7 @@ class _Group:
     def handle(self) -> str:
         """The id that the model sees. An old group id starts with the phone number
         of the person who made the group, so the real id never leaves this module."""
-        return "wg-" + hashlib.sha256(self.id.encode()).hexdigest()[:16]
+        return "wg-" + hashlib.blake2s(self.id.encode(), digest_size=8).hexdigest()
 
     @property
     def channel(self) -> str | None:
