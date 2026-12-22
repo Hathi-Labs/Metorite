@@ -17,6 +17,9 @@ The fences:
 6. Each production switch of Metorite (``scripts/dev_up/prod_flags.env``) is
    on Aroh, or has a named reason here. A new switch on Metorite fails this
    test until somebody decides it for Aroh.
+8. Each ``NEXT_PUBLIC_*`` name that the web app reads has a Metorite state
+   in ``METORITE_WEB`` of the snapshot script (task 6443). A switch that is on
+   on Metorite is on Aroh, or ``WEB_EXCLUDED`` or ``WEB_WAITS`` names why.
 """
 from __future__ import annotations
 
@@ -95,8 +98,8 @@ def test_each_gateway_key_is_a_registry_flag_or_a_named_switch(snap):
         assert not unknown, f"{name} names a key that is not a flag: {unknown}"
 
 
-def test_the_workbench_overlay_holds_the_workbench_switches_only(snap):
-    assert _overlay("workbench.env") == snap.WORKBENCH_SWITCHES
+def test_the_workbench_overlay_holds_the_workbench_and_web_switches_only(snap):
+    assert _overlay("workbench.env") == {**snap.WORKBENCH_SWITCHES, **snap.web_overlay()}
 
 
 def test_the_box_switches_are_in_the_parity_overlay(snap):
@@ -356,6 +359,13 @@ def test_each_reason_names_a_switch_that_metorite_still_sets():
     assert not stale, f"NOT_ON_AROH names switches that prod_flags.env no longer holds: {stale}"
 
 
+
+def test_the_aroh_web_build_turns_the_app_store_on():
+    """Task 6443 (Ishaan, 2026-12-22): Aroh Studio shows the one app store,
+    as Metorite production does. The reader takes exactly "1"."""
+    lines = _read(ENV / "workbench.env.local.template").splitlines()
+    assert lines.count("NEXT_PUBLIC_STUDIO_STORE=1") == 1
+
 # ── 7. The real render, end to end, with stubs ───────────────────────────────
 
 def _bash_has_maps() -> bool:
@@ -511,3 +521,97 @@ def test_a_bad_overlay_line_leaves_no_file_behind(tmp_path: Path):
     left = [p.name for p in tmp_path.iterdir() if p.name.startswith("tmp")]
     assert not left, left
     assert not (tmp_path / "out").exists()
+
+
+# ── 8. The web build switches (task 6443) ────────────────────────────────────
+
+WEB_SRC = ROOT / "workbench" / "control_plane" / "src"
+WEB_READ = re.compile(r"process\.env\.(NEXT_PUBLIC_[A-Z0-9_]+)")
+
+
+def _web_names_read() -> set[str]:
+    names: set[str] = set()
+    for p in WEB_SRC.rglob("*.ts*"):
+        if p.suffix in (".ts", ".tsx") and ".test." not in p.name:
+            names |= set(WEB_READ.findall(_read(p)))
+    return names
+
+
+def _aroh_web() -> dict[str, str]:
+    """Each NEXT_PUBLIC_* line of the Aroh web build: the template, then the overlay."""
+    out: dict[str, str] = {}
+    for line in _read(ENV / "workbench.env.local.template").splitlines():
+        m = re.match(r"^(NEXT_PUBLIC_[A-Z0-9_]+)=(.*)$", line)
+        if m:
+            out[m.group(1)] = m.group(2)
+    out.update({k: v for k, v in _overlay("workbench.env").items() if k.startswith("NEXT_PUBLIC_")})
+    return out
+
+
+def test_each_web_name_the_app_reads_has_a_metorite_state(snap):
+    unnamed = sorted(_web_names_read() - set(snap.METORITE_WEB) - set(snap.WEB_EXCLUDED))
+    assert not unnamed, (
+        f"the web app reads {unnamed}, and METORITE_WEB of scripts/aroh_parity_snapshot.py "
+        "gives no Metorite state for them. Read it on app.metorite.com and add it."
+    )
+
+
+def test_each_metorite_web_name_is_still_read(snap):
+    stale = sorted(set(snap.METORITE_WEB) - _web_names_read())
+    assert not stale, f"METORITE_WEB names switches that the web app no longer reads: {stale}"
+
+
+def test_each_web_state_is_known_and_has_evidence(snap):
+    for name, (state, evidence) in snap.METORITE_WEB.items():
+        assert state in ("on", "off", "unknown"), name
+        assert evidence.strip(), name
+
+
+def test_each_web_switch_on_metorite_is_on_aroh_or_named(snap):
+    aroh = _aroh_web()
+    missing = sorted(
+        n for n, (state, _) in snap.METORITE_WEB.items()
+        if state == "on" and aroh.get(n) != "1"
+        and n not in snap.WEB_EXCLUDED and n not in snap.WEB_WAITS
+    )
+    assert not missing, (
+        f"Metorite production has {missing} on, and the Aroh web build does not. "
+        "Run scripts/aroh_parity_snapshot.py --web-only, or name a reason in WEB_EXCLUDED or WEB_WAITS."
+    )
+
+
+def test_the_aroh_web_build_turns_the_result_card_on():
+    """Ishaan, 2026-12-22 (task 6443, answer 6769af8c)."""
+    lines = _read(ENV / "workbench.env.local.template").splitlines()
+    assert lines.count("NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD=1") == 1
+
+
+def test_a_web_switch_that_waits_on_ishaan_is_not_on_aroh(snap):
+    aroh = _aroh_web()
+    for name in snap.WEB_WAITS:
+        assert snap.METORITE_WEB[name][0] == "on", name
+        assert name not in aroh, f"{name} waits on Ishaan (task 6443), and an Aroh file sets it"
+
+
+def test_each_aroh_only_web_switch_is_named(snap):
+    """A switch that Aroh sets and Metorite does not is a named choice."""
+    aroh = _aroh_web()
+    unnamed = sorted(
+        n for n in aroh
+        if snap.METORITE_WEB.get(n, ("unknown", ""))[0] != "on" and n not in snap.WEB_EXCLUDED
+    )
+    assert not unnamed, f"Aroh sets {unnamed}, which Metorite does not have on, with no reason in WEB_EXCLUDED"
+
+
+def test_no_excluded_web_name_reaches_the_overlay(snap):
+    wb = _overlay("workbench.env")
+    for name in (*snap.WEB_EXCLUDED, *snap.WEB_WAITS):
+        assert name not in wb, name
+
+
+def test_web_only_reproduces_the_committed_overlay(snap, tmp_path: Path, monkeypatch):
+    when = re.search(r"Snapshot of Metorite production: (\S+)\.", _read(PARITY / "workbench.env"))
+    assert when
+    monkeypatch.setattr(snap, "OUT", tmp_path)
+    assert snap.main(["snapshot", "--web-only", when.group(1)]) == 0
+    assert (tmp_path / "workbench.env").read_text(encoding="utf-8") == _read(PARITY / "workbench.env")

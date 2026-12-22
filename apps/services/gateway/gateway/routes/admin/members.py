@@ -1559,6 +1559,28 @@ async def purge_member_rows(
 # are shared by BOTH provisioning callers via `provision_member`, so the leaf is
 # their home; a second copy is a second place for the invariant to be missed.
 
+async def sync_legacy_role(
+    db: Any, user_id: str, role_ids: list[tuple[str, str]]
+) -> None:
+    """Keep the legacy coarse ``app_user.role`` column truthful (spec §7).
+
+    ``require_role()`` and any route not yet on the role model read it. The
+    role write of ``PUT /admin/members/{email}/roles`` and the operator
+    make-owner door (task 6438) both call it after ``set_roles``, so the two
+    doors cannot disagree on the column.
+    """
+    legacy = "executive" if any(
+        s in ("owner", "admin") for _rid, s in role_ids
+    ) else "employee"
+    await db.execute(
+        text(
+            "UPDATE app_user SET role = :role, updated_at = now() "
+            " WHERE id = CAST(:uid AS uuid)"
+        ),
+        {"role": legacy, "uid": user_id},
+    )
+
+
 @router.put("/members/{email}/roles", summary="Set a member's roles",
             dependencies=[require_permission("admin:members:manage")])
 async def set_member_roles(
@@ -1584,19 +1606,7 @@ async def set_member_roles(
             await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
 
         await set_roles(db, member["id"], role_ids, admin.email)
-
-        # Keep the legacy coarse column truthful so require_role() and any
-        # not-yet-migrated route agree with the new model (spec §7).
-        legacy = "executive" if any(
-            s in ("owner", "admin") for _rid, s in role_ids
-        ) else "employee"
-        await db.execute(
-            text(
-                "UPDATE app_user SET role = :role, updated_at = now() "
-                " WHERE id = CAST(:uid AS uuid)"
-            ),
-            {"role": legacy, "uid": member["id"]},
-        )
+        await sync_legacy_role(db, member["id"], role_ids)
         roles = await roles_for_user(db, member["id"])
 
     invalidate_for(member["email"])
