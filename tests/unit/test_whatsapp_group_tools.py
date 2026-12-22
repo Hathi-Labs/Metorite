@@ -20,6 +20,8 @@ Mutation table (R7).
 | M5 | no second read | ``test_a_change_while_the_card_was_open_sends_nothing`` |
 | M6 | the pack ignores the Connect flag | ``test_the_pack_is_dark`` |
 | M7 | the notice differs from the page | ``test_the_notice_is_the_one_of_the_page`` |
+| M8 | ``_pick`` looks in the groups of the wanted state first | ``test_a_name_that_fits_one_group_never_opens_the_card_of_another`` |
+| M9 | the list gives the WhatsApp id | ``test_no_answer_holds_a_whatsapp_id`` |
 """
 
 from __future__ import annotations
@@ -78,6 +80,11 @@ def _group(gid: str, title: str, *, linked: bool = False, file: str | None = Non
            kept: str | None = None) -> dict[str, Any]:
     return {"id": gid, "title": title, "size": 4, "linked": linked, "file_channel_id": file,
             "kept_channel_id": kept}
+
+
+def _handle(gid: str) -> str:
+    """The id that the model sees for the group."""
+    return wg._Group(gid, "", 0, False, None, None).handle
 
 
 class Gateway:
@@ -379,7 +386,7 @@ async def test_a_bad_link_shows_no_card(gw: Gateway, card: Any, args: Any, words
 async def test_two_groups_of_one_name_ask_for_the_id(gw: Gateway, card: Any) -> None:
     gw.groups.append(_group("120363000000000999@g.us", "dispatch"))
     _no(await _ask("link_whatsapp_group", group="DISPATCH", readers=[ARUN]), "More than one")
-    assert (await _ask("link_whatsapp_group", group=DISPATCH, readers=[ARUN]))["ok"] is True
+    assert (await _ask("link_whatsapp_group", group=_handle(DISPATCH), readers=[ARUN]))["ok"] is True
 
 
 async def test_readers_that_cannot_be_read_show_no_card(gw: Gateway, card: Any) -> None:
@@ -401,6 +408,70 @@ async def test_a_card_that_does_not_fit_shows_nothing(gw: Gateway, card: Any) ->
                                "active": True} for n in range(60)]
     _no(await _ask("link_whatsapp_group", group="Payroll", readers=[ARUN]), "cannot show")
     assert not card.cards and not gw.writes()
+
+
+async def test_a_name_that_fits_one_group_never_opens_the_card_of_another(
+    gw: Gateway, card: Any,
+) -> None:
+    """"link Sales" with Sales linked and "Sales North" free must not link the other."""
+    gw.groups += [_group("120363000000000997@g.us", "Sales North"),
+                  _group("120363000000000996@g.us", "Dispatch North", linked=True)]
+    _no(await _ask("link_whatsapp_group", group="Sales", readers=[ARUN]), "linked already")
+    _no(await _ask("unlink_whatsapp_group", group="Dispatch"), "is not linked")
+    assert not card.cards and not gw.writes()
+    # A part of a name still finds the one group that it fits.
+    assert (await _ask("link_whatsapp_group", group="Sales North", readers=[ARUN]))["ok"] is True
+
+
+async def test_no_answer_holds_a_whatsapp_id(gw: Gateway, card: Any) -> None:
+    """An old id starts with the phone number of the person who made the group."""
+    old = "919812345678-1500000000@g.us"
+    gw.groups.append(_group(old, "Old form"))
+    listed = await _ask("whatsapp_groups")
+    assert _handle(old) in str(listed)
+    out = await _ask("link_whatsapp_group", group=_handle(old), readers=[ARUN])
+    assert out["ok"] is True and gw.writes()[0][2]["group_id"] == old
+    for text in (str(listed), str(out), str(card.cards)):
+        assert "9812345678" not in text and "@g.us" not in text
+
+
+@pytest.mark.parametrize("title", ["", "   ", "x" * 121])
+async def test_a_group_with_no_usable_name_shows_no_card(
+    gw: Gateway, card: Any, title: str,
+) -> None:
+    """The store refuses it after Approve, when the notice is in the group already."""
+    gid = "120363000000000995@g.us"
+    gw.groups.append(_group(gid, title))
+    _no(await _ask("link_whatsapp_group", group=_handle(gid), readers=[ARUN]), "has no name")
+    assert not card.cards and not gw.writes()
+
+
+async def test_an_earlier_reader_shows_once(gw: Gateway, card: Any) -> None:
+    """The store keeps the address as the member row has it, with capital letters."""
+    gw.chats[0]["readers"][0]["email"] = "Ravi@Par11b.test"
+    gw.people.append((RAVI, "Ravi Iyer"))
+    assert (await _ask("link_whatsapp_group", group="Site visits", readers=[RAVI]))["ok"] is True
+    [shown] = card.cards
+    assert shown["context"].count(f"Can read it: Ravi Iyer ({RAVI})") == 1
+    assert "Ravi Iyer and Ravi Iyer" not in shown["context"]
+
+
+async def test_the_tool_waits_longer_than_its_route(
+    gw: Gateway, card: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.team_channels import wa_control
+
+    assert wg.WAIT_S > wa_control.GROUPS_TIMEOUT_S
+    waits: dict[str, float] = {}
+    send = pin._send
+
+    async def spy(method: str, path: str, member: str, body: Any = None, **kw: Any) -> Any:
+        waits[path] = kw.get("timeout", 0)
+        return await send(method, path, member, body, **kw)
+
+    monkeypatch.setattr(pin, "_send", spy)
+    assert (await _ask("link_whatsapp_group", **CALLS["link_whatsapp_group"]))["ok"] is True
+    assert waits[wg.GROUPS_PATH] == waits[wg.LINK_PATH] == wg.WAIT_S
 
 
 # ── The unlink ──────────────────────────────────────────────────────────────
@@ -443,6 +514,14 @@ async def test_a_change_while_the_card_was_open_sends_nothing(
     card.while_open = turn
     _no(await _ask(name, **CALLS[name]), "changed while the card was open")
     assert not gw.writes()
+
+
+@pytest.mark.parametrize("name", WRITES)
+async def test_a_person_who_joins_the_group_stops_nothing(
+    gw: Gateway, card: Any, name: str,
+) -> None:
+    card.while_open = lambda: [g.update(size=g["size"] + 1) for g in gw.groups]
+    assert (await _ask(name, **CALLS[name]))["ok"] is True and len(gw.writes()) == 1
 
 
 async def test_a_new_reader_while_the_card_was_open_sends_nothing(gw: Gateway, card: Any) -> None:

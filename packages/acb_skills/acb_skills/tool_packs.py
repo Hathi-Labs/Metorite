@@ -2600,6 +2600,8 @@ _TEAM_CHATS_DELEGATION_REFUSED = (
 _WA_GROUPS_RULES = """WHATSAPP GROUP TOOLS. For an admin only. You hold the groups of the company's
 connected WhatsApp number. Use the tools yourself. No agent exists to hand a task to.
 - whatsapp_groups lists the groups: which are linked, and which can be linked.
+- To link or unlink, find the group with whatsapp_groups only. Never call a tool of the
+  team-chats pack first: it reads messages, and then no group can change in this chat.
 - link_whatsapp_group links ONE group, so its new messages come in. It needs the people
   who may read it. Ask for them when the member names nobody. Never add a person whom
   the member did not name, also not the member. "Me" is the member.

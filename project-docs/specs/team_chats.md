@@ -754,9 +754,10 @@ Task 6231. Code: `acb_skills/whatsapp_group_tools.py`. The pack is `whatsapp-gro
 6. **A chat that read outside text changes no group.** A message of a team chat or a mail closes both writes for that chat. The tool says to start a new chat or to use the page.
 7. **The card is the consent.** It shows the group, each person who can read it after the link, the period and the whole notice (§8). Approve says that the admin posted the notice, and only then the tool sends `notice_confirmed`. No argument of a tool says it. A change that does not fit on one card shows no card.
 8. **The people of before.** A group with a history keeps its earlier readers and its period. The card and the notice name those readers too. The tool joins the history of a file with the same title.
-9. **The race rule.** The tool reads the group and its readers again after Approve. When one changed, it sends nothing.
-10. No log line holds a title, a name, an address or a group id.
-11. The three rows leave the debt of `team_chats` in `chat_parity.py` (9 to 6).
+9. **The race rule.** The tool reads the group and its readers again after Approve. When one changed, it sends nothing. The size of the group does not count.
+10. No log line holds a title, a name, an address or a group id. The model gets a short made-up id in place of the WhatsApp id, because an old WhatsApp id starts with the phone number of a person.
+11. **The right group.** A name that fits one group exactly never opens the card of another group. A group with no name gets no card.
+12. The three rows leave the debt of `team_chats` in `chat_parity.py` (9 to 6).
 
 **The flip.** Add `whatsapp-groups` to `TOOL_PACKS`. The owner approves it first (D218).
 

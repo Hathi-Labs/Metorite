@@ -32,7 +32,9 @@ The rules:
   keeps the readers of before, so the card names them too. A card that does not fit
   shows nothing.
 * **The race rule.** After Approve, the tool reads the group and its readers again. It
-  sends nothing when one of them changed.
+  sends nothing when one of them changed. The size of the group does not count.
+* **The model never sees a WhatsApp id.** An old one starts with a phone number, so a
+  tool gives and takes :attr:`_Group.handle`.
 * A log line holds a code and a status. It holds no title, no name and no id.
 
 Fences: ``tests/unit/test_whatsapp_group_tools.py`` and
@@ -41,7 +43,8 @@ Fences: ``tests/unit/test_whatsapp_group_tools.py`` and
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import hashlib
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from acb_common import get_logger
@@ -71,6 +74,10 @@ LINK_PATH = "/team-chats/whatsapp/link"
 UNLINK_PATH = "/team-chats/whatsapp/unlink"
 #: The groups of the page, with the readers and the period of each for an admin.
 CHATS_PATH = "/team-chats"
+
+#: The gateway waits 15 s for the groups of the number (``wa_control.GROUPS_TIMEOUT_S``),
+#: so the tool waits longer. Fence: ``test_the_tool_waits_longer_than_its_route``.
+WAIT_S = 20.0
 
 #: The rows of one page of the list, by default and at most.
 DEFAULT_GROUPS = 50
@@ -131,6 +138,9 @@ _ROUTE_WORDS = {
     "bad_title": "This group has no name that can be used. Give it a name in WhatsApp first.",
     "not_linked": "That group is not linked.",
 }
+_NO_TITLE = f"{_ROUTE_WORDS['bad_title']} {_NOTHING}"
+#: The longest name that the store takes (``store._MAX_TITLE``).
+_MAX_TITLE = 120
 _NOT_ADMIN = ("Only an admin of the organization can see and change the WhatsApp groups. Ask an "
               "admin.")
 
@@ -149,12 +159,20 @@ class _Group:
 
     id: str
     title: str
-    size: int
+    #: Not a part of the race rule: a person who joins the WhatsApp group while the
+    #: card is open changes nothing that the admin agreed to.
+    size: int = field(compare=False)
     linked: bool
     #: The group from a file with the same title. The link joins its history.
     file: str | None
     #: The channel of an earlier link. The link uses it again.
     kept: str | None
+
+    @property
+    def handle(self) -> str:
+        """The id that the model sees. An old group id starts with the phone number
+        of the person who made the group, so the real id never leaves this module."""
+        return "wg-" + hashlib.sha256(self.id.encode()).hexdigest()[:16]
 
     @property
     def channel(self) -> str | None:
@@ -183,7 +201,7 @@ def _route_words(status: int, body: Any) -> str:
 
 async def _groups(member: str) -> list[_Group]:
     """The groups of the number, or :class:`_Stop`. The route checks the right."""
-    status, body = await _pin._send("GET", GROUPS_PATH, member)
+    status, body = await _pin._send("GET", GROUPS_PATH, member, timeout=WAIT_S)
     rows = body.get("groups") if isinstance(body, dict) else None
     if status != 200 or not isinstance(rows, list):
         _log.info("whatsapp_group_tool.refused", act="list", status=status)
@@ -214,7 +232,7 @@ async def _channel(member: str, group: _Group) -> tuple[tuple[_Person, ...], int
     if row is None or not isinstance(row.get("readers"), list) or "keep_days" not in row:
         raise _Stop(_NO_ANSWER)
     people = tuple(sorted(
-        (str(r.get("email") or ""), _cr._name(r.get("name") or r.get("email")))
+        (str(r.get("email") or "").strip().lower(), _cr._name(r.get("name") or r.get("email")))
         for r in row["readers"] if isinstance(r, dict) and r.get("active") is True))
     return people, row["keep_days"]
 
@@ -224,20 +242,22 @@ async def _channel(member: str, group: _Group) -> tuple[tuple[_Person, ...], int
 
 def _fits(groups: list[_Group], asked: Any) -> list[_Group]:
     """The groups that *asked* names: by the id, else by the title, else by a
-    part of the title."""
+    part of the title. It looks in EACH group, linked or not. Else "link Dispatch"
+    would open the card of "Dispatch North" when Dispatch is linked already."""
     text = str(asked or "").strip()
     want = _tc.plain_words(text)
     names = [(g, _tc.plain_words(g.title)) for g in groups]
-    return ([g for g in groups if text and g.id == text]
+    return ([g for g in groups if text and g.handle == text]
             or [g for g in groups if text and g.title.strip() == text]
             or [g for g, name in names if want and name == want]
             or [g for g, name in names if want and f" {want} " in f" {name} "])
 
 
 def _pick(groups: list[_Group], asked: Any, *, linked: bool) -> _Group:
-    """The one group that *asked* names. A name can fit a linked group and one
-    that is not, so the groups with the wanted *linked* come first."""
-    found = _fits([g for g in groups if g.linked is linked], asked) or _fits(groups, asked)
+    """The one group that *asked* names. When the same name fits a linked group and
+    one that is not, the group with the wanted *linked* wins."""
+    fits = _fits(groups, asked)
+    found = [g for g in fits if g.linked is linked] or fits
     if not found:
         raise _Stop(_NO_GROUP)
     if len(found) > 1:
@@ -336,7 +356,7 @@ def _member() -> str:
 
 async def _sent(act: str, path: str, member: str, body: dict[str, Any]) -> Any:
     """Send the ONE write, after Approve."""
-    status, answer = await _pin._send("POST", path, member, body)
+    status, answer = await _pin._send("POST", path, member, body, timeout=WAIT_S)
     _log.info("whatsapp_group_tool.sent", act=act, status=status)
     if status == 200:
         return answer
@@ -369,7 +389,7 @@ async def whatsapp_groups(
     page = paged(shown, offset, limit, default=DEFAULT_GROUPS, maximum=MAX_GROUPS, noun="groups")
     rows = []
     for g in page.items:
-        row: dict[str, Any] = {"id": g.id, "name": _ct._line(g.title, 120) or "no name",
+        row: dict[str, Any] = {"id": g.handle, "name": _ct._line(g.title, 120) or "no name",
                                "people": g.size, "linked": g.linked}
         if g.channel is not None:
             row["history"] = "from an earlier link" if g.kept else "from a file"
@@ -400,6 +420,9 @@ async def link_whatsapp_group(
         if keep not in KEEP:
             raise _Stop(_BAD_KEEP)
         picked = _pick(await _groups(member), group, linked=False)
+        # The store refuses it after Approve, and the notice is in the group by then.
+        if not 0 < len(picked.title.strip()) <= _MAX_TITLE:
+            raise _Stop(_NO_TITLE)
         before = await _channel(member, picked)
         named: dict[str, str] = {}
         for one in asked:
@@ -419,7 +442,7 @@ async def link_whatsapp_group(
                      ("keep", f"{_keep_words(before[1])} That is the period it has now.")]
         rows.append(("notice", f"The notice: {notice(list(everyone.values()), admin)}"))
         await _approved(
-            "Link this WhatsApp group?", _oa._name(picked.title) or "A group with no name",
+            "Link this WhatsApp group?", _oa._name(picked.title),
             "Post the notice below in the WhatsApp group first. Approve says that you posted it. "
             f"Then the new messages of the group come in to {product_name()}. Only the people "
             "below can read them.", rows)
