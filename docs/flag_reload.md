@@ -1185,7 +1185,8 @@ default is empty. Empty keeps the 422 of `q` on a module total, and the list
 matches the record name only, byte for byte.
 
 Its one reader is `gateway.routes.crm.flags.module_find_allowed`, and each
-module read asks it. A reload applies a change. A name in the list spends
+module read asks it. The chat tool asks the same reader for the line at the
+read budget (task 3726). A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
 
 `CRM_MODULE_REREAD_ORGS` turns on the weekly full read of the generic modules
@@ -1798,6 +1799,16 @@ them, so a reload applies a change. The flip stays OWNER-GATE
 
 The path of the street map file, `MAPS_PMTILES_PATH`, is not a per-org list. A
 change to it needs a restart.
+
+`MAPS_PLACE_ORGS` turns on a place name on a map of the chat (STU-MAPS MAPS-3a
+D1, task 6251). For each listed org that also has the tiles on, `POST
+/maps/place` answers. The chat also holds the tool `map_place`, and `show_map`
+and `map_route` take a city or a PIN code. `*` lists every org, and the default
+is empty. Off, the route answers the one 404 body.
+
+Its one reader is `acb_common.maps_flag.place_on`. Each request asks it, so a
+reload applies a change. A place comes from the table of the gateway, and
+nothing leaves Metorite. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `MAPS_ROUTE_ORGS` turns on the road route of a Studio screen (STU-MAPS MAPS-2
 D1, task 6250). For each listed org that also has the tiles on, `POST

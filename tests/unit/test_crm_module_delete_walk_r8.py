@@ -21,16 +21,20 @@ delete door all run on Postgres under FORCE row level security.
 5. Migration 525 adds ``ext_seen_at`` as a nullable column with no default.
    A second run changes nothing, and the table keeps FORCE row level security.
 
+6. Task 4254: the 24-hour gap runs from the END of the last passing walk. A
+   record in an approval process keeps its row and its activities.
+
 Each test turns ``CRM_MODULE_REREAD_ORGS`` on for org A only. The 24-hour gap
 between two strikes (``engine.MODULE_WALK_GAP``) is 0 here, because the walks
-of one test run seconds apart. The hermetic file proves the gap.
+of one test run seconds apart. The tests of point 6 that need the gap put it
+back and move the clock of the engine.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
 from __future__ import annotations
 
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -250,6 +254,115 @@ async def test_each_walk_counts_at_its_start_and_a_failed_count_deletes_nothing(
     done = await _walk(p, p.org_a)
     assert "p2" not in _ids(p, p.org_a), "the next walk counted and deleted"
     assert done.counts[PRODUCTS]["deleted"] == 1
+
+
+# ── 3b. Task 4254 ───────────────────────────────────────────────────────────
+
+
+def _due_at(p: Any, org: str, moment: datetime, module: str = "Products") -> None:
+    """The last full read of the module ended at *moment*."""
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE crm_sync_cursors SET last_reconciled_at = :at "
+            "WHERE organization_id = CAST(:o AS uuid) AND module = :m"),
+            {"o": org, "m": f"zoho:module:{module}", "at": moment})
+
+
+@pytest.mark.parametrize("old_state", [False, True])
+async def test_the_gap_runs_from_the_end_of_a_walk_that_the_reserve_paced(
+    walk, monkeypatch, old_state,
+) -> None:
+    """The first walk takes 3 days. A full read 10 minutes after its end is no
+    second strike, and one 25 hours after its end is. ``old_state``: the cursor
+    comes from the code of before task 4254 and holds no end."""
+    from gateway.crm_sync import engine
+
+    p, a, _b = walk
+    await _import_and_lose(p, p.org_a, a, "p2", products=5)
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE crm_module_records SET created_at = created_at - interval '30 days' "
+            "WHERE organization_id = CAST(:o AS uuid)"), {"o": p.org_a})
+        # The import read each module minutes ago by the clock of this test.
+        c.execute(text(
+            "UPDATE crm_sync_cursors SET cursor_state = cursor_state - 'checked_at' "
+            "WHERE organization_id = CAST(:o AS uuid)"), {"o": p.org_a})
+    monkeypatch.setattr(engine, "MODULE_WALK_GAP", timedelta(hours=24))
+    clock = {"now": datetime.now(UTC) - timedelta(days=6)}
+    monkeypatch.setattr(engine, "_now", lambda: clock["now"])
+    reserve = engine.MODULES_RESERVE
+
+    def low_after_first_page(_reads: int) -> None:
+        monkeypatch.setattr(engine, "MODULES_RESERVE", 10**9)
+        a.on_read.pop("Products", None)
+
+    start = clock["now"]
+    a.on_read["Products"] = low_after_first_page
+    _due_at(p, p.org_a, start - timedelta(days=8))
+    await _run(p.org_a)
+    assert _state(p, p.org_a)["seen_count"] == 2, "the reserve paused the walk"
+    monkeypatch.setattr(engine, "MODULES_RESERVE", reserve)
+    clock["now"] = end = start + timedelta(days=3)
+    await _run(p.org_a)
+    state = _state(p, p.org_a)
+    assert datetime.fromisoformat(state["seen_prev"]) == start, "the walk passed"
+    if old_state:
+        with p.admin_engine.begin() as c:
+            c.execute(text(
+                "UPDATE crm_sync_cursors SET cursor_state = cursor_state - 'seen_prev_end' "
+                "WHERE organization_id = CAST(:o AS uuid)"), {"o": p.org_a})
+    # A full read of Products is due now, as after a changed pick-list label.
+    monkeypatch.setattr(
+        engine, "_weekly_reread", lambda _ctx, entity, _row: entity == PRODUCTS)
+
+    clock["now"] = end + timedelta(minutes=10)
+    reads = len(a.requests)
+    await _run(p.org_a)
+    first = next(r for r in a.requests[reads:] if r.url.path == "/crm/v2/Products")
+    assert "If-Modified-Since" not in first.headers, "the module was read in full"
+    assert "p2" in _ids(p, p.org_a), "a read 10 minutes after the walk was strike two"
+    assert datetime.fromisoformat(_state(p, p.org_a)["seen_prev"]) == start
+
+    clock["now"] = end + timedelta(hours=25)
+    done = await _run(p.org_a)
+    assert "p2" not in _ids(p, p.org_a)
+    assert done.counts[PRODUCTS]["deleted"] == 1
+
+
+async def test_a_record_in_an_approval_process_keeps_its_row_and_its_activities(
+    walk,
+) -> None:
+    """Zoho hides p3 from the list and the count. Two walks and more miss it,
+    and Zoho still holds it. p2 is gone, so it goes."""
+    p, a, _b = walk
+    await _import_and_lose(p, p.org_a, a, "p2")
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO crm_activities (organization_id, module_record_id, type, subject, "
+            "created_by) SELECT organization_id, id, 'note', 'kept', 'test' "
+            "FROM crm_module_records WHERE organization_id = CAST(:o AS uuid) "
+            "AND module = 'Products' AND ext_id = 'p3'"), {"o": p.org_a})
+    record = next(r for r in a.data["Products"] if r["id"] == "p3")
+    record["$approved"] = False
+    a.add("Products", "p8", 20, Product_Name="A-Item 8", **{"$approved": False})
+    for _ in range(3):
+        await _walk(p, p.org_a)
+    assert _ids(p, p.org_a) == {"p1", "p3"}, "p8 is not imported, and p3 stays"
+    kept = _q(p, "SELECT count(*) FROM crm_activities WHERE organization_id = "
+                 "CAST(:o AS uuid) AND subject = 'kept'", o=p.org_a)
+    assert kept[0][0] == 1
+
+    # Zoho refuses the check: a later loss stays, and the run is ok.
+    a.drop("Products", "p1", tombstone=False)
+    a.add("Products", "p5", 21, Product_Name="A-Item 5")
+    await _walk(p, p.org_a)
+    a.ids_fault = (400, {"code": "INVALID_DATA", "message": "approved"})
+    refused = await _walk(p, p.org_a)
+    assert "p1" in _ids(p, p.org_a)
+    assert refused.counts[PRODUCTS]["delete_kept"] == 1
+    a.ids_fault = None
+    await _walk(p, p.org_a)
+    assert _ids(p, p.org_a) == {"p3", "p5"}
 
 
 # ── 4. Tenancy ───────────────────────────────────────────────────────────────
