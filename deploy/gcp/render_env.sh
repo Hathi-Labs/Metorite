@@ -487,6 +487,7 @@ declare -A var=(
   [VERTEX_LOCATION]="$vertex_location"
   [LINK_DOWNLOAD_ON]="${link_download:-false}"
   [WA_GROUP_TRIAL_SECRET]="${wa_secret:-}"
+  [STREET_MAP_PATH]="$AROH_STREET_MAP"
 )
 
 # render TEMPLATE TARGET [OVERLAY...]: fill each placeholder, merge each

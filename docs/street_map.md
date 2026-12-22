@@ -103,3 +103,63 @@ once. So the build stays off it.
 
 Build the new file beside the old one (`street_map.pmtiles.part`), then move it over the old
 file. The gateway reopens the file at its next start. Keep the old file until the new one draws.
+
+## Aroh
+
+An Aroh VM has no SSH from us, so the file reaches it through the deploy (task 6441). The
+release and the boot run `deploy/gcp/deploy.sh`, and its step 6b places the file. A person
+publishes a build once, and each Aroh box takes it at its next release or boot.
+
+### How the pin works
+
+`deploy/gcp/street_map.json` is the pin. It holds the Protomaps build key, the size and the
+sha256 of the whole file, and one row for each part (`url`, `size`, `sha256`). GitHub keeps
+each asset under 2 GiB, so the file goes up in parts. The `license` line stays: the data is
+ODbL, from the OpenStreetMap contributors.
+
+Step 6b runs `scripts/street_map_place.py` as `acb`. The target is
+`/opt/aroh/shared/maps/street_map.pmtiles` (`AROH_STREET_MAP` of `deploy/gcp/lib.sh`). A release
+folder never holds it, so a release, a rollback and a VM reset keep it. `render_env.sh` writes
+that path as `MAPS_PMTILES_PATH` of the gateway.
+
+- The pin says `unpublished`: the step prints `AROH-STREET-MAP state=skipped`.
+- The target holds the file of the pin: the step prints `state=kept`. The stamp
+  `street_map.pmtiles.stamp` beside it spares a new hash of 4 GB.
+- Else the script checks the free disk (the size and 1 GiB more). It streams each part into
+  `street_map.pmtiles.part`, and checks the sha256 of each part and of the whole file. Then it
+  moves the file over the target in one rename and prints `state=placed`.
+- Any failure prints `state=failed rc=N`. The script deletes the `.part` file and keeps the old
+  target. The deploy goes on.
+
+The script accepts only the URL
+`https://github.com/Hathi-Labs/Metorite/releases/download/street-map-<build>/street_map.pmtiles.partN`.
+A redirect may go only to `github.com`, `objects.githubusercontent.com` or
+`release-assets.githubusercontent.com`, on https.
+
+### Publish a build
+
+1. Build the file and check it. Follow "Build it", then steps 1 and 2 of "Put it on the box".
+2. Cut the file into parts of 1.9 GiB. The names must end in `.part1`, `.part2` and on.
+
+   ```bash
+   split -b 1900M -d --numeric-suffixes=1 -a 1 street_map.pmtiles street_map.pmtiles.part
+   sha256sum street_map.pmtiles street_map.pmtiles.part*
+   ls -l street_map.pmtiles.part*
+   ```
+
+3. Upload the parts to a GitHub release with the tag `street-map-<build>`, for example
+   `street-map-20261212`.
+
+   ```bash
+   gh release create street-map-20261212 street_map.pmtiles.part* \
+     --repo Hathi-Labs/Metorite --title "Street map 20261212" --notes "ODbL, OpenStreetMap contributors"
+   ```
+
+4. Fill the pin. Set `state` to `published` and `build` to the build key. Set `size` and
+   `sha256` to the values of the whole file. Give each part its URL, its size and its sha256, in
+   order.
+5. Merge the pin. The next release prints `AROH-STREET-MAP state=placed`. Then the gateway
+   writes `maps.street_map.file` with `state=present` and the same size and sha256.
+
+A new build gets a new tag and a new pin. The box downloads it beside the old file and moves
+it over the old file. The gateway reads the new file after its next start.

@@ -27,6 +27,7 @@
       "tests/unit/test_app_release_format.py",
       "tests/unit/test_app_release_ingest.py",
       "tests/unit/test_aroh_sql_test_script.py",
+      "tests/unit/test_aroh_street_map.py",
       "tests/unit/test_assistant_profile_concern_r8.py",
       "tests/unit/test_brand_backend.py",
       "tests/unit/test_brand_layer.py",
