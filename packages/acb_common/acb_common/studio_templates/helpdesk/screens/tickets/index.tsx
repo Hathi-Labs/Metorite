@@ -416,7 +416,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   // ── the header of the app: the page, or the open ticket and its actions ─────
   const actions = !open ? (
-    <Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New ticket</Button>
+    <Button variant="primary" size="sm" icon="Plus" disabled={busy} onClick={startNew}>New ticket</Button>
   ) : open.mode === "edit" ? (
     <>
       <span role="status" className="hidden text-xs text-muted-foreground @[48rem]:inline">
@@ -427,7 +427,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       </Button>
     </>
   ) : sample ? (
-    <Button variant="secondary" size="sm" icon="Plus" onClick={() => copySample(open.form)}>Copy to a new ticket</Button>
+    <Button variant="secondary" size="sm" icon="Plus" disabled={busy} onClick={() => copySample(open.form)}>Copy to a new ticket</Button>
   ) : myEmail ? (
     <Button variant="secondary" size="sm" icon="Pencil" disabled={busy} onClick={() => leave(() => { setTried(false); setOpen({ ...open, mode: "edit" }); })}>Edit</Button>
   ) : null;
@@ -625,7 +625,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       action={
         <div className="flex flex-wrap justify-center gap-2">
           {real.length === 0 && samplesHidden ? <Button variant="ghost" size="sm" onClick={() => setSamplesHidden(false)}>Show the samples</Button> : null}
-          <Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New ticket</Button>
+          <Button variant="primary" size="sm" icon="Plus" disabled={busy} onClick={startNew}>New ticket</Button>
         </div>
       }
     />

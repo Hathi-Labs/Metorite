@@ -393,7 +393,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   // with no email changes no claim.
   const canEdit = !!open && mayEdit(open.form, myEmail);
   const actions = !open ? (
-    <Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New claim</Button>
+    <Button variant="primary" size="sm" icon="Plus" disabled={busy} onClick={startNew}>New claim</Button>
   ) : open.mode === "edit" ? (
     <>
       <span role="status" className="hidden text-xs text-muted-foreground @[48rem]:inline">
@@ -411,7 +411,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       )}
     </>
   ) : canEdit ? (
-    <Button variant="secondary" size="sm" icon="Pencil" onClick={() => { setTried(null); setOpen({ ...open, mode: "edit" }); }}>Edit</Button>
+    <Button variant="secondary" size="sm" icon="Pencil" disabled={busy} onClick={() => { setTried(null); setOpen({ ...open, mode: "edit" }); }}>Edit</Button>
   ) : null;
 
   // ── the pieces of each page ────────────────────────────────────────────────
@@ -592,7 +592,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             action={
               <div className="flex flex-wrap justify-center gap-2">
                 {real.length === 0 && samplesHidden ? <Button variant="ghost" size="sm" onClick={() => setSamplesHidden(false)}>Show the samples</Button> : null}
-                <Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New claim</Button>
+                <Button variant="primary" size="sm" icon="Plus" disabled={busy} onClick={startNew}>New claim</Button>
               </div>
             }
           />
