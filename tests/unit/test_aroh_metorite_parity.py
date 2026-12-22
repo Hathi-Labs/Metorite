@@ -359,6 +359,13 @@ def test_each_reason_names_a_switch_that_metorite_still_sets():
     assert not stale, f"NOT_ON_AROH names switches that prod_flags.env no longer holds: {stale}"
 
 
+
+def test_the_aroh_web_build_turns_the_app_store_on():
+    """Task 6443 (Ishaan, 2026-12-22): Aroh Studio shows the one app store,
+    as Metorite production does. The reader takes exactly "1"."""
+    lines = _read(ENV / "workbench.env.local.template").splitlines()
+    assert lines.count("NEXT_PUBLIC_STUDIO_STORE=1") == 1
+
 # ── 7. The real render, end to end, with stubs ───────────────────────────────
 
 def _bash_has_maps() -> bool:
