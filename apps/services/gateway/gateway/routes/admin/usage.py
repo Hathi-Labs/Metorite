@@ -111,6 +111,7 @@ org.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from datetime import date, datetime, timedelta
 from datetime import time as day_time
@@ -646,11 +647,11 @@ def _name_key(name: str) -> str:
     another order.
     """
     decomposed = unicodedata.normalize("NFKD", name)
-    # NFKD splits Ŀ and ŀ into L and U+00B7 (middle dot), and ICU ignores
-    # that dot.
-    bare = "".join(
-        c for c in decomposed if c != "\u00b7" and not unicodedata.combining(c)
-    )
+    bare = "".join(c for c in decomposed if not unicodedata.combining(c))
+    # NFKD splits Ŀ and ŀ into L and U+00B7 (middle dot). ICU ignores that dot
+    # only after an l, so the key drops it only there. A dot in another place
+    # keeps its old order.
+    bare = re.sub("(?<=[lL])\u00b7", "", bare)
     return bare.translate(_LETTER_FOLD).casefold()
 
 
