@@ -617,22 +617,39 @@ def _member_cell(row: dict[str, Any]) -> str:
     return name if row["status"] == "active" else f"{name} ({row['status']})"
 
 
+#: The Latin letters that NFKD does not split, and the key that gives their
+#: ICU place (fix round 2, each order read in node 22, ICU 78.3). ICU sorts
+#: Ł, Ø, Đ and Ħ as their base letter, and Æ and Œ as "ae" and "oe".
+#: ``casefold`` already makes ß and ẞ "ss". ICU sorts the dotless i
+#: (U+0131) as a letter of its own, after each i and before j. So its key is
+#: "i" and then the highest code point. Þ is not here, because ICU sorts it
+#: after z, and so does its code point.
+_LETTER_FOLD = str.maketrans({
+    "Ł": "l", "ł": "l", "Ø": "o", "ø": "o", "Đ": "d", "đ": "d",
+    "Ħ": "h", "ħ": "h", "Æ": "ae", "æ": "ae", "Œ": "oe", "œ": "oe",
+    "\u0131": "i\U0010ffff",
+})
+
+
 def _name_key(name: str) -> str:
     """A sort key that folds case and accents, so "Émile" sorts as "emile".
 
     The tab sorts with ``localeCompare`` and ``sensitivity: "base"`` (ICU).
-    This key gives the same order for Latin names, with accents folded. It
-    is not a full ICU collation, so another script or a mix of punctuation
-    can sort in another order (fix round 1).
+    This key gives the tab's order for the letters that NFKD splits into a
+    base letter and marks, and for the letters of ``_LETTER_FOLD``. It is
+    not an ICU collation. Other scripts, digits and punctuation can sort in
+    another order.
     """
     decomposed = unicodedata.normalize("NFKD", name)
-    return "".join(c for c in decomposed if not unicodedata.combining(c)).casefold()
+    bare = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return bare.translate(_LETTER_FOLD).casefold()
 
 
 def _csv_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The default order of the tab: the members of the set by name, then the
     invited and suspended rows by name (§12.5 rule 4, one set of people).
-    The order of the tab holds for Latin names, accents folded (``_name_key``)."""
+    The order is the tab's for the letters that ``_name_key`` folds. Other
+    scripts, digits and punctuation can sort in another order."""
 
     def key(row: dict[str, Any]) -> tuple[bool, str, str]:
         name = str(row.get("name") or "").strip() or str(row["email"])

@@ -616,6 +616,8 @@ class TestTheCsv:
       ``fullmatch``: red ``test_an_unsafe_download_name_raises[a.csv\\n]``.
     * Fix round 1: ``_csv_order`` sorts by ``casefold()`` alone: red
       ``test_accented_names_sort_as_the_tab_sorts_them``.
+    * Fix round 2: ``_name_key`` loses ``_LETTER_FOLD``: red the first seven
+      cases of ``test_letters_that_nfkd_keeps_sort_as_the_tab_sorts_them``.
     """
 
     @pytest.fixture(autouse=True)
@@ -686,6 +688,29 @@ class TestTheCsv:
         tab = ["_bot", "ada lovelace", "adalbert", "adam", "Émile", "Oscar", "Öz", "Zed"]
         shuffled = ["Zed", "Öz", "adam", "Émile", "_bot", "Oscar", "adalbert", "ada lovelace"]
         rows = [_row(f"m{i}@x.test", name) for i, name in enumerate(shuffled)]
+        lines = _parse(report_csv(_report(rows)))
+        assert [line[0] for line in lines[1:1 + len(tab)]] == tab
+
+    @pytest.mark.parametrize("tab", [
+        ["Ła", "Lars", "Łukasz", "Lz", "Mia"],
+        ["Øa", "Oscar", "Øystein", "Oz", "Paul"],
+        ["Đa", "Dan", "Đặng", "Dz", "Eve"],
+        ["Adam", "Æsa", "Aez", "Af", "Bob"],
+        # ICU sorts the dotless i (U+0131) after each i and before j.
+        ["Ivan", "Izzy", "\u0131rmak", "Jo"],
+        ["Gil", "Ħa", "Ħana", "Hugo", "Hz"],
+        ["Odd", "Œdipe", "Oez", "Of", "Pia"],
+        ["Stra", "Strass", "Strauß", "Strav"],
+        # ICU sorts Þ after z, so the fold map has no Þ.
+        ["Zed", "Zz", "Þóra"],
+    ])
+    def test_letters_that_nfkd_keeps_sort_as_the_tab_sorts_them(self, tab) -> None:
+        """Fix round 2. NFKD does not split these letters. Each order is what
+        node 22 (ICU 78.3) gives with ``localeCompare`` and ``sensitivity:
+        "base"``. Without ``_LETTER_FOLD``, the first seven sort after z."""
+        from gateway.routes.admin.usage import report_csv
+
+        rows = [_row(f"m{i}@x.test", name) for i, name in enumerate(reversed(tab))]
         lines = _parse(report_csv(_report(rows)))
         assert [line[0] for line in lines[1:1 + len(tab)]] == tab
 

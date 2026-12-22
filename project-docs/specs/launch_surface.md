@@ -1103,8 +1103,10 @@ They have the same gates, the same `start` and `end`, and the same 422s.
   order of the tab. A hermetic test holds the two equal.
 - Member is the name, else the email. An invited or a suspended member has
   the status after the name. The lines come in the default order of the tab
-  for Latin names, with accents and case folded. The key is not a full ICU
-  collation, so another script can sort in another order.
+  for the letters that NFKD splits, and for the letters of `_LETTER_FOLD`
+  (Ł, Ø, Đ, Ħ, Æ, Œ and the dotless ı). The dotless ı sorts after each i, as
+  ICU sorts it. Other scripts, digits and punctuation can sort in another
+  order.
 - Apps used is the count. Last active is the ISO India day, or "Not in 90
   days". AI used is the credits as the JSON gives them.
 - A credit that the Console did not give is an empty cell, never 0.
