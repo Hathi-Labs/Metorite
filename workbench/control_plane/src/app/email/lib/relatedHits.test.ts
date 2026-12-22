@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { keywordRowCount, moreToLoad, msgsLabel, totalShare } from "./relatedHits";
+import { broadenedNote, keywordRowCount, moreToLoad, msgsLabel, totalShare } from "./relatedHits";
 
 /** `n` keyword rows, then `r` related rows, as one list. */
 function rows(n: number, r: number): { related?: boolean }[] {
@@ -53,5 +55,21 @@ describe("MIQ-5a: the count line counts keyword rows against total", () => {
     expect(totalShare({ related: true })).toBe(0);
     expect(totalShare({})).toBe(1);
     expect(totalShare(undefined)).toBe(1);
+  });
+});
+
+describe("MIQ-5a: the broadened line needs a keyword row", () => {
+  it("shows with a keyword row, and never with related rows only", () => {
+    expect(broadenedNote(true, rows(1, 3))).toBe(true);
+    expect(broadenedNote(true, [{ related: false }])).toBe(true);
+    expect(broadenedNote(true, rows(0, 3))).toBe(false);
+    expect(broadenedNote(true, [])).toBe(false);
+    expect(broadenedNote(false, rows(2, 0))).toBe(false);
+  });
+
+  it("the list draws the line through this check, and the pill claims no more than it knows", () => {
+    const src = readFileSync(join(__dirname, "../components/EmailList.tsx"), "utf-8");
+    expect(src).toMatch(/\{broadenedNote\(searchBroadened, emails\) && \(\s*<p\s+data-testid="email-search-broadened"/);
+    expect(src).toContain('title="This mail does not match all the words. Its meaning is near."');
   });
 });

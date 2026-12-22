@@ -29,8 +29,9 @@ route also adds the nearest mail by meaning to page 1 (MIQ-5a, task 5690).
 Each such row carries ``related: true``. :func:`cut_rows` keeps every keyword
 hit at the cut, and a related row takes a free place only. ``total`` counts
 the keyword hits, and the snippet of a related candidate starts with
-:data:`RELATED_MARK`, so PICK knows that the mail holds no search word. The route ANDs bare words, so the member's question as it
-stands finds almost nothing. With no ``words`` filter, the adapter searches
+:data:`RELATED_MARK`, so PICK knows that the mail does not match all
+the words. The route ANDs bare words, so the member's question as it stands
+finds almost nothing. With no ``words`` filter, the adapter searches
 for ANY word of the question (an ``OR`` of its words). With ``words``, the
 model names the search words itself, with their synonyms.
 
@@ -279,7 +280,7 @@ def _canonical(value: Any) -> str | None:
 
 
 #: MIQ-5a: the start of the snippet of a candidate that only its meaning found.
-RELATED_MARK = "[related in meaning, no search word] "
+RELATED_MARK = "[related in meaning, does not match all the words] "
 
 
 def _related(row: Mapping[str, Any]) -> bool:

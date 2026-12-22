@@ -2995,9 +2995,9 @@ _COUNTS_FILTERS = ("query", "days", "sender_category", "from_email",
                    "to_email", "attachment_name")
 
 
-#: MIQ-5a (task 5690): the mark of a search row that holds no word of the
-#: query. Only the meaning of the mail found it.
-_RELATED_MARK = "[related in meaning, no query word] "
+#: MIQ-5a (task 5690): the mark of a search row that does not match all the
+#: words of the query. Only the meaning of the mail found it.
+_RELATED_MARK = "[related in meaning, does not match all the words] "
 
 
 def _meaning_params(query: str) -> dict[str, str]:
@@ -3108,7 +3108,9 @@ async def _search_everywhere(
     lead = "Found at least" if partial else "Found"
     lines = [f"{lead} {total} emails in every folder but Junk and Trash, {order}; "
              f"showing {len(rows)}{_related_note(related)}:"]
-    broadened = bool(data.get("broadened"))
+    # A page of related rows only holds no row that the ANY search found, so
+    # the broadened lines would be false for it.
+    broadened = bool(data.get("broadened")) and len(rows) > related
     if broadened:
         lines.append("No email held every word, so these hold ANY of the words.")
     lines += [frame.note(_SEARCH_DATA_WHAT), frame.wrap("SEARCH", "\n".join(rows))]

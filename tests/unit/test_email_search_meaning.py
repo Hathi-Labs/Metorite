@@ -6,6 +6,7 @@ Spec: ``project-docs/specs/mail_intelligence.md`` §5.4. The R8 half is
 * The reader of ``EMAIL_SEARCH_MEANING_ORGS`` fails closed, and the route
   also needs ``EMAIL_SEMANTIC_SEARCH_ENABLED``.
 * With the flag off, the vector half runs no statement and makes no embed.
+* A query with a leading ``-`` wants no hit by meaning. A quote and ``or`` do.
 * ``query_inbox(everywhere=true)`` sends ``hybrid`` only with words, the
   flag on for the bound tenant, and ``EMAIL_SEMANTIC_SEARCH_ENABLED`` on: the
   one check of the route. A related row says so, and the page hint counts
@@ -20,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from acb_common import get_settings
@@ -83,6 +85,21 @@ def test_with_the_flag_off_the_vector_half_runs_nothing(monkeypatch) -> None:
 
     asyncio.run(run())
     assert answer == {"emails": [], "total": 0, "hybrid": False}
+
+
+@pytest.mark.parametrize(("q", "wanted"), [
+    ("invoice -acme", False), ("-acme invoice", False), ('invoice -"acme corp"', False),
+    ("invoice\t-acme", False), ("  -acme", False), ('"blade edges" -acme', False),
+    ('"blade edges"-acme', False),
+    ("invoice acme", True), ("follow-up mail", True), ('"blade edges"', True),
+    ("invoice or receipt", True), ("   ", False),
+])
+def test_an_excluded_word_wants_no_hit_by_meaning(flag, q: str, wanted: bool) -> None:
+    """A mail that holds the excluded word fails the keyword match, so the
+    vector half would return it as related. Mutation: drop ``_excludes``."""
+    flag("*")
+    user = SimpleNamespace(organization_id=ORG)
+    assert search._meaning_wanted(True, q, user) is wanted
 
 
 # ── query_inbox ─────────────────────────────────────────────────────────────
@@ -162,6 +179,18 @@ def test_a_related_row_says_so_and_the_page_hint_counts_keyword_rows(monkeypatch
     assert "Found 40 emails" in out and "showing 3, 1 of them near in meaning only" in out
     # 40 keyword hits, 2 on this page: the next page starts at 2.
     assert "offset=2" in out
+
+
+@pytest.mark.parametrize("keyword_rows", [0, 1])
+def test_the_broadened_lines_need_a_keyword_row(monkeypatch, keyword_rows: int) -> None:
+    """A page of related rows only never says that its rows hold ANY word."""
+    emails = [_email(1, True), _email(2, True)] + [_email(3, False)] * keyword_rows
+    answer = {"emails": emails, "total": keyword_rows, "related_count": 2, "broadened": True}
+    out, _ = _ask(monkeypatch, answer, query="red blue", everywhere=True, limit=10)
+    assert "2 of them near in meaning only" in out
+    assert ("ANY of the words" in out) is bool(keyword_rows)
+    assert (agents._SEARCH_BROADENED_ONE_PAGE in out) is bool(keyword_rows)
+    assert "does not match all the words" in out
 
 
 def test_the_meaning_ready_check_needs_both_flags(flag) -> None:

@@ -9,7 +9,7 @@ import type { Email, EmailAccount } from "../lib/types";
 import { timeLabel } from "../lib/utils";
 import { useEmailStore, isRealFolder, foldersInScope, scopeBusy, checkedRows } from "../lib/emailStore";
 import { MailboxChip } from "./MailboxChip";
-import { keywordRowCount, moreToLoad, msgsLabel } from "../lib/relatedHits";
+import { broadenedNote, keywordRowCount, moreToLoad, msgsLabel } from "../lib/relatedHits";
 import { useMarkDone } from "./useMarkDone";
 import { markDoneItemLabel } from "../lib/markDone";
 import { UnreadBar, UnreadLabel, ReadToggle, readTone, rowButtonClass } from "./UnreadMark";
@@ -458,8 +458,9 @@ export function EmailList({
         </div>
       )}
 
-      {/* No mail held every word, so these hold at least one (server `broadened`). */}
-      {searchBroadened && emails.length > 0 && (
+      {/* No mail held every word, so these hold at least one (server `broadened`).
+          Related rows alone do not hold one, so they show no line. */}
+      {broadenedNote(searchBroadened, emails) && (
         <p
           data-testid="email-search-broadened"
           className="px-3 py-1.5 border-b border-border flex-shrink-0 text-[11px] text-muted-foreground"
@@ -585,11 +586,11 @@ export function EmailList({
                     })()}
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
-                    {/* MIQ-5a: a hit that holds no word of the query. */}
+                    {/* MIQ-5a: a hit that does not match all the words of the query. */}
                     {email.related && (
                       <span
                         className="inline-flex items-center gap-0.5 text-[9px] px-1 py-0.5 rounded-full bg-secondary text-muted-foreground"
-                        title="This mail holds no word of the search. Its meaning is near."
+                        title="This mail does not match all the words. Its meaning is near."
                         data-email-related=""
                       >
                         Related

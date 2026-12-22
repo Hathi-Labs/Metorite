@@ -7,7 +7,7 @@ the keyword hits, fused by rank. Each test runs as the NON-privileged app role
 under FORCE ROW LEVEL SECURITY, through the real route function. The embed is
 a FAKE: no test here calls a model.
 
-* (1) A mail with no query word, near in meaning, is returned and marked
+* (1) A mail that does not match the words, near in meaning, is returned and marked
   ``related`` with the flag on. With the flag off it is not, and no row
   carries ``related``. A keyword hit that is also near is never ``related``.
 * (2) The mail of a second member of the same org, and the mail of another
@@ -22,6 +22,7 @@ a FAKE: no test here calls a model.
 * (5) With the org flag on and ``EMAIL_SEMANTIC_SEARCH_ENABLED`` off, the
   route makes no embed and adds nothing, and ``hybrid`` keeps the FS-2
   windows open (no 0.5 blend).
+* (6) ``invoice -acme`` returns no mail that holds "acme", and no related hit.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not a pass.
 Run (real Postgres)::
@@ -339,3 +340,36 @@ async def test_r8_semantic_off_keeps_the_windows_and_adds_nothing(
     monkeypatch.setattr(get_settings(), "email_search_meaning_orgs", "", raising=False)
     before = await _search(w, w.me, w.p.org_a, newest_first_budget_ms=12000)
     assert _ids(before) == [w.ids["kw"]] and "total_exact" not in before
+
+
+@pytest.mark.asyncio
+async def test_r8_an_excluded_word_never_comes_back_as_related(world, embed) -> None:
+    """The Acme invoice is near in meaning and fails ``invoice -acme``. Without
+    the check of ``_excludes`` it returns as a related hit."""
+    w = world
+    with w.p.admin_engine.begin() as c:
+        acme = str(c.execute(text(
+            "INSERT INTO email_messages (account_id, provider_message_id, folder, labels, "
+            "from_address, to_addresses, subject, body_text, snippet, received_at, "
+            "organization_id) SELECT account_id, :pid, folder, labels, from_address, "
+            "to_addresses, 'Acme invoice', 'The invoice of Acme.', 'The invoice of Acme.', "
+            "received_at, organization_id FROM email_messages WHERE id = CAST(:kw AS uuid) "
+            "RETURNING id"),
+            {"pid": f"miq5a-{uuid.uuid4().hex[:8]}", "kw": w.ids["kw"]}).scalar_one())
+        c.execute(text(
+            "INSERT INTO email_embeddings (message_id, account_id, embedding, model, "
+            "content_hash, organization_id) SELECT CAST(:m AS uuid), account_id, "
+            "CAST(:v AS vector), 'm', 'h', organization_id FROM email_messages "
+            "WHERE id = CAST(:m AS uuid)"), {"m": acme, "v": _vec(1.0)})
+    # The mail is in the scope: with no exclusion it is a keyword hit.
+    assert acme in _ids(await _search(w, w.me, w.p.org_a))
+    calls = embed.calls
+    got = await _search(w, w.me, w.p.org_a, q="invoice -acme")
+    assert _ids(got) == [w.ids["kw"]] and acme not in _ids(got)
+    assert _related(got) == set() and got["total"] == 1
+    assert not any("acme" in str(e).lower() for e in got["emails"])
+    # The search makes no embed for such a query.
+    assert embed.calls == calls
+    # A quote excludes nothing, so it keeps the hits by meaning.
+    quoted = await _search(w, w.me, w.p.org_a, q='"invoice for March"')
+    assert w.ids["near"] in _related(quoted)

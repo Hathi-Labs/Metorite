@@ -33,3 +33,9 @@ export function msgsLabel(emails: readonly Pick<Email, "related">[], total?: num
   const of = total !== undefined && total > shown ? ` of ${total}` : "";
   return `${shown}${of} msgs${related ? ` +${related} related` : ""}`;
 }
+
+/** True when the list says that its rows hold at least one of the words: the
+ *  server broadened the search, and the list holds a keyword row. */
+export function broadenedNote(broadened: boolean, emails: readonly Pick<Email, "related">[]): boolean {
+  return broadened && keywordRowCount(emails) > 0;
+}

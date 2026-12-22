@@ -38,9 +38,10 @@ re-orders the keyword hits by the 0.5 blend. The keyword half is the plain
 lexical read, so the FS-2 windows and the FS-5b index stay open to it. Page 1
 then adds the nearest mail of the same scope (the mailboxes, the folder and
 every filter) and fuses the two lists by reciprocal rank, as company search
-does (``kb_index.query.rrf_scores``). A hit that holds no query word carries
-``related: true``. See :func:`_add_meaning`. With the flag off, the answer is
-the one of before, byte for byte.
+does (``kb_index.query.rrf_scores``). A hit that does not match all the
+words carries ``related: true``. A search with a leading ``-`` gets no hit by
+meaning (:func:`_excludes`). See :func:`_add_meaning`. With the flag
+off, the answer is the one of before, byte for byte.
 """
 
 from __future__ import annotations
@@ -201,6 +202,14 @@ _WORD = re.compile(r"[^\W_]+")
 _MAX_WORDS = 8
 
 
+def _excludes(q: str) -> bool:
+    """True when *q* has a leading ``-``: the member keeps a word out.
+
+    Postgres also reads the ``-`` right after a closing quote as one
+    (``"blade edges"-acme``)."""
+    return re.search(r'(?:^|[\s"])-', q) is not None
+
+
 def _bare_words(q: str) -> list[str]:
     """The words of a bare-word query, each cut to letters and digits.
 
@@ -208,7 +217,7 @@ def _bare_words(q: str) -> list[str]:
     bare words: it keeps its ``websearch_to_tsquery`` meaning. A word holds
     letters and digits only, so no input can raise a tsquery syntax error.
     """
-    if '"' in q or re.search(r"(?:^|\s)-", q) or re.search(
+    if '"' in q or _excludes(q) or re.search(
             r"(?:^|\s)or(?:\s|$)", q, re.IGNORECASE):
         return []
     return _WORD.findall(q)[:_MAX_WORDS]
@@ -550,9 +559,15 @@ MEANING_EMBED_S = 2.5
 
 
 def _meaning_wanted(hybrid: bool, q: str | None, user: UserContext) -> bool:
-    """True when this search adds hits by meaning: ``hybrid``, words, and
-    :func:`meaning_allowed` for the org of the session."""
-    return bool(hybrid and (q or "").strip()
+    """True when this search adds hits by meaning: ``hybrid``, words, no
+    excluded word, and :func:`meaning_allowed` for the org of the session.
+
+    A related hit is a mail that the keyword query does not match. With
+    ``invoice -acme``, an Acme invoice is such a mail, so the exclusion would
+    bring back the mail that it keeps out (:func:`_excludes`). A quote and
+    ``or`` exclude nothing, so they keep the hits by meaning.
+    """
+    return bool(hybrid and (q or "").strip() and not _excludes(q or "")
                 and meaning_allowed(getattr(user, "organization_id", None)))
 
 
