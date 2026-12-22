@@ -274,6 +274,15 @@ gateway reads them.
   404 ``rules_off``. :func:`answer_first_allowed` is the one check, and it
   needs :func:`questions_allowed` too. A name in the list spends nothing, so
   its flip is gate ``enforcement-flip``.
+* ``CRM_RULE_FIELDS_ORGS`` — the organization ids whose business rules may name
+  one field (WS-53 CRM-Q34-8, task 3702, ``crm_platform.md`` §18.17.3). The
+  grammar is the one of ``CRM_ORGS``. An empty list allows no organization:
+  a proposal takes no field, and the field list, the total and the refusal of
+  a field show no rule. :func:`rule_fields_allowed` is the one check, and it
+  needs :func:`answer_first_allowed` too. It is not ``crm_field_rules``, which
+  is the table of the field rules of the sync. A name in the list spends
+  nothing, so its flip is gate ``enforcement-flip``. Fence:
+  ``tests/unit/test_crm_rule_fields_r8.py``.
 * ``CRM_LONG_READ_ORGS`` — the organization ids whose CRM totals may take a
   long read of up to 180 s (WS-53 CRM-Q25e part 5, ``crm_platform.md``
   §18.11). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -1416,6 +1425,27 @@ def answer_first_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_answer_first_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_rule_fields_orgs() -> frozenset[str]:
+    """The organization ids whose business rules may name a field (CRM-Q34-8).
+    Empty means none."""
+    return _parse_orgs(str(get_settings().crm_rule_fields_orgs or ""))
+
+
+def rule_fields_allowed(organization_id: str | None) -> bool:
+    """True when a business rule of this org may name one field (CRM-Q34-8,
+    ``crm_platform.md`` §18.17.3).
+
+    It is :func:`answer_first_allowed` AND a place on
+    ``CRM_RULE_FIELDS_ORGS``, or ``*`` there, because an org with no business
+    rules has none that names a field. It reads the settings only.
+    """
+    if not answer_first_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_rule_fields_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 

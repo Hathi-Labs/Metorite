@@ -189,6 +189,7 @@ from gateway.routes.crm.core import (
     Entity,
     _tenant_session,
     current_tenant,
+    custom_pairs,
     default_deal_pipeline_sql,
     is_mirror_mode,
     read_deal_stages,
@@ -225,6 +226,7 @@ from gateway.routes.crm.field_sql import (
     day_sql,
     field_hint,
     field_pairs,
+    filter_end,
     filter_probe,
     find_near,
     find_where,
@@ -258,6 +260,7 @@ from gateway.routes.crm.field_sql import (
     query_probe,
     query_ranges,
     query_where,
+    refused_fields,
     split_sql,
     status_field,
     status_sql,
@@ -268,6 +271,7 @@ from gateway.routes.crm.field_sql import (
     word_names,
     zoned,
 )
+from gateway.routes.crm.fields import FieldRule
 from gateway.routes.crm.flags import (
     answer_first_allowed,
     long_read_allowed,
@@ -290,6 +294,7 @@ from gateway.routes.crm.overlay import (
 )
 from gateway.routes.crm.places import PLACE_TABLES
 from gateway.routes.crm.records import ListParams, list_query
+from gateway.routes.crm.rules import field_rules_beside, rules_reader
 from gateway.routes.crm.value_groups import counted_of, field_of, fold, short_forms
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -717,6 +722,12 @@ class AggregateResponse(BaseModel):
     #: CRX 2b: a group by ``source`` (how a record was made) names the field of
     #: where the lead came from, on ``CRM_VALUE_GROUPS_ORGS``. Absent otherwise.
     source_field: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: CRM-Q34-8: the business rules about the fields that the call names, on
+    #: ``CRM_RULE_FIELDS_ORGS``. Only the route :func:`aggregate` sets it, so a
+    #: digest, a verified question and a sandbox script hold none. A rule
+    #: changes no number of the answer. Absent with none.
+    field_rules: list[FieldRule] = Field(
+        default_factory=list, exclude_if=lambda value: not value)
 
 
 class StageDwell(BaseModel):
@@ -2175,19 +2186,85 @@ async def aggregate(
         # overlay they filter the module. With none, compute refuses them.
         pairs = (field_pairs(request.query_params) if module is None
                  else _check_filters(module, request))
-        return await compute(
+        answer = await compute(
             entity, measure=measure, group_by=group_by, field=field,
             group_field=group_field, bucket=bucket, pairs=pairs, params=params, user=user,
             fields=fields, long_read=long_read and not script,
             group_field2=group_field2, group_page=group_page,
             group_page_size=group_page_size, query=query, link=True,
         )
+        # CRM-Q34-8: here and never in `compute`, which the digest calls too.
+        return await _with_field_rules(user, answer, [
+            field, group_field, group_field2, *(fields or "").split(","),
+            *(name for name, _value in pairs),
+            *(name for name, _value in custom_pairs(request.query_params)),
+            *_query_names(query)])
     except HTTPException as exc:
         await _count_refusal(_SEEN_ENTITY.get(), exc)
-        raise
+        told = await _refusal_with_rules(user, exc)
+        if told is exc:
+            raise
+        raise told from None
     finally:
         _SEEN_ENTITY.reset(seen)
         _AT_THE_DOOR.reset(door)
+
+
+def _query_names(query: str | None) -> list[str]:
+    """The keys of the leaves of a query that the read took already."""
+    return [leaf.key for node in parse_query(query) for leaf in node] if query else []
+
+
+def asked_fields(answer: AggregateResponse, names: list[str | None]) -> tuple[str, list[str]]:
+    """CRM-Q34-8: the entity and the real field keys of one answer. *names* are
+    the names of the call: the measure, a split, the groups and the filters.
+    The answer says which key a word, a label or a key word read, so nothing is
+    resolved twice. A core entity that reads a module (an overlay) names the
+    module. A name that no field has matches no rule. Pure."""
+    entity = answer.entity
+    if answer.overlay and answer.overlay.get("module"):
+        entity = f"{MODULE_PREFIX}{answer.overlay['module']}"
+    real: dict[str, list[str]] = {
+        k: [v] if isinstance(v, str) else list(v) for k, v in answer.keys.items()}
+    real.update({k: [v] for k, v in (answer.resolved or {}).items()})
+    real.update({w.word: [w.key] for w in answer.linked_as})
+    found = [answer.field, answer.group_field, answer.group_field2,
+             *(part.field for part in answer.split)]
+    for name in names:
+        word = (name or "").strip()
+        # `Rent.from` and `Rent.has` are filters on `Rent`. A key wins over an
+        # end in the read, so the whole name stays a candidate.
+        for said in dict.fromkeys((word, filter_end(word, (), True)[0])):
+            found.extend(real.get(said, [said]))
+    # A sum of fields (`A+B`) reads each of its parts.
+    keys = [part for key in found if key for part in (key, *key.split("+"))]
+    return entity, sorted({k for key in keys for k in real.get(key, [key]) if k})
+
+
+async def _with_field_rules(user: UserContext, answer: AggregateResponse,
+                            names: list[str | None]) -> AggregateResponse:
+    """*answer* with the business rules about its fields (CRM-Q34-8). The same
+    object off ``CRM_RULE_FIELDS_ORGS`` and for a sandbox script."""
+    if rules_reader(user) is None:
+        return answer
+    rules = await field_rules_beside(user, *asked_fields(answer, names))
+    return answer.model_copy(update={"field_rules": rules}) if rules else answer
+
+
+async def _refusal_with_rules(user: UserContext, exc: HTTPException) -> HTTPException:
+    """CRM-Q34-8: *exc* with the business rules about the refused field, when
+    it is a field's refusal (``field_sql.naming``). They are a key of the
+    detail beside ``message``, so they take no room from the words that name
+    the working step. Each other refusal, and each refusal with no rule, comes
+    back as it was."""
+    about = refused_fields(exc)
+    if about is None or not isinstance(exc.detail, dict):
+        return exc
+    rules = await field_rules_beside(user, *about)
+    if not rules:
+        return exc
+    return HTTPException(status_code=exc.status_code, headers=exc.headers, detail={
+        **exc.detail, "field_rules": [r.model_dump() for r in rules]})
 
 
 async def _count_refusal(entity: str, exc: HTTPException) -> None:

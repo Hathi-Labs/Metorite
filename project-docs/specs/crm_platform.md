@@ -179,7 +179,7 @@
 > (empty). Built on `crm-q34-7-mt-66a5c0f2`, not merged. No migration.
 > §18.17.2 holds the slice.
 
-> **In build, dark: CRM-Q34-8 (task 3702, 2026-12-22).** A business rule can
+> **Built dark, not merged: CRM-Q34-8 (task 3702, 2026-12-22).** A business rule can
 > name one field, and the chat shows the rule in the field list, the total and
 > the refusal of that field. It is behind `CRM_RULE_FIELDS_ORGS` (empty), with
 > one migration. §18.17.3 holds the slice.
@@ -9145,9 +9145,10 @@ A rule can name the field that it is about, and the chat then sees the rule
 where it reads that field.
 
 **CRM-Q34-8 · A rule that names a field.**
-Status: specified 2026-12-22 (task 3702), in build on
-`crm-field-rule-3702`. Dark behind `CRM_RULE_FIELDS_ORGS`, empty. A flip is
-`enforcement-flip`. Tier HIGH: a migration, a member write and a privacy line.
+Status: built dark 2026-12-22 (task 3702) on `crm-field-rule-3702`, not merged.
+Dark behind `CRM_RULE_FIELDS_ORGS`, empty. A flip is `enforcement-flip`. Tier
+HIGH: a migration, a member write and a privacy line. Fences:
+`test_crm_rule_fields.py` and `test_crm_rule_fields_r8.py` (R8).
 
 - **Demo.** A member says "Rent Basic Amount is per month" in the chat. The
   card names the field by its label, and the member saves the rule. Then the
