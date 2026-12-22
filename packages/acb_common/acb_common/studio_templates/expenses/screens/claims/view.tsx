@@ -246,7 +246,7 @@ function Decision(props: ViewProps) {
       <Alert icon="FilePen">
         <div className="min-w-0">
           <AlertTitle>This claim is a draft</AlertTitle>
-          <AlertDescription>Nobody approves a draft. Edit it, add the receipts, then send it for approval.</AlertDescription>
+          <AlertDescription>{form.rejectionReason ? `It was rejected: ${form.rejectionReason} ` : ""}Nobody approves a draft. Edit it, add the receipts, then send it for approval.</AlertDescription>
         </div>
       </Alert>
     );

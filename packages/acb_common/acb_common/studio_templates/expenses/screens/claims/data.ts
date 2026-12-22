@@ -401,9 +401,12 @@ export function rejectPlan(form: ClaimForm, reason: string, by: Decider): Plan |
 /** What stops a payment mark: the day and the reference, by field. Empty means it can go. */
 export function paidProblems(form: Pick<ClaimForm, "decidedOn">, paidOn: string, reference: string, today: string): Record<string, string> {
   const out: Record<string, string> = {};
+  // Each day is the local day of the person who acts. An approver in a time zone ahead can approve on the tomorrow
+  // of finance, so the earliest day is never later than today.
+  const first = form.decidedOn && form.decidedOn > today ? today : form.decidedOn;
   if (!paidOn) out.paidOn = "Enter the day of the payment.";
   else if (paidOn > today) out.paidOn = "The day of the payment cannot be after today.";
-  else if (form.decidedOn && paidOn < form.decidedOn) out.paidOn = "The day of the payment cannot be before the approval.";
+  else if (first && paidOn < first) out.paidOn = "The day of the payment cannot be before the approval.";
   if (reference.trim().length < 3) out.reference = "Enter the payment reference, such as the UTR number of the transfer.";
   return out;
 }
