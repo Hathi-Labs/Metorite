@@ -1565,7 +1565,9 @@ def test_a_reflowed_form_is_whole_lines_in_the_new_text() -> None:
 
 @pytest.mark.parametrize("text_, new", [
     ("Hi,\n\nPrice: 40\nQty: 3\nTotal: 120\n\nThanks", None),
-    ("Meet at 10:30\nor 11:30\nor 12:30\nor 13:30", None),
+    ("Hi,\nName: X\nAccount: 1\nIFSC: A\nBank: B\nThanks", None),
+    ("Date: Friday\nTime: 10:30\nPlace: Pune\nAgenda: price", None),
+    ("Hi\n\u53d1\u4ef6\u4eba\uff1aA\n\u53d1\u9001\u65f6\u95f4: B\n\u6536\u4ef6\u4eba: C\n\u4e3b\u9898: x", "Hi\n"),
     ("Hi\n\nVon: A\n\nGesendet: B\nAn:\nBetreff: x\nAlt", "Hi\n\n"),
     ("Hi\n*De :* A\n*Envoy\u00e9 :* B\n*\u00c0 :* C\n*Objet :* x\nAlt", "Hi\n"),
 ])
@@ -1573,6 +1575,20 @@ def test_the_end_of_the_new_text_in_each_language(text_, new) -> None:
     from gateway.routes.email.signature import _new_text_end
 
     assert text_[:_new_text_end(text_)] == (text_ if new is None else new)
+
+
+@pytest.mark.parametrize("above_quote", [False, True])
+@pytest.mark.parametrize("new, sig", [
+    ("Price: 40\nQty: 3\nTotal: 120\nDelivery: Friday\n\nThanks", _BLOCK_SIG),
+    ("Name: X Ltd\nAccount: 1\nIFSC: ABC\nBank: B", _BLOCK_SIG),
+    ("Hi", "<div>Name: Asha</div><div>Phone: 1</div><div>Email: a@b.example</div><div>Web: b</div>"),
+], ids=["order", "bank", "labelled-signature"])
+def test_labelled_lines_never_hide_a_signature(new, sig, above_quote) -> None:
+    from gateway.routes.email.signature import build_signed_bodies, signature_text
+
+    body = f"{new}\n\n" + "\n\n".join(signature_text(sig).split("\n"))
+    assert build_signed_bodies(
+        sig, body, None, spaced=True, above_quote=above_quote)[0] == body
 
 
 @pytest.mark.parametrize("piece", ["Asha ", "Asha\n", " \n", "Asha Rao\n"])
