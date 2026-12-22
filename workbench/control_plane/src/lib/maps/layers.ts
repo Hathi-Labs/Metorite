@@ -461,16 +461,23 @@ export function regionFill(p: MapPalette, max: number): Expression {
 /**
  * The halo of tiny land (task 6429). A country of atolls fits the whole box, and each atoll then
  * draws as a speck of 1 to 3 px. A style cannot read the drawn size of a polygon, so each filled
- * region gets a line in its own fill colour. The line adds 3 px, which lifts a speck to 4 px or more.
+ * region gets a line in its own fill colour. The line adds 4 px, which lifts a speck to 5 px or more.
  * It fades out from zoom 5 and is gone at zoom 7, where an atoll is large enough to see.
  */
-export const TINY_LAND_HALO: Expression = ["interpolate", ["linear"], ["zoom"], 0, 3, 5, 3, 7, 0];
+export const TINY_LAND_HALO: Expression = ["interpolate", ["linear"], ["zoom"], 0, 4, 5, 4, 7, 0];
 
 /**
  * The fills of the regions. With `statesOnly` (each value is a state of India, MAPS-1b-i), the
  * states draw at each zoom up to BORDER_MAX_ZOOM. India does not fit a chat card at the states
  * zoom, and the countries file holds no value of a state, so the map would show no fill there.
  */
+/** The source, the zoom range and the filter of a fill, with no key set to `undefined` (MapLibre rejects one). */
+function sameRange(f: LayerSpec): Partial<LayerSpec> {
+  const out: Record<string, unknown> = { source: f.source };
+  for (const k of ["minzoom", "maxzoom", "filter"] as const) if (f[k] !== undefined) out[k] = f[k];
+  return out as Partial<LayerSpec>;
+}
+
 export function regionLayers(p: MapPalette, max: number, statesOnly = false): LayerSpec[] {
   const paint = {
     "fill-color": regionFill(p, max),
@@ -495,7 +502,7 @@ export function regionLayers(p: MapPalette, max: number, statesOnly = false): La
   const halos = [LAYERS.countriesHalo, LAYERS.countriesFarHalo, LAYERS.statesHalo];
   const edges = [LAYERS.countriesEdge, LAYERS.countriesFarEdge, LAYERS.statesEdge];
   const lines: LayerSpec[] = fills.map((f, i) => ({
-    id: halos[i], type: "line", source: f.source, minzoom: f.minzoom, maxzoom: f.maxzoom, filter: f.filter,
+    ...sameRange(f), id: halos[i], type: "line",
     paint: {
       "line-color": regionFill(p, max),
       "line-opacity": ["case", [">", VALUE, 0], 0.85, 0],
@@ -506,7 +513,7 @@ export function regionLayers(p: MapPalette, max: number, statesOnly = false): La
   if (p.regionEdge) {
     fills.forEach((f, i) =>
       lines.push({
-        id: edges[i], type: "line", source: f.source, minzoom: f.minzoom, maxzoom: f.maxzoom, filter: f.filter,
+        ...sameRange(f), id: edges[i], type: "line",
         paint: { "line-color": p.regionEdge!, "line-opacity": ["case", [">", VALUE, 0], 0.9, 0], "line-width": 1 },
       } as LayerSpec),
     );

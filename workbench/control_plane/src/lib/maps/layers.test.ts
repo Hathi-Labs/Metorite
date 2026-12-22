@@ -271,10 +271,12 @@ describe("item 5: regions by feature state", () => {
       // A speck of 1 to 3 px reaches at least 4 px at a world zoom, and the halo is gone at zoom 7.
       const w = h.paint?.["line-width"] as unknown[];
       expect(w.slice(0, 4)).toEqual(["interpolate", ["linear"], ["zoom"], 0]);
-      expect(w[4] as number).toBeGreaterThanOrEqual(3);
+      expect(w[4] as number).toBeGreaterThanOrEqual(3); // 4 today
       expect(1 + (w[4] as number)).toBeGreaterThanOrEqual(4);
       expect(w[w.length - 1]).toBe(0);
     }
+    // MapLibre rejects a layer with a key set to undefined, so no layer carries one.
+    for (const l of layers) for (const [k, v] of Object.entries(l)) expect(v, `${l.id}.${k}`).not.toBeUndefined();
     const edges = layers.filter((l) => String(l.id).endsWith("-edge"));
     expect(edges).toHaveLength(fills.length);
     for (const e of edges) expect(e.paint?.["line-width"]).toBe(1);
