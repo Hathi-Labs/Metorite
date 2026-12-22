@@ -25,6 +25,7 @@ import {
   MIN_PANEL_WIDTH,
   MAX_PANEL_WIDTH,
   DEFAULT_PANEL_WIDTH,
+  hostDocs,
 } from "@/lib/sidePanelStore";
 import DocumentPane from "@/components/DocumentPane";
 import GenerativeUINode from "@/components/GenerativeUINode";
@@ -101,6 +102,9 @@ function ResizeHandle({ width }: { width: number }) {
 
 export default function SidePanelEditor({
   hideWhenEmpty = false,
+  sessionId,
+  genUiOnly = false,
+  maxWidth,
 }: {
   /**
    * Draw nothing, not even the collapsed strip, until a document is open. For
@@ -108,9 +112,17 @@ export default function SidePanelEditor({
    * standing part of the layout (the chat page).
    */
   hideWhenEmpty?: boolean;
+  /** Draw only the tabs of this chat (the shell dock, task 6442). */
+  sessionId?: string | null;
+  /** Draw only panel views, no file tabs (the shell dock, task 6442). */
+  genUiOnly?: boolean;
+  /** The widest the panel may draw here, in px. The stored width stays. */
+  maxWidth?: number;
 } = {}) {
   const state = useSyncExternalStore(subscribe, getState, getState);
-  const { open, docs, activePath, width } = state;
+  const { open, activePath } = state;
+  const docs = hostDocs(state, { sessionId, genUiOnly });
+  const width = maxWidth !== undefined ? Math.min(state.width, Math.max(MIN_PANEL_WIDTH, maxWidth)) : state.width;
 
   // Apply the persisted width once on the client. Not seeded at module load —
   // that would desync SSR and hydration (see sidePanelStore).
@@ -149,7 +161,8 @@ export default function SidePanelEditor({
     );
   }
 
-  const active = docs.find((d) => d.path === activePath) ?? null;
+  // A filtered host whose active tab is another host's shows its newest tab.
+  const active = docs.find((d) => d.path === activePath) ?? docs[docs.length - 1] ?? null;
 
   return (
     <aside
@@ -166,7 +179,7 @@ export default function SidePanelEditor({
             </div>
           ) : (
             docs.map((d) => {
-              const isActive = d.path === activePath;
+              const isActive = d.path === active?.path;
               return (
                 <div
                   key={d.path}

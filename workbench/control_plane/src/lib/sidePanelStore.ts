@@ -169,6 +169,40 @@ export function openGenUI(entry: {
   });
 }
 
+// The panel views that the live stream opened already (task 6442). A stream
+// that replays an event, or a view that the member closed, never opens again
+// by itself. The chip in the transcript still opens it.
+const _autoOpened = new Set<string>();
+
+/**
+ * Open a panel view that a live answer brought, once per id and session.
+ * Returns true when it opened the view, false when it opened it before.
+ */
+export function autoOpenGenUI(entry: {
+  id: string; title?: string; sessionId: string; spec: unknown;
+}): boolean {
+  const key = `${entry.sessionId}\0${entry.id}`;
+  if (_autoOpened.has(key)) return false;
+  _autoOpened.add(key);
+  openGenUI(entry);
+  return true;
+}
+
+/**
+ * The tabs that one host draws. The shell dock draws only the panel views of
+ * its own chat: its file cards open the chat's own viewer
+ * (`SidePanelFitContext`), so a file tab there would be a second way.
+ */
+export function hostDocs(
+  state: SidePanelState,
+  only?: { sessionId?: string | null; genUiOnly?: boolean },
+): OpenDoc[] {
+  if (!only || (!only.genUiOnly && only.sessionId === undefined)) return state.docs;
+  return state.docs.filter((d) =>
+    (!only.genUiOnly || d.kind === "genui")
+    && (only.sessionId === undefined || d.sessionId === only.sessionId));
+}
+
 /** Mark (or clear) the live-streaming badge on an open tab. No-op if not open. */
 export function setDocLive(sessionId: string, path: string, live: boolean): void {
   const idx = _state.docs.findIndex((d) => d.path === path && d.sessionId === sessionId);
