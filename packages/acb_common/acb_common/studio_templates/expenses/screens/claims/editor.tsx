@@ -1,13 +1,13 @@
-import { useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Icon, Input, Label, Select,
   SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea, formatMoney,
 } from "@cc/ui/blocks";
-import type { PickedFile, StudioDataDoor } from "@cc/ui/blocks";
+import type { StudioDataDoor } from "@cc/ui/blocks";
 
-import { emptyLine, formTotal, lineAmount, newKey, type ClaimForm, type LineForm, type Receipt } from "./data";
-import { CATEGORIES, MAX_LINES, MAX_RECEIPTS, RECEIPT_TYPES, byCategory, categoryLabel, paiseOf } from "./expense";
+import { emptyLine, formTotal, lineAmount, type ClaimForm, type LineForm } from "./data";
+import { CATEGORIES, MAX_LINES, MAX_RECEIPTS, byCategory, categoryLabel, paiseOf } from "./expense";
 
 /** Money in paise as the full amount: ₹1,25,000 or ₹1,250.50. */
 export const rupees = (paise: number) => formatMoney({ minor: paise, currency: "INR" }, { compact: false });
@@ -40,8 +40,13 @@ interface EditorProps {
   today: string;
   door: StudioDataDoor;
   onChange: (form: ClaimForm) => void;
-  /** Adds a receipt that the member picked. The pick ends later, so the screen adds it to the claim that is open then. */
-  onReceipt: (receipt: Receipt) => void;
+  /** True while a save waits. The fields are off then, because the save already holds the values that it writes. */
+  busy: boolean;
+  /** True while the page picks or uploads a receipt. The screen owns the pick, because the save waits for it. */
+  picking: boolean;
+  pickError: string | null;
+  onPick: () => void;
+  onSkipPick: () => void;
 }
 
 /** One labelled field with its error under it, linked for a screen reader. */
@@ -63,7 +68,8 @@ const errorProps = (id: string, error?: string) =>
   error ? { "aria-invalid": true as const, "aria-describedby": `${id}-error` } : {};
 
 /** The editor of one claim: what it is for, each expense, and the receipts. */
-export function ClaimEditor({ form, sample, problems, today, door, onChange, onReceipt }: EditorProps) {
+export function ClaimEditor(props: EditorProps) {
+  const { form, sample, problems, today, onChange } = props;
   const set = <K extends keyof ClaimForm>(key: K, value: ClaimForm[K]) => onChange({ ...form, [key]: value });
   const setLine = (key: string, patch: Partial<LineForm>) =>
     onChange({ ...form, lines: form.lines.map((l) => (l.key === key ? { ...l, ...patch } : l)) });
@@ -71,7 +77,7 @@ export function ClaimEditor({ form, sample, problems, today, door, onChange, onR
   const parts = byCategory(form.lines.map((l) => ({ category: l.category, amount: paiseOf(l.amount) })));
 
   return (
-    <div className="@container flex flex-col gap-4">
+    <fieldset disabled={props.busy} className="@container m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
       {sample ? (
         <Alert icon="Info">
           <div className="flex flex-col gap-0.5">
@@ -83,7 +89,7 @@ export function ClaimEditor({ form, sample, problems, today, door, onChange, onR
           </div>
         </Alert>
       ) : null}
-      {form.status === "rejected" && form.rejectionReason ? (
+      {(form.status === "rejected" || form.status === "draft") && form.rejectionReason ? (
         <Alert icon="MessageSquareWarning">
           <div className="flex flex-col gap-0.5">
             <AlertTitle>Why it was rejected</AlertTitle>
@@ -160,9 +166,10 @@ export function ClaimEditor({ form, sample, problems, today, door, onChange, onR
         </CardContent>
       </Card>
 
-      <ReceiptsEditor form={form} sample={sample} door={door} error={problems.receipts}
-        onRemove={(key) => onChange({ ...form, receipts: form.receipts.filter((r) => r.key !== key) })} onReceipt={onReceipt} />
-    </div>
+      <ReceiptsEditor form={form} door={props.door} error={problems.receipts}
+        picking={props.picking} pickError={props.pickError} onPick={props.onPick} onSkipPick={props.onSkipPick}
+        onRemove={(key) => onChange({ ...form, receipts: form.receipts.filter((r) => r.key !== key) })} />
+    </fieldset>
   );
 }
 
@@ -209,30 +216,10 @@ function LineRow(props: { line: LineForm; place: number; today: string; error?: 
 }
 
 /** The receipts of the editor: each file of the claim, and a button that asks the page to pick one more. */
-function ReceiptsEditor(props: { form: ClaimForm; sample: boolean; door: StudioDataDoor; error?: string; onRemove: (key: string) => void; onReceipt: (r: Receipt) => void }) {
-  const { form, door, error, onRemove, onReceipt } = props;
-  const [picking, setPicking] = useState(false);
-  const [pickError, setPickError] = useState<string | null>(null);
+function ReceiptsEditor(props: Pick<EditorProps, "form" | "door" | "picking" | "pickError" | "onPick" | "onSkipPick"> & { error?: string; onRemove: (key: string) => void }) {
+  const { form, door, error, onRemove, picking, pickError, onPick, onSkipPick } = props;
   const canPick = typeof door.pickFile === "function";
   const full = form.receipts.length >= MAX_RECEIPTS;
-  const pick = () => {
-    if (!door.pickFile || picking || full) return;
-    setPicking(true);
-    setPickError(null);
-    // No wait before the door call: the click of the member must reach the page at once, so the picker opens.
-    let asked: Promise<PickedFile | null>;
-    try {
-      asked = door.pickFile({ object: "claim", field: "receipts", accept: RECEIPT_TYPES });
-    } catch (e) {
-      asked = Promise.reject(e);
-    }
-    asked.then(
-      (file) => {
-        if (file) onReceipt({ key: newKey(), id: file.id, name: file.name, mime: file.mime, size: file.size });
-      },
-      (e: unknown) => setPickError(e instanceof Error && e.message ? e.message : "The file did not upload. Try again."),
-    ).finally(() => setPicking(false));
-  };
   const savedCount = form.receipts.filter((r) => !r.name).length;
   return (
     <Card>
@@ -265,9 +252,10 @@ function ReceiptsEditor(props: { form: ClaimForm; sample: boolean; door: StudioD
         {pickError ? <p role="alert" className="text-xs text-destructive">{pickError}</p> : null}
         {canPick ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button variant="secondary" size="sm" icon="Paperclip" loading={picking} disabled={picking || full} onClick={pick}>Add a receipt</Button>
+            <Button variant="secondary" size="sm" icon="Paperclip" loading={picking} disabled={picking || full} onClick={onPick}>Add a receipt</Button>
+            {picking ? <Button variant="ghost" size="sm" onClick={onSkipPick}>Skip this file</Button> : null}
             <span className="text-xs text-muted-foreground">
-              {full ? `A claim holds up to ${MAX_RECEIPTS} receipts.` : form.receipts.length > savedCount ? "A new receipt is kept when you save the claim." : ""}
+              {picking ? "You can save when the file is here, or skip it." : full ? `A claim holds up to ${MAX_RECEIPTS} receipts.` : form.receipts.length > savedCount ? "A new receipt is kept when you save the claim." : ""}
             </span>
           </div>
         ) : (

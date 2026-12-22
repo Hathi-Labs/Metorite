@@ -182,6 +182,9 @@ export default function dataTests({ test, expect }: TestKit): void {
     expect(paidProblems(form, "", "", TODAY)).toEqual({ paidOn: "Enter the day of the payment.", reference: "Enter the payment reference, such as the UTR number of the transfer." });
     expect(paidProblems(form, "2026-12-22", "UTR 1", TODAY).paidOn).toBe("The day of the payment cannot be after today.");
     expect(paidProblems(form, "2026-12-17", "UTR 1", TODAY).paidOn).toBe("The day of the payment cannot be before the approval.");
+    // An approver ahead of finance approved on the tomorrow of finance: today is still a day that can go.
+    expect(paidProblems({ decidedOn: "2026-12-22" }, TODAY, "UTR 1", TODAY)).toEqual({});
+    expect(paidProblems({ decidedOn: "2026-12-22" }, "2026-12-20", "UTR 1", TODAY).paidOn).toBe("The day of the payment cannot be before the approval.");
     expect(paidPlan(form, "2026-12-20", "ab", PRIYA)).toBe(null);
     expect(paidPlan({ ...form, status: "submitted" }, "2026-12-20", "UTR 1", PRIYA)).toBe(null);
     expect(paidPlan(form, "2026-12-20", " UTR HDFC0001 ", PRIYA)?.args).toEqual({

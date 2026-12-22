@@ -1,24 +1,29 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, Skeleton, StatTile, formatMoney,
   useMe,
 } from "@cc/ui/blocks";
-import type { Row, StudioDataDoor } from "@cc/ui/blocks";
+import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  approvePlan, changedSince, claimFormOf, claimRowOf, createdId, decisionBlock, formProblems, formTotal, linesOf, mayEdit, newClaim, NO_VIEWER_EDIT,
-  paidPlan, rejectPlan, savePlan, type ClaimForm, type ClaimRow, type Plan, type Receipt,
+  approvePlan, changedSince, claimFormOf, claimRowOf, createdId, decisionBlock, formProblems, formTotal, linesOf, mayEdit, newClaim, newKey,
+  NO_VIEWER_EDIT, paidPlan, rejectPlan, savePlan, type ClaimForm, type ClaimRow, type Plan,
 } from "./data";
 import { ClaimEditor, plural, rupees } from "./editor";
-import { STATUSES, dayText, isoDay, statusOf, summaryOf } from "./expense";
+import { MAX_RECEIPTS, RECEIPT_TYPES, STATUSES, dayText, isoDay, statusOf, summaryOf } from "./expense";
 import { copyOfSample, isSampleId, sampleForms, sampleRows } from "./samples";
 import { ClaimView } from "./view";
+
+/** The most pages that one read takes: 20 pages of 100 rows. */
+const MAX_PAGES = 20;
+/** The most rows that one read shows. A full read can leave more rows in the store, and the page then says so. */
+export const MAX_ROWS = MAX_PAGES * 100;
 
 /** The rows of a list action, page by page: the door serves at most 100 rows a call. */
 async function readAll(door: StudioDataDoor, action: string, args: Record<string, unknown> = {}): Promise<Row[]> {
   const out: Row[] = [];
-  for (let page = 0; page < 20; page += 1) {
+  for (let page = 0; page < MAX_PAGES; page += 1) {
     const rows = await door.read({ action, args: { ...args, limit: 100, offset: page * 100 } });
     out.push(...rows);
     if (rows.length < 100) break;
@@ -77,6 +82,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [slow, setSlow] = useState(false);
   const [changes, setChanges] = useState(0);
+  // A receipt that the page picks or uploads now. The save waits for it, so a claim never goes without its receipt.
+  const [picking, setPicking] = useState(false);
+  const [pickError, setPickError] = useState<string | null>(null);
+  // The number of the last pick. A pick that the member skipped or left has an older number, and its file is dropped.
+  const pickRun = useRef(0);
   // The test door of the Studio IDE writes to memory at once, with no card and no limit.
   const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
   const run = (plan: Plan) => {
@@ -181,12 +191,48 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const sample = !!open && isSampleId(open.form.id);
   const problems = open && tried ? formProblems(open.form, tried === "send", today, sample ? undefined : open.before) : {};
 
-  /** Leave the open claim. A change that is not saved asks first. */
-  const leave = (then: () => void) => (dirty && !sample ? setLeaving(() => then) : then());
+  /** Stop the wait for a receipt. Its file reaches no claim, also when the upload ends later. */
+  const dropPick = () => {
+    pickRun.current += 1;
+    setPicking(false);
+    setPickError(null);
+  };
 
-  /** A receipt that the member picked. The pick ends later, so it goes to the claim that is open now, in the editor. */
-  const addReceipt = (receipt: Receipt) => {
-    setOpen((o) => (o && o.mode === "edit" ? { ...o, form: { ...o.form, receipts: [...o.form.receipts, receipt] } } : o));
+  /** Leave the open claim. A change that is not saved, or a receipt that still uploads, asks first. */
+  const leave = (then: () => void) => {
+    const go = () => { dropPick(); then(); };
+    if ((dirty && !sample) || picking) setLeaving(() => go);
+    else go();
+  };
+
+  /** Ask the page for one receipt. The file goes to the claim that was open at the click, and to no other claim. */
+  const pickReceipt = () => {
+    if (!door.pickFile || picking || busy || !open || open.form.receipts.length >= MAX_RECEIPTS) return;
+    pickRun.current += 1;
+    const run = pickRun.current;
+    setPicking(true);
+    setPickError(null);
+    // No wait before the door call: the click of the member must reach the page at once, so the picker opens.
+    let asked: Promise<PickedFile | null>;
+    try {
+      asked = door.pickFile({ object: "claim", field: "receipts", accept: RECEIPT_TYPES });
+    } catch (e) {
+      asked = Promise.reject(e);
+    }
+    asked.then(
+      (file) => {
+        if (run !== pickRun.current) return;
+        setPicking(false);
+        if (!file) return;
+        const receipt = { key: newKey(), id: file.id, name: file.name, mime: file.mime, size: file.size };
+        setOpen((o) => (o && o.mode === "edit" ? { ...o, form: { ...o.form, receipts: [...o.form.receipts, receipt] } } : o));
+      },
+      (e: unknown) => {
+        if (run !== pickRun.current) return;
+        setPicking(false);
+        setPickError(e instanceof Error && e.message ? e.message : "The file did not upload. Try again.");
+      },
+    );
   };
 
   /** Read the list and the claim `id` again after a write, and show the claim. */
@@ -214,7 +260,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       return null;
     }
     const record = fresh.find((r) => String(r.id) === open.form.id) as Record<string, unknown> | undefined;
-    const now = record ? await readClaim(door, record) : null;
+    let now: ClaimForm | null = null;
+    try {
+      now = record ? await readClaim(door, record) : null;
+    } catch {
+      setNotice({ tone: "error", title: "The claim could not be checked", text: "Nothing is saved. Check the connection, then try again." });
+      return null;
+    }
     if (changedSince(open.before, now)) {
       setOpen(now ? { mode: "view", form: now, before: now } : null);
       setNotice({ tone: "error", title: "This claim changed. Check it, then try again.",
@@ -227,7 +279,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   };
 
   const save = async (send: boolean) => {
-    if (!open || busy || left <= 0) return;
+    if (!open || busy || picking || left <= 0) return;
     if (!myEmail) {
       setNotice({ tone: "error", title: "The claim is not saved", text: NO_VIEWER_EDIT });
       return;
@@ -323,16 +375,16 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   ) : open.mode === "edit" ? (
     <>
       <span role="status" className="hidden text-xs text-muted-foreground @[48rem]:inline">
-        {slow ? "Approve the change in the card under the app" : dirty && !sample ? "Not saved yet" : ""}
+        {slow ? "Approve the change in the card under the app" : picking ? "Waiting for the receipt" : dirty && !sample ? "Not saved yet" : ""}
       </span>
       {sample ? (
-        <Button variant="primary" size="sm" icon="Check" loading={busy} disabled={left <= 0} onClick={() => void save(false)}>Save as a new claim</Button>
+        <Button variant="primary" size="sm" icon="Check" loading={busy} disabled={picking || left <= 0} onClick={() => void save(false)}>Save as a new claim</Button>
       ) : open.form.status === "submitted" ? (
-        <Button variant="primary" size="sm" icon="Check" loading={busy} disabled={left <= 0} onClick={() => void save(true)}>Save changes</Button>
+        <Button variant="primary" size="sm" icon="Check" loading={busy} disabled={picking || left <= 0} onClick={() => void save(true)}>Save changes</Button>
       ) : (
         <>
-          <Button variant="secondary" size="sm" disabled={busy || left <= 0} onClick={() => void save(false)}>Save draft</Button>
-          <Button variant="primary" size="sm" icon="Send" loading={busy} disabled={left <= 0} onClick={() => void save(true)}>Send for approval</Button>
+          <Button variant="secondary" size="sm" disabled={busy || picking || left <= 0} onClick={() => void save(false)}>Save draft</Button>
+          <Button variant="primary" size="sm" icon="Send" loading={busy} disabled={picking || left <= 0} onClick={() => void save(true)}>Send for approval</Button>
         </>
       )}
     </>
@@ -362,6 +414,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           {notice.text ? <AlertDescription>{notice.text}</AlertDescription> : null}
         </div>
         <Button variant="ghost" size="icon-sm" icon="X" aria-label="Close the message" onClick={() => setNotice(null)} />
+      </div>
+    </Alert>
+  ) : null;
+
+  const cappedView = real.length >= MAX_ROWS ? (
+    <Alert icon="Info">
+      <div className="min-w-0">
+        <AlertTitle>Only the first 2,000 claims show</AlertTitle>
+        <AlertDescription>The app can hold more claims than one page reads. The counts, the tiles and the search cover these 2,000 only.</AlertDescription>
       </div>
     </Alert>
   ) : null;
@@ -492,6 +553,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {budgetView}
       {noticeView}
       {failedView}
+      {cappedView}
       {sampleBanner}
     </>
   );
@@ -603,7 +665,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           {open.mode === "edit" && open.form.id ? "Back to the claim" : backLabel}
         </Button>
         <span className="text-xs text-muted-foreground @[48rem]:hidden" role="status">
-          {slow ? "Approve the change in the card under the app" : ""}
+          {slow ? "Approve the change in the card under the app" : picking ? "Waiting for the receipt" : ""}
         </span>
       </div>
       {leaving ? (
@@ -611,7 +673,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
           <div className="flex min-w-0 flex-1 flex-col gap-2 @[48rem]:flex-row @[48rem]:items-center @[48rem]:justify-between">
             <div className="min-w-0">
               <AlertTitle>Leave without saving?</AlertTitle>
-              <AlertDescription>The changes to claim {open.form.number} are not saved, and they are lost when you leave. So are the receipts that you added.</AlertDescription>
+              <AlertDescription>The changes to claim {open.form.number} are not saved, and they are lost when you leave. So are the receipts that you added, and one that still uploads.</AlertDescription>
             </div>
             <div className="flex shrink-0 gap-2">
               <Button variant="ghost" size="sm" onClick={() => setLeaving(null)}>Keep editing</Button>
@@ -624,7 +686,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {noticeView}
       {open.mode === "edit" ? (
         <ClaimEditor form={open.form} sample={sample} problems={problems} today={today} door={door}
-          onChange={(form) => setOpen({ ...open, form })} onReceipt={addReceipt} />
+          busy={busy} picking={picking} pickError={pickError} onPick={pickReceipt} onSkipPick={dropPick}
+          onChange={(form) => setOpen((o) => (o ? { ...o, form } : o))} />
       ) : (
         <ClaimView form={open.form} sample={sample} today={today} door={door} block={block} busy={busy} canWrite={sample || left > 0}
           onApprove={approve} onReject={reject} onPaid={paid} />
