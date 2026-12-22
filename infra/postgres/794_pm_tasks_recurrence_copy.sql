@@ -41,8 +41,8 @@
 --   * The old code can make a copy between this file and the restart. That
 --     copy stays FALSE. The gap can be long: a refused release or a rollback
 --     leaves the old code on this schema. So the report also leaves out a task
---     that is newer than its live rule. Only a series that is made and then
---     stopped around such a gap still counts its unmarked copy.
+--     that is newer than its live rule. An unmarked copy counts again only
+--     when someone later stops its series, because then the rule is gone.
 --
 -- ── Row security ───────────────────────────────────────────────────────────
 --

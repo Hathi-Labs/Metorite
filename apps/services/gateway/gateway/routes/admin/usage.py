@@ -198,7 +198,8 @@ SELECT lower(m.author_email) AS email_key,
 #: The statement also leaves out a task that is newer than its live rule. A
 #: rule is always made after its first task, so such a task is a copy. This
 #: covers a copy that the old gateway made with no mark, between migration 794
-#: and the restart. The primary key of ``pm_recurrences`` serves the probe.
+#: and the restart. The probe reads the rules of the org only, by primary key
+#: or in one hash, as the planner picks.
 TASKS_SQL = """
 SELECT lower(t.created_by) AS email_key,
        COUNT(*) AS tasks,
