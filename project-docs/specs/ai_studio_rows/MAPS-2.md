@@ -4,7 +4,7 @@ Tier: HIGH
 
 Gate: AGENT-SAFE. The exception to CRX rule 6 (Q-MAPS-4), the route key and the flip of `MAPS_ROUTE_ORGS` are OWNER-GATE
 
-Task: 6250. Status (2026-12-12): open, spec only.
+Tasks: 6250 (slice A) and 6297 (slice B). Status (2026-12-22): built, dark behind `MAPS_ROUTE_ORGS`. The live call (done-when 11) waits for the key.
 
 ## What
 

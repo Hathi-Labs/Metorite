@@ -1985,19 +1985,24 @@ def test_the_file_rule_is_only_for_an_org_on_the_upload_flag(card_mode: None, mo
 
 def test_the_map_rule_is_the_one_text_and_names_the_parts_the_route_and_the_save() -> None:
     """STU-MAPS MAPS-1b D4 and MAPS-2 D10 (task 6432). ``_STUDIO_MAP_RULES`` is the text of the outside kit. Mutations:
-    write a second text in ``tool_packs.py``, drop a prop, or drop the ``longText`` field -> red."""
+    write a second text in ``tool_packs.py``, drop a prop, pass ``line`` with no ``result`` or drop ``longText`` -> red."""
     from acb_common.studio_map_rules import STUDIO_MAP_RULES
 
     rule = tp._STUDIO_MAP_RULES
     assert rule is STUDIO_MAP_RULES
     assert len(rule.split()) <= 80, "MAPS-1b D4: the rule holds at most 80 words"
     # The parts of the kit, with the two imports that the IMPORTS rule does not name.
-    for name in ("`@cc/ui/maps`", "`maplibre-gl`", "`MapView`", "`label`", "`height`", "`markers`", "`routes`",
+    for name in ("`@cc/ui/maps`", "`maplibre-gl`", "`MapView`", "`label`", "`height`", "`markers`",
                  "`fit=", "`onMarkerClick`", "{id, lat, lng, label}", "`geo` field"):
         assert name in rule, name
-    # The route of ``cc.maps.route``, through the hook of the kit, and the save shape of MAPS-2 D7.
-    assert "call `useRoute(points)`" in rule and "`RouteSummary`" in rule
-    for pair in ("`distance_m` in a `number`", "`duration_s` in a `duration`", "`line` in a `longText` field"):
+    # The route of ``cc.maps.route``, through the hook of the kit. The hook gives ``RouteState``, so the line is
+    # ``result.line``, and ``routes`` takes ``MapRoute[]``. A bare line in ``routes`` throws in the render.
+    for part in ("`useRoute(points)` gives `{result,error}`", '`routes={result?[{id:"route",line:result.line}]:[]}`',
+                 "`RouteSummary` with `result={result}`, and `error`"):
+        assert part in rule, part
+    # The save shape of MAPS-2 D7.
+    for pair in ("`result.distance_m` in a `number`", "`result.duration_s` in a `duration`",
+                 "`result.line` in a `longText` field"):
         assert pair in rule, pair
     assert "Never load a map script or a tile URL." in rule
 

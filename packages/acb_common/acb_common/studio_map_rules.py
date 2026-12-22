@@ -17,7 +17,8 @@ STUDIO_MAP_RULES = (
     "- MAPS. A file may also import `@cc/ui/maps` and its engine `maplibre-gl`. "
     "Show places with `MapView`. Give it `label`, `height` and `markers` of "
     "`{id, lat, lng, label}`, read from a `geo` field. `fit=\"markers\"` fits them, and `onMarkerClick` gets the id. "
-    "For a road route, call `useRoute(points)`, pass its `line` in `routes`, and show `RouteSummary`. "
-    "Save `distance_m` in a `number`, `duration_s` in a `duration` and `line` in a `longText` field. "
+    "For a road route, `useRoute(points)` gives `{result,error}`. "
+    "Pass `routes={result?[{id:\"route\",line:result.line}]:[]}`, show `RouteSummary` with `result={result}`, and `error`. "
+    "Save `result.distance_m` in a `number`, `result.duration_s` in a `duration` and `result.line` in a `longText` field. "
     "Never load a map script or a tile URL.\n"
 )

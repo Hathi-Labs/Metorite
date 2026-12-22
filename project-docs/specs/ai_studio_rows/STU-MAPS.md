@@ -776,10 +776,10 @@ cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/maps sr
 
 1b-iii is BUILT on the branch `maps-1b-iii` (task 6432). It holds D4, and D10 of MAPS-2.
 
-- **The one text.** `_STUDIO_MAP_RULES` in `tool_packs.py` is `STUDIO_MAP_RULES` of `acb_common/studio_map_rules.py`, by import. The outside kit holds the same text. It has 78 words, and its cap is 80.
+- **The one text.** `_STUDIO_MAP_RULES` in `tool_packs.py` is `STUDIO_MAP_RULES` of `acb_common/studio_map_rules.py`, by import. The outside kit holds the same text. It has 79 words, and its cap is 80.
 - **The gate.** `pack_rules` adds the block to `studio-code` when `STUDIO_CODE_FIRST_ORGS` and `MAPS_ORGS` both hold the org of the run. These two flags make the fact `studio_maps`, which opens the two map imports in the compile. A fault reads as off. The flag `CRM_MAP_ORGS` alone opens no rule.
 - **The two imports.** The IMPORTS rule of Mira lists each import that a file may have, and it names no map import. So the first line of the map rule opens `@cc/ui/maps` and `maplibre-gl`.
-- **The route.** The rule names the hook `useRoute`, which calls `cc.maps.route`. For an org off `MAPS_ROUTE_ORGS`, the hook answers an `error` with words, and the screen still compiles.
+- **The route.** The rule names the hook `useRoute`, which calls `cc.maps.route`. It gives the exact shape: the line is `result.line`, and `routes` takes `{id, line}` objects. For an org off `MAPS_ROUTE_ORGS`, the hook answers an `error` with words, and the screen still compiles.
 - **Not checked.** No live model built a screen with this rule. The rung 1 demo checks it after the flags flip.
 
 ---
