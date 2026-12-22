@@ -25939,7 +25939,8 @@ So one column is the smallest option.
 
 - For an org that the flag does not list, `approval=true` gives no mail. The read adds `FALSE`, so it never widens, and a typed `is:approval` pill shows no mail that it does not filter. The facets of such an org run no new statement and hold no `approval_mark` key.
 - A thread load (`thread_id`) ignores the parameter, so it keeps each message of the thread.
-- The facet `approval_mark` counts MAILS, as each other count of the facets does (APR-4 review, P3). It counts the mail of the view of the other counts, with `MARKED_MAIL_SQL`. So the count of the chip equals the total of the list that the chip opens. The chip shows its count only above 0 (`searchFilters.quickChipShows`), and it stays while it is on.
+- The facet `approval_mark` counts MAILS, as each other count of the facets does (APR-4 review, P3). It counts the mail of the view of the other counts, with `MARKED_MAIL_SQL`.
+- The chip counts and lists only received mail (APR-4 review 3). `MARKED_MAIL_SQL` holds the guard of `UNCATEGORIZED_SQL` (`core.NOT_OUTBOUND_SQL`), so sent, drafts and outbox stay out. The facets of "all" leave out sent mail, and the search of "all" keeps it. With the guard, the count of the chip equals the list total in each folder, and the chip does not show in Sent. The chip shows its count only above 0 (`searchFilters.quickChipShows`), and it stays while it is on.
 - The key `approval_mark` is a top-level key of the facets answer, never a key of `labels`. The chip does not add it to `CURATED_FACETS` (APR-4 review, P2). So a rule label "Approval" keeps its own chip, with the flag off and on, and the two chips can show together. Each chip takes its filter key as its React key.
 - `cache.features_hash` adds `approval=1` for a listed org, so a flip misses the My Day cache at once. Each other key keeps its bytes.
 

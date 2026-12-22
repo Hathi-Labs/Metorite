@@ -36,6 +36,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from gateway.routes.email.core import NOT_OUTBOUND_SQL
 from sqlalchemy import text
 
 #: The keyword of the mark on each step of the status path.
@@ -199,15 +200,20 @@ def match_carry(match: dict[str, Any] | None) -> dict[str, Any]:
 
 # ── The Approval quick filter of Email (APR-4, §26.4 items 5 to 7) ──────────
 
-#: The mail of a marked Needs Reply thread, over ``em``. The one place that
-#: names the read of the mark for a mail list. The list (``GET
+#: The RECEIVED mail of a marked Needs Reply thread, over ``em``. The one
+#: place that names the read of the mark for a mail list. The list (``GET
 #: /email/messages``) and the search (``GET /email/search``) add it for
-#: ``approval=true``. A mark on a thread with another status shows nowhere
-#: (§26.3 item 5). It reads the primary key of ``email_thread_status``.
+#: ``approval=true``, and :func:`facet_sql` counts it. A mark on a thread with
+#: another status shows nowhere (§26.3 item 5). It reads the primary key of
+#: ``email_thread_status``. The guard of ``core.UNCATEGORIZED_SQL``
+#: (``NOT_OUTBOUND_SQL``) leaves out sent, drafts and outbox. The facets of
+#: "all" leave out sent mail and the search of "all" keeps it, so with the
+#: guard the count equals the list total in each folder (APR-4 review 3).
 MARKED_MAIL_SQL = (
+    f"({NOT_OUTBOUND_SQL} AND "
     "EXISTS (SELECT 1 FROM email_thread_status apr"
     " WHERE apr.account_id = em.account_id AND apr.thread_id = em.thread_id"
-    " AND apr.status = 'NEEDS_REPLY' AND apr.approval_ask IS TRUE)"
+    " AND apr.status = 'NEEDS_REPLY' AND apr.approval_ask IS TRUE))"
 )
 
 #: The clause of ``approval=true`` for an org that the flag does not list.

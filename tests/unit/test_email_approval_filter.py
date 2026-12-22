@@ -4,8 +4,8 @@ Spec: ``email_app_master_plan.md`` §26.4 items 5 to 7 and §26.7 APR-4. The
 flag is ``EMAIL_APPROVAL_ASK_ORGS``, read only through
 ``approval_ask.approval_ask_on``.
 
-* ``GET /email/messages/facets`` gives the count ``approval`` only for a
-  listed org. For an org that is not listed, the statements and the answer
+* ``GET /email/messages/facets`` gives the count ``approval_mark`` only for
+  a listed org. For an org that is not listed, the statements and the answer
   are main's, byte for byte.
 * ``GET /email/messages`` and ``GET /email/search`` take ``approval=true``.
   For a listed org it keeps the mail of marked Needs Reply threads. For an
@@ -22,7 +22,7 @@ database, is ``test_email_approval_ask_r8.py``.
 
 Mutations this file catches (R7):
 
-* the facet reads or answers ``approval`` with the flag off ->
+* the facet reads or answers ``approval_mark`` with the flag off ->
   ``TestTheFacet.test_with_the_flag_off_the_facet_is_mains``;
 * the facet leaves out the count for a listed org ->
   ``TestTheFacet.test_the_control_a_listed_org_gets_the_count``;
@@ -150,6 +150,47 @@ async def capture(route: str, args: dict[str, Any]) -> dict[str, Any]:
     return {"statements": db.seen, "answer": answer}
 
 
+#: The head of the record file. :func:`write_record` writes it, with the base.
+RECORD_HEAD = '''"""The record of main for the APR-4 fences (task 6427). DO NOT EDIT.
+
+``test_email_approval_filter.write_record`` made it on base ``{base}``,
+before the APR-4 edit, with no ``approval`` parameter and the flag off. It
+holds the statements, the parameters and the answer of each read of
+``CASES``. With the flag off, and with no parameter, today's reads must
+equal it, byte for byte (§26.7 APR-4, the lane rule of task 6427).
+
+Make it again from a base sha, from the root of a checkout of the branch:
+
+    mkdir /tmp/apr4-base && git archive <sha> | tar -x -C /tmp/apr4-base
+    cp tests/unit/test_email_approval_filter.py /tmp/apr4-base/tests/unit/
+    (cd /tmp/apr4-base && uv run python -m tests.unit.test_email_approval_filter tests/unit/_email_before_apr4.py <sha>)
+    cp /tmp/apr4-base/tests/unit/_email_before_apr4.py tests/unit/
+
+Remove this file and the two tests that read it after the flag flips
+(APR-5 cleanup): ``TestTheFacet.test_with_the_flag_off_the_facet_is_mains``
+and ``TestTheFilter.test_without_the_parameter_the_reads_are_mains``.
+"""
+
+'''
+
+
+def write_record(path: str, base: str) -> None:
+    """Write the record of the code of this checkout to *path*. Run it on a
+    tree of the base, as the head of the record says."""
+    import asyncio
+    import pprint
+    from pathlib import Path
+
+    async def reads() -> dict[str, Any]:
+        return {name: await capture(route, args) for name, (route, args) in CASES.items()}
+
+    record = asyncio.run(reads())
+    Path(path).write_text(
+        RECORD_HEAD.format(base=base) + "MAIN = "
+        + pprint.pformat(record, width=100, sort_dicts=True) + "\n",
+        encoding="utf-8")
+
+
 @pytest.fixture
 def flag(monkeypatch):
     """Set ``EMAIL_APPROVAL_ASK_ORGS`` on the cached settings, and bind the
@@ -249,9 +290,10 @@ class TestTheFilter:
         main = _main(name)
         assert today != main
         assert MARKED_MAIL_SQL == (
+            "(LOWER(COALESCE(em.folder, '')) NOT IN ('sent', 'drafts', 'outbox') AND "
             "EXISTS (SELECT 1 FROM email_thread_status apr"
             " WHERE apr.account_id = em.account_id AND apr.thread_id = em.thread_id"
-            " AND apr.status = 'NEEDS_REPLY' AND apr.approval_ask IS TRUE)")
+            " AND apr.status = 'NEEDS_REPLY' AND apr.approval_ask IS TRUE))")
         filtered = [s for s in _sql(today) if MARKED_MAIL_SQL in s]
         assert len(filtered) == 2, "the count and the page"
         # Take the clause out, and the read is main's again.
@@ -340,3 +382,9 @@ class TestTheCacheKey:
         assert "approval=1" not in before.split(",")
         assert real(before.encode("utf-8")).hexdigest()[:16] == off
         assert after == (f"{before},approval=1" if before else "approval=1")
+
+
+if __name__ == "__main__":
+    import sys
+
+    write_record(sys.argv[1], sys.argv[2])

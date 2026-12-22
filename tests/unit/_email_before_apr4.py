@@ -1,10 +1,21 @@
 """The record of main for the APR-4 fences (task 6427). DO NOT EDIT.
 
-``test_email_approval_filter.capture`` made it on base ``1d6ab701ea``, before
-the APR-4 edit, with no ``approval`` parameter and the flag off. It holds the
-statements, the parameters and the answer of each read of ``CASES``. With
-the flag off, and with no parameter, today's reads must equal it, byte for
-byte (§26.7 APR-4, the lane rule of task 6427).
+``test_email_approval_filter.write_record`` made it on base ``1d6ab701ea``,
+before the APR-4 edit, with no ``approval`` parameter and the flag off. It
+holds the statements, the parameters and the answer of each read of
+``CASES``. With the flag off, and with no parameter, today's reads must
+equal it, byte for byte (§26.7 APR-4, the lane rule of task 6427).
+
+Make it again from a base sha, from the root of a checkout of the branch:
+
+    mkdir /tmp/apr4-base && git archive <sha> | tar -x -C /tmp/apr4-base
+    cp tests/unit/test_email_approval_filter.py /tmp/apr4-base/tests/unit/
+    (cd /tmp/apr4-base && uv run python -m tests.unit.test_email_approval_filter tests/unit/_email_before_apr4.py <sha>)
+    cp /tmp/apr4-base/tests/unit/_email_before_apr4.py tests/unit/
+
+Remove this file and the two tests that read it after the flag flips
+(APR-5 cleanup): ``TestTheFacet.test_with_the_flag_off_the_facet_is_mains``
+and ``TestTheFilter.test_without_the_parameter_the_reads_are_mains``.
 """
 
 MAIN = {'facets_all': {'answer': {'folder': 'all',

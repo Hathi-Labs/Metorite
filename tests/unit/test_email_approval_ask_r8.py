@@ -44,7 +44,10 @@ Mutations this file catches (R7):
   filter (§26.3 item 5, the APR-3 review) ->
   ``test_a_mark_on_a_closed_thread_shows_nowhere``;
 * the facet counts threads, not mails (the APR-4 review, P3) ->
-  ``test_the_facet_counts_the_mails_of_a_marked_thread``.
+  ``test_the_facet_counts_the_mails_of_a_marked_thread``;
+* the count or the filter takes the member's own sent reply, so the chip of
+  "all" differs from its list, or the chip shows in Sent (APR-4 review 3) ->
+  ``test_the_chip_counts_and_lists_only_received_mail``.
 
 Run::
 
@@ -820,18 +823,18 @@ def _member(db) -> Any:
     )
 
 
-async def _email_reads(db, user: Any, box: str) -> dict[str, Any]:
+async def _email_reads(db, user: Any, box: str, folder: str = "INBOX") -> dict[str, Any]:
     """The facets of the mailbox, its list and its search with and without
-    ``approval=true``, as the member, with the real statements."""
+    ``approval=true``, in *folder*, as the member, with the real statements."""
     from gateway.routes.email.transport import messages, search
 
     from tests.unit.test_email_approval_filter import _list_args, _search_args
 
-    list_args = _list_args(account_id=box, folder="INBOX", collapse=False, user=user)
-    search_args = _search_args(account_id=box, folder="inbox", user=user)
+    list_args = _list_args(account_id=box, folder=folder, collapse=False, user=user)
+    search_args = _search_args(account_id=box, folder=folder.lower(), user=user)
     async with _as_member(db, db.org_b):
         return {
-            "facets": await messages.message_facets(account_id=box, folder="INBOX", user=user),
+            "facets": await messages.message_facets(account_id=box, folder=folder, user=user),
             "list": await messages.list_messages(**list_args),
             "list_approval": await messages.list_messages(**list_args, approval=True),
             "search": await search.search_messages(**search_args),
@@ -961,3 +964,31 @@ async def test_the_facet_counts_the_mails_of_a_marked_thread(db, monkeypatch) ->
     assert _threads(reads["search_approval"]) == {ask}
     assert reads["list_approval"]["total"] == 3
     assert reads["facets"]["total"] == 5
+
+
+async def test_the_chip_counts_and_lists_only_received_mail(db, monkeypatch) -> None:
+    """APR-4 review 3: the facets of "all" leave out sent mail, and the search
+    of "all" keeps it (``folder_scope(include_sent=True)``). So the mark reads
+    received mail only, with the guard of ``core.UNCATEGORIZED_SQL``. A
+    marked thread with 2 inbox mails and 1 sent reply gives 2 in "all" for
+    the facet, the search and the list, and 0 in Sent. The control: the
+    plain search of "all" has the sent reply."""
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    now = datetime.now(UTC)
+    ask = _waiting(db, box, "Approve PO 7781", now - timedelta(hours=2), mark=True)
+    _more_mail(db, box, ask, 1, now - timedelta(hours=2))
+    sent = _reply(db, box, ask)
+    _flag(monkeypatch, db.org_b)
+    user = _member(db)
+
+    every = await _email_reads(db, user, box, folder="all")
+    assert every["facets"]["approval_mark"] == 2
+    assert every["search_approval"]["total"] == 2
+    assert every["list_approval"]["total"] == 2
+    assert sent not in {str(e["id"]) for e in every["search_approval"]["emails"]}
+    assert sent in {str(e["id"]) for e in every["search"]["emails"]}
+
+    in_sent = await _email_reads(db, user, box, folder="Sent")
+    assert in_sent["facets"].get("approval_mark") == 0
+    assert in_sent["search_approval"]["total"] == 0
+    assert in_sent["list_approval"]["total"] == 0
