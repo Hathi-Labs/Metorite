@@ -1145,7 +1145,7 @@ SHARD_CHECK = "Every shard passed"
 REPORTS_CHECK = "Each shard left its report"
 #: The pytest command of the `test` job before CIV-4c. No flag may go.
 #: CIV-4d: PYTEST_PATHS is `tests/unit/`, the default of the input `paths`.
-UNIT_FLAGS = "uv run python -m pytest $PYTEST_PATHS -x -v --reruns 1 $(python3 scripts/fences.py pytest-ignore)"
+UNIT_FLAGS = "PYTHONHASHSEED=0 uv run python -m pytest $PYTEST_PATHS -x -v --reruns 1 -n 4 --dist loadfile $(python3 scripts/fences.py pytest-ignore)"
 #: The split flags of pr-check's unit shards (CIV-4d).
 SPLIT_FLAGS = (
     "--splits {n} --group ${{{{ matrix.shard }}}} --splitting-algorithm duration_based_chunks"
@@ -1459,9 +1459,13 @@ def test_the_shard_step_uses_the_split_of_pr_check(pr_check: dict) -> None:
         assert flag in run and flag in pr_run, flag
     assert "--splits " in pr_run
     assert (WORKFLOW.parents[2] / ".test_durations").is_file(), "pytest-split reads .test_durations"
-    # CIV-4e-2: pr-check's shards run 4 pytest-xdist workers, one file at a
-    # time each. The batch shards of unit-batch.yml do not use xdist yet.
-    assert "-n 4 --dist loadfile" in pr_run
+    # CIV-4e-2 and CIV-4f: the shards of both workflows run 4 pytest-xdist
+    # workers, one file at a time each. One process took up to 41 of the 45
+    # minutes of a batch shard on 2026-12-22. The hash seed gives each worker
+    # the same test ids, or xdist refuses to run.
+    for text in (run, pr_run):
+        assert "-n 4 --dist loadfile" in text
+        assert "PYTHONHASHSEED=0 uv run python -m pytest" in text
 
 
 def test_the_batch_shards_never_take_the_name_of_a_pr_check_shard() -> None:

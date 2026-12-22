@@ -585,6 +585,7 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 | 4e-5 | 2 | AGENT-SAFE | **BUILT 2026-11-30** (task 4501). A sharper selection. The CIV-32 repair works across a merge of main |
 | 4e-6 | – | OWNER-GATE (money) | A paid runner plan or larger runners |
 | 4e-7 | – | OWNER-GATE (D176 tier change) | Move the two 50,000-row perf tests of `test_studio_objects_batch_r8.py` (558 s and 286 s) to the batch and release tier |
+| 4f | 1 | AGENT-SAFE, HIGH | BUILT 2026-12-22 (task 6476). The batch shards of `unit-batch.yml` run `-n 4 --dist loadfile` with `PYTHONHASHSEED=0`, as pr-check does. Shard 2 had taken up to 41 of its 45 minutes in one process. Fence: `test_deploy_pipeline.py`. |
 
 **Names that must stay stable.** A slice must not change these names:
 
@@ -657,8 +658,8 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
 - `scripts/pytest_only_selected.py` keeps its two variables in an xdist
   controller. Each worker reads the list and then takes them out. Before this
   change, each worker would collect the whole tree.
-- The step keeps no `-x`, as before. One run reports every failure. The batch
-  shards and deploy.yml do not change.
+- The step keeps no `-x`, as before. One run reports every failure. CIV-4e-2
+  did not change the batch shards. CIV-4f did that later.
 - Run 46780912865 failed
   `test_agent_limit_alerts_r8.py::TestOneBell::test_two_concurrent_first_reports_send_one_bell`
   with "Connect call failed ('127.0.0.1', 5432)". The test sends two requests

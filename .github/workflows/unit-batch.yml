@@ -307,12 +307,18 @@ jobs:
       # (2026-10-19): the process fences are advisory, so they must not hold
       # the release, and a timing flake gets one rerun. The safety fences
       # still gate here. PYTEST_PATHS is `tests/unit/` in deploy.yml.
+      #
+      # CIV-4f (task 6476). `-n 4 --dist loadfile` and PYTHONHASHSEED=0, as in
+      # pr-check (CIV-4e-2): the runner has 4 vCPU. One process took up to 41 of
+      # the 45 minutes on 2026-12-22 (shard 2). The hash seed gives each worker
+      # the same test ids. Fence: test_deploy_pipeline.py.
       - name: Run unit tests (this shard)
         env:
           PYTEST_PATHS: ${{ inputs.paths }}
         run: |
           set -f
-          uv run python -m pytest $PYTEST_PATHS -x -v --reruns 1 \
+          PYTHONHASHSEED=0 uv run python -m pytest $PYTEST_PATHS -x -v --reruns 1 \
+            -n 4 --dist loadfile \
             $(python3 scripts/fences.py pytest-ignore) \
             --splits 8 --group ${{ matrix.shard }} \
             --splitting-algorithm duration_based_chunks \
