@@ -178,14 +178,31 @@ test("a switch to the phone layout and back keeps the screen running and what th
   await expect(frame.locator("[data-in]")).toHaveValue("half a note");
 });
 
+/** The nonce that the SDK of the screen's frame holds (`var NONCE = "..."` of `buildScreenSdk`). */
+const nonceOf = (page: Page) => page.locator("#c-notes iframe").evaluate((f) => {
+  const m = /var NONCE = "([0-9a-f]+)"/.exec(f.getAttribute("srcdoc") ?? "");
+  return m ? m[1] : "";
+});
+
 test("with no moveBefore, a switch mounts a fresh frame and shows no false refusal", async ({ page }) => {
   await open(page);
   await frameOf(page);
+  const before = await nonceOf(page);
+  expect(before).not.toBe("");
   await turn(page, true, true);
   // The beat limit of a frame is 9 s, so a refusal of the old frame would show by now.
   await page.waitForTimeout(11_000);
   await expect(page.locator("#c-notes")).not.toContainText(REFUSAL);
   const fresh = await frameOf(page);
+  // PR 4764 review P1: the fresh frame has a new nonce. A late `left` of the moved frame, which Chromium can deliver
+  // with no usable source, names the old nonce, and the bridge refuses it. With the old nonce kept, it stops the
+  // fresh frame. Mutation: drop `setNonce` in CustomScreen -> red here.
+  expect(await nonceOf(page)).not.toBe(before);
+  await page.evaluate((nonce) => {
+    window.postMessage({ __ccsdk: true, event: "left", slug: "c-notes", mode: "screen", nonce }, "*");
+  }, before);
+  await page.waitForTimeout(2_000);
+  await expect(page.locator("#c-notes")).not.toContainText(REFUSAL);
   await fresh.locator("[data-go]").click();
   await expect(fresh.locator("[data-out]")).toHaveAttribute("data-out", "!");
 });
