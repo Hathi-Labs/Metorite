@@ -20,6 +20,7 @@ import subprocess
 import sys
 import uuid
 from datetime import timedelta
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -281,8 +282,9 @@ async def test_r8_at_most_30_fetches_start_in_a_minute(box, monkeypatch) -> None
     await _go(w, files=35)
     await _go(w)  # a restart, with no time between the two
     assert len(starts) == 40 and got.calls == [f"f{n}" for n in range(40)]
-    assert all(b - a >= bf.SPACING_S for a, b in zip(starts, starts[1:], strict=False))
-    assert all(b - a >= 60 for a, b in zip(starts, starts[30:], strict=False))
+    # A float of the fake clock can miss the last digit.
+    assert all(b - a > bf.SPACING_S - 1e-6 for a, b in pairwise(starts))
+    assert all(b - a > 60 - 1e-6 for a, b in zip(starts, starts[30:], strict=False))
     assert _status(w, ids[-1], picture) == ["done", "skipped"]
 
 

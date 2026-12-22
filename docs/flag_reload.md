@@ -1399,6 +1399,11 @@ empty. Empty queues no job, writes no row and keeps the route as before. Only
 the storage meter reads the table then. The job also needs `JOB_QUEUE`. A switch-off keeps the stored rows, and
 no read serves them.
 
+The flag also opens the pass over the files of older mail (§5.2, MIQ-3, task
+5657). An operator starts it with `scripts/backfill_email_attachment_texts.py`,
+and no job does. A run for an org that the flag does not hold exits with 2.
+⚠️ A run reads the flag at its start only. End the process to stop it.
+
 Its one reader is
 `acb_common.email_attachment_text_flag.email_attachment_text_on`. Each sync
 cycle, each job and each request ask it, so a reload applies to the next one.
