@@ -50,9 +50,12 @@ type relay struct {
 	name    string
 	greeted bool // the gateway took `connected` of this connection
 
-	mu       sync.Mutex
-	held     []batch // deliveries that the gateway did not take, oldest first
-	holding  bool
+	mu      sync.Mutex
+	held    []batch // deliveries that the gateway did not take, oldest first
+	holding bool
+	// back closes when WhatsApp is there again after a hold. It is nil when no
+	// hold ran since the last connection.
+	back     chan struct{}
 	tries    int
 	calmFrom time.Time
 	breaks   []time.Time
@@ -131,6 +134,7 @@ func (r *relay) onEvent(evt any) (ok bool) {
 		r.paired(e.ID.String())
 	case *events.Connected:
 		r.forgetGroups()
+		r.endHold()
 		r.state.connected(true)
 		r.log.Print("a device connected")
 		if r.onConnected != nil {
@@ -485,6 +489,9 @@ func (r *relay) hold(b *batch) {
 		return
 	}
 	r.holding = true
+	if r.back == nil {
+		r.back = make(chan struct{})
+	}
 	if time.Since(r.calmFrom) > calmAfter {
 		r.tries = 0
 	}
@@ -526,6 +533,25 @@ func (r *relay) waitForGateway() {
 		r.state.failed("whatsapp_connect")
 		r.end("disconnected")
 	}
+}
+
+// endHold lets the voice notes of a hold go. An event of the connection before
+// the hold may come late, so a hold that still runs keeps them.
+func (r *relay) endHold() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.back != nil && !r.holding {
+		close(r.back)
+		r.back = nil
+	}
+}
+
+// afterHold gives a channel that closes when WhatsApp is there again. It is
+// nil when the note does not have to wait.
+func (r *relay) afterHold() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.back
 }
 
 // sendHeld gives the held batches to the gateway, and ends the hold when it

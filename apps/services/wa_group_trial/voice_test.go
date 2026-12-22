@@ -18,6 +18,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -458,7 +459,8 @@ func TestTheNotesOfADeviceHaveALimit(t *testing.T) {
 	}
 }
 
-// A message that waited in a hold asks for its note after the hold too.
+// A message that waited in a hold asks for its note after the hold too, and
+// only when WhatsApp is there again: whatsmeow needs the connection for it.
 func TestANoteOfAHeldMessageIsFetched(t *testing.T) {
 	d := newDoor(t, 503)
 	d.ask = []string{noteID}
@@ -466,7 +468,35 @@ func TestANoteOfAHeldMessageIsFetched(t *testing.T) {
 	b.device.download = gives("x")
 	b.pause = func(int) time.Duration { d.answer.Store(200); return time.Millisecond }
 	b.onEvent(groupEvent(aNote()))
+	eventually(t, "the end of the hold", func() bool { return strings.HasSuffix(b.device.did(), " connect") && len(d.got()) == 2 })
+	time.Sleep(30 * time.Millisecond)
+	if got := b.device.did(); strings.Contains(got, "download") || len(d.spoke()) != 0 || len(b.gateway.voice) != 0 {
+		t.Fatalf("the note did not wait for WhatsApp: %s", got)
+	}
+	b.onEvent(&events.Connected{})
 	eventually(t, "the note", func() bool { return len(d.spoke()) == 1 })
+	b.idle(t)
+	if b.afterHold() != nil {
+		t.Error("the hold did not end")
+	}
+}
+
+// The stop of a group counts after the download too.
+func TestAGroupThatStopsDuringTheDownloadSendsNoAudio(t *testing.T) {
+	d := newDoor(t, 200)
+	d.ask = []string{noteID}
+	b := newBench(t, d.URL)
+	b.device.download = func(context.Context, whatsmeow.DownloadableMessage) ([]byte, error) {
+		b.groups.Lock()
+		defer b.groups.Unlock()
+		b.stopped[testGroup.String()] = true
+		return []byte("x"), nil
+	}
+	b.onEvent(groupEvent(aNote()))
+	b.idle(t)
+	if n := b.counts(); len(d.spoke()) != 0 || n.LastVoiceError != "group_stopped" {
+		t.Errorf("%d notes passed, and the counts are %+v", len(d.spoke()), n)
+	}
 }
 
 // The media client of whatsmeow reads a file whole. The limit is on the bytes
