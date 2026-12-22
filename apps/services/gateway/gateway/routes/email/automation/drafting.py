@@ -4150,9 +4150,15 @@ async def upsert_draft(
         # Task 6416 fix round 7: a save that keeps the body is the narrowed
         # held send, whose text is a live read. Under the flag its dedupe
         # reads the signature in the forms of such a read.
-        body = _signed_draft(
-            await _account_forms(db, req.account_id), req.body,
-            spaced=req.keep_body and draft_stale_body_on(getattr(user, "organization_id", None)))
+        # The keyword goes only when it is True, so a flag-off call is
+        # main's two-argument call (test fakes of _signed_draft take two).
+        spaced = bool(
+            req.keep_body
+            and draft_stale_body_on(getattr(user, "organization_id", None)))
+        forms = await _account_forms(db, req.account_id)
+        body = (
+            _signed_draft(forms, req.body, spaced=True) if spaced
+            else _signed_draft(forms, req.body))
         if req.from_chat:
             # §21 fix round 3: the signature can carry NBSP or a line-end
             # space ("-- "). A chat draft keeps none, so its send is clean.
