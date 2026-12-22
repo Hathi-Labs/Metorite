@@ -30,7 +30,7 @@ _NOISE = re.compile(
 #: label sign only when the number ends its part: "3 done - 2 open" holds no label.
 _LABELLED = re.compile(rf"\(\s*({_NUM})(?:\s+tasks?)?\s*\)|\s-\s*({_NUM})(?=\s*(?:$|[.,:;|]))", _FLAGS)
 _STATE_WORD = (r"(?:open|remaining|left|pending|outstanding|unfinished|incomplete|to[ -]?do"
-               rf"|in[ -]progress|in review|not\s+\w+|{_DONE})")
+               rf"|in[ -]progress|in review|not\s+\w+|{_DONE})\b")
 #: "of the 5", "out of 5" and the "/5" of "3/5": a total, not the count of a state. The 2
 #: of "1 of the 2 open tasks" is a state count, so it is no total.
 _OF_TOTAL = re.compile(
@@ -115,11 +115,15 @@ def read(text: str) -> tuple[dict[str, list[int]], set[int], set[int]]:
     text = _NOISE.sub(" ", _flat_tables((text or "").translate(_PLAIN)))
     text = _LABELLED.sub(lambda m: f" = {m.group(1) or m.group(2)} ; ", text)
     totals = {_value(n) for n in _OF_TOTAL.findall(text)}
-    # The first "N tasks" is the size of the project, when no state comes before it. So
-    # "Done: 3 tasks" and "3 done, 2 open. You own 2 tasks: ..." give no total.
+    # The first "N tasks" is the size of the project, unless a state labels it ("Done: 3
+    # tasks") or a count comes before it ("3 done, 2 open. You own 2 tasks: ..."). A state
+    # word alone does not stop it: "It is open in the app. It has 5 tasks, ...".
     first = _N_TASKS.search(text)
-    if first and not re.search(rf"\b{_STATE_WORD}", text[:first.start()], re.IGNORECASE):
-        totals.add(_value(first.group(1)))
+    if first:
+        before = text[:first.start()]
+        if not re.search(rf"\b{_STATE_WORD}[\s:=|-]*$", before, re.IGNORECASE) and not any(
+                read(before)[0].values()):
+            totals.add(_value(first.group(1)))
     text = _OF_TOTAL.sub(" ", text)
     totals |= {_value(a or b) for a, b in _SAID_TOTAL.findall(text)}
     toks: list[Token] = [(str(m.lastgroup), m.group()) for m in _TOKEN.finditer(text)]
