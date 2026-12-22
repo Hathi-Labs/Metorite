@@ -189,7 +189,7 @@ It needs five things:
 - The group has an active payer: the member of the newest import whose member is active, else the admin who linked it from Connect WhatsApp (D-TCH-11a).
 - The company has credits.
 
-Check `team_chats.insights_end` for the `reason`. When each member who added a file has left, and no admin linked the group, the job does not read it. An admin adds a file or links the group, and it goes on.
+Check `team_chats.insights_end` for the `reason`. When each member who added a file has left, and the admin who linked the group has left too or there is no such admin, the job does not read it. An admin adds a file or links the group, and it goes on.
 
 **A live group and the cap of the day.** A group that is linked from Connect WhatsApp never ends. So the job calls the model each day for each busy group. Only the cap of the org bounds that cost: 100 calls in a UTC day (`gateway/jobs/daily_cap.py`). At the cap, the job ends with the reason `daily_cap` before the call. The cursor of the group does not move, so the next day reads the same messages.
 

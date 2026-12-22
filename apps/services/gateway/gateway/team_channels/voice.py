@@ -10,9 +10,11 @@ Spec: ``project-docs/specs/team_chats.md`` §7.11. The door
 is decoded or read.
 
 1. A session: the device, the open link, a note that nobody tried, a payer.
-2. The decode, in a confined child (``acb_skills.voice_note``).
-3. The cap of the day, :data:`NOTES_A_DAY` for each org.
-4. A session: the claim. The flag, the device and the link are asked again.
+2. The cap of the day, :data:`NOTES_A_DAY` for each org. It comes before the
+   decode, so a flood of bad notes takes no place from the other orgs.
+3. The decode, in a confined child (``acb_skills.voice_note``).
+4. A session: the claim. The flag, the device, the link and the payer are asked
+   again.
 5. The ONE paid call, billed to the payer (D-TCH-14). There is no retry.
 6. A session: the flag, the device and the link once more, then the words.
 
@@ -70,19 +72,26 @@ async def asked(db: Any, org: str, channel_id: str,
     a note with the id of an older one, and the older row stays. The gateway
     asks only when the row is of the same sender, by the rule of an edit
     (``ingest._EDIT_SQL``). Else the words of one person stand under the name
-    of another one.
+    of another one. The answer holds ids only. So an id that two persons of one
+    batch use is asked for by neither.
     """
     notes = list(notes)
     if not notes or not team_chats_voice_allowed(org) or not _wired():
         return []
     rows = await ingest.voice_wanted(db, channel_id, SOURCE, [key for key, _, _ in notes])
-    nobody = (None, None)
-    wanted = [key for key, sender_id, phone in notes
-              if (sender_id and rows.get(key, nobody)[0] == sender_id)
-              or (phone and rows.get(key, nobody)[1] == phone)]
-    if not wanted or await payer.payer_of(db, channel_id) is None:
+    for key, sender_id, phone in notes:
+        row = rows.get(key, (None, None))
+        if not ((sender_id and row[0] == sender_id) or (phone and row[1] == phone)):
+            rows.pop(key, None)
+    if not rows or await payer.payer_of(db, channel_id) is None:
         return []
-    return list(dict.fromkeys(wanted))
+    try:
+        if await daily_cap.used(CAP, org, daily_cap.utc_date()) >= NOTES_A_DAY:
+            return []
+    except Exception as exc:  # no count, no audio: `take` would refuse it too
+        _log.warning("team_chats.voice_cap_unavailable", error=type(exc).__name__)
+        return []
+    return list(dict.fromkeys(key for key, _, _ in notes if key in rows))
 
 
 async def _channel(db: Any, org: str, body: dict[str, Any]) -> str | None:
@@ -115,6 +124,18 @@ async def _transcribe(member: str, wav: bytes) -> tuple[str, str]:
     return ("done", words) if words else ("empty", "")
 
 
+async def _decoded(body: dict[str, Any]) -> voice_note.Wav:
+    """The audio of *body* as WAV. The body gives its audio away here, so the
+    memory holds the note once."""
+    raw = body.pop("audio")
+    try:
+        note = await asyncio.to_thread(base64.b64decode, raw, validate=True)
+    except (binascii.Error, ValueError):
+        raise voice_note.NoteRefused("bad") from None
+    del raw
+    return await asyncio.to_thread(voice_note.to_wav, note)
+
+
 async def take(org: str, body: dict[str, Any]) -> tuple[str, dict[str, int]]:
     """Take one body of the door. Gives a fixed code and counts for its log
     line. A fault of the database goes to the caller."""
@@ -134,36 +155,32 @@ async def take(org: str, body: dict[str, Any]) -> tuple[str, dict[str, int]]:
     if not _wired():
         return "no_speech_service", {}
 
-    # The body gives its audio away here, so the memory holds the note once.
-    raw = body.pop("audio")
-    refused = None
     try:
-        note = await asyncio.to_thread(base64.b64decode, raw, validate=True)
-        del raw
-        wav = await asyncio.to_thread(voice_note.to_wav, note)
-        del note
+        if not await daily_cap.reserve(CAP, org, daily_cap.utc_date(), NOTES_A_DAY):
+            return "daily_cap", {}
+    except Exception as exc:  # no count, no decode and no paid call
+        _log.warning("team_chats.voice_cap_unavailable", error=type(exc).__name__)
+        return "cap_unavailable", {}
+
+    try:
+        wav = await _decoded(body)
     except voice_note.NoteUnavailable:
         return "no_decoder", {}
     except voice_note.NoteRefused as exc:
         refused = "too_long" if exc.code == "too_long" else "failed"
-    except (binascii.Error, ValueError):
-        refused = "failed"
-    if refused is not None:
         async with tenant_session(org) as db:
             if await _channel(db, org, body) == cid:
                 await ingest.move_voice(db, cid, SOURCE, key, was=None, to=refused)
         return f"note_{refused}", {}
 
-    try:
-        if not await daily_cap.reserve(CAP, org, daily_cap.utc_date(), NOTES_A_DAY):
-            return "daily_cap", {}
-    except Exception as exc:  # no count, no paid call
-        _log.warning("team_chats.voice_cap_unavailable", error=type(exc).__name__)
-        return "cap_unavailable", {}
-
     async with tenant_session(org) as db:
-        if await _channel(db, org, body) != cid or not await ingest.move_voice(
-                db, cid, SOURCE, key, was=None, to="working"):
+        if await _channel(db, org, body) != cid:
+            return "not_claimed", {}
+        # The member may have left during the decode. No such member, no call.
+        member = await payer.payer_of(db, cid)
+        if member is None:
+            return "no_payer", {}
+        if not await ingest.move_voice(db, cid, SOURCE, key, was=None, to="working"):
             return "not_claimed", {}
     state, words = await _transcribe(member, wav.data)
     async with tenant_session(org) as db:

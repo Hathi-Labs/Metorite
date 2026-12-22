@@ -584,12 +584,15 @@ SELECT source_key, sender_id, sender_address
    AND source_key = ANY(CAST(:keys AS text[]))
    AND kind = 'voice'
    AND body = ''
+   AND NOT edited
    AND voice_state IS NULL
 """
 
 #: One step of a voice note (``team_chats.md`` §7.11 item 4). The row lock of
 #: the UPDATE lets one caller take a step, so a note is paid for once. An edit
-#: and a delete clear the state, so the words of the audio never follow them.
+#: and a delete clear the state, so the words of the audio never follow them. An
+#: edited note never starts again: an edit to an empty text would else let its
+#: sender make the org pay for the same note twice.
 _VOICE_SQL = f"""
 UPDATE team_channel_messages
    SET voice_state = CAST(:to AS text), body = CAST(:body AS text)
@@ -599,6 +602,7 @@ UPDATE team_channel_messages
    AND source_key = CAST(:key AS text)
    AND kind = 'voice'
    AND body = ''
+   AND NOT edited
    AND voice_state IS NOT DISTINCT FROM CAST(:was AS text)
 """
 
