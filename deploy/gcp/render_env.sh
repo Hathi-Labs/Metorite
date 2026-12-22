@@ -423,6 +423,17 @@ if [ "$demo_ai" != off ]; then
     || note "the demo AI is $demo_ai, but the secret $prefix-cc-org-key is missing. Every AI call fails until a person adds it (DEMO_PLAYGROUND.md §5)."
   note "the demo AI is $demo_ai: the AI lists name Kaveri only, and the Router hop and the job worker serve every org of the box"
 fi
+# The chat summaries of production (task 6439, Ishaan 2026-12-22, D270): ON
+# only for the org ids that the metadata key aroh-chat-summary-orgs names.
+# infra.sh always writes the key, and `none` or no key is OFF. org_ids
+# refuses "*", so this path never turns the summaries on for every org. The
+# summary job spends the AI credits of each listed org with no request of a
+# member. 🔴 OWNER ONLY: an org goes on the list only after a named approver
+# on task 6305. The demo AI org of the test path above joins the list once,
+# so the demo path renders as before.
+chat_summary_orgs="$(org_ids aroh-chat-summary-orgs)" || exit 1
+chat_summary_orgs="$(with_org "$chat_summary_orgs" "$demo_ai_orgs")"
+[ -z "$chat_summary_orgs" ] || note "the chat summaries are on for: $chat_summary_orgs"
 # Sign-up is or was on (task 6336). Three sources say so: the key, the marker
 # and the tenant database (signup_db above). The database outlives a rebuilt
 # VM, and a `yes` there writes the marker again. The marker stays when sign-up
@@ -483,6 +494,7 @@ declare -A var=(
   [DEMO_ON]="$demo_on"
   [DEMO_AI_ON]="$demo_ai_on"
   [DEMO_AI_ORGS]="$demo_ai_orgs"
+  [CHAT_SUMMARY_ORGS]="$chat_summary_orgs"
   [VERTEX_PROJECT]="$vertex_project"
   [VERTEX_LOCATION]="$vertex_location"
   [LINK_DOWNLOAD_ON]="${link_download:-false}"
