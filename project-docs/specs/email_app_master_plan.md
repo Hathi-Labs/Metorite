@@ -1,6 +1,6 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. APR-3 (task 6426) is built dark on branch `aroh-apr3-mt-8da37fa8`, not merged. APR-4 and APR-5 are not built, and `EMAIL_APPROVAL_ASK_ORGS` (empty) keeps all of it dark. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
+> **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark, and APR-4 (task 6427) is built dark on branch `aroh-apr4-mt-9a90e20a`, not merged. APR-5 is not done, and `EMAIL_APPROVAL_ASK_ORGS` (empty) keeps all of it dark. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
 
 > **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Built on branch `chatfix-6226-parked-approve`, not merged. It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
 
@@ -25766,7 +25766,9 @@ A skip in the R8 file is a fail.
 
 **Status.** Specified 2026-12-21, and verified against code at `origin/main` `30047d763f`. PR 4722 (`d05ad6b0a1`) merged APR-2 (task 6425) dark, with migration 789 (`email_thread_status.approval_ask`). It adds the flag, the reader `approval_ask.approval_ask_on`, the question and the writer. It also adds 14 eval cases and the 8 rule-match twins `ap01rm` to `ap08rm`.
 
-APR-3 (task 6426) is built dark on branch `aroh-apr3-mt-8da37fa8` on 2026-12-21, not merged. It builds §26.4 items 1 to 4: the read order, the cut, the fact, the why line and the weight. APR-4 and APR-5 are not built. `EMAIL_APPROVAL_ASK_ORGS` keeps all of it dark, and it is empty by default.
+PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark on 2026-12-21. It builds §26.4 items 1 to 4: the read order, the cut, the fact, the why line and the weight.
+
+APR-4 (task 6427) is built dark on branch `aroh-apr4-mt-9a90e20a` on 2026-12-21, not merged. It builds §26.4 items 5 to 7: the facet, the list and search filter, the term `is:approval` and the chip. It also adds `approval=1` to the My Day cache key. APR-5 is not done. `EMAIL_APPROVAL_ASK_ORGS` keeps all of it dark, and it is empty by default.
 
 **Why.** Ishaan, 2026-12-21: "Bring approval category ... so that we don't create multiple copies." A senior executive on Aroh gets 200 to 300 mails a day, and most of them name the executive on Cc only. An approval request then sinks among the other Needs Reply threads.
 
@@ -25827,11 +25829,20 @@ So one column is the smallest option.
 2. With the flag on, the cut of 15 rows in `needs._email` keeps a marked row first. Then it sorts the rows as today.
 3. With the flag on, the `needs_reply` signal holds the fact `approval_ask`. The why line is "Asks for your approval. Asked <day> at <time>." Its key is `approval_asked`.
 4. The score adds `APPROVAL_WEIGHT`, which is 6, beside the promise term. `feed_decide.old_level` does not hold it, so a judged weight keeps it. 47 plus 6 is 53: above a notification (51), below a task due today (55).
-5. `GET /email/messages/facets` gives the count `approval` for a listed org. `GET /email/messages` takes `approval=true` and keeps the mail of marked Needs Reply threads.
+5. `GET /email/messages/facets` gives the count `approval_mark` for a listed org (key amended 2026-12-21, APR-4 review). It counts mails, as each other facet does. `GET /email/messages` takes `approval=true` and keeps the mail of marked Needs Reply threads.
 6. `searchFilters.ts` gets the flag kind `approval` and the term `is:approval`. `QuickFilters.tsx` shows "Approval" after "Needs reply". The row shows a chip only with a count, so the chip stays hidden with the flag off.
 7. The chip uses the chip control and the colour tokens of `DESIGN_SYSTEM.md`. It adds no colour and no palette, bell, assistant rail or ⌘K listener (R9).
 
 **APR-3 as built (2026-12-21).** `needs_reply_threads` is the one place that reads the flag. With the flag on, each of its rows holds `approval_ask`, so each `needs_reply` signal holds the fact as True or False. With the flag off, no row holds it, and no later step changes. The needs rows keep their shape, and the mark changes no fingerprint. The time of the why line uses the 24-hour clock of My Day (`feed._clock`).
+
+**APR-4 as built (2026-12-21).** `approval_ask.py` holds the one clause of the mark for a mail list (`MARKED_MAIL_SQL`), and the count of the facet (`facet_sql`). The Email chip sends its pill to `GET /email/search`, not to `GET /email/messages`. So both routes take `approval=true`, with a plain default of False, and both add the one clause.
+
+- For an org that the flag does not list, `approval=true` gives no mail. The read adds `FALSE`, so it never widens, and a typed `is:approval` pill shows no mail that it does not filter. The facets of such an org run no new statement and hold no `approval_mark` key.
+- A thread load (`thread_id`) ignores the parameter, so it keeps each message of the thread.
+- The facet `approval_mark` counts MAILS, as each other count of the facets does (APR-4 review, P3). It counts the mail of the view of the other counts, with `MARKED_MAIL_SQL`.
+- The chip counts and lists only received mail (APR-4 review 3). `MARKED_MAIL_SQL` holds the guard of `UNCATEGORIZED_SQL` (`core.NOT_OUTBOUND_SQL`), so sent, drafts and outbox stay out. The facets of "all" leave out sent mail, and the search of "all" keeps it. With the guard, the count of the chip equals the list total in each folder, and the chip does not show in Sent. The chip shows its count only above 0 (`searchFilters.quickChipShows`), and it stays while it is on.
+- The key `approval_mark` is a top-level key of the facets answer, never a key of `labels`. The chip does not add it to `CURATED_FACETS` (APR-4 review, P2). So a rule label "Approval" keeps its own chip, with the flag off and on, and the two chips can show together. Each chip takes its filter key as its React key.
+- `cache.features_hash` adds `approval=1` for a listed org, so a flip misses the My Day cache at once. Each other key keeps its bytes.
 
 ### 26.5 The flag
 
@@ -25877,7 +25888,7 @@ APR-3 is done when:
 
 APR-4 is done when:
 
-1. The facet `approval` shows only for a listed org.
+1. The facet `approval_mark` shows only for a listed org.
 2. The filter `approval=true` gives only the mail of marked Needs Reply threads.
 3. `is:approval` parses, and the chip hides at a count of 0.
 4. The captures show the chip in light mode, in dark mode, at compact density and under a changed accent.
@@ -25890,6 +25901,9 @@ APR-4 is done when:
 - `tests/unit/test_shell_feed.py` (`TestOneRegistry`) and `tests/unit/test_email_digest.py`: the answers with the flag off.
 - `tests/unit/test_flag_registry.py` and the `_READERS` line of `tests/unit/test_flag_reload.py`: the flag.
 - `src/app/email/lib/searchFilters.test.ts` (new): the term and the chip.
+- `tests/unit/test_email_approval_filter.py` (new, APR-4): the facet, the list filter, the search filter and the cache key, with the flag on and off. The flag-off reads equal the record of main (`tests/unit/_email_before_apr4.py`), byte for byte.
+- `tests/unit/test_email_approval_ask_r8.py` (APR-4 cases, R8): the facet count and the filters on a real database. Also the mail count of a marked thread with 3 mails, and a mark on a closed thread that shows nowhere.
+- `src/app/email/components/QuickFilters.test.ts` (new, APR-4 review): a rule label "Approval" keeps its chip beside the Approval chip.
 
 ### 26.9 Verify with
 
@@ -25897,8 +25911,9 @@ APR-4 is done when:
     bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
     timeout 900 uv run pytest tests/unit/test_email_approval_ask_r8.py tests/unit/test_email_reply_zero_r8.py tests/unit/test_feed_mail_kinds_r8.py -n 2 -q
     timeout 900 uv run pytest tests/unit/test_feed_rank.py tests/unit/test_shell_feed.py tests/unit/test_shell_needs.py tests/unit/test_email_digest.py tests/unit/test_feed_mail_kinds.py -n 2 -q
+    timeout 900 uv run pytest tests/unit/test_email_approval_filter.py tests/unit/test_email_facets.py tests/unit/test_shell_search.py -n 2 -q
     uv run ruff check <changed files>
-    cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/email/lib/searchFilters.test.ts
+    cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/email/lib/searchFilters.test.ts src/app/email/components/QuickFilters.test.ts
 
 ### 26.10 Status drift that the audit found (2026-12-21)
 

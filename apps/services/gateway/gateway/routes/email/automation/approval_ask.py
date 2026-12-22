@@ -25,6 +25,10 @@ This module holds the parts that the status path shares:
   status with a mark writes TRUE (§26.3 item 6).
 
 The one writer of the column is ``replyzero._upsert_thread_status`` (§26.3).
+
+APR-4 (task 6427, §26.4 items 5 to 7) adds the reads of the Approval quick
+filter of Email: :data:`MARKED_MAIL_SQL`, :func:`filter_clause` and
+:func:`facet_sql`.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from gateway.routes.email.core import NOT_OUTBOUND_SQL
 from sqlalchemy import text
 
 #: The keyword of the mark on each step of the status path.
@@ -191,6 +196,59 @@ def match_carry(match: dict[str, Any] | None) -> dict[str, Any]:
     if match and MATCH_KEY in match:
         return {KEYWORD: match[MATCH_KEY]}
     return {}
+
+
+# ── The Approval quick filter of Email (APR-4, §26.4 items 5 to 7) ──────────
+
+#: The RECEIVED mail of a marked Needs Reply thread, over ``em``. The one
+#: place that names the read of the mark for a mail list. The list (``GET
+#: /email/messages``) and the search (``GET /email/search``) add it for
+#: ``approval=true``, and :func:`facet_sql` counts it. A mark on a thread with
+#: another status shows nowhere (§26.3 item 5). It reads the primary key of
+#: ``email_thread_status``. The guard of ``core.UNCATEGORIZED_SQL``
+#: (``NOT_OUTBOUND_SQL``) leaves out sent, drafts and outbox. The facets of
+#: "all" leave out sent mail and the search of "all" keeps it, so with the
+#: guard the count equals the list total in each folder (APR-4 review 3).
+MARKED_MAIL_SQL = (
+    f"({NOT_OUTBOUND_SQL} AND "
+    "EXISTS (SELECT 1 FROM email_thread_status apr"
+    " WHERE apr.account_id = em.account_id AND apr.thread_id = em.thread_id"
+    " AND apr.status = 'NEEDS_REPLY' AND apr.approval_ask IS TRUE))"
+)
+
+#: The clause of ``approval=true`` for an org that the flag does not list.
+#: The rule is EMPTY: the read gives no mail. So the parameter never widens
+#: the answer, and a typed ``is:approval`` pill never shows mail that it
+#: does not filter. An old mark of a switched-off org stays hidden (§26.5).
+NO_MAIL_SQL = "FALSE"
+
+
+def filter_clause() -> str:
+    """The clause of ``approval=true`` for the bound org: the marked mail
+    while the flag lists the org, else :data:`NO_MAIL_SQL`. A read with no
+    ``approval`` parameter never calls it, so its statement stays main's."""
+    return MARKED_MAIL_SQL if approval_ask_on() else NO_MAIL_SQL
+
+
+def facet_sql(where_sql: str) -> str:
+    """The count of the facet ``approval_mark``: the MAIL of the marked Needs
+    Reply threads in the view of the facets. It counts mails, as each other
+    count of the facets does, so it equals the total of the list that the
+    chip opens. *where_sql* is the predicate of the view over ``em`` and
+    ``ea``, the same one that the other counts read. The caller runs it only
+    while the flag lists the org, so the facets of every other org stay
+    main's."""
+    return (
+        "SELECT COUNT(*) FROM email_messages em"
+        " JOIN email_accounts ea ON em.account_id = ea.id"
+        f" WHERE {where_sql} AND {MARKED_MAIL_SQL}"
+    )
+
+
+#: The key of the count in the facets answer. A top-level key, never a key
+#: of ``labels``, so no rule label can take it, and the chip of a rule label
+#: "Approval" stays (the APR-4 review, P2).
+FACET_KEY = "approval_mark"
 
 
 def write_mark(mark: dict[str, Any]) -> dict[str, Any]:
