@@ -7,6 +7,8 @@ writes no row. So this script runs the resolve of the job, and it writes
 nothing: each transaction is READ ONLY. It needs no flag.
 
 The share is the linked threads divided by the threads that are not internal.
+Each line also names the count of internal threads. A jump there can hide
+customers, because the share leaves those threads out.
 
     uv run python scripts/mail_counterpart_share.py --org <uuid>
     uv run python scripts/mail_counterpart_share.py --org <uuid> --account <uuid>
@@ -55,7 +57,8 @@ def line(name: str, outcomes: dict[str, int]) -> str:
     part = job.share(outcomes)
     return (f"{name}: threads={sum(outcomes.values())} "
             + " ".join(f"{k}={outcomes.get(k, 0)}" for k in job.OUTCOMES)
-            + f" share={'n/a' if part is None else f'{part:.1%}'}")
+            + f" share={'n/a' if part is None else f'{part:.1%}'}"
+            + f" (internal threads left out: {outcomes.get('internal', 0)})")
 
 
 def main(argv: list[str] | None = None) -> int:

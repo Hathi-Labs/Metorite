@@ -95,8 +95,8 @@ class World:
 
     def mail(self, thread: str | None, sender: str, to: str | list[str], *, cc: tuple = (),
              folder: str = "inbox", aid: str = "", mid: str = "",
-             refs: list[str] | None = None) -> str:
-        self.clock += 1
+             refs: list[str] | None = None, same_time: bool = False) -> str:
+        self.clock += not same_time
 
         def many(found: Any) -> str:
             return json.dumps([{"name": "x", "email": a} for a in found])
@@ -332,10 +332,14 @@ async def test_r8_a_sent_mail_is_ours_whatever_its_from_says(w) -> None:
     host = a.split("@")[1]
     w.mail("sent", alias, a, folder="SENT")
     # A reply to all that names the alias first, an inbox copy of a mail from
-    # the alias, and a thread with only the alias.
+    # the alias, and a thread with only the alias. A Sent mail of the SAME
+    # thread shows the alias.
     w.mail("to-all", ravi, [alias, a])
+    w.mail("to-all", alias, a, folder="sent")
     w.mail("copy", alias, [w.me, a])
+    w.mail("copy", alias, a, folder="sent")
     w.mail("only-us", ravi, alias)
+    w.mail("only-us", alias, ravi, folder="sent")
     await w.go()
     rows = w.rows()
     assert own not in {r[0] for r in rows.values()}, "the member's alias is no customer"
@@ -367,9 +371,40 @@ async def test_r8_a_received_mail_moved_to_sent_makes_no_alias(w) -> None:
     client, a = w.company("client"), w.at("client")
     w.mail("moved", a, w.me, folder="sent")
     w.mail("in", a, w.me)
+    w.mail("in", a, w.me, folder="sent")
     await w.go()
     assert w.rows()["in"][::2] == (client, "domain"), "the client stays a client"
     assert w.rows()["moved"] == (None, None, "internal")
+
+
+async def test_r8_an_odd_row_in_sent_costs_one_thread_at_most(w) -> None:
+    """A received mail to a list of the org sits in Sent, for example after a
+    drag in Outlook. Its sender stays a customer in each other thread."""
+    client, a = w.company("client"), w.at("client")
+    w.mail("odd", a, w.me.replace("sales", "info"), folder="sent")
+    w.mail("in", a, w.me)
+    await w.go()
+    assert w.rows()["in"][::2] == (client, "domain")
+    assert w.rows()["odd"][0] is None
+
+
+async def test_r8_a_member_who_copies_himself_keeps_his_alias(w) -> None:
+    client, own = w.company("client"), w.company("alias")
+    alias, a = w.at("alias", "mia"), w.at("client")
+    w.mail("earlier", alias, a, cc=(w.me,))
+    w.mail("earlier", alias, a, cc=(w.me,), folder="sent")
+    w.mail("same", alias, a, cc=(w.me,))
+    w.mail("same", alias, a, cc=(w.me,), folder="sent", same_time=True)
+    # The member in To proves no alias, so only the Sent row can answer. It
+    # goes first at one time. The ids are random, so eight threads ask.
+    ties = [f"tie-{i}" for i in range(8)]
+    for t in ties:
+        w.mail(t, alias, [w.me, a])
+        w.mail(t, alias, [w.me, a], folder="sent", same_time=True)
+    await w.go()
+    assert {t: r[::2] for t, r in w.rows().items()} == dict.fromkeys(
+        ("earlier", "same", *ties), (client, "domain"))
+    assert own
 
 
 async def test_r8_a_free_mail_mailbox_keeps_its_free_mail_customers(w) -> None:
@@ -685,6 +720,6 @@ async def test_r8_the_share_script_prints_counts_and_writes_nothing(w, monkeypat
     assert boxes == [{"domain": 1, "none": 1, "internal": 1}]
     line = share.line("mailbox 1", boxes[0])
     assert line == ("mailbox 1: threads=3 contact=0 domain=1 connection=0 ambiguous=0 "
-                    "none=1 internal=1 share=50.0%")
+                    "none=1 internal=1 share=50.0% (internal threads left out: 1)")
     assert w.rows() == {}
-    assert share.line("total", {"internal": 2}).endswith("share=n/a")
+    assert share.line("total", {"internal": 2}).endswith("share=n/a (internal threads left out: 2)")

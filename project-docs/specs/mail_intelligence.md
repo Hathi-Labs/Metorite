@@ -269,7 +269,7 @@ Each number is an estimate that its slice measures and writes on its task.
 
 A Cc or Bcc recipient is never the counterpart. Drafts, junk and trash do not count. A thread whose `From` and `To` name only the member's side is `internal`.
 
-A mail in Sent is always from the member's side, whatever its `From` says. An address that a Sent mail of the mailbox was sent from is an alias of the member in that mailbox. A Sent mail that is addressed to the member proves no alias, because it can be a received mail that somebody moved.
+A mail in Sent is always from the member's side, whatever its `From` says. The `From` address of a Sent mail is an alias of the member in THAT thread, and in no other thread. A Sent mail with the member in `To` proves no alias, because it can be a received mail that somebody moved. When two mails have the same time, the Sent row goes first.
 
 The member's side is also each mailbox of the member, the domain of the mailbox and `org_domains`. A free-mail domain is never a part of it. Without that rule, a member on gmail.com loses each customer on gmail.com.
 
@@ -296,11 +296,13 @@ The member's side is also each mailbox of the member, the domain of the mailbox 
 
 So a new edge, a removed edge, a CRM merge and a re-thread need no event. A new mail links the next night.
 
-**The share.** The linked threads divided by the threads that are not `internal`. `scripts/mail_counterpart_share.py` prints it, and it writes nothing. ⚠️ The production number comes from that script BEFORE the flip, because the dark job writes no row.
+**The share.** The linked threads divided by the threads that are not `internal`. `scripts/mail_counterpart_share.py` prints it, and it writes nothing. It also prints the count of `internal` threads, so a jump in that count is visible. ⚠️ The production number comes from that script BEFORE the flip, because the dark job writes no row.
 
 **What v1 does not link.** A customer that exists only in Zoho Books has no CRM company, so its threads do not link. A WS-CT contact (`email_contacts`) names no company, so it is not a step.
 
-A colleague on free mail, with no connected mailbox, who writes first becomes the outside party of that thread. The same is true of an alias of the member that no Sent mail of the mailbox shows.
+A colleague on free mail, with no connected mailbox, who writes first becomes the outside party of that thread.
+
+Two limits come from the rule for one thread. A received mail that somebody filed in Sent, under an alias or a list, can leave that one thread with no customer. An alias that only the Sent mail of another thread shows is not known here, so it can be the outside party.
 
 MIQ-9 is rung 2, so it does not wait for the digests of MIQ-8. MIQ-8, MIQ-9b and MIQ-10 read this table.
 
