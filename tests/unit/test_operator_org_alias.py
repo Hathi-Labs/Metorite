@@ -130,11 +130,16 @@ async def test_an_alias_for_another_slug_changes_nothing(monkeypatch) -> None:
 
 def test_only_the_member_doors_read_the_alias() -> None:
     """The purge, the rename and the form doors keep the exact slug lookup.
-    A purge by an alias would be a second name for a destructive act."""
+    A purge by an alias would be a second name for a destructive act. The
+    make-owner door (task 6438) is a member door, so it reads the alias."""
     src = _read(ROOT / "apps" / "services" / "gateway" / "gateway" / "routes" / "operator.py")
     users = re.findall(r"await _member_door_org_id\(slug\)", src)
-    assert len(users) == 2
-    for door in ("add_organization_member", "remove_organization_member"):
+    assert len(users) == 3
+    for door in (
+        "add_organization_member",
+        "remove_organization_member",
+        "make_organization_owner",
+    ):
         body = src[src.index(f"async def {door}("):]
         body = body[: body.index("\n@router.", 1) if "\n@router." in body else len(body)]
         assert "_member_door_org_id(slug)" in body, door
