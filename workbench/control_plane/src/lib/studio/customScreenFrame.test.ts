@@ -170,8 +170,9 @@ describe("CustomScreen brokers through the one seam, and fills a cell", () => {
     expect(SCREEN).toMatch(/<SandboxedHtml\b[^>]*\bkey=\{state\.html\}/);
     expect(SCREEN).toMatch(/<SandboxedHtml\b[^>]*\bonFrameLoad=\{onFrameLoad\}/);
     expect(SCREEN).toContain("createFrameWatch");
-    // The bridge reads the frame through getFrame. A dead frame is no frame, so it gets no answer.
-    expect(SCREEN).toMatch(/const getFrame = useCallback\(\(\) => \{[^}]*!watch\.isDead\(f\) \? f : null;/);
+    // The bridge reads the frame through getFrame. A dead frame is no frame, so it gets no answer. Nor is a frame that
+    // the shell moved with a plain move (task 5566): a fresh frame takes its place.
+    expect(SCREEN).toMatch(/const getFrame = useCallback\(\(\) => \{[^}]*!watch\.isDead\(f\) && f !== movedRef\.current \? f : null;/);
     expect(SCREEN).toMatch(/useCcBridge\(screenId, \{[^}]*\bonFrameLeft\b[^}]*\}\)/);
     expect(SCREEN).toContain('code: "frame_left"');
     expect(SANDBOXED).toContain("onLoad={(e) => onFrameLoad?.(e.currentTarget)}");

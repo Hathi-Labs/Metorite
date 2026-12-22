@@ -1492,6 +1492,20 @@ Each search and each `query_inbox` call ask it, so a reload applies to the
 next one. A flip stays OWNER-GATE (`enforcement-flip`), and it waits for the
 MIQ-1 gain (R-MIQ-1).
 
+`EMAIL_THREAD_COUNTERPARTS_ORGS` resolves the customer of each mail thread
+(`mail_intelligence.md` §6.2, MIQ-9a, task 5663). For each listed org, one job
+for each mailbox and night writes `email_thread_counterparts`. `*` lists every
+org, and the default is empty. Empty queues no job, opens no session and
+writes no row. The job also needs `JOB_QUEUE`, and it reads the edges that
+`GRAPH_SWEEP_ORGS` writes. A switch-off keeps the stored rows. No read serves
+them before MIQ-9b.
+
+Its one reader is
+`acb_common.email_thread_counterparts_flag.email_thread_counterparts_on`. Each
+tick of the seed hook and each job ask it, so a reload applies to the next one.
+A flip stays OWNER-GATE (`enforcement-flip`). It waits for the linked share,
+which `scripts/mail_counterpart_share.py` prints with no write.
+
 `FIND_CLAIM_CHECK` turns on the "not found" check of a chat answer
 (`find_engine.md` §5.5, FIND-7). Its values are `off`, `shadow` and `on`, and
 the default is `off`. The flag is global, but the check acts only for an org

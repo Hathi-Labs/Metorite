@@ -102,7 +102,7 @@ function Grid({ cards, act, pending, onClose }: {
     <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
       {cards.map((c) => (
         <li key={c.key} data-store-card={c.key} className={storeCardFrame()}>
-          <StoreCardBody icon={c.icon} name={c.name} line={c.line} />
+          <StoreCardBody icon={c.icon} name={c.name} line={c.line} logo={c.logo} />
           <StoreCardFoot publisher={c.publisher} state={c.state}>
             <span className="flex flex-wrap items-center justify-end gap-1">
               {c.customize && (

@@ -61,8 +61,8 @@ CHANGES_FULL = {
     "needs.changes.outputs.caddy": "true",
     "needs.changes.outputs.wa_group_trial": "true",
     "needs.changes.outputs.e2e_files": "",
-    "needs.changes.outputs.e2e_shards": "[1,2,3]",
-    "needs.changes.outputs.e2e_total": "3",
+    "needs.changes.outputs.e2e_shards": "[1,2,3,4,5,6]",
+    "needs.changes.outputs.e2e_total": "6",
 }
 _LITERAL = re.compile(r"^(-?\d+|'[^']*')$")
 _STEP_OUTPUT = re.compile(r"^steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)$")

@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppMeta } from "@/app/build/apps/lib/types";
 import type { OrgPackage, PackageSummary } from "@/lib/studio/realDoor";
 import {
-  CONTINUE, OPEN, STORE_WORDS, USE_AS_START, arohCards, installLine, installedPublisher, packageIdOfHref,
-  purposeById, teamCards, yourCards,
+  CONTINUE, OPEN, STORE_WORDS, USE_AS_START, arohCards, installLine, installLogo, installedPublisher, logoById,
+  packageIdOfHref, purposeById, teamCards, yourCards,
 } from "./appStore";
 import { APP_STORE_OPEN_EVENT, appStoreOn, listenForAppStore, openAppStore } from "./appStoreFlag";
 import { EMPTY_MANIFEST, parseManifest } from "./packageManifest";
@@ -251,5 +251,31 @@ describe("the purpose of an installed package (P1-1)", () => {
         description: "Track the spare parts of each site." },
     ] } });
     expect(teamCards(null, m, ME, new Map(), ["studio"])[0].line).toBe("Track the spare parts of each site.");
+  });
+});
+
+describe("the logo of a Studio package (STU-LOGO, task 5588)", () => {
+  // Mutations, each red: drop `logo` from yourCards; keep an empty stamp in logoById.
+  it("reads the stamp of each package that has one, and none for an empty stamp", () => {
+    const logos = logoById([pkg({ id: "a", logo: "b3431ea08316" }), pkg({ id: "b", logo: "" })], [pkg({ id: "c", logo: " 0a1b2c3d4e5f " })]);
+    expect([...logos.entries()]).toEqual([["a", "b3431ea08316"], ["c", "0a1b2c3d4e5f"]]);
+    expect(installLogo("/apps/a", logos)).toEqual({ pkg: "a", stamp: "b3431ea08316" });
+    expect(installLogo("/apps/b", logos)).toBeUndefined();
+    expect(installLogo("/projects", logos)).toBeUndefined();
+  });
+
+  it("gives a card of the member's own package its logo, and a package with no logo none", () => {
+    const cards = yourCards([pkg({ id: "with", logo: "b3431ea08316", updated_at: "2026-12-03T00:00:00Z" }), pkg({ id: "without" })], null, ME);
+    expect(cards[0].logo).toEqual({ pkg: "with", stamp: "b3431ea08316" });
+    expect(cards[1].logo).toBeUndefined();
+    // The icon stays as the fallback of a picture that does not load.
+    expect(cards[0].icon).toBe("Boxes");
+  });
+
+  it("gives no team card a logo: the org list carries no stamp (PR 4774 review P1)", () => {
+    const shares = parseManifest({ version: "v1", contributions: { nav: [
+      { key: "/apps/p-org", source: "org", install_id: "i1", href: "/apps/p-org", label: "Van checks", feature: "studio" },
+    ] } });
+    expect(teamCards(null, shares, ME, new Map(), ["studio"]).map((c) => c.logo)).toEqual([undefined]);
   });
 });
