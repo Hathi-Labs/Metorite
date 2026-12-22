@@ -76,6 +76,9 @@ SOURCE_APPS: frozenset[str] = frozenset({
     "questions",
     # IDLE-6d (task 4498): the idle_work card, `machines:idle:<UTC date>`.
     "machines",
+    # ORG-USAGE-4a (task 6262): the usage_week card, `org:usage:<Monday>`. Its
+    # reach class is `none`, so no brief takes it today.
+    "org",
     AUDIT, REACH})
 
 

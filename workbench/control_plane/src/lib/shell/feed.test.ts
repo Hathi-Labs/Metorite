@@ -1850,6 +1850,47 @@ describe("the idle_work card kind", () => {
   });
 });
 
+// ── The weekly usage card (ORG-USAGE-4a, launch_surface.md §12.8) ────────────
+
+describe("the usage_week card kind", () => {
+  // Mutation: drop `usage_week` from FEED_KIND_LABELS, and the label case fails.
+  const HREF = "/settings/organization?tab=usage&start=2026-12-14&end=2026-12-20";
+  const WIRE = {
+    signal_id: "org:usage:2026-12-14",
+    app: "organization",
+    source: "org_usage",
+    kind: "usage_week",
+    folded: [],
+    group: "fyi",
+    score: 23,
+    title: "4 of 6 members used the app",
+    why: "Last week, 14 Dec to 20 Dec: 31 questions and 12.5 credits (\u20b9125.00). Open Usage for the counts of each member.",
+    at: "2026-12-20T18:30:00+00:00",
+    href: HREF,
+    acts: [{ id: "open-usage", label: "Open Usage", class: "A", way: "open", href: HREF }],
+  };
+
+  it("reads as one card of Organisation in For your information, with one act to the week", () => {
+    const [card] = readFeedAnswer({ cards: [WIRE] }).cards;
+    expect(card.kind).toBe("usage_week");
+    expect(card.group).toBe("fyi");
+    expect(card.acts).toHaveLength(1);
+    expect(card.acts[0]).toMatchObject({ id: "open-usage", way: "open", href: HREF });
+  });
+
+  it("names its state, its source line and its app icon", () => {
+    expect(FEED_KIND_LABELS.usage_week).toBe("Weekly usage");
+    expect(sourceLine({ app: "organization", kind: "usage_week" })).toBe("Organisation \u00b7 Weekly usage");
+    expect(feedAppIcon("organization")).toBe("Building2");
+  });
+
+  it("draws one Organisation line for a failed org_usage source", () => {
+    expect(feedFailedLines({ org_usage: "failed" } as never, { org_usage: "organization" })).toEqual([
+      "Organisation did not answer, so its weekly usage totals may be missing.",
+    ]);
+  });
+});
+
 // ── The agent questions card (WS-55 EA-18c, external_agent_access.md §12.8) ──
 
 describe("the agent_questions card kind", () => {

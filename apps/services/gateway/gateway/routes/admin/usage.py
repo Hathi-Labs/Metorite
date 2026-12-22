@@ -785,6 +785,17 @@ async def _report(admin: UserContext, start: date | None, end: date | None) -> d
     }
 
 
+async def company_report(admin: UserContext, start: date, end: date) -> dict[str, Any]:
+    """The report of a range, for the weekly card of My Day (ORG-USAGE-4a).
+
+    It calls ``_report`` and does nothing more. So the card reads the same
+    rows, with the same SQL and the same Console hop, as the tab. The caller
+    gates the flag and ``admin:audit:read`` before it calls this, and it
+    reads only ``company``, never a row of a member.
+    """
+    return await _report(admin, start, end)
+
+
 @router.get(
     "/usage/members",
     summary="The usage report: counts of each member over 7 days or a chosen range",

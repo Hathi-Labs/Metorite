@@ -630,14 +630,16 @@ The commands of the usage report are in §12.10.
 **Status: 🟢 ORG-USAGE-1 is on `main`, and `MEMBER_USAGE_ORGS` is `*` since
 2026-12-13 16:12 UTC (owner answer 9de972db). 🟢 ORG-USAGE-3a is on `main`
 (PR 4598, task 6261): the own read, the page, the link and the notice line.
-🟡 ORG-USAGE-3b is BUILT on branch `usage-3b-last-active` (PR 4696, task
-6313): the visit stamp.**
+🔵 ORG-USAGE-3b is on `main` (PR 4696, task 6313): the visit stamp.**
 
 **🟢 ORG-USAGE-2a is on `main` (PR 4710, task 6260):
 migration 790, the index. 🟢 ORG-USAGE-2b is on `main` (PR 4752, task 6260):
-the range. 🟡 ORG-USAGE-2c is BUILT on branch `usage-2c-csv` (task 6260): the
-CSV route and its BFF route. The Download button and the date picker on the
-tab, and ORG-USAGE-4, are SPEC ONLY.**
+the range. 🔵 ORG-USAGE-2c is on `main` (PR 4755, task 6260): the CSV route
+and its BFF route. The Download button and the date picker on the tab are SPEC
+ONLY.**
+
+**🟡 ORG-USAGE-4a is BUILT on branch `usage-4a-card` (task 6262): the weekly
+card in My Day. ORG-USAGE-4b is SPEC ONLY.**
 
 Written on 2026-12-12 and verified against code on 2026-12-12, at `origin/main`
 `b29e18ae20`. Metorite task 6237. Owner decision **D273**. The slices are
@@ -841,7 +843,7 @@ and `admin:members:manage` are write verbs.
 | The browser read | The admin BFF catch-all, with no new route file | `workbench/control_plane/src/app/api/admin/[...path]/route.ts` |
 | The tab | `UsageTab.tsx` beside `SeatsTab.tsx`. `ORG_TABS` gains `usage` | `settings/organization/lib/orgTab.ts:12`, `OrganizationAdmin.tsx:614` |
 | The member's own view | `/settings/usage`, a link in the You group of the account menu | `lib/shell/shellNav.ts` (`USAGE_LINK`), `lib/useMyUsage.ts` |
-| The weekly card | A feed-only provider of My Day, `gated`, with `permission = "admin:audit:read"` | `routes/shell/needs.py:1126` |
+| The weekly card | A feed-only provider of My Day, `gated`, with `permission = "admin:audit:read"` | `routes/shell/feed.py` (`register` of `org_usage`), and the `Provider` dataclass in `routes/shell/needs.py` |
 
 The member's view adds no sidebar entry. So the live set of §2 does not change,
 and `nav.test.ts` keeps its count. The card joins the shell through the feed
@@ -1266,7 +1268,7 @@ What it builds:
 - `tests/unit/test_tenant_coverage.py`. It stays green, because the slice adds
   no table.
 
-#### ORG-USAGE-4 · A weekly summary card for admins — **AGENT-SAFE** · 📐 SPEC ONLY
+#### ORG-USAGE-4 · A weekly summary card for admins — **AGENT-SAFE** · 🟡 BUILT on branch usage-4a-card (4a), 📐 4b SPEC ONLY
 
 **The interaction.** On Monday an admin opens My Day and sees one card with the
 totals of last week. A tap opens the Usage tab on that week.
@@ -1280,18 +1282,51 @@ What it builds:
    names no member.
 3. The tap opens `/settings/organization?tab=usage` on that week.
 
+**The parts of the card (ORG-USAGE-4a, task 6262):**
+
+| Part | Value |
+|---|---|
+| Source id | `org_usage`, in `MY_DAY_PROVIDERS` |
+| Kind | `usage_week`. `BASE` is 23, and the group is For your information |
+| Features | `("chat",)`, the feature that each member of the shell holds |
+| `admin` | `True`, so the card needs the admin floor `admin:members:read` too |
+| `permission` | `admin:audit:read` |
+| `app` | `organization`. The card draws as Organisation, with its icon |
+| `REACH_CLASS` | `none`. The card never leaves My Day |
+| Signal id | `org:usage:<Monday of last week>`, so a dismiss holds for that week |
+| Link | `/settings/organization?tab=usage&start=<Monday>&end=<Sunday>` |
+| Expires | 00:00 on Tuesday, India time |
+
+The provider reads the report through `usage.company_report`, which calls
+`_report`. It reads only the company line: the members, the members who
+used the app, the questions and the credits. The rupee value is the credits
+times `RUPEES_PER_CREDIT`. With no credits from the Console, the card shows
+no rupees. The clock is the feed's one clock, `needs._now`.
+
+The card ships dark. `org_usage` joins `MY_DAY_PROVIDERS` only by a flip
+(`enforcement-flip`), after the measure of `my_day_feed.md` §5.9 item 7.
+
+**The link carries the week, and the tab reads it later.** The card writes
+`start` and `end` into the link today. The tab reads them from the URL in
+slice ORG-USAGE-4b, after PR 4770 merges. Until then, the tap opens the
+Usage tab on its default 7 days.
+
 **Done when:**
 
 - (a) A holder of `admin:audit:read` gets the card on Monday, in India time. A
   manager and a member never get it.
 - (b) The text of the card holds no member name and no email.
 - (c) An org that the flag does not hold gets no card.
+- (d) The link holds Monday to Sunday of last week, and the report reads that
+  same week.
+- (e) Tuesday to Sunday, in India time, give no card, and the source reads
+  `ok`. Sunday 19:00 UTC is Monday 00:30 in India, so the card shows.
 
 **Fences (R7):**
 
 - `tests/unit/test_shell_feed.py` and `tests/unit/test_shell_feed_r8.py`
   (extended). They pin (a), (c) and the one registry.
-- `tests/unit/test_org_usage_card.py` (new). It pins (b).
+- `tests/unit/test_org_usage_card.py` (new). It pins (a) to (e).
 
 ### 12.9 Open questions for the owner
 
@@ -1335,7 +1370,11 @@ cd workbench/control_plane && npx vitest run src/lib/shell/shellNav.test.ts \
 
 # ORG-USAGE-4
 uv run pytest tests/unit/test_shell_feed.py tests/unit/test_shell_feed_r8.py \
-    tests/unit/test_org_usage_card.py -q
+    tests/unit/test_org_usage_card.py tests/unit/test_reach_plan.py \
+    tests/unit/test_my_day_prefs.py tests/unit/test_feed_fold_fingerprint.py \
+    tests/unit/test_brief_run.py -q
+cd workbench/control_plane && npx vitest run src/lib/shell/feed.test.ts \
+    src/lib/shell/feedApps.test.ts
 
 # Each slice
 uv run ruff check . && uv run python scripts/affected_tests.py --run

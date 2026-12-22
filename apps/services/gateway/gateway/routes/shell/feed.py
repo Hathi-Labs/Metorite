@@ -99,6 +99,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -1258,6 +1259,86 @@ register(Provider("idle_work", ("projects",), _idle_work, IDLE_WORK_KINDS,
                   hash_permission="data:org:read"))
 
 
+# ── The weekly usage card (ORG-USAGE-4a, launch_surface.md §12.8, feed only) ─
+#
+# `usage_week`: the totals of the organization for last week, as ONE card,
+# for a holder of `admin:audit:read`. The card shows only on a Monday in India
+# time (`usage.REPORT_TZ`), and it covers Monday to Sunday of the week before.
+# The source reads the report of the Usage tab through its one read,
+# `usage.company_report`, which calls `_report`. It writes no SQL, and it reads
+# ONLY `report["company"]`: the members, the members who used the app, the
+# questions and the credits. So no name, email or row of a member reaches the
+# title, the facts, the entity or the why line (§12.5).
+#
+# Gated like the other feed-only sources (MD-3b): it runs only while
+# `MY_DAY_PROVIDERS` lists `org_usage`, so the answer of the feed does not
+# change by one byte before the flip. `MEMBER_USAGE_ORGS` gates it inside too
+# (`SourceAbsent`), as the report answers 404. `permission` and `admin` give
+# the gates of the report route: a manager holds the admin floor and not the
+# audit read, so the source reads `absent` for a manager. The clock is the
+# feed's one clock (`needs._now`).
+#
+# Fence: `tests/unit/test_org_usage_card.py`, and `test_shell_feed.py` and its
+# `_r8` twin.
+
+USAGE_WEEK_KINDS = frozenset({"usage_week"})
+#: The Usage tab of Organisation. The card adds the week as `start` and `end`.
+USAGE_TAB_HREF = "/settings/organization?tab=usage"
+
+
+def _usage_href(start: date, end: date) -> str:
+    return f"{USAGE_TAB_HREF}&start={start.isoformat()}&end={end.isoformat()}"
+
+
+def _usage_week_signal(company: dict[str, Any], start: date, end: date,
+                       tz: ZoneInfo) -> Signal:
+    """The one card of last week: *company* is the company line of the report,
+    and *start* to *end* is Monday to Sunday. The signal id is the Monday, so
+    a dismiss holds for that week. The card expires at 00:00 on Tuesday."""
+    from gateway.routes.admin import usage
+
+    members, used = int(company.get("members") or 0), int(company.get("used") or 0)
+    credits = company.get("credits")
+    rupees = (None if credits is None else
+              str((Decimal(str(credits)) * usage.RUPEES_PER_CREDIT).quantize(Decimal("0.01"))))
+    noun = "member" if members == 1 else "members"
+    title = f"{used} of {members} {noun} used the app"
+    href = _usage_href(start, end)
+    monday = datetime.combine(end + timedelta(days=1), time.min, tzinfo=tz)
+    return Signal(
+        signal_id=f"org:usage:{start.isoformat()}", app="organization", kind="usage_week",
+        entity={"type": "usage_week", "id": start.isoformat(), "label": title}, title=title,
+        facts={"start": start.isoformat(), "end": end.isoformat(), "members": members,
+               "used": used, "questions": int(company.get("questions") or 0),
+               "credits": None if credits is None else str(credits), "rupees": rupees},
+        href=href, acts=(link("open-usage", "Open Usage", href),),
+        at=_iso(monday), expires_at=_iso(monday + timedelta(days=1)),
+    )
+
+
+async def _org_usage(user: UserContext) -> Found:
+    from gateway.routes.admin import usage
+    from gateway.routes.admin._common import member_usage_allowed
+
+    if not member_usage_allowed(getattr(user, "organization_id", None)):
+        raise needs.SourceAbsent("MEMBER_USAGE_ORGS does not hold the org")
+    tz = ZoneInfo(usage.REPORT_TZ)
+    today = needs._now().astimezone(tz).date()  # the feed's one clock (needs._now)
+    if today.isoweekday() != 1:
+        # Only a Monday in India gives the card. The source still reads ok.
+        return Found([], 0, capped=False, signals=lambda: [])
+    start, end = today - timedelta(days=7), today - timedelta(days=1)
+    # The one read of the report: its session, its tenant and its Console hop.
+    report = await usage.company_report(user, start, end)
+    signals = [_usage_week_signal(report["company"], start, end, tz)]
+    return Found([], 1, capped=False, signals=lambda: signals)
+
+
+register(Provider("org_usage", ("chat",), _org_usage, USAGE_WEEK_KINDS,
+                  needs=False, gated=True, admin=True, permission="admin:audit:read",
+                  app="organization"))
+
+
 # ── Knowledge (WS-61 KB-9a and KB-9b, knowledge_base.md §9, feed only, gated) ─
 #
 # Three kinds, one source. `kb_gap` keys on `knowledge:gap:<id>`: a question
@@ -1671,6 +1752,28 @@ def _idle_work_line(facts: dict[str, Any]) -> str:
     return f"{boxes} {items} of idle work. The report on each machine lists them."
 
 
+def _usage_week_line(facts: dict[str, Any]) -> str:
+    """The why line of ``usage_week`` (ORG-USAGE-4a). A code template over the
+    week and three totals of the company: it names no member."""
+    try:
+        start = date.fromisoformat(str(facts.get("start")))
+        end = date.fromisoformat(str(facts.get("end")))
+        week = (f"{start.day} {start.strftime('%b')} to {end.day} {end.strftime('%b')}")
+    except ValueError:
+        week = "last week"
+    q = facts.get("questions")
+    q = q if isinstance(q, int) and not isinstance(q, bool) and q > 0 else 0
+    asked = "1 question" if q == 1 else f"{q} questions"
+    credits, rupees = facts.get("credits"), facts.get("rupees")
+    try:
+        shown = format(Decimal(str(credits)).normalize(), "f") if credits is not None else None
+    except ArithmeticError:
+        shown = None
+    spent = (f"{shown} credits (\u20b9{rupees})" if shown is not None and rupees is not None
+             else "no credit total from billing")
+    return f"Last week, {week}: {asked} and {spent}. Open Usage for the counts of each member."
+
+
 def _review_line(facts: dict[str, Any], tz: ZoneInfo, today: date) -> str:
     """The why line of ``doc_needs_review`` (KB-9b). It names the review date
     and nothing else: no person."""
@@ -1714,6 +1817,8 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "server_down": ("server_down", lambda f, _tz, _today: _server_down_line(f)),
     # IDLE-6d: the idle work of the machines that the member may see.
     "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
+    # ORG-USAGE-4a: the totals of the company for last week, for an admin.
+    "usage_week": ("usage_week", lambda f, _tz, _today: _usage_week_line(f)),
     # CRM-FORMS S8: a record that holds an open form task of the member. The
     # source gives no feed signal today, so no card uses it. A fixed
     # sentence: never a word that a visitor wrote.
