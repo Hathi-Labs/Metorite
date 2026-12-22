@@ -148,7 +148,9 @@ describe("the range bar (ORG-USAGE-2d)", () => {
   it("the tab sends a range only from a passed check, and resets to the default", () => {
     const tab = readFileSync(`${__dirname}/UsageTab.tsx`, "utf8");
     // Fix round 2: the range waits for the quiet time in the sender.
-    expect(tab).toContain("sender.edit(edit.send, onRange);");
+    expect(tab).toContain("sender.edit(edit.draft, at, onRange);");
+    // Download shows a reason that waits, and sends a read that waits.
+    expect(tab).toMatch(/const onDownload = async \(\) => \{[\s\S]{0,160}sender\.flush\(\);\s*if \(!current\) return;/);
     expect(tab).toContain("onCommit={sender.flush}");
     expect(tab).toContain("canDownload={current !== null}");
     expect(tab).toMatch(/const onReset = \(\) => \{[\s\S]{0,220}onRange\(null\);/);
@@ -214,7 +216,10 @@ describe("the range bar after a fault (ORG-USAGE-2d fix round 1)", () => {
 
   it("the tab sends a 422 of the download to the reason, and any other fault apart", () => {
     const tab = readFileSync(`${__dirname}/UsageTab.tsx`, "utf8");
-    expect(tab).toContain('reason={checked?.reason || (download.range ? download.message : "") || rangeError}');
+    // Fix round 3: the client reason is the one that the sender let show.
+    expect(tab).toContain('reason={shownReason || (download.range ? download.message : "") || rangeError}');
+    expect(tab).toContain("createRangeSender(setShownReason, schedule)");
+    expect(tab).not.toMatch(/reason=\{checked/);
     expect(tab).toContain('fault={download.range ? "" : download.message}');
   });
 });
@@ -250,6 +255,6 @@ describe("today of the tab past midnight (ORG-USAGE-2d fix round 1)", () => {
     expect(tab).not.toMatch(/useState\([^)]*(indiaToday|rangeToday)/);
     expect(tab).toContain("const today = rangeToday(now(), report);");
     // The edit check reads the clock at the edit, not at the last render.
-    expect(tab).toMatch(/const onEdit = [\s\S]{0,120}editRange\(inputs, field, value, rangeToday\(now\(\), report\)\)/);
+    expect(tab).toMatch(/const onEdit = [\s\S]{0,80}const at = rangeToday\(now\(\), report\);\s*const edit = editRange\(inputs, field, value, at\);/);
   });
 });

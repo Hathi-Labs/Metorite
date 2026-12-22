@@ -1166,6 +1166,8 @@ or changes them at the preview.
   tab reads today at each use, so a tab open past midnight takes the new day.
 - **Fix round 2.** A day that is still being typed, such as the year `0002`,
   shows no reason. A good range reads after 500 ms of quiet, or on blur.
+- **Fix round 3.** The reason of a bad range waits for the same quiet time,
+  a blur or Download. A good value clears it at once.
 
 The rules live in `lib/usageTable.ts`: `usageReportUrl`, `checkUsageRange`,
 `editRange` and `downloadUsageCsv`. Chat parity: the JSON read keeps its DEBT

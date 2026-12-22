@@ -75,6 +75,8 @@ export interface UsageReader {
   load: (want: UsageRange | null) => Promise<void>;
   /** Refresh and Try again: read the wanted range again. */
   refresh: () => Promise<void>;
+  /** A new range from the tab: an old 422 reason goes at once, then it reads. */
+  setRange: (range: UsageRange | null) => Promise<void>;
   /** True once a read of the report started. */
   asked: { current: boolean };
 }
@@ -138,7 +140,12 @@ export function createUsageReader(
     }
   };
 
-  return { load, refresh: () => load(wanted.current), asked };
+  const setRange = (next: UsageRange | null) => {
+    sink.setRangeError("");
+    return load(next);
+  };
+
+  return { load, refresh: () => load(wanted.current), setRange, asked };
 }
 
 /**
@@ -197,9 +204,6 @@ export function useUsageReport(enabled: boolean, open: boolean): UsageReportStat
     refresh: () => void reader.refresh(),
     range: shown ? range : null,
     rangeError: shown ? rangeError : "",
-    setRange: (next) => {
-      setRangeError("");
-      void load(next);
-    },
+    setRange: (next) => void reader.setRange(next),
   };
 }

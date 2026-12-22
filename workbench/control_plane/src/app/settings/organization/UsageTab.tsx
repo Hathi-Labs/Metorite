@@ -23,7 +23,9 @@
  * shows its reason under the inputs, sends no request, and keeps the last
  * table. A day that is still being typed shows no reason. A good range reads
  * after the inputs are quiet for a short time, or when an input loses focus
- * (fix round 2, `lib/rangeSender.ts`).
+ * (fix round 2, `lib/rangeSender.ts`). The reason of a bad range waits for
+ * the same quiet time, a blur or Download, so it does not flash while the
+ * admin types (fix round 3).
  *
  * ## Rules of this surface
  *
@@ -118,8 +120,11 @@ export default function UsageTab({
   const [draft, setDraft] = useState<UsageRange | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [download, setDownload] = useState<UsageDownloadResult>(NO_DOWNLOAD_FAULT);
+  // The reason of the client check that is on screen. The sender sets it
+  // after the quiet time, on blur, or on Download (fix round 3).
+  const [shownReason, setShownReason] = useState("");
   // One sender for each mount. A read that waits dies with the tab.
-  const [sender] = useState(() => createRangeSender(schedule));
+  const [sender] = useState(() => createRangeSender(setShownReason, schedule));
   useEffect(() => () => sender.cancel(), [sender]);
 
   const groups = useMemo(() => {
@@ -169,12 +174,13 @@ export default function UsageTab({
   const checked = draft ? checkDraft(draft.start, draft.end, today) : null;
   const current = checked ? checked.range : inputs;
   const onEdit = (field: "start" | "end", value: string) => {
-    const edit = editRange(inputs, field, value, rangeToday(now(), report));
+    const at = rangeToday(now(), report);
+    const edit = editRange(inputs, field, value, at);
     setDraft(edit.draft);
     setDownload(NO_DOWNLOAD_FAULT);
     // Both days or none: a range goes out only when both pass the check, and
-    // only after the quiet time. An edit with no range cancels the wait.
-    sender.edit(edit.send, onRange);
+    // only after the quiet time. A reason also waits for the quiet time.
+    sender.edit(edit.draft, at, onRange);
   };
   const onReset = () => {
     setDraft(null);
@@ -184,6 +190,8 @@ export default function UsageTab({
     onRange(null);
   };
   const onDownload = async () => {
+    // Download acts at once: a read that waits goes out, and a reason shows.
+    sender.flush();
     if (!current) return;
     // The answer belongs to this range. An edit since then makes it old.
     const asked = sender.version();
@@ -223,7 +231,7 @@ export default function UsageTab({
           end={inputs.end}
           today={today}
           // A download is newer than the last read: each edit clears it.
-          reason={checked?.reason || (download.range ? download.message : "") || rangeError}
+          reason={shownReason || (download.range ? download.message : "") || rangeError}
           fault={download.range ? "" : download.message}
           canReset={draft !== null || chosen}
           canDownload={current !== null}
