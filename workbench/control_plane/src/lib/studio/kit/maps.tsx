@@ -332,7 +332,10 @@ function placeFailure(err: unknown): string {
 }
 
 export interface PlaceSearchProps {
-  /** The place that the member found or picked, or `null` when the member changes the text. */
+  /**
+   * The place that the member found or picked, or `null` when the member changes the text. The part keeps the text and
+   * the pick itself. To clear it after a Save, give `PlaceSearch` a new `key`.
+   */
   onPick: (place: PlaceMatch | null) => void;
   /** The label of the field. Default: "Place". */
   label?: string;
@@ -358,6 +361,11 @@ export function PlaceSearch({ onPick, label = "Place", placeholder = "City or PI
   const [picked, setPicked] = useState<PlaceMatch | null>(null);
   /** The number of the newest text or search. An answer of an older one goes nowhere. */
   const turn = useRef(0);
+  /** The `onPick` of the newest render. A lookup ends after later renders, and an older one would write an old form. */
+  const onPickRef = useRef(onPick);
+  useEffect(() => {
+    onPickRef.current = onPick;
+  });
   useEffect(() => () => {
     turn.current = -1;
   }, []);
@@ -369,12 +377,12 @@ export function PlaceSearch({ onPick, label = "Place", placeholder = "City or PI
     setAnswer(null);
     if (picked) {
       setPicked(null);
-      onPick(null);
+      onPickRef.current(null);
     }
   };
   const pick = (place: PlaceMatch) => {
     setPicked(place);
-    onPick(place);
+    onPickRef.current(place);
   };
   const find = async () => {
     if (busy || disabled) return;

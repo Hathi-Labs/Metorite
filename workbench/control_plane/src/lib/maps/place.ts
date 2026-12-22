@@ -170,12 +170,12 @@ export const PLACE_ZOOM = 11;
 
 /**
  * The view that takes the map to a place, for `<MapView {...placeView(place)} />`. The fit of `MapView` runs once for each
- * map, so a second place would stay out of view without it. The key is the point, so a new place moves the map, and
- * the member can still move the map after it. With no place it gives nothing, and the map stays where it is.
+ * map, so a second place would stay out of view without it. The key is the point and the time of the lookup, so a new
+ * lookup moves the map, also to the same point. The member can still move the map after it. With no place it gives nothing, and the map stays where it is.
  */
-export function placeView(place: { lat: number; lng: number } | null | undefined): { view?: MapViewState; viewKey?: string } {
+export function placeView(place: { lat: number; lng: number; at?: string } | null | undefined): { view?: MapViewState; viewKey?: string } {
   if (!place) return {};
-  return { view: { lat: place.lat, lng: place.lng, zoom: PLACE_ZOOM }, viewKey: `${place.lat},${place.lng}` };
+  return { view: { lat: place.lat, lng: place.lng, zoom: PLACE_ZOOM }, viewKey: `${place.lat},${place.lng},${place.at ?? ""}` };
 }
 
 /** The answer of a preview door (D5): one marked place in Bengaluru, whatever the text says. It asks no table. */

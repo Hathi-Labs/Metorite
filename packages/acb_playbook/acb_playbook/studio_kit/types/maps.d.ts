@@ -353,6 +353,7 @@ export declare function placeMarker(place: PlacePoint, id?: string): MapMarker;
 export declare function placeView(place: {
     lat: number;
     lng: number;
+    at?: string;
 } | null | undefined): {
     view?: MapViewState;
     viewKey?: string;

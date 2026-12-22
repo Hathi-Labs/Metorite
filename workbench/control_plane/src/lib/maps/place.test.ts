@@ -119,7 +119,9 @@ describe("the marker of a place (D8)", () => {
 
 describe("the view of a place (D8)", () => {
   it("each place has its own key, so a second place moves the map, and no place gives no view", () => {
-    expect(placeView(PUNE)).toEqual({ view: { lat: PUNE.lat, lng: PUNE.lng, zoom: 11 }, viewKey: "18.51957,73.85535" });
+    expect(placeView(PUNE)).toEqual({ view: { lat: PUNE.lat, lng: PUNE.lng, zoom: 11 }, viewKey: `18.51957,73.85535,${PUNE.at}` });
+    // A second lookup of the same point gets its own key, so the map goes back to it.
+    expect(placeView({ ...PUNE, at: "2030-01-01T00:00:00Z" }).viewKey).not.toBe(placeView(PUNE).viewKey);
     expect(placeView(ABROAD).viewKey).toBe(placeView(PUNE).viewKey);
     expect(placeView({ lat: 1, lng: 2 }).viewKey).not.toBe(placeView(PUNE).viewKey);
     expect(placeView(null)).toEqual({});
