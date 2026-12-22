@@ -1671,7 +1671,7 @@ async def _hold_at_gate(
     resume_at: float | None = None,
     organization_id: str | None = None,
     test_run: bool = False,
-) -> tuple[str, str] | None:
+) -> tuple[str, str | None] | None:
     """Persist the pause; for an APPROVAL gate, also file the inbox proposal.
 
     Approval (``resume_at`` is None): the proposal (action
@@ -1886,6 +1886,35 @@ async def _fail_unresolved_write(
         _log.warning("workflows.unresolved_fail_failed", run_id=run_id, error=str(exc)[:160])
 
 
+async def _end_skipped_run(
+    run_id: str, organization_id: str | None, *, gate: str, post_node: str, reason: str,
+    day: str,
+) -> None:
+    """End a paused run as ``succeeded`` with no post (CH-TEAM-3b): the
+    computed post of the gate *gate* skipped this run. The node results of
+    the gate and the post name the reason, and the guard on ``paused``
+    changes no other state."""
+    from gateway.routes.workflows import channel_post
+
+    patch = {
+        gate: {"status": "skipped", "skipped": reason},
+        post_node: {"status": "ok", "output": channel_post.skip_result(reason, day)},
+    }
+    try:
+        async with _run_session(organization_id) as db:
+            await db.execute(
+                text(
+                    "UPDATE workflow_runs SET status = 'succeeded', error = NULL, "
+                    "node_results = COALESCE(node_results, '{}'::jsonb) "
+                    "|| CAST(:patch AS jsonb), finished_at = now() "
+                    "WHERE id = CAST(:id AS uuid) AND status = 'paused'"
+                ),
+                {"id": run_id, "patch": json.dumps(patch)},
+            )
+    except Exception as exc:  # pragma: no cover - best effort persistence
+        _log.warning("workflows.paused_skip_failed", run_id=run_id, error=str(exc)[:160])
+
+
 async def _fail_paused_run(run_id: str, organization_id: str | None, error: str) -> None:
     """End a paused run as ``failed`` with a plain *error* (STU-E4). The guard
     on ``paused`` changes no other state."""
@@ -2037,7 +2066,7 @@ async def _park_channel_post(
     snapshot: dict[str, Any],
     organization_id: str | None,
     test_run: bool,
-) -> tuple[str, str] | None:
+) -> tuple[str, str | None] | None:
     """CH-TEAM-2b decision 1: park the gate above a channel post for the
     owner, on every run, attended or not.
 
@@ -2050,6 +2079,11 @@ async def _park_channel_post(
     A refusal or a failure files no broker proposal and no admin-inbox card.
     The run ends ``failed`` with plain words, and this returns that status.
     None when the run is parked.
+
+    A computed post with nothing to send on this run (CH-TEAM-3b,
+    ``channel_post.DigestSkipped``) parks nothing. The run ends
+    ``succeeded`` (:func:`_end_skipped_run`), and this returns
+    ``("succeeded", None)``.
     """
     from gateway.routes.workflows import channel_post
 
@@ -2074,6 +2108,16 @@ async def _park_channel_post(
                 release_tenant(token)
         except asyncio.CancelledError:
             raise
+        except channel_post.DigestSkipped as skipped:
+            # CH-TEAM-3b: a computed post with nothing to send on this run.
+            # Nothing committed. The run ends with no post and no park, and
+            # it does not fail, so no stored level goes back.
+            post_node = channel_post.post_below(serialized, node_id) or node_id
+            channel_post.log_skip(run_id, post_node, reason=skipped.reason, day=skipped.day,
+                                  detail=skipped.detail)
+            await _end_skipped_run(run_id, org, gate=node_id, post_node=post_node,
+                                   reason=skipped.reason, day=skipped.day)
+            return "succeeded", None
         except Exception as exc:  # nothing committed: the run ends failed
             code = str(getattr(exc, "reason", "") or type(exc).__name__)[:80]
     if code is not None:

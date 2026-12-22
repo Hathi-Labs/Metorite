@@ -120,6 +120,10 @@ class PostPark:
     question: str
     description: str
     digest: str
+    #: The exact text of a computed post (CH-TEAM-3b), or None for a literal
+    #: text. The payload binds it under :data:`POST_TEXT`, and an approval
+    #: sends this text and no other.
+    text: str | None = None
 
 
 class ParkRefused(Exception):
@@ -190,6 +194,9 @@ RECORD_GONE = "record_gone"
 WRITE_DIGEST = "write_digest"
 #: The key of the post digest in the decision payload (CH-TEAM-2b).
 POST_DIGEST = "post_digest"
+#: The key of the exact text of a computed post in the decision payload
+#: (CH-TEAM-3b). The payload stays server-side, so only the park writes it.
+POST_TEXT = "post_text"
 _PACKAGE_MAX = 32
 _OBJECT_MAX = 24
 _VALUE_MAX = 40
@@ -382,7 +389,8 @@ async def park_with_decision(
 
     *post* (CH-TEAM-2b) is the card of a gate that clears a channel post. Its
     question and description replace the plain ones, and the payload binds
-    its digest under :data:`POST_DIGEST`.
+    its digest under :data:`POST_DIGEST`. A computed post (CH-TEAM-3b) also
+    binds its exact text under :data:`POST_TEXT`.
     """
     from gateway.routes.projects.core import load_default_status
     from gateway.routes.projects.decisions import ask_decision
@@ -456,6 +464,7 @@ async def park_with_decision(
             "workflow_id": workflow_id,
             **({WRITE_DIGEST: write_digest} if write_digest else {}),
             **({POST_DIGEST: post.digest} if post is not None else {}),
+            **({POST_TEXT: post.text} if post is not None and post.text else {}),
         },
         expires_in=PARK_LIFE,
     )
@@ -587,6 +596,24 @@ async def approved_post_digest(
     it would send has the same digest."""
     return await _approved_value(
         db, POST_DIGEST, organization_id=organization_id, owner=owner,
+        decision_id=decision_id, run_id=run_id, pause_id=pause_id)
+
+
+async def approved_post_text(
+    db: Any,
+    *,
+    organization_id: str,
+    owner: str,
+    decision_id: str,
+    run_id: str,
+    pause_id: str,
+) -> str | None:
+    """The exact text of a computed post that the parked decision approved,
+    or None (CH-TEAM-3b). The same rule as :func:`approved_post_digest`, for
+    the payload key :data:`POST_TEXT`. The step sends this text, and it never
+    computes the text again between the park and the send."""
+    return await _approved_value(
+        db, POST_TEXT, organization_id=organization_id, owner=owner,
         decision_id=decision_id, run_id=run_id, pause_id=pause_id)
 
 
