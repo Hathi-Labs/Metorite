@@ -468,7 +468,8 @@ longest shard of 13 min at 8 shards. Each shard adds about 5 min of setup.
 - Inside that workflow, one tip job runs the tip and range steps once, and
   gives `tested`. Then 8 shard jobs run pytest-split with the flags of
   pr-check (`--splits 8 --group N --splitting-algorithm
-  duration_based_chunks`) and `.test_durations`. Then one aggregate job runs
+  duration_based_chunks`) and `.test_durations`. CIV-4f replaced that cut: each
+  shard takes its own files. Then one aggregate job runs
   `always()`. It fails unless each shard is `success`, runs the `r8-covered`
   guard over each report, and uploads them all as `unit-junit`.
 - The shard count is `ci_unit_guard.ALL_SHARDS`, so one constant drives both
@@ -585,6 +586,7 @@ The other slices are open. HIGH tier, because the slices touch the merge gate.
 | 4e-5 | 2 | AGENT-SAFE | **BUILT 2026-11-30** (task 4501). A sharper selection. The CIV-32 repair works across a merge of main |
 | 4e-6 | – | OWNER-GATE (money) | A paid runner plan or larger runners |
 | 4e-7 | – | OWNER-GATE (D176 tier change) | Move the two 50,000-row perf tests of `test_studio_objects_batch_r8.py` (558 s and 286 s) to the batch and release tier |
+| 4f | 1 | AGENT-SAFE, HIGH | BUILT 2026-12-22 (task 6476). The batch shards of `unit-batch.yml` run `-n 4 --dist loadfile` with `PYTHONHASHSEED=0`, as pr-check does. Each shard takes its own files, as in 4e-4, and `--no-db-list` counts an R8 file at 5% of its time. Shard 2 had taken up to 41 of its 45 minutes. Fence: `test_deploy_pipeline.py`. |
 
 **Names that must stay stable.** A slice must not change these names:
 
@@ -657,8 +659,8 @@ and `gitleaks detect` over the diff of the next refresh PR gives no finding.
 - `scripts/pytest_only_selected.py` keeps its two variables in an xdist
   controller. Each worker reads the list and then takes them out. Before this
   change, each worker would collect the whole tree.
-- The step keeps no `-x`, as before. One run reports every failure. The batch
-  shards and deploy.yml do not change.
+- The step keeps no `-x`, as before. One run reports every failure. CIV-4e-2
+  did not change the batch shards. CIV-4f did that later.
 - Run 46780912865 failed
   `test_agent_limit_alerts_r8.py::TestOneBell::test_two_concurrent_first_reports_send_one_bell`
   with "Connect call failed ('127.0.0.1', 5432)". The test sends two requests
