@@ -301,15 +301,16 @@ async def test_a_wall_time_takes_the_offset_of_its_own_date(monkeypatch) -> None
 async def test_a_time_in_the_gap_of_the_clock_shows_one_time_on_card_and_receipt(
     monkeypatch,
 ) -> None:
-    """02:30 on 14 March 2027 does not exist in New York: the clock jumps from
+    """02:30 on 8 March 2099 does not exist in New York: the clock jumps from
     02:00 to 03:00. The tool sends the real instant, and the card and the
-    receipt both say 03:30 EDT."""
+    receipt both say 03:30 EDT. The year is far off, because the tool refuses
+    a time in the past (task 6455)."""
     asked = approve(monkeypatch)
     calls = fake_gateway(monkeypatch, Gateway(zone="America/New_York"))
-    out = await skill_projects.set_reminder("Call home", at="2027-03-14 02:30")
-    assert _posts(calls, BASE)[0]["json"]["fire_at"] == "2027-03-14T03:30:00-04:00"
-    assert "Sun 14 Mar 2027, 03:30 EDT" in asked[0]["context"]
-    assert "Sun 14 Mar 2027, 03:30 EDT" in out
+    out = await skill_projects.set_reminder("Call home", at="2099-03-08 02:30")
+    assert _posts(calls, BASE)[0]["json"]["fire_at"] == "2099-03-08T03:30:00-04:00"
+    assert "Sun 8 Mar 2099, 03:30 EDT" in asked[0]["context"]
+    assert "Sun 8 Mar 2099, 03:30 EDT" in out
 
 
 @pytest.mark.parametrize("wall", ["2099-02-30 09:00", "2026-10-31 24:00", "2099-13-01 09:00"])
