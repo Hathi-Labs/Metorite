@@ -67,6 +67,9 @@ export interface Email {
   rank?: number;
   /** Search-only: highlighted snippet (<mark>…</mark>) showing why it matched. */
   highlight?: string;
+  /** Search-only (MIQ-5a): true when the hit does not match all the words of
+   *  the query, and only its meaning found it. The list row says "Related". */
+  related?: boolean;
   /**
    * "Also in" (WS-17 EM-T8g-3, D-EM-22): the id of each other mailbox of the
    * member that holds a copy of this mail. The list and search send it. The

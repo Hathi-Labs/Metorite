@@ -348,6 +348,9 @@ _READERS = {
     "EMAIL_LARGE_ATTACHMENT_READ_ORGS": (
         "gateway.routes.email.transport.attachments", "large_read_on",
     ),
+    "EMAIL_SEARCH_MEANING_ORGS": (
+        "acb_common.email_search_meaning_flag", "email_search_meaning_on",
+    ),
     "FORGE_FIX_ORGS": ("gateway.routes.projects.forge_checks", "forge_fix_allowed"),
     "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),

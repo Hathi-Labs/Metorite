@@ -239,6 +239,10 @@ export function mapEmail(raw: Record<string, unknown>): Email {
     // Present only on /email/search results.
     rank: raw.rank != null ? Number(raw.rank) : undefined,
     highlight: raw.highlight != null ? String(raw.highlight) : undefined,
+    // MIQ-5a: only EMAIL_SEARCH_MEANING_ORGS sends it.
+    // No key when the server sends none: the store spreads this over a list
+    // row, and `related: undefined` would erase the row's `related: true`.
+    ...(raw.related === true ? { related: true } : {}),
     // EM-T8g-3. A gateway before EM-T8g-3 sends no field, and the row then
     // names no other mailbox.
     alsoIn: idList(raw.also_in),
@@ -989,6 +993,9 @@ export interface SearchEmailsResult extends ListEmailsResponse {
   hybrid: boolean;
   /** True when no mail held every word, so the server searched for ANY word. */
   broadened: boolean;
+  /** MIQ-5a: the rows of page 1 that only their meaning found. `total` does
+   *  not count them. 0 when the server added none. */
+  relatedCount: number;
 }
 
 /** Ranked search over the user's email — the query surface behind the search bar.
@@ -1032,6 +1039,7 @@ export async function searchEmails(
     page_size: number;
     hybrid?: boolean;
     broadened?: boolean;
+    related_count?: number;
   }>(`/email/search?${sp.toString()}`);
 
   return {
@@ -1041,6 +1049,7 @@ export async function searchEmails(
     pageSize: raw.page_size ?? 50,
     hybrid: Boolean(raw.hybrid),
     broadened: Boolean(raw.broadened),
+    relatedCount: Number(raw.related_count ?? 0),
   };
 }
 
