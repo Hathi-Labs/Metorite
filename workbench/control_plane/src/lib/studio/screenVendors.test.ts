@@ -73,7 +73,8 @@ describe("the curated libraries", () => {
   });
 
   // MAPS-1a done-when 1 and 11. Off the fact, the words name only the libraries that the org may import, so they are
-  // the words of the server port, which reads `screen_imports.json` with no dark entry.
+  // the words of the server port, which reads the same split from `screen_imports.json`
+  // (`vendors` and `dark_vendors`).
   it("the two map imports are dark behind the studio_maps fact", () => {
     for (const spec of ["maplibre-gl", "@cc/ui/maps"]) {
       const off = resolveScreenImport(spec, "index.tsx", {}, true, false);

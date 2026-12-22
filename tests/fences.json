@@ -843,6 +843,7 @@
       "tests/unit/test_workflow_channel_post_ladder_r8.py",
       "tests/unit/test_workflow_channel_post_offer_r8.py",
       "tests/unit/test_workflow_channel_post_r8.py",
+      "tests/unit/test_workflow_channel_post_report_sweep_r8.py",
       "tests/unit/test_workflow_stop_r8.py",
       "tests/unit/test_workflows_author_gate_r8.py",
       "tests/unit/test_workflows_connections_r8.py",

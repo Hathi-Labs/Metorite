@@ -55,9 +55,10 @@ _TEXT_ROWS = (None, 30, 12, 6, 3)
 _ON_THE_CARD = "more, and the card of the member lists each one"
 #: Between the kind and the names of a part key. No name of a manifest holds it.
 _SEP = "\x1f"
-#: The imports that each screen has: React and the kit. They are no library.
+#: The imports of the frame: React and the two parts of the kit. They are no library. The map
+#: engine ``maplibre-gl`` is one, so the card names it (STU-MAPS MAPS-1b-iii, task 6432).
 _RUNTIME_IMPORTS = frozenset({"react", "react/jsx-runtime", "react-dom", "react-dom/client",
-                              "@cc/ui/blocks"})
+                              "@cc/ui/blocks", "@cc/ui/maps"})
 #: The spec of an import. Each repeat is possessive or bounded, so a search is linear. A
 #: text that looks like an import counts too, so the card may name one library too many.
 _IMPORT = (r"(?:\bfrom\s*+|\bimport\s*+(?:\(\s*+)?+|\brequire\s*+\(\s*+)"

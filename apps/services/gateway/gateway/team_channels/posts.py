@@ -26,6 +26,11 @@ module holds the store of that step:
   and :func:`mark_offered` hold the ledger half of Mira's offer
   (CH-TEAM-2d-2, migration 791). ``routes/workflows/channel_post_offer.py``
   calls them.
+* :func:`claim_report` and :func:`open_reports` hold the ledger half of the
+  report of a post at Act and report (CH-TEAM-2f, migration 792). The run
+  (``channel_post._report_sent``) and the sweep
+  (``scheduler.scan_channel_reports``) take the same conditional UPDATE of
+  ``reported_at``, so exactly one of them files the report.
 
 Rules that must stay true:
 
@@ -51,7 +56,9 @@ Rules that must stay true:
 Fences: ``tests/unit/test_workflow_channel_post.py`` and
 ``tests/unit/test_workflow_channel_post_r8.py`` (R8). The offer:
 ``tests/unit/test_workflow_channel_post_offer.py`` and
-``tests/unit/test_workflow_channel_post_offer_r8.py`` (R8).
+``tests/unit/test_workflow_channel_post_offer_r8.py`` (R8). The report:
+``tests/unit/test_workflow_channel_post_report_sweep.py`` and
+``tests/unit/test_workflow_channel_post_report_sweep_r8.py`` (R8).
 """
 
 from __future__ import annotations
@@ -62,7 +69,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from gateway.team_channels.post_levels import ASK_EACH_RUN
+from gateway.team_channels.post_levels import ACT_AND_REPORT, ASK_EACH_RUN
 from gateway.team_channels.store import _BOUND_ORG, _channel_uuid, _lock_channel
 
 #: The states of a post (the CHECK of migration 784).
@@ -71,6 +78,10 @@ REFUSED, FAILED = "refused", "failed"
 STATES: tuple[str, ...] = (SENDING, SENT, UNSURE, REFUSED, FAILED)
 #: The states that count toward the daily cap: the mail may have gone (B8).
 COUNTED: tuple[str, ...] = (SENDING, SENT, UNSURE)
+#: The states of a row at Act and report whose report can be open
+#: (CH-TEAM-2f): the mail went, or may have gone. A ``sending`` row is the
+#: row of a crash during the send, or of a cancel whose last write failed.
+REPORT_OPEN: tuple[str, ...] = (SENDING, SENT, UNSURE)
 
 #: The start of a reason where the mail went to some of the members.
 PARTLY_SENT = "partial_refused:"
@@ -178,6 +189,41 @@ UPDATE team_channel_posts
    AND id = CAST(:id AS uuid)
    AND offered_at IS NULL
 RETURNING id
+"""
+
+# ── CH-TEAM-2f: the report of a post at Act and report (migration 792) ──
+
+#: The open rows of Act and report: the report is not filed yet.
+_REPORT_OPEN_SQL = (
+    f"organization_id = {_BOUND_ORG} AND level = '{ACT_AND_REPORT}' "
+    f"AND state IN ({', '.join(repr(s) for s in REPORT_OPEN)}) "
+    "AND reported_at IS NULL"
+)
+
+#: The claim of the report of one ``(run, node)``. ONE conditional UPDATE.
+#: A second claim waits on the row lock, reads ``reported_at`` again, and
+#: changes no row.
+_CLAIM_REPORT_SQL = f"""
+UPDATE team_channel_posts
+   SET reported_at = now()
+ WHERE {_REPORT_OPEN_SQL}
+   AND run_id = CAST(:run AS uuid)
+   AND node_id = :node
+RETURNING id
+"""
+
+#: The open rows of the bound org that the sweep takes: older than the
+#: grace time and younger than the lookback, by the DB clock. Oldest first.
+_OPEN_REPORTS_SQL = f"""
+SELECT id::text AS id, organization_id::text AS organization_id,
+       channel_id::text AS channel_id, workflow_id::text AS workflow_id,
+       run_id::text AS run_id, node_id, reader, post_digest, state
+  FROM team_channel_posts
+ WHERE {_REPORT_OPEN_SQL}
+   AND updated_at <= now() - make_interval(secs => :grace)
+   AND updated_at > now() - make_interval(secs => :lookback)
+ ORDER BY updated_at, id
+ LIMIT :n
 """
 
 _PAUSE_READ_SQL = (
@@ -463,3 +509,28 @@ async def mark_offered(db: Any, post_id: str) -> bool:
     the row has a mark, or is not in the org."""
     row = (await db.execute(text(_MARK_OFFERED_SQL), {"id": post_id})).first()
     return row is not None
+
+
+# ── CH-TEAM-2f: the ledger half of the report at Act and report ─────────────
+
+
+async def claim_report(db: Any, run_id: str, node_id: str) -> bool:
+    """Set ``reported_at`` on the open row of ``(run_id, node_id)`` in the
+    bound org. True only when this call changed the row.
+
+    The caller files the report in the same transaction, so a fault rolls
+    back the claim and the report together, and the row stays open. A row
+    that another caller claimed, a row at Ask each run, a ``refused`` or
+    ``failed`` row, and a row of another org all give False."""
+    row = (await db.execute(text(_CLAIM_REPORT_SQL), {
+        "run": run_id, "node": node_id})).first()
+    return row is not None
+
+
+async def open_reports(db: Any, *, grace: float, lookback: float, limit: int) -> list[Any]:
+    """The open rows of the bound org (:data:`REPORT_OPEN`, at Act and
+    report, with no ``reported_at``) whose ``updated_at`` is at least
+    *grace* seconds old and less than *lookback* seconds old, oldest first,
+    *limit* at most. It writes nothing."""
+    return list((await db.execute(text(_OPEN_REPORTS_SQL), {
+        "grace": float(grace), "lookback": float(lookback), "n": int(limit)})).fetchall())

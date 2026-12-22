@@ -12,7 +12,9 @@ double-fire one tick. Missed ticks while the gateway was down fire once
 The same loop also resumes runs parked at a long ``wait`` node whose deadline
 has passed (``scan_due_waits``) — one timekeeper for the app, not two. The org
 loop of that scan also starts the runs of a Studio timer that a record passed
-(``scan_due_timers``, STU-E9a). It adds no loop.
+(``scan_due_timers``, STU-E9a). It adds no loop. The same tick files each
+report of a post at Act and report that a restart lost
+(``scan_channel_reports``, CH-TEAM-2f).
 
 Lifecycle: ``start_workflow_scheduler`` / ``stop_workflow_scheduler`` from
 the gateway lifespan (main.py).
@@ -44,7 +46,7 @@ from acb_common.studio_query import QueryError
 # for an org that `STUDIO_ORGS` holds too. It binds no tenant and never calls
 # `triggers.dispatch_event`. It calls `start_run` with the org of the workflow
 # row. Fence: `tests/unit/test_workflows_start_run_org_fence.py`.
-from gateway.routes.workflows import human_step, park, unattended
+from gateway.routes.workflows import channel_post, human_step, park, unattended
 from gateway.routes.workflows.core import (
     _log,
     _tenant_session,
@@ -111,6 +113,17 @@ _ARM_TIMER_SQL = """UPDATE workflow_triggers
 _DISARM_TIMER_SQL = """UPDATE workflow_triggers
    SET last_fired_at = NULL, config = config - 'timer_arm'
  WHERE id = CAST(:id AS uuid) AND last_fired_at IS NOT NULL"""
+
+#: CH-TEAM-2f. The sweep files the report of an open row of Act and report
+#: only after this many seconds with no change. The detached report of the
+#: run ends in seconds, and the node budget is 90 s, so a row with no report
+#: after 10 minutes lost its report.
+REPORT_GRACE = 600.0
+#: The sweep never files the report of a row older than this (24 hours).
+REPORT_LOOKBACK = 86400.0
+#: The open rows that one pass reads for one org, oldest first. The rest
+#: wait for the next pass.
+REPORTS_PER_PASS = 50
 
 _scheduler_task: asyncio.Task | None = None
 
@@ -1058,6 +1071,69 @@ async def scan_channel_acts() -> int:
     return ended
 
 
+async def scan_channel_reports() -> int:
+    """File each report of a post at Act and report that a restart lost
+    (CH-TEAM-2f, task 6333, D131.3).
+
+    It loops over the orgs of ``_organization_ids()``, and it skips an org
+    that ``channel_post.org_allowed`` does not open BEFORE it reads a row.
+    One tenant session of the org reads the open rows
+    (``posts.open_reports``) older than :data:`REPORT_GRACE` and younger
+    than :data:`REPORT_LOOKBACK`. Then each row gets its own tenant session
+    of the org, in which ``channel_post.report_open_post`` takes
+    ``posts.claim_report`` and files the report. A fault rolls back that row
+    only. A fault of one org logs ``workflows.channel_reports_org_failed``
+    and never stops the other orgs. The org comes from the loop, and the
+    owner from the row (R5). Returns the number of reports filed.
+    """
+    filed = 0
+    for org in await _organization_ids():
+        if not channel_post.org_allowed(org):
+            continue
+        try:
+            filed += await _report_org(org)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # one org must not hide the others
+            _log.warning(
+                "workflows.channel_reports_org_failed",
+                organization_id=org,
+                error=type(exc).__name__,
+            )
+    return filed
+
+
+async def _report_org(org: str) -> int:
+    """The sweep of ONE org: one session to read, then one session for
+    each row. My Day moves after the commit of each filed report."""
+    from gateway.team_channels import posts
+
+    async with _tenant_session(org) as db:
+        rows = await posts.open_reports(
+            db, grace=REPORT_GRACE, lookback=REPORT_LOOKBACK, limit=REPORTS_PER_PASS)
+    filed = 0
+    for row in rows:
+        if str(getattr(row, "organization_id", "")).lower() != org.lower():
+            continue  # the row names another org: never report it under this one
+        try:
+            async with _tenant_session(org) as db:
+                done = await channel_post.report_open_post(db, row)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # one row must not stop the rest
+            _log.warning(
+                "workflows.channel_report_failed",
+                organization_id=org,
+                post_id=str(getattr(row, "id", "")),
+                error=type(exc).__name__,
+            )
+            continue
+        if done:
+            filed += 1
+            await park.bump_owner_my_day(org, str(row.reader))
+    return filed
+
+
 async def _scheduler_loop() -> None:
     while True:
         try:
@@ -1078,6 +1154,12 @@ async def _scheduler_loop() -> None:
             raise
         except Exception as exc:
             _log.warning("workflows.channel_acts_scan_failed", error=str(exc)[:200])
+        try:
+            await scan_channel_reports()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.warning("workflows.channel_reports_scan_failed", error=str(exc)[:200])
         await asyncio.sleep(SCAN_INTERVAL_SECS)
 
 

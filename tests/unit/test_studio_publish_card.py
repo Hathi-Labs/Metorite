@@ -1011,6 +1011,12 @@ def test_the_libraries_are_the_new_ones_and_never_react_or_the_kit() -> None:
         "three", "mathjs", "@dnd-kit/core"}
 
 
+def test_the_map_part_of_the_kit_is_no_library_and_the_map_engine_is_one() -> None:
+    """STU-MAPS MAPS-1b-iii (task 6432). Mutation: drop ``@cc/ui/maps`` from ``_RUNTIME_IMPORTS`` -> red."""
+    code = "import { MapView } from '@cc/ui/maps'\nimport { Popup } from 'maplibre-gl'\n"
+    assert pc.libraries_of({"screens/a.tsx": code}) == {"maplibre-gl"}
+
+
 #: The cap of the files of a draft (``studio_paths.MAX_FILES_BYTES``).
 CAP = 256 * 1024
 
