@@ -47,7 +47,7 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common import get_settings
 from gateway.reach import due_push, groups_push, outbox
-from gateway.team_channels import day_counts
+from gateway.team_channels import day_counts, store
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -333,7 +333,8 @@ def test_r8_a_due_push_goes_before_the_groups(groups) -> None:
     assert [kind for _, kind in got] == ["reminder_due", "due_summary", "groups_summary"]
 
 
-def test_r8_a_slow_count_holds_nothing(groups, monkeypatch) -> None:
+@pytest.mark.parametrize("door", ["session", "store"])
+def test_r8_a_slow_count_holds_nothing(groups, monkeypatch, door) -> None:
     """The database cancels the count. The plan marks the day, and the claim ends
     the row, so no tick waits for the same count again."""
     w, b = groups, groups.p.org_b
@@ -342,6 +343,8 @@ def test_r8_a_slow_count_holds_nothing(groups, monkeypatch) -> None:
     real = day_counts._read
 
     async def slow(db: Any, *args: Any) -> Any:
+        if door == "store":  # it hides the database error in its own class
+            await store._execute(db, "SELECT pg_sleep(5)", {})
         await db.execute(text("SELECT pg_sleep(5)"))
         return await real(db, *args)
 

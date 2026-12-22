@@ -88,7 +88,8 @@ it never raises.
 
 **The morning push of the groups** (TC-9d). The same phase calls
 ``reach.groups_push.plan_org`` for each org, after the due tasks of EVERY org. So
-the counts of a chat never delay a summary of due tasks.
+the counts of a chat never delay the plan of a due summary. In the send phase,
+they go after the due summaries of their own org.
 
 **A summary has a share of the send phase** (RX-5). A reminder fires in the tick
 after ``fire_at``, and the wait until that tick holds the send phase of the

@@ -901,14 +901,14 @@ Its fence is `tests/unit/test_team_chats_day_push_r8.py`. The test has two orgs,
    - the groups that had a message.
    - the open points: the sure and open promises, questions and problems of that day. The ones that the member marked as **Not needed** or as a task do not count (§6.3). The page also shows the points that say "Maybe", so it can show more.
 
-   No message gives no row and no push. A mark in Redis records the empty read. A group over the cap of a read gives a floor. Each read has a time limit of 2 seconds, because one loop sends the reminders of every org. A count over the limit gives no push that day.
+   No message gives no row and no push. A mark in Redis records the empty read. A group over the cap of a read gives a floor. Each statement has a time limit of 1 second, because one loop sends the reminders of every org. A statement over the limit gives no push that day.
 7. **Read again at the claim.** `read_facts` asks the flag again. It also reads the reader list and the counts again, on the session of the claim. A member who left every list by then gets `skipped` (`gone`), and no push.
 8. **The words.** The title is "Your groups yesterday". The text is "84 messages in 5 groups, 3 open points" and the name of the org. One group gives "in 1 group". No open point drops that part. The push says "need you" only after TC-11 matches a sender to a member. **Hide push details** changes nothing, because a count tells no detail.
 9. **What leaves Metorite.** The push holds the counts, the name and the id of the member's own org, and the link `/team-chats?brief=yesterday&org=<id>`. It holds no text of a message and no label of an item. It holds no name of a person, no phone, no group title and no group id. The R8 test reads the push at the send, and the row, and proves each of these. `team_channels/day_counts.py` gives `reach` three integers only, so D-TCH-10 still holds: no module of `reach` reads an insight.
 10. **The tap.** The link opens the page with the Daily brief on the tab Yesterday (TC-9c). `org` opens the right account. At the tap, a member who reads no group sees the page of a member who reads no group.
 11. **The log.** The log line holds the kind, the counts and the type of a fault. It holds no member email, no group id and no text.
 12. **No model call.** The push costs no credit.
-13. **Two pushes.** A member with due tasks also gets the push of RX-5. The two stay apart. The due tasks plan first and go first. A later row may join them into one morning push.
+13. **Two pushes.** A member with due tasks also gets the push of RX-5. The two stay apart. The due tasks of every org plan first, and the due push of an org goes before its groups push. A later row may join them into one morning push.
 14. The owner sees a capture of the push on a phone before the flip (D218).
 
 #### 7.13.6 Later rows (ideas, not slices yet)

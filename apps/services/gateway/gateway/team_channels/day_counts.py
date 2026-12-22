@@ -30,20 +30,21 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from gateway.team_channels import chat_messages, chat_read, insights, my_day
+from gateway.team_channels.store import TeamStoreError
 
 #: The kinds that wait for a person, as in My Day (§6.3).
 _WAITING = frozenset({"promise", "question", "problem"})
 
-
-#: The LOCAL ``statement_timeout`` of each read, in milliseconds.
-TIMEOUT_MS = 2_000
+#: The LOCAL ``statement_timeout`` of each statement, in milliseconds. A count is
+#: four statements, so the most is 4 s.
+TIMEOUT_MS = 1_000
 _LIMIT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
 #: The SQLSTATE of a statement that the limit cancelled.
 _CANCELLED = "57014"
 
 
 class TooSlow(Exception):
-    """The counts did not come in :data:`TIMEOUT_MS`. The session still works."""
+    """One statement ran past :data:`TIMEOUT_MS`. The session still works."""
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,10 @@ async def read(db: Any, email: str, start: datetime, end: datetime) -> Counts | 
             await db.execute(text(_LIMIT_SQL), {"ms": before})
     except DBAPIError as exc:
         if getattr(exc.orig, "sqlstate", None) != _CANCELLED:
+            raise
+        raise TooSlow from None
+    except TeamStoreError as exc:  # a read of `store._execute`
+        if not exc.failure.endswith(f":{_CANCELLED}"):
             raise
         raise TooSlow from None
     return found

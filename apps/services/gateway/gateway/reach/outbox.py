@@ -153,8 +153,9 @@ _PUSHES_COUNTED_SQL = (
 #: the oldest first. Each tick reads it for each org, so the partial index
 #: ``reach_outbox_push_planned_idx`` of migration 318 serves it.
 #: The two summary kinds go last, and the counts of the groups after each due
-#: summary (TC-9d), because their read is the heavier one. A morning of summaries is a long queue, and a
-#: reminder that fires at an exact time must never wait behind it (RX-5).
+#: summary (TC-9d), because their read is the heavier one. A morning of
+#: summaries is a long queue, and a reminder that fires at an exact time must
+#: never wait behind it (RX-5).
 _PLANNED_PUSHES_SQL = (
     "SELECT id::text, kind FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND channel = 'web_push' "
