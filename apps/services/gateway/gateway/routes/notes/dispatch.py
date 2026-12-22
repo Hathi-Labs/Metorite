@@ -1032,6 +1032,7 @@ async def _audit(actor: str, action_id: str, meeting_id: str, kind: str,
 
 async def _dispatch(
     action, meeting, actor: str, *, background: bool = False, bound: bool = False,
+    task_source: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Route one action item by kind. Returns (dispatch_ref, error).
 
@@ -1041,7 +1042,12 @@ async def _dispatch(
     ``bound`` is True for the two member routes. The task write, the
     document read, the email step and the mark then run in the tenant of the
     request (task 3966, task 4778 for the email step). ``auto_dispatch``
-    passes True too, in the tenant of the meeting (task 4778 slice B2)."""
+    passes True too, in the tenant of the meeting (task 4778 slice B2).
+
+    ``task_source`` (task 6270) is the ``pm_tasks.source`` of a task item.
+    The two member routes pass ``core.acting_task_source`` of the user.
+    ``auto_dispatch`` passes ``automation``. With none, a background run
+    stamps ``automation`` and any other run ``manual``."""
     owner = meeting.owner_email or actor or "anonymous"
     kind = action.kind if action.kind in KINDS else "task"
     ref: str | None = None
@@ -1099,7 +1105,9 @@ async def _dispatch(
     try:
         if kind == "task":
             async with _dispatch_session(bound) as db:
-                task_id = await _create_task_from_action(db, owner, action)
+                task_id = await _create_task_from_action(
+                    db, owner, action, source=task_source
+                    or ("automation" if background else "manual"))
                 await db.commit()
             done["ref"] = task_id
         elif kind == "email":
@@ -1277,7 +1285,8 @@ async def auto_dispatch(meeting_id: str, triggered_by: str) -> dict:
             # Task 4728: nobody clicked, so an email item drafts only, from
             # every mailbox. Slice B2: the tenant is bound above.
             ref, error = await _dispatch(
-                action, meeting, triggered_by, background=True, bound=True)
+                action, meeting, triggered_by, background=True, bound=True,
+                task_source="automation")
             if error is None and ref is not None:
                 done += 1
             else:
@@ -1359,7 +1368,11 @@ async def dispatch_action(
             )
         meeting = owner_meeting
 
-    ref, error = await _dispatch(action, meeting, user.email or "unknown", bound=True)
+    # Task 6270: a dispatched run or a sandbox call stamps `agent`.
+    from gateway.routes.projects.core import acting_task_source
+
+    ref, error = await _dispatch(action, meeting, user.email or "unknown", bound=True,
+                                 task_source=acting_task_source(user, "manual"))
     kind = action.kind if action.kind in KINDS else "task"
     return DispatchResponse(
         action_id=action_id,

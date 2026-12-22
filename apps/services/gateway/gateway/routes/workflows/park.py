@@ -120,6 +120,14 @@ class PostPark:
     question: str
     description: str
     digest: str
+    #: The exact text of a computed post (CH-TEAM-3b), or None for a literal
+    #: text. The payload binds it under :data:`POST_TEXT`, and an approval
+    #: sends this text and no other.
+    text: str | None = None
+    #: The org's local date of a computed post, as ``YYYY-MM-DD``, or None.
+    #: The payload binds it under :data:`POST_DAY`. An approval on another
+    #: day sends nothing (``channel_post.DIGEST_STALE``).
+    day: str | None = None
 
 
 class ParkRefused(Exception):
@@ -190,6 +198,12 @@ RECORD_GONE = "record_gone"
 WRITE_DIGEST = "write_digest"
 #: The key of the post digest in the decision payload (CH-TEAM-2b).
 POST_DIGEST = "post_digest"
+#: The key of the exact text of a computed post in the decision payload
+#: (CH-TEAM-3b). The payload stays server-side, so only the park writes it.
+POST_TEXT = "post_text"
+#: The key of the org's local date of a computed post in the decision
+#: payload (CH-TEAM-3b). The text is true only for that day.
+POST_DAY = "post_day"
 _PACKAGE_MAX = 32
 _OBJECT_MAX = 24
 _VALUE_MAX = 40
@@ -382,7 +396,9 @@ async def park_with_decision(
 
     *post* (CH-TEAM-2b) is the card of a gate that clears a channel post. Its
     question and description replace the plain ones, and the payload binds
-    its digest under :data:`POST_DIGEST`.
+    its digest under :data:`POST_DIGEST`. A computed post (CH-TEAM-3b) also
+    binds its exact text under :data:`POST_TEXT`, and its day under
+    :data:`POST_DAY`.
     """
     from gateway.routes.projects.core import load_default_status
     from gateway.routes.projects.decisions import ask_decision
@@ -456,6 +472,8 @@ async def park_with_decision(
             "workflow_id": workflow_id,
             **({WRITE_DIGEST: write_digest} if write_digest else {}),
             **({POST_DIGEST: post.digest} if post is not None else {}),
+            **({POST_TEXT: post.text} if post is not None and post.text else {}),
+            **({POST_DAY: post.day} if post is not None and post.day else {}),
         },
         expires_in=PARK_LIFE,
     )
@@ -588,6 +606,90 @@ async def approved_post_digest(
     return await _approved_value(
         db, POST_DIGEST, organization_id=organization_id, owner=owner,
         decision_id=decision_id, run_id=run_id, pause_id=pause_id)
+
+
+async def approved_post_text(
+    db: Any,
+    *,
+    organization_id: str,
+    owner: str,
+    decision_id: str,
+    run_id: str,
+    pause_id: str,
+) -> str | None:
+    """The exact text of a computed post that the parked decision approved,
+    or None (CH-TEAM-3b). The same rule as :func:`approved_post_digest`, for
+    the payload key :data:`POST_TEXT`. The step sends this text, and it never
+    computes the text again between the park and the send."""
+    return await _approved_value(
+        db, POST_TEXT, organization_id=organization_id, owner=owner,
+        decision_id=decision_id, run_id=run_id, pause_id=pause_id)
+
+
+async def approved_post_day(
+    db: Any,
+    *,
+    organization_id: str,
+    owner: str,
+    decision_id: str,
+    run_id: str,
+    pause_id: str,
+) -> str | None:
+    """The org's local date of a computed post that the parked decision
+    approved, or None (CH-TEAM-3b). The same rule as
+    :func:`approved_post_text`, for the payload key :data:`POST_DAY`."""
+    return await _approved_value(
+        db, POST_DAY, organization_id=organization_id, owner=owner,
+        decision_id=decision_id, run_id=run_id, pause_id=pause_id)
+
+
+#: The post decisions of one gate that break a row of approved runs
+#: (CH-TEAM-2d-2). The window starts at the oldest decision of the row. A
+#: decision outside the row breaks it when an answer other than the
+#: decider's ``yes`` came, or when it expired with no answer. The org is
+#: bound by the session, and the predicate names it again.
+_STREAK_BREAK_SQL = (
+    "WITH approved AS ("
+    "  SELECT id, created_at FROM pm_decisions "
+    "   WHERE organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid "
+    "     AND id = ANY(CAST(:ids AS uuid[])) AND source = 'auto' "
+    "     AND payload ->> 'workflow_id' = :wid AND payload ->> 'node_id' = :gate "
+    "     AND (payload ->> :key) IS NOT NULL) "
+    "SELECT (SELECT array_agg(id::text) FROM approved) AS found, EXISTS ("
+    "  SELECT 1 FROM pm_decisions d "
+    "   WHERE d.organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid "
+    "     AND d.source = 'auto' "
+    "     AND d.payload ->> 'workflow_id' = :wid AND d.payload ->> 'node_id' = :gate "
+    "     AND (d.payload ->> :key) IS NOT NULL "
+    "     AND NOT (d.id = ANY(CAST(:ids AS uuid[]))) "
+    "     AND d.created_at >= (SELECT min(created_at) FROM approved) "
+    "     AND ((d.answered_at IS NOT NULL "
+    "           AND NOT (d.answer_key = :yes "
+    "                    AND lower(d.answered_by) = lower(d.decider))) "
+    "          OR (d.answered_at IS NULL AND d.expires_at <= now()))"
+    ") AS broken"
+)
+
+
+async def post_streak_broken(
+    db: Any, *, workflow_id: str, gate: str, decision_ids: tuple[str, ...],
+) -> bool:
+    """True when a post decision of the gate *gate* breaks the row of
+    *decision_ids* (CH-TEAM-2d-2, D131.5). *db* binds the run's org.
+
+    A rejected or expired decision of the same gate, asked on or after the
+    oldest decision of the row, breaks it. A decision of the row that does
+    not read back breaks it too (fail closed). Only the ledger of the post
+    names *decision_ids*, so no request input reaches this read (R5)."""
+    ids = [str(uuid.UUID(str(i))) for i in decision_ids]
+    if not ids:
+        return True
+    row = (await db.execute(text(_STREAK_BREAK_SQL), {
+        "ids": ids, "wid": str(workflow_id), "gate": str(gate), "key": POST_DIGEST,
+        "yes": YES})).first()
+    if row is None or {str(f) for f in (row.found or [])} != set(ids):
+        return True
+    return bool(row.broken)
 
 
 async def _approved_value(

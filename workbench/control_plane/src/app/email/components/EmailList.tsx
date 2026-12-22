@@ -9,8 +9,10 @@ import type { Email, EmailAccount } from "../lib/types";
 import { timeLabel } from "../lib/utils";
 import { useEmailStore, isRealFolder, foldersInScope, scopeBusy, checkedRows } from "../lib/emailStore";
 import { MailboxChip } from "./MailboxChip";
+import { broadenedNote, keywordRowCount, moreToLoad, msgsLabel } from "../lib/relatedHits";
 import { useMarkDone } from "./useMarkDone";
 import { markDoneItemLabel } from "../lib/markDone";
+import { APPROVAL_OFF_TEXT } from "../lib/searchFilters";
 import { UnreadBar, UnreadLabel, ReadToggle, readTone, rowButtonClass } from "./UnreadMark";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { LabelChip, ColorSwatch, LabelColorGrid } from "./LabelChip";
@@ -168,7 +170,7 @@ export function EmailList({
     selectedIds, toggleEmailSelected, setSelectedEmails, clearEmailSelection,
     bulkUpdateSelected, bulkDeleteSelected, captureEmailToTasks,
     runTestOnMessage, testRunningIds, snoozeEmail,
-    viewAll, accounts, searchQuery, searchScope, searchFilters, searchBroadened,
+    viewAll, accounts, searchQuery, searchScope, searchFilters, searchBroadened, approvalOff,
   } = useEmailStore();
   // In All inboxes each row names its mailbox (EM-T8d, D-EM-22, §11.4).
   const mailboxOfRow = (accountId: string) =>
@@ -260,7 +262,8 @@ export function EmailList({
     }
   };
 
-  const hasMore = total !== undefined && emails.length < total;
+  // MIQ-5a: `total` counts keyword hits only, so related rows do not count.
+  const hasMore = total !== undefined && moreToLoad(emails, total);
   const canPageProvider = !hasMore && canBackfill && !!onBackfill;
 
   // ── Auto-load on scroll ──
@@ -436,8 +439,7 @@ export function EmailList({
             <>
               <div className="flex-1" />
               <span className="text-[10px] text-muted-foreground pr-1 whitespace-nowrap flex-shrink-0">
-                {emails.length}
-                {total !== undefined && total > emails.length ? ` of ${total}` : ""} msgs
+                {msgsLabel(emails, total)}
               </span>
             </>
           )}
@@ -457,8 +459,9 @@ export function EmailList({
         </div>
       )}
 
-      {/* No mail held every word, so these hold at least one (server `broadened`). */}
-      {searchBroadened && emails.length > 0 && (
+      {/* No mail held every word, so these hold at least one (server `broadened`).
+          Related rows alone do not hold one, so they show no line. */}
+      {broadenedNote(searchBroadened, emails) && (
         <p
           data-testid="email-search-broadened"
           className="px-3 py-1.5 border-b border-border flex-shrink-0 text-[11px] text-muted-foreground"
@@ -515,6 +518,9 @@ export function EmailList({
           <div className="flex flex-col items-center justify-center h-full text-muted-foreground gap-2">
             <AppIcon name="MailOpen" size={24} className="opacity-40" />
             <p className="text-xs">No emails to show</p>
+            {approvalOff && searchFilters.some((f) => f.kind === "approval") && (
+              <p className="text-xs">{APPROVAL_OFF_TEXT}</p>
+            )}
             {/* §6.7 rule 3: a filter that finds nothing offers the one search. */}
             {shellBarOn() && searchQuery.trim() ? (
               <Button
@@ -584,6 +590,16 @@ export function EmailList({
                     })()}
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
+                    {/* MIQ-5a: a hit that does not match all the words of the query. */}
+                    {email.related && (
+                      <span
+                        className="inline-flex items-center gap-0.5 text-[9px] px-1 py-0.5 rounded-full bg-secondary text-muted-foreground"
+                        title="This mail does not match all the words. Its meaning is near."
+                        data-email-related=""
+                      >
+                        Related
+                      </span>
+                    )}
                     {(email.threadCount ?? 1) > 1 && (
                       <span
                         className="inline-flex items-center gap-0.5 text-[9px] px-1 py-0.5 rounded-full bg-secondary text-muted-foreground"
@@ -708,7 +724,7 @@ export function EmailList({
                     : loadingMore
                       ? "Loading…"
                       : hasMore
-                        ? `Load more (${emails.length} of ${total})`
+                        ? `Load more (${keywordRowCount(emails)} of ${total})`
                         : "Load older messages from server"}
                 </Button>
               </div>

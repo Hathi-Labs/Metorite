@@ -1979,6 +1979,35 @@ def _fmt_recipients(lst: Any) -> str:
     return ", ".join(out)
 
 
+#: Words for a row that the member never sent, and for a row that holds only
+#: the 200-character preview (task 6224). Our words, so the model never reports
+#: a draft as a reply, and never reads a preview as a cut mail.
+_DRAFT_MARK = " (your draft, NOT sent)"
+_PREVIEW_ONLY_NOTE = (
+    "[Only a 200-character preview is stored. Call read_email with "
+    "full=true to fetch the body.]"
+)
+
+
+def _row_mark(e: dict[str, Any]) -> str:
+    """The mark after the sender of a row: sent by me, an unsent draft, or none."""
+    folder = (e.get("folder") or "").lower()
+    if folder == "sent":
+        return " (you sent)"
+    if folder in ("draft", "drafts"):
+        return _DRAFT_MARK
+    return ""
+
+
+def _preview_only(e: dict[str, Any]) -> bool:
+    """True when the row has a snippet and no stored text body.
+
+    Both readers show ``body_text`` and never the HTML, so a row with HTML
+    only also shows the snippet, and it gets the note too."""
+    return bool((e.get("snippet") or "").strip()
+                and not (e.get("body_text") or "").strip())
+
+
 @_annotate_risk(open_world=False)
 async def read_email(
     email_id: str, full: bool = False, offset: int = 0, timeline: bool = False,
@@ -2020,7 +2049,7 @@ async def read_email(
     # gateway (`quoting.strip_for_reading`, the one seam). WS-17, 2026-10-09.
     e = await _get(f"/email/messages/{email_id}", params={"trim": "true"})
     frm = e.get("from_address", {}) or {}
-    you_sent = " (you sent)" if (e.get("folder") or "").lower() == "sent" else ""
+    you_sent = _row_mark(e)
     lines = [f"From: {frm.get('name')} <{frm.get('email')}>{you_sent}"]
     to = _fmt_recipients(e.get("to_addresses"))
     cc = _fmt_recipients(e.get("cc_addresses"))
@@ -2048,9 +2077,13 @@ async def read_email(
         lines.append(f"Attachments: {names}")
     body = _text_window(e.get("body_text") or "", 0, _READ_BODY_CHARS,
                         "Call read_email with full=true for more.")
+    if not (e.get("body_text") or "").strip() and (e.get("snippet") or "").strip():
+        body = (e.get("snippet") or "").strip()
     framed = _frame_email("\n".join(lines) + "\n---\n" + body)
     if e.get("body_notice"):  # our words, so outside the frame (task 6066)
         framed += f"\n{e['body_notice']}"
+    if _preview_only(e):  # our words, outside the frame (task 6224)
+        framed += f"\n{_PREVIEW_ONLY_NOTE}"
     if e.get("body_trimmed"):
         framed += _TRIMMED_NOTE
     return framed
@@ -2393,9 +2426,38 @@ async def read_email_attachment(email_id: str, attachment: str, offset: int = 0)
     except (TypeError, ValueError):
         start = 0
     extra: dict[str, Any] = {"params": {"offset": str(start)}} if start else {}
-    data = (await _request(
-        "GET", f"/email/attachments/{aid}/text", timeout=60.0, **extra)).json()
+    try:
+        data = (await _request(
+            "GET", f"/email/attachments/{aid}/text", timeout=60.0, **extra)).json()
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 413:
+            return _too_large_to_read(picked)
+        raise
     return _frame_attachment_text(data if isinstance(data, dict) else {}, UntrustedFrame.new())
+
+
+#: The file size that ``GET /email/attachments/{id}/text`` reads at most. A copy
+#: of the gateway's ``MAX_TEXT_INPUT_BYTES``. Fence:
+#: ``tests/unit/test_email_attachment_size_refusal.py``.
+_TEXT_ROUTE_MAX_BYTES = 15 * 1024 * 1024
+
+
+def _too_large_to_read(picked: dict[str, Any]) -> str:
+    """The answer for a file over the size that the text route reads (task 6227).
+
+    Our words, never the generic refusal: that one says "call the tool once
+    more", and the model then asked for the same file five times. The member
+    did not attach this file, so the words never ask them to attach one."""
+    size = picked.get("size_bytes")
+    # The stored size can be NULL or wrong (the route refuses the real bytes
+    # too), so it shows only when it is over the cap (review round 1).
+    over = isinstance(size, int) and size > _TEXT_ROUTE_MAX_BYTES
+    mb = f" ({size / (1024 * 1024):.1f} MB)" if over else ""
+    return (
+        f"{_attachment_line(picked)} is too large for me to read{mb}. Ask the "
+        "member for the pages that matter, or a smaller copy. Do not call "
+        "read_email_attachment again for this file."
+    )
 
 
 async def _save_email_attachment(email_id: str, attachment: str) -> str:
@@ -2525,13 +2587,14 @@ async def read_thread(email_id: str = "", thread_id: str = "",
     blocks: list[str] = []
     for i, e in enumerate(msgs, start + 1):
         frm = e.get("from_address", {}) or {}
-        you = " (you sent)" if (e.get("folder") or "").lower() == "sent" else ""
+        you = _row_mark(e)
         body = (e.get("body_text") or e.get("snippet") or "").strip()
         more = f"Call read_email on {_one_line(e.get('id'), 64)} with full=true for more."
         blocks.append(
             f"[{i}] From: {frm.get('name')} <{frm.get('email')}>{you}  "
             f"Date: {e.get('received_at', '')}\n"
             f"    {_text_window(body, 0, _THREAD_BODY_CHARS, more)}"
+            + (f"\n    {_PREVIEW_ONLY_NOTE}" if _preview_only(e) else "")
         )
     # Keep the NEWEST mails whole. Drop the oldest of the page first.
     kept: list[str] = []
@@ -2932,6 +2995,41 @@ _COUNTS_FILTERS = ("query", "days", "sender_category", "from_email",
                    "to_email", "attachment_name")
 
 
+#: MIQ-5a (task 5690): the mark of a search row that does not match all the
+#: words of the query. Only the meaning of the mail found it.
+_RELATED_MARK = "[related in meaning, does not match all the words] "
+
+
+def _meaning_params(query: str) -> dict[str, str]:
+    """``hybrid=true`` when *query* holds words and the route may add hits by
+    meaning for the bound tenant of the run (MIQ-5a), else nothing. The check
+    is the one of the route, ``email_search_meaning_ready``: the org is in
+    ``EMAIL_SEARCH_MEANING_ORGS`` and ``EMAIL_SEMANTIC_SEARCH_ENABLED`` is on.
+    So the chat never sends a ``hybrid`` that gains no hit and that would
+    close the FS-2 windows and the FS-5b index. The org never comes from the
+    model. It fails closed."""
+    if not query.strip():
+        return {}
+    try:
+        from acb_common.db import current_tenant
+        from acb_common.email_search_meaning_flag import email_search_meaning_ready
+
+        on = email_search_meaning_ready(current_tenant())
+    except Exception:
+        on = False
+    return {"hybrid": "true"} if on else {}
+
+
+def _related_note(related: int) -> str:
+    """The words that count the related rows of a page, or "" with none."""
+    return f", {related} of them near in meaning only" if related else ""
+
+
+def _related_mark(e: dict[str, Any]) -> str:
+    """:data:`_RELATED_MARK` for a row that only the meaning found, else ""."""
+    return _RELATED_MARK if e.get("related") is True else ""
+
+
 def _mark_free(value: Any, limit: int) -> str:
     """The highlight of a search row on one line, with no ``<mark>`` tag."""
     return _one_line(re.sub(r"</?mark>", "", str(value or "")), limit)
@@ -2966,6 +3064,7 @@ async def _search_everywhere(
     if query:
         sp["q"] = query
         sp["newest_first_budget_ms"] = str(_SEARCH_WINDOW_BUDGET_MS)
+        sp.update(_meaning_params(query))
     if account_id:
         sp["account_id"] = account_id
     renames = {"from_email": "from_addr"}
@@ -2998,24 +3097,29 @@ async def _search_everywhere(
             f"• id={e.get('id')}{acct}{_link_field(e.get('id'), e.get('subject'))} | "
             f"{(e.get('received_at') or '')[:10]} | {_one_line(e.get('folder'), 30)} | "
             f"{_one_line(frm.get('name') or frm.get('email'), 80)}: "
-            f"{_one_line(e.get('subject') or '(no subject)', 160)} — {matched}")
+            f"{_one_line(e.get('subject') or '(no subject)', 160)} — {_related_mark(e)}{matched}")
+    # MIQ-5a: the related hits are on page 1 only. `total` counts the keyword
+    # hits only, and so does the page hint, so it names the real next page.
+    related = sum(1 for e in emails if _related_mark(e))
     frame = UntrustedFrame.new()
     order = "best match first" if query else "newest first"
     if "total_exact" in data:
         order = "newest mail first, best match first inside each part of time"
     lead = "Found at least" if partial else "Found"
     lines = [f"{lead} {total} emails in every folder but Junk and Trash, {order}; "
-             f"showing {len(rows)}:"]
-    broadened = bool(data.get("broadened"))
+             f"showing {len(rows)}{_related_note(related)}:"]
+    # A page of related rows only holds no row that the ANY search found, so
+    # the broadened lines would be false for it.
+    broadened = bool(data.get("broadened")) and len(rows) > related
     if broadened:
         lines.append("No email held every word, so these hold ANY of the words.")
     lines += [frame.note(_SEARCH_DATA_WHAT), frame.wrap("SEARCH", "\n".join(rows))]
     if broadened:
         lines.append(_SEARCH_BROADENED_ONE_PAGE)
     elif partial:
-        if line := _partial_page_line(data, start, len(rows), size):
+        if line := _partial_page_line(data, start, len(rows) - related, size):
             lines.append(line)
-    elif line := page_line(total, start, len(rows)):
+    elif line := page_line(total, start, len(rows) - related):
         lines.append(line)
     return "\n".join(lines)
 

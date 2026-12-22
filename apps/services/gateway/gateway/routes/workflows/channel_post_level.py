@@ -7,7 +7,11 @@ only, with no UI now."
 * ``GET /workflows/{workflow_id}/channel-posts/{node_id}/level`` returns the
   stored level of the step and the admin cap.
 * ``PUT`` the same path with ``{"level": "ask_each_run" | "act_and_report"}``
-  moves it. An unknown key, such as an owner, is a 422.
+  moves it. An unknown key, such as an owner, is a 422. An up-move may also
+  send ``"digest"``, the digest of the post that the caller showed
+  (CH-TEAM-2d-1). Under the lock of the workflow, a digest that differs from
+  the digest of the latest version is a 409 ``digest_changed``. A PUT with no
+  digest stores the digest of the latest version, as before.
 
 **The order of the checks.** A 404 comes first while
 ``channel_post.org_allowed`` does not open the org of the session. Then the
@@ -52,7 +56,7 @@ from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb, ro
 from gateway.routes.workflows.engine.graph import gate_clears_only, runtime_gate_of
 from gateway.routes.workflows.publish import _is_owner, _lock_workflow_or_404
 from gateway.team_channels import post_levels
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import text
 
 _PATH = "/{workflow_id}/channel-posts/{node_id}/level"
@@ -72,6 +76,7 @@ BAD_CONFIG = "bad_config"
 NO_CHANNEL = "no_channel"
 OWNER_NOT_MEMBER = "owner_not_member"
 ABOVE_CAP = "above_cap"
+DIGEST_CHANGED = "digest_changed"
 
 _WORDS: dict[str, str] = {
     NOT_PUBLISHED: "Publish the workflow first. Only a published step can move up.",
@@ -83,6 +88,8 @@ _WORDS: dict[str, str] = {
     NO_CHANNEL: "The team channel of the step is not active in this organization.",
     OWNER_NOT_MEMBER: "The owner of the workflow is not an active member.",
     ABOVE_CAP: "An admin cap of this organization does not allow Act and report.",
+    DIGEST_CHANGED: "The post of the live version changed after you read it. Read it "
+                    "again, and ask again.",
 }
 
 _VERSION_SQL = (
@@ -99,6 +106,9 @@ class LevelIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     level: Literal["ask_each_run", "act_and_report"]
+    #: The digest of the post that the caller showed (CH-TEAM-2d-1). Only an
+    #: up-move reads it. None keeps the behaviour of CH-TEAM-2c.
+    digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 async def require_channel_post_flag(
@@ -219,6 +229,8 @@ async def put_channel_post_level(
                 raise HTTPException(status_code=403,
                                     detail="Only the owner of the workflow moves the level up.")
             facts = await _up_facts(db, row, node_id, org)
+            if body.digest is not None and body.digest != facts["digest"]:
+                raise _refused(DIGEST_CHANGED)
             new = await post_levels.raise_level(
                 db, workflow_id=wid, node_id=node_id, channel_id=facts["channel_id"],
                 digest=facts["digest"], version=facts["version"], by=who)

@@ -212,6 +212,18 @@ def _write_pmtiles(path: Path, tiles: dict[tuple[int, int, int], bytes], *, leaf
     path.write_bytes(serialize_header(header) + root + meta + leaves + data)
 
 
+def test_the_boundary_names_are_one_closed_set() -> None:
+    """MAPS-1b-ii. The gateway and the page (the BFF, the lane and the style) hold one list, and
+    each name has its file. Mutation: a name on one side only -> red."""
+    types = (Path(__file__).resolve().parents[2] / "workbench" / "control_plane" / "src" / "lib"
+             / "maps" / "types.ts").read_text(encoding="utf-8")
+    listed = re.search(r"BOUNDARY_NAMES = \[([^\]]+)\]", types)
+    assert listed is not None
+    assert re.findall(r'"([a-z-]+)"', listed.group(1)) == list(street_map.BOUNDARY_FILES)
+    assert "india-districts" in street_map.BOUNDARY_FILES
+    assert all(path.is_file() for path in street_map.BOUNDARY_FILES.values())
+
+
 # ── 1. The answers of a held tile, a missing tile and a boundary file ──────────
 
 

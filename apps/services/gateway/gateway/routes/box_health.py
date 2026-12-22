@@ -1005,7 +1005,7 @@ SELECT CAST(h.connection_id AS text) AS connection_id, h.member_email, h.reporte
    AND ls.box_key = lower(btrim(h.host_label))
  WHERE h.organization_id = CAST(:org AS uuid)
    AND (CAST(:all AS boolean) OR h.member_email = :member)
- ORDER BY h.reported_at DESC, h.connection_id
+ ORDER BY h.reported_at DESC NULLS LAST, h.connection_id
  LIMIT :cap
 """
 

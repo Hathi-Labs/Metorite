@@ -7,7 +7,13 @@ import Button from "@/components/ui/Button";
 import { domClickWalk, shouldDismiss } from "@/lib/outsideClick";
 import { useEffect, useRef, useState } from "react";
 import { useEmailStore } from "../lib/emailStore";
-import { SearchFilter, addFilter, filterKey } from "../lib/searchFilters";
+import {
+  SearchFilter,
+  addFilter,
+  approvalFilterOff,
+  filterKey,
+  quickChipShows,
+} from "../lib/searchFilters";
 import { chipColors } from "../lib/labelColors";
 import { getMessageFacets, MessageFacets } from "../lib/api";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
@@ -39,11 +45,22 @@ import { DESIGN_REFRESH } from "@/lib/designRefresh";
 /** Curated triage buckets. Order = most-actionable first. `facet` names the key
  *  in the facets response that decides whether this chip has anything behind
  *  it (lowercased label, or one of the scalar buckets). */
-const CHIPS: { label: string; facet: string; f: SearchFilter }[] = [
+export type QuickChip = { label: string; facet: string; f: SearchFilter };
+
+/** The facet key of the Approval chip: a top-level key of the facets answer
+ *  (APR-4), never a key of `labels`. So it never joins `CURATED_FACETS`, and
+ *  a member's own rule label "Approval" keeps its own chip beside it. */
+const APPROVAL_MARK = "approval_mark";
+
+const CHIPS: QuickChip[] = [
   { label: "Unread", facet: "unread", f: { kind: "unread", value: "" } },
   // Conversation-status labels the reply pipeline writes to em.categories.
   { label: "Needs reply", facet: "needs reply",
     f: { kind: "tag", value: "Needs Reply" } },
+  // APR-4: the mail of the Needs Reply threads that ask the member to approve
+  // a thing. It shows only with a count, and the server counts only for an
+  // org of EMAIL_APPROVAL_ASK_ORGS (`quickChipShows`).
+  { label: "Approval", facet: APPROVAL_MARK, f: { kind: "approval", value: "" } },
   { label: "Awaiting", facet: "awaiting reply",
     f: { kind: "tag", value: "Awaiting Reply" } },
   { label: "Follow-up", facet: "follow-up",
@@ -72,13 +89,17 @@ function facetCount(facets: MessageFacets | null, key: string): number {
   if (!facets) return 0;
   if (key === "unread") return facets.unread;
   if (key === "uncategorized") return facets.uncategorized;
+  if (key === APPROVAL_MARK) return facets.approval_mark ?? 0;
   return facets.labels?.[key] ?? 0;
 }
 
 // Facet keys the curated chips already represent, plus the legacy Reply-Zero
 // names ("Reply"/"To Reply" → Needs Reply, "Actioned" → Done) — old-labelled
-// mail must light up the modern chip, not spawn a duplicate legacy one.
-const CURATED_FACETS = new Set(CHIPS.map((c) => c.facet));
+// mail must light up the modern chip, not spawn a duplicate legacy one. The
+// Approval chip reads no label, so its key stays out (APR-4).
+const CURATED_FACETS = new Set(
+  CHIPS.map((c) => c.facet).filter((key) => key !== APPROVAL_MARK)
+);
 const LEGACY_ALIASES = new Set(["reply", "to reply", "actioned"]);
 
 const titleCase = (s: string) =>
@@ -89,9 +110,7 @@ const titleCase = (s: string) =>
  *  are lowercased; tag matching server-side is case-insensitive, so the
  *  title-cased value filters correctly. Busiest first, capped to keep the row
  *  scannable. */
-function extraChips(
-  facets: MessageFacets | null,
-): { label: string; facet: string; f: SearchFilter }[] {
+function extraChips(facets: MessageFacets | null): QuickChip[] {
   if (!facets?.labels) return [];
   return Object.entries(facets.labels)
     .filter(
@@ -106,6 +125,23 @@ function extraChips(
     }));
 }
 
+/**
+ * The chips of the row, in order: the curated chips that `quickChipShows`
+ * lets through, then the chips of the custom rule labels. Pure, so a test
+ * can read it with no store.
+ */
+export function visibleChips(
+  facets: MessageFacets | null,
+  isActive: (f: SearchFilter) => boolean
+): QuickChip[] {
+  return [
+    ...CHIPS.filter(({ facet, f }) =>
+      quickChipShows(f.kind, facets ? facetCount(facets, facet) : null, isActive(f))
+    ),
+    ...extraChips(facets),
+  ];
+}
+
 export function QuickFilters() {
   // The facets of the view: every mailbox in All inboxes (EM-T8d).
   const accountId = useEmailStore((s) => (s.viewAll ? null : s.selectedAccountId));
@@ -116,6 +152,8 @@ export function QuickFilters() {
   const setSearchFilters = useEmailStore((s) => s.setSearchFilters);
   const labelColors = useEmailStore((s) => s.labelColors);
   const [facets, setFacets] = useState<MessageFacets | null>(null);
+  const setApprovalOff = useEmailStore((s) => s.setApprovalOff);
+  useEffect(() => setApprovalOff(approvalFilterOff(facets)), [facets, setApprovalOff]);
 
   // Re-read the facets when the folder changes, and again when the list
   // changes underneath us (labelling, archiving and the cleaner's sweep all
@@ -152,13 +190,8 @@ export function QuickFilters() {
   // Show a chip when it has mail behind it — or when it's already on, because
   // silently removing the control that produced the current view would strand
   // the user in a filtered list with no visible way back out. Custom rule
-  // labels follow the curated chips.
-  const visible = [
-    ...CHIPS.filter(
-      ({ facet, f }) => !facets || facetCount(facets, facet) > 0 || isActive(f)
-    ),
-    ...extraChips(facets),
-  ];
+  // labels follow the curated chips. `quickChipShows` holds the rule.
+  const visible = visibleChips(facets, isActive);
 
   const activeCount = visible.filter(({ f }) => isActive(f)).length;
   // Changes when a chip turns on or off, from here or from a search pill, so
@@ -167,9 +200,11 @@ export function QuickFilters() {
 
   if (visible.length === 0) return null;
 
+  // The filter key is unique: the curated Approval chip ("approval") and a
+  // rule label chip "Approval" ("tag:approval") can show together.
   const chips = visible.map(({ label, facet, f }) => (
     <Chip
-      key={label}
+      key={filterKey(f)}
       label={label}
       f={f}
       n={facetCount(facets, facet)}

@@ -31,6 +31,17 @@ call with neither ``q`` nor any filter is just a folder listing.
 Phase 2 (semantic re-ranking over pgvector embeddings) layers ON TOP of this via
 ``hybrid=true`` — see ``semantic.py``. With semantics off, this endpoint is a
 complete, reliable lexical search on its own.
+
+**Find by meaning** (MIQ-5a, task 5690, ``mail_intelligence.md`` §5.4). With
+``EMAIL_SEARCH_MEANING_ORGS`` on for the org, ``hybrid`` with words no longer
+re-orders the keyword hits by the 0.5 blend. The keyword half is the plain
+lexical read, so the FS-2 windows and the FS-5b index stay open to it. Page 1
+then adds the nearest mail of the same scope (the mailboxes, the folder and
+every filter) and fuses the two lists by reciprocal rank, as company search
+does (``kb_index.query.rrf_scores``). A hit that does not match all the
+words carries ``related: true``. A search with a leading ``-`` gets no hit by
+meaning (:func:`_excludes`). See :func:`_add_meaning`. With the flag
+off, the answer is the one of before, byte for byte.
 """
 
 from __future__ import annotations
@@ -39,9 +50,15 @@ import asyncio
 import functools
 import re
 import time
+from contextlib import asynccontextmanager
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common import get_logger
+from acb_common.email_search_meaning_flag import (
+    email_search_meaning_on,
+    email_search_meaning_ready,
+)
 from fastapi import Depends, Query
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.core import (
@@ -63,6 +80,8 @@ from gateway.routes.email.transport.recipient_filters import (
 )
 from gateway.routes.email.transport.windows import read_windowed, windows_allowed
 from sqlalchemy import text
+
+_log = get_logger("gateway.email.search")
 
 # The tsvector expression — MUST stay byte-for-byte identical to the trigger of
 # migration 314, which fills ``em.fts`` with it. ``backfill_fts`` below writes
@@ -183,6 +202,14 @@ _WORD = re.compile(r"[^\W_]+")
 _MAX_WORDS = 8
 
 
+def _excludes(q: str) -> bool:
+    """True when *q* has a leading ``-``: the member keeps a word out.
+
+    Postgres also reads the ``-`` right after a closing quote as one
+    (``"blade edges"-acme``)."""
+    return re.search(r'(?:^|[\s"])-', q) is not None
+
+
 def _bare_words(q: str) -> list[str]:
     """The words of a bare-word query, each cut to letters and digits.
 
@@ -190,7 +217,7 @@ def _bare_words(q: str) -> list[str]:
     bare words: it keeps its ``websearch_to_tsquery`` meaning. A word holds
     letters and digits only, so no input can raise a tsquery syntax error.
     """
-    if '"' in q or re.search(r"(?:^|\s)-", q) or re.search(
+    if '"' in q or _excludes(q) or re.search(
             r"(?:^|\s)or(?:\s|$)", q, re.IGNORECASE):
         return []
     return _WORD.findall(q)[:_MAX_WORDS]
@@ -257,6 +284,10 @@ async def search_messages(
         None, description="Substring match on a file name of the message"),
     importance: str | None = Query(
         None, description="Provider importance: high | normal | low"),
+    # APR-4 (task 6427): only the mail of marked Needs Reply threads. Empty
+    # for an org that EMAIL_APPROVAL_ASK_ORGS does not list. A plain
+    # default, so a direct call that leaves it out gets False.
+    approval: bool = False,
     hybrid: bool = Query(
         False, description="Blend semantic (vector) similarity into the ranking"),
     light: bool = Query(
@@ -291,6 +322,14 @@ async def search_messages(
     ``all`` (everything but junk/trash), or ``starred``; omit it to span every
     folder. Unless ``account_id`` narrows it, the search spans all the user's
     accounts, except a mailbox that the member keeps separate (EM-T8g-1)."""
+    # MIQ-5a: with EMAIL_SEARCH_MEANING_ORGS on, `hybrid` with words adds the
+    # nearest mail on page 1 (`_add_meaning`), and the 0.5 blend is off on
+    # every page, so the pages keep one keyword order. The blend is off for
+    # each org of the flag, also with EMAIL_SEMANTIC_SEARCH_ENABLED off, so a
+    # call that gains no hit by meaning keeps the windows and the index. Off,
+    # `blend` is `hybrid` and each statement below is the one of before.
+    meaning = _meaning_wanted(hybrid, q, user)
+    blend = hybrid and not email_search_meaning_on(getattr(user, "organization_id", None))
     async with _tenant_session() as db:
         uid = user.email or "anonymous"
         account_id = await resolve_account_filter(db, account_id, uid)
@@ -305,8 +344,9 @@ async def search_messages(
             # account_id still searches it (EM-T8g-1, D-EM-30).
             where = [_account_scope(account_id, params, pooled_only=True, level="read")]
             # Filters-only search: no text ⇒ no FTS predicate and nothing to rank.
+            fts_clause = f"{_FTS_MATCH} @@ {match_q}"
             if text_q:
-                where.append(f"{_FTS_MATCH} @@ {match_q}")
+                where.append(fts_clause)
 
             # Search is the one place "all" spans sent mail too: the browse view
             # excludes it (All shows what arrived), but "what did I tell them?" is
@@ -333,6 +373,17 @@ async def search_messages(
                 "sender_category": sender_category,
                 "importance": importance,
             })
+            if approval:
+                # APR-4 (§26.4 item 5): the clause of the list, from its one
+                # home. No mail for an org that the flag does not list.
+                from gateway.routes.email.automation.approval_ask import (
+                    filter_clause,
+                )
+
+                where.append(filter_clause())
+            # MIQ-5a: the scope of the vector half. Every clause but the
+            # keyword match, taken before the FS-5b clause of the index ids.
+            scope_where = [c for c in where if c is not fts_clause]
             # FS-5b (task 5873, D264): with MAIL_SEARCH_INDEX_ORGS, a text
             # query takes its candidates from the GIN index of migration 671,
             # through the one SECURITY DEFINER function of 670. It gives the
@@ -344,7 +395,7 @@ async def search_messages(
                 db, where, params,
                 organization_id=getattr(user, "organization_id", None),
                 uid=uid, account_id=account_id, pooled_only=True,
-                tsquery_sql=None if hybrid or not text_q else match_q,
+                tsquery_sql=None if blend or not text_q else match_q,
                 received_after=_parse_dt(received_after),
                 received_before=_parse_dt(received_before))
 
@@ -359,7 +410,7 @@ async def search_messages(
             # uses the index and ends in a time budget. It reads no COUNT.
             # FS-5b: a read with the full list of index ids needs no windows.
             windowed = (
-                bool(text_q) and newest_first_budget_ms > 0 and not hybrid
+                bool(text_q) and newest_first_budget_ms > 0 and not blend
                 and not indexed
                 and windows_allowed(getattr(user, "organization_id", None)))
             total: int | None = None
@@ -384,7 +435,7 @@ async def search_messages(
             order_sql = ("rank DESC, em.received_at DESC NULLS LAST, em.id DESC"
                          if text_q else "em.received_at DESC NULLS LAST, em.id DESC")
             join_sql = ""
-            if hybrid and text_q:
+            if blend and text_q:
                 qvec = None
                 try:
                     from email_ingestion.email_embeddings import embed_query
@@ -491,7 +542,7 @@ async def search_messages(
             d["also_in"] = also_in.get(m.id, [])
             emails_out.append(d)
 
-        return {
+        answer = {
             "emails": emails_out,
             "total": total,
             "page": page,
@@ -501,6 +552,229 @@ async def search_messages(
             "broadened": broadened,
             **{k: v for k, v in window_meta.items() if k != "windows_run"},
         }
+        # MIQ-5a: page 1 only. The related hits are not paged.
+        near_scope = await _near_scope(
+            db, account_id, scope_where, params, wanted=meaning and page == 1)
+    await _add_meaning(
+        answer, user=user, words=text_q, match_q=match_q, scope=near_scope,
+        light=light, k=max(1, min(MEANING_HITS, page_size)))
+    return answer
+
+
+# ── Find by meaning in the search of the Email app (MIQ-5a, task 5690) ──────
+
+#: The most hits by meaning that page 1 adds to the keyword hits.
+MEANING_HITS = 10
+#: Seconds the embed of the query may take. The budget of the one embed of a
+#: company-search turn (``retrieval.company.EMBED_BUDGET_S``).
+MEANING_EMBED_S = 2.5
+
+
+def _meaning_wanted(hybrid: bool, q: str | None, user: UserContext) -> bool:
+    """True when this search adds hits by meaning: ``hybrid``, words, no
+    excluded word, and :func:`meaning_allowed` for the org of the session.
+
+    A related hit is a mail that the keyword query does not match. With
+    ``invoice -acme``, an Acme invoice is such a mail, so the exclusion would
+    bring back the mail that it keeps out (:func:`_excludes`). A quote and
+    ``or`` exclude nothing, so they keep the hits by meaning.
+    """
+    return bool(hybrid and (q or "").strip() and not _excludes(q or "")
+                and meaning_allowed(getattr(user, "organization_id", None)))
+
+
+def meaning_allowed(organization_id: str | None) -> bool:
+    """True when the search may add hits by meaning for the org (MIQ-5a).
+
+    ``EMAIL_SEARCH_MEANING_ORGS`` must hold the org, and
+    ``EMAIL_SEMANTIC_SEARCH_ENABLED`` must be on: the mail vectors exist only
+    then. The org comes from the session (R5). It fails closed. The one
+    check is ``acb_common.email_search_meaning_flag.email_search_meaning_ready``,
+    which ``query_inbox`` asks too.
+    """
+    return email_search_meaning_ready(organization_id)
+
+
+@asynccontextmanager
+async def _undone(db: Any):
+    """A SAVEPOINT that is always rolled back.
+
+    The LOCAL settings of a vector read (``vector_settings``,
+    ``vector_scope_size``) then end with the savepoint, so no later statement
+    of the session runs under them. A statement that fails or that Postgres
+    cancels rolls back only the savepoint, and the session goes on. Only a
+    real ``AsyncSession`` gets the savepoint, as ``core._savepoint`` does.
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    if not isinstance(db, AsyncSession):
+        yield
+        return
+    nested = await db.begin_nested()
+    try:
+        yield
+    finally:
+        await nested.rollback()
+
+
+async def _near_scope(
+    db: Any, account_id: str | None, scope_where: list[str], params: dict[str, Any],
+    *, wanted: bool,
+) -> dict[str, Any] | None:
+    """The scope of the vector half of page 1, or ``None`` when it has no vector.
+
+    With *wanted* false it runs no statement and gives ``None``.
+
+    *scope_where* holds the account scope and every filter of the search, and
+    no keyword clause. A count of the vectors of the member's mailboxes picks
+    the path of :func:`vector_read_sql`. With none, the search makes no model
+    call. The count runs in :func:`_undone`, so its LOCAL limit ends there. A
+    failed count gives ``None``, and the keyword answer stands.
+    """
+    if not wanted:
+        return None
+    owned = _owned_accounts_sql(account_id, params, pooled_only=True, level="read")
+    where_sql = " AND ".join(scope_where)
+    try:
+        async with _undone(db):
+            count = await vector_scope_size(
+                db, owned, where_sql, params, dated=len(scope_where) > 1)
+    except Exception as exc:
+        _log.warning("email.search_meaning_skipped", step="count", error=type(exc).__name__)
+        return None
+    if count == 0:
+        return None
+    return {"owned": owned, "where": where_sql, "params": params,
+            "indexed": count > VECTOR_EXACT_MAX}
+
+
+async def _meaning_vector(organization_id: str | None, words: str) -> list[float] | None:
+    """The vector of *words*, or ``None``. No session is open while it runs.
+
+    Inside a company-search turn, the vector of the turn is reused
+    (``retrieval.turn_vector``), so a turn makes one embed call. Else one call
+    of the email embed (``email_embeddings.embed_query``), the model of the
+    stored mail vectors, within :data:`MEANING_EMBED_S`.
+    """
+    from gateway.retrieval import turn_vector
+
+    kept = turn_vector.recall(organization_id, words)
+    if kept is not None:
+        return kept
+    try:
+        from email_ingestion.email_embeddings import embed_query
+
+        vector = await asyncio.wait_for(embed_query(words, organization_id), MEANING_EMBED_S)
+    except Exception as exc:  # a late or failed embed: the keyword answer stands
+        _log.warning("email.search_meaning_skipped", step="embed", error=type(exc).__name__)
+        return None
+    turn_vector.remember(organization_id, words, vector)
+    return vector
+
+
+#: The mail of the hits by meaning, in the shape of the page of
+#: :func:`search_messages`. ``matched`` says whether the keyword query matches
+#: the mail. ``{scope}`` is the scope of the search again, so the read gives no
+#: mail outside it.
+_MEANING_ROWS_SQL = """SELECT em.id, em.provider_message_id, em.thread_id,
+       em.account_id, em.folder, em.labels,
+       em.from_address, em.to_addresses,
+       em.cc_addresses, em.bcc_addresses,
+       em.subject, {body},
+       em.snippet, em.has_attachments,
+       em.is_read, em.is_starred, em.is_flagged,
+       em.importance, em.categories,
+       em.received_at, em.synced_at,
+       0.0 AS rank,
+       ({fts} @@ {match}) AS matched
+  FROM email_messages em
+ WHERE em.id = ANY(CAST(:meaning_ids AS uuid[])) AND {scope}"""
+
+
+async def _add_meaning(
+    answer: dict[str, Any], *, user: UserContext, words: str, match_q: str,
+    scope: dict[str, Any] | None, light: bool, k: int,
+) -> None:
+    """Add the hits by meaning to page 1 of *answer* (MIQ-5a). In place.
+
+    With no *scope* (:func:`_near_scope` gave ``None``) it does nothing.
+
+    1. The embed runs with no session open (:func:`_meaning_vector`).
+    2. One tenant session reads the *k* nearest mails of the scope, on the
+       EXACT or the INDEX path of :func:`vector_read_sql`, in
+       :func:`_undone`. The floor :data:`VECTOR_MIN_SIM` drops the far ones.
+    3. A nearest mail that is not on the page is read again with the scope.
+       A mail that the keyword query matches is a keyword hit of another
+       page, so it is left out. The rest are the related hits.
+    4. :func:`rrf_scores` fuses the keyword page and the nearest mails, and a
+       tie goes to the keyword hit. Each keyword hit stays.
+
+    A related hit carries ``related: true``, its snippet and an empty
+    highlight. ``total`` stays the count of the keyword hits on every page,
+    and ``related_count`` gives the related hits of page 1 apart. So a client
+    that pages compares ``total`` with its keyword rows only. A failure of
+    any step leaves *answer* as the keyword answer.
+    """
+    if scope is None:
+        return
+    from gateway.kb_index.query import rrf_scores
+
+    org = getattr(user, "organization_id", None)
+    vector = await _meaning_vector(org, words)
+    if vector is None:
+        return
+    params = scope["params"]
+    params["qvec"] = "[" + ",".join(f"{x:.7f}" for x in vector) + "]"
+    params["limit"] = k
+    if scope["indexed"]:
+        params["pool"] = max(VECTOR_CANDIDATES, k)
+    emails = answer["emails"]
+    on_page = {str(d["id"]) for d in emails}
+    related: dict[str, dict[str, Any]] = {}
+    try:
+        async with _tenant_session() as db:
+            async with _undone(db):
+                await vector_settings(db, indexed=scope["indexed"])
+                near = (await db.execute(text(vector_read_sql(
+                    scope["where"], scope["owned"], indexed=scope["indexed"])), params)).fetchall()
+            sims = {str(r.id): float(r.sim) for r in _near_rows(near)}
+            fresh = [i for i in sims if i not in on_page]
+            rows: list[Any] = []
+            if fresh:
+                params["meaning_ids"] = fresh
+                body = ("'' AS body_text, NULL AS body_html" if light
+                        else "em.body_text, em.body_html")
+                rows = [r for r in (await db.execute(text(_MEANING_ROWS_SQL.format(
+                    body=body, fts=_FTS_MATCH, match=match_q, scope=scope["where"])),
+                    params)).fetchall() if not r.matched]
+            also_in = await _also_in_by_message(
+                db, [r.id for r in rows], user.email or "anonymous") if rows else {}
+    except Exception as exc:
+        _log.warning("email.search_meaning_skipped", step="read", error=type(exc).__name__)
+        return
+    for row in rows:
+        m = _row_to_message(row)
+        if light:
+            m.html_remote = False
+        d = m.model_dump()
+        d["rank"] = 0.0
+        d["sim"] = sims[str(row.id)]
+        d["highlight"] = ""
+        d["thread_count"] = 1
+        d["also_in"] = also_in.get(m.id, [])
+        d["related"] = True
+        related[str(row.id)] = d
+    by_id = {str(d["id"]): d for d in emails}
+    for key, d in by_id.items():
+        d["related"] = False
+        if key in sims:
+            d["sim"] = sims[key]
+    nearest = [by_id.get(i) or related[i] for i in sims if i in by_id or i in related]
+    scores, items = rrf_scores((emails, nearest), key=lambda d: str(d["id"]))
+    # `sorted` is stable, so the first seen wins a tie: the keyword hit.
+    answer["emails"] = [items[i] for i in sorted(items, key=lambda i: -scores[i])]
+    answer["hybrid"] = True
+    answer["related_count"] = len(related)
 
 
 # ── The vector half of company search (WS-KG KG-3b) ─────────────────────────
@@ -751,20 +1025,25 @@ async def vector_scope_size(
     return int(count)
 
 
-def _vector_hits(rows: Any) -> list[dict[str, Any]]:
-    """The hits at or above :data:`VECTOR_MIN_SIM`, nearest first.
+def _near_rows(rows: Any) -> list[Any]:
+    """The rows at or above :data:`VECTOR_MIN_SIM`, nearest first.
 
     The floor and the tie-break run here, on the few rows of the answer: a
     second sort key or a WHERE on the distance would stop Postgres from using
     an ordering scan.
     """
-    rows = sorted(
+    return sorted(
         (r for r in rows if float(getattr(r, "sim", 0.0) or 0.0) >= VECTOR_MIN_SIM),
         key=lambda r: (-float(r.sim), -(r.received_at.timestamp() if r.received_at else 0.0),
                        str(r.id)),
     )
+
+
+def _vector_hits(rows: Any) -> list[dict[str, Any]]:
+    """The hits at or above :data:`VECTOR_MIN_SIM`, nearest first
+    (:func:`_near_rows`), in the shape of the search."""
     out = []
-    for row in rows:
+    for row in _near_rows(rows):
         m = _row_to_message(row)
         m.html_remote = False
         d = m.model_dump()

@@ -60,6 +60,7 @@ from gateway.routes.projects.core import (
     _bindable,
     _placeholder,
     _tenant_session,
+    acting_task_source,
     actor,
     assert_project_open_for_writes,
     assert_task_project_open,
@@ -689,7 +690,8 @@ async def capture(
                 "title": title,
                 "description": payload.notes,
                 "due_at": payload.due_at,
-                "source": "manual",
+                # Task 6270: a dispatched run or a sandbox call stamps `agent`.
+                "source": acting_task_source(user, "manual"),
             }, overlay)
         result = row_to_dict(task, TaskModel)
     # WS-57 TR-5 — the captured title and notes, after the commit.
@@ -874,7 +876,8 @@ async def capture_batch(
                     "title": _clean_title(item),
                     "description": item.notes,
                     "due_at": item.due_at,
-                    "source": "manual",
+                    # Task 6270: a dispatched run or a sandbox call stamps `agent`.
+                    "source": acting_task_source(user, "manual"),
                 }, overlay)
             rows.append(await _read_my_task(db, email, str(task.id)))
             saved.append((str(task.id), [(_clean_title(item), False, None), (item.notes, True, None)]))
@@ -3158,10 +3161,13 @@ def step_texts(created: list[str], titles: list[str]) -> list[tuple[str, list[Sa
 
 
 async def _add_subtasks(
-    db: Any, email: str, parent: Any, titles: list[str],
+    db: Any, email: str, parent: Any, titles: list[str], *, source: str | None,
 ) -> list[str]:
     """Child ``pm_tasks`` under ``parent``: same project, self-assigned, in the
     order given. Blank titles are skipped. Returns the new ids.
+
+    *source* is the ``pm_tasks.source`` of each step. Each door passes
+    :func:`acting_task_source` of its user (task 6270).
 
     Each step lands in the parent's lane when that lane is open
     (:func:`step_status`) and states NEXT when the parent does
@@ -3183,7 +3189,7 @@ async def _add_subtasks(
             db, email, project_id, root, str(status.id), {
                 "title": title,
                 "parent_task_id": str(parent.id),
-                "source": "manual",
+                "source": source,
                 # R5: the tenant travels with the row, read off the parent it
                 # hangs from rather than inferred later.
                 "organization_id": getattr(parent, "organization_id", None),
@@ -3332,7 +3338,8 @@ async def _organize(
 
     # ── 4. The steps — children of the task where it now lives ─────────────
     if payload.subtasks:
-        made = await _add_subtasks(db, email, task, payload.subtasks)
+        made = await _add_subtasks(db, email, task, payload.subtasks,
+                                   source=acting_task_source(user, "manual"))
         if created_steps is not None:
             created_steps.extend(step_texts(made, payload.subtasks))
     return disposition
@@ -3436,7 +3443,8 @@ async def add_my_steps(
         vis = await resolve_visibility(db, user)
         parent = await load_visible_task(db, vis, task_id)
         # `create_personal_task` emits `pm.task.created` for each step.
-        created = await _add_subtasks(db, email, parent, titles)
+        created = await _add_subtasks(db, email, parent, titles,
+                                      source=acting_task_source(user, "manual"))
     # WS-57 TR-5 — each step's title. `_add_subtasks` skips a blank title and
     # keeps the order, so the ids pair with the titles that are not blank.
     await link_from_text(user, step_texts(created, titles))

@@ -1465,6 +1465,24 @@ def _note_clause(facts: dict[str, Any], tz: ZoneInfo, today: date) -> tuple[str,
             f"{who} {words}{' ' + when if when else ''}.")
 
 
+def _reply_line(facts: dict[str, Any], at: Any, tz: ZoneInfo,
+                today: date) -> tuple[str, str]:
+    """The why line of a ``needs_reply`` card. APR-3
+    (``email_app_master_plan.md`` §26.4 item 3): a thread with the approval
+    mark says so first, with the key ``approval_asked``. Only a read with the
+    flag on gives the fact ``approval_ask``, so with the flag off the line is
+    the one of before."""
+    marked = facts.get("approval_ask") is True
+    if _instant(at) is None:
+        if marked:
+            return "approval_asked", "Asks for your approval."
+        return "waiting", "It waits for your reply."
+    asked = f"Asked {_when(at, tz, today)} at {_clock(at, tz)}."
+    if marked:
+        return "approval_asked", f"Asks for your approval. {asked}"
+    return "asked", asked
+
+
 def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,
         today: date) -> tuple[str, str]:
     """``(why_key, why)``: the template of a kind, filled from ``facts``."""
@@ -1490,9 +1508,7 @@ def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,
             return "timer_soon", "Its timer ends soon."
         return "timer_ends", f"Its timer ends {_when(at, tz, today)} at {_clock(at, tz)}."
     if kind == "needs_reply":
-        if _instant(at) is None:
-            return "waiting", "It waits for your reply."
-        return "asked", f"Asked {_when(at, tz, today)} at {_clock(at, tz)}."
+        return _reply_line(facts, at, tz, today)
     if kind == "block_soon":
         return "starts_in", (f"Starts in {_duration(facts.get('minutes'))}, "
                              f"at {_clock(facts.get('block_start'), tz)}.")

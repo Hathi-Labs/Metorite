@@ -74,6 +74,7 @@ from gateway.routes.projects.core import (
     Page,
     TaskModel,
     _tenant_session,
+    acting_task_source,
     actor,
     apply_status_transition,
     assert_holds_tasks,
@@ -392,7 +393,7 @@ async def capture_task_in(
     db: Any, *, target: Any, org: str | None, title: str, description: str | None,
     created_by: str, source: str | None, source_ref: str | None,
     importance: int | None = None, leveraged: bool | None = None,
-    due_at: Any = None, type_id: str | None = None,
+    due_at: Any = None, type_id: str | None = None, task_source: str | None = None,
 ) -> tuple[Any, Any]:
     """THE capture: a task in triage, its wrapper and its timeline line.
 
@@ -401,7 +402,17 @@ async def capture_task_in(
     that *target* may take a task: the route through the visibility load and the
     two guards, and ``github_issues`` through ``intake_refusal``. The caller
     emits ``pm.intake.captured`` after its commit. Returns ``(task, wrapper)``.
+
+    Task 6270. *task_source*, when given, is the ``pm_tasks.source`` of the
+    task. The route passes :func:`acting_task_source` of its user. With none,
+    a *source* of :data:`SERVER_INTAKE_SOURCES` stamps ``automation``, because
+    no person made the task by hand. The usage report counts only ``manual``.
     """
+    if task_source is None:
+        if source in CLIENT_TASK_SOURCES:
+            task_source = source
+        elif source in SERVER_INTAKE_SOURCES:
+            task_source = "automation"
     project_id = str(target.id)
     root = await root_project_id(db, project_id)
     # The triage lane belongs to the set this project USES, which is
@@ -425,8 +436,8 @@ async def capture_task_in(
         "created_by": created_by,
         # The task's own source speaks the CHECK'd vocabulary; the
         # wrapper's is free text. When they coincide, both say it. Only a
-        # source that a request may name (EA-6d): `mcp` is the server's.
-        **({"source": source} if source in CLIENT_TASK_SOURCES else {}),
+        # source that a request may name (EA-6d), or the stamp of task 6270.
+        **({"source": task_source} if task_source is not None else {}),
     })
     # WS-ALN ALN-1 (`project_alignment.md` §5). A capture is a create, so it
     # enqueues in THIS transaction, as `create_task` does. A personal
@@ -494,6 +505,9 @@ async def capture_intake(
             db, target=target, org=current_tenant(), title=title,
             description=payload.description, created_by=actor(user),
             source=source, source_ref=(payload.source_ref or "").strip() or None,
+            # Task 6270: a dispatched run or a sandbox call stamps `agent`.
+            task_source=acting_task_source(
+                user, source if source in CLIENT_TASK_SOURCES else None),
             importance=payload.importance, leveraged=payload.leveraged,
             # A chat date has no time, so it takes the one date seam (RX-5).
             due_at=await stored_due(db, actor(user).lower(), payload.due_at),

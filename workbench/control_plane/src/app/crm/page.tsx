@@ -179,6 +179,7 @@ import { useViewActions } from "./lib/useViewActions";
 import { useCrmViewCounts } from "./lib/useCrmViewCounts";
 import {
   convertTarget,
+  leadPipelineName,
   leadPipelineOptions,
   orderedPipelines,
   ownOrder,
@@ -727,6 +728,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         getMapPoints: api.getMapPoints,
         getRecord: api.getRecord,
         lookupPlace: api.lookupPlace,
+        getAggregate: api.getAggregate,
         states: async () => new TextDecoder().decode((await fetchTransport({ kind: "boundary", name: "india-states" }, new AbortController().signal)) ?? new ArrayBuffer(0)),
       }),
     [listEntity, bulkQuery],
@@ -2042,6 +2044,10 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                       setCallAsk((ask) => ({ n: (ask?.n ?? 0) + 1, id }));
                     }}
                     mobile={isMobile}
+                    // CRX 11f: a region opens its list, with the filters of the map and its place.
+                    onRegion={(filter) =>
+                      go({ ...selectLayout(view, "list"), place: { ...(view.place?.none ? {} : view.place), ...filter } })
+                    }
                   />
                 )
               ) : (
@@ -2056,6 +2062,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     : undefined
                 }
                 entity={listEntity}
+                leadPipelines={listEntity === "leads" && !leadPipelineId ? leadPipelines : null}
                 fieldDefs={listFieldDefs}
                 columnKeys={activeSaved ? viewActions.columns : undefined}
                 onColumnsChange={onColumnsPicked}
@@ -2108,6 +2115,11 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             record={shownRecord}
             statuses={statusesFor(view.record.entity)}
             places={recordPlaces}
+            pipelineName={
+              view.record.entity === "leads" && shownRecord
+                ? leadPipelineName(shownRecord, leadPipelines)
+                : null
+            }
             journey={journeyFlag}
             tags={
               tags.on ? (

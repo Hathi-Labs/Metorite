@@ -187,6 +187,11 @@ connect, so the ninth mailbox of a member can take slot 9. A stored slot never
 repaints, because no modulus computes it again. Pick a slot with
 `src/components/ui/SlotPicker.tsx`, the one colour picker of the product.
 
+A map that colours by a person or by a lead source takes a **rank**, not a hash
+(CRX 11d-d). `rankSlot` gives six slots: cat-1, cat-2, cat-4, cat-6, cat-7 and cat-8. It leaves out the
+green cat-3 and the red cat-5, which read as won and lost. The rank is the
+place of the value in an order that the gateway holds.
+
 The class strings live in **`src/lib/categorical.ts`**, next to
 `statusAccent.ts` and deliberately separate from it: a *status* resolves to a
 semantic tone because its hue is information; a *category* resolves to a ramp

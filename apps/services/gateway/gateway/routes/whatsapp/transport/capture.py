@@ -90,10 +90,14 @@ async def capture_task(
             "wa_message_id": msg.wa_message_id,
             "sender_name": sender_name[:120],
         }
+        # Task 6270: a dispatched run or a sandbox call stamps `agent`.
+        from gateway.routes.projects.core import acting_task_source
+
         item_id = await src.insert_capture(db, uid, {
             "title": title,
             "description": (msg.body_text or "")[:500] or None,
             "disposition": "INBOX",
             "source": "LOCAL", "sync_state": "local", "is_mine": True,
+            "task_source": acting_task_source(user, "manual"),
         }, origin)
         return CaptureTaskResponse(item_id=item_id, title=title, created=True)

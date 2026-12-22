@@ -13,7 +13,7 @@ import { boundsOfGeometry } from "@/lib/maps/geo";
 import { isApproximate } from "@/lib/maps/records";
 import type { MapBounds, MapMarker, MapViewState } from "@/lib/maps/types";
 
-import { categoricalAccent } from "@/lib/categorical";
+import { accentForSlot, rankSlot } from "@/lib/categorical";
 import { compactNumber } from "@/lib/numberFormat.mjs";
 
 import { contactValue, ownerNameOf } from "./fields";
@@ -32,6 +32,10 @@ export type MapPointWire = {
   kind: string | null;
   status_id: string | null;
   owner: string | null;
+  /** The fixed place of the owner in the member order, from 0 (CRX 11d-d). */
+  owner_rank?: number;
+  /** The fixed place of the lead source in the source order, from 0. */
+  source_rank?: number;
   /** Leads and deals: where the record came from (`lead_source`). Absent when blank. */
   lead_source?: string;
   /** Deals only. */
@@ -140,9 +144,9 @@ export function colorModes(entity: EntitySlug): MapColorMode[] {
 }
 
 /** The `colorBy` of the map part for a mode. The map part reads the key of `props` of each marker. */
-export function colorByMode(mode: MapColorMode): { key: "kind" | "owner" | "source"; scale: "status" | "category" } {
+export function colorByMode(mode: MapColorMode): { key: "kind" | "ownerRank" | "sourceRank"; scale: "status" | "rank" } {
   if (mode === "stage") return { key: "kind", scale: "status" };
-  return { key: mode, scale: "category" };
+  return { key: mode === "owner" ? "ownerRank" : "sourceRank", scale: "rank" };
 }
 
 /** One line of the legend: the dot class comes from `statusAccent` (stage) or `categorical` (owner, source). */
@@ -151,11 +155,33 @@ export type LegendItem = { key: string; label: string; dot: string };
 /** The most lines a legend shows. The rest are "Other". */
 export const LEGEND_MAX = 8;
 
+/** The dot of a point with no value, and of a value past the last slot. */
+const PLAIN_DOT = "bg-muted-foreground";
+
+/** The value of a point in the mode Owner or Source, trimmed, or "" for none. */
+function valueOf(mode: "owner" | "source", p: MapPointWire): string {
+  return ((mode === "owner" ? p.owner : p.lead_source) ?? "").trim();
+}
+
 /**
- * The legend of the pins in view: one line for each stage, owner or source that a pin shows, the most
- * common first. A pin with no value is "None" (the plain point colour). The colours are the ones of
- * the pins: `stage` gives the dot of the stage (the one of the row), and a category uses the slot
- * `hashSlot` gives, the slot that the map part paints.
+ * The dot of one point in the chosen mode: the colour of its pin. `stage` gives the dot of the
+ * stage, or null for none. Owner and Source use the fixed slot of the rank (`rankSlot`), and the
+ * plain dot for no value and for "Other". The row of the list and the legend both use this.
+ */
+export function dotOf(
+  mode: MapColorMode,
+  p: MapPointWire,
+  stage: (statusId: string | null) => { dot: string } | null,
+): string | null {
+  if (mode === "stage") return stage(p.status_id)?.dot ?? null;
+  const slot = valueOf(mode, p) ? rankSlot(mode === "owner" ? p.owner_rank : p.source_rank) : null;
+  return slot === null ? PLAIN_DOT : accentForSlot(slot).dot;
+}
+
+/**
+ * The legend of the pins in view: one line for each stage, owner or source that a pin shows, the
+ * most common first. In Owner and Source mode, each value past the six slots joins one "Other"
+ * line. "Other" and "None" have the plain point colour, so they are ONE line, and it comes last.
  */
 export function legendOf(
   mode: MapColorMode,
@@ -163,6 +189,8 @@ export function legendOf(
   stage: (statusId: string | null) => { name: string; dot: string } | null,
 ): { items: LegendItem[]; other: number } {
   const count = new Map<string, { n: number; label: string; dot: string }>();
+  let past = 0;
+  let none = 0;
   for (const p of points) {
     let key: string;
     let label: string;
@@ -171,23 +199,35 @@ export function legendOf(
       const look = stage(p.status_id);
       key = p.status_id ?? "";
       label = look?.name ?? MAP_WORDS.legendNone;
-      dot = look?.dot ?? "bg-muted-foreground";
+      dot = look?.dot ?? PLAIN_DOT;
     } else {
-      const value = ((mode === "owner" ? p.owner : p.lead_source) ?? "").trim();
+      const value = valueOf(mode, p);
+      if (!value) {
+        none += 1;
+        continue;
+      }
+      if (rankSlot(mode === "owner" ? p.owner_rank : p.source_rank) === null) {
+        past += 1;
+        continue;
+      }
       key = value.toLowerCase();
-      label = value ? (mode === "owner" ? ownerNameOf(value) : value) : MAP_WORDS.legendNone;
-      dot = value ? categoricalAccent(value).dot : "bg-muted-foreground";
+      label = mode === "owner" ? ownerNameOf(value) : value;
+      dot = dotOf(mode, p, stage) ?? PLAIN_DOT;
     }
     const seen = count.get(key);
     if (seen) seen.n += 1;
     else count.set(key, { n: 1, label, dot });
   }
   const all = [...count.entries()].sort((a, b) => b[1].n - a[1].n || a[1].label.localeCompare(b[1].label));
-  return {
-    items: all.slice(0, LEGEND_MAX).map(([key, v]) => ({ key, label: v.label, dot: v.dot })),
-    other: Math.max(0, all.length - LEGEND_MAX),
-  };
+  const items = all.slice(0, LEGEND_MAX).map(([key, v]) => ({ key, label: v.label, dot: v.dot }));
+  if (past || none) {
+    const label = past && none ? MAP_WORDS.legendOtherOrNone : past ? MAP_WORDS.legendRest : MAP_WORDS.legendNone;
+    items.push({ key: "\u0000rest", label, dot: PLAIN_DOT });
+  }
+  return { items, other: Math.max(0, all.length - LEGEND_MAX) };
 }
+
+const rankText = (rank: number | undefined) => (rank === undefined ? "" : String(rank));
 
 /**
  * A point as a marker of the map part. The name labels the pin. `hueOf` gives the hue of its stage
@@ -205,7 +245,7 @@ export function toMarker(
     lat: point.lat,
     lng: point.lng,
     label: point.name,
-    props: { kind: hueOf?.(point.status_id) ?? point.kind ?? "", owner: point.owner ?? "", source: point.lead_source ?? "" },
+    props: { kind: hueOf?.(point.status_id) ?? point.kind ?? "", ownerRank: rankText(point.owner_rank), sourceRank: rankText(point.source_rank) },
     approximate: isApproximate(point.precision),
     ...(selected?.has(point.id) ? { selected: true } : {}),
   };
@@ -283,6 +323,8 @@ export const MAP_WORDS = {
   colorBy: "Colour by",
   legend: "Pin colours",
   legendNone: "None",
+  legendRest: "Other",
+  legendOtherOrNone: "Other or none",
   listFailed: "The list of this view did not load.",
   zoomToSelect: "Zoom in until you see pins, then select records.",
   legendOther: (n: number) => `${n.toLocaleString("en-IN")} more`,

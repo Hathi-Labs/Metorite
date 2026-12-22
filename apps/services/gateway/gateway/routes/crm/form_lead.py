@@ -63,7 +63,7 @@ from typing import Any
 
 from acb_common import get_logger
 from gateway.form_targets import Made, SubmitContext
-from gateway.routes.crm import touch
+from gateway.routes.crm import places, touch
 from gateway.routes.crm.core import (
     LEADS,
     assert_writable,
@@ -84,6 +84,8 @@ LEAD_COLUMN_KEYS: frozenset[str] = frozenset({
     "first_name", "last_name", "email", "phone", "mobile", "organization_name",
     "website", "industry", "no_of_employees", "annual_revenue", "lead_source",
     "description",
+    # CRX 11b-1: offered on ``CRM_PLACES_ORGS`` only (``form_targets.lead_fields``).
+    "pin",
 })
 
 #: The writer of what a form made with no member behind it.
@@ -249,6 +251,10 @@ async def _insert_lead(ctx: SubmitContext, values: dict[str, Any], custom: dict[
     pipeline_id, status_id = await lead_status(ctx.db, ctx.pipeline_id)
     row_values: dict[str, Any] = {k: v for k, v in values.items() if v not in (None, "")}
     row_values["lead_name"] = lead_name(row_values)
+    # CRX 11b-1: the PIN code fills the place. ``places`` owns the columns.
+    pin = row_values.pop("pin", None)
+    if pin is not None:
+        row_values.update(await places.form_place(ctx.db, pin))
     row_values["status_id"] = status_id
     row_values["source"] = "form"
     row_values["owner_email"] = owner

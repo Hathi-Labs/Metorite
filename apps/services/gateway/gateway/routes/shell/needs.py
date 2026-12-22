@@ -784,6 +784,10 @@ async def _email(user: UserContext) -> Found:
     #: The last message of each thread, by row id: the state fingerprint
     #: reads it (``my_day_feed.md`` §6.8 item 1).
     last_message: dict[str, str] = {}
+    #: The approval mark of each thread, by row id (APR-3,
+    #: ``email_app_master_plan.md`` §26.4). Only a read with the flag on
+    #: gives ``approval_ask``, so with the flag off it stays empty.
+    approval: dict[str, bool] = {}
     asked = failed = 0
     total = 0
     capped = False
@@ -827,6 +831,9 @@ async def _email(user: UserContext) -> Found:
             who = thread.get("who") or ""
             last_message[f"email:{account_id}:{thread['thread_id']}"] = str(
                 thread["message_id"])
+            if "approval_ask" in thread:
+                approval[f"email:{account_id}:{thread['thread_id']}"] = (
+                    thread["approval_ask"] is True)
             out.append(_item(
                 id=f"email:{account_id}:{thread['thread_id']}", app="email",
                 kind="needs_reply", title=thread.get("subject") or "(no subject)",
@@ -836,29 +843,48 @@ async def _email(user: UserContext) -> Found:
             ))
     if asked and failed == asked:
         raise RuntimeError("every mailbox failed")
-    rows = _sort(out)[:PER_APP]
+    marked = {row_id for row_id, mark in approval.items() if mark}
+    if marked:
+        # APR-3 (§26.4 item 2): the cut keeps a marked row first. The rows
+        # it keeps then sort as before, so the needs view keeps its order.
+        ranked = _sort(out)
+        kept = [r for r in ranked if r["id"] in marked] + [
+            r for r in ranked if r["id"] not in marked]
+        rows = _sort(kept[:PER_APP])
+    else:
+        rows = _sort(out)[:PER_APP]
 
     def signals() -> list[Signal]:
-        return [_thread_signal(row, last_message.get(row["id"])) for row in rows]
+        return [_thread_signal(row, last_message.get(row["id"]), approval.get(row["id"]))
+                for row in rows]
 
     # A mailbox that failed costs its rows, so the total can only be a floor.
     return Found(rows, max(total, len(rows)), capped=capped or failed > 0,
                  signals=signals)
 
 
-def _thread_signal(row: Item, message_id: str | None = None) -> Signal:
+def _thread_signal(row: Item, message_id: str | None = None,
+                   approval_ask: bool | None = None) -> Signal:
     """A needs-reply row as a feed signal. It keeps the row's id,
     ``email:<account id>:<thread id>``, and its link. ``message_id`` is the
-    thread's last message, which the state fingerprint reads."""
+    thread's last message, which the state fingerprint reads.
+
+    ``approval_ask`` is the approval mark of the thread, read with the flag
+    on (APR-3, ``email_app_master_plan.md`` §26.4 item 3). The facts then
+    hold it, for the why line and the weight. None, the flag off, adds no
+    fact, so the signal is the one of before."""
     _, account_id, thread_id = row["id"].split(":", 2)
     detail = row.get("detail") or ""
     who = detail[len("From "):] if detail.startswith("From ") else None
+    facts: dict[str, Any] = {"who": who, "waiting_since": row.get("at"),
+                             "account": account_id, "message_id": message_id}
+    if approval_ask is not None:
+        facts["approval_ask"] = approval_ask
     return Signal(
         signal_id=row["id"], app="email", kind="needs_reply",
         entity={"type": "thread", "id": thread_id, "label": row["title"]},
         title=row["title"],
-        facts={"who": who, "waiting_since": row.get("at"), "account": account_id,
-               "message_id": message_id},
+        facts=facts,
         href=row["href"], acts=(link("open-thread", "Open thread", row["href"]),),
         at=row.get("at"),
     )

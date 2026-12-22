@@ -41,6 +41,13 @@ later``            (CE-10h, task 5908): a list of ``provider:address``, 20 at
                    ``outlook``. The mail sidebar and the Calendar page hide
                    the one-line offer while each offer is in the list. The
                    mailbox menu and Calendar settings ignore it.
+``team_digest_     A boolean (CH-TEAM-3a, ``whatsapp_assistant_channel.md``
+line_off``         §19.3 CH-TEAM-3, Q-CHT-5). True leaves the member's own
+                   line out of each team digest. The digest reads it through
+                   :func:`digest_lines_off`. One truthy value under any
+                   spelling of the address hides the line, so a write puts
+                   the value under each spelling. A read error hides each
+                   line. It never changes the feed.
 =================  ==========================================================
 
 A kind is a row of ``feed_rank.BASE``, the one table of the feed's kinds.
@@ -91,7 +98,7 @@ logger = logging.getLogger(__name__)
 #: (WS-66 RE-9a), a boolean.
 PREF_KEYS: tuple[str, ...] = ("mutes", "open_in_app", "corrections", "hide_push_details",
                               "push_prompt", "rule_mutes", "block_notify", "setup",
-                              "calendar_offer_later")
+                              "calendar_offer_later", "team_digest_line_off")
 #: The longest list of kinds that ``mutes`` and ``open_in_app`` take.
 MAX_KINDS = 41
 #: The most lines that ``corrections`` takes.
@@ -320,7 +327,7 @@ def _offer_later(value: Any) -> list[str]:
 _CLEAN = {"mutes": _kinds, "open_in_app": _kinds, "corrections": _corrections,
           "hide_push_details": _flag, "push_prompt": _push_prompt,
           "rule_mutes": _rule_mutes, "block_notify": _flag, "setup": _setup,
-          "calendar_offer_later": _offer_later}
+          "calendar_offer_later": _offer_later, "team_digest_line_off": _flag}
 
 
 class PrefPut(BaseModel):
@@ -329,7 +336,8 @@ class PrefPut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     key: Literal["mutes", "open_in_app", "corrections", "hide_push_details", "push_prompt",
-                 "rule_mutes", "block_notify", "setup", "calendar_offer_later"]
+                 "rule_mutes", "block_notify", "setup", "calendar_offer_later",
+                 "team_digest_line_off"]
     value: Any
 
     @model_validator(mode="after")
@@ -362,7 +370,7 @@ def stored_prefs(raw: Any) -> dict[str, Any]:
     if isinstance(v, list):
         ids = rule_ids()
         out["rule_mutes"] = _unique([x for x in v if isinstance(x, str) and x in ids])
-    for key in ("hide_push_details", "block_notify"):
+    for key in ("hide_push_details", "block_notify", "team_digest_line_off"):
         if isinstance(raw.get(key), bool):
             out[key] = raw[key]
     if isinstance(raw.get("push_prompt"), dict):
@@ -431,20 +439,27 @@ _HIDE_ANY_CASE_SQL = (
 )
 
 
-#: The hide switch WRITTEN under every OTHER spelling of the address (task
-#: 1209). The read above fails closed on any ``true``, so a stale ``true``
-#: under another spelling kept the details hidden after the member turned the
-#: switch off. The own row is written by ``_write``. The shape is EA-6i's
-#: ``_SET_ALL_SQL``. It runs first, so two PUTs of two spellings wait on each
-#: other in one order and cannot deadlock.
-_SET_HIDE_OTHER_SPELLINGS_SQL = (
+#: A switch WRITTEN under every OTHER spelling of the address (task 1209).
+#: The read of the switch fails closed on any ``true``, so a stale ``true``
+#: under another spelling kept the switch on after the member turned it off.
+#: The key is the bind ``:okey``, one of :data:`_ALL_SPELLINGS_KEYS`. The own
+#: row is written by ``_write``. The shape is EA-6i's ``_SET_ALL_SQL``. It
+#: runs first, so two PUTs of two spellings wait on each other in one order
+#: and cannot deadlock.
+_SET_OTHER_SPELLINGS_SQL = (
     "UPDATE user_settings SET my_day_prefs = jsonb_set("
     "CASE WHEN jsonb_typeof(my_day_prefs) = 'object' "
     "THEN my_day_prefs ELSE CAST('{{}}' AS jsonb) END, "
-    "ARRAY['hide_push_details'], CAST(:pval AS jsonb), true), updated_at = now() "
+    "ARRAY[CAST(:okey AS text)], CAST(:pval AS jsonb), true), updated_at = now() "
     "WHERE organization_id = {org} AND lower(user_id) = lower(:uid) "
     "AND user_id <> :uid"
 )
+
+#: The keys whose read takes the union of every spelling, so a write puts the
+#: value under each spelling (task 1209). ``hide_push_details`` reads through
+#: :func:`hide_push_details` (RE-9b), and ``team_digest_line_off`` through
+#: :func:`digest_lines_off` (CH-TEAM-3a).
+_ALL_SPELLINGS_KEYS = frozenset({"hide_push_details", "team_digest_line_off"})
 
 
 async def hide_push_details(db: Any, member: str) -> bool:
@@ -516,6 +531,63 @@ async def block_notify(db: Any, member: str) -> bool:
                                   {"uid": member})).scalar())
 
 
+#: The spellings of a true value that :func:`digest_line_off` reads as true.
+_TRUE_WORDS = frozenset({"true", "1", "yes", "on", "y", "t"})
+
+
+def digest_line_off(raw: Any) -> bool:
+    """True when the stored column *raw* turns the member's digest line off
+    (``team_digest_line_off``, CH-TEAM-3a).
+
+    It fails closed for privacy: each truthy spelling hides the line. That is
+    ``True``, a number that is not 0, and a word of :data:`_TRUE_WORDS` in any
+    case. The write takes a strict boolean (:func:`_flag`), but a value that a
+    hand-run statement wrote is read the same way. A column that is not an
+    object, or has no key, keeps the line.
+    """
+    if isinstance(raw, str | bytes):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return False
+    if not isinstance(raw, dict):
+        return False
+    value = raw.get("team_digest_line_off")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in _TRUE_WORDS
+    return False
+
+
+#: The column under EVERY spelling of each address, in the BOUND tenant
+#: (CH-TEAM-3a). The union is right, as for ``_HIDE_ANY_CASE_SQL``: one
+#: truthy value under any spelling hides the line. The test is Python
+#: (:func:`digest_line_off`), so a string ``"true"`` hides too.
+_DIGEST_PREFS_SQL = (
+    "SELECT lower(user_id) AS member, my_day_prefs FROM user_settings "
+    "WHERE organization_id = {org} AND lower(user_id) = ANY(CAST(:uids AS text[]))"
+)
+
+
+async def digest_lines_off(db: Any, members: list[str]) -> frozenset[str]:
+    """The addresses among *members*, in lower case, that turned their digest
+    line off, under ANY spelling. Read on *db*, a session that the caller
+    bound to the tenant, in one statement. A read error raises. The digest
+    then shows no line (``team_channels/digest.py``)."""
+    from gateway.routes.tasks.settings import _BOUND_ORG
+    from sqlalchemy import text
+
+    wanted = sorted({str(m).strip().lower() for m in members if str(m or "").strip()})
+    if not wanted:
+        return frozenset()
+    rows = (await db.execute(text(_DIGEST_PREFS_SQL.format(org=_BOUND_ORG)),
+                             {"uids": wanted})).all()
+    return frozenset(str(r[0]) for r in rows if digest_line_off(r[1])) & frozenset(wanted)
+
+
 async def _read(db: Any, uid: str) -> Any:
     from gateway.routes.tasks.settings import _BOUND_ORG
     from sqlalchemy import text
@@ -529,12 +601,12 @@ async def _write(db: Any, uid: str, key: str, value: Any) -> Any:
     from sqlalchemy import text
 
     params: dict[str, Any] = {"uid": uid, "pkey": key, "pval": json.dumps(value)}
-    if key == "hide_push_details":
+    if key in _ALL_SPELLINGS_KEYS:
         from gateway.routes.tasks.settings import _BOUND_ORG as _org
 
         await db.execute(
-            text(_SET_HIDE_OTHER_SPELLINGS_SQL.format(org=_org)),
-            {"uid": uid, "pval": params["pval"]})
+            text(_SET_OTHER_SPELLINGS_SQL.format(org=_org)),
+            {"uid": uid, "okey": key, "pval": params["pval"]})
     seed: dict[str, Any] = {}
     if await _read(db, uid) is None:
         seed = await _seed_from_work_schedule(db, uid)

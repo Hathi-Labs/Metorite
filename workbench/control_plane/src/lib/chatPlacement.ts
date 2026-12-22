@@ -84,6 +84,7 @@ const ANSWER: readonly string[] = [
   // STU-MAPS MAPS-1b-i: a map of places or of figures by region. Its text result is for the
   // model, and its card (`components/maps/MapToolCard.tsx`) reads the `map_card` event.
   "show_map",
+  "map_route",
 ];
 
 /** Reads. Projects names are manifest class A (held by the Python fence). */

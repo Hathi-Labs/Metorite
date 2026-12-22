@@ -239,6 +239,10 @@ export function mapEmail(raw: Record<string, unknown>): Email {
     // Present only on /email/search results.
     rank: raw.rank != null ? Number(raw.rank) : undefined,
     highlight: raw.highlight != null ? String(raw.highlight) : undefined,
+    // MIQ-5a: only EMAIL_SEARCH_MEANING_ORGS sends it.
+    // No key when the server sends none: the store spreads this over a list
+    // row, and `related: undefined` would erase the row's `related: true`.
+    ...(raw.related === true ? { related: true } : {}),
     // EM-T8g-3. A gateway before EM-T8g-3 sends no field, and the row then
     // names no other mailbox.
     alsoIn: idList(raw.also_in),
@@ -910,6 +914,10 @@ export interface MessageFacets {
   uncategorized: number;
   /** Lowercased rule label → count. */
   labels: Record<string, number>;
+  /** The mail of the marked Needs Reply threads of the view (APR-4). The
+   *  server sends it only for an org of EMAIL_APPROVAL_ASK_ORGS. A top-level
+   *  key, never a key of `labels`, so no rule label can take it. */
+  approval_mark?: number;
 }
 
 export async function getMessageFacets(
@@ -967,6 +975,8 @@ export interface SearchEmailsParams {
   receivedBefore?: string;
   /** Provider importance: "high" | "normal" | "low". */
   importance?: string;
+  /** `is:approval` pill: only the mail of marked Needs Reply threads. */
+  approval?: boolean;
   /** Ask for semantic (vector) re-ranking. The server honours it only when
    *  semantic search is enabled + embeddings exist; otherwise it returns pure
    *  lexical results and `hybrid: false`. */
@@ -983,6 +993,9 @@ export interface SearchEmailsResult extends ListEmailsResponse {
   hybrid: boolean;
   /** True when no mail held every word, so the server searched for ANY word. */
   broadened: boolean;
+  /** MIQ-5a: the rows of page 1 that only their meaning found. `total` does
+   *  not count them. 0 when the server added none. */
+  relatedCount: number;
 }
 
 /** Ranked search over the user's email — the query surface behind the search bar.
@@ -1013,6 +1026,7 @@ export async function searchEmails(
   if (params.receivedAfter) sp.set("received_after", params.receivedAfter);
   if (params.receivedBefore) sp.set("received_before", params.receivedBefore);
   if (params.importance) sp.set("importance", params.importance);
+  if (params.approval) sp.set("approval", "true");
   if (params.hybrid) sp.set("hybrid", "true");
   if (params.light) sp.set("light", "true");
   if (params.page) sp.set("page", String(params.page));
@@ -1025,6 +1039,7 @@ export async function searchEmails(
     page_size: number;
     hybrid?: boolean;
     broadened?: boolean;
+    related_count?: number;
   }>(`/email/search?${sp.toString()}`);
 
   return {
@@ -1034,6 +1049,7 @@ export async function searchEmails(
     pageSize: raw.page_size ?? 50,
     hybrid: Boolean(raw.hybrid),
     broadened: Boolean(raw.broadened),
+    relatedCount: Number(raw.related_count ?? 0),
   };
 }
 

@@ -800,7 +800,7 @@ The fence commands of ONE-5:
 
     timeout 900 uv run pytest tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_studio_folder_r8.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_studio_folder.py tests/unit/test_studio_folder_r8.py -q
 
-**The outside kit (ONE-6).** `read_playbook` serves it as the topic `studio-app`, and Studio has a "Build outside Studio" download of it. It holds `AGENTS.md`, `CLAUDE.md`, the rules for Antigravity, the JSON Schema of each file, the types of the UI kit and a mock door with sample rows. The schemas come from the live schema of `studio_describe` (G1b), so the kit copies no rule. A script makes the types and the mock door from the source of the app (`scripts/build-studio-kit.mjs`). G21 and G22 later pack the same files for npm.
+**The outside kit (ONE-6).** `read_playbook` serves it as the topic `studio-app`, and Studio has a "Build outside Studio" download of it. It holds `AGENTS.md`, `CLAUDE.md`, the rules for Antigravity, the JSON Schema of each file, the types of the UI kit and a mock door with sample rows. The schemas come from the live schema of `studio_describe` (G1b), so the kit copies no rule. A script makes the types and the mock door from the source of the app (`scripts/build-studio-kit.mjs`). G21 and G22 later pack the same files for npm. STU-ONE-6b (task 6414, built 2026-12-21) repairs the gaps that an outside agent found. `npm test` runs the test files of the screens from the zip (`check/run-tests.mjs`). Studio runs no app test.
 
 **The code-first kit (STU-STORE-3, task 5574, 🔨 BUILT 2026-12-08 on `stu-local`).** The kit teaches the runtime of a code-first screen, as Mira's code rules do. A screen is `pages/<name>/index.tsx` in the folder, stored as `screens/<name>/index.tsx`, and a code view names it.
 
@@ -808,6 +808,7 @@ The fence commands of ONE-5:
 - **One compile policy.** `npm run check` runs `tsc -p .`, then `check/screen-compile.mjs`. That file is `outsideKit/screenCheck.ts`, bundled with `compileWithEsbuild` and the compile map of `draftScreens.ts`. Each problem prints as `file:line:column message`.
 - **The server half.** The two check routes of a folder run `gateway/studio/screen_imports.py` over each `screens/` file. It reads the same JSON file, and its text equals the text of `resolveScreenImport`. The gateway has no compiler. A save does not run the check. The check runs only after the join takes the folder, in a thread, and its lexer takes linear time (PR 4172 review P1-1).
 - **The contract of the org (PR 4172 review P1-2).** The curated libraries and the bare-row write are for an org on `STUDIO_CODE_FIRST_ORGS` (`acb_common.studio_flags.code_first_on`, PR 4138). The two check routes pass `code_first_on` of the session org, so an org off the flag gets main's refusal of each library. The kit route stamps `kit.json` with `{"codeFirst": ...}`. `npm run check` reads it, and a missing stamp reads as off. A preview passes it to the mock door, which takes a bare row only when it is on.
+- **The maps of the org (STU-MAPS MAPS-4, task 6252).** The two map imports sit in `dark_vendors` of `screen_imports.json`. The check routes and `kit.json` open them only for an org on `MAPS_ORGS`. `ai_studio_rows/STU-MAPS.md` owns the rules.
 - **Examples.** `examples/` holds the purchase requests and field visits apps, and each reference app of STU-CF-EX (task 5554). `split_folder` makes each one from a stored draft. The first two sit under `acb_playbook/studio_examples/`. A reference app is the template of `acb_common/studio_templates/` itself, so the library holds no second copy of it.
 - **Plug it in.** `AGENTS.md` names `studio_check`, then `studio_push` into a private draft, then the member opens `studio_url` in Studio. The zip upload of STORE-2 is named as coming.
 
@@ -1511,13 +1512,13 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **D31** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/D31.md) |
 | **D32** | 🔨 BUILT, dark (2026-12-02, task 4848) | STD | AGENT-SAFE | [row](ai_studio_rows/D32.md) |
 | **D33** | 🔨 BUILT, dark (2026-12-03, task 4849). The keys of task 5174 are built (2026-12-04) | STD | AGENT-SAFE | [row](ai_studio_rows/D33.md) |
-| **STU-MAPS** | 🔨 MAPS-1a-i and 1a-ii BUILT, dark (2026-12-13, tasks 6249 and 6291). CRX 11c merged | HIGH | AGENT-SAFE, flips OWNER-GATE | [row](ai_studio_rows/STU-MAPS.md) |
+| **STU-MAPS** | 🔨 MAPS-1a, 1b, 2 and 4 BUILT, dark (2026-12-21). CRX 11c merged | HIGH | AGENT-SAFE, flips OWNER-GATE | [row](ai_studio_rows/STU-MAPS.md) |
 | **MAPS-1** | split into MAPS-1a and MAPS-1b | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/MAPS-1.md) |
-| **MAPS-1a** | open (task 6249, rung 1) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/MAPS-1a.md) |
-| **MAPS-1b** | open (no task yet, rung 1) | STD | AGENT-SAFE | [row](ai_studio_rows/MAPS-1b.md) |
-| **MAPS-2** | open (task 6250, rung 1) | HIGH | AGENT-SAFE, Q-MAPS-4, key and flip OWNER-GATE | [row](ai_studio_rows/MAPS-2.md) |
+| **MAPS-1a** | 🔨 BUILT, dark behind `MAPS_ORGS` (task 6249) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/MAPS-1a.md) |
+| **MAPS-1b** | 🔨 BUILT, dark behind `MAPS_ORGS` (2026-12-21) | STD | AGENT-SAFE | [row](ai_studio_rows/MAPS-1b.md) |
+| **MAPS-2** | 🔨 BUILT, dark behind `MAPS_ROUTE_ORGS` (tasks 6250 and 6297) | HIGH | AGENT-SAFE, Q-MAPS-4, key and flip OWNER-GATE | [row](ai_studio_rows/MAPS-2.md) |
 | **MAPS-3** | open (task 6251, rung 2) | HIGH | AGENT-SAFE, provider and flip OWNER-GATE | [row](ai_studio_rows/MAPS-3.md) |
-| **MAPS-4** | open (task 6252, rung 3) | STD | AGENT-SAFE | [row](ai_studio_rows/MAPS-4.md) |
+| **MAPS-4** | 🔨 BUILT, dark behind `MAPS_ORGS` (2026-12-21, task 6252) | STD | AGENT-SAFE | [row](ai_studio_rows/MAPS-4.md) |
 | **MAPS-5** | open (task 6253, rung 4) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/MAPS-5.md) |
 | **MAPS-6** | open (task 6254, rung 2, or rung 1 if Q-MAPS-4 is no) | HIGH | OWNER-GATE | [row](ai_studio_rows/MAPS-6.md) |
 

@@ -28,6 +28,7 @@ from email_ingestion.providers.base import (
     canonical_folder,
     local_folder_after_move,
     read_stored_mail,
+    reads_check_stored_mail,
     trash_checked,
     trash_checks_message_id,
 )
@@ -64,6 +65,7 @@ from gateway.routes.email.core import (
     folder_scope,
     router,
 )
+from gateway.routes.email.draft_body import draft_live_body_on, is_draft
 from gateway.routes.email.mailbox_access import mailbox_ids_sql, mailbox_predicate
 from gateway.routes.email.provider_errors import (
     RETRY_AFTER_MAX_SECS,
@@ -215,7 +217,7 @@ async def message_facets(
                  WHERE {where_sql}"""
         ), params)).fetchone()
 
-        return {
+        out: dict[str, Any] = {
             "folder": folder,
             "total": int(getattr(totals, "total", 0) or 0),
             "unread": int(getattr(totals, "unread", 0) or 0),
@@ -225,6 +227,16 @@ async def message_facets(
             # still lights up the Newsletter chip.
             "labels": {r.label: int(r.n or 0) for r in rows},
         }
+        # APR-4 (§26.4 item 5): the mail of the marked Needs Reply threads of
+        # the view, only while EMAIL_APPROVAL_ASK_ORGS lists the org. For any
+        # other org no statement runs and the key is absent, so the answer is
+        # main's, and the Approval chip stays hidden.
+        from gateway.routes.email.automation import approval_ask
+
+        if approval_ask.approval_ask_on():
+            out[approval_ask.FACET_KEY] = int((await db.execute(
+                text(approval_ask.facet_sql(where_sql)), params)).scalar() or 0)
+        return out
 
 
 #: EMR-1 (task 4678): the member sent a message in the thread of ``em`` after
@@ -297,6 +309,10 @@ async def list_messages(
     # Task 6176: leave out mail of bulk senders (newsletter, marketing, cold
     # email, notification), the same set as /priority. The urgent list sends it.
     exclude_bulk: bool = Query(False),
+    # APR-4 (task 6427): only the mail of marked Needs Reply threads. For an
+    # org that EMAIL_APPROVAL_ASK_ORGS does not list, the read is empty. A
+    # plain default, so a direct call that leaves it out gets False.
+    approval: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     user: UserContext = Depends(get_current_user),
@@ -460,6 +476,13 @@ async def list_messages(
             # FACT. The stored thread status is a classification, and it can
             # read AWAITING before any reply, so the filter does not use it.
             where_clauses.append(f"NOT {_ANSWERED_LATER_SQL}")
+        if approval and not thread_id:
+            # APR-4 (§26.4 item 5): the mail of marked Needs Reply threads,
+            # or no mail for an org that the flag does not list. A thread
+            # load keeps every message, as for the other thread filters.
+            from gateway.routes.email.automation.approval_ask import filter_clause
+
+            where_clauses.append(filter_clause())
         # FS-5b (task 5873, D264): with MAIL_SEARCH_INDEX_ORGS, a keyword read
         # takes its candidates from the GIN index of migration 671, through
         # the one SECURITY DEFINER function of 670. The page SQL below stays
@@ -1114,7 +1137,8 @@ async def message_summaries(
 async def _hydrate_opened_body(
     msg: EmailMessageModel, row: Any, built: tuple[Any, str, str, Any],
     message_id: str, store_body: bool, org_id: Any,
-    stored: StoredMail | None = None,
+    stored: StoredMail | None = None, *, live_draft: bool = False,
+    text_from_html: bool = False,
 ) -> None:
     """Fetch the body of an opened mail that synced headers only, and store it.
 
@@ -1125,12 +1149,18 @@ async def _hydrate_opened_body(
 
     🔴 Task 6066: an IMAP UID can name another mail. With no proof the open
     stores nothing, and ``body_notice`` tells the member what happened.
+
+    Task 6224 PR 2 (``draft_body.py``). ``live_draft`` is the read of a draft
+    that may hold a stored body. It reads the body alone, and it writes no
+    ``has_attachments`` and no file row, because ``get_message_body`` reads no
+    files. ``text_from_html`` makes the text from the HTML for a hot row too.
     """
     provider, provider_msg_id, account_id, store = built
     try:
         if not await provider.authenticate():
             return
-        full = await read_stored_mail(provider, provider_msg_id, stored)
+        full = await read_stored_mail(provider, provider_msg_id, stored,
+                                      body_only=live_draft)
     except HTTPException:
         raise
     except ProviderFileRefused as exc:
@@ -1153,13 +1183,34 @@ async def _hydrate_opened_body(
     # as the upsert does. Else the row stays empty, and each
     # open fetches it again (fix round 1).
     cold = html_tier.drops_html(row.received_at)
-    if cold and full.body_html and not body_text.strip():
+    if (cold or text_from_html) and full.body_html and not body_text.strip():
         body_text = _truncate_body(
             _html_to_text(full.body_html), MAX_BODY_TEXT_BYTES)
     try:
         async with _tenant_session() as db:
             same = await still_the_mail(db, message_id, stored)
-            if store_body and same:
+            if store_body and same and live_draft:
+                # The body alone: the files and the flag stay as they are.
+                # Only over the body that the open read (review round 1): a
+                # save of the draft meanwhile wrote a newer body, and this
+                # read of the provider is older than that save.
+                await db.execute(
+                    text(
+                        f"""UPDATE email_messages
+                           SET body_text = :bt, {html_tier.COLD_SAFE_HTML_SET},
+                               updated_at = now()
+                           WHERE id = :id
+                             AND COALESCE(body_text, '') = :seen"""
+                    ),
+                    {
+                        "id": message_id,
+                        "bt": strip_nul(body_text),
+                        "bh": strip_nul(body_html),
+                        "html_cold_before": html_tier.cold_before(),
+                        "seen": getattr(row, "body_text", None) or "",
+                    },
+                )
+            elif store_body and same:
                 await db.execute(
                     text(
                         f"""UPDATE email_messages
@@ -1179,7 +1230,7 @@ async def _hydrate_opened_body(
                 _log.info("get_message.body_not_stored_at_limit",
                           message_id=message_id)
             # Persist attachment metadata fetched with the full message.
-            if same:
+            if same and not live_draft:
                 await _insert_attachments(db, message_id, full.attachments)
             await _persist_rotated_creds(db, store, account_id, provider)
         if cold and same:
@@ -1188,12 +1239,46 @@ async def _hydrate_opened_body(
         _log.warning("get_message.hydrate_failed", message_id=message_id, error=str(exc)[:200])
     msg.body_text = body_text
     msg.body_html = body_html
-    msg.has_attachments = full.has_attachments
+    if not live_draft:
+        msg.has_attachments = full.has_attachments
     # The answer now holds the HTML, so it is not remote
     # (EM-S1 fix round 1). `_row_to_message` read the row
     # before the fetch. Under EM-S3 a cold row stores no HTML,
     # and this answer still carries the HTML that it fetched.
     msg.html_remote = _html_remote(msg.body_html, row.received_at)
+
+
+class _SkipDraftRead(Exception):
+    """A draft with a stored body in a mailbox whose reads are checked (IMAP).
+    The open keeps the stored body (task 6224 PR 2)."""
+
+
+async def _open_provider(
+    db: Any, message_id: str, owner: str, *, empty: bool, draft_read: bool,
+) -> tuple[tuple[Any, str, str, Any] | None, StoredMail | None, bool]:
+    """The provider of an open that reads the body: ``(built, stored,
+    live_draft)``, or ``(None, None, False)`` when the open keeps the stored
+    body. The build makes no network call.
+
+    *empty* is a row with no body. *draft_read* is a draft that the open reads
+    live (task 6224 PR 2). A lookup refusal re-raises only for an empty row
+    (review round 1): the lookup checks the ``manage`` level, and a member with
+    a ``read`` grant on a shared mailbox must still open a draft with a body.
+    """
+    try:
+        found = await _provider_for_message(db, message_id, owner)
+        if not empty and reads_check_stored_mail(found[0]):
+            raise _SkipDraftRead
+        stored = await _stored_mail(db, found[0], message_id)
+        return found, stored, draft_read
+    except HTTPException:
+        if empty:
+            raise
+    except _SkipDraftRead:
+        pass
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("get_message.hydrate_failed", message_id=message_id, error=str(exc)[:200])
+    return None, None, False
 
 
 @router.get("/messages/{message_id}", response_model=EmailMessageModel)
@@ -1223,6 +1308,9 @@ async def get_message(
     owner = user.email or "anonymous"
     built: tuple[Any, str, str, Any] | None = None
     stored: StoredMail | None = None
+    # Task 6224 PR 2: dark behind EMAIL_DRAFT_LIVE_BODY_ORGS (draft_body.py).
+    draft_fix = draft_live_body_on(user.organization_id)
+    live_draft = False
     # Block A: the owner read and the mark-read. It commits BEFORE any
     # provider call (2026-10-28). Held across a Graph fetch, its row lock
     # made each other write of this mail wait, up to the statement timeout,
@@ -1271,19 +1359,18 @@ async def get_message(
         # the stored body is empty.  When the user opens such a message, fetch the
         # full body from the provider once and persist it so subsequent opens are
         # instant. The build reads the credentials and makes no network call.
-        if not msg.body_text and not msg.body_html:
-            try:
-                found = await _provider_for_message(db, message_id, owner)
-                stored = await _stored_mail(db, found[0], message_id)
-                built = found
-            except HTTPException:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                _log.warning("get_message.hydrate_failed", message_id=message_id, error=str(exc)[:200])
+        empty = not msg.body_text and not msg.body_html
+        # A draft is read live at each open: a stored draft body goes stale
+        # (draft_body.py). Not for IMAP, whose read of a UID is checked.
+        draft_read = draft_fix and is_draft(row.folder)
+        if empty or draft_read:
+            built, stored, live_draft = await _open_provider(
+                db, message_id, owner, empty=empty, draft_read=draft_read)
 
     if built is not None:
         await _hydrate_opened_body(msg, row, built, message_id, store_body,
-                                   user.organization_id, stored)
+                                   user.organization_id, stored,
+                                   live_draft=live_draft, text_from_html=draft_fix)
 
     if msg.has_attachments:
         async with _tenant_session() as db:

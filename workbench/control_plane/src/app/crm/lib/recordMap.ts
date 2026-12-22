@@ -8,7 +8,7 @@
 import { pushOnPlainClick } from "./history";
 import { PLACE_ZOOM } from "./map";
 import type { Place } from "./places";
-import { parseView, viewHref } from "./urlState";
+import { formatMapView, parseView, viewHref, type MapViewValue } from "./urlState";
 
 export type MapPoint = { lat: number; lng: number };
 
@@ -44,4 +44,20 @@ export function followNearby(
   history?: Parameters<typeof pushOnPlainClick>[2],
 ): void {
   if (pushOnPlainClick(event, href, history)) onNearby?.();
+}
+
+/**
+ * Back and Forward over the Map layout (CRX 11e-b). The map reads the address
+ * once, so it must move itself to the view of a popped entry. `popped` is that
+ * view as the address writes it, `view` is the view prop of the layout, and
+ * `camera` is what the map shows.
+ *
+ * - `wait`: the page does not hold the popped entry yet. A move now makes
+ *   `onView` write the old entry over the new one, and the record goes away.
+ * - `stay`: the map shows that view already.
+ * - `move`: command the view.
+ */
+export function popStep(popped: string, view: MapViewValue | null, camera: string | null): "wait" | "stay" | "move" {
+  if (!view || formatMapView(view) !== popped) return "wait";
+  return camera === popped ? "stay" : "move";
 }

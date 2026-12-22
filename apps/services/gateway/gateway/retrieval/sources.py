@@ -629,8 +629,8 @@ async def _email(
         received_after=after.isoformat() if after is not None else None,
         received_before=None, is_read=None,
         is_starred=None, has_attachments=None, sender_category=None,
-        importance=None, hybrid=False, light=True, page=1, page_size=k,
-        with_total=False, user=user, broaden=False,
+        importance=None, approval=False, hybrid=False, light=True, page=1,
+        page_size=k, with_total=False, user=user, broaden=False,
         # FS-2: no window read. A hit list of company search keeps the old read.
         newest_first_budget_ms=0,
     )

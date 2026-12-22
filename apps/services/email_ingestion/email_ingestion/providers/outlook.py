@@ -31,6 +31,7 @@ from ..mail_policy import MAIL_COMPAT32
 from ..sender_auth import first_header
 from .app_credentials import MICROSOFT_OAUTH_BASE, OAuthApp, token_fields
 from .base import (
+    SAVE_CHUNK,
     Attachment,
     BaseEmailProvider,
     DeltaShadowReport,
@@ -58,6 +59,7 @@ from .base import (
     received_key,
     refresh_for_sign_in,
     sign_in_fault,
+    write_chunks,
 )
 
 GRAPH_API_BASE = "https://graph.microsoft.com/v1.0"
@@ -2760,6 +2762,21 @@ class OutlookProvider(BaseEmailProvider):
         # Graph API returns content as base64 in contentBytes
         import base64
         return base64.b64decode(data.get("contentBytes") or "")
+
+    async def save_attachment(
+        self, provider_message_id: str, provider_attachment_id: str, out: Any,
+        *, max_bytes: int,
+    ) -> int:
+        """Write the raw bytes of an attachment to *out*, a chunk at a time (task 6227).
+
+        ``$value`` gives the raw bytes of a file attachment and the MIME text
+        of an attached mail, so no base64 and no JSON are in memory.
+        """
+        client = await self._get_client()
+        path = f"/me/messages/{provider_message_id}/attachments/{provider_attachment_id}"
+        async with client.stream("GET", f"{path}/$value") as resp:
+            resp.raise_for_status()
+            return await write_chunks(resp.aiter_bytes(SAVE_CHUNK), out, max_bytes)
 
     async def get_calendar_text(self, provider_message_id: str) -> str | None:
         """The text of the calendar part of one mail, or None (CE-16c)."""

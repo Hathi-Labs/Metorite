@@ -840,7 +840,7 @@ export const SCREEN_CALL_LIMITS = Object.freeze({
   map_tile_bytes: STUDIO_LIMITS.browser.map_tile_bytes,
   /**
    * The answer cap of a boundary file. `countries.geojson` of 11c is 703,308 bytes, past the 512 KiB of a tile, and
-   * the gateway serves the three files from disk with no cap of its own. So the lane takes a boundary file up to
+   * the gateway serves the four files from disk with no cap of its own. So the lane takes a boundary file up to
    * 1 MiB. `ccBridge.test.ts` holds each built file under it.
    */
   map_boundary_bytes: 1_048_576,

@@ -24,6 +24,11 @@ the credential and the Redis of the limiter are fakes
    approved one gives ``balance`` its ``{entity, key, version}`` and no label,
    and the flag off gives none. A model of org B, of its own connection or
    planted on the connection of org A, gives no ref to a set of org A.
+   (SEM-18b-1, task 6384, ``semantic_model.md`` §10.15) ``profiler.profile``
+   of the Zoho Books row saves draft 1 from the template, with no request
+   out. A second run ends ``same``. After ``approve``, a fetch of
+   ``list_bills`` gives each projected column its ref. A set of org B gets
+   none, and the same model marked ``untrusted_origin`` gives none.
 
 Without the database the suite SKIPS, and the run reads green. A skip is not
 a pass.
@@ -34,8 +39,10 @@ Mutations, each red here: drop the ``on_rows`` call of ``fetch_for`` (case 1,
 ``fetch.py`` return False (case 4). Drop the grant check of ``_source_consent``
 (case 3, the revoked read).
 Case 5: make ``_READ_SQL`` of ``semantic_model`` take a draft (red). A drop
-of only the org filter of ``_READ_SQL`` stays green, because FORCE RLS hides
-the planted row of org B. Both layers guard the read.
+of only the org filter of ``_READ_SQL`` stays green here, because FORCE RLS
+hides the planted row of org B. That mutation turns
+``test_semantic_shape_only.py::test_each_read_statement_names_the_bound_org``
+red. Both layers guard the read.
 """
 
 from __future__ import annotations
@@ -429,3 +436,91 @@ async def test_5_a_model_of_org_b_gives_no_ref_to_a_set_of_org_a(db, monkeypatch
     assert out.body is not None, (out.refusal, out.code, out.http)
     assert _refs(db, out.body["dataset"]) == {
         "balance": {"entity": "invoices", "key": "balance", "version": 1}}
+
+
+# ── 5b. The draft of an API connection (SEM-18b-1, task 6384, §10.15) ──────
+
+
+def _bill(i: int) -> dict[str, Any]:
+    return {"bill_id": str(9000 + i), "bill_number": f"BILL-{i:04d}",
+            "reference_number": f"R-{i}", "vendor_id": str(300 + i % 3),
+            "vendor_name": ("Kite", "Lotus", "Mango")[i % 3], "date": "2026-10-01",
+            "due_date": "2026-11-01", "status": "overdue", "total": f"{500 + i}.00",
+            "balance": f"{100 + i}.50", "currency_code": "INR", "branch_name": "Pune",
+            "location_name": None, "bank_account": "SECRET-R8-ACCOUNT"}
+
+
+def _bill_pages() -> list[Any]:
+    from gateway import outbound_guard
+
+    return [outbound_guard.Answer(status_code=200, body=json.dumps(
+        {"code": 0, "bills": rows, "page_context": {}}).encode())
+        for rows in ([_bill(i) for i in range(5)], [])]
+
+
+async def _fetch_bills(ns: Any, caller: Any) -> Any:
+    from gateway.datasets import fetch as df
+    from gateway.datasets import store
+
+    with _bound(f"t-{uuid.uuid4().hex[:12]}"):
+        return await _in(ns, df.run_fetch, caller, store.bound_run(), _TEMPLATE, "list_bills",
+                         {"status": "overdue"}, walk_seconds=260.0)
+
+
+async def test_5_the_api_draft_gives_each_column_of_list_bills_its_ref(db, monkeypatch) -> None:
+    """Done when 2 to 5 of §10.15.4 against the real table. Mutations:
+    ``with_refs`` ignores the mark -> the untrusted fetch gets refs -> red.
+    ``profile_api`` normalises a key -> no ref matches -> red."""
+    from acb_common import get_settings
+    from acb_common.db import tenant_session
+    from gateway.connections import profiler
+    from gateway.connections import semantic_model as sm
+    from gateway.connections.api.zoho_books import ZOHO_BOOKS
+
+    monkeypatch.setattr(get_settings(), "connection_model_orgs", "*", raising=False)
+    row_a = await _connect(db, db.org_a)
+    row_b = await _connect(db, db.org_b)
+    # Done when 5: a wire that fails each call stays unused by the profile.
+    wire = f.use_wire(monkeypatch, f.Wire(answer=AssertionError("a request left the box")))
+    out = await _in(db, profiler.profile, db.org_a, row_a.id)
+    assert (out.outcome, out.version) == (profiler.SAVED, 1), out
+    again = await _in(db, profiler.profile, db.org_a, row_a.id)
+    assert again.outcome == profiler.SAME and again.shape_hash == out.shape_hash
+    # Org A cannot profile the connection of org B (R5): no row is seen.
+    other = await _in(db, profiler.profile, db.org_a, row_b.id)
+    assert other.outcome == "refused:connection"
+    assert wire.sent == []
+    with db.admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT organization_id::text AS org, version, state, untrusted_origin, "
+            "made_by FROM connection_semantic_models WHERE connection_id IN (:a, :b)"),
+            {"a": str(row_a.id), "b": str(row_b.id)}).fetchall()
+    assert [(r.org, r.version, r.state, r.untrusted_origin, r.made_by) for r in rows] == [
+        (db.org_a, 1, "draft", False, "code")]
+
+    async with tenant_engine_scope(_dsn(db)), tenant_session(db.org_a) as s:
+        await sm.approve(s, row_a.id, 1, "admin")
+    names = ZOHO_BOOKS.op("list_bills").projection.fields
+    f.use_wire(monkeypatch, f.Wire(answer=_bill_pages()))
+    got = await _fetch_bills(db, _Caller(db.org_a, "alice@fetch.test"))
+    assert got.body is not None, (got.refusal, got.code, got.http)
+    assert _refs(db, got.body["dataset"]) == {
+        name: {"entity": "bills", "key": name, "version": 1} for name in names}
+    # The answer keeps ``{name: type}``. ``reference_number`` holds the
+    # letters "ref", so the check reads the JSON key.
+    assert '"ref":' not in json.dumps(got.body)
+
+    # Org B holds no model, so its set of the same op gets no ref.
+    f.use_wire(monkeypatch, f.Wire(answer=_bill_pages()))
+    got = await _fetch_bills(db, _Caller(db.org_b, "bob@fetch.test"))
+    assert got.body is not None, (got.refusal, got.code, got.http)
+    assert _refs(db, got.body["dataset"]) == {}
+
+    # The trust mark (``datasets.md`` §6.1): the same model, untrusted, gives none.
+    with db.admin_engine.begin() as c:
+        c.execute(text("UPDATE connection_semantic_models SET untrusted_origin = true "
+                       "WHERE connection_id = :a"), {"a": str(row_a.id)})
+    f.use_wire(monkeypatch, f.Wire(answer=_bill_pages()))
+    got = await _fetch_bills(db, _Caller(db.org_a, "alice@fetch.test"))
+    assert got.body is not None
+    assert _refs(db, got.body["dataset"]) == {}

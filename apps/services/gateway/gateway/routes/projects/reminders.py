@@ -100,6 +100,7 @@ from gateway.routes.projects.core import (
     ACTOR_VIA,
     ListResponse,
     _tenant_session,
+    acting_task_source,
     actor,
     clean_payload,
     load_default_status,
@@ -952,7 +953,8 @@ async def promote_reminder(
             db, me, project_id, project_id, str(status.id), {
                 "title": row.title,
                 "description": row.notes,
-                "source": "manual",
+                # Task 6270: a dispatched run or a sandbox call stamps `agent`.
+                "source": acting_task_source(user, "manual"),
             })
         task_id = str(task.id)
         updated = await _close(db, reminder_id, me, "done", "promoted", task_id)
