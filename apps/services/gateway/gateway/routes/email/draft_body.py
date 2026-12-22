@@ -130,26 +130,47 @@ async def read_live_draft(provider: Any, provider_message_id: str) -> Any:
 
 #: The start of a part of an HTML body that a reader never sees: a comment
 #: (the ``<!--[if gte mso 9]>`` blocks of desktop Outlook), and the raw text
-#: of ``<style>``, ``<script>``, ``<head>`` and ``<xml>``. ``\b`` keeps
+#: of ``<style>``, ``<script>``, ``<head>``, ``<title>`` and ``<xml>``. ``\b`` keeps
 #: ``<header>`` and ``<headline>`` out.
-_UNSEEN_START = re.compile(r"(?i)<!--|<(style|script|head|xml)\b")
+_UNSEEN_START = re.compile(r"(?i)<!--|<(style|script|head|title|xml)\b")
+#: The end of each such part, found in the HTML itself and never in a
+#: lowercased copy: ``"İ".lower()`` is two characters long, so an offset of a
+#: copy cuts the wrong place (fix round 4). A ``<head>`` with no close ends
+#: where ``<body`` starts.
+_UNSEEN_END = {
+    tag: re.compile(rf"(?i)</{tag}\b" + (r"|<body\b" if tag == "head" else ""))
+    for tag in ("style", "script", "head", "title", "xml")
+}
 
 
 def _drop_unseen_html(html: str) -> str:
     """*html* without the parts that :data:`_UNSEEN_START` names, in linear
-    time: each search starts past the last cut. A part with no end runs to
-    the end of the HTML, as a browser reads it."""
+    time: each search starts past the last cut, and each end is searched once
+    at most for each kind of part. An unclosed comment, style, script or xml
+    or title runs to the end of the HTML, as a browser reads it. An unclosed head
+    ends at ``<body``, or keeps the text after it when no body tag follows."""
     out: list[str] = []
-    low = html.lower()
     at = 0
+    unended: set[str] = set()
     while (m := _UNSEEN_START.search(html, at)) is not None:
         out.append(html[at:m.start()])
-        if m.group(1) is None:
-            end = low.find("-->", m.end())
+        tag = (m.group(1) or "").lower()
+        if not tag:
+            end = html.find("-->", m.end())
             at = len(html) if end < 0 else end + 3
             continue
-        end = low.find(f"</{m.group(1).lower()}", m.end())
-        close = -1 if end < 0 else low.find(">", end)
+        found = None if tag in unended else _UNSEEN_END[tag].search(html, m.end())
+        if found is None:
+            unended.add(tag)
+            # A head with no end keeps the text after its tag. Each other part
+            # runs to the end.
+            close = html.find(">", m.end()) if tag == "head" else -1
+            at = close + 1 if close >= 0 else len(html)
+            continue
+        if found.group(0).lower().startswith("<body"):
+            at = found.start()
+            continue
+        close = html.find(">", found.end())
         at = len(html) if close < 0 else close + 1
     out.append(html[at:])
     return "".join(out)

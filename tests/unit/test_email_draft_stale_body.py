@@ -715,6 +715,41 @@ def test_the_unseen_parts_go_and_a_header_stays() -> None:
     assert draft_body._drop_unseen_html(html) == "<header>Top</header><p>Body</p>"
 
 
+#: Each letter changes its length under ``str.lower``: "İ" gives two
+#: characters. A cut at an offset of a lowercased copy moved one character
+#: for each such letter before it (fix round 4).
+_LONGER_LOWER = ["İ", "ẞ", "ﬃ"]
+
+
+@pytest.mark.parametrize("ch", _LONGER_LOWER)
+@pytest.mark.parametrize(
+    ("html", "want"),
+    [
+        (
+            "<p>{c}{c}{c} list</p><!--[if !supportLists]--><span>1.</span>"
+            "<!--[endif]-->Dear Ahmet, please sign.",
+            "{c}{c}{c} list\n1.Dear Ahmet, please sign.",
+        ),
+        ("<p>{c}stanbul</p><style>x</style>Hello world", "{c}stanbul\nHello world"),
+        ("<p>{c}{c}</p><STYLE type=x>p{{}}</STYLE ><p>Hi</p>", "{c}{c}\nHi"),
+        ("<p>{c}</p><!-- note -->Hello <B>you</B>", "{c}\nHello you"),
+        ("<HEAD><TITLE>t</TITLE><META x></HEAD><BODY><p>{c} Text</p>", "{c} Text"),
+    ],
+    ids=["supportlists", "style", "upper-style", "comment", "upper-head"],
+)
+def test_a_letter_that_lowers_longer_moves_no_cut(ch: str, html: str, want: str) -> None:
+    msg = SimpleNamespace(body_text="", body_html=html.format(c=ch))
+    assert draft_body.live_draft_text(msg) == want.format(c=ch)
+
+
+def test_an_unclosed_head_ends_at_the_body_and_an_unclosed_style_runs_on() -> None:
+    drop = draft_body._drop_unseen_html
+    assert drop("<head><meta x>İ<style>p{}</style><body><p>Text</p>") == "<body><p>Text</p>"
+    assert drop("<head><meta x><p>No body tag</p>") == "<meta x><p>No body tag</p>"
+    assert drop("<p>A</p><style>p{} and the rest") == "<p>A</p>"
+    assert drop("<p>A</p><!-- no end <p>B</p>") == "<p>A</p>"
+
+
 @_DB_GATE
 class TestRealOutlookBodies:
     @_BODIES
