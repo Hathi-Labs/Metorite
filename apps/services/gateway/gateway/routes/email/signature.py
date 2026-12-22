@@ -95,7 +95,7 @@ def append_signature_text(
         signature, body_text, None, above_quote=above_quote, spaced=spaced)[0]
 
 
-def strip_signature_text(signature: str, body_text: str) -> str:
+def strip_signature_text(signature: str, body_text: str, *, spaced: bool = False) -> str:
     """Remove the signature's plain-text block from a body (first occurrence),
     collapsing the blank run it leaves behind. Returns the body unchanged when
     there's no signature or it isn't present.
@@ -103,9 +103,11 @@ def strip_signature_text(signature: str, body_text: str) -> str:
     Used where the signature must NOT take part: the compose-assist AI sees the
     owner's words only (a signature-only body is an EMPTY draft, not text to
     improve), and edit-learning diffs what the user wrote, not the boilerplate
-    both sides carry."""
+    both sides carry. ``spaced`` is the keyword of :func:`build_signed_bodies`."""
     sig_text = signature_text(signature)
     body = body_text or ""
+    if spaced and sig_text:
+        sig_text = _spaced_form(signature, body, sig_text)
     if not sig_text or sig_text not in body:
         return body
     idx = body.find(sig_text)
@@ -128,6 +130,17 @@ def _holds_signature(signature: str, html: str) -> bool:
         return True
     sig_text = _squash(signature_text(signature))
     return bool(sig_text) and sig_text in _squash(html_to_text(html))
+
+
+def html_holds_a_form(forms: SignatureForms, body_html: str) -> bool:
+    """True when the new part of ``body_html`` holds a form of the signature
+    (task 6457). Gmail writes the text part of a draft again, with ``*`` for
+    bold and ``<...>`` for a link, so no form matches the TEXT. The HTML still
+    holds the form, by the test of :func:`sign_html`."""
+    main_html, _ = split_quoted_html(body_html or "")
+    return any(_holds_signature(form, main_html)
+               for form in dict.fromkeys((forms.full, forms.short, forms.stored))
+               if signature_html(form))
 
 
 def sign_html(signature: str, body_html: str) -> str:
@@ -162,15 +175,95 @@ def _spaced_form(
     an HTML read (``draft_body.live_html_text``, the ONE maker of a live
     HTML text), then the form of a text read.
 
+    Last, the lines of *body_text* that hold the words of the signature with
+    other white space between them (:func:`_reflowed_forms`, task 6457).
+
     With ``above_quote``, a form counts only where :func:`held_above_quote`
     counts it. So a form inside the quote never hides another form that the
     new text holds (task 6469)."""
     from gateway.routes.email.draft_body import live_html_text
 
-    forms = (sig_text, live_html_text(signature_html(signature)), _visible_spacing(sig_text))
-    return next((f for f in forms if f and (
-        held_above_quote(f, body_text, quoted_thread=quoted_thread) if above_quote
-        else f in body_text)), forms[0])
+    def _held(form: str) -> bool:
+        if above_quote:
+            return held_above_quote(form, body_text, quoted_thread=quoted_thread)
+        return bool(form) and form in body_text
+
+    for form in (sig_text, live_html_text(signature_html(signature)),
+                 _visible_spacing(sig_text)):
+        if _held(form):
+            return form
+    # Only in the new text, also without ``above_quote``. This search is not
+    # one of main, so it must not copy the limits of main: a signature in the
+    # quote of an earlier mail leaves a new reply with none.
+    forms = _reflowed_forms(sig_text, body_text)
+    if not forms:
+        return sig_text
+    end = _new_text_end(body_text) if quoted_thread else len(body_text)
+    return next((form for form in forms if body_text.find(form) < end), sig_text)
+
+
+#: A line that can be one of a mail header, in any language: ``Von: Ravi``.
+_HEADER_LINE = re.compile(r"\s*\*?[^\W\d_][^:\uff1a\n]{0,30}(?::(?:\*?\s|\*?$)|\uff1a)")
+#: The first line of the header that a mail client puts above a quote, by its
+#: word for "From". A list of labelled lines of the member (bank details, a
+#: meeting, a signature with ``Phone:``) starts with another word.
+_FROM_WORD = re.compile(
+    r"(?i)\s*\*?(?:from|von|de|da|van|fr\u00e5n|fra|od|l\u00e4hett\u00e4j\u00e4|felad\u00f3"
+    r"|kimden|g\u00f6nderen|\u043e\u0442|\u53d1\u4ef6\u4eba|\u5bc4\u4ef6\u8005|\u5dee\u51fa\u4eba"
+    r"|\ubcf4\ub0b8 \uc0ac\ub78c)\s*[:\uff1a]")
+#: The least such lines in a row that make a header (from, date, to, subject).
+_HEADER_LINES = 4
+
+
+def _new_text_end(body: str) -> int:
+    """Where the new text of *body* ends, for the reflowed search (task 6457).
+
+    The first of two places: the trailing quote, and the first header block.
+    :func:`~gateway.routes.email.quoting.trailing_quote_start` knows the
+    English headers only. A block is four header lines in a row, blank lines
+    aside, and the first one has the word of a mail client for "From". In a
+    language that the list does not hold, a signature in the quote counts as
+    held."""
+    end = trailing_quote_start(body, from_block_quotes=True)
+    at = start = run = 0
+    for line in body[:end].split("\n"):
+        if line.strip():
+            if _HEADER_LINE.match(line) if run else _FROM_WORD.match(line):
+                start = start if run else at
+                run += 1
+                if run == _HEADER_LINES:
+                    return start
+            else:
+                run = 0
+        at += len(line) + 1
+    return end
+
+
+#: The most forms that :func:`_reflowed_forms` gives. A body holds one form
+#: in its new text and one in each quoted mail.
+_REFLOWED_MAX = 16
+
+
+def _reflowed_forms(sig_text: str, body_text: str) -> list[str]:
+    """The parts of *body_text* that hold the words of *sig_text* in their
+    order, with any white space between them (task 6457). Outlook can put a
+    source line end between the blocks of a signature, and the live text then
+    has a blank line there.
+
+    A part is whole lines, so the words inside a sentence never count. The
+    pattern has possessive white space between literal words, so a search
+    never backtracks into it."""
+    words = sig_text.split()
+    if len(words) < 2:
+        return []
+    pattern = re.compile(
+        r"(?m)^[^\S\n]*+(" + r"\s++".join(map(re.escape, words)) + r")(?=[^\S\n]*+$)")
+    found: dict[str, None] = {}
+    for m in pattern.finditer(body_text):
+        found[m.group(1)] = None
+        if len(found) >= _REFLOWED_MAX:
+            break
+    return list(found)
 
 
 def build_signed_bodies(
