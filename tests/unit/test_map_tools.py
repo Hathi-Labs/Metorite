@@ -980,6 +980,18 @@ async def test_a_route_mixes_a_pin_code_and_numbers(places, cards) -> None:
     # Fix round 1: a name inside a longer name of a city is another city.
     ("from Navi Mumbai, navi mumbai to Pune", "Mumbai", "The member wrote «navi mumbai»"),
     ("from Winston-Salem to Mumbai", "Salem", "The member wrote «winston salem»"),
+    # Fix round 2: what the member wrote after the name does not fit, and the model left it out or changed it.
+    ("Hyderabad, Pakistan to Mumbai", "Hyderabad", "wrote «Hyderabad, Pakistan»"),
+    ("Hyderabad, Pakistan to Mumbai", "Hyderabad, Telangana", "Never call again with «Hyderabad» alone"),
+    ("Hyderabad, Sindh, Pakistan to Mumbai", "Hyderabad", "wrote «Hyderabad, Pakistan»"),
+    ("Hyderabad (PK) to Mumbai", "Hyderabad", "wrote «Hyderabad, PK»"),
+    ("from Hyderabad in Pakistan to Mumbai", "Hyderabad", "wrote «Hyderabad, Pakistan»"),
+    ("hyderabad pakistan to mumbai", "Hyderabad", "wrote «Hyderabad, pakistan»"),
+    ("Gandhinagar, Jammu to Mumbai", "Gandhinagar", "wrote «Gandhinagar, Jammu»"),
+    ("gandhinagar, jammu to mumbai", "Gandhinagar", "wrote «Gandhinagar, jammu»"),
+    ("between Gandhinagar, Jammu and Mumbai", "Gandhinagar", "pass each one as a point"),
+    ("Gandhinagar, 180004 to Mumbai", "Gandhinagar", "wrote «Gandhinagar, 180004»"),
+    ("Salem, Oregon to Mumbai", "Salem", "wrote «Salem, Oregon»"),
 ])
 async def test_a_route_refuses_a_place_that_the_member_did_not_settle(places, cards, words, start, expect) -> None:
     """Done-when 6. The model never decides which place the member means. Mutation: skip ``_said``, keep each
@@ -1018,6 +1030,33 @@ async def test_a_part_of_the_model_that_fits_the_place_does_not_stop_a_route(pla
         text = await mt.map_route(from_point=_at(start), to_point=_at("Mumbai"))
     assert text.startswith("Route shown"), text
     assert cards.all()[0]["value"]["markers"][0]["label"] == label
+
+
+@pytest.mark.parametrize(("words", "points"), [
+    ("the road from Pune, Mumbai and Delhi", ["Pune", "Mumbai", "Delhi"]),
+    ("Pune, Bombay, Delhi", ["Pune", "Mumbai", "Delhi"]),
+    ("distance Pune, Mumbai", ["Pune", "Mumbai"]),
+    ("how far is Mumbai from Pune, Delhi and Nagpur?", ["Mumbai", "Pune"]),
+    ("how far is Mumbai from Pune, Jaipur, Nagpur?", ["Mumbai", "Pune"]),
+    ("Pune Delhi distance", ["Pune", "Delhi"]),
+    ("Pune, Maharashtra to Mumbai, India", ["Pune", "Mumbai"]),
+    ("Thane, Mumbai to Pune", ["Thane", "Pune"]),
+    ("the road from Pune, Singapore", ["Pune", "Singapore, SG"]),
+    ("Pune, 411001 to Mumbai, please", ["Pune", "Mumbai"]),
+    ("from 560066, Whitefield to Mumbai, can you say?", ["560066", "Mumbai"]),
+    ("how far is Mumbai, from Pune, India", ["Mumbai", "Pune"]),
+    ("how far is Mumbai, from Whitefield, UK", ["Mumbai", "Whitefield, UK"]),
+    ("Hyderabad, India to Mumbai, not Hyderabad, Pakistan", ["Hyderabad", "Mumbai"]),
+    ("distance from 411001 to 174001", ["411001", "174001, Bilaspur (HP), Himachal Pradesh"]),
+])
+async def test_a_list_of_places_of_the_member_still_gives_a_route(places, cards, words, points) -> None:
+    """Fix round 2. A comma also stands between two stops. Mutation: refuse each city after a comma, or drop
+    the other points, the near city or the list of three -> red."""
+    first, *stops, last = points
+    with _run(words):
+        text = await mt.map_route(from_point=_at(first), to_point=_at(last),
+                                  stops=json.dumps([{"place": p} for p in stops]))
+    assert text.startswith("Route shown"), text
 
 
 async def test_the_refusal_of_a_country_of_the_model_says_what_works(places, cards) -> None:

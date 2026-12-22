@@ -1125,6 +1125,8 @@ The route makes no outside call, and it never calls `spend_day`. It writes no au
 - `map_route` takes a name only from the member's words of this turn. An old and a new name of a city count both ways. A state or country that the member did not write never decides between places.
 - A part that only the model wrote must still fit the place that the member's words give. Else `map_route` refuses the call, names that place and asks the member. So "Dhaka, Pakistan" or "Gandhinagar, Bengaluru" never gives a distance from another city.
 - A name that the member wrote only inside a longer city name is refused. From "Navi Mumbai", the model may not pass "Mumbai".
+- What the member wrote right after the name must fit too. "Hyderabad, Pakistan" with "Hyderabad" from the model is refused, and so is "Gandhinagar, Jammu". The refusal tells the model not to call again with the bare name.
+- A city or a PIN after a comma is fine in three cases. It is within 60 km ("Thane, Mumbai"), it is another point of the same route, or it stands in a list of three ("from Pune, Delhi and Nagpur").
 - `map_route` refuses a `district` match. For a `city` match, the answer says that the distance runs from the centre of the city.
 - `map_route` sends only numbers to `POST /maps/route`, never a name.
 
@@ -1157,15 +1159,20 @@ MAPS-3a is BUILT on the branch `maps-places` (task 6251), dark behind `MAPS_PLAC
 - **The start of a name.** "Thiruvananthap" gives the full name as an offer. A map tool never draws an offer.
 - **The words of the member.** `map_route` drops a state that the member did not write, before it asks. So "Aurangabad" from the member is refused with its two choices, also when the model writes "Aurangabad, Bihar". A state counts by each of its names, and a code of two letters counts only in capital letters.
 - **Fix round 1 (2026-12-22).** `map_route` dropped a part of the model with no check, so "Dhaka, Bangladesh" gave the town of Bihar. It now asks the table a second time with the whole text, and the two answers must hold the same place. This also refuses a part that is no state and no country. The label of a PIN fits its own city, so it still works.
+- **Fix round 2 (2026-12-22).** 142 PINs hold a district with a mark, such as "Bilaspur (HP)", and their own label gave no match. Each PIN of the table now resolves from its own label. Only the chat card asks for the room of a name that wraps (`nameRoom` of `MapView`), so the map of the CRM keeps the padding of `main`.
 - **The size rule.** At `FAR_LARGER` = 10, six names of India get a second offer: Dhaka, Jining, Kandahar, Bissau, Wellington and Samba. A border town such as Bharatpur is 1.5 times larger in Nepal, and it stays the city of India.
 - **The words of a refusal.** In a route, the refusal says that the member must write the state or the country. It never says to call again with a country that only the model wrote.
-- **The name under a pin.** A fit of points in a short map keeps room for each line of the longest name (`nameLines`). "560066, Bengaluru, Karnataka" takes two lines, and the credit covered the second one. A tall map, such as the map of the CRM, keeps its padding.
+- **The name under a pin.** A fit of points in a short map keeps room for each line of the longest name (`nameLines`). "560066, Bengaluru, Karnataka" takes two lines, and the credit covered the second one. A tall map keeps its padding.
 - **The label.** The card shows the name of the table, never a label of the model.
 - **The cap of names.** One map takes at most 50 different place names, because each one is a call of the gateway.
 - **Known limits.**
   - The table has no area, no street and no district name.
   - "Bijapur" gives the town of Chhattisgarh only. The table holds the city of Karnataka as Vijayapura, and `CITY_ALIASES` has no row for it. With "Karnataka" from the member, the answer is no match. With "Karnataka" from the model only, the tool asks the member.
   - A bare name with a larger city outside India, but less than 10 times larger, gives the city of India. The model can add the country, and the tool then asks the member. The answer and the card name the resolved place.
+  - "Vadodara" from the model settles a "Baroda" of the member. The table has a small town "Baroda" too, but the old and the new name of a city count as one name.
+  - The table knows no state of another country. "Salem, Oregon" is refused only because Oregon is also a city of the table. "Salem, Massachusetts" with "Salem" from the model gives the city of Tamil Nadu, and the answer and the card name it.
+  - A list of three can hide a state or a district. "How far is Mumbai from Gandhinagar, Jammu and Nagpur?" reads as three cities.
+  - The first two places of a list, as one call with the third as the end, are refused: "between Pune, Mumbai and Delhi" with Pune and Delhi only. The model then passes each place as a point.
   - The rule of the longer name knows the cities of the table only. It does not know a station or an area, such as "Mumbai Central".
   - The state of the member can stand beside another city of the same message. The answer and the card name the resolved place.
 

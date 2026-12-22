@@ -244,6 +244,13 @@ describe("fix round 2 (PR 4587)", () => {
     expect([nameLines([]), nameLines([{ label: "x".repeat(80) }])]).toEqual([1, 3]);
     expect(pointsFitPadding(MAP_CARD_HEIGHT, false, 2).bottom).toBeGreaterThanOrEqual(LABEL_SIZE_PX * (1.2 + 2.4) + CREDIT_STRIP_PX);
     expect(pointsFitPadding(640, false, 2)).toEqual(pointsFitPadding(640));
+    // Fix round 2: only the card of the chat asks for that room. The map of the CRM can be short too.
+    expect(read("components/ui/MapView.tsx")).toContain("nameRoom ? nameLines(split.drawn) : 1");
+    expect(read("components/ui/MapView.tsx")).toContain("nameRoom = false,");
+    expect(read("components/maps/MapToolCard.tsx")).toMatch(/^\s+nameRoom$/m);
+    for (const file of ["app/crm/components/MapLayout.tsx", "app/crm/components/RecordPlaceMap.tsx"]) {
+      expect(read(file)).not.toContain("nameRoom");
+    }
     // A tall map (the CRM page) keeps its padding.
     expect(pointsFitPadding(640)).toEqual({ top: fitPadding(640), right: fitPadding(640), bottom: fitPadding(640), left: fitPadding(640) });
     // A fit of regions clears the legend at the top and the credit strip at the foot.

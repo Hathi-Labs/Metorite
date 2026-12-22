@@ -190,6 +190,8 @@ def _pin(name: str, parts: list[str], now: datetime) -> list[dict[str, Any]]:
     if place is None:
         return []
     known = {pd.fold(text) for text in (place.city, place.district) if text}
+    # A district such as "Bilaspur (HP)" holds a mark that the query splits on, so each piece of it counts too.
+    known |= {pd.fold(piece) for text in (place.city, place.district) for piece in _PARTS.split(text) if piece.strip()}
     known |= {other for text in (place.city, place.district) if text for other in pd.other_names(text)}
     for part in parts:
         if (pd.fold(part) not in known and pd.india_state(part) != place.state_code

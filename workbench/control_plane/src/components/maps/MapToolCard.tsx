@@ -79,6 +79,7 @@ export function MapToolCard({ card }: { card: MapCard }) {
               height={MAP_CARD_HEIGHT}
               label={cardLabel(card)}
               cooperative
+              nameRoom
             />
             {route ? (
               <div className="mt-1.5 flex flex-col gap-0.5" data-map-route="">

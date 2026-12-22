@@ -260,6 +260,17 @@ def test_each_label_that_names_one_place_gives_that_place_back() -> None:
         assert any(m["label"] == label for m in places.lookup(label, NOW).matches), label
 
 
+def test_each_pin_of_the_table_resolves_from_its_own_label() -> None:
+    """Fix round 2. 142 labels hold a mark that the query splits on, such as "174001, Bilaspur (HP), Himachal
+    Pradesh". Mutation: compare a part with the whole district only -> red."""
+    labels = {p.pin: places._pin_match(p, NOW)["label"] for p in pd.pins().values()}
+    assert sum("(" in label for label in labels.values()) == 142
+    bad = [label for pin, label in labels.items()
+           if [m["postcode"] for m in places.lookup(label, NOW).matches] != [pin]]
+    assert bad == []
+    assert _labels("174001, Bilaspur (CGH), Chhattisgarh") == []
+
+
 # ── 3. The grammar and the caps ─────────────────────────────────────────────
 
 
