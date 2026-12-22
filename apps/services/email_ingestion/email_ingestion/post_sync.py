@@ -54,6 +54,10 @@ class PostSyncHooks:
     # a quiet mailbox drains its backlog. The hook reads its flag before it
     # opens a session, so with EMAIL_INSIGHTS off it costs nothing.
     extract_insights: PostSyncHook | None = None
+    # WS-MIQ MIQ-2: queue one job for each new mail with a file that has no
+    # stored text. Every cycle, so a mail that a cap or a wait left out comes
+    # back. The hook reads its flag before it opens a session.
+    store_attachment_texts: PostSyncHook | None = None
     # Task 6040: one share of the inline files of old IMAP mail. Last in a
     # cycle, and its time comes off the wait, so no sync starts later for it.
     fill_old_mail: PostSyncHook | None = None

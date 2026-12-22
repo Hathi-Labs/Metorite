@@ -1912,6 +1912,22 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_approval_ask_r8.py.
     email_approval_ask_orgs: str = ""
 
+    # ── The stored text of mail attachments (MIQ-2, task 5656) ──────────────
+    #
+    # `email_attachment_text_orgs` lists the organization ids whose new mail
+    # gets the text of each file stored once, in `email_attachment_texts`
+    # (mail_intelligence.md §5.1). The text route reads the stored text first.
+    # `*` lists each org. Empty means off, the default: no job and no row, and
+    # the route is as before. Only the storage meter reads the empty table.
+    # The job also needs `JOB_QUEUE`.
+    # The one reader is
+    # `acb_common.email_attachment_text_flag.email_attachment_text_on`, and it
+    # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change
+    # with no restart. A value on a box is an `enforcement-flip`, and it
+    # waits for Q-MIQ-1 and for the MIQ-1 gain (R-MIQ-1). Fence:
+    # tests/unit/test_email_attachment_texts_r8.py.
+    email_attachment_text_orgs: str = ""
+
     # ── The default rules run by default (task 5636, §12.3.13.7) ────────────
     #
     # `email_default_rules_orgs` lists the organization ids whose mailboxes

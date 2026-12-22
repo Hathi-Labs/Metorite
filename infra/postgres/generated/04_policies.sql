@@ -505,6 +505,13 @@ CREATE POLICY email_assistant_settings_tenant_isolation ON email_assistant_setti
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE email_attachment_texts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE email_attachment_texts FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS email_attachment_texts_tenant_isolation ON email_attachment_texts;
+CREATE POLICY email_attachment_texts_tenant_isolation ON email_attachment_texts
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE email_attachments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE email_attachments FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS email_attachments_tenant_isolation ON email_attachments;

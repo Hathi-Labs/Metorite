@@ -20,7 +20,8 @@
 
 export interface OpenDoc {
   /** Workspace-relative path, e.g. "outputs/reports/q3.md" — the tab identity.
-   *  Generative-UI tabs use a synthetic "genui:<id>" path (no file behind it). */
+   *  Generative-UI tabs use a synthetic "genui:<session>:<id>" path (no file
+   *  behind it). The session is in it, so two chats never share a tab (task 6442). */
   path: string;
   /** Basename for the tab label. */
   name: string;
@@ -160,13 +161,71 @@ export function openDoc(doc: {
 export function openGenUI(entry: {
   id: string; title?: string; sessionId: string; spec: unknown;
 }): void {
+  // A revised view with the same title replaces its tab in place, so the
+  // tab bar never shows three tabs of one name (task 6442).
+  const path = `genui:${entry.sessionId}:${entry.id}`;
+  const name = entry.title || "Interactive view";
+  // Two views with no title of their own keep two tabs.
+  const same = entry.title ? _state.docs.find((d) => d.kind === "genui" && d.sessionId === entry.sessionId
+    && d.name === name && d.path !== path) : undefined;
+  if (same) {
+    const docs = _state.docs.map((d) => (d === same
+      ? { ...d, path, spec: entry.spec, live: undefined } : d));
+    _emit({ ..._state, open: true, docs, activePath: path });
+    return;
+  }
   openDoc({
-    path: `genui:${entry.id}`,
-    name: entry.title || "Interactive view",
+    path,
+    name,
     sessionId: entry.sessionId,
     kind: "genui",
     spec: entry.spec,
   });
+}
+
+// The panel views that the live stream opened already (task 6442). A stream
+// that replays an event, or a view that the member closed, never opens again
+// by itself. The chip in the transcript still opens it.
+const _autoOpened = new Set<string>();
+
+/**
+ * Open a panel view that a live answer brought, once per id and session.
+ * Returns true when it opened the view, false when it opened it before.
+ */
+export function autoOpenGenUI(entry: {
+  id: string; title?: string; sessionId: string; spec: unknown;
+}): boolean {
+  const key = `${entry.sessionId}\0${entry.id}`;
+  if (_autoOpened.has(key)) return false;
+  _autoOpened.add(key);
+  openGenUI(entry);
+  return true;
+}
+
+/**
+ * The tabs that one host draws. The shell dock draws only the panel views of
+ * its own chat: its file cards open the chat's own viewer
+ * (`SidePanelFitContext`), so a file tab there would be a second way.
+ */
+export function hostDocs(
+  state: SidePanelState,
+  only?: { sessionId?: string | null; genUiOnly?: boolean },
+): OpenDoc[] {
+  if (!only || (!only.genUiOnly && only.sessionId === undefined)) return state.docs;
+  return state.docs.filter((d) =>
+    (!only.genUiOnly || d.kind === "genui")
+    && (only.sessionId === undefined || d.sessionId === only.sessionId));
+}
+
+/**
+ * What the shell dock needs from the store, as one string: the count of its
+ * tabs, whether the panel is open, and its width. A string compares by value,
+ * so a change that does not touch these (a file tab, a live badge) renders
+ * nothing in the dock.
+ */
+export function hostSignature(sessionId: string | null | undefined): string {
+  const count = hostDocs(_state, { sessionId: sessionId ?? null, genUiOnly: true }).length;
+  return `${count}|${_state.open ? 1 : 0}|${_state.width}`;
 }
 
 /** Mark (or clear) the live-streaming badge on an open tab. No-op if not open. */
