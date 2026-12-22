@@ -923,6 +923,14 @@ def file_seconds(path: Path | None = None) -> dict[str, float] | None:
         return None
 
 
+def _r8_file_list(path: Path) -> set[str]:
+    """The files of ``affected_tests.py --r8``. An empty list ends the command."""
+    files = set(path.read_text(encoding="utf-8").split())
+    if not files:
+        raise SystemExit("::error::the --no-db-list file is empty")
+    return files
+
+
 def without_database(
     seconds: dict[str, float] | None, r8_files: set[str]
 ) -> dict[str, float] | None:
@@ -931,6 +939,13 @@ def without_database(
     if not seconds:
         return seconds
     return {f: s * NO_DB_SHARE if f in r8_files else s for f, s in seconds.items()}
+
+
+def _select_seconds(no_db_list: Path | None) -> dict[str, float] | None:
+    """The file times of ``select``, scaled when the run has no database."""
+    if no_db_list is None:
+        return file_seconds()
+    return without_database(file_seconds(), _r8_file_list(no_db_list))
 
 
 def missing_timing_warnings(paths: list[str], seconds: dict[str, float] | None) -> list[str]:
@@ -1270,13 +1285,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "select":
         mode, paths = select_shard(args.full, args.files, args.ignored, args.changes_result)
-        secs = file_seconds()
-        if args.no_db_list is not None:
-            r8_files = set(args.no_db_list.read_text(encoding="utf-8").split())
-            if not r8_files:
-                print("::error::the --no-db-list file is empty", file=sys.stderr)
-                return 1
-            secs = without_database(secs, r8_files)
+        secs = _select_seconds(args.no_db_list)
         if mode == "full" and args.group >= 1:
             # CIV-4e-4. Paths of a FULL run name this shard's files. Empty paths
             # keep the old split of the whole tree.

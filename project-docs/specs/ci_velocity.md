@@ -468,7 +468,8 @@ longest shard of 13 min at 8 shards. Each shard adds about 5 min of setup.
 - Inside that workflow, one tip job runs the tip and range steps once, and
   gives `tested`. Then 8 shard jobs run pytest-split with the flags of
   pr-check (`--splits 8 --group N --splitting-algorithm
-  duration_based_chunks`) and `.test_durations`. Then one aggregate job runs
+  duration_based_chunks`) and `.test_durations`. CIV-4f replaced that cut: each
+  shard takes its own files. Then one aggregate job runs
   `always()`. It fails unless each shard is `success`, runs the `r8-covered`
   guard over each report, and uploads them all as `unit-junit`.
 - The shard count is `ci_unit_guard.ALL_SHARDS`, so one constant drives both

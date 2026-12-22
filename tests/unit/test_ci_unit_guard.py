@@ -1751,7 +1751,9 @@ def test_without_database_scales_the_r8_files_only() -> None:
 def test_select_with_an_empty_r8_list_fails(tmp_path: Path) -> None:
     empty = tmp_path / "r8.txt"
     empty.write_text("", encoding="utf-8")
-    assert guard.main(["select", "--full", "true", "--group", "1", "--no-db-list", str(empty)]) == 1
+    with pytest.raises(SystemExit) as end:
+        guard.main(["select", "--full", "true", "--group", "1", "--no-db-list", str(empty)])
+    assert end.value.code, "a non-zero exit"
 
 
 def test_unit_test_files_lists_what_pytest_collects(tmp_path: Path) -> None:
