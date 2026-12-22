@@ -1366,7 +1366,8 @@ class TestOneReflowedSignature:
 
 _RICH_SIG = '<div>Asha Rao</div><div><a href="https://contoso.example">Contoso</a></div>'
 _QUOTE_HTML = (
-    '<hr tabindex="-1"><div id="divRplyFwdMsg"><b>From:</b> Ravi</div><div>Old text of Asha Rao'
+    '<hr tabindex="-1"><div id="divRplyFwdMsg"><b>From:</b> Ravi<br><b>Sent:</b> Monday<br>'
+    '<b>To:</b> Asha<br><b>Subject:</b> Plan</div><div>Old text of Asha Rao'
     ' Contoso</div>'
 )
 
