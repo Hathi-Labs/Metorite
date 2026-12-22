@@ -425,6 +425,8 @@ async def test_a_group_with_no_payer_is_never_paid_for(ns, gone) -> None:
     kit.admin(ns.p, ns.a, "UPDATE app_user SET status = 'suspended' WHERE email = :e",
               e=_email(gone))
     assert (await _audio(ns)).body == {}
+    await _audio(ns, too_long=True)
+    assert _row(ns) == UNTRIED, "a group with no payer gets no state"
     assert (await _say(ns, "V2")).body == {"stored": ["V2"]}
     assert ns.speech.calls == [] and _row(ns) == UNTRIED
 

@@ -146,12 +146,12 @@ async def take(org: str, body: dict[str, Any]) -> tuple[str, dict[str, int]]:
             return "not_linked", {}
         if not await ingest.voice_wanted(db, cid, SOURCE, [key]):
             return "not_wanted", {}
+        member = await payer.payer_of(db, cid)
+        if member is None:
+            return "no_payer", {}
         if "too_long" in body:
             await ingest.move_voice(db, cid, SOURCE, key, was=None, to="too_long")
             return "too_long", {}
-        member = await payer.payer_of(db, cid)
-    if member is None:
-        return "no_payer", {}
     if not _wired():
         return "no_speech_service", {}
 

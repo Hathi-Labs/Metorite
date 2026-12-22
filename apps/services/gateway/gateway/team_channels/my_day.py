@@ -63,7 +63,8 @@ _MEMBER = f"""
 _ITEMS_SQL = f"""
 SELECT i.id AS insight_id, i.kind AS insight_kind, i.label, i.due_on,
        m.id, m.seq, m.channel_id, m.sent_at, m.kind, m.sender_label, m.sender_address,
-       left(m.body, {EXCERPT}) AS body, m.media_name, m.edited
+       left(m.body, {EXCERPT}) AS body, m.media_name, m.edited,
+       m.voice_state
   FROM team_channel_insights i
   JOIN team_channel_messages m
     ON m.organization_id = i.organization_id
