@@ -1800,6 +1800,16 @@ them, so a reload applies a change. The flip stays OWNER-GATE
 The path of the street map file, `MAPS_PMTILES_PATH`, is not a per-org list. A
 change to it needs a restart.
 
+`MAPS_PLACE_ORGS` turns on a place name on a map of the chat (STU-MAPS MAPS-3a
+D1, task 6251). For each listed org that also has the tiles on, `POST
+/maps/place` answers. The chat also holds the tool `map_place`, and `show_map`
+and `map_route` take a city or a PIN code. `*` lists every org, and the default
+is empty. Off, the route answers the one 404 body.
+
+Its one reader is `acb_common.maps_flag.place_on`. Each request asks it, so a
+reload applies a change. A place comes from the table of the gateway, and
+nothing leaves Metorite. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MAPS_ROUTE_ORGS` turns on the road route of a Studio screen (STU-MAPS MAPS-2
 D1, task 6250). For each listed org that also has the tiles on, `POST
 /maps/route` answers. The shell read says `studio_maps_route: true` when
