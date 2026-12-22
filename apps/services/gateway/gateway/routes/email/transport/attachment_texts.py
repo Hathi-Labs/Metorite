@@ -177,7 +177,7 @@ _NEW_MAIL_SQL = text(
     "AND EXISTS (SELECT 1 FROM email_attachments ea "
     " LEFT JOIN email_attachment_texts t ON t.attachment_id = ea.id "
     f" WHERE ea.message_id = em.id AND {_DUE}) "
-    "ORDER BY em.received_at DESC, em.id LIMIT :mails")
+    "ORDER BY em.received_at DESC NULLS LAST, em.id LIMIT :mails")
 
 #: The files of one mail that have no final row. A file that failed goes last.
 _FILES_SQL = text(

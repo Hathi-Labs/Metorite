@@ -16,8 +16,9 @@ in its file. Then the number is 0. So the number of this class is bound by the
 MAIL search, which does not read the stored text. MIQ-4 and MIQ-5 change that.
 
 The job of MIQ-2 writes the text, from real PDFs. A scan of the fixture is a PDF
-with no words, and OCR is off, as on each box today. The gain gates the FLIP of
-``EMAIL_ATTACHMENT_TEXT_ORGS`` (R-MIQ-1), so this test holds a floor only.
+with no words, and the test turns OCR off, because the OCR child needs a newer
+kernel than some machines have. So a scan never scores here. The gain gates the
+FLIP of ``EMAIL_ATTACHMENT_TEXT_ORGS`` (R-MIQ-1), so this test holds a floor only.
 
 ⚠️ It SKIPS without ``TENANT_LADDER_DATABASE_URL``. Run it with ``-s`` to read
 the number.
