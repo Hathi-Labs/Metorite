@@ -50,6 +50,19 @@ ledger row has no decision and the level ``act_and_report``. Each sent post
 and each set-back files one report task for the owner
 (``park.file_owner_report``).
 
+**The report after the send (CH-TEAM-2e, task 6332).** At Act and report,
+the report of a post that went, or may have gone (D131.3), runs as a
+detached task (:func:`_spawn_report`). ``_REPORT_TASKS`` holds a strong
+reference to it until it ends. The node returns at once, so the node budget
+(``NODE_TIMEOUTS["channel_post"]``) never cuts the report, and the report
+always runs. A fault only logs ``workflows.channel_post_report_failed``. The
+report never runs a second time, because ``park.file_owner_report`` has no
+idempotency key. ⚠️ The report runs after the node returns. A gateway restart
+in that short gap can lose it. Task 6333 (CH-TEAM-2f, a ``reported_at``
+column and a sweep) is the durable fix. Mira's offer
+(``channel_post_offer.py``) still runs inside the node budget, and
+:func:`after_send_window` gives it its window.
+
 **The text (decision 5).** The config is literal: :func:`pinned_post` reads
 the pinned graph of the run, and it refuses a ``{{`` in any value, as publish
 does (``graph._validate_channel_post_config``). No output of an agent node
@@ -96,7 +109,11 @@ from gateway.routes.workflows.engine.graph import (
     gate_clears_only,
     runtime_gate_of,
 )
-from gateway.routes.workflows.engine.handlers import NodeExecutionError
+from gateway.routes.workflows.engine.handlers import (
+    DEFAULT_NODE_TIMEOUT,
+    NODE_TIMEOUTS,
+    NodeExecutionError,
+)
 
 _log = get_logger("gateway.workflows.channel_post")
 
@@ -499,7 +516,9 @@ async def run_post(
     if by_level:
         state = posts.settle_state(bool(result.sent), str(result.reason or ""))
         if state in (posts.SENT, posts.UNSURE):
-            await _report_sent(facts, post, unsure=state == posts.UNSURE)
+            # CH-TEAM-2e: the report runs after the node, as a detached task,
+            # so the node budget never cuts it and never skips it (D131.3).
+            _spawn_report(facts, post, unsure=state == posts.UNSURE)
     if not result.sent:
         raise _refuse(run_id, str(result.reason or "failed"))
     removed = len(result.verdict.removed) if result.verdict is not None else 0
@@ -701,6 +720,54 @@ async def _report_sent(facts: Any, post: PinnedPost, *, unsure: bool = False) ->
                      error=type(exc).__name__)
         return
     await park.bump_owner_my_day(facts.organization_id, facts.reader)
+
+
+def after_send_window(started: float, *, cap: float, margin: float,
+                      now: float | None = None) -> float:
+    """The seconds that a step after the send may use inside the node
+    budget: the offer (CH-TEAM-2e). *started* is the ``time.monotonic()`` of the start
+    of the post node. The window is the rest of the node budget less
+    *margin*, and at most *cap*. It is below zero when the budget is gone."""
+    budget = NODE_TIMEOUTS.get("channel_post", DEFAULT_NODE_TIMEOUT)
+    used = (time.monotonic() if now is None else now) - started
+    return min(cap, budget - used - margin)
+
+
+#: Strong references to the detached reports at Act and report (CH-TEAM-2e).
+#: A bare ``create_task`` result can be garbage-collected while it runs.
+_REPORT_TASKS: set[asyncio.Task[None]] = set()
+#: The name of each detached report task starts with this text.
+REPORT_TASK_PREFIX = "channel-post-report:"
+
+
+def _spawn_report(facts: Any, post: PinnedPost, *, unsure: bool) -> asyncio.Task[None]:
+    """Start :func:`_report_detached` as a task that the node does not wait
+    for. ``_REPORT_TASKS`` holds it until it ends (the idiom of
+    ``notes.recordings._spawn_pipeline``)."""
+    task = asyncio.create_task(_report_detached(facts, post, unsure=unsure),
+                               name=f"{REPORT_TASK_PREFIX}{facts.run_id}")
+    _REPORT_TASKS.add(task)
+    task.add_done_callback(_REPORT_TASKS.discard)
+    return task
+
+
+def live_report_count() -> int:
+    """The held report tasks of this process that still run. The restart
+    drain (``routes.drain``) waits for them, because a cut report cannot
+    run again."""
+    return sum(1 for task in _REPORT_TASKS if not task.done())
+
+
+async def _report_detached(facts: Any, post: PinnedPost, *, unsure: bool) -> None:
+    """:func:`_report_sent` after the node returned. It never raises, and it
+    never runs the report a second time after a fault, because
+    ``park.file_owner_report`` has no idempotency key. A fault, or a cancel
+    at shutdown, only logs."""
+    try:
+        await _report_sent(facts, post, unsure=unsure)
+    except (Exception, asyncio.CancelledError) as exc:
+        _log.warning("workflows.channel_post_report_failed", run_id=facts.run_id,
+                     unsure=unsure, error=type(exc).__name__)
 
 
 async def set_back(
