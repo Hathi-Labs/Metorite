@@ -111,6 +111,7 @@ org.
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import date, datetime, timedelta
 from datetime import time as day_time
 from decimal import Decimal
@@ -616,13 +617,26 @@ def _member_cell(row: dict[str, Any]) -> str:
     return name if row["status"] == "active" else f"{name} ({row['status']})"
 
 
+def _name_key(name: str) -> str:
+    """A sort key that folds case and accents, so "Émile" sorts as "emile".
+
+    The tab sorts with ``localeCompare`` and ``sensitivity: "base"`` (ICU).
+    This key gives the same order for Latin names, with accents folded. It
+    is not a full ICU collation, so another script or a mix of punctuation
+    can sort in another order (fix round 1).
+    """
+    decomposed = unicodedata.normalize("NFKD", name)
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).casefold()
+
+
 def _csv_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The default order of the tab: the members of the set by name, then the
-    invited and suspended rows by name (§12.5 rule 4, one set of people)."""
+    invited and suspended rows by name (§12.5 rule 4, one set of people).
+    The order of the tab holds for Latin names, accents folded (``_name_key``)."""
 
     def key(row: dict[str, Any]) -> tuple[bool, str, str]:
         name = str(row.get("name") or "").strip() or str(row["email"])
-        return (row["status"] != "active", name.casefold(), str(row["email"]).lower())
+        return (row["status"] != "active", _name_key(name), str(row["email"]).lower())
 
     return sorted(rows, key=key)
 

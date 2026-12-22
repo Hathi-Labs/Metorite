@@ -612,6 +612,10 @@ class TestTheCsv:
     * ``CSV_HEADINGS`` and each member line gain an ``Email`` column: red
       ``test_the_headings_are_the_headings_of_the_tab`` and the R8
       ``test_csv_c_the_file_holds_the_rows_and_numbers_of_the_table``.
+    * Fix round 1: ``attachment_headers`` uses ``match`` with ``^...$``, not
+      ``fullmatch``: red ``test_an_unsafe_download_name_raises[a.csv\\n]``.
+    * Fix round 1: ``_csv_order`` sorts by ``casefold()`` alone: red
+      ``test_accented_names_sort_as_the_tab_sorts_them``.
     """
 
     @pytest.fixture(autouse=True)
@@ -673,6 +677,18 @@ class TestTheCsv:
         assert "₹" in lines[-1][0]
         assert not any("₹" in cell for line in lines[:-1] for cell in line)
 
+    def test_accented_names_sort_as_the_tab_sorts_them(self) -> None:
+        """Fix round 1. The tab sorts by ``localeCompare`` with ``sensitivity:
+        "base"``. Its order for these names, read in node 22, is pinned here.
+        A key of ``casefold()`` alone put "Émile" and "Öz" after "Zed"."""
+        from gateway.routes.admin.usage import report_csv
+
+        tab = ["_bot", "ada lovelace", "adalbert", "adam", "Émile", "Oscar", "Öz", "Zed"]
+        shuffled = ["Zed", "Öz", "adam", "Émile", "_bot", "Oscar", "adalbert", "ada lovelace"]
+        rows = [_row(f"m{i}@x.test", name) for i, name in enumerate(shuffled)]
+        lines = _parse(report_csv(_report(rows)))
+        assert [line[0] for line in lines[1:1 + len(tab)]] == tab
+
     def test_unavailable_credits_are_empty_cells_and_no_rest_line(self) -> None:
         """``ai.available`` false: each credit cell is empty, never 0, and the
         rest line is gone, as on the tab."""
@@ -703,7 +719,8 @@ class TestTheCsv:
 
         assert csv_filename(_report([])) == "usage-2025-11-01-to-2025-11-30.csv"
 
-    @pytest.mark.parametrize("name", ['a".csv', "a b.csv", "a\r\nX: y.csv", "ü.csv", ""])
+    @pytest.mark.parametrize("name", ['a".csv', "a b.csv", "a\r\nX: y.csv", "ü.csv", "",
+                                      "a.csv\n", "\na.csv"])
     def test_an_unsafe_download_name_raises(self, name) -> None:
         from gateway.csv_export import attachment_headers
 

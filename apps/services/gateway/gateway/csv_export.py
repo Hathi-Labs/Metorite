@@ -135,18 +135,20 @@ def csv_lines(
 
 #: The characters a download name may hold. A name with a quote, a
 #: backslash, a space or a control character could break out of the header.
-_SAFE_FILENAME = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_FILENAME = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def attachment_headers(filename: str) -> dict[str, str]:
     """The header that makes a response a download named ``filename``.
 
-    The usage report of Organisation (ORG-USAGE-2c) takes it. The name must
-    be ASCII letters, digits, ``.``, ``_`` and ``-`` only, or this raises
-    ``ValueError``. So no member text and no date that a route did not
-    parse can reach the header.
+    The usage report of Organisation (ORG-USAGE-2c) takes it. The whole
+    name must be ASCII letters, digits, ``.``, ``_`` and ``-``, or this
+    raises ``ValueError``. ``fullmatch`` reads the whole name, so a final
+    newline fails too (``$`` of ``match`` would let it pass, fix round 1).
+    So no member text and no date that a route did not parse can reach the
+    header. Fence: ``test_org_usage_sql.py``.
     """
-    if not _SAFE_FILENAME.match(filename):
+    if not _SAFE_FILENAME.fullmatch(filename):
         raise ValueError(f"unsafe download name: {filename!r}")
     return {"Content-Disposition": f'attachment; filename="{filename}"'}
 

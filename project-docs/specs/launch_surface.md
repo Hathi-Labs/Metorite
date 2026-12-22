@@ -1021,7 +1021,7 @@ What it builds:
   and the rupee value on the company line only.
 - `tests/unit/test_chat_parity.py`. It pins point 4.
 
-#### ORG-USAGE-2 · Any date range, and a CSV — **AGENT-SAFE** · 🟢 2a LIVE, 🟢 2b LIVE, 🟡 2c BUILT
+#### ORG-USAGE-2 · Any date range, and a CSV — **AGENT-SAFE** · 🟢 2a LIVE, 🔵 2b MERGED (on `main`, not yet released), 🟡 2c BUILT
 
 **The interaction.** An admin picks a start day and an end day on the Usage tab.
 The table reads that range. Download gives a CSV file of the same table.
@@ -1102,7 +1102,9 @@ They have the same gates, the same `start` and `end`, and the same 422s.
 - The columns are `CSV_HEADINGS`: the six headings of `USAGE_COLUMNS`, in the
   order of the tab. A hermetic test holds the two equal.
 - Member is the name, else the email. An invited or a suspended member has
-  the status after the name. The lines come in the default order of the tab.
+  the status after the name. The lines come in the default order of the tab
+  for Latin names, with accents and case folded. The key is not a full ICU
+  collation, so another script can sort in another order.
 - Apps used is the count. Last active is the ISO India day, or "Not in 90
   days". AI used is the credits as the JSON gives them.
 - A credit that the Console did not give is an empty cell, never 0.
@@ -1115,7 +1117,8 @@ They have the same gates, the same `start` and `end`, and the same 422s.
   UTF-8 with a BOM, as the two exports are. A cell that starts with `=`, `+`,
   `-`, `@`, a tab or a CR gets a leading `'`.
 - The file name is `usage-<start>-to-<end>.csv`. `csv_export.attachment_headers`
-  builds the header, and it refuses a name with any other character.
+  builds the header. It reads the whole name with `fullmatch`, and it refuses
+  any other character, a final newline too.
 
 The BFF route is `src/app/api/admin/usage/members.csv/route.ts`. The
 catch-all decodes the body as text, so it would lose the BOM and the file
