@@ -345,6 +345,9 @@ _READERS = {
     "EMAIL_APPROVAL_ASK_ORGS": (
         "gateway.routes.email.automation.approval_ask", "approval_ask_on",
     ),
+    "EMAIL_ATTACHMENT_TEXT_ORGS": (
+        "acb_common.email_attachment_text_flag", "email_attachment_text_on",
+    ),
     "EMAIL_DRAFT_STALE_BODY_ORGS": (
         "gateway.routes.email.draft_body", "draft_stale_body_on",
     ),

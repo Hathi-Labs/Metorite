@@ -23,8 +23,9 @@ This module is the ONE owner of the rules below. Do not copy them:
   (``STORAGE_RESUME_GAP_SECS``).
 * **The meter (D-EM-14).** :func:`measure_stored_bytes` sums
   ``pg_column_size`` of each column of variable length in the
-  ``email_messages`` rows of the mailbox, its ``email_attachments`` rows and
-  its ``email_embeddings`` rows. It writes ``stored_bytes`` and
+  ``email_messages`` rows of the mailbox, its ``email_attachments`` rows, its
+  ``email_embeddings`` rows and its ``email_attachment_texts`` rows (WS-MIQ
+  MIQ-2). It writes ``stored_bytes`` and
   ``stored_bytes_at``. ``pg_column_size`` reads the size of a stored value
   from its header, so the meter fetches no body. Do not use
   ``octet_length``, and do not take the size of a whole row.
@@ -42,7 +43,7 @@ This module is the ONE owner of the rules below. Do not copy them:
   first, before any delete (G3). :func:`remove_older_chunk` then deletes the
   ``email_executed_rules`` rows of up to 1,000 messages, and then those
   messages. It returns the threads of the messages that it deleted. The
-  attachment rows, the embeddings and the ``email_insights`` rows cascade
+  attachment rows, the file texts, the embeddings and the ``email_insights`` rows cascade
   (migration 231 gives ``message_id`` ``ON DELETE CASCADE``). The rules,
   the learned patterns, the rule guidance, the senders, the contacts and the Mem0
   memories stay. No Mem0 key names one mail. The last steps are
@@ -78,6 +79,7 @@ from sqlalchemy import text
 
 __all__ = [
     "ATTACHMENT_COLUMNS",
+    "ATTACHMENT_TEXT_COLUMNS",
     "BATCH_ROWS_SQL",
     "BYTES_PER_MB",
     "EMBEDDING_COLUMNS",
@@ -165,6 +167,11 @@ ATTACHMENT_COLUMNS: tuple[str, ...] = (
 EMBEDDING_COLUMNS: tuple[str, ...] = (
     "embedding", "model", "content_hash",
 )
+#: WS-MIQ MIQ-2 (migration 796): the stored text of a file. It counts, because
+#: a member frees it with a removal of older mail (R-MIQ-3).
+ATTACHMENT_TEXT_COLUMNS: tuple[str, ...] = (
+    "status", "kind", "text", "page_offsets", "reason", "error_class",
+)
 
 
 def _sizes(alias: str, columns: tuple[str, ...]) -> str:
@@ -175,8 +182,8 @@ def _sizes(alias: str, columns: tuple[str, ...]) -> str:
 
 def _bytes_cte(scope_filter: str) -> str:
     """Two CTEs: ``scope`` (the messages and their own bytes) and ``total``
-    (their count, and their bytes plus those of their attachments and
-    embeddings). The meter and the preview share them."""
+    (their count, and their bytes plus those of their attachments, their
+    embeddings and the stored text of their files). The meter and the preview share them."""
     return f"""WITH scope AS (
            SELECT em.id, ({_sizes("em", MESSAGE_COLUMNS)}) AS bytes
              FROM email_messages em
@@ -191,6 +198,9 @@ def _bytes_cte(scope_filter: str) -> str:
                     + (SELECT COALESCE(SUM({_sizes("ee", EMBEDDING_COLUMNS)}), 0)
                          FROM email_embeddings ee
                          JOIN scope s ON s.id = ee.message_id)
+                    + (SELECT COALESCE(SUM({_sizes("et", ATTACHMENT_TEXT_COLUMNS)}), 0)
+                         FROM email_attachment_texts et
+                         JOIN scope s ON s.id = et.message_id)
                   AS bigint) AS bytes
        )"""
 
@@ -390,7 +400,8 @@ async def measure_stored_bytes(db: Any, account_id: str) -> int | None:
     """Measure the copy of one mailbox, write it, and return it.
 
     ONE statement. It sums ``pg_column_size`` of the columns of variable length
-    of the messages, their attachment rows and their embeddings. It writes
+    of the messages, their attachment rows, their embeddings and the stored
+    text of their files. It writes
     ``stored_bytes`` and ``stored_bytes_at``. It returns ``None`` when the
     account row is gone. Takes the caller's session, opens none and never
     commits."""
@@ -400,7 +411,7 @@ async def measure_stored_bytes(db: Any, account_id: str) -> int | None:
 
 async def batch_bytes(db: Any, account_id: str, pids: list[str]) -> int:
     """The bytes that the rows of ``pids`` hold now in the mailbox: their
-    messages, attachment rows and embeddings (EM-T6f review P1). A message
+    messages, attachment rows, embeddings and file texts (EM-T6f review P1). A message
     that is not stored counts 0. It reads those rows only, by the unique key,
     and writes nothing. Takes the caller's session, opens none and never
     commits."""

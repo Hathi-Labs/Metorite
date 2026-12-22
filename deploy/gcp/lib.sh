@@ -13,6 +13,11 @@ SRC=/usr/local/lib/aroh/src
 APP_LINK=/opt/acb/app
 AROH_RELEASES=/opt/aroh/releases
 AROH_SHARED=/opt/aroh/shared
+# The street map file (task 6441). It sits outside each release folder, so a
+# release, a rollback and a VM reset keep it. deploy.sh step 6b places it, and
+# render_env.sh names it as MAPS_PMTILES_PATH of the gateway. The path holds
+# in the old layout too: step 4c makes /opt/aroh/shared on each box.
+AROH_STREET_MAP="$AROH_SHARED/maps/street_map.pmtiles"
 APP="${AROH_APP_DIR:-$APP_LINK}"
 [[ "$APP" == "$APP_LINK" || "$APP" =~ ^/opt/aroh/releases/[0-9a-f]{40}$ ]] \
   || { printf '\n!! [aroh] AROH_APP_DIR must be %s or %s/<sha>, not %s\n' "$APP_LINK" "$AROH_RELEASES" "$APP" >&2; exit 1; }
