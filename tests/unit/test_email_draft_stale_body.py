@@ -1153,6 +1153,39 @@ class TestOneTemplateSignature:
 
         assert held_seal == card["text_digest"]
 
+    async def test_an_imap_draft_seals_the_same_on_both_cards_and_the_send(
+        self, box, monkeypatch
+    ) -> None:
+        """IMAP makes no live read. The draft holds the exact short form. The
+        full form has the same words with other white space, so the search of
+        a send finds it first. The seal takes only an exact form out of the
+        text, so a card that searches as main does gives another digest, and
+        the send answers 409."""
+        from gateway.routes.email import core
+        from gateway.routes.email.automation import held_card as hc
+        from gateway.routes.email.signature import SignatureForms, build_signed_bodies
+
+        forms = SignatureForms(
+            stored=_BLOCK_SIG, full="<div>Asha Rao</div><div>Contoso</div>",
+            short="<div>Asha Rao</div><br><div>Contoso</div>", rendered=True)
+
+        async def _forms(*_a: Any, **_k: Any) -> Any:
+            return forms
+
+        _flag(monkeypatch, "*")
+        _sign(box, _BLOCK_SIG)
+        _live(box, imap=True)
+        monkeypatch.setattr(drafting, "signature_forms", _forms)
+        monkeypatch.setattr(core, "provider_session", drafting.provider_session)
+        local = _seed(box, build_signed_bodies(forms.short, "Hi Ravi,", None)[0])
+
+        card = await _seal(box, local)
+        async with _as_member(box):
+            held_seal = await hc.seal_of(box.owner, box.aid, local)
+        assert held_seal == card["text_digest"]
+        expect = {"to": ["ravi@em-g3a-f7.test"], "text_digest": held_seal}
+        assert await _send(box, local, expect=expect) == {"sent": True}
+
     @_FORMS
     async def test_a_narrowed_held_send_keeps_the_one_form(
         self, gbox, monkeypatch, form
@@ -1246,17 +1279,24 @@ class TestOneReflowedSignature:
 
         assert state["sent"][-1].count("Contoso") == 1, repr(state["sent"][-1])
 
+    @pytest.mark.parametrize("new, names", [
+        ("Hi Ravi, yes, Friday works.", ("From", "Sent", "To", "Subject")),
+        ("Hi Ravi, yes, Friday works.", ("Von", "Gesendet", "An", "Betreff")),
+        ("Hi Ravi, yes, Friday works.", ("De\u00a0", "Envoy\u00e9\u00a0", "\u00c0\u00a0", "Objet\u00a0")),
+        ("", ("From", "Sent", "To", "Subject")),
+        ("", ("Von", "Gesendet", "An", "Betreff")),
+    ], ids=["english", "german", "french", "forward", "german-forward"])
     async def test_a_reflowed_signature_in_the_quote_only_still_signs(
-        self, box, monkeypatch
+        self, box, monkeypatch, new, names
     ) -> None:
         """The member replies in Outlook with no signature, under an earlier
-        mail of the member that holds it."""
+        mail of the member that holds it. Or the member forwards that mail
+        with no new text."""
         _flag(monkeypatch, "*")
         _sign(box, _BLOCK_SIG)
         html = (
-            "<div>Hi Ravi, yes, Friday works.</div>"
-            "<div>From: Ravi</div><div>Sent: Monday</div><div>To: Asha</div><div>Subject: Quote</div>"
-            "<div>Thanks</div><div>From: Asha</div><div>Sent: Sunday</div><div>The price is 40.</div>"
+            f"<div>{new}</div><div>{names[0]}: Asha</div><div>{names[1]}: Monday, 10:30</div>"
+            f"<div>{names[2]}: Ravi</div><div>{names[3]}: Quote</div><div>The price is 40.</div>"
             f"{_with_source_lines(_BLOCK_SIG)}"
         )
         state = {"html": html, "sent": []}
@@ -1265,7 +1305,12 @@ class TestOneReflowedSignature:
 
         assert await _send(box, local) == {"sent": True}
 
-        assert "Contoso" in state["sent"][-1].split("From: Ravi")[0], state["sent"][-1]
+        # The one of the quote, and the one that the send adds.
+        assert state["sent"][-1].count("Contoso") == 2, state["sent"][-1]
+        # The text split of main knows the English headers only, so in another
+        # language the added one goes to the end, as on main.
+        if new and names[0] == "From":
+            assert "Contoso" in state["sent"][-1].split(": Asha")[0], state["sent"][-1]
 
     @_SPACED_SIGS
     async def test_an_imap_draft_of_a_chat_save_signs_once(self, box, monkeypatch, sig) -> None:
@@ -1514,6 +1559,18 @@ def test_a_reflowed_form_is_whole_lines_in_the_new_text() -> None:
         signed = build_signed_bodies(
             text_, quoted, None, spaced=True, above_quote=above_quote)[0]
         assert signed.startswith(f"Hi,\n\n{text_}\n\n-----Original"), signed
+
+
+@pytest.mark.parametrize("text_, new", [
+    ("Hi,\n\nPrice: 40\nQty: 3\nTotal: 120\n\nThanks", None),
+    ("Meet at 10:30\nor 11:30\nor 12:30\nor 13:30", None),
+    ("Hi\n\nVon: A\n\nGesendet: B\nAn:\nBetreff: x\nAlt", "Hi\n\n"),
+    ("Hi\n*De :* A\n*Envoy\u00e9 :* B\n*\u00c0 :* C\n*Objet :* x\nAlt", "Hi\n"),
+])
+def test_the_end_of_the_new_text_in_each_language(text_, new) -> None:
+    from gateway.routes.email.signature import _new_text_end
+
+    assert text_[:_new_text_end(text_)] == (text_ if new is None else new)
 
 
 @pytest.mark.parametrize("piece", ["Asha ", "Asha\n", " \n", "Asha Rao\n"])
