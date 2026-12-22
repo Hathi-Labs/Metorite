@@ -121,6 +121,18 @@ const PILL_LABELS: Record<SearchFilterKind, string> = {
  */
 const COUNT_ONLY_KINDS = new Set<SearchFilterKind>(["approval"]);
 
+/** The line of an empty list when the Approval pill is on and the org is not listed. */
+export const APPROVAL_OFF_TEXT = "The Approval filter is not on for your organization.";
+
+/**
+ * True when the facets answer is known and has no `approval_mark` key. The
+ * server sends the key only for an org of EMAIL_APPROVAL_ASK_ORGS, so its
+ * absence means the filter is off for this org (APR-5 prep).
+ */
+export function approvalFilterOff(facets: { approval_mark?: number | undefined; total: number } | null): boolean {
+  return facets !== null && facets.approval_mark === undefined;
+}
+
 /**
  * Whether a quick chip shows. A chip shows when it has mail behind it, or
  * when it is on, because a filter that is on must keep the control that

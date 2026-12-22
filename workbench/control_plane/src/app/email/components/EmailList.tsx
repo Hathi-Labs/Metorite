@@ -11,6 +11,7 @@ import { useEmailStore, isRealFolder, foldersInScope, scopeBusy, checkedRows } f
 import { MailboxChip } from "./MailboxChip";
 import { useMarkDone } from "./useMarkDone";
 import { markDoneItemLabel } from "../lib/markDone";
+import { APPROVAL_OFF_TEXT } from "../lib/searchFilters";
 import { UnreadBar, UnreadLabel, ReadToggle, readTone, rowButtonClass } from "./UnreadMark";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { LabelChip, ColorSwatch, LabelColorGrid } from "./LabelChip";
@@ -168,7 +169,7 @@ export function EmailList({
     selectedIds, toggleEmailSelected, setSelectedEmails, clearEmailSelection,
     bulkUpdateSelected, bulkDeleteSelected, captureEmailToTasks,
     runTestOnMessage, testRunningIds, snoozeEmail,
-    viewAll, accounts, searchQuery, searchScope, searchFilters, searchBroadened,
+    viewAll, accounts, searchQuery, searchScope, searchFilters, searchBroadened, approvalOff,
   } = useEmailStore();
   // In All inboxes each row names its mailbox (EM-T8d, D-EM-22, §11.4).
   const mailboxOfRow = (accountId: string) =>
@@ -515,6 +516,9 @@ export function EmailList({
           <div className="flex flex-col items-center justify-center h-full text-muted-foreground gap-2">
             <AppIcon name="MailOpen" size={24} className="opacity-40" />
             <p className="text-xs">No emails to show</p>
+            {approvalOff && searchFilters.some((f) => f.kind === "approval") && (
+              <p className="text-xs">{APPROVAL_OFF_TEXT}</p>
+            )}
             {/* §6.7 rule 3: a filter that finds nothing offers the one search. */}
             {shellBarOn() && searchQuery.trim() ? (
               <Button

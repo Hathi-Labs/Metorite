@@ -27,7 +27,7 @@ vi.mock("./api", async (importOriginal) => {
 import { useEmailStore } from "./emailStore";
 import {
   MARK_DONE_KEY, MOVE_BACK_LABEL, doneCategories, leavesView, markDoneEntry, markDoneItemLabel,
-  moveBackLabel, movedOn, nextSelection, restoredCategories, threadsOf,
+  moveBackLabel, movedOn, nextSelection, requiredLabels, restoredCategories, threadsOf,
 } from "./markDone";
 import type { Email } from "./types";
 
@@ -200,6 +200,21 @@ describe("the rules", () => {
     expect(nextSelection(list, new Set(["b"]), "b")).toBe("c");
     expect(nextSelection(list, new Set(["c"]), "c")).toBe("b");
     expect(nextSelection(list, new Set(["a", "b", "c"]), "a")).toBeNull();
+  });
+});
+
+describe("the labels that the view requires", () => {
+  it("requires Needs Reply while the Approval pill is on (APR-5)", () => {
+    const view = { selectedLabel: null, searchFilters: [{ kind: "approval" as const, value: "" }] };
+    expect(requiredLabels(view)).toEqual(["needs reply"]);
+    expect(leavesView(requiredLabels(view), ["Needs Reply"], ["Done"])).toBe(true);
+  });
+  it("keeps the label view and the tag pills beside it", () => {
+    const view = {
+      selectedLabel: "Invoices",
+      searchFilters: [{ kind: "tag" as const, value: "FYI" }, { kind: "approval" as const, value: "" }],
+    };
+    expect(requiredLabels(view)).toEqual(["invoices", "fyi", "needs reply"]);
   });
 });
 

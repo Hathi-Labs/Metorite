@@ -10,6 +10,7 @@ import { useEmailStore } from "../lib/emailStore";
 import {
   SearchFilter,
   addFilter,
+  approvalFilterOff,
   filterKey,
   quickChipShows,
 } from "../lib/searchFilters";
@@ -151,6 +152,8 @@ export function QuickFilters() {
   const setSearchFilters = useEmailStore((s) => s.setSearchFilters);
   const labelColors = useEmailStore((s) => s.labelColors);
   const [facets, setFacets] = useState<MessageFacets | null>(null);
+  const setApprovalOff = useEmailStore((s) => s.setApprovalOff);
+  useEffect(() => setApprovalOff(approvalFilterOff(facets)), [facets, setApprovalOff]);
 
   // Re-read the facets when the folder changes, and again when the list
   // changes underneath us (labelling, archiving and the cleaner's sweep all

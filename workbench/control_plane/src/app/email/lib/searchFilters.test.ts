@@ -11,8 +11,10 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  APPROVAL_OFF_TEXT,
   SearchFilter,
   addFilter,
+  approvalFilterOff,
   filterKey,
   filterLabel,
   isFlagKind,
@@ -79,5 +81,22 @@ describe("the Approval chip shows only with a count", () => {
     expect(quickChipShows("unread", null, false)).toBe(true);
     expect(quickChipShows("tag", 0, false)).toBe(false);
     expect(quickChipShows("uncategorized", 2, false)).toBe(true);
+  });
+});
+
+describe("the Approval filter is off for an org that is not listed (APR-5 prep)", () => {
+  const base = { folder: "INBOX", total: 3, unread: 0, uncategorized: 0, labels: {} };
+  it("is off when the facets answer has no approval_mark key", () => {
+    expect(approvalFilterOff(base)).toBe(true);
+  });
+  it("is on when the key is there, even at 0", () => {
+    expect(approvalFilterOff({ ...base, approval_mark: 0 })).toBe(false);
+    expect(approvalFilterOff({ ...base, approval_mark: 4 })).toBe(false);
+  });
+  it("is not known while the facets are not known", () => {
+    expect(approvalFilterOff(null)).toBe(false);
+  });
+  it("says why in one line", () => {
+    expect(APPROVAL_OFF_TEXT).toBe("The Approval filter is not on for your organization.");
   });
 });

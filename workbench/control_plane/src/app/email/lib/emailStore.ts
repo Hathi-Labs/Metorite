@@ -690,6 +690,10 @@ interface EmailState {
   /** Counts each Mark done and move back. The facet counts and the open
    *  conversation read again when it changes. */
   markStamp: number;
+  /** True when the facets answer has no `approval_mark` key: the org is not
+   *  listed for the Approval filter. QuickFilters sets it (APR-5 prep). */
+  approvalOff: boolean;
+  setApprovalOff: (off: boolean) => void;
   fetchMarkDone: () => Promise<void>;
   /** Mark the conversations of `rows` done, one call for each. */
   markThreadsDone: (
@@ -1957,6 +1961,8 @@ export const useEmailStore = create<EmailState>((set, get) => ({
   // ── Mark done (task 3995, §6.6) ──
   markDoneEnabled: false,
   markStamp: 0,
+  approvalOff: false,
+  setApprovalOff: (off) => set((s) => (s.approvalOff === off ? s : { approvalOff: off })),
 
   fetchMarkDone: async () => {
     // Off until the gateway says on. A failed read keeps it off.
