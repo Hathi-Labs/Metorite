@@ -4131,8 +4131,9 @@ async def _signed_parts(
             unsigned=unsigned, forms=forms, spaced=spaced)
     if live is None:
         return signed
-    return sign_live_html(forms, signature, signed,
-                          str(getattr(live, "body_html", "") or ""), unsigned=unsigned)
+    return sign_live_html(
+        signature, signed, str(getattr(live, "body_html", "") or ""),
+        unsigned=unsigned, above_quote=forms.rendered)
 
 
 def _chat_draft_text(req: DraftUpsertRequest) -> DraftUpsertRequest:

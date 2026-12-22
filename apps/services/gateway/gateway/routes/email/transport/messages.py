@@ -65,7 +65,12 @@ from gateway.routes.email.core import (
     folder_scope,
     router,
 )
-from gateway.routes.email.draft_body import draft_live_body_on, is_draft, live_html_text
+from gateway.routes.email.draft_body import (
+    draft_live_body_on,
+    draft_stale_body_on,
+    is_draft,
+    live_html_text,
+)
 from gateway.routes.email.mailbox_access import mailbox_ids_sql, mailbox_predicate
 from gateway.routes.email.provider_errors import (
     RETRY_AFTER_MAX_SECS,
@@ -1185,8 +1190,11 @@ async def _hydrate_opened_body(
     cold = html_tier.drops_html(row.received_at)
     if (cold or text_from_html) and full.body_html and not body_text.strip():
         # Task 6457: the text of a draft goes on a card and into a send, so it
-        # holds no CSS of Outlook and no spacing that a card refuses.
-        to_text = live_html_text if live_draft else _html_to_text
+        # holds no CSS of Outlook and no spacing that a card refuses. Dark
+        # behind EMAIL_DRAFT_STALE_BODY_ORGS too: only a send with that flag
+        # finds a signature in this spacing.
+        to_text = (live_html_text if live_draft and draft_stale_body_on(org_id)
+                   else _html_to_text)
         body_text = _truncate_body(to_text(full.body_html), MAX_BODY_TEXT_BYTES)
     try:
         async with _tenant_session() as db:

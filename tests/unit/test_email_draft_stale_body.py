@@ -59,6 +59,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -1375,16 +1376,103 @@ class TestOutlookKeepsItsHtml:
             _RICH_SIG, "The stored text", None)
 
 
-def test_a_body_with_no_document_gets_the_signature_at_its_end() -> None:
-    from gateway.routes.email.signature import SignatureForms, sign_live_html
+_DESKTOP_QUOTE = (
+    '<div><div style="border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0in 0in">'
+    '<p class="MsoNormal"><b>From:</b> Ravi &lt;ravi@example.com&gt;<br><b>Sent:</b> Monday<br>'
+    '<b>To:</b> Asha<br><b>Subject:</b> Price</p></div></div><p class="MsoNormal">Old words</p>'
+)
+_OLDER_WEB_QUOTE = '<div id="divRplyFwdMsg"><b>From:</b> Asha</div><div>Older words</div>'
+_INDENT = '<blockquote style="margin-left:40px"><div>Net 30</div></blockquote>'
+_SIG = "<div><b>Asha Rao</b></div>\n<div>Contoso</div>"
 
-    forms = SignatureForms(stored="Asha", full="Asha")
-    for html, want in (
-        ("<p>İyi günler</p>", "<p>İyi günler</p><br><br>Asha"),
-        ("<body><p>İyi</p></BODY ></html>", "<body><p>İyi</p><br><br>Asha</BODY ></html>"),
-        ("", "PAIR"),
-    ):
-        assert sign_live_html(forms, "Asha", ("t", "PAIR"), html, unsigned="u") == ("t", want)
+
+def _signed_live(html: str, sig: str = _SIG, *, rendered: bool = False) -> tuple[str, str]:
+    """The text and the HTML that a send makes of the live *html*."""
+    from gateway.routes.email.signature import build_signed_bodies, sign_live_html
+
+    unsigned = draft_body.live_html_text(html)
+    signed = build_signed_bodies(sig, unsigned, None, above_quote=rendered, spaced=True)
+    out = sign_live_html(sig, signed, html, unsigned=unsigned, above_quote=rendered)
+    # The two parts always agree on the words and their order.
+    assert "".join(draft_body.live_html_text(out[1]).split()) == "".join(out[0].split()), out
+    return out
+
+
+@pytest.mark.parametrize("rendered", [False, True])
+@pytest.mark.parametrize("before, after", [
+    # Desktop Outlook marks no quote at all.
+    ('<body><div class="WordSection1"><p>New <b>text</b></p>', f"{_DESKTOP_QUOTE}</div></body>"),
+    # An older reply of Outlook on the web is deeper in the thread.
+    ("<body><p>New <b>text</b></p>", f"{_DESKTOP_QUOTE}{_OLDER_WEB_QUOTE}</body>"),
+    # The quote holds an earlier signed mail of the member.
+    ("<body><p>New <b>text</b></p>", f"{_DESKTOP_QUOTE}<p>Asha Rao</p><p>Contoso Ltd</p></body>"),
+    # An indented paragraph of the member is no quote.
+    (f"<body><div>Terms:</div>{_INDENT}<div>Please sign.</div>", "</body></html>"),
+    # A picture under the new text is new too.
+    ("<body><div>See this:</div><div><img src=cid:1></div>", f"{_DESKTOP_QUOTE}</body>"),
+    # The body ends once, and a comment can hold the same words.
+    ("<body><p><b>Hi</b></p>", "</body><!-- </body> -->"),
+    ("<p><b>\u0130yi</b> g\u00fcnler</p>", ""),
+], ids=["desktop", "desktop-over-web", "own-sig-in-quote", "indent", "picture", "comment", "part"])
+def test_the_signature_goes_right_after_the_new_text(before, after, rendered) -> None:
+    from gateway.routes.email.signature import signature_html
+
+    assert _signed_live(before + after, rendered=rendered)[1] == (
+        f"{before}<br><br>{signature_html(_SIG)}{after}")
+
+
+@pytest.mark.parametrize("rendered", [False, True])
+@pytest.mark.parametrize("html", [
+    f"<body><div>Terms:</div>{_INDENT}<div>Please sign.</div>{_SIG}</body>",
+    f"<body><p>Hello</p>{_SIG}{_DESKTOP_QUOTE}<table><tr><td>40</td></tr></table></body>",
+], ids=["indent", "table-in-quote"])
+def test_a_formatted_draft_with_its_signature_goes_as_it_is(html, rendered) -> None:
+    assert _signed_live(html, rendered=rendered)[1] == html
+
+
+def test_a_plain_signature_keeps_the_table_of_the_thread_on_a_retry() -> None:
+    html = f"<body><p>Hello</p>{_DESKTOP_QUOTE}<table><tr><td>40</td></tr></table></body>"
+    once = _signed_live(html, "Asha Rao")[1]
+    assert "<table>" in once and _signed_live(once, "Asha Rao")[1] == once
+
+
+def test_a_picture_signature_goes_once() -> None:
+    sig = '<img src="https://contoso.example/logo.png" width="90" alt="">'
+    once = _signed_live(f"<body><p><b>Hi</b></p>{_DESKTOP_QUOTE}</body>", sig)[1]
+    again = once.replace('width="90" alt=""', 'alt="" width="90"')
+    assert _signed_live(again, sig)[1] == again
+
+
+@pytest.mark.parametrize("html", [
+    "<body><div>Hi</div><div>Asha Rao</div><div>Contoso</div></body>",
+    '<body><font size="2"><span style="font-size:11pt"><div class="PlainText">Hi<br><br>Asha Rao'
+    '<br>Contoso<br><a href="http://www.contoso.example">www.contoso.example</a></div></span>'
+    "</font></body>",
+], ids=["plain", "server-link"])
+def test_html_with_no_formatting_goes_as_main_sends_it(html) -> None:
+    assert "<b>Asha Rao</b>" in _signed_live(html)[1]
+
+
+def test_html_that_does_not_agree_with_the_text_goes_as_main_sends_it() -> None:
+    from gateway.routes.email.signature import sign_live_html
+
+    assert sign_live_html("Asha", ("Other\n\nAsha", "PAIR"), "<p><b>Hi</b></p>",
+                          unsigned="Other", above_quote=False) == ("Other\n\nAsha", "PAIR")
+    assert sign_live_html("Asha", ("t", "PAIR"), "", unsigned="u", above_quote=False)[1] == "PAIR"
+
+
+@pytest.mark.parametrize("part", ["<a", "<div>", "</div>", "<!--", "<b>x", "<img src=", "&amp", "<a href=x>"])
+def test_the_cut_of_the_live_html_is_linear(part) -> None:
+    html = f"<p><b>Hi</b></p>{part * (300_000 // len(part))}"
+    start = time.perf_counter()
+    _signed_live_free(html)
+    assert time.perf_counter() - start < 5
+
+
+def _signed_live_free(html: str) -> None:
+    from gateway.routes.email.signature import sign_live_html
+
+    sign_live_html(_SIG, ("s", "PAIR"), html, unsigned="Hi", above_quote=False)
 
 
 def test_a_reflowed_form_is_whole_lines_in_the_new_text() -> None:

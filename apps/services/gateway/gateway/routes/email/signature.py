@@ -143,38 +143,63 @@ def html_holds_a_form(forms: SignatureForms, body_html: str) -> bool:
                if signature_html(form))
 
 
-#: The end of the body of an HTML document. Outlook gives a draft as a whole
-#: document, and a signature goes inside its body.
-_BODY_END = re.compile(r"(?i)</body\b")
-#: The marks that a text body never has when Exchange turns it into HTML.
+#: What Exchange never writes when it turns a text body into HTML. Its result
+#: has a ``<font size>`` and a ``font-size`` only. The last line is the styles
+#: of Outlook: a person wrote or changed the draft there.
 _FORMATTED = re.compile(
-    r"(?i)<(?:a|img|table|ul|ol|b|strong|i|em|u|s|strike|h[1-6]|blockquote)\b(?=[\s>/])")
+    r"(?i)<(?:img|table|ul|ol|b|strong|i|em|u|s|strike|h[1-6]|blockquote)\b(?=[\s>/])"
+    r"|<[a-z][^<>]*\b(?:color|face|bgcolor|background|font-weight|font-style|font-family"
+    r"|text-decoration)\s*[=:]"
+    r"|<[a-z][^<>]*\bclass\s*=\s*[\"']?(?:Mso|WordSection|elementToProof)")
+_LINK = re.compile(r"(?i)<a\b([^<>]*)>([^<]*)</a\b")
+_IMG_SRC = re.compile(r"(?i)<img\b[^<>]*?\bsrc\s*=\s*[\"']?([^\"'\s>]+)")
+
+
+def _is_formatted(seen: str) -> bool:
+    """True when the HTML holds more than a text body: a format, a picture, a
+    table, or a link whose text is not its address. A server can make a link
+    of a bare address by itself, so such a link does not count."""
+    if _FORMATTED.search(seen):
+        return True
+    return any(text_.strip().rstrip("/").lower() not in _html.unescape(attrs).lower()
+               for attrs, text_ in _LINK.findall(seen))
 
 
 def sign_live_html(
-    forms: SignatureForms, signature: str, signed: tuple[str, str | None],
-    live_html: str, *, unsigned: str,
+    signature: str, signed: tuple[str, str | None], live_html: str, *,
+    unsigned: str, above_quote: bool,
 ) -> tuple[str, str | None]:
     """The text and the HTML of a signed send of an Outlook draft, from the
     HTML that Outlook holds now (task 6457). ``signed`` is the pair that
-    :func:`build_signed_bodies` made from the text. On main it went out, so
-    the links and the formatting of the member were lost.
+    :func:`build_signed_bodies` made from ``unsigned``, the text of the draft.
+    On main that pair went out, so the links and the formatting were lost.
 
-    * With no live HTML, the pair goes as it is.
-    * HTML with no form of the signature gets ``signature`` above the quote,
-      inside the body of the document.
-    * HTML that holds a form goes as it is, with ``unsigned``, the text of the
-      draft. One exception: a draft that Metorite saved is a TEXT, and
-      Exchange turned it into HTML with no formatting. Its signature is plain
-      text too, so the pair goes, which carries the signature as HTML."""
-    if not (live_html or "").strip():
+    The TEXT decides, and the HTML follows it, so the two parts agree:
+
+    * HTML with no formatting goes as the pair. Metorite saves a draft as a
+      text, with a plain signature, and the pair carries the rich one.
+    * When the text holds the signature, the HTML goes as it is.
+    * Else the signature goes into the HTML where the pair has it: right
+      after the new text (``draft_body.live_html_cut``).
+    * When the HTML does not agree with the text, the pair goes, as on main."""
+    from gateway.routes.email.draft_body import live_html_cut, seen_html
+
+    seen = seen_html(live_html or "")
+    if not _is_formatted(seen):
         return signed
-    if html_holds_a_form(forms, live_html):
-        formatted = _FORMATTED.search(split_quoted_html(live_html)[0]) is not None
-        return (unsigned, live_html) if formatted else signed
-    ends = [end.start() for end in _BODY_END.finditer(live_html)]
-    cut = ends[-1] if ends else len(live_html)  # the last one closes the body
-    return signed[0], sign_html(signature, live_html[:cut]) + live_html[cut:]
+    if signed[0] == unsigned:
+        return unsigned, live_html
+    split = _split_at_trailing_quote if above_quote else split_quoted_text
+    cut = live_html_cut(live_html, split(unsigned)[0])
+    if cut is None:
+        return signed
+    sig_html = signature_html(signature)
+    pictures = _IMG_SRC.findall(sig_html)
+    if not signature_text(signature) and pictures and all(
+            src in seen[:cut] for src in pictures):
+        # A signature with no words. The text cannot show that it is there.
+        return unsigned, live_html
+    return signed[0], f"{live_html[:cut]}<br><br>{sig_html}{live_html[cut:]}"
 
 
 def sign_html(signature: str, body_html: str) -> str:
