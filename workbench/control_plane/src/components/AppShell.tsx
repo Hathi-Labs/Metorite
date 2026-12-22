@@ -35,6 +35,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { movePageHost } from "@/lib/shell/pageHost";
 import { useSession } from "next-auth/react";
 import { useChatScope, useChatSignOutClear } from "@/hooks/useChatSessions";
 import Sidebar, { NeedsCount } from "@/components/Sidebar";
@@ -248,7 +249,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [pageHost] = useState(makePageHost);
   const holdPage = useCallback(
     (main: HTMLElement | null) => {
-      if (main && pageHost && pageHost.parentNode !== main) main.appendChild(pageHost);
+      // Task 5566: `movePageHost` keeps a custom screen running over the move (`lib/shell/pageHost.ts`).
+      if (main && pageHost) movePageHost(main, pageHost);
     },
     [pageHost],
   );

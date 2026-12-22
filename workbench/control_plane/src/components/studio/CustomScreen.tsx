@@ -79,6 +79,7 @@ import { meOf, type ScreenMe } from "@/lib/studio/screenMe";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
 import { isTestDoor } from "@/lib/studio/sampleRows";
 import { BEAT_CHECK_MS, createFrameWatch } from "@/lib/studio/frameWatch";
+import { PAGE_HOST_MOVE, type PageHostMoveDetail } from "@/lib/shell/pageHost";
 import type { ScreenCodeError, ScreenCompileOutcome, ScreenFiles } from "@/lib/studio/screenCompile";
 import { RETRYABLE_SCREEN_ERRORS, SCREEN_ERRORS, screenFailureHint, screenViewerWords } from "@/lib/studio/screenErrors";
 
@@ -279,9 +280,25 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   // STU-LAND review P0d of PR 4156: the longer first load and the grace of a shown tab only on the fact.
   const watch = useMemo(() => createFrameWatch({ codeFirst }), [codeFirst]);
   const [deadJob, setDeadJob] = useState<ScreenJob | null>(null);
+  // Task 5566: the frame that the shell moved with a plain move, in a browser with no `moveBefore`
+  // (`lib/shell/pageHost.ts`). The browser reloads it, so its `left` and its second `load` are the move and not an
+  // escape. The block mounts a fresh frame, and the bridge never answers the moved one again.
+  const movedRef = useRef<HTMLIFrameElement | null>(null);
+  const [remount, setRemount] = useState(0);
   const getFrame = useCallback(() => {
     const f = frameRef.current;
-    return f && !watch.isDead(f) ? f : null;
+    return f && !watch.isDead(f) && f !== movedRef.current ? f : null;
+  }, [watch]);
+  useEffect(() => {
+    const onMove = (e: Event) => {
+      const f = frameRef.current;
+      const host = (e as CustomEvent<PageHostMoveDetail>).detail?.host;
+      if (!f || !host || !host.contains(f) || watch.isDead(f)) return;
+      movedRef.current = f;
+      setRemount((n) => n + 1);
+    };
+    window.addEventListener(PAGE_HOST_MOVE, onMove);
+    return () => window.removeEventListener(PAGE_HOST_MOVE, onMove);
   }, [watch]);
   const navRef = useRef(onNavigate);
   // One dispatcher for each frame, so the limits of the frame hold across renders,
@@ -346,6 +363,8 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     readyRef.current = onReady;
   });
   const onFrameLoad = (frame: HTMLIFrameElement) => {
+    // Task 5566: the reload of a moved frame. A fresh frame takes its place.
+    if (frame === movedRef.current) return;
     if (watch.load(frame)) die();
     else {
       readyRef.current?.();
@@ -354,7 +373,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   };
   const onFrameLeft = () => {
     const f = frameRef.current;
-    if (f && watch.left(f)) die();
+    if (f && f !== movedRef.current && watch.left(f)) die();
   };
   const onFrameBeat = () => {
     const f = frameRef.current;
@@ -391,7 +410,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     if (frameRef.current) watch.mount(frameRef.current, Date.now());
     const timer = setInterval(() => {
       const f = frameRef.current;
-      if (!f) return;
+      if (!f || f === movedRef.current) return;
       const now = Date.now();
       watch.mount(f, now);
       if (typeof document !== "undefined" && document.hidden) {
@@ -489,7 +508,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   }
   return (
     <div data-screen-state="ready" data-screen-id={screenId}>
-      <SandboxedHtml key={state.html} html={state.html} kind="screen" maps={state.maps} iconNames={state.icons} iframeRef={frameRef} onFrameLoad={onFrameLoad} />
+      <SandboxedHtml key={`${remount}|${state.html}`} html={state.html} kind="screen" maps={state.maps} iconNames={state.icons} iframeRef={frameRef} onFrameLoad={onFrameLoad} />
       {/* STU-FILE Q6: the picker of this page. The frame never holds it. */}
       {uploads ? <input ref={pickInput} type="file" tabIndex={-1} aria-hidden="true" className="sr-only" data-screen-pick-input="" /> : null}
       {uploads && offer ? (

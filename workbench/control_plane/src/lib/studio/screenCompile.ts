@@ -293,6 +293,17 @@ export function resolveScreenImport(spec: string, importer: string, files: Scree
       if (base.split("/")[0].toLowerCase() === "modules") {
         return { kind: "refused", why: `A screen may not import "${spec}". A file under modules/ runs on the server, and a screen runs in the browser.` };
       }
+      // Task 5566 (P3): a name or a folder that starts with a dot never runs in a screen (`isScreenSource` of
+      // `draftScreens.ts`), so the import finds no file. Name the rule and the rename.
+      const dotted = base.split("/").filter((part) => part.startsWith("."));
+      if (dotted.length > 0) {
+        const renamed = base.split("/").map((part) => part.replace(/^\.+/, "")).join("/");
+        return {
+          kind: "refused",
+          why: `The file "${spec}" has a name that starts with a dot ("${dotted[0]}"). A screen never runs such a file. `
+            + `Rename it without the dot, such as "${renamed}", and import the new name.`,
+        };
+      }
     }
     return { kind: "refused", why: `The file "${spec}" is not a file of this screen.` };
   }

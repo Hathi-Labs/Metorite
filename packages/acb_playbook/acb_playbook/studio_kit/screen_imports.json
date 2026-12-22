@@ -136,6 +136,14 @@
       "text": "The file \"../outside\" is not a file of this screen."
     },
     {
+      "spec": "./lib/.helpers",
+      "importer": "index.tsx",
+      "files": [
+        "index.tsx"
+      ],
+      "text": "The file \"./lib/.helpers\" has a name that starts with a dot (\".helpers\"). A screen never runs such a file. Rename it without the dot, such as \"lib/helpers\", and import the new name."
+    },
+    {
       "spec": "../modules/tax/main",
       "importer": "screens/Visits.tsx",
       "files": [
