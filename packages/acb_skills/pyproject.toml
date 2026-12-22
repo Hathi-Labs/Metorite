@@ -62,6 +62,11 @@ dependencies = [
     # tests/unit/test_no_agpl_dependency.py.
     "markitdown[pdf,docx,pptx,xlsx]==0.1.9",
     "pdfplumber==0.11.10",
+    # voice_note.py (TC-8b, team_chats.md section 7.11) decodes a WhatsApp voice
+    # note with soundfile (BSD-3-Clause). Only the child of
+    # `voice_note_worker.py` imports it, never the gateway process. Its wheel
+    # bundles libsndfile as a shared library under LGPL-2.1.
+    "soundfile==0.14.0",
     # The step engine of a user tool (SBX-4b1, agent_sandbox.md §12.4
     # decisions 5 and 7) checks the schemas of `tool.json`, the smoke input
     # and the smoke output with jsonschema (MIT). The lock held it as an
