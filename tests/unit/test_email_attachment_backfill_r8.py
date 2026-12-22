@@ -473,21 +473,20 @@ async def test_r8_a_fault_of_our_connect_in_a_probe_is_no_outage(
     assert _status(w, *ids) == ["done"] * 2 + [None] * 6
 
 
-async def test_r8_a_fault_in_the_write_of_a_file_costs_it_a_try(box, monkeypatch) -> None:
-    """An error that passes through the session seam is no connect fault by that."""
-    w = box
-    ids, _got = _files(w, monkeypatch, 2)
-    real = job._write
+@pytest.mark.parametrize(("fault", "ours"), [
+    (ConnectionRefusedError, True), (TimeoutError, True), (RuntimeError, False)])
+async def test_r8_only_a_fault_of_the_network_is_a_fault_of_our_connect(
+    box, monkeypatch, fault, ours,
+) -> None:
+    """A defect in the session seam is no reason to wait for the database."""
+    def _factory() -> Any:
+        raise fault()
 
-    async def _write(db: Any, row: Any, result: Any) -> str:
-        if str(row.id) == ids[0] and result.status == "done":
-            raise RuntimeError("no")
-        return await real(db, row, result)
-
-    monkeypatch.setattr(job, "_write", _write)
-    await _go(w)
-    row = h.text_row(w.p, ids[0])
-    assert (row.status, row.error_class, row.tries) == ("failed", "RuntimeError", 1)
+    monkeypatch.setattr(shared, "get_session_factory", _factory)
+    with pytest.raises(fault) as caught:
+        async with shared.tenant_session(box.org):
+            pass
+    assert job.no_connection(caught.value) is ours
 
 
 # ── The probes ──────────────────────────────────────────────────────────────
@@ -543,6 +542,22 @@ async def test_r8_a_file_with_no_bytes_proves_nothing(box, monkeypatch) -> None:
             assert await job.provider_answers(row) is answer
         gone = SimpleNamespace(id=uuid.uuid4(), account_id=w.aid)
         assert await job.provider_answers(gone) is False
+
+
+async def test_r8_a_probe_does_not_wait_for_a_slow_provider(box, monkeypatch) -> None:
+    w = box
+    att = _file(w, "a")
+    got = h.mailbox(monkeypatch, a=b"words")
+    real = got.save_attachment
+
+    async def _slow(*a: Any, **kw: Any) -> int:
+        await asyncio.sleep(3)
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(got, "save_attachment", _slow)
+    monkeypatch.setattr(job, "RUN_BUDGET_S", 0.5)
+    async with h.as_app(w.p, w.org):
+        assert not await job.provider_answers(SimpleNamespace(id=att, account_id=w.aid))
 
 
 async def test_r8_a_probe_is_the_one_try_of_its_file(box, monkeypatch) -> None:
