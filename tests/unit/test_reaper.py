@@ -63,6 +63,27 @@ def test_container_without_label_is_ignored_by_collect_contract():
     assert acts(containers=[("metorite-dev-x-pg", "")]) == []
 
 
+def test_collect_skips_the_stack_of_another_user(monkeypatch, tmp_path):
+    """Task 6444: is_dir() raises for a folder this user cannot read. It stopped every run on aroh-dev-1."""
+    mine, gone, theirs = tmp_path / "wt-mine", tmp_path / "wt-gone", "/home/other/wt-x"
+    mine.mkdir()
+    rows = f"metorite-dev-x-pg|{theirs}\nmetorite-dev-mine-pg|{mine}\nmetorite-dev-gone-pg|{gone}\n"
+    monkeypatch.setattr(reaper, "_run", lambda *a, **k: rows if a[:2] == ("docker", "ps") else "")
+    monkeypatch.setattr(reaper, "_busy_paths", set)
+    monkeypatch.setattr(reaper, "collect_procs", lambda env, claude_dir: None)
+    real = Path.is_dir
+
+    def is_dir(self, *a, **k):
+        if str(self) == theirs:
+            raise PermissionError(13, "Permission denied", theirs)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(reaper.Path, "is_dir", is_dir)
+    env = reaper.collect(tmp_path, tmp_path)
+    assert env.containers == [("metorite-dev-mine-pg", str(mine)), ("metorite-dev-gone-pg", str(gone))]
+    assert env.existing == {str(mine)}
+
+
 def test_merged_clean_idle_worktree_is_removed():
     w = wt("done", head="sha1")
     out = acts(worktrees=[w], merged_heads={"done": {"sha1"}})
