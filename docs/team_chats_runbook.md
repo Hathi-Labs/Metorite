@@ -53,7 +53,7 @@ What the company sees when the flag is off:
 
 - Each route under `/team-chats` answers 404 with the code `not_found`.
 - The page says "Team chats is not on for your company yet."
-- The pack `team-chats` hides itself for the org (`tool_packs.hidden_packs`). Mira has no tool to read a group, and a run of that org no longer reads a team chat.
+- The packs `team-chats` and `whatsapp-groups` hide themselves for the org (`tool_packs.hidden_packs`). Mira has no tool to read a group, and a run of that org no longer reads a team chat.
 - The job that finds What happened stops with the reason `off`.
 
 The data stays, and the hourly delete keeps running. The org gets its history back when you take it off the list.

@@ -10,9 +10,10 @@ This is a read with NO member. So only the job
 gives the next batch of one group. A group is read only when it is active,
 when it has a reader who is an active member, and when it has a payer. The
 payer is the member of the newest import whose member is active (D-TCH-11). So
-the group goes on when the person who added the newest file leaves (TC-L6). Else it is the active member who made the open link of Connect
-WhatsApp (D-TCH-11a). With neither, the job does not read the group. The zone
-of a batch is the zone of the newest import, else the zone of the org.
+the group goes on when the person who added the newest file leaves (TC-L6).
+Else it is the active member who made the open link of Connect WhatsApp
+(D-TCH-11a). With neither, the job does not read the group. The zone of a
+batch is the zone of the newest import, else the zone of the org.
 
 **The cursor.** ``seq`` counts over every group, and an import that runs holds
 numbers that nobody sees yet. But the imports of ONE group take turns on the

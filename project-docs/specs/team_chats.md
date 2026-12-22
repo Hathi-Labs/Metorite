@@ -523,7 +523,7 @@ Fence: `tests/unit/test_team_chats_insights_r8.py` (R8), and `tests/unit/test_te
 7. Three bad answers move the group past the batch. The job never loops.
 8. The same batch twice gives each insight once. A job that lost its lease writes nothing.
 9. A first import reads the last 30 days only, and the cursor ends at the newest `seq`.
-10. A group with no reader, and a group whose newest import has no active member, make no call.
+10. A group with no reader, and a group with no payer (D-TCH-11, D-TCH-11a), make no call.
 11. The cap of the day stops the calls. A refused payment moves no cursor.
 12. Hermetic: no session is open during the model call.
 13. Hermetic: a message that gives an order, and a message that holds the end marker of the frame, stay inside the frame.

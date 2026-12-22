@@ -2657,6 +2657,14 @@ Its one reader is `gateway.team_channels.flags.team_chats_connect_allowed`.
 Each request asks it, so a reload applies at once. Any value other than empty
 is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`TEAM_CHATS_OFF_ORGS` turns Team chats off for each listed org, also when
+`TEAM_CHATS_ORGS` is `*` (task 6174). The org loses the page, the routes, the
+chat packs, the insights and Connect WhatsApp. The data stays. `*` closes every
+org, and the default is empty. Its one reader is
+`gateway.team_channels.flags.team_chats_allowed`, and a reload applies a change.
+An `--add` of one org id closes, so it needs no answer. To take an org off the list is
+OWNER-ONLY (`work_plan.md` §6 D4), because it opens the history again.
+
 `TEAM_CHATS_ORGS` opens Team chats for each listed org (`team_chats.md`,
 D271). On, the org keeps the messages of a work group, and a named person
 reads them. `*` lists every org, and the default is empty. Off, each route of
@@ -2668,14 +2676,6 @@ where `TOOL_PACKS` is `*`.
 Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
 applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
 D4), because the store holds the words of real people.
-
-`TEAM_CHATS_OFF_ORGS` turns Team chats off for each listed org, also when
-`TEAM_CHATS_ORGS` is `*` (task 6174). The org loses the page, the routes, the
-chat packs, the insights and Connect WhatsApp. The data stays. `*` closes every
-org, and the default is empty. Its one reader is
-`gateway.team_channels.flags.team_chats_allowed`, and a reload applies a change.
-An `--add` of one org id closes, so it needs no answer. To take an org off the list is
-OWNER-ONLY (`work_plan.md` §6 D4), because it opens the history again.
 
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one
 Today rule (`my_day_command_centre.md` §9.2). A reload applies it, and the flip

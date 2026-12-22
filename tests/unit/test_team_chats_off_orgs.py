@@ -75,6 +75,7 @@ async def _doors(org: str) -> dict[str, bool]:
         "job": job._may_run(org),
         "run": egress._team_chats_on(org),
         "pack": "team-chats" in tp.packs_on(org),
+        "pack of the groups": "whatsapp-groups" in tp.packs_on(org),
         "page": "ask-group" in {j.id for j in intent.held_jobs(_member(org))},
     }
 
