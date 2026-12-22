@@ -62,8 +62,8 @@ function apps(): { name: string; files: Record<string, string> }[] {
 const APPS = apps();
 
 describe("the reference apps (task 5554)", () => {
-  it("finds the two reference apps and a test file in each", () => {
-    expect(APPS.map((a) => a.name)).toEqual(expect.arrayContaining(["leave_planner", "quote_builder"]));
+  it("finds the reference apps and a test file in each", () => {
+    expect(APPS.map((a) => a.name)).toEqual(expect.arrayContaining(["leave_planner", "purchasing", "quote_builder"]));
     for (const app of APPS) {
       expect(Object.keys(app.files).some((p) => /^screens\/[^/]+\/tests\/[^/]+\.test\.ts$/.test(p)), app.name).toBe(true);
     }

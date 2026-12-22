@@ -97,6 +97,7 @@ def test_the_files_equal_the_registry() -> None:
 EXPECTED_BLOCKS: dict[str, set[str]] = {
     "quote-builder": {"code"},
     "leave-planner": {"code"},
+    "purchasing": {"code"},
     "field-visits": {"board", "form", "table", "detail", "stat", "chart"},
     "support-desk": {"board", "form", "table", "detail", "stat", "chart"},
     "purchase-requests": {"board", "form", "table", "detail", "stat", "chart"},
@@ -190,7 +191,7 @@ def test_a_framed_template_declares_a_rail_over_its_pages(tid: str) -> None:
 OWN_RAIL = ("shipment-tracker", "site-survey")
 #: The templates that still have no `nav`: the client draws the default rail for them (§5.5 rule 3).
 #: A reference app (task 5554) has no `nav` either: the `AppShell` of its screen is its rail.
-NO_RAIL = ("expense-claims", "hiring", "spares", "operations", "quote-builder", "leave-planner")
+NO_RAIL = ("expense-claims", "hiring", "spares", "operations", "quote-builder", "leave-planner", "purchasing")
 
 
 def test_a_template_has_a_rail_from_af9_or_k7_k8_or_none_on_purpose() -> None:
@@ -444,3 +445,38 @@ def test_a_reference_app_with_no_files_is_refused_before_any_read(monkeypatch) -
         asyncio.run(packages.create_from_template(request=_Request({"template": CODE_IDS[0]}), user=user))
     assert caught.value.status_code == 503
     assert caught.value.detail["code"] == packages.TEMPLATE_FILES_MISSING
+
+
+# --- Task 6415 (STU-CF-EX-3): a reference app replaces a block template ------------
+# Fence (R7): `REPLACED_BY` names a block template and a reference app of the registry.
+# An org on `STUDIO_CODE_FIRST_ORGS` gets the reference app in the list and the install,
+# and not the block template. Each other org keeps the block template. The publish asks
+# `_template_served` only, so a package made from the block template still publishes.
+# Mutation: drop the `code_first_on` test of `_template_listed`, and the flag-off case
+# goes red. Ask `_template_listed` in the publish, and the publish case goes red.
+
+
+def test_each_replaced_template_is_a_block_template_and_its_heir_a_reference_app() -> None:
+    assert reg.REPLACED_BY == {"purchase-requests": "purchasing"}
+    for old, new in reg.REPLACED_BY.items():
+        assert old in IDS and old not in reg.CODE_TEMPLATE_IDS, old
+        assert new in reg.CODE_TEMPLATE_IDS, new
+        # The two serve the same need, so they share the gallery name.
+        assert _doc(old)["name"] == _doc(new)["name"]
+        # The block template stays as it was for the orgs off the flag.
+        assert reg.get_template_files(old) is None
+
+
+def test_a_code_first_org_gets_the_reference_app_in_place_of_the_block_template(monkeypatch) -> None:
+    pytest.importorskip("sqlalchemy")
+    from acb_common import get_settings
+    from gateway.routes.studio import packages
+
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "acme")
+    for old, new in reg.REPLACED_BY.items():
+        assert packages._template_listed(new, "acme") and not packages._template_listed(old, "acme")
+        assert packages._template_listed(old, "globex") and not packages._template_listed(new, "globex")
+        assert not packages._template_listed(new, None) and packages._template_listed(old, None)
+        # The publish of a package made from the block template stays open for both orgs.
+        assert packages._template_served(old, "acme") and packages._template_served(old, "globex")
+    assert packages._template_listed("field-visits", "acme")
