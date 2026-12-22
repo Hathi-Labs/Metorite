@@ -192,6 +192,10 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # the person on the tenant plane and then meet a Console 403. The operator
     # BFF checks EDITOR for remove and ADMIN with a window for purge first.
     ("POST", "/registry/members/remove"): _R(EDITOR),
+    # The MAKE-OWNER door (task 6438). EDITOR with no window, the rank of the
+    # other member doors. It adds one owner and demotes nobody. The operator
+    # BFF checks EDITOR before it calls this door and the tenant door.
+    ("POST", "/registry/members/make-owner"): _R(EDITOR),
     # The org-RENAME door (CP-8, 2026-10-27). EDITOR, with no window: it
     # changes a label, grows nothing and moves no money. The operator BFF
     # checks EDITOR before the tenant rename, so a higher rank here would let

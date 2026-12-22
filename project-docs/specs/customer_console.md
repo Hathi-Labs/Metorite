@@ -6,6 +6,11 @@
 Console** by **D41**, 2026-08-18 — file was `platform_control_plane.md`. The
 path/env/package mapping is in D41.1.)*
 
+🆕 **"Make owner" (task 6438, AROH-OPS) is BUILT on branch `aroh-make-owner`
+(2026-12-22).** An operator makes a member of an Aroh company an owner, on the
+Console and in the app. The gateway act is opt-in. The block after the task
+6348 block is the contract.
+
 🆕 **CP-13 MINTED 2026-09-23 (D75): the `decide` task.** TypeSafe's Jev serves
 fast typed decisions through a new `POST /v1/decide` door. The Operator Console
 comes first, and the app layer follows. CP-13a to CP-13d are BUILT and on
@@ -6682,6 +6687,31 @@ saw the no-company screen. A seat is not a membership.
 - Fences: `test_operator_member_add.py` (R8),
   `test_customer_console_operator_seat_6348.py` (R8),
   `seats/route.test.ts` and `lib/seatAssign.test.ts`.
+
+**BUILT on branch `aroh-make-owner` (2026-12-22, task 6438, AROH-OPS): "Make
+owner" on People & seats.** An operator makes one member of an Aroh company an
+owner, on the Console and in the app. The act adds an owner. It never demotes
+or removes anybody.
+
+- The Console door `POST /registry/members/make-owner` takes `{org_slug,
+  member_email}`, and other fields get 422. It is operator only, at EDITOR
+  with no window. It takes `lock_org_owners` first, then calls
+  `store.make_owner`. A person who is not an active or invited member gets
+  409. A repeat answers `changed: false` and writes no audit row. A change
+  writes one `member.make_owner` row that names the operator.
+- The gateway door `POST /internal/operator/organizations/{slug}/members/
+  {email}/make-owner` is the sixth act, `member_make_owner`. It adds `owner`
+  to the roles the member holds, through `resolve_assignable_roles` and
+  `set_roles`. An unknown address is 404, and a removed or suspended member
+  is 409.
+- The act is OPT-IN. An unset `GATEWAY_OPERATOR_ACTS` keeps it off, so
+  Metorite does not change. A box must name `member_make_owner` in the list.
+- The operator BFF `POST /api/operator/members/make-owner` runs on the Aroh
+  brand only. It checks EDITOR, then writes the Console, then the app, and
+  the roster names both results.
+- Fences: `test_customer_console_member_write.py` `TestTheMakeOwnerDoor` (R8),
+  `test_operator_make_owner.py` (R8), `members/make-owner/route.test.ts` and
+  `lib/makeOwner.test.ts`.
 
 **CP-2d · Passwordless email OTP via Resend — MINTED + SLICE 1 BUILT 2026-08-22,
 SLICE 2 BUILT 2026-08-23, SLICE 2 REPAIRED (review rounds 1 and 2) 2026-08-23

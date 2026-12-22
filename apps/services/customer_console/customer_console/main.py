@@ -723,6 +723,24 @@ class MemberRemoveRequest(AdminSchemeRequest):
     new_owner_email: str | None = None
 
 
+class MakeOwnerRequest(BaseModel):
+    """The body of ``POST /registry/members/make-owner`` (task 6438).
+
+    An operator act only, so the operator names the org. The body names the
+    org and the person and nothing else.
+
+    ⚠️ **Extra fields are refused (422).** A ``role`` here would be a caller
+    who believes it chose the role, and the door writes ``owner`` only.
+    """
+
+    model_config = {"extra": "forbid"}
+
+    org_slug: str
+    #: The person who becomes an owner. The door NEVER mints an identity: an
+    #: address with no membership in the org is a 409.
+    member_email: str
+
+
 #: The longest ``organization.name`` the rename door writes. It is the
 #: gateway's ``DISPLAY_NAME_MAX``, restated here because the Console has no
 #: gateway dependency (CP-8 "Rename an organization").
@@ -8887,6 +8905,92 @@ def remove_member_admin(
         "previous_status": previous_status,
         "released": released,
         "owner_transferred_to": transferred_to,
+    }
+
+
+# ── The MAKE-OWNER door (task 6438, AROH-OPS "Make owner") ──────────────────
+#
+# An operator makes one member of an org an owner. The door ADDS an owner. It
+# never demotes or removes anybody, so the owners the org had stay owners.
+
+#: The membership statuses the make-owner door accepts. An ``invited`` person
+#: may become owner: the role holds, and the membership turns active at the
+#: first sign-in (task 6395). A ``removed`` or ``suspended`` person is not
+#: refused by accident: an admin of the org made that decision.
+_MAKE_OWNER_STATUSES = frozenset({"active", "invited"})
+
+
+@app.post("/registry/members/make-owner")
+def make_owner_operator(
+    req: MakeOwnerRequest,
+    staff: Operator,
+) -> dict[str, Any]:
+    """Make one member of one org a registry ``owner`` (task 6438).
+
+    **Operator only.** The ``Operator`` dependency admits a staff session at
+    the matrix rank of the other member doors (EDITOR, no window), or the
+    break-glass token. No deployment key reaches this door. The operator
+    names the org by ``org_slug``, as at ``POST /billing/seats``.
+
+    **The write.** :func:`store.make_owner`, the one registry role writer
+    besides the founder INSERT. It writes one row and touches no other owner.
+
+    **The lock.** :func:`store.lock_org_owners` goes first, before the status
+    read, as at the remove door. So a removal of this person, or a hand-on,
+    cannot run between the read and the write.
+
+    **The answers.**
+
+    * Unknown org: 404. A ``deleted`` org: 403, because it holds no members.
+    * No membership in the org, or a ``removed`` or ``suspended`` one: 409,
+      and nothing is written.
+    * Already ``owner``: 200 ``{"changed": false}``, and no audit row.
+    * Else: 200 ``{"changed": true}``, and one ``member.make_owner`` audit row
+      that names the operator (``staff.actor``).
+    """
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, req.org_slug)
+        store.lock_org_owners(conn, org_id=org_id)
+
+        state = conn.execute(
+            text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
+        ).scalar_one()
+        if not capabilities_of(state).data_retained:
+            raise HTTPException(
+                status_code=403,
+                detail=f"organization is {state}; it holds no members",
+            )
+
+        identity_id = store.identity_id_for_email(conn, email=req.member_email)
+        status = (
+            None
+            if identity_id is None
+            else store.membership_status(conn, org_id=org_id, identity_id=identity_id)
+        )
+        if identity_id is None or status not in _MAKE_OWNER_STATUSES:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{req.member_email} is not an active or invited member of "
+                    f"{req.org_slug}; nothing was changed"
+                ),
+            )
+
+        changed = store.make_owner(conn, org_id=org_id, identity_id=identity_id)
+        if changed:
+            _audit(
+                conn,
+                org_id,
+                "member.make_owner",
+                {"email": req.member_email, "status": status},
+                actor=staff.actor,
+            )
+
+    return {
+        "email": req.member_email,
+        "role": "owner",
+        "status": status,
+        "changed": changed,
     }
 
 

@@ -1,4 +1,4 @@
-"""The operator door — five acts on the tenant plane, all staff-only.
+"""The operator door — six acts on the tenant plane, all staff-only.
 
 1. **Organization purge (CP-2g).** ``DELETE /internal/operator/organizations/
    {slug}`` destroys every tenant-plane row an organization owns. Since WS-17
@@ -30,6 +30,13 @@
    ``provision_member``, the one member writer of the in-app invite. "Assign
    seat" on the operator console calls it after the Console seated the
    person, so one operator act lets the person in.
+
+6. **Make owner (task 6438, AROH-OPS).** ``POST /internal/operator/
+   organizations/{slug}/members/{email}/make-owner`` adds the ``owner`` role
+   to one member. The roles the member holds stay. It writes through
+   ``resolve_assignable_roles`` and ``set_roles``, the seam of
+   ``PUT /admin/members/{email}/roles``. The act is OPT-IN: an unset
+   ``GATEWAY_OPERATOR_ACTS`` does not allow it, so Metorite does not change.
 
 The operator console's BFF is the ONLY intended caller. It holds
 ``GATEWAY_OPERATOR_TOKEN`` server-side (the ``CUSTOMER_CONSOLE_OPERATOR_TOKEN``
@@ -94,12 +101,15 @@ from gateway.routes.admin._common import (
     invalidate_for,
     provision_member,
     record_admin_change,
+    resolve_assignable_roles,
     roles_for_user,
+    set_roles,
 )
 from gateway.routes.admin.members import (
     PurgeResult,
     purge_member_rows,
     remove_member_rows,
+    sync_legacy_role,
 )
 from gateway.routes.admin.organization import clean_display_name, rename_org_row
 from gateway.routes.email.memory_purge import RECORD_DETACHED_PURGES_SQL
@@ -171,17 +181,26 @@ _LINK_RE = re.compile(r"(?:\A|/f/)([A-Za-z0-9_-]{43})(?:\Z|[/?#])")
 
 
 #: The acts of the operator door. ``GATEWAY_OPERATOR_ACTS`` names the acts
-#: that one deployment allows (task 6348). Unset or blank allows every act, so
-#: Metorite does not change. Aroh leaves ``purge`` out of the list.
+#: that one deployment allows (task 6348). Unset or blank allows every act
+#: except the opt-in acts below, so Metorite does not change. Aroh leaves
+#: ``purge`` out of the list.
 OPERATOR_ACTS = frozenset(
-    {"purge", "rename", "form_find", "form_read", "form_close", "member_add", "member_remove"}
+    {"purge", "rename", "form_find", "form_read", "form_close", "member_add",
+     "member_remove", "member_make_owner"}
 )
+
+#: The acts that only an explicit ``GATEWAY_OPERATOR_ACTS`` entry allows
+#: (task 6438). An unset or blank list keeps them OFF. ``member_make_owner``
+#: gives a person the tenant ``owner`` role, and before this act no operator
+#: door could give a role. So a deployment that did not name it keeps the
+#: doors it had.
+OPT_IN_ACTS = frozenset({"member_make_owner"})
 
 
 def _operator_act_enabled(act: str) -> bool:
     raw = os.environ.get("GATEWAY_OPERATOR_ACTS", "").strip()
     if not raw:
-        return True
+        return act not in OPT_IN_ACTS
     return act in {a.strip() for a in raw.split(",") if a.strip()}
 
 
@@ -571,15 +590,16 @@ _ADD_DOOR_ROLES = ["member"]
 
 
 def _operator_context() -> UserContext:
-    """The acting context of the add door, for ``provision_member`` only.
+    """The acting context of the add and make-owner doors, for the rank check.
 
-    ``provision_member`` asks :func:`resolve_assignable_roles` whether the
-    caller outranks the roles it hands out. The operator is not a member, so
-    an ordinary context has no rank and could not give even ``member``. This
-    context holds ``*`` so that the rank check passes. It is safe because the
-    door alone chooses the roles: ``member`` for a new person, and the roles
-    the person already holds for an invited one. The body cannot name a role
-    (``MemberSeat`` forbids it). The context never leaves this module.
+    :func:`resolve_assignable_roles` asks whether the caller outranks the
+    roles it hands out. The operator is not a member, so an ordinary context
+    has no rank and could not give even ``member``. This context holds ``*``
+    so that the rank check passes. It is safe because the door alone chooses
+    the roles. The add door gives ``member`` to a new person, and the roles
+    the person already holds to an invited one. The make-owner door gives the
+    roles the person holds plus ``owner`` (task 6438). No body can name a role.
+    The context never leaves this module.
     """
     return UserContext(
         email=_OPERATOR_ACTOR,
@@ -804,3 +824,94 @@ async def remove_organization_member(
         gmail_addresses={p.email_address or "" for p in plans if p.provider == "gmail"})
     return PurgeResult(email=member["email"], deleted=deleted,
                        kept=kept, mailboxes=mailboxes).model_dump()
+
+
+#: The role that the make-owner door adds. It is the only role this door
+#: writes, and the body cannot name another one.
+_OWNER_ROLE = "owner"
+
+
+@router.post("/organizations/{slug}/members/{email}/make-owner")
+async def make_organization_owner(
+    slug: str,
+    email: str,
+    x_operator_token: Annotated[
+        str | None, Header(alias="X-Operator-Token")
+    ] = None,
+) -> dict[str, Any]:
+    """Add the ``owner`` role to one member of one organization (task 6438).
+
+    The operator console calls it after the Customer Console made the same
+    person a registry owner (``POST /registry/members/make-owner``). The BFF
+    writes the registry half itself, with its own operator credential, as
+    at the other member doors (module docstring).
+
+    **The seam.** ``resolve_assignable_roles``, then ``set_roles``, then
+    ``sync_legacy_role``: the role write of ``PUT /admin/members/{email}/
+    roles``. The door asks for the roles the member holds now PLUS
+    ``owner``, so the write is additive. It removes no role, and it touches
+    no other member, so every owner of the org stays an owner.
+
+    **The answers.**
+
+    * The act is not in ``GATEWAY_OPERATOR_ACTS``: 403. An unset list keeps
+      this act OFF (``OPT_IN_ACTS``).
+    * An unknown slug: 404. An address with no row in that org: 404.
+    * A ``removed`` or ``suspended`` member: 409, and nothing is written. An
+      admin of the org made that decision.
+    * A member that holds ``owner`` now: 200 ``{"changed": false}``, and no
+      audit entry.
+    * Else: 200 ``{"changed": true}``, with the roles after the write. An
+      ``invited`` member takes the role too, and the first sign-in makes the
+      membership active (task 6395).
+
+    The org comes from the PATH slug (R11), through ``_member_door_org_id``.
+    The request has no body, so no role and no tenant come from the caller.
+    """
+    _require_operator_token(x_operator_token, "member_make_owner")
+    addr = (email or "").strip().lower()
+    if "@" not in addr:
+        raise HTTPException(status_code=400, detail="A valid email is required.")
+
+    org_id = await _member_door_org_id(slug)
+    if org_id is None:
+        raise HTTPException(status_code=404, detail=f"no organization {slug!r}")
+
+    async with _tenant_session(org_id) as db:
+        member = await find_member(db, org_id, addr)
+        if member is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"{addr} is not a member of this organization",
+            )
+        if member["status"] in _HELD_BACK_STATUSES:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "reason": f"member_{member['status']}",
+                    "status": member["status"],
+                    "message": (
+                        f"{member['email']} is {member['status']} in this "
+                        "organization. An admin of the organization must "
+                        "reinstate them in the app first. Nothing was changed."
+                    ),
+                },
+            )
+        before = await roles_for_user(db, member["id"])
+        if _OWNER_ROLE in before:
+            return {"email": member["email"], "changed": False,
+                    "status": member["status"], "roles": before}
+        role_ids = await resolve_assignable_roles(
+            db, org_id, [*before, _OWNER_ROLE], _operator_context())
+        await set_roles(db, member["id"], role_ids, _OPERATOR_ACTOR)
+        await sync_legacy_role(db, member["id"], role_ids)
+        roles = await roles_for_user(db, member["id"])
+
+    invalidate_for(member["email"])
+    _log.warning("operator_member_made_owner", slug=slug, email=member["email"],
+                 roles=roles)
+    record_admin_change(_OPERATOR_ACTOR, "org.member_made_owner",
+                        f"user:{member['email']}", organization_id=org_id,
+                        roles=roles, previous_roles=before, via="operator")
+    return {"email": member["email"], "changed": True,
+            "status": member["status"], "roles": roles}

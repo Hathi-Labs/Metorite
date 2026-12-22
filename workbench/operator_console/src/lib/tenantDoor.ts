@@ -26,8 +26,11 @@
 //      seats them by email (task 6348, Ishaan, 2026-12-15). A seat with no
 //      membership left the person at the no-company screen of the app.
 //
+//   6. `makeTenantOwner` adds the `owner` role to one member (task 6438,
+//      AROH-OPS "Make owner"). The member keeps the roles they hold.
+//
 // Everything else the console does stays Console-only (CP-8's "no
-// per-deployment round trip" rule). A sixth gateway act added here is a
+// per-deployment round trip" rule). A seventh gateway act added here is a
 // defect until a spec says otherwise.
 
 import type { ConsoleResult, FetchLike } from "./console";
@@ -168,6 +171,41 @@ export async function addTenantMember(
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ email }),
+    },
+  );
+  return { status: res.status, body: await res.text() };
+}
+
+// POST the owner role onto one member of the tenant plane (task 6438). The
+// same two tokens as the acts above. The slug and the address go in the
+// PATH, because the gateway takes the tenant from the path. There is no body,
+// so no role comes from this console: the gateway adds `owner` and keeps the
+// roles the member holds. A repeat answers `changed: false`, so a retry is
+// safe. An unset `GATEWAY_OPERATOR_ACTS` keeps the act off (403).
+//
+// Fails CLOSED when unconfigured, before any request.
+export async function makeTenantOwner(
+  slug: string,
+  email: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> {
+  const env = deps.env ?? readTenantDoorEnv();
+  if (!env.url || !env.internalToken || !env.operatorToken) {
+    throw new TenantDoorUnconfigured(
+      "the gateway URL, internal token and operator-door token must all be " +
+        "set server-side before the operator console can make an owner",
+    );
+  }
+  const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  const res = await fetchImpl(
+    `${env.url}/internal/operator/organizations/${encodeURIComponent(slug)}` +
+      `/members/${encodeURIComponent(email)}/make-owner`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.internalToken}`,
+        "X-Operator-Token": env.operatorToken,
+      },
     },
   );
   return { status: res.status, body: await res.text() };
