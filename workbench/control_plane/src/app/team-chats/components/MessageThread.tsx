@@ -301,7 +301,7 @@ export default function MessageThread({
           ) : null}
           {items.map((item) => {
             if (item.kind === "day") return <DayLine key={item.key} label={item.label} />;
-            if (item.kind === "hole") return <HoleLine key={item.key} words={holeLine(item.hole)} />;
+            if (item.kind === "hole") return <HoleLine key={item.key} words={holeLine(item.hole, undefined, item.times)} />;
             if (item.kind === "note") {
               return (
                 <div key={item.key} ref={attach(item.message.id)} data-message={item.message.id} className="rounded-md">

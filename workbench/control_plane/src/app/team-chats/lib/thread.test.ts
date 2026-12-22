@@ -146,12 +146,17 @@ describe("where messages may be missing (TC-8a)", () => {
     expect(items[2]).toMatchObject({ hole: hole(9, 11, 0, 12) });
   });
 
-  it("holes with no message between them show as one line, from the first to the last", () => {
+  it("holes with no message between them show as one line that counts them", () => {
     const items = threadItems([msg({ sent_at: local(9, 10) }), msg({ sent_at: local(9, 20) })], NOW, [
       hole(9, 15, 0), hole(9, 11, 0, 13), hole(9, 12, 0),
     ]);
     expect(kinds(items)).toEqual(["day", "run", "hole", "run"]);
-    expect(items[2]).toMatchObject({ hole: { from: local(9, 11), to: local(9, 15) } });
+    expect(items[2]).toMatchObject({ hole: { from: local(9, 11), to: local(9, 15) }, times: 2 });
+  });
+
+  it("holes that touch are one hole", () => {
+    const items = threadItems([], NOW, [hole(9, 11, 0, 12), hole(9, 12, 0, 13), hole(9, 11, 30)]);
+    expect(items).toMatchObject([{ hole: { from: local(9, 11), to: local(9, 13) }, times: 1 }]);
   });
 
   it("a hole after the newest message, and one in a group with no message, still show", () => {

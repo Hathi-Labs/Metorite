@@ -77,8 +77,8 @@ export type ThreadItem =
   | { kind: "day"; key: string; label: string }
   /** A line of WhatsApp itself, such as "Arun added Meena". */
   | { kind: "note"; key: string; message: ChatMessage }
-  /** A time in which messages may be missing (TC-8a). */
-  | { kind: "hole"; key: string; hole: Hole }
+  /** `times` holes, apart from each other, in one time (TC-8a). */
+  | { kind: "hole"; key: string; hole: Hole; times: number }
   /** The messages of one person in a row. */
   | { kind: "run"; key: string; sender: string; messages: ChatMessage[] };
 
@@ -87,12 +87,19 @@ export const NO_NAME = "Someone";
 
 const ms = (iso: string) => new Date(iso).getTime();
 
-/** The holes that start before one message and after the one above it, as one hole. */
-function oneHole(holes: readonly Hole[]): Hole {
-  return holes.reduce((a, b) => ({
-    from: ms(b.from) < ms(a.from) ? b.from : a.from,
-    to: ms(b.to) > ms(a.to) ? b.to : a.to,
-  }));
+/**
+ * The holes between two messages as one time, and how many there are. Two that
+ * touch count as one. The count matters: a quiet group with two short holes in
+ * a week did not lose a week. *holes* holds one or more, by start.
+ */
+function oneHole(holes: readonly Hole[]): { hole: Hole; times: number } {
+  let { from, to } = holes[0];
+  let times = 1;
+  for (const next of holes.slice(1)) {
+    if (ms(next.from) > ms(to)) times += 1;
+    if (ms(next.to) > ms(to)) to = next.to;
+  }
+  return { hole: { from, to }, times };
 }
 
 /**
@@ -111,8 +118,8 @@ export function threadItems(
     const here: Hole[] = [];
     while (left.length > 0 && ms(left[0].from) < until) here.push(left.shift()!);
     if (here.length > 0) {
-      const hole = oneHole(here);
-      out.push({ kind: "hole", key: `hole-${hole.from}`, hole });
+      const { hole, times } = oneHole(here);
+      out.push({ kind: "hole", key: `hole-${hole.from}`, hole, times });
     }
   };
   for (const m of messages) {
