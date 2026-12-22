@@ -142,7 +142,8 @@ def features_hash(user: Any) -> str:
     (LOOP-4a, ``state.learn_allowed``). While ``ASSISTANT_PROFILE_CONCERNS_ORGS``
     lists it, ``concerns=1`` joins it too (PZ-57, ``state.concerns_on``).
     While ``STUDIO_RUN_AS_CONSENT_ORGS`` lists it, ``run_as_consent=1`` joins
-    it too (STU-B6c-3b)."""
+    it too (STU-B6c-3b). While ``EMAIL_APPROVAL_ASK_ORGS`` lists it,
+    ``approval=1`` joins it too (APR-4, ``approval_ask.approval_ask_on``)."""
     from acb_auth.permissions import FEATURES
     from gateway.routes.shell import needs
     from gateway.routes.shell.intent import ADMIN_PERMISSION
@@ -192,6 +193,14 @@ def features_hash(user: Any) -> str:
         # flip of STUDIO_RUN_AS_CONSENT_ORGS misses at once. Only for a listed
         # org, so the key of every other org keeps its bytes.
         held.append("run_as_consent=1")
+    from gateway.routes.email.automation.approval_ask import approval_ask_on
+
+    if approval_ask_on(getattr(user, "organization_id", None)):
+        # APR-4 (email_app_master_plan.md §26.4 items 1 to 4): the flag moves
+        # the read order, the why line and the weight of the needs_reply
+        # cards, so a flip of EMAIL_APPROVAL_ASK_ORGS misses at once. Only for
+        # a listed org, so the key of every other org keeps its bytes.
+        held.append("approval=1")
     return hashlib.sha256(",".join(held).encode("utf-8")).hexdigest()[:16]
 
 
