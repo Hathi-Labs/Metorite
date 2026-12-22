@@ -26,7 +26,8 @@ Rules that must stay true:
   them, and a test holds the body against it.
 * **The line-off setting fails closed.** ``team_digest_line_off`` comes from
   ``routes/shell/prefs.digest_lines_off``. A member who set it has no line.
-  When that read fails, the body holds no line at all.
+  That read runs under a SAVEPOINT. When it fails, the body holds no line
+  and says ``withheld``, and the caller's transaction stays usable.
 * **Two rules come from the pulse, and neither is written again here.**
   "Focus" is ``analytics_pulse._FOCUS_WHEN``: in progress, or due today or
   tomorrow, on the UTC calendar. "Blocked" is ``analytics.blocked_clause``.
@@ -36,8 +37,11 @@ Rules that must stay true:
   beside RLS. The module opens no connection, and it takes no org from an
   argument (R5).
 
-The days are UTC days, as in the pulse. The working days are the org's own
-week and holidays (``work_schedule.works_on``), with no per-person schedule.
+The days are UTC days, as in the pulse. The read compares ``completed_at``
+on the UTC calendar, so CH-TEAM-3b must pass the org's local date as *day*,
+from the ``default_timezone`` of the policy. The working days are the org's
+own week and holidays (``work_schedule.works_on``), with no per-person
+schedule.
 
 Fences: ``tests/unit/test_team_digest.py`` (hermetic) and
 ``tests/unit/test_team_digest_r8.py`` (R8).
@@ -105,7 +109,9 @@ def _rows_sql() -> str:
 
     The three flags are columns, so one row can be in two sections. "Done"
     is a task in the ``done`` category whose ``completed_at`` falls on a UTC
-    day from ``:since`` up to the day before ``:today``.
+    day from ``:since`` up to the day before ``:today``. On a Monday that
+    span holds the weekend too. The days are UTC days. The caller gives the
+    org's local date as ``:today`` (CH-TEAM-3b).
     """
     from gateway.routes.projects.analytics import blocked_clause
     from gateway.routes.projects.analytics_pulse import _FOCUS_WHEN
@@ -155,9 +161,9 @@ def _section(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {"count": len(rows), "items": rows[:ITEMS_MAX]}
 
 
-def _empty(day: date, since: date | None) -> dict[str, Any]:
+def _empty(day: date, since: date | None, *, withheld: bool = False) -> dict[str, Any]:
     return {"day": day.isoformat(), "since": since.isoformat() if since else None,
-            "lines": [], "partial": False}
+            "lines": [], "partial": False, "withheld": withheld}
 
 
 async def _private_projects(db: Any, projects: Iterable[str]) -> set[str]:
@@ -174,13 +180,19 @@ async def team_digest_body(
 
     *scope* is the ``channel_read_scope`` of the run (CH-TEAM-1b). *people*
     are member addresses, from the audience of the channel. An address that
-    is not an active member of the bound org gets no line. *day* is the UTC
-    day of the post.
+    is not an active member of the bound org gets no line. *day* is the date
+    of the post. The read uses it as a UTC day, so CH-TEAM-3b gives the
+    org's local date (the ``default_timezone`` of the policy).
 
-    The body is ``{day, since, lines, partial}``. Each line is ``{person,
-    name, done, focus, blocked}``, and each section is ``{count, items}``.
-    A scope that reads no task gives no line. ``partial`` is True when the
-    read reached :data:`MAX_ROWS`.
+    The body is ``{day, since, lines, partial, withheld}``. Each line is
+    ``{person, name, done, focus, blocked}``, and each section is ``{count,
+    items}``. A scope that reads no task gives no line. ``partial`` is True
+    when the read reached :data:`MAX_ROWS`.
+
+    ``withheld`` is True when the read of the line-off setting failed. The
+    body then holds no line. ⚠️ CH-TEAM-3b must skip the post when
+    ``withheld`` is True. An empty ``lines`` with ``withheld`` False means
+    "nothing to say", and a withheld body does not.
     """
     from gateway.routes.projects.core import (
         CLOSING_CATEGORIES,
@@ -197,10 +209,13 @@ async def team_digest_body(
     if not wanted:
         return _empty(day, None)
     try:
-        off = await digest_lines_off(db, wanted)
-    except Exception as exc:  # a fault hides each line
+        # A SAVEPOINT: a failed read rolls back to it, so the caller's
+        # transaction stays usable (the shape of ``brief/run._block``).
+        async with db.begin_nested():
+            off = await digest_lines_off(db, wanted)
+    except Exception as exc:  # a fault hides each line, and says so
         logger.warning("team_digest.prefs_read_failed", extra={"error": type(exc).__name__})
-        return _empty(day, None)
+        return _empty(day, None, withheld=True)
     wanted = [w for w in wanted if w not in off]
     if not wanted:
         return _empty(day, None)
@@ -251,4 +266,4 @@ async def team_digest_body(
         for w in wanted
     ]
     return {"day": day.isoformat(), "since": since.isoformat(), "lines": lines,
-            "partial": len(rows) >= MAX_ROWS}
+            "partial": len(rows) >= MAX_ROWS, "withheld": False}

@@ -374,6 +374,7 @@ class TestHidePushDetails:
         [(other_sql, other)] = [w for w in _writes(fake) if "pkey" not in w[1]]
         assert "lower(user_id) = lower(:uid)" in other_sql and "user_id <> :uid" in other_sql
         assert json.loads(other["pval"]) is value
+        assert other["okey"] == "hide_push_details"
         # The other keys stay in the answer.
         assert res.json()["corrections"] == ["Acme mail never needs me"]
         fake.row = {"hide_push_details": value}
@@ -586,6 +587,31 @@ class TestTeamDigestLineOff:
         fake.row = {"team_digest_line_off": value}
         assert _client(_user()).get("/shell/feed/prefs").json() == {
             "team_digest_line_off": value}
+
+    @pytest.mark.parametrize("value", [True, False])
+    def test_the_write_goes_to_each_other_spelling(self, fake: _FakeDB, value: bool) -> None:
+        """Review P2-1: the read takes the union of every spelling, so a
+        ``true`` under ``Ana@`` outvotes a ``false`` under ``ana@``. The write
+        puts the value under each other spelling first, in the bound org."""
+        res = _put({"key": "team_digest_line_off", "value": value},
+                   _user("Ana@Alpha.example"))
+        assert res.status_code == 200, res.text
+        writes = _writes(fake)
+        [(other_sql, other)] = [w for w in writes if "pkey" not in w[1]]
+        assert other_sql.startswith("UPDATE user_settings")
+        assert "lower(user_id) = lower(:uid)" in other_sql and "user_id <> :uid" in other_sql
+        assert "ARRAY[CAST(:okey AS text)]" in other_sql
+        assert "organization_id = CAST(NULLIF(current_setting('app.tenant_id'" in other_sql
+        assert other == {"uid": "Ana@Alpha.example", "okey": "team_digest_line_off",
+                         "pval": json.dumps(value)}
+        # The other spellings go first, so two PUTs cannot deadlock.
+        assert writes.index((other_sql, other)) == 0
+
+    @pytest.mark.parametrize("key, value", [("mutes", ["overdue"]), ("block_notify", True)])
+    def test_another_key_writes_one_row_only(self, fake: _FakeDB, key: str,
+                                             value: Any) -> None:
+        assert _put({"key": key, "value": value}).status_code == 200
+        assert not [w for w in _writes(fake) if w[0].startswith("UPDATE")]
 
     @pytest.mark.parametrize("value", [1, 0, "true", "false", None, [], {}])
     def test_the_write_takes_a_strict_boolean(self, fake: _FakeDB, value: Any) -> None:

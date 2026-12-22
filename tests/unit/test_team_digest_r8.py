@@ -282,7 +282,7 @@ async def test_r8_the_digest_of_a_team(ns) -> None:
     assert [t["id"] for t in ben["done"]["items"]] == [ns.t_done]
     assert ben["done"]["count"] == 1
     assert [t["id"] for t in _line(body, ns.carl)["focus"]["items"]] == [ns.t_carl]
-    assert body["partial"] is False
+    assert body["partial"] is False and body["withheld"] is False
 
 
 @_DB_GATE
@@ -347,6 +347,61 @@ async def test_dw3_a_member_with_the_line_off_has_no_line(ns) -> None:
                v=json.dumps({"team_digest_line_off": "true"}))
     _, body = await _digest(ns)
     assert [x["person"] for x in body["lines"]] == [ns.asha, ns.carl]
+
+
+@_DB_GATE
+async def test_dw3_the_line_comes_back_when_turned_on_under_the_other_spelling(ns) -> None:
+    """Review P2-1: Ben turns his line off as ``Ben@``, then on again as
+    ``ben@``. The read takes the union of every spelling, so the write of
+    ``false`` must reach the row of ``Ben@`` too. His line shows again."""
+    from gateway.routes.shell import prefs
+
+    spelled = ns.ben.replace("ben", "Ben")
+    assert spelled != ns.ben and spelled.lower() == ns.ben
+
+    async def _write(who: str, value: bool) -> Any:
+        async def _run(db: Any) -> Any:
+            return await prefs._write(db, who, "team_digest_line_off", value)
+
+        return await _in(ns, _run)
+
+    await _write(spelled, True)
+    _, body = await _digest(ns)
+    assert ns.ben not in [x["person"] for x in body["lines"]]
+    await _write(ns.ben, False)
+    _, body = await _digest(ns)
+    assert [x["person"] for x in body["lines"]] == [ns.asha, ns.ben, ns.carl]
+    assert [t["id"] for t in _line(body, ns.ben)["done"]["items"]] == [ns.t_done]
+    with ns.p.admin_engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT user_id, my_day_prefs -> 'team_digest_line_off' FROM user_settings "
+            "WHERE lower(user_id) = :u"), {"u": ns.ben}).all()
+    assert dict((r[0], r[1]) for r in rows) == {spelled: False, ns.ben: False}
+
+
+@_DB_GATE
+async def test_r8_a_prefs_fault_leaves_the_transaction_usable(ns, monkeypatch) -> None:
+    """Review P2-2: the read of the line-off setting fails in Postgres. The
+    body says ``withheld`` with no line, and the caller's transaction still
+    runs the next statement. With no SAVEPOINT, Postgres aborts it."""
+    from gateway.routes.shell import prefs
+
+    monkeypatch.setattr(prefs, "_DIGEST_PREFS_SQL",
+                        "SELECT lower(user_id) AS member, my_day_prefs FROM user_settings "
+                        "WHERE organization_id = {org} "
+                        "AND CAST(array_length(CAST(:uids AS text[]), 1) / 0 AS int) = 1")
+
+    async def _run(db: Any) -> tuple[dict, Any]:
+        scope = await channel_read_scope(db, ns.channel, ns.asha)
+        body = await team_digest_body(db, scope, [ns.asha, ns.ben], DAY)
+        after = (await db.execute(text(
+            "SELECT count(*) FROM pm_tasks WHERE id = CAST(:t AS uuid)"),
+            {"t": ns.t_focus})).scalar()
+        return body, after
+
+    body, after = await _in(ns, _run)
+    assert body["withheld"] is True and body["lines"] == []
+    assert after == 1
 
 
 @_DB_GATE

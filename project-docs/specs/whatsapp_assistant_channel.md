@@ -3064,11 +3064,13 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 
 #### CH-TEAM-3. The daily standup and other group digests (task 2444)
 
-**Status: CH-TEAM-3a BUILT (2026-12-22, task 6434), dark, with no caller.** `gateway/team_channels/digest.py` gives one line for each person. The line holds the tasks done since the last working day of the org, the focus tasks and the blocked tasks. Focus and blocked are the rules of the pulse, called and not copied. The days are UTC days. The timer, the template and the post are CH-TEAM-3b.
+**Status: CH-TEAM-3a BUILT (2026-12-22, task 6434), dark, with no caller.** `gateway/team_channels/digest.py` gives one line for each person. The line holds the tasks done since the last working day of the org, the focus tasks and the blocked tasks. Focus and blocked are the rules of the pulse, called and not copied. The timer, the template and the post are CH-TEAM-3b.
 
+- The days are UTC days. CH-TEAM-3b passes the org's local date as `day`, from the `default_timezone` of the policy.
 - The read uses `ChannelReadScope.projects` and `scope.task_row`, and not the reader's own read. A project of a private tree is out.
 - Each count comes from the rows that pass.
-- `routes/shell/prefs.py` takes the key `team_digest_line_off`. A read error of the key hides each line.
+- `routes/shell/prefs.py` takes the key `team_digest_line_off`. A write puts the value under each spelling of the address.
+- The read of the key runs under a SAVEPOINT. A read error hides each line, and the body says `withheld`. CH-TEAM-3b must skip the post when `withheld` is true.
 
 **Status.** Audited 2026-12-22 (spec-auditor, Opus): NO-GO on the first text, and HIGH tier. This text holds the split of the audit. Two owner decisions are open on task 2444 (see "Open questions"). CH-TEAM-3a does not depend on them.
 
@@ -3101,7 +3103,7 @@ An Opus audit gave the first draft NO-GO on 2026-12-10. This block answers its f
 
 **CH-TEAM-3a. The digest read (task 6434).**
 
-- `team_digest_body(db, scope, people, day)` in `gateway/team_channels/digest.py`. For each person, it reads the tasks done on the working day before `day`, today's focus, and the blocked tasks.
+- `team_digest_body(db, scope, people, day)` in `gateway/team_channels/digest.py`. For each person, it reads the tasks done, today's focus and the blocked tasks. "Done" starts at the start of the org's last working day before `day`, and it stops at the start of `day`. On a Monday, "done" holds the weekend too.
 - Each task row passes `scope.task_row` (`channel_read_scope`) first. The read counts again over the rows that pass (D-CHT-4).
 - The output holds no `pill`, `status`, `needs_help` or `help_reasons` key.
 - The key `team_digest_line_off` joins `PREF_KEYS`. Its reader fails closed: a `true` hides the line.

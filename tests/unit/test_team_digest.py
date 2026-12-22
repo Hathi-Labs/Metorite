@@ -26,12 +26,15 @@ Mutation table (R7). The build ran each mutation (2026-12-22).
 | M2 | ``team_digest_body`` keeps the projects of a private tree | ``test_dw1_a_task_in_a_private_tree_never_shows`` |
 | M3 | ``team_digest_body`` keeps the line of a member with the line off | ``test_dw3_a_member_with_the_line_off_has_no_line`` |
 | M4 | the prefs fault falls through to a body with lines | ``test_dw3_a_fault_of_the_prefs_read_hides_each_line`` |
+| M5 | the prefs fault returns a body with no ``withheld`` mark | ``test_dw3_a_fault_of_the_prefs_read_hides_each_line`` |
+| M6 | the prefs read runs with no SAVEPOINT | ``test_dw3_a_fault_of_the_prefs_read_hides_each_line``, and the R8 ``test_r8_a_prefs_fault_leaves_the_transaction_usable`` |
 """
 
 from __future__ import annotations
 
 import ast
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -105,11 +108,29 @@ class _FakeDB:
         self.private = private
         self.prefs_fail = prefs_fail
         self.sql: list[tuple[str, dict[str, Any]]] = []
+        #: The events of each SAVEPOINT: ``open``, ``release`` or ``rollback``.
+        self.savepoints: list[str] = []
+        self._depth = 0
+
+    @asynccontextmanager
+    async def begin_nested(self):
+        self.savepoints.append("open")
+        self._depth += 1
+        try:
+            yield self
+        except BaseException:
+            self.savepoints.append("rollback")
+            raise
+        else:
+            self.savepoints.append("release")
+        finally:
+            self._depth -= 1
 
     async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _Result:
         sql, p = str(stmt), dict(params or {})
         self.sql.append((sql, p))
         if "FROM user_settings" in sql:
+            self.prefs_in_savepoint = self._depth > 0
             if self.prefs_fail:
                 raise RuntimeError("database away")
             return _Result(self.prefs)
@@ -201,11 +222,31 @@ async def test_dw3_a_member_with_the_line_off_has_no_line() -> None:
 
 
 async def test_dw3_a_fault_of_the_prefs_read_hides_each_line() -> None:
-    """Done-when 3, the fault: no line, and no task read after the fault."""
+    """Done-when 3, the fault: no line, and no task read after the fault.
+    The body says ``withheld``, so CH-TEAM-3b can tell it from "nothing to
+    say" and skip the post (review P2-2). The read ran in a SAVEPOINT, and
+    the fault rolled back to it."""
     db = _FakeDB(tasks=[_task(ANA, P1, "Ana work", focus=True)], prefs_fail=True)
     body = await team_digest_body(db, _scope(), [ANA, BEN], DAY)
     assert body["lines"] == []
+    assert body["withheld"] is True
     assert db.task_reads() == []
+    assert db.prefs_in_savepoint is True
+    assert db.savepoints == ["open", "rollback"]
+
+
+async def test_a_body_with_no_fault_is_not_withheld() -> None:
+    """An empty body of a good read is "nothing to say", not withheld."""
+    db = _FakeDB(tasks=[_task(ANA, P1, "Ana work", focus=True)])
+    body = await team_digest_body(db, _scope(), [ANA], DAY)
+    assert body["withheld"] is False and body["lines"]
+    assert db.prefs_in_savepoint is True
+    assert db.savepoints == ["open", "release"]
+    everyone_off = _FakeDB(prefs=[(ANA, {"team_digest_line_off": True})])
+    body = await team_digest_body(everyone_off, _scope(), [ANA], DAY)
+    assert body["lines"] == [] and body["withheld"] is False
+    body = await team_digest_body(_FakeDB(), _scope(reason="no_policy"), [ANA], DAY)
+    assert body["lines"] == [] and body["withheld"] is False
 
 
 async def test_dw4_the_body_holds_no_label_key() -> None:

@@ -45,8 +45,9 @@ later``            (CE-10h, task 5908): a list of ``provider:address``, 20 at
 line_off``         §19.3 CH-TEAM-3, Q-CHT-5). True leaves the member's own
                    line out of each team digest. The digest reads it through
                    :func:`digest_lines_off`. One truthy value under any
-                   spelling of the address hides the line, and a read error
-                   hides each line. It never changes the feed.
+                   spelling of the address hides the line, so a write puts
+                   the value under each spelling. A read error hides each
+                   line. It never changes the feed.
 =================  ==========================================================
 
 A kind is a row of ``feed_rank.BASE``, the one table of the feed's kinds.
@@ -438,20 +439,27 @@ _HIDE_ANY_CASE_SQL = (
 )
 
 
-#: The hide switch WRITTEN under every OTHER spelling of the address (task
-#: 1209). The read above fails closed on any ``true``, so a stale ``true``
-#: under another spelling kept the details hidden after the member turned the
-#: switch off. The own row is written by ``_write``. The shape is EA-6i's
-#: ``_SET_ALL_SQL``. It runs first, so two PUTs of two spellings wait on each
-#: other in one order and cannot deadlock.
-_SET_HIDE_OTHER_SPELLINGS_SQL = (
+#: A switch WRITTEN under every OTHER spelling of the address (task 1209).
+#: The read of the switch fails closed on any ``true``, so a stale ``true``
+#: under another spelling kept the switch on after the member turned it off.
+#: The key is the bind ``:okey``, one of :data:`_ALL_SPELLINGS_KEYS`. The own
+#: row is written by ``_write``. The shape is EA-6i's ``_SET_ALL_SQL``. It
+#: runs first, so two PUTs of two spellings wait on each other in one order
+#: and cannot deadlock.
+_SET_OTHER_SPELLINGS_SQL = (
     "UPDATE user_settings SET my_day_prefs = jsonb_set("
     "CASE WHEN jsonb_typeof(my_day_prefs) = 'object' "
     "THEN my_day_prefs ELSE CAST('{{}}' AS jsonb) END, "
-    "ARRAY['hide_push_details'], CAST(:pval AS jsonb), true), updated_at = now() "
+    "ARRAY[CAST(:okey AS text)], CAST(:pval AS jsonb), true), updated_at = now() "
     "WHERE organization_id = {org} AND lower(user_id) = lower(:uid) "
     "AND user_id <> :uid"
 )
+
+#: The keys whose read takes the union of every spelling, so a write puts the
+#: value under each spelling (task 1209). ``hide_push_details`` reads through
+#: :func:`hide_push_details` (RE-9b), and ``team_digest_line_off`` through
+#: :func:`digest_lines_off` (CH-TEAM-3a).
+_ALL_SPELLINGS_KEYS = frozenset({"hide_push_details", "team_digest_line_off"})
 
 
 async def hide_push_details(db: Any, member: str) -> bool:
@@ -593,12 +601,12 @@ async def _write(db: Any, uid: str, key: str, value: Any) -> Any:
     from sqlalchemy import text
 
     params: dict[str, Any] = {"uid": uid, "pkey": key, "pval": json.dumps(value)}
-    if key == "hide_push_details":
+    if key in _ALL_SPELLINGS_KEYS:
         from gateway.routes.tasks.settings import _BOUND_ORG as _org
 
         await db.execute(
-            text(_SET_HIDE_OTHER_SPELLINGS_SQL.format(org=_org)),
-            {"uid": uid, "pval": params["pval"]})
+            text(_SET_OTHER_SPELLINGS_SQL.format(org=_org)),
+            {"uid": uid, "okey": key, "pval": params["pval"]})
     seed: dict[str, Any] = {}
     if await _read(db, uid) is None:
         seed = await _seed_from_work_schedule(db, uid)
