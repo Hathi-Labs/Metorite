@@ -25844,7 +25844,9 @@ So one column is the smallest option.
 - The key `approval_mark` is a top-level key of the facets answer, never a key of `labels`. The chip does not add it to `CURATED_FACETS` (APR-4 review, P2). So a rule label "Approval" keeps its own chip, with the flag off and on, and the two chips can show together. Each chip takes its filter key as its React key.
 - `cache.features_hash` adds `approval=1` for a listed org, so a flip misses the My Day cache at once. Each other key keeps its bytes.
 
-**APR-5 prep (2026-12-22).** Three small fixes from the APR-4 review. First, take an `approval` pill with no `approval_mark` key in the facets answer. The empty list then says "The Approval filter is not on for your organization." Second, `requiredLabels` treats the `approval` pill as the label Needs Reply, so Mark done removes the row at once. Third, the record command starts with `EMAIL_APPROVAL_ASK_ORGS=` (empty), so an exported flag cannot make a wrong record.
+**APR-5 prep (2026-12-22).** Three small fixes from the APR-4 review. First, take an `approval` pill with no `approval_mark` key in the facets answer. The empty list then says "The Approval filter is not on for your organization." Second, Mark done in the `approval` view removes each loaded row of the conversation (see below). Third, the record command starts with `EMAIL_APPROVAL_ASK_ORGS=` (empty), so an exported flag cannot make a wrong record.
+
+The rule of Mark done is by conversation, and not by a label. The `approval` view lists each received mail of a marked conversation. The label Needs Reply sits only on the newest mail. So Mark done removes each loaded row of the conversation at once (`drawThread`). Undo brings the rows back. `requiredLabels` keeps the label and tag views.
 
 ### 26.5 The flag
 

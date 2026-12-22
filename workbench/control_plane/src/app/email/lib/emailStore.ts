@@ -327,6 +327,7 @@ function viewOf(s: EmailState): string {
  * Draw one conversation with the labels that `compute` gives, on every loaded
  * row of it, before the gateway answers (task 3995). A row that loses a label
  * that the view requires leaves the list. `readd` puts such rows back.
+ * `wholeThread` removes every loaded row of the conversation (APR-5 prep).
  * `settle` drops the patches after a write that worked. `revert` undoes it all.
  */
 function drawThread(
@@ -335,6 +336,8 @@ function drawThread(
   ref: ThreadRef,
   compute: (rows: DoneRow[]) => Map<string, string[]>,
   readd: ReadonlyArray<RemovedRow> = [],
+  /** The view filters by conversation status: each row of the conversation leaves. */
+  wholeThread = false,
 ) {
   const state = get();
   const rows = [...state.emails];
@@ -355,7 +358,7 @@ function drawThread(
   const emails = rows.flatMap((email, at) => {
     const categories = next.get(email.id);
     if (!categories) return [email];
-    if (leavesView(required, email.categories, categories)) {
+    if (wholeThread || leavesView(required, email.categories, categories)) {
       removed.push({ email, at });
       return [];
     }
@@ -1978,7 +1981,10 @@ export const useEmailStore = create<EmailState>((set, get) => ({
     // Every loaded row changes at once, before the first call. A failed call
     // puts the rows of its own conversation back.
     const view = viewOf(get());
-    const drawn = refs.map((ref) => ({ ref, change: drawThread(set, get, ref, doneCategories) }));
+    // The approval pill lists each mail of a conversation that is marked Needs
+    // Reply, by the status of the conversation and not by a label of the mail.
+    const approvalView = get().searchFilters.some((f) => f.kind === "approval");
+    const drawn = refs.map((ref) => ({ ref, change: drawThread(set, get, ref, doneCategories, [], approvalView) }));
     const results = await mapBounded(drawn, MARK_DONE_CONCURRENCY, async ({ ref, change }) => {
       try {
         const marked = { ...ref, removed: change.removed, view };

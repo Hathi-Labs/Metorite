@@ -204,17 +204,16 @@ describe("the rules", () => {
 });
 
 describe("the labels that the view requires", () => {
-  it("requires Needs Reply while the Approval pill is on (APR-5)", () => {
+  it("does not require a label for the Approval pill (the rule is by conversation)", () => {
     const view = { selectedLabel: null, searchFilters: [{ kind: "approval" as const, value: "" }] };
-    expect(requiredLabels(view)).toEqual(["needs reply"]);
-    expect(leavesView(requiredLabels(view), ["Needs Reply"], ["Done"])).toBe(true);
+    expect(requiredLabels(view)).toEqual([]);
   });
   it("keeps the label view and the tag pills beside it", () => {
     const view = {
       selectedLabel: "Invoices",
       searchFilters: [{ kind: "tag" as const, value: "FYI" }, { kind: "approval" as const, value: "" }],
     };
-    expect(requiredLabels(view)).toEqual(["invoices", "fyi", "needs reply"]);
+    expect(requiredLabels(view)).toEqual(["invoices", "fyi"]);
   });
 });
 
@@ -282,6 +281,28 @@ describe("Mark done in the store", () => {
     ]);
     expect(rows().map((e) => e.id)).toEqual(["one", "two", "three"]);
     expect(cats("one")).toEqual(["Awaiting Reply", "Follow-up", "Client"]);
+    expect(useEmailStore.getState().emailsTotal).toBe(3);
+  });
+
+  it("approval view: Mark done on the newest mail removes the whole conversation, and Undo brings it back", async () => {
+    useEmailStore.setState({
+      searchFilters: [{ kind: "approval", value: "" }],
+      emails: [
+        mail("newest", { threadId: "t", categories: ["Needs Reply"], receivedAt: "2026-11-02T10:00:00Z" }),
+        mail("older", { threadId: "t", categories: ["Reply"], receivedAt: "2026-11-01T10:00:00Z" }),
+        mail("other", { threadId: "t-other", categories: ["Needs Reply"] }),
+      ],
+      emailsTotal: 3,
+      selectedEmailId: "newest",
+    });
+    api.resolveThread.mockResolvedValue({ previous: { status: "NEEDS_REPLY", followUp: false } });
+    const out = await useEmailStore.getState().markThreadsDone([rows()[0]]);
+    expect(rows().map((e) => e.id)).toEqual(["other"]);
+    expect(useEmailStore.getState().emailsTotal).toBe(1);
+    expect(useEmailStore.getState().selectedEmailId).toBe("other");
+
+    await useEmailStore.getState().moveThreadsBack(out.marked);
+    expect(rows().map((e) => e.id).sort()).toEqual(["newest", "older", "other"]);
     expect(useEmailStore.getState().emailsTotal).toBe(3);
   });
 

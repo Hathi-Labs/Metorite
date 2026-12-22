@@ -151,19 +151,16 @@ export function restoredCategories(
 }
 
 /**
- * The labels that the view requires: the label view, each tag pill, and Needs
- * Reply for the approval pill. A done thread is no longer Needs Reply, so it
- * leaves the approval view the way it leaves a Needs Reply tag view (APR-5).
+ * The labels that the view requires: the label view and each tag pill. The
+ * approval pill is not here: it filters by the status of the conversation, so
+ * Mark done removes each loaded row of the conversation (`drawThread`, APR-5).
  */
 export function requiredLabels(view: {
   selectedLabel: string | null;
   searchFilters: ReadonlyArray<SearchFilter>;
 }): string[] {
   const tags = view.searchFilters.filter((f) => f.kind === "tag").map((f) => f.value);
-  const marked = view.searchFilters.some((f) => f.kind === "approval") ? [STATUS_LABEL.NEEDS_REPLY] : [];
-  return (view.selectedLabel ? [view.selectedLabel, ...tags, ...marked] : [...tags, ...marked]).map((l) =>
-    l.toLowerCase(),
-  );
+  return (view.selectedLabel ? [view.selectedLabel, ...tags] : tags).map((l) => l.toLowerCase());
 }
 
 /** True when a row had a label that the view requires, and lost it. */
