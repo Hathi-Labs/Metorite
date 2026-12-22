@@ -834,6 +834,85 @@ class TestToolPacks:
         assert "TOOL_PACKS" not in web
 
 
+class TestFiles:
+    """STU-FILE slice 10 (task 5778). ``--files`` starts a local MinIO for the
+    stack and turns the Studio file upload on. Off by default, it sets nothing.
+    The store takes the key-pair mode of ``acb_common/object_store.py``, never
+    the Supabase sign-in, and its password comes from the random token of the
+    stack and never reaches the argv of a process."""
+
+    STORE = ("OBJECT_STORE_ENABLED", "OBJECT_STORE_BACKEND", "OBJECT_STORE_ENDPOINT",
+             "OBJECT_STORE_REGION", "OBJECT_STORE_BUCKET", "OBJECT_STORE_ACCESS_KEY_ID",
+             "OBJECT_STORE_SECRET_ACCESS_KEY", "STUDIO_FILE_UPLOAD_ORGS")
+
+    @needs_bash
+    def test_off_by_default_the_stack_has_no_store_and_no_upload(self, tmp_path):
+        """Mutation: print the store lines with FILES at 0 -> red."""
+        env = _print_env(tmp_path)
+        for section in ("gateway", "web"):
+            for name in self.STORE:
+                assert name not in env[section], (section, name)
+
+    @needs_bash
+    def test_files_gives_the_gateway_a_loopback_store_with_a_key_pair(self, tmp_path):
+        """Mutations: a Supabase name, an endpoint off the loopback, a fixed
+        password or a web line -> red."""
+        env = _print_env(tmp_path, args=("--files",))
+        gw = env["gateway"]
+        assert gw["OBJECT_STORE_ENABLED"] == "true"
+        assert gw["OBJECT_STORE_BACKEND"] == "s3"
+        # --print-env with no state: slot 0, so 6500 + 0.
+        assert gw["OBJECT_STORE_ENDPOINT"] == "http://127.0.0.1:6500"
+        assert gw["OBJECT_STORE_BUCKET"] == "metorite-dev-files"
+        assert gw["OBJECT_STORE_ACCESS_KEY_ID"] == "metorite-dev"
+        # The token of --print-env with no state is dev-preview.
+        assert gw["OBJECT_STORE_SECRET_ACCESS_KEY"] == "files-preview"
+        assert gw["STUDIO_FILE_UPLOAD_ORGS"] == "*"
+        for name in ("OBJECT_STORE_SUPABASE_URL", "OBJECT_STORE_AUTH_EMAIL", "OBJECT_STORE_AUTH_PASSWORD"):
+            assert name not in gw, name
+        for name in self.STORE:
+            assert name not in env["web"], name
+
+    @needs_bash
+    def test_the_store_lines_come_last_so_no_switch_turns_them_off(self, tmp_path):
+        """A flags file can carry OBJECT_STORE_ENABLED (it matches the SWITCH
+        pattern). ``env -i`` keeps the last value of a name, so the store lines
+        must come after it. Mutation: call files_env before flag_env -> red."""
+        flags = tmp_path / "flags.env"
+        flags.write_text("root:OBJECT_STORE_ENABLED=false\n", encoding="utf-8")
+        res = _print_env_raw(tmp_path / "repo", flags=flags, args=("--files",))
+        lines = [ln for ln in res.stdout.splitlines() if ln.startswith("OBJECT_STORE_ENABLED=")]
+        assert lines[-1] == "OBJECT_STORE_ENABLED=true", lines
+        body = _function("gateway_env")
+        assert body.rstrip().splitlines()[-2].strip() == "files_env"
+
+    def test_the_password_never_reaches_an_argv(self):
+        """The password goes to docker by name only. Mutation: write
+        ``-e MINIO_ROOT_PASSWORD=...`` -> red."""
+        start = _function("start_files")
+        assert "-e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD" in start
+        assert "MINIO_ROOT_PASSWORD=" not in start.replace('MINIO_ROOT_PASSWORD="$(files_password)"', "")
+        assert '"$MINIO_ROOT_PASSWORD"' in start  # mc reads it inside the container
+        assert "${TOKEN#dev-}" in BODY[BODY.index("files_password()"):BODY.index("files_password()") + 80]
+
+    def test_the_image_is_pinned_by_its_digest(self):
+        line = next(ln for ln in BODY.splitlines() if ln.startswith("FILES_IMAGE="))
+        assert re.fullmatch(r'FILES_IMAGE="pgsty/minio@sha256:[0-9a-f]{64}"', line), line
+
+    def test_the_option_stays_with_the_stack_and_down_removes_its_data(self):
+        """--files is saved in the state, a reset keeps it, the gateway
+        signature names it, a restart of the gateway starts the store, and
+        --down removes the container and its volume."""
+        save = next(ln for ln in BODY.splitlines() if ln.startswith("save_opts() {"))
+        assert 'set_state FILES "$FILES"' in save, save
+        reset = BODY[BODY.index("--reset|reset)"):BODY.index("cmd_down; cmd_up ;;")]
+        assert 'FILES_ARG="$(val FILES)"' in reset
+        assert "files=1" in _function("gw_sig")
+        assert "sync_files" in BODY[BODY.index("    gateway) sync_model"):].splitlines()[0]
+        assert 'dk rm -f -v "$NAME-files"' in _function("cmd_down")
+        assert "sync_files" in _function("cmd_up")
+
+
 # -- LANE-LIFE-2 (task 4630): stop_one signals only a process of this worktree --
 
 
