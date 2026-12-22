@@ -79,8 +79,8 @@ import {
 } from "@/lib/panelMotion";
 import { SidePanelFitContext } from "@/lib/sidePanelFit";
 import { GenUiPanelHostContext } from "@/lib/genUiPanel";
-import SidePanelEditor from "@/components/SidePanelEditor";
-import { subscribe as subscribeSidePanel, getState as getSidePanel, hostDocs, MIN_PANEL_WIDTH } from "@/lib/sidePanelStore";
+import SidePanelEditor, { TIGHT_MIN_WIDTH } from "@/components/SidePanelEditor";
+import { subscribe as subscribeSidePanel, hostSignature } from "@/lib/sidePanelStore";
 import {
   MadeChats,
   NO_PICK,
@@ -1291,21 +1291,6 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const glassLook = useDocumentLook() === "glass";
   const dockWidth = glassLook && !floats ? st.width - GLASS_CARD_INSET : st.width;
 
-  // Task 6442: a panel view that the chat opened draws in the ONE side panel
-  // (`SidePanelEditor`), beside the chat. The dock hosts it on a desktop, and
-  // only the panel views of this chat: its file cards open the chat's own
-  // viewer. In the side form the dock grows to the left, over the page, so
-  // the page does not reflow. The phone sheet has no room, so the chat draws
-  // the view inline there (`GenUiPanelHostContext`).
-  const sidePanel = useSyncExternalStore(subscribeSidePanel, getSidePanel, getSidePanel);
-  const panelHost = !phone;
-  const panelTabs = panelHost && st.open ? hostDocs(sidePanel, { sessionId: chat.activeId, genUiOnly: true }).length : 0;
-  const panelMax = form === "full"
-    ? Math.floor(vw * 0.5)
-    : Math.floor(vw * (floats ? 0.9 : 1)) - dockWidth - 80;
-  // The collapsed rail of `SidePanelEditor` is 40 px wide.
-  const panelDrawn = panelTabs === 0 ? 0
-    : sidePanel.open ? Math.min(sidePanel.width, Math.max(MIN_PANEL_WIDTH, panelMax)) : 40;
 
   // ⚠️ The spacer is what the page reflows around, as it does for the
   // sidebar's fold. It keeps the side panel's width under the full view too,
@@ -1319,6 +1304,43 @@ function AssistantSurface({ phone }: { phone: boolean }) {
   const columnForm = form === "full" && !phone;
   const pickerShown = columnForm ? listOpen : pickerOpen;
   const showFiles = columnForm && filesOpen && Boolean(chat.activeId);
+
+  // Task 6442: a panel view that the chat opened draws in the ONE side panel
+  // (`SidePanelEditor`), beside the chat. The dock hosts it on a desktop, and
+  // only the panel views of this chat: its file cards open the chat's own
+  // viewer. In the side form the dock grows to the left, over the page, so
+  // the page does not reflow. The phone sheet has no room, so the chat draws
+  // the view inline there (`GenUiPanelHostContext`).
+  const sideSig = useSyncExternalStore(
+    subscribeSidePanel,
+    () => hostSignature(chat.activeId),
+    () => hostSignature(chat.activeId),
+  );
+  const [sideTabs, sideOpen, sideWidth] = sideSig.split("|").map(Number);
+  const panelHost = !phone;
+  const panelTabs = panelHost && st.open ? sideTabs : 0;
+  // The room is the work area beside the sidebar (`AssistantWorkArea`), not
+  // the window: the panel must never draw over the nav, and the chat keeps
+  // CHAT_MIN_PX beside it. The full form takes off the columns it shows.
+  const [area, setArea] = useState(0);
+  useLayoutEffect(() => {
+    const el = rootRef.current?.parentElement;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => setArea(el.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- measure again only when the panel comes or goes
+  }, [panelTabs > 0]);
+  const room = area > 0 ? area : vw;
+  const CHAT_MIN_PX = 360;
+  const panelMax = form === "full"
+    ? room - (columnForm && listOpen ? 288 : 0) - (showFiles ? 256 : 0) - CHAT_MIN_PX
+    : Math.floor(room * (floats ? 0.9 : 1)) - dockWidth - 80;
+  // The collapsed rail of `SidePanelEditor` is 40 px wide.
+  const panelDrawn = panelTabs === 0 ? 0
+    : sideOpen ? Math.min(sideWidth, Math.max(TIGHT_MIN_WIDTH, panelMax)) : 40;
   // CF-8: the phone's chrome with the flag on. The header's controls take
   // the phone's tap size, 44 px. Five of them leave the title about 140 px
   // at 390 px, and six would leave 90, so Files moves into the chat's "…"
@@ -1630,7 +1652,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
           )
         ) : null}
         {panelHost && st.open ? (
-          <SidePanelEditor hideWhenEmpty genUiOnly sessionId={chat.activeId} maxWidth={panelMax} />
+          <SidePanelEditor hideWhenEmpty genUiOnly sessionId={chat.activeId} maxWidth={panelMax}
+            anchoredRight={form !== "full"} railLabel="Views" />
         ) : null}
         <div className="flex min-w-0 flex-1 flex-col">
           <div data-assistant-chat="" className="flex min-h-0 w-full flex-1 flex-col">

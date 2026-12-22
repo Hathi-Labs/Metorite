@@ -161,9 +161,21 @@ export function openDoc(doc: {
 export function openGenUI(entry: {
   id: string; title?: string; sessionId: string; spec: unknown;
 }): void {
+  // A revised view with the same title replaces its tab in place, so the
+  // tab bar never shows three tabs of one name (task 6442).
+  const path = `genui:${entry.sessionId}:${entry.id}`;
+  const name = entry.title || "Interactive view";
+  const same = _state.docs.find((d) => d.kind === "genui" && d.sessionId === entry.sessionId
+    && d.name === name && d.path !== path);
+  if (same) {
+    const docs = _state.docs.map((d) => (d === same
+      ? { ...d, path, spec: entry.spec, live: undefined } : d));
+    _emit({ ..._state, open: true, docs, activePath: path });
+    return;
+  }
   openDoc({
-    path: `genui:${entry.sessionId}:${entry.id}`,
-    name: entry.title || "Interactive view",
+    path,
+    name,
     sessionId: entry.sessionId,
     kind: "genui",
     spec: entry.spec,
@@ -202,6 +214,17 @@ export function hostDocs(
   return state.docs.filter((d) =>
     (!only.genUiOnly || d.kind === "genui")
     && (only.sessionId === undefined || d.sessionId === only.sessionId));
+}
+
+/**
+ * What the shell dock needs from the store, as one string: the count of its
+ * tabs, whether the panel is open, and its width. A string compares by value,
+ * so a change that does not touch these (a file tab, a live badge) renders
+ * nothing in the dock.
+ */
+export function hostSignature(sessionId: string | null | undefined): string {
+  const count = hostDocs(_state, { sessionId: sessionId ?? null, genUiOnly: true }).length;
+  return `${count}|${_state.open ? 1 : 0}|${_state.width}`;
 }
 
 /** Mark (or clear) the live-streaming badge on an open tab. No-op if not open. */

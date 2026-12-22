@@ -20,7 +20,7 @@ import {
   genUiPanelTitle,
   isPanelView,
 } from "@/lib/genUiPanel";
-import { autoOpenGenUI, closeDoc, getState, hostDocs, openDoc, openGenUI } from "@/lib/sidePanelStore";
+import { autoOpenGenUI, closeDoc, getState, hostDocs, hostSignature, openDoc, openGenUI } from "@/lib/sidePanelStore";
 
 const INFOGRAPHIC = {
   surface: "panel",
@@ -111,6 +111,22 @@ describe("the live open", () => {
     expect(getState().docs.map((d) => d.path)).toContain("genui:s-b:same");
   });
 
+  it("a revised view with the same title replaces its tab", () => {
+    openGenUI({ id: "v1", title: "Board infographic", sessionId: "s-rev", spec: INFOGRAPHIC });
+    openGenUI({ id: "v2", title: "Board infographic", sessionId: "s-rev", spec: { ...INFOGRAPHIC, n: 2 } });
+    const tabs = getState().docs.filter((d) => d.sessionId === "s-rev");
+    expect(tabs.map((d) => d.path)).toEqual(["genui:s-rev:v2"]);
+    expect(getState().activePath).toBe("genui:s-rev:v2");
+  });
+
+  it("the dock reads a signature that a file tab does not change", () => {
+    openGenUI({ id: "x", sessionId: "s-sig", spec: INFOGRAPHIC });
+    const before = hostSignature("s-sig");
+    openDoc({ path: "outputs/b.md", sessionId: "s-sig" });
+    expect(hostSignature("s-sig")).toBe(before);
+    expect(before.startsWith("1|")).toBe(true);
+  });
+
   it("the dock draws only the panel views of its own chat", () => {
     openDoc({ path: "outputs/a.md", sessionId: "s-dock" });
     openGenUI({ id: "x", sessionId: "s-dock", spec: INFOGRAPHIC });
@@ -143,5 +159,16 @@ describe("the chip in the transcript", () => {
       createElement(MessageBubble, { message: turn, sessionId: "s-phone" } as never),
     ));
     expect(html).not.toContain("data-genui-panel-chip");
+  });
+});
+
+describe("the panel in the dock", () => {
+  it("puts its handle on the left edge and widens to the left", async () => {
+    const { readFileSync } = await import("node:fs");
+    const src = readFileSync(new URL("../components/SidePanelEditor.tsx", import.meta.url), "utf-8");
+    expect(src).toMatch(/anchoredRight \? "-left-\[3px\]" : "-right-\[3px\]"/);
+    expect(src).toMatch(/d\.startWidth \+ dir \* \(e\.clientX - d\.startX\)/);
+    const dock = readFileSync(new URL("./shell/AssistantDock.tsx", import.meta.url), "utf-8");
+    expect(dock).toMatch(/anchoredRight=\{form !== "full"\} railLabel="Views"/);
   });
 });
