@@ -4,7 +4,7 @@
  * them.
  */
 
-import type { ChatMessage, MessagePage } from "./api";
+import type { ChatMessage, Hole, MessagePage } from "./api";
 import { dayKey, dayLine } from "./words";
 
 // ── One message ─────────────────────────────────────────────────────────────
@@ -77,19 +77,46 @@ export type ThreadItem =
   | { kind: "day"; key: string; label: string }
   /** A line of WhatsApp itself, such as "Arun added Meena". */
   | { kind: "note"; key: string; message: ChatMessage }
+  /** A time in which messages may be missing (TC-8a). */
+  | { kind: "hole"; key: string; hole: Hole }
   /** The messages of one person in a row. */
   | { kind: "run"; key: string; sender: string; messages: ChatMessage[] };
 
 /** The name that a run shows when the source gives none. */
 export const NO_NAME = "Someone";
 
+const ms = (iso: string) => new Date(iso).getTime();
+
+/** The holes that start before one message and after the one above it, as one hole. */
+function oneHole(holes: readonly Hole[]): Hole {
+  return holes.reduce((a, b) => ({
+    from: ms(b.from) < ms(a.from) ? b.from : a.from,
+    to: ms(b.to) > ms(a.to) ? b.to : a.to,
+  }));
+}
+
+/**
+ * The thread on the screen. A hole stands above the first message that is
+ * later than its start. Holes with no message between them show as one line.
+ */
 export function threadItems(
   messages: readonly ChatMessage[],
   now: Date = new Date(),
+  holes: readonly Hole[] = [],
 ): ThreadItem[] {
   const out: ThreadItem[] = [];
   let day: string | null = null;
+  const left = [...holes].sort((a, b) => ms(a.from) - ms(b.from));
+  const putHoles = (until: number) => {
+    const here: Hole[] = [];
+    while (left.length > 0 && ms(left[0].from) < until) here.push(left.shift()!);
+    if (here.length > 0) {
+      const hole = oneHole(here);
+      out.push({ kind: "hole", key: `hole-${hole.from}`, hole });
+    }
+  };
   for (const m of messages) {
+    putHoles(ms(m.sent_at));
     const key = dayKey(m.sent_at);
     if (key !== day) {
       day = key;
@@ -104,6 +131,7 @@ export function threadItems(
     if (last.kind === "run" && last.sender === sender) last.messages.push(m);
     else out.push({ kind: "run", key: m.id, sender, messages: [m] });
   }
+  putHoles(Infinity);
   return out;
 }
 
@@ -113,10 +141,16 @@ export interface Thread {
   messages: ChatMessage[];
   hasOlder: boolean;
   hasNewer: boolean;
+  holes: Hole[];
 }
 
 export function threadOf(page: MessagePage): Thread {
-  return { messages: page.messages, hasOlder: page.has_older, hasNewer: page.has_newer };
+  return { messages: page.messages, hasOlder: page.has_older, hasNewer: page.has_newer, holes: page.holes };
+}
+
+/** The holes of two pages. A hole that both hold shows once. */
+function joinHoles(a: readonly Hole[], b: readonly Hole[]): Hole[] {
+  return [...new Map([...a, ...b].map((h) => [`${h.from} ${h.to}`, h])).values()];
 }
 
 /** A page of older messages goes on top. A message shows once. */
@@ -126,6 +160,7 @@ export function addOlder(thread: Thread, page: MessagePage): Thread {
     ...thread,
     messages: [...page.messages.filter((m) => !here.has(m.id)), ...thread.messages],
     hasOlder: page.has_older,
+    holes: joinHoles(thread.holes, page.holes),
   };
 }
 
@@ -136,6 +171,7 @@ export function addNewer(thread: Thread, page: MessagePage): Thread {
     ...thread,
     messages: [...thread.messages, ...page.messages.filter((m) => !here.has(m.id))],
     hasNewer: page.has_newer,
+    holes: joinHoles(thread.holes, page.holes),
   };
 }
 

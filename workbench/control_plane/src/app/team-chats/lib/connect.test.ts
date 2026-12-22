@@ -137,6 +137,7 @@ describe("the words", () => {
   });
 
   it("say when messages may be missing, and the last message", () => {
+    expect(holeLine({ from: at(11, 5), to: at(11, 5) }, NOW)).toMatch(/^Messages may be missing at 11 Dec, .+\.$/);
     expect(holeLine({ from: at(11, 5), to: at(11, 6, 30) }, NOW)).toMatch(
       /^Messages may be missing from 11 Dec, .+ to 11 Dec, .+\.$/,
     );
