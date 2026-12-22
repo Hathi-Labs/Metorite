@@ -296,6 +296,8 @@ The member's side is also each mailbox of the member, the domain of the mailbox 
 
 So a new edge, a removed edge, a CRM merge and a re-thread need no event. A new mail links the next night.
 
+The Recycle bin of the CRM never holds a thread, because an admin reads the bin. After a restore of a company, the next sweep and the next job link its threads again (`REBUILT_LINKS` in `routes/crm/recycle.py`).
+
 **The share.** The linked threads divided by the threads that are not `internal`. `scripts/mail_counterpart_share.py` prints it, and it writes nothing. It also prints the count of `internal` threads, so a jump in that count is visible. ⚠️ The production number comes from that script BEFORE the flip, because the dark job writes no row.
 
 **What v1 does not link.** A customer that exists only in Zoho Books has no CRM company, so its threads do not link. A WS-CT contact (`email_contacts`) names no company, so it is not a step.

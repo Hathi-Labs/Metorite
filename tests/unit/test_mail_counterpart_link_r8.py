@@ -50,6 +50,7 @@ from sqlalchemy import text
 from evals.search_company import mail_intel as mi
 from tests.unit import _miq_mail_files as h
 from tests.unit.test_crm_merge_r8 import _merge
+from tests.unit.test_crm_recycle_r8 import _back, _delete
 from tests.unit.test_crm_recycle_r8 import ns as crm_ns  # noqa: F401 — a fixture
 from tests.unit.test_email_keep_separate import _assert_non_priv
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -574,6 +575,40 @@ async def test_r8_a_company_delete_gives_null_and_no_error(w) -> None:
     assert w.rows()["t"][0] is None
     await w.go()
     assert w.rows()["t"][::2] == (None, "none")
+
+
+@pytest.mark.parametrize("swept", [False, True])
+async def test_r8_a_restored_company_gets_its_threads_from_the_job(
+        crm_ns, w, swept) -> None:  # noqa: F811
+    """The bin holds no trace of a mail thread (``recycle.REBUILT_LINKS``). *swept*:
+    a night passes while the company is in the bin."""
+    by_contact, by_host = w.company("client"), w.company("other")
+    w.contact(w.at("client"), by_contact)
+    threads = {f"t-contact-{w.tag}": (by_contact, "contact"),
+               f"t-host-{w.tag}": (by_host, "domain")}
+    w.mail(f"t-contact-{w.tag}", w.at("client"), w.me)
+    w.mail(f"t-host-{w.tag}", w.at("other"), w.me)
+    await w.go()
+    assert {t: r[::2] for t, r in w.rows().items()} == threads
+    entries = [await _delete(w.p, w.org, "organizations", c) for c in (by_contact, by_host)]
+    assert {r[0] for r in w.rows().values()} == {None}
+    held = h.rows(w.p, "SELECT to_jsonb(d)::text AS j, links_left_out AS n "
+                  "FROM crm_deleted_records d WHERE organization_id = CAST(:o AS uuid)", o=w.org)
+    assert len(held) == 2 and [r.n for r in held] == [0, 0]
+    for r in held:
+        for word in ("email_thread_counterparts", "counterpart_company_id", "t-contact", "t-host",
+                     w.aid, w.me):
+            assert word not in r.j
+    if swept:
+        await w.go()
+        assert {r[0] for r in w.rows().values()} == {None}
+    for entry in entries:
+        await _back(w.p, w.org, entry)
+    assert {r[0] for r in w.rows().values()} == {None}, "the restore writes no thread"
+    # A sweep in between dropped an edge, so then the sweep must run first, as
+    # it does each night. With no sweep in between, the job alone is enough.
+    await w.go(sweep=swept)
+    assert {t: r[::2] for t, r in w.rows().items()} == threads
 
 
 async def test_r8_a_crm_merge_moves_the_link(crm_ns, w, monkeypatch) -> None:  # noqa: F811
