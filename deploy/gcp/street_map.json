@@ -1,8 +1,24 @@
 {
-  "state": "unpublished",
-  "build": "",
-  "size": 0,
-  "sha256": "",
-  "parts": [],
+  "state": "published",
+  "build": "20261221",
+  "size": 4019386345,
+  "sha256": "9be8c8ad9681ad8fea2c7348e0c7d2ea74c3e7b98a350e00e26d032aeee066b9",
+  "parts": [
+    {
+      "url": "https://github.com/Hathi-Labs/Metorite/releases/download/street-map-20261221/street_map.pmtiles.part1",
+      "size": 1900000000,
+      "sha256": "2508fb522f13e3db7995c887ca6b9e9f70ba43f2136b9be189d75c027e4b6937"
+    },
+    {
+      "url": "https://github.com/Hathi-Labs/Metorite/releases/download/street-map-20261221/street_map.pmtiles.part2",
+      "size": 1900000000,
+      "sha256": "e8ebb90fa8cc6153a0bc3b84ea77e34f375adbb00f69b3c7fa76cf2c8091f4af"
+    },
+    {
+      "url": "https://github.com/Hathi-Labs/Metorite/releases/download/street-map-20261221/street_map.pmtiles.part3",
+      "size": 219386345,
+      "sha256": "7ef0b4e280e95b89550b97a200fbe4c14481975c067ef70d3128b9249b95877f"
+    }
+  ],
   "license": "ODbL 1.0. The map data is from OpenStreetMap, (c) OpenStreetMap contributors, through the daily build of Protomaps. Each map credits OpenStreetMap."
 }
