@@ -424,7 +424,7 @@ def test_the_back_field_of_each_lines_relation_is_hot() -> None:
                 if field.get("lines"):
                     seen.add(tid)
                     assert objects[field["to"]][field["lines"]].get("hot") is True, (tid, name, field["key"])
-    assert seen >= {"expenses", "purchasing", "quote-builder"}
+    assert seen >= {"expenses", "helpdesk", "purchasing", "quote-builder"}
 
 
 def test_a_reference_app_is_served_only_to_a_code_first_org(monkeypatch) -> None:

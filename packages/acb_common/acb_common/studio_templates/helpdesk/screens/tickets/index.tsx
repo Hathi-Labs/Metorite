@@ -303,7 +303,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     }
     if (changedSince(open.before, current)) {
       showAfter(current, open.form.id, at, true);
-      setNotice({ tone: "error", title: "This ticket changed. Check it, then try again.",
+      setNotice({ tone: "error", title: ["Ticket", open.form.number, "changed. Check it, then try again."].join(" "),
         text: ["Another member changed it after you opened it. Nothing is saved.", typed].filter(Boolean).join(" ") });
       return false;
     }
@@ -340,6 +340,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setTried(false);
       setNotice({ tone: "success", title: ["Ticket", form.number, "is saved"].join(" ") });
     } catch {
+      if (openRun.current === at) setLeaving(null);
       setNotice({ tone: "error", title: ["Ticket", form.number, "may not be saved"].join(" "), text: "The connection dropped. Open the queue to check, then try again." });
     } finally {
       setBusy(false);
@@ -374,6 +375,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       await reopen(next.id ?? null, entry, at);
       setNotice(done);
     } catch {
+      if (openRun.current === at) setLeaving(null);
       setNotice({ tone: "error", title: "The change may not be saved", text: "The connection dropped. Open the queue to check, then try again." });
     } finally {
       setBusy(false);
@@ -579,6 +581,10 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <>
       {budgetView}
       {noticeView}
+      {/* New is off while a write runs, so the list says why. */}
+      {busy ? (
+        <p role="status" className="text-xs text-muted-foreground">{slow ? "Approve the change in the card under the app. New is off until then." : "Saving the change"}</p>
+      ) : null}
       {failedView}
       {cappedView}
       {sampleBanner}
