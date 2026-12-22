@@ -32,7 +32,7 @@ import {
 } from "./card";
 import { boundsOfGeometry, fitPadding, MAIN_LAND_FIT_ZOOM, MAIN_LAND_SHARE, mainLandBounds, regionsBounds } from "./geo";
 import {
-  BORDER_MAX_ZOOM, CREDIT_STRIP_PX, LABEL_MAX_WIDTH_EM, LABEL_SIZE_PX, NARROW_CREDIT_EXTRA_PX, POINTS_FIT_MAX_ZOOM, pointsFitPadding, REGIONS_FIT_MAX_ZOOM,
+  BORDER_MAX_ZOOM, CREDIT_STRIP_PX, LABEL_MAX_WIDTH_EM, LABEL_SIZE_PX, NARROW_CREDIT_EXTRA_PX, nameLines, POINTS_FIT_MAX_ZOOM, pointsFitPadding, REGIONS_FIT_MAX_ZOOM,
   regionsFitPadding,
 } from "./layers";
 import { colorOf } from "./records";
@@ -238,6 +238,12 @@ describe("fix round 2 (PR 4587)", () => {
     // A narrow map (task 6310) keeps more room at the foot, for a fit of points and of regions.
     expect(pointsFitPadding(MAP_CARD_HEIGHT, true).bottom).toBe(pad.bottom + NARROW_CREDIT_EXTRA_PX);
     expect(regionsFitPadding(MAP_CARD_HEIGHT, 70, true).bottom).toBe(regionsFitPadding(MAP_CARD_HEIGHT, 70).bottom + NARROW_CREDIT_EXTRA_PX);
+    // MAPS-3a fix round 1: a name that wraps keeps room for each of its lines.
+    expect(nameLines([{ label: "Pune, Maharashtra" }, {}])).toBe(1);
+    expect(nameLines([{ label: "Pune" }, { label: "560066, Bengaluru, Karnataka" }])).toBe(2);
+    expect([nameLines([]), nameLines([{ label: "x".repeat(80) }])]).toEqual([1, 3]);
+    expect(pointsFitPadding(MAP_CARD_HEIGHT, false, 2).bottom).toBeGreaterThanOrEqual(LABEL_SIZE_PX * (1.2 + 2.4) + CREDIT_STRIP_PX);
+    expect(pointsFitPadding(640, false, 2)).toEqual(pointsFitPadding(640));
     // A tall map (the CRM page) keeps its padding.
     expect(pointsFitPadding(640)).toEqual({ top: fitPadding(640), right: fitPadding(640), bottom: fitPadding(640), left: fitPadding(640) });
     // A fit of regions clears the legend at the top and the credit strip at the foot.

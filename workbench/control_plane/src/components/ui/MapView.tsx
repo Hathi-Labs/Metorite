@@ -36,7 +36,7 @@ import {
   boundsOf, clampHeight, clickPoint, hasDistricts, INDIA_VIEW, placeCard as cardPlace, regionsBounds, splitMarkers, splitNote, ViewEchoes,
 } from "@/lib/maps/geo";
 import {
-  composeStyle, LAYERS, pointsFitPadding, POINTS_FIT_MAX_ZOOM, regionLegend, REGIONS_FIT_MAX_ZOOM, regionsFitPadding, SOURCES,
+  composeStyle, LAYERS, nameLines, pointsFitPadding, POINTS_FIT_MAX_ZOOM, regionLegend, REGIONS_FIT_MAX_ZOOM, regionsFitPadding, SOURCES,
   STREET_SOURCE,
 } from "@/lib/maps/layers";
 import { compactNumber } from "@/lib/numberFormat.mjs";
@@ -716,7 +716,7 @@ export default function MapView({
       // A narrow map (a phone) keeps more room for the credit strip (task 6310).
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
       const isNarrow = (frame.current?.clientWidth ?? Infinity) < CREDIT_FULL_REM * rem;
-      return fit === "regions" ? regionsFitPadding(h, legendEl ? legendEl.offsetTop + legendEl.offsetHeight : 0, isNarrow) : pointsFitPadding(h, isNarrow);
+      return fit === "regions" ? regionsFitPadding(h, legendEl ? legendEl.offsetTop + legendEl.offsetHeight : 0, isNarrow) : pointsFitPadding(h, isNarrow, nameLines(split.drawn));
     };
     const apply = (box2: MapBounds) => {
       fitted.current = true;

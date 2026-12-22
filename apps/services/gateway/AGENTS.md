@@ -201,7 +201,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
      - Fences: `test_maps_route.py`, `test_maps_redis_keys.py` and `test_outbound_guard_cap.py`.
    - **`POST /maps/place` (STU-MAPS MAPS-3a, task 6251), a place name or a PIN code to its points.** `maps/places.py` reads the table of `places_data` only. It calls no host, and it never spends a lookup of the day.
      - The checks run in this order: the flag (`maps_flag.place_on`: `MAPS_PLACE_ORGS` and the tiles), the grammar, the call cap of `/maps` (`take_call`) and the table. The lookup runs in a thread, because a prefix scan is a linear scan.
-     - `lookup` never picks and never guesses. A name of several places gives each one, at most 5. India answers first, and a country in the query opens the rest. A part after a comma that is no state and no country gives no match. `exact: false` marks an offer, never an answer.
+     - `lookup` never picks and never guesses. A name of several places gives each one, at most 5. India answers first, and a country in the query opens the rest. A city outside India that is `FAR_LARGER` (10) times larger answers beside India ("Dhaka"). `longer` lists the longer city names that hold the name, for the word rule of `map_route`. A part after a comma that is no state and no country gives no match. `exact: false` marks an offer, never an answer.
      - `places_data.named_cities` gives every city of a name, and `find_city` picks the largest for the CRM. Do not swap them.
      - ⚠️ No log line holds the query or a coordinate, and the route writes no audit row. MAPS-3c puts a provider behind this seam, with its own switch.
      - Fence: `test_maps_place.py`.

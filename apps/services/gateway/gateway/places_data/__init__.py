@@ -336,6 +336,18 @@ def named_cities(name: str) -> tuple[City, ...]:
     return tuple(found)
 
 
+def longer_names(names: tuple[str, ...]) -> tuple[str, ...]:
+    """The names of cities that hold one of *names* as whole words and more: "Mumbai" gives
+    "navi mumbai" (STU-MAPS MAPS-3a). A longer name of the same state of India is no other
+    place, so "Delhi" does not give "new delhi". A linear scan of a few milliseconds."""
+    keys = {_spaced(fold(name)) for name in names}
+    own = {state for key in keys if (state := india_state(key))}
+    return tuple(sorted(
+        other for other in _name_index()
+        if other not in keys and " " in other and any(f" {key} " in f" {other} " for key in keys)
+        and india_state(other) not in own))
+
+
 def search_cities(country_code: str | None, query: str, limit: int) -> list[City]:
     """The cities whose name starts with *query*, the largest first, at most
     *limit*. With *country_code*, the cities of that country only. With none,

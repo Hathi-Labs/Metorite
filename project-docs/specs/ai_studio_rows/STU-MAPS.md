@@ -1098,17 +1098,19 @@ Gate: AGENT-SAFE for the build, dark behind `MAPS_PLACE_ORGS`. A hosted address 
 
 The route makes no outside call, and it never calls `spend_day`. It writes no audit row. No log line holds the text of the query or a coordinate.
 
-**D3. The answer.** It is `{matches, exact, country_named, names}`.
+**D3. The answer.** It is `{matches, exact, country_named, names, longer}`.
 
 - `matches` holds at most 5 places. Each one is `{lat, lng, label, road, area, city, state, postcode, country, kind, provider, at, approximate, attribution}`, with null for an unknown value. `provider` is `table`.
 - `kind` is `pin`, `city` or `district`. A PIN with no point of its own takes the point of its city (`city`) or of its district (`district`). `approximate` is true for both.
 - `exact` is false when no place has the name, and each match only starts with it. Such a match is an offer, never an answer.
 - `country_named` is true when the query has a part for a state or a country.
 - `names` holds the names that mean the same place: the name itself and its old or new name (`CITY_ALIASES`).
+- `longer` holds the longer names of cities that hold the name as whole words. "Mumbai" gives "navi mumbai". A longer name of the same state is left out, so "Delhi" does not give "new delhi".
 
 **D4. The rules of the table.**
 
-- With no country in the query, the places of India answer first. Places outside India answer only when India has none.
+- With no country in the query, the places of India answer first. Places outside India answer when India has none.
+- A city outside India also answers when it is 10 times larger than each city of India with its name (`FAR_LARGER`). "Dhaka" gives the capital of Bangladesh and the town of Bihar, so the member chooses. "Hyderabad" gives only the city of India.
 - A part after a comma must be a state of India or a country. Any other part gives no match, so "MG Road, Pune" is never a guess.
 - A name that several places have gives each of them. The table never picks one.
 
@@ -1121,6 +1123,8 @@ The route makes no outside call, and it never calls `spend_day`. It writes no au
 - Several matches give a refusal with the choices. A name that is only outside India gives a refusal with the offer ("Whitefield, GB"), unless the call names the country.
 - `show_map` takes a name from any context, and the card shows the resolved name.
 - `map_route` takes a name only from the member's words of this turn. An old and a new name of a city count both ways. A state or country that the member did not write never decides between places.
+- A part that only the model wrote must still fit the place that the member's words give. Else `map_route` refuses the call, names that place and asks the member. So "Dhaka, Pakistan" or "Gandhinagar, Bengaluru" never gives a distance from another city.
+- A name that the member wrote only inside a longer city name is refused. From "Navi Mumbai", the model may not pass "Mumbai".
 - `map_route` refuses a `district` match. For a `city` match, the answer says that the distance runs from the centre of the city.
 - `map_route` sends only numbers to `POST /maps/route`, never a name.
 
@@ -1152,11 +1156,17 @@ MAPS-3a is BUILT on the branch `maps-places` (task 6251), dark behind `MAPS_PLAC
 - **Two towns with one name in one state.** 37 names have two or three towns in one state, such as Udaipur in Rajasthan. The label cannot tell them apart, so the refusal asks for the PIN code.
 - **The start of a name.** "Thiruvananthap" gives the full name as an offer. A map tool never draws an offer.
 - **The words of the member.** `map_route` drops a state that the member did not write, before it asks. So "Aurangabad" from the member is refused with its two choices, also when the model writes "Aurangabad, Bihar". A state counts by each of its names, and a code of two letters counts only in capital letters.
+- **Fix round 1 (2026-12-22).** `map_route` dropped a part of the model with no check, so "Dhaka, Bangladesh" gave the town of Bihar. It now asks the table a second time with the whole text, and the two answers must hold the same place. This also refuses a part that is no state and no country. The label of a PIN fits its own city, so it still works.
+- **The size rule.** At `FAR_LARGER` = 10, six names of India get a second offer: Dhaka, Jining, Kandahar, Bissau, Wellington and Samba. A border town such as Bharatpur is 1.5 times larger in Nepal, and it stays the city of India.
+- **The words of a refusal.** In a route, the refusal says that the member must write the state or the country. It never says to call again with a country that only the model wrote.
+- **The name under a pin.** A fit of points in a short map keeps room for each line of the longest name (`nameLines`). "560066, Bengaluru, Karnataka" takes two lines, and the credit covered the second one. A tall map, such as the map of the CRM, keeps its padding.
 - **The label.** The card shows the name of the table, never a label of the model.
 - **The cap of names.** One map takes at most 50 different place names, because each one is a call of the gateway.
 - **Known limits.**
   - The table has no area, no street and no district name.
-  - "Bijapur" gives the town of Chhattisgarh only. The table holds the city of Karnataka as Vijayapura, and `CITY_ALIASES` has no row for it.
+  - "Bijapur" gives the town of Chhattisgarh only. The table holds the city of Karnataka as Vijayapura, and `CITY_ALIASES` has no row for it. With "Karnataka" from the member, the answer is no match. With "Karnataka" from the model only, the tool asks the member.
+  - A bare name with a larger city outside India, but less than 10 times larger, gives the city of India. The model can add the country, and the tool then asks the member. The answer and the card name the resolved place.
+  - The rule of the longer name knows the cities of the table only. It does not know a station or an area, such as "Mumbai Central".
   - The state of the member can stand beside another city of the same message. The answer and the card name the resolved place.
 
 ### MAPS-3b — a place in a screen, from the table (HIGH), task 6452

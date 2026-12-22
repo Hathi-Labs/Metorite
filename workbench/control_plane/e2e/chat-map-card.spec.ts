@@ -328,7 +328,8 @@ test("the card names the regions that the tool left out", async ({ page }) => {
 
 /**
  * Each pin and its name, in the px of the canvas: inside the card, and above the credit strip. The
- * name is LABEL_OFFSET_EM (1.2 em) under the pin, in a line of 11 px.
+ * name is LABEL_OFFSET_EM (1.2 em) under the pin, in a line of 11 px. A name past 10 em wraps at a
+ * space, as MapLibre wraps it ("560066, Bengaluru, Karnataka", MAPS-3a fix round 1).
  */
 const PINS_CLEAR = `(map) => {
   const canvas = map.getCanvas();
@@ -339,15 +340,21 @@ const PINS_CLEAR = `(map) => {
   ctx.font = "11px sans-serif";
   return map.getStyle().sources["cc-markers"].data.features.map((f) => {
     const p = map.project(f.geometry.coordinates);
-    const half = ctx.measureText(f.properties.label).width / 2;
-    const bottom = p.y + 1.2 * 11 + 1.2 * 11;
+    const lines = [];
+    for (const word of f.properties.label.split(" ")) {
+      const joined = lines.length ? lines[lines.length - 1] + " " + word : "";
+      if (joined && ctx.measureText(joined).width <= 110) lines[lines.length - 1] = joined;
+      else lines.push(word);
+    }
+    const half = Math.max(...lines.map((line) => ctx.measureText(line).width)) / 2;
+    const bottom = p.y + 1.2 * 11 + 1.2 * 11 * lines.length;
     const clear = p.x - 7 >= 0 && p.x + 7 <= W && p.y - 7 >= 0 && p.y + 7 <= H
       && p.x - half >= 0 && p.x + half <= W && bottom <= creditTop;
     return clear ? "" : f.properties.label;
   }).filter(Boolean);
 }`;
 
-for (const kind of ["points", "wide"]) {
+for (const kind of ["points", "wide", "places"]) {
   test(`each pin and its name stay clear of the edge and the credit, also after the card narrows (${kind})`, async ({ page }) => {
     // P2-5: the fit kept no room for the names or the credit, and it ran once, before the card had
     // its last width.

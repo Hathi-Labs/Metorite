@@ -11,8 +11,10 @@ address provider behind this seam, with its own switch.
 
 * A name of several places gives each one, at most :data:`MAX_MATCHES`.
 * With no country in the query, the places of India answer first. Places outside India
-  answer only when India has none. So "Hyderabad" is the city of India, and "Whitefield"
-  is a town of Great Britain that the chat offers and does not draw.
+  answer when India has none, or beside India when they are :data:`FAR_LARGER` times
+  larger than each city of India with the name. So "Hyderabad" is the city of India,
+  "Dhaka" gives the capital of Bangladesh and the town of Bihar, and "Whitefield" is a
+  town of Great Britain that the chat offers and does not draw.
 * A part after a comma is a state of India or a country. Any other part gives no match,
   so "MG Road, Pune" is never Pune.
 * A name that only starts a city name gives ``exact: False``. Such a match is an offer.
@@ -34,7 +36,7 @@ from acb_skills.map_regions import candidates
 
 from gateway import places_data as pd
 
-__all__ = ["ATTRIBUTION", "MAX_MATCHES", "MAX_QUERY", "PROVIDER", "Found", "clean_query", "lookup"]
+__all__ = ["ATTRIBUTION", "FAR_LARGER", "MAX_MATCHES", "MAX_QUERY", "PROVIDER", "Found", "clean_query", "lookup"]
 
 #: The most places of one answer, and the longest query (D2, D3).
 MAX_MATCHES = 5
@@ -43,6 +45,11 @@ MAX_QUERY = 200
 PROVIDER = "table"
 #: The credit of GeoNames (CC BY 4.0). ``PLACES_CREDIT`` of the page is the same text.
 ATTRIBUTION = "Places: GeoNames (CC BY 4.0)"
+#: A city outside India with this many times the people of the largest city of India of
+#: the same name answers beside it, so the member chooses. At 10, the table of 2026-12-22
+#: gives six names: Dhaka, Jining, Kandahar, Bissau, Wellington and Samba. A border town
+#: such as Bharatpur (1.5 times larger in Nepal) stays the city of India.
+FAR_LARGER = 10
 #: A shorter name starts too many city names to offer one.
 _MIN_PREFIX = 3
 #: The most words of a state or a country at the end of a name with no comma.
@@ -67,10 +74,12 @@ class Found:
     country_named: bool
     #: The folded names that mean the same place: the name and its old or new name.
     names: tuple[str, ...]
+    #: The longer names of cities that hold the name as whole words: "navi mumbai" for "mumbai".
+    longer: tuple[str, ...] = ()
 
     def wire(self) -> dict[str, Any]:
         return {"matches": list(self.matches), "exact": self.exact,
-                "country_named": self.country_named, "names": list(self.names)}
+                "country_named": self.country_named, "names": list(self.names), "longer": list(self.longer)}
 
 
 def clean_query(raw: Any) -> str | None:
@@ -138,11 +147,18 @@ def _home_first(cities: list[pd.City]) -> list[pd.City]:
     return [c for c in cities if c.country_code == pd.INDIA] or cities
 
 
+def _home_or_far_larger(cities: list[pd.City]) -> list[pd.City]:
+    """The cities of ONE name for a query with no country: those of India, and each one outside
+    India that is :data:`FAR_LARGER` times larger. All of them when India has none."""
+    home = max((c.population for c in cities if c.country_code == pd.INDIA), default=0)
+    return [c for c in cities if c.country_code == pd.INDIA or c.population >= FAR_LARGER * home]
+
+
 def _exact(name: str, options: list[_Where] | None) -> list[pd.City]:
     """Each city that has the name, for the first option that has one."""
     named = pd.named_cities(name)
     if options is None:
-        return _home_first(list(named))
+        return _home_or_far_larger(list(named))
     return next((hits for where in options if (hits := [c for c in named if _fits(c, where)])), [])
 
 
@@ -213,4 +229,4 @@ def lookup(query: str, now: datetime) -> Found:
     if not cities:
         cities = _starts(name, options)
     return Found(tuple(_city_match(c, now) for c in cities[:MAX_MATCHES]), exact or not cities,
-                 options is not None, names)
+                 options is not None, names, pd.longer_names(names) if exact else ())

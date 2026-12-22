@@ -15,6 +15,8 @@ Mutations run on 2026-12-22, each one turned a named case red:
 * ``place`` logs the query -> ``test_no_log_and_no_audit_holds_the_query_or_a_coordinate``.
 * ``lookup`` keeps the largest city only -> ``test_a_name_of_several_places_gives_each_one``.
 * ``lookup`` ignores a part that it does not know -> ``test_an_unknown_name_gives_no_match_and_never_a_guess``.
+* ``FAR_LARGER`` becomes 1,000 or 1 -> ``test_a_far_larger_city_outside_india_is_offered_beside_india``.
+* ``longer_names`` gives nothing -> ``test_the_longer_city_names_that_hold_the_name``.
 * ``lookup`` says ``exact`` for a prefix -> ``test_the_start_of_a_name_is_an_offer_and_not_exact``.
 """
 
@@ -132,7 +134,7 @@ def _ask(q: str) -> dict[str, Any]:
     res = _post({"q": q})
     assert res.status_code == 200, res.text
     answer = res.json()
-    assert set(answer) == {"matches", "exact", "country_named", "names"}
+    assert set(answer) == {"matches", "exact", "country_named", "names", "longer"}
     assert len(answer["matches"]) <= places.MAX_MATCHES
     for m in answer["matches"]:
         assert set(m) == KEYS and m["provider"] == "table" and m["road"] is None
@@ -210,6 +212,23 @@ def test_india_answers_first_and_a_country_in_the_query_opens_the_rest() -> None
     assert [m["label"] for m in away["matches"]] == ["Whitefield, GB"] and away["country_named"] is True
     # A bare code is a state of India first, and then a country.
     assert _labels("Salem, TN") == ["Salem, Tamil Nadu"] and _labels("Tunis, TN") == ["Tunis, TN"]
+
+
+def test_a_far_larger_city_outside_india_is_offered_beside_india() -> None:
+    """Fix round 1. "Dhaka" is a town of Bihar with 42,063 people, and the capital of Bangladesh."""
+    assert _labels("Dhaka") == ["Dhaka, BD", "Dhaka, Bihar"] and _ask("Dhaka")["country_named"] is False
+    assert _labels("Dhaka, Bihar") == ["Dhaka, Bihar"] and _labels("Dhaka, Bangladesh") == ["Dhaka, BD"]
+    assert _labels("Wellington") == ["Wellington, NZ", "Wellington, Tamil Nadu"]
+    # A smaller one, and one that is less than 10 times larger, stay behind India.
+    assert _labels("Hyderabad") == ["Hyderabad, Telangana"] and _labels("Salem") == ["Salem, Tamil Nadu"]
+    assert _labels("Bharatpur") == ["Bharatpur, Rajasthan"]
+
+
+def test_the_longer_city_names_that_hold_the_name() -> None:
+    """Fix round 1. "New Delhi" is the same state as "Delhi", so it is no other place."""
+    assert _ask("Mumbai")["longer"] == _ask("Bombay")["longer"] == ["navi mumbai"]
+    assert _ask("Delhi")["longer"] == ["delhi cantonment"]
+    assert _ask("Pune")["longer"] == _ask("Navi Mumbai")["longer"] == _ask("560066")["longer"] == []
 
 
 @pytest.mark.parametrize("q", [

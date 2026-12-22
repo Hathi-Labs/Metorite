@@ -57,7 +57,8 @@ the credit. No coordinate goes into a log, a URL or the words of the answer.
 a coordinate, and the rule of the numbers above stays as it is: a number of a ``map_place`` answer is not a
 number of the member. ``show_map`` takes a name from any context, and the card shows the resolved name.
 ``map_route`` takes only a name that is in the member's words of this turn, because its answer is a
-distance that a member acts on. The tool never picks one of several places. ⚠️ The signature and the
+distance that a member acts on. A state or a country that only the model wrote never decides, and a place that
+does not fit it is refused (fix round 1). The tool never picks one of several places. ⚠️ The signature and the
 docstring of ``show_map`` and ``map_route`` stay as they are, because an org off the flag reads them. Only
 the docstring of ``map_place`` teaches the form.
 
@@ -204,6 +205,16 @@ REFUSALS: dict[str, str] = {
     # MAPS-3a: a place name. An org off MAPS_PLACE_ORGS reads none of these.
     "place": ("Refused: {problems} Never pick one, and never make up a coordinate. Name a city with its state or "
               "its country, or give a PIN code of India. If you do not know which, ask the member."),
+    # Fix round 1: in a route only the words of the member count, so the words say what works there.
+    "place_route": ("Refused: {problems} Never pick one, and never make up a coordinate. In a route, only the words of "
+                    "the member count. When this message of the member holds the state or the country, call again with "
+                    "it. Else ask the member to write the place with its state or its country, or with a PIN code of "
+                    "India."),
+    "place_conflict": ("Refused: the words of the member give «{resolved}», and that does not fit «{place}» of this "
+                       "call. Never pick one. Ask the member which place {name} is. The member must write the place "
+                       "with its state or its country. An area or a street is not in the table."),
+    "place_longer": ("Refused: the member did not write «{place}». The member wrote «{longer}», and that is another "
+                     "place. Call again with the full name that the member wrote, or ask the member."),
     "place_not_said": ("Refused: the member did not write «{place}» in this message, so {name} is not a place "
                        "of the member. Ask the member to name each place of the route in one message."),
     "place_district": ("Refused: the table knows only the district of «{place}», and not its point. A road distance "
@@ -221,6 +232,7 @@ _PLACE_PROBLEMS: dict[str, str] = {
     "many": "«{place}» can be {count} places: {choices}.",
     "abroad": ("«{place}» is only outside India: {choices}. If the member means that one, call again "
                "with that name."),
+    "abroad_route": "«{place}» is only outside India: {choices}. The member must name the country.",
 }
 
 _NUMBER = re.compile(r"(?<![\w.])-?\d{1,3}\.\d{1,8}(?![\w.])")
@@ -329,7 +341,7 @@ async def _find_places(query: str) -> dict[str, Any] | str:
     if isinstance(got, str):
         return got
     matches: list[dict[str, Any]] = []
-    rows, names = got.get("matches"), got.get("names")
+    rows, names, longer = got.get("matches"), got.get("names"), got.get("longer")
     for row in rows if isinstance(rows, list) else ():
         if not isinstance(row, dict):
             continue
@@ -340,11 +352,13 @@ async def _find_places(query: str) -> dict[str, Any] | str:
         matches.append({"lat": lat, "lng": lng, "label": label, "kind": str(row.get("kind") or ""),
                         "country": str(row.get("country") or ""), "approximate": row.get("approximate") is not False})
     return {"matches": matches, "exact": got.get("exact") is True, "country_named": got.get("country_named") is True,
-            "names": [str(n) for n in names] if isinstance(names, list) else []}
+            "names": [str(n) for n in names] if isinstance(names, list) else [],
+            "longer": [str(n) for n in longer] if isinstance(longer, list) else []}
 
 
-def _place_problem(query: str, found: dict[str, Any]) -> str:
-    """Why *found* does not name ONE place, in words, or "". The tool never picks one."""
+def _place_problem(query: str, found: dict[str, Any], *, route: bool = False) -> str:
+    """Why *found* does not name ONE place, in words, or "". The tool never picks one. For a *route*, a
+    country of the model does not count, so the words never say to call again with the offer."""
     matches = found["matches"]
     if not matches:
         kind = "unknown"
@@ -353,7 +367,7 @@ def _place_problem(query: str, found: dict[str, Any]) -> str:
     elif len(matches) > 1:
         kind = "many"
     elif matches[0]["country"] != "IN" and not found["country_named"]:
-        kind = "abroad"
+        kind = "abroad_route" if route else "abroad"
     else:
         return ""
     choices = "; ".join(f'"{m["label"]}"' for m in matches)
@@ -382,6 +396,17 @@ def _said(name: str, words: str) -> bool:
     return bool(plain) and f" {plain} " in f" {words} "
 
 
+def _longer_said(names: list[str], longer: list[str], words: str) -> str:
+    """The longer place name of the table that the member wrote, when each of *names* is in *words* only as
+    a part of it, or "". From "Navi Mumbai" the model may not pass "Mumbai", because they are two cities."""
+    left, seen = f" {words} ", ""
+    for name in sorted({plain_name(n) for n in longer} - {""}, key=len, reverse=True):
+        # The bar keeps the words on each side apart, so a cut never makes a new name.
+        while f" {name} " in left:
+            left, seen = left.replace(f" {name} ", " | "), seen or name
+    return "" if any(f" {plain_name(n)} " in left for n in names) else seen
+
+
 def _region_said(part: str, raw_words: str, words: str) -> bool:
     """True when the member wrote the state or the country *part*, by any of its names. A code of
     two letters counts only in capital letters, because "in" and "or" are words."""
@@ -392,15 +417,17 @@ def _region_said(part: str, raw_words: str, words: str) -> bool:
 
 async def _member_place(query: str, name: str) -> dict[str, Any] | str:
     """The one place *query* of a route point, or a refusal. Its name must be in the member's words of this
-    turn, by its old or its new name. A state or a country that the member did not write leaves the query, so
-    the model never decides which of two places the member means."""
+    turn, by its old or its new name. A part that the member did not write leaves the query, so the model never
+    decides which of two places the member means. The place must then fit the whole text of the model too
+    (fix round 1). So "Dhaka" with a "Pakistan" of the model is a question, and never the Dhaka of the table."""
     raw_words = _member_words()
     words = plain_name(raw_words)
     parts = [part.strip() for part in _PLACE_PARTS.split(query) if part.strip()]
     if not parts:
         return _refusal("bad_route_point", name=name)
     head = parts[0]
-    asked = ", ".join([head, *(part for part in parts[1:] if _region_said(part, raw_words, words))])
+    kept = [head, *(part for part in parts[1:] if _region_said(part, raw_words, words))]
+    asked = ", ".join(kept)
     found = await _find_places(asked)
     if isinstance(found, str):
         return found
@@ -408,10 +435,21 @@ async def _member_place(query: str, name: str) -> dict[str, Any] | str:
     same = found["names"] if plain_name(head) in map(plain_name, found["names"]) else [head]
     if not any(_said(n, words) for n in same):
         return _refusal("place_not_said", place=_clean(head, LABEL_CHARS), name=name)
-    problem = _place_problem(asked, found)
+    whole = _longer_said(same, found["longer"], words)
+    if whole:
+        return _refusal("place_longer", place=_clean(head, LABEL_CHARS), longer=_clean(whole, LABEL_CHARS))
+    problem = _place_problem(asked, found, route=True)
     if problem:
-        return _refusal("place", problems=problem)
+        return _refusal("place_route", problems=problem)
     match: dict[str, Any] = found["matches"][0]
+    if len(kept) < len(parts):
+        # The gateway checks each part that left the query, with its one grammar: an unknown part, or a state
+        # or a country of another place, does not give this match. A PIN fits its own city and district.
+        whole_text = await _find_places(query)
+        if isinstance(whole_text, str):
+            return whole_text
+        if not whole_text["exact"] or match not in whole_text["matches"]:
+            return _refusal("place_conflict", resolved=match["label"], place=_clean(query, LABEL_CHARS), name=name)
     if match["kind"] not in ("pin", "city"):
         return _refusal("place_district", place=match["label"])
     return match

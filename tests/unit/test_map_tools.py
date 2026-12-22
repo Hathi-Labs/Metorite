@@ -968,10 +968,23 @@ async def test_a_route_mixes_a_pin_code_and_numbers(places, cards) -> None:
     ("from 781001 to Mumbai", "781001", "only the district"),
     ("from Atlantis Nagar to Mumbai", "Atlantis Nagar", "no city and no PIN code"),
     ("from Aurangabad to Mumbai in or by 5", "Aurangabad, BR", '"Aurangabad, Bihar"'),
+    # Fix round 1: the part that only the model wrote does not fit the place of the table.
+    ("How far is Dhaka from Mumbai by road?", "Dhaka, Bangladesh", '"Dhaka, BD"; "Dhaka, Bihar"'),
+    ("How far is Bijapur from Mumbai?", "Bijapur, Karnataka", "give «Bijapur, Chhattisgarh»"),
+    ("How far is Pratapgarh from Mumbai?", "Pratapgarh, Uttar Pradesh", "give «Pratapgarh, Rajasthan»"),
+    ("Gandhinagar, Bangalore to Mumbai", "Gandhinagar, Bengaluru", "give «Gandhinagar, Gujarat»"),
+    ("from Hyderabad to Mumbai", "Hyderabad, Pakistan", "give «Hyderabad, Telangana»"),
+    ("from Salem to Mumbai", "Salem, US", "give «Salem, Tamil Nadu»"),
+    ("from 560066 to Mumbai", "560066, Chennai", "give «560066, Bengaluru, Karnataka»"),
+    ("from Pune to Mumbai", "Pune, MG Road", "An area or a street is not in the table"),
+    # Fix round 1: a name inside a longer name of a city is another city.
+    ("from Navi Mumbai, navi mumbai to Pune", "Mumbai", "The member wrote «navi mumbai»"),
+    ("from Winston-Salem to Mumbai", "Salem", "The member wrote «winston salem»"),
 ])
 async def test_a_route_refuses_a_place_that_the_member_did_not_settle(places, cards, words, start, expect) -> None:
     """Done-when 6. The model never decides which place the member means. Mutation: skip ``_said``, keep each
-    part of the model, or pass a ``district`` match -> red."""
+    part of the model, skip the second lookup of the whole text, skip ``_longer_said``, or pass a ``district``
+    match -> red."""
     with _run(words):
         text = await mt.map_route(from_point=_at(start), to_point=_at("Mumbai"))
     assert text.startswith("Refused:") and expect in text, text
@@ -984,11 +997,37 @@ async def test_a_route_refuses_a_place_that_the_member_did_not_settle(places, ca
     ("from Aurangabad (Bihar) to Mumbai", "Aurangabad, BR"),
     ("from Whitefield in the UK to Mumbai", "Whitefield, GB"),
     ("from Whitefield, United Kingdom to Mumbai", "Whitefield, UK"),
+    ("from Dhaka in Bangladesh to Mumbai", "Dhaka, BD"),
+    ("from Dhaka, Bihar to Mumbai", "Dhaka, Bihar"),
 ])
 async def test_the_state_or_country_of_the_member_settles_the_place(places, cards, words, start) -> None:
     with _run(words):
         text = await mt.map_route(from_point=_at(start), to_point=_at("Mumbai"))
     assert text.startswith("Route shown"), text
+
+
+@pytest.mark.parametrize(("words", "start", "label"), [
+    ("from Pune to Mumbai", "Pune, Maharashtra, India", "Pune, Maharashtra"),
+    ("from 560066 to Mumbai", "560066, Bengaluru, Karnataka", "560066, Bengaluru, Karnataka"),
+    ("from Navi Mumbai to Mumbai", "Navi Mumbai", "Navi Mumbai, Maharashtra"),
+    ("from New Delhi to Mumbai", "Delhi", "Delhi, Delhi"),
+])
+async def test_a_part_of_the_model_that_fits_the_place_does_not_stop_a_route(places, cards, words, start, label) -> None:
+    """Fix round 1. The label of ``map_place`` adds the state, and it fits. "Navi Mumbai to Mumbai" holds both."""
+    with _run(words):
+        text = await mt.map_route(from_point=_at(start), to_point=_at("Mumbai"))
+    assert text.startswith("Route shown"), text
+    assert cards.all()[0]["value"]["markers"][0]["label"] == label
+
+
+async def test_the_refusal_of_a_country_of_the_model_says_what_works(places, cards) -> None:
+    """Fix round 1. "Call again with that name" can not work in a route, because only the member can name
+    the country. In a map it works, so the words stay there."""
+    with _run("from Whitefield to Mumbai"):
+        route = await mt.map_route(from_point=_at("Whitefield, GB"), to_point=_at("Mumbai"))
+        shown = await mt.show_map(markers=json.dumps([{"place": "Whitefield"}]))
+    assert "The member must name the country" in route and "ask the member to write the place" in route
+    assert "with that name" not in route and "call again with that name" in shown
 
 
 async def test_a_number_of_map_place_is_never_a_number_of_the_member(places, cards) -> None:

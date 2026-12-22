@@ -164,8 +164,8 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    regions draws its legend (`regionLegend`) and reads a pressed region, and
    `fit="regions"` fits the filled regions. A fit that fills regions stops at
    `REGIONS_FIT_MAX_ZOOM`, under the zoom where each fill stops. A country fits
-   its main land (`mainLandBounds`). A short map keeps room for each pin name
-   and the credit (`pointsFitPadding`). A fit of regions clears the legend and
+   its main land (`mainLandBounds`). A short map keeps room for each line of
+   a pin name (`nameLines`) and the credit (`pointsFitPadding`). A fit of regions clears the legend and
    the credit (`regionsFitPadding`). A new size fits the map again, until the
    member moves it. Fences:
    `card.test.ts`, `records.test.ts` and `e2e/chat-map-card.spec.ts`.
