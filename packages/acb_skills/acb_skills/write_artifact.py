@@ -1487,8 +1487,10 @@ def run_numbering() -> str:
         return DEFAULT
 
 
-#: The file kind of the code of a node, for :func:`genui_outline_refusal`.
-_GENUI_CODE_SUFFIX = {"html": ".html", "react": ".jsx"}
+def _genui_code_suffix(kind: str) -> str | None:
+    """The file kind of the code of a node, for :func:`genui_outline_refusal`.
+    A function, not a dict: H-201 allows no module-level dict in this module."""
+    return {"html": ".html", "react": ".jsx"}.get(kind)
 
 
 def genui_outline_refusal(spec: object, depth: int = 0) -> str | None:
@@ -1506,7 +1508,7 @@ def genui_outline_refusal(spec: object, depth: int = 0) -> str | None:
         return next((r for r in (genui_outline_refusal(v, depth + 1) for v in spec) if r), None)
     if not isinstance(spec, dict):
         return None
-    suffix = _GENUI_CODE_SUFFIX.get(str(spec.get("type")))
+    suffix = _genui_code_suffix(str(spec.get("type")))
     props = spec.get("props") if isinstance(spec.get("props"), dict) else {}
     code = props.get("code") or props.get("html")
     if suffix and isinstance(code, str):
