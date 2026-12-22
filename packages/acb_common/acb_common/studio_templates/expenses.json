@@ -34,7 +34,7 @@
       "name": "expense_line",
       "label": "Expense",
       "fields": [
-        {"key": "claim", "type": "relation", "label": "Expense claim", "to": "claim"},
+        {"key": "claim", "type": "relation", "label": "Expense claim", "to": "claim", "hot": true},
         {"key": "spent_on", "type": "date", "label": "Day"},
         {"key": "category", "type": "select", "label": "Category", "options": ["travel", "local", "meals", "lodging", "fuel", "phone", "supplies", "other"]},
         {"key": "amount", "type": "money", "label": "Amount"},
