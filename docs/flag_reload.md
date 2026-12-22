@@ -2674,7 +2674,7 @@ D4), because the store holds the words of real people.
 chat packs, the insights and Connect WhatsApp. The data stays. `*` closes every
 org, and the default is empty. Its one reader is
 `gateway.team_channels.flags.team_chats_allowed`, and a reload applies a change.
-An `--add` closes, so it needs no answer. To take an org off the list is
+An `--add` of one org id closes, so it needs no answer. To take an org off the list is
 OWNER-ONLY (`work_plan.md` §6 D4), because it opens the history again.
 
 `TODAY_RULE_ORGS` moves the Today chip of My work and its count to the one

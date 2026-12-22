@@ -36,12 +36,12 @@ If the admin removes the whole group and adds it again, the list of removed peop
 
 `TEAM_CHATS_ORGS` is `*` on production since 2026-12-11. The reader is `team_channels/flags.team_chats_allowed`. It reads a comma list of org ids, and `*` opens every org. A second list, `TEAM_CHATS_OFF_ORGS`, closes one org, and it wins (task 6174). Do not change `TEAM_CHATS_ORGS` for one company.
 
+**First, when the company has a linked number.** Ask its admin to open Team chats and press Disconnect. Ask the admin to finish each request to remove a group or a person (§2 and §3) too. When the company is on the list, each of these pages answers 404. Then only the phone itself can end the link. Until then, the service still receives the messages of the number, and it drops them.
+
 1. Run `bash scripts/flag_flip.sh TEAM_CHATS_OFF_ORGS --add <org id> --task <n>`. Add `--dry-run` first to see the change. This closes, so it needs no owner answer.
 2. To give Team chats back, run the same command with `--remove <org id> --owner-approved <answer id>`. That is an owner act, because it opens the history again.
 
 The flag reloads with no restart (`docs/flag_reload.md`).
-
-**Before you add a company with a linked number.** Ask its admin to open Team chats and press Disconnect. Ask the admin to finish each request to remove a person (§3) too. When the company is on the list, each of these pages answers 404, so only the phone itself can end the link. The service then still receives the messages of the number, and it drops them.
 
 **Connect WhatsApp stops too.** The door answers a signed 404, and the service drops each new message of that company. Those messages do not come back, and the page shows no hole for them. An edit and a delete are lost too. So a message that its sender deleted in that time shows again when you give Team chats back.
 
